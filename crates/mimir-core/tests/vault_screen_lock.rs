@@ -3,13 +3,33 @@
 //!
 //! Never the real system bus: each test starts a private `dbus-daemon` and
 //! serves a stand-in for logind on it, which the core is pointed at. Without
-//! `dbus-daemon` the tests say so and pass, like the tests of `sshd`.
+//! `dbus-daemon` the tests say so through the one skip of the tests
+//! (`mimir_testkit::skip`) and check nothing, like the tests of `sshd`.
+//!
+//! "This signal locks nothing" is never shown by waiting a while for a lock
+//! that does not come (finding TQ-4 of the audit of the tests): on a loaded
+//! machine the lock would simply come later. It is shown by order. The
+//! watcher (`src/screen_lock.rs`) takes one signal at a time and hands the
+//! core what it means before it takes the next, and the core tells its
+//! locks in the order it was handed them. So the test waits until the
+//! watcher is seen to have taken a signal that stands behind the one that
+//! must not lock (it asks the stand-in for the sessions, or for a new delay
+//! of the sleep, which the stand-in counts), and then has logind say
+//! something that locks for another reason. The first lock the window is
+//! told of must have that other reason.
+//!
+//! Where the watcher hears only its own session, a lock signal and a
+//! locked hint make it ask logind nothing, so nothing shows that it has
+//! taken them. Those two are proven where it hears every session of the
+//! user, through the same rules and the same reading of the signal; see
+//! the tests that say so.
 //!
 //! No secret in this file is anyone's: the words are made up for the tests.
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,10 +46,10 @@ use tokio::time::timeout;
 use zbus::{Connection, OwnedObjectPath, Variant};
 
 const MASTER: &str = "not-a-real-master-password";
-const DBUS_DAEMON: &str = "/usr/bin/dbus-daemon";
 /// The longest wait for an answer, a daemon, or something to happen.
 const PATIENCE: Duration = Duration::from_secs(20);
-/// How long something that must not happen is given to happen anyway.
+/// How long a core whose bus is not there is given to try it. No proof of
+/// anything: behind that address is no bus that could be heard later.
 const NOT_IN: Duration = Duration::from_millis(700);
 const LOGIND: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
@@ -43,14 +63,18 @@ struct Bus {
     _place: tempfile::TempDir,
 }
 
-/// Starts a private bus; `None`, said, where `dbus-daemon` is missing.
+/// Where `dbus-daemon` is, by the one list of the programs the tests need
+/// (`ci/test-programs.txt`); `None`, said as a skip, where it is missing.
+#[track_caller]
+fn dbus_daemon() -> Option<PathBuf> {
+    mimir_testkit::programs::need("dbus-daemon")
+}
+
+/// Starts a private bus; `None` where `dbus-daemon` is missing.
 async fn private_bus() -> Option<Bus> {
-    if !Path::new(DBUS_DAEMON).exists() {
-        eprintln!("skipped: dbus-daemon is not installed");
-        return None;
-    }
+    let program = dbus_daemon()?;
     let place = tempfile::tempdir().unwrap();
-    let mut daemon = tokio::process::Command::new(DBUS_DAEMON)
+    let mut daemon = tokio::process::Command::new(program)
         .arg("--session")
         .arg("--nofork")
         .arg("--print-address=1")
@@ -82,11 +106,14 @@ const OTHER_PATH: &str = "/org/freedesktop/login1/session/_32";
 /// keeps which processes asked for theirs. Without `in_session` this
 /// process is in no session, and logind lists one of this user and one of
 /// another. It grants every delay of the sleep and keeps the other end of
-/// each, so that a test sees when Mimir lets go of it.
+/// each, so that a test sees when Mimir lets go of it. It counts how often
+/// it was asked for the sessions: a watcher that hears every session of the
+/// user asks that for each lock it takes, which shows that it has taken it.
 struct Manager {
     asked: Arc<Mutex<Vec<u32>>>,
     in_session: bool,
     delays: Arc<Mutex<Vec<std::os::unix::net::UnixStream>>>,
+    listed: Arc<AtomicUsize>,
 }
 
 #[zbus::interface(name = "org.freedesktop.login1.Manager")]
@@ -102,6 +129,7 @@ impl Manager {
     }
 
     fn list_sessions(&self) -> Vec<(String, u32, String, String, OwnedObjectPath)> {
+        self.listed.fetch_add(1, Ordering::SeqCst);
         let me = rustix::process::getuid().as_raw();
         vec![
             (
@@ -154,8 +182,23 @@ async fn logind_with(
     Arc<Mutex<Vec<u32>>>,
     Arc<Mutex<Vec<std::os::unix::net::UnixStream>>>,
 ) {
+    let served = logind_serving(bus, in_session).await;
+    (served.connection, served.asked, served.delays)
+}
+
+/// The stand-in for logind with everything it keeps.
+struct Served {
+    connection: Connection,
+    asked: Arc<Mutex<Vec<u32>>>,
+    delays: Arc<Mutex<Vec<std::os::unix::net::UnixStream>>>,
+    /// How often it was asked for the sessions.
+    listed: Arc<AtomicUsize>,
+}
+
+async fn logind_serving(bus: &Bus, in_session: bool) -> Served {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let delays = Arc::new(Mutex::new(Vec::new()));
+    let listed = Arc::new(AtomicUsize::new(0));
     let connection = zbus::connection::Builder::address(bus.address.as_str())
         .name(LOGIND)
         .serve_at(
@@ -164,12 +207,66 @@ async fn logind_with(
                 asked: Arc::clone(&asked),
                 in_session,
                 delays: Arc::clone(&delays),
+                listed: Arc::clone(&listed),
             },
         )
         .build()
         .await
         .expect("the stand-in for logind is on the bus");
-    (connection, asked, delays)
+    Served {
+        connection,
+        asked,
+        delays,
+        listed,
+    }
+}
+
+/// Waits, bounded, until the stand-in was asked for the sessions at least
+/// this often: the watcher has taken a lock signal and asks whose session
+/// it is.
+async fn until_listed(listed: &AtomicUsize, at_least: usize) {
+    let waited = timeout(PATIENCE, async {
+        while listed.load(Ordering::SeqCst) < at_least {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        waited.is_ok(),
+        "the watcher never asked logind whose session a lock is of"
+    );
+}
+
+/// Waits, bounded, until the stand-in has granted at least this many
+/// delays of the sleep: the watcher has taken a waking and asks for the
+/// delay of the next sleep.
+async fn until_delays(delays: &Mutex<Vec<std::os::unix::net::UnixStream>>, at_least: usize) {
+    let waited = timeout(PATIENCE, async {
+        while delays.lock().unwrap().len() < at_least {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        waited.is_ok(),
+        "the watcher never asked logind for a new delay of the sleep"
+    );
+}
+
+/// Has the bus answer this connection: everything the connection sent
+/// before is with the bus then, and passed on to whoever hears it, before
+/// anything another connection sends afterwards.
+async fn passed_on(connection: &Connection) {
+    connection
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetId",
+            &(),
+        )
+        .await
+        .expect("the bus answers");
 }
 
 async fn emit_lock(connection: &Connection) {
@@ -201,11 +298,15 @@ fn still_held(kept: &std::os::unix::net::UnixStream) -> bool {
 }
 
 async fn emit_locked_hint(connection: &Connection, locked: bool) {
+    emit_locked_hint_at(connection, SESSION_PATH, locked).await;
+}
+
+async fn emit_locked_hint_at(connection: &Connection, path: &str, locked: bool) {
     let changed = std::collections::HashMap::from([("LockedHint", Variant::from(locked))]);
     connection
         .emit_signal(
             None::<&str>,
-            SESSION_PATH,
+            path,
             "org.freedesktop.DBus.Properties",
             "PropertiesChanged",
             &(SESSION, changed, Vec::<&str>::new()),
@@ -288,6 +389,16 @@ async fn set_up(core: &Core) {
     let master = SecretText::new(MASTER.to_owned());
     assert_eq!(
         ask(core, Request::SetUpVault { master }).await,
+        Response::Done
+    );
+    assert_eq!(status(core).await, VaultStatus::Unlocked);
+}
+
+/// Opens the vault again with the master password.
+async fn unlock(core: &Core) {
+    let master = SecretText::new(MASTER.to_owned());
+    assert_eq!(
+        ask(core, Request::UnlockVault { master }).await,
         Response::Done
     );
     assert_eq!(status(core).await, VaultStatus::Unlocked);
@@ -377,6 +488,15 @@ async fn a_screen_lock_that_logind_says_locks_the_open_vault() {
     drop(core);
 }
 
+/// Fails if the hint of the own session is not heard (`locked_hint` in
+/// `src/screen_lock.rs` never true, or the subscription to
+/// `PropertiesChanged` taken out of `subscribe`).
+///
+/// That the hint locks only when it becomes true is proven by order in
+/// [`a_locked_hint_that_becomes_false_locks_nothing`]: here, where the
+/// watcher hears its own session alone, nothing shows that it has taken
+/// the first signal, and a lock from it could not be told from the lock of
+/// the second.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_locked_hint_of_the_session_locks_the_vault_and_only_when_it_becomes_true() {
     let Some(bus) = private_bus().await else {
@@ -388,50 +508,116 @@ async fn the_locked_hint_of_the_session_locks_the_vault_and_only_when_it_becomes
     set_up(&core).await;
     until_watched(&core, true).await;
 
-    // The screen was unlocked: nothing happens.
+    // The screen was unlocked, then locked: both signals come to the
+    // watcher in this order.
     emit_locked_hint(&logind, false).await;
-    assert!(timeout(NOT_IN, locks.recv()).await.is_err());
-    assert_eq!(status(&core).await, VaultStatus::Unlocked);
-
     emit_locked_hint(&logind, true).await;
     assert_eq!(told(&mut locks).await, VaultLockReason::ScreenLock);
     assert_eq!(status(&core).await, VaultStatus::Locked);
     drop(core);
 }
 
+/// The screen was unlocked: `LockedHint` became false, and nothing locks.
+///
+/// Fails if a hint that became false counts as a lock (`locked_hint` in
+/// `src/screen_lock.rs`: `Some(Variant::Bool(true))` replaced by
+/// `Some(Variant::Bool(_))`): the first lock the window is told of is then
+/// the one of the screen, before the one of the sleep.
+///
+/// The order: the false hint of this user's session, then a true hint of
+/// another user's session in the same stream of signals. For that one the
+/// watcher asks logind for the sessions, which the stand-in counts; by
+/// then the false hint is behind it. Only then logind announces a sleep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_hint_that_becomes_false_locks_nothing() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let served = logind_serving(&bus, false).await;
+    let logind = &served.connection;
+    let places = places();
+    let (core, mut locks) = start(&places, Some(ScreenLockBus::Address(bus.address.clone())));
+    set_up(&core).await;
+    until_watched(&core, true).await;
+    let before = served.listed.load(Ordering::SeqCst);
+
+    emit_locked_hint_at(logind, SESSION_PATH, false).await;
+    emit_locked_hint_at(logind, OTHER_PATH, true).await;
+    until_listed(&served.listed, before + 1).await;
+    emit_prepare_for_sleep(logind, true).await;
+    assert_eq!(told(&mut locks).await, VaultLockReason::Suspend);
+    assert_eq!(status(&core).await, VaultStatus::Locked);
+    drop(core);
+}
+
+/// Fails if the waking locks as well (`Heard::Sleep(false)` in `listen` of
+/// `src/screen_lock.rs` handing the core `Seen::Sleeping`, or
+/// `going_to_sleep` true for both): the first lock after the waking is
+/// then a suspend and not the screen lock that logind says behind it, or
+/// the watcher never asks for the delay of the next sleep.
+///
+/// The order: a sleep first (it locks, and Mimir gives its delay back),
+/// the vault is opened again, then the waking. For a waking the watcher
+/// asks logind for a new delay, which the stand-in counts: the waking is
+/// taken. Only then logind locks the screen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn logind_announcing_a_sleep_locks_the_vault_as_a_suspend_and_waking_does_not() {
     let Some(bus) = private_bus().await else {
         return;
     };
-    let (logind, _asked) = logind(&bus).await;
+    let (logind, _asked, delays) = logind_with(&bus, true).await;
     let places = places();
     let (core, mut locks) = start(&places, Some(ScreenLockBus::Address(bus.address.clone())));
     set_up(&core).await;
     until_watched(&core, true).await;
-
-    // `PrepareForSleep(false)` is the waking: nothing to lock.
-    emit_prepare_for_sleep(&logind, false).await;
-    assert!(timeout(NOT_IN, locks.recv()).await.is_err());
-    assert_eq!(status(&core).await, VaultStatus::Unlocked);
+    until_delays(&delays, 1).await;
 
     emit_prepare_for_sleep(&logind, true).await;
     assert_eq!(told(&mut locks).await, VaultLockReason::Suspend);
     assert_eq!(status(&core).await, VaultStatus::Locked);
     until_logged(&places, "vault_locked_suspend").await;
+
+    // `PrepareForSleep(false)` is the waking: nothing to lock.
+    unlock(&core).await;
+    emit_prepare_for_sleep(&logind, false).await;
+    until_delays(&delays, 2).await;
+    emit_lock(&logind).await;
+    assert_eq!(told(&mut locks).await, VaultLockReason::ScreenLock);
+    assert_eq!(status(&core).await, VaultStatus::Locked);
     drop(core);
 }
 
+/// Fails if a sleep that somebody else announces is heard (`signal` in
+/// `src/screen_lock.rs` without `.sender(LOGIND)`): the first lock after
+/// it is then a suspend, and not the screen lock that logind says behind
+/// it.
+///
+/// The order: one sleep of logind's own first, so that Mimir holds no
+/// delay and asks for one at the next waking. Then the other program says
+/// a lock and a sleep, and the bus has passed both on before logind says
+/// anything more (`passed_on`). Then logind says the waking, behind the
+/// other's sleep in the same stream; the stand-in sees the watcher ask for
+/// the new delay, so the other's sleep is behind it. Only then logind
+/// locks the screen.
+///
+/// The other's lock signal is said here too, but a lock from it could not
+/// be told from the one of logind that follows it; that it is not heard is
+/// proven in
+/// [`a_lock_signal_from_anyone_but_logind_is_not_heard_among_all_sessions`].
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lock_signal_from_anyone_but_logind_is_not_heard() {
     let Some(bus) = private_bus().await else {
         return;
     };
-    let (_logind, _asked) = logind(&bus).await;
+    let (logind, _asked, delays) = logind_with(&bus, true).await;
     let places = places();
     let (core, mut locks) = start(&places, Some(ScreenLockBus::Address(bus.address.clone())));
     set_up(&core).await;
     until_watched(&core, true).await;
+    until_delays(&delays, 1).await;
+    emit_prepare_for_sleep(&logind, true).await;
+    assert_eq!(told(&mut locks).await, VaultLockReason::Suspend);
+    unlock(&core).await;
 
     // Another program on the bus says the same, under its own name.
     let other = zbus::connection::Builder::address(bus.address.as_str())
@@ -440,8 +626,50 @@ async fn a_lock_signal_from_anyone_but_logind_is_not_heard() {
         .unwrap();
     emit_lock(&other).await;
     emit_prepare_for_sleep(&other, true).await;
-    assert!(timeout(NOT_IN, locks.recv()).await.is_err());
-    assert_eq!(status(&core).await, VaultStatus::Unlocked);
+    passed_on(&other).await;
+    emit_prepare_for_sleep(&logind, false).await;
+    until_delays(&delays, 2).await;
+    emit_lock(&logind).await;
+    assert_eq!(told(&mut locks).await, VaultLockReason::ScreenLock);
+    assert_eq!(status(&core).await, VaultStatus::Locked);
+    drop(core);
+}
+
+/// Fails if a lock signal that somebody else sends is heard (`signal` in
+/// `src/screen_lock.rs` without `.sender(LOGIND)`): the watcher then takes
+/// it for a session of this user, and the first lock the window is told of
+/// is the one of the screen, before the one of the sleep.
+///
+/// The order: the other program says the lock of this user's session, and
+/// the bus has passed it on (`passed_on`). Then logind says the lock of
+/// another user's session, behind it in the same stream. For a lock the
+/// watcher asks logind for the sessions, which the stand-in counts: by
+/// then the other program's signal is behind it. Only then logind
+/// announces a sleep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lock_signal_from_anyone_but_logind_is_not_heard_among_all_sessions() {
+    let Some(bus) = private_bus().await else {
+        return;
+    };
+    let served = logind_serving(&bus, false).await;
+    let logind = &served.connection;
+    let places = places();
+    let (core, mut locks) = start(&places, Some(ScreenLockBus::Address(bus.address.clone())));
+    set_up(&core).await;
+    until_watched(&core, true).await;
+    let before = served.listed.load(Ordering::SeqCst);
+
+    let other = zbus::connection::Builder::address(bus.address.as_str())
+        .build()
+        .await
+        .unwrap();
+    emit_lock(&other).await;
+    passed_on(&other).await;
+    emit_lock_at(logind, OTHER_PATH).await;
+    until_listed(&served.listed, before + 1).await;
+    emit_prepare_for_sleep(logind, true).await;
+    assert_eq!(told(&mut locks).await, VaultLockReason::Suspend);
+    assert_eq!(status(&core).await, VaultStatus::Locked);
     drop(core);
 }
 
@@ -508,23 +736,35 @@ async fn without_a_bus_or_with_a_dead_one_nothing_is_heard_and_everything_else_w
 /// session of its user, and of nobody else's. Before, it asked logind for
 /// the session "auto", which may not be the one the user looks at; the
 /// stand-in does not know "auto", and nothing was heard.
+///
+/// Fails if the lock of another user's session locks this user's vault
+/// (`is_heard` in `src/screen_lock.rs` true for every path): the first
+/// lock the window is told of is then the one of the screen, before the
+/// one of the sleep.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_a_session_of_its_own_the_locks_of_every_session_of_the_user_are_heard() {
     let Some(bus) = private_bus().await else {
         return;
     };
-    let (logind, _asked, _delays) = logind_with(&bus, false).await;
+    let served = logind_serving(&bus, false).await;
+    let logind = &served.connection;
     let places = places();
     let (core, mut locks) = start(&places, Some(ScreenLockBus::Address(bus.address.clone())));
     set_up(&core).await;
     until_watched(&core, true).await;
+    let before = served.listed.load(Ordering::SeqCst);
 
-    // Another user locks their screen: not this user's.
-    emit_lock_at(&logind, OTHER_PATH).await;
-    assert!(timeout(NOT_IN, locks.recv()).await.is_err());
-    assert_eq!(status(&core).await, VaultStatus::Unlocked);
+    // Another user locks their screen: not this user's. The watcher asks
+    // logind whose session it is, which shows that it has taken the
+    // signal; the sleep that logind announces then is the first thing
+    // that locks.
+    emit_lock_at(logind, OTHER_PATH).await;
+    until_listed(&served.listed, before + 1).await;
+    emit_prepare_for_sleep(logind, true).await;
+    assert_eq!(told(&mut locks).await, VaultLockReason::Suspend);
 
-    emit_lock_at(&logind, SESSION_PATH).await;
+    unlock(&core).await;
+    emit_lock_at(logind, SESSION_PATH).await;
     assert_eq!(told(&mut locks).await, VaultLockReason::ScreenLock);
     assert_eq!(status(&core).await, VaultStatus::Locked);
     drop(core);

@@ -3527,6 +3527,7 @@ dependencies = [
  "mimir-judge",
  "mimir-proto",
  "mimir-term",
+ "mimir-testkit",
  "num-bigint",
  "pty-process",
  "rustix",
@@ -3564,6 +3565,7 @@ dependencies = [
 name = "mimir-proto"
 version = "0.1.0"
 dependencies = [
+ "mimir-testkit",
  "serde",
  "serde_json",
  "zeroize",
@@ -3575,6 +3577,14 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "mimir-proto",
+ "mimir-testkit",
+]
+
+[[package]]
+name = "mimir-testkit"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]
@@ -3586,6 +3596,7 @@ dependencies = [
  "mimir-core",
  "mimir-proto",
  "mimir-term",
+ "mimir-testkit",
  "notify-rust",
  "pulldown-cmark",
  "rust-i18n",

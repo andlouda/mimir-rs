@@ -268,41 +268,21 @@ fn on_this_machine_the_record_comes_and_goes_with_its_own_entries() {
 
 // The command on a host, run as Claude Code runs it.
 
-/// The readers this machine has, by kind and path.
+/// The readers this machine has, by kind and path: the interpreters at
+/// the places the script on a host looks at (`ci/test-programs.txt`). A
+/// missing one is said as a skip of its own (findings TQ-1 and TQ-2).
 fn readers() -> Vec<HookSender> {
     let mut found = Vec::new();
-    for path in ["/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3"] {
-        let works = Command::new(path)
-            .args(["-I", "-c", "import json, re, socket; socket.AF_UNIX"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if works {
+    for (program, kind) in [
+        ("python3", HookSenderKind::Python3),
+        ("perl", HookSenderKind::Perl),
+    ] {
+        if let Some(path) = mimir_testkit::programs::need(program) {
             found.push(HookSender {
-                kind: HookSenderKind::Python3,
-                path: path.to_owned(),
+                kind,
+                path: path.to_string_lossy().into_owned(),
             });
-            break;
         }
-    }
-    for path in ["/usr/bin/perl", "/bin/perl", "/usr/local/bin/perl"] {
-        let works = Command::new(path)
-            .args(["-MIO::Socket::UNIX", "-MJSON::PP", "-e", "1"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if works {
-            found.push(HookSender {
-                kind: HookSenderKind::Perl,
-                path: path.to_owned(),
-            });
-            break;
-        }
-    }
-    if found.is_empty() {
-        eprintln!("skipped: neither python3 nor perl with JSON::PP is installed");
     }
     found
 }

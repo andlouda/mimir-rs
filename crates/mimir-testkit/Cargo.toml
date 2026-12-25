@@ -1,0 +1,15 @@
+[package]
+name = "mimir-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+# Support for the tests of the other crates and nothing else: no program
+# links it, and it is never published.
+publish = false
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

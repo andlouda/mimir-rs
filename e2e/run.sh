@@ -4,9 +4,17 @@
 # tests of docs/SPEC.md against it (e2e/acceptance.py). Nothing touches the
 # session of the user: own servers, empty environment, own HOME.
 #
+# Test 6 (`!243` opens the merge request) clicks for real; what would open a
+# browser is a stand-in for xdg-open in a directory of the run that stands
+# first in the PATH of the program: it opens nothing and writes its words
+# into a file.
+#
+# With MIMIR_REQUIRE_ALL=1 a step that is skipped fails the run.
+#
 # Build first:  cargo build -p mimir-ui --bin mimir
 # Usage:        e2e/run.sh [x11|wayland|all] [work-dir]
 set -u
+REQUIRE_ALL="${MIMIR_REQUIRE_ALL:-}"
 
 . "$(dirname "${BASH_SOURCE[0]}")/../probe/headless.sh"
 MIMIR="${MIMIR:-$REPO/target/debug/mimir}"
@@ -33,15 +41,29 @@ screenshot() { # <png path>
 # The tmux of a test run: the server behind the private socket directory.
 test_tmux() { run tmux -L mimir -f /dev/null "$@"; }
 
+# The stand-in for xdg-open: the number of its words and then each word, a
+# line each, appended to $W/opened. Nothing is opened.
+stand_in_opener() {
+  mkdir -p "$W/bin"
+  cat >"$W/bin/xdg-open" <<OPENER
+#!/bin/sh
+printf '%s\\n' "\$#" "\$@" >>'$W/opened'
+OPENER
+  chmod 700 "$W/bin/xdg-open"
+}
+
 start_mimir() { # sets APP
-  spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" --test-socket "$SOCKET" \
-    --test-position "$WINDOW_X,$WINDOW_Y"
+  stand_in_opener
+  spawn_app "$W/mimir.log" env SHELL=/bin/bash PATH="$W/bin:/usr/bin:/bin" \
+    "$MIMIR" --test-socket "$SOCKET" --test-position "$WINDOW_X,$WINDOW_Y"
 }
 
 acceptance() { # <label> <phase>
-  local status
+  local status more=()
+  [ "$REQUIRE_ALL" = 1 ] && more+=(--require-all)
   run timeout 900 "$PY" -I "$REPO/e2e/acceptance.py" --kind "$KIND" --socket "$SOCKET" \
-    --work "$W" --window-x "$WINDOW_X" --window-y "$WINDOW_Y" --label "$1" --phase "$2" |
+    --work "$W" --window-x "$WINDOW_X" --window-y "$WINDOW_Y" --label "$1" --phase "$2" \
+    --opened "$W/opened" "${more[@]}" |
     tee -a "$W/results.txt"
   status=${PIPESTATUS[0]}
   [ "$status" = 0 ] || FAILS=$((FAILS + 1))

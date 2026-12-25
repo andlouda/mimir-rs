@@ -397,29 +397,21 @@ fn item_start(line: &str) -> Option<&str> {
 /// sources of every crate.
 #[test]
 fn no_type_that_holds_secret_bytes_derives_debug_or_serialize() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut sources = Vec::new();
-    let mut left = vec![crates.clone()];
-    while let Some(next) = left.pop() {
-        for entry in std::fs::read_dir(&next).unwrap().flatten() {
-            let path = entry.path();
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if path.is_dir() && name != "target" && name != "tests" {
-                left.push(path);
-            } else if name.ends_with(".rs") && path.to_string_lossy().contains("/src/") {
-                sources.push(path);
-            }
-        }
-    }
-    assert!(
-        sources.len() > 50,
-        "the sources are found: {}",
-        sources.len()
+    // Through the one reader of the tests: the production code of every
+    // crate, at any depth (finding TQ-5).
+    let crates = mimir_testkit::sources::program_crates();
+    let crates: Vec<&str> = crates.iter().map(String::as_str).collect();
+    let sources = mimir_testkit::sources::production_sources(
+        &crates,
+        mimir_testkit::sources::AtLeast {
+            files: 190,
+            bytes: 2_300_000,
+        },
     );
 
     let mut derived = 0;
-    for path in sources {
-        let text = std::fs::read_to_string(&path).unwrap();
+    for source in &sources {
+        let text = &source.code;
         // What holds secret bytes in this file: `Zeroizing`, the signing
         // key of ed25519, and the aliases of them made here.
         let mut words = vec!["SigningKey".to_owned()];
@@ -483,7 +475,7 @@ fn no_type_that_holds_secret_bytes_derives_debug_or_serialize() {
             assert!(
                 !holds_secret,
                 "{}:{}: a type that holds secret bytes derives Debug or Serialize:\n{body}",
-                path.display(),
+                source.name,
                 start + 1
             );
         }

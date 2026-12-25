@@ -8,6 +8,7 @@ members = [
     "crates/mimir-agents",
     "crates/mimir-hook",
     "crates/mimir-judge",
+    "crates/mimir-testkit",
 ]
 # The milestone 0 GPUI probe keeps its own lockfile and target directory.
 exclude = ["probe"]
@@ -28,6 +29,10 @@ mimir-core = { path = "crates/mimir-core", default-features = false }
 mimir-judge = { path = "crates/mimir-judge" }
 mimir-proto = { path = "crates/mimir-proto" }
 mimir-term = { path = "crates/mimir-term" }
+# What the tests of the crates share (the one skip, the list of programs,
+# the reader of the sources, the throwaway sshd): a development dependency
+# only, linked into no program.
+mimir-testkit = { path = "crates/mimir-testkit" }
 alacritty_terminal = "=0.26.0"
 # GPUI is pre-1.0 and pinned; updating it is a deliberate, separate change.
 gpui = "=0.3.0"

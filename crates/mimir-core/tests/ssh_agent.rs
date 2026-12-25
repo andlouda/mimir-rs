@@ -480,12 +480,7 @@ fn the_key_out_of_the_vault_is_the_key_of_its_entry() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ssh_add_lists_exactly_the_one_key() {
-    if std::process::Command::new("ssh-add")
-        .arg("-?")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipped: ssh-add is not installed");
+    if mimir_testkit::programs::need("ssh-add").is_none() {
         return;
     }
     // ssh-add is bound as the ssh of the login, as the core binds its

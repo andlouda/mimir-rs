@@ -3394,60 +3394,87 @@ mod tests {
     /// how it keeps to the gate of its server (`ServerGate`): a client
     /// cannot be made without one (`TmuxCommand::new`), and every end of a
     /// session outside a client takes `ServerGate::ending` first.
+    ///
+    /// The whole core is read, at any depth, and the places are told by
+    /// their lines and not by the names of their files (finding TQ-5: the
+    /// files directly in `src/` were read, and none below it). To see it
+    /// fail: write `let _ = ["kill-session"];` into a file in a
+    /// subdirectory, for example `ssh/chain.rs`.
     #[test]
     fn every_session_is_made_and_ended_where_the_gate_of_its_server_is_kept() {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        use mimir_testkit::sources::{production_sources, AtLeast};
+        let sources = production_sources(
+            &["mimir-core"],
+            AtLeast {
+                files: 90,
+                bytes: 1_000_000,
+            },
+        );
         let tmux_words = [
             "kill-session",
             "kill-server",
             "new-session",
             "attach-session",
         ];
-        let mut places = Vec::new();
-        let mut files: Vec<_> = std::fs::read_dir(&source)
-            .expect("the source")
-            .map(|entry| entry.expect("an entry").path())
-            .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+        let mut places: Vec<&str> = sources
+            .iter()
+            .flat_map(|source| source.lines())
+            .map(|(_, line)| line)
+            .filter(|line| tmux_words.iter().any(|word| line.contains(word)))
             .collect();
-        files.sort();
-        for file in files {
-            let text = std::fs::read_to_string(&file).expect("a source file");
-            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
-            let name = file
-                .file_name()
-                .expect("a name")
-                .to_string_lossy()
-                .into_owned();
-            for line in code.lines().map(str::trim) {
-                if !line.starts_with("//") && tmux_words.iter().any(|word| line.contains(word)) {
-                    places.push(format!("{name}: {line}"));
-                }
-            }
-        }
+        places.sort_unstable();
+        // Without the names of the files, so that the list holds when a
+        // file is split. What the names gave is kept another way (finding
+        // TH-8 of the review): the places stand in the modules that keep
+        // a gate or hand a script to a host that does, and nowhere else.
+        let modules: std::collections::BTreeSet<&str> = sources
+            .iter()
+            .filter(|source| {
+                source
+                    .lines()
+                    .any(|(_, line)| tmux_words.iter().any(|word| line.contains(word)))
+            })
+            .map(|source| {
+                let below = source
+                    .name
+                    .strip_prefix("mimir-core/src/")
+                    .expect("a file of the core");
+                below
+                    .split(['/', '.'])
+                    .next()
+                    .expect("the name of a module")
+            })
+            .collect();
+        assert_eq!(
+            modules.into_iter().collect::<Vec<_>>(),
+            ["host", "ssh", "tmux"]
+        );
         assert_eq!(
             places,
             [
-                r#"host.rs: let mut tmux = self.tmux(&["kill-session", "-t", &target]);"#,
-                r##"ssh.rs: r#"unset TMUX TMUX_PANE; exec tmux -L @SERVER@ -f /dev/null kill-session -t "=$1" 2>/dev/null"#;"##,
-                r#"tmux.rs: command.args(["attach-session", "-t"]);"#,
-                r#"tmux.rs: command.args(["new-session", "-s", self.session.as_str(), "-x"]);"#,
-                r#"tmux.rs: format!("kill-session -t '${session}'\n")"#,
+                r#"command.args(["attach-session", "-t"]);"#,
+                r#"command.args(["new-session", "-s", self.session.as_str(), "-x"]);"#,
+                r#"format!("kill-session -t '${session}'\n")"#,
+                r#"let mut tmux = self.tmux(&["kill-session", "-t", &target]);"#,
+                r##"r#"unset TMUX TMUX_PANE; exec tmux -L @SERVER@ -f /dev/null kill-session -t "=$1" 2>/dev/null"#;"##,
             ]
         );
 
-        // Both ends of a session outside a client wait for the gate.
-        let ends = [
-            ("host.rs", "self.tmux(&[\"kill-session\""),
-            ("ssh.rs", "END_SESSION, &[name]"),
-        ];
-        for (file, end) in ends {
-            let text = std::fs::read_to_string(source.join(file)).expect("a source file");
-            let at = text.find(end).expect("the end of a session");
-            let before = &text[..at];
+        // Both ends of a session outside a client wait for the gate, in
+        // whatever file each stands.
+        for end in ["self.tmux(&[\"kill-session\"", "END_SESSION, &[name]"] {
+            let holds: Vec<_> = sources
+                .iter()
+                .filter(|source| source.code.contains(end))
+                .collect();
+            assert_eq!(holds.len(), 1, "{end} stands in one file");
+            let code = &holds[0].code;
+            let before = &code[..code.find(end).expect("the end of a session")];
             let body = &before[before.rfind("fn end_session").expect("in end_session")..];
             assert!(
                 body.contains("self.gate.ending().await"),
-                "{file} ends a session past the gate"
+                "{} ends a session past the gate",
+                holds[0].name
             );
         }
     }

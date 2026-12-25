@@ -5,9 +5,8 @@
 //! files is read or written. Without `sshd` the tests say so and do nothing.
 
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use mimir_core::host::{Host, Session};
@@ -27,27 +26,26 @@ const SIZE: PtySize = PtySize {
     columns: 100,
     rows: 30,
 };
-const SSHD: &str = "/usr/sbin/sshd";
 
 /// Several servers, the last one the host and the others the hops before it
 /// in the order of the way, and the files of the client.
 struct Way {
     directory: tempfile::TempDir,
     user: String,
-    servers: Vec<(u16, Child)>,
+    /// Each on a port that is held for it as long as it lives
+    /// (`mimir_testkit::sshd`).
+    servers: Vec<(u16, mimir_testkit::sshd::Daemon)>,
 }
 
 impl Way {
     fn start(hops: usize) -> Option<Self> {
-        if !Path::new(SSHD).exists() || Command::new("ssh-keygen").arg("-?").output().is_err() {
-            eprintln!("skipped: sshd or ssh-keygen is not installed");
+        if !mimir_testkit::sshd::installed() {
             return None;
         }
         let directory = tempfile::tempdir().unwrap();
-        let named = Command::new("id").arg("-un").output().unwrap().stdout;
         let mut way = Self {
             directory,
-            user: String::from_utf8(named).unwrap().trim().to_owned(),
+            user: mimir_testkit::sshd::user(),
             servers: Vec::new(),
         };
         way.private("control");
@@ -78,39 +76,25 @@ impl Way {
             assert!(made.success());
         }
         self.private(&format!("home_{index}"));
-        let port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
         let d = self.directory.path().display();
+        // Without `Port` and `ListenAddress`: the helper holds a port for
+        // this server and writes both.
         let config = format!(
-            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_{index}\nPidFile none\n\
+            "HostKey {d}/host_{index}\nPidFile none\n\
              AuthorizedKeysFile {d}/user_{index}.pub\nPasswordAuthentication no\n\
              KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPrintMotd no\n\
              PrintLastLog no\nSetEnv HOME={d}/home_{index} PATH=/usr/local/bin:/usr/bin:/bin\n"
         );
-        let file = self.path(&format!("sshd_{index}"));
-        std::fs::write(&file, config).unwrap();
-        let log = std::fs::File::create(self.path(&format!("log_{index}"))).unwrap();
-        // A group of its own that ends after ten minutes by itself.
-        let sshd = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!(
-                "(sleep 600; kill -TERM 0) >/dev/null 2>&1 & exec {SSHD} -D -e -f \"$0\""
-            ))
-            .arg(file)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log)
-            .process_group(0)
-            .spawn()
-            .unwrap();
-        self.servers.push((port, sshd));
-        let answers = (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(50));
-            std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+        // Started when it has shown its own host key on its port, not
+        // when anything answers there: with several servers side by side
+        // "anything" was the next one.
+        let sshd = mimir_testkit::sshd::start(&mimir_testkit::sshd::Start {
+            config: &config,
+            config_file: &self.path(&format!("sshd_{index}")),
+            log: &self.path(&format!("log_{index}")),
+            host_key: &self.path(&format!("host_{index}.pub")),
         });
-        assert!(answers, "sshd does not answer");
+        self.servers.push((sshd.port(), sshd));
     }
 
     /// The client knows the key of every server; for the one at `changed`
@@ -202,11 +186,7 @@ impl Drop for Way {
                 .status();
         }
         for (_, sshd) in &mut self.servers {
-            let _ = Command::new("kill")
-                .args(["-TERM", "--", &format!("-{}", sshd.id())])
-                .stderr(Stdio::null())
-                .status();
-            let _ = sshd.wait();
+            sshd.end();
         }
     }
 }
