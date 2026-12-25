@@ -53,7 +53,8 @@ pub struct PastSummary {
     /// milliseconds since the Unix epoch, by the clock of the machine the
     /// agent ran on. It says when the session began only if what was read
     /// is the whole file; that is the caller's to know. `None` if no line
-    /// names a time that reads.
+    /// names a time, or if any line of what was read could hide an earlier
+    /// one: a line that cannot be read, or a turn without a time.
     pub earliest_ms: Option<u64>,
 }
 
@@ -123,28 +124,50 @@ pub fn summary(end: &[u8], project: &str) -> PastSummary {
     }
 }
 
-/// The one field of a line that names when it was written.
+/// The fields of a line that say when it was written and whether it is a
+/// turn. A field may hold anything: what is no text counts as not there.
 #[derive(Deserialize)]
 struct When {
     #[serde(default)]
     timestamp: Value,
+    #[serde(rename = "type", default)]
+    kind: Value,
 }
 
 /// See [`PastSummary::earliest_ms`]: the earliest of the times the lines
 /// name, not the time of the first line, so that lines in any order say
-/// the same. Lines that are no JSON object, lines longer than
-/// [`MAX_LINE_BYTES`] and lines without a time that reads are passed over.
+/// the same.
+///
+/// `None` as soon as one line could hide an earlier time (finding R5-L5 of
+/// the review of the earlier sessions): a line that is no JSON object, one
+/// longer than [`MAX_LINE_BYTES`], one whose time does not read, or a turn
+/// of the user or the agent that names none. Such a line may have been
+/// written before every time that was read, and "the session did not
+/// begin before" would be a guess. Lines of other kinds without a time
+/// (what Claude Code notes for itself: the mode, a summary) say nothing
+/// anybody typed or answered and are passed over.
 fn earliest_in(end: &[u8]) -> Option<u64> {
-    end.split(|byte| *byte == b'\n')
-        .filter_map(|line| {
-            let line = line.trim_ascii();
-            if line.len() > MAX_LINE_BYTES || line.first() != Some(&b'{') {
-                return None;
+    let mut earliest: Option<u64> = None;
+    for line in end.split(|byte| *byte == b'\n') {
+        let line = line.trim_ascii();
+        if line.is_empty() {
+            continue;
+        }
+        if line.len() > MAX_LINE_BYTES || line.first() != Some(&b'{') {
+            return None;
+        }
+        let named: When = serde_json::from_slice(line).ok()?;
+        let turn = matches!(named.kind.as_str(), Some("user" | "assistant"));
+        match &named.timestamp {
+            Value::Null if !turn => {}
+            Value::String(time) => {
+                let time = rfc3339_ms(time)?;
+                earliest = Some(earliest.map_or(time, |so_far| so_far.min(time)));
             }
-            let named: When = serde_json::from_slice(line).ok()?;
-            rfc3339_ms(named.timestamp.as_str()?)
-        })
-        .min()
+            _ => return None,
+        }
+    }
+    earliest
 }
 
 /// The directory alone, as [`summary`] finds it: for the moment a session

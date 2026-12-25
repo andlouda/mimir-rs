@@ -266,23 +266,58 @@ fn the_prompt_is_one_clean_line_of_limited_length() {
 }
 
 // Fails if `earliest_in` in `src/past.rs` takes the time of the first line
-// instead of the earliest (`.min()` replaced by `.next()`), or counts a
-// line that is no object or names no time that reads.
+// instead of the earliest (`so_far.min(time)` dropped), or lets a line
+// that Claude Code notes for itself without a time cost the answer.
 #[test]
 fn the_earliest_time_any_line_names_is_told_whatever_the_order() {
     let lines = concat!(
         "{\"type\":\"summary\",\"summary\":\"no time here\"}\n",
         "{\"type\":\"user\",\"timestamp\":\"2026-09-15T10:00:09Z\"}\n",
+        "\n",
         "{\"type\":\"assistant\",\"timestamp\":\"2026-09-15T10:00:00Z\"}\n",
-        "[\"2020-01-01T00:00:00Z\"]\n",
-        "{\"timestamp\":\"yesterday\"}\n",
-        "{\"timestamp\":7}\n",
-        "not json 2020-01-01T00:00:00Z\n",
     );
     assert_eq!(
         summary(lines.as_bytes(), PROJECT).earliest_ms,
         Some(1_789_466_400_000)
     );
-    assert_eq!(summary(b"{\"type\":\"user\"}\n", PROJECT).earliest_ms, None);
     assert_eq!(summary(b"", PROJECT).earliest_ms, None);
+    assert_eq!(
+        summary(b"{\"type\":\"mode\"}\n", PROJECT).earliest_ms,
+        None
+    );
+}
+
+// Fails if `earliest_in` in `src/past.rs` passes over a line that could
+// hide an earlier time (the early `return None` for a line that is too
+// long or no object, the `?` on a time that does not read, or the arm for
+// a turn without a time): "the session did not begin before" would be a
+// guess, and a session written in an isolated pane could pass for one
+// begun after it (finding R5-L5).
+#[test]
+fn no_earliest_time_is_told_where_a_line_could_hide_an_earlier_one() {
+    let timed = "{\"type\":\"user\",\"timestamp\":\"2026-09-15T10:00:09Z\"}\n";
+    let long = format!("{{\"type\":\"user\",\"pad\":\"{}\"}}\n", "x".repeat(MAX_LINE_BYTES));
+    let hiding = [
+        // No JSON object, in several forms.
+        "[\"2020-01-01T00:00:00Z\"]\n",
+        "not json 2020-01-01T00:00:00Z\n",
+        "{\"type\":\"user\",\"timestamp\":\"2026-09-1\n",
+        // A time that does not read.
+        "{\"timestamp\":\"yesterday\"}\n",
+        "{\"timestamp\":7}\n",
+        // A turn that names none.
+        "{\"type\":\"user\"}\n",
+        "{\"type\":\"assistant\",\"message\":{}}\n",
+        // Longer than a line may be: it is not read at all.
+        long.as_str(),
+    ];
+    for line in hiding {
+        for file in [format!("{line}{timed}"), format!("{timed}{line}")] {
+            let shown: String = file.chars().take(60).collect();
+            assert_eq!(summary(file.as_bytes(), PROJECT).earliest_ms, None, "{shown}");
+        }
+    }
+    // A last line that is still being written hides nothing less.
+    let open = format!("{timed}{{\"type\":\"user\"");
+    assert_eq!(summary(open.as_bytes(), PROJECT).earliest_ms, None);
 }
