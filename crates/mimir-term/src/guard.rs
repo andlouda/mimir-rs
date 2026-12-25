@@ -29,7 +29,8 @@ use alacritty_terminal::vte::ansi::{
 };
 
 use crate::limits::{
-    cut, cut_behind, MAX_LINK_ID, MAX_LINK_TARGET, MAX_MARKS, MAX_TITLE, MAX_TITLE_STACK,
+    cut, cut_behind, MAX_KEYBOARD_MODES, MAX_LINK_ID, MAX_LINK_TARGET, MAX_MARKS, MAX_TITLE,
+    MAX_TITLE_STACK,
 };
 
 /// What Mimir knows of the titles the library keeps; the library does not
@@ -40,6 +41,8 @@ pub(crate) struct Titles {
     depth: usize,
     /// The length of the title that is set, in bytes.
     length: usize,
+    /// How many modes of the keyboard are put aside.
+    keyboard_modes: usize,
 }
 
 impl Titles {
@@ -173,6 +176,23 @@ impl<L: EventListener> Handler for Guard<'_, L> {
         Handler::reset_state(&mut *self.term);
     }
 
+    /// At most [`MAX_KEYBOARD_MODES`] are put aside (finding TB-10 of the
+    /// review of this branch). Counted here whether the library keeps
+    /// them or not, and not forgotten on a reset: too few is the safe
+    /// side.
+    fn push_keyboard_mode(&mut self, mode: KeyboardModes) {
+        if self.titles.keyboard_modes >= MAX_KEYBOARD_MODES {
+            return;
+        }
+        self.titles.keyboard_modes += 1;
+        Handler::push_keyboard_mode(&mut *self.term, mode);
+    }
+
+    fn pop_keyboard_modes(&mut self, count: u16) {
+        self.titles.keyboard_modes = self.titles.keyboard_modes.saturating_sub(count.into());
+        Handler::pop_keyboard_modes(&mut *self.term, count);
+    }
+
     /// Every cell written from now on keeps the link. A target that is too
     /// long to be an address is cut to just beyond that length: it stays
     /// no address, and its cells stay apart from the text around them.
@@ -247,11 +267,12 @@ impl<L: EventListener> Handler for Guard<'_, L> {
         text_area_size_chars();
         set_mouse_cursor_icon(icon: CursorIcon);
         report_keyboard_mode();
-        push_keyboard_mode(mode: KeyboardModes);
-        pop_keyboard_modes(count: u16);
         set_keyboard_mode(mode: KeyboardModes, behavior: KeyboardModesApplyBehavior);
         set_modify_other_keys(mode: ModifyOtherKeys);
         report_modify_other_keys();
         set_scp(char_path: ScpCharPath, update_mode: ScpUpdateMode);
     }
 }
+
+#[cfg(test)]
+mod tests;

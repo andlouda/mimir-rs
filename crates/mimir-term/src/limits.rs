@@ -41,6 +41,12 @@ pub const MAX_TITLE: usize = 1024;
 /// keep 4096 of them, each a copy of its own.
 pub const MAX_TITLE_STACK: usize = 16;
 
+/// How many modes of the keyboard a program can put aside (`CSI > u`).
+/// The library is not asked to keep any today (the keyboard protocol of
+/// kitty is off); should that change, its own limit of 4096 ends in a
+/// crash (it takes a title off the wrong stack once the stack is full).
+pub const MAX_KEYBOARD_MODES: usize = 16;
+
 /// The longest target of a link (OSC 8) a cell keeps, in bytes: one more
 /// than an address may have, so that a longer target is still known to be
 /// no address, and at most three more to end on a whole character.
