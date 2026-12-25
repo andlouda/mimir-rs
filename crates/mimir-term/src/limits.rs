@@ -70,22 +70,12 @@ pub const LEAST_CONTRAST: f32 = 1.1;
 /// The longest answer to a query of the program, in bytes.
 pub const MAX_ANSWER: usize = 64;
 
-/// How much a terminal fed in slices ([`crate::Backlog`]) takes in one go:
-/// bytes of output plus characters written by repeats.
-pub const SLICE_WORK: usize = 256 * 1024;
-
-/// The size of the pieces such a terminal is fed in, in bytes: after each
-/// the work so far is looked at.
-pub const SLICE_PIECE: usize = 512;
-
-/// The most output that may wait for such a terminal before its owner
-/// holds the output back at its source, in bytes ([`crate::Backlog`]).
-/// What is on its way by then still arrives; nothing is ever fed in one go
-/// to catch up.
-pub const MAX_BACKLOG: usize = 1024 * 1024;
-
-/// How little has to wait before output that was held back flows again.
-pub const BACKLOG_RELEASE: usize = SLICE_WORK;
+/// How much an open synchronized update may hold back before Mimir ends
+/// it itself: the bytes the grid library keeps for it, plus what they cost
+/// the grid beyond that (the characters repeats write, a screen or a row
+/// for a sequence that works on one). The library would keep 2 MiB and
+/// carry all of it out in one go.
+pub const MAX_UPDATE_WORK: usize = 256 * 1024;
 
 /// Cuts `text` to at most `most` bytes, on a whole character.
 pub(crate) fn cut(text: &mut String, most: usize) {

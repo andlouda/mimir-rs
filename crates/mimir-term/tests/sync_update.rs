@@ -2,8 +2,8 @@
 //! Claude Code wrap a redraw in it so that the terminal never shows half a
 //! frame. The parser holds the bytes back until the update ends.
 
-use mimir_term::limits::SLICE_WORK;
-use mimir_term::{Backlog, Mark, Terminal, TerminalEvent, TerminalOptions};
+use mimir_term::limits::MAX_UPDATE_WORK;
+use mimir_term::{Mark, Terminal, TerminalEvent, TerminalOptions};
 
 #[test]
 fn a_synchronized_update_reaches_the_grid_as_a_whole() {
@@ -111,7 +111,7 @@ fn assert_same(copy: &Terminal, owner: &Terminal, when: &str) {
 ///
 /// The mark is no output any more, and the owner applies it the way the
 /// copy does. Here it falls behind every prefix of sequences of every
-/// kind, and the two grids must not differ at any time. The title is what
+/// kind, and the grids must not differ. The title is what
 /// each grid reports, so it is compared as well.
 ///
 /// Fails if a mark reaches the parser of one grid and not of the other, or
@@ -151,15 +151,18 @@ fn a_mark_in_the_middle_of_a_sequence_leaves_both_grids_alike() {
             owner_titles.extend(titles(owner.feed(rest)));
             owner_titles.extend(titles(owner.feed(b"\x1b[0m end\x07")));
 
-            // The copy: the same in slices, whatever waits in line.
+            // The copy: the same output in other pieces, the mark at the
+            // same place.
             let mut copy = Terminal::new(40, 6, 20);
-            let mut backlog = Backlog::default();
-            backlog.push(b"before\r\n\x1b[8m\x1b[?2026hheld back ");
-            backlog.push(prefix);
-            backlog.push_mark(Mark::UpdateEnds);
-            backlog.push(rest);
-            backlog.push(b"\x1b[0m end\x07");
-            backlog.finish(&mut copy);
+            let before = [&b"before\r\n\x1b[8m\x1b[?2026hheld back "[..], prefix].concat();
+            for piece in before.chunks(5) {
+                copy.feed(piece);
+            }
+            copy.mark(Mark::UpdateEnds);
+            let after = [rest, &b"\x1b[0m end\x07"[..]].concat();
+            for piece in after.chunks(3) {
+                copy.feed(piece);
+            }
             assert_same(&copy, &owner, &when);
 
             // And a copy that is fed directly, byte by byte.
@@ -250,7 +253,7 @@ fn an_update_that_holds_back_more_than_a_slice_is_ended() {
     term.feed(b"\x1b[?2026h");
     let line = "0123456789abcde\r\n".repeat(1024);
     let mut fed = 0;
-    while fed <= SLICE_WORK {
+    while fed <= MAX_UPDATE_WORK {
         assert!(term.sync_update_pending(), "after {fed} bytes");
         term.feed(line.as_bytes());
         fed += line.len();
@@ -282,14 +285,12 @@ fn every_grid_ends_an_overdue_update_at_the_same_place() {
             single.feed(&[*byte]);
         }
         let mut sliced = Terminal::new(80, 24, 100);
-        let mut backlog = Backlog::default();
         for part in output.chunks(7) {
-            backlog.push(part);
+            sliced.feed(part);
         }
-        backlog.finish(&mut sliced);
 
         assert_same(&single, &whole, &format!("{screens} screens, byte by byte"));
-        assert_same(&sliced, &whole, &format!("{screens} screens, in slices"));
+        assert_same(&sliced, &whole, &format!("{screens} screens, in pieces"));
     }
 }
 
@@ -383,13 +384,13 @@ fn grids_with_different_options_show_the_same_for_the_same_output() {
 #[test]
 fn the_place_an_overdue_update_ends_at_does_not_depend_on_the_pieces() {
     let mut outputs: Vec<(String, Vec<u8>)> = Vec::new();
-    for before in [SLICE_WORK - 9, SLICE_WORK - 8, SLICE_WORK - 7, SLICE_WORK - 1, SLICE_WORK] {
+    for before in [MAX_UPDATE_WORK - 9, MAX_UPDATE_WORK - 8, MAX_UPDATE_WORK - 7, MAX_UPDATE_WORK - 1, MAX_UPDATE_WORK] {
         let mut output = b"\x1b[?2026h".to_vec();
         output.extend(std::iter::repeat_n(b'a', before));
         output.extend_from_slice(b"\x1b[?2026hbehind");
         outputs.push((format!("{before} bytes, then begun again"), output));
     }
-    for before in [SLICE_WORK - 2, SLICE_WORK - 1, SLICE_WORK] {
+    for before in [MAX_UPDATE_WORK - 2, MAX_UPDATE_WORK - 1, MAX_UPDATE_WORK] {
         let mut output = b"\x1b[?2026h".to_vec();
         output.extend(std::iter::repeat_n(b'a', before));
         output.extend_from_slice("\u{20ac}\u{20ac}b\x1b[?2026hbehind".as_bytes());
@@ -406,7 +407,7 @@ fn the_place_an_overdue_update_ends_at_does_not_depend_on_the_pieces() {
         }
         // Byte by byte where it matters, around the place.
         let mut single = with_clipboard(false);
-        let (head, tail) = output.split_at(SLICE_WORK - 64);
+        let (head, tail) = output.split_at(MAX_UPDATE_WORK - 64);
         single.feed(head);
         for byte in tail {
             single.feed(&[*byte]);

@@ -2004,7 +2004,6 @@ impl State {
                     },
                 )
             }
-            Request::HoldOutput { pane, held } => (pane, Command::HoldOutput { held, reply }),
             Request::Resize {
                 pane,
                 columns,

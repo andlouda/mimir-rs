@@ -436,13 +436,13 @@ fn a_repeat_writes_one_screen_at_most() {
     assert_eq!(term.all_text(), "x".repeat(1 + 10 * 2));
     assert!(term.history_size() <= 2, "{} rows", term.history_size());
 
-    // A thousand of them are the work of a thousand screens, not of
-    // 65 million characters.
-    let mut term = Terminal::new(10, 2, 1000);
+    // A thousand of them are a thousand screens, not 65 million
+    // characters: the scrollback holds what a thousand screens push into
+    // it and no more.
+    let mut term = Terminal::new(10, 2, 5000);
     term.feed(b"x");
-    term.take_work();
     for _ in 0..1000 {
         term.feed(b"\x1b[65535b");
     }
-    assert_eq!(term.take_work(), 1000 * 10 * 2);
+    assert!(term.history_size() <= 2 * 1000, "{} rows", term.history_size());
 }

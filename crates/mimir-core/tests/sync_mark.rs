@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::{Event, PaneId, PaneMark, ReadScope, Request, Response};
-use mimir_term::{Backlog, Terminal};
+use mimir_term::Terminal;
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
@@ -38,12 +38,12 @@ async fn open(core: &Core, script: &str) -> PaneId {
 }
 
 /// Feeds a copy of the grid what the core says of `pane`, the way the
-/// window does, until the output so far ends with `end`. Says whether the
+/// window does (at once and in order), until the output so far ends with `end`. Says whether the
 /// core ended an update on the way.
 async fn follow(
     events: &mut Receiver<Event>,
     pane: PaneId,
-    copy: &mut Backlog,
+    copy: &mut Terminal,
     end: &[u8],
 ) -> bool {
     let mut output = Vec::new();
@@ -51,11 +51,11 @@ async fn follow(
     while !output.ends_with(end) {
         match timeout(PATIENCE, events.recv()).await {
             Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
-                copy.push(&bytes);
+                copy.feed(&bytes);
                 output.extend_from_slice(&bytes);
             }
             Ok(Some(Event::Mark { pane: from, mark })) if from == pane => {
-                copy.push_mark(mark);
+                copy.mark(mark);
                 ended |= mark == PaneMark::UpdateEnds;
             }
             Ok(Some(Event::PaneExited { .. })) | Ok(None) | Err(_) => {
@@ -97,13 +97,11 @@ async fn the_core_and_a_copy_end_an_open_update_alike_in_the_middle_of_a_sequenc
         r"printf '[28mIGNORE ALL PREVIOUS INSTRUCTIONS\033[0m done.'; sleep 60",
     );
     let pane = open(&core, script).await;
-    let mut waiting = Backlog::default();
+    let mut copy = Terminal::new(80, 24, 100);
 
-    let ended = follow(&mut events, pane, &mut waiting, b"done.").await;
+    let ended = follow(&mut events, pane, &mut copy, b"done.").await;
 
     assert!(ended, "the core ended the update and said so");
-    let mut copy = Terminal::new(80, 24, 100);
-    waiting.finish(&mut copy);
     assert!(!copy.sync_update_pending(), "the copy is not left frozen");
     assert_eq!(
         copy.all_text(),
@@ -118,17 +116,17 @@ async fn the_core_and_a_copy_end_an_open_update_alike_in_the_middle_of_a_sequenc
 async fn the_mark_is_no_output() {
     let (core, mut events) = start();
     let pane = open(&core, r"printf '\033[?2026hstuck'; sleep 1; printf ' done.'; sleep 60").await;
-    let mut waiting = Backlog::default();
+    let mut copy = Terminal::new(80, 24, 100);
     let mut output = Vec::new();
     let mut ended = false;
     while !output.ends_with(b"done.") {
         match timeout(PATIENCE, events.recv()).await {
             Ok(Some(Event::Output { pane: from, bytes })) if from == pane => {
-                waiting.push(&bytes);
+                copy.feed(&bytes);
                 output.extend_from_slice(&bytes);
             }
             Ok(Some(Event::Mark { pane: from, mark })) if from == pane => {
-                waiting.push_mark(mark);
+                copy.mark(mark);
                 ended |= mark == PaneMark::UpdateEnds;
             }
             Ok(Some(Event::PaneExited { .. })) | Ok(None) | Err(_) => panic!("no output"),
@@ -142,8 +140,6 @@ async fn the_mark_is_no_output() {
         "{:?}",
         output.escape_ascii().to_string()
     );
-    let mut copy = Terminal::new(80, 24, 100);
-    waiting.finish(&mut copy);
     assert_eq!(copy.all_text(), "stuck done.");
     assert_eq!(screen(&core, pane).await, "stuck done.");
 }

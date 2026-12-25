@@ -11,7 +11,7 @@ use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Processor};
 
 use crate::guard::{Guard, Titles};
-use crate::limits::SLICE_WORK;
+use crate::limits::MAX_UPDATE_WORK;
 use crate::mouse::{MouseModes, MouseReporting};
 use crate::palette::{default_color, Rgb, COLOR_COUNT};
 use crate::requests::{is_known_answer, Requests};
@@ -207,10 +207,8 @@ pub struct Terminal {
     sieve: Sieve,
     /// What is known of the titles the library keeps.
     titles: Titles,
-    /// What the output cost beyond its bytes since the last question
-    /// ([`Terminal::take_work`]), in cells.
-    work: usize,
-    /// The same for what an open synchronized update holds back.
+    /// What an open synchronized update holds back costs the grid beyond
+    /// its bytes, in cells.
     sync_work: usize,
     /// Width and height of a cell in pixels.
     cell_size: (u16, u16),
@@ -278,7 +276,6 @@ impl Terminal {
             partial: Vec::new(),
             sieve: Sieve::default(),
             titles: Titles::default(),
-            work: 0,
             sync_work: 0,
             cell_size: (0, 0),
             scrollback: options.scrollback,
@@ -449,14 +446,14 @@ impl Terminal {
             .saturating_add(self.sync_work)
     }
 
-    /// Ends a synchronized update that holds back more than a slice of
-    /// work. The library would let it hold 2 MiB and then carry all of it
+    /// Ends a synchronized update that holds back more than
+    /// [`MAX_UPDATE_WORK`]. The library would let it hold 2 MiB and then carry all of it
     /// out in one go, past every slice (finding TB-5 of the review of this
     /// branch: about 300 000 screens in one call). Where that is depends
     /// on the output alone, to the byte (`parse` sees to that), so every
     /// grid that is fed the same output ends the update at the same place.
     fn end_overdue_update(&mut self) {
-        if self.sync_update_pending() && self.held_back() > SLICE_WORK {
+        if self.sync_update_pending() && self.held_back() > MAX_UPDATE_WORK {
             self.stop_sync();
         }
     }
@@ -494,14 +491,6 @@ impl Terminal {
         self.sieve = sieve;
     }
 
-    /// What the output cost beyond its bytes since this was asked last,
-    /// in cells: the characters repeats (`CSI n b`) wrote, and a screen or
-    /// a row for every sequence that works on one. The part of the work of
-    /// feeding that the bytes do not show.
-    pub fn take_work(&mut self) -> usize {
-        std::mem::take(&mut self.work)
-    }
-
     /// Takes a part of the output from the sieve.
     fn take_part(&mut self, part: Part<'_>) {
         let (sign, last) = match part {
@@ -509,7 +498,6 @@ impl Terminal {
             // It stands right behind the sequence that costs it, so
             // whether that sequence is held back is known here.
             Part::Cost(cells) => {
-                self.work = self.work.saturating_add(cells);
                 if self.sync_update_pending() {
                     self.sync_work = self.sync_work.saturating_add(cells);
                     self.end_overdue_update();
@@ -587,9 +575,9 @@ impl Terminal {
             let mut length = rest.len().min(PARSE_PIECE);
             if self.sync_update_pending() {
                 // No more than brings what the update holds back just
-                // over a slice, and on to the end of a character: so the
+                // over its limit, and on to the end of a character: so the
                 // update is ended at a place the output alone decides.
-                let room = SLICE_WORK.saturating_sub(self.held_back());
+                let room = MAX_UPDATE_WORK.saturating_sub(self.held_back());
                 length = length.min(room + 1);
                 while length < rest.len() && (0x80..=0xBF).contains(&rest[length]) {
                     length += 1;

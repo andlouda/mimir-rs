@@ -64,14 +64,13 @@ use rust_i18n::t;
 
 use mimir_term::{
     as_one_line, encode_key, encode_mouse, link_at, reference_at, search, search_rows,
-    without_box_frame, Backlog, GridPoint, KeyModifiers, Link, MouseAction,
+    without_box_frame, GridPoint, KeyModifiers, Link, Mark, MouseAction,
     MouseButton as ReportedButton, MouseReporting, Reference, Run, SearchMatch, Selection,
     Terminal, MAX_COLUMNS, MAX_SCREEN_LINES,
 };
 
 mod copying;
 mod link_stood;
-mod slices;
 
 pub use link_stood::LINK_REST;
 
@@ -105,19 +104,11 @@ actions!(
 pub enum TerminalViewEvent {
     /// Typed input for the program.
     Input(Vec<u8>),
-    /// Output waits that is not in the grid of the pane yet, or no longer:
-    /// the picture is behind what the program wrote. The owner says so
-    /// where the user looks.
-    OutputWaits(bool),
     /// A copy left something out: what `blanked` cells hold, because the
     /// screen does not show it, or the frame of a box. The owner tells
     /// the user, who can have it all the same ("Copy raw" in the menu of
     /// the pane).
     CopyLeftOut { blanked: usize, frame: bool },
-    /// More output waits than the grid takes in time: the owner asks the
-    /// core to hold the output of this pane back (`true`), or to let it
-    /// flow again (`false`).
-    HoldOutput(bool),
     /// Text the user wants to paste; the owner applies the paste rules.
     /// `confirmed` is the user's yes to a question from `ask_to_paste`.
     Paste { text: String, confirmed: bool },
@@ -503,12 +494,6 @@ struct Drag {
 /// One terminal pane.
 pub struct TerminalView {
     terminal: Terminal,
-    /// Output that is not in the grid yet: it is fed in slices.
-    backlog: Backlog,
-    /// The rest of that output is being fed, slice by slice.
-    feeding: bool,
-    /// What the owner was told about it.
-    told: slices::Told,
     selection: Option<Selection>,
     focus_handle: FocusHandle,
     geometry: Option<Geometry>,
@@ -584,9 +569,6 @@ impl TerminalView {
     pub fn new(terminal: Terminal, cx: &mut Context<Self>) -> Self {
         Self {
             terminal,
-            backlog: Backlog::default(),
-            feeding: false,
-            told: slices::Told::default(),
             selection: None,
             focus_handle: cx.focus_handle(),
             geometry: None,
@@ -623,8 +605,7 @@ impl TerminalView {
 
     /// Keeps what the pane holds now from clients: its isolation was
     /// lifted ([`Terminal::close_to_clients`]).
-    pub fn close_to_clients(&mut self, cx: &mut Context<Self>) {
-        self.feed_what_waits(cx);
+    pub fn close_to_clients(&mut self) {
         self.terminal.close_to_clients();
     }
 
@@ -979,9 +960,15 @@ impl TerminalView {
     /// Feeds program output into the grid. This grid is a copy for painting
     /// and selecting; what the program asks of the terminal is answered by
     /// the owner of the program.
-    /// In slices, so that no output stops the window (`slices.rs`).
+    ///
+    /// All of it at once, in the order it comes: the grid of the window
+    /// is never behind what the window was told, so it shows what the
+    /// grid of the core showed after the same output (docs/SPEC.md,
+    /// "Derselbe Stand").
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        self.feed_in_slices(bytes, cx);
+        self.terminal.feed(bytes);
+        // Output may have changed the link under the resting pointer.
+        self.note_pointed_link(cx);
         if let Some(search) = &mut self.search {
             // Searching all of the scrollback for every piece of output
             // would be work without end during a flood.
@@ -1201,7 +1188,17 @@ impl TerminalView {
     /// Gives the grid a new size. The owner calls this at the point in the
     /// output from which the program writes for that size.
     pub fn resize_grid(&mut self, columns: u16, rows: u16, cx: &mut Context<Self>) {
-        self.size_in_its_turn(columns, rows, cx);
+        self.terminal.resize(columns.into(), rows.into());
+        self.selection = None;
+        cx.notify();
+    }
+
+    /// Takes what the core says about the output at this place of it
+    /// (`Event::Mark`): the same mark, applied the same way, at the same
+    /// place among the output as in the grid of the core.
+    pub fn mark(&mut self, mark: Mark, cx: &mut Context<Self>) {
+        self.terminal.mark(mark);
+        self.note_pointed_link(cx);
         cx.notify();
     }
 
