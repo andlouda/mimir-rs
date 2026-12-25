@@ -17,6 +17,10 @@ umask 022
 unset CDPATH
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# The one list of the programs the tests need, and its rule
+# (`found_test_program`): a shell test asks as every other test does.
+# shellcheck source=ci/test-programs.sh
+. "$HERE/test-programs.sh"
 REAL_HOME="${HOME:-}"
 REAL_PROGRAM="${MIMIR_TEST_PROGRAM:-}"
 case "$REAL_PROGRAM" in
@@ -103,7 +107,8 @@ world() {
   mkdir -p "$H" "$WORK/run" "$REPO/ci"
   places
   cp "$HERE/clean-env.sh" "$HERE/install-local.sh" "$HERE/tree-hash.sh" "$HERE/check.sh" \
-    "$HERE/tidy-target.sh" "$HERE/build-release.sh" "$REPO/ci/"
+    "$HERE/tidy-target.sh" "$HERE/build-release.sh" \
+    "$HERE/test-programs.sh" "$HERE/test-programs.txt" "$REPO/ci/"
   cp -r "$HERE/install" "$REPO/ci/"
   echo 'target/' >"$REPO/.gitignore"
   g init -q

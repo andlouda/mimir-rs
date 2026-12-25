@@ -12,6 +12,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import socket
 import struct
 import subprocess
@@ -233,6 +234,10 @@ class Run:
         self.failed = 0
         # Over SSH: the home of the test host, where uploads land.
         self.host_home = arguments.host_home
+        # Where the stand-in for xdg-open of this run writes what it was
+        # asked to open (e2e/run.sh, e2e/ssh-accept.sh).
+        self.opened = arguments.opened
+        self.skipped = 0
         self.pane = self.mimir.first_pane()
 
     def check(self, name, action):
@@ -253,7 +258,10 @@ class Run:
         return verdict == "PASS"
 
     def skip(self, name, reason):
-        """A step this run cannot take, said with its reason; never a pass."""
+        """A step this run cannot take, said with its reason; never a pass.
+        Counted: where every test must run (--require-all, which the
+        scripts give when MIMIR_REQUIRE_ALL=1) a skip fails the run."""
+        self.skipped += 1
         print(f"SKIP  {self.kind:<7}  {name:<46}  {reason}", flush=True)
 
     # Where things are on the screen.
@@ -429,7 +437,17 @@ class Run:
             "the pasted text on the screen",
             lambda: f"touch {marks}/39" in self.mimir.screen(self.pane).replace("\n", ""),
         )
-        time.sleep(1.5)
+        # Proof by order, not by waiting: the shell takes its input in the
+        # order it arrives. A `:` (a command that does nothing) typed behind
+        # the paste is shown only once the shell has taken everything
+        # before it; had a pasted line break been an Enter, its command had
+        # run by then and its mark were there (finding TQ-4: a fixed sleep
+        # of 1.5 s said nothing on a loaded machine).
+        self.mimir.type(self.pane, ":")
+        self.mimir.wait_for(
+            "the sign typed behind the paste",
+            lambda: self.mimir.screen(self.pane).rstrip().endswith(":"),
+        )
         if os.listdir(marks):
             raise Failure(f"{len(os.listdir(marks))} of the pasted lines ran before Enter")
         self.desktop.keys("key", "Return")
@@ -437,6 +455,70 @@ class Run:
         if sorted(os.listdir(marks)) != [f"{index:02d}" for index in range(40)]:
             raise Failure(f"unexpected marks: {sorted(os.listdir(marks))}")
         return "nothing ran before Enter, all 40 lines after it"
+
+    def test_6(self):
+        """`!243` on the screen of a pane whose directory is a GitLab
+        project, Ctrl and a click: the page of that merge request is handed
+        to the program that opens addresses, and nothing else is.
+
+        The program that opens addresses is a stand-in for xdg-open that the
+        run put first into the PATH of Mimir: it opens nothing and writes
+        down what it was given. The project is a directory the shell of the
+        pane makes itself, with a remote that is contacted by nobody.
+        """
+        remote = "https://gitlab.example.org/group/project.git"
+        expected = "https://gitlab.example.org/group/project/-/merge_requests/243"
+        project = os.path.join(self.host_home or self.work, "project-6")
+        shutil.rmtree(project, ignore_errors=True)
+        if os.path.exists(self.opened):
+            os.remove(self.opened)
+        self.mimir.type(self.pane, "clear\r")
+        self.mimir.wait_for("an empty screen", lambda: self.mimir.screen(self.pane) == "$")
+        self.mimir.type(
+            self.pane,
+            f"git init -q {project} && cd {project} && git remote add origin {remote} && clear\r",
+        )
+        self.mimir.wait_for(
+            "the project with its remote",
+            lambda: os.path.isdir(os.path.join(project, ".git"))
+            and self.mimir.screen(self.pane) == "$",
+        )
+        # In single quotes: bash would take `!243` for a line of its history.
+        said = "see !243 here"
+        self.mimir.type(self.pane, f"echo '{said}'\r")
+        self.mimir.wait_for(
+            "the reference on the screen",
+            lambda: self.mimir.screen(self.pane) == f"$ echo '{said}'\n{said}\n$",
+        )
+        # The `!` of the line the shell printed is in column 4 of row 1.
+        where = self.cell(1, 5)
+
+        def opened():
+            if not os.path.exists(self.opened):
+                return []
+            with open(self.opened, encoding="utf-8") as file:
+                return file.read().split("\n")[:-1]
+
+        def clicked_and_opened():
+            # Mimir asks for the remote of the pane when Ctrl goes down, and
+            # the reference is a link once the answer is there: so the click
+            # is repeated until something was opened, never timed.
+            self.desktop.pointer(
+                "move", where, "wait", 300, "press", 1, "release", 1, "--hold", "ctrl"
+            )
+            return opened()
+
+        self.mimir.wait_for("an address handed to the opener", clicked_and_opened, 60)
+        # The stand-in writes the number of its words and then each: every
+        # call got exactly the one address, whatever number of clicks it took.
+        calls = opened()
+        if len(calls) % 2 or any(
+            calls[index : index + 2] != ["1", expected] for index in range(0, len(calls), 2)
+        ):
+            raise Failure(f"the opener was given {calls!r}, expected only {expected}")
+        self.mimir.type(self.pane, "cd && clear\r")
+        self.mimir.wait_for("an empty screen", lambda: self.mimir.screen(self.pane) == "$")
+        return f"{expected} was handed to the opener, and nothing else"
 
     def test_4_upload(self):
         """A picture in the clipboard, pasted into a pane on a host: it lands
@@ -463,8 +545,15 @@ class Run:
             "the path in the prompt",
             lambda: name in self.mimir.screen(self.pane).replace("\n", ""),
         )
-        # Typed without Enter: nothing ran, one prompt only.
-        time.sleep(1.0)
+        # Typed without Enter: nothing ran, one prompt only. Proof by
+        # order (finding TQ-4): a sign typed behind the path is shown only
+        # after the shell has taken the path; had an Enter come with it,
+        # the sign stood behind a second prompt.
+        self.mimir.type(self.pane, "+")
+        self.mimir.wait_for(
+            "the sign typed behind the path",
+            lambda: self.mimir.screen(self.pane).rstrip().endswith("+"),
+        )
         screen = self.mimir.screen(self.pane)
         if not screen.startswith("$ ") or "\n$" in screen:
             raise Failure("the path was sent, not only typed into the prompt")
@@ -515,6 +604,14 @@ def main():
         help="the pane is on the private test host with this home (e2e/ssh-accept.sh): "
         "adds test 4 and says as SKIP what cannot be checked",
     )
+    parser.add_argument(
+        "--opened", required=True,
+        help="the file the stand-in for xdg-open of this run writes its words to (test 6)",
+    )
+    parser.add_argument(
+        "--require-all", action="store_true",
+        help="a SKIP fails the run (the scripts give this when MIMIR_REQUIRE_ALL=1)",
+    )
     parser.add_argument("--window-x", type=int, default=0)
     parser.add_argument("--window-y", type=int, default=0)
     arguments = parser.parse_args()
@@ -537,10 +634,18 @@ def main():
                 run.check(f"{label}test 4: picture onto the host", run.test_4_upload)
                 run.skip(f"{label}test 4: the agent attaches it", SKIP_TEST_4_AGENT)
             run.check(f"{label}test 5: 40 pasted lines", run.test_5)
+            run.check(f"{label}test 6: !243 opens the merge request", run.test_6)
             if label.startswith("tmux"):
                 run.check(f"{label}a mark for after the restart", run.leave_a_mark)
     finally:
         run.desktop.close()
+    if run.skipped and arguments.require_all:
+        print(
+            f"FAIL  {arguments.kind:<7}  {label}every test must run  "
+            f"{run.skipped} skipped (MIMIR_REQUIRE_ALL=1)",
+            flush=True,
+        )
+        return 1
     return 1 if run.failed else 0
 
 

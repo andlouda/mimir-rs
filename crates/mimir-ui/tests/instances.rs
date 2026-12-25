@@ -237,8 +237,9 @@ async fn two_instances_run_side_by_side_and_neither_touches_the_others_files_or_
         },
     )
     .await;
-    let tmux = std::process::Command::new("tmux").arg("-V").output();
-    if tmux.is_ok() {
+    // Without tmux the half about its server is not checked: said as a
+    // skip, not passed in silence (finding TQ-2).
+    if mimir_testkit::programs::need("tmux").is_some() {
         assert!(matches!(pane, Response::PaneOpened { .. }), "{pane:?}");
         // The pane is told before its server runs.
         let started = std::time::Instant::now();

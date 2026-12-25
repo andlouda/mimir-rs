@@ -42,14 +42,7 @@ struct Server {
 impl Server {
     /// Returns `None` (and says so) when tmux is not installed.
     fn start() -> Option<Self> {
-        match Command::new("tmux").arg("-V").output() {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                eprintln!("skipped: tmux is not installed");
-                return None;
-            }
-            Err(error) => panic!("cannot run tmux: {error}"),
-        }
+        mimir_testkit::programs::need("tmux")?;
         let socket = format!(
             "mimir-probe-{}-{}",
             std::process::id(),
@@ -745,8 +738,8 @@ fn alternate_screen_programs_render_like_in_tmux() {
     assert_eq!(screen[used], format!("$ less {}", file.display()));
     assert_eq!(screen[used + 1], "$");
 
-    if Command::new("vim").arg("--version").output().is_err() {
-        eprintln!("vim is not installed; only less was checked");
+    // Said as a skip: without vim only less was checked.
+    if mimir_testkit::programs::need("vim").is_none() {
         return;
     }
     let mark = client.raw.len();
@@ -1225,7 +1218,9 @@ fn claude_code_first_run_screens_render_like_in_tmux() {
         return;
     };
     if Command::new("claude").arg("--version").output().is_err() {
-        eprintln!("skipped: claude is not installed");
+        // No program of `ci/test-programs.txt`: this test is run by hand
+        // and no package brings Claude Code.
+        mimir_testkit::skip("claude is not installed");
         return;
     }
     let quiet = Duration::from_millis(1200);

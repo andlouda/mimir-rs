@@ -14,7 +14,6 @@
 //! whether anything at all went to the host.
 
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -26,7 +25,6 @@ use mimir_proto::{AgentKind, AgentState, Event, PaneAgent, PaneId, PaneLoad, Req
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(30);
-const SSHD: &str = "/usr/sbin/sshd";
 
 /// What stands in the place of `ssh`: a line for each call in a file
 /// beside itself, and then the system's `ssh` with the same words.
@@ -55,18 +53,17 @@ struct Server {
     directory: tempfile::TempDir,
     port: u16,
     user: String,
-    /// The server, which is also the first of a process group of its own.
-    sshd: std::process::Child,
+    /// The server, on a port that is held for it as long as it lives
+    /// (`mimir_testkit::sshd`).
+    sshd: mimir_testkit::sshd::Daemon,
 }
 
 impl Server {
     fn start() -> Option<Self> {
-        if !Path::new(SSHD).exists() || Command::new("ssh-keygen").arg("-?").output().is_err() {
-            eprintln!("skipped: sshd or ssh-keygen is not installed");
+        if !mimir_testkit::sshd::installed() {
             return None;
         }
-        if Command::new("tmux").arg("-V").output().is_err() {
-            eprintln!("skipped: tmux is not installed");
+        if mimir_testkit::programs::need("tmux").is_none() {
             return None;
         }
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -75,12 +72,7 @@ impl Server {
         std::fs::write(at("ssh"), COUNTING_SSH).unwrap();
         std::fs::set_permissions(at("ssh"), std::fs::Permissions::from_mode(0o700)).unwrap();
         for (key, comment) in [("host_key", "test-host"), ("user_key", "test-user")] {
-            let made = Command::new("ssh-keygen")
-                .args(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f"])
-                .arg(at(key))
-                .status()
-                .expect("ssh-keygen runs");
-            assert!(made.success());
+            mimir_testkit::sshd::make_key(&at(key), comment);
         }
         std::fs::copy(at("user_key.pub"), at("authorized_keys")).unwrap();
         std::fs::create_dir(at("home")).unwrap();
@@ -91,55 +83,32 @@ impl Server {
         for private in ["home", "control", "tmux"] {
             std::fs::set_permissions(at(private), std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
         let d = directory.path().display();
+        // Without `Port` and `ListenAddress`: the helper holds a port for
+        // this server and writes both.
         let config = format!(
-            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+            "HostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
              AuthorizedKeysFile {d}/authorized_keys\nPasswordAuthentication no\n\
              KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPrintMotd no\n\
              PrintLastLog no\nSetEnv HOME={d}/home TMUX_TMPDIR={d}/tmux \
              PATH=/usr/local/bin:/usr/bin:/bin\n"
         );
-        std::fs::write(at("sshd_config"), config).unwrap();
-        let log = std::fs::File::create(at("sshd.log")).unwrap();
-        // A group of its own, with something in it that ends the group
-        // after ten minutes in case the test run is cut off.
-        let sshd = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!(
-                "(sleep 600; kill -TERM 0) >/dev/null 2>&1 & exec {SSHD} -D -e -f \"$0\""
-            ))
-            .arg(at("sshd_config"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log)
-            .process_group(0)
-            .spawn()
-            .expect("sshd starts");
-        let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
-            .unwrap()
-            .trim()
-            .to_owned();
+        // Started when it has shown this host key on its port, not when
+        // anything answers there.
+        let sshd = mimir_testkit::sshd::start(&mimir_testkit::sshd::Start {
+            config: &config,
+            config_file: &at("sshd_config"),
+            log: &at("sshd.log"),
+            host_key: &at("host_key.pub"),
+        });
         let server = Self {
+            port: sshd.port(),
             directory,
-            port,
-            user,
+            user: mimir_testkit::sshd::user(),
             sshd,
         };
-        for _ in 0..100 {
-            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                server.know_host_key();
-                return Some(server);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!(
-            "sshd does not answer: {}",
-            std::fs::read_to_string(server.path("sshd.log")).unwrap_or_default()
-        );
+        server.know_host_key();
+        Some(server)
     }
 
     /// Lets the client know the host key of this server.
@@ -214,11 +183,7 @@ impl Drop for Server {
             .env_remove("TMUX")
             .stderr(Stdio::null())
             .status();
-        let _ = Command::new("kill")
-            .args(["-TERM", "--", &format!("-{}", self.sshd.id())])
-            .stderr(Stdio::null())
-            .status();
-        let _ = self.sshd.wait();
+        self.sshd.end();
     }
 }
 

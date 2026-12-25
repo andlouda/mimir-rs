@@ -453,7 +453,7 @@ fn a_right_to_write_in_an_access_list_is_refused() {
     match set {
         Ok(()) => {}
         Err(Errno::OPNOTSUPP) => {
-            eprintln!("skipped: the temporary directory has no access lists");
+            mimir_testkit::skip("the temporary directory has no access lists");
             return;
         }
         Err(errno) => panic!("the access list was not set: {errno}"),

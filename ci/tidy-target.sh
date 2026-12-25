@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Keeps the debug build directory from growing without end. Cargo never
 # removes anything by itself: every way a build was ever asked for leaves
 # its own copies of the test programs behind, and in two days that came to

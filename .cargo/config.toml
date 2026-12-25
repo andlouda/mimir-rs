@@ -5,6 +5,17 @@
 # froze it once (docs/PROGRESS.md). Build scripts and the compiler are not
 # affected.
 #
+# The limit counts address space that is reserved, not memory that is
+# used, and glibc reserves 64 MB for each of its malloc arenas, up to eight
+# arenas for every core. On the four cores of the development machine that
+# stays far below the limit; on a laptop with 16 threads cargo runs 16
+# tests at once and glibc may make 128 arenas, and tests fail at random
+# with "failed to spawn thread" although nothing is wrong (finding P3 of
+# the portability audit). `MALLOC_ARENA_MAX=4` gives every machine the
+# number of arenas the development machine has: the reserved space no
+# longer grows with the cores, and the limit itself stays where it is.
+# The variable is read by glibc only and changes no result of a test.
+#
 # They also never learn the user's SSH agent: a test once started an `ssh`
 # that inherited `SSH_AUTH_SOCK` and talked to the user's real agent. With
 # the variables gone, nothing a test starts can reach it, whatever the test
@@ -24,4 +35,4 @@
 # keyring nor the notices; the installed program and `target/preview` are
 # not started through cargo.
 [target.'cfg(unix)']
-runner = ["sh", "-c", "ulimit -v 4194304 && unset SSH_AUTH_SOCK SSH_AGENT_PID && DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/mimir-tests-have-no-session-bus && export DBUS_SESSION_BUS_ADDRESS && exec \"$0\" \"$@\""]
+runner = ["sh", "-c", "ulimit -v 4194304 && MALLOC_ARENA_MAX=4 && export MALLOC_ARENA_MAX && unset SSH_AUTH_SOCK SSH_AGENT_PID && DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/mimir-tests-have-no-session-bus && export DBUS_SESSION_BUS_ADDRESS && exec \"$0\" \"$@\""]

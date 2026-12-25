@@ -51,14 +51,7 @@ struct Server {
 impl Server {
     /// Returns `None` (and says so) when tmux is not installed.
     fn start() -> Option<Self> {
-        match std::process::Command::new("tmux").arg("-V").output() {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                eprintln!("skipped: tmux is not installed");
-                return None;
-            }
-            Err(error) => panic!("cannot run tmux: {error}"),
-        }
+        mimir_testkit::programs::need("tmux")?;
         let directory = tempfile::tempdir().expect("a temporary directory");
         Some(Self { directory })
     }

@@ -22,7 +22,6 @@
 //! types, such as what a frame has drawn or a clipboard manager has taken.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 
 /// What is drawn and holds nothing of the vault, and why that is so.
 const HOLDS_NOTHING: [(&str, &str); 14] = [
@@ -101,34 +100,39 @@ const HANDS_ON: [(&str, &str); 5] = [
     ),
 ];
 
-fn source() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+/// Every Rust file of the window by its path below `src`: its production
+/// code, without comments and without what only a test build has. Read
+/// through the one reader of the tests, at any depth (finding TQ-5).
+fn files() -> BTreeMap<String, String> {
+    let sources = mimir_testkit::sources::production_sources(
+        &["mimir-ui"],
+        mimir_testkit::sources::AtLeast {
+            files: 70,
+            bytes: 1_000_000,
+        },
+    );
+    sources
+        .into_iter()
+        .map(|source| {
+            let name = source
+                .name
+                .strip_prefix("mimir-ui/src/")
+                .expect("a file of the window")
+                .to_owned();
+            (name, source.code)
+        })
+        .collect()
 }
 
-/// Every Rust file of the window by its path below `src`, without the lines
-/// that are comments.
-fn files() -> BTreeMap<String, String> {
-    let root = source();
-    let mut found = BTreeMap::new();
-    let mut left = vec![root.clone()];
-    while let Some(directory) = left.pop() {
-        for entry in std::fs::read_dir(&directory).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                left.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                let name = path.strip_prefix(&root).unwrap();
-                let code: Vec<String> = std::fs::read_to_string(&path)
-                    .unwrap()
-                    .lines()
-                    .filter(|line| !line.trim_start().starts_with("//"))
-                    .map(str::to_owned)
-                    .collect();
-                found.insert(name.to_str().unwrap().to_owned(), code.join("\n"));
-            }
-        }
-    }
-    assert!(found.len() > 30, "the source is found: {}", found.len());
+/// The one file whose code holds all of these texts.
+fn the_file_with<'a>(files: &'a BTreeMap<String, String>, texts: &[&str]) -> &'a str {
+    let mut with = files
+        .values()
+        .filter(|code| texts.iter().all(|text| code.contains(text)));
+    let found = with
+        .next()
+        .unwrap_or_else(|| panic!("no file holds {texts:?}"));
+    assert!(with.next().is_none(), "more than one file holds {texts:?}");
     found
 }
 
@@ -212,7 +216,9 @@ fn what_carries_content_of_the_vault_is_named_only_by_holders_and_those_that_han
 fn every_holder_stands_in_the_one_list_and_one_place_takes_the_lock() {
     let files = files();
     let list = {
-        let code = &files["workspace/record.rs"];
+        // In whatever file the list stands (finding TQ-5: it was looked
+        // for in one file by name).
+        let code = the_file_with(&files, &["fn vault_holders("]);
         let from = code.find("fn vault_holders(").expect("the list");
         let rest = &code[from..];
         // The end of a method: its brace stands at the depth of the impl.
@@ -236,15 +242,18 @@ fn every_holder_stands_in_the_one_list_and_one_place_takes_the_lock() {
     // Where it is defined, where the event is taken, and where the window
     // hears that the core failed.
     assert_eq!(count("forget_what_the_vault_gave("), 3);
-    let failed = files["workspace.rs"]
-        .split("Event::CoreFailed {} =>")
-        .nth(1)
-        .expect("the failure is taken in the workspace");
+    let failed = the_file_with(
+        &files,
+        &["Event::CoreFailed {} =>", "forget_what_the_vault_gave("],
+    )
+    .split("Event::CoreFailed {} =>")
+    .nth(1)
+    .expect("the failure is taken in the workspace");
     let next = failed
         .find("forget_what_the_vault_gave(")
         .expect("a window without a core lets go as at a lock");
     assert!(next < 1_000, "right where the failure is taken");
-    let taken = files["workspace.rs"]
+    let taken = the_file_with(&files, &["Event::VaultLocked"])
         .split("Event::VaultLocked")
         .nth(1)
         .expect("the event is taken in the workspace");

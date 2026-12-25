@@ -37,11 +37,13 @@ fn a_copy_begins_in_the_usual_way_of_the_checking_hook() {
     let (copies, damaged) = copies_from(directory.path()).unwrap();
     assert_eq!(damaged, 0);
     assert_eq!(copies.len(), 1);
-    let copy = &copies[0];
+    let (copy, left_behind) = &copies[0];
     assert_eq!(copy.hooks_mode, HookMode::AskAtDangers);
     // With everything else of the hooks that belongs to the other instance.
     assert!(!copy.hooks && !copy.hooks_check);
     assert_eq!(copy.bar_set, None);
+    // And the page that copies says what was left behind.
+    assert!(left_behind.hooks && left_behind.sets);
     // The way and what the host is for travel.
     assert_eq!(copy.host, "10.0.0.7");
     assert_eq!(copy.agents, HostAgents::Autonomous);

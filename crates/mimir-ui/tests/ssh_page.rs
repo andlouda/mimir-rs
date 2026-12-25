@@ -365,8 +365,11 @@ fn the_debug_output_of_a_save_request_does_not_contain_the_secrets() {
 fn every_text_of_the_page_exists_in_german_and_english() {
     // The keys are read from the code of the page, so that none is
     // forgotten here.
-    let path = format!("{}/src/ssh_page.rs", env!("CARGO_MANIFEST_DIR"));
-    let source = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    // The whole page, in whatever files it is: its own and every part below
+    // the directory of its name (finding TQ-5: only `ssh_page.rs` was read, so
+    // a text used in a part of the page was not looked for). To see it
+    // fail: use a key in a part of the page that only one language has.
+    let source = mimir_testkit::sources::module_code("mimir-ui", "ssh_page");
     let keys: BTreeSet<String> = source
         .split("t!(\"ssh.")
         .skip(1)

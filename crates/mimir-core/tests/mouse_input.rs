@@ -44,15 +44,10 @@ struct Server {
 
 impl Server {
     fn start() -> Option<Self> {
-        match std::process::Command::new("tmux").arg("-V").output() {
-            Ok(_) => Some(Self {
-                directory: tempfile::tempdir().expect("a temporary directory"),
-            }),
-            Err(_) => {
-                eprintln!("skipped: tmux is not installed");
-                None
-            }
-        }
+        mimir_testkit::programs::need("tmux")?;
+        Some(Self {
+            directory: tempfile::tempdir().expect("a temporary directory"),
+        })
     }
 
     fn socket(&self) -> PathBuf {
