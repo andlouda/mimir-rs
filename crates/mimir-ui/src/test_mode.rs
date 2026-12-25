@@ -28,7 +28,9 @@ use mimir_core::control::{ControlError, ControlServer, Handler};
 use mimir_core::test_mode::{self as lines, CORE_REQUEST, OPENED, WINDOW_REQUEST};
 use mimir_core::Core;
 use mimir_proto::control::Levels;
-use mimir_proto::{ControlRequest, ControlResponse, ErrorCode, Response, UiRequest, UiResponse};
+use mimir_proto::{
+    ControlRequest, ControlResponse, ErrorCode, PaneId, Response, UiRequest, UiResponse,
+};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::access::Access;
@@ -131,6 +133,29 @@ async fn note_failure(
     }
 }
 
+/// Takes the isolated panes out of an answer of the core that names panes:
+/// that they are there, what their agents do and were last asked, where their
+/// shells work, how loaded their hosts are. For whoever comes in through this
+/// socket they are not there (`docs/SPEC.md`, "Testmodus").
+pub fn without_isolated(response: &mut Response, isolated: impl Fn(PaneId) -> bool) {
+    match response {
+        Response::Panes { panes } => panes.retain(|pane| !isolated(*pane)),
+        // The last rule and the mode of an agent are told here (finding M9 of
+        // the review of 25 December 2026, with the line above).
+        Response::Checks { panes, .. } => panes.retain(|checks| !isolated(checks.pane)),
+        Response::Agents { agents } => agents.retain(|agent| !isolated(agent.pane)),
+        Response::PaneForegrounds { foregrounds } => {
+            foregrounds.retain(|front| !isolated(front.pane));
+        }
+        Response::PaneLoads { loads } => loads.retain(|load| !isolated(load.pane)),
+        Response::PaneBranches { branches } => branches.retain(|branch| !isolated(branch.pane)),
+        Response::SessionDirectories { directories } => {
+            directories.retain(|place| !isolated(place.pane));
+        }
+        _ => {}
+    }
+}
+
 /// Answers the requests of the test interface: those for the core by the
 /// core, those for the window by handing them to the interface thread.
 fn control_handler(
@@ -154,11 +179,14 @@ fn control_handler(
                 }) => Some(*pane),
                 ControlRequest::Ui(_) => None,
             };
-            let isolated = touched.is_some_and(|pane| {
-                access
-                    .as_ref()
-                    .is_some_and(|access| access.gate.is_isolated(pane.0))
-            });
+            let is_isolated = || {
+                touched.is_some_and(|pane| {
+                    access
+                        .as_ref()
+                        .is_some_and(|access| access.gate.is_isolated(pane.0))
+                })
+            };
+            let isolated = is_isolated();
             // Every request is in the log with what came of it. One for an
             // isolated pane is refused before anything is done, and the
             // log says exactly that; any other is let in with the line
@@ -182,7 +210,9 @@ fn control_handler(
                         .to_owned(),
                 });
             }
-            if let (true, Some(pane)) = (isolated, touched) {
+            // Asked once more: the log may have kept this waiting, and the user
+            // may have isolated the pane meanwhile (finding M9).
+            if let (true, Some(pane)) = (isolated || is_isolated(), touched) {
                 return ControlResponse::Core(Response::Error {
                     code: ErrorCode::UnknownPane,
                     message: format!("there is no pane {pane}"),
@@ -191,35 +221,8 @@ fn control_handler(
             let request = match request {
                 ControlRequest::Core(request) => {
                     let mut response = core.request(request).await;
-                    // The answer about all panes names panes too: what the
-                    // agent of an isolated pane does is not told through
-                    // this socket either.
-                    if let (Response::Agents { agents }, Some(access)) = (&mut response, &access) {
-                        agents.retain(|agent| !access.gate.is_isolated(agent.pane.0));
-                    }
-                    // Nor what runs in an isolated pane and where.
-                    if let (Response::PaneForegrounds { foregrounds }, Some(access)) =
-                        (&mut response, &access)
-                    {
-                        foregrounds.retain(|front| !access.gate.is_isolated(front.pane.0));
-                    }
-                    // Nor how loaded the host of an isolated pane is: that
-                    // it is open, and where, is not told either.
-                    if let (Response::PaneLoads { loads }, Some(access)) = (&mut response, &access)
-                    {
-                        loads.retain(|load| !access.gate.is_isolated(load.pane.0));
-                    }
-                    // Nor where in Git an isolated pane works.
-                    if let (Response::PaneBranches { branches }, Some(access)) =
-                        (&mut response, &access)
-                    {
-                        branches.retain(|branch| !access.gate.is_isolated(branch.pane.0));
-                    }
-                    // Nor where the shell of an isolated pane works.
-                    if let (Response::SessionDirectories { directories }, Some(access)) =
-                        (&mut response, &access)
-                    {
-                        directories.retain(|place| !access.gate.is_isolated(place.pane.0));
+                    if let Some(access) = &access {
+                        without_isolated(&mut response, |pane| access.gate.is_isolated(pane.0));
                     }
                     let response = ControlResponse::Core(response);
                     note_failure(access.as_ref(), word, named, &response).await;

@@ -232,7 +232,8 @@ fn proof_requests(proof: fn() -> VaultProof) -> Vec<(&'static str, Request)> {
             },
         ),
         (
-            // The one that reaches `prove` with no check of its own before.
+            // It hands every secret out, and was missing in this list until the
+            // review of 25 December 2026.
             "ExportVault",
             Request::ExportVault {
                 proof: proof(),
