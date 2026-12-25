@@ -311,7 +311,7 @@ fi
 # --- The walk, and one line per package of the build ------------------------
 
 # The licences that may be taken, in the order of preference.
-grep -vE '^[[:space:]]*(#|$)' -- "$ALLOWED" >"$work/allowed" || true
+found_in -vE '^[[:space:]]*(#|$)' -- "$ALLOWED" >"$work/allowed" || true
 [ -s "$work/allowed" ] || fail "$ALLOWED names no licence"
 
 # Walks from the crates of the workspace. Prints, divided by tabs: name,
@@ -436,18 +436,25 @@ if [ "$mode" = texts ]; then
   echo "all packages with the licence that is taken is THIRD-PARTY.md."
   # By the checksum of the text: the same order on every machine.
   sort -t $'\t' -k 1,1 -k 3,3 "$work/texts" | awk -F '\t' '
-    function show(   line) {
+    function show(   line, got) {
       if (file == "") return
       print ""
       print "================================================================"
       printf "%s", owners
       print "================================================================"
-      while ((getline line < file) > 0) { sub(/\r$/, "", line); print line }
+      while ((got = (getline line < file)) > 0) { sub(/\r$/, "", line); print line }
+      # Below 0 it could not be read: a text that is missing is a failure,
+      # never a shorter file.
+      if (got < 0) {
+        printf "third-party: %s could not be read\n", file > "/dev/stderr"
+        unread = 1
+        exit 1
+      }
       close(file)
     }
     $1 != sum { show(); sum = $1; file = $2; owners = "" }
     { owners = owners $3 "\n" }
-    END { show() }
+    END { if (unread) exit 1; show() }
   '
   exit 0
 fi
@@ -486,7 +493,9 @@ HEAD
 } >"$work/list"
 
 # A licence that is taken and not allowed.
-not_allowed="$(cut -f 4 "$work/rows" | sort -u | grep -vxF -f "$work/allowed" || true)"
+cut -f 4 "$work/rows" | sort -u >"$work/taken"
+found_in -vxF -f "$work/allowed" -- "$work/taken" >"$work/not-allowed" || true
+not_allowed="$(<"$work/not-allowed")"
 say_not_allowed() {
   awk -F '\t' 'NR == FNR { bad[$0] = 1; next } ($4 in bad) { printf "  %s %s: %s\n", $1, $2, $4 }' \
     <(printf '%s\n' "$not_allowed") "$work/rows" >&2

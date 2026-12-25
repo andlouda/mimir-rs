@@ -189,6 +189,7 @@ case "$1" in
     mkdir -p "$release"
     cp "$here/program" "$release/mimir"
     echo hook >"$release/mimir-hook"
+    if [ "$does" = marked ]; then echo '# mimir-test-interface-is-in-this-program' >>"$release/mimir"; fi
     say_built mimir "$PWD/$release/mimir"
     say_built mimir-hook "$PWD/$release/mimir-hook"
     ;;
@@ -273,6 +274,37 @@ g update-index --skip-worktree version
 echo edited >"$REPO/version"
 run_script build-release.sh
 check "a change that is hidden in the index is not built" refused
+
+# A program with test mode is no release (docs/SPEC.md, "Testmodus"): the
+# mark is looked for in what was built, and nothing is left to install.
+# Fails without that look in ci/build-release.sh.
+g update-index --no-skip-worktree version
+g checkout -q -- version
+echo marked >"$CARGO/does"
+run_script build-release.sh
+check "a release that holds the mark of the test mode is refused" refused
+check "and says so" said "was built with test mode"
+check "the program is gone" gone "$REPO/target/release/mimir"
+check "and there is no stamp" gone "$REPO/target/release/mimir-build.txt"
+: >"$CARGO/does"
+
+# A question whose answer could not be read is not a "no" (finding L1 of the
+# review of 25 December 2026). Fails if `found_in` in ci/clean-env.sh passes
+# the status of grep on.
+asks_grep() { # <file to look into>
+  OUT="$(clean bash -p -c '. "$1/ci/clean-env.sh"
+    if found_in -q word -- "$2"; then echo found; else echo none; fi' ask "$REPO" "$1" 2>&1)"
+  STATUS=$?
+}
+echo word >"$WORK/asked"
+asks_grep "$WORK/asked"
+check "what is there is found" said found
+echo other >"$WORK/asked"
+asks_grep "$WORK/asked"
+check "what is not there is none" said none
+asks_grep "$WORK/no-such-file"
+check "a file that cannot be read ends the script" [ "$STATUS" = 2 ]
+check "and is not taken for none" not_said none
 
 # --- Programs from another directory (--from) ------------------------------
 
