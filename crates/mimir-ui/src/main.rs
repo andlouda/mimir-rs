@@ -17,7 +17,7 @@ use mimir_core::access::{AccessSettings, Gate, PaneSession, SealedKind, UserChan
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::control::{ControlServer, Handler};
-use mimir_core::installed::{Layout, WhereToLook};
+use mimir_core::installed::{self, Layout, WhereToLook};
 use mimir_core::instance::{self, Instance};
 use mimir_core::ssh::SshClient;
 use mimir_core::usb_key::UsbKey;
@@ -32,6 +32,7 @@ use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
+use mimir_ui::hook_watch::HookWatch;
 use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::install_files;
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
@@ -675,10 +676,23 @@ fn main() -> ExitCode {
         hook_program: std::env::current_exe()
             .ok()
             .and_then(|program| claude_hooks::hook_program_path(&program)),
+        compared: None,
+        put_back: false,
         audit: access
             .as_ref()
             .map(|access| access.log.clone() as Arc<dyn AuditSink>),
     };
+    // The record of the installation is read now and never again in this run:
+    // an agent may write it, as it may write the program.
+    let installation = Layout::of(variable).map(WhereToLook::of_this_process);
+    let hook_watch = hooks_setup
+        .hook_program
+        .clone()
+        .zip(installation.as_ref())
+        .map(|(program, place)| {
+            let record = installed::recorded(place, &program);
+            Arc::new(HookWatch::new(program, record))
+        });
     let start = Start {
         core: core.clone(),
         events,
@@ -702,7 +716,7 @@ fn main() -> ExitCode {
             places,
             instance: instance::current().name().map(str::to_owned),
             production,
-            installation: Layout::of(variable).map(WhereToLook::of_this_process),
+            installation,
         },
         text_size: settings.text_size,
         settings_refused,
@@ -714,6 +728,7 @@ fn main() -> ExitCode {
         kept,
         pane_names,
         hooks_setup,
+        hook_watch,
         pane_folders,
         link_opener,
     };
@@ -812,6 +827,7 @@ struct Start {
     pane_names: Option<PaneNames>,
     /// What the page "Hooks" works with.
     hooks_setup: HooksSetup,
+    hook_watch: Option<Arc<HookWatch>>,
     /// Where the folders of the sidebar are kept, if anywhere.
     pane_folders: Option<PaneFolders>,
     /// Opens the addresses the user chooses.
@@ -1102,6 +1118,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         isolated_by_seal,
         pane_names,
         hooks_setup,
+        hook_watch,
         pane_folders,
         link_opener,
     } = start;
@@ -1118,6 +1135,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         }
     })
     .detach();
+    let watched_setup = hooks_setup.clone();
     let remembered = kept.window;
     // Whether the agent panel was out, and how wide the user made it.
     let panel = kept.panel;
@@ -1418,6 +1436,26 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         }
     })
     .detach();
+    // The program of the checking hook, held against what was installed: at
+    // once, and from then on every few seconds, away from the interface.
+    if let Some(watch) = hook_watch {
+        cx.spawn({
+            async move |cx: &mut AsyncApp| loop {
+                let (watch, setup) = (watch.clone(), watched_setup.clone());
+                let look = cx.background_spawn(async move { watch.look(&setup) }).await;
+                let shown = cx.update(|cx| {
+                    window.update(cx, |workspace, _, cx| workspace.set_hook_program(look, cx))
+                });
+                if shown.is_err() {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(mimir_ui::hook_watch::EVERY)
+                    .await;
+            }
+        })
+        .detach();
+    }
     // The page with the log: whenever it asks, the log is read away from
     // the interface and handed to the window.
     let (audit_refresh, mut audit_refreshes) = mpsc::channel::<()>(1);

@@ -550,11 +550,26 @@ async fn an_answer_that_is_not_one_of_the_fixed_lines_makes_claude_code_ask() {
 async fn the_hook_sends_only_the_judged_fields_and_takes_the_verdict_as_it_is() {
     fn denies(mut stream: UnixStream) {
         let line = read_line(&stream);
-        let sent: Value = serde_json::from_slice(&line).unwrap();
-        // Exactly the version, the mark and the call with its one field.
+        let mut sent: Value = serde_json::from_slice(&line).unwrap();
+        // The homes of the user depend on the account that runs the test
+        // (finding J4 of the review of 24 December 2026): a list of one
+        // or two absolute paths.
+        if let Some(home) = sent["check"]
+            .as_object_mut()
+            .and_then(|check| check.remove("home"))
+        {
+            let homes = home.as_array().expect("a list of homes");
+            assert!((1..=2).contains(&homes.len()), "{home}");
+            assert!(homes
+                .iter()
+                .all(|one| one.as_str().is_some_and(|path| path.starts_with('/'))));
+        }
+        // Exactly the version, the mark and the call with its one field,
+        // and beside it the directory the call runs in (finding R3 of the
+        // seventh review).
         assert_eq!(
             sent,
-            json!({"v": 1, "mark": MARK, "check": {"tool_name": "Write", "tool_input": {"file_path": "/a/b.rs"}}})
+            json!({"v": 2, "mark": MARK, "check": {"tool_name": "Write", "tool_input": {"file_path": "/a/b.rs"}, "cwd": "/home/dev/project"}})
         );
         let _ = stream.write_all(b"deny ssh_files\n");
     }
@@ -732,7 +747,7 @@ async fn a_none_from_the_socket_never_lifts_a_question_of_the_tiny_rule() {
                 "echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}".to_owned(),
                 "undecided",
             ),
-            (format!("echo {}", "x".repeat(17 * 1024)), "undecided"),
+            (format!("echo {}", "x".repeat(17 * 1024)), "too_long"),
         ] {
             let start: String = command.chars().take(40).collect();
             let (said, _) = against_a_false_none(&checker, &command).await;
@@ -1692,7 +1707,9 @@ async fn with_mimir_away_a_personal_host_asks_an_autonomous_one_leaves_it_to_cla
                         let rule = if decision == "deny" {
                             "ssh_files"
                         } else if offline.is_some() {
-                            "hidden_glob"
+                            // A command that takes the whole of `/` is asked
+                            // about by the scripts alone, too.
+                            case["offline_rule"].as_str().unwrap_or("hidden_glob")
                         } else {
                             "mimir_unreachable"
                         };

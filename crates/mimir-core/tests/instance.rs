@@ -75,7 +75,7 @@ fn no_other_source_file_spells_a_name_that_belongs_to_an_instance() {
     for file in files {
         // A file of tests beside its module is no part of the program.
         let name = file.file_name().and_then(|name| name.to_str());
-        let of_tests = name.is_some_and(|name| name.ends_with("_tests.rs"));
+        let of_tests = name.is_some_and(|name| name == "tests.rs" || name.ends_with("_tests.rs"));
         if file.ends_with("mimir-core/src/instance.rs") || of_tests {
             continue;
         }
@@ -105,7 +105,8 @@ fn no_other_source_file_spells_a_name_that_belongs_to_an_instance() {
 }
 
 /// Two rules of this crate leave files out whose name ends in `_tests.rs`
-/// (the one above, and the one about renaming in `whole_file.rs`). That is
+/// (the one above, which leaves out `tests.rs` too, and the one about
+/// renaming in `whole_file.rs`). That is
 /// right only while no such file is part of the program: each has to be
 /// brought in behind `#[cfg(test)]`.
 #[test]
@@ -125,7 +126,7 @@ fn a_file_that_is_called_tests_is_in_no_program() {
         let name = file.file_name().unwrap().to_str().unwrap();
         let Some(module) = name
             .strip_suffix(".rs")
-            .filter(|name| name.ends_with("_tests"))
+            .filter(|name| *name == "tests" || name.ends_with("_tests"))
         else {
             continue;
         };

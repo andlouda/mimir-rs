@@ -80,9 +80,11 @@ use mimir_core::claude_hooks::{
     self, Change, EditError, FileState, Finding, HandlerEdit, HookRow, Invalid, Loaded, NewKind,
     Problem, ProgramState, ReadOnly, Request, SaveError, Saved, Which, KNOWN_EVENTS,
 };
+use mimir_core::hook_program::{Checks, HookProgram};
 use rust_i18n::t;
 use serde_json::Value;
 
+pub mod check_entry;
 mod host;
 mod record;
 
@@ -242,6 +244,12 @@ pub struct HooksSetup {
     pub user_file: Option<PathBuf>,
     /// Where Mimir's hook is: beside the program that runs.
     pub hook_program: Option<PathBuf>,
+    /// What that program is, held against what was installed
+    /// ([`crate::hook_watch`]); `None` until somebody looked.
+    pub compared: Option<HookProgram>,
+    /// It was another file between two looks, in this run, and is as
+    /// installed again.
+    pub put_back: bool,
     /// The audit log. Without it nothing is written.
     pub audit: Option<Arc<dyn AuditSink>>,
 }
@@ -656,6 +664,24 @@ impl HooksPage {
         self.reload(cx);
     }
 
+    /// What the program of the hook is now. The files stay as they were
+    /// read, and a draft stays.
+    pub fn set_compared(&mut self, program: HookProgram, put_back: bool, cx: &mut Context<Self>) {
+        if self.setup.compared != Some(program) || self.setup.put_back != put_back {
+            self.setup.compared = Some(program);
+            self.setup.put_back = put_back;
+            cx.notify();
+        }
+    }
+
+    /// Whether a checking hook that is set up here checks at all: not where
+    /// its program is not the one that was installed.
+    fn program_checks(&self) -> Checks {
+        self.setup
+            .compared
+            .map_or(Checks::Compared, HookProgram::checks)
+    }
+
     /// A file as the page shows it, if its place is known.
     pub fn file(&self, which: Which) -> Option<&FileView> {
         self.files.iter().find(|file| file.which == which)
@@ -834,6 +860,13 @@ impl HooksPage {
             }
             _ => false,
         }
+    }
+
+    /// Whether calls are checked by the hook of this file: it is set up, and
+    /// its program is the one that was installed, or one nobody can
+    /// compare.
+    pub fn checks_here(&self, which: Which) -> bool {
+        self.checking_on(which) && self.program_checks().is_on()
     }
 
     /// Sets Mimir's checking hook and its rules for permissions up in a
@@ -1332,6 +1365,46 @@ impl HooksPage {
         .debug_selector(|| "hooks-program".into())
     }
 
+    /// What the program is, held against what was installed; nothing until
+    /// somebody looked. One that does not check has the mark of what
+    /// failed and the text that is read first.
+    fn compared_row(&self) -> Option<Div> {
+        let program = self.setup.compared?;
+        let path = self.setup.hook_program.as_ref()?.display().to_string();
+        let fails = program.checks() == Checks::No;
+        let said = if self.setup.put_back && program == HookProgram::AsInstalled {
+            t!("hooks.installed_program_put_back", path = path).into_owned()
+        } else {
+            crate::hook_watch::text(program, &path)
+        };
+        // A Mimir that runs goes on judging what the program sends it; a
+        // program that was replaced need not send anything.
+        let still = fails.then(|| {
+            div()
+                .mt(m(PAD_SMALL))
+                .text_color(rgb(TEXT_MUTED))
+                .child(t!("hooks.installed_program_core_still_judges").into_owned())
+        });
+        let line = div().max_w(m(PROSE_WIDTH)).child(said).children(still);
+        let line = if fails {
+            div()
+                .flex()
+                .gap(m(PAD_SMALL))
+                .text_color(rgb(TEXT))
+                .child(div().flex_none().child(FAILED_MARK))
+                .child(line.flex_1().min_w_0())
+        } else {
+            line.text_color(rgb(TEXT_MUTED))
+        };
+        Some(div().mt(m(PAD_SMALL)).child(line).debug_selector(move || {
+            if fails {
+                "hooks-program-fails".into()
+            } else {
+                "hooks-program-compared".into()
+            }
+        }))
+    }
+
     /// Everything about one file, in the order it is read.
     fn file_blocks(
         &self,
@@ -1497,10 +1570,17 @@ impl HooksPage {
         // The checking hook of this file: whether it is on, and the one
         // action that sets it up or takes it out.
         let checking = self.checking_on(which);
-        let (mark, state) = if checking {
-            (ON_MARK, t!("hooks.checking_on").into_owned())
-        } else {
-            (MISSING_MARK, t!("hooks.checking_off").into_owned())
+        // An entry whose program is not Mimir's any more checks nothing.
+        let (mark, state) = match (checking, self.program_checks()) {
+            (false, _) => (MISSING_MARK, t!("hooks.checking_off").into_owned()),
+            (true, Checks::Compared) => (ON_MARK, t!("hooks.checking_on").into_owned()),
+            (true, Checks::NotCompared) => {
+                (ON_MARK, t!("hooks.checking_on_not_compared").into_owned())
+            }
+            (true, Checks::No) => (
+                FAILED_MARK,
+                t!("hooks.checking_off_by_program").into_owned(),
+            ),
         };
         stops.push(
             blocks,
@@ -2260,6 +2340,9 @@ impl Render for HooksPage {
         // The SSH hosts first: that is where agents mostly run.
         self.host_blocks(&mut stops, &mut blocks, cx);
         stops.push(&mut blocks, false, self.program_row());
+        if let Some(said) = self.compared_row() {
+            stops.push(&mut blocks, false, said);
+        }
         self.local_record_blocks(&mut stops, &mut blocks, cx);
         for index in 0..self.files.len() {
             self.file_blocks(index, &mut stops, &mut blocks, cx);

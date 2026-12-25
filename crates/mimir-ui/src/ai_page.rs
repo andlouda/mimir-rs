@@ -3493,6 +3493,9 @@ pub fn danger_name(danger: &Danger) -> String {
         Danger::Pattern(Pattern::OwnDirectory) => t!("danger.own_directory"),
         Danger::Pattern(Pattern::VariableInPath) => t!("danger.variables"),
         Danger::Pattern(Pattern::DotGlobs) => t!("danger.dot_globs"),
+        Danger::Pattern(Pattern::OtherTerminal) => t!("danger.other_terminal"),
+        Danger::Pattern(Pattern::HookFiles) => t!("danger.hook_files"),
+        Danger::Pattern(Pattern::ProgramUnreadable) => t!("danger.program_unreadable"),
         Danger::Own(words) => t!("danger.own", words = as_data(&words.join(" "))),
     }
     .into_owned()

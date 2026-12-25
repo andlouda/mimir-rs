@@ -1502,6 +1502,24 @@ impl Workspace {
         }
     }
 
+    /// What a look at the program of the checking hook found: the page shows
+    /// it, and what the user has to hear is said in a notice, whatever is on
+    /// the screen.
+    pub fn set_hook_program(&mut self, look: crate::hook_watch::Look, cx: &mut Context<Self>) {
+        self.hooks_setup.compared = Some(look.program);
+        self.hooks_setup.put_back |= look.put_back;
+        let put_back = self.hooks_setup.put_back;
+        if let Some((page, _)) = &self.hooks {
+            page.update(cx, |page, cx| page.set_compared(look.program, put_back, cx));
+        }
+        if look.tell {
+            let path = self.hooks_setup.hook_program.as_ref();
+            let path = path.map(|path| path.display().to_string());
+            let said = crate::hook_watch::text(look.program, &path.unwrap_or_default());
+            self.show_notice(said, cx);
+        }
+    }
+
     /// The page with the hooks, while it is shown in the place of the
     /// panes.
     pub fn hooks_page(&self) -> Option<&Entity<HooksPage>> {

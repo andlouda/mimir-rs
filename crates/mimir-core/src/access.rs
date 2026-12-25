@@ -4434,7 +4434,14 @@ impl Gate {
     /// ([`Gate::standing`]), and of none that they may not: only there does
     /// a plain `ssh` go unasked with the switch SSH of the developer mode
     /// (finding G5). The name is compared as it is written in both.
-    fn is_host_of_a_profile(&self, host: &str) -> bool {
+    ///
+    /// Where the command names a user or a port (`ssh root@host`, `ssh -p
+    /// 2222 host`), one of those profiles has to have that user and that
+    /// port: a profile `dev@host:22` is no word for `root` on its host, nor
+    /// for whatever listens on another port there (finding S10 of the
+    /// second review of what landed, 24 December 2026). A command that
+    /// names neither goes by `ssh`'s own configuration, as before.
+    fn is_target_of_a_profile(&self, target: &command::RemoteTarget<'_>) -> bool {
         let Some(store) = self.store() else {
             return false;
         };
@@ -4442,18 +4449,31 @@ impl Gate {
         let Ok(entries) = reading.entries(&store, seal::PROFILE_KIND) else {
             return false;
         };
-        let mut standings = entries
+        let of_host: Vec<_> = entries
             .iter()
             .filter(|read| {
                 read.shown_only()
                     .get("host")
                     .and_then(serde_json::Value::as_str)
-                    .is_some_and(|named| named.eq_ignore_ascii_case(host))
+                    .is_some_and(|named| named.eq_ignore_ascii_case(target.host))
             })
-            .map(|read| self.standing(&reading, read.id()))
-            .peekable();
-        standings.peek().is_some()
-            && standings.all(|standing| standing == ProfileStanding::Reachable)
+            .collect();
+        let named = of_host.iter().any(|read| {
+            let shown = read.shown_only();
+            let user = shown.get("user").and_then(serde_json::Value::as_str);
+            let port = shown
+                .get("port")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(22);
+            target.user.is_none_or(|wanted| user == Some(wanted))
+                && target
+                    .port
+                    .is_none_or(|wanted| wanted.parse::<u64>().ok() == Some(port))
+        });
+        named
+            && of_host
+                .iter()
+                .all(|read| self.standing(&reading, read.id()) == ProfileStanding::Reachable)
     }
 
     /// The profiles the window lists, each with what it is for as it
@@ -5137,14 +5157,16 @@ impl Gate {
                     may_rule,
                     only_remote: !doubtful
                         && judgment
-                            .remote_host()
-                            .is_some_and(|host| self.is_host_of_a_profile(host)),
+                            .remote_target()
+                            .is_some_and(|target| self.is_target_of_a_profile(&target)),
                     words: judgment.words,
                     line: None,
                 }))
             }
             Tool::WriteText { text, .. } => {
-                let judgment = command::judge(text, &own);
+                // Text may be prose for a program that waits in the pane:
+                // its first word is no program (`command::judge_text`).
+                let judgment = command::judge_text(text, &own);
                 if judgment.refused || command::names_ssh_file(text) {
                     return Err(fixed(RefusalCode::Barred, SSH_FILES));
                 }

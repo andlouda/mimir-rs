@@ -7,7 +7,9 @@ rust-version.workspace = true
 
 [dependencies]
 mimir-judge.workspace = true
-rustix.workspace = true
+# `net` for a connection that does not wait for whoever listens
+# (`src/check.rs`, `reach_at_once`).
+rustix = { workspace = true, features = ["net"] }
 serde.workspace = true
 serde_json.workspace = true
 

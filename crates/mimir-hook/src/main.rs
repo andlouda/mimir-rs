@@ -69,6 +69,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 mod check;
+mod home;
 mod record;
 
 /// The variable with the path of the socket of Mimir.

@@ -77,6 +77,8 @@ impl Home {
             mimir_file: Some(self.mimir_file()),
             user_file: Some(self.user_file()),
             hook_program: Some(self.program()),
+            compared: None,
+            put_back: false,
             audit: Some(audit),
         }
     }
@@ -924,6 +926,8 @@ fn vm_plan(change: HostHooksChange) -> HostHooksPlan {
         hooks_after: Some(r#"{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}"#.into()),
         file_after: HostFileAfter::Written,
         checking: false,
+        checking_mode: None,
+        bar_rules: None,
         permissions_before: None,
         permissions_after: None,
         recording: None,
@@ -1976,6 +1980,7 @@ fn a_timeout_without_its_kill_option_on_the_host_is_named_on_the_page() {
         checker: Some(HookSenderKind::Perl),
         agents: mimir_proto::ssh::HostAgents::Autonomous,
         mode: Default::default(),
+        entry: Default::default(),
     };
     let (mark, said) = hooks_page::host_checking_text(&checking);
     assert_ne!(mark, ON_MARK);
@@ -1997,4 +2002,41 @@ fn a_timeout_without_its_kill_option_on_the_host_is_named_on_the_page() {
         }
     }
     assert!(mimir_ui::text("hooks.host_problem_deadline_refused", "de").contains("-k"));
+}
+
+/// An entry of the checking hook whose program is not the installed one does
+/// not count as checking, and the page says so where it says "on" (finding
+/// J5 of the review of the judge, 24 December 2026).
+///
+/// Fails if the page goes by the entry in the file alone.
+#[gpui::test]
+fn a_checking_hook_whose_program_was_replaced_counts_as_off(cx: &mut TestAppContext) {
+    use mimir_core::hook_program::HookProgram;
+
+    let home = Home::new();
+    let command = claude_hooks::check_command(&home.program());
+    let hooks = claude_hooks::add_checking(&Value::Null, &command).unwrap();
+    put(&home.user_file(), &json!({ "hooks": hooks }).to_string());
+    let (page, cx, _events) = open(cx, home.setup());
+    assert!(!shown(cx, "hooks-program-compared"), "nobody looked yet");
+
+    for (program, fails) in [
+        (HookProgram::AsInstalled, false),
+        (HookProgram::NotRecorded, false),
+        (HookProgram::Changed, true),
+        (HookProgram::Missing, true),
+        (HookProgram::Unreadable, true),
+        (HookProgram::RecordUnreadable, true),
+        (HookProgram::NotComparableYet, false),
+    ] {
+        page.update(cx, |page, cx| page.set_compared(program, false, cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx, "hooks-program-fails"), fails, "{program:?}");
+        assert_eq!(shown(cx, "hooks-program-compared"), !fails, "{program:?}");
+        assert_eq!(
+            page.read_with(cx, |page, _| page.checks_here(Which::User)),
+            !fails,
+            "{program:?}"
+        );
+    }
 }

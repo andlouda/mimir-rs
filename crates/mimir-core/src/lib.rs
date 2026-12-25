@@ -19,6 +19,7 @@ pub mod guard;
 pub mod handed_key;
 pub mod harden;
 pub mod hardware_key;
+pub mod hook_program;
 pub mod hook_server;
 pub mod hooks;
 mod hop_secrets;

@@ -284,13 +284,21 @@ const HOOKED_SHELL: &str = r#"MIMIR_PANE_MARK=$1; MIMIR_HOOK_SOCKET=$2; export M
 /// `python3`, each looked for in the places of the system first, then on
 /// the search path. One line, `perl <path>` or `python3 <path>`, or
 /// nothing.
-const HOOK_SENDER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import socket; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
+const HOOK_SENDER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import signal, socket, sys; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
 /// Which checker the host has for the checking hook ("Hooks prüfen
 /// (PreToolUse)"): `perl` with `IO::Socket::UNIX` and `JSON::PP`, else
 /// `python3` with `json` and the built-in `_signal` (the checker arms its
 /// alarm with it before anything else), looked for as the sender is. One line, `perl
 /// <path>` or `python3 <path>`, or nothing.
-const HOOK_CHECKER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MIO::Socket::UNIX -MJSON::PP -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import _signal, json, socket; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
+///
+/// The probe loads every module the checker loads (finding L15 of the third
+/// review of the judge, 24 December 2026: it asked for three of python's
+/// ten, and a python without `pwd` or `select` made every checked call
+/// `ask checker_failed` under a page that said "checking on"). The same
+/// holds for the sender above and for the reader of the record, whose
+/// modules are among the checker's. `ssh_probe_tests.rs` holds the probes
+/// to the scripts.
+const HOOK_CHECKER: &str = r#"PATH=/usr/local/bin:/usr/bin:/bin:$PATH; export PATH; for p in /usr/bin/perl /bin/perl /usr/local/bin/perl "$(command -v perl 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -MErrno -MIO::Socket::UNIX -MJSON::PP -e 1 >/dev/null 2>&1; then printf "perl %s\n" "$p"; exit 0; fi; done; for p in /usr/bin/python3 /bin/python3 /usr/local/bin/python3 "$(command -v python3 2>/dev/null)"; do if [ -n "$p" ] && [ -f "$p" ] && [ -x "$p" ] && "$p" -I -c "import _signal, errno, json, os, pwd, re, select, signal, socket, sys; socket.AF_UNIX" >/dev/null 2>&1; then printf "python3 %s\n" "$p"; exit 0; fi; done; exit 0"#;
 /// Whether the deadline of the shell around the checking hook
 /// (`crate::guard::CHECK_SHELL`) works on the host: the same `timeout` at
 /// the same two places, never from `PATH`, run as the shell runs it with
@@ -714,6 +722,9 @@ pub struct SshHost {
     /// The level of the record of the agents of this host, as the profile
     /// says (`RecordLevel` as its index in `RecordLevel::ALL`).
     record_on: AtomicU8,
+    /// What the core last read of Mimir's checking hook in the settings
+    /// file of this host (`seen_checks.rs`); `None` while nothing is known.
+    seen_checks: std::sync::Mutex<Option<remote_hooks::SeenChecks>>,
     /// What a socket for the hooks of this host needs on this machine;
     /// without it no hook of the host reaches Mimir.
     serving: Option<HookServing>,
@@ -940,6 +951,7 @@ impl SshHost {
             agents_autonomous,
             mode,
             record_on,
+            seen_checks: std::sync::Mutex::new(None),
             serving: None,
             agent_forward: Mutex::new(None),
             hook_turn: Mutex::new(()),
@@ -1013,14 +1025,21 @@ impl SshHost {
     }
 
     /// The bar list for the hook entry on the host, where the hook decides
-    /// nothing else; read now, away from the runtime. Without a store the one
-    /// that comes with Mimir.
+    /// nothing else; read now, away from the runtime. Which list it is, and
+    /// whether there is one at all, is what the profile says under its seal
+    /// now ([`crate::bar_sets::for_entry`]; finding S5 of the second review
+    /// of 24 December 2026): the id is never taken from a stored profile
+    /// nobody vouches for. Without a store the one that comes with Mimir.
     pub(crate) async fn bar_list(&self) -> Option<Vec<Vec<String>>> {
         let (mode, set) = self
             .mode
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        // What the connection was made with, or the window saved since,
+        // has to say so too: the profile as it is stored now never makes an
+        // entry laxer on its own. And a host in the usual mode costs no
+        // reading, however often the window asks.
         if mode != mimir_proto::ssh::HookMode::OnlyBar {
             return None;
         }
@@ -1031,13 +1050,17 @@ impl SshHost {
         else {
             return Some(mimir_judge::bar::destructive());
         };
+        let profile = self.profile.id.clone();
         let read = tokio::task::spawn_blocking(move || {
-            crate::bar_sets::read_bar(&store, &crate::seal::for_process(), set.as_deref())
+            crate::bar_sets::for_entry(
+                &store,
+                &crate::seal::for_process(),
+                &profile,
+                (mode, set.as_deref()),
+            )
         });
-        Some(
-            read.await
-                .unwrap_or_else(|_| mimir_judge::bar::destructive()),
-        )
+        // A reading that did not end: the usual, stricter entry.
+        read.await.unwrap_or(None)
     }
 
     /// Sets the level of the record of the agents of this host, as the
@@ -1201,6 +1224,10 @@ impl SshHost {
             };
         };
         let outcome = self.forward_over(carrier).await;
+        // What the settings file of the host holds of the checking hook,
+        // read on every new connection: the pages compare it with what the
+        // profile says instead of showing the profile's wish (finding S4).
+        self.look_at_checks().await;
         let mut forwarding = self.forwarding();
         forwarding.carrier = Some(carrier);
         forwarding.master = Some(master);
@@ -4046,6 +4073,12 @@ pub(crate) fn quoted(word: &str) -> Result<String, HostError> {
     Ok(line)
 }
 
+mod seen_checks;
+
+#[cfg(test)]
+#[path = "ssh_probe_tests.rs"]
+mod probe_tests;
+
 #[cfg(test)]
 mod tests {
     use super::chain::tests::behind_a_jump_host;
@@ -4102,8 +4135,13 @@ mod tests {
     fn the_probe_of_the_deadline_runs_the_timeout_of_the_shell_as_it_does() {
         let shell = crate::guard::CHECK_SHELL;
         let places = "T=/usr/bin/timeout; [ -x \"$T\" ] || T=/bin/timeout; if [ -x \"$T\" ]; then ";
-        // Behind the word that takes functions of the environment away.
-        assert!(shell.starts_with(&format!("unset -f printf [ 2>/dev/null; {places}")));
+        // The shell looks in the same two places, in the same order, but
+        // without `[`, which a function of the environment could stand in
+        // for (finding R19 of the seventh review).
+        let first = shell.find("T=/usr/bin/timeout;").expect("the first place");
+        let second = shell.find("T=/bin/timeout;").expect("the second place");
+        assert!(first < second);
+        assert!(!shell.contains('['));
         assert!(HOOK_DEADLINE.starts_with(places));
         let bounds = format!(
             "\"$T\" -k {} {} ",

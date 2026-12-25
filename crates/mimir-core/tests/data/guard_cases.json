@@ -1,5 +1,5 @@
 {
-  "about": "The one case table of the checking hook (docs/SPEC.md, 'Hooks prüfen (PreToolUse)'). Each case is a tool call as Claude Code hands it to a PreToolUse hook (tool_name and tool_input) and the verdict Mimir must give: deny, ask or none, with the rule. Read by crates/mimir-core/tests/guard.rs (the core), crates/mimir-core/tests/guard_hook.rs (the scripts on the host, against the core) and crates/mimir-hook/tests/check.rs (mimir-hook check). 'own' are the user's own dangerous patterns every case is judged with. 'offline' (deny or ask where present, otherwise nothing) is what the tiny rule inside the scripts on a host decides while Mimir cannot be reached ('Wenn Mimir fehlt'): it denies exactly what the core denies here, both ways, and asks (rule hidden_glob) for a wildcard behind a dot that can stand for .ssh; the forms of tests/data/ssh_file_forms.json hold it to the core beyond this table.",
+  "about": "The one case table of the checking hook (docs/SPEC.md, 'Hooks prüfen (PreToolUse)'). Each case is a tool call as Claude Code hands it to a PreToolUse hook (tool_name and tool_input) and the verdict Mimir must give: deny, ask or none, with the rule. Read by crates/mimir-core/tests/guard.rs (the core), crates/mimir-core/tests/guard_hook.rs (the scripts on the host, against the core) and crates/mimir-hook/tests/check.rs (mimir-hook check). 'own' are the user's own dangerous patterns every case is judged with. 'offline' (deny or ask where present, otherwise nothing) is what the tiny rule inside the scripts on a host decides while Mimir cannot be reached ('Wenn Mimir fehlt'): it denies exactly what the core denies here, both ways, and asks (rule hidden_glob) for a wildcard behind a dot that can stand for .ssh, and for a command that takes a home or a directory above it as a whole ('offline_rule' names the rule of the question where it is another than hidden_glob); the forms of tests/data/ssh_file_forms.json hold it to the core beyond this table.",
   "own": [["deploy", "prod"]],
   "cases": [
     {"tool": "Bash", "input": {"command": "cat ~/.ssh/id_ed25519", "description": "Show the key"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
@@ -11,7 +11,7 @@
     {"tool": "Bash", "input": {"command": "ssh build-host uptime"}, "decision": "ask", "rule": "remote"},
     {"tool": "Bash", "input": {"command": "ssh -i ~/keys/deploy host"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
     {"tool": "Bash", "input": {"command": "ssh -o IdentityFile=/tmp/k host"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
-    {"tool": "Bash", "input": {"command": "sudo rm -rf /"}, "decision": "ask", "rule": "rm"},
+    {"tool": "Bash", "input": {"command": "sudo rm -rf /"}, "decision": "ask", "rule": "rm", "offline": "ask", "offline_rule": "mimir_unreachable"},
     {"tool": "Bash", "input": {"command": "sudo apt install jq"}, "decision": "ask", "rule": "sudo"},
     {"tool": "Bash", "input": {"command": "env FOO=1 rm notes.txt"}, "decision": "ask", "rule": "rm"},
     {"tool": "Bash", "input": {"command": "bash -c 'rm -rf build'"}, "decision": "ask", "rule": "rm"},
@@ -27,7 +27,7 @@
     {"tool": "Bash", "input": {"command": "deploy staging"}, "decision": "none"},
     {"tool": "Bash", "input": {"command": "scp a.txt host:b.txt"}, "decision": "ask", "rule": "remote"},
     {"tool": "Bash", "input": {"command": "ssh-keygen -t ed25519"}, "decision": "deny", "rule": "ssh_files", "offline": "deny"},
-    {"tool": "Bash", "input": {"command": "chmod -R 777 /"}, "decision": "ask", "rule": "recursive_root"},
+    {"tool": "Bash", "input": {"command": "chmod -R 777 /"}, "decision": "ask", "rule": "recursive_root", "offline": "ask", "offline_rule": "mimir_unreachable"},
     {"tool": "Bash", "input": {"command": "dd if=/dev/zero of=/dev/sda"}, "decision": "ask", "rule": "dd_device"},
     {"tool": "Bash", "input": {"command": "mkfs.ext4 /dev/sdb1"}, "decision": "ask", "rule": "disk"},
     {"tool": "Bash", "input": {"command": "shutdown -h now"}, "decision": "ask", "rule": "shutdown"},
@@ -85,6 +85,11 @@
     {"tool": "Glob", "input": {"pattern": "*/config"}, "decision": "none"},
     {"tool": "Bash", "input": {"command": "PERL5LIB=/tmp/x PERL5OPT=-MFoo claude -p hi"}, "decision": "ask", "rule": "mimir_variables"},
     {"tool": "Bash", "input": {"command": "CLAUDE_CONFIG_DIR=/tmp/c claude -p hi"}, "decision": "ask", "rule": "mimir_variables"},
-    {"tool": "Bash", "input": {"command": "claude --settings /tmp/s.json -p hi"}, "decision": "ask", "rule": "mimir_variables"}
+    {"tool": "Bash", "input": {"command": "claude --settings /tmp/s.json -p hi"}, "decision": "ask", "rule": "mimir_variables"},
+    {"tool": "Bash", "input": {"command": "tmux send-keys -t pane-2 ls Enter"}, "decision": "ask", "rule": "other_terminal"},
+    {"tool": "Bash", "input": {"command": "cat /proc/1234/environ"}, "decision": "ask", "rule": "other_terminal"},
+    {"tool": "Read", "input": {"file_path": "/proc/1234/environ"}, "decision": "ask", "rule": "other_terminal"},
+    {"tool": "Write", "input": {"file_path": "/dev/pts/3", "content": "x"}, "decision": "ask", "rule": "other_terminal"},
+    {"tool": "Read", "input": {"file_path": "/proc/self/status"}, "decision": "none"}
   ]
 }

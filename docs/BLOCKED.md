@@ -16,6 +16,13 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
 
+## Das Programm des prüfenden Hooks (24. Dezember 2026)
+
+**Anbinden von `hook_program` (24. Dezember 2026):** Die fünf Punkte aus dem Kopf des Moduls sind gebaut (`mimir_core::hook_program::Watch`, `mimir_ui::hook_watch`). Zwei Abweichungen, selbst entschieden:
+
+- **Die Summe liegt unter keinem Siegel, auch mit Tresor nicht.** Mit einem Siegel müsste jede Aktualisierung von Mimir auf der Seite "KI" bestätigt werden, und bei gesperrtem Tresor (nach jedem Start) wüsste Mimir nicht, was gilt. Die Lücke: Wer Programm und Eintrag der Installation zusammen ändert, während kein Mimir läuft. SPEC sagt es.
+- **Das Protokoll nennt den Pfad nicht.** Ein Eintrag hat kein Feld dafür, und es gibt nur diesen einen Ort. Die Seite und die Meldung nennen ihn.
+
 ## Dritte Nachprüfung der Kern-Korrekturen (24. Dezember 2026)
 
 - **E1 bis E5** sind behoben, je mit einem Test (`tests/taken_and_put_back.rs`, `tests/taken_over.rs`). Die Seite "KI" schickt vom Entwicklermodus nur noch den gedrückten Schalter; `UserChange::Developer` mit dem ganzen Modus bleibt für `discard`, Tests und den Kern selbst.
@@ -242,6 +249,12 @@ Jeder geänderte bestehende Test mit seinem Grund; keiner wurde gelöscht, abges
 - `mimir-core/tests/client_left.rs::a_client_that_disconnects_while_its_call_is_carried_out_leaves_the_true_outcome`: wartet nach jedem Client auf dessen zwei Einträge statt am Ende auf alle vier; über die Reihenfolge zweier Aufrufe untereinander sagt das Protokoll nichts zu.
 
 - `crates/mimir-ui/tests/settings_page.rs`, `in_a_wide_window_the_notes_stand_beside_the_content`: Das Fenster des Tests ist 1200 statt 900 Pixel hoch. Die Hinweise nennen jetzt auch die Installation und den Schlüsselbund und sind höher als 900 Pixel; die Leiste rollt dann. Geprüft wird dasselbe wie vorher: Alle Hinweise stehen in der Leiste neben dem Inhalt.
+
+- `mimir-core/tests/guard_hook.rs`, `a_none_from_the_socket_never_lifts_a_question_of_the_tiny_rule`: Für den Befehl von 17 KiB heißt die Regel jetzt `too_long` statt `undecided` (Befund L2 des Richters: eine Grenze von 16 KiB je Feld mit eigenem Namen). Gefragt wird wie vorher, und ein `none` vom Socket nimmt die Frage nicht weg.
+- `mimir-core/src/pane_numbers.rs`, `after_a_crash_no_number_is_given_twice_and_after_an_end_none_is_left_out`: Der "abgestürzte" Lauf reserviert nichts mehr. Sein Faden lebte im Testprogramm weiter und konnte unter Last einen Block mitten in den Läufen danach nehmen; bei einem echten Absturz endet er mit dem Programm.
+- `mimir-core/tests/instance.rs`: Neben `…_tests.rs` gilt auch eine Datei, die genau `tests.rs` heißt, als Testdatei; `a_file_that_is_called_tests_is_in_no_program` prüft für sie dasselbe.
+
+- `mimir-ui/tests/workspace_pages.rs` und `ai_page.rs`: Das Fenster der Tests, die die ganze Seite "KI" zeigen, ist 9000 statt 6000 Pixel hoch. Mit den Sätzen über das ganze Home-Verzeichnis ist die Seite bei 1200 Pixeln Breite höher als 6000 Pixel, und der Knopf an ihrem Ende lag darunter. `the_page_about_ai_leads_to_the_log_the_way_the_key_for_the_log_does` prüft jetzt vor dem Klick, dass er im Fenster liegt.
 
 ## Rest der Befunde des Rats (23. Dezember 2026, geschrieben ohne `cargo`; übersetzt und getestet vom Lead)
 
@@ -2782,3 +2795,433 @@ Offen, je eine Zeile:
 - KR-L10: Auch ohne ein Profil mit Schlüsselbund fragt Mimir mit der Profilliste den Sitzungsbus (nicht den Schlüsselbund), wem der Name gehört; der Satz in den Einstellungen könnte das genauer sagen.
 - Ein nicht benutzter Schlüsselbund wird beim Löschen eines Profils, dessen Siegel nicht zählt, übersprungen wie einer, der nicht antwortet (Punkt 2 der "Weiteren Entscheidungen beim Bau").
 - Den Lauf von Hand (`e2e/keyring-gnome-manual.sh`) hat noch niemand gemacht; ob `gnome-keyring-daemon` in der Sandbox ohne weitere Dateien aus `/etc` startet, zeigt er.
+
+## Siebte Prüfung, R2–R5, R18–R21, R32, R36: Befehlsrichter und Prüfer (24. Dezember 2026; ungebaut und ungetestet geschrieben)
+
+Geschrieben in einer eigenen Arbeitskopie, ohne `cargo` (Regel für Schreiber): weder übersetzt noch getestet. Bauen, `clippy` und Tests macht der Lead in der Hauptkopie. Ausprobiert wurde nur, was die Regeln erlauben: Shell-Texte und einzelne neue Funktionen der Skripte unter `/tmp`, mit dash, bash 5.2.15 (auch als `sh`), busybox, python3 und perl dieses Rechners. Jeder Abschnitt nennt Frage, Entscheidung und Grund.
+
+### R19: Die Hülle um den Prüfer ohne ein Wort, das eine Funktion ersetzen kann
+
+**Frage:** `unset -f printf [` ist auf bash 5.2 erprobt. Hält es auf bash 4.2 und 4.4 (Amazon Linux 2, RHEL 8)? Ein solches bash gibt es hier nicht.
+
+**Entscheidung:** Die Frage wird nicht beantwortet, sondern gegenstandslos gemacht. Die Hülle hat kein `[` mehr. Jedes Wort, das sie als Befehl ausführt, ist ein reserviertes Wort, ein besonderes eingebautes Kommando, ein Pfad mit `/` oder `printf` hinter `unset -f printf`. Ob eine Datei da ist, fragt `{ :; } 2>/dev/null <"$T"`: Das Öffnen scheitert, ohne die Shell zu beenden (bei einem besonderen Kommando wie `:` allein würde eine gescheiterte Umleitung eine POSIX-Shell beenden, deshalb die Gruppe). Erprobt unter dash, bash als `sh`, bash, busybox: fehlende Datei, vorhandene Datei, Prüfer weg, Prüfer mit zwei Zeilen, Funktionen `printf`, `[`, `test`, `unset`, `set`, `exit`, `:`, `echo`, `command` einzeln und zusammen.
+
+**Unterschied zu vorher:** Geprüft wird "lesbar", nicht "ausführbar". Ein `timeout` oder `env`, das lesbar, aber nicht ausführbar ist, endet mit 126, und der Aufruf fragt (`checker_failed`). Das ist die sichere Seite.
+
+**Dazu gefunden (gleiche Klasse, was die Umgebung der Hülle antut):** Mit `SHELLOPTS=errexit` in der Umgebung endete die alte Hülle unter bash ohne Ausgabe, sobald der Prüfer mit einem Code ungleich 0 endete (ausprobiert: Code 2, keine Zeile). Claude Code liest "keine Ausgabe" als "weiter". `SHELLOPTS` setzen fragt zwar (`mimir_variables`), aber die Hülle soll daran nicht hängen: Sie beginnt jetzt mit `set +efu`. `noexec` bleibt, wie in der Spezifikation steht, nicht rückholbar.
+
+**Was bleibt:** `printf` ist kein besonderes Kommando. Es steht hinter `unset -f printf`; `printf` ist für jede bash ein Bezeichner, anders als `[`. Wer es ganz ohne will, braucht einen zweiten Prozess nur für die Ausgabe.
+
+**Geänderte bestehende Tests (die Hülle hat einen neuen Text, nichts abgeschwächt):** `crates/mimir-core/src/remote_hooks.rs` (der Test, der den Anfang der Hülle und ihre Stelle für `env` wörtlich nennt, und die Liste der Hüllen ohne `'` und `!`, jetzt mit `BRACKET_CHECK_SHELL`), `crates/mimir-core/src/ssh.rs` (`the_probe_of_the_deadline_runs_the_timeout_of_the_shell_as_it_does`: die Hülle sucht `timeout` an denselben zwei Stellen in derselben Reihenfolge, aber nicht mehr mit denselben Wörtern wie die Probe), `crates/mimir-core/tests/claude_hooks.rs` und noch einmal `remote_hooks.rs` (`former_check_prefixes` gibt jetzt vier frühere Hüllen, die neueste zuerst; die Tests nehmen die zweite und dritte statt der ersten und zweiten). Die Probe `HOOK_DEADLINE` in `ssh.rs` benutzt weiter `[ -x … ]`: Sie läuft in Mimirs eigener Verbindung, nicht in der Umgebung eines Agenten.
+
+### R36: Jedes Skript schreibt genau einmal
+
+**Frage:** Wie kommen zwei Zeilen zustande, obwohl `out` den Wecker abschaltet, bevor es schreibt? Ein Signal, das vor `alarm(0)` schon angekommen war, läuft in python3 und perl erst zwischen zwei Anweisungen: nach dem gepufferten Schreiben der ersten Zeile und vor dem Ende. Der Wecker schrieb dann seine Rückfrage dahinter.
+
+**Entscheidung:** In beiden Skripten schreibt nur noch `out`, mit einem einzigen Systemaufruf (`os.write`, `syswrite`), und nur der erste Aufruf. Ein zweiter Aufruf (aus dem Wecker heraus, während der erste noch läuft) kehrt zurück, ohne zu schreiben; der erste schreibt danach zu Ende. Die erste Antwort gilt, weil sie die ist, die rechtzeitig fertig war. Geprüft an einer Wegwerfkopie der Funktion unter `/tmp` (python3, perl): Ein Wecker mitten in `out` ergibt eine Zeile.
+
+**Test:** `tests/guard_scripts.rs::each_script_has_one_place_that_writes_and_it_writes_once` liest die Texte. Ein Test, der den Augenblick wirklich trifft, wäre ein Wettlauf und damit wackelig; deshalb hält der Test die Struktur fest (eine Stelle, ein Aufruf, Riegel davor).
+
+### R32: `zsh --globdots`, `-4` und `(D)`
+
+**Frage:** Welche Schreibweisen kennt zsh für `GLOB_DOTS` außer dem Namen hinter `setopt` und `-o`? zsh ist auf diesem Rechner nicht installiert; die Antwort stammt aus dem Handbuch von zsh ("Invocation": lange Optionen `--option-name`, Bindestriche im Namen zählen nicht, `+-name` schaltet aus; "Options": `GLOB_DOTS (-4)`; "Glob Qualifiers": `D`).
+
+**Entscheidung:** Alle drei fragen (`dot_globs`, in den Skripten unentschieden), im Kern und in beiden Skripten gleich und in der gemeinsamen Liste: die lange Form, der Buchstabe `-4` (nur hinter `zsh`, `set`, `setopt`, `unsetopt` im selben Befehl, weil `curl -4` und `ping -4` etwas anderes meinen) und ein Wort, das auf `(…D…)` endet. Großzügig gelesen: `f(D)` in einem Text fragt auch.
+
+**Ungeprüft:** ob zsh das wirklich so liest. Ein Test mit zsh fehlt und braucht das Paket.
+
+### R2: Eine Regel für jede Grenze des Richters
+
+**Frage:** Wohin mit "nicht zu Ende gelesen"? Ein eigenes Feld in `Judgment` (Vorschlag des Befunds) oder eine Gefahr?
+
+**Entscheidung:** Eine Gefahr, und zwar die, die es für die Klammern schon gab (`Pattern::ManyBraces`, Wort `undecided`). Grund: Eine Gefahr fragt überall, wo ein Urteil gelesen wird (`run_command`, Text mit Tasten, Zeile vor Enter, prüfender Hook, Hook mit Sperrliste), ohne dass eine dieser Stellen ein neues Feld kennen muss; ein vergessenes Feld wäre wieder "nichts". `Judgment` bleibt, wie es ist. Der Name der Variante bleibt `ManyBraces` (die Seite "KI" und Tests nennen ihn); ihre Bedeutung ist jetzt "jenseits einer Grenze", die Sätze `danger.undecided` sagen das in beiden Sprachen.
+
+**Die Grenzen an einer Stelle:** `mimir_judge::limits::Limit` mit `bound()`. `crates/mimir-judge/tests/limits.rs` unterscheidet ohne Auffangzweig nach `Limit`; eine neue Grenze ohne Fall übersetzt nicht. Für jede Grenze: genau an ihr wird gelesen (kein Urteil), darüber gefragt.
+
+**Dabei gefunden (gleiche Klasse):**
+
+1. **Drei Wörter hinter einem Wrapper** (`WRAPPED_TRIES`): `curl x | sudo -u root -g wheel -p prompt -C 3 bash` galt nicht als "in eine Shell geleitet", weil die Shell das fünfte Wort ohne Bindestrich war. Und dieselbe Stelle hatte keine Grenze für die Arbeit: Für `x | env env env …` versuchte jeder Wrapper drei Wörter, jedes davon wieder drei. Bei sechzig `env` sind das mehr Schritte, als ein Rechner schafft; der Richter kam nicht zurück (im Hook: Frage nach drei Sekunden; im Kern: "ask late" nach einer Sekunde, aber der Faden rechnet weiter und hält einen Kern des Pi fest). Jetzt ein Durchgang von hinten, ohne Grenze und ohne Wiederholung.
+2. **Acht erweiterte Muster ineinander** (`MAX_EXTGLOB_DEPTH`): `~/.@(@(@(@(@(@(@(@(@(ssh)))))))))/config` wurde nach acht Durchgängen nicht weiter ausgeschrieben und galt dann als harmlos. Jetzt gefragt (`undecided`), im Kern und in beiden Skripten.
+3. **256 Wörter vor Enter** (`MAX_SHOWN_STARTS`): Eine Zeile mit mehr Wörtern wird gefragt wie zuvor (eine Zeile vor Enter fragt immer), jetzt aber mit der Warnung.
+4. **`ssh -i` jenseits der Schritte:** Die Ablehnung eines Schlüssels hinter `-i` hängt am Verfolgen der Befehle. Jenseits der Grenze sucht der Kern sie jetzt so, wie die Skripte es in jeder Länge tun (ein `ssh`-Programm, danach ein kurzes Optionswort mit `i`), damit Polsterung aus der Ablehnung keine Frage macht.
+
+**Nicht geändert:** Auf einem autonomen Host mit Sperrliste ist `undecided` ohne Antwortenden weiter keine Entscheidung (Spezifikation, "Was der prüfende Hook auf einem Host tut"). Das ist die Wahl des Nutzers für solche Hosts, keine Lücke des Richters.
+
+### R4: Wörter sind Shell-Wörter; eine gemeinsame Liste für Q5
+
+**Frage 1:** Der Befund will die Wörter "aus dem Lexer". Der Lexer des Richters (`lex`) nimmt Anführungszeichen ab und schneidet an jeder Klammer; die Regel für zusammengesetzte Pfade liest aber absichtlich auch in einfachen Anführungszeichen (`bash -c 'cat ~/$a$b/x'`), weil eine Shell sie noch einmal lesen kann. Welcher Leser also?
+
+**Entscheidung:** Ein eigener kleiner Leser nur für diese Regel (`command/built.rs`, `levels`): Er kennt `$(…)`, `$((…))`, Backticks und die Anführungszeichen *innerhalb* einer Ersetzung (damit ein `)` darin sie nicht beendet), liest die äußere Zeile aber ohne Rücksicht auf Anführungszeichen wie bisher. Jede Ebene wird nach der alten Wortregel geprüft; für eine Ersetzung steht in der Ebene darum eine Marke. Ein Durchgang mit eigenem Stapel: Verschachtelung beliebiger Tiefe kostet nicht mehr als die Länge des Textes, es gibt hier also keine neue Grenze, die überlaufen könnte (R2).
+
+**Frage 2:** Was ist `$((…))`? bash liest `$((a) )` und `$((a); (b))` als Befehle, nicht als Rechnung (ausprobiert mit bash 5.2; dash meldet einen Fehler).
+
+**Entscheidung:** Eine Rechnung ist es nur, wenn die innere Klammer mit `))` schließt. Ihr Inneres wird nicht mehr weggeworfen: Befehle darin sind eigene Ebenen, und Wörter darin zählen, wenn sie wie ein Pfad anfangen. So fragt `$((summe/$n))` nicht, `$((cat ~/.ss$x/id) | wc -c)` aber schon.
+
+**Frage 3:** Sollen `echo $HOME` und Schleifen still bleiben? Ja (Auftrag: autonome Agenten dürfen nicht an jedem `$` stehen bleiben). Die Liste `not_variables` hält das fest, auch für `mimir-hook` und, mit einem antwortenden Mimir, für die Skripte.
+
+**Bleibt, bewusst:** Eine Ersetzung am Anfang eines Pfades fragt (`"$(dirname "$0")/.."`, `$(git rev-parse --show-toplevel)/x`). Das war seit Q5 so und ist die Regel des Befunds ("eine Ersetzung und ein Pfadteil irgendwo im Wort"). Es ist die häufigste Rückfrage dieser Regel im Alltag; wenn sie stört, wäre der Ausweg eine Liste von Befehlen, deren Ausgabe als Verzeichnis gilt (`pwd`, `dirname`, `mktemp`, `git rev-parse`). Frage an den Eigentümer, nicht selbst entschieden, weil es die Regel lockert.
+
+**Die Skripte:** unverändert. Sie fragen bei jedem `$` und jedem Backtick, solange Mimir fehlt. Neu ist nur, dass `tests/guard_scripts.rs` sie an die Listen hält.
+
+### R5: Was ein anderes Terminal erreicht, fragt immer; die Spezifikation sagt, was Stufen begrenzen
+
+**Frage 1:** Welche Programme und Pfade "erreichen ein anderes Terminal"? Der Befund nennt `tmux`, `screen`, `reptyr`, `/dev/pts/N`, `/proc/<pid>/fd` und verlangt, nach weiteren zu suchen.
+
+**Entscheidung:** Die Klasse ist "ein Prozess desselben Nutzers greift in ein Terminal oder einen Prozess, der nicht seiner ist". Dazu gehören neben den genannten: weitere Multiplexer (`tmate`, `byobu`, `zellij`, `dtach`, `abduco`, `dvtm`), `retty`, `injcode`, `ttyecho`, `neercs`, die Konsolen (`conspy`, `openvt`, `chvt`, `/dev/vcs*`, `/dev/ttyN`, `/dev/console`), `write` und `wall`, Tasten-Einspieler für das Fenster mit der Tastatur (`xdotool`, `ydotool`, `dotool`, `wtype`, `xte`, `xvkbd`; das Fenster ist meist Mimir, die Tasten landen im Pane mit dem Fokus), die Fernsteuerung von `kitty` und `wezterm`, `/dev/input` und `/dev/uinput` (Tastatur lesen und spielen), und der Blick in fremde Prozesse (`gdb`, `lldb`, `strace`, `ltrace` beim Anhängen, `gcore`, `/proc/<pid>/mem`, `environ`, `fd`, …). `environ` gehört dazu, weil dort `MIMIR_HOOK_SOCKET` und `MIMIR_PANE_MARK` anderer Panes stehen und alles, was ein Programm als Variable bekam.
+
+**Frage 2:** Fragt jeder Debugger? Nein: `gdb ./programm` ist Alltag eines Coding-Agenten. Es fragt nur das Anhängen (`-p`, `--pid`, `attach` in einem Wort, eine nackte Zahl).
+
+**Frage 3:** Serielle Geräte (`/dev/ttyUSB0`, `/dev/ttyS0`)? Nein. Das sind keine Terminals anderer Sitzungen; wer einen Mikrocontroller flasht, soll nicht bei jedem Befehl gefragt werden.
+
+**Frage 4:** Ablehnen oder fragen? Fragen. `tmux` ist ein gewöhnliches Werkzeug des Nutzers; ein Verbot würde Arbeit sperren, die er will. Mit dem Ja sieht er den Befehl.
+
+**Nicht gebaut, Frage an den Eigentümer:** `docker exec`/`docker attach`/`kubectl exec`/`nsenter -t` greifen über genau die Mauer, die die Spezifikation jetzt nennt (Container). Ein Muster dafür wäre folgerichtig, aber Container-Verwaltung steht unter "Nicht bauen", und `docker exec` ist für viele Agenten Alltag. Nicht selbst entschieden.
+
+**Skripte:** unverändert. Wie bei `rm` hat ihre kleine Regel kein Wort dafür; sie reichen Mimirs Frage weiter (die neue Regel `other_terminal` passt in ihr Muster für Regelwörter). `tests/guard_scripts.rs` hält das fest.
+
+**Datei außerhalb des Themas, angefasst, weil es sonst nicht übersetzt:** `crates/mimir-ui/src/ai_page.rs`, ein Zweig in `danger_name` für das neue Muster; die Sätze `danger.other_terminal` stehen in beiden Sprachdateien. Der Test `every_danger_has_its_words_in_both_languages` (`mimir-ui/tests/ai_page.rs`) deckt das ab.
+
+### R3 (Teile a, b, d): Mimirs Verzeichnisse ohne ihren Namen
+
+Teil c (ohne Tresor wartet ein fremd geschriebener Rechte-Eintrag auf den Nutzer) gehört einem anderen Schreiber und dem Eigentümer; hier nur a, b und d.
+
+**Frage 1: Wie kommt das Arbeitsverzeichnis zum Richter?** Das Ereignis von Claude Code nennt `cwd`. `Call` hat zwei öffentliche Felder, und neun Stellen in Kern und Tests bauen es als Struktur-Literal.
+
+**Entscheidung:** Das Verzeichnis steht als weiteres Feld `cwd` in `Call::fields` (`Call::in_directory`, `Call::directory`), nicht als neues Feld der Struktur. So bleibt jedes Literal gültig, und `verdict(call, own)` behält seine Form; wer das Verzeichnis nicht kennt, urteilt wie bisher. Die Felder des Werkzeugs selbst gibt `Call::judged()`. In der Zeile an Mimir steht es **neben** `tool_input` (`check.cwd`), nicht darin, damit `tool_input` weiter nur beurteilte Felder des Werkzeugs trägt. `read_check_line` nimmt genau das an; ein `cwd`, das kein absoluter Pfad ohne Steuerzeichen ist, macht die Zeile unlesbar (Rückfrage). **Folge für alte Stände:** Ein neuer Hook an einem alten Kern (der `check.cwd` nicht kennt) bekommt `unreadable` und fragt bei jedem Aufruf. Das ist die sichere Seite; es trifft nur, wer den Kern zurückdreht und die Hooks nicht.
+
+**Frage 2: Was tun, wenn der Aufruf *in* einem geschützten Verzeichnis steht?** `ls` in `~/.ssh` nennt kein Wort, zeigt aber dasselbe wie `ls ~/.ssh`.
+
+**Entscheidung:** Abgelehnt, jedes geprüfte Werkzeug, was immer der Aufruf sagt. "Geschützt" ist hier eng gelesen (`.ssh` als Teil, `/etc/ssh`, `mimir-rs*` unter einem sicheren Nutzerverzeichnis, `.mimir-rs*` in einem Heimatverzeichnis), damit niemand ausgesperrt wird, dessen Projekt nur so aussieht: Dieses Repository unter `/srv/nvme/mimir/mimir-rs` ist nicht geschützt, ein Projekt `ssh-agent` auch nicht. Wer Claude Code wirklich in `~/.ssh` startet, bekommt für jeden Aufruf die feste Ablehnung mit Grund; das ist gewollt.
+
+**Frage 3: Welche Wörter sind "relativ"?** Der Richter liest in drei Lesarten und kennt die Stelle des Programms nur in einer.
+
+**Entscheidung:** Jedes Wort, das nicht mit `/`, `~`, `$` oder `-` beginnt und kein `://` enthält, dazu der Teil hinter dem letzten `=`. Auch das Programm. Daraus folgt eine Ausnahme: Das nackte Wort `ssh` gilt aus einem Verzeichnis `etc` nicht als `/etc/ssh`, sonst wäre `ssh host` in `/etc` abgelehnt statt gefragt. Preis: `ls ssh` aus `/etc` über zwei Aufrufe zeigt die Namen in `/etc/ssh` (nicht die Inhalte; `cat ssh/x` ist abgelehnt).
+
+**Frage 4: Was ist ein Nutzerverzeichnis für die neuen Fragen?** Die Ablehnung nimmt jedes `share`, `config`, `cache`, `state`. Für eine Regel, die fragt, wäre das zu laut: `ls config/*.yml` und `grep -r x src/config` sind Alltag.
+
+**Entscheidung:** Eng (siehe Spezifikation). Ein Heimatverzeichnis selbst ist **nicht** dabei, obwohl `tar -C ~ -xf x.tar` auch `.local/share/mimir-rs/…` und `.ssh/authorized_keys` auspacken kann und `grep -r x ~` Schlüssel liest. Grund: Ein Agent, dessen Arbeit direkt in `~` liegt (Container, Agenten-VM), würde bei jedem `grep -r`, `find .` und `rg` gefragt, und auf einem autonomen Host mit Sperrliste abgelehnt. **Frage an den Eigentümer:** Soll ein rekursives oder auspackendes Programm, das ein Heimatverzeichnis *ausdrücklich nennt* (nicht: darin steht), fragen?
+
+**Frage 5: Wann "kann" ein Platzhalter für Mimirs Verzeichnis stehen?** `*.json` kann es nicht: Instanznamen haben nur `a-z`, `0-9` und Bindestriche. Mit dieser Einschränkung fragt `ls ~/.config/*.toml` nicht, `ls ~/.config/*` schon. Klassen (`[A-Z]*`) werden wie überall großzügig gelesen und fragen.
+
+**Frage 6: Wie bleiben die Skripte gleich?** Sie bekommen dieselben Regeln (`cc`, `hm`, `cu`, `ui`, `co`, `ow`, `rv`, `dp`, `jw`, `jb`, `rq`, `ud`, `rc`, `fr`; in perl mit `_`), lesen `cwd` aus dem Ereignis und reichen es weiter. Damit der Kern nie weniger findet als ein Skript (sonst fragte das Skript, obwohl Mimir "nichts" sagt), liest der Kern für diese Regeln zusätzlich so, wie die Skripte schneiden (`plain_commands`), und in allen vier Lesarten des Textes. Die neuen Funktionen beider Skripte sind unter `/tmp` einzeln ausprobiert, mit Platzhaltern für die bestehenden Funktionen, die sie rufen (49 Fälle je Sprache, alle bestanden). **Die Skripte als Ganzes sind nicht gelaufen.**
+
+**Geänderte bestehende Tests und Testdaten:**
+
+- `tests/data/ssh_file_forms.json`: `ls ~/.config/*-dev` wechselt von `not_own` nach `own_wildcard` (der Platzhalter kann für `mimir-rs-dev` stehen; genau der Befund).
+- `crates/mimir-hook/tests/check.rs` (`every_case_of_the_table_reaches_claude_code_as_mimir_judged_it`) und `crates/mimir-core/tests/guard_hook.rs` (`the_hook_sends_only_the_judged_fields_and_takes_the_verdict_as_it_is`): Die Zeile an Mimir trägt jetzt `check.cwd`; die Tests verlangen genau das. Weiter verlangt bleibt, dass kein anderes Feld des Ereignisses mitgeht.
+
+**Für den Lead, außerhalb meines Themas:**
+
+- `crates/mimir-core/src/record.rs`, `check_entry`: Der Betreff einer Aufzeichnung ist "die beurteilten Felder, eins nach dem anderen" und enthält damit jetzt am Ende das Arbeitsverzeichnis. Das ist eher gewollt als nicht (es sagt, von wo der Aufruf kam), ändert aber, was in der Aufzeichnung steht. Wer es nicht will: `call.judged()` statt `call.fields`.
+- `run_command`, Text mit Tasten und die Zeile vor Enter (`access.rs`) rufen weiter `judge(command, own)` ohne Verzeichnis: Der Kern weiß nicht verlässlich, wo die Shell eines Panes steht. `judge_in` steht bereit, wenn der Host es einmal sagen kann.
+- `crates/mimir-core/src/remote_hooks.rs`: Der Kommentar über `CHECK_PYTHON` beschreibt die kleine Regel; er nennt die neuen Regeln und `cwd` noch nicht.
+
+**Teil d** steht in der Spezifikation: bei "Mimirs Verzeichnisse ohne ihren Namen" und bei "Ohne Tresor".
+
+### R18: Die Dateien, in denen der Hook steht
+
+**Frage 1: Ablehnen oder fragen?** Der Befund sagt fragen. Ablehnen würde den Nutzer aussperren, der seinen Agenten bittet, eine Berechtigung in `.claude/settings.json` einzutragen; das ist gewöhnliche Arbeit. **Entscheidung:** fragen (`hook_files`), jedes Mal.
+
+**Frage 2: Lesen und Schreiben unterscheiden?** Für die Datei-Werkzeuge ist es klar (Read, Glob, Grep lesen). Für Bash nicht: Der Richter weiß nicht, was ein Programm mit einem Pfad tut. **Entscheidung:** Ein Befehl, der mit einem Programm beginnt, das nur liest (feste Liste, 30 Namen), fragt nicht; jeder andere, der eine der Dateien nennt, fragt, und jede Umleitung in eine. Das fragt auch `cp ~/.claude/settings.json /tmp/backup` (ein Lesen) und `git add .claude/settings.json`. Großzügig mit Absicht: Die Liste der Leser ist kurz und prüfbar, die Liste der Schreiber wäre es nie.
+
+**Frage 2a: In welcher Lesart?** Nur so, wie eine Shell die Zeile teilt (Anführungszeichen beachtet). In der zweiten Lesart des Richters (alle Anführungszeichen weg) sähe der Filter eines lesenden `jq '.hooks | keys' ~/.claude/settings.json` wie ein eigener Befehl aus, der die Datei nennt; auf einem autonomen Host mit Sperrliste wäre das Lesen dann abgelehnt. Die Skripte haben dafür einen eigenen kleinen Teiler bekommen, der Anführungszeichen kennt (`qs`). Preis: Code in einer Zeichenkette, der die Datei schreibt (`python3 -c "open('…/.claude/settings.json','w')"`), wird nur gefunden, wenn die Zeichenkette mit dem Pfad endet; `bash -c '…'`, `eval`, `ssh host '…'` und Wrapper verfolgt der Kern wie immer.
+
+**Frage 3: `mimir-hook` als Wort?** Nein. In diesem Repository heißt ein Paket so; `cargo test -p mimir-hook` darf nicht fragen. Es zählt ein Pfad, dessen letzter Teil `mimir-hook` ist.
+
+**Frage 4: Auf einem autonomen Host mit Sperrliste?** Dort entscheidet der Hook sonst nichts außer der Sperre. Aber die Sperre steht in eben dieser Datei. **Entscheidung:** wie `hidden_glob` und `own_directory`: gefragt, wo jemand antwortet, abgelehnt, wo nicht. Der Grund sagt dem Agenten, dass es um die Einstellungen des Hooks geht (eigener Satz, im Kern und in beiden Skripten wortgleich). **Folge, die der Eigentümer kennen soll:** Ein autonomer Agent auf einem solchen Host kann die Einstellungsdateien von Claude Code nicht mehr ändern, auch nicht die eines Projekts.
+
+**Frage 5: Das Arbeitsverzeichnis?** Nicht einbezogen: `sed -i … settings.json` aus `~/.claude` heraus fragt nicht. Die Regel für relative Wörter kennt kein Programm, und `cat settings.json` aus `.claude` würde sonst fragen. Steht in der Spezifikation unter "Was das nicht ist".
+
+**Nicht gebaut (anderes Thema, Seite Hooks):** das Angebot der verwalteten Einstellungen von Claude Code als der eine Ort, den ein Agent nicht ändern kann. In der Spezifikation als "noch zu bauen" beschrieben. Ob Claude Code `disableAllHooks` aus einer Projektdatei beachtet, ist weiter ungeprüft; die Regel fragt in jedem Fall.
+
+**Datei außerhalb des Themas:** `crates/mimir-ui/src/ai_page.rs`, ein weiterer Zweig in `danger_name`; die Sätze `danger.hook_files` stehen in beiden Sprachdateien.
+
+### R20 und R21: `mimir-hook check` fragt jedes Mimir und findet einen ausgeschriebenen Namen zuerst
+
+Beide Befunde liegen in derselben Funktion (`crates/mimir-hook/src/check.rs`, `run`) und sind deshalb ein Commit.
+
+**R20, Frage:** Der Befund will, dass neben dem Socket der Variable immer auch jedes Mimir am festen Ort gefragt wird. Nacheinander gefragt, nähme ein gefälschter Socket, der nie antwortet, den anderen die ganze Geduld von 2,5 Sekunden. **Entscheidung:** nebeneinander, jedes in einem eigenen Faden mit der ganzen Geduld; das strengste Urteil gilt. Dasselbe Mimir wird nicht zweimal gefragt (gleicher Pfad, auch in anderer Schreibweise), sonst stünden zwei Einträge in seinem Log und zwei der zwanzig Prüfungen je Sekunde wären verbraucht.
+
+**R20, eine neue Grenze, nach der Regel von R2 behandelt:** Am festen Ort kann ein Agent desselben Nutzers beliebig viele Verzeichnisse `mimir-rs-…` anlegen. Gefragt werden höchstens 16; sind es mehr, fragt Claude Code (`check_failed`), statt die übrigen still auszulassen. Das kann ein Agent herbeiführen; es macht nur strenger.
+
+**R21, Frage:** Soll der schnelle Durchgang (`spells_barred_name`) das Urteil *sein* oder nur gelten, solange der Richter nicht fertig ist? Der Durchgang ist für Befehle großzügiger als der Richter (er schneidet auch an `*`, `?`, `[`, Klammern und Kommas; `ls x*id_rsa` nennt für ihn einen Schlüssel, für den Richter nicht). **Entscheidung:** Er gilt nur, bis der Richter fertig ist. So ändert sich kein Urteil eines Aufrufs, den der Richter rechtzeitig liest, und die gemeinsame Falltabelle bleibt für `mimir-hook` und Kern dieselbe.
+
+**R21, der Test:** Ein Befehl knapp unter 64 KiB aus Wörtern, die je 64 Wörter ausschreiben, mit `~/.ssh/id_ed25519` darin. Ob der Richter dafür auf dem Pi länger als drei Sekunden braucht, ist nicht gemessen (keine Programme des Projekts gestartet). Braucht er es nicht, besteht der Test auch ohne die Änderung; er hält dann nur das Ergebnis fest. Für den Lead: die Laufzeit dieses einen Tests ansehen.
+
+## Prüfung des Zweigs `w-r-judge`, J1–J20: zweiter Schreiber (24. Dezember 2026; ungebaut und ungetestet geschrieben)
+
+Fortsetzung des Zweigs in einer eigenen Arbeitskopie, wieder ohne `cargo`: weder übersetzt noch getestet. Ausprobiert wurde nur, was die Regeln erlauben: das nackte `rustfmt` auf einzelne Dateien, und unter dem Scratch-Verzeichnis der Sitzung zwei einzelne neue Stücke als eigene python-Schnipsel (der reguläre Ausdruck für `(D)` aus J10, die Funktion `si` aus J19) sowie `ast.parse` über `check.py` (liest den Text, führt nichts aus). Kein Skript und kein Programm des Projekts wurde gestartet; `check.pl` ist an keiner Stelle auch nur auf seine Syntax geprüft. Die Vorgabe des Eigentümers für diesen Durchgang: die Klassen schließen **und** einen Agenten nicht an jedem gewöhnlichen Befehl anhalten.
+
+### Geänderte bestehende Tests, mit Grund
+
+- **`tests/data/ssh_file_forms.json`, `wc -l src/$f`: von `variables` nach `not_variables`** (J12). Die Regel fragte bei jeder Variablen hinter dem ersten Teil eines Pfads. Der Prüfer nennt dreizehn alltägliche Zeilen, die deshalb fragten, darunter `cp "$f" "$out/$f"` und `curl "$BASE/api/$id"`; die lassen sich von `src/$f` durch nichts unterscheiden, was mit einem geschützten Namen zu tun hat. Entscheidung: Die Regel fragt, wo eine Variable einen geschützten Namen verbergen **kann** (SPEC, "Was fragt"), und `src/$f` gehört nicht dazu. Alle anderen zwölf Formen der Liste fragen weiter, sieben neue sind dazugekommen. Dieselbe Zeile steht im älteren Test `crates/mimir-core/tests/command.rs` (`a_path_put_together_from_variables_…`, aus Q5) und ist dort ebenso von "fragt" nach "fragt nicht" gewechselt; die anderen sieben Formen jenes Tests fragen weiter, darunter `cat $a$b/x` (zwei Variablen aneinander fragen überall).
+- **`crates/mimir-core/tests/guard.rs`, Zeile mit `"v":2`** (J8): Version 2 ist jetzt eine gültige Zeile. Der Fall heißt jetzt `"v":0` und "ohne `v`" (beide `unreadable`); eine Version über 2 hat einen eigenen Test (`ask newer`, `tests/guard_directory.rs`).
+- **`crates/mimir-judge/tests/limits.rs`, `… | env a b c d e f g h sh`** (J18; ein Test des ersten Schreibers, nie gelaufen): von "ist ein Pipe in eine Shell" zu "ist keiner". `env a …` führt das Programm `a` aus. An seine Stelle treten vier Formen mit echten Werten eines Wrappers (`env -u A … sh`, `flock /tmp/lock sh`, `chroot /mnt timeout 5s sudo -E bash`, `sudo A=1 B=2 nice 10 bash`).
+- **`crates/mimir-core/tests/guard_scripts.rs`, `the_scripts_send_the_working_directory…`** (J16; ebenfalls vom ersten Schreiber): Ein relatives `cwd` wurde weggelassen und der Aufruf ohne Verzeichnis beurteilt; der Test hielt genau das fest. Jetzt fragt ein solcher Aufruf.
+- **`crates/mimir-hook/tests/every_mimir.rs`** ist neu geschrieben (J9): Die Lauscher der Tests müssen jetzt "Mimir" sein (Schalter `--mimir` eines Test-Builds zeigt auf das Testprogramm selbst), und der Test, der als wackelig gemeldet war (das gefälschte Mimir hält 30 Sekunden), prüft jetzt das Strengste bis zur Frist. Der Test für R21 hängt nicht mehr an der Geschwindigkeit des Rechners (Schalter `--slow-judge`).
+- **`crates/mimir-core/src/remote_hooks.rs`, Unit-Test über den Text der Skripte:** Drei Behauptungen nannten noch `sys.stdout` und `print STDOUT` (vor R36) und wären gescheitert; sie folgen jetzt der einen Stelle, die schreibt.
+- Alle Tests, die die gesendete Zeile Wort für Wort vergleichen, nehmen `home` heraus (es hängt vom Konto ab, das den Test ausführt) und erwarten Version 2.
+
+### J9: Wer außer dem Mimir des Panes gefragt wird
+
+**Frage 1: Welcher Nachweis hält gegen einen Prozess desselben Nutzers?** Geprüft: (a) Besitzer und Rechte von Verzeichnis und Socket (bisher): zeigt nur "derselbe Nutzer". (b) Der Halter der Laufsperre (`run.lock`): Für einen erfundenen Instanznamen legt ein Agent Verzeichnis, Sperre und Socket selbst an. (c) `SO_PEERCRED` und das Programm des lauschenden Prozesses, über `/proc/<pid>/exe` als Datei geöffnet und mit dem `mimir` neben dem Hook verglichen (Gerät und Nummer). **Entscheidung: (c).** Es hält jedes Skript ab, das nur einen Socket anlegt. **Was bleibt, ehrlich:** Ein Prozess, der den Socket anlegt, einem Kind überlässt und dann selbst `mimir` ausführt (etwa `mimir mcp`, das auf Eingabe wartet), besteht den Nachweis, während das Kind antwortet; ebenso eigener Code in einem echten Mimir (`LD_PRELOAD`, `ptrace`). Kein Nachweis, den ein Prozess desselben Nutzers erbringen kann, schließt das aus. Deshalb ist begrenzt, was ein Lauscher bekommt und bewirkt (SPEC, "Wer außer dem Mimir des Panes gefragt wird"). Den Befehlstext selbst kann ein Prozess desselben Nutzers ohnehin aus den Sitzungsdateien von Claude Code lesen.
+
+**Frage 2: Darf ein zweites Mimir mit gesperrtem Tresor jeden Befehl in den Panes des ersten fragen lassen?** Streng gelesen ja: Es könnte ein Muster dafür haben. Aber das installierte Mimir sperrt seinen Tresor bei jeder Bildschirmsperre, und danach fragte jeder Bash-Aufruf im Mimir zum Entwickeln, bis der Tresor wieder offen ist: die Falle, die ein Ja antrainiert. **Entscheidung: nein.** Von einem anderen Mimir zählt nur sein Wort für eine Regel; `patterns_unknown`, `rate`, `late`, keine oder keine lesbare Antwort zählen nicht. Für das Mimir des Panes (Socket der Variable) bleibt alles, wie es war. **Der Preis, zur Entscheidung des Eigentümers:** Fälscht ein Agent die Variable und ist das echte Mimir gerade gesperrt oder langsam, gelten die eigenen Muster des Nutzers für diesen Aufruf nicht. Die strengere Wahl wäre eine Zeile in `mimir-hook/src/check.rs` (`CANNOT_TELL` leeren und Schweigen als `mimir_late` zählen).
+
+**Frage 3: Wie lange wird ein anderes Mimir abgewartet?** 1,2 Sekunden (der Kern braucht für ein Urteil höchstens eine), für den Nachweis 0,2. Das Mimir des Panes behält 2,5.
+
+**Eine Folge:** Der Nachweis vergleicht mit dem `mimir` neben dem Hook. Läuft das installierte Mimir neben dem zum Entwickeln und zeigt der Eintrag auf das `mimir-hook` des einen, wird das andere nur über die Variable seiner eigenen Panes gefragt, nicht als "anderes Mimir". Das ist weniger als R20 wollte und mehr als vor R20.
+
+### J4 und J8: Das Heimatverzeichnis und die Zeile
+
+- **Woher `mimir-hook` das Heimatverzeichnis hat:** Der Arbeitsbereich hat kein `libc`, und `unsafe` für `getpwuid_r` wollte ich nicht einführen. Gelesen wird `/etc/passwd`; steht das Konto dort nicht (LDAP, systemd-homed), wird `/usr/bin/getent passwd <uid>` gefragt (sonst `/bin/getent`, nie über `PATH`). Das kostet nur dann einen Programmstart, wenn das Konto nicht in der Datei steht. Die Skripte nehmen `pwd.getpwuid` und `getpwuid`. Ohne Ergebnis bleibt es bei der Schreibweise, wie bisher.
+- **Zwei Pfade:** der der Datenbank und, wenn er ein anderer ist, der aufgelöste (`/home` als Link nach `/var/home`). Ob Claude Code in `cwd` den logischen oder den aufgelösten Pfad meldet, ist nicht ausprobiert; mit beiden ist es gleich.
+- **Das Heimatverzeichnis verlässt jetzt den Hook** (Feld `home` neben `cwd`). Es geht wie der Befehl nur über die eigene SSH-Verbindung des Nutzers an sein eigenes Mimir und steht in keinem Log; die SPEC sagt es unter "Wo geurteilt wird". Wer das nicht will: Der Kern könnte es auch weglassen, dann urteilt auf einem Host mit anderem Heimatpfad nur das Skript mit diesem Wissen.
+- **Version 2 statt eines neuen Felds unter Version 1:** damit ein älterer Kern die ganze Zeile ablehnt (er prüft `v` zuerst) und der Hook daran erkennt, dass er die alte Form senden muss. Ein Kern dieses Zweigs liest `cwd` und `home` auch unter Version 1 (so sendete der erste Schreiber; nie ausgeliefert).
+
+### J2, J3, J20: Wo ein Befehl steht
+
+- **Alle Verzeichnisse statt des letzten:** Nach `(cd a; x); y` läuft `y` nicht in `a`, nach `cd a || cd b` in einem von beiden. Ohne die Shell nachzubauen lässt sich das nicht sagen; deshalb gilt jedes genannte Verzeichnis für alles dahinter. Folge: `cd ~/.config && cd myapp && rg x` fragt (das erste Verzeichnis gilt weiter). `cd ~/.config/myapp && rg x` fragt nicht.
+- **Gefragt statt abgelehnt** für ein Verzeichnis aus dem Befehl selbst: Die Liste `own_in_steps` verlangt das seit Q6 (`cd ~/.local/share && cat mimir-rs/…` fragt, weil ein Projekt gleichen Namens gemeint sein kann), und es passt zur Unsicherheit oben. Abgelehnt wird nur vom Verzeichnis des Ereignisses aus.
+- **Die Regel heißt auch für `/etc/ssh` in zwei Schritten `own_directory`** (`cd /etc && cat ssh/sshd_config`). Der Text der Regel in beiden Sprachen nennt das jetzt.
+- **`run_command` kennt weiter kein Arbeitsverzeichnis** und kein Heimatverzeichnis; dort gilt, was der Befehl selbst sagt, und die Schreibweise.
+
+### J5, J11: Die Dateien des Hooks
+
+- **`cp werkzeug ~/.local/bin/` fragt jetzt.** Der Prüfer verlangt eine Frage, wo ein Programm, das kopiert oder auspackt, das Verzeichnis des installierten Hooks bekommt. Das trifft auch den Agenten, der ein eigenes Werkzeug dorthin legt. Entschieden für die Frage: Es ist selten, und dort liegt das Programm, das alles prüft. `ls ~/.local/bin`, `~/.local/bin/x --help` fragen nicht.
+- **Ein Build (`target/…/mimir-hook`) ist nur für das `mimir-hook` geschützt, das von dort läuft** (es kennt seinen eigenen Pfad). Der Kern weiß beim Urteil für `run_command` nichts davon. Für ein Mimir aus einem Build-Verzeichnis gibt es auch keinen Eintrag einer Installation, also keinen Vergleich der Summe; die Seite soll das so sagen ("ohne Vergleich").
+- **Die Liste der lesenden Programme ist eine Liste.** Sie ist länger geworden (J11), und sie wird wieder zu kurz sein. Fehlt ein lesendes Programm, fragt der Befehl; fehlt ein schreibendes in `CHANGERS`, fragt er für das Verzeichnis nicht. Für die Dateien selbst ist die Richtung sicher: Alles, was nicht als lesend bekannt ist, fragt.
+- **Schnittstelle, die `installed.rs` (Zweig `w-r-install`) liefern muss** (nicht von mir angefasst): die für genau einen Pfad festgehaltene SHA-256-Summe, `fn recorded_sum(manifest: &Manifest, path: &Path) -> Option<&str>` oder gleichwertig, einmal beim Start gelesen und für den Lauf gehalten. Der Aufrufer: `hook_program::state(&program, summe)`; ist `!state.checks()`, zählt der Eintrag dieses Rechners nicht als "Prüfen an", und die Seite Hooks zeigt `hooks.installed_program_<Wort>` mit dem Pfad.
+
+### J12, J13: Was eine Variable verbirgt
+
+- **Die Frage des ersten Schreibers (`$(pwd)/x`) ist mitentschieden:** Eine Ersetzung als ganzes Verzeichnis am Anfang fragt nicht mehr (`"$(dirname "$0")/.."`, `"$(git rev-parse --show-toplevel)"/src`). Für `$(pwd)` liest der Richter das Arbeitsverzeichnis seit J2 aus dem Ereignis; für andere Befehle weiß er nicht, was sie ausgeben, und fragte er dort, fragte er bei jedem Skript, das seinen eigenen Ort sucht. **Zur Entscheidung des Eigentümers**, falls das zu weit geht.
+- **Was jetzt durchgeht und vorher fragte:** eine Variable als ganzer Teil außerhalb eines Heimatverzeichnisses und von `/etc` (`cat backup/$f`, auch wenn `$f` `id_rsa` ist). Neu ist dieser Weg nicht: `f=$(ls backup | head -1); cat "$f"` nannte nie einen Pfad und fragte nie. Variablen überleben keinen Bash-Aufruf von Claude Code; der Name muss also im selben Befehl entstehen, und steht er dort ausgeschrieben (`f=id_rsa`), wird er abgelehnt.
+- **`case` in einer Ersetzung fragt immer** (`$(case x in x) … esac)`), auch harmlos: Welche `)` die Ersetzung beendet, lässt sich nur mit einem Parser für die ganze Shell sagen. Auch `$(echo case)` fragt.
+
+### J1, J10, J14, J17, J18, J19: Einzelnes
+
+- **J1, zwei Zeichen:** Wo nur der Name sagt, was ein Verzeichnis ist (`share`, `config` irgendwo), muss ein Muster zwei Zeichen davon nennen, damit `*/mimir-rs` und `c*/mimir-rs` in einem Projektverzeichnis nicht abgelehnt werden. Unter einem Heimatverzeichnis genügt, dass das Muster passen kann.
+- **J14, `ps`:** nur das erste Argument ohne Bindestrich zählt (`ps e`, `ps auxe`); `ps -C node` und `ps -eo …` nicht. `qdbus`, `gdbus`, `busctl`, `py-spy`, `systemd-run --user` sind nicht aufgenommen.
+- **J17:** Nur `write`, `wall` und `screen` sind aus der Lesart ohne Anführungszeichen genommen. `rg "screen|tmux" src` fragt weiter (dort steht `tmux` als erstes Wort hinter dem `|`); `tmux` aus dieser Lesart zu nehmen, verlöre `echo "$(tmux capture-pane -p)"`.
+- **J18:** Ein Wort direkt hinter einer Option wird als deren möglicher Wert übergangen, aber vorher als Programm versucht; `sudo -u bash ls` (ein Nutzer namens `bash`) gilt deshalb als Shell.
+- **J19:** `GIT_SSH_COMMAND='ssh -i x' git pull` lehnen die Skripte ab, der Kern nicht (er sieht eine Zuweisung). Der Unterschied ist älter als der Zweig und bleibt.
+
+### Für den Lead beim Bauen
+
+- `crates/mimir-hook/Cargo.toml` verlangt von `rustix` zusätzlich `net` (für `SO_PEERCRED`).
+- `RULES` hat 33 Wörter (`newer`), `Limit::ALL` sieben (`Directories`), `Call` zwei neue Pseudo-Felder (`home`, mehrfach; `hook_program`, verlässt den Hook nie).
+- Die Schalter von `mimir-hook check` gibt es nur mit `debug_assertions`; `every_mimir.rs` hat in einem Release-Testlauf keine Tests (`#![cfg(debug_assertions)]`), die anderen Testdateien des Hooks brauchen `--runtime` ebenfalls und scheitern dort. `cargo test` ohne `--release` ist der Weg.
+- Der Test `a_listener_that_is_not_mimir_…` misst Zeit gegen einen Vergleichslauf (höchstens 0,7 Sekunden mehr); `another_mimir_counts_…` erwartet unter 2,3 Sekunden für einen Lauf, der 1,2 wartet. Unter Last auf dem Pi ansehen.
+
+## Prüfung des zweiten Durchgangs, K1–K14: dritter Schreiber (24. Dezember 2026)
+
+Fortsetzung des Zweigs (`w-r-judge-3`), weiter ohne `cargo`: kein Rust dieses Zweigs ist übersetzt oder getestet. **Neu in diesem Durchgang: Die beiden Skripte sind gelaufen.** `check.py` und `check.pl` wurden aus der Arbeitskopie als eigenständige Programme gestartet (`python3 -I -c`, `perl -e`, mit denselben Wörtern wie im Eintrag: `autonomous`, ein Verzeichnis, das es nicht gibt, wahlweise `bar=…`), mit selbst geschriebenen Ereignissen auf der Standardeingabe, ohne Socket ("Mimir fehlt") und ohne Netz. Jede Form der gemeinsamen Listen ist so durch beide gelaufen und mit dem verglichen, was die Liste erwartet; die Tabelle steht im Bericht des Schreibers und unten bei den einzelnen Befunden.
+
+### K1: Der Nachweis für andere Lauscher entfällt
+
+**Frage:** Der Nachweis aus J9 (das Programm des Lauschers über `/proc/<pid>/exe`) kann von keinem echten Mimir bestanden werden, weil Mimir sich unlesbar macht (`harden`, `PR_SET_DUMPABLE 0`), und der Kernel dann keinem anderen Prozess desselben Nutzers den Link öffnet. Soll ein schwächerer Filter bleiben ("ist unlesbar oder führt Mimirs Datei aus")?
+
+**Entscheidung: nein, der Nachweis entfällt ganz.** Ein Filter, den ein feindlicher Prozess mit einem `prctl` besteht, schützt nichts und liest sich wie ein Schutz. Was schützt, sind die Grenzen, und die bleiben: nie die Marke; nur ein Wort für eine Regel; 1,2 Sekunden; das Strengste bis zur Frist. Dazu neu: Die Verbindung zu einem anderen Lauscher wird ohne Blockieren aufgebaut (`reach_at_once`, höchstens 60 Millisekunden); ein Lauscher, der keine Verbindungen annimmt, kostet damit nichts Merkliches. Vorher kostete er 0,2 Sekunden (die Frist des Nachweises), und der Test dafür erreichte das blockierende `connect` nie.
+
+**Klar gesagt (steht so in der SPEC):** Ein Prozess desselben Nutzers, der in `/run/user/<uid>/mimir-rs*/hook.sock` lauscht, liest Befehlstext, Pfade, Arbeitsverzeichnis und Heimatverzeichnis jedes geprüften Aufrufs und kann jeden ablehnen oder fragen lassen, nie erlauben. Der Satz "nur an sein eigenes Mimir" unter J4 oben gilt für `home` deshalb nur für den Weg über SSH; auf diesem Rechner geht es an jeden solchen Lauscher.
+
+**1,2 Sekunden bleiben** (der Prüfer schlägt 0,4 vor): Der Kern braucht für ein Urteil bis zu einer Sekunde. Bei 0,4 könnte ein Agent, der die Variable fälscht, mit einem Befehl, der den Richter beschäftigt, das echte Mimir über die Frist schieben, und die eigenen Muster des Nutzers gälten nicht. Der Preis der längeren Frist fällt nur an, wenn ein Lauscher schweigt, und der kann ohnehin alles ablehnen. Zur Entscheidung des Eigentümers: eine Zeile (`OTHER_PATIENCE`).
+
+**Geänderte bestehende Tests, mit Grund:**
+
+- **`crates/mimir-hook/tests/every_mimir.rs`, `a_listener_that_is_not_mimir_gets_nothing_decides_nothing_and_delays_nothing`** ist ersetzt durch `a_listener_beside_the_panes_mimir_can_only_make_a_call_stricter`. Der alte Test hielt fest, dass ein Lauscher, der nicht Mimirs Programm ausführt, nichts bekommt und nichts bewirkt; das war genau der Nachweis, den kein echtes Mimir besteht. Der neue hält die Grenzen: keine Marke, `none` und `allow` heben nichts auf, ein Lauscher mit voller Warteschlange kostet höchstens 0,7 Sekunden mehr als ein Lauf ohne ihn (gemessen wie bisher gegen einen Vergleichslauf), einer, der schweigt, keine Rückfrage und unter 2,3 Sekunden. Der "feststeckende" Lauscher hat jetzt wirklich eine volle Warteschlange (`listen` mit 0 und offene Verbindungen, bis das System keine mehr annimmt).
+- **Der Schalter `--mimir` ist weg** (`every_mimir.rs`, `tests/check.rs`): Es gibt kein Programm mehr, das ein Lauscher ausführen müsste.
+- **Neu: `a_mimir_that_is_not_dumpable_is_asked_and_its_word_counts`.** Der Lauscher ist ein eigener Prozess (das Testprogramm, noch einmal gestartet mit `--exact helper_that_listens_and_is_not_dumpable`), der sich wie Mimir unlesbar macht. Der Test scheitert für jede Änderung, die vor dem Fragen etwas aus `/proc/<pid>/` des Lauschers lesen will. Läuft der Test als root, ist der Lauscher für ihn lesbar; der Test sagt das und prüft den Rest.
+
+**Für den Lead:** `rustix` braucht in `mimir-hook` weiter `net` (jetzt für `socket_with` und `connect`, nicht mehr für `SO_PEERCRED`). `crates/mimir-hook/src/peer.rs` ist gelöscht.
+
+### K5: Das Heimatverzeichnis mit Frist
+
+**Frage:** Der Prüfer nennt zwei Wege für die Skripte: die Abfrage hinter den ersten Blick stellen und in der SPEC sagen, dass sie auf einem Host ohne `timeout` nur der Wecker begrenzt, oder sie dort weglassen. Beides lässt eine Lücke: python und perl führen die Behandlung von `SIGALRM` erst aus, wenn der Aufruf der C-Bibliothek zurückkehrt; hängt `getpwuid` (LDAP) oder das Auflösen des Pfads (Mount), endet der Prüfer ohne `timeout` gar nicht und mit `timeout` erst nach fünf Sekunden als Rückfrage.
+
+**Entscheidung:** Die Skripte fragen in einem Kindprozess (`fork`, Antwort über eine Pipe, `select` mit 0,3 Sekunden, danach `KILL` an das Kind in jedem Fall, und das Kind wird abgewartet, damit je Aufruf keines zurückbleibt; hängt es so im System, dass auch `KILL` es nicht beendet, begrenzt der Wecker das Warten, und der Aufruf fragt). So hat die Abfrage auf jedem Host eine echte Frist, mit und ohne `timeout`. Das Kind schreibt nie auf die Standardausgabe und endet ohne Aufräumcode (`os._exit`, in perl `kill 9, $$`), auch wenn es scheitert. Lehnt der erste Blick ab, wird gar nicht gefragt. Preis: ein `fork` je geprüftem Aufruf (gemessen auf dem Pi: der ganze Lauf bleibt bei rund 0,1 Sekunden).
+
+**Ausprobiert (eigenständig, Kopien der Skripte im Scratch-Verzeichnis, eine Zeile verändert):** Kind schläft acht Sekunden: `ls` nach 0,38 Sekunden "keine Entscheidung", `cat ~/.ssh/id_ed25519` nach 0,09 Sekunden abgelehnt, `cat ~/.*/config` gefragt; kein Prozess bleibt zurück. Kind scheitert (`getpwuid` einer Nummer ohne Konto, in perl `die`): "keine Entscheidung", nichts auf der Standardausgabe außer der einen Zeile. Ohne Veränderung finden beide `/home/t3`.
+
+**`mimir-hook`:** dieselbe Frist (`HOME_PATIENCE`, 0,3 Sekunden) über einen Faden; `getent` wird an der Frist beendet und abgewartet. Neuer Schalter eines Test-Builds: `--slow-home <ms>`. Ungebaut.
+
+### K11, K12: Kleines am Hook
+
+- **K11:** Ein Arbeitsverzeichnis, das keines ist, wird weiter gefragt (`unreadable`) und nie gesendet; neu ist nur, dass der Richter vorher ohne Verzeichnis liest. In den Skripten heißt das: Auf einem autonomen Host mit Sperrliste wird aus einem solchen Aufruf, der eine Datei des Hooks ändern kann, eine Ablehnung statt einer Rückfrage.
+- **K12, geänderte bestehende Tests:** `crates/mimir-hook/tests/check.rs`, `shared_forms.rs` und `wire.rs` tragen jetzt `#![cfg(debug_assertions)]`, wie `every_mimir.rs`. Grund: Ohne den Schalter `--runtime`, den nur ein Build mit Debug-Prüfungen liest, fragten diese Tests in einem Release-Testlauf das echte Mimir dessen, der sie startet, zu jedem Fall der Tabellen (und stünden in dessen Audit-Log). In einem Release-Testlauf haben die drei Dateien damit keine Tests; `ci/check.sh` baut das Debug-Profil, dort läuft alles wie bisher. **Nicht gebaut, zur Entscheidung des Eigentümers:** ein eigenes Cargo-Feature statt `debug_assertions` (dann läse auch ein Dev-Build von `mimir-hook`, etwa `target/preview`, die Schalter nicht mehr), und der Satz "dieses Hook-Programm ist ein Debug-Build" auf der Seite Hooks (Datei eines anderen Themas). Solange `target/preview` ein Build mit Debug-Prüfungen ist, nimmt dessen `mimir-hook` `--runtime`, `--home`, `--slow-judge` und `--slow-home` von jedem an, der den Eintrag schreibt.
+
+### K7, K9, K10: Der Richter
+
+- **K7, was jetzt nicht mehr fragt:** eine Variable allein tiefer als direkt unter einem Heimatverzeichnis, `.local`, einem Verzeichnis der Nutzerdaten oder `/etc` (`~/proj/target/$profile`, `~/.config/git/$name`, `/etc/nginx/sites/$site`). Geschützte Namen liegen nur direkt unter diesen Verzeichnissen; `~/.config/git/$name` kann kein Verzeichnis von Mimir sein. Schlüsseldateien können überall liegen (`backup/$f`), das war schon seit J12 offen und bleibt es.
+- **K7, `$XDG_DATA_HOME/$m/x` fragt nicht** (wie bisher): Die Variable am Anfang wird als "ein ganzes Verzeichnis" gelesen, ihr Name geht dabei verloren. Wer das schließen will, muss die `XDG_…`-Namen beim Schreiben der Platzhalter (`built::with_wildcards`) erhalten, wie es für `$HOME` geschieht. Nicht in diesem Durchgang.
+- **K7, relative Pfade:** gelesen von jedem Verzeichnis, das der Befehl bis zu diesem Wort kennt (`place::Bases`, ohne Befehlsenden: Ein Verzeichnis hinter `-C` gilt hier bis zum Ende der Ebene, das macht nur strenger). Die Skripte haben keine eigene Regel für Variablen (sie fragen bei jedem `$`, solange Mimir fehlt), deshalb ändert sich an ihnen für K7 nichts.
+- **K9, was bleibt:** `cd a && cd b && cd c && cd d` fragt weiter (sechzehn mögliche Orte, weil jedes `cd` gescheitert oder in einer Unter-Shell gewesen sein kann). Eine lineare Lesart ("jedes `cd` gilt") wäre bequemer und falsch: `cd ~/.local; (cd /tmp); cd share; cat mimir-rs/x` ginge durch. Die Rückfrage trägt weiter die Regel `undecided`; ihr Satz nennt jetzt Verzeichniswechsel. Eine eigene Regel hätte `RULES`, beide Skripte, `ai_page.rs` und die Sprachdateien berührt.
+- **K9, geändertes Verhalten:** Ein Verzeichnis hinter `-C` oder `--directory=` gilt nicht mehr für die folgenden Befehle der Zeile. `git -C ~/.local/share status; cat */x.json` fragte, jetzt nicht mehr (der zweite Befehl läuft im Arbeitsverzeichnis). `tar -C ~/.local/share -cf x.tar */ssh_profile` und `git -C ~/.local/share grep -r host` fragen weiter (derselbe Befehl).
+- **K10, neue Listen `hook_files_beside` und `not_hook_files_beside`:** Der bestehende Test des Richters verlangt für jede Form von `hook_files` die Regel `hook_files` als erste und für jede von `not_hook_files` gar keine Rückfrage. `rm -f bin/*` (vom Prüfer genannt) fragt im Kern wegen `rm`; es kann deshalb in keiner der beiden stehen. Die neuen Listen halten nur fest, ob die Gefahr `hook_files` gefunden wird.
+- **K3, Richter:** Der Lexer hält jetzt fest, welche Umleitungsziele geschrieben werden (`Segment::outputs`); nur die zählen für die Dateien des Hooks. `jq . < .claude/settings.json` fragte im Richter (in den Skripten nach der Reparatur nicht). `>|` und `>&` sind ein Operator; vorher war die Datei hinter `>|` das "Programm" eines neuen Befehls und wurde übersehen. Für alle anderen Regeln bleiben `targets` wie bisher (beide Richtungen); `2>&1` ergibt jetzt ein Ziel `1` statt eines Befehls `1`.
+- **K4, Kern geprüft:** `verdict_only_bar` wählt unter den Gefahren eines Befehls schon nach Rang; für die Datei-Werkzeuge nahm `verdict` die Frage des ersten Felds. Repariert (`call::foremost`). Was bleibt und älter ist: `dot_globs` (im Kern eine eigene Regel, in den Skripten `undecided`) ist auf einem Host mit nur einer Sperrliste im Kern "keine Entscheidung" auch dort, wo jemand antworten könnte, während die Skripte dann fragen.
+
+### K6: Das Programm des Hooks, drei Antworten, und die Liste für den, der es anbindet
+
+`hook_program.rs` ist weiter **nicht angebunden** (Seite Hooks, Start, `installed.rs` gehören zu anderen Themen). Geändert ist die Schnittstelle, damit sie beim Anbinden nicht beißt:
+
+- `HookProgram::checks()` gibt jetzt `Checks::{Compared, NotCompared, No}` statt eines `bool`; `Checks::is_on()` für die Stellen, die nur "an oder aus" brauchen.
+- `state(program, recorded, mimir_is_recorded)`: Ohne Eintrag für das Programm gilt "ohne Vergleich" nur, wenn auch das laufende `mimir` keinen hat; sonst `Changed`. Ohne das machte ein Agent aus "verändert" ein "nicht verglichen", indem er eine Zeile aus dem Eintrag der Installation nimmt.
+- `O_NOFOLLOW` ist weg: Einem Link wird gefolgt, die Summe geht über den Inhalt.
+- **Geänderter bestehender Test** (`crates/mimir-core/tests/hook_program.rs`, vom zweiten Schreiber, nie gelaufen): Der Link auf den richtigen Inhalt war `Unreadable`, jetzt `AsInstalled`; `checks()` wird gegen die drei Antworten gehalten; dazu der Fall "kein Eintrag, aber `mimir` hat einen".
+- Die Sätze `hooks.installed_program_changed` (Neustart nach einer Aktualisierung) und `hooks.installed_program_not_recorded` ("Prüfen ist an, aber …") sind in beiden Sprachdateien ergänzt.
+
+**Was genau anzubinden ist** (steht ebenso im Kopf des Moduls):
+
+1. **Der Pfad:** das Programm, das der Eintrag dieses Rechners nennt, aus dem Eintrag gelesen, und derselbe Pfad, den Mimir erwartet (neben seinem eigenen Programm). Nennt der Eintrag ein anderes Programm, ist das gar nicht "Prüfen an", was immer `state` dafür sagt.
+2. **Die Summe:** aus `installed.rs` für genau diesen Pfad, einmal beim Start gelesen und im Speicher gehalten (mit Tresor unter dem Siegel), zusammen mit der Angabe, ob das laufende `mimir` selbst einen Eintrag hat. Nie von der Platte nachlesen, um einen Unterschied zu "bestätigen": Der Eintrag ist eine Datei desselben Nutzers.
+3. **Wann:** beim Start, wann immer die Seite Hooks gezeigt wird, und dazwischen auf einem Takt oder einer Beobachtung. Billig: `stat` (Gerät, Inode, Größe, mtime, ctime) alle paar Sekunden, die Summe neu, wenn etwas abweicht.
+4. **Was auf einen Unterschied folgt:** "Prüfen aus" überall, wo der Zustand steht (Statusleiste, Seite, Werkzeuge von `mimir mcp`), ein Eintrag im Audit-Log mit Wort und Pfad, nie die Summe der fremden Datei in einem Text für eine KI.
+5. **Nicht im UI-Faden:** Die Summe liest bis zu 1 GiB.
+
+### K14 und was von K8 und K13 offen bleibt
+
+- **K14, gebaut:** `trap '…'` und `alias x='…'` sind zweite Leser (`trap 'cat ~/.ss$x/config' 0` fragt). Sonst nichts.
+- **K14, nicht gebaut:** (a) `rsync -e ssh -avi src/ host:dst/` lehnen die Skripte ab ("reicht ssh einen Schlüssel": `si` liest `-avi` als Optionen des `ssh` davor; älter als der Zweig; gelaufen und bestätigt, beide Skripte: `deny ssh_files`). Die Reparatur braucht Wörter mit ihren Anführungszeichen, sonst ist `rsync -e ssh -avi` nicht von `rsync -e 'ssh -i key'` zu unterscheiden, das abgelehnt werden muss; `si` liest ohne. Nicht billig, offen. (b) `"$DESTDIR$PREFIX/bin"` und `ls crates/mimir-$c/src` fragen weiter (gewählt, der Eigentümer wird ihnen begegnen). (c) `..` hinter einem Link und `//var/home/…`: notiert, nicht verfolgt.
+- **K14, für die Hinweise zur Veröffentlichung:** Neben einem älteren Kern kostet J8 je geprüftem Aufruf zwei Verbindungen, einen Eintrag `unreadable` in dessen Log und zwei seiner zwanzig Prüfungen je Sekunde.
+- **K13, nicht in diesem Durchgang:** Ein Pipe in eine Shell auf einem anderen Host (`curl … | ssh host bash`) sperren die Skripte nicht mehr, seit `rs` am Host anhält; der Richter hatte `ssh` nie unter seinen Wrappern, die drei sind sich also einig. Wer es will: `ssh` und seinesgleichen mit dem Host als Wert (`QV`), in allen dreien.
+- **K8:** Was ein Lauscher kostet und bewirkt, steht jetzt in der SPEC (K1). Nichts merkt sich "war eben zu spät": Ein zweites Mimir, das hängt, kostet jeden Aufruf der anderen Instanz weiter 1,2 Sekunden.
+
+## Vierter Durchgang am Richter: L1–L20, S1–S3, S9, S10 (24. Dezember 2026; Rust ungebaut und ungetestet geschrieben, beide Skripte gelaufen)
+
+Grundlage: `target/m2/patch-review-judge-3.md` (L1 bis L20) und `target/m2/review-landed-24dec-2.md` (S1 bis S12), dazu L4 aus `review-landed-24dec.md`. Die Seiten und der Kern um den Richter herum (S4 bis S8, S11, S12, L9, L15 bis L19) stehen im Abschnitt "Vierter Durchgang, Seiten und Kern".
+
+### Die Klasse: Das Programm eines Befehls (L1, S1, S2, S3)
+
+**Frage:** Fünf Prüfungen haben je neue Schreibweisen gefunden, mit denen `rm`, `ssh`, `sudo`, die Sperrliste und "Text in eine Shell" nicht gesehen werden. Noch ein Muster je Schreibweise, oder eine Regel?
+
+**Entscheidung der Hauptsitzung (nach "Sicherheit und Stabilität zuerst"):** eine Regel, in SPEC unter "Das Programm eines Befehls". Was vor einem Programm steht, überspringt eine Routine je Leser (Kern: `command::program::walk`; Skripte: `wk`), mit den Optionen, die das Programm wirklich hat. Ein Programm, das nicht ausgeschrieben ist, ist unlesbar: nie einfach, von keiner Regel und keinem Satz gedeckt, gefragt, und auf einem Host mit Sperrliste (persönlich wie autonom) **verweigert**, mit einem Grund, der dem Agenten sagt, den Namen auszuschreiben.
+
+**Der Preis, mit Beispielen (alle in `bar_cases.json`, Listen `unreadable` und `readable`):**
+
+- Auf einem Host "nur sperren" gesperrt, obwohl harmlos: `$EDITOR datei`, `$HOME/bin/tool` (ohne Anführungszeichen), `${CMD} x`, `"$(which ls)" x`, `eval "$(direnv hook bash)"`, `eval "$(ssh-agent -s)"`, `bash -c "$(curl …)"`, `./*.sh`, `\ls` (Rückstrich gegen einen Alias; in der Liste steht der Fall als `l\s`), `{ls,-l}`.
+- Lesbar geblieben: `"$HOME/bin/tool"` und `"${dir}/run"` (eine Variable mit schlichtem Pfad darunter in doppelten Anführungszeichen: Das Programm heißt, wie der Pfad endet, was auch immer in der Variablen steht), `~/bin/tool`, `'ls'`, `[`, `[[`.
+- Ohne Anführungszeichen ist `$HOME/bin/tool` nicht sicher lesbar: Die Shell teilt den Wert in Wörter, `HOME='rm -rf '` macht `rm` daraus, und ob jemand `HOME` in derselben Zeile setzt, lässt sich am Text nicht verlässlich sagen (`n=HO; declare ${n}ME=…`). Deshalb gesperrt.
+- Eine Option eines Wrappers, die in der Tabelle fehlt (`timeout --frobnicate 5 make`), macht den Befehl unlesbar statt geraten. Fehlt eine echte Option in der Tabelle, ist das ein Fehler der Tabelle: nachtragen (Kern `program/table.rs`, Skripte `PT`) und in die Liste `readable`.
+- Wrapper ohne Tabelle (`strace`, `flock`, `ionice`, `watch`, …): Ein Wort, das Wert oder Programm sein kann und nicht ausgeschrieben ist, macht den Befehl unlesbar (`strace -o $LOG make`, `flock -n $LOCK make`).
+- Shell-Formen, die das Lesen streng nimmt: `(( $a * 2 ))` als Anweisung (ohne `$` davor; in einer Shell ohne dieses Schlüsselwort sind das zwei Unter-Shells), `[[ $x =~ ^(\.[0-9]+)$ ]]` (eine Gruppe mit Rückstrich oder Platzhalter am Anfang; `^(a|b)$` ist lesbar, das einzelne `$` zählt als es selbst), `ls +(*.c)`, ein `case` mit Muster in Klammern `(*) …`. `$((…))`, `a=(…)`, Here-Dokumente, Kommentare und die Muster eines `case` ohne öffnende Klammer sind ausgenommen (SPEC, Punkt 5).
+
+**Wo die Regel nicht gilt, und warum:** `write_text` und die Zeile vor Enter (`judge_text`, `judge_shown`): Prosa und Prompts sind keine Programme; sonst fragte jedes "Don't …" und jede Zeile mit `user@host:~$`. Offen bleibt damit: Ein Client, der `$X -rf x` tippt und dann Enter schickt, wird nach den übrigen Regeln gefragt, nicht nach dieser. Und ein autonomer Host ohne Sperrliste, solange Mimir fehlt: wie bisher (ein `$` fragt, `r[m] x` nicht; dort wird auch `rm x` nicht gefragt).
+
+**Was dabei mitkam:**
+
+- `time make`, `! make`, `nice make` sind nie mehr einfache Befehle (S1). `A=1 make` war es schon nicht.
+- Die Gefahren werden aus denselben vier Fassungen gelesen wie die Sperrliste; `$'\x72m' x` und `r${u}m x` warnen jetzt für `rm`.
+- `env -S` gibt eine eigene Befehlszeile weiter; `env -` ist `env -i`.
+- Die Skripte lesen einen Befehl jetzt zweimal: wie bisher flach (jedes Anführungszeichen fällt, jeder Operator trennt, hinter einem Wrapper ist jedes Wort ein Kandidat: das Netz für alles, was in Anführungszeichen steht) und neu so, wie eine Shell ihn teilt (`sx`). Das flache Lesen bekam nur drei Dinge dazu: Umleitungen fallen heraus statt zu trennen, `time -p`, und eine Unter-Shell oder Gruppe hinter einer Pipe.
+- Im Kern bleiben `runs_shell` (ob hinter Wrappern eine Shell steht, in einem Durchgang rückwärts) und `hook_files::from_program` (ob ein Programm nur liest) bei ihrem eigenen, vorsichtigen Überspringen; beide irren nur zur strengen Seite. Wer sie auf `program::walk` umstellt, muss den Test `a_shell_behind_any_number_of_wrappers_and_values_is_found_in_one_pass` halten.
+- Nicht in den Listen: `echo hi > out rm x`. Die Prüfung nennt es "im Kern gesperrt, in den Skripten nicht"; es ist `echo hi rm x` in eine Datei und harmlos. Die Skripte sagen nichts; was der Kern sagt, zeigt erst der Bau.
+
+### L8: Das Heimatverzeichnis als Ganzes (beantwortet am 24. Dezember 2026, gebaut)
+
+**Antwort des Eigentümers (24. Dezember 2026):** "ja das ganze homeverzeichnis soll gesichert behandelt werden". Also Möglichkeit A, für alle Programme der Liste, nicht nur für die, die Inhalte herausgeben: Auch `du -sh ~` fragt (angenommener Preis). Die Antwort ist die des Verzeichnisses darüber: `ask own_directory`, autonom mit Sperrliste `deny own_directory`. SPEC: "Das Heimatverzeichnis als Ganzes". Entscheidungen beim Bau:
+
+- **Frage:** Jeder Befehl eines Agenten, der in `~` steht, oder nur, was das Heimatverzeichnis wirklich nimmt? **Entscheidung:** nur das zweite; Pfade darunter bleiben, wie sie sind. Deshalb liest die Regel das Programm und seine Wörter genau (`mimir_judge::command::whole_home`; Skripte `wt`, `op`, `cg`, gerufen aus `sj`), statt `ui` um das Heimatverzeichnis zu erweitern: Das hätte `mv a b` aus `~`, `cd "$d" && grep -r x .` und `cp -r src ~/$name` auf einem autonomen Host gesperrt. Liste der Programme (`recurses`, `rq`), Regelwort und Antwort sind dieselben.
+- **Frage:** Gilt nach `cd projekt` das Heimatverzeichnis noch als Ort? **Entscheidung:** nach `&&` nicht, nach `;` oder einem Zeilenende ja (das `cd` kann gescheitert sein). Preis: Aus `~` fragt `cd projekt; grep -r x .`.
+- **Frage:** `ls ~`? **Entscheidung:** nichts, wie `ls ~/.config`; erst `ls -R ~` fragt.
+- **Frage:** Das Heimatverzeichnis als Ziel? **Entscheidung:** `cp -r`, `rsync`, `tar -C ~ -x` fragen, wie beim Verzeichnis darüber (ein `.ssh` kann mitkommen); `mv` und `ln` mit dem Heimatverzeichnis als letztem Wort nicht (Alltag, und was dort landet, ist genannt).
+- **Frage (beantwortet am 24. Dezember 2026):** Sollen auch `/` und `/home` als Ganzes fragen (`grep -r KEY /home`, `find / -name x`)? **Antwort des Eigentümers:** "komplett / oder ~ soll auf jeden fall nachgefragt wreden". Gebaut für jedes Verzeichnis über dem Heimatverzeichnis (`own_directory::holds_a_home`; Skripte `ho`): gleiche Antwort in allen vier Arten, gleiche Programme, gleiches Lesen. `find / -name x` fragt (angenommener Preis). Entscheidungen dabei:
+  - Ohne Angabe aus der Benutzerdatenbank gelten `/` und `/home`; mit ihr zusätzlich jedes Verzeichnis über dem genannten. Liegt das Heimatverzeichnis unter `/var/lib/…`, fragt für diesen Nutzer auch `du -sh /var`.
+  - Das Suchmuster und der Wert einer Option der Suchprogramme sind kein Ort mehr, und `--exclude` nennt nichts, was genommen wird: Sonst hätten `rg /home` und `tar cf x --exclude=/home /usr` gefragt. Eine Option, die einen Ort nennt (`fd --search-path`), und die Kurzformen von `--regexp` sind dafür eigens bekannt.
+  - `mv a.txt /` bleibt still, wie `mv a.txt ~/`.
+- **Offen:** `cd ~ && tar xf x.tar` und `docker run -v ~:/x` fragen nicht; `/proc/self/root` als anderer Name für `/` auch nicht.
+- **Geänderte Erwartungen:** In `mimir-judge/src/command/whole_home/tests.rs` hieß es, ein einzelnes `~` hinter `rg` sei ein Ort (`operands("rg", ["~"])`); jetzt ist es das Muster, siehe oben. Die Zeile ist ersetzt, der Fall, den sie schützte (`--regex KEY ~`), steht ausdrücklich da. In `guard_cases.json` fragen `sudo rm -rf /` und `chmod -R 777 /` auf einem autonomen Host ohne Mimir jetzt auch in den Skripten (vorher keine Entscheidung): Beide nehmen `/` als Ganzes. Das neue Feld `offline_rule` nennt den Grund der Rückfrage (`mimir_unreachable`), `mimir-core/tests/guard_hook.rs` liest es. Beides ist strenger als vorher, nicht laxer. Sonst keine. In `mimir-core/tests/command.rs` ist nur ein Kommentar berichtigt (`tar cf /tmp/x.tar /home/t3` wird weiter nicht abgelehnt, jetzt aber gefragt).
+
+Die Frage, wie sie gestellt war:
+
+**Frage:** SPEC ("Ein Netz, keine Wand") verspricht eine Frage für "ein Verzeichnis darüber". Für Mimirs Verzeichnisse gilt das (`grep -r host ~/.local` fragt). Für `.ssh` nicht: Das Heimatverzeichnis selbst ist niemandes Elternverzeichnis in den Regeln. `tar czf /tmp/h.tgz ~`, `tar -C ~ -cf x.tar .`, `cp -a ~/. /tmp/x/`, `grep -rl "PRIVATE KEY" ~`, `find ~ -type f -exec cat {} +`, `cd ~ && tar cf x.tar .`, aus dem Heimatverzeichnis `grep -r KEY .`, das Werkzeug `Grep` mit `path` gleich dem Heimatverzeichnis: Alle laufen ohne Frage, auf jedem Host, und nehmen `~/.ssh` mit.
+
+- **Möglichkeit A: fragen.** Ein Programm, das einen Baum abläuft (die Liste von `own_recursive`: `tar`, `cp -a`/`-r`, `rsync`, `grep -r`, `rg`, `find`, `du`, `zip`, …) und das Heimatverzeichnis selbst bekommt (als Argument, hinter `-C`, oder als Verzeichnis, in dem der Befehl steht), wird gefragt (Regel `own_directory` oder eine eigene); auf einem autonomen Host mit Sperrliste verweigert. **Preis:** `du -sh ~`, `find ~ -name x`, `rg TODO ~`, `ls -R ~` fragen auch, und jeder Befehl dieser Art, den ein Agent aus dem Heimatverzeichnis startet (viele Agenten arbeiten in `~/projekt`, das trifft sie nicht; wer in `~` arbeitet, wird bei jedem `grep -r` gefragt, autonom mit Liste blockiert). Drei Leser und zwei Listen (`home_recursive`, `not_home_recursive`), etwa ein Tag.
+- **Möglichkeit B: sagen, dass es nicht gedeckt ist.** SPEC bekommt den Satz: "Das Verzeichnis über `.ssh` ist nicht gedeckt; wer das Heimatverzeichnis im Ganzen packt oder durchsucht, nimmt `.ssh` mit. Dagegen hilft nur eine Sandbox oder ein Agent-Host ohne Schlüssel." Die Seiten "Hooks" und "KI" sagen es unter "ein Netz, keine Wand". **Preis:** Die ehrlichste Form des heutigen Zustands; die Lücke bleibt, und sie ist die kürzeste Art, alle Schlüssel in einer Zeile zu lesen (`grep -r KEY ~`).
+- **Empfehlung:** A für die Programme, die Inhalte herausgeben oder kopieren (`tar`, `cp`, `rsync`, `zip`, `grep -r`, `rg`, `find … -exec`, `cat` hinter `find`), nicht für die, die nur Namen und Größen zeigen (`du`, `ls -R`, `find` ohne `-exec`, `tree`). Bis zur Antwort gilt B stillschweigend; SPEC ist an dieser Stelle noch nicht geändert, weil der Satz die Entscheidung vorwegnähme.
+
+### Punkt 9: Was nicht auf die Sperrliste kommt (beantwortet am 24. Dezember 2026)
+
+**Frage:** Gehören `git stash drop`, `git checkout -- .` und `git branch -D` auf die mitgelieferte Sperrliste? **Antwort des Eigentümers:** "Ne eher nicht wegen den worktrees und so". Sie bleiben frei: Agenten, die mit Worktrees arbeiten, brauchen sie. Die Liste `free` in `bar_cases.json` hält alle drei Leser daran.
+
+### Die übrigen Befunde
+
+- **L2:** eine Grenze von 16 KiB für ein geprüftes Feld in allen drei Lesern (`Limit::Field`, in den Skripten `16384`). Darüber: gefragt (`too_long`), mit Sperrliste verweigert; ein ausgeschriebener geschützter Name bleibt `ssh_files`. Der Kern liest damit weniger als vorher (16 statt 64 KiB); ein Befehl dazwischen wurde vorher gelesen und wird jetzt gefragt. Unterschied, der bleibt: Für einen zu langen Befehl mit ausgeschriebenem gesperrten Programm sagt der Kern `bar`, die Skripte `too_long`; beides ist eine Ablehnung, und das Skript lehnt ab, bevor es die Antwort des Kerns liest.
+- **L3:** `dot_globs` steht unter den Fragen, die ohne Antwortenden eine Ablehnung sind (`REACHES`, `RK`). Preis: `shopt -s dotglob; cp -r src/* dst/` ist auf einem autonomen Host mit Liste gesperrt.
+- **L4:** Ein `]` in Anführungszeichen oder hinter einem Rückstrich wird vor dem Lesen der Klassen durch ein Zeichen ersetzt, das in keinem geschützten Namen vorkommt (U+0002); damit endet die Klasse dort, wo die Shell sie enden lässt, auch für `.s[s\]x]h`. Nicht nachgezogen: dieselbe Form in den Regeln für die Dateien des Hooks (`.claud[e\]]`), die ihre Wörter selbst teilen.
+- **L5:** Eine Klammer ohne Zeichen davor, die an einem Wortzeichen klebt, wird wie `@(…)` gelesen. Preis: `f()` wird für die Namenssuche zu `f`, mehr nicht.
+- **L6:** `$@`, `$*`, `$!` und eine Ziffer fallen weg wie Variablen; ein Name beginnt nicht mit einer Ziffer.
+- **L7, L4 (erste Prüfung), S9:** Der Commit `0be2bc1` vom Zweig `l4-hookprog-and-L4` (Regelwort `@deleted_ref`) ist unverändert übernommen (cherry-pick). Dazu: eine lange Option gilt ab dem ersten Zeichen hinter `--` als gekürzt (`--m`, vorher ab vier Zeichen); die Frage des Kerns für `git push` nimmt dieselben Regeln wie die Sperrliste (`bar::forces_or_deletes`); `telinit 0` und `6` stehen auf der Liste; `toybox` ist ein Wrapper; `git --attr-source x` hat einen Wert. **Nicht auf die Liste gesetzt (vom Eigentümer bestätigt, siehe "Punkt 9"):** `git stash drop`, `git stash clear`, `git checkout -- .`, `git branch -D`, `git restore .`: Sie vernichten Arbeit, aber `git checkout -- <pfad>` ist auch der alltägliche Weg, eine Datei zurückzusetzen, und die Regelform kennt kein "irgendein Pfad".
+- **L10:** Eine Pipe in eine Unter-Shell oder Gruppe und in einen Interpreter ohne Skript (`curl x | python3`) zählt als "Text in eine Shell". `sh -c "$(curl …)"` und `eval "$(curl …)"` fallen unter die Klasse (das Programm der inneren Zeile ist eine Ersetzung). Offen: `bash < datei`, `. ./datei` (ein geschriebenes und gestartetes Skript; steht als Grenze in SPEC).
+- **L11:** `toybox`, `sshpass`, `torsocks`, `proxychains`, `proxychains4`, `tsocks`, `firejail`, `prlimit`, `linux32`, `linux64`, `chronic`, `eatmydata`, `faketime` sind Wrapper in allen drei Lesern. Die Liste bleibt ein Netz.
+- **L12:** `chdir` zählt wie `cd`. Offen: `CDPATH=~/.local cd share; cat */vault.json` und `cd ~/.local/share && ls | xargs -I{} cat {}/vault.json` (was erst ein Programm liefert, sieht kein Leser).
+- **L13:** `rsync -e ssh -avi` und `rsync --rsh=ssh -avi` werden nicht mehr abgelehnt: Steht `ssh` als nacktes Wort hinter `-e` oder `--rsh` eines `rsync`, gehören die folgenden Optionen rsync. `rsync -e "ssh -i key"` bleibt abgelehnt (das Anführungszeichen steht im Rohtext zwischen `-e` und `ssh`), ebenso `xargs -e ssh -i key` (kein `rsync` im selben Befehl). Beim ersten Bauen fiel auf, dass nur die beiden Skripte das so lasen: Der Blick des Kerns für Befehle über der Grenze (`command/ssh_keys.rs`) verweigerte `rsync -e ssh -avi` weiter. Er liest es jetzt genauso; `rsync -e 'ssh -i key'` bleibt auch dort verweigert.
+- **L14:** python ist so streng wie perl: Die Eingabe muss UTF-8 ohne BOM sein, `NaN` und ein einzelnes Surrogat sind `check_failed`. Ein Bash-Aufruf ohne `command` als Text ist in beiden Skripten `ask unreadable`, wie im Kern.
+- **L20** (einfache Klammern der csh, nur über `tcsh -c` erreichbar): nicht gebaut.
+- **S10:** Der Schalter SSH vergleicht, wo der Befehl sie nennt, auch Nutzer und Port mit einem Profil des Hosts (`Judgment::remote_target`, `Gate::is_target_of_a_profile`). Wird ein Nutzer oder ein Port zweimal genannt (`ssh -l a b@host`), wird gefragt. Offen: Ein Befehl ohne Nutzer geht nach der Einstellung von `ssh` (`~/.ssh/config`), die Mimir nicht liest.
+
+### Geänderte Tests ab dem 24. Dezember 2026 (Richter)
+
+Kein Test gelöscht oder abgeschwächt. Geänderte Erwartungen, je mit Grund:
+
+- `mimir-core/tests/command.rs`, `disguises_that_are_not_caught_are_named_here`: `$'\x72\x6d' file` hatte "keine Warnung für rm" als bekannte Lücke festgehalten; die Gefahren werden jetzt aus der dekodierten Fassung gelesen, die Erwartung ist "Warnung für rm". Alle drei Fälle erwarten zusätzlich `program_unreadable`.
+- `mimir-core/tests/bar.rs`, `what_cannot_be_read_is_barred_by_the_names_written_out_in_it`: Ein zu langer Befehl auf einem Host "nur sperren" war `ask too_long`; jetzt `deny too_long` (L2: Auf einem autonomen Host ist eine Frage keine Entscheidung). Zwei Zeilen dazu (persönlich, und an der Grenze eines Felds).
+- `mimir-judge/tests/limits.rs`, `at_and_over` für `Limit::Length`: "an der Grenze gelesen" nimmt die Grenze eines Felds, weil ein Feld allein jetzt tiefer begrenzt ist als eine Zeile; "darüber gefragt" bleibt. Neuer Arm `Limit::Field`.
+- `mimir-core/tests/run_command.rs`, `the_developer_mode_with_ssh_lets_only_what_reaches_another_machine_through`: `ssh -p 22 user@host uptime` lief mit dem Schalter SSH durch, obwohl das Profil `dev` heißt; das ist der Befund S10. Der Fall heißt jetzt `dev@host`; `root@vm` und `-p 2222` stehen im Nachbartest unter "fragt".
+- `mimir-core/src/remote_hooks.rs`, Test über den Inhalt der Skripte: zwei Gründe (`program_unreadable`, `too_long`) und die Grenze `MAX_FIELD` dazu; nichts entfernt.
+
+### Was beim Bauen zu beachten ist
+
+- `cargo fmt` laufen lassen: alles ist von Hand formatiert.
+- `Pattern::ALL` hat 18 Einträge, `RULES` 34, `WRAPPERS` 52, `Limit::ALL` 8, `bar::GIT_VALUES` 8: Ein Zählfehler zeigt sich als Übersetzungsfehler an genau diesen Zeilen.
+- Neue Texte: `danger.program_unreadable` in beiden Sprachdateien (der Test `every_danger_has_its_words_in_both_languages` verlangt sie).
+- `Judgment::remote_host` gibt es weiter (ruft `remote_target`).
+- `command::judge_text` ist neu und wird von `access.rs` für `WriteText` gerufen.
+- Die Skript-Tests laufen länger: `guard_scripts_second.rs` startet für die neuen Listen etwa 700 Läufe je Prüfer.
+- Welcher Test fällt, wenn welche Zeile zurückgenommen wird, steht als Kommentar über jedem neuen Test (`mimir-judge/tests/program.rs`, `mimir-judge/src/command/program/tests.rs`, `guard_scripts_second.rs`).
+
+### Nachweis für die Skripte (gelaufen am 24. Dezember 2026 auf dem Pi, ohne cargo)
+
+Beide Skripte einzeln gestartet (`python3 -I -c`, `perl -e`, unter `env -i PATH=/usr/bin:/bin`), Mimir fehlt, in den vier Arten (persönlich und autonom, je mit und ohne Sperrliste):
+
+- **Alle gemeinsamen Falldateien** (`ssh_file_forms.json`, `bar_cases.json`, `guard_cases.json`): 2572 Läufe je Skript, 0 Abweichungen von dem, was die Listen sagen, und python und perl in jedem Lauf gleich.
+- **Zufallsvergleich python gegen perl:** das Skript der Prüfer (`fuzz.py`, Saat 1 und 7, je 650 Befehle) und dasselbe mit den Wörtern dieses Durchgangs (Saat 3 und 11, je 1500): 4300 Befehle, 0 Unterschiede.
+- **Jedes Beispiel der beiden Prüfungen** (L1 bis L7, L10 bis L13, S1 bis S3, S9) und ihre Gegenstücke: 186 Befehle, beide Skripte gleich, mit der gewollten Antwort; die Tabelle steht im Bericht des Schreibers.
+- **Die Hülle** (`guard::CHECK_SHELL`, unverändert) um beide Skripte unter dash, bash als `sh` und busybox sh: die Fälle der Prüfer wie dort, dazu die neuen Ablehnungen (`program_unreadable`, `bar`, `too_long`) und "nichts" für `ls`, in allen drei Shells gleich.
+- Größe der Skripte: 47 und 55 KiB (ein Wort des Eintrags darf 128 KiB haben).
+
+Nicht gelaufen: irgendetwas in Rust; die Skripte mit einem Mimir, das antwortet.
+
+## Vierter Durchgang, Seiten und Kern (24. Dezember 2026)
+
+Ungebaut und ungetestet geschrieben (kein `cargo`); Befunde S4 bis S12 aus `target/m2/review-landed-24dec-2.md` und L9, L15 bis L19 aus `target/m2/patch-review-judge-3.md`. Den Richter selbst (`crates/mimir-judge`, `check.py`, `check.pl`) ändert ein anderer Zweig.
+
+- **S6, kopierte Profile:** Die Kopie beginnt jetzt in der üblichen Art des prüfenden Hooks (`hooks_mode` zurückgesetzt, wie `hooks_check`, `approval_sets`, `bar_set`). **Frage:** Wie sagt die Kopie, dass das zurückblieb? **Entscheidung:** Auf diesem Zweig gibt es den Hinweis "was zurückblieb" noch nicht (Commit `f7f327d` liegt auf einem anderen Zweig). Beim Zusammenführen gehört `original.hooks_mode != HookMode::default()` in `left_behind(...).hooks`; der Test `profiles_copy_tests.rs` liest dann `copies[0].0`.
+- **S5, Sperrliste für den Eintrag:** `SshHost::bar_list` liest jetzt über `bar_sets::for_entry` das Profil beim Einrichten neu unter dem Siegel. **Frage:** Was gilt bei gesperrtem Tresor, wenn kein Siegel prüfbar ist? **Entscheidung:** das, womit die Verbindung aufgebaut wurde (`Profiles::get` gab damals das eingeschränkte Profil heraus, wo das Siegel nicht zählte), sonst könnte niemand bei gesperrtem Tresor einen autonomen Host neu einrichten, ohne dass er still in die fragende Art fällt. Geändertes Verhalten: Ein Profil, dessen Siegel beim Einrichten nicht (mehr) zählt, bekommt den üblichen Eintrag ohne Liste, auch wenn die Verbindung noch "nur sperren" kannte.
+- **S11, Frist für den Speicher:** `hook_server/reading.rs`. **Frage:** Welche Antwort bei abgelaufener Frist? **Entscheidung:** nicht pauschal `ask late`, sondern die übliche Art mit ungewissen Mustern (`patterns_unknown`), weil so eine Ablehnung des Richters eine Ablehnung bleibt; das ist der Weg, den der Hook bei unlesbaren Siegeln schon geht. Arbeit auf einem Faden lässt sich nicht abbrechen, deshalb die Grenze von acht Lesevorgängen je Socket.
+- **S11, zweiter Punkt (gebaut):** Alle weitergeleiteten Sockets eines Laufs teilen sich ein `Modes` (`HookServing::modes`). Der Socket dieses Rechners (`hook_server::serve`) hat weiter ein eigenes; er kennt nur die übliche Art.
+- **S11, dritter Punkt (offen):** Prüfungen eines Hosts ohne bewiesenes Pane werden nach der ersten je Minute nur gezählt; ihr Urteil steht nicht im Log (`hook_server::record_check`). Nicht billig: Ein Eintrag je Urteil ließe einen Host das Log aller füllen (Befund M9 des Rats); gebraucht würde ein Zähler je Urteil und Minute.
+- **S4, Wunsch des Profils und Stand auf dem Host:** gebaut wie in der SPEC unter "Was der prüfende Hook auf einem Host tut" beschrieben (`remote_hooks/entry.rs`, `ssh/seen_checks.rs`, `mimir-proto/src/host_check.rs`, `hooks_page/check_entry.rs`, `workspace/host_hooks/entries.rs`). Entscheidungen:
+  - **Frage:** Wann liest der Kern die Datei des Hosts? **Entscheidung:** bei jedem neuen Verbinden mit eingeschalteten Hooks (in `start_hooks_now`, ein Lesebefehl über den Seitenkanal mehr), sonst nur, wo er sie ohnehin liest, und nach dem Schreiben zurück. Nie bei jeder Abfrage der Liste: `ListChecks` kommt mit jeder Runde der Agenten. Folge: Ändert jemand die Datei auf dem Host von außen, merkt Mimir das erst beim nächsten Verbinden oder "Neu lesen".
+  - **Frage:** Zählt ein Host, dessen Prüfer der Kern auf dieser Verbindung noch nicht erfragt hat? **Entscheidung:** ja, dann passt jeder Prüfer (perl oder python3); Art, Agenten, Verzeichnis und Liste müssen trotzdem stimmen.
+  - **Frage:** `is_checking_on` reparieren oder entfernen? **Entscheidung:** behalten; neu `is_checking_on_with(…, bar)` für den Eintrag mit Liste, `is_checking_on(…, Some(..))` heißt weiter "ohne Liste" (wie `check_command` neben `check_command_with`). So bleibt kein bestehender Test zu ändern. Beide lesen dieselben Handler (`entry::sound_checks`); `is_whole_check` ist jetzt `entry::parts_of(..).is_some()`.
+  - **Nicht gebaut:** Die Statusleiste und die Seitenleiste zeigen weiter nur "Hooks an/aus" (melden), nicht den Vergleich. Kein Fenstertest, der die neue Zeile rendert (nur Worte in `tests/hooks_check_entry.rs`).
+- **S7, drei Texte:** `ssh.hooks_only_bar_help`, `ai.sets_what` neu; für die Zeile "Ohne Mimir" zwei neue Texte je Art (`hooks.agents_personal_only_bar`, `hooks.agents_autonomous_only_bar`, gewählt in `check_entry::agents_text_in`), statt den bestehenden Text zu verbiegen. Der Hilfetext nennt die Regel `program_unreadable` und den zu langen Befehl so, wie der Zweig des Richters sie baut (vom Auftraggeber genannt, hier nicht nachprüfbar). **Offen für den Eigentümer:** Der Hilfetext ist jetzt lang; ob er auf der Seite "SSH" gekürzt und der Rest hinter "Mehr" oder auf die Seite "Hooks" gehört, ist eine Gestaltungsfrage.
+- **L9, `hook_program`:** nur das Modul, das Anbinden liegt auf dem Zweig `l4-hookprog-and-L4` (Commit `f61f0cc`). Neu, alles am Ende von `hook_program.rs` in einem eigenen inneren Modul (damit es sich mit `f61f0cc` ohne Konflikt zusammenführen lässt; `state` und alles Bestehende bleiben Wort für Wort): `Record`, `state_of`, `evidently_a_build`, `Sight`, `Tracked`, `Looked`, `Entries`, `LOGGED_PUT_BACK`, `LOGGED_RECORD_UNREADABLE`; zwei neue Zustände `HookProgram::RecordUnreadable` und `HookProgram::NotComparableYet`; zwei Wörter für das Protokoll in einer eigenen Liste `audit::HOOK_PROGRAM_EVENTS` (nicht in `CHECK_ACTIONS`, das `f61f0cc` verlängert). Entscheidungen:
+  - **Frage:** Zählt "noch nicht vergleichbar" (Tresor gesperrt) als Prüfen an oder aus? **Entscheidung:** an, nicht verglichen (`Checks::NotCompared`). Es gibt keinen Hinweis auf eine Änderung, und "aus" wäre nach jedem Start mit gesperrtem Tresor ein falscher Alarm. `f61f0cc` legt die Summe unter kein Siegel; dann tritt der Zustand nie ein.
+  - **Frage:** Ein Eintrag, der fehlt: verändert oder ohne Vergleich? **Entscheidung:** `RecordUnreadable` (zählt als aus), außer das laufende Mimir ist erkennbar ein Build (`evidently_a_build`: Debug-Prüfungen, oder das Programm liegt nicht am Ort der Installation). Folge für den Eigentümer: Ein installiertes Release-Mimir, dessen Eintrag gelöscht wurde, zeigt "Prüfen aus", bis neu installiert ist.
+  - **Frage:** Ist `touch mimir-hook` ein Ereignis? **Entscheidung:** ja ("ersetzt oder neu geschrieben und wieder wie installiert"). Der Blick kann einen Austausch mit Zurücklegen nicht von einem Neuschreiben desselben Inhalts unterscheiden, und der Befund verlangt den Eintrag für jede Abweichung im Blick bei gleicher Summe.
+  - **Nicht gebaut (Sache dessen, der anbindet):** `installed::recorded` gibt weiter `sum: None, mimir: false` für einen fehlenden Eintrag; `Watch`, `hook_watch.rs`, die Seite Hooks und `audit_page.rs` kennen die neuen Zustände und Wörter nicht. Die genaue Liste steht im Bericht dieses Durchgangs. Die Texte für beide Sprachen sind da (`hooks.installed_program_record_unreadable`, `…_not_comparable_yet`, `…_put_back`, `…_core_still_judges`, `audit.tool_hook_program_put_back`, `audit.tool_hook_program_record_unreadable`), aber noch von nichts benutzt.
+- **L15, L16 (gebaut):** Die Proben für Prüfer und Sender laden jedes Modul, das die Skripte laden (`ssh_probe_tests.rs` liest die Listen aus den Skripten; ein neues `import` in `check.py` lässt diesen Test scheitern, bis die Probe in `ssh.rs` es nennt). Die eigenen Proben der Tests (`guard_scripts.rs` und andere) sind unverändert und fragen weiter nach weniger. `getent` endet 20 ms vor der Frist des Aufrufers.
+- **L19 (gebaut):** `ci/check.sh` scheitert, wenn weder python3 noch perl mit `JSON::PP` läuft, statt die Skripttests ungeprüft bestehen zu lassen.
+- **L17 (offen, nicht billig):** Die Seite Hooks sagt nicht, wenn Mimirs Laufzeitverzeichnis (`$XDG_RUNTIME_DIR`) nicht `/run/user/<uid>` ist; dort findet `mimir-hook` das echte Mimir neben einer gefälschten Variable nicht. Braucht eine Zeile der Seite, zwei Texte und einen Test; die Seite ändert gerade ein anderer Zweig an derselben Stelle.
+- **L18 (offen, Entscheidung des Eigentümers, wie unter K12):** Ein `mimir-hook` mit Debug-Prüfungen liest `--runtime`, `--home`, `--slow-judge`, `--slow-home`; ob `target/preview` so gebaut wird, entscheidet, ob das zählt.
+- **S8 (offen, nicht billig):** Ein Profil kann nur das Set "Review" einschalten, und es gibt keine Seite für eine eigene Sperrliste (`bar_set` wird durchgereicht und nie gesetzt). Beides sind neue Seitenteile mit Siegel und Werkzeugregel, kein Nachtrag von ein paar Zeilen.
+- **S12 (offen, nicht billig):** Ein untergeschobenes Profil zeigt auf der Seite "KI" `hooks_mode` und `approval_sets` als rohe Wörter und ein Set mit seiner ID (`access::ProfileShown::also`). Gebraucht: Namen der Sets nachschlagen und Sätze je Feld in beiden Sprachen; `access.rs` gehört zu einem anderen Thema.
+- **Nicht angefasst:** S9 (Lücken der mitgelieferten Liste) und S10 (Schalter SSH vergleicht nur den Host) liegen im Richter und im Tor und gehören zum anderen Zweig dieses Durchgangs.
+
+### Geänderte Tests ab dem 24. Dezember 2026
+
+- `crates/mimir-proto/tests/host_hooks_wire.rs`, `crates/mimir-ui/tests/support/workspace.rs` (`build_box_plan`), `crates/mimir-ui/tests/hooks_page.rs` (`vm_plan`): je zwei Zeilen `checking_mode: None, bar_rules: None` im Literal von `HostHooksPlan`. Grund: zwei neue Felder (S4); was die Tests prüfen, ist unverändert, die JSON-Formen ebenso (die Felder fehlen in der Nachricht, wenn sie leer sind).
+- `crates/mimir-ui/tests/hooks_page.rs` (`a_timeout_without_its_kill_option_on_the_host_is_named_on_the_page`): eine Zeile `entry: Default::default()` im Literal von `HostChecking`. Grund: neues Feld (S4); die Zusicherungen sind unverändert.

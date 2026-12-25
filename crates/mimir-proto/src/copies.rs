@@ -34,8 +34,8 @@ pub struct CopyLeftBehind {
     /// configured.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mimir_key: bool,
-    /// Its hooks were switched on, checked, or recorded more than the
-    /// usual: each instance sets hooks up on a host for itself.
+    /// Its hooks were switched on, checked, recorded more than the usual or
+    /// decided nothing but a bar list: each instance sets hooks up on a host for itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hooks: bool,
     /// It named sets of rules, which are the other instance's.

@@ -837,7 +837,7 @@ fn copy_on_the_page_about_ai_puts_the_command_into_the_clipboard(cx: &mut TestAp
     });
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
     // The page is long; the window is made tall enough to show the command.
-    setup.cx.simulate_resize(gpui::size(px(1200.), px(6000.)));
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(9000.)));
     setup.cx.run_until_parked();
 
     press(&mut setup, "ai-copy");
@@ -1386,11 +1386,16 @@ fn the_page_about_ai_leads_to_the_log_the_way_the_key_for_the_log_does(cx: &mut 
     };
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
     // The page is long; the window is made tall enough to show its end.
-    setup.cx.simulate_resize(gpui::size(px(1200.), px(6000.)));
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(9000.)));
     setup.cx.run_until_parked();
     assert_eq!(open_page(&mut setup), Some(PageKind::Ai));
     setup.core.take();
     let events = told(&mut setup);
+    let button = setup.cx.debug_bounds("ai-open-log").unwrap();
+    assert!(
+        button.bottom() < px(9000.),
+        "the window is tall enough: {button:?}"
+    );
 
     press(&mut setup, "ai-open-log");
 

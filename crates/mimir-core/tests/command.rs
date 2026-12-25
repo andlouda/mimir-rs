@@ -607,14 +607,23 @@ fn a_long_or_deep_command_is_judged_in_bounded_time() {
 #[test]
 fn disguises_that_are_not_caught_are_named_here() {
     // A variable as the program: asked, but without the warning for rm.
+    // Since 24 December 2026 it has a warning of its own: the program is
+    // not written out (`Pattern::ProgramUnreadable`).
+    let unreadable = Danger::Pattern(Pattern::ProgramUnreadable);
     let judgment = judge("x=rm; $x file", &[]);
     assert!(judgment.compound && !judgment.dangers.contains(&Danger::Remove));
-    // ANSI-C quoting: compound, no warning.
+    assert!(judgment.dangers.contains(&unreadable));
+    // ANSI-C quoting: since 24 December 2026 the dangers are read from the
+    // decoded form as the bar list always was, so `rm` is found
+    // (`docs/BLOCKED.md`, "Geänderte Tests ab dem 24. Dezember 2026").
     let judgment = judge("$'\\x72\\x6d' file", &[]);
-    assert!(judgment.compound && !judgment.dangers.contains(&Danger::Remove));
-    // A glob that hits rm: compound, no warning.
+    assert!(judgment.compound && judgment.dangers.contains(&Danger::Remove));
+    assert!(judgment.dangers.contains(&unreadable));
+    // A glob that hits rm: compound, no warning for rm, the one for a
+    // program that is not written out.
     let judgment = judge("/bin/r? file", &[]);
     assert!(judgment.compound && !judgment.dangers.contains(&Danger::Remove));
+    assert!(judgment.dangers.contains(&unreadable));
     // A script or an alias that removes: simple, nothing to see. A rule
     // for `./clean.sh` would let it through.
     assert!(judge("./clean.sh", &[]).may_be_ruled());
@@ -622,8 +631,8 @@ fn disguises_that_are_not_caught_are_named_here() {
     // warning, but asked every time (inline code is never simple).
     let judgment = judge("python3 -c 'import shutil'", &[]);
     assert!(!judgment.is_dangerous() && !judgment.may_be_ruled());
-    // A whole home taken along names no SSH file: only a sandbox holds
-    // that.
+    // A whole home taken along names no SSH file: asked about (the list
+    // `whole_home`), not refused.
     assert!(!judge("tar cf /tmp/x.tar /home/t3", &[]).refused);
     // A glob without three plain characters of a key name, in a directory
     // nobody names.
@@ -947,6 +956,27 @@ fn a_plain_ssh_names_the_host_it_reaches() {
     }
     // A key file is refused behind the host as before it.
     assert!(judge("ssh vm -i key", &[]).refused);
+    // The user and the port a command names for the host (finding S10 of
+    // the second review of what landed, 24 December 2026): the switch SSH
+    // compares them with the profile. The production change this fails
+    // for: `Judgment::remote_target` dropping what stands in front of the
+    // `@`, or the value of `-l` or `-p`.
+    for (command, user, port) in [
+        ("ssh vm", None, None),
+        ("ssh root@vm", Some("root"), None),
+        ("ssh -l root vm", Some("root"), None),
+        ("ssh -p 2222 vm", None, Some("2222")),
+        ("ssh -tp2222 dev@vm uptime", Some("dev"), Some("2222")),
+        ("ssh -p 2222 -l dev vm", Some("dev"), Some("2222")),
+    ] {
+        let judgment = judge(command, &[]);
+        let target = judgment.remote_target().expect(command);
+        assert_eq!((target.host, target.user, target.port), ("vm", user, port));
+    }
+    // Named twice: which one `ssh` takes is not for the judge to say.
+    for command in ["ssh -l a b@vm", "ssh -p 1 -p 2 vm", "ssh -l a -l b vm"] {
+        assert_eq!(judge(command, &[]).remote_target(), None, "{command}");
+    }
 }
 
 /// Mimir's own files decide what a client may do (rules, the developer
@@ -979,13 +1009,17 @@ fn a_path_put_together_from_variables_is_asked_about_and_an_everyday_one_is_not(
         "cat ~/`printf .ssh`/config",
         "cat \"$HOME/$d/config\"",
         "tar --directory=/home/dev/$x -c .",
-        "wc -l src/$f",
     ] {
         let judgment = judge(command, &[]);
         assert!(judgment.dangers.contains(&wanted), "{command}");
         assert!(!judgment.may_be_ruled(), "{command}");
     }
     for command in [
+        // Since the review of 24 December 2026 (finding J12) a variable
+        // that is a whole part of a path outside a home asks nothing: it
+        // cannot be told from `cp "$f" "$out/$f"`, and neither hides a
+        // protected name more than the other (`docs/BLOCKED.md`).
+        "wc -l src/$f",
         "echo $HOME",
         "for f in a b; do echo $f; done",
         "ls $HOME/notes",
