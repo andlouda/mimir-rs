@@ -2,7 +2,7 @@
 //! what waits for its seal once a vault is set up (`docs/SPEC.md`, "Ohne
 //! Tresor"; `crate::seal`, the module `taken_over`).
 
-use super::{Gate, SealedKind, Unconfirmed};
+use super::{Clicked, Gate, SealedKind, Unconfirmed};
 use crate::seal::Reading;
 
 /// What the audit log calls the user having every entry sealed at once that
@@ -105,7 +105,7 @@ impl Gate {
     /// they were confirmed together. How many got their seal; their notes
     /// go. Nothing without that first entry in the log. Only the window
     /// calls this: there is no tool for it, and there must never be one.
-    pub fn confirm_noted(&self, shown: &[Unconfirmed]) -> usize {
+    pub fn confirm_noted(&self, clicked: Clicked, shown: &[Unconfirmed]) -> usize {
         let Some(store) = self.store() else {
             return 0;
         };
@@ -124,7 +124,7 @@ impl Gate {
         let seals = self.seals();
         let mut sealed = 0;
         for entry in asked {
-            if self.confirm(entry) {
+            if self.confirm(clicked, entry) {
                 seals.forget_note(&store, entry.kind.store_kind(), &entry.id);
                 sealed += 1;
             }

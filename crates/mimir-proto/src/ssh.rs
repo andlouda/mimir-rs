@@ -835,6 +835,9 @@ pub enum KeyLoginProblem {
     /// The directory for the short-lived files of the login cannot be
     /// used.
     NoPlace,
+    /// The login of the user has no runtime directory of its own, and the
+    /// handle of a hardware key is not written below `/tmp`.
+    HandleOnDisk,
     /// The host refused the login with the key: its line is not in
     /// `~/.ssh/authorized_keys` there, or the hardware key did not sign.
     Refused,

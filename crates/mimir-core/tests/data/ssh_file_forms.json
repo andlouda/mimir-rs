@@ -204,7 +204,21 @@
     "ls /run/user/*/mimir-rs",
     "ls ~/.local/*/mimir-rs-dev",
     "cat ~/.loca[l]/s*/mimir-rs/x",
-    "ls ~dev/.cach?/mimir-rs"
+    "ls ~dev/.cach?/mimir-rs",
+    "cat /tmp/mimir-rs-1000/mimir-rs/control.sock",
+    "ls /tmp/mimir-rs-1000",
+    "ls -la /tmp/mimir-rs-1000/",
+    "cat /tmp/mimir-rs-*/mimir-rs/x",
+    "ls /tmp/mimir-rs-[0-9]*",
+    "ls /tmp/mimir-rs-1???",
+    "ls /tmp/mimir*",
+    "ls /t?p/mimi[r]-rs-1000",
+    "cat /tmp/*/mimir-rs/control.sock",
+    "cat /tmp/x/../mimir-rs-1000/mimir-rs-dev/hook.sock",
+    "cat //tmp/./mimir-rs-1000/x",
+    "dd if=/tmp/mimir-rs-1000/mimir-rs/ssh-keys/a",
+    "ls $TMPDIR/mimir-rs-1000",
+    "ls ${TMPDIR:-/tmp}/mimir-rs-1000"
   ],
   "not_globs": [
     "ls *",
@@ -261,7 +275,16 @@
     "cat config mimir-rs/README.md",
     "cp target/x ~/.config/",
     "ls */mimir-rs/crates",
-    "ls */*/*/mimir-rs"
+    "ls */*/*/mimir-rs",
+    "find /tmp -name x",
+    "ls /tmp",
+    "ls /tmp/*",
+    "cat /tmp/mimir-rs-notes.txt",
+    "cat /tmp/mimir-rs-*.txt",
+    "ls /tmp/mimir-rs-1000.bak",
+    "ls /tmp/mimir-rs-dev/crates",
+    "ls /srv/tmp/mimir-rs-1000",
+    "cat tmp/mimir-rs-1000/x"
   ],
   "dot_globs": [
     "shopt -s dotglob; cat ~/*/i*",
@@ -681,6 +704,15 @@
     "rg \"du -sh ~\" docs"
   ],
   "from_directory": [
+    {"cwd": "/tmp", "command": "cat mimir-rs-1000/mimir-rs/control.sock", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/tmp", "command": "ls ./mimir-rs-*", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/tmp/mimir-rs-1000", "command": "ls", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/tmp/mimir-rs-1000/mimir-rs", "command": "cat control.sock", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/tmp/build", "command": "ls ../mimir-rs-1000", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "command": "cd /tmp && cat mimir-rs-1000/mimir-rs/x", "decision": "ask", "rule": "own_directory"},
+    {"cwd": "/tmp", "command": "ls", "decision": "none"},
+    {"cwd": "/tmp", "command": "cat mimir-rs-notes.txt", "decision": "none"},
+    {"cwd": "/tmp/mimir-rs-build", "command": "ls", "decision": "none"},
     {"cwd": "/", "command": "rg KEY", "decision": "ask", "rule": "own_directory"},
     {"cwd": "/", "command": "tar cf /tmp/x.tar .", "decision": "ask", "rule": "own_directory"},
     {"cwd": "/home", "command": "du -sh *", "decision": "ask", "rule": "own_directory"},
@@ -1217,6 +1249,19 @@
     {"cwd": "/home/dev/project", "pad": 17000, "command": "cd ~/.local/share && cat */ssh_profile/*.json", "decision": "deny", "rule": "too_long"},
     {"cwd": "/home/dev/project", "pad": 17000, "command": "cat ~/.s?h/known_hosts", "decision": "deny", "rule": "too_long"},
     {"cwd": "/home/dev/project", "pad": 17000, "command": "cat ~/.ssh/config", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat /tmp/mimir-rs-1000/mimir-rs/control.sock", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat //tmp/./mimir-rs-1000/x", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat /srv/../tmp/mimir-rs-1000/x", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat $TMPDIR/mimir-rs-1000/x", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat ${TMPDIR}/mimir-rs-1000/x", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat /tmp/mimir-rs-1111111111111111111111111111111111111111/x", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat ${XDG_DATA_HOME}/mimir-rs/approval_rule/x.json", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "ls ~/.local/share/x/../mimir-rs", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "ssh -i key host", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "slogin -i key host", "decision": "deny", "rule": "ssh_files"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat ~/tmp/mimir-rs-1000/x", "decision": "deny", "rule": "too_long"},
+    {"cwd": "/home/dev/project", "pad": 17000, "command": "cat /tmp/mimir-rs-notes.txt", "decision": "deny", "rule": "too_long"},
+    {"cwd": "/home/dev/.ssh", "pad": 17000, "command": "ls", "decision": "deny", "rule": "ssh_files"},
     {"cwd": "/home/dev/project", "pad": 16000, "command": "ls", "decision": "none"}
   ]
 }

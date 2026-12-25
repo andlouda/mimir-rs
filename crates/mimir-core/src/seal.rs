@@ -780,6 +780,19 @@ impl Opened {
         self.holds(kind, id, &kept).then_some(kept)
     }
 
+    /// Whether the seal of this entry was made for another session than the
+    /// one `said` names: somebody changed whose choice or level the entry
+    /// is. What the seal keeps goes on holding for the session it was made
+    /// for, so such a seal is never dropped or replaced for the other one
+    /// (finding H1 of the review of 25 December 2026). `false` for every
+    /// kind that is not about a session, and where no seal keeps anything.
+    pub fn seals_other_session(&self, kind: &str, id: &str, said: &Value) -> bool {
+        [crate::sets::PANE_SETS_KIND, LEVEL_KIND].contains(&kind)
+            && self
+                .kept_of(kind, id)
+                .is_some_and(|kept| !same_session(kind, &kept, said))
+    }
+
     /// Whether a record of this kind keeps no content, or one its seal
     /// does not fit: the index was written by somebody else.
     pub fn broken(&self, kind: &str) -> bool {
@@ -792,6 +805,19 @@ impl Opened {
                 None => true,
             })
     }
+}
+
+/// Whether two entries of this kind name the same session, by everything
+/// the kind knows a session by: the profile of its host (left out or `null`:
+/// this machine), its name, and for a choice of sets when it was made. A part
+/// that is left out here is one by which a changed entry could speak for the
+/// seal of another session (finding H1 of the review of 25 December 2026, and
+/// H1.1 of the review of its fix: the time was left out).
+pub(crate) fn same_session(kind: &str, one: &Value, other: &Value) -> bool {
+    let profile = |value: &Value| value.get("profile").filter(|id| !id.is_null()).cloned();
+    profile(one) == profile(other)
+        && one.get("session") == other.get("session")
+        && (kind != crate::sets::PANE_SETS_KIND || one.get("created") == other.get("created"))
 }
 
 /// How the seals read right now: what a check decides on.
@@ -974,7 +1000,13 @@ enum Pending {
         user_edit: bool,
     },
     /// Drop the seal of the entry.
-    Drop { kind: String, id: String },
+    Drop {
+        kind: String,
+        id: String,
+        /// What the entry said, where it could not be told whether its seal
+        /// says the same ([`Seals::dropped_as`]).
+        said: Option<Value>,
+    },
 }
 
 /// What the rule of the window's writes does with the seal of an entry
@@ -1790,6 +1822,8 @@ impl Seals {
                     let _ = self.release_held(kind, id, Some(content));
                 }
             }
+            // The seal is the word for another session: it stays.
+            Reading::Open(opened) if opened.seals_other_session(kind, id, content) => {}
             Reading::Open(opened) => match decide(&opened, kind, id, before, grants, user_edit) {
                 Decision::Seal { lineage } => {
                     let _ = self.seal(kind, id, content, lineage);
@@ -1825,7 +1859,26 @@ impl Seals {
             lock(&inner.pending).push(Pending::Drop {
                 kind: kind.to_owned(),
                 id: id.to_owned(),
+                said: None,
             });
+        }
+    }
+
+    /// As [`Seals::dropped`], for an entry about a session that was found by
+    /// what it says (`said`) and not by what its seal keeps: the seal stays
+    /// if it was made for another session, now or at the next opening.
+    pub fn dropped_as(&self, kind: &str, id: &str, said: &Value) {
+        let Some(inner) = self.inner.as_ref() else {
+            return;
+        };
+        match self.reading() {
+            Reading::Open(opened) if opened.seals_other_session(kind, id, said) => {}
+            Reading::Withheld(_) => lock(&inner.pending).push(Pending::Drop {
+                kind: kind.to_owned(),
+                id: id.to_owned(),
+                said: Some(said.clone()),
+            }),
+            _ => self.dropped(kind, id),
         }
     }
 
@@ -1879,7 +1932,13 @@ fn keep_while_open(inner: &Inner, opened: Arc<Opened>) -> bool {
 /// that was just read.
 fn apply(opened: &mut Opened, item: &Pending) {
     match item {
-        Pending::Drop { kind, id } => {
+        Pending::Drop { kind, id, said } => {
+            if said
+                .as_ref()
+                .is_some_and(|said| opened.seals_other_session(kind, id, said))
+            {
+                return;
+            }
             opened.index.seals.remove(&(kind.clone(), id.clone()));
         }
         Pending::Seal {
@@ -1891,6 +1950,9 @@ fn apply(opened: &mut Opened, item: &Pending) {
             grants,
             user_edit,
         } => {
+            if opened.seals_other_session(kind, id, content) {
+                return;
+            }
             let place = (kind.clone(), id.clone());
             let lineage = match decide(opened, kind, id, before.as_ref(), *grants, *user_edit) {
                 Decision::Seal { lineage } => lineage,

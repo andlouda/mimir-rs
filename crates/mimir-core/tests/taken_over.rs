@@ -271,7 +271,11 @@ fn setting_up_a_vault_seals_nothing_until_the_user_saw_it_and_said_so() {
     // another rule that can be (one that can be none is not listed).
     let changed = shown[0].id.clone();
     device.plant(&changed, &json!({"host": "example.com"}));
-    assert_eq!(gate.confirm_noted(&shown), 1, "only what still says it");
+    assert_eq!(
+        gate.confirm_noted(gate.clicked(), &shown),
+        1,
+        "only what still says it"
+    );
     assert_eq!(gate.rules().len(), 1);
     assert_eq!(gate.unconfirmed().len(), 2, "the two others wait on");
     assert!(gate.noted_unconfirmed().is_empty());
@@ -282,7 +286,7 @@ fn setting_up_a_vault_seals_nothing_until_the_user_saw_it_and_said_so() {
 
     // Asked for something the page never listed: nothing, and no entry.
     let before = log.said.lock().unwrap().len();
-    assert_eq!(gate.confirm_noted(&gate.unconfirmed()), 0);
+    assert_eq!(gate.confirm_noted(gate.clicked(), &gate.unconfirmed()), 0);
     assert_eq!(log.said.lock().unwrap().len(), before);
 }
 

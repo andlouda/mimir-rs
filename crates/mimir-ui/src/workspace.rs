@@ -685,6 +685,9 @@ pub struct Workspace {
     /// fallback directory. It is shown whenever nothing else is, and a
     /// click does not take it away ([`Self::set_standing_notice`]).
     standing: Option<String>,
+    /// The start shut the vault for this whole run
+    /// ([`Self::set_vault_shut_by_start`]).
+    vault_shut_by_start: bool,
     /// Something the user is told that is no failure: what was done at
     /// their wish, what an AI client did. It is said in the same place and
     /// without the colour of a failure, and a failure is read first.
@@ -1267,6 +1270,7 @@ impl Workspace {
             login_tests: HashSet::new(),
             core_failed: None,
             standing: None,
+            vault_shut_by_start: false,
             input_held: HashMap::new(),
             inputs_sent: 0,
             names: HashMap::new(),
@@ -2741,6 +2745,13 @@ impl Workspace {
         cx.notify();
     }
 
+    /// How Mimir was started shuts the vault for this whole run: known before
+    /// the window opens, so the page "Vault" shows no field for a secret from
+    /// its first frame on.
+    pub fn set_vault_shut_by_start(&mut self) {
+        self.vault_shut_by_start = true;
+    }
+
     /// What is said for the whole run, if anything.
     pub fn standing_notice(&self) -> Option<&str> {
         self.standing.as_deref()
@@ -3990,9 +4001,13 @@ impl Workspace {
             self.vault_ways = None;
             self.vault_key = None;
             let view = self.vault_view();
-            let page = cx.new(|cx| VaultPage::new(view, cx));
+            let memory = self
+                .vault_shut_by_start
+                .then_some(mimir_proto::VaultMemory::SHUT_BY_START);
+            let page = cx.new(|cx| VaultPage::new(view, memory, cx));
             let events = cx.subscribe_in(&page, window, Self::handle_vault_event);
             self.vault = Some((page, events));
+            self.keep_asking_vault_locking(window, cx);
             self.tell_open_page(cx);
         }
         self.drag = None;
@@ -4363,20 +4378,60 @@ impl Workspace {
     /// password may be tried now, for the page "Vault" if it is shown.
     /// There is no clock of the window for it: it is read when the page is
     /// shown and after every answer about the vault.
+    ///
+    /// The page asks for no secret before it knows whether the vault may be
+    /// opened in this run: see [`Workspace::keep_asking_vault_locking`].
     fn ask_vault_locking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.vault.is_none() {
             return;
         }
         let response = self.client.send(Request::VaultLocking {});
         cx.spawn_in(window, async move |this, cx| {
-            let response = response.await;
+            let said = response.await;
             let _ = this.update(cx, |this, cx| {
-                if let (Response::VaultLocking { locking }, Some((page, _))) =
-                    (response, &this.vault)
-                {
+                if let (Some((page, _)), Response::VaultLocking { locking }) = (&this.vault, said) {
                     page.update(cx, |page, cx| page.set_locking(locking, cx));
                 }
             });
+        })
+        .detach();
+    }
+
+    /// Asks every second for as long as this page is there and does not know
+    /// how the vault stands or whether it may be opened. The clock runs from the moment the page
+    /// is made and waits for nobody: not for an answer that never comes, and
+    /// not for the profiles, whose answer brings the first question along
+    /// (findings M6.1 and M6.2 of the review of the fixes of 25 December 2026:
+    /// either left the page shut for good).
+    fn keep_asking_vault_locking(&self, window: &mut Window, cx: &mut Context<Self>) {
+        /// How long until it is asked again.
+        const AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
+        let Some(asked_for) = self.vault.as_ref().map(|(page, _)| page.entity_id()) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(AGAIN).await;
+            let unknown = this.update_in(cx, |this, window, cx| {
+                let memory_unknown = match &this.vault {
+                    Some((page, _)) if page.entity_id() == asked_for => {
+                        page.read(cx).memory_unknown()
+                    }
+                    _ => return false,
+                };
+                if this.vault_state.is_none() {
+                    // How the vault stands is asked with the profiles known
+                    // so far, and how it locks itself with it.
+                    this.show_profiles(this.profiles.clone(), window, cx);
+                    return true;
+                }
+                if memory_unknown {
+                    this.ask_vault_locking(window, cx);
+                }
+                memory_unknown
+            });
+            if !matches!(unknown, Ok(true)) {
+                return;
+            }
         })
         .detach();
     }

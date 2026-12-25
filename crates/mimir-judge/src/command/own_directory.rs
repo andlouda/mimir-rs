@@ -25,6 +25,7 @@
 //! they must know the directory for what it is. The rule that refuses the
 //! name written out stays as generous as it was.
 
+use super::fallback::names_fallback;
 use super::named::{named_of, stands_for, stands_for_a_number, stands_for_any};
 use super::place::{self, Bases, Place};
 use super::reach::{self, plain_components};
@@ -368,7 +369,7 @@ pub(super) fn directory_is_protected(directory: &str) -> bool {
         (is_user_directory_at(&components, at) && names::is_a_directory(below))
             || (is_home(&components, Some(at)) && names::is_a_host_directory(below))
     });
-    ssh || own
+    ssh || own || names_fallback(&components)
 }
 
 /// What a path comes to that is read from a working directory.
@@ -392,10 +393,11 @@ pub(super) enum Below {
 /// `ls mimir-rs/crates` from `/builds/1234` and from `/srv/app/config`
 /// (finding J20 of the review of 24 December 2026).
 fn names_own_below(components: &[&str]) -> bool {
-    components
-        .iter()
-        .flat_map(|component| names_in(component))
-        .any(names::is_a_record)
+    names_fallback(components)
+        || components
+            .iter()
+            .flat_map(|component| names_in(component))
+            .any(names::is_a_record)
         || (0..components.len().saturating_sub(1)).any(|at| {
             let below = first_names(components[at + 1]);
             (is_user_directory_at(components, at)

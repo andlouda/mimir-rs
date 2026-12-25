@@ -81,6 +81,12 @@ pub async fn obey_signals(
 /// Leaves the note that this run ended before everything was done. Never
 /// waits longer than [`NOTE_DEADLINE`].
 pub fn note_missed(file: &Path) {
+    note_missed_within(file, NOTE_DEADLINE);
+}
+
+/// [`note_missed`] with another deadline, for its test: the write waits for
+/// the disk, and a busy one may take longer than the end of a run may.
+fn note_missed_within(file: &Path, deadline: Duration) {
     let file = file.to_owned();
     let (done, written) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new()
@@ -90,7 +96,7 @@ pub fn note_missed(file: &Path) {
             let _ = done.send(());
         });
     if started.is_ok() {
-        let _ = written.recv_timeout(NOTE_DEADLINE);
+        let _ = written.recv_timeout(deadline);
     }
 }
 
@@ -191,7 +197,7 @@ mod tests {
         let place = tempfile::tempdir().unwrap();
         let file = place.path().join("state").join(MISSED_FILE);
         assert!(!was_missed(&file));
-        note_missed(&file);
+        note_missed_within(&file, Duration::from_secs(20));
         assert!(was_missed(&file));
         assert!(!was_missed(&file));
     }

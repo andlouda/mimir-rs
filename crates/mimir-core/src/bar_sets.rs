@@ -10,7 +10,10 @@
 //! ([`crate::access::read_patterns`]): an entry counts whoever wrote it, what
 //! its seal keeps holds although the entry is gone or shorter now, and where
 //! it cannot be said what the list is, the one of Mimir holds beside
-//! everything that is known.
+//! everything that is known. Naming a list of one's own in the place of
+//! Mimir's gives, though: where there is a vault, only a list the user sealed
+//! stands alone. One without a seal holds beside Mimir's
+//! (finding H3 of the review of 25 December 2026).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -68,6 +71,14 @@ impl BarValue {
         list.is_sound().then_some(list)
     }
 
+    /// The list a stored value says, if it is a sound one: the one question
+    /// whoever seals a list, uses it or changes it asks.
+    pub fn sound_in(value: &serde_json::Value) -> Option<Self> {
+        serde_json::from_value::<Self>(value.clone())
+            .ok()
+            .filter(Self::is_sound)
+    }
+
     /// Whether the window may write it. A list without a rule bars nothing
     /// and is none.
     pub fn is_sound(&self) -> bool {
@@ -93,8 +104,12 @@ fn read_rules(value: &serde_json::Value, known: &mut Vec<Vec<String>>) -> Option
     whole.then_some(())
 }
 
-/// The bar list of this id as it holds now; without an id the one that comes
-/// with Mimir.
+/// The bar list of this id as it holds now, whole: more than [`MAX_BARS`]
+/// rules where lists come together; without an id the one that comes
+/// with Mimir. Where there is a vault, the one of Mimir is left out only for a
+/// list whose seal keeps what the user confirmed: an id can be named before
+/// its list exists, or after the user removed it, and whoever writes an entry
+/// under it must not thereby take Mimir's list away.
 pub fn read_bar(store: &Store, seals: &Seals, id: Option<&str>) -> Vec<Vec<String>> {
     let Some(id) = id else {
         return bar::destructive();
@@ -105,37 +120,45 @@ pub fn read_bar(store: &Store, seals: &Seals, id: Option<&str>) -> Vec<Vec<Strin
         .ok()
         .flatten()
         .and_then(|entry| entry.value);
+    // Without a vault nothing tells one entry from another, so what is stored
+    // is the list. With one, only what a seal keeps is, below.
     let mut told = stored.is_some_and(|value| read_rules(&value, &mut rules).is_some());
     let kept = match seals.reading() {
-        Reading::Open(opened) => {
-            told &= !opened.broken(BAR_KIND);
-            Some(opened.kept(BAR_KIND))
+        Reading::Unsealed => None,
+        Reading::Held(held) => {
+            told &= !held.has(BAR_KIND, id);
+            None
         }
-        Reading::Unsealed | Reading::Held(_) => Some(Vec::new()),
-        Reading::Withheld(_) => seals.remembered_of(BAR_KIND),
+        Reading::Open(opened) => Some(opened.kept_of(BAR_KIND, id)),
+        // Locked since the start, nothing is remembered: which list the user
+        // sealed is not known.
+        Reading::Withheld(_) => Some(
+            seals
+                .remembered_of(BAR_KIND)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|(known, _)| known == id)
+                .map(|(_, value)| value),
+        ),
     };
-    match kept {
-        Some(kept) => {
-            if let Some((_, value)) = kept.into_iter().find(|(known, _)| known == id) {
-                // What the user sealed holds, whatever the entry says now.
-                told = read_rules(&value, &mut rules).is_some();
-            }
-        }
-        // Locked since the start: whether the entry was longer is not known.
-        None => told = false,
+    if let Some(sealed) = kept {
+        // What the user sealed holds, whatever the entry says now, and only
+        // where there is such a word does Mimir's list step back.
+        // One that is no list the window could have made is no such word: its
+        // rules hold beside Mimir's (finding M2.1 of the review of the fixes
+        // of 25 December 2026).
+        told = sealed.is_some_and(|value| {
+            read_rules(&value, &mut rules).is_some() && BarValue::sound_in(&value).is_some()
+        });
     }
     if !told {
         rules.extend(bar::destructive());
     }
     rules.sort();
     rules.dedup();
-    // More than one word of the entry holds only where two lists came
-    // together; the whole of Mimir's own goes first then.
-    if rules.len() > MAX_BARS {
-        let own = bar::destructive();
-        rules.sort_by_key(|rule| !own.contains(rule));
-        rules.truncate(MAX_BARS);
-    }
+    // All of it, also where lists came together to more than one entry may
+    // hold: a cut would let somebody push a sealed rule out with others. What
+    // goes into a hook entry is refused there ([`bar::to_word`]).
     rules
 }
 
@@ -323,15 +346,22 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
         let seals = Seals::new(MemorySeals::open());
-        // Nobody sealed it: it counts, and only it.
+        // Nobody sealed it: it counts, beside the one of Mimir.
         store.put(BAR_KIND, LIST, &list(&["make clean"])).unwrap();
         let read = read_bar(&store, &seals, Some(LIST));
+        assert!(
+            has(&read, "make clean") && has(&read, "dd"),
+            "{read:?}: an unsealed list never takes Mimir's away"
+        );
+        // Without a vault there is nothing to tell it by: it is the list.
+        let read = read_bar(&store, &Seals::none(), Some(LIST));
         assert_eq!(read, list(&["make clean"]).rules);
 
         let whole = list(&["make clean", "rm"]);
         let content = serde_json::to_value(&whole).unwrap();
         store.put(BAR_KIND, LIST, &whole).unwrap();
         assert!(seals.seal_written(BAR_KIND, LIST, &content));
+        assert!(!has(&read_bar(&store, &seals, Some(LIST)), "dd"), "sealed");
         // Shortened, and gone: what its seal keeps holds.
         store.put(BAR_KIND, LIST, &list(&["make clean"])).unwrap();
         assert!(has(&read_bar(&store, &seals, Some(LIST)), "rm"));

@@ -13,7 +13,7 @@ use gpui::{
     WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
-use mimir_core::access::{AccessSettings, Begun, Gate, PaneSession, SealedKind, UserChange};
+use mimir_core::access::{AccessSettings, PaneSession, SealedKind, UserChange};
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
 use mimir_core::installed::{self, Layout, WhereToLook};
@@ -28,8 +28,9 @@ use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
+use mimir_ui::gate_changes::{change_bars, change_sets};
 use mimir_ui::hook_watch::HookWatch;
-use mimir_ui::hooks_page::{BarChange, HooksSetup};
+use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::install_files;
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::link_opener::SystemLinkOpener;
@@ -235,6 +236,7 @@ fn main() -> ExitCode {
     // else it says in between.
     let mut standing: Vec<String> = Vec::new();
     let vault_shut = at_start.vault_shut();
+    let vault_is_shut = vault_shut.is_some();
     if let Some(shut) = &vault_shut {
         standing.push(shut.notice());
     }
@@ -843,6 +845,7 @@ fn main() -> ExitCode {
         },
         no_window: Arc::default(),
         standing,
+        vault_is_shut,
         text_size: settings.text_size,
         settings_refused,
         keep_at,
@@ -914,6 +917,8 @@ struct Start {
     no_window: Arc<std::sync::atomic::AtomicBool>,
     /// What holds for the whole run and stays said in the window.
     standing: Vec<String>,
+    /// The start shut the vault for this run.
+    vault_is_shut: bool,
     core: Core,
     events: Receiver<Event>,
     notices: Vec<String>,
@@ -1085,78 +1090,13 @@ fn serve_agent(named: Option<Instance>) -> ExitCode {
     }
 }
 
-/// Makes, confirms, takes from a file or writes into one a set of approvals,
-/// as the user asked on the page "AI". What the window says about it; `None`
-/// where the page itself shows what came of it. Reads and writes the disk:
-/// not for the window's thread.
-fn change_sets(gate: &Gate, event: &AiPageEvent) -> Option<String> {
-    use mimir_core::sets;
-    let failed = match event {
-        AiPageEvent::SetAdded(name) => gate
-            .add_set(name)
-            .is_none()
-            .then(|| t!("notice.set_failed")),
-        AiPageEvent::SetConfirmed(id, shown) => {
-            (!gate.confirm_set(id, shown)).then(|| t!("notice.set_failed"))
-        }
-        AiPageEvent::SetImportRequested(path) => {
-            let taken = sets::read_file(path).and_then(|bytes| gate.import_set(&bytes));
-            taken.is_none().then(|| t!("notice.set_import_failed"))
-        }
-        AiPageEvent::SetExportRequested(id, path) => {
-            let written = gate
-                .export_set(id)
-                .is_some_and(|bytes| sets::write_file(path, &bytes).is_ok());
-            // Nothing on the page tells of a file that was written.
-            Some(if written {
-                t!("notice.set_exported")
-            } else {
-                t!("notice.set_export_failed")
-            })
-        }
-        _ => None,
-    };
-    failed.map(|said| said.into_owned())
-}
-
-/// Begins a change of the bar lists that only takes: a rule that is put in,
-/// or a hook that is to ask again, holds when this returns. `None` for a change that gives, which is made as
-/// a whole by [`change_bars`]. For the window's thread.
-fn begin_bar_change(gate: &Gate, change: &BarChange) -> Option<Begun> {
-    match change {
-        BarChange::RuleAdded { list, rule } => Some(gate.begin(UserChange::BarRuleAdded {
-            list: list.clone(),
-            rule: rule.clone(),
-        })),
-        BarChange::LocalAsks => Some(gate.begin(UserChange::LocalHookAsks)),
-        _ => None,
-    }
-}
-
-/// Does or finishes a change of the bar lists, as the user asked on the page
-/// "Hooks". `false` if it was not made. Writes the log: not for the window's
-/// thread.
-fn change_bars(gate: &Gate, begun: Option<Begun>, change: &BarChange) -> bool {
-    if let Some(begun) = begun {
-        return gate.finish(begun);
-    }
-    match change {
-        BarChange::ListAdded(name) => gate.add_bar_list(name).is_some(),
-        BarChange::ListNamed { list, name } => gate.name_bar_list(list, name),
-        BarChange::ListRemoved(list) => gate.remove_bar_list(list),
-        BarChange::RuleRemoved { list, rule } => gate.remove_bar_rule(list, rule),
-        BarChange::RuleAdded { list, rule } => gate.add_bar_rule(list, rule),
-        BarChange::LocalOnlyBar(list) => gate.local_hook_only_bar(list.as_deref()),
-        BarChange::LocalAsks => gate.local_hook_asks(),
-    }
-}
-
 /// Opens the window and hands the core's events to its workspace until
 /// either is gone.
 async fn run(cx: &mut AsyncApp, start: Start) {
     let Start {
         no_window,
         standing,
+        vault_is_shut,
         core,
         mut events,
         mut notices,
@@ -1449,6 +1389,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     workspace.show_notice(notices.join(" · "), cx)
                 });
             }
+            if vault_is_shut {
+                workspace.update(cx, |workspace, _| workspace.set_vault_shut_by_start());
+            }
             if !standing.is_empty() {
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_standing_notice(Some(standing.join(" · ")), cx)
@@ -1643,12 +1586,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     // logged and kept it.
                     WorkspaceEvent::Bars(change) => {
                         if let Some(access) = &access {
-                            let gate = access.gate.clone();
-                            let begun = begin_bar_change(&gate, change);
-                            let (change, after) = (change.clone(), shows_it());
+                            let after = shows_it();
                             let (tell, told) = oneshot::channel();
-                            gate_work.push(move || {
-                                let _ = tell.send(change_bars(&gate, begun, &change));
+                            change_bars(&gate_work, &access.gate, change.clone(), move |made| {
+                                let _ = tell.send(made);
                                 after();
                             });
                             let workspace = emitter.downgrade();
@@ -1738,11 +1679,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 | AiPageEvent::SetConfirmed(..)
                                 | AiPageEvent::SetImportRequested(_)
                                 | AiPageEvent::SetExportRequested(..) => {
-                                    let (gate, event) = (access.gate.clone(), event.clone());
+                                    let event = event.clone();
                                     let after = shows_it();
                                     let (tell, told) = oneshot::channel();
-                                    gate_work.push(move || {
-                                        let _ = tell.send(change_sets(&gate, &event));
+                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                        let _ = tell.send(change_sets(gate, clicked, &event));
                                         after();
                                     });
                                     let workspace = emitter.downgrade();
@@ -1768,10 +1709,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // says something else by now, nothing is
                                 // sealed, and the page shows it anew.
                                 AiPageEvent::SealConfirmed(entry) => {
-                                    let (gate, entry) = (access.gate.clone(), entry.clone());
+                                    let entry = entry.clone();
                                     let after = shows_it();
-                                    gate_work.push(move || {
-                                        gate.confirm(&entry);
+                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                        gate.confirm(clicked, &entry);
                                         after();
                                     });
                                 }
@@ -1780,10 +1721,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // showed, each sealed and logged by the
                                 // gate if it still says exactly that.
                                 AiPageEvent::NotedSealed(shown) => {
-                                    let (gate, shown) = (access.gate.clone(), shown.clone());
+                                    let shown = shown.clone();
                                     let after = shows_it();
-                                    gate_work.push(move || {
-                                        gate.confirm_noted(&shown);
+                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                        gate.confirm_noted(clicked, &shown);
                                         after();
                                     });
                                 }
@@ -1791,36 +1732,33 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // deleted but isolated: the gate marks its
                                 // entry, and the window isolates its pane
                                 // as the user's own isolation.
-                                AiPageEvent::SealDiscarded(kind, id) => {
-                                    let (gate, kind, id) = (access.gate.clone(), *kind, id.clone());
+                                AiPageEvent::SealDiscarded(shown) => {
+                                    let entry = shown.clone();
                                     let after = shows_it();
                                     let (tell, told) = oneshot::channel();
-                                    gate_work.push(move || {
-                                        let panes = gate.panes_of_entry(&id);
-                                        // A session kept isolated is named
-                                        // by what the page listed: its
-                                        // panes are found by the name of
-                                        // the session.
-                                        let session = (kind == SealedKind::SessionRemoved)
-                                            .then(|| {
-                                                gate.unconfirmed()
-                                                    .into_iter()
-                                                    .find(|entry| {
-                                                        entry.kind == kind && entry.id == id
-                                                    })
-                                                    .map(|entry| entry.what)
-                                            })
-                                            .flatten();
-                                        if gate.discard(kind, &id) {
-                                            let panes = if kind == SealedKind::Session {
-                                                panes
-                                            } else {
-                                                Vec::new()
-                                            };
-                                            let _ = tell.send((panes, session));
-                                        }
-                                        after();
-                                    });
+                                    gate_work.take_away(
+                                        &access.gate,
+                                        shown,
+                                        move |gate, clicked| {
+                                            let kind = entry.kind;
+                                            let panes = gate.panes_of_entry(&entry.id);
+                                            // A session kept isolated is named
+                                            // by what the page listed: its
+                                            // panes are found by the name of
+                                            // the session.
+                                            let session = (kind == SealedKind::SessionRemoved)
+                                                .then(|| entry.what.clone());
+                                            if gate.discard(clicked, &entry) {
+                                                let panes = if kind == SealedKind::Session {
+                                                    panes
+                                                } else {
+                                                    Vec::new()
+                                                };
+                                                let _ = tell.send((panes, session));
+                                            }
+                                            after();
+                                        },
+                                    );
                                     let workspace = emitter.downgrade();
                                     cx.spawn(async move |cx: &mut AsyncApp| {
                                         let Ok((panes, session)) = told.await else {

@@ -120,7 +120,7 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
     if call.judged().any(|(_, value)| value.len() > MAX_FIELD) {
         return if call
             .judged()
-            .any(|(_, value)| command::spells_barred_name(value))
+            .any(|(_, value)| command::too_long_names_barred(value))
         {
             Verdict::deny("ssh_files")
         } else {

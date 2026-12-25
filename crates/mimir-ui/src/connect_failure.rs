@@ -217,6 +217,10 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
                 t!("connect_failure.key_no_place", locale = locale),
                 t!("connect_failure.todo_key_no_place", locale = locale),
             ),
+            KeyLoginProblem::HandleOnDisk => (
+                t!("connect_failure.key_handle_on_disk", locale = locale),
+                t!("connect_failure.todo_key_handle_on_disk", locale = locale),
+            ),
             KeyLoginProblem::Refused => (
                 t!("connect_failure.key_refused", locale = locale),
                 t!("connect_failure.todo_key_refused", locale = locale),

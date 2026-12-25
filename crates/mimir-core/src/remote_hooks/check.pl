@@ -14,7 +14,7 @@ my $O = q{mimir-rs};
 my @K = qw(id_rsa id_dsa id_ecdsa id_ed25519);
 my %P = map { $_ => 1 } qw(ssh-keygen ssh-add ssh-agent ssh-keyscan ssh-copy-id);
 my %U = map { $_ => 1 } qw(share state config .config cache .cache XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR);
-my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh);
+my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh slogin);
 my $Z = 0;
 sub out_ { return if $Z++; alarm(0); syswrite(STDOUT, $_[0] . qq{\n}); exit 0; }
 sub say_ {
@@ -47,7 +47,8 @@ my $LT = join q{},
     q{|ssh_host_[A-Za-z0-9_.-]{0,64}_key(?=}, $X, q{|\.|\z)},
     q{|\.}, $O, $T,
     q{|}, $O, q{-(?:[A-Za-z0-9_-]{0,64}-)?record}, $Y,
-    q{)|(?:\A|[}, $V, q{])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\x7d?/}, $O, $T,
+    q{)|(?:\A|[}, $V, q{=:,])/tmp/}, $O, q{-[0-9]+}, $Y,
+    q{|(?:\A|[}, $V, q{])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\x7d?/}, $O, $T,
     q{|etc/ssh}, $Y,
     q{|(?i:identityfile|certificatefile|\.p(?:em|pk)}, $Y, q{)};
 $LT = qr/$LT/;
@@ -272,8 +273,48 @@ sub nc_ {
     my @s = split /[=:,~\x40]/, $x, -1;
     return @s > 1 ? ($x, @s) : ($x);
 }
+sub fb_ {
+    my ($t) = @_;
+    my $s = $O . q{-};
+    my $k = index($t, $s) == 0;
+    $t = substr($t, length $s) if $k;
+    my $q = gp_($t);
+    if ($k) {
+        return ($t =~ /\A[0-9]+\z/ ? 1 : 0) unless $q;
+        for my $x (@$q) { return 0 unless ref $x or $x =~ /\A[*?0-9]\z/; }
+        return 1;
+    }
+    return 0 unless $q;
+    my $e = $q->[-1];
+    return ((ref $e or $e =~ /\A[*?0-9]\z/) and dn_($t, $O)) ? 1 : 0;
+}
+sub tp_ {
+    my ($C, $i) = @_;
+    my $x = sv_($C->[$i]);
+    return 1 if $x eq q{TMPDIR};
+    return ($i >= 1 and im_(q{tmp}, $x) and $C->[$i - 1] =~ /(?:\A|[=:,]|:-)\z/) ? 1 : 0;
+}
+sub fd_ {
+    my ($C) = @_;
+    for my $i (1 .. $#$C) {
+        next unless tp_($C, $i - 1);
+        my @Z = nc_($C->[$i]);
+        $#Z = 1 if @Z > 2;
+        for my $z (@Z) { return 1 if fb_($z); }
+        next if $i == $#$C;
+        my @N = nc_($C->[$i + 1]);
+        $#N = 1 if @N > 2;
+        next unless grep { dn_($_, $O) } @N;
+        for my $z (@Z) {
+            my $q = gp_($z);
+            return 1 if $q and nm_($q, $O . q{-}, 1) >= 0;
+        }
+    }
+    return 0;
+}
 sub wd_ {
     my @C = split m{/}, $_[0], -1;
+    return 2 if fd_(\@C) or fd_([cc_($_[0])]);
     my $k = $_[1];
     my $g = 0;
     for my $i (0 .. $#C) {
@@ -299,6 +340,16 @@ sub wd_ {
         }
     }
     return $g;
+}
+sub zo_ {
+    my $v = dq_(jn_($_[0]));
+    $v =~ s{\x7d/}{/}g;
+    my %w = map { $_ => 1 } split /[\s;|&<>()`\x24\x7b\x7d\x21,*?\[\]]+/, $v;
+    for my $x (keys %w) {
+        next unless $x =~ /ssh|id_|mimir-rs|\.p(?:em|pk)/i;
+        return 1 if wd_($x) == 2 or wd_(join(q{/}, cc_($x))) == 2;
+    }
+    return 0;
 }
 sub rl_ {
     my ($d, $m, $b) = (0, 0, q{});
@@ -402,6 +453,7 @@ sub rv_ { my ($t) = @_; return ($t =~ m{\A[^/~\x24-]} and index($t, q{://}) < 0)
 sub dp_ {
     my @C = cc_($_[0]);
     for my $x (@C) { return 1 if $x eq q{.ssh}; }
+    return 1 if fd_(\@C);
     for my $i (0 .. $#C - 1) {
         my $n = $C[$i + 1] . q{-};
         return 1 if $C[$i] eq q{etc} and $C[$i + 1] eq q{ssh};
@@ -420,6 +472,7 @@ sub rp_ {
 }
 sub ob_ {
     my ($C) = @_;
+    return 1 if fd_($C);
     for my $i (0 .. $#$C) {
         for my $y (nc_($C->[$i])) { return 1 if index($y, $O . q{-}) == 0 and $y =~ /-record\z/; }
         next if $i == $#$C;
@@ -1555,6 +1608,7 @@ eval {
         utf8::encode($z);
         $tl = 1 if length($z) > 16384;
     }
+    $o = q{deny} if $tl and grep { zo_($_) } values %c;
     if ($o ne q{deny} and pipe(my $hr, my $hw)) {
         my $k = fork();
         if (defined $k and not $k) {
@@ -1585,7 +1639,7 @@ eval {
     my $jb = (defined $jw and not pk_($jw)) ? 1 : 0;
     $jw = undef if $jb;
     $J = th_($jw) if defined $jw;
-    $o = $tl ? q{too_long} : off_($t) unless $o eq q{deny};
+    $o = (not $tl) ? off_($t) : (defined $J and dp_($J)) ? q{deny} : q{too_long} unless $o eq q{deny};
     fail_(q{unreadable}) if $jb;
     unless (length $p) {
         fail_(q{mimir_unreachable}) if hs_();

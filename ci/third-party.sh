@@ -311,7 +311,7 @@ fi
 # --- The walk, and one line per package of the build ------------------------
 
 # The licences that may be taken, in the order of preference.
-grep -vE '^[[:space:]]*(#|$)' -- "$ALLOWED" >"$work/allowed" || true
+found_in -vE '^[[:space:]]*(#|$)' -- "$ALLOWED" >"$work/allowed" || true
 [ -s "$work/allowed" ] || fail "$ALLOWED names no licence"
 
 # Walks from the crates of the workspace. Prints, divided by tabs: name,
@@ -415,39 +415,54 @@ fi
 if [ "$mode" = texts ]; then
   # Each text once, with the packages it came with.
   : >"$work/texts"
+  # Every list is written down before it is read: a program that fails inside
+  # `< <(...)` leaves a shorter list and tells nobody (finding L1 of the review
+  # of the fixes of 25 December 2026). Here it ends the script (`set -e`).
+  awk -F '\t' '{ printf "%s\t%s\t%s\n", $1, $2, $6 }' "$work/rows" >"$work/packages"
   while IFS=$'\t' read -r name version place; do
+    find "$place" -maxdepth 1 -type f \
+      \( -iname 'licen[sc]e*' -o -iname 'copying*' -o -iname 'notice*' \
+      -o -iname 'unlicense*' -o -iname 'copyright*' -o -iname 'authors*' \) >"$work/found"
+    sort -o "$work/found" "$work/found"
     while IFS= read -r file; do
       line="$(sha256sum <"$file")"
       printf '%s\t%s\t%s %s\n' "${line%% *}" "$file" "$name" "$version" >>"$work/texts"
-    done < <(find "$place" -maxdepth 1 -type f \
-      \( -iname 'licen[sc]e*' -o -iname 'copying*' -o -iname 'notice*' \
-      -o -iname 'unlicense*' -o -iname 'copyright*' -o -iname 'authors*' \) | sort)
+    done <"$work/found"
     # The C code inside the hardware key's HID library has its own.
     if [ "$name" = hidapi ] && [ -d "$place/etc/hidapi" ]; then
+      find "$place/etc/hidapi" -maxdepth 1 -type f -iname 'licen[sc]e*' >"$work/found"
+      sort -o "$work/found" "$work/found"
       while IFS= read -r file; do
         line="$(sha256sum <"$file")"
         printf '%s\t%s\t%s %s (C code of HIDAPI)\n' "${line%% *}" "$file" "$name" "$version" \
           >>"$work/texts"
-      done < <(find "$place/etc/hidapi" -maxdepth 1 -type f -iname 'licen[sc]e*' | sort)
+      done <"$work/found"
     fi
-  done < <(awk -F '\t' '{ printf "%s\t%s\t%s\n", $1, $2, $6 }' "$work/rows")
+  done <"$work/packages"
   echo "Licence and notice files of the packages Mimir is built from."
   echo "Each text stands once, below the packages that carry it. The list of"
   echo "all packages with the licence that is taken is THIRD-PARTY.md."
   # By the checksum of the text: the same order on every machine.
   sort -t $'\t' -k 1,1 -k 3,3 "$work/texts" | awk -F '\t' '
-    function show(   line) {
+    function show(   line, got) {
       if (file == "") return
       print ""
       print "================================================================"
       printf "%s", owners
       print "================================================================"
-      while ((getline line < file) > 0) { sub(/\r$/, "", line); print line }
+      while ((got = (getline line < file)) > 0) { sub(/\r$/, "", line); print line }
+      # Below 0 it could not be read: a text that is missing is a failure,
+      # never a shorter file.
+      if (got < 0) {
+        printf "third-party: %s could not be read\n", file > "/dev/stderr"
+        unread = 1
+        exit 1
+      }
       close(file)
     }
     $1 != sum { show(); sum = $1; file = $2; owners = "" }
     { owners = owners $3 "\n" }
-    END { show() }
+    END { if (unread) exit 1; show() }
   '
   exit 0
 fi
@@ -486,7 +501,9 @@ HEAD
 } >"$work/list"
 
 # A licence that is taken and not allowed.
-not_allowed="$(cut -f 4 "$work/rows" | sort -u | grep -vxF -f "$work/allowed" || true)"
+cut -f 4 "$work/rows" | sort -u >"$work/taken"
+found_in -vxF -f "$work/allowed" -- "$work/taken" >"$work/not-allowed" || true
+not_allowed="$(<"$work/not-allowed")"
 say_not_allowed() {
   awk -F '\t' 'NR == FNR { bad[$0] = 1; next } ($4 in bad) { printf "  %s %s: %s\n", $1, $2, $4 }' \
     <(printf '%s\n' "$not_allowed") "$work/rows" >&2

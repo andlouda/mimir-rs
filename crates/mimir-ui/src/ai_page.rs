@@ -539,8 +539,9 @@ pub enum AiPageEvent {
     /// seal each that still says exactly that, and log each.
     NotedSealed(Vec<Unconfirmed>),
     /// The user took such an entry away (for a pattern removed outside the
-    /// window: kept it).
-    SealDiscarded(SealedKind, String),
+    /// window: kept it), as the page showed it: what gives something back is
+    /// done only while the entry still says that.
+    SealDiscarded(Box<Unconfirmed>),
     /// The user wants to open or set up the vault, from the part about
     /// seals: the page "Vault", in the place of this one.
     VaultRequested,
@@ -1667,7 +1668,7 @@ impl AiPage {
                     cx.emit(if confirm {
                         AiPageEvent::SealConfirmed(Box::new(entry))
                     } else {
-                        AiPageEvent::SealDiscarded(entry.kind, entry.id)
+                        AiPageEvent::SealDiscarded(Box::new(entry))
                     });
                 }
             }
@@ -2769,27 +2770,31 @@ impl AiPage {
                     | SealedKind::PaneLevelRemoved
                     | SealedKind::BarListRemoved
             );
-            let confirm = self.button(
-                Button {
-                    stop: Stop::Seal(row, true),
-                    act: Act::Seal(row, true),
-                    selector: "ai-seal-confirm",
-                    label: if removed {
-                        t!("ai.seal_confirm_removal").into_owned()
-                    } else {
-                        t!("ai.seal_confirm").into_owned()
+            // What is no list cannot be confirmed: its line says so.
+            let confirm = (!entry.is_no_list()).then(|| {
+                self.button(
+                    Button {
+                        stop: Stop::Seal(row, true),
+                        act: Act::Seal(row, true),
+                        selector: "ai-seal-confirm",
+                        label: if removed {
+                            t!("ai.seal_confirm_removal").into_owned()
+                        } else {
+                            t!("ai.seal_confirm").into_owned()
+                        },
+                        tone: Tone::Quiet,
                     },
-                    tone: Tone::Quiet,
-                },
-                window,
-                cx,
-            );
+                    window,
+                    cx,
+                )
+            });
             let discard_label = match entry.kind {
                 SealedKind::PatternRemoved => t!("ai.seal_keep_pattern"),
                 SealedKind::Session => t!("ai.seal_isolate"),
                 SealedKind::SessionRemoved => t!("ai.seal_keep_isolated"),
                 SealedKind::PaneLevelRemoved => t!("ai.seal_keep_level"),
                 SealedKind::BarListRemoved => t!("ai.seal_keep_bar_list"),
+                SealedKind::PaneSets if entry.is_of_other_session() => t!("ai.seal_keep_sets"),
                 SealedKind::Developer
                 | SealedKind::PaneSwitch
                 | SealedKind::PaneSets
@@ -2840,7 +2845,7 @@ impl AiPage {
                                 .flex()
                                 .flex_none()
                                 .gap(m(PAD_SMALL))
-                                .child(confirm)
+                                .children(confirm)
                                 .child(discard),
                         ),
                 )
@@ -3356,7 +3361,7 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
             .and_then(serde_json::Value::as_u64)
             .map_or_else(|| "?".to_owned(), |level| level.to_string())
     };
-    match entry.kind {
+    let said = match entry.kind {
         SealedKind::Rule => t!("ai.seal_rule", what = what),
         SealedKind::Developer if entry.what == "ssh" => t!("ai.seal_developer_ssh"),
         SealedKind::Developer => t!("ai.seal_developer"),
@@ -3399,7 +3404,22 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
             }
         }
     }
-    .into_owned()
+    .into_owned();
+    if entry.is_no_list() {
+        return format!("{said} {}", t!("ai.seal_no_list"));
+    }
+    // Either answer puts the choice of the sealed session in force again.
+    if entry.is_of_other_session() {
+        return format!("{said} {}", t!("ai.seal_sets_other"));
+    }
+    // A yes to it would be a yes to a list nobody confirmed.
+    match entry.list.as_ref().filter(|list| !list.stands) {
+        Some(list) => {
+            let first = t!("ai.seal_list_first", what = as_asked(&list.name));
+            format!("{said} {first}")
+        }
+        None => said,
+    }
 }
 
 /// What an entry to confirm says otherwise than what was sealed before,

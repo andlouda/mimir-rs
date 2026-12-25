@@ -783,6 +783,20 @@ pub struct VaultMemory {
 }
 
 impl VaultMemory {
+    /// Both parts held, and there is nothing to choose.
+    pub const PROTECTED: Self = Self {
+        not_dumpable: true,
+        no_core_file: true,
+        open_anyway: false,
+        shut_by_start: false,
+    };
+    /// The start shut the vault for this run: known before the core says
+    /// anything, and nothing it says lifts it.
+    pub const SHUT_BY_START: Self = Self {
+        shut_by_start: true,
+        ..Self::PROTECTED
+    };
+
     /// Whether the memory is protected as a whole: both parts held.
     pub fn is_protected(self) -> bool {
         self.not_dumpable && self.no_core_file
@@ -2407,6 +2421,11 @@ pub enum ErrorCode {
     HostNoChecker,
     /// The path of the home on the host cannot stand in a checking hook.
     HostHomeUnusable,
+    /// The bar list of the profile has more rules than a hook entry holds.
+    HostBarNotWhole,
+    /// The handle of a hardware key would lie below `/tmp`: this login has no
+    /// runtime directory of its own.
+    HandleOnDisk,
     /// The log could not take the entry, so nothing was done.
     LogNotWritten,
     /// The file is on the host, and the path the host named for it is none

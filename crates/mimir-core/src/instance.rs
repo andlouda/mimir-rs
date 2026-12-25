@@ -58,7 +58,7 @@ pub const INSTALLATION: &str = "mimir-rs-install";
 /// login has none (`mimir-ui`, `start_checks`): one for each user, for
 /// every instance, which keep their own directories in it as in the real one.
 pub fn runtime_fallback(user: u32) -> String {
-    format!("{DIRECTORY}-{user}")
+    mimir_judge::names::fallback_directory(user)
 }
 
 /// Where the installation of this user is written down.

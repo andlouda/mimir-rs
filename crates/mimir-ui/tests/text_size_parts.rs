@@ -14,7 +14,7 @@ use gpui::{
     point, px, rgb, size, Bounds, Entity, Hsla, Modifiers, MouseButton, Pixels, Point,
     TestAppContext, VisualContext, VisualTestContext,
 };
-use mimir_proto::{SecretSlot, VaultStatus};
+use mimir_proto::{SecretSlot, VaultMemory, VaultStatus};
 use mimir_ui::markdown::{self, DocPoint, MarkdownView};
 use mimir_ui::text_field::{self, TextField};
 use mimir_ui::theme::{self, TextSize, PROSE_LINE, ROW_HEIGHT, TEXT, TEXT_LINE};
@@ -300,7 +300,9 @@ fn the_table_of_the_vault_keeps_its_columns_and_rows_apart_at_a_larger_size(
     cx: &mut TestAppContext,
 ) {
     cx.update(vault_page::init);
-    let (_page, cx) = cx.add_window_view(|_window, cx| VaultPage::new(unlocked(), cx));
+    let (_page, cx) = cx.add_window_view(|_window, cx| {
+        VaultPage::new(unlocked(), Some(VaultMemory::PROTECTED), cx)
+    });
     cx.simulate_resize(size(px(2400.), px(2400.)));
     cx.run_until_parked();
     let at_default = table(cx);

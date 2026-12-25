@@ -329,8 +329,12 @@ pub(super) const PLAIN_OF_KEY: usize = 3;
 /// runtime directory with the sockets, or its directory on a host. Those
 /// decide what a client may do and hold what it must not read, so a command
 /// that names them is refused like one that names SSH files. A directory of
-/// that name anywhere else (a project) is not meant.
+/// that name anywhere else (a project) is not meant. The runtime directory of
+/// a login without one lies elsewhere and has a rule of its own ([`fallback`]).
 fn names_own_directory(components: &[&str]) -> bool {
+    if fallback::names_fallback(components) {
+        return true;
+    }
     if components
         .iter()
         .flat_map(|component| names_in(component))
