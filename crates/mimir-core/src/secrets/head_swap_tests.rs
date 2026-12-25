@@ -376,6 +376,66 @@ fn a_vault_opened_in_the_first_format_keeps_to_heads_that_prove_its_key_and_neve
     assert!(!vault.is_open());
 }
 
+// Review of 25 December 2026, VH-L2. Fails if `Vault::key_and_head` answers
+// "damaged" for a head that does not read and leaves the key in memory.
+#[test]
+fn a_head_that_does_not_read_under_an_open_vault_locks_it() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Vault::open(&directory);
+    vault.set_up(&secret(MASTER)).unwrap();
+    vault.put(&id(LOGIN), &secret("made-up-login")).unwrap();
+    let real_head = std::fs::read_to_string(directory.join(HEAD)).unwrap();
+    let not_heads = [
+        "not a head at all".to_owned(),
+        // A format this program does not know.
+        real_head.replacen("\"format\": 3", "\"format\": 4", 1),
+        // Cut in the middle.
+        real_head[..real_head.len() / 2].to_owned(),
+    ];
+    for not_a_head in not_heads {
+        let before = all_but_the_head(&directory);
+        write_head_text(&directory, &not_a_head);
+        assert_eq!(
+            vault.get(&id(LOGIN)).map(|_| ()),
+            Err(SecretError::Damaged)
+        );
+        assert!(!vault.is_open(), "the key left the memory");
+        assert_eq!(all_but_the_head(&directory), before);
+        write_head_text(&directory, &real_head);
+        vault.unlock(&secret(MASTER)).unwrap();
+        assert_eq!(
+            vault.get(&id(LOGIN)).unwrap().unwrap().expose(),
+            b"made-up-login"
+        );
+    }
+}
+
+// Review of 25 December 2026, VH-L3. Fails if `Vault::delete` goes on as a
+// deletion of a locked vault after the vault locked itself in that call:
+// it then removed the file the foreign head pointed at, and answered `Ok`.
+#[test]
+fn a_deletion_under_a_replaced_head_deletes_nothing() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Vault::open(&directory);
+    vault.set_up(&secret(MASTER)).unwrap();
+    vault.put(&id(LOGIN), &secret("made-up-login")).unwrap();
+    let real_head = std::fs::read_to_string(directory.join(HEAD)).unwrap();
+    let before = all_but_the_head(&directory);
+    for forged in [FORGED.to_owned(), first_head(&some_key())] {
+        write_head_text(&directory, &forged);
+        assert_eq!(vault.delete(&id(LOGIN)), Err(SecretError::Locked));
+        assert!(!vault.is_open());
+        assert_eq!(all_but_the_head(&directory), before, "nothing was removed");
+        write_head_text(&directory, &real_head);
+        vault.unlock(&secret(MASTER)).unwrap();
+    }
+    // A vault that is locked deletes as it always did: without a key.
+    vault.lock();
+    assert_eq!(vault.delete(&id(LOGIN)), Ok(true));
+}
+
 #[test]
 fn a_head_taken_away_under_an_open_vault_locks_it() {
     let place = tempfile::tempdir().unwrap();

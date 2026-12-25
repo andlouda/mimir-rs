@@ -148,9 +148,15 @@ fn is_kept(sys: &Path, device: Device, depth: usize) -> bool {
     if said("dm/uuid").is_some_and(|uuid| uuid.starts_with("CRYPT-")) {
         return true;
     }
-    // Only zram has this file; "none" means that nothing is written out.
+    // Only zram has this file, and only where the kernel can write zram
+    // out to a device at all; "none" means that nothing is written out.
     if let Some(behind) = said("backing_dev") {
         return behind.trim() == "none";
+    }
+    // zram on a kernel without that: it has no device behind it, and is
+    // known by what only zram has (review of 25 December 2026, VH-L6).
+    if said("comp_algorithm").is_some() && said("disksize").is_some() {
+        return true;
     }
     if depth == 0 {
         return false;
@@ -319,6 +325,17 @@ mod tests {
             "{HEAD}/dev/zram0 partition\t1048572\t0\t100\n/dev/dm-1 partition\t1048572\t0\t-2\n"
         );
         assert_eq!(judged(&both, sys.path(), &known), Swap::Kept);
+
+        // zram on a kernel that cannot write it out has no `backing_dev`:
+        // known by its own files. Fails if `is_kept` knows zram only by
+        // `backing_dev` (it then said "on disk" and advised zram).
+        let plain_zram = device(254, 7);
+        sys.write(plain_zram, "comp_algorithm", "lzo [lz4] zstd\n");
+        sys.write(plain_zram, "disksize", "1073741824\n");
+        static OTHER: [(&str, Device); 1] = [("/dev/zram7", device(254, 7))];
+        let other = devices(&OTHER);
+        let only_plain = format!("{HEAD}/dev/zram7 partition\t1048572\t0\t100\n");
+        assert_eq!(judged(&only_plain, sys.path(), &other), Swap::Kept);
 
         // zram that writes out to a device is a disk.
         sys.write(zram, "backing_dev", "/dev/sda3\n");

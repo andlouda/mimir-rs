@@ -2209,7 +2209,19 @@ impl Vault {
                 VaultState::Locked | VaultState::Unlocked => SecretError::Locked,
             });
         }
-        let head = self.head()?;
+        let head = match self.head() {
+            Ok(head) => head,
+            // Mimir writes a head whole or not at all: one that does not
+            // read under an open vault was put there by somebody else. As
+            // every head the key cannot be proved against, it locks the
+            // vault (review of 25 December 2026, VH-L2); the answer still
+            // says what was found.
+            Err(SecretError::Damaged) => {
+                self.lock_as(Some(OwnLock::KeyReplaced));
+                return Err(SecretError::Damaged);
+            }
+            Err(failure) => return Err(failure),
+        };
         let mut open = self.key();
         let Some(held) = open.as_mut() else {
             return Err(SecretError::Locked);
@@ -3499,13 +3511,18 @@ impl SecretSource for Vault {
     /// ([`SecretError::Locked`]): a note counts for nothing for them.
     fn delete(&self, id: &SecretId) -> Result<bool, SecretError> {
         let turn = self.turn()?;
-        // Deleting a secret of the open vault is a use of it. A key that
-        // the head does not prove any more (another run gave the vault a
-        // new one, or the head was replaced) locks the vault, and the
-        // deletion is one while locked, over the head as it is then.
+        // Deleting a secret of the open vault is a use of it. A vault that
+        // is locked deletes without a key, over the head as it is. A vault
+        // that was open and locks itself in this very call (the head does
+        // not prove its key any more) deletes nothing: the head that is
+        // there is not one this run knows, and what it names is not removed
+        // on its word (review of 25 December 2026, VH-L3).
+        let was_open = self.is_open();
         let (key, head) = match self.key_and_head(&turn, Use::Counted) {
             Ok((key, head)) => (Some(key), Some(head)),
-            Err(SecretError::Locked | SecretError::NotSetUp) => (None, self.head()?),
+            Err(SecretError::Locked | SecretError::NotSetUp) if !was_open => {
+                (None, self.head()?)
+            }
             Err(failure) => return Err(failure),
         };
         let entries = self.entries_of(head.as_ref())?;
