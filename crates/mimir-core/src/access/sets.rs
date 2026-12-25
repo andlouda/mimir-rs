@@ -233,6 +233,11 @@ impl Choices {
             return Choice::Broken;
         }
         if let Some(session) = session {
+            // A seal for this very session without its entry: what stands
+            // beside it is older ([`Gate::write_pane_sets`]).
+            if self.gone.iter().any(|value| value.is_for(session)) {
+                return Choice::Broken;
+            }
             let mut mine = self
                 .stored
                 .iter()

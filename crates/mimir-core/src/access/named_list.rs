@@ -47,6 +47,12 @@ pub(super) fn under_its_seal(store: &Store, reading: &Reading, id: &str) -> Opti
     read.counted().cloned()
 }
 
+/// Whether the bar list this content names carries its seal; `true` where it
+/// names none.
+pub(crate) fn stands_as_named(store: &Store, reading: &Reading, content: &Value) -> bool {
+    named_in(content).is_none_or(|id| standing(store, reading, id).is_some())
+}
+
 impl NamedList {
     /// The list this content names, if it names one, and what it says where
     /// it stands.

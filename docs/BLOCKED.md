@@ -3563,5 +3563,5 @@ Offen:
 - **M7.2:** Ein Leerzeichen in der letzten Spalte ohne Umbruchzeichen beendet die Zeile. Von einer kürzeren Zeile ist das nicht zu unterscheiden; `tests/links.rs` hält das Verhalten fest.
 - **M8.4:** Von einer gekürzten Zeile wird vor Enter nur der gezeigte Teil noch einmal verglichen; die Frage warnt.
 - **H2.2:** Wie lange das Urteilen nach sehr vielen fremden Regeln neben einer versiegelten Liste dauert, ist nicht gemessen.
-- **H4.2:** Der Kern prüft beim Speichern eines SSH-Profils nicht, ob die genannte Liste ihr Siegel trägt; nur das Formular tut es. Ohne Siegel gilt sie neben Mimirs eigener.
+- **H4.2, geschlossen:** Der Kern lehnt das Speichern eines SSH-Profils aus dem Fenster ab, wenn es bei offenem Tresor eine Sperrliste neu nennt, die ihr Siegel nicht trägt. Eine, die das Profil schon nannte, darf bleiben: Sie gilt neben Mimirs eigener.
 - **M1.4:** Für den Zeitpunkt der Antwort auf eine Frage gibt es keinen Test.

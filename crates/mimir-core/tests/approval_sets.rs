@@ -852,6 +852,36 @@ async fn a_choice_that_cannot_be_written_leaves_the_one_before() {
     assert!(setup.unasked(1, "git diff").await && !setup.unasked(1, "ls").await);
 }
 
+/// The rest of finding H1.3: a pane is isolated and the disk does not take
+/// the empty choice. This run holds it, and the next start does not bring the
+/// older choice back; the user can choose anew.
+///
+/// Fails if `Gate::write_pane_sets` makes no seal for a taking it could not
+/// store, or if `Choices::of` takes the older entry although a seal for the
+/// same session has none. Fails as root, whom no permission of a file stops.
+#[tokio::test]
+async fn a_taking_that_cannot_be_written_holds_after_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut setup = setup();
+    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    assert!(setup.unasked(1, "ls").await);
+    let kind = setup.directory.path().join(PANE_SETS_KIND);
+    let before = std::fs::metadata(&kind).unwrap().permissions();
+    std::fs::set_permissions(&kind, std::fs::Permissions::from_mode(0o500)).unwrap();
+    setup.gate.set_isolated(1, true);
+    std::fs::set_permissions(&kind, before).unwrap();
+    assert_eq!(
+        setup.kept(PANE_SETS_KIND).len(),
+        1,
+        "the older one is there"
+    );
+    setup.restart();
+    setup.gate.set_pane_session(1, here("pane-1", MADE));
+    assert!(!setup.unasked(1, "ls").await);
+    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    assert!(setup.unasked(1, "ls").await);
+}
+
 /// The seal of a profile without the fields that came later is the one it
 /// had before there were such fields, and a field put in beside it breaks it.
 #[test]

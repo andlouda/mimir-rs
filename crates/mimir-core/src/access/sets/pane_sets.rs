@@ -238,8 +238,15 @@ impl Gate {
             None => put(),
         };
         // Nothing came in the place of the one before, so that one stays: with
-        // it gone the profile would decide again after the next start.
+        // it gone the profile would decide again after the next start. Where
+        // the user takes something away, the seal is made without the entry:
+        // then nothing is on in that session after the next start either
+        // ([`Choices::of`]), instead of the older choice (rest of finding
+        // H1.3).
         if !stored {
+            if given.is_none() {
+                self.sealed_now(PANE_SETS_KIND, &id, &value);
+            }
             return false;
         }
         // Only then the one before: while both are there neither counts, and
