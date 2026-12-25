@@ -90,6 +90,7 @@ fn health(layout: VaultLayout, to_ask: Vec<VaultWay>, answered: &[&str]) -> Vaul
         keys_without_pin: Vec::new(),
         keys_pin_changed: Vec::new(),
         keys_pin_claimed: Vec::new(),
+        record_orphaned: false,
     }
 }
 
@@ -455,5 +456,50 @@ fn a_key_whose_pin_is_not_bound_is_named_on_the_page(cx: &mut TestAppContext) {
         for part in ["PIN", "credProtect", "%{names}"] {
             assert!(text.contains(part), "{part} in {locale}: {text}");
         }
+    }
+}
+
+/// Review of 25 December 2026, "ways this could lock a user out", 2: an
+/// orphaned record is said on the page of the open vault, with the action
+/// that makes its key anew; the form says what is lost before anything is
+/// sent, and asks for a proof.
+///
+/// Fails if `record_orphaned_blocks` is not part of the page of an open
+/// vault, if the action sends something by itself, or if the form does not
+/// say what becomes unreadable.
+#[gpui::test]
+fn an_orphaned_record_offers_to_make_its_key_anew_and_says_what_is_lost(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, open_with(vec![master_way()]));
+    set_health(&page, cx, health(VaultLayout::Current, Vec::new(), &[]));
+    assert!(!shown(cx, "vault-record-orphaned"));
+    assert!(!shown(cx, "vault-record-key-anew"));
+
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            record_orphaned: true,
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    assert!(shown(cx, "vault-record-orphaned"));
+    let sent_before = events.borrow().len();
+    click(cx, "vault-record-key-anew");
+    // The form, and nothing sent yet.
+    assert!(shown(cx, "vault-form-seals-anew"));
+    assert!(shown(cx, "vault-record-anew-does"));
+    assert_eq!(events.borrow().len(), sent_before, "nothing is sent by the action");
+    assert!(page.read_with(cx, |page, _| page.record_orphaned()));
+    for locale in ["de", "en"] {
+        let does = mimir_ui::text("vault.record_anew_does", locale);
+        assert!(
+            does.contains("never be opened") || does.contains("nie mehr öffnen"),
+            "{locale}: {does}"
+        );
+        let way_out = mimir_ui::text("record.key_orphaned", locale);
+        assert!(
+            !way_out.contains("delete the vault") && !way_out.contains("lösche den Tresor"),
+            "{locale}: {way_out}"
+        );
     }
 }

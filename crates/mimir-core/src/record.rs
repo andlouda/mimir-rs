@@ -210,6 +210,10 @@ pub const PLAIN_REMOVED_WORD: &str = "record_plain_removed";
 /// which case none is made (one of `crate::audit::VAULT_ACTIONS`).
 pub const KEY_SWAPPED_WORD: &str = "vault_record_key_swapped";
 pub const KEY_ORPHANED_WORD: &str = "vault_record_key_orphaned";
+/// The word in the audit log for the user's act that makes the key of an
+/// orphaned record anew ([`RecordStore::make_key_anew`]; one of
+/// `crate::audit::VAULT_ACTIONS`).
+pub const KEY_ANEW_WORD: &str = "vault_record_key_anew";
 
 /// The events the record takes from a hook.
 pub const RECORD_EVENTS: [&str; 9] = [
@@ -1752,6 +1756,67 @@ impl RecordStore {
                 let _ = keys.vault.drop_retired_record_key(old.number);
             }
         }
+    }
+
+    /// Whether the record is orphaned right now: the open vault has no key
+    /// for it, and something says that there was one
+    /// ([`KeyCheck::Orphaned`]). False while the vault is locked or gone,
+    /// and where nothing is sealed. Looked at anew each time; nothing is
+    /// made or written.
+    pub fn key_is_orphaned(&self) -> bool {
+        let turn = self.turn();
+        self.orphaned(&turn)
+    }
+
+    fn orphaned(&self, turn: &Turn) -> bool {
+        let Some(vault) = self.sealed_vault() else {
+            return false;
+        };
+        // `key_of` writes only where it finds or makes a key; for a vault
+        // without one and with a witness it answers `None` and does nothing.
+        matches!(vault.record_key(), Ok(None)) && matches!(self.key_of(turn, vault), Ok(None))
+    }
+
+    /// Makes the key of an orphaned record anew: the user's deliberate act
+    /// in the window, with a proof of the vault and after the entry in the
+    /// log ([`KEY_ANEW_WORD`]; the core sees to both). Only while the record
+    /// is orphaned ([`RecordStore::key_is_orphaned`]); anything else is
+    /// refused, so that a key that is there is never replaced this way.
+    ///
+    /// The new public key takes the place of the one beside the record, and
+    /// what waited in memory is sealed to it. The sealed files of before
+    /// stay where they are and are not touched: no key of this vault opens
+    /// them, so they count as "not opened" until their age removes them (or
+    /// until the vault they belong to is back with its key, which this does
+    /// not prevent). While a sealed file of isolation among them does not
+    /// open, every pane counts as isolated for clients, as it did while the
+    /// record was orphaned.
+    ///
+    /// Without this the only way out of an orphaned record was to delete
+    /// the vault, with every password in it (review of 25 December 2026,
+    /// "ways this could lock a user out", 2).
+    pub fn make_key_anew(&self) -> Result<(), RecordError> {
+        let mut turn = self.turn();
+        if !self.orphaned(&turn) {
+            return Err(RecordError::Invalid("the record is not orphaned"));
+        }
+        let vault = self.sealed_vault().ok_or(RecordError::NoVault)?;
+        let private = PrivateKey::generate().map_err(RecordError::Seal)?;
+        vault
+            .keep_record_key(&Secret::new(private.expose().to_vec()))
+            .map_err(vault_error)?;
+        let public = private.public();
+        let path = self.directory.join(PUBLIC_FILE);
+        write_whole(&path, format!("{}\n", public.to_text()).as_bytes())?;
+        drop(private);
+        // From here on it is the key the vault vouches for: what the run
+        // sealed to before (if anything) is of another key.
+        turn.public = Some(public);
+        turn.writing.clear();
+        turn.check = None;
+        turn.finding = None;
+        // Read as every opening reads it, and what waited is sealed.
+        self.key(&mut turn).map(|_| ())
     }
 
     /// A swapped or orphaned key found by a check since the last call, once:

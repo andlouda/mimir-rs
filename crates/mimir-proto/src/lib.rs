@@ -586,6 +586,13 @@ pub struct VaultHealth {
     /// itself: when they were added, asking the key without the PIN could
     /// not be tried (nobody touched it a third time), so it is a claim.
     pub keys_pin_claimed: Vec<VaultWay>,
+    /// The record of the agents has a public key beside it and the open
+    /// vault has no key for it: nothing is recorded to disk and nothing is
+    /// read until the vault it belongs to is back, or the user makes the
+    /// key anew on the page "Vault" (`Request::StartSealsAnew`, which makes
+    /// anew what of Mimir's own in the vault is gone). Said only in the
+    /// answer to `Request::VaultHealth`.
+    pub record_orphaned: bool,
 }
 
 /// After how long without use the open vault locks itself (`docs/SPEC.md`,
@@ -2104,6 +2111,10 @@ pub enum Request {
     /// entry is then listed on the page "AI" for the user to confirm
     /// again. Refused (`ErrorCode::Invalid`) while the seals read. No tool
     /// of the control interface sends this. Answered `Response::Done`.
+    ///
+    /// The same request makes the key of an orphaned record anew
+    /// (`VaultHealth::record_orphaned`): earlier sealed files of the record
+    /// stay on disk and do not open any more.
     StartSealsAnew { proof: VaultProof },
     /// Writes every secret of the open vault into a new file, sealed under
     /// `passphrase` (`docs/SPEC.md`, "Export und Import"). Only with a

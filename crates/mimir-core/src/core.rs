@@ -2789,9 +2789,15 @@ impl State {
             Request::StartSealsAnew { proof } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
+                let record = self.record_store.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(start_seals_anew(vault, key, &seals, log.as_deref(), &proof))
+                    let anew = OwnAnew {
+                        seals: &seals,
+                        record: record.as_deref(),
+                        log: log.as_deref(),
+                    };
+                    either(start_seals_anew(vault, key, &anew, &proof))
                 });
                 return;
             }
@@ -2993,8 +2999,18 @@ impl State {
                 return;
             }
             Request::VaultHealth {} => {
-                let vault = self.vault.clone();
-                answer_later(reply, move || vault_health(vault.as_deref()));
+                let (vault, record) = (self.vault.clone(), self.record_store.clone());
+                answer_later(reply, move || {
+                    let mut answer = vault_health(vault.as_deref());
+                    // Whether the record waits for the user to make its key
+                    // anew: said here, where the page asks how the vault
+                    // stands.
+                    if let Response::VaultHealth { health } = &mut answer {
+                        health.record_orphaned =
+                            record.as_deref().is_some_and(RecordStore::key_is_orphaned);
+                    }
+                    answer
+                });
                 return;
             }
             Request::AnswerForNewVaultKey {
@@ -6675,6 +6691,7 @@ fn vault_health(vault: Option<&Vault>) -> Response {
         keys_without_pin: Vec::new(),
         keys_pin_changed: Vec::new(),
         keys_pin_claimed: Vec::new(),
+        record_orphaned: false,
     };
     let Some(vault) = vault else {
         return Response::VaultHealth {
@@ -6813,30 +6830,65 @@ fn take_over_vault(
 /// enough: a process that finds it open must not take the alarm away.
 /// Nothing is sealed by it ([`crate::seal::Seals::start_anew`]); every
 /// rights entry then waits on the page "AI" for the user to confirm it.
+///
+/// The same act makes the key of an orphaned record anew
+/// (`RecordStore::make_key_anew`; review of 25 December 2026): what of
+/// Mimir's own in the vault is gone and cannot be told from "taken away" is
+/// made anew only here, by the user, with a proof, and after its own entry
+/// in the log (`vault_record_key_anew`). Each of the two only where it is
+/// needed; where neither is, nothing happens and nothing is logged.
 fn start_seals_anew(
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
-    seals: &crate::seal::Seals,
-    log: Option<&AuditLog>,
+    anew: &OwnAnew<'_>,
     proof: &VaultProof,
 ) -> Result<Response, Response> {
     let vault = proved(vault, key, proof)?;
     vault_open(vault)?;
-    // Said before the log is written: seals that read are not made anew.
-    if seals.state() != crate::seal::SealState::Unreadable {
+    let seals_gone = anew.seals.state() == crate::seal::SealState::Unreadable;
+    let record_orphaned = anew.record.is_some_and(RecordStore::key_is_orphaned);
+    // Said before the log is written: what reads is not made anew.
+    if !seals_gone && !record_orphaned {
         return Err(error(
             ErrorCode::Invalid,
             "the seals read: there is nothing to make anew",
         ));
     }
-    seals_logged(log)?;
-    if !seals.start_anew() {
-        return Err(error(
-            ErrorCode::Unavailable,
-            "the vault did not take the new key or index of the seals",
-        ));
+    if seals_gone {
+        seals_logged(anew.log)?;
+        if !anew.seals.start_anew() {
+            return Err(error(
+                ErrorCode::Unavailable,
+                "the vault did not take the new key or index of the seals",
+            ));
+        }
+    }
+    if let Some(record) = anew.record.filter(|_| record_orphaned) {
+        // In the log first, or it does not happen.
+        let refused = || {
+            error(
+                ErrorCode::Unavailable,
+                "the log cannot be written: the key of the record was not made anew",
+            )
+        };
+        let log = anew.log.ok_or_else(refused)?;
+        log.record(&crate::vault_lock::vault_entry(record::KEY_ANEW_WORD))
+            .map_err(|_| refused())?;
+        record.make_key_anew().map_err(|_| {
+            error(
+                ErrorCode::Unavailable,
+                "the vault did not take the new key of the record",
+            )
+        })?;
     }
     Ok(Response::Done)
+}
+
+/// What [`start_seals_anew`] makes anew, and where it says so.
+struct OwnAnew<'a> {
+    seals: &'a crate::seal::Seals,
+    record: Option<&'a RecordStore>,
+    log: Option<&'a AuditLog>,
 }
 
 /// Writes the entry of making the seals anew into the log of hooks; without

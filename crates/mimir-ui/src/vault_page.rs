@@ -1154,6 +1154,9 @@ enum Stop {
     OpenAnyway,
     /// The way to the entries that wait to be confirmed on the page "AI".
     ToConfirm,
+    /// The action that opens the form which makes the key of an orphaned
+    /// record anew.
+    RecordKeyAnew,
 }
 
 /// What the page asks before it has a secret deleted: this one? A secret
@@ -1250,6 +1253,9 @@ enum Act {
     OpenAnyway,
     /// Leaves for the page "AI".
     ToConfirm,
+    /// Opens the form that makes anew what of Mimir's own in the vault is
+    /// gone, for the key of an orphaned record.
+    RecordKeyAnew,
 }
 
 /// Why the page says that something is wrong. There is one reason at a
@@ -1932,6 +1938,14 @@ impl VaultPage {
         }
         let names = Self::key_names(keys);
         Some(t!("vault.keys_pin_claimed", names = names).into_owned())
+    }
+
+    /// Whether the record of the agents waits for the user to make its key
+    /// anew, as the owner last said how the vault stands.
+    pub fn record_orphaned(&self) -> bool {
+        self.health
+            .as_ref()
+            .is_some_and(|health| health.record_orphaned)
     }
 
     /// What the page says of the swap of this machine where memory that is
@@ -3678,6 +3692,9 @@ impl VaultPage {
             // The choice is the user's, for this run; the page shows it
             // once the owner says it holds. Only while there is one to make.
             Act::ToConfirm => cx.emit(VaultPageEvent::RightsRequested),
+            // The form with the proof and what it does; nothing is sent
+            // before the user sends that form.
+            Act::RecordKeyAnew => self.open_seals_anew(cx),
             Act::OpenAnyway => {
                 if self.memory_shut() {
                     self.said = None;
@@ -5042,6 +5059,15 @@ impl VaultPage {
             t!("vault.seals_anew_after").into_owned(),
         );
         self.push(blocks, after.mt(m(PAD_SMALL)));
+        // The same act makes the key of an orphaned record anew: said
+        // before the user sends it, with what is lost by it.
+        if self.record_orphaned() {
+            let record = form_sentence(
+                "vault-record-anew-does",
+                t!("vault.record_anew_does").into_owned(),
+            );
+            self.push(blocks, record.mt(m(PAD_SMALL)));
+        }
         self.proof_blocks(blocks, true, problem, window, cx);
         let by_key = self.proof_by() == Some(ProofBy::Key);
         let send = (!by_key || self.key_takes_pin()).then(|| Button {
@@ -5140,6 +5166,36 @@ impl VaultPage {
                 .debug_selector(|| "vault-keys-pin-changed".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
+    }
+
+    /// The record of the agents is orphaned (`VaultHealth::record_orphaned`):
+    /// what that means, and the action that makes its key anew. Only while
+    /// the vault is open and no form is; the form says what is lost.
+    fn record_orphaned_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.record_orphaned() || self.form.is_some() {
+            return;
+        }
+        let line = said(t!("vault.record_orphaned").into_owned())
+            .text_color(rgb(TEXT))
+            .debug_selector(|| "vault-record-orphaned".into());
+        self.push(blocks, block().mt(m(PAD)).child(line));
+        let anew = self.button(
+            Button {
+                stop: Stop::RecordKeyAnew,
+                act: Act::RecordKeyAnew,
+                selector: "vault-record-key-anew".into(),
+                label: t!("vault.record_anew").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(anew));
     }
 
     /// The swap of this machine, where the key of an open vault can reach a
@@ -6946,6 +7002,7 @@ impl Render for VaultPage {
                 // What the index found is read before anything else is
                 // done with the vault.
                 self.health_blocks(&mut blocks);
+                self.record_orphaned_blocks(&mut blocks, window, cx);
                 self.take_over_blocks(&mut blocks, window, cx);
                 self.new_key_blocks(&mut blocks, window, cx);
                 self.pin_blocks(&mut blocks);

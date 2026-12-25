@@ -893,6 +893,63 @@ fn a_retired_key_speaks_only_for_the_public_key_beside_the_record() {
     assert!(keys.key.lock().unwrap().is_none(), "no key was made");
 }
 
+/// Review of 25 December 2026, "ways this could lock a user out", 2: an
+/// orphaned record gets its key anew by the user's act, and only then; the
+/// sealed files of before are left where they are.
+///
+/// Fails if `RecordStore::make_key_anew` makes a key for a record that is
+/// not orphaned, removes or rewrites the files of before, or leaves the
+/// record orphaned afterwards.
+#[test]
+fn the_key_of_an_orphaned_record_is_made_anew_only_on_the_users_act() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(4, NOW, "before"), NOW).unwrap();
+    // Not orphaned: refused, and the key stays the one it is.
+    assert!(!store.key_is_orphaned());
+    let kept = keys.key.lock().unwrap().clone();
+    assert!(matches!(store.make_key_anew(), Err(RecordError::Invalid(_))));
+    assert_eq!(*keys.key.lock().unwrap(), kept);
+    drop(store);
+
+    // The vault has no key for the record any more.
+    *keys.key.lock().unwrap() = None;
+    let store = store_with(place.path(), &keys);
+    assert!(store.unlocked().is_err());
+    assert!(store.key_is_orphaned());
+    store.append(&entry(4, NOW + 1, "waits"), NOW + 1).unwrap();
+    assert_eq!(store.seal_state().waiting, 1);
+    // Locked, nothing can be told and nothing is made.
+    keys.lock();
+    assert!(!store.key_is_orphaned());
+    assert!(store.make_key_anew().is_err());
+    assert!(keys.key.lock().unwrap().is_none());
+    keys.unlock();
+
+    let before = sealed_files(place.path());
+    let bytes_before: Vec<Vec<u8>> = before
+        .iter()
+        .map(|file| std::fs::read(file).unwrap())
+        .collect();
+    store.make_key_anew().unwrap();
+    assert!(keys.key.lock().unwrap().is_some());
+    assert!(!store.key_is_orphaned());
+    assert_eq!(store.seal_state().waiting, 0, "what waited is sealed");
+    assert_eq!(store.seal_state().check, Some(KeyCheck::Fine));
+    // The files of before are where they were, byte for byte.
+    for (file, bytes) in before.iter().zip(&bytes_before) {
+        assert_eq!(&std::fs::read(file).unwrap(), bytes);
+    }
+    // What comes is read; what was sealed before counts as not opened.
+    let read = store
+        .read(&RecordScope::Pane { pane: PaneId(4) }, NOW + 2, 5000)
+        .unwrap();
+    assert_eq!(subjects(&read.entries), ["waits"]);
+    assert_eq!(read.unopened, 1);
+    // A second time there is nothing to make anew.
+    assert!(matches!(store.make_key_anew(), Err(RecordError::Invalid(_))));
+}
+
 /// A renewal that broke off between the new key in the vault and its public
 /// half beside the record is no swap: the public key there is the one of
 /// the newest retired key.
