@@ -1,7 +1,5 @@
 //! Text of one line: what is taken, and where its characters and words begin.
 
-use super::*;
-
 /// `text` as a field takes it: one line of it, and no more than `room`
 /// bytes.
 ///

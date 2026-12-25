@@ -562,8 +562,7 @@ fn a_hashed_name_mimir_cannot_read_in_the_users_file_is_a_conflict() {
 
 #[test]
 fn patterns_match_as_openssh_matches_them() {
-    let matches =
-        |pattern: &str, text: &str| pattern_matches(pattern.as_bytes(), text.as_bytes());
+    let matches = |pattern: &str, text: &str| pattern_matches(pattern.as_bytes(), text.as_bytes());
     assert!(matches("*", "build.example"));
     assert!(matches("*.example", "build.example"));
     assert!(matches("b?ild.*", "build.example"));

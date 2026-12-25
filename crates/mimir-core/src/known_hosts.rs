@@ -58,14 +58,14 @@ use sha2::{Digest, Sha256};
 mod compare;
 mod file;
 
-pub use compare::{merge, merge_against};
-use compare::{read_words, says_of_name, Says, Word};
 #[cfg(test)]
 use compare::pattern_matches;
+pub use compare::{merge, merge_against};
+use compare::{read_words, says_of_name, Says, Word};
 pub use file::files_named;
-use file::{canonical, hashed_name, hashes_to, read_line, read_name, Entry, Line, Names};
 #[cfg(test)]
 use file::hmac_sha1;
+use file::{canonical, hashed_name, hashes_to, read_line, read_name, Entry, Line, Names};
 
 /// The most bytes of a file of known hosts that are read.
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
