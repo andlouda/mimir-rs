@@ -47,7 +47,7 @@ use ctap_hid_fido2::fidokey::{GetAssertionArgsBuilder, MakeCredentialArgsBuilder
 use ctap_hid_fido2::public_key_credential_user_entity::PublicKeyCredentialUserEntity;
 use ctap_hid_fido2::{Cfg, FidoKeyHid, FidoKeyHidFactory};
 
-use crate::hardware_key::{Authenticator, KeyError, Made, PinBound};
+use crate::hardware_key::{Authenticator, KeyError, Made, PinBound, WithoutPin};
 use crate::secrets::Secret;
 
 /// What the credential is made for, as the key is told: every key answers
@@ -174,6 +174,15 @@ impl Authenticator for UsbKey {
         })
     }
 
+    fn answer_without_pin(
+        &mut self,
+        relying_party: &str,
+        credential: &[u8],
+        salt: &[u8; 32],
+    ) -> WithoutPin {
+        self.asked_without_pin(relying_party, credential, salt)
+    }
+
     fn answer(
         &mut self,
         pin: &Secret,
@@ -206,6 +215,18 @@ impl Authenticator for UsbKey {
     }
 }
 
+/// What an assertion without PIN that the library could not finish means:
+/// a refusal of the key (it answered with a status), or nothing that can be
+/// told (no key, no touch in time, a failure before the key answered).
+fn without_pin_refused(words: &str) -> WithoutPin {
+    match refusal(words) {
+        KeyError::NoKey | KeyError::NotTouched => WithoutPin::NotTold,
+        // Read as a status of the key: it answered, and the answer was no.
+        _ if status_in(words).is_some() => WithoutPin::Refused,
+        _ => WithoutPin::NotTold,
+    }
+}
+
 /// What binds the PIN into a credential, from what the key granted and
 /// the version it speaks. The granted protection counts first: it holds on
 /// every key that grants it, whatever version the key names.
@@ -214,6 +235,43 @@ fn pin_bound(granted_level_3: bool, speaks_2_1: bool) -> PinBound {
         (true, _) => PinBound::Required,
         (false, true) => PinBound::ByVersion,
         (false, false) => PinBound::No,
+    }
+}
+
+impl UsbKey {
+    /// The assertion without PIN of [`Authenticator::answer_without_pin`].
+    fn asked_without_pin(
+        &mut self,
+        relying_party: &str,
+        credential: &[u8],
+        salt: &[u8; 32],
+    ) -> WithoutPin {
+        let Ok(key) = self.key() else {
+            return WithoutPin::NotTold;
+        };
+        // No PIN and no user verification: what anybody can ask who holds
+        // the key and has read the credential and the salt from the head.
+        let asked = GetAssertionArgsBuilder::new(relying_party, salt)
+            .without_pin_and_uv()
+            .credential_id(credential)
+            .extensions(&[AnswerExtension::HmacSecret(Some(*salt))])
+            .build();
+        let answers = match key.get_assertion_with_args(&asked) {
+            Ok(answers) => answers,
+            Err(failure) => return without_pin_refused(&failure.to_string()),
+        };
+        let mut found = answers
+            .into_iter()
+            .flat_map(|answer| answer.extensions)
+            .filter_map(|extension| match extension {
+                AnswerExtension::HmacSecret(Some(output)) => Some(output),
+                _ => None,
+            });
+        match (found.next(), found.next()) {
+            (Some(output), None) => WithoutPin::Answered(Secret::new(output.to_vec())),
+            // It answered without its part of the key: nothing opens by it.
+            _ => WithoutPin::Refused,
+        }
     }
 }
 
@@ -358,6 +416,57 @@ mod tests {
         // The words of the key's `getInfo`, as the library hands them on.
         assert_eq!(CRED_PROTECT, "credProtect");
         assert_eq!(CTAP_2_1, "FIDO_2_1");
+    }
+
+    // Review of 25 December 2026, VH-M1. Fails if a touch that did not
+    // come, or a key that is gone, is read as "the key refused" (which
+    // would be recorded as proved).
+    #[test]
+    fn only_an_answer_of_the_key_counts_as_a_refusal_without_pin() {
+        let said = |words: &str| without_pin_refused(words);
+        for refused in [
+            "response_status err = 0x2E CTAP2_ERR_NO_CREDENTIALS",
+            "response_status err = 0x36 CTAP2_ERR_PIN_REQUIRED",
+            "response_status err = 0x33 CTAP2_ERR_PIN_AUTH_INVALID",
+        ] {
+            assert!(matches!(said(refused), WithoutPin::Refused), "{refused}");
+        }
+        for not_told in [
+            "response_status err = 0x2F CTAP2_ERR_USER_ACTION_TIMEOUT",
+            "response_status err = 0x2D CTAP2_ERR_KEEPALIVE_CANCEL",
+            "FIDO device not found.",
+            "something the library says of itself",
+            "",
+        ] {
+            assert!(matches!(said(not_told), WithoutPin::NotTold), "{not_told}");
+        }
+    }
+
+    // Review of 25 December 2026, VH-M1. Fails if `pin_proved` lets the
+    // claim of a key stand although the key gave the same answer without
+    // the PIN, or calls a claim proved where nothing was tried.
+    #[test]
+    fn what_the_key_did_without_the_pin_counts_for_more_than_what_it_claims() {
+        use crate::hardware_key::pin_proved;
+        let with_pin = Secret::new(vec![7; 32]);
+        let same = WithoutPin::Answered(Secret::new(vec![7; 32]));
+        let other = WithoutPin::Answered(Secret::new(vec![8; 32]));
+        for claimed in [
+            PinBound::Required,
+            PinBound::ByVersion,
+            PinBound::No,
+            PinBound::Unknown,
+        ] {
+            assert_eq!(pin_proved(claimed, &with_pin, &same), PinBound::No);
+            assert_eq!(pin_proved(claimed, &with_pin, &other), PinBound::Proved);
+            let refused = WithoutPin::Refused;
+            assert_eq!(pin_proved(claimed, &with_pin, &refused), PinBound::Proved);
+            let not_told = WithoutPin::NotTold;
+            assert_eq!(pin_proved(claimed, &with_pin, &not_told), claimed);
+        }
+        assert!(PinBound::Proved.holds() && !PinBound::Proved.is_claim());
+        assert!(PinBound::Required.is_claim() && PinBound::ByVersion.is_claim());
+        assert_eq!(format!("{same:?}"), "Answered(..)");
     }
 
     #[test]

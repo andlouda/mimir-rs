@@ -582,6 +582,10 @@ pub struct VaultHealth {
     /// key does not open the vault until the vault gets a new key, which
     /// wraps the way with what the vault keeps.
     pub keys_pin_changed: Vec<VaultWay>,
+    /// The hardware keys whose PIN is bound only as far as the key says of
+    /// itself: when they were added, asking the key without the PIN could
+    /// not be tried (nobody touched it a third time), so it is a claim.
+    pub keys_pin_claimed: Vec<VaultWay>,
 }
 
 /// After how long without use the open vault locks itself (`docs/SPEC.md`,

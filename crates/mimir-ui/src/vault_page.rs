@@ -1922,6 +1922,18 @@ impl VaultPage {
         Some(t!("vault.keys_pin_changed", names = names).into_owned())
     }
 
+    /// What the page says of the hardware keys whose PIN is bound only as
+    /// far as the key says of itself: nobody tried the key without the PIN
+    /// when it was added. `None` where there is none.
+    pub fn pin_claimed_says(&self) -> Option<String> {
+        let keys = &self.health.as_ref()?.keys_pin_claimed;
+        if keys.is_empty() {
+            return None;
+        }
+        let names = Self::key_names(keys);
+        Some(t!("vault.keys_pin_claimed", names = names).into_owned())
+    }
+
     /// What the page says of the swap of this machine where memory that is
     /// swapped out can reach a disk in clear, or where that cannot be told
     /// (`docs/SPEC.md`, "Nach der Prüfung des Tresors", V-M1): Mimir does
@@ -4667,6 +4679,10 @@ impl VaultPage {
             // Said before the first touch: there will be two, and why.
             let touches = form_sentence("vault-two-touches", t!("vault.two_touches").into_owned());
             self.push(blocks, touches.mt(m(PAD)));
+            // And a third time, without the PIN: the test whether the key
+            // needs it at all (review of 25 December 2026, VH-M1).
+            let third = form_sentence("vault-third-touch", t!("vault.third_touch").into_owned());
+            self.push(blocks, third.mt(m(PAD_SMALL)));
             self.typed_row(
                 blocks,
                 Stop::Pin,
@@ -5113,6 +5129,10 @@ impl VaultPage {
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "vault-keys-without-pin".into());
             self.push(blocks, block().mt(m(PAD)).child(line));
+        }
+        if let Some(claimed) = self.pin_claimed_says() {
+            let line = said(claimed).debug_selector(|| "vault-keys-pin-claimed".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
         if let Some(changed) = self.pin_changed_says() {
             let line = said(changed)

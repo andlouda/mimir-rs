@@ -1081,6 +1081,7 @@ enum WayOnDisk {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum PinOnDisk {
+    Proved,
     Required,
     ByVersion,
     No,
@@ -1090,6 +1091,7 @@ impl PinOnDisk {
     /// What a way keeps of this; nothing where it is not known.
     fn of(pin: PinBound) -> Option<Self> {
         match pin {
+            PinBound::Proved => Some(Self::Proved),
             PinBound::Required => Some(Self::Required),
             PinBound::ByVersion => Some(Self::ByVersion),
             PinBound::No => Some(Self::No),
@@ -1099,6 +1101,7 @@ impl PinOnDisk {
 
     fn told(kept: Option<Self>) -> PinBound {
         match kept {
+            Some(Self::Proved) => PinBound::Proved,
             Some(Self::Required) => PinBound::Required,
             Some(Self::ByVersion) => PinBound::ByVersion,
             Some(Self::No) => PinBound::No,
@@ -1109,6 +1112,7 @@ impl PinOnDisk {
     /// The word the wrapped key of the way is bound to.
     fn word(self) -> &'static str {
         match self {
+            Self::Proved => "proved",
             Self::Required => "required",
             Self::ByVersion => "by_version",
             Self::No => "no",

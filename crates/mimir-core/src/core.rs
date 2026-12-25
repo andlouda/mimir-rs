@@ -6599,6 +6599,17 @@ fn add_key(
         &question.credential,
         &question.salt,
     ))?;
+    // Asked once more, without the PIN: whether the key gives the same
+    // answer then is what decides, not what the key says of itself. No PIN
+    // goes, so no try can be lost; if nobody touches the key, what the key
+    // claimed is recorded as a claim (review of 25 December 2026, VH-M1).
+    let without = turn.answer_without_pin(
+        &question.relying_party,
+        &question.credential,
+        &question.salt,
+    );
+    let pin_bound = crate::hardware_key::pin_proved(made.pin, &answer, &without);
+    drop(without);
     drop(turn);
     vault
         .add_protected_hardware_key(
@@ -6606,7 +6617,7 @@ fn add_key(
             &question.credential,
             question.salt,
             &answer,
-            made.pin,
+            pin_bound,
         )
         .map_err(vault_refusal)?;
     Ok(vault_ways(vault))
@@ -6663,6 +6674,7 @@ fn vault_health(vault: Option<&Vault>) -> Response {
         keys_answered: Vec::new(),
         keys_without_pin: Vec::new(),
         keys_pin_changed: Vec::new(),
+        keys_pin_claimed: Vec::new(),
     };
     let Some(vault) = vault else {
         return Response::VaultHealth {
@@ -6724,6 +6736,9 @@ fn vault_health(vault: Option<&Vault>) -> Response {
         }
         if !hint.holds() || sealed.is_some_and(|sealed| !sealed.holds()) {
             health.keys_without_pin.push(told);
+        } else if sealed.unwrap_or(hint).is_claim() {
+            // Bound as far as the key says; nobody tried it without the PIN.
+            health.keys_pin_claimed.push(told);
         }
     }
     Response::VaultHealth {
