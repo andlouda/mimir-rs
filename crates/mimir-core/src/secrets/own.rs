@@ -16,6 +16,53 @@
 //! ([`carried_under_a_new_key`]). A secret that is added to the vault
 //! without a line here does not build: [`OWN_SECRETS`] is made from the
 //! table.
+//!
+//! # Adding a secret of Mimir's own
+//!
+//! 1. One name: a line in [`OWN`] (and the number in its type). Names that
+//!    are made (a number, a piece of a list): a line in [`OWN_FAMILIES`]
+//!    with the function that knows them. Nothing else decides what
+//!    [`is_own`] says; do not add a name to `is_own` by hand.
+//! 2. Decide `on_new_key`, and write the reason into `why`:
+//!    - it is **no key** (a list, a setting, a public key): `Carried`;
+//!    - it is a **key whose holder gains nothing alone**, because what it
+//!      seals counts only through something the vault keeps under its own
+//!      key (the key of the seals and their index): `Carried`, and say
+//!      what that something is;
+//!    - it is a **key that goes on protecting what is written from now
+//!      on** (the key of the record): `Rotated`, with the prefix its
+//!      retired ones are kept under, and whoever keeps the secret makes the
+//!      new one when it finds none under the name and a retired one beside
+//!      it, and removes a retired one when nothing needs it any more.
+//!
+//! # Entries that arrive with other branches
+//!
+//! Written here so that whoever merges them has the rule beside the name
+//! (review of 25 December 2026, VH-M5). They are comments because their
+//! names are not on this branch.
+//!
+//! - `w-audit-chain`, `crate::audit::chain::KEY_NAME` (`mimir-log-key`):
+//!   **`Carried`**. Rotating it would break the chain of the log at every
+//!   new key of the vault, and a log that restarts whenever a way in
+//!   changes is worth less than one that does not. Carrying is right on one
+//!   condition, which the merge has to check in that branch: the heads the
+//!   vault keeps (`mimir-log-heads`) pin every line, so that whoever read
+//!   the key under an old way can forge no line that counts without writing
+//!   the heads, which takes the key of the vault of today. If the heads do
+//!   not pin every line: `Rotated`, with the old key retired for verifying
+//!   the lines of before.
+//! - `w-audit-chain`, `crate::audit::chain::HEADS_NAME` (`mimir-log-heads`):
+//!   `Carried`, no key.
+//! - `w-watch-touch`, `crate::key_yes::SECRET` (`mimir/yes-by-key`):
+//!   `Carried`. The setting and the public key of the touch credential; no
+//!   key material, and the credential stays the same key on the same
+//!   hardware.
+//! - `w-resume-4`, `isolated_panes::KEY_NAME` (`sessions/isolated-key`):
+//!   `Carried` if, like the key of the seals, what it seals counts only
+//!   through the list the vault keeps (`sessions/isolated-marks` and its
+//!   pieces); otherwise `Rotated`. `isolated_panes::HEAD_NAME`: `Carried`,
+//!   no key. Its pieces: a line in [`OWN_FAMILIES`] with
+//!   `isolated_panes::is_chunk_name`, `Carried`, no key.
 
 use super::{Carried, SecretError, SecretId};
 
@@ -43,6 +90,20 @@ pub struct OwnSecret {
     pub name: &'static str,
     pub on_new_key: OnNewKey,
     /// Why this is what a new key of the vault does with it.
+    pub why: &'static str,
+}
+
+/// A family of names of Mimir's own that are made, not listed: retired
+/// keys by their number, pieces of a list by theirs.
+#[derive(Debug, Clone, Copy)]
+pub struct OwnFamily {
+    /// What the names are, in words.
+    pub what: &'static str,
+    /// Whether this is one of its names. Exactly its own: a family must
+    /// not take a name another secret uses.
+    pub is: fn(&str) -> bool,
+    pub on_new_key: OnNewKey,
+    /// Why this is what a new key of the vault does with them.
     pub why: &'static str,
 }
 
@@ -93,6 +154,19 @@ pub const OWN: [OwnSecret; 6] = [
     },
 ];
 
+/// The families of names of Mimir's own ([`OwnFamily`]).
+pub const OWN_FAMILIES: [OwnFamily; 1] = [OwnFamily {
+    what: "the keys the record had before the vault got a new key",
+    is: is_retired_record_key,
+    on_new_key: OnNewKey::Carried,
+    why: "kept for reading what was sealed to them; nothing new is sealed to one, and the \
+          record has them removed when no file needs them",
+}];
+
+fn is_retired_record_key(name: &str) -> bool {
+    SecretId::new(name).is_some_and(|id| retired_number(RECORD_KEY_RETIRED, &id).is_some())
+}
+
 /// The names of [`OWN`]. Mimir never deletes one of them while the vault is
 /// locked, and whoever finds one gone would make it anew and lose what it
 /// protected without a word. So in a vault of format 3 a note of a
@@ -109,9 +183,14 @@ pub const OWN_SECRETS: [&str; OWN.len()] = {
 };
 
 /// Whether this is one of Mimir's own secrets: one of [`OWN_SECRETS`], or
-/// a retired one of them.
+/// a name of one of [`OWN_FAMILIES`]. Nothing else: a name that only looks
+/// like one (another number form, another prefix) is the user's.
 pub fn is_own(id: &SecretId) -> bool {
-    OWN_SECRETS.contains(&id.as_str()) || OWN.iter().any(|own| retired_of(own, id).is_some())
+    OWN_SECRETS.contains(&id.as_str()) || family_of(id).is_some()
+}
+
+fn family_of(id: &SecretId) -> Option<&'static OwnFamily> {
+    OWN_FAMILIES.iter().find(|family| (family.is)(id.as_str()))
 }
 
 /// What a new key of the vault does with the secret of this name: for one
@@ -123,19 +202,10 @@ pub fn on_new_key(id: &SecretId) -> OnNewKey {
     if let Some(own) = OWN.iter().find(|own| own.name == id.as_str()) {
         return own.on_new_key;
     }
-    if OWN.iter().any(|own| retired_of(own, id).is_some()) {
-        return OnNewKey::Carried;
+    if let Some(family) = family_of(id) {
+        return family.on_new_key;
     }
     OnNewKey::UserRenews
-}
-
-/// The number of `id` among the retired ones of `own`; `None` if it is
-/// none of them.
-fn retired_of(own: &OwnSecret, id: &SecretId) -> Option<u64> {
-    let OnNewKey::Rotated { retired } = own.on_new_key else {
-        return None;
-    };
-    retired_number(retired, id)
 }
 
 /// The number of a retired secret under this prefix; `None` for any other
@@ -232,6 +302,38 @@ mod tests {
         ] {
             assert!(!is_own(&id(theirs)));
             assert_eq!(on_new_key(&id(theirs)), OnNewKey::UserRenews);
+        }
+    }
+
+    // Review of 25 December 2026, VH-M5. Fails if a secret that is
+    // `Rotated` has no family for its retired names (they would be the
+    // user's: deletable while locked, and never refused when gone), or if a
+    // family takes a name of the table or of the user.
+    #[test]
+    fn every_retired_name_has_a_family_and_a_family_takes_no_other_name() {
+        for own in &OWN {
+            if let OnNewKey::Rotated { retired } = own.on_new_key {
+                let name = format!("{retired}7");
+                assert!(family_of(&id(&name)).is_some(), "{name}");
+            }
+            assert!(family_of(&id(own.name)).is_none(), "{}", own.name);
+        }
+        for family in &OWN_FAMILIES {
+            assert!(!family.what.is_empty() && !family.why.is_empty());
+        }
+        // Names other branches use, and the user's: no family's.
+        for theirs in [
+            "mimir-log-key",
+            "mimir-log-heads",
+            "mimir/yes-by-key",
+            "sessions/isolated-key",
+            "sessions/isolated-marks",
+            "sessions/isolated-marks/3",
+            "record/x25519-retired",
+            "record/x25519-retired/x",
+            "ssh/0123456789abcdef0123456789abcdef/login",
+        ] {
+            assert!(family_of(&id(theirs)).is_none(), "{theirs}");
         }
     }
 

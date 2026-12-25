@@ -14,9 +14,15 @@
 //! It reads the request and nothing else, names the way by its id and its
 //! kind, and never anything that was typed.
 //!
-//! The words that are new here are not yet words of the log
-//! (`crate::audit::VAULT_ACTIONS`); whoever writes the entries adds them
-//! there: [`NEW_WORDS`].
+//! # One list of words
+//!
+//! The branch that writes the entries (`w-audit-chain`, its `vault_changes`)
+//! already has words for these events. There is one list, and it is theirs:
+//! every word below is the word that branch logs ([`WORDS`]), so that
+//! merging the two leaves one table and no second name for an event. None
+//! of the words of this module is new beside theirs. (The one word this
+//! branch adds to the log is written elsewhere and is in the log's list
+//! already: `crate::record::KEY_ANEW_WORD`.)
 
 use mimir_proto::{Request, VaultProof};
 
@@ -51,32 +57,64 @@ pub enum Named {
     /// written before it happens.
     Event(VaultEvent),
     /// A request of the vault that opens nothing and changes none of the
-    /// above: it reads, it locks (a lock has an entry of its own, by its
-    /// reason), it asks a hardware key for an answer that is kept in memory
-    /// only, or it keeps or forgets the secret of one profile.
+    /// above: it reads, or it asks a hardware key for an answer that is
+    /// kept in memory only.
     Quiet,
     /// No request of the vault.
     NotOfTheVault,
 }
 
 pub const SET_UP: &str = "vault_set_up";
-pub const UNLOCKED: &str = "vault_unlocked";
-pub const WAY_ADDED: &str = "vault_way_added";
+pub const OPENED_BY_MASTER: &str = "vault_opened_master";
+pub const OPENED_BY_KEY: &str = "vault_opened_key";
+pub const KEY_ADDED: &str = "vault_key_added";
 pub const WAY_REMOVED: &str = "vault_way_removed";
 pub const MASTER_CHANGED: &str = "vault_master_changed";
 pub const TAKEN_OVER: &str = "vault_taken_over";
 pub const DELETED: &str = "vault_deleted";
+pub const SECRET_STORED: &str = "vault_secret_stored";
+pub const SECRET_FORGOTTEN: &str = "vault_secret_forgotten";
+pub const LOCKED_ASKED: &str = "vault_locked_asked";
 
-/// The words of [`named`] that the log does not know yet.
-pub const NEW_WORDS: [&str; 7] = [
+/// The words of [`named`] that `w-audit-chain` brings into the log's list
+/// (`crate::audit::VAULT_ACTIONS`) with its texts; the other words of
+/// [`named`] are in that list on `main`.
+pub const WORDS: [&str; 11] = [
     SET_UP,
-    UNLOCKED,
-    WAY_ADDED,
+    OPENED_BY_MASTER,
+    OPENED_BY_KEY,
+    KEY_ADDED,
     WAY_REMOVED,
     MASTER_CHANGED,
     TAKEN_OVER,
     DELETED,
+    SECRET_STORED,
+    SECRET_FORGOTTEN,
+    LOCKED_ASKED,
 ];
+
+/// What stands in an entry in the place of a way whose id is none.
+pub const NO_PLAIN_ID: &str = "(no plain id)";
+/// The longest id of a way that is handed on.
+const MAX_WAY_ID: usize = 64;
+
+/// The id of a way as a request names it, if it is a plain one (letters,
+/// digits and `-` of ASCII, not too long), else [`NO_PLAIN_ID`]. A request
+/// can name anything, and a head can be written by anybody: what goes into
+/// a log is never a string of somebody else's choosing (review of 25
+/// December 2026, VH-L7).
+fn plain_id(way: &str) -> String {
+    let plain = !way.is_empty()
+        && way.len() <= MAX_WAY_ID
+        && way
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    if plain {
+        way.to_owned()
+    } else {
+        NO_PLAIN_ID.to_owned()
+    }
+}
 
 /// What this request is for the log of the vault.
 ///
@@ -87,14 +125,14 @@ pub fn named(request: &Request) -> Named {
     let event = |word, proof: Option<&VaultProof>, about_way: Option<&String>| {
         let (by, by_way) = match proof {
             Some(VaultProof::Master { .. }) => (Some(By::MasterPassword), None),
-            Some(VaultProof::Key { way, .. }) => (Some(By::HardwareKey), Some(way.clone())),
+            Some(VaultProof::Key { way, .. }) => (Some(By::HardwareKey), Some(plain_id(way))),
             None => (None, None),
         };
         Named::Event(VaultEvent {
             word,
             by,
             by_way,
-            about_way: about_way.cloned(),
+            about_way: about_way.map(|way| plain_id(way)),
         })
     };
     let with_master = |word| {
@@ -107,14 +145,14 @@ pub fn named(request: &Request) -> Named {
     };
     match request {
         Request::SetUpVault { .. } => with_master(SET_UP),
-        Request::UnlockVault { .. } => with_master(UNLOCKED),
+        Request::UnlockVault { .. } => with_master(OPENED_BY_MASTER),
         Request::UnlockVaultWithKey { way, .. } => Named::Event(VaultEvent {
-            word: UNLOCKED,
+            word: OPENED_BY_KEY,
             by: Some(By::HardwareKey),
-            by_way: Some(way.clone()),
+            by_way: Some(plain_id(way)),
             about_way: None,
         }),
-        Request::AddVaultKey { proof, .. } => event(WAY_ADDED, Some(proof), None),
+        Request::AddVaultKey { proof, .. } => event(KEY_ADDED, Some(proof), None),
         Request::RemoveVaultWay { proof, way } => event(WAY_REMOVED, Some(proof), Some(way)),
         Request::ChangeMasterPassword { .. } => with_master(MASTER_CHANGED),
         Request::TakeOverVault { proof } => event(TAKEN_OVER, Some(proof), None),
@@ -126,16 +164,18 @@ pub fn named(request: &Request) -> Named {
         Request::OpenVaultUnprotected {} => event("vault_opened_unprotected", None, None),
         Request::ConfirmVaultGone {} => event("vault_gone_confirmed", None, None),
         Request::StartSealsAnew { proof } => event("seals_started_anew", Some(proof), None),
+        // The secret of one profile, and the user's own lock: events for
+        // the branch that writes the entries, so events here.
+        Request::StoreSecret { .. } => event(SECRET_STORED, None, None),
+        Request::ForgetSecret { .. } => event(SECRET_FORGOTTEN, None, None),
+        Request::LockVault {} => event(LOCKED_ASKED, None, None),
         Request::Vault {}
-        | Request::LockVault {}
         | Request::VaultLocking {}
         | Request::VaultWays {}
         | Request::VaultHealth {}
         | Request::HardwareKey {}
         | Request::AnswerForNewVaultKey { .. }
-        | Request::ReadVaultExport { .. }
-        | Request::StoreSecret { .. }
-        | Request::ForgetSecret { .. } => Named::Quiet,
+        | Request::ReadVaultExport { .. } => Named::Quiet,
         _ => Named::NotOfTheVault,
     }
 }
@@ -246,20 +286,39 @@ mod tests {
         }
         assert!(matches!(
             opened,
-            Named::Event(VaultEvent { word: UNLOCKED, by: Some(By::HardwareKey), .. })
+            Named::Event(VaultEvent { word: OPENED_BY_KEY, by: Some(By::HardwareKey), .. })
         ));
         assert!(matches!(
             unlocked,
-            Named::Event(VaultEvent { word: UNLOCKED, by: Some(By::MasterPassword), by_way: None, .. })
+            Named::Event(VaultEvent { word: OPENED_BY_MASTER, by: Some(By::MasterPassword), by_way: None, .. })
         ));
-        assert!(matches!(added, Named::Event(VaultEvent { word: WAY_ADDED, .. })));
+        assert!(matches!(added, Named::Event(VaultEvent { word: KEY_ADDED, .. })));
+
+        // Review of 25 December 2026, VH-L7. Fails if `named` hands on the
+        // way as the request names it (`way.clone()`).
+        let odd = "a way\nwith a line break and \u{202e} more";
+        let long = "w".repeat(MAX_WAY_ID + 1);
+        for no_id in [odd, long.as_str(), ""] {
+            let named = named(&Request::RemoveVaultWay {
+                proof: VaultProof::Key {
+                    way: no_id.to_owned(),
+                    pin: typed(pin),
+                    confirmed: false,
+                },
+                way: no_id.to_owned(),
+            });
+            let Named::Event(event) = named else {
+                panic!("an event");
+            };
+            assert_eq!(event.by_way.as_deref(), Some(NO_PLAIN_ID));
+            assert_eq!(event.about_way.as_deref(), Some(NO_PLAIN_ID));
+        }
     }
 
     #[test]
     fn what_only_reads_or_locks_is_quiet_and_the_rest_is_not_the_vaults() {
         for quiet in [
             Request::Vault {},
-            Request::LockVault {},
             Request::VaultLocking {},
             Request::VaultWays {},
             Request::VaultHealth {},
@@ -269,10 +328,26 @@ mod tests {
         }
         assert_eq!(named(&Request::SecretSources {}), Named::NotOfTheVault);
         assert_eq!(named(&Request::ListProfiles {}), Named::NotOfTheVault);
-        // The words that are new are words of no entry yet, each once.
-        for word in NEW_WORDS {
-            assert!(word.starts_with("vault_"));
-            assert_eq!(NEW_WORDS.iter().filter(|other| **other == word).count(), 1);
-        }
+        // The user's own lock is an event, with the word the log has for it.
+        assert!(matches!(
+            named(&Request::LockVault {}),
+            Named::Event(VaultEvent { word: LOCKED_ASKED, .. })
+        ));
+        // One list, each word once: the words `w-audit-chain` logs. Fails
+        // if a second name for one of these events comes back here.
+        let theirs = [
+            "vault_set_up",
+            "vault_opened_master",
+            "vault_opened_key",
+            "vault_key_added",
+            "vault_way_removed",
+            "vault_master_changed",
+            "vault_taken_over",
+            "vault_deleted",
+            "vault_secret_stored",
+            "vault_secret_forgotten",
+            "vault_locked_asked",
+        ];
+        assert_eq!(WORDS, theirs);
     }
 }

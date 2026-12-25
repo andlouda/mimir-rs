@@ -109,8 +109,10 @@ impl Authenticator for UsbKey {
         relying_party: &str,
         name: &str,
     ) -> Result<Vec<u8>, KeyError> {
-        // One way to a credential: the protected one.
-        self.make_protected_credential(pin, relying_party, name)
+        // A credential as it always was: the key is not asked to bind its
+        // PIN into it. Whoever needs a credential that answers without a
+        // PIN (a touch as a "yes") comes this way, never the protected one.
+        self.credential(pin, relying_party, name, Protect::No)
             .map(|made| made.credential)
     }
 
@@ -120,58 +122,7 @@ impl Authenticator for UsbKey {
         relying_party: &str,
         name: &str,
     ) -> Result<Made, KeyError> {
-        let pin = pin_text(pin)?;
-        let key = self.key()?;
-        // What the key says of itself, before the PIN goes anywhere: this
-        // costs no try and no touch. A key that does not say is not asked
-        // for a credential.
-        let about = key
-            .get_info()
-            .map_err(|failure| refusal(&failure.to_string()))?;
-        let protects = about.extensions.iter().any(|known| known == CRED_PROTECT);
-        let speaks_2_1 = about.versions.iter().any(|known| known == CTAP_2_1);
-        let mut extensions = vec![CredentialExtension::HmacSecret(Some(true))];
-        // Asked for only where the key lists it: a key must pass over an
-        // extension it does not know, but one that refused instead would
-        // cost a second call with the PIN, and there is never a second one.
-        if protects {
-            extensions.push(CredentialExtension::CredProtect(Some(
-                CredentialProtectionPolicy::UserVerificationRequired,
-            )));
-        }
-        let user = PublicKeyCredentialUserEntity::new(Some(USER_ID), Some(name), Some(name));
-        let wanted = MakeCredentialArgsBuilder::new(relying_party, CHALLENGE)
-            .pin(pin)
-            .user_entity(&user)
-            .extensions(&extensions)
-            .build();
-        let made = key
-            .make_credential_with_args(&wanted)
-            .map_err(|failure| refusal(&failure.to_string()))?;
-        // A key that made a credential without the extension cannot open a
-        // vault with it.
-        let answers = made
-            .extensions
-            .iter()
-            .any(|extension| matches!(extension, CredentialExtension::HmacSecret(Some(true))));
-        // What the key granted, read from what it signed: not what was
-        // asked for.
-        let granted = made.extensions.iter().any(|extension| {
-            matches!(
-                extension,
-                CredentialExtension::CredProtect(Some(
-                    CredentialProtectionPolicy::UserVerificationRequired
-                ))
-            )
-        });
-        let credential = made.credential_descriptor.id;
-        if !answers || credential.is_empty() {
-            return Err(KeyError::NotSupported);
-        }
-        Ok(Made {
-            credential,
-            pin: pin_bound(granted, speaks_2_1),
-        })
+        self.credential(pin, relying_party, name, Protect::PinRequired)
     }
 
     fn answer_without_pin(
@@ -215,6 +166,17 @@ impl Authenticator for UsbKey {
     }
 }
 
+/// Whether a new credential is asked to answer only with the PIN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Protect {
+    /// `credProtect` level 3, where the key lists the extension: a way into
+    /// the vault.
+    PinRequired,
+    /// Not asked for: a credential as before, and every credential that
+    /// has to answer without a PIN.
+    No,
+}
+
 /// What an assertion without PIN that the library could not finish means:
 /// a refusal of the key (it answered with a status), or nothing that can be
 /// told (no key, no touch in time, a failure before the key answered).
@@ -239,6 +201,79 @@ fn pin_bound(granted_level_3: bool, speaks_2_1: bool) -> PinBound {
 }
 
 impl UsbKey {
+    /// Makes a credential for `hmac-secret`. `protect` says whether the key
+    /// is asked to bind its PIN into it (`credProtect` level 3): for a way
+    /// into the vault yes; never for a credential that has to answer
+    /// without a PIN, which such a key would refuse from then on (review of
+    /// 25 December 2026, VH-M5). The parameter has no default: whoever
+    /// makes a credential says which.
+    fn credential(
+        &mut self,
+        pin: &Secret,
+        relying_party: &str,
+        name: &str,
+        protect: Protect,
+    ) -> Result<Made, KeyError> {
+        let pin = pin_text(pin)?;
+        let key = self.key()?;
+        let mut extensions = vec![CredentialExtension::HmacSecret(Some(true))];
+        let mut speaks_2_1 = false;
+        if protect == Protect::PinRequired {
+            // What the key says of itself, before the PIN goes anywhere:
+            // this costs no try and no touch. A key that does not say is
+            // not asked for a credential.
+            let about = key
+                .get_info()
+                .map_err(|failure| refusal(&failure.to_string()))?;
+            speaks_2_1 = about.versions.iter().any(|known| known == CTAP_2_1);
+            // Asked for only where the key lists it: a key must pass over
+            // an extension it does not know, but one that refused instead
+            // would cost a second call with the PIN, and there is never a
+            // second one.
+            if about.extensions.iter().any(|known| known == CRED_PROTECT) {
+                extensions.push(CredentialExtension::CredProtect(Some(
+                    CredentialProtectionPolicy::UserVerificationRequired,
+                )));
+            }
+        }
+        let user = PublicKeyCredentialUserEntity::new(Some(USER_ID), Some(name), Some(name));
+        let wanted = MakeCredentialArgsBuilder::new(relying_party, CHALLENGE)
+            .pin(pin)
+            .user_entity(&user)
+            .extensions(&extensions)
+            .build();
+        let made = key
+            .make_credential_with_args(&wanted)
+            .map_err(|failure| refusal(&failure.to_string()))?;
+        // A key that made a credential without the extension cannot open a
+        // vault with it.
+        let answers = made
+            .extensions
+            .iter()
+            .any(|extension| matches!(extension, CredentialExtension::HmacSecret(Some(true))));
+        // What the key granted, read from what it signed: not what was
+        // asked for.
+        let granted = made.extensions.iter().any(|extension| {
+            matches!(
+                extension,
+                CredentialExtension::CredProtect(Some(
+                    CredentialProtectionPolicy::UserVerificationRequired
+                ))
+            )
+        });
+        let credential = made.credential_descriptor.id;
+        if !answers || credential.is_empty() {
+            return Err(KeyError::NotSupported);
+        }
+        Ok(Made {
+            credential,
+            pin: match protect {
+                Protect::PinRequired => pin_bound(granted, speaks_2_1),
+                Protect::No => PinBound::Unknown,
+            },
+        })
+    }
+
     /// The assertion without PIN of [`Authenticator::answer_without_pin`].
     fn asked_without_pin(
         &mut self,
