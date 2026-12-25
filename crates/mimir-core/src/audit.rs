@@ -176,7 +176,7 @@ pub const PANE_ACTIONS: [&str; 12] = [
     "isolation_lifted",
     "simple_commands_confirmed",
     "pane_level_confirmed",
-    "approval_set_confirmed",
+    "pane_set_confirmed",
 ];
 /// The words of the entries the gate writes when the user makes or changes a
 /// set of approvals, removes one, takes one from a file or confirms that one

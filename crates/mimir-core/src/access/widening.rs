@@ -97,7 +97,7 @@ impl Widening {
             Widening::IsolationLifted { .. } => "isolation_lifted",
             Widening::SimpleCommandsUnasked { .. } => "simple_commands_confirmed",
             Widening::PaneLevelRaised { .. } => "pane_level_confirmed",
-            Widening::PaneSetOn { .. } => "approval_set_confirmed",
+            Widening::PaneSetOn { .. } => "pane_set_confirmed",
             Widening::AccessOn => "access_confirmed",
             Widening::LevelOn(_) => "level_confirmed",
             Widening::DeveloperOn => "developer_mode_confirmed",
