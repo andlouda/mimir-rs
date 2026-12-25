@@ -3,7 +3,7 @@
 //! frame. The parser holds the bytes back until the update ends.
 
 use mimir_term::limits::SLICE_WORK;
-use mimir_term::{Backlog, Mark, Terminal, TerminalEvent};
+use mimir_term::{Backlog, Mark, Terminal, TerminalEvent, TerminalOptions};
 
 #[test]
 fn a_synchronized_update_reaches_the_grid_as_a_whole() {
@@ -306,4 +306,117 @@ fn beginning_an_open_update_again_does_not_start_the_count_anew() {
         }
     }
     assert_eq!(term.row_text(0), "E".repeat(80), "200 screens were not held back");
+}
+
+/// A terminal as the core builds it for a pane whose profile lets the host
+/// write to the clipboard, or does not; the window builds its copy without
+/// knowing which.
+fn with_clipboard(allowed: bool) -> Terminal {
+    let options = TerminalOptions {
+        scrollback: 20,
+        clipboard_write: allowed,
+    };
+    Terminal::with_options(40, 6, options)
+}
+
+/// Finding TB2-1 of the second review of this branch. The grid of the core
+/// and the copy of the window are built with different options: only the
+/// core knows whether the profile of the pane lets the host write to the
+/// clipboard. The limit of a control string followed that option, so the
+/// two grids handed different bytes to their parsers for a long `OSC 52`;
+/// and since Mimir ends an update by what it holds back, they ended one at
+/// different places. `CSI ? 2026 h`, `OSC 52` with 257 KiB and no end yet:
+/// the core left the update, the window stayed in it, frozen on the
+/// picture from before, with nothing to end it.
+///
+/// Whatever the options, the same output leaves the same grid. Only what
+/// the program is answered may differ.
+///
+/// Fails if `Limits` depends on anything but the size of the grid
+/// (`Limits::of_grid` in sieve.rs).
+#[test]
+fn grids_with_different_options_show_the_same_for_the_same_output() {
+    // Nothing that decodes: a write that is no text is taken nowhere.
+    let long = "!".repeat(257 * 1024);
+    let steps: [&[u8]; 6] = [
+        b"before\r\n\x1b[?2026hheld back ",
+        b"\x1b]52;c;",
+        long.as_bytes(),
+        b"\x07after the write\r\n",
+        // Two writes that are taken where they may be.
+        b"\x1b]52;c;aGVsbG8=\x07\x1b[?2026l\x1b]52;p;aGVsbG8=\x1b\\$ ",
+        b"git status",
+    ];
+    for owner_allowed in [false, true] {
+        for copy_allowed in [false, true] {
+            let mut owner = with_clipboard(owner_allowed);
+            let mut copy = with_clipboard(copy_allowed);
+            let mut written = 0;
+            for (index, step) in steps.iter().enumerate() {
+                let events = owner.feed(step);
+                written += events
+                    .iter()
+                    .filter(|event| matches!(event, TerminalEvent::ClipboardWrite { .. }))
+                    .count();
+                // The copy gets the same in other pieces.
+                for piece in step.chunks(4099) {
+                    copy.feed(piece);
+                }
+                let when = format!("owner {owner_allowed}, copy {copy_allowed}, step {index}");
+                assert_same(&copy, &owner, &when);
+            }
+            assert!(!owner.sync_update_pending());
+            assert_eq!(owner.line_at_cursor(), "$ git status");
+            // Only what the program is answered goes by the option.
+            assert_eq!(written, if owner_allowed { 2 } else { 0 });
+        }
+    }
+}
+
+/// The place where Mimir ends an overdue update, to the byte, for text
+/// alone: with the update begun again at every place around it, and with a
+/// character of three bytes across it. A grid that ended the update one
+/// byte earlier or later would be in the new update, or not.
+///
+/// Fails if the place depends on the pieces (`Terminal::parse` while an
+/// update is open: the length of a piece and the end of a character).
+#[test]
+fn the_place_an_overdue_update_ends_at_does_not_depend_on_the_pieces() {
+    let mut outputs: Vec<(String, Vec<u8>)> = Vec::new();
+    for before in [SLICE_WORK - 9, SLICE_WORK - 8, SLICE_WORK - 7, SLICE_WORK - 1, SLICE_WORK] {
+        let mut output = b"\x1b[?2026h".to_vec();
+        output.extend(std::iter::repeat_n(b'a', before));
+        output.extend_from_slice(b"\x1b[?2026hbehind");
+        outputs.push((format!("{before} bytes, then begun again"), output));
+    }
+    for before in [SLICE_WORK - 2, SLICE_WORK - 1, SLICE_WORK] {
+        let mut output = b"\x1b[?2026h".to_vec();
+        output.extend(std::iter::repeat_n(b'a', before));
+        output.extend_from_slice("\u{20ac}\u{20ac}b\x1b[?2026hbehind".as_bytes());
+        outputs.push((format!("{before} bytes, then a character across"), output));
+    }
+    let mut pending = Vec::new();
+    for (what, output) in &outputs {
+        let mut whole = with_clipboard(true);
+        whole.feed(output);
+
+        let mut pieces = with_clipboard(false);
+        for piece in output.chunks(7919) {
+            pieces.feed(piece);
+        }
+        // Byte by byte where it matters, around the place.
+        let mut single = with_clipboard(false);
+        let (head, tail) = output.split_at(SLICE_WORK - 64);
+        single.feed(head);
+        for byte in tail {
+            single.feed(&[*byte]);
+        }
+
+        assert_same(&pieces, &whole, &format!("{what}: in pieces"));
+        assert_same(&single, &whole, &format!("{what}: byte by byte"));
+        pending.push(whole.sync_update_pending());
+    }
+    // The cases are on both sides of the place: some leave the grid in the
+    // update that was begun again, some do not.
+    assert!(pending.contains(&true) && pending.contains(&false), "{pending:?}");
 }

@@ -11,7 +11,7 @@ use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Processor};
 
 use crate::guard::{Guard, Titles};
-use crate::limits::{repeat_limit, MAX_CLIPBOARD_STRING, MAX_CONTROL_STRING, SLICE_WORK};
+use crate::limits::SLICE_WORK;
 use crate::mouse::{MouseModes, MouseReporting};
 use crate::palette::{default_color, Rgb, COLOR_COUNT};
 use crate::requests::{is_known_answer, Requests};
@@ -207,8 +207,6 @@ pub struct Terminal {
     sieve: Sieve,
     /// What is known of the titles the library keeps.
     titles: Titles,
-    /// Whether the program may write to the clipboard (OSC 52).
-    clipboard_write: bool,
     /// What the output cost beyond its bytes since the last question
     /// ([`Terminal::take_work`]), in cells.
     work: usize,
@@ -280,7 +278,6 @@ impl Terminal {
             partial: Vec::new(),
             sieve: Sieve::default(),
             titles: Titles::default(),
-            clipboard_write: options.clipboard_write,
             work: 0,
             sync_work: 0,
             cell_size: (0, 0),
@@ -489,19 +486,8 @@ impl Terminal {
     /// goes beyond the limits of `crate::limits` and says where the program
     /// erases the screen or the scrollback.
     fn advance(&mut self, bytes: &[u8]) {
-        let limits = Limits {
-            repeat: repeat_limit(self.columns(), self.screen_lines()),
-            screen: self.columns() * self.screen_lines(),
-            row: self.columns(),
-            string: MAX_CONTROL_STRING,
-            // Only a terminal that takes writes to the clipboard has to
-            // let a string through that is long enough for one.
-            clipboard_string: if self.clipboard_write {
-                MAX_CLIPBOARD_STRING
-            } else {
-                MAX_CONTROL_STRING
-            },
-        };
+        // By the size of the grid alone: every grid of a pane sieves alike.
+        let limits = Limits::of_grid(self.columns(), self.screen_lines());
         // Out of the terminal for as long as it hands parts back to it.
         let mut sieve = std::mem::take(&mut self.sieve);
         sieve.feed(bytes, limits, &mut |part| self.take_part(part));

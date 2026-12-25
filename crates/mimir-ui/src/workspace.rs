@@ -3354,8 +3354,10 @@ impl Workspace {
             self.unclaimed.insert(id);
             self.set_isolated(id, true, cx);
         }
-        // The same settings as the grid in the core, so that both hold the
-        // same rows.
+        // The same rows as the grid in the core: the same scrollback (the
+        // core's is this default too), and nothing else of the options
+        // has a say in what a grid holds. Whether the host may write to
+        // the clipboard is the core's to know; this grid answers nothing.
         let terminal =
             Terminal::with_options(columns.into(), rows.into(), TerminalOptions::default());
         let view = cx.new(|cx| {

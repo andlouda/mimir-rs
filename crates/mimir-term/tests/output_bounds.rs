@@ -343,7 +343,9 @@ fn only_a_write_to_the_clipboard_may_be_long() {
     }
     assert_eq!(term.row_text(0), "after");
 
-    // And none where the profile does not allow such writes at all.
+    // And none where the profile does not allow such writes at all. The
+    // string passes the sieve there as well (every grid of a pane sieves
+    // alike); the grid library does not take it.
     let mut term = Terminal::new(80, 24, 10);
     let events = term.feed(format!("\x1b]52;c;{payload}\x07after").as_bytes());
     assert_eq!(events, []);

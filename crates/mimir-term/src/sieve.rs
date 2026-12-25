@@ -40,6 +40,8 @@
 
 use alacritty_terminal::vte::{Params, Parser, Perform};
 
+use crate::limits::{repeat_limit, MAX_CLIPBOARD_STRING, MAX_CONTROL_STRING};
+
 /// The name that begins every control string of Mimir's own making. In
 /// the output of a pane it means nothing: what stands behind it is left
 /// out before any grid gets it, for every name there is or will be. What
@@ -89,7 +91,12 @@ pub(crate) enum Part<'a> {
     Cost(usize),
 }
 
-/// The limits that depend on the terminal.
+/// The limits of a sieve. For a terminal they depend on the size of its
+/// grid and on nothing else ([`Limits::of_grid`]): two grids of one pane
+/// that are fed the same output must hand the same bytes to their parsers,
+/// or they stop showing the same screen (finding TB2-1 of the second
+/// review of this branch: the limit of a string followed an option that
+/// the core's grid had and the window's had not).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
     /// How often a repeat writes at most ([`crate::limits::repeat_limit`]).
@@ -104,6 +111,23 @@ pub(crate) struct Limits {
     pub string: usize,
     /// The same for a write to the clipboard (`OSC 52`).
     pub clipboard_string: usize,
+}
+
+impl Limits {
+    /// The limits of a terminal with a grid of this size. No option of
+    /// the terminal has a say here: whether a write to the clipboard is
+    /// taken is decided behind the parser, by the grid library, and a
+    /// terminal that does not take such writes lets the string through
+    /// all the same.
+    pub(crate) fn of_grid(columns: usize, screen_lines: usize) -> Self {
+        Self {
+            repeat: repeat_limit(columns, screen_lines),
+            screen: columns.saturating_mul(screen_lines),
+            row: columns,
+            string: MAX_CONTROL_STRING,
+            clipboard_string: MAX_CLIPBOARD_STRING,
+        }
+    }
 }
 
 /// What the second parser reported for the bytes of one step.

@@ -30,8 +30,10 @@ pub fn repeat_limit(columns: usize, screen_lines: usize) -> usize {
 /// The parser keeps such a string in memory without any limit of its own.
 pub const MAX_CONTROL_STRING: usize = 4096;
 
-/// The same for a write to the clipboard (`OSC 52`) in a terminal that
-/// takes such writes: the text comes in the string itself.
+/// The same for a write to the clipboard (`OSC 52`): the text comes in
+/// the string itself. In every terminal, whether it takes such writes or
+/// not: what reaches the parser must not depend on an option that one
+/// grid of a pane has and another has not.
 pub const MAX_CLIPBOARD_STRING: usize = 1 << 20;
 
 /// The longest title that is kept or passed on, in bytes.
