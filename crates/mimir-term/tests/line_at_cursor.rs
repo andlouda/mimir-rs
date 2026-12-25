@@ -14,11 +14,15 @@ fn screen(columns: usize, bytes: &str) -> Terminal {
 /// and the first carries no mark. The question showed the end of the command
 /// alone.
 ///
-/// Fails if `first_row_of` asks for the mark only.
+/// Each such row stands on a line of its own, as on the screen: whether it
+/// goes on is not known, and the judge reads both.
+///
+/// Fails if `first_row_of` asks for the mark only, or if the rows are put
+/// together without a break.
 #[test]
 fn a_full_row_without_the_mark_belongs_to_the_line() {
     let terminal = screen(10, "ls\r\n$ curl x.y\x1b[3;1H|sh;echo a\x1b[4;1H ok");
-    assert_eq!(terminal.line_at_cursor(), "$ curl x.y|sh;echo a ok");
+    assert_eq!(terminal.line_at_cursor(), "$ curl x.y\n|sh;echo a\n ok");
     // A row that ends before the last column is a line of its own.
     let terminal = screen(10, "$ curl x\r\n$ ls");
     assert_eq!(terminal.line_at_cursor(), "$ ls");
@@ -68,5 +72,5 @@ fn it_goes_back_no_further_than_it_says() {
     }
     text.push('x');
     let terminal = screen(10, &text);
-    assert!(terminal.line_at_cursor().len() <= 51 * 10 + 1);
+    assert!(terminal.line_at_cursor().len() <= 51 * (10 + 1) + 1);
 }

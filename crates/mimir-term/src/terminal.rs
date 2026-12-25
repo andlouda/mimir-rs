@@ -1228,7 +1228,7 @@ impl Terminal {
     ///
     /// - a row that is filled to the last column counts as continued without
     ///   the mark too (a shell in tmux whose pane was made narrower leaves
-    ///   none): what the user is asked about must not begin in the middle;
+    ///   none), on a line of its own: whether it goes on is not known. What the user is asked about must not begin in the middle;
     /// - behind a continuation prompt ([`CONTINUES`]) the lines before it
     ///   come along, each on a line of its own, back to the one that began
     ///   the command: Enter runs all of them.
@@ -1287,8 +1287,9 @@ impl Terminal {
             .is_some_and(|character| !character.is_whitespace() && !framed(character))
     }
 
-    /// These rows as one line: where they carry the mark as they are copied,
-    /// and joined without a break where they do not.
+    /// These rows as one text: where they carry the mark as they are copied,
+    /// and each on a line of its own where they do not, as the screen shows
+    /// them.
     fn joined(&self, first: i32, last: i32) -> String {
         let end = self.columns() - 1;
         let mut line = String::new();
@@ -1297,6 +1298,9 @@ impl Terminal {
             if row == last || !self.row_wraps(row) {
                 let part = (GridPoint::new(from, 0), GridPoint::new(row, end));
                 line.push_str(&self.text_between(part.0, part.1));
+                if row < last {
+                    line.push('\n');
+                }
                 from = row + 1;
             }
         }
