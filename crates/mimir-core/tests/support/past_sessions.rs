@@ -216,13 +216,31 @@ fn core_on(host: &Arc<Scripted>) -> Core {
     core
 }
 
-/// A pane in the session `pane-1` whose program only waits.
+/// A pane in the session `pane-1` whose program only waits, and which the
+/// core was told is isolated.
 async fn open_pane(core: &Core) -> PaneId {
     open_pane_with(core, "sleep 600").await
 }
 
-/// A pane in the session `pane-1` with this program in it.
+/// A pane in the session `pane-1` with this program in it, isolated as the
+/// window isolates the pane of a session that resumes isolated: while the
+/// records of the isolated panes cannot be read that is every session, and
+/// the core sends the line into no other pane (finding R5-M2).
 async fn open_pane_with(core: &Core, program: &str) -> PaneId {
+    let pane = open_plain_pane_with(core, program).await;
+    isolate(core, pane, true).await;
+    pane
+}
+
+/// Tells the core that the pane is isolated, or not any more, as the
+/// window does.
+async fn isolate(core: &Core, pane: PaneId, isolated: bool) {
+    let told = core.request(Request::SealRecord { pane, isolated }).await;
+    assert_eq!(told, Response::Done);
+}
+
+/// The same pane without a word to the core that it is isolated.
+async fn open_plain_pane_with(core: &Core, program: &str) -> PaneId {
     let opened = core
         .request(Request::OpenPane {
             command: Some(vec![

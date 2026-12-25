@@ -134,13 +134,11 @@ pub(crate) struct Stamp {
 /// 2026). Only [`Stamp::first_line`] makes one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FirstLine {
-    /// The line is typed for a client of the control interface: it does
-    /// not go into a pane that was isolated before it is taken up.
-    pub(crate) for_client: bool,
-    /// How many isolations the core had been told of when the request for
-    /// the line came in. What a client may be told was looked at then; an
-    /// isolation since makes that look stale.
-    pub(crate) isolations: u64,
+    /// The line starts a session that resumes isolated: it goes only into
+    /// a pane the core was told is isolated, and is still told so when it
+    /// takes the line up (finding R5-M2 of the review of the earlier
+    /// sessions).
+    pub(crate) must_be_isolated: bool,
 }
 
 impl Stamp {

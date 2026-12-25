@@ -20,32 +20,33 @@
 //! line is judged and no other input can be taken for one (finding R3-L1
 //! of the review of 25 December 2026).
 //!
-//! In the same place and the same order stands the second look at the
-//! isolation of a pane for a line typed for a client (finding R3-L2): an
-//! isolation the core was told of before it takes the line up wins,
-//! however late it came. And what a client may resume was looked at when
-//! its request came in; any isolation since makes that look stale, and
-//! the line is not sent.
+//! In the same place and the same order stands the look at the isolation
+//! of the pane (finding R5-M2 of the review of the earlier sessions): a
+//! line that starts a session which resumes isolated goes only into a
+//! pane the core was told is isolated (`SealRecord`, `KeepIsolation`), and
+//! an isolation that was lifted before the core takes the line up has
+//! been lifted, however late that came. The core decides this itself:
+//! whoever asks for the line, a window with a mistake in it or the test
+//! interface, cannot start such a session in a pane clients read.
 //!
 //! Nothing of what was typed is kept, only that something was.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mimir_proto::{ErrorCode, PaneId, Request, Response};
 
-use super::{error, unknown};
+use super::error;
 use crate::input_latch::Stamp;
 
 /// What is said where the line is not sent because the pane has taken
 /// text before. Fixed words; nothing of what was typed.
 pub(super) const TYPED_FIRST: &str =
     "something was typed into the pane before: the line was not sent";
-/// What is said where the line for a client is not sent because a pane was
-/// isolated since its request came in: what it may resume has to be
-/// looked at anew. Asking again does that.
-pub(super) const ISOLATED_SINCE: &str =
-    "a pane was isolated meanwhile: the line was not sent, ask again";
+/// What is said where the line is not sent because its session resumes
+/// isolated and the pane is not one the core was told is isolated.
+pub(super) const NOT_ISOLATED: &str =
+    "this session resumes isolated, and the pane is not isolated: the line was not sent";
 
 /// What a request is to this place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,8 +175,6 @@ struct Noted {
     typed: HashSet<PaneId>,
     /// The panes the core was told are isolated.
     isolated: HashSet<PaneId>,
-    /// How many isolations the core was told of.
-    isolations: u64,
 }
 
 /// Shared with the work that left the core to ask a host.
@@ -192,10 +191,10 @@ impl TypedInto {
         self.noted().typed.contains(&pane)
     }
 
-    /// How many isolations the core was told of so far, for the stamp of a
-    /// line whose request comes in now.
-    pub(super) fn isolations(&self) -> u64 {
-        self.noted().isolations
+    /// Whether the core was told that the pane is isolated, and not since
+    /// that it is not any more.
+    pub(super) fn is_isolated(&self, pane: PaneId) -> bool {
+        self.noted().isolated.contains(&pane)
     }
 
     /// Notes for a pane that was just opened whether its session was there
@@ -208,22 +207,31 @@ impl TypedInto {
         }
     }
 
-    /// Looks at a request as the core takes it up.
+    /// Looks at a request as the core takes it up. `panes` are the panes
+    /// there are: nothing is noted for a number that names none (finding
+    /// R5-L7; whoever answers the request says that the pane is not there).
     ///
     /// Input that may leave text is noted for its pane, and what the core
     /// is told of an isolation is noted too. `Some` only for a line that
     /// may only be the first text of its pane ([`Stamp::first_line`]): the
     /// answer that refuses it, and the line is not sent. It is refused if
-    /// its pane has taken text before, and, typed for a client, if its
-    /// pane was isolated by then (the answer of a pane that is not there)
-    /// or any pane was isolated since its request came in.
-    pub(super) fn takes(&self, request: &Request, stamp: Stamp) -> Option<Response> {
+    /// it starts a session that resumes isolated and its pane is not
+    /// isolated by what the core was told up to this moment, and if its
+    /// pane has taken text before.
+    pub(super) fn takes<Pane>(
+        &self,
+        request: &Request,
+        stamp: Stamp,
+        panes: &HashMap<PaneId, Pane>,
+    ) -> Option<Response> {
         let mut noted = self.noted();
         let pane = match kind_of(request) {
+            Kind::Text(pane) | Kind::Isolation(pane, _) if !panes.contains_key(&pane) => {
+                return None;
+            }
             Kind::Text(pane) => pane,
             Kind::Isolation(pane, true) => {
                 noted.isolated.insert(pane);
-                noted.isolations += 1;
                 return None;
             }
             Kind::Isolation(pane, false) => {
@@ -239,11 +247,8 @@ impl TypedInto {
         // this pane is not the first text there.
         let fresh = noted.typed.insert(pane);
         let first = stamp.first()?;
-        if first.for_client && noted.isolated.contains(&pane) {
-            return Some(unknown(pane));
-        }
-        if first.for_client && first.isolations != noted.isolations {
-            return Some(error(ErrorCode::Unavailable, ISOLATED_SINCE));
+        if first.must_be_isolated && !noted.isolated.contains(&pane) {
+            return Some(error(ErrorCode::Invalid, NOT_ISOLATED));
         }
         (!fresh).then(|| error(ErrorCode::Invalid, TYPED_FIRST))
     }

@@ -921,6 +921,7 @@ impl Core {
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
             typed_into: typed_into::TypedInto::default(),
+            isolation: Arc::new(crate::isolation_read::NotConnected),
             vault,
             lock_teller,
             vault_seen,
@@ -1419,6 +1420,8 @@ struct State {
     begins_isolated: bool,
     /// The panes that have taken text (`core/typed_into.rs`).
     typed_into: typed_into::TypedInto,
+    /// The record of the isolated panes, read only (`isolation_read.rs`).
+    isolation: Arc<dyn crate::isolation_read::IsolationRecords>,
     /// The sources of secrets of this run: the vault and, if the run
     /// reaches it, the system's keyring. A profile names its own.
     sources: Sources,
@@ -1899,7 +1902,7 @@ impl State {
     /// Answers a request, or hands it to the pane that answers it. Never
     /// waits, so that one pane cannot hold up the others.
     fn handle(&mut self, request: Request, stamp: Stamp, reply: oneshot::Sender<Response>) {
-        if let Some(refused) = self.typed_into.takes(&request, stamp) {
+        if let Some(refused) = self.typed_into.takes(&request, stamp, &self.panes) {
             let _ = reply.send(refused);
             return;
         }

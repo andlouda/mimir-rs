@@ -38,6 +38,7 @@ use tokio::time::{timeout, timeout_at, Instant};
 
 use crate::agent::CLAUDE_DIRECTORY;
 use crate::host::{plain_name, FileBelow, HomePath, Host, HostError};
+use crate::isolation_read::FileTimes;
 use crate::ssh::quoted;
 
 /// How much of the end of a session file is read for its line in the list.
@@ -251,24 +252,67 @@ pub(crate) enum NoLine {
     NotYet(&'static str),
 }
 
-/// The line that resumes a session of Claude Code on a host, for the shell
-/// of a pane there: `cd '<directory>' && claude --resume <id>`, without a
-/// line break. The session is named by the directory of its file below
-/// the projects and by its id; the directory to start in is read from the
-/// file now ([`resume_directory`]), and the host is asked whether it is
-/// still there.
-///
-/// Nothing of the names or of the file reaches the line as anything but a
-/// word: the id has the form of one ([`session_file_name`]) and the
-/// directory stands in the quotes of [`quoted`]. It is an absolute path,
-/// so it is no option to `cd` either.
+/// What resuming a session needs to know of it: the line to send, and
+/// the times of its file for the rule that says whether its pane has to
+/// be isolated ([`crate::isolation_read::resume_isolated`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Resumed {
+    /// `cd '<directory>' && claude --resume <id>`, without a line break.
+    pub(crate) line: String,
+    /// When the file was changed last, as the listing of its directory
+    /// says, and when the session began at the earliest, where the whole
+    /// file was read. `None` where the directory could not be listed or
+    /// does not list the file: then nothing is known of its times.
+    pub(crate) times: Option<FileTimes>,
+}
+
+/// The line alone ([`resume`]).
+#[cfg(test)]
 pub(crate) async fn resume_line(
     host: &dyn Host,
     project: &str,
     session: &str,
 ) -> Result<String, NoLine> {
+    resume(host, project, session).await.map(|resumed| resumed.line)
+}
+
+/// What is known of the times of a session file: its time of change from
+/// the listing of its directory, and `began_ms` as the read of its end
+/// gave it. `None` where the host does not list the file.
+async fn times_of(
+    host: &dyn Host,
+    project: &str,
+    name: &str,
+    began_ms: Option<u64>,
+) -> Option<FileTimes> {
+    let directory = HomePath::new([CLAUDE_DIRECTORY, PROJECTS_DIRECTORY, project])?;
+    let listed = host.list_files(&directory).await.ok()?;
+    let file = listed.into_iter().find(|file| file.name == name)?;
+    Some(FileTimes {
+        modified_ms: file.modified_ms,
+        began_ms,
+    })
+}
+
+/// The line that resumes a session of Claude Code on a host, for the shell
+/// of a pane there: `cd '<directory>' && claude --resume <id>`, without a
+/// line break, and what is known of the times of its file. The session is
+/// named by the directory of its file below the projects and by its id;
+/// the directory to start in is read from the file now
+/// ([`resume_directory`]), and the host is asked whether it is still
+/// there.
+///
+/// Nothing of the names or of the file reaches the line as anything but a
+/// word: the id has the form of one ([`session_file_name`]) and the
+/// directory stands in the quotes of [`quoted`]. It is an absolute path,
+/// so it is no option to `cd` either.
+pub(crate) async fn resume(
+    host: &dyn Host,
+    project: &str,
+    session: &str,
+) -> Result<Resumed, NoLine> {
     const NO_SESSION: NoLine = NoLine::Never("there is no such session on the host of this pane");
-    let Some(file) = file_of(project, session) else {
+    let (Some(file), Some(name)) = (file_of(project, session), session_file_name(session)) else {
         return Err(NoLine::Never("this names no session of an agent"));
     };
     // First the very end the list read, so that the directory typed is the
@@ -281,17 +325,20 @@ pub(crate) async fn resume_line(
         };
         let mut directory = resume_directory(&end, project);
         let whole = (end.len() as u64) < SUMMARY_END_BYTES;
+        // Only a file that was read whole says when its session began.
+        let began_ms = whole.then(|| summary(&end, project).earliest_ms).flatten();
         if directory.is_none() && !whole {
             let Some(more) = host.read_file_end(&file, RESUME_END_BYTES).await? else {
                 return Ok(None);
             };
             directory = resume_directory(&more, project);
         }
-        Ok::<_, HostError>(Some(directory))
+        let times = times_of(host, project, &name, began_ms).await;
+        Ok::<_, HostError>(Some((directory, times)))
     };
-    let directory = match timeout(RESUME_PATIENCE, asked).await {
-        Ok(Ok(Some(Some(directory)))) => directory,
-        Ok(Ok(Some(None))) => {
+    let (directory, times) = match timeout(RESUME_PATIENCE, asked).await {
+        Ok(Ok(Some((Some(directory), times)))) => (directory, times),
+        Ok(Ok(Some((None, _)))) => {
             return Err(NoLine::Never(
                 "the session names no directory that Mimir starts it in",
             ))
@@ -311,9 +358,10 @@ pub(crate) async fn resume_line(
             "the directory of the session is not there any more",
         ));
     }
-    line_for(&directory, session).ok_or(NoLine::Never(
+    let line = line_for(&directory, session).ok_or(NoLine::Never(
         "the session names no directory that Mimir starts it in",
-    ))
+    ))?;
+    Ok(Resumed { line, times })
 }
 
 /// The line itself, from a directory and an id that were checked each by

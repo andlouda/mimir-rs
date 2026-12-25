@@ -8,8 +8,8 @@
 //! sessions the panes show right now, and that a line is typed only into a
 //! shell that waits at its prompt as its host can prove.
 
+use std::cmp::Reverse;
 use std::future::Future;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,12 +18,16 @@ use mimir_proto::{ErrorCode, PaneId, Request, Response, Said};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
+use super::typed_into::NOT_ISOLATED;
 use super::{error, stopped, unknown, Envelope, State};
 use crate::agent;
 use crate::host::{Host, HostError};
 use crate::input_latch::{FirstLine, Stamp};
-use crate::isolation_read::{self, FileTimes, MAX_SHOWN};
+use crate::isolation_read::{
+    self, FileTimes, Here, Interval, IsolationRecords, Machine, Unknown, MAX_SHOWN,
+};
 use crate::past_sessions::{self, NoLine, Shown};
+use crate::profiles::Profiles;
 use crate::ssh::SshHost;
 
 /// What is said where nothing is typed because nobody can tell whether the
@@ -84,16 +88,61 @@ fn not_connected() -> Response {
     }
 }
 
+/// What is needed, away from the core, to say in which intervals panes of
+/// one machine ran isolated: the machine, the record of the run, and the
+/// profiles, by which a record is of a machine (`isolation_read.rs`).
+struct OnMachine {
+    machine: Machine,
+    /// The record of the isolated panes that the run holds: its own
+    /// handle, not a path to open anew (finding R5-M5).
+    records: Arc<dyn IsolationRecords>,
+    profiles: Profiles,
+    /// What this machine calls itself.
+    name: String,
+    /// Who runs Mimir, where the environment says.
+    user: Option<String>,
+}
+
+impl OnMachine {
+    /// Whether the machine is another one than this: its files carry its
+    /// own clock.
+    fn on_host(&self) -> bool {
+        self.machine != Machine::This
+    }
+
+    /// The intervals of the machine. Reads the disk: away from the
+    /// runtime.
+    fn intervals(&self) -> Result<Vec<Interval>, Unknown> {
+        let records = self.records.entries()?;
+        let here = Here {
+            name: &self.name,
+            user: self.user.as_deref(),
+        };
+        // Where the profile of a record leads; a profile that is gone or
+        // does not read leads nowhere that can be told.
+        let leads = |profile: &str| {
+            let read = self.profiles.get(profile).ok()?;
+            let login = read.profile();
+            Some(Machine::of_login(&login.host, &login.user, login.port, here))
+        };
+        Ok(isolation_read::intervals_on(&records, &self.machine, leads))
+    }
+
+    /// The same away from the runtime; a read that was cut off says
+    /// nothing, and what is not known resumes isolated.
+    async fn read(self) -> Result<Vec<Interval>, Unknown> {
+        let read = tokio::task::spawn_blocking(move || self.intervals());
+        read.await.unwrap_or(Err(Unknown))
+    }
+}
+
 /// What the user's question about the sessions of a machine carries away
 /// from the core.
 struct Asking {
-    /// The id of the profile of the machine; `None` for this one.
-    profile: Option<String>,
     /// The sessions the panes there show right now.
     shown: Vec<Shown>,
-    /// The data directory of the run, where the records of the isolated
-    /// panes are read.
-    data: Option<PathBuf>,
+    /// The machine, and what says which of its panes ran isolated.
+    on: OnMachine,
 }
 
 /// The answer of a host that could be asked: every session, each with
@@ -111,20 +160,17 @@ async fn listed(host: &dyn Host, asking: Asking) -> Response {
             )
         }
     };
-    let on_host = asking.profile.is_some();
-    // The records are read away from the runtime; a read that was cut off
-    // says nothing, and what is not known resumes isolated.
-    let read = tokio::task::spawn_blocking(move || {
-        isolation_read::isolation_intervals(asking.data.as_deref(), asking.profile.as_deref())
-    });
-    let intervals = read.await.unwrap_or(Err(isolation_read::Unknown));
+    let on_host = asking.on.on_host();
+    let intervals = asking.on.read().await;
+    let now_ms = crate::hook_server::now_ms();
     let mut sessions = listed.sessions;
     for (at, session) in sessions.iter_mut().enumerate() {
         let file = FileTimes {
             modified_ms: session.modified_ms,
             began_ms: listed.began_ms.get(at).copied().flatten(),
         };
-        session.resume_isolated = isolation_read::resume_isolated(&intervals, on_host, file);
+        session.resume_isolated =
+            isolation_read::resume_isolated(&intervals, on_host, Some(file), now_ms);
     }
     Response::AgentSessions {
         connected: true,
@@ -158,8 +204,7 @@ impl State {
         };
         let asking = Asking {
             shown: self.shown_sessions(profile.as_deref()),
-            data: self.options.data.clone(),
-            profile,
+            on: self.on_machine(profile.as_deref()),
         };
         tokio::spawn(async move {
             let response = match asked {
@@ -182,12 +227,13 @@ impl State {
             let _ = reply.send(not_for_clients());
             return;
         }
-        let data = self.options.data.clone();
+        let records = Arc::clone(&self.isolation);
         tokio::spawn(async move {
-            let read =
-                tokio::task::spawn_blocking(move || isolation_read::entries(data.as_deref()));
+            let read = tokio::task::spawn_blocking(move || records.entries());
             let response = match read.await {
                 Ok(Ok(mut records)) => {
+                    // The one isolated last first.
+                    records.sort_by_key(|record| Reverse(record.since_ms));
                     let more = records.len() > MAX_SHOWN;
                     records.truncate(MAX_SHOWN);
                     Response::IsolatedPaneRecords {
@@ -204,6 +250,37 @@ impl State {
             };
             let _ = reply.send(response);
         });
+    }
+
+    /// The machine of a profile, or this one for none, with what is needed
+    /// to read which of its panes ran isolated.
+    fn on_machine(&self, profile: Option<&str>) -> OnMachine {
+        let name = self.host.name();
+        let user = std::env::var("USER").ok().filter(|user| !user.is_empty());
+        let machine = match profile.map(|id| (id, self.ssh_hosts.get(id))) {
+            None => Machine::This,
+            Some((_, Some((login, _)))) => {
+                let here = Here {
+                    name: &name,
+                    user: user.as_deref(),
+                };
+                Machine::of_login(&login.host, &login.user, login.port, here)
+            }
+            // A profile no pane of this run was opened for: nothing of it
+            // is asked, and it is no machine anything is recorded for.
+            Some((id, None)) => Machine::Host {
+                host: String::new(),
+                user: id.to_owned(),
+                port: 0,
+            },
+        };
+        OnMachine {
+            machine,
+            records: Arc::clone(&self.isolation),
+            profiles: self.profiles.clone(),
+            name,
+            user,
+        }
     }
 
     /// The session a pane shows right now: the file its agent writes into,
@@ -274,6 +351,14 @@ impl State {
     /// ([`Stamp::first_line`]); where the core takes it up, in the order of
     /// its queue, it is refused if the pane has taken text by then
     /// (`core/typed_into.rs`).
+    ///
+    /// And the core itself holds "resumes isolated" (finding R5-M2): it
+    /// asks the rule for this very session again, from the reads it makes
+    /// anyway, and where the rule says "isolated" the line goes only into
+    /// a pane the core was told is isolated, looked at here and once more
+    /// where the line is taken up. Nobody who asks is trusted with "not
+    /// isolated": not a window with a mistake in it, not the test
+    /// interface.
     pub(super) fn type_resume(
         &self,
         pane: PaneId,
@@ -298,12 +383,11 @@ impl State {
             let _ = reply.send(error(ErrorCode::Invalid, super::typed_into::TYPED_FIRST));
             return;
         }
-        // What the line carries to the place where it is taken up. It is
-        // the user's: a client's request went no further than the top.
-        let first = FirstLine {
-            for_client: false,
-            isolations: self.typed_into.isolations(),
-        };
+        // The machine of the pane, for the rule, and the panes the core
+        // was told are isolated.
+        let profile = self.pane_hosts.get(&pane).map(|host| host.profile_id());
+        let on = self.on_machine(profile);
+        let typed_into = self.typed_into.clone();
         // The host of the pane and where its first process is found, as
         // for every question about what runs in a pane: asked beside the
         // sessions, never over a new connection.
@@ -317,7 +401,7 @@ impl State {
             // typed, within one time.
             let asked = async {
                 waits(host.as_ref(), root.clone()).await?;
-                let line = past_sessions::resume_line(host.as_ref(), &project, &session)
+                let resumed = past_sessions::resume(host.as_ref(), &project, &session)
                     .await
                     .map_err(|none| match none {
                         NoLine::Never(why) => error(ErrorCode::Invalid, why),
@@ -325,14 +409,23 @@ impl State {
                     })?;
                 // The yes was a yes to the line that was shown, and to no
                 // other one.
-                if expected.is_some_and(|shown| shown.as_str() != line) {
+                if expected.is_some_and(|shown| shown.as_str() != resumed.line) {
                     return Err(error(ErrorCode::Invalid, LINE_DIFFERS));
                 }
+                // The rule, asked by the core for this very session.
+                let on_host = on.on_host();
+                let intervals = on.read().await;
+                let now_ms = crate::hook_server::now_ms();
+                let isolated =
+                    isolation_read::resume_isolated(&intervals, on_host, resumed.times, now_ms);
+                if isolated && !typed_into.is_isolated(pane) {
+                    return Err(error(ErrorCode::Invalid, NOT_ISOLATED));
+                }
                 waits(host.as_ref(), root).await?;
-                Ok(line)
+                Ok((resumed.line, isolated))
             };
-            let line = match asked_in_time(asked).await {
-                Ok(line) => line,
+            let (line, must_be_isolated) = match asked_in_time(asked).await {
+                Ok(asked) => asked,
                 Err(refused) => {
                     let _ = reply.send(refused);
                     return;
@@ -350,7 +443,7 @@ impl State {
             // The user's choice types it: one piece nobody typed key by
             // key. If the pane has no room for it, nothing of it is left
             // there, and the answer says so.
-            let stamp = Stamp::first_line(first);
+            let stamp = Stamp::first_line(FirstLine { must_be_isolated });
             if back
                 .send(Envelope::Request(input, stamp, typed))
                 .await

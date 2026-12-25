@@ -699,7 +699,8 @@ async fn when_a_session_began_is_told_only_where_its_whole_file_was_read() {
         format!("{{\"type\":\"user\",\"timestamp\":\"{time}\",\"message\":{{\"content\":\"x\"}}}}\n")
     };
     let short = stamped("2026-09-15T10:00:09Z") + &stamped("2026-09-15T10:00:00Z");
-    let filler = "{\"type\":\"assistant\"}\n".repeat(20_000);
+    // Lines Claude Code notes for itself: they name no time and hide none.
+    let filler = "{\"type\":\"mode\",\"m\":1}\n".repeat(20_000);
     assert!(filler.len() as u64 > SUMMARY_END_BYTES);
     let long = stamped("2026-01-01T00:00:00Z") + &filler + &stamped("2026-09-15T10:00:00Z");
     let host = Files::new()
