@@ -309,3 +309,55 @@ fn a_row_whose_pane_opens_isolated_says_so_before_the_click(cx: &mut TestAppCont
     cx.run_until_parked();
     assert!(!shown(cx, "sessions-isolated-why-0"));
 }
+
+// R5-L3. Fails if `all_isolated_block` in `src/sessions_page/records.rs`
+// is no longer called before the rows in `render` (the sentence would be
+// gone, or stand below the sessions it is about), if it stands although
+// the records can be read, or if the row's own reason keeps its long
+// sentence while the one above already says it (`unusable` dropped in
+// `session_block` of `src/sessions_page/rows.rs`).
+#[gpui::test]
+fn while_the_records_cannot_be_read_one_sentence_above_the_rows_says_why(cx: &mut TestAppContext) {
+    let (page, cx) = open(cx);
+    page.update(cx, |page, cx| {
+        page.set_listing(None, answered(vec![session(Some(LINE), true)]), cx);
+        page.set_records(records(Vec::new(), false, true), cx);
+    });
+    cx.run_until_parked();
+    // The records can be read: the row says its own reason, nothing above.
+    assert!(!shown(cx, "sessions-all-isolated"));
+    let own_reason = bounds_if_any(cx, "sessions-isolated-why-0")
+        .expect("the reason under the row")
+        .size
+        .width;
+
+    page.update(cx, |page, cx| page.set_records(records(Vec::new(), false, false), cx));
+    cx.run_until_parked();
+    let above = bounds_if_any(cx, "sessions-all-isolated").expect("the sentence above the rows");
+    let row = bounds_if_any(cx, "sessions-row-0").expect("the row");
+    assert!(above.origin.y < row.origin.y, "{above:?} above {row:?}");
+    // Under the row only that it opens isolated: both are there, and the
+    // words are the short ones.
+    assert!(shown(cx, "sessions-isolated-why-0"));
+    for locale in ["en", "de"] {
+        let short = mimir_ui::text("sessions.opens_isolated", locale);
+        let long = mimir_ui::text("sessions.resume_isolated_why", locale);
+        assert!(long.starts_with(&short), "{locale}: {long}");
+        assert!(short.chars().count() < 20, "{locale}: {short}");
+        // True for a host as for this machine, and nothing about a
+        // confirmation this branch does not have (finding R5-L4).
+        let above = mimir_ui::text("sessions.all_isolated", locale);
+        for text in [&long, &above, &mimir_ui::text("sessions.note_isolated", locale)] {
+            for wrong in ["this machine", "diesem Rechner", "confirmation", "Bestätigung"] {
+                assert!(!text.contains(wrong), "{locale}: {wrong:?} in {text}");
+            }
+        }
+    }
+    let _ = own_reason;
+
+    // No session to resume: nothing to say about resuming.
+    page.update(cx, |page, cx| page.set_listing(None, answered(Vec::new()), cx));
+    cx.run_until_parked();
+    assert!(!shown(cx, "sessions-all-isolated"));
+}
+

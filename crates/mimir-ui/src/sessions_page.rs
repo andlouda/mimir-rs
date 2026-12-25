@@ -626,6 +626,7 @@ impl Render for SessionsPage {
         let machines = self.machine_choice(window, cx);
         self.push(&mut blocks, block().mt(m(PAD_SMALL)).child(machines));
         self.word_blocks(&mut blocks);
+        self.all_isolated_block(&mut blocks);
         self.session_blocks(&mut blocks, window, cx);
         self.record_blocks(&mut blocks);
         let notes = Self::notes();

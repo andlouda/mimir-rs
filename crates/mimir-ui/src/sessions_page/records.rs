@@ -79,6 +79,24 @@ impl SessionsPage {
         matches!(self.records, Records::Answered { usable: false, .. })
     }
 
+    /// While the records of isolated panes cannot be read: one sentence
+    /// above the earlier sessions, in the colour of text, that says why
+    /// every one of them is resumed isolated and that the user lifts the
+    /// isolation of the new pane. Said once, where it is read before the
+    /// first row, and not under each of up to two hundred rows (finding
+    /// R5-L3 of the review of w-resume-5). Nothing where there is no
+    /// session to resume.
+    pub(super) fn all_isolated_block(&mut self, blocks: &mut Vec<AnyElement>) {
+        if !self.records_unusable() || self.sessions().is_empty() {
+            return;
+        }
+        let words = page::note(t!("sessions.all_isolated").into_owned())
+            .debug_selector(|| "sessions-all-isolated".into())
+            .text_color(rgb(TEXT))
+            .max_w(m(PROSE_WIDTH));
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(words));
+    }
+
     /// What resuming this session carries beside its name, as its row
     /// showed it: the line the user read (none where the row showed none
     /// and the page asked first), and whether its pane is to begin
