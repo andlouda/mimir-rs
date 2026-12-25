@@ -217,6 +217,9 @@ const TARGET_LEAST: f32 = INDENT * 12.;
 const ACTIONS_COLUMN: f32 = INDENT * 11.;
 /// How wide a field of the form gets at most: 40 cells.
 const FIELD_WIDTH: f32 = INDENT * 20.;
+/// Below this a field is no place to write in: the name, the field and the
+/// action beside it go under each other instead.
+const FIELD_LEAST: f32 = 200.;
 /// How wide a sentence that explains gets at most, in the main part as in
 /// the rail: about 64 characters, as on the other pages.
 pub const PROSE_WIDTH: f32 = INDENT * 32.;
@@ -2097,7 +2100,7 @@ fn field_row(name: &'static str, label: String, entity: &Entity<TextField>) -> D
             div()
                 .debug_selector(move || format!("hooks-field-{name}"))
                 .flex_1()
-                .min_w_0()
+                .min_w(m(FIELD_LEAST))
                 .max_w(m(FIELD_WIDTH))
                 .child(entity.clone()),
         )

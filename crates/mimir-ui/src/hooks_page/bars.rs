@@ -13,7 +13,7 @@
 
 use gpui::{div, prelude::*, rgb, AnyElement, Context, Div, Entity, Focusable, Subscription};
 use mimir_core::access::{BarStanding, ListedBar, LocalHookMode};
-use mimir_core::bar_sets::{destructive, rule_of, PIPE};
+use mimir_core::bar_sets::{destructive, rule_of, DELETED_REF, PIPE};
 use rust_i18n::t;
 
 use super::{
@@ -186,7 +186,16 @@ pub fn bar_rule_text(rule: &[String]) -> String {
     if rule == [PIPE] {
         return t!("hooks.bar_pipe").into_owned();
     }
-    as_data(&rule.join(" "))
+    // The marker for a deletion on the remote is a word of Mimir's own: what
+    // stands there in a command is a colon with the name of a branch.
+    let words: Vec<String> = rule
+        .iter()
+        .map(|word| match word.as_str() {
+            DELETED_REF => t!("hooks.bar_deleted_ref").into_owned(),
+            word => word.to_owned(),
+        })
+        .collect();
+    as_data(&words.join(" "))
 }
 
 impl HooksPage {
