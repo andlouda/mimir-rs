@@ -20,7 +20,7 @@ mod takings;
 use std::collections::BTreeSet;
 
 use mimir_core::access::{
-    Allows, DeveloperMode, PaneSite, SealedKind, UserChange, DEVELOPER_KIND, PANE_LEVEL_KIND,
+    Allows, DeveloperMode, Gate, PaneSite, SealedKind, UserChange, DEVELOPER_KIND, PANE_LEVEL_KIND,
     RULE_KIND, SWITCH_KIND,
 };
 use mimir_core::seal::Reading;
@@ -32,6 +32,15 @@ use takings::{
     assert_all_taken, counting_rules, give_everything, set_is_on, takings, words, Setup, Vault,
     DEVELOPER_ON, EVERY_VAULT, MADE, PLANTED, SESSION,
 };
+
+/// Takes an entry away as the page "AI" lists it right now.
+fn discard_listed(gate: &Gate, kind: SealedKind, id: &str) -> bool {
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == kind && entry.id == id);
+    shown.is_some_and(|entry| gate.discard(gate.clicked(), entry))
+}
 
 /// Finding R6: the page said "removed", the thread that writes it down
 /// waited for a log somebody else held, the end of the program cut it off,
@@ -521,7 +530,7 @@ fn the_switches_of_a_developer_mode_nobody_sealed_are_neither_shown_sent_nor_sea
         &serde_json::to_value(DEVELOPER_ON).unwrap(),
     );
     let gate = setup.restart();
-    assert!(gate.discard(SealedKind::Developer, PLANTED));
+    assert!(discard_listed(&gate, SealedKind::Developer, PLANTED));
     assert_eq!(
         setup.on_disk(DEVELOPER_KIND, PLANTED),
         Some(serde_json::to_value(DeveloperMode::LEAST).unwrap())

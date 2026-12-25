@@ -1724,27 +1724,20 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // deleted but isolated: the gate marks its
                                 // entry, and the window isolates its pane
                                 // as the user's own isolation.
-                                AiPageEvent::SealDiscarded(kind, id) => {
-                                    let (gate, kind, id) = (access.gate.clone(), *kind, id.clone());
+                                AiPageEvent::SealDiscarded(entry) => {
+                                    let entry = entry.clone();
                                     let after = shows_it();
                                     let (tell, told) = oneshot::channel();
-                                    gate_work.push(move || {
-                                        let panes = gate.panes_of_entry(&id);
+                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                        let kind = entry.kind;
+                                        let panes = gate.panes_of_entry(&entry.id);
                                         // A session kept isolated is named
                                         // by what the page listed: its
                                         // panes are found by the name of
                                         // the session.
                                         let session = (kind == SealedKind::SessionRemoved)
-                                            .then(|| {
-                                                gate.unconfirmed()
-                                                    .into_iter()
-                                                    .find(|entry| {
-                                                        entry.kind == kind && entry.id == id
-                                                    })
-                                                    .map(|entry| entry.what)
-                                            })
-                                            .flatten();
-                                        if gate.discard(kind, &id) {
+                                            .then(|| entry.what.clone());
+                                        if gate.discard(clicked, &entry) {
                                             let panes = if kind == SealedKind::Session {
                                                 panes
                                             } else {

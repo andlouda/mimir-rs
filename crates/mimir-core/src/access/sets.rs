@@ -675,10 +675,12 @@ impl Gate {
     /// away never brings the sets of the profile back. Where the seal was made
     /// for another session, what it keeps goes back into the store instead:
     /// taking the changed entry away must not end the choice for that one.
-    pub(super) fn discard_pane_sets(&self, store: &Store, id: &str) -> bool {
+    pub(super) fn discard_pane_sets(&self, store: &Store, id: &str, clicked: Clicked) -> bool {
         let _turn = self.switching();
         if let Some(kept) = self.choice_of_other_session(store, id) {
-            return store.put(PANE_SETS_KIND, id, &kept).is_ok();
+            // That switches on again what the seal names.
+            let put_back = || store.put(PANE_SETS_KIND, id, &kept).is_ok();
+            return self.gives(clicked.seen, put_back) == Some(true);
         }
         let Ok(Some(entry)) = store.get::<PaneSetsValue>(PANE_SETS_KIND, id) else {
             return false;

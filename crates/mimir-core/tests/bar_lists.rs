@@ -6,7 +6,7 @@
 mod takings;
 
 use std::os::unix::fs::PermissionsExt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use mimir_core::access::{BarStanding, Gate, SealedKind, UserChange, BAR_REMOVED, BAR_SAVED};
 use mimir_core::audit::{AuditEntry, AuditError, AuditLog, AuditSink};
@@ -35,6 +35,15 @@ fn waiting(gate: &Gate, kind: SealedKind) -> mimir_core::access::Unconfirmed {
     let listed = gate.unconfirmed();
     let found = listed.into_iter().find(|entry| entry.kind == kind);
     found.expect("waits on the page AI")
+}
+
+/// Takes an entry away as the page "AI" lists it right now.
+fn discard_listed(gate: &Gate, kind: SealedKind, id: &str) -> bool {
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == kind && entry.id == id);
+    shown.is_some_and(|entry| gate.discard(gate.clicked(), entry))
 }
 
 /// Fails if a new list begins empty, is not sealed as the user's word, or
@@ -131,7 +140,7 @@ fn what_a_seal_keeps_of_a_list_outlasts_every_change_over_a_shortened_one() {
         assert!(bars(&setup, &id, "make clean"), "{vault:?}");
         // Kept: what the seal keeps goes back.
         waiting(&gate, SealedKind::BarListRemoved);
-        assert!(gate.discard(SealedKind::BarListRemoved, &id));
+        assert!(discard_listed(&gate, SealedKind::BarListRemoved, &id));
         assert_eq!(standing(&gate, &id), BarStanding::Stands);
         assert!(bars(&setup, &id, "rm"));
         // Removed outside: it holds until the user says so.
@@ -307,4 +316,57 @@ fn a_list_is_deleted_only_as_the_user_sealed_it_and_all_or_nothing() {
     assert!(bars(&setup, &id, "zz-own"));
     assert!(gate.remove_bar_list(gate.clicked(), &id));
     assert!(gate.bar_lists().is_empty());
+}
+
+/// A log in which something happens while it takes its next entry, as while
+/// another Mimir holds it and the user goes on clicking.
+#[derive(Default)]
+struct Meanwhile(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+impl AuditSink for Meanwhile {
+    fn record(&self, _entry: &AuditEntry) -> Result<(), AuditError> {
+        let step = self.0.lock().unwrap().take();
+        if let Some(step) = step {
+            step();
+        }
+        Ok(())
+    }
+}
+
+/// Finding M3 of the review of 25 December 2026: "keep the old list" is
+/// chosen, and a rule goes into the list that waits before the old one is
+/// written. The older word does not go over the newer rule.
+///
+/// Fails if `Gate::discard` writes what the seal keeps without `Gate::gives`
+/// (the rule comes while the log is written), or without a look at what the
+/// page showed (it came between the page and the click).
+#[test]
+fn the_old_list_never_goes_over_a_rule_put_in_since() {
+    for while_the_log_is_written in [true, false] {
+        let setup = Setup::new(Vault::Open);
+        let log = Arc::new(Meanwhile::default());
+        let gate = Gate::with_clock(Arc::new(Window), log.clone(), || 1_000_000);
+        gate.use_seals(setup.seals.clone());
+        gate.use_store(setup.store.clone(), setup.directory.path().to_owned());
+        let gate = Arc::new(gate);
+        let id = gate.add_bar_list("Mine").expect("a list");
+        let short = json!({"name": "Mine", "rules": [["shred"]]});
+        setup.plant(BAR_KIND, &id, &short);
+        let shown = waiting(&gate, SealedKind::BarListRemoved);
+        let put_in = {
+            let (gate, id) = (gate.clone(), id.clone());
+            move || assert!(gate.add_bar_rule(&id, &rule("make clean")))
+        };
+        if while_the_log_is_written {
+            *log.0.lock().unwrap() = Some(Box::new(put_in));
+        } else {
+            put_in();
+        }
+        assert!(!gate.discard(gate.clicked(), &shown));
+        assert!(bars(&setup, &id, "make clean") && bars(&setup, &id, "rm"));
+        // Chosen again, for what the page shows now, it is the last word.
+        let shown = waiting(&gate, SealedKind::BarListRemoved);
+        assert!(gate.discard(gate.clicked(), &shown));
+        assert!(!bars(&setup, &id, "make clean") && bars(&setup, &id, "rm"));
+    }
 }

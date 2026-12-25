@@ -539,8 +539,9 @@ pub enum AiPageEvent {
     /// seal each that still says exactly that, and log each.
     NotedSealed(Vec<Unconfirmed>),
     /// The user took such an entry away (for a pattern removed outside the
-    /// window: kept it).
-    SealDiscarded(SealedKind, String),
+    /// window: kept it), as the page showed it: what gives something back is
+    /// done only while the entry still says that.
+    SealDiscarded(Box<Unconfirmed>),
     /// The user wants to open or set up the vault, from the part about
     /// seals: the page "Vault", in the place of this one.
     VaultRequested,
@@ -1667,7 +1668,7 @@ impl AiPage {
                     cx.emit(if confirm {
                         AiPageEvent::SealConfirmed(Box::new(entry))
                     } else {
-                        AiPageEvent::SealDiscarded(entry.kind, entry.id)
+                        AiPageEvent::SealDiscarded(Box::new(entry))
                     });
                 }
             }

@@ -195,6 +195,15 @@ fn barred(answer: &ServerMessage) -> bool {
 
 // Case 1: no vault. Mimir works as before seals.
 
+/// Takes an entry away as the page "AI" lists it right now.
+fn discard_listed(gate: &Gate, kind: SealedKind, id: &str) -> bool {
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == kind && entry.id == id);
+    shown.is_some_and(|entry| gate.discard(gate.clicked(), entry))
+}
+
 #[tokio::test]
 async fn without_a_vault_every_entry_counts_as_stored_and_the_page_says_so() {
     let setup = setup_with(MemorySeals::not_set_up());
@@ -830,7 +839,7 @@ fn taking_a_session_away_isolates_it_and_is_logged() {
     setup.gate.hold_pane(2, entry.clone());
     assert_eq!(setup.gate.panes_of_entry(&entry), vec![2]);
 
-    assert!(setup.gate.discard(SealedKind::Session, &entry));
+    assert!(discard_listed(&setup.gate, SealedKind::Session, &entry));
 
     let stored = setup
         .store
@@ -859,7 +868,7 @@ fn taking_a_rule_away_deletes_it() {
         .store
         .put(RULE_KIND, &id, &rule_value("focus_pane"))
         .unwrap();
-    assert!(setup.gate.discard(SealedKind::Rule, &id));
+    assert!(discard_listed(&setup.gate, SealedKind::Rule, &id));
     let entry = setup
         .store
         .raw_get::<serde_json::Value>(RULE_KIND, &id)
@@ -1599,7 +1608,7 @@ fn a_session_removed_outside_the_window_is_kept_isolated_or_let_go_on_the_page()
     );
     assert!(setup.store.delete(SESSION_KIND, &entry).unwrap());
 
-    assert!(setup.gate.discard(SealedKind::SessionRemoved, &entry));
+    assert!(discard_listed(&setup.gate, SealedKind::SessionRemoved, &entry));
     let stored = setup
         .store
         .raw_get::<serde_json::Value>(SESSION_KIND, &entry)

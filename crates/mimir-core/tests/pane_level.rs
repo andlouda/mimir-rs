@@ -267,6 +267,15 @@ fn tools_naming(pane: u64) -> Vec<Tool> {
     found
 }
 
+/// Takes an entry away as the page "AI" lists it right now.
+fn discard_listed(gate: &Gate, kind: SealedKind, id: &str) -> bool {
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == kind && entry.id == id);
+    shown.is_some_and(|entry| gate.discard(gate.clicked(), entry))
+}
+
 #[tokio::test]
 async fn every_tool_that_names_a_pane_is_held_to_its_highest_level() {
     let tools = tools_naming(1);
@@ -509,7 +518,7 @@ async fn a_sealed_level_holds_when_its_entry_is_gone_raised_or_broken() {
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0].kind, SealedKind::PaneLevelRemoved);
     assert_eq!(listed[0].what, "pane-1");
-    assert!(setup.gate.discard(SealedKind::PaneLevelRemoved, &id));
+    assert!(discard_listed(&setup.gate, SealedKind::PaneLevelRemoved, &id));
     assert_eq!(setup.kept(), [(id.clone(), level_of("pane-1", 2))]);
     assert!(setup.gate.unconfirmed().is_empty());
 
@@ -537,7 +546,7 @@ async fn a_stored_lower_level_counts_whoever_wrote_it_and_the_lowest_holds() {
     );
     assert_eq!(listed[0].before, SealedBefore::Never);
     // Taken away on the page, the user's own holds again.
-    assert!(setup.gate.discard(SealedKind::PaneLevel, &planted));
+    assert!(discard_listed(&setup.gate, SealedKind::PaneLevel, &planted));
     assert_eq!(setup.gate.pane_level(1), Level::Write);
     // An entry that names the session and no level that can be is level 1.
     setup.plant(&json!({"profile": null, "session": "pane-1", "highest": 9}));

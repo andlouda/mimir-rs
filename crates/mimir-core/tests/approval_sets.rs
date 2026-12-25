@@ -241,6 +241,15 @@ fn review_covers(line: &str) -> bool {
     judgment.may_be_ruled() && review().rule_for(&judgment.words).is_some()
 }
 
+/// Takes an entry away as the page "AI" lists it right now.
+fn discard_listed(gate: &Gate, kind: SealedKind, id: &str) -> bool {
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == kind && entry.id == id);
+    shown.is_some_and(|entry| gate.discard(gate.clicked(), entry))
+}
+
 #[test]
 fn the_set_that_comes_with_mimir_reads_below_the_directory_and_nothing_else() {
     for line in [
@@ -677,7 +686,7 @@ async fn what_happens_to_the_named_session_never_ends_the_choice_of_the_sealed_o
         if isolate {
             setup.gate.set_isolated(3, true);
         } else {
-            assert!(setup.gate.discard(SealedKind::PaneSets, &id));
+            assert!(discard_listed(&setup.gate, SealedKind::PaneSets, &id));
             // The sealed choice is back as it was.
             setup.gate.set_pane_session(2, on_host("work", MADE));
             assert!(setup.unasked(2, "git diff").await);

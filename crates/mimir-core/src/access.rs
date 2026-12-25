@@ -4001,14 +4001,40 @@ impl Gate {
     /// sealed is removed, and a pattern whose removal was not the user's is
     /// put back. What stays is sealed as the user's word. Only the window
     /// calls this; there is no tool for it.
-    pub fn discard(&self, kind: SealedKind, id: &str) -> bool {
+    ///
+    /// Taking a right away is done to the entry the page lists, whatever it
+    /// says by now. What gives something back ([`gives_when_discarded`]: what
+    /// a seal kept goes over an entry that may hold more, or a pattern, a
+    /// level or a bar list goes) is a gift like the others (finding M3 of the
+    /// review of 25 December 2026): only while the entry says what the page
+    /// showed, and not if the user took something away since `clicked`.
+    pub fn discard(&self, clicked: Clicked, shown: &Unconfirmed) -> bool {
         let Some(store) = self.store() else {
             return false;
         };
-        if !self.listed(kind, id) || !self.note_user(SEAL_DISCARDED) {
+        let (kind, id) = (shown.kind, shown.id.as_str());
+        let Some(now) = self.listed(kind, id) else {
+            return false;
+        };
+        if gives_when_discarded(kind) && now.content != shown.content {
+            return false;
+        }
+        if !self.note_user(SEAL_DISCARDED) {
             return false;
         }
         let seals = self.seals();
+        let given = |write: &dyn Fn() -> bool| self.gives(clicked.seen, write) == Some(true);
+        // What the seal of the entry keeps goes back into the store, read in
+        // the one step with the write.
+        let put_back = |stored_kind: &str| {
+            given(&|| {
+                let kept = match seals.reading() {
+                    Reading::Open(opened) => opened.kept_of(stored_kind, id),
+                    _ => None,
+                };
+                kept.is_some_and(|value| store.put(stored_kind, id, &value).is_ok())
+            })
+        };
         let done = match kind {
             SealedKind::Rule => self.remove_rule(id),
             SealedKind::Developer => {
@@ -4070,58 +4096,31 @@ impl Gate {
                 },
                 _ => false,
             },
-            SealedKind::Pattern => self.remove_own_pattern(id),
+            SealedKind::Pattern => given(&|| self.remove_own_pattern(id)),
             // Kept: the words its seal keeps go back into the store, under
             // its id, and its seal stays as it was.
-            SealedKind::PatternRemoved => {
-                let kept = match seals.reading() {
-                    Reading::Open(opened) => opened
-                        .kept(DANGER_KIND)
-                        .into_iter()
-                        .find(|(known, _)| known == id)
-                        .map(|(_, value)| value),
-                    _ => None,
-                };
-                match kept.and_then(|value| serde_json::from_value::<PatternValue>(value).ok()) {
-                    Some(value) => {
-                        store.put(DANGER_KIND, id, &value).is_ok()
-                            && serde_json::to_value(&value)
-                                .is_ok_and(|content| seals.seal_written(DANGER_KIND, id, &content))
-                    }
-                    None => false,
-                }
+            SealedKind::PatternRemoved => put_back(DANGER_KIND),
+            SealedKind::PaneLevel => {
+                given(&|| self.delete_with_seal(&store, PANE_LEVEL_KIND, id))
             }
-            SealedKind::PaneLevel => self.delete_with_seal(&store, PANE_LEVEL_KIND, id),
             SealedKind::ApprovalSet => self.delete_with_seal(&store, SET_KIND, id),
-            SealedKind::PaneSets => self.discard_pane_sets(&store, id),
+            SealedKind::PaneSets => self.discard_pane_sets(&store, id, clicked),
             // Kept: what its seal keeps goes back into the store.
-            SealedKind::PaneLevelRemoved => {
-                let kept = match seals.reading() {
-                    Reading::Open(opened) => opened.kept_of(PANE_LEVEL_KIND, id),
-                    _ => None,
-                };
-                kept.is_some_and(|value| store.put(PANE_LEVEL_KIND, id, &value).is_ok())
-            }
-            SealedKind::BarList => self.delete_with_seal(&store, BAR_KIND, id),
+            SealedKind::PaneLevelRemoved => put_back(PANE_LEVEL_KIND),
+            SealedKind::BarList => given(&|| self.delete_with_seal(&store, BAR_KIND, id)),
             SealedKind::LocalHookMode => self.delete_with_seal(&store, LOCAL_MODE_KIND, id),
-            SealedKind::BarListRemoved => {
-                let kept = match seals.reading() {
-                    Reading::Open(opened) => opened.kept_of(BAR_KIND, id),
-                    _ => None,
-                };
-                kept.is_some_and(|value| store.put(BAR_KIND, id, &value).is_ok())
-            }
+            SealedKind::BarListRemoved => put_back(BAR_KIND),
         };
         self.ring();
         done
     }
 
-    /// Whether the page lists this entry so right now: what the user
-    /// pressed is what the gate does, and nothing else.
-    fn listed(&self, kind: SealedKind, id: &str) -> bool {
+    /// The entry as the page would list it right now, if it lists it so:
+    /// what the user pressed is what the gate does, and nothing else.
+    fn listed(&self, kind: SealedKind, id: &str) -> Option<Unconfirmed> {
         self.unconfirmed()
-            .iter()
-            .any(|entry| entry.kind == kind && entry.id == id)
+            .into_iter()
+            .find(|entry| entry.kind == kind && entry.id == id)
     }
 
     /// Writes an entry of the user's in the window, with nothing beside its
@@ -6126,6 +6125,32 @@ impl SealedKind {
             SealedKind::BarList | SealedKind::BarListRemoved => BAR_KIND,
             SealedKind::LocalHookMode => LOCAL_MODE_KIND,
         }
+    }
+}
+
+/// Whether taking such an entry away on the page "AI" gives something: what
+/// only takes from clients and agents goes, or an older word is written over
+/// a newer entry that may take more. Every kind is named, so that a new one
+/// does not compile without a decision.
+fn gives_when_discarded(kind: SealedKind) -> bool {
+    match kind {
+        SealedKind::Pattern
+        | SealedKind::PatternRemoved
+        | SealedKind::PaneLevel
+        | SealedKind::PaneLevelRemoved
+        | SealedKind::BarList
+        | SealedKind::BarListRemoved => true,
+        SealedKind::Rule
+        | SealedKind::Developer
+        | SealedKind::PaneSwitch
+        | SealedKind::Profile
+        | SealedKind::ProfileOlderSeal
+        | SealedKind::ProfilePartSeal
+        | SealedKind::Session
+        | SealedKind::SessionRemoved
+        | SealedKind::ApprovalSet
+        | SealedKind::PaneSets
+        | SealedKind::LocalHookMode => false,
     }
 }
 

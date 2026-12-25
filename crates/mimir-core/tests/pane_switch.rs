@@ -232,6 +232,15 @@ const WITH_SSH: DeveloperMode = DeveloperMode {
     off_at_start: false,
 };
 
+/// Takes an entry away as the page "AI" lists it right now.
+fn discard_listed(gate: &Gate, kind: SealedKind, id: &str) -> bool {
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == kind && entry.id == id);
+    shown.is_some_and(|entry| gate.discard(gate.clicked(), entry))
+}
+
 #[tokio::test]
 async fn the_switch_comes_back_with_the_pane_and_its_session_after_a_restart() {
     let mut setup = setup();
@@ -371,7 +380,7 @@ async fn a_planted_switch_without_its_seal_does_not_hold_and_is_listed_to_confir
         .store
         .put(SWITCH_KIND, &other, &value("pane-9", MADE))
         .unwrap();
-    assert!(setup.gate.discard(SealedKind::PaneSwitch, &other));
+    assert!(discard_listed(&setup.gate, SealedKind::PaneSwitch, &other));
     assert_eq!(setup.kept().len(), 1);
 }
 

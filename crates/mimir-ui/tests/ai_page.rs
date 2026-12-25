@@ -2400,7 +2400,7 @@ fn with_the_vault_open_an_entry_without_its_seal_can_be_confirmed_or_taken_away(
 ) {
     use mimir_core::access::{SealedKind, Unconfirmed};
     let id = "0123456789abcdef0123456789abcdef".to_owned();
-    let entry = Unconfirmed::new(SealedKind::Rule, id.clone(), "focus_pane".to_owned());
+    let entry = Unconfirmed::new(SealedKind::Rule, id, "focus_pane".to_owned());
     let state = AiState {
         unconfirmed: vec![entry.clone()],
         ..with_seals(mimir_core::seal::SealState::Open {
@@ -2416,13 +2416,13 @@ fn with_the_vault_open_an_entry_without_its_seal_can_be_confirmed_or_taken_away(
     );
     click(cx, "ai-seal-confirm");
     click(cx, "ai-seal-discard");
-    // The confirmation carries the entry as it was shown, with what it
-    // said: the gate seals that and nothing else.
+    // Both carry the entry as it was shown, with what it said: the gate
+    // seals that and nothing else, and gives nothing back over another.
     assert_eq!(
         *events.borrow(),
         [
-            AiPageEvent::SealConfirmed(Box::new(entry)),
-            AiPageEvent::SealDiscarded(SealedKind::Rule, id),
+            AiPageEvent::SealConfirmed(Box::new(entry.clone())),
+            AiPageEvent::SealDiscarded(Box::new(entry)),
         ]
     );
 }
