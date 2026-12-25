@@ -48,23 +48,54 @@ pub(super) fn under_its_seal(store: &Store, reading: &Reading, id: &str) -> Opti
 }
 
 impl NamedList {
-    /// The list this content names, if it names one.
-    pub(super) fn in_content(store: &Store, reading: &Reading, content: &Value) -> Option<Self> {
+    /// The list this content names, if it names one, and what it says where
+    /// it stands.
+    pub(super) fn in_content(
+        store: &Store,
+        reading: &Reading,
+        content: &Value,
+    ) -> Option<(Self, Option<Value>)> {
         let id = named_in(content)?;
         let entry = Reading::Unsealed.entry(store, BAR_KIND, id).ok().flatten();
-        Some(Self {
+        let says = standing(store, reading, id);
+        let list = Self {
             id: id.to_owned(),
             name: entry.map_or_else(|| id.to_owned(), |entry| name_in(entry.shown_only(), id)),
-            stands: standing(store, reading, id).is_some(),
-        })
+            stands: says.is_some(),
+        };
+        Some((list, says))
     }
 }
 
 /// The list a right is given with, as it stood when that was asked: its id
 /// and what it said. `None` for the one that comes with Mimir.
-pub(super) struct ListInForce(Option<(String, Value)>);
+#[derive(Debug, Clone)]
+pub struct ListInForce(Option<(String, Value)>);
+
+impl ListInForce {
+    /// The id of the list; `None` for the one of Mimir.
+    pub(super) fn id(&self) -> Option<&str> {
+        self.0.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    /// Whether it says what the page had when the user pressed (`shown`;
+    /// `None`: it did not stand then).
+    pub(super) fn is_as_shown(&self, shown: Option<&Value>) -> bool {
+        self.0.as_ref().is_none_or(|(_, says)| shown == Some(says))
+    }
+}
 
 impl Gate {
+    /// The list the user has just chosen, as it stands at the click: for the
+    /// window's thread, before anything is queued. What waits in front of the
+    /// choice may confirm or change the list, and that is not what was chosen
+    /// (finding H4.1 of the review of the fixes of 25 December 2026). `None`
+    /// for a list that does not stand.
+    pub fn list_at_click(&self, id: Option<&str>) -> Option<ListInForce> {
+        let store = self.store()?;
+        self.list_in_force(&store, id)
+    }
+
     /// The list of this id as it stands now, to give a right with; without an
     /// id the one of Mimir. `None` for a list that does not stand: then
     /// nothing may be given.

@@ -1010,6 +1010,16 @@ impl Gate {
     /// without one where none does. `false` if the log does not take it, or
     /// the choice is none.
     pub(super) fn note_sets_confirmed(&self, content: &serde_json::Value) -> bool {
+        self.note_sets_of(content, SET_ON)
+    }
+
+    /// Writes that they are off after all: the confirmation was logged, and
+    /// then not carried out.
+    pub(super) fn note_sets_not_confirmed(&self, content: &serde_json::Value) {
+        let _ = self.note_sets_of(content, SET_OFF);
+    }
+
+    fn note_sets_of(&self, content: &serde_json::Value, action: &'static str) -> bool {
         let Ok(value) = serde_json::from_value::<PaneSetsValue>(content.clone()) else {
             return false;
         };
@@ -1023,7 +1033,7 @@ impl Gate {
         value
             .sets
             .iter()
-            .all(|set| self.note_set(SET_ON, pane, set))
+            .all(|set| self.note_set(action, pane, set))
     }
 
     /// The names of the sets that exist and count, with how many rules each

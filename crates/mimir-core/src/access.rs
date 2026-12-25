@@ -391,7 +391,7 @@ pub use at_click::Clicked;
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use local_mode::{LocalHookMode, LOCAL_ASKS, LOCAL_ONLY_BAR};
 pub use lowered::SEALS_SETTLED;
-pub use named_list::NamedList;
+pub use named_list::{ListInForce, NamedList};
 use open_call::{Carrying, OpenCall};
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 pub use sets::{
@@ -3916,8 +3916,12 @@ impl Gate {
             return false;
         }
         // An entry that names a bar list is confirmed only while that list
-        // carries its seal, now and when this one gets its own.
-        let Some(list) = self.list_in_force_of(&store, &now.content) else {
+        // carries its seal, with the same content when the page showed it, now
+        // and when this one gets its own.
+        let list = self
+            .list_in_force_of(&store, &now.content)
+            .filter(|list| list.is_as_shown(shown.list_says.as_ref()));
+        let Some(list) = list else {
             return false;
         };
         if !self.note_user(SEAL_CONFIRMED) {
@@ -3987,6 +3991,14 @@ impl Gate {
             }
         };
         let done = self.gives(clicked.seen, seal) == Some(true);
+        if !done {
+            // The log said that it goes on, and it did not.
+            match now.kind {
+                SealedKind::PaneSets => self.note_sets_not_confirmed(&now.content),
+                SealedKind::LocalHookMode => self.note_only_bar_not_given(),
+                _ => {}
+            }
+        }
         if done && now.kind == SealedKind::Developer {
             // What the user confirmed is what holds now.
             if let Ok(mode) = serde_json::from_value::<DeveloperMode>(now.content.clone()) {
@@ -6205,6 +6217,8 @@ pub struct Unconfirmed {
     /// The bar list the entry names, for the mode of this machine's hook and
     /// for a profile. One that does not stand is to be confirmed first.
     pub list: Option<NamedList>,
+    /// What that list said when this was read, where it stood.
+    list_says: Option<serde_json::Value>,
     /// What was sealed for this entry before, against what it says now
     /// (finding P16 of the fifth review): the page marks what changed.
     pub before: SealedBefore,
@@ -6225,9 +6239,19 @@ impl Unconfirmed {
             profile: None,
             switches_on: None,
             list: None,
+            list_says: None,
             before: SealedBefore::Unknown,
             content: serde_json::Value::Null,
         }
+    }
+
+    /// The same entry with the bar list it names, as that stands.
+    fn naming(mut self, list: Option<(NamedList, Option<serde_json::Value>)>) -> Self {
+        (self.list, self.list_says) = match list {
+            Some((list, says)) => (Some(list), says),
+            None => (None, None),
+        };
+        self
     }
 
     /// The same entry with what its seal kept, as this reading of the seals
@@ -6257,6 +6281,7 @@ impl Unconfirmed {
             profile,
             switches_on: None,
             list: None,
+            list_says: None,
             before: SealedBefore::Unknown,
             content,
         }
@@ -6542,9 +6567,9 @@ fn unconfirmed_profiles(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
                 .filter(|name| !name.is_empty())
                 .or_else(|| value.get("host").and_then(serde_json::Value::as_str))
                 .unwrap_or_default();
-            let mut waits = Unconfirmed::of(kind, read.id().to_owned(), name.to_owned(), value)
-                .compared(reading, seal::PROFILE_KIND);
-            waits.list = NamedList::in_content(store, reading, value);
+            let waits = Unconfirmed::of(kind, read.id().to_owned(), name.to_owned(), value)
+                .compared(reading, seal::PROFILE_KIND)
+                .naming(NamedList::in_content(store, reading, value));
             Some(waits)
         })
         .collect()

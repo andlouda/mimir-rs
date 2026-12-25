@@ -6,7 +6,7 @@
 //! "Hooks" and "AI".
 
 use gpui::{div, prelude::*, rgb, AnyElement, Context, Div, MouseButton, Stateful, Window};
-use mimir_core::access::{ListedBar, ListedSet};
+use mimir_core::access::{BarStanding, ListedBar, ListedSet};
 use mimir_core::sets::MAX_PANE_SETS;
 use rust_i18n::t;
 
@@ -76,8 +76,12 @@ impl SshPage {
         };
         match act {
             OfferAct::Bar(list) => {
-                // One that is gone meanwhile is not named.
-                let there = |id: &String| self.offered.bars.iter().any(|bar| bar.id == *id);
+                // One that is gone meanwhile is not named, nor one without the
+                // user's seal: naming it says "decide by this one".
+                let there = |id: &String| {
+                    let mut bars = self.offered.bars.iter();
+                    bars.any(|bar| bar.id == *id && bar.standing == BarStanding::Stands)
+                };
                 if list.as_ref().is_none_or(there) {
                     editor.draft.bar_set = list;
                 }
@@ -122,6 +126,9 @@ impl SshPage {
         }];
         for (index, bar) in bars.iter().enumerate() {
             let on = chosen == Some(&bar.id);
+            if !on && bar.standing != BarStanding::Stands {
+                continue;
+            }
             rows.push(Row {
                 stop: Stop::Bar(index + 1),
                 act: OfferAct::Bar(Some(bar.id.clone())),
@@ -141,6 +148,11 @@ impl SshPage {
             list = list.child(self.offer_row(row, window, cx));
         }
         self.push(blocks, under_switch(list));
+        if bars.iter().any(|bar| bar.standing != BarStanding::Stands) {
+            let waits = prose(t!("ssh.bar_waits").into_owned())
+                .debug_selector(|| "ssh-bar-waits".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(waits));
+        }
         // The profile names a list that is not there: said, and what holds.
         if chosen.is_some_and(|id| !bars.iter().any(|bar| bar.id == *id)) {
             let gone = prose(t!("ssh.bar_gone").into_owned())

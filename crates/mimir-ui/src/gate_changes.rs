@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use mimir_core::access::{Begun, Clicked, Gate, UserChange};
+use mimir_core::access::{Begun, Clicked, Gate, ListInForce, UserChange};
 use rust_i18n::t;
 
 use crate::access::GateWork;
@@ -70,7 +70,16 @@ fn begin_bars(gate: &Gate, change: &BarChange) -> Option<Begun> {
 
 /// Finishes what [`begin_bars`] began, or makes the change that gives.
 /// `false` where nothing came of it. May wait: not for the window's thread.
-fn finish_bars(gate: &Gate, clicked: Clicked, begun: Option<Begun>, change: &BarChange) -> bool {
+///
+/// `list`: the one the hook of this machine is to bar by, as it stood at the
+/// click.
+fn finish_bars(
+    gate: &Gate,
+    clicked: Clicked,
+    begun: Option<Begun>,
+    list: Option<ListInForce>,
+    change: &BarChange,
+) -> bool {
     if let Some(begun) = begun {
         return gate.finish(begun);
     }
@@ -79,7 +88,9 @@ fn finish_bars(gate: &Gate, clicked: Clicked, begun: Option<Begun>, change: &Bar
         BarChange::ListNamed { list, name } => gate.name_bar_list(clicked, list, name),
         BarChange::ListRemoved(list) => gate.remove_bar_list(clicked, list),
         BarChange::RuleRemoved { list, rule } => gate.remove_bar_rule(clicked, list, rule),
-        BarChange::LocalOnlyBar(list) => gate.local_hook_only_bar(clicked, list.as_deref()),
+        BarChange::LocalOnlyBar(_) => {
+            list.is_some_and(|list| gate.local_hook_only_bar_by(clicked, &list))
+        }
         // Begun at the click, always.
         BarChange::RuleAdded { .. } | BarChange::LocalAsks => false,
     }
@@ -95,7 +106,11 @@ pub fn change_bars(
     after: impl FnOnce(bool) + Send + 'static,
 ) {
     let begun = begin_bars(gate, &change);
+    let list = match &change {
+        BarChange::LocalOnlyBar(list) => gate.list_at_click(list.as_deref()),
+        _ => None,
+    };
     work.give(gate, move |gate, clicked| {
-        after(finish_bars(gate, clicked, begun, &change));
+        after(finish_bars(gate, clicked, begun, list, &change));
     });
 }

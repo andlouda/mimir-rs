@@ -341,6 +341,51 @@ fn a_profile_that_only_bars_names_a_list_of_the_users(cx: &mut TestAppContext) {
     assert_eq!(named(cx), None);
 }
 
+/// Finding H4.2 of the review of the fixes of 25 December 2026: a list nobody
+/// sealed is not offered to a profile; one the profile names already stays to
+/// be seen and taken off.
+///
+/// Fails if `bar_choice_blocks` offers every list there is.
+#[gpui::test]
+fn a_profile_is_not_offered_a_list_nobody_sealed(cx: &mut TestAppContext) {
+    offers_a_waiting_list_only_where_it_is_named(cx, None);
+}
+
+#[gpui::test]
+fn a_profile_that_names_a_list_nobody_sealed_shows_it(cx: &mut TestAppContext) {
+    offers_a_waiting_list_only_where_it_is_named(cx, Some(LIST.to_owned()));
+}
+
+fn offers_a_waiting_list_only_where_it_is_named(cx: &mut TestAppContext, named: Option<String>) {
+    cx.update(ssh_page::init);
+    let (page, cx) = cx.add_window_view(|_window, cx| SshPage::new(cx));
+    cx.simulate_resize(size(px(1600.), px(6000.)));
+    let profile = SshProfile {
+        id: "p-vm".into(),
+        name: "vm".into(),
+        host: "10.0.0.5".into(),
+        user: "dev".into(),
+        purpose: Some(SshPurpose::AgentHost),
+        hooks: true,
+        hooks_check: true,
+        hooks_mode: HookMode::OnlyBar,
+        bar_set: named.clone(),
+        ..SshProfile::default()
+    };
+    let offered = Offered {
+        bars: vec![mine(BarStanding::Waits)],
+        ..Offered::default()
+    };
+    page.update(cx, |page, cx| {
+        page.set_profiles(vec![profile], Vec::new(), cx);
+        page.set_offered(offered, cx);
+    });
+    cx.update(|window, cx| page.update(cx, |page, cx| page.edit_profile("p-vm", window, cx)));
+    cx.run_until_parked();
+    assert!(shown(cx, "ssh-bar-mimir") && shown(cx, "ssh-bar-waits"));
+    assert_eq!(shown(cx, "ssh-bar-0"), named.is_some());
+}
+
 /// Fails if a change of a bar list is given a tool or another reason.
 #[test]
 fn no_tool_changes_a_bar_list() {
