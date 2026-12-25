@@ -1242,7 +1242,7 @@ mod tests {
             assert_eq!(got.purpose, Some(SshPurpose::Server));
             assert_eq!(got.secret_source, None);
             assert_eq!(got.other_keys, None);
-            assert_eq!(got.hooks_mode, HookMode::Ask);
+            assert_eq!(got.hooks_mode, HookMode::AskAtDangers);
             assert_eq!(got.bar_set, None);
             assert_eq!(
                 (got.host.as_str(), got.user.as_str(), got.key_path.as_str()),
