@@ -161,6 +161,22 @@ fn nothing_is_offered_that_the_gate_would_refuse(cx: &mut TestAppContext) {
     assert!(!shown(cx, "hooks-bar-rule-0") && !shown(cx, "hooks-bar-remove"));
 }
 
+/// Finding M2.1 of the review of the fixes of 25 December 2026: a sealed entry
+/// that is no list can be deleted here, after the question, and nothing else.
+///
+/// Fails if `BarsPart::goes` asks for a list that stands.
+#[gpui::test]
+fn a_list_of_no_use_can_be_deleted(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, 1920.);
+    show(&page, cx, view(BarStanding::Unusable, false));
+    click(cx, "hooks-bar-0-open");
+    assert!(!shown(cx, "hooks-bar-rule-0") && !shown(cx, "hooks-bar-rename"));
+    click(cx, "hooks-bar-remove");
+    click(cx, "hooks-bar-yes");
+    let gone = BarChange::ListRemoved(LIST.to_owned());
+    assert_eq!(changes(&events), [gone]);
+}
+
 /// Fails if the mode of this machine cannot be chosen, is chosen while the
 /// vault is locked, or if the page shows one that does not count as one that
 /// holds.

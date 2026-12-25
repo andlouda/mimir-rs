@@ -2770,21 +2770,24 @@ impl AiPage {
                     | SealedKind::PaneLevelRemoved
                     | SealedKind::BarListRemoved
             );
-            let confirm = self.button(
-                Button {
-                    stop: Stop::Seal(row, true),
-                    act: Act::Seal(row, true),
-                    selector: "ai-seal-confirm",
-                    label: if removed {
-                        t!("ai.seal_confirm_removal").into_owned()
-                    } else {
-                        t!("ai.seal_confirm").into_owned()
+            // What is no list cannot be confirmed: its line says so.
+            let confirm = (!entry.is_no_list()).then(|| {
+                self.button(
+                    Button {
+                        stop: Stop::Seal(row, true),
+                        act: Act::Seal(row, true),
+                        selector: "ai-seal-confirm",
+                        label: if removed {
+                            t!("ai.seal_confirm_removal").into_owned()
+                        } else {
+                            t!("ai.seal_confirm").into_owned()
+                        },
+                        tone: Tone::Quiet,
                     },
-                    tone: Tone::Quiet,
-                },
-                window,
-                cx,
-            );
+                    window,
+                    cx,
+                )
+            });
             let discard_label = match entry.kind {
                 SealedKind::PatternRemoved => t!("ai.seal_keep_pattern"),
                 SealedKind::Session => t!("ai.seal_isolate"),
@@ -2842,7 +2845,7 @@ impl AiPage {
                                 .flex()
                                 .flex_none()
                                 .gap(m(PAD_SMALL))
-                                .child(confirm)
+                                .children(confirm)
                                 .child(discard),
                         ),
                 )
@@ -3402,6 +3405,9 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         }
     }
     .into_owned();
+    if entry.is_no_list() {
+        return format!("{said} {}", t!("ai.seal_no_list"));
+    }
     // Either answer puts the choice of the sealed session in force again.
     if entry.is_of_other_session() {
         return format!("{said} {}", t!("ai.seal_sets_other"));

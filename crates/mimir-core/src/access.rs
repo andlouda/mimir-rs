@@ -3912,7 +3912,7 @@ impl Gate {
         else {
             return false;
         };
-        if now.content != shown.content {
+        if now.content != shown.content || now.is_no_list() {
             return false;
         }
         // An entry that names a bar list is confirmed only while that list
@@ -6266,6 +6266,16 @@ impl Unconfirmed {
     /// for this list.
     pub fn content(&self) -> &serde_json::Value {
         &self.content
+    }
+
+    /// An entry of a bar list that is none Mimir could use: no name, no rule,
+    /// too many of them, or something else in it. It cannot be confirmed (its
+    /// seal would vouch for a list that can be neither used nor changed), only
+    /// taken away or put back.
+    pub fn is_no_list(&self) -> bool {
+        matches!(self.kind, SealedKind::BarList | SealedKind::BarListRemoved)
+            && !self.content.is_null()
+            && crate::bar_sets::BarValue::sound_in(&self.content).is_none()
     }
 
     /// Whether the store still holds the entry with the very content shown,

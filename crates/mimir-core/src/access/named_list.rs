@@ -37,8 +37,13 @@ fn named_in(content: &Value) -> Option<&str> {
 
 /// What the list of this id says, if it counts as the user's word.
 fn standing(store: &Store, reading: &Reading, id: &str) -> Option<Value> {
+    under_its_seal(store, reading, id).filter(|says| BarValue::sound_in(says).is_some())
+}
+
+/// What the entry of this id says, if it carries its seal: also one that is no
+/// list the window could have made.
+pub(super) fn under_its_seal(store: &Store, reading: &Reading, id: &str) -> Option<Value> {
     let read = reading.entry(store, BAR_KIND, id).ok()??;
-    read.counted_as::<BarValue>().filter(BarValue::is_sound)?;
     read.counted().cloned()
 }
 
