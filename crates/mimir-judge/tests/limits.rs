@@ -71,6 +71,17 @@ fn at_and_over(limit: Limit) -> (String, String) {
             let line = |words: usize| format!("{}ls", "x ".repeat(words - 1));
             (line(bound), line(bound + 1))
         }
+        Limit::ShownRows => {
+            let line = |rows: usize| format!("{}ls", "x\n".repeat(rows));
+            (line(bound), line(bound + 1))
+        }
+        Limit::ShownWork => {
+            // Read from each word on: 127 words of 127 letters come to
+            // 1040257 bytes together, 128 to 1056640.
+            assert_eq!(bound, 1_048_576);
+            let line = |words: usize| vec!["x".repeat(127); words].join(" ");
+            (line(127), line(128))
+        }
         Limit::Directories => {
             // Each `cd` names one more directory the command can run in.
             let changes = |count: usize| {
@@ -92,7 +103,10 @@ fn at_and_over(limit: Limit) -> (String, String) {
 fn beyond_every_bound_of_the_judge_the_command_is_asked_about() {
     for limit in Limit::ALL {
         let (at, over) = at_and_over(limit);
-        if limit == Limit::ShownStarts {
+        if matches!(
+            limit,
+            Limit::ShownStarts | Limit::ShownRows | Limit::ShownWork
+        ) {
             // The bound of a line on the screen, before Enter.
             let unread = Danger::Pattern(Pattern::ManyBraces);
             assert!(!judge_shown(&at, &[]).is_dangerous(), "{limit:?}");
@@ -115,6 +129,30 @@ fn beyond_every_bound_of_the_judge_the_command_is_asked_about() {
             assert!(!judgment.may_be_ruled(), "{limit:?}");
             assert!(!judgment.only_remote(), "{limit:?}");
         }
+    }
+}
+
+/// Finding M8 of the review of 25 December 2026: a line on the screen that a
+/// host made long. It is not read to its end, asked about for that, and a
+/// name that is refused stays refused in it.
+///
+/// Fails if `judge_shown` reads a line of any length, says nothing about what
+/// it left out, or does not look for the names written out in it.
+#[test]
+fn a_line_on_the_screen_that_is_too_long_is_asked_about_and_names_stay_refused() {
+    let unread = Danger::Pattern(Pattern::ManyBraces);
+    let rows = "x".repeat(79) + "\n";
+    let long = rows.repeat(1 << 13);
+    let judgment = judge_shown(&long, &[]);
+    assert_eq!(judgment.dangers, [unread.clone()]);
+    assert!(!judgment.refused && !judgment.may_be_ruled());
+    for line in [
+        format!("{long}cat ~/.ssh/id_ed25519"),
+        format!("cat ~/.ssh/id_ed25519\n{long}"),
+    ] {
+        let judgment = judge_shown(&line, &[]);
+        assert!(judgment.refused);
+        assert!(judgment.dangers.contains(&unread));
     }
 }
 

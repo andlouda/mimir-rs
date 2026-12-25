@@ -383,6 +383,7 @@ mod named_list;
 mod lowered;
 mod open_call;
 mod sets;
+mod standing_line;
 mod taken_over;
 
 use at_click::Click;
@@ -5282,7 +5283,7 @@ impl Gate {
                 let line = self.line_at_cursor(pane).await;
                 let mut dangers = judgment.dangers;
                 if let Some(line) = &line {
-                    let standing = command::judge_shown(line, &own);
+                    let standing = standing_line::judge(line, &own);
                     if standing.refused {
                         return Err(fixed(RefusalCode::Barred, SSH_FILES));
                     }
@@ -5297,7 +5298,7 @@ impl Gate {
                 let Some(standing) = &line else {
                     return Ok(Some(Judged::warning(Vec::new(), None)));
                 };
-                let judgment = command::judge_shown(standing, &own);
+                let judgment = standing_line::judge(standing, &own);
                 if judgment.refused {
                     return Err(fixed(RefusalCode::Barred, SSH_FILES));
                 }
@@ -7513,8 +7514,14 @@ const SHOWN_END: usize = 4 << 10;
 /// the fifth review); packed into one here, neither could be seen. A line
 /// longer than that is shown by its beginning and its end with a mark
 /// between that says how much is left out: what stands at the end runs too.
+/// One the terminal did not read whole says that first.
 fn shown_line(line: &str) -> String {
+    let (line, cut) = standing_line::uncut(line);
     let mut written = String::with_capacity(line.len());
+    if cut {
+        written.push_str(standing_line::NOT_READ);
+        written.push(' ');
+    }
     for character in line.trim().chars() {
         if is_hidden(character) {
             written.extend(character.escape_unicode());

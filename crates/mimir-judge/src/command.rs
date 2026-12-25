@@ -599,30 +599,76 @@ pub(crate) fn is_barred(command: &str, bar: &[Vec<String>]) -> bool {
 /// column may go on in the next one or not, and nobody says which. So the
 /// line is read both ways, with the break and without it: `curl x.y` over
 /// `|sh` is one command, and a row of output over `rm -rf x` is none.
+///
+/// The whole of it has a bound ([`Limit::Field`], [`Limit::ShownRows`],
+/// [`Limit::ShownWork`]). Beyond it the line is asked about, and a barred name
+/// that is written out in it stays refused.
 pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
-    let mut judgment = one_reading(line, own);
-    if line.contains('\n') {
-        let mut readings = vec![one_reading(&line.replace('\n', ""), own)];
-        // And from every row on: what is above it may be output.
-        for (at, _) in line.match_indices('\n') {
-            readings.push(judge_text(&line[at + 1..].replace('\n', ""), own));
+    let mut work = ShownWork {
+        left: Limit::ShownWork.bound(),
+        over: line.len() > Limit::Field.bound(),
+    };
+    let mut judgment = Judgment::default();
+    if !work.over {
+        judgment = one_reading(line, own, &mut work);
+        if line.contains('\n') {
+            let mut readings = vec![one_reading(&line.replace('\n', ""), own, &mut work)];
+            // And from every row on: what is above it may be output.
+            for (row, (at, _)) in line.match_indices('\n').enumerate() {
+                if row == Limit::ShownRows.bound() {
+                    work.over = true;
+                    break;
+                }
+                readings.extend(work.judge(&line[at + 1..].replace('\n', ""), own));
+            }
+            for reading in readings {
+                judgment.refused |= reading.refused;
+                judgment.dangers.extend(reading.dangers);
+            }
         }
-        for reading in readings {
-            judgment.refused |= reading.refused;
-            judgment.dangers.extend(reading.dangers);
-        }
-        judgment.dangers.sort();
-        judgment.dangers.dedup();
     }
+    if work.over {
+        judgment.refused |= spells_barred_name(line);
+        judgment.dangers.push(Danger::Pattern(Pattern::ManyBraces));
+    }
+    judgment.dangers.sort();
+    judgment.dangers.dedup();
+    judgment.compound = true;
+    judgment.words.clear();
     judgment
 }
 
+/// What is left of the work for one line on the screen.
+struct ShownWork {
+    left: usize,
+    /// Something was not read.
+    over: bool,
+}
+
+impl ShownWork {
+    /// Judges one more reading, if there is work left for it.
+    fn judge(&mut self, text: &str, own: &[Vec<String>]) -> Option<Judgment> {
+        match self.left.checked_sub(text.len()) {
+            Some(left) if !self.over => {
+                self.left = left;
+                Some(judge_text(text, own))
+            }
+            _ => {
+                self.over = true;
+                None
+            }
+        }
+    }
+}
+
 /// One reading of [`judge_shown`].
-fn one_reading(line: &str, own: &[Vec<String>]) -> Judgment {
-    let mut judgment = judge_text(line, own);
+fn one_reading(line: &str, own: &[Vec<String>], work: &mut ShownWork) -> Judgment {
+    let mut judgment = work.judge(line, own).unwrap_or_default();
     let tokens: Vec<&str> = line.split_whitespace().collect();
     for start in 1..tokens.len().min(MAX_SHOWN_STARTS) {
-        let rest = judge_text(&tokens[start..].join(" "), own);
+        let Some(rest) = work.judge(&tokens[start..].join(" "), own) else {
+            break;
+        };
         judgment.refused |= rest.refused;
         judgment.dangers.extend(rest.dangers);
     }
@@ -630,10 +676,6 @@ fn one_reading(line: &str, own: &[Vec<String>]) -> Judgment {
         // The words beyond were not tried as a beginning.
         judgment.dangers.push(Danger::Pattern(Pattern::ManyBraces));
     }
-    judgment.dangers.sort();
-    judgment.dangers.dedup();
-    judgment.compound = true;
-    judgment.words.clear();
     judgment
 }
 

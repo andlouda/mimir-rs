@@ -391,9 +391,42 @@ struct Closed {
     on_return: bool,
 }
 
-/// How many rows without the mark, and how many lines before a continuation
-/// prompt, [`Terminal::line_at_cursor`] goes back at most.
+/// How many rows without the mark in one line, and how many lines before a
+/// continuation prompt, [`Terminal::line_at_cursor`] goes back at most.
 const MOST_LINES: usize = 50;
+/// The most rows of the screen, marked or not, and the most bytes of text the
+/// whole of [`Terminal::line_at_cursor`] is made of. The bytes are what the
+/// judge of the core reads of such a line (`mimir_judge::limits`).
+const MOST_ROWS: usize = 200;
+const MOST_BYTES: usize = 16 << 10;
+/// What [`Terminal::line_at_cursor`] begins with where the line goes on
+/// beyond what it reads. No cell of a grid holds it.
+pub const CUT_SHORT: char = '\u{0}';
+
+/// What is left of the bound of one [`Terminal::line_at_cursor`].
+struct LineRoom {
+    rows: usize,
+    bytes: usize,
+    /// Something was left out.
+    cut: bool,
+}
+
+impl LineRoom {
+    /// Whether this row still fits; notes it if not.
+    fn takes(&mut self, terminal: &Terminal, row: i32) -> bool {
+        let size = terminal.row_text(row).len() + 1;
+        match (self.rows.checked_sub(1), self.bytes.checked_sub(size)) {
+            (Some(rows), Some(bytes)) => {
+                (self.rows, self.bytes) = (rows, bytes);
+                true
+            }
+            _ => {
+                self.cut = true;
+                false
+            }
+        }
+    }
+}
 
 impl Terminal {
     /// Creates an empty terminal with room for `scrollback` rows of history.
@@ -1225,30 +1258,67 @@ impl Terminal {
     ///
     /// - a row that is filled to the last column counts as continued without
     ///   the mark too (a shell in tmux whose pane was made narrower leaves
-    ///   none), on a line of its own: whether it goes on is not known. What the user is asked about must not begin in the middle;
+    ///   none), on a line of its own: whether it goes on is not known. What
+    ///   the user is asked about must not begin in the middle;
     /// - behind a continuation prompt ([`Terminal::continues`]) the lines
-    ///   before it come along, also where nothing was typed behind it yet, each on a line of its own, back to the one that began
-    ///   the command: Enter runs all of them.
+    ///   before it come along, also where nothing was typed behind it yet,
+    ///   each on a line of its own, back to the one that began the command:
+    ///   Enter runs all of them.
     ///
     /// What is shown too much is a full row of output right above a prompt.
+    ///
+    /// All of it together has one bound ([`MOST_ROWS`], [`MOST_BYTES`]; finding
+    /// M8 of the review of 25 December 2026: a host could have some thousand
+    /// rows put into one question). A line that goes on beyond it, or beyond
+    /// [`MOST_LINES`] or the oldest row that is kept, begins with
+    /// [`CUT_SHORT`]: whoever judges it has to know that not all was read.
     pub fn line_at_cursor(&self) -> String {
         let cursor = self.cursor().line;
         let bottom = self.screen_lines() as i32 - 1;
-        let mut first = self.first_row_of(cursor);
+        let top = -(self.history_size() as i32);
+        let mut room = LineRoom {
+            rows: MOST_ROWS,
+            bytes: MOST_BYTES,
+            cut: false,
+        };
+        // The row of the cursor is there whatever it holds.
+        let _ = room.takes(self, cursor);
+        room.cut = false;
         let mut last = cursor;
-        while last < bottom && self.row_wraps(last) {
+        while last < bottom && self.row_wraps(last) && room.takes(self, last + 1) {
             last += 1;
         }
-        let mut line = self.joined(first, last);
-        let top = -(self.history_size() as i32);
-        let mut lines = 0;
-        while self.continues(first) && first > top && lines < MOST_LINES {
+        // Each line with its first and its last row, the lowest first.
+        let mut first = self.first_row_of(cursor, &mut room);
+        let mut lines = vec![(first, last)];
+        while !room.cut && self.continues(first) {
+            // Nothing is above the top; rows that are gone may have been.
+            if first <= top {
+                room.cut = self.history_size() > 0;
+                break;
+            }
+            if lines.len() > MOST_LINES {
+                room.cut = true;
+                break;
+            }
             let above = first - 1;
-            first = self.first_row_of(above);
-            line = format!("{}\n{line}", self.joined(first, above));
-            lines += 1;
+            if !room.takes(self, above) {
+                break;
+            }
+            first = self.first_row_of(above, &mut room);
+            lines.push((first, above));
         }
-        line
+        let mut text = String::new();
+        if room.cut {
+            text.push(CUT_SHORT);
+        }
+        for (number, (first, last)) in lines.iter().rev().enumerate() {
+            if number > 0 {
+                text.push('\n');
+            }
+            text.push_str(&self.joined(*first, *last));
+        }
+        text
     }
 
     /// Whether a line that begins in this row begins with what a shell of the
@@ -1262,17 +1332,24 @@ impl Terminal {
         cells[Column(0)].c == '>' && cells[Column(1)].c == ' '
     }
 
-    /// The first row of the line this row belongs to.
-    fn first_row_of(&self, row: i32) -> i32 {
+    /// The first row of the line this row belongs to, as far as there is room.
+    fn first_row_of(&self, row: i32, room: &mut LineRoom) -> i32 {
         let top = -(self.history_size() as i32);
         let mut first = row;
         let mut unmarked = 0;
         while first > top {
             if !self.row_wraps(first - 1) {
-                if unmarked == MOST_LINES || !self.row_goes_on(first - 1) {
+                if !self.row_goes_on(first - 1) {
+                    break;
+                }
+                if unmarked == MOST_LINES {
+                    room.cut = true;
                     break;
                 }
                 unmarked += 1;
+            }
+            if !room.takes(self, first - 1) {
+                break;
             }
             first -= 1;
         }
