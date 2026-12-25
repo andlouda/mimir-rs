@@ -886,17 +886,21 @@ const MODULES_OF_THE_GATE: [&str; 13] = [
     "tmux",
 ];
 
-/// The two files of the gate that keep the user's bar lists and the mode of
-/// this machine: rights, sealed like the others, which the window changes.
-const FILES_OF_THE_BARS: [&str; 2] = [
+/// The files of the gate that keep the user's bar lists and the mode of this
+/// machine: rights, sealed like the others, which the window changes. The
+/// third one says whether the list an entry names stands, for both ways of
+/// giving that mode; it reads and changes nothing itself.
+const FILES_OF_THE_BARS: [&str; 3] = [
     "mimir-core/src/access/bars.rs",
     "mimir-core/src/access/local_mode.rs",
+    "mimir-core/src/access/named_list.rs",
 ];
 
 /// Those two, and the two that seal, confirm and lower entries of every kind.
-const MAY_NAME_THE_BARS: [&str; 4] = [
+const MAY_NAME_THE_BARS: [&str; 5] = [
     FILES_OF_THE_BARS[0],
     FILES_OF_THE_BARS[1],
+    FILES_OF_THE_BARS[2],
     "mimir-core/src/access.rs",
     "mimir-core/src/access/lowered.rs",
 ];
