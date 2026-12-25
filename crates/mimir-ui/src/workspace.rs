@@ -4007,6 +4007,7 @@ impl Workspace {
             let page = cx.new(|cx| VaultPage::new(view, memory, cx));
             let events = cx.subscribe_in(&page, window, Self::handle_vault_event);
             self.vault = Some((page, events));
+            self.keep_asking_vault_locking(window, cx);
             self.tell_open_page(cx);
         }
         self.drag = None;
@@ -4379,40 +4380,58 @@ impl Workspace {
     /// shown and after every answer about the vault.
     ///
     /// The page asks for no secret before it knows whether the vault may be
-    /// opened in this run. So an answer that does not say it (the core has too
-    /// much to do) is asked for again, for as long as the page is there and
-    /// does not know.
+    /// opened in this run: see [`Workspace::keep_asking_vault_locking`].
     fn ask_vault_locking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.vault.is_none() {
             return;
         }
-        /// How long until it is asked again.
-        const AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
-        let mut response = self.client.send(Request::VaultLocking {});
-        cx.spawn_in(window, async move |this, cx| loop {
+        let response = self.client.send(Request::VaultLocking {});
+        cx.spawn_in(window, async move |this, cx| {
             let said = response.await;
-            let unknown = this.update(cx, |this, cx| {
-                let Some((page, _)) = &this.vault else {
-                    return false;
-                };
-                if let Response::VaultLocking { locking } = said {
+            let _ = this.update(cx, |this, cx| {
+                if let (Some((page, _)), Response::VaultLocking { locking }) = (&this.vault, said) {
                     page.update(cx, |page, cx| page.set_locking(locking, cx));
                 }
-                page.read(cx).memory_unknown()
+            });
+        })
+        .detach();
+    }
+
+    /// Asks every second for as long as this page is there and does not know
+    /// how the vault stands or whether it may be opened. The clock runs from the moment the page
+    /// is made and waits for nobody: not for an answer that never comes, and
+    /// not for the profiles, whose answer brings the first question along
+    /// (findings M6.1 and M6.2 of the review of the fixes of 25 December 2026:
+    /// either left the page shut for good).
+    fn keep_asking_vault_locking(&self, window: &mut Window, cx: &mut Context<Self>) {
+        /// How long until it is asked again.
+        const AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
+        let Some(asked_for) = self.vault.as_ref().map(|(page, _)| page.entity_id()) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(AGAIN).await;
+            let unknown = this.update_in(cx, |this, window, cx| {
+                let memory_unknown = match &this.vault {
+                    Some((page, _)) if page.entity_id() == asked_for => {
+                        page.read(cx).memory_unknown()
+                    }
+                    _ => return false,
+                };
+                if this.vault_state.is_none() {
+                    // How the vault stands is asked with the profiles known
+                    // so far, and how it locks itself with it.
+                    this.show_profiles(this.profiles.clone(), window, cx);
+                    return true;
+                }
+                if memory_unknown {
+                    this.ask_vault_locking(window, cx);
+                }
+                memory_unknown
             });
             if !matches!(unknown, Ok(true)) {
                 return;
             }
-            cx.background_executor().timer(AGAIN).await;
-            let again = this.update(cx, |this, _| {
-                this.vault
-                    .is_some()
-                    .then(|| this.client.send(Request::VaultLocking {}))
-            });
-            let Ok(Some(again)) = again else {
-                return;
-            };
-            response = again;
         })
         .detach();
     }
