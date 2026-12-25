@@ -50,7 +50,7 @@ fn values(directory: &Path) -> Vec<serde_json::Value> {
 /// was isolated is gone (the connection dropped, it was detached, Mimir
 /// was started anew), and whoever opens the data next has to know its
 /// session. Fails if `note` keeps the mark in memory alone, or if a
-/// lifting takes it away (`Entries::ran_isolated` asking for entries that
+/// lifting takes it away (`Known::ran_isolated` asking for entries that
 /// stand only).
 #[test]
 fn a_session_a_pane_ran_isolated_in_stays_marked_also_after_the_lifting() {

@@ -343,7 +343,7 @@ async fn began(seen: &Arc<Mutex<Vec<Event>>>, pane: PaneId) -> (bool, bool) {
 /// that got the name began closed and isolated "cannot be judged" although
 /// its session was brand new. Fails if the pane's own word that tmux ended
 /// its session is not taken (`Tmux::kill_witness` never set, or
-/// `Ended::is_over` not taking tmux's "no" behind `Witness::Heard`).
+/// `Ended::left` not taking tmux's "no" for "nothing is left").
 #[tokio::test]
 async fn the_last_session_of_the_server_takes_its_marks_along_when_its_pane_is_closed() {
     let Some(server) = Server::start() else {

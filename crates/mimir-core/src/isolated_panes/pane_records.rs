@@ -21,12 +21,14 @@
 //!   ([`Entries::half_read`]); one that names none could concern any
 //!   session ([`Entries::unjudged`]). Neither is passed over, and neither
 //!   closes more than it could concern without the user being told.
-//! - **Plain files, and one seal over the list of the marks.** The seals
-//!   of the store hold 300 entries in all (`crate::seal::MAX_SEALS`);
-//!   these entries are more. An entry that somebody puts there only
-//!   closes more. One that somebody removes is missed by the seal over
-//!   the list of the marked sessions (`super::vouch`), with a vault;
-//!   without one it takes its mark with it, the stated limit.
+//! - **Plain files.** No seal is over them on this branch (the seals of
+//!   the store hold 300 entries in all, `crate::seal::MAX_SEALS`; these
+//!   entries are more; a seal over the list of the marks is a branch of
+//!   its own). An entry that somebody puts there closes more, with the one
+//!   exception the specification names (a planted lifting, across a
+//!   restart). One that somebody removes or rewrites between two runs
+//!   takes its mark with it: the stated limit. During a run the disk can
+//!   take nothing (`super::known`).
 
 use std::collections::BTreeMap;
 
