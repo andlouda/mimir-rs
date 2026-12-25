@@ -3671,6 +3671,10 @@ impl State {
                 self.from_isolated_pane(pid, reply);
                 return;
             }
+            Request::IsolatedPanes {} => {
+                self.tell_isolated_panes(stamp, reply);
+                return;
+            }
             Request::KeepIsolation { pane, isolated } => {
                 let Some(session) = self.remote_sessions.get(&pane).cloned() else {
                     let _ = reply.send(Response::Done);
@@ -7845,6 +7849,7 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
 }
 
 mod closed;
+mod told;
 
 #[cfg(test)]
 mod failed_tests;

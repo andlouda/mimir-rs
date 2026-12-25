@@ -22,6 +22,9 @@ pub enum Reach {
     Sessions,
     /// The record of the agents of more than one pane: a host, or all.
     RecordOfMany,
+    /// What the core tells the window alone: which panes ran isolated.
+    /// Nobody who comes in from outside the window gets it.
+    WindowOnly,
     /// None of these.
     Other,
 }
@@ -64,6 +67,7 @@ impl Request {
             | Request::DeleteRecord {
                 scope: RecordScope::Host { .. } | RecordScope::All {},
             } => Reach::RecordOfMany,
+            Request::IsolatedPanes {} => Reach::WindowOnly,
             Request::RecordStatus {}
             | Request::SealPlainRecord {}
             | Request::RemovePlainRecord {}

@@ -28,6 +28,8 @@ use mimir_proto::{ControlRequest, PaneId, RecordScope, Request, UiRequest};
 /// Why a request is refused; the same words for whoever asks.
 pub const RECORD_OF_ONE_PANE: &str =
     "through the test interface the record is read for one pane, as a client reads it";
+pub const FOR_THE_WINDOW_ALONE: &str =
+    "which panes ran isolated is told to the window alone, not through the test interface";
 pub const AFTER_AN_ISOLATION: &str =
     "a pane was isolated in this run: the test interface does not do this any more";
 
@@ -67,6 +69,7 @@ fn for_the_core(request: Request, is_isolated: impl Fn(PaneId) -> bool, ever: bo
         Reach::RecordOfMany if deletes && !ever => pass(request),
         Reach::RecordOfMany if deletes => Decision::Refused(AFTER_AN_ISOLATION),
         Reach::RecordOfMany => Decision::Refused(RECORD_OF_ONE_PANE),
+        Reach::WindowOnly => Decision::Refused(FOR_THE_WINDOW_ALONE),
         Reach::Sessions if ever => Decision::Refused(AFTER_AN_ISOLATION),
         Reach::Sessions | Reach::Other => pass(request),
     }
@@ -251,6 +254,11 @@ mod tests {
         // In a run without an isolation they are what they always were.
         for decision in around(false) {
             assert!(passes(&decision), "{decision:?}");
+        }
+        // Which panes ran isolated is never told through this socket.
+        for ever in [false, true] {
+            let told = core(Request::IsolatedPanes {}, ever);
+            assert_eq!(told, Decision::Refused(FOR_THE_WINDOW_ALONE));
         }
         // A pane without a session, and what names nothing, stays.
         assert!(passes(&core(open_in(None), true)));
