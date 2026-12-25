@@ -12,6 +12,7 @@ use mimir_core::instance::{self, Instance};
 use mimir_core::{claude_hooks, remote_hooks, CoreOptions, TmuxServer, TmuxSocket};
 use mimir_proto::ssh::HostAgents;
 use mimir_proto::{HookSenderKind, RecordLevel};
+use mimir_testkit::sources::{production_sources, program_crates, AtLeast, Source};
 use remote_hooks::HookSender;
 use serde_json::{json, Value};
 
@@ -27,74 +28,72 @@ fn environment(name: &str) -> Option<String> {
     }
 }
 
-/// The source files of the crates, without the ones of tests.
-fn sources() -> Vec<PathBuf> {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let mut found = Vec::new();
-    let mut waiting: Vec<PathBuf> = std::fs::read_dir(crates)
-        .unwrap()
-        .flatten()
-        .map(|entry| entry.path().join("src"))
-        .filter(|path| path.is_dir())
-        .collect();
-    while let Some(next) = waiting.pop() {
-        for entry in std::fs::read_dir(next).unwrap().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                waiting.push(path);
-            } else if path.extension().is_some_and(|ending| ending == "rs") {
-                found.push(path);
-            }
-        }
-    }
-    found.sort();
-    found
+/// The production code of every crate of the programs, through the one
+/// reader of the tests: every file at any depth, without what only a test
+/// build has (finding TQ-5).
+fn sources() -> Vec<Source> {
+    let crates = program_crates();
+    let crates: Vec<&str> = crates.iter().map(String::as_str).collect();
+    production_sources(
+        &crates,
+        AtLeast {
+            files: 190,
+            bytes: 2_300_000,
+        },
+    )
 }
 
-/// The one place that names what belongs to an instance is
-/// `instance.rs`. A name spelled anywhere else would lead a Mimir under
+/// The one place that names what belongs to an instance is the module
+/// `instance`. A name spelled anywhere else would lead a Mimir under
 /// development into the files or sessions of the user's own.
 ///
-/// What this sees: the text of the code before the tests of a file, without
-/// comments. What it cannot see: a name put together from pieces.
+/// What this sees: the production code of every file, without comments.
+/// What it cannot see: a name put together from pieces.
+///
+/// Finding TQ-5: a file was read up to its first `#[cfg(test)]\nmod `, so
+/// nothing of `installer/mod.rs` was read, which declares its tests at the
+/// top. To see it fail: write `let _ = home.join(".local/share/mimir-rs");`
+/// into `installer/mod.rs`.
 #[test]
 fn no_other_source_file_spells_a_name_that_belongs_to_an_instance() {
     // The scripts that run on a host: they know every instance's
     // directories. (The
     // checkers are files of their own, `remote_hooks/check.py` and
-    // `check.pl`, which this does not read.)
+    // `check.pl`, which this does not read.) And the judge, which that
+    // program and the core both carry. Each is one constant, told by its
+    // crate and its name; a second one of that name is not let through.
     let allowed = [
-        ("remote_hooks.rs", "const HOOK_SCRIPT: "),
-        ("remote_hooks.rs", "const RECORD_SHELL: "),
-        // The judge, which that program and the core both carry.
-        ("mimir-judge/src/names.rs", "pub const DIRECTORY: "),
+        ("mimir-core/", "const HOOK_SCRIPT: "),
+        ("mimir-core/", "const RECORD_SHELL: "),
+        ("mimir-judge/", "pub const DIRECTORY: "),
     ];
+    let mut let_through = [0; 3];
     let mut strays = Vec::new();
-    let files = sources();
-    assert!(files.len() > 80, "{}", files.len());
-    for file in files {
-        // A file of tests beside its module is no part of the program.
-        let name = file.file_name().and_then(|name| name.to_str());
-        let of_tests = name.is_some_and(|name| name.ends_with("_tests.rs"));
-        if file.ends_with("mimir-core/src/instance.rs") || of_tests {
+    for source in sources() {
+        if source.is("mimir-core/src/instance.rs")
+            || source.name.starts_with("mimir-core/src/instance/")
+        {
             continue;
         }
-        let text = std::fs::read_to_string(&file).unwrap();
-        let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
-        for line in code.lines().map(str::trim) {
+        for (number, line) in source.lines() {
             let spells = line.contains("mimir-rs")
                 || line.contains("tmux -L mimir")
                 || line.contains("TmuxSocket::Name(\"")
                 || line.contains("cache/mimir");
+            if !spells {
+                continue;
+            }
             let known = allowed
                 .iter()
-                .any(|(name, start)| file.ends_with(name) && line.starts_with(start));
-            if spells && !line.starts_with("//") && !known {
-                strays.push(format!("{}: {line}", file.display()));
+                .position(|(of, start)| source.name.starts_with(of) && line.starts_with(start));
+            match known {
+                Some(which) => let_through[which] += 1,
+                None => strays.push(format!("{}:{number}: {line}", source.name)),
             }
         }
     }
     assert!(strays.is_empty(), "{strays:#?}");
+    assert_eq!(let_through, [1, 1, 1], "{allowed:?}");
     for text in ["de.yml", "en.yml"] {
         let file = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../mimir-ui/locales")
@@ -104,51 +103,64 @@ fn no_other_source_file_spells_a_name_that_belongs_to_an_instance() {
     }
 }
 
-/// Two rules of this crate leave files out whose name ends in `_tests.rs`
-/// (the one above, and the one about renaming in `whole_file.rs`). That is
-/// right only while no such file is part of the program: each has to be
-/// brought in behind `#[cfg(test)]`.
+/// The rules that read the sources leave out what only a test build has,
+/// by the structure of the code (`mimir_testkit::sources`). A file whose
+/// name says "tests" must be among what is left out: each has to be
+/// brought in behind `#[cfg(test)]`, or it is part of the program under a
+/// name that says it is not.
+///
+/// To see it fail: take the `#[cfg(test)]` from `mod installer_tests;` in
+/// `installer/mod.rs`.
 #[test]
 fn a_file_that_is_called_tests_is_in_no_program() {
-    let files = sources();
-    let texts: Vec<String> = files
-        .iter()
-        .map(|file| std::fs::read_to_string(file).unwrap())
-        .collect();
-    let mut seen = 0;
-    let of_tests = |file: &Path| {
-        file.components().any(|part| part.as_os_str() == "tests")
-            || file.ends_with("tests.rs")
-            || file.to_string_lossy().ends_with("_tests.rs")
+    let of_tests = |name: &str| {
+        name.split('/').any(|part| part == "tests")
+            || name.ends_with("/tests.rs")
+            || name.ends_with("_tests.rs")
     };
-    for file in &files {
-        let name = file.file_name().unwrap().to_str().unwrap();
-        let Some(module) = name
-            .strip_suffix(".rs")
-            .filter(|name| name.ends_with("_tests"))
-        else {
-            continue;
-        };
-        seen += 1;
-        let named = [format!("mod {module};"), format!("#[path = \"{name}\"]")];
-        let mut brought_in = 0;
-        for (names_it, text) in files.iter().zip(&texts) {
-            let lines: Vec<&str> = text.lines().map(str::trim).collect();
-            // A module of tests written out in the file, to its end.
-            let inside = text.find("\n#[cfg(test)]\nmod tests {");
-            let inside = inside.map(|at| text[..at].lines().count());
-            for (at, line) in lines.iter().enumerate() {
-                if named.iter().any(|named| line.ends_with(named.as_str())) {
-                    brought_in += 1;
-                    let above = &lines[at.saturating_sub(2)..at];
-                    let held = of_tests(names_it)
-                        || above.contains(&"#[cfg(test)]")
-                        || inside.is_some_and(|from| at > from);
-                    assert!(held, "{name}: {line} in {}", names_it.display());
-                }
+    for source in sources() {
+        assert!(
+            !of_tests(&source.name),
+            "{} is part of the program",
+            source.name
+        );
+        // Every declaration, not only the first (finding TH-10 of the
+        // review): a file that is brought in once behind `#[cfg(test)]`
+        // and once without is left out by the reader, and is part of the
+        // program all the same. What is left of a source here is its
+        // production code, so a declaration that still stands is one
+        // without the attribute.
+        for (number, line) in source.lines() {
+            let declared = line
+                .strip_suffix(';')
+                .and_then(|line| line.rsplit_once("mod "))
+                .filter(|(before, _)| before.is_empty() || before.ends_with(' '))
+                .map(|(_, name)| name.trim());
+            if let Some(name) = declared {
+                assert!(
+                    name != "tests" && !name.ends_with("_tests"),
+                    "{}:{number} brings {name} into the program",
+                    source.name
+                );
             }
         }
-        assert!(brought_in > 0, "nobody names {name}");
+    }
+    // And there are such files: the rule above is about something.
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut seen = 0;
+    let mut waiting: Vec<PathBuf> = program_crates()
+        .iter()
+        .map(|name| crates.join(name).join("src"))
+        .collect();
+    while let Some(next) = waiting.pop() {
+        for entry in std::fs::read_dir(next).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                waiting.push(path);
+            } else if of_tests(&path.to_string_lossy()) {
+                seen += 1;
+            }
+        }
     }
     assert!(seen > 3, "{seen}");
 }
@@ -327,13 +339,18 @@ fn arrives(home: &Path, directory: &str, command: &str) -> Option<String> {
 #[test]
 fn a_hook_on_a_host_tells_only_the_instance_that_set_it_up() {
     as_dev();
-    if !Path::new("/usr/bin/perl").exists() {
-        eprintln!("perl is not installed");
+    // The perl of the one list of the tests, by the rule the check uses;
+    // where it is missing the skip is said where the check counts it.
+    let Some(found) = mimir_testkit::programs::need("perl") else {
         return;
-    }
+    };
+    let perl = HookSender {
+        kind: HookSenderKind::Perl,
+        path: found.to_string_lossy().into_owned(),
+    };
     let home = tempfile::tempdir().unwrap();
-    let reporting = remote_hooks::hook_command(&perl(), "PostToolUse", None).unwrap();
-    let recording = remote_hooks::record_command(&perl(), RecordLevel::Actions).unwrap();
+    let reporting = remote_hooks::hook_command(&perl, "PostToolUse", None).unwrap();
+    let recording = remote_hooks::record_command(&perl, RecordLevel::Actions).unwrap();
     for (command, own, others) in [
         (&reporting, " mimir-hook-dev ", " mimir-hook "),
         (&recording, " mimir-record-dev ", " mimir-record "),

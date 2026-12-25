@@ -1002,48 +1002,52 @@ mod tests {
     ///
     /// Before `Store::list` was closed the window read its sessions with
     /// it, and any new code could have read a profile the same way.
+    ///
+    /// Every crate of the programs is read at any depth, without what only
+    /// a test build has; who may name what is told by the module (its file
+    /// and the directory of its name), so a module that is split stays
+    /// what it was (finding TQ-5: the list of sessions was let through as
+    /// any file called `session_list.rs`). To see it fail: write
+    /// `use mimir_core::store::testing::RawStore;` into a file of
+    /// `mimir-ui/src`, or `of_this_device(store)` into `mimir-ui/src/sidebar.rs`.
     #[test]
     fn no_production_code_reads_entries_around_their_readers() {
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let mut stack: Vec<PathBuf> = std::fs::read_dir(&crates)
-            .unwrap()
-            .map(|entry| entry.unwrap().path().join("src"))
-            .filter(|source| source.is_dir())
-            .collect();
-        let core = crates.join("mimir-core");
+        use mimir_testkit::sources::{production_sources, program_crates, AtLeast};
+        let crates = program_crates();
+        let crates: Vec<&str> = crates.iter().map(String::as_str).collect();
+        let sources = production_sources(
+            &crates,
+            AtLeast {
+                files: 190,
+                bytes: 2_300_000,
+            },
+        );
+        let in_module = |name: &str, module: &str| {
+            name == format!("{module}.rs") || name.starts_with(&format!("{module}/"))
+        };
         let mut seen = 0;
-        while let Some(directory) = stack.pop() {
-            for entry in std::fs::read_dir(&directory).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
+        for source in &sources {
+            if in_module(&source.name, "mimir-core/src/store") {
+                continue;
+            }
+            seen += 1;
+            let mut barred = vec!["RawStore", "store::testing", "raw_list", "raw_get"];
+            if !source.name.starts_with("mimir-core/") {
+                barred.extend(["shown_only", "shown_as"]);
+                if !in_module(&source.name, "mimir-ui/src/session_list") {
+                    barred.push("of_this_device");
                 }
-                let is_this = path.ends_with("mimir-core/src/store.rs");
-                if is_this || path.extension().is_none_or(|ending| ending != "rs") {
-                    continue;
-                }
-                seen += 1;
-                let text = std::fs::read_to_string(&path).unwrap();
-                let mut barred = vec!["RawStore", "store::testing", "raw_list", "raw_get"];
-                if !path.starts_with(&core) {
-                    barred.extend(["shown_only", "shown_as"]);
-                    if !path.ends_with("session_list.rs") {
-                        barred.push("of_this_device");
-                    }
-                }
-                for (number, line) in text.lines().enumerate() {
-                    for name in &barred {
-                        assert!(
-                            !line.contains(name),
-                            "{}:{} names {name}",
-                            path.display(),
-                            number + 1
-                        );
-                    }
+            }
+            for (number, line) in source.lines() {
+                for name in &barred {
+                    assert!(
+                        !line.contains(name),
+                        "{}:{number} names {name}",
+                        source.name
+                    );
                 }
             }
         }
-        assert!(seen > 50, "the sources were read: {seen}");
+        assert!(seen > 150, "the sources were read: {seen}");
     }
 }

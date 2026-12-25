@@ -8,6 +8,11 @@ use mimir_proto::{
 };
 use serde_json::{json, Value};
 
+// One realistic call of every tool, shared with the sweeps of the core and
+// the window.
+#[path = "../../mimir-core/tests/support/tool_sweep.rs"]
+mod tool_sweep;
+
 fn request(value: Value) -> Request {
     serde_json::from_value(value).expect("a valid request")
 }
@@ -1411,6 +1416,27 @@ fn the_requests_about_the_vault_and_their_answers() {
     assert_eq!(sent.pane(), None);
 }
 
+/// The fields in which a request to the core carries a secret or a proof
+/// for the vault.
+const SECRET_FIELDS: [&str; 6] = ["master", "secret", "proof", "pin", "old", "new"];
+
+/// What the wire can say about it, and it is not the proof: no name of a
+/// tool is about the vault, and what the window asks the core about the
+/// vault does not parse as a tool. A tool called `read_credential` would
+/// pass this (finding TQ-3). The proof by behaviour is in two places:
+/// `mimir-core/tests/seals.rs::no_control_tool_seals_or_confirms` and its
+/// siblings (every tool through the real gate: nothing that gives a right
+/// changes, and the window is handed that one call and nothing else), and
+/// `mimir-ui/tests/workspace_tool_sweep.rs` (every tool carried out by the
+/// real window: no request for the vault, a key or a hook reaches the
+/// core). This crate cannot run either: it has neither gate nor window.
+///
+/// The last part holds on the wire for every tool there is: no realistic
+/// call of any tool (`tool_sweep::realistic`, which panics for a tool
+/// without one) has a field that carries a secret or a proof.
+///
+/// Fails if a tool takes a secret: for example with
+/// `UnlockVault { master: String }` added to `Tool` in `src/control.rs`.
 #[test]
 fn an_ai_client_has_no_tool_that_touches_the_vault() {
     use mimir_proto::control::Tool;
@@ -1443,6 +1469,16 @@ fn an_ai_client_has_no_tool_that_touches_the_vault() {
             serde_json::from_value::<Tool>(call.clone()).is_err(),
             "{call}"
         );
+    }
+    for call in tool_sweep::realistic(&tool_sweep::Names::usual()) {
+        let wire = as_json(&call);
+        for field in SECRET_FIELDS {
+            assert!(
+                wire.get(field).is_none(),
+                "{} takes `{field}`: a tool carries no secret",
+                call.name()
+            );
+        }
     }
 }
 
@@ -1827,6 +1863,20 @@ fn printing_a_request_that_manages_the_vault_shows_no_password_no_pin_and_no_pro
     assert!(says("SecretText(..)"));
 }
 
+/// By the names and the wire, like the test above, and with the same
+/// limit: a tool called `rekey` would pass. What a tool does is swept by
+/// behaviour in `mimir-core/tests/seals.rs::no_control_tool_seals_or_confirms`
+/// (through the real gate) and in `mimir-ui/tests/workspace_tool_sweep.rs`
+/// (carried out by the real window: none of the requests listed here, and
+/// no other that manages the vault or a key, reaches the core).
+///
+/// What holds here for every tool there is: the wire form of no realistic
+/// call (`tool_sweep::realistic`) is taken as one of these requests.
+///
+/// Fails if a tool and a request that manages the vault share their wire
+/// form: for example with `DeleteVault { proof: VaultProof, name: String }`
+/// added to `Tool` in `src/control.rs` (it needs a call in
+/// `tool_sweep.rs`, and that call then parses as `Request::DeleteVault`).
 #[test]
 fn an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key() {
     use mimir_proto::control::{ClientMessage, Tool};
@@ -1870,6 +1920,18 @@ fn an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key() {
             serde_json::from_value::<ClientMessage>(call).is_err(),
             "{name} is taken in a call"
         );
+    }
+    for call in tool_sweep::realistic(&tool_sweep::Names::usual()) {
+        let wire = as_json(&call);
+        if let Ok(taken) = serde_json::from_value::<Request>(wire) {
+            assert!(
+                requests.iter().all(|(request, _)| {
+                    std::mem::discriminant(request) != std::mem::discriminant(&taken)
+                }),
+                "the call of {} is taken as a request that manages the vault",
+                call.name()
+            );
+        }
     }
 }
 

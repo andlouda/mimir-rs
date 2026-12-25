@@ -5,14 +5,13 @@
 //!
 //! The types are read from the sources of this crate: a type holds a
 //! secret if its definition names `SecretText` or a type that holds one.
+//! Every file of the crate is read, at any depth, and every type of any
+//! visibility, with the aliases (finding TQ-5: three of the eight files
+//! were, by name, and only `pub` types). To see the test fail: add
+//! `pub struct Carried { pub text: SecretText }` to `src/copies.rs` and a
+//! field `carried: crate::copies::Carried` to a variant of `Response`.
 
 use std::collections::BTreeSet;
-
-const SOURCES: [&str; 3] = [
-    include_str!("../src/lib.rs"),
-    include_str!("../src/control.rs"),
-    include_str!("../src/ssh.rs"),
-];
 
 /// The messages that go from the core or the window to a client: the
 /// window, a test, or an AI client of the control interface.
@@ -24,54 +23,61 @@ const OUTGOING: [&str; 5] = [
     "ServerMessage",
 ];
 
-/// Every `pub struct` and `pub enum` of the sources with its body: from
-/// its name to the end of its braces (or of its line, for one without).
+/// Every struct, enum, union and type alias of the crate with its body:
+/// from its name to the end of its braces (or to its `;`, for one
+/// without). Comments are no part of a type: the reader has taken them
+/// out, with everything only a test build has.
 fn definitions() -> Vec<(String, String)> {
+    let sources = mimir_testkit::sources::production_sources(
+        &["mimir-proto"],
+        mimir_testkit::sources::AtLeast {
+            files: 6,
+            bytes: 70_000,
+        },
+    );
+    let part = |character: char| character.is_alphanumeric() || character == '_';
     let mut found = Vec::new();
-    for source in SOURCES {
-        let mut rest = source;
-        while let Some(at) = ["pub struct ", "pub enum "]
-            .iter()
-            .filter_map(|start| rest.find(start).map(|at| (at, start.len())))
-            .min()
-        {
-            let after = &rest[at.0 + at.1..];
-            let name: String = after
-                .chars()
-                .take_while(|character| character.is_alphanumeric() || *character == '_')
-                .collect();
-            let body_end = match (after.find('{'), after.find(';')) {
-                (Some(open), semicolon) if semicolon.is_none_or(|end| open < end) => {
-                    let mut depth = 0;
-                    let mut end = after.len();
-                    for (index, character) in after[open..].char_indices() {
-                        match character {
-                            '{' => depth += 1,
-                            '}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    end = open + index + 1;
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    end
+    for source in &sources {
+        let code = source.code.as_str();
+        for keyword in ["struct ", "enum ", "union ", "type "] {
+            for (at, _) in code.match_indices(keyword) {
+                let after = &code[at + keyword.len()..];
+                let name: String = after
+                    .chars()
+                    .take_while(|character| part(*character))
+                    .collect();
+                // The keyword as a word of its own, with a name behind it.
+                if name.is_empty() || code[..at].chars().next_back().is_some_and(part) {
+                    continue;
                 }
-                (_, Some(end)) => end,
-                _ => after.len(),
-            };
-            // What the comments say is no part of the type.
-            let code: String = after[..body_end]
-                .lines()
-                .map(|line| line.split("//").next().unwrap_or(""))
-                .collect::<Vec<_>>()
-                .join("\n");
-            found.push((name, code));
-            rest = &after[body_end..];
+                let body_end = match (after.find('{'), after.find(';')) {
+                    (Some(open), semicolon) if semicolon.is_none_or(|end| open < end) => {
+                        let mut depth = 0;
+                        let mut end = after.len();
+                        for (index, character) in after[open..].char_indices() {
+                            match character {
+                                '{' => depth += 1,
+                                '}' => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        end = open + index + 1;
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        end
+                    }
+                    (_, Some(end)) => end,
+                    _ => after.len(),
+                };
+                found.push((name, after[..body_end].to_owned()));
+            }
         }
     }
+    // 159 when this was written.
+    assert!(found.len() > 120, "the types are found: {}", found.len());
     found
 }
 

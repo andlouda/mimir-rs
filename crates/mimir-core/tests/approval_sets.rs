@@ -22,6 +22,11 @@ use mimir_proto::control::{Levels, PaneInfo, ServerMessage, Tool};
 use mimir_proto::ssh::{SshProfile, SshPurpose};
 use serde_json::{json, Value};
 
+#[path = "support/swept_gate.rs"]
+mod swept_gate;
+#[path = "support/tool_sweep.rs"]
+mod tool_sweep;
+
 const PROFILE: &str = "0123456789abcdef0123456789abcdef";
 const MADE: u64 = 1_700_000_000;
 
@@ -691,6 +696,19 @@ async fn no_set_is_switched_on_or_made_without_its_entry_in_the_log() {
     );
 }
 
+/// A client is told the names of the sets and how many rules each has.
+/// Then, by behaviour (finding TQ-3: the names of the tools alone prove
+/// nothing): with a set of the user's switched on in a pane, every tool
+/// there is, in a call that names that pane and with a user who says yes
+/// (once), is carried out, and afterwards the sets, their rules and where
+/// they are switched on are as they were, and nothing was written to the
+/// store or sealed.
+///
+/// Fails if a call changes a set or switches one: for example with
+/// `Verdict::Once` handled like `Verdict::CommandIntoSet` in `Gate::keep`
+/// (`src/access.rs`), or with a new tool that calls `add_set_rule`,
+/// `set_pane_set` or `add_set` (it has to be given a call in
+/// `support/tool_sweep.rs`, which panics for a tool without one).
 #[tokio::test]
 async fn a_client_reads_the_names_of_the_sets_and_no_tool_changes_one() {
     let setup = setup();
@@ -718,4 +736,36 @@ async fn a_client_reads_the_names_of_the_sets_and_no_tool_changes_one() {
             "{name}"
         );
     }
+
+    let names = tool_sweep::Names::usual();
+    let with_a_set = |swept: &swept_gate::Swept| {
+        swept
+            .gate
+            .set_pane_session(names.pane, here("pane-1", MADE));
+        let own = swept.gate.add_set("MR review").expect("a set");
+        assert!(swept.gate.add_set_rule(&own, &words("git diff")));
+        assert!(swept.gate.set_pane_set(names.pane, &own, true));
+        own
+    };
+    for tool in tool_sweep::realistic(&names) {
+        let swept = swept_gate::swept();
+        with_a_set(&swept);
+        let before = swept.protected();
+
+        swept.let_through(&tool).await;
+
+        assert_eq!(
+            swept_gate::changed(&before, &swept.protected()),
+            Vec::<String>::new(),
+            "{tool:?}"
+        );
+    }
+    // What the sweep compares does see a rule more in a set.
+    let swept = swept_gate::swept();
+    let own = with_a_set(&swept);
+    let before = swept.protected();
+    assert!(swept.gate.add_set_rule(&own, &words("git log")));
+    assert!(swept_gate::changed(&before, &swept.protected())
+        .iter()
+        .any(|part| part == "the sets of approvals"));
 }

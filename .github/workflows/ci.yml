@@ -1,10 +1,33 @@
-# Format check, clippy and tests on x86-64 and aarch64 Linux, inside a
-# Debian 12 container: release builds come from Debian 12, so CI uses the same
-# userland. ci/run-in-container.sh runs the same checks on a developer machine.
+# The check of the project (ci/check.sh: format, clippy, all tests, the
+# pass with the system keyring) on x86-64 and aarch64 Linux, inside a
+# Debian 12 container: release builds come from Debian 12, so CI uses the
+# same userland. ci/run-in-container.sh runs the same script the same way on
+# a developer machine.
 #
-# The tests need no display server (docs/PROBE-RESULTS.md, probe 7). The
-# whole-app tests under Xvfb and a headless Wayland compositor join this file
-# in milestone 1.
+# One definition of "checked": this file calls ci/check.sh and nothing of
+# its own. MIMIR_REQUIRE_ALL=1 makes a test that skips anything a failure:
+# every program of ci/test-programs.txt is in ci/debian12-packages.txt, so
+# a skip here means the run is not what it claims.
+#
+# The check runs as a user that is not root: the tests start a private sshd
+# and expect files of other users to be closed to them, which root is not
+# bound by.
+#
+# NEVER RUN: the repository has no remote that runs GitHub Actions
+# (docs/BLOCKED.md, "CI: Wo liegt das Repository?"). Before the first run:
+#
+# TODO(owner): pin both actions by commit hash and the image by digest. The
+#   hashes could not be verified from local files and the writer had no
+#   network. Replace `actions/checkout@v7` by
+#   `actions/checkout@<40 hex digits> # v7.0.1`, `Swatinem/rust-cache@v2` by
+#   `Swatinem/rust-cache@<40 hex digits> # v2.9.3`, and `debian:12` by
+#   `debian:12@sha256:<digest>` (also in ci/run-in-container.sh). A tag can
+#   be moved to other code; a hash cannot.
+# TODO(owner): rustup still comes from `curl | sh`. Pin the installer by its
+#   SHA-256 or use an image that carries the toolchain of rust-toolchain.toml.
+#
+# The whole-app tests (e2e/) are not part of this job: they need a display
+# server, see ci/e2e.sh.
 
 name: CI
 
@@ -23,15 +46,18 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
   DEBIAN_FRONTEND: noninteractive
+  # Where the toolchain and the registry of the user `ci` are; the cache
+  # action reads CARGO_HOME.
+  CARGO_HOME: /home/ci/.cargo
+  RUSTUP_HOME: /home/ci/.rustup
 
 jobs:
   check:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 120
 
     strategy:
       fail-fast: false
@@ -45,6 +71,7 @@ jobs:
             arch: aarch64
 
     container:
+      # TODO(owner): by digest, see the head of this file.
       image: debian:12
 
     # The default shell in a container job is sh.
@@ -54,8 +81,9 @@ jobs:
 
     steps:
       # Without git in the container the action fetches the files through the
-      # API, which is all these checks need.
+      # API; git is installed below, before anything asks it.
       - name: Check out
+        # TODO(owner): by commit hash, see the head of this file.
         uses: actions/checkout@v7 # v7.0.1
 
       - name: Install system packages
@@ -63,28 +91,49 @@ jobs:
           apt-get update
           xargs -a ci/debian12-packages.txt apt-get install -y --no-install-recommends
 
+      # Everything from here on runs as `ci`. The checkout becomes theirs,
+      # so that git accepts it and the build can write target/.
+      - name: Make the user the check runs as
+        run: |
+          useradd --create-home --shell /bin/bash ci
+          chown -R ci: "$GITHUB_WORKSPACE"
+
       - name: Install Rust from rust-toolchain.toml
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain none
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          # Without arguments this installs the toolchain named in
-          # rust-toolchain.toml, including rustfmt and clippy.
-          "$HOME/.cargo/bin/rustup" toolchain install
-          "$HOME/.cargo/bin/rustc" --version
+          runuser -u ci -- env HOME=/home/ci CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \
+            bash -euo pipefail -c '
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+                | sh -s -- -y --profile minimal --default-toolchain none
+              # Without arguments this installs the toolchain named in
+              # rust-toolchain.toml, including rustfmt and clippy.
+              "$CARGO_HOME/bin/rustup" toolchain install
+              "$CARGO_HOME/bin/rustc" --version
+            '
 
       - name: Cache cargo registry and target
+        # TODO(owner): by commit hash, see the head of this file.
         uses: Swatinem/rust-cache@v2 # v2.9.3
         with:
           key: debian12-${{ matrix.arch }}
           # Only the default branch writes the cache; pull requests read it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Format
-        run: cargo fmt --all --check
+      # The check asks for --locked --offline: what Cargo.lock names is
+      # fetched here, once, and nothing else ever is.
+      - name: Fetch the crates of Cargo.lock
+        run: |
+          chown -R ci: "$GITHUB_WORKSPACE" /home/ci
+          runuser -u ci -- env HOME=/home/ci CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \
+            "$CARGO_HOME/bin/cargo" fetch --locked
 
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Check (ci/check.sh, every test must run)
+        run: |
+          runuser -u ci -- env HOME=/home/ci CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \
+            MIMIR_REQUIRE_ALL=1 JOBS="$(nproc)" ci/check.sh
 
-      - name: Test
-        run: cargo test --workspace --locked
+      # What was skipped and what failed, for whoever reads a red run.
+      - name: Show the skips and the end of the test log
+        if: always()
+        run: |
+          cat target/check-skips.log 2>/dev/null || true
+          tail -n 200 target/check-tests.log 2>/dev/null || true

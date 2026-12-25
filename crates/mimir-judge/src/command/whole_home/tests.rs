@@ -110,10 +110,53 @@ fn a_program_stands_in_a_home_where_no_word_of_it_is_a_place() {
     ] {
         assert_eq!(operands(program, &words).1, alone, "{program} {words:?}");
     }
-    // The pattern is no place; alone it may be one behind an option this
-    // table does not know.
-    assert_eq!(operands("rg", &["~", "src"]).0, [1]);
-    assert_eq!(operands("rg", &["~"]).0, [0]);
+    // The pattern is no place, nor is the value of an option; behind an
+    // option that gives the pattern the first word is one.
+    assert_eq!(operands("rg", &["/", "src"]).0, [1]);
+    assert_eq!(operands("rg", &["/home"]), (vec![], true));
+    assert_eq!(operands("grep", &["-r", "-e", "/", "src"]).0, [3]);
+    assert_eq!(operands("rg", &["--regex", "KEY", "/"]).0, [2]);
+    assert_eq!(operands("fd", &["--search-path", "/", "KEY"]), (vec![1], false));
+    assert_eq!(operands("tar", &["c", "--exclude", "/home", "/usr"]).0, [0, 3]);
     assert_eq!(operands("mv", &["a", "~"]).0, [0]);
     assert_eq!(operands("mv", &["~", "a"]).0, [0]);
+}
+
+/// The owner's second answer of 24 December 2026: "komplett / oder ~".
+///
+/// The production change this fails for: `holds_a_home` knowing the home
+/// only, or only the directories above `/home/<name>` and not those above
+/// the home of the account database, or `~/..` read as nothing.
+#[test]
+fn every_directory_above_the_home_is_taken_like_the_home() {
+    let homes = ["/srv/home/agent"];
+    for (command, directory) in [
+        ("tar cf /tmp/x.tar /srv/home", None),
+        ("tar cf /tmp/x.tar /srv", None),
+        ("tar cf /tmp/x.tar /s*/home", None),
+        ("grep -r KEY /srv/home/a*", None),
+        ("tar cf /tmp/x.tar ~/..", None),
+        ("tar cf /tmp/x.tar ~/../agent", None),
+        ("cd /srv && rg KEY", None),
+        ("rg KEY", Some("/srv/home")),
+        ("tar cf /tmp/x.tar ..", Some("/srv/home/agent")),
+    ] {
+        assert!(taken(command, directory, &homes), "{command}");
+    }
+    // Without the account database `/srv` is a directory like any other.
+    assert!(!taken("tar cf /tmp/x.tar /srv/home", None, &[]));
+    for command in [
+        "tar cf /tmp/x.tar /srv/www",
+        "tar cf /tmp/x.tar ~/../www",
+        "tar cf /tmp/x.tar $HOME/../../www",
+        "du -sh /var",
+    ] {
+        assert!(!taken(command, None, &homes), "{command}");
+    }
+    // `/` and `/home` hold homes whoever asks.
+    for homes in [&homes[..], &[]] {
+        for command in ["tar c /", "tar c /home", "cd / && tar c .", "tar c $HOME/../.."] {
+            assert!(taken(command, None, homes), "{command}");
+        }
+    }
 }
