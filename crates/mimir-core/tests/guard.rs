@@ -54,6 +54,22 @@ fn table() -> (Vec<Vec<String>>, Vec<Case>) {
             rule: case["rule"].as_str().map(str::to_owned),
         })
         .collect();
+    // The table is the truth of the tests that loop over it: emptied, it
+    // would pass each of them (finding TQ-13). The floors are what it held
+    // on 25 December 2026, for the whole and for each decision.
+    let cases: Vec<Case> = cases;
+    assert!(cases.len() >= 84, "only {} cases", cases.len());
+    for (decision, least) in [
+        (Decision::Deny, 34),
+        (Decision::Ask, 33),
+        (Decision::None, 17),
+    ] {
+        let of_it = cases
+            .iter()
+            .filter(|case| case.decision == decision)
+            .count();
+        assert!(of_it >= least, "only {of_it} cases of {decision:?}");
+    }
     (own, cases)
 }
 

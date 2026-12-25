@@ -10,6 +10,7 @@ serde.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+mimir-testkit.workspace = true
 serde_json.workspace = true
 
 [lints]

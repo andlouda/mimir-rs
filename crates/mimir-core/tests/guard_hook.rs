@@ -36,41 +36,23 @@ const MARK: &str = "0123456789abcdef0123456789abcdef";
 /// seconds and room for starting the interpreter on a busy machine.
 const BOUND: Duration = Duration::from_millis(4500);
 
-/// The checkers this machine has, by kind and path.
+/// The checkers this machine has, by kind and path: the interpreters at
+/// the places the script on a host looks at, with what it imports
+/// (`ci/test-programs.txt`). A missing one is said as a skip of its own, so
+/// a run with one checker is not taken for a run with both, and a list
+/// that is empty is never a silent pass (findings TQ-1 and TQ-2).
 fn checkers() -> Vec<HookSender> {
     let mut found = Vec::new();
-    for path in ["/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3"] {
-        let works = Command::new(path)
-            .args(["-I", "-c", "import _signal, json, socket; socket.AF_UNIX"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if works {
+    for (program, kind) in [
+        ("python3", HookSenderKind::Python3),
+        ("perl", HookSenderKind::Perl),
+    ] {
+        if let Some(path) = mimir_testkit::programs::need(program) {
             found.push(HookSender {
-                kind: HookSenderKind::Python3,
-                path: path.to_owned(),
+                kind,
+                path: path.to_string_lossy().into_owned(),
             });
-            break;
         }
-    }
-    for path in ["/usr/bin/perl", "/bin/perl", "/usr/local/bin/perl"] {
-        let works = Command::new(path)
-            .args(["-MIO::Socket::UNIX", "-MJSON::PP", "-e", "1"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success());
-        if works {
-            found.push(HookSender {
-                kind: HookSenderKind::Perl,
-                path: path.to_owned(),
-            });
-            break;
-        }
-    }
-    if found.is_empty() {
-        eprintln!("skipped: neither python3 nor perl with JSON::PP is installed");
     }
     found
 }
@@ -885,8 +867,7 @@ fn every_way_the_checker_can_end_without_a_verdict_makes_claude_code_ask() {
         "/bin/echo {}",
     ];
     for shell in ["/bin/sh", "/bin/dash", "/bin/bash"] {
-        if !Path::new(shell).exists() {
-            eprintln!("skipped: {shell} is not installed");
+        if !shell_is_there(shell) {
             continue;
         }
         for ending in endings {
@@ -996,7 +977,7 @@ fn the_environment_of_the_agent_cannot_change_what_the_checker_runs() {
 /// with a bash that is called `sh`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_function_from_the_environment_silences_the_shell_around_the_checker() {
-    if !Path::new("/bin/bash").exists() {
+    if !shell_is_there("/bin/bash") {
         return;
     }
     let place = tempfile::tempdir().unwrap();
@@ -1304,6 +1285,26 @@ fn host_timeout() -> Option<&'static str> {
         .find(|path| Path::new(path).exists())
 }
 
+/// Whether this shell of the tests is on this machine; a missing one is
+/// said as a skip (`/bin/sh` is always there and is not asked for).
+#[track_caller]
+fn shell_is_there(shell: &str) -> bool {
+    let program = match shell {
+        "/bin/sh" => return true,
+        "/bin/dash" => "dash",
+        "/bin/bash" => "bash",
+        "/bin/busybox" => "busybox",
+        other => panic!("a shell the tests do not know: {other}"),
+    };
+    // The list looks at more places than the one the tests start; the
+    // shell counts only where it is at the path that is run here.
+    let there = mimir_testkit::programs::find(program).is_some() && Path::new(shell).exists();
+    if !there {
+        mimir_testkit::skip(&mimir_testkit::programs::missing(program));
+    }
+    there
+}
+
 /// The start of the checking hook on a host as it runs where there is no
 /// `timeout` at either place the shell looks at.
 fn prefix_without_timeout() -> String {
@@ -1391,7 +1392,7 @@ fn a_checker_that_hangs_is_ended_at_its_deadline_and_claude_code_asks_in_time() 
     // nothing of the hook is left, in any process group.
     use mimir_core::guard::{CHECK_DEADLINE_SECONDS, CHECK_KILL_AFTER_SECONDS, HOOK_TIMEOUT};
     let Some(timeout) = host_timeout() else {
-        eprintln!("skipped: this machine has no timeout program");
+        mimir_testkit::skip(&mimir_testkit::programs::missing("timeout"));
         return;
     };
     let deadline = Duration::from_secs(CHECK_DEADLINE_SECONDS);
@@ -1406,8 +1407,7 @@ fn a_checker_that_hangs_is_ended_at_its_deadline_and_claude_code_asks_in_time() 
     // The shells side by side: each waits for the deadline.
     std::thread::scope(|scope| {
         for (shell, words) in SHELLS {
-            if !Path::new(shell).exists() {
-                eprintln!("skipped: {shell} is not installed");
+            if !shell_is_there(shell) {
                 continue;
             }
             let (prefix, input, place, path) = (&prefix, &input, &place, &path);
@@ -1455,8 +1455,7 @@ fn a_checker_that_ends_at_once_leaves_nothing_behind_and_is_not_held_up() {
     let input = event("Bash", &json!({"command": "ls"}));
     let path = "/usr/bin:/bin";
     for (shell, words) in SHELLS {
-        if !Path::new(shell).exists() {
-            eprintln!("skipped: {shell} is not installed");
+        if !shell_is_there(shell) {
             continue;
         }
         for round in 0..20 {
@@ -1514,11 +1513,10 @@ fn a_stand_in_that_ends_at_once_costs_well_under_a_second_more_with_or_without_t
     if host_timeout().is_some() {
         prefixes.push(("with timeout", remote_hooks::check_prefix()));
     } else {
-        eprintln!("skipped with timeout: this machine has no timeout program");
+        mimir_testkit::skip(&mimir_testkit::programs::missing("timeout"));
     }
     for (shell, words) in SHELLS {
-        if !Path::new(shell).exists() {
-            eprintln!("skipped: {shell} is not installed");
+        if !shell_is_there(shell) {
             continue;
         }
         for (name, said) in [
@@ -1583,8 +1581,7 @@ fn a_checker_that_prints_two_answers_makes_claude_code_ask() {
     let path = search_path(place.path());
     let prefix = remote_hooks::check_prefix();
     for (shell, words) in SHELLS {
-        if !Path::new(shell).exists() {
-            eprintln!("skipped: {shell} is not installed");
+        if !shell_is_there(shell) {
             continue;
         }
         let run = |name: &str| {
@@ -1626,11 +1623,12 @@ fn an_interpreter_ended_by_its_alarm_before_its_handler_is_installed_makes_claud
     let mut prefixes = vec![prefix_without_timeout()];
     if host_timeout().is_some() {
         prefixes.push(remote_hooks::check_prefix());
+    } else {
+        mimir_testkit::skip(&mimir_testkit::programs::missing("timeout"));
     }
     let checker = stand_in(&place, "alarmed-before-its-handler");
     for (shell, words) in SHELLS {
-        if !Path::new(shell).exists() {
-            eprintln!("skipped: {shell} is not installed");
+        if !shell_is_there(shell) {
             continue;
         }
         for prefix in &prefixes {

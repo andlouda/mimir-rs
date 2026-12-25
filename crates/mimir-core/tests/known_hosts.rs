@@ -249,12 +249,7 @@ fn a_hashed_name_is_compared_with_the_plain_names_by_its_hash() {
 fn a_name_hashed_by_ssh_keygen_is_found_by_its_plain_name() {
     // The hash as OpenSSH itself makes it: `ssh-keygen -H` on a copy of
     // the file of the test.
-    if std::process::Command::new("ssh-keygen")
-        .arg("-?")
-        .output()
-        .is_err()
-    {
-        eprintln!("skipped: ssh-keygen is not installed");
+    if mimir_testkit::programs::need("ssh-keygen").is_none() {
         return;
     }
     let directory = tempfile::tempdir().unwrap();

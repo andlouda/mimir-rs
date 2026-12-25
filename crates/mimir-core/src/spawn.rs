@@ -65,48 +65,54 @@ pub(crate) fn start_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mimir_testkit::sources::{production_sources, AtLeast, Source};
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::time::Duration;
 
-    /// Every `.rs` file below a directory.
-    fn sources(directory: &Path) -> Vec<PathBuf> {
-        let mut found = Vec::new();
-        let mut stack = vec![directory.to_owned()];
-        while let Some(directory) = stack.pop() {
-            for entry in std::fs::read_dir(&directory).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|extension| extension == "rs") {
-                    found.push(path);
-                }
-            }
-        }
-        found
+    /// The production code of these crates, through the one reader of the
+    /// tests: every file at any depth, without what only a test build has
+    /// (finding TQ-5).
+    fn sources(crates: &[&str], files: usize, bytes: usize) -> Vec<Source> {
+        production_sources(crates, AtLeast { files, bytes })
     }
 
-    /// Finding P10: only this module starts a process, and only
-    /// `pty.rs` opens a terminal.
+    /// Finding P10: only this module starts a process, and only the module
+    /// of the terminals opens a terminal.
     ///
     /// On the old code this fails for host.rs, ssh.rs, ssh_keys.rs and
     /// tmux.rs, each of which started its programs without the turn.
+    ///
+    /// Every crate that is linked into Mimir is read, and the hook program
+    /// too (which starts nothing today). The two files that may are told
+    /// by what they hold, not by their names: the one with the turn itself,
+    /// and the one that opens the terminal. Finding TQ-5: a file was cut at
+    /// its first test module, and only the core was read. To see it fail:
+    /// write `let _ = std::process::Command::new("/bin/true").status();`
+    /// into `installer/mod.rs` (below its test module), or into
+    /// `mimir-agents/src/lib.rs`.
     #[test]
     fn no_process_is_started_around_the_turn() {
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let crates = [
+            "mimir-core",
+            "mimir-agents",
+            "mimir-hook",
+            "mimir-judge",
+            "mimir-proto",
+            "mimir-term",
+        ];
+        let sources = sources(&crates, 125, 1_200_000);
+        let with_turn = |source: &&Source| source.code.contains("static TURN: Mutex<()>");
+        let with_terminal = |source: &&Source| source.code.contains("pty_process::open()");
+        assert_eq!(sources.iter().filter(with_turn).count(), 1);
+        assert_eq!(sources.iter().filter(with_terminal).count(), 1);
         let mut around = Vec::new();
-        for path in sources(&source) {
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if name == "spawn.rs" || name.ends_with("_tests.rs") {
+        for source in &sources {
+            if with_turn(&source) {
                 continue;
             }
-            let text = std::fs::read_to_string(&path).unwrap();
-            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
-            for (number, line) in code.lines().enumerate() {
-                let line = line.trim();
-                if line.starts_with("//") {
-                    continue;
-                }
+            let terminal = with_terminal(&source);
+            for (number, line) in source.lines() {
                 let starts = [
                     ".spawn()",
                     ".status()",
@@ -118,15 +124,16 @@ mod tests {
                 ]
                 .iter()
                 .any(|start| line.contains(start));
-                let opens = name != "pty.rs"
+                let opens = !terminal
                     && ["pty_process::", "openpt", ".spawn(pts)"]
                         .iter()
                         .any(|open| line.contains(open));
                 if starts || opens {
-                    around.push(format!("{name}:{}: {line}", number + 1));
+                    around.push(format!("{}:{number}: {line}", source.name));
                 }
             }
-            if name == "pty.rs" {
+            if terminal {
+                let code = &source.code;
                 let turn = code.find("crate::spawn::turn()").expect("the turn");
                 let open = code.find("pty_process::open()").expect("the terminal");
                 let start = code.find(".spawn(pts)").expect("the program");
@@ -145,20 +152,18 @@ mod tests {
     /// `restart` runs a shell. An address goes through
     /// [`crate::open_link`]. With `cx.open_url` back in `workspace.rs` this
     /// fails and names the line.
+    ///
+    /// Of `std::process` the window may name how it ends and nothing else
+    /// (finding TQ-5: `use std::process::{Command, Stdio};` does not hold
+    /// the words `process::Command` and passed). To see it fail: write
+    /// that `use` line into any file of `mimir-ui/src`.
     #[test]
     fn the_window_starts_no_process_itself() {
-        let window = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mimir-ui/src");
-        for path in sources(&window) {
-            let text = std::fs::read_to_string(&path).unwrap();
-            let code = text.split("#[cfg(test)]\nmod tests").next().unwrap_or("");
-            for (number, line) in code.lines().enumerate() {
-                if line.trim_start().starts_with("//") {
-                    continue;
-                }
+        for source in sources(&["mimir-ui"], 70, 1_000_000) {
+            for (number, line) in source.lines() {
                 let starts = [
-                    "process::Command",
+                    "Command::new(",
                     "pty_process",
-                    "smol::process",
                     "open_url",
                     "open_with_system",
                     "reveal_path",
@@ -167,35 +172,83 @@ mod tests {
                 ]
                 .iter()
                 .any(|start| line.contains(start));
+                // Every `process::` is followed by one of the two words
+                // that only end this process.
+                let of_process = line.split("process::").skip(1).any(|behind| {
+                    !["ExitCode", "exit("]
+                        .iter()
+                        .any(|ends| behind.starts_with(ends))
+                });
                 assert!(
-                    !starts,
-                    "{}:{} starts a process: {line}",
-                    path.display(),
-                    number + 1
+                    !starts && !of_process,
+                    "{}:{number} starts a process: {line}",
+                    source.name
                 );
             }
         }
+    }
+
+    /// What the other thread of the test below says.
+    enum Said {
+        /// It is about to ask for the start; this is its place in `/proc`.
+        Asking(PathBuf),
+        Started,
+    }
+
+    /// Whether this thread sleeps (`S` in its `stat`).
+    fn sleeps(thread: &Path) -> bool {
+        let stat = std::fs::read_to_string(Path::new("/proc").join(thread).join("stat"));
+        stat.ok()
+            .and_then(|stat| {
+                let state = stat.rsplit_once(')')?.1.trim_start().chars().next()?;
+                Some(state == 'S')
+            })
+            .unwrap_or(false)
     }
 
     /// Whoever starts a program waits while a terminal is being opened.
     ///
     /// Seen failing by mutation: without the turn in `start_blocking` the
     /// program runs while the turn is held.
+    ///
+    /// Finding TQ-4: "it did not start" was looked at after 200 ms, in
+    /// which the other thread may not have run at all on a loaded machine.
+    /// Now the other thread says first that it is about to ask, the test
+    /// waits until that thread sleeps (in the lock of the turn, or, with
+    /// the turn taken out, in the start of its program), and then starts
+    /// and ends three programs of its own as a measure that grows with the
+    /// load: a start that was not held back has said so by then. This is
+    /// still no proof by order: that needs a look into the turn (a count
+    /// of the threads that wait for it), which the production code does
+    /// not offer.
     #[test]
     fn a_program_is_not_started_while_a_terminal_is_opened() {
+        let patience = Duration::from_secs(60);
         let held = turn();
-        let (started, hears) = mpsc::channel();
+        let (says, hears) = mpsc::channel();
         let other = std::thread::spawn(move || {
+            let me = std::fs::read_link("/proc/thread-self").unwrap();
+            says.send(Said::Asking(me)).unwrap();
             let mut child = start_blocking(&mut std::process::Command::new("/bin/true")).unwrap();
-            started.send(()).unwrap();
+            says.send(Said::Started).unwrap();
             child.wait().unwrap()
         });
-        assert!(
-            hears.recv_timeout(Duration::from_millis(200)).is_err(),
-            "started in the turn of another"
-        );
+        let Ok(Said::Asking(thread)) = hears.recv_timeout(patience) else {
+            panic!("the other thread did not get to ask");
+        };
+        let asked = std::time::Instant::now();
+        while !sleeps(&thread) {
+            assert!(hears.try_recv().is_err(), "started in the turn of another");
+            assert!(asked.elapsed() < patience, "the other thread never waits");
+            std::thread::yield_now();
+        }
+        for _ in 0..3 {
+            let ended = std::process::Command::new("/bin/true").status().unwrap();
+            assert!(ended.success());
+        }
+        assert!(hears.try_recv().is_err(), "started in the turn of another");
         drop(held);
-        hears.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(matches!(hears.recv_timeout(patience), Ok(Said::Started)));
         assert!(other.join().unwrap().success());
     }
 

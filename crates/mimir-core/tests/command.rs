@@ -15,12 +15,17 @@ use mimir_core::command::{
 fn forms(section: &str) -> Vec<String> {
     let all: serde_json::Value =
         serde_json::from_str(include_str!("data/ssh_file_forms.json")).unwrap();
-    all[section]
+    let forms: Vec<String> = all[section]
         .as_array()
         .unwrap_or_else(|| panic!("no section {section}"))
         .iter()
         .map(|form| form.as_str().unwrap().to_owned())
-        .collect()
+        .collect();
+    // The list is the truth of the tests that loop over it: an emptied
+    // section would pass each of them (finding TQ-13). The smallest
+    // section held six forms on 25 December 2026.
+    assert!(forms.len() >= 6, "{section}: only {} forms", forms.len());
+    forms
 }
 
 fn words(text: &str) -> Vec<String> {

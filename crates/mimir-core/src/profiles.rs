@@ -1298,24 +1298,51 @@ mod tests {
     /// one that checks no seal; the type `ProfileUse` keeps the profile
     /// from leaving this module, and this keeps the store from being read
     /// around it.
+    ///
+    /// The production code of the whole core is read, and who may name the
+    /// kind is told by the module, not by the name of a file (finding
+    /// TQ-5: every file called `profiles.rs` was left out and every
+    /// `seal.rs` let through, wherever it lay). To see it fail: write
+    /// `let _ = store.get::<SshProfile>("ssh_profile", id);` into a new
+    /// file `src/core/profiles.rs`, or into `host.rs`.
     #[test]
     fn no_code_outside_this_module_reads_a_stored_profile() {
-        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        use mimir_testkit::sources::{production_sources, AtLeast};
+        let sources = production_sources(
+            &["mimir-core"],
+            AtLeast {
+                files: 90,
+                bytes: 1_000_000,
+            },
+        );
+        // A module is its file and everything below the directory of its
+        // name: it stays one when it is split.
+        let in_module = |name: &str, module: &str| {
+            name == format!("mimir-core/src/{module}.rs")
+                || name.starts_with(&format!("mimir-core/src/{module}/"))
+        };
+        let this_module: Vec<_> = sources
+            .iter()
+            .filter(|source| in_module(&source.name, "profiles"))
+            .collect();
+        assert!(
+            this_module
+                .iter()
+                .any(|source| source.code.contains("struct ProfileUse")),
+            "this module was not found"
+        );
         let mut readers = Vec::new();
-        let mut stack = vec![source];
-        while let Some(directory) = stack.pop() {
-            for entry in std::fs::read_dir(&directory).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().and_then(|e| e.to_str()) != Some("rs")
-                    || path.file_name().and_then(|n| n.to_str()) == Some("profiles.rs")
-                {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path).unwrap();
+        for source in &sources {
+            if in_module(&source.name, "profiles") {
+                continue;
+            }
+            // The seals name the kind to seal its entries. The gate lists
+            // the entries without their seal for the page "AI" and seals
+            // what the user confirmed there: it shows them and uses nothing
+            // of them, and names the kind only as the seals do.
+            let seals = in_module(&source.name, "seal");
+            let gate = in_module(&source.name, "access");
+            for (number, line) in source.lines() {
                 for needle in [
                     "<SshProfile>(",
                     "shown_as::<SshProfile>",
@@ -1323,18 +1350,17 @@ mod tests {
                     "\"ssh_profile\"",
                     "PROFILE_KIND",
                 ] {
-                    if text.contains(needle) {
-                        readers.push(format!("{}: {needle}", path.display()));
+                    let allowed = seals
+                        || (gate
+                            && needle == "PROFILE_KIND"
+                            && line.matches("PROFILE_KIND").count()
+                                == line.matches("seal::PROFILE_KIND").count());
+                    if line.contains(needle) && !allowed {
+                        readers.push(format!("{}:{number}: {needle}", source.name));
                     }
                 }
             }
         }
-        // The seals name the kind to seal its entries. The gate lists the
-        // entries without their seal for the page "AI" and seals what the
-        // user confirmed there: it shows them and uses nothing of them.
-        let seal_rs = format!("{}seal.rs: ", std::path::MAIN_SEPARATOR);
-        let access_rs = format!("{}access.rs: PROFILE_KIND", std::path::MAIN_SEPARATOR);
-        readers.retain(|found| !found.contains(&seal_rs) && !found.contains(&access_rs));
         assert!(readers.is_empty(), "read around the seals: {readers:?}");
     }
 

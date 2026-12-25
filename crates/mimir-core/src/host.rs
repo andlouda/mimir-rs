@@ -1768,9 +1768,35 @@ mod tests {
                 "{name}"
             );
         }
-        let source = include_str!("host.rs");
-        let code = &source[..source.find("#[cfg(test)]\nmod tests").expect("the tests")];
-        assert_eq!(code.matches("Command::new(\"git\")").count(), 1);
+        // Git is started in this one place and nowhere else in the
+        // programs: every crate is read, at any depth (finding TQ-5: only
+        // this file was). To see it fail: write
+        // `let _ = std::process::Command::new("git");` into any other file,
+        // for example `forge.rs`.
+        let sources = mimir_testkit::sources::production_sources(
+            &mimir_testkit::sources::program_crates()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            mimir_testkit::sources::AtLeast {
+                files: 190,
+                bytes: 2_300_000,
+            },
+        );
+        let started: Vec<String> = sources
+            .iter()
+            .flat_map(|source| {
+                source
+                    .lines()
+                    .filter(|(_, line)| line.contains("Command::new(\"git\")"))
+                    .map(|(number, line)| format!("{}:{number}: {line}", source.name))
+            })
+            .collect();
+        assert_eq!(started.len(), 1, "{started:#?}");
+        assert!(
+            started[0].ends_with("let mut git = tokio::process::Command::new(\"git\");"),
+            "{started:#?}"
+        );
     }
 
     /// A line of `/proc/<process>/stat` with name, group and foreground

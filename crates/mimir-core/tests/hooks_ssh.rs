@@ -15,7 +15,6 @@
 //! nothing.
 
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -37,7 +36,6 @@ use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
 const PATIENCE: Duration = Duration::from_secs(30);
-const SSHD: &str = "/usr/sbin/sshd";
 
 /// The session file of the tests, and one prompt in it.
 const SESSION: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10.jsonl";
@@ -47,18 +45,19 @@ const PROMPT: &str = r#"{"type":"user","timestamp":"2026-09-15T10:00:00Z","messa
 /// and waits.
 const AGENT: &str = "echo agent-$((40 + 2))-runs\nsleep 300\n";
 
-/// Whether this machine (which is the "host") has a sender for the hooks.
+/// Whether this machine (which is the "host") has a sender for the hooks:
+/// perl or python3 as the list of the tests finds them
+/// (`ci/test-programs.txt`, the places the script on a host looks at).
+/// Where it has none the test that asked checks nothing, which is said
+/// here as a skip: the caller only returns.
+#[track_caller]
 fn has_sender() -> bool {
-    [
-        "/usr/bin/perl",
-        "/bin/perl",
-        "/usr/local/bin/perl",
-        "/usr/bin/python3",
-        "/bin/python3",
-        "/usr/local/bin/python3",
-    ]
-    .iter()
-    .any(|program| Path::new(program).exists())
+    let found = mimir_testkit::programs::find("perl").is_some()
+        || mimir_testkit::programs::find("python3").is_some();
+    if !found {
+        mimir_testkit::skip("neither perl nor python3 is installed: no sender for the hooks");
+    }
+    found
 }
 
 /// An SSH server for one test, with its host key known to the client.
@@ -66,17 +65,15 @@ struct Server {
     directory: tempfile::TempDir,
     port: u16,
     user: String,
-    sshd: std::process::Child,
+    sshd: mimir_testkit::sshd::Daemon,
 }
 
 impl Server {
     fn start(tmux: bool) -> Option<Self> {
-        if !Path::new(SSHD).exists() || Command::new("ssh-keygen").arg("-?").output().is_err() {
-            eprintln!("skipped: sshd or ssh-keygen is not installed");
+        if !mimir_testkit::sshd::installed() {
             return None;
         }
-        if tmux && Command::new("tmux").arg("-V").output().is_err() {
-            eprintln!("skipped: tmux is not installed");
+        if tmux && mimir_testkit::programs::need("tmux").is_none() {
             return None;
         }
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -94,63 +91,35 @@ impl Server {
             std::fs::create_dir(at(private)).unwrap();
             std::fs::set_permissions(at(private), std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
         let d = directory.path().display();
         let config = format!(
-            "Port {port}\nListenAddress 127.0.0.1\nHostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
+            "HostKey {d}/host_key\nPidFile {d}/sshd.pid\n\
              AuthorizedKeysFile {d}/authorized_keys\nPasswordAuthentication no\n\
              KbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\nPrintMotd no\n\
              PrintLastLog no\nSetEnv HOME={d}/home TMUX_TMPDIR={d}/tmux \
              PATH=/usr/local/bin:/usr/bin:/bin\n"
         );
-        std::fs::write(at("sshd_config"), config).unwrap();
-        let log = std::fs::File::create(at("sshd.log")).unwrap();
-        // A group of its own, ended after ten minutes in case the test run
-        // is cut off.
-        let sshd = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!(
-                "(sleep 600; kill -TERM 0) >/dev/null 2>&1 & exec {SSHD} -D -e -f \"$0\""
-            ))
-            .arg(at("sshd_config"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log)
-            .process_group(0)
-            .spawn()
-            .expect("sshd starts");
-        let user = String::from_utf8(Command::new("id").arg("-un").output().unwrap().stdout)
-            .unwrap()
-            .trim()
-            .to_owned();
-        let server = Self {
+        // Started when it has shown this host key on its port, not when
+        // anything answers there; the port is held for it as long as it
+        // lives (`mimir_testkit::sshd`).
+        let sshd = mimir_testkit::sshd::start(&mimir_testkit::sshd::Start {
+            config: &config,
+            config_file: &at("sshd_config"),
+            log: &at("sshd.log"),
+            host_key: &at("host_key.pub"),
+        });
+        let port = sshd.port();
+        std::fs::write(
+            at("known_hosts"),
+            mimir_testkit::sshd::known_host_line(port, &at("host_key.pub")),
+        )
+        .unwrap();
+        Some(Self {
             directory,
             port,
-            user,
+            user: mimir_testkit::sshd::user(),
             sshd,
-        };
-        for _ in 0..100 {
-            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                let host_key = std::fs::read_to_string(server.path("host_key.pub")).unwrap();
-                let mut words = host_key.split_whitespace();
-                let line = format!(
-                    "[127.0.0.1]:{} {} {}\n",
-                    port,
-                    words.next().unwrap(),
-                    words.next().unwrap()
-                );
-                std::fs::write(server.path("known_hosts"), line).unwrap();
-                return Some(server);
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!(
-            "sshd does not answer: {}",
-            std::fs::read_to_string(server.path("sshd.log")).unwrap_or_default()
-        );
+        })
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -266,11 +235,7 @@ impl Drop for Server {
             .env_remove("TMUX")
             .stderr(Stdio::null())
             .status();
-        let _ = Command::new("kill")
-            .args(["-TERM", "--", &format!("-{}", self.sshd.id())])
-            .stderr(Stdio::null())
-            .status();
-        let _ = self.sshd.wait();
+        self.sshd.end();
     }
 }
 
@@ -692,7 +657,6 @@ async fn with_the_switch_off_nothing_is_made_on_the_host() {
 #[tokio::test]
 async fn the_setup_shows_then_writes_and_the_removal_gives_the_file_back_byte_for_byte() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(false) else {
@@ -826,7 +790,6 @@ async fn the_setup_shows_then_writes_and_the_removal_gives_the_file_back_byte_fo
 #[tokio::test]
 async fn a_link_an_invalid_or_a_changed_file_on_the_host_is_never_written() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(false) else {
@@ -896,7 +859,6 @@ async fn a_link_an_invalid_or_a_changed_file_on_the_host_is_never_written() {
 /// does: with or without a session in tmux.
 async fn lines_change_the_state_of_their_pane(tmux: bool) {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(tmux) else {
@@ -989,7 +951,6 @@ async fn lines_of_the_hooks_change_the_state_of_a_pane_in_tmux() {
 /// panel before that of the session file (which says it works).
 async fn hooks_tell_the_round_and_the_panel(tmux: bool) {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(tmux) else {
@@ -1091,7 +1052,6 @@ async fn without_hooks_the_session_file_tells_of_a_pane_in_tmux() {
 /// answers again.
 async fn a_slow_host_keeps_what_the_hooks_said(tmux: bool) {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(tmux) else {
@@ -1148,7 +1108,6 @@ async fn a_slow_host_keeps_what_the_hooks_of_a_pane_in_tmux_said() {
 #[tokio::test]
 async fn forged_lines_are_dropped_logged_and_never_reach_another_profile() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(false) else {
@@ -1265,7 +1224,6 @@ async fn forged_lines_are_dropped_logged_and_never_reach_another_profile() {
 #[tokio::test]
 async fn after_a_lost_connection_the_old_socket_goes_and_the_hooks_work_again() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     let Some(mut setup) = Setup::start(false) else {
@@ -1330,23 +1288,18 @@ async fn after_a_lost_connection_the_old_socket_goes_and_the_hooks_work_again() 
 // Checking (docs/SPEC.md, "Hooks prüfen (PreToolUse)"): the hook of
 // `PreToolUse` on the host asks the core over the forwarded socket.
 
-/// Whether this machine (the "host") has a checker: python3, or perl with
-/// `JSON::PP`.
+/// Whether this machine (the "host") has a checker: python3 with what the
+/// checker imports, or perl with `JSON::PP`, as the list of the tests
+/// finds them (`ci/test-programs.txt`). Where it has none this says the
+/// skip, and the caller only returns.
+#[track_caller]
 fn has_checker() -> bool {
-    let python = ["/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3"]
-        .iter()
-        .any(|program| Path::new(program).exists());
-    let perl = ["/usr/bin/perl", "/bin/perl", "/usr/local/bin/perl"]
-        .iter()
-        .any(|program| {
-            Command::new(program)
-                .args(["-MIO::Socket::UNIX", "-MJSON::PP", "-e", "1"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        });
-    python || perl
+    let found = mimir_testkit::programs::find("python3").is_some()
+        || mimir_testkit::programs::find("perl").is_some();
+    if !found {
+        mimir_testkit::skip("neither python3 nor perl with JSON::PP is installed: no checker");
+    }
+    found
 }
 
 impl Setup {
@@ -1478,7 +1431,6 @@ const CHECK_BOUND: Duration = Duration::from_secs(6);
 
 async fn checking_over_ssh(tmux: bool) {
     if !has_sender() || !has_checker() {
-        eprintln!("skipped: no sender or no checker (python3, perl with JSON::PP)");
         return;
     }
     let Some(mut setup) = Setup::start(tmux) else {
@@ -1635,7 +1587,6 @@ async fn checking_over_ssh_judges_in_the_core_in_tmux() {
 #[tokio::test]
 async fn the_setup_with_checking_and_its_removal_give_every_file_back_byte_for_byte() {
     if !has_sender() || !has_checker() {
-        eprintln!("skipped: no sender or no checker (python3, perl with JSON::PP)");
         return;
     }
     let Some(mut setup) = Setup::start(false) else {
@@ -1782,7 +1733,6 @@ impl Setup {
 
 async fn recording_over_ssh(tmux: bool) {
     if !has_sender() || !has_checker() {
-        eprintln!("skipped: no sender or no reader (python3, perl with JSON::PP)");
         return;
     }
     let Some(mut setup) = Setup::start(tmux) else {
@@ -1870,9 +1820,43 @@ async fn recording_over_ssh(tmux: bool) {
         true,
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let entries = setup.record(pane, false).await;
-    assert_eq!(entries.len(), 1, "{entries:?}");
+    // That neither was kept is not waited out with a clock (finding TQ-4
+    // of the audit of the tests). A line that is kept follows them the
+    // same way. Each sender waited for its answer, and a line is in the
+    // core's queue before it is answered, so the core decided about the
+    // two forged lines before this one: once it is in the record, they
+    // would stand before it. (Each entry is written by a task of its own;
+    // the disk is looked at again further down, after more requests.)
+    //
+    // Fails if a prompt is kept at the level of what was done
+    // (`AgentRecord::entry` in `src/record.rs` without the look at the
+    // level for `UserPromptSubmit`), or if a line for a mark of no pane is
+    // kept (`take_record` in `src/hook_server.rs` without `find_pane`):
+    // the record then has three or four entries.
+    record_on_host(
+        &host,
+        &post,
+        &mark,
+        &socket,
+        serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "make behind-the-forged"},
+            "tool_use_id": "toolu_10",
+            "duration_ms": 7,
+        }),
+    )
+    .await;
+    let entries = setup.record_until(pane, 2).await;
+    let subjects: Vec<Option<&str>> = entries
+        .iter()
+        .map(|entry| entry.subject.as_deref())
+        .collect();
+    assert_eq!(
+        subjects,
+        [Some("make deploy"), Some("make behind-the-forged")],
+        "{entries:?}"
+    );
     let all = |path: &Path| {
         fn walk(path: &Path, into: &mut Vec<u8>) {
             let Ok(entries) = std::fs::read_dir(path) else {
@@ -1919,7 +1903,10 @@ async fn recording_over_ssh(tmux: bool) {
         matches!(deleted, Response::RecordDeleted { .. }),
         "{deleted:?}"
     );
-    assert!(!all(&setup.server.path("record")).contains("make deploy"));
+    let left = all(&setup.server.path("record"));
+    for never in ["make deploy", "forged-prompt", "forged-command"] {
+        assert!(!left.contains(never), "{never}");
+    }
 
     // Removed: the file on the host is what it was, byte for byte.
     let plan = setup.plan(&profile, HostHooksChange::Remove).await;
@@ -1978,15 +1965,16 @@ fn echoed_at(port: u16, word: &str) -> Option<String> {
 #[tokio::test]
 async fn the_forward_of_the_hooks_neither_sends_nor_ends_the_users_own_forwards() {
     if !has_sender() {
-        eprintln!("skipped: neither perl nor python3 is installed");
         return;
     }
     // One forward of the user's that the connection makes, and one whose
     // port something else has: the connection goes on without it, but a
     // request that sent it again would fail as a whole.
-    let users = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let own = users.local_addr().unwrap().port();
-    drop(users);
+    // A port nothing listens on, held for this test until its end: one
+    // that was bound and let go again was another test's a moment later,
+    // and the user's forward could not be made (finding TQ-6).
+    let users = mimir_testkit::ports::lease();
+    let own = users.port();
     let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = busy.local_addr().unwrap().port();
     let service = echo_service();

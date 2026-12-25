@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Whole-application test: the acceptance tests 1 to 5 of docs/SPEC.md
+# Whole-application test: the acceptance tests 1 to 6 of docs/SPEC.md
 # ("Terminal und Copy/Paste") in a pane on an SSH host, under X11 and
 # Wayland, with the sessions in tmux on the host and without (bare).
 #
@@ -20,9 +20,17 @@
 # private (probe/headless.sh). Every wait is bounded; everything started here
 # is stopped by its pid.
 #
+# Test 6 (`!243` opens the merge request) runs here as well: the project is
+# a directory on the "host", the remote is asked through the side channel,
+# and what would open a browser is a stand-in for xdg-open first in the PATH
+# of the program (as in e2e/run.sh).
+#
+# With MIMIR_REQUIRE_ALL=1 a step that is skipped fails the run.
+#
 # Build first:  cargo build -p mimir-ui --bin mimir
 # Usage:        e2e/ssh-accept.sh [x11|wayland|all] [work-dir]
 set -u
+REQUIRE_ALL="${MIMIR_REQUIRE_ALL:-}"
 
 . "$(dirname "${BASH_SOURCE[0]}")/../probe/headless.sh"
 MIMIR="${MIMIR:-$REPO/target/debug/mimir}"
@@ -222,7 +230,16 @@ prepare_host_home() {
 }
 
 start_mimir() { # sets APP
-  spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" --test-socket "$SOCKET" \
+  # The stand-in for xdg-open: the number of its words and then each word,
+  # a line each, appended to $W/opened. Nothing is opened.
+  mkdir -p "$W/bin"
+  cat >"$W/bin/xdg-open" <<OPENER
+#!/bin/sh
+printf '%s\\n' "\$#" "\$@" >>'$W/opened'
+OPENER
+  chmod 700 "$W/bin/xdg-open"
+  spawn_app "$W/mimir.log" env SHELL=/bin/bash PATH="$W/bin:/usr/bin:/bin" \
+    "$MIMIR" --test-socket "$SOCKET" \
     --test-ssh-config "$W/ssh_config" --test-position "$WINDOW_X,$WINDOW_Y"
 }
 
@@ -243,10 +260,11 @@ stop_mimir() { # <label>
 }
 
 acceptance() { # <label>
-  local status
+  local status more=()
+  [ "$REQUIRE_ALL" = 1 ] && more+=(--require-all)
   run timeout 900 "$PY" -I "$REPO/e2e/acceptance.py" --kind "$KIND" --socket "$SOCKET" \
     --work "$W" --window-x "$WINDOW_X" --window-y "$WINDOW_Y" --label "$1" --phase tests \
-    --host-home "$W/h" | tee -a "$RESULTS_FILE"
+    --host-home "$W/h" --opened "$W/opened" "${more[@]}" | tee -a "$RESULTS_FILE"
   status=${PIPESTATUS[0]}
   [ "$status" = 0 ] || FAILS=$((FAILS + 1))
 }
