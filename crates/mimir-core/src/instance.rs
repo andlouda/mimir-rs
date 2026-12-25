@@ -54,6 +54,13 @@ pub const APP_ID: &str = "io.github.andlouda.Mimir";
 /// `ci/install-local.sh` spells the same name.
 pub const INSTALLATION: &str = "mimir-rs-install";
 
+/// The directory below `/tmp` that stands in for `XDG_RUNTIME_DIR` where a
+/// login has none (`mimir-ui`, `start_checks`): one for each user, for
+/// every instance, which keep their own directories in it as in the real one.
+pub fn runtime_fallback(user: u32) -> String {
+    format!("{DIRECTORY}-{user}")
+}
+
 /// Where the installation of this user is written down.
 pub fn installation(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     Some(user_data(variable)?.join(INSTALLATION))

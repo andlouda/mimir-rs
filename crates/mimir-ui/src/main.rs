@@ -16,7 +16,6 @@ use gpui_platform::application;
 use mimir_core::access::{AccessSettings, Begun, Gate, PaneSession, SealedKind, UserChange};
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
-use mimir_core::control::{ControlServer, Handler};
 use mimir_core::installed::{self, Layout, WhereToLook};
 use mimir_core::instance::{self, Instance};
 use mimir_core::ssh::SshClient;

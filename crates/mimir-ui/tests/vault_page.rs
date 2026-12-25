@@ -7654,7 +7654,6 @@ fn an_unprotected_memory_sets_no_vault_up(cx: &mut TestAppContext) {
             no_core_file: false,
             open_anyway: false,
             shut_by_start: false,
-            shut_by_start: false,
         }),
     );
     assert!(!shown(cx, "vault-set-up"));

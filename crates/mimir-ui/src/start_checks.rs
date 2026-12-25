@@ -256,7 +256,7 @@ pub const FALLBACK_BASE: &str = "/tmp";
 /// sockets where the system gives them no directory. The instances of
 /// Mimir have their own directories below it, as below the real one.
 pub fn fallback_path(base: &Path, user: u32) -> PathBuf {
-    base.join(format!("mimir-rs-{user}"))
+    base.join(mimir_core::instance::runtime_fallback(user))
 }
 
 /// Why the fallback directory cannot be used.
