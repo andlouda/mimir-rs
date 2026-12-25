@@ -364,7 +364,10 @@ fn the_warning_says_what_is_lost_and_that_the_keys_belong_in_different_places() 
         "vault.advice_second_key",
         "vault.advice_remove_master",
     ] {
-        assert!(mimir_ui::text(key, "de").starts_with("Empfohlen: "), "{key}");
+        assert!(
+            mimir_ui::text(key, "de").starts_with("Empfohlen: "),
+            "{key}"
+        );
         assert!(
             mimir_ui::text(key, "en").starts_with("Recommended: "),
             "{key}"
