@@ -2971,3 +2971,32 @@ VH2-M2, VH2-M3 und VH2-M5 stehen in einem Commit (`0dd03dde`): Sie treffen sich 
 - **VH2-L8**: geprüft und in Ordnung laut Prüfung, nichts zu tun.
 - **Zweig `w-isolation-keep`**: Auf diesem Zweig liest nur `RecordStore::sealed_through` die versiegelten Dateien `record/isolation/*` und das Geheimnis `record/isolation` (bis wann die Aufzeichnung eines Panes Clients verschlossen bleibt). Das ist nicht der Zustand "Pane isoliert" jenes Zweigs. Nach dessen Übernahme prüfen, ob beides noch gebraucht wird.
 - Der Versuch am echten Schlüssel (Schritte 0 bis 10 in den Notizen zum Patch) steht aus.
+
+## Prüfung des Tresors, fünfte und letzte Runde (25. Dezember 2026: dritte Prüfung des Patches, VH3-M1 bis VH3-M5; geschrieben, nicht gebaut, nicht getestet)
+
+Grundlage: `target/m2/patch-review-vault-head-3.md` und der Auftrag der Hauptsitzung: genau diese Änderungen, so klein wie möglich, nichts Neues.
+
+### Entschieden
+
+1. **VH3-M1:** Der Halt eines neuen Tresorschlüssels an einem abweichenden Zugang ist entfernt (ersetzt Entscheidung 7 der vierten Runde). Es bleibt das Sagen; die PIN-Bindung eines abweichenden Zugangs gilt danach als unbekannt. Änderungen der Zugänge im Zustand "geändert" oder "kann nicht gebürgt werden" stehen im Protokoll. "Bestätigung der Liste" beim Hinzufügen eines Schlüssels ist das Absenden des Formulars, das die Liste zeigt; eine eigene Schaltfläche oder ein Feld in der Anfrage gibt es nicht (kein neuer Mechanismus). Der Kern schreibt den Eintrag, wenn der Schlüssel in diesem Zustand hinzugefügt wurde.
+2. **VH3-M2:** Reihenfolge Untergrenze, Schlüssel, Verschieben. Ein abgebrochenes Verschieben holt das nächste Öffnen nach und hebt dabei die Untergrenze erneut auf "jetzt" (streng: Zwischen Handlung und Nachholen Aufgezeichnetes bleibt Clients ebenfalls verschlossen).
+3. **VH3-M3:** Ein eigenes Geheimnis, das fremd oder eine alte Kopie ist, behandelt der neue Tresorschlüssel wie ein fehlendes (ersetzt Entscheidung 5 der vierten Runde für eigene Namen).
+4. **VH3-M4:** Die Einträge "aufgegeben" schreibt der Kern vor der Handlung, also auch, wenn sie danach an einem falschen Beweis scheitert. Der Text des Eintrags sagt deshalb "neuer Tresorschlüssel verlangt, während … fehlte". Die Einträge sind keine Bedingung der Handlung (kann das Protokoll nicht schreiben, geschieht sie trotzdem): Sonst könnte ein volles Protokoll das Entfernen eines Zugangs verhindern.
+5. **VH3-M5:** Ist die Aufzeichnung der Zugänge verloren, ist über keine PIN-Bindung etwas bekannt.
+6. **VH3-M3 und VH3-M4 stehen in einem Commit**: dieselben Zeilen in `rekey` und dieselbe Liste für die Seite.
+7. **Die Kette ist zurückgestellt:** Die Kommentar-Einträge in `secrets/own.rs` und die drei Namen im Test sind entfernt. `OWN` hat 6 Zeilen, `OWN_FAMILIES` eine.
+
+### Geänderte Tests, mit Grund
+
+- `secrets/way_out_tests.rs`: Der Test der vertauschten Namen erwartet kein `Inconsistent` mehr, sondern den Ausweg des Nutzers (`KeysNeeded` ohne Antwort des Schlüssels; Entfernen mit dem Schlüssel, der antwortet; danach PIN-Bindung unbekannt). Grund: VH3-M1. Im Test über jedes eigene Geheimnis: `kept_pins` des vorher geprüften Schlüssels ist `None` statt `Required`. Grund: VH3-M5.
+- `tests/record_sealed.rs`: `make_key_anew` gibt `(AnewStep, RecordError)` als Fehler; zwei Erwartungen nennen jetzt `AnewStep::NotNeeded`. Grund: VH3-M2.
+- `crates/mimir-ui/tests/vault_page.rs`: `NAMED` hat drei Namen mehr (85).
+
+### Offen, je eine Zeile
+
+- Nichts aus fünf Runden ist gebaut oder gelaufen.
+- Nicht gemacht aus den Lows der dritten Prüfung: VH3-L1 (Lesefehler von "kein Schlüssel öffnet" unterscheiden), VH3-L2 (isolierte Panes nach dem Beiseitelegen neu versiegeln), VH3-L3 (stehengebliebenen Vermerk beim Öffnen räumen), VH3-L5 (Marke oder beschädigter Schlüssel der Aufzeichnung wird nicht als "verwaist" protokolliert), aus VH3-L7 die Wanduhr und `MANY_RETIRED` (unbenutzt). Keines war eine Zeile.
+- Kein Test im Kern für die neuen Protokolleinträge über die Anfragen (getestet sind die Wörter, ihre Zuordnung und die Liste des Protokolls).
+- Die elf Wörter aus `vault_events` schreibt weiter niemand, bis `vault_changes` (erwartet mit `w-audit-log`) da ist; siehe Notizen zum Patch.
+- Handlung, um frühere Schlüssel der Aufzeichnung jenseits von 256 zu entfernen: nicht gebaut. Beiseitegelegte Isolationsdateien räumt nichts weg.
+- Versuch am echten Schlüssel (Schritte in den Notizen) steht aus.

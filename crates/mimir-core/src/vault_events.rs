@@ -16,10 +16,13 @@
 //!
 //! # One list of words
 //!
-//! The branch that writes the entries (`w-audit-chain`, its `vault_changes`)
-//! already has words for these events. There is one list, and it is theirs:
-//! every word below is the word that branch logs ([`WORDS`]), so that
-//! merging the two leaves one table and no second name for an event. None
+//! The change that writes the entries (`vault_changes`; expected with the
+//! branch `w-audit-log`, the log without the chain, since `w-audit-chain`
+//! is parked) already has words for these events. There is one list, and
+//! it is theirs: every word below is the word that change logs ([`WORDS`]),
+//! so that merging the two leaves one table and no second name for an
+//! event. Until it is merged nothing calls [`named`], and these eleven
+//! words are in no list of the log: nothing is written for them. None
 //! of the words of this module is new beside theirs. (The one word this
 //! branch adds to the log is written elsewhere and is in the log's list
 //! already: `crate::record::KEY_ANEW_WORD`.)
@@ -76,7 +79,8 @@ pub const SECRET_STORED: &str = "vault_secret_stored";
 pub const SECRET_FORGOTTEN: &str = "vault_secret_forgotten";
 pub const LOCKED_ASKED: &str = "vault_locked_asked";
 
-/// The words of [`named`] that `w-audit-chain` brings into the log's list
+/// The words of [`named`] that the writer of the entries (`vault_changes`,
+/// expected with `w-audit-log`) brings into the log's list
 /// (`crate::audit::VAULT_ACTIONS`) with its texts; the other words of
 /// [`named`] are in that list on `main`.
 pub const WORDS: [&str; 11] = [
