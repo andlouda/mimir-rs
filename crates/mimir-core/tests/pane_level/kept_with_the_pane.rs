@@ -89,14 +89,14 @@ async fn a_sealed_level_holds_when_its_entry_is_gone_raised_or_broken() {
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0].kind, SealedKind::PaneLevelRemoved);
     assert_eq!(listed[0].what, "pane-1");
-    assert!(setup.gate.discard(SealedKind::PaneLevelRemoved, &id));
+    assert!(discard_listed(&setup.gate, SealedKind::PaneLevelRemoved, &id));
     assert_eq!(setup.kept(), [(id.clone(), level_of("pane-1", 2))]);
     assert!(setup.gate.unconfirmed().is_empty());
 
     // Or says that the removal was theirs.
     std::fs::remove_file(&file).unwrap();
     let listed = setup.gate.unconfirmed();
-    assert!(setup.gate.confirm(&listed[0]));
+    assert!(setup.gate.confirm(setup.gate.clicked(), &listed[0]));
     assert_eq!(setup.gate.pane_level(1), Level::Run);
 }
 
@@ -117,7 +117,7 @@ async fn a_stored_lower_level_counts_whoever_wrote_it_and_the_lowest_holds() {
     );
     assert_eq!(listed[0].before, SealedBefore::Never);
     // Taken away on the page, the user's own holds again.
-    assert!(setup.gate.discard(SealedKind::PaneLevel, &planted));
+    assert!(discard_listed(&setup.gate, SealedKind::PaneLevel, &planted));
     assert_eq!(setup.gate.pane_level(1), Level::Write);
     // An entry that names the session and no level that can be is level 1.
     setup.plant(&json!({"profile": null, "session": "pane-1", "highest": 9}));

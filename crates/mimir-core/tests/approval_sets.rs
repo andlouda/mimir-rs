@@ -207,7 +207,7 @@ impl Setup {
 
     /// A set of the user's with these beginnings.
     fn own_set(&self, name: &str, beginnings: &[&str]) -> String {
-        let id = self.gate.add_set(name).expect("a set");
+        let id = self.gate.add_set(self.gate.clicked(), name).expect("a set");
         for beginning in beginnings {
             assert!(self.gate.add_set_rule(&id, &words(beginning)));
         }
@@ -239,6 +239,15 @@ fn words(text: &str) -> Vec<String> {
 fn review_covers(line: &str) -> bool {
     let judgment = command::judge(line, &[]);
     judgment.may_be_ruled() && review().rule_for(&judgment.words).is_some()
+}
+
+/// Takes an entry away as the page "AI" lists it right now.
+fn discard_listed(gate: &Gate, kind: SealedKind, id: &str) -> bool {
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == kind && entry.id == id);
+    shown.is_some_and(|entry| gate.discard(gate.clicked(), entry))
 }
 
 #[test]
@@ -504,7 +513,7 @@ async fn with_the_vault_locked_no_set_allows_anything_and_none_can_be_given() {
     );
     assert!(!setup.unasked(1, "git diff").await);
     assert!(setup.gate.pane_sets().is_empty());
-    assert_eq!(setup.gate.add_set("Another"), None);
+    assert_eq!(setup.gate.add_set(setup.gate.clicked(), "Another"), None);
     assert!(!setup.gate.add_set_rule(&own, &words("git status")));
     assert!(!setup.gate.set_pane_set(2, REVIEW, true));
     // Open again everything is as it was.
@@ -536,7 +545,7 @@ async fn a_set_or_a_choice_changed_outside_the_window_allows_nothing_until_it_is
         .find(|entry| entry.kind == SealedKind::ApprovalSet)
         .expect("listed");
     assert!(shown.what.contains("make"), "{}", shown.what);
-    assert!(setup.gate.confirm(shown));
+    assert!(setup.gate.confirm(setup.gate.clicked(), shown));
     assert!(setup.unasked(1, "make").await);
 
     // A choice planted for another pane.
@@ -600,6 +609,92 @@ async fn the_sets_of_a_profile_are_on_in_its_panes_until_the_user_chooses_otherw
     assert!(setup.unasked(2, "ls").await);
 }
 
+/// Finding H1 of the review of 25 December 2026: the entry of a choice says
+/// another session, host or time now. The user had switched the set of the
+/// profile off; nothing brings it back, neither in the pane of the seal nor
+/// in the one the entry names, over a restart and whatever happens to the
+/// other session.
+///
+/// Fails if `Choices::read` puts the id of an entry into `live` without
+/// asking `read.counts()`.
+#[tokio::test]
+async fn a_choice_changed_to_another_session_switches_nothing_on_in_either() {
+    for (field, other) in [
+        ("session", json!("other")),
+        ("profile", Value::Null),
+        ("created", json!(MADE + 1)),
+    ] {
+        let mut setup = setup();
+        let profile = agent_host(&[REVIEW]);
+        setup.store.put(PROFILE_KIND, PROFILE, &profile).unwrap();
+        let content = serde_json::to_value(&profile).unwrap();
+        assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &content));
+        setup.gate.set_pane_profile(2, PROFILE.to_owned());
+        setup.gate.set_pane_session(2, on_host("work", MADE));
+        assert!(setup.unasked(2, "ls").await, "by its profile");
+        assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+
+        setup.restart();
+        let (id, mut choice) = setup.kept(PANE_SETS_KIND).remove(0);
+        choice[field] = other;
+        setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
+        setup.gate.set_pane_profile(2, PROFILE.to_owned());
+        setup.gate.set_pane_place(2, Some(PROFILE.to_owned()), "work".to_owned());
+        assert!(!setup.unasked(2, "ls").await, "{field}: the pane of the seal");
+        setup.gate.set_pane_profile(3, PROFILE.to_owned());
+        setup.gate.set_pane_place(3, Some(PROFILE.to_owned()), "other".to_owned());
+        if field == "session" {
+            assert!(!setup.unasked(3, "ls").await, "the pane it names now");
+        }
+        // The other session is found, and ends: the seal is not its own.
+        setup.gate.set_pane_session(3, on_host("other", MADE + 5));
+        setup.gate.end_switch(3, Some(PROFILE), "other");
+        assert!(!setup.unasked(2, "ls").await, "{field}: after the other one");
+    }
+}
+
+/// The write side of the same finding: isolating the pane the changed entry
+/// names, or taking that entry away on the page "AI", leaves the choice for
+/// the pane of the seal.
+///
+/// Fails if `Gate::lower_pane_sets` writes over an entry whose seal was made
+/// for another session, or if `Gate::discard_pane_sets` seals an empty
+/// choice for the session the entry names.
+#[tokio::test]
+async fn what_happens_to_the_named_session_never_ends_the_choice_of_the_sealed_one() {
+    for isolate in [true, false] {
+        let mut setup = setup();
+        let own = setup.own_set("deploy", &["git diff"]);
+        let profile = agent_host(&[REVIEW, &own]);
+        setup.store.put(PROFILE_KIND, PROFILE, &profile).unwrap();
+        let content = serde_json::to_value(&profile).unwrap();
+        assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &content));
+        setup.gate.set_pane_profile(2, PROFILE.to_owned());
+        setup.gate.set_pane_session(2, on_host("work", MADE));
+        // One of the two off: the choice is not empty, so the page lists it.
+        assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+        assert!(!setup.unasked(2, "ls").await);
+
+        setup.restart();
+        let (id, mut choice) = setup.kept(PANE_SETS_KIND).remove(0);
+        choice["session"] = json!("other");
+        setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
+        setup.gate.set_pane_profile(2, PROFILE.to_owned());
+        setup.gate.set_pane_place(2, Some(PROFILE.to_owned()), "work".to_owned());
+        setup.gate.set_pane_profile(3, PROFILE.to_owned());
+        setup.gate.set_pane_session(3, on_host("other", MADE));
+        if isolate {
+            setup.gate.set_isolated(3, true);
+        } else {
+            assert!(discard_listed(&setup.gate, SealedKind::PaneSets, &id));
+            // The sealed choice is back as it was.
+            setup.gate.set_pane_session(2, on_host("work", MADE));
+            assert!(setup.unasked(2, "git diff").await);
+        }
+        assert!(!setup.unasked(2, "ls").await, "isolate: {isolate}");
+    }
+}
+
 /// The seal of a profile without the fields that came later is the one it
 /// had before there were such fields, and a field put in beside it breaks it.
 #[test]
@@ -655,7 +750,7 @@ async fn an_answer_puts_the_beginning_into_a_set_that_is_on_in_the_pane() {
 #[tokio::test]
 async fn a_set_from_a_file_is_off_until_the_user_confirmed_what_was_shown() {
     let setup = setup();
-    let id = setup.gate.import_set(&review().set.to_file()).unwrap();
+    let id = setup.gate.import_set(setup.gate.clicked(), &review().set.to_file()).unwrap();
     assert!(!setup.gate.set_pane_set(1, &id, true));
     let shown = setup
         .gate
@@ -666,8 +761,8 @@ async fn a_set_from_a_file_is_off_until_the_user_confirmed_what_was_shown() {
     assert!(!shown.counts);
     let mut other = shown.set.set.clone();
     other.rules.pop();
-    assert!(!setup.gate.confirm_set(&id, &other), "not what was shown");
-    assert!(setup.gate.confirm_set(&id, &shown.set.set));
+    assert!(!setup.gate.confirm_set(setup.gate.clicked(), &id, &other), "not what was shown");
+    assert!(setup.gate.confirm_set(setup.gate.clicked(), &id, &shown.set.set));
     assert!(setup.gate.set_pane_set(1, &id, true));
     assert!(setup.unasked(1, "ls").await);
 }
@@ -677,7 +772,7 @@ async fn no_set_is_switched_on_or_made_without_its_entry_in_the_log() {
     let setup = setup();
     *setup.log.broken.lock().unwrap() = true;
     assert!(!setup.gate.set_pane_set(1, REVIEW, true));
-    assert_eq!(setup.gate.add_set("MR review"), None);
+    assert_eq!(setup.gate.add_set(setup.gate.clicked(), "MR review"), None);
     *setup.log.broken.lock().unwrap() = false;
     assert!(setup.gate.pane_sets().is_empty());
     assert!(setup.kept(SET_KIND).is_empty());
@@ -742,7 +837,7 @@ async fn a_client_reads_the_names_of_the_sets_and_no_tool_changes_one() {
         swept
             .gate
             .set_pane_session(names.pane, here("pane-1", MADE));
-        let own = swept.gate.add_set("MR review").expect("a set");
+        let own = swept.gate.add_set(swept.gate.clicked(), "MR review").expect("a set");
         assert!(swept.gate.add_set_rule(&own, &words("git diff")));
         assert!(swept.gate.set_pane_set(names.pane, &own, true));
         own

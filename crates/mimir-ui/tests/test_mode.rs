@@ -37,7 +37,7 @@ fn the_release_build_and_the_check_look_for_the_mark_of_the_program() {
     }
     let release = script("ci/build-release.sh");
     assert!(
-        release.contains(r#"grep -a -q -F -e "$TEST_MODE_MARK" -- "$release/mimir""#),
+        release.contains(r#"found_in -a -q -F -e "$TEST_MODE_MARK" -- "$release/mimir""#),
         "ci/build-release.sh does not look into the program it built"
     );
 }
@@ -56,7 +56,7 @@ fn the_release_build_and_the_check_look_for_the_mark_of_the_program() {
 fn the_preview_is_built_without_test_mode_and_the_test_program_has_its_own_place() {
     let preview = script("ci/build-preview.sh");
     assert!(
-        preview.contains(r#"if grep -a -q -F -e "$TEST_MODE_MARK" -- "$built/mimir"; then"#),
+        preview.contains(r#"if found_in -a -q -F -e "$TEST_MODE_MARK" -- "$built/mimir"; then"#),
         "ci/build-preview.sh does not look into the program it built"
     );
     assert!(
@@ -64,7 +64,7 @@ fn the_preview_is_built_without_test_mode_and_the_test_program_has_its_own_place
         "the preview is built with the default features, which ship"
     );
     // The mark is looked for before anything is put into target/preview.
-    let looked = preview.find("grep -a -q -F").unwrap();
+    let looked = preview.find("found_in -a -q -F").unwrap();
     let put = preview.find(r#"mv -f -- "$preview/$program.new""#).unwrap();
     assert!(looked < put);
 
@@ -119,4 +119,35 @@ fn the_title_of_a_run_in_test_mode_says_so() {
         assert!(title.starts_with("%{title}"), "{locale}: {title}");
         assert!(title.contains(word), "{locale}: {title}");
     }
+}
+
+/// Finding M9 of the review of 25 December 2026: the answers that list the
+/// panes, and what was last decided for their agents, named isolated ones.
+///
+/// Fails without the arms for `Response::Panes` and `Response::Checks` in
+/// `without_isolated`.
+#[test]
+fn no_list_of_the_core_names_an_isolated_pane() {
+    use mimir_proto::{PaneId, Response};
+    let isolated = |pane: PaneId| pane.0 == 2;
+    let mut panes = Response::Panes {
+        panes: vec![PaneId(1), PaneId(2), PaneId(3)],
+    };
+    mimir_ui::test_mode::without_isolated(&mut panes, isolated);
+    let left = Response::Panes {
+        panes: vec![PaneId(1), PaneId(3)],
+    };
+    assert_eq!(panes, left);
+
+    let checks = |pane: u64| serde_json::json!({"pane": pane, "denied": 1, "asked": 0});
+    let listed = |panes: Vec<serde_json::Value>| Response::Checks {
+        hosts: Vec::new(),
+        panes: panes
+            .into_iter()
+            .map(|checks| serde_json::from_value(checks).expect("checks of a pane"))
+            .collect(),
+    };
+    let mut told = listed(vec![checks(1), checks(2)]);
+    mimir_ui::test_mode::without_isolated(&mut told, isolated);
+    assert_eq!(told, listed(vec![checks(1)]));
 }

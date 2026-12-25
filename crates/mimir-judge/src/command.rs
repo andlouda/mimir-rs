@@ -46,6 +46,7 @@ mod built;
 mod dot_globs;
 mod environment;
 mod escapes;
+mod fallback;
 mod glob;
 mod hook_files;
 mod lexing;
@@ -59,6 +60,7 @@ mod reach;
 mod rule_words;
 mod segment;
 mod shapes;
+mod shown;
 mod ssh_keys;
 mod whole_home;
 
@@ -86,6 +88,7 @@ use segment::{
     SSH_VALUE_OPTIONS, WRAPPERS, WRAPPERS_WITH_A_VALUE,
 };
 pub use segment::SHELLS;
+pub use shown::judge_shown;
 use shapes::{
     base_name, begins, has_fork_bomb, is_assignment, is_disk_device, is_plain_word, is_root_or_home,
     is_short_cluster, is_subcommand,
@@ -100,9 +103,6 @@ pub const MAX_RULE_WORD: usize = 128;
 /// How deep wrappers and nested commands are looked into. A command that
 /// nests deeper is asked about ([`Pattern::ManyBraces`]).
 const MAX_DEPTH: usize = Limit::Depth.bound();
-/// How many words of a line on the screen are tried as the beginning of a
-/// command. A line with more is asked about.
-const MAX_SHOWN_STARTS: usize = Limit::ShownStarts.bound();
 /// How many commands one judgment looks at, wrappers and nested ones
 /// counted. A line that needs more is asked about.
 const MAX_STEPS: usize = Limit::Steps.bound();
@@ -619,58 +619,6 @@ pub(crate) fn is_barred(command: &str, bar: &[Vec<String>]) -> bool {
                     .any(|segment| runs_shell(&segment.words, false)));
         found.barred || (pipe && into_shell) || (found.too_deep && bar::spells_a_bar(form, bar))
     })
-}
-
-/// Judges a line as it stands on the screen at the cursor, before Enter is
-/// sent to it. The prompt of the shell stands in front of the command, and
-/// which part is the prompt cannot be told; so every word of the line is
-/// tried as the beginning of a command. Such a line is never simple: no rule
-/// applies to Enter.
-///
-/// The rule for a program that is not written out is left out here
-/// ([`judge_text`]): the prompt in front is no program, and nearly every
-/// prompt holds a `$`, a bracket or a `~`.
-///
-/// A line break in it is one of the screen: a row that is full to its last
-/// column may go on in the next one or not, and nobody says which. So the
-/// line is read both ways, with the break and without it: `curl x.y` over
-/// `|sh` is one command, and a row of output over `rm -rf x` is none.
-pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
-    let mut judgment = one_reading(line, own);
-    if line.contains('\n') {
-        let mut readings = vec![one_reading(&line.replace('\n', ""), own)];
-        // And from every row on: what is above it may be output.
-        for (at, _) in line.match_indices('\n') {
-            readings.push(judge_text(&line[at + 1..].replace('\n', ""), own));
-        }
-        for reading in readings {
-            judgment.refused |= reading.refused;
-            judgment.dangers.extend(reading.dangers);
-        }
-        judgment.dangers.sort();
-        judgment.dangers.dedup();
-    }
-    judgment
-}
-
-/// One reading of [`judge_shown`].
-fn one_reading(line: &str, own: &[Vec<String>]) -> Judgment {
-    let mut judgment = judge_text(line, own);
-    let tokens: Vec<&str> = line.split_whitespace().collect();
-    for start in 1..tokens.len().min(MAX_SHOWN_STARTS) {
-        let rest = judge_text(&tokens[start..].join(" "), own);
-        judgment.refused |= rest.refused;
-        judgment.dangers.extend(rest.dangers);
-    }
-    if tokens.len() > MAX_SHOWN_STARTS {
-        // The words beyond were not tried as a beginning.
-        judgment.dangers.push(Danger::Pattern(Pattern::ManyBraces));
-    }
-    judgment.dangers.sort();
-    judgment.dangers.dedup();
-    judgment.compound = true;
-    judgment.words.clear();
-    judgment
 }
 
 /// Whether a text names SSH files or the programs that handle keys: the

@@ -26,6 +26,21 @@ readonly SYSTEM_PATH=/usr/bin:/bin
 export PATH="$SYSTEM_PATH"
 unset CDPATH GLOBIGNORE
 
+# grep, for a question whose "no" lets something pass: 0 if a line was
+# found, 1 if none was. Any other status means that grep did not read what it
+# was to look at (no such file, no permission), and that is no "no": it ends
+# the script (finding L1 of the review of 25 December 2026). Not inside a
+# pipe, where only that part of it would end.
+found_in() { # <words of grep...>
+  local status=0
+  LC_ALL=C grep "$@" || status=$?
+  if [ "$status" -gt 1 ]; then
+    printf '%s: grep ended with %s, so what it was to look for is not known\n' "$0" "$status" >&2
+    exit 2
+  fi
+  return "$status"
+}
+
 # More variables for git, for a caller that works on an index of its own.
 GIT_ALSO=()
 

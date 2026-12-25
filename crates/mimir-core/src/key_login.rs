@@ -208,6 +208,7 @@ impl KeyLogin {
         .map_err(|error| {
             self.fail(match error {
                 KeyError::Damaged => KeyLoginProblem::KeyGone,
+                KeyError::HandleOnDisk => KeyLoginProblem::HandleOnDisk,
                 _ => KeyLoginProblem::NoPlace,
             })
         })?;

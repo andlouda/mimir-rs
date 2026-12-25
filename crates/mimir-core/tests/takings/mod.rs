@@ -234,7 +234,7 @@ pub fn give_everything(gate: &Gate) -> Given {
     assert!(gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
     assert!(gate.set_developer(DEVELOPER_ON));
     assert!(gate.set_simple_commands(1, PaneSite::Local, true));
-    let set = gate.add_set("Review").expect("a set");
+    let set = gate.add_set(gate.clicked(), "Review").expect("a set");
     assert!(gate.add_set_rule(&set, &words("git diff")));
     assert!(gate.add_set_rule(&set, &words("git status")));
     assert!(gate.set_pane_set(1, &set, true));

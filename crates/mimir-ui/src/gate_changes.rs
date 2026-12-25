@@ -1,0 +1,101 @@
+//! What the user changes about sets of approvals and bar lists, handed to
+//! the thread that may wait for the log ([`GateWork`]).
+//!
+//! Two kinds of change go two ways (`docs/SPEC.md`, "Was der Nutzer am Zugang
+//! der KI ändert"). What takes something away holds when the function here
+//! returns, before the thread has its turn. What gives is only queued, and
+//! carries the moment of the click along ([`GateWork::give`]): if the user
+//! took something away before its turn came, the gate does not write it.
+
+use std::sync::Arc;
+
+use mimir_core::access::{Begun, Clicked, Gate, UserChange};
+use rust_i18n::t;
+
+use crate::access::GateWork;
+use crate::ai_page::AiPageEvent;
+use crate::hooks_page::BarChange;
+
+/// Makes, confirms, takes from a file or writes into one a set of approvals,
+/// as the user asked on the page "AI". What the window says about it; `None`
+/// where the page itself shows what came of it. Reads and writes the disk:
+/// not for the window's thread.
+pub fn change_sets(gate: &Gate, clicked: Clicked, event: &AiPageEvent) -> Option<String> {
+    use mimir_core::sets;
+    let failed = match event {
+        AiPageEvent::SetAdded(name) => gate
+            .add_set(clicked, name)
+            .is_none()
+            .then(|| t!("notice.set_failed")),
+        AiPageEvent::SetConfirmed(id, shown) => {
+            (!gate.confirm_set(clicked, id, shown)).then(|| t!("notice.set_failed"))
+        }
+        AiPageEvent::SetImportRequested(path) => {
+            let taken = sets::read_file(path).and_then(|bytes| gate.import_set(clicked, &bytes));
+            taken.is_none().then(|| t!("notice.set_import_failed"))
+        }
+        AiPageEvent::SetExportRequested(id, path) => {
+            let written = gate
+                .export_set(id)
+                .is_some_and(|bytes| sets::write_file(path, &bytes).is_ok());
+            // Nothing on the page tells of a file that was written.
+            Some(if written {
+                t!("notice.set_exported")
+            } else {
+                t!("notice.set_export_failed")
+            })
+        }
+        _ => None,
+    };
+    failed.map(|said| said.into_owned())
+}
+
+/// Begins a change of the bar lists that only takes: a rule that is put in,
+/// or a hook that is to ask again, holds when this returns. `None` for a
+/// change that gives, which is made as a whole by [`finish_bars`].
+fn begin_bars(gate: &Gate, change: &BarChange) -> Option<Begun> {
+    match change {
+        BarChange::RuleAdded { list, rule } => Some(gate.begin(UserChange::BarRuleAdded {
+            list: list.clone(),
+            rule: rule.clone(),
+        })),
+        BarChange::LocalAsks => Some(gate.begin(UserChange::LocalHookAsks)),
+        BarChange::ListAdded(_)
+        | BarChange::ListNamed { .. }
+        | BarChange::ListRemoved(_)
+        | BarChange::RuleRemoved { .. }
+        | BarChange::LocalOnlyBar(_) => None,
+    }
+}
+
+/// Finishes what [`begin_bars`] began, or makes the change that gives.
+/// `false` where nothing came of it. May wait: not for the window's thread.
+fn finish_bars(gate: &Gate, clicked: Clicked, begun: Option<Begun>, change: &BarChange) -> bool {
+    if let Some(begun) = begun {
+        return gate.finish(begun);
+    }
+    match change {
+        BarChange::ListAdded(name) => gate.add_bar_list(name).is_some(),
+        BarChange::ListNamed { list, name } => gate.name_bar_list(clicked, list, name),
+        BarChange::ListRemoved(list) => gate.remove_bar_list(clicked, list),
+        BarChange::RuleRemoved { list, rule } => gate.remove_bar_rule(clicked, list, rule),
+        BarChange::LocalOnlyBar(list) => gate.local_hook_only_bar(clicked, list.as_deref()),
+        // Begun at the click, always.
+        BarChange::RuleAdded { .. } | BarChange::LocalAsks => false,
+    }
+}
+
+/// A change of the bar lists or of the hook of this machine, as the user has
+/// just chosen it: for the window's thread. `after` is called on the other
+/// one, with whether it was made.
+pub fn change_bars(
+    work: &GateWork,
+    gate: &Arc<Gate>,
+    change: BarChange,
+    after: impl FnOnce(bool) + Send + 'static,
+) {
+    let begun = begin_bars(gate, &change);
+    work.give(gate, move |gate, clicked| {
+        after(finish_bars(gate, clicked, begun, &change));
+    });
+}

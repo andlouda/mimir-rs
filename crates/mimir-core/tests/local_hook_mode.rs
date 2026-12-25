@@ -22,7 +22,7 @@ fn it_asks_again_at_the_click_however_the_vault_stands() {
         let mut setup = Setup::new(vault);
         let gate = setup.start();
         assert!(!only_bars(&gate));
-        assert!(gate.local_hook_only_bar(None), "{vault:?}");
+        assert!(gate.local_hook_only_bar(gate.clicked(), None), "{vault:?}");
         assert!(only_bars(&gate), "{vault:?}");
         let id = setup.live(LOCAL_MODE_KIND).remove(0);
         let old = setup.on_disk(LOCAL_MODE_KIND, &id).unwrap();
@@ -51,10 +51,10 @@ fn it_is_switched_on_only_with_the_open_vault_and_a_list_that_stands() {
     let mine = gate.add_bar_list("Mine").expect("a list");
     let planted = json!({"name": "Theirs", "rules": [["shred"]]});
     setup.plant(BAR_KIND, PLANTED, &planted);
-    assert!(!gate.local_hook_only_bar(Some(PLANTED)));
-    assert!(!gate.local_hook_only_bar(Some("no id")));
-    assert!(gate.local_hook_only_bar(None));
-    assert!(gate.local_hook_only_bar(Some(&mine)));
+    assert!(!gate.local_hook_only_bar(gate.clicked(), Some(PLANTED)));
+    assert!(!gate.local_hook_only_bar(gate.clicked(), Some("no id")));
+    assert!(gate.local_hook_only_bar(gate.clicked(), None));
+    assert!(gate.local_hook_only_bar(gate.clicked(), Some(&mine)));
     assert_eq!(setup.live(LOCAL_MODE_KIND).len(), 1);
     let mode = gate.local_hook_mode();
     assert_eq!(mode.says.unwrap().bar_set, Some(mine));
@@ -62,7 +62,7 @@ fn it_is_switched_on_only_with_the_open_vault_and_a_list_that_stands() {
     setup.lock_if_locked();
     assert!(!only_bars(&gate), "locked: it asks");
     let before = setup.live(LOCAL_MODE_KIND);
-    assert!(!gate.local_hook_only_bar(None));
+    assert!(!gate.local_hook_only_bar(gate.clicked(), None));
     assert_eq!(setup.live(LOCAL_MODE_KIND), before, "nothing was written");
     setup.open_again();
     assert!(only_bars(&gate));
@@ -76,7 +76,7 @@ fn while_the_vault_is_locked_the_first_choice_writes_nothing() {
     let setup = Setup::new(Vault::Locked);
     let gate = setup.start();
     setup.lock_if_locked();
-    assert!(!gate.local_hook_only_bar(None));
+    assert!(!gate.local_hook_only_bar(gate.clicked(), None));
     assert!(setup.live(LOCAL_MODE_KIND).is_empty());
     setup.open_again();
     assert!(!only_bars(&gate) && gate.unconfirmed().is_empty());
@@ -97,10 +97,63 @@ fn one_nobody_sealed_waits_for_the_user() {
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(listed[0].kind, SealedKind::LocalHookMode);
     assert_eq!(listed[0].what, "Mine");
-    assert!(gate.confirm(&listed[0]));
+    assert!(gate.confirm(gate.clicked(), &listed[0]));
     assert!(only_bars(&gate));
+    assert_eq!(setup.said().last(), Some(&LOCAL_ONLY_BAR));
     // One that says something Mimir does not write is none.
     let odd = json!({"hooks_mode": "only_bar", "bar_set": "../x"});
     setup.plant(LOCAL_MODE_KIND, PLANTED, &odd);
     assert_eq!(gate.local_hook_mode().says, None);
+}
+
+/// Finding H4 of the review of 25 December 2026: a planted mode that names a
+/// planted list. A yes to the mode is a yes to the list, so the list comes
+/// first; and the log says what every other way to switch it on says.
+///
+/// Fails if `Gate::confirm` seals the mode without `Gate::list_in_force_of`,
+/// if it does not write `LOCAL_ONLY_BAR`, or if a list without a name is told
+/// like the one of Mimir.
+#[test]
+fn a_mode_is_confirmed_only_after_the_list_it_names() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    let list = "cc11cc11cc11cc11cc11cc11cc11cc11";
+    setup.plant(
+        BAR_KIND,
+        list,
+        &json!({"name": "", "rules": [["shred"]]}),
+    );
+    let planted = json!({"hooks_mode": "only_bar", "bar_set": list});
+    setup.plant(LOCAL_MODE_KIND, PLANTED, &planted);
+    let mode = |gate: &Gate| {
+        let listed = gate.unconfirmed();
+        let mut found = listed.into_iter();
+        found
+            .find(|entry| entry.kind == SealedKind::LocalHookMode)
+            .expect("listed")
+    };
+    let shown = mode(&gate);
+    assert_eq!(shown.what, list, "by its id, not as the one of Mimir");
+    assert!(!shown.list.as_ref().expect("a list").stands);
+    assert!(!gate.confirm(gate.clicked(), &shown));
+    assert!(!only_bars(&gate));
+    assert!(setup.said().is_empty(), "{:?}", setup.said());
+
+    // The list, with a name a list can have, and then the mode.
+    setup.plant(
+        BAR_KIND,
+        list,
+        &json!({"name": "Theirs", "rules": [["shred"]]}),
+    );
+    let listed = gate.unconfirmed();
+    let bar = listed
+        .iter()
+        .find(|entry| entry.kind == SealedKind::BarList)
+        .expect("listed");
+    assert!(gate.confirm(gate.clicked(), bar));
+    let shown = mode(&gate);
+    assert!(shown.list.as_ref().expect("a list").stands);
+    assert!(gate.confirm(gate.clicked(), &shown));
+    assert!(only_bars(&gate));
+    assert_eq!(setup.said().last(), Some(&LOCAL_ONLY_BAR));
 }

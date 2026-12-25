@@ -379,15 +379,19 @@ mod at_click;
 mod bars;
 mod hops;
 mod local_mode;
+mod named_list;
 mod lowered;
 mod open_call;
 mod sets;
+mod standing_line;
 mod taken_over;
 
 use at_click::Click;
+pub use at_click::Clicked;
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use local_mode::{LocalHookMode, LOCAL_ASKS, LOCAL_ONLY_BAR};
 pub use lowered::SEALS_SETTLED;
+pub use named_list::NamedList;
 use open_call::{Carrying, OpenCall};
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 pub use sets::{
@@ -2954,7 +2958,30 @@ impl Gate {
         self.level_ids_where(store, |level| level.is_for(place))
     }
 
-    /// The ids of the entries and seals of the levels `wanted` names.
+    /// Takes entries away that name this session while their seal was made
+    /// for another one: the user raises the level of this session, and what
+    /// the seal keeps for the other holds on. Called where a level is given.
+    fn free_from_other_levels(&self, store: &Store, place: &SessionPlace) {
+        let Reading::Open(opened) = self.seals().reading() else {
+            return;
+        };
+        let Ok(listing) = store.list::<serde_json::Value>(PANE_LEVEL_KIND) else {
+            return;
+        };
+        for entry in listing.live() {
+            let of_other = entry.value.as_ref().is_some_and(|value| {
+                LevelValue::read(value).is_some_and(|level| level.is_for(place))
+                    && opened.seals_other_session(PANE_LEVEL_KIND, &entry.id, value)
+            });
+            if of_other {
+                let _ = store.delete(PANE_LEVEL_KIND, &entry.id);
+            }
+        }
+    }
+
+    /// The ids of the entries and seals of the levels `wanted` names. An
+    /// entry whose seal was made for another session is not among them: what
+    /// is done to these ids is done to their seals.
     fn level_ids_where(&self, store: &Store, wanted: impl Fn(&LevelValue) -> bool) -> Vec<String> {
         let seals = self.seals();
         let mut found: Vec<(String, serde_json::Value)> = store
@@ -2966,10 +2993,16 @@ impl Gate {
                     .collect()
             })
             .unwrap_or_default();
-        found.extend(match seals.reading() {
+        let kept = match seals.reading() {
             Reading::Open(opened) => opened.kept(PANE_LEVEL_KIND),
             _ => seals.remembered_of(PANE_LEVEL_KIND).unwrap_or_default(),
+        };
+        found.retain(|(id, value)| {
+            !kept
+                .iter()
+                .any(|(known, sealed)| known == id && !seal::same_session(sealed, value))
         });
+        found.extend(kept);
         let mut ids: Vec<String> = found
             .into_iter()
             .filter(|(_, value)| LevelValue::read(value).is_some_and(|level| wanted(&level)))
@@ -3040,6 +3073,7 @@ impl Gate {
         };
         let value = LevelValue::of(place, highest);
         let written = self.gives(seen, || {
+            self.free_from_other_levels(store, place);
             let put = store.put(PANE_LEVEL_KIND, &id, &value).is_ok();
             if put {
                 // Without its seal it counts all the same, and is listed on
@@ -3068,6 +3102,7 @@ impl Gate {
         // One step: a seal that went while its entry stayed would leave a
         // cap that ends with the file.
         let taken = self.gives(seen, || {
+            self.free_from_other_levels(store, place);
             self.level_ids(store, place).iter().all(|id| {
                 seals.unseal(PANE_LEVEL_KIND, id) && store.delete(PANE_LEVEL_KIND, id).is_ok()
             })
@@ -3078,7 +3113,15 @@ impl Gate {
     /// Ends one entry of [`PANE_LEVEL_KIND`] whose pane or session is gone:
     /// its seal goes now or at the next opening of the vault in this run.
     fn end_level(&self, store: &Store, id: &str) {
-        self.seals().dropped(PANE_LEVEL_KIND, id);
+        let seals = self.seals();
+        // Locked since the start, only the entry says whose level it is:
+        // whether its seal says the same is looked at when the vault opens.
+        let untold = matches!(seals.reading(), Reading::Withheld(_))
+            && seals.remembered_of(PANE_LEVEL_KIND).is_none();
+        match live_value(store, PANE_LEVEL_KIND, id).filter(|_| untold) {
+            Some(said) => seals.dropped_as(PANE_LEVEL_KIND, id, &said),
+            None => seals.dropped(PANE_LEVEL_KIND, id),
+        }
         // One that stays keeps a session of that name at a lower level.
         let _ = store.delete(PANE_LEVEL_KIND, id);
     }
@@ -3850,16 +3893,16 @@ impl Gate {
     /// with the very content of `shown` is that content sealed, not what
     /// the store holds a moment later. If the file changed in between,
     /// nothing is done, and the page shows it anew. `false`, and nothing
-    /// done, if the vault is not open, the entry is not listed as shown or
-    /// the audit log does not take the entry for it.
-    pub fn confirm(&self, shown: &Unconfirmed) -> bool {
+    /// done, if the vault is not open, the entry is not listed as shown, the
+    /// bar list it names does not stand ([`NamedList`]) or the audit log does
+    /// not take the entry for it.
+    ///
+    /// Not sealed either if the user took something away since `clicked`
+    /// (finding E6 of the third review of 24 December 2026).
+    pub fn confirm(&self, clicked: Clicked, shown: &Unconfirmed) -> bool {
         let Some(store) = self.store() else {
             return false;
         };
-        // Asked before anything is read: what the user takes away while the
-        // log keeps this waiting is not sealed as it was before (finding E6
-        // of the third review of 24 December 2026).
-        let seen = self.takes_seen();
         let Some(now) = self
             .unconfirmed()
             .into_iter()
@@ -3867,7 +3910,15 @@ impl Gate {
         else {
             return false;
         };
-        if now.content != shown.content || !self.note_user(SEAL_CONFIRMED) {
+        if now.content != shown.content {
+            return false;
+        }
+        // An entry that names a bar list is confirmed only while that list
+        // carries its seal, now and when this one gets its own.
+        let Some(list) = self.list_in_force_of(&store, &now.content) else {
+            return false;
+        };
+        if !self.note_user(SEAL_CONFIRMED) {
             return false;
         }
         // What a yes switches on stands in the log like every other way to
@@ -3875,9 +3926,13 @@ impl Gate {
         if now.kind == SealedKind::PaneSets && !self.note_sets_confirmed(&now.content) {
             return false;
         }
+        if now.kind == SealedKind::LocalHookMode && !self.note_local_mode_confirmed(&now.content) {
+            return false;
+        }
         let seals = self.seals();
         let id = now.id.as_str();
         let seal = || match now.kind {
+            _ if !self.still_in_force(&store, &list) => false,
             SealedKind::Rule => seals.seal_written(RULE_KIND, id, &now.content),
             SealedKind::Developer => seals.seal_written(DEVELOPER_KIND, id, &now.content),
             SealedKind::PaneSwitch => seals.seal_written(SWITCH_KIND, id, &now.content),
@@ -3906,7 +3961,10 @@ impl Gate {
             }
             SealedKind::PaneLevel => seals.seal_written(PANE_LEVEL_KIND, id, &now.content),
             SealedKind::ApprovalSet => seals.seal_written(SET_KIND, id, &now.content),
-            SealedKind::PaneSets => seals.seal_written(PANE_SETS_KIND, id, &now.content),
+            SealedKind::PaneSets => {
+                self.keep_choice_of_other_session(&store, id)
+                    && seals.seal_written(PANE_SETS_KIND, id, &now.content)
+            }
             SealedKind::BarList => seals.seal_written(BAR_KIND, id, &now.content),
             SealedKind::LocalHookMode => seals.seal_written(LOCAL_MODE_KIND, id, &now.content),
             // The user says the change was theirs: the entry as the page
@@ -3926,7 +3984,7 @@ impl Gate {
                 }
             }
         };
-        let done = self.gives(seen, seal) == Some(true);
+        let done = self.gives(clicked.seen, seal) == Some(true);
         if done && now.kind == SealedKind::Developer {
             // What the user confirmed is what holds now.
             if let Ok(mode) = serde_json::from_value::<DeveloperMode>(now.content.clone()) {
@@ -3944,14 +4002,40 @@ impl Gate {
     /// sealed is removed, and a pattern whose removal was not the user's is
     /// put back. What stays is sealed as the user's word. Only the window
     /// calls this; there is no tool for it.
-    pub fn discard(&self, kind: SealedKind, id: &str) -> bool {
+    ///
+    /// Taking a right away is done to the entry the page lists, whatever it
+    /// says by now. What gives something back ([`gives_when_discarded`]: what
+    /// a seal kept goes over an entry that may hold more, or a pattern, a
+    /// level or a bar list goes) is a gift like the others (finding M3 of the
+    /// review of 25 December 2026): only while the entry says what the page
+    /// showed, and not if the user took something away since `clicked`.
+    pub fn discard(&self, clicked: Clicked, shown: &Unconfirmed) -> bool {
         let Some(store) = self.store() else {
             return false;
         };
-        if !self.listed(kind, id) || !self.note_user(SEAL_DISCARDED) {
+        let (kind, id) = (shown.kind, shown.id.as_str());
+        let Some(now) = self.listed(kind, id) else {
+            return false;
+        };
+        if gives_when_discarded(kind) && now.content != shown.content {
+            return false;
+        }
+        if !self.note_user(SEAL_DISCARDED) {
             return false;
         }
         let seals = self.seals();
+        let given = |write: &dyn Fn() -> bool| self.gives(clicked.seen, write) == Some(true);
+        // What the seal of the entry keeps goes back into the store, read in
+        // the one step with the write.
+        let put_back = |stored_kind: &str| {
+            given(&|| {
+                let kept = match seals.reading() {
+                    Reading::Open(opened) => opened.kept_of(stored_kind, id),
+                    _ => None,
+                };
+                kept.is_some_and(|value| store.put(stored_kind, id, &value).is_ok())
+            })
+        };
         let done = match kind {
             SealedKind::Rule => self.remove_rule(id),
             SealedKind::Developer => {
@@ -4013,58 +4097,31 @@ impl Gate {
                 },
                 _ => false,
             },
-            SealedKind::Pattern => self.remove_own_pattern(id),
+            SealedKind::Pattern => given(&|| self.remove_own_pattern(id)),
             // Kept: the words its seal keeps go back into the store, under
             // its id, and its seal stays as it was.
-            SealedKind::PatternRemoved => {
-                let kept = match seals.reading() {
-                    Reading::Open(opened) => opened
-                        .kept(DANGER_KIND)
-                        .into_iter()
-                        .find(|(known, _)| known == id)
-                        .map(|(_, value)| value),
-                    _ => None,
-                };
-                match kept.and_then(|value| serde_json::from_value::<PatternValue>(value).ok()) {
-                    Some(value) => {
-                        store.put(DANGER_KIND, id, &value).is_ok()
-                            && serde_json::to_value(&value)
-                                .is_ok_and(|content| seals.seal_written(DANGER_KIND, id, &content))
-                    }
-                    None => false,
-                }
+            SealedKind::PatternRemoved => put_back(DANGER_KIND),
+            SealedKind::PaneLevel => {
+                given(&|| self.delete_with_seal(&store, PANE_LEVEL_KIND, id))
             }
-            SealedKind::PaneLevel => self.delete_with_seal(&store, PANE_LEVEL_KIND, id),
             SealedKind::ApprovalSet => self.delete_with_seal(&store, SET_KIND, id),
-            SealedKind::PaneSets => self.discard_pane_sets(&store, id),
+            SealedKind::PaneSets => self.discard_pane_sets(&store, id, clicked),
             // Kept: what its seal keeps goes back into the store.
-            SealedKind::PaneLevelRemoved => {
-                let kept = match seals.reading() {
-                    Reading::Open(opened) => opened.kept_of(PANE_LEVEL_KIND, id),
-                    _ => None,
-                };
-                kept.is_some_and(|value| store.put(PANE_LEVEL_KIND, id, &value).is_ok())
-            }
-            SealedKind::BarList => self.delete_with_seal(&store, BAR_KIND, id),
+            SealedKind::PaneLevelRemoved => put_back(PANE_LEVEL_KIND),
+            SealedKind::BarList => given(&|| self.delete_with_seal(&store, BAR_KIND, id)),
             SealedKind::LocalHookMode => self.delete_with_seal(&store, LOCAL_MODE_KIND, id),
-            SealedKind::BarListRemoved => {
-                let kept = match seals.reading() {
-                    Reading::Open(opened) => opened.kept_of(BAR_KIND, id),
-                    _ => None,
-                };
-                kept.is_some_and(|value| store.put(BAR_KIND, id, &value).is_ok())
-            }
+            SealedKind::BarListRemoved => put_back(BAR_KIND),
         };
         self.ring();
         done
     }
 
-    /// Whether the page lists this entry so right now: what the user
-    /// pressed is what the gate does, and nothing else.
-    fn listed(&self, kind: SealedKind, id: &str) -> bool {
+    /// The entry as the page would list it right now, if it lists it so:
+    /// what the user pressed is what the gate does, and nothing else.
+    fn listed(&self, kind: SealedKind, id: &str) -> Option<Unconfirmed> {
         self.unconfirmed()
-            .iter()
-            .any(|entry| entry.kind == kind && entry.id == id)
+            .into_iter()
+            .find(|entry| entry.kind == kind && entry.id == id)
     }
 
     /// Writes an entry of the user's in the window, with nothing beside its
@@ -5226,7 +5283,7 @@ impl Gate {
                 let line = self.line_at_cursor(pane).await;
                 let mut dangers = judgment.dangers;
                 if let Some(line) = &line {
-                    let standing = command::judge_shown(line, &own);
+                    let standing = standing_line::judge(line, &own);
                     if standing.refused {
                         return Err(fixed(RefusalCode::Barred, SSH_FILES));
                     }
@@ -5241,7 +5298,7 @@ impl Gate {
                 let Some(standing) = &line else {
                     return Ok(Some(Judged::warning(Vec::new(), None)));
                 };
-                let judgment = command::judge_shown(standing, &own);
+                let judgment = standing_line::judge(standing, &own);
                 if judgment.refused {
                     return Err(fixed(RefusalCode::Barred, SSH_FILES));
                 }
@@ -6072,6 +6129,32 @@ impl SealedKind {
     }
 }
 
+/// Whether taking such an entry away on the page "AI" gives something: what
+/// only takes from clients and agents goes, or an older word is written over
+/// a newer entry that may take more. Every kind is named, so that a new one
+/// does not compile without a decision.
+fn gives_when_discarded(kind: SealedKind) -> bool {
+    match kind {
+        SealedKind::Pattern
+        | SealedKind::PatternRemoved
+        | SealedKind::PaneLevel
+        | SealedKind::PaneLevelRemoved
+        | SealedKind::BarList
+        | SealedKind::BarListRemoved => true,
+        SealedKind::Rule
+        | SealedKind::Developer
+        | SealedKind::PaneSwitch
+        | SealedKind::Profile
+        | SealedKind::ProfileOlderSeal
+        | SealedKind::ProfilePartSeal
+        | SealedKind::Session
+        | SealedKind::SessionRemoved
+        | SealedKind::ApprovalSet
+        | SealedKind::PaneSets
+        | SealedKind::LocalHookMode => false,
+    }
+}
+
 /// What confirming the sets of a pane would switch on: its name alone would
 /// read like a seal that was lost (finding L1 of the review of 24 December
 /// 2026 of what had landed). Every part came from a file: data.
@@ -6102,6 +6185,9 @@ pub struct Unconfirmed {
     /// For the sets of a pane: which it would switch on, and where. `None`
     /// for every other kind.
     pub switches_on: Option<SwitchesOn>,
+    /// The bar list the entry names, for the mode of this machine's hook and
+    /// for a profile. One that does not stand is to be confirmed first.
+    pub list: Option<NamedList>,
     /// What was sealed for this entry before, against what it says now
     /// (finding P16 of the fifth review): the page marks what changed.
     pub before: SealedBefore,
@@ -6121,6 +6207,7 @@ impl Unconfirmed {
             what,
             profile: None,
             switches_on: None,
+            list: None,
             before: SealedBefore::Unknown,
             content: serde_json::Value::Null,
         }
@@ -6152,6 +6239,7 @@ impl Unconfirmed {
             what,
             profile,
             switches_on: None,
+            list: None,
             before: SealedBefore::Unknown,
             content,
         }
@@ -6408,10 +6496,10 @@ fn unconfirmed_profiles(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
                 .filter(|name| !name.is_empty())
                 .or_else(|| value.get("host").and_then(serde_json::Value::as_str))
                 .unwrap_or_default();
-            Some(
-                Unconfirmed::of(kind, read.id().to_owned(), name.to_owned(), value)
-                    .compared(reading, seal::PROFILE_KIND),
-            )
+            let mut waits = Unconfirmed::of(kind, read.id().to_owned(), name.to_owned(), value)
+                .compared(reading, seal::PROFILE_KIND);
+            waits.list = NamedList::in_content(store, reading, value);
+            Some(waits)
         })
         .collect()
 }
@@ -6483,6 +6571,7 @@ impl RemovedSession {
                 what: self.name,
                 profile: None,
                 switches_on: None,
+                list: None,
                 before: SealedBefore::Unknown,
                 content: serde_json::Value::Null,
             },
@@ -7425,8 +7514,14 @@ const SHOWN_END: usize = 4 << 10;
 /// the fifth review); packed into one here, neither could be seen. A line
 /// longer than that is shown by its beginning and its end with a mark
 /// between that says how much is left out: what stands at the end runs too.
+/// One the terminal did not read whole says that first.
 fn shown_line(line: &str) -> String {
+    let (line, cut) = standing_line::uncut(line);
     let mut written = String::with_capacity(line.len());
+    if cut {
+        written.push_str(standing_line::NOT_READ);
+        written.push(' ');
+    }
     for character in line.trim().chars() {
         if is_hidden(character) {
             written.extend(character.escape_unicode());

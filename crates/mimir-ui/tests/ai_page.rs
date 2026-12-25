@@ -2400,7 +2400,7 @@ fn with_the_vault_open_an_entry_without_its_seal_can_be_confirmed_or_taken_away(
 ) {
     use mimir_core::access::{SealedKind, Unconfirmed};
     let id = "0123456789abcdef0123456789abcdef".to_owned();
-    let entry = Unconfirmed::new(SealedKind::Rule, id.clone(), "focus_pane".to_owned());
+    let entry = Unconfirmed::new(SealedKind::Rule, id, "focus_pane".to_owned());
     let state = AiState {
         unconfirmed: vec![entry.clone()],
         ..with_seals(mimir_core::seal::SealState::Open {
@@ -2416,13 +2416,13 @@ fn with_the_vault_open_an_entry_without_its_seal_can_be_confirmed_or_taken_away(
     );
     click(cx, "ai-seal-confirm");
     click(cx, "ai-seal-discard");
-    // The confirmation carries the entry as it was shown, with what it
-    // said: the gate seals that and nothing else.
+    // Both carry the entry as it was shown, with what it said: the gate
+    // seals that and nothing else, and gives nothing back over another.
     assert_eq!(
         *events.borrow(),
         [
-            AiPageEvent::SealConfirmed(Box::new(entry)),
-            AiPageEvent::SealDiscarded(SealedKind::Rule, id),
+            AiPageEvent::SealConfirmed(Box::new(entry.clone())),
+            AiPageEvent::SealDiscarded(Box::new(entry)),
         ]
     );
 }
@@ -2610,6 +2610,32 @@ fn a_level_without_its_seal_is_said_to_hold_all_the_same() {
     assert!(planted.contains("holds either way"), "{planted}");
     let removed = ai_page::unconfirmed_text(&entry(SealedKind::PaneLevelRemoved));
     assert!(removed.contains("the lower one holds"), "{removed}");
+}
+
+/// Finding H4 of the review of 25 December 2026: the mode of this machine's
+/// hook that names a list nobody confirmed. The line names the list and says
+/// that it comes first, and is never the one for Mimir's list.
+///
+/// Fails if `unconfirmed_text` leaves the standing of `Unconfirmed::list` out.
+#[test]
+fn a_mode_that_names_an_unsealed_list_says_that_the_list_comes_first() {
+    use mimir_core::access::{NamedList, SealedKind, Unconfirmed};
+    let id = "cc11cc11cc11cc11cc11cc11cc11cc11";
+    let line = |stands: Option<bool>| {
+        let what = stands.map_or("", |_| id).to_owned();
+        let mut entry = Unconfirmed::new(SealedKind::LocalHookMode, "x".to_owned(), what.clone());
+        entry.list = stands.map(|stands| NamedList {
+            id: id.to_owned(),
+            name: what,
+            stands,
+        });
+        ai_page::unconfirmed_text(&entry)
+    };
+    let (mimirs, sealed, unsealed) = (line(None), line(Some(true)), line(Some(false)));
+    assert!(mimirs.contains("Mimir's bar list only"), "{mimirs}");
+    assert!(sealed.contains(id) && !sealed.contains("first"), "{sealed}");
+    assert!(unsealed.contains(id), "{unsealed}");
+    assert!(unsealed.contains("Confirm the list first"), "{unsealed}");
 }
 
 /// Finding P15: where the user decides, a blank that is none and a letter

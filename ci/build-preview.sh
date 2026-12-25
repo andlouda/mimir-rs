@@ -79,7 +79,7 @@ for program in mimir mimir-hook; do
     exit 1
   fi
 done
-if grep -a -q -F -e "$TEST_MODE_MARK" -- "$built/mimir"; then
+if found_in -a -q -F -e "$TEST_MODE_MARK" -- "$built/mimir"; then
   echo "ci/build-preview.sh: $built/mimir was built with test mode (it holds '$TEST_MODE_MARK'); target/preview is left as it is. Look for a feature of mimir-ui switched on in Cargo.toml or in the settings of cargo" >&2
   exit 1
 fi

@@ -26,7 +26,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::at_click::Click;
-use super::{live_value, Gate, SealedKind, Unconfirmed, UserChange};
+use super::{live_value, Clicked, Gate, SealedKind, Unconfirmed, UserChange};
 use crate::audit::AuditEntry;
 use crate::bar_sets::{named_in_log, read_bar, BarValue, BAR_KIND, MAX_BAR_LISTS};
 use crate::seal::{Opened, Reading};
@@ -61,7 +61,7 @@ pub struct ListedBar {
 }
 
 /// The name in an entry, whatever else it says.
-fn name_in(value: &Value, id: &str) -> String {
+pub(super) fn name_in(value: &Value, id: &str) -> String {
     let name = value.get("name").and_then(Value::as_str);
     match one_line(name.unwrap_or_default(), MAX_NAME) {
         name if name.is_empty() => id.to_owned(),
@@ -249,8 +249,8 @@ impl Gate {
     /// written, while the vault has to be opened first, for a list that does
     /// not carry its seal, for the last rule, and if the log does not take
     /// it.
-    pub fn remove_bar_rule(&self, id: &str, rule: &[String]) -> bool {
-        self.change_bar(id, |list| {
+    pub fn remove_bar_rule(&self, clicked: Clicked, id: &str, rule: &[String]) -> bool {
+        self.change_bar(clicked, id, |list| {
             let before = list.rules.len();
             list.rules.retain(|known| known != rule);
             list.rules.len() < before
@@ -259,8 +259,8 @@ impl Gate {
 
     /// Gives a bar list another name; `false` as for
     /// [`Gate::remove_bar_rule`].
-    pub fn name_bar_list(&self, id: &str, name: &str) -> bool {
-        self.change_bar(id, |list| {
+    pub fn name_bar_list(&self, clicked: Clicked, id: &str, name: &str) -> bool {
+        self.change_bar(clicked, id, |list| {
             let name = one_line(name, MAX_NAME);
             let other = name != list.name;
             list.name = name;
@@ -268,37 +268,51 @@ impl Gate {
         })
     }
 
-    /// Removes a bar list, whether it carries its seal or not. A profile
-    /// that names it has the one that comes with Mimir from then on. That
-    /// gives, so not while the vault has to be opened first, nor without its
-    /// entry in the log.
-    pub fn remove_bar_list(&self, id: &str) -> bool {
+    /// Removes a bar list that carries its seal. A profile that names it has
+    /// the one that comes with Mimir from then on. That gives, so not while
+    /// the vault has to be opened first, nor without its entry in the log, nor
+    /// for a list that was changed outside the window: that one is confirmed
+    /// or put back on the page "AI" first, where the user sees what was
+    /// sealed (finding M2 of the review of 25 December 2026).
+    pub fn remove_bar_list(&self, clicked: Clicked, id: &str) -> bool {
         if self.rights_wait_for_vault() {
             return false;
         }
         let Some(store) = self.store() else {
             return false;
         };
-        let seen = self.takes_seen();
-        if !self.bar_lists().iter().any(|list| list.id == id) || !self.note_bar(BAR_REMOVED, id) {
+        let Some(list) = self.list_in_force(&store, Some(id)) else {
+            return false;
+        };
+        if !self.note_bar(BAR_REMOVED, id) {
             return false;
         }
-        // The seal first: an entry left behind without one holds on.
-        let remove = || self.seals().unseal(BAR_KIND, id) && store.delete(BAR_KIND, id).is_ok();
-        self.gives(seen, remove) == Some(true)
+        // The entry first: what stays behind if one of the two fails is the
+        // seal, and what it keeps bars on. The other way round a failed write
+        // left an entry nobody vouches for as all there was of the list.
+        let remove = || {
+            self.still_in_force(&store, &list)
+                && store.delete(BAR_KIND, id).is_ok()
+                && self.seals().unseal(BAR_KIND, id)
+        };
+        self.gives(clicked.seen, remove) == Some(true)
     }
 
     /// Changes a bar list that carries its seal the way `change` says, and
     /// seals what comes of it. If the seal cannot be made, the one that
     /// stands holds beside the shorter entry: nothing is given.
-    fn change_bar(&self, id: &str, change: impl FnOnce(&mut BarValue) -> bool) -> bool {
+    fn change_bar(
+        &self,
+        clicked: Clicked,
+        id: &str,
+        change: impl FnOnce(&mut BarValue) -> bool,
+    ) -> bool {
         if self.rights_wait_for_vault() {
             return false;
         }
         let Some(store) = self.store() else {
             return false;
         };
-        let seen = self.takes_seen();
         let read = match self.seals().reading().entry(&store, BAR_KIND, id) {
             Ok(Some(read)) => read,
             _ => return false,
@@ -311,7 +325,7 @@ impl Gate {
         }
         let write =
             || store.put(BAR_KIND, id, &list).is_ok() && self.sealed_now(BAR_KIND, id, &list);
-        self.gives(seen, write) == Some(true)
+        self.gives(clicked.seen, write) == Some(true)
     }
 
     /// Writes an entry of the user's about a bar list. `false` if the log

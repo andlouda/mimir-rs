@@ -97,7 +97,19 @@ fn what_cannot_be_read_is_barred_by_the_names_written_out_in_it() {
 fn the_list_goes_into_one_word_and_back_and_no_verdict_says_allow() {
     let list = bar::destructive();
     assert!(list.iter().all(|rule| bar::is_bar_words(rule)));
-    assert_eq!(bar::from_word(&bar::to_word(&list)), Some(list));
+    let word = bar::to_word(&list).expect("one word");
+    assert_eq!(bar::from_word(&word), Some(list.clone()));
+    // What the word cannot say whole it does not say at all.
+    let mut long = list;
+    while long.len() <= bar::MAX_BARS {
+        long.push(vec![format!("tool{}", long.len())]);
+    }
+    assert_eq!(bar::to_word(&long), None, "never a shorter list");
+    long.truncate(bar::MAX_BARS);
+    assert!(bar::to_word(&long).is_some());
+    long[0] = vec!["a;b".to_owned()];
+    assert_eq!(bar::to_word(&long), None, "a rule that is none");
+    assert_eq!(bar::to_word(&[]), None);
     for bad in [
         "", "bar=", "bar=rm,", "bar=a b", "bar=*", "bar=-f", "bar=rm;x", "rm",
     ] {

@@ -22,7 +22,7 @@ fn a_planted_choice_names_what_it_switches_on_and_the_yes_is_in_the_log() {
     for shown in [true, false] {
         let setup = Setup::new(Vault::Open);
         let gate = setup.start();
-        let set = gate.add_set("deploy").expect("a set");
+        let set = gate.add_set(gate.clicked(), "deploy").expect("a set");
         assert!(gate.add_set_rule(&set, &words("git diff")));
         let gone = "cc11cc11cc11cc11cc11cc11cc11cc11";
         let session = if shown { SESSION } else { "pane-9" };
@@ -56,7 +56,7 @@ fn a_planted_choice_names_what_it_switches_on_and_the_yes_is_in_the_log() {
         assert_eq!(names, expected);
 
         let before = setup.said().len();
-        assert!(gate.confirm(entry));
+        assert!(gate.confirm(gate.clicked(), entry));
         let said = setup.said()[before..].to_vec();
         let count = said.iter().filter(|said| **said == "approval_set_on");
         assert_eq!(count.count(), 3, "{said:?}");
@@ -79,7 +79,7 @@ fn an_isolation_that_came_before_the_session_takes_the_sets_away_all_the_same() 
     for vault in [Vault::Open, Vault::Absent] {
         let mut setup = Setup::new(vault);
         let gate = setup.start();
-        let set = gate.add_set("deploy").expect("a set");
+        let set = gate.add_set(gate.clicked(), "deploy").expect("a set");
         assert!(gate.add_set_rule(&set, &words("git diff")));
         assert!(gate.set_pane_set(1, &set, true));
         drop(gate);

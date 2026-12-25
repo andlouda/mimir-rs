@@ -125,10 +125,18 @@ impl Gate {
                 None => BTreeSet::new(),
             }
         };
+        let reading = self.seals().reading();
+        let of_other = |read: &crate::seal::Verified| {
+            matches!(&reading, Reading::Open(opened)
+                if opened.seals_other_session(PANE_SETS_KIND, read.id(), read.shown_only()))
+        };
+        // One whose seal was made for another session is left alone: nothing
+        // is on in either, and writing over it would end the other's choice.
         let mine: Vec<(String, PaneSetsValue, serde_json::Value)> = Reading::Unsealed
             .entries(store, PANE_SETS_KIND)
             .unwrap_or_default()
             .into_iter()
+            .filter(|read| !of_other(read))
             .filter_map(|read| {
                 let value = read.shown_as::<PaneSetsValue>()?;
                 value

@@ -2,7 +2,7 @@
 //! (finding G15 of the first review; measured on 24 December 2026,
 //! `docs/PROBE-RESULTS.md`). The screens are as real shells left them.
 
-use mimir_term::Terminal;
+use mimir_term::{Terminal, CUT_SHORT};
 
 fn screen(columns: usize, bytes: &str) -> Terminal {
     let mut terminal = Terminal::new(columns, 8, 100);
@@ -62,6 +62,42 @@ fn the_frame_of_a_box_and_the_alternate_screen_join_nothing() {
     assert_eq!(terminal.line_at_cursor(), "abc");
 }
 
+/// Finding M7 of the review of 25 December 2026: the prompt for a further line
+/// is there and nothing was typed behind it. Enter runs what stands above.
+///
+/// Fails if the prompt is looked for in the text of the row, which has no
+/// blank at its end.
+#[test]
+fn an_empty_continuation_prompt_shows_the_command_it_belongs_to() {
+    let terminal = screen(30, "$ rm -rf x \\\r\n> ");
+    assert_eq!(terminal.line_at_cursor(), "$ rm -rf x \\\n>");
+    // Also in the middle, where the way up stopped at it.
+    let terminal = screen(30, "$ rm -rf x \\\r\n> \r\n> y");
+    assert_eq!(terminal.line_at_cursor(), "$ rm -rf x \\\n>\n> y");
+    // A sign that is no prompt is none.
+    let terminal = screen(30, "$ ls\r\n>x");
+    assert_eq!(terminal.line_at_cursor(), ">x");
+}
+
+/// The second half of the finding: a pipe, or a character that also draws
+/// boxes, in the last column of a row the terminal did not mark.
+///
+/// Fails if what stands in the last column alone makes a frame.
+#[test]
+fn a_pipe_at_the_edge_hides_no_part_of_the_command() {
+    for edge in ['|', '│', '█'] {
+        let terminal = screen(10, &format!("$ echo xy{edge}\x1b[2;1Hwc"));
+        assert_eq!(terminal.line_at_cursor(), format!("$ echo xy{edge}\nwc"));
+        // Nor where a row in the middle begins with one as well.
+        let rows = format!("$ rm -rf x\x1b[2;1H{edge}cccccccc{edge}\x1b[3;1Hwc");
+        let terminal = screen(10, &rows);
+        assert_eq!(
+            terminal.line_at_cursor(),
+            format!("$ rm -rf x\n{edge}cccccccc{edge}\nwc")
+        );
+    }
+}
+
 /// Bounded, whatever a program draws: a host cannot have the whole history
 /// put into the question.
 #[test]
@@ -72,5 +108,47 @@ fn it_goes_back_no_further_than_it_says() {
     }
     text.push('x');
     let terminal = screen(10, &text);
-    assert!(terminal.line_at_cursor().len() <= 51 * (10 + 1) + 1);
+    let line = terminal.line_at_cursor();
+    assert!(line.len() <= 51 * (10 + 1) + 1);
+    assert!(line.starts_with(CUT_SHORT), "and it says that it stopped");
+}
+
+/// Finding M8 of the review of 25 December 2026: the bound held for one group
+/// of rows, and a continuation prompt in between began the next one.
+///
+/// Fails if the rows are counted per line and not for all of them, or if what
+/// was left out is not said.
+#[test]
+fn all_the_lines_together_have_one_bound() {
+    let mut text = String::from("$ first\r\n");
+    for _ in 0..40 {
+        text.push_str("> 34567890");
+        text.push_str(&"\r\n0123456789".repeat(20));
+        text.push_str("\r\n");
+    }
+    text.push_str("> x");
+    let mut terminal = Terminal::new(10, 8, 2_000);
+    let _ = terminal.feed(text.as_bytes());
+    let line = terminal.line_at_cursor();
+    assert!(line.lines().count() <= 200, "{}", line.lines().count());
+    assert!(line.starts_with(CUT_SHORT) && line.ends_with("> x"));
+
+    // Rows the terminal marked itself count as well.
+    let mut terminal = Terminal::new(10, 8, 2_000);
+    let _ = terminal.feed("0123456789".repeat(1_000).as_bytes());
+    let line = terminal.line_at_cursor();
+    assert!(line.len() <= 200 * 10 + 1, "{}", line.len());
+    assert!(line.starts_with(CUT_SHORT));
+
+    // And bytes: few rows, each of them long.
+    let mut terminal = Terminal::new(1_000, 8, 100);
+    let row = "a".repeat(1_000) + "\r\n";
+    let _ = terminal.feed(row.repeat(30).as_bytes());
+    let _ = terminal.feed(b"x");
+    let line = terminal.line_at_cursor();
+    assert!(line.len() <= (16 << 10) + 1 && line.starts_with(CUT_SHORT));
+
+    // A command that is there whole carries no mark.
+    let terminal = screen(10, "$ echo\r\n> ab");
+    assert_eq!(terminal.line_at_cursor(), "$ echo\n> ab");
 }

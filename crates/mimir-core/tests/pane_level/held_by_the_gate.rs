@@ -278,3 +278,38 @@ async fn no_tool_that_is_carried_out_changes_the_level_of_any_pane() {
         .iter()
         .any(|part| part == "the highest levels of panes"));
 }
+
+/// Finding H1 of the review of 25 December 2026, for the levels: an entry
+/// that says another session now keeps its seal for the session of before,
+/// whatever is done to the level of the other one; and the user gets the
+/// other one back to the highest level.
+///
+/// Fails if `Gate::level_ids_where` hands out the id of an entry whose seal
+/// was made for another session: raising "pane-2" then drops the seal, and
+/// "pane-1" is at the highest level again.
+#[tokio::test]
+async fn a_level_whose_entry_names_another_session_holds_on_where_it_was_sealed() {
+    let setup = setup();
+    setup.shows(1, "pane-1");
+    setup.shows(2, "pane-2");
+    assert!(setup.gate.set_pane_level(1, Level::Navigate));
+    let (id, _) = setup.kept().remove(0);
+    setup
+        .store
+        .put(PANE_LEVEL_KIND, &id, &level_of("pane-2", 2))
+        .unwrap();
+    assert_eq!(setup.gate.pane_level(1), Level::Navigate, "by its seal");
+    assert_eq!(setup.gate.pane_level(2), Level::Navigate, "by the entry");
+
+    assert!(setup.gate.set_pane_level(2, Level::Run));
+    assert_eq!(setup.gate.pane_level(2), Level::Run);
+    assert_eq!(setup.gate.pane_level(1), Level::Navigate, "not its level");
+
+    // The same where the other session ends.
+    setup
+        .store
+        .put(PANE_LEVEL_KIND, &id, &level_of("pane-2", 2))
+        .unwrap();
+    setup.gate.end_switch(2, None, "pane-2");
+    assert_eq!(setup.gate.pane_level(1), Level::Navigate);
+}

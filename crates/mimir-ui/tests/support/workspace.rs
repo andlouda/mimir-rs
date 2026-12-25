@@ -116,6 +116,9 @@ struct FakeCore {
     /// What the next request that sends a PIN to the key is answered with,
     /// in the place of what was asked for.
     key_answer: RefCell<Option<Response>>,
+    /// How often the core still says that it is too busy to tell how the
+    /// vault locks itself.
+    locking_busy: Cell<usize>,
     /// Whether the core keeps a way that is to be removed, because too few
     /// would be left.
     too_few_ways: Cell<bool>,
@@ -458,6 +461,29 @@ impl CoreClient for FakeCore {
                 Response::Done
             }
             Request::VaultWays {} => self.vault_ways(),
+            Request::VaultLocking {} if self.locking_busy.get() > 0 => {
+                self.locking_busy.set(self.locking_busy.get() - 1);
+                Response::Error {
+                    code: ErrorCode::Busy,
+                    message: "too many requests wait".into(),
+                }
+            }
+            // Mimir's memory is protected, so the vault may be opened: the
+            // page asks for no secret before it was told.
+            Request::VaultLocking {} => Response::VaultLocking {
+                locking: mimir_proto::VaultLocking {
+                    auto_lock: mimir_proto::VaultAutoLock::default(),
+                    locks_in_seconds: None,
+                    failed_attempts: 0,
+                    password_wait_seconds: 0,
+                    password_closed: false,
+                    suspend_watched: true,
+                    screen_lock_watched: true,
+                    held_instead: None,
+                    screen_lock_not_asked: false,
+                    memory: mimir_proto::VaultMemory::PROTECTED,
+                },
+            },
             Request::HardwareKey {} => Response::HardwareKey {
                 status: self.key.get().unwrap_or(KeyStatus::NoKey),
             },

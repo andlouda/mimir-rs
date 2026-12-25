@@ -20,7 +20,7 @@ mod takings;
 use std::collections::BTreeSet;
 
 use mimir_core::access::{
-    Allows, DeveloperMode, PaneSite, SealedKind, UserChange, DEVELOPER_KIND, PANE_LEVEL_KIND,
+    Allows, DeveloperMode, Gate, PaneSite, SealedKind, UserChange, DEVELOPER_KIND, PANE_LEVEL_KIND,
     RULE_KIND, SWITCH_KIND,
 };
 use mimir_core::seal::Reading;
@@ -32,6 +32,15 @@ use takings::{
     assert_all_taken, counting_rules, give_everything, set_is_on, takings, words, Setup, Vault,
     DEVELOPER_ON, EVERY_VAULT, MADE, PLANTED, SESSION,
 };
+
+/// Takes an entry away as the page "AI" lists it right now.
+fn discard_listed(gate: &Gate, kind: SealedKind, id: &str) -> bool {
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == kind && entry.id == id);
+    shown.is_some_and(|entry| gate.discard(gate.clicked(), entry))
+}
 
 /// Finding R6: the page said "removed", the thread that writes it down
 /// waited for a log somebody else held, the end of the program cut it off,
@@ -148,7 +157,7 @@ fn with_the_vault_locked_everything_is_taken_away_at_once_and_stays_so_when_it_o
 fn with_the_vault_locked_nothing_is_given() {
     let setup = Setup::new(Vault::Locked);
     let gate = setup.start();
-    let set = gate.add_set("Review").expect("a set");
+    let set = gate.add_set(gate.clicked(), "Review").expect("a set");
     setup.place.lock();
 
     assert!(!gate.set_developer(DEVELOPER_ON));
@@ -315,7 +324,7 @@ fn a_level_that_is_raised_and_then_lowered_never_ends_above_the_users_last_word(
 fn what_was_begun_to_be_given_before_a_taking_is_not_given() {
     let setup = Setup::new(Vault::Open);
     let gate = setup.start();
-    let set = gate.add_set("Review").expect("a set");
+    let set = gate.add_set(gate.clicked(), "Review").expect("a set");
     assert!(gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
     let rule = gate.rules()[0].id.clone();
 
@@ -387,7 +396,7 @@ fn a_planted_entry_that_a_click_lowers_gives_nothing_and_gets_no_seal_that_gives
         // One real set, so that a choice can name something that counts,
         // and so that the planted set is one Mimir could have written: a
         // copy of it under another id.
-        let real = gate.add_set("Real").expect("a set");
+        let real = gate.add_set(gate.clicked(), "Real").expect("a set");
         assert!(gate.add_set_rule(&real, &words("git diff")));
         assert!(gate.add_set_rule(&real, &words("git status")));
         let before = match vault {
@@ -521,7 +530,7 @@ fn the_switches_of_a_developer_mode_nobody_sealed_are_neither_shown_sent_nor_sea
         &serde_json::to_value(DEVELOPER_ON).unwrap(),
     );
     let gate = setup.restart();
-    assert!(gate.discard(SealedKind::Developer, PLANTED));
+    assert!(discard_listed(&gate, SealedKind::Developer, PLANTED));
     assert_eq!(
         setup.on_disk(DEVELOPER_KIND, PLANTED),
         Some(serde_json::to_value(DeveloperMode::LEAST).unwrap())

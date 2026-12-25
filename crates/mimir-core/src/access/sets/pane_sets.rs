@@ -242,23 +242,29 @@ impl Gate {
     }
 
     /// Ends every kept choice `ends` names by its id and what it holds,
-    /// sealed or not. Called with the turn at the switches.
+    /// sealed or not. An entry whose seal was made for another session goes,
+    /// and its seal stays: it keeps the choice for that one. Called with the
+    /// turn at the switches.
     pub(in crate::access) fn end_pane_sets(
         &self,
         store: &Store,
         ends: impl Fn(&str, &PaneSetsValue) -> bool,
     ) {
         let seals = self.seals();
-        let mut gone: BTreeSet<String> = Reading::Unsealed
+        for read in Reading::Unsealed
             .entries(store, PANE_SETS_KIND)
             .unwrap_or_default()
-            .into_iter()
-            .filter(|read| {
-                read.shown_as::<PaneSetsValue>()
-                    .is_some_and(|value| ends(read.id(), &value))
-            })
-            .map(|read| read.id().to_owned())
-            .collect();
+        {
+            if read
+                .shown_as::<PaneSetsValue>()
+                .is_some_and(|value| ends(read.id(), &value))
+            {
+                // The entry first: a seal without one keeps everything off.
+                let _ = store.delete(PANE_SETS_KIND, read.id());
+                seals.dropped_as(PANE_SETS_KIND, read.id(), read.shown_only());
+            }
+        }
+        let mut gone: BTreeSet<String> = BTreeSet::new();
         if let Reading::Open(opened) = seals.reading() {
             gone.extend(
                 opened
@@ -272,7 +278,6 @@ impl Gate {
             );
         }
         for id in gone {
-            // The entry first: a seal without one keeps everything off.
             let _ = store.delete(PANE_SETS_KIND, &id);
             seals.dropped(PANE_SETS_KIND, &id);
         }
@@ -299,9 +304,21 @@ impl Gate {
 
     /// The user takes away the choice for a pane whose entry does not carry
     /// its seal: an empty one stands in its place, sealed, so that taking it
-    /// away never brings the sets of the profile back.
-    pub(in crate::access) fn discard_pane_sets(&self, store: &Store, id: &str) -> bool {
+    /// away never brings the sets of the profile back. Where the seal was made
+    /// for another session, what it keeps goes back into the store instead:
+    /// taking the changed entry away must not end the choice for that one.
+    pub(in crate::access) fn discard_pane_sets(
+        &self,
+        store: &Store,
+        id: &str,
+        clicked: Clicked,
+    ) -> bool {
         let _turn = self.switching();
+        if let Some(kept) = self.choice_of_other_session(store, id) {
+            // That switches on again what the seal names.
+            let put_back = || store.put(PANE_SETS_KIND, id, &kept).is_ok();
+            return self.gives(clicked.seen, put_back) == Some(true);
+        }
         let Ok(Some(entry)) = store.get::<PaneSetsValue>(PANE_SETS_KIND, id) else {
             return false;
         };
@@ -313,6 +330,33 @@ impl Gate {
             ..value
         };
         store.put(PANE_SETS_KIND, id, &none).is_ok() && self.sealed_now(PANE_SETS_KIND, id, &none)
+    }
+
+    /// What the seal of this entry keeps, where it was made for another
+    /// session than the entry names now.
+    fn choice_of_other_session(&self, store: &Store, id: &str) -> Option<serde_json::Value> {
+        let Reading::Open(opened) = self.seals().reading() else {
+            return None;
+        };
+        let said = super::live_value(store, PANE_SETS_KIND, id)?;
+        opened
+            .seals_other_session(PANE_SETS_KIND, id, &said)
+            .then(|| opened.kept_of(PANE_SETS_KIND, id))
+            .flatten()
+    }
+
+    /// Before a choice the user confirms gets the seal of its entry: where
+    /// that seal was made for another session, its choice is kept in an entry
+    /// of its own first. `false` if it could not be, and then nothing may be
+    /// confirmed. Called with the turn at the disk.
+    pub(in crate::access) fn keep_choice_of_other_session(&self, store: &Store, id: &str) -> bool {
+        let Some(kept) = self.choice_of_other_session(store, id) else {
+            return true;
+        };
+        Store::new_id().is_ok_and(|other| {
+            store.put(PANE_SETS_KIND, &other, &kept).is_ok()
+                && self.sealed_now(PANE_SETS_KIND, &other, &kept)
+        })
     }
 
     /// While the seals cannot be checked nothing is on, and nothing says what

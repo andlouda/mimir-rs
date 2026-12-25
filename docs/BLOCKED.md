@@ -3469,7 +3469,7 @@ Offen:
 
 ### Start ohne Laufzeitverzeichnis (P4; nach der Prüfung des Zweigs neu entschieden, NT-M4)
 
-1. **Ersatzverzeichnis statt Ablehnung** (Entscheidung der Hauptsitzung vom 25. Dezember 2026; hier stand zuerst die Ablehnung, mit dem falschen Einwand gegen `/tmp`: `mkdir` mit 0700 und danach `lstat` ist dort das bewährte, sichere Muster). `/tmp/mimir-rs-<uid>`, je Instanz ein Verzeichnis darunter. Abgelehnt wird nur noch, wenn auch das Ersatzverzeichnis nicht zu gebrauchen ist. **Offen (beim Bauen gefunden, 25. Dezember 2026):** Der Richter und beide Prüfskripte kennen diesen Ort nicht. `cat /run/user/1000/mimir-rs/control.sock` wird abgelehnt, `cat /tmp/mimir-rs-1000/mimir-rs/control.sock` nicht (ohne Mimir gefragt, mit Mimir nach den übrigen Regeln). `/tmp` einfach zu den Nutzerverzeichnissen zu zählen geht nicht: Dann fragte jedes `find /tmp`. Es braucht eine eigene Regel für `/tmp/mimir-rs-<Zahl>` in Kern und Skripten. Betroffen sind nur Anmeldungen ohne `XDG_RUNTIME_DIR`.
+1. **Ersatzverzeichnis statt Ablehnung** (Entscheidung der Hauptsitzung vom 25. Dezember 2026; hier stand zuerst die Ablehnung, mit dem falschen Einwand gegen `/tmp`: `mkdir` mit 0700 und danach `lstat` ist dort das bewährte, sichere Muster). `/tmp/mimir-rs-<uid>`, je Instanz ein Verzeichnis darunter. Abgelehnt wird nur noch, wenn auch das Ersatzverzeichnis nicht zu gebrauchen ist. **Beim Bauen gefunden, inzwischen geschlossen (Befund M4 der Prüfung vom 25. Dezember 2026, Zweig `w-landed-25`: eine eigene Regel in Kern und beiden Skripten, Fälle in `ssh_file_forms.json`):** Der Richter und beide Prüfskripte kannten diesen Ort nicht. `cat /run/user/1000/mimir-rs/control.sock` wird abgelehnt, `cat /tmp/mimir-rs-1000/mimir-rs/control.sock` nicht (ohne Mimir gefragt, mit Mimir nach den übrigen Regeln). `/tmp` einfach zu den Nutzerverzeichnissen zu zählen geht nicht: Dann fragte jedes `find /tmp`. Es braucht eine eigene Regel für `/tmp/mimir-rs-<Zahl>` in Kern und Skripten. Betroffen sind nur Anmeldungen ohne `XDG_RUNTIME_DIR`.
 2. **"Nicht brauchbar" heißt jeder Mangel**, nicht nur "nicht gesetzt": Auch ein `XDG_RUNTIME_DIR`, das ein Link ist, einem anderen gehört oder für andere offen ist, führt zum Ersatzverzeichnis, und die stehende Meldung nennt den Grund. Der Prüfer empfahl, ein genanntes, aber mangelhaftes Verzeichnis weiter abzulehnen; die Vorgabe sagt "ohne brauchbares". Beides ist sicher, weil nie etwas in das mangelhafte gelegt wird.
 3. **Modus genau 0700**, und ein vorhandenes Verzeichnis wird nie repariert (`chmod` auf etwas, das ein anderer angelegt haben kann, wäre der Fehler). Mit einer ungewöhnlichen `umask` (etwa 0277) entsteht das Verzeichnis enger als 0700 und wird dann abgelehnt.
 4. **Mimir setzt `XDG_RUNTIME_DIR` in der eigenen Umgebung auf das Ersatzverzeichnis**, statt den Pfad durch alle Stellen zu reichen (`Paths`, `CoreOptions::from_environment`, `ssh_keys::runtime_path`, `mcp::socket_path` lesen alle die Variable). Die Panes bekommen den alten Wert zurück. Folge, in SPEC als Grenze: kein Sitzungsbus über `$XDG_RUNTIME_DIR/bus` in einem solchen Lauf.
@@ -3521,3 +3521,29 @@ Ein Commit je Befund, wieder ohne `cargo` und ohne `rustfmt`. Was sich gegenübe
 - NT-L8: Die Rolle `test` nimmt jedes Programm mit Feature an, auch ohne `--test-socket` (so entschieden, sie gibt keine Rechte).
 - NT-L11: Die Meldung zu fehlenden Schriften teilt sich die eine Zeile der Startmeldungen mit den übrigen; die beiden Sicherheitsmeldungen stehen seit NT-M4 für sich.
 - NT-L12: Drei Fassungen von Kern und Oberfläche in `target/debug` (ohne Feature, `test-mode`, `system-keyring`), dazu `target/test-mode` und `target/preview`: nach der ersten vollen Prüfung die Grenze von `ci/tidy-target.sh` ansehen.
+
+## Prüfung des Gelandeten vom 25. Dezember 2026 (Zweig `w-landed-25`; geschrieben, nicht gebaut, nicht geprüft, nicht formatiert)
+
+Befunde H1 bis H5, M1 bis M9, L1 und L2 sowie die Tabelle der schwachen Tests. Ein Commit je Befund. Was entschieden wurde, mit Grund:
+
+1. **H1:** Wessen Wahl oder Stufe ein Eintrag ist, sagt sein Siegel, nicht der Eintrag. Ein Siegel für eine andere Sitzung wird nirgends mehr weggenommen oder ersetzt, auch nicht durch eine vorgemerkte Änderung beim Öffnen des Tresors (`Opened::seals_other_session`). Bestätigt der Nutzer eine Wahl, die die Sitzung gewechselt hat, bleibt die versiegelte in einem eigenen Eintrag; "Wegnehmen" stellt sie wieder her.
+2. **H3:** Eine Liste ohne Siegel gilt neben Mimirs eigener. Folge: Eine Liste, die bei gesperrtem Tresor angelegt wird, sperrt bis zum nächsten Öffnen mehr, als sie sagt.
+3. **H2:** Kein Kürzen, sondern eine Ablehnung beim Einrichten. Abgelehnt wird auch auf diesem Rechner; ohne Liste einzurichten wäre dort zwar strenger bei Gefahren, sperrte aber eigene Regeln nicht.
+4. **H4:** Auch ein SSH-Profil, das eine Sperrliste nennt, lässt sich erst bestätigen, wenn die Liste ihr Siegel trägt. Nennt es eine, die es nicht mehr gibt, wählt der Nutzer auf der Seite "SSH" eine andere.
+5. **M1 und M3:** Was auf der Seite "KI" nur nimmt, geht immer; was dort etwas zurückgibt, nur solange der Eintrag sagt, was gezeigt wurde.
+6. **M7:** Ein `|` am rechten Rand ist nie ein Rahmen. Ein mit ASCII gezeichneter Kasten steht deshalb ganz in der Frage. Gewählt, weil jede engere Regel einen Befehl zuließe, der sich als Kasten ausgibt. Für die Zeichen U+2500 bis U+259F bleibt diese Lücke in kleiner Form: Beginnen und enden alle Zeilen eines Befehls damit, zählt er als Kasten.
+7. **M8:** 200 Zeilen und 16 KiB für die Zeile, 1 MiB für alle Lesarten zusammen. Offen: Wie lange der Richter für 1 MiB auf dem Pi braucht, ist nicht gemessen; er läuft im asynchronen Teil des Gatters.
+8. **M5:** Ein eigenes Ersatzverzeichnis mit falschem Modus macht aus jedem geprüften Aufruf außerhalb eines Panes eine Frage, statt still übergangen zu werden.
+9. **Handle eines Hardware-Schlüssels:** abgelehnt nach dem Ort (das Ersatzverzeichnis), nicht nach dem Dateisystem. Ein `XDG_RUNTIME_DIR`, das selbst auf einer Platte liegt, ist damit nicht erfasst; das bräuchte `statfs` und Tests, deren Verzeichnisse auf einer Platte liegen dürfen.
+10. **M9, nur zum Teil** (nur Programme mit Testmodus): Isolierte Panes fehlen jetzt in jeder Liste des Kerns, und nach dem Log wird noch einmal hingesehen. Offen: Die Aufzeichnung eines Hosts mit einem isolierten Pane wird weiter gelesen; ohne KI-Zugang (kein Gatter) kennt die Testschnittstelle keine Isolation; der Filter hat einen Sammelarm, eine neue Antwort übersetzt also ohne Entscheidung.
+
+Geänderte Tests, mit Grund:
+
+- `bar_sets.rs`, `a_bar_list_holds_with_or_without_its_seal_…`: verlangte, dass eine Liste ohne Siegel allein gilt (H3).
+- `bar_lists_window.rs`, `nothing_is_offered_that_the_gate_would_refuse`: verlangte "Liste löschen" für eine Liste ohne Siegel (M2).
+- `vault_page.rs`, zwei Tests: verlangten das Feld für das Master-Passwort, bevor jemand sagte, ob der Tresor öffnen darf (M6). Sie hielten den Fehler fest.
+- `build_features.rs`: verglich eine Konstante mit ihrer eigenen Definition; vergleicht sie jetzt mit dem Kern.
+- Alle Aufrufe von Funktionen, die geben, tragen `gate.clicked()`; am Inhalt dieser Tests änderte das nichts (M1).
+- `claude_hooks.rs`: Die Liste der Dateien, die Sperrlisten nennen dürfen, hat `access/named_list.rs` dazu (H4).
+
+Offen für `w-gate-focus`: `GateWork::change` beginnt dort eine Erweiterung erst auf dem Thread (`begin_ticketed`); der Klick muss auch dafür vorher festgehalten werden (`Gate::clicked`), und die Karten kennen die Sperrlisten noch nicht.

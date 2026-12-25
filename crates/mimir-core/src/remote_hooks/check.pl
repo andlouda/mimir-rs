@@ -45,6 +45,7 @@ my $LT = join q{},
     q{|id_(?:rsa|dsa|ecdsa|ed25519)(?=}, $X, q{|[.*?\[_-]|\z)},
     q{|ssh-(?:keygen|add|agent|keyscan|copy-id)}, $Y,
     q{|ssh_host_[A-Za-z0-9_.-]{0,64}_key(?=}, $X, q{|\.|\z)},
+    q{|/tmp/}, $O, q{-[0-9]{1,32}}, $Y,
     q{|\.}, $O, $T,
     q{|}, $O, q{-(?:[A-Za-z0-9_-]{0,64}-)?record}, $Y,
     q{)|(?:\A|[}, $V, q{])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\x7d?/}, $O, $T,
@@ -272,8 +273,48 @@ sub nc_ {
     my @s = split /[=:,~\x40]/, $x, -1;
     return @s > 1 ? ($x, @s) : ($x);
 }
+sub fb_ {
+    my ($t) = @_;
+    my $s = $O . q{-};
+    my $k = index($t, $s) == 0;
+    $t = substr($t, length $s) if $k;
+    my $q = gp_($t);
+    if ($k) {
+        return ($t =~ /\A[0-9]+\z/ ? 1 : 0) unless $q;
+        for my $x (@$q) { return 0 unless ref $x or $x =~ /\A[*?0-9]\z/; }
+        return 1;
+    }
+    return 0 unless $q;
+    my $e = $q->[-1];
+    return ((ref $e or $e =~ /\A[*?0-9]\z/) and dn_($t, $O)) ? 1 : 0;
+}
+sub tp_ {
+    my ($C, $i) = @_;
+    my $x = sv_($C->[$i]);
+    return 1 if $x eq q{TMPDIR};
+    return ($i >= 1 and im_(q{tmp}, $x) and $C->[$i - 1] =~ /(?:\A|[=:,]|:-)\z/) ? 1 : 0;
+}
+sub fd_ {
+    my ($C) = @_;
+    for my $i (1 .. $#$C) {
+        next unless tp_($C, $i - 1);
+        my @Z = nc_($C->[$i]);
+        $#Z = 1 if @Z > 2;
+        for my $z (@Z) { return 1 if fb_($z); }
+        next if $i == $#$C;
+        my @N = nc_($C->[$i + 1]);
+        $#N = 1 if @N > 2;
+        next unless grep { dn_($_, $O) } @N;
+        for my $z (@Z) {
+            my $q = gp_($z);
+            return 1 if $q and nm_($q, $O . q{-}, 1) >= 0;
+        }
+    }
+    return 0;
+}
 sub wd_ {
     my @C = split m{/}, $_[0], -1;
+    return 2 if fd_(\@C) or fd_([cc_($_[0])]);
     my $k = $_[1];
     my $g = 0;
     for my $i (0 .. $#C) {
@@ -402,6 +443,7 @@ sub rv_ { my ($t) = @_; return ($t =~ m{\A[^/~\x24-]} and index($t, q{://}) < 0)
 sub dp_ {
     my @C = cc_($_[0]);
     for my $x (@C) { return 1 if $x eq q{.ssh}; }
+    return 1 if fd_(\@C);
     for my $i (0 .. $#C - 1) {
         my $n = $C[$i + 1] . q{-};
         return 1 if $C[$i] eq q{etc} and $C[$i + 1] eq q{ssh};
@@ -420,6 +462,7 @@ sub rp_ {
 }
 sub ob_ {
     my ($C) = @_;
+    return 1 if fd_($C);
     for my $i (0 .. $#$C) {
         for my $y (nc_($C->[$i])) { return 1 if index($y, $O . q{-}) == 0 and $y =~ /-record\z/; }
         next if $i == $#$C;
