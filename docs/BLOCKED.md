@@ -2858,3 +2858,40 @@ Offen:
 - **Die Antwort auf das Lesen einer Ressource über MCP** (ohne strukturierte Antwort) nennt `blanked` nicht; die Antwort des Werkzeugs `read_pane` tut es.
 - **`Request::HoldOutput` und `Event::Mark`** haben keinen Test des Drahtformats in `mimir-proto/tests`.
 - **Enter des Nutzers während eines Rückstands** merkt sich die Stelle des Befehls nach dem Bild, das er sieht.
+
+## Terminal: nach der zweiten Prüfung von `w-term-bounds` (25. Dezember 2026, TB2-1 bis TB2-14; geschrieben ohne Bauen, weder übersetzt noch getestet noch formatiert)
+
+Befunde aus `target/m2/patch-review-term-bounds-2.md`. Dieser Abschnitt geht dem Abschnitt davor vor, wo sie sich widersprechen (dort: Entscheidungen 2 bis 4 beim Bau und alles über Scheiben, Rückstand und Anhalten).
+
+Entscheidungen der Hauptsitzung:
+
+1. **Die Maschinerie, die das Gitter des Fensters zurückbleiben lässt, ist aus diesem Zweig genommen** (`Backlog`, Füttern in Scheiben, `TerminalView::settled`, `Request::HoldOutput`, der Kopf "Ausgabe wartet"). Zwei Prüfungen fanden im selben Teil je einen hohen Befund, und jede Reparatur schob den veralteten Stand eine Stufe weiter. Das Fenster füttert wieder sofort und in Reihenfolge, wie auf `main`; Kern und Fenster sind damit von der Bauart her im selben Stand. Die Grenzen für Speicher und Verstärker bleiben. Geparkt auf `w-term-slices`.
+2. **Kontrast 1,1 gegen den Grund, den das Pane zeichnet (TB2-5).** Verborgen ist nur, was wirklich niemand sieht; eine Regel für Kopieren, Lesen, Suche und Links.
+3. **Eine Grenze für alle Gitter (TB2-1).** Der Schalter für die Zwischenablage entscheidet nur hinter dem Parser.
+
+Entscheidungen beim Bau:
+
+1. **Die Optionen des Panes wandern nicht ins Fenster** (die Anweisung ließ beides zu: in `PaneOpened` mitgeben oder beide aus einer Funktion bauen). `Limits::of_grid` macht die Grenzen des Siebs allein aus der Größe des Gitters; der Schalter der Zwischenablage hat nur noch hinter dem Parser Wirkung, und dort hört das Fenster nicht hin. Der Verlauf ist für beide eine Zahl (`CoreOptions` nimmt den Vorgabewert von `TerminalOptions`). `PaneOpened` zu erweitern hätte 147 Stellen geändert und nichts hinzugefügt, was ein Gitter anders macht. Bekommt `TerminalOptions` je ein Feld, das den Inhalt eines Gitters ändert, muss es in `PaneOpened`.
+2. **Mimir beendet eine überfällige Aktualisierung weiter selbst (TB-5 bleibt).** Es braucht nichts von dem, was entfernt wurde: nur, was das Sieb über die Kosten einer Sequenz sagt, und die Bytes, die die Bibliothek hält. Die Stelle hängt von Ausgabe und Gittergröße ab und ist nach TB2-1 in jedem Gitter dieselbe. Ohne es gäbe die Bibliothek bis zu 2 MiB in einem Aufruf frei.
+3. **Die neue Größe wird wieder angewandt, wo sie ankommt** (wie auf `main`); ein Eintrag in einer Schlange ist auch für die Marken nicht nötig, weil nichts wartet.
+4. **`TerminalView::terminal()` behält seinen Namen.** Nach dem Entfernen gibt es kein unfertiges Gitter mehr, vor dem der Name warnen müsste.
+5. **Was mit der Palette nicht zu sehen ist (TB2-5):** zwölf der 120 Farbpaare (gleich hell), darunter Blau auf Magenta, und gewöhnlicher Text auf Gelb (1,08). Die Regel der Hauptsitzung ist ein Verhältnis der Helligkeit; sie sieht den Farbton nicht. Die Paare stehen in `tests/shown_palette.rs`. Frage an den Eigentümer: das Magenta der Palette verschieben (Vorschlag der Prüfung) oder die Regel um den Farbton ergänzen?
+6. **Damit sind wieder zu sehen**, was bei 1,3 verborgen war: das Schwarz der Palette auf dem Schwarz des Panes (1,27), die Graustufen 233 und 234, `38;2;48;0;0` auf Schwarz (1,13). Verborgen bleibt `38;2;0;0;48` (1,04).
+7. **Links gehen nach derselben Regel wie Kopien:** Es zählt der Grund, den das Pane zeichnet, nicht mehr zusätzlich die Farbe, die ein Programm nennt (OSC 11).
+
+Für die Zweige, die hierauf treffen:
+
+- **`w-isolation-keep` (und `-v3`)** legt eine Marke `ESC ] mimir;closed;here BEL` als Bytes in die Ausgabe und erkennt sie in einem `Scan`, den es hier nicht mehr gibt; das Sieb verwirft die Kette, das Gitter des Fensters würde nie schließen. Er muss stattdessen: eine Variante `PaneMark::ClosedHere` in `mimir-proto`; einen Arm in `Terminal::mark`, der `close_to_clients()` ruft; an seinen drei Stellen in `pane.rs` `self.mark(PaneMark::ClosedHere)` rufen, und wo die Marke hinter Ausgabe steht, erst `self.fed(bytes)`, dann die Marke (nie an die Bytes hängen); keine Konstante, kein Zustand im Sieb; im Testhelfer von `tmux.rs` deckt `OutputPiece::Mark(other) => panic!` die neue Variante schon ab. Das Fenster bekommt die Marke als `Event::Mark` und wendet sie über `TerminalView::mark` an; ein eigenes `close_to_clients` des Fensters für diesen Fall entfällt dann.
+- **`w-gate-focus`** verschiebt `read_for` aus `workspace/access.rs`. Der Körper braucht das Feld `blanked`: `Carried::Content { .., blanked }` aus `Response::PaneContent { blanked, .. }` für Bildschirm und Verlauf, und `u32::try_from(output.blanked).unwrap_or(u32::MAX)` aus `CommandOutput` für die letzte Ausgabe. Das Lesen selbst ist wie auf `main` (`held.view.read(cx).terminal()`), das ist nach dem Entfernen richtig.
+- **`w-texts-truth`, `w-agent-state`:** neue Varianten von `TerminalViewEvent` (`CopyLeftOut`), `Event` (`Mark`) und `PtyEvent` (`Marked`) brauchen Arme in ihren vollständigen `match`; `triggers.rs` hat zwei neue Einträge (`event:TerminalViewEvent.CopyLeftOut`, `menu:terminal.copy-raw`).
+
+Geänderte bestehende Tests, mit Grund: `mimir-term/tests/links.rs::a_program_that_names_another_background_hides_nothing_behind_that`, zweite Hälfte: Grauer Text auf dem Schwarz des Panes ist zu sehen, die Adresse ist ganz (eine Regel für alle). Meine eigenen Tests sind an die Schwelle 1,1 und an das Entfernen angepasst.
+
+Offen (alles zu Scheiben, Rückstand und Anhalten steht auf `w-term-slices`):
+
+- **T-4 ist nur zum Teil beantwortet.** Die Wiederholung ist begrenzt; Sequenzen, die für wenige Bytes den ganzen Bildschirm bearbeiten (`ESC # 8`, `ESC c`, `CSI 2 J`, Schieben), kosten im Kern und im Fenster weiter einen Bildschirm je Sequenz, am Stück je Ereignis (bis 256 KiB). Das Fenster kann dabei stehen, wie auf `main`.
+- **TB2-9:** Zeilenvorschübe, die schieben, zählen nicht als Arbeit; das betrifft jetzt nur noch die Grenze einer offenen Aktualisierung.
+- **TB2-14:** `SendEnter` ohne Antwort in der Zeit fällt weiter auf die Frage ohne Zeile.
+- **TB-12, TB-14, TB-15** wie im Abschnitt davor.
+- Kein Test mit echtem tmux prüft, dass ein Wiederaufnehmen `Marked` mit "beginnt" vor und "endet" nach dem Bild liefert und dass `Event::Mark` in dieser Reihenfolge bei einem Client ankommt; kein Test des Drahtformats für `Event::Mark`.
+- Die Seite "Log" führt Schreiben eines Hosts in die Zwischenablage nicht auf; das Lesen einer Ressource über MCP nennt `blanked` nicht.
