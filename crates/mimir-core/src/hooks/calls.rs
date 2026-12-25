@@ -298,7 +298,13 @@ impl Calls {
                     .filter(|open| open.agent.as_deref() == agent)
                     .map(|open| open.id.clone())
                     .collect();
-                if !of_agent.is_empty() {
+                // A call without an id is open as well (a host sent its
+                // start without one: an input too large to read): it may
+                // be the one that asks, and no id of another call can
+                // stand for it (review finding AS2-2).
+                if counting && self.counted > 0 {
+                    By::Counted
+                } else if !of_agent.is_empty() {
                     By::Calls(of_agent)
                 } else if counting {
                     By::Counted
@@ -337,7 +343,10 @@ impl Calls {
         if self.asks.iter().any(|ask| ask.what == what) {
             return;
         }
-        let by = if !self.open.is_empty() {
+        let by = if counting && self.counted > 0 {
+            // As for a request: a call without an id may be the one.
+            By::Counted
+        } else if !self.open.is_empty() {
             By::Calls(self.open.iter().map(|open| open.id.clone()).collect())
         } else if counting {
             By::Counted

@@ -459,3 +459,40 @@ fn over_ssh_an_end_without_its_id_does_not_end_the_wait_of_a_call_that_has_one()
         (Some(AgentState::Done), None)
     );
 }
+
+// Review finding AS2-2. Fails without `counting && self.counted > 0` in
+// `Calls::asked` and `Calls::noticed`: one message with a small call (its
+// lines carry ids) and a large one (its input is too large for the host
+// to read, so its lines carry none); the request of the large one was
+// bound to the id of the small one and ended with it.
+#[test]
+fn over_ssh_a_request_without_an_id_is_not_bound_to_the_id_of_another_call() {
+    use HookEventName as E;
+    let no_id = |name: E| HookEvent {
+        tool_use_id: None,
+        tool_name: None,
+        ..event(name)
+    };
+    for asking in [
+        no_id(E::PermissionRequest),
+        HookEvent {
+            notification_type: Some("permission_prompt".to_owned()),
+            ..no_id(E::Notification)
+        },
+    ] {
+        let mut events = vec![
+            event(E::UserPromptSubmit),
+            remote_call(E::PreToolUse, "a", None),
+            // The large call: no id comes with any of its lines.
+            no_id(E::PreToolUse),
+            asking.clone(),
+        ];
+        assert_eq!(told(&after_remote(&events)), WAITS, "{asking:?}");
+        // The small call ends: the dialog of the large one is open.
+        events.push(remote_call(E::PostToolUse, "a", None));
+        assert_eq!(told(&after_remote(&events)), WAITS, "{asking:?}");
+        // The large one ends.
+        events.push(no_id(E::PostToolUse));
+        assert_eq!(told(&after_remote(&events)), WORKS, "{asking:?}");
+    }
+}
