@@ -88,6 +88,30 @@ fn the_key_in_memory_is_handed_out_in_one_place() {
     // What the mutex holds is bound to a name in three places: where a key
     // is kept, where it is handed out, and where a new one takes its place.
     assert_eq!(source.matches("let mut open = self.key();").count(), 3);
+    // Second review of 25 December 2026, VH2-L7: the counts above look for
+    // two names. A guard bound to another name, a second look at the mutex
+    // itself, or a part of the vault with its own `impl Vault` passed
+    // them. So: every `.key.share()` in the vault is one of four (the one
+    // place, the one of the tests, and the two of the keys made from a
+    // master password, which are no key of the vault), the mutex is locked
+    // in one function, and no part of the vault looks at it at all.
+    assert_eq!(source.matches(".key.share()").count(), 4);
+    assert_eq!(source.matches("found.key.share()").count(), 2);
+    assert_eq!(source.matches(".key.lock(").count(), 1);
+    let locked = source.find(".key.lock(").unwrap();
+    let its_function = source[..locked].rfind("\n    fn ").unwrap();
+    assert!(source[its_function..].starts_with("\n    fn key("));
+    for (name, part) in [
+        ("way_pins.rs", include_str!("way_pins.rs")),
+        ("open_key.rs", include_str!("open_key.rs")),
+        ("own.rs", include_str!("own.rs")),
+        ("key_material.rs", include_str!("key_material.rs")),
+    ] {
+        assert!(!part.contains(".key.share()"), "{name}");
+        assert!(!part.contains(".key.lock("), "{name}");
+        assert!(!part.contains("self.key()"), "{name}");
+        assert!(!part.contains("key_in_memory"), "{name}");
+    }
     // Nothing outside the vault and its parts names what the mutex holds.
     for (name, other) in [
         ("seal.rs", include_str!("../seal.rs")),

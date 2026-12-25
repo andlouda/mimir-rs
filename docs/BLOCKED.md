@@ -2928,3 +2928,46 @@ Zweig `w-vault-head`, sieben weitere Commits (23 insgesamt). Wieder ohne `cargo`
 - Nicht festgehalten: Argon2id, `Secret`, `SealKey`, der Schlüssel der Aufzeichnung, Seeds, Antworten der Schlüssel (VH-L4 bleibt).
 - VH-L8, VH-L9, V-L1 wie oben.
 - Die Sätze der Seite (jetzt elf neue) hat niemand im gebauten Programm angesehen.
+
+## Prüfung des Tresors, vierte Runde (25. Dezember 2026: zweite Prüfung des Patches, VH2-H1, VH2-M1 bis VH2-M6, Lows; geschrieben, nicht gebaut, nicht getestet)
+
+Grundlage: `target/m2/patch-review-vault-head-2.md` und der Auftrag der Hauptsitzung dazu. Leitlinie bei jeder Wahl: lieber einen riskanten Mechanismus entfernen als ihn reparieren.
+
+### Entschieden
+
+1. **VH2-H1 (Hauptsitzung): Frühere Schlüssel der Aufzeichnung werden nie von selbst entfernt.** `forget_unused_retired` und `drop_retired_record_key` sind weg. Grenze genannt: 256 (`MANY_RETIRED`). `sealed_there` listet streng (ein Fehler ist kein "leer").
+2. **VH2-M1:** Nur CTAP 0x2E und 0x36 gelten in der Probe ohne PIN als Ablehnung; alles andere lässt die Behauptung eine Behauptung.
+3. **VH2-M4:** zwei Anfragen. `StartSealsAnew` nur Siegel, `MakeRecordKeyAnew` nur der Schlüssel der Aufzeichnung.
+4. **VH2-M2, eigene Entscheidung (Sicherheit zuerst): "fehlt" wird unter einem neuen Tresorschlüssel nie zu "keines".** Der erste Entwurf ließ ein fehlendes eigenes Geheimnis aus dem neuen Index weg; der Halter hätte danach "keines" gefunden, und gegen stilles Neuanlegen hätten nur gewöhnliche Dateien außerhalb des Tresors gesprochen (`seals-made`, `record.pub`), die derselbe Angreifer löschen kann. Deshalb: Schlüssel und Index der Siegel und der Schlüssel der Aufzeichnung bekommen eine Marke, die kein Schlüssel ist (`own::GONE`); die Marken der Isolation bekommen ihre strengste endliche Lesart (alles bis jetzt verschlossen); weggelassen wird nur, wo "keines" nichts öffnet und nichts anlegt (frühere Schlüssel der Aufzeichnung, `mimir-seal-strict`, die Aufzeichnung der Zugänge, die im selben Schritt neu entsteht). Jedes eigene Geheimnis muss `when_gone` nennen, sonst baut die Tabelle nicht.
+5. **VH2-M2: Ein neuer Tresorschlüssel hält weiter an** bei einem fehlenden Geheimnis des Nutzers, einer zurückgelegten alten Kopie und einer fremden Datei, auch wenn sie den Namen eines eigenen Geheimnisses trägt. Ausweg dort wie bisher: benennen, löschen oder neu schreiben.
+6. **VH2-M3:** Versiegelte Isolationsdateien, die kein Schlüssel öffnet, kommen bei "Schlüssel der Aufzeichnung neu anlegen" nach `isolation-unread`; vorher hält der Tresor fest, dass die Aufzeichnung jedes Panes bis zu diesem Moment für Clients verschlossen bleibt. Mimir löscht die Dateien nicht.
+7. **VH2-M5:** Fingerabdruck je Zugang; ein neuer Tresorschlüssel hält an einem abweichenden Zugang an, der bleiben soll; "der Nutzer entscheidet je Zugang" heißt hier: den abweichenden Zugang entfernen (geht durch) oder die Datei richtigstellen. Ein gestrichener Zugang hält nichts an: Er steht nicht mehr im Kopf, und der neue Schlüssel schreibt die Liste ohne ihn. Vermerk "steht bevor" um den Kopf herum; drei Zustände plus "kann nicht gebürgt werden".
+8. **VH2-M6:** Die Tabelle folgt dem Zweig der Kette: `mimir-log-key` `Rotated` (alte unter `mimir-log-key-retired/<Nummer>`), Köpfe `Carried`. `mimir-log-keys-retired` gibt es nicht.
+9. **VH2-L5:** Die Seite zählt für "Schlüssel hinzufügen" genau eine Berührung über drei hinaus ("4 von 4"), sonst bleibt sie bei der erwarteten Zahl.
+
+### Drei Befunde in einem Commit
+
+VH2-M2, VH2-M3 und VH2-M5 stehen in einem Commit (`0dd03dde`): Sie treffen sich in `secrets/way_pins.rs` und in `VaultHealth` und ließen sich nicht nach Dateien trennen. Die Nachricht nennt je Befund, was dazugehört. Der Nachtrag zu VH2-M2 (Marke "fehlt") und die Lows L2, L4, L5 stehen im Commit danach.
+
+### Geänderte Tests, mit Grund
+
+- `crates/mimir-core/tests/record_sealed.rs`: Der Test, der prüfte, dass ein unbenutzter früherer Schlüssel entfernt wird, prüft jetzt, dass keiner entfernt wird (VH2-H1, Entscheidung der Hauptsitzung). `make_key_anew` bekommt die Zeit (VH2-M3).
+- `crates/mimir-core/src/usb_key.rs` (Probe ohne PIN): Andere Status als 0x2E/0x36 und eine Zusage ohne `hmac-secret` ergeben "nicht zu sagen" statt "abgelehnt" (VH2-M1).
+- `crates/mimir-core/tests/vault_memory.rs`: Der Test des Kerns schickt `MakeRecordKeyAnew` statt `StartSealsAnew` und prüft zusätzlich, dass nichts an den Siegeln geschah (VH2-M4).
+- `crates/mimir-ui/tests/vault_page_new_key.rs`: Die Handlung öffnet ihr eigenes Formular (`vault-form-record-key-anew`), nicht mehr das der Siegel (VH2-M4).
+- `crates/mimir-ui/tests/vault_page.rs`: "A word too many is not a fourth touch" erwartete "3 of 3" beim vierten Wort; jetzt "4 of 4" beim vierten und "3 of 3" beim fünften (VH2-L5: Die vierte Berührung gibt es wirklich). Der Test heißt jetzt `…_which_of_its_touches_…`. `NAMED` hat drei Namen mehr.
+- `crates/mimir-core/src/secrets/pin_bound_tests.rs`: `ways_changed()` heißt `ways_stand()`, gleiche Erwartungen; die erfundene ID im Test wird aus Bytes gemacht.
+
+### Offen, je eine Zeile
+
+- Nichts davon ist gebaut oder gelaufen; alles in dieser Runde ist ohne Compiler geschrieben.
+- **Handlung des Nutzers, um frühere Schlüssel der Aufzeichnung jenseits von 256 zu entfernen**: nicht gebaut (braucht Formular, Beweis, Log-Wort und den Satz, ab wann Aufzeichnungen unlesbar werden). Bis dahin bleiben alle; die Seite sagt die Zahl noch nicht.
+- **Ein eigenes Geheimnis, dessen Datei nicht fehlt, sondern ersetzt wurde** (fremd oder alte Kopie), hält einen neuen Tresorschlüssel weiter an; für eigene Namen gibt es dafür keine Handlung auf der Seite. Frage an den Eigentümer: Soll "eigenes Geheimnis verwerfen" (mit Beweis und Log) gebaut werden?
+- **Beiseitegelegte Isolationsdateien** (`isolation-unread`) räumt nichts weg, auch "Aufzeichnung löschen" nicht. Der Nutzer kann den Ordner von Hand löschen.
+- **Ein stehengebliebener Vermerk "steht bevor"** (unterbrochene Änderung) bleibt, bis die Zugänge das nächste Mal geändert werden; die Seite sagt bis dahin "unterbrochen".
+- **VH2-L1**: Löschen von `seals-made` bleibt in einem Tresor im Format 2 unbemerkt (gewöhnliche Datei). Der vorgeschlagene Log-Eintrag "Siegel frisch angelegt, obwohl der Tresor schon eigene Geheimnisse hält" ist nicht gebaut: Bei jedem neuen Tresor entsteht der Schlüssel der Aufzeichnung vor den Siegeln, der Eintrag wäre ein Fehlalarm. Im Format 3 ist der Fall durch "nicht lesbar" und die Marke abgedeckt.
+- **VH2-L6** (kleine Punkte zum gesperrten Speicher: `key_memory()` bildet je Abfrage eine Seite ab; `EPERM` bei `ulimit -l 0` heißt auf der Seite "System verweigert"; scheitert nur `MADV_DONTDUMP`, liegt der Schlüssel auf dem Heap): nicht geändert. Scheitert `MADV_DONTFORK`, gilt dasselbe.
+- **VH2-L10** (`VaultHealth` nimmt je Abfrage mehrere Züge am Tresor; mit dieser Runde zwei mehr): nicht geändert.
+- **VH2-L8**: geprüft und in Ordnung laut Prüfung, nichts zu tun.
+- **Zweig `w-isolation-keep`**: Auf diesem Zweig liest nur `RecordStore::sealed_through` die versiegelten Dateien `record/isolation/*` und das Geheimnis `record/isolation` (bis wann die Aufzeichnung eines Panes Clients verschlossen bleibt). Das ist nicht der Zustand "Pane isoliert" jenes Zweigs. Nach dessen Übernahme prüfen, ob beides noch gebraucht wird.
+- Der Versuch am echten Schlüssel (Schritte 0 bis 10 in den Notizen zum Patch) steht aus.
