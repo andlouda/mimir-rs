@@ -264,6 +264,17 @@ impl Store {
         &self.device
     }
 
+    /// The directory of the store, absolute.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// The file that holds the id of the device in a store's directory:
+    /// for the words about one that does not open (`crate::data_place`).
+    pub fn device_file(directory: &Path) -> PathBuf {
+        directory.join(DEVICE_FILE)
+    }
+
     /// A new random id: 128 bits from the system's random source, as hex.
     ///
     /// Fails if the system gives none; nothing predictable takes its place.
@@ -762,39 +773,27 @@ impl Unreadable {
 
 /// Reads a file of at most `limit` bytes. `None` if there is no such file.
 /// Only a regular file is opened: not a directory, not a link, and nothing
-/// that could keep the reader waiting.
+/// that could keep the reader waiting. What is measured is the open file,
+/// never the name before it is opened (`crate::plain_file`; finding SF-6 of
+/// the audit of 25 December 2026: a pipe put in the place of an entry
+/// between the look and the open kept the reader waiting for good).
 fn read_bytes(file: &Path, limit: u64) -> Result<Option<Vec<u8>>, Unreadable> {
-    let metadata = match std::fs::symlink_metadata(file) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Unreadable::Io(error)),
-    };
-    if !metadata.is_file() {
-        return Err(Unreadable::Damaged("it is not a regular file".to_owned()));
-    }
-    let size = metadata.len();
-    if size > limit {
-        return Err(Unreadable::Damaged(format!(
+    use crate::plain_file::Unread;
+
+    match crate::plain_file::read(file, limit, false) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(Unread::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(Unread::Io(error)) if crate::plain_file::is_not_regular(&error) => {
+            Err(Unreadable::Damaged("it is not a regular file".to_owned()))
+        }
+        Err(Unread::Io(error)) => Err(Unreadable::Io(error)),
+        Err(Unread::TooLarge(size)) => Err(Unreadable::Damaged(format!(
             "{size} bytes are too many, {limit} is the most"
-        )));
-    }
-    let handle = match File::open(file) {
-        Ok(handle) => handle,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Unreadable::Io(error)),
-    };
-    // The file may have grown since it was measured.
-    let mut bytes = Vec::new();
-    handle
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(Unreadable::Io)?;
-    if length(&bytes) > limit {
-        return Err(Unreadable::Damaged(format!(
+        ))),
+        Err(Unread::Grew) => Err(Unreadable::Damaged(format!(
             "it has more than {limit} bytes"
-        )));
+        ))),
     }
-    Ok(Some(bytes))
 }
 
 /// An entry as it is written.

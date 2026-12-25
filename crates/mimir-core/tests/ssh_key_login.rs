@@ -45,7 +45,31 @@ mod tool_sweep;
 
 const PATIENCE: Duration = Duration::from_secs(30);
 const MASTER: &str = "a master password of the test";
-const FAKE_HANDLE: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZSBoYW5kbGUsIG5vIGtleQ==\n-----END OPENSSH PRIVATE KEY-----\n"; // gitleaks:allow (test dummy, not a key)
+/// A made-up handle as `ssh-keygen` writes one for a key on a hardware
+/// key: its head names the public key of [`sk_line`], so that Mimir can
+/// hold the public line against it (finding SO-9 of the review of 25
+/// December 2026); what follows is no key.
+fn fake_handle() -> String {
+    let mut blob = Vec::new();
+    string(&mut blob, b"sk-ssh-ed25519@openssh.com");
+    string(&mut blob, &[9; 32]);
+    string(&mut blob, b"ssh:");
+    let mut bytes = b"openssh-key-v1\0".to_vec();
+    string(&mut bytes, b"none");
+    string(&mut bytes, b"none");
+    string(&mut bytes, b"");
+    bytes.extend_from_slice(&1_u32.to_be_bytes());
+    string(&mut bytes, &blob);
+    string(&mut bytes, b"a fake handle, no key, only as long as a real one would be here");
+    let encoded = STANDARD.encode(bytes);
+    let mut text = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n"); // gitleaks:allow (the first line of the format, not a key)
+    for line in encoded.as_bytes().chunks(70) {
+        text.push_str(std::str::from_utf8(line).unwrap());
+        text.push('\n');
+    }
+    text.push_str("-----END OPENSSH PRIVATE KEY-----\n"); // gitleaks:allow (the last line of the format, not a key)
+    text
+}
 
 /// An SSH server for one test that knows no key of the user at the start.
 struct Server {
@@ -1235,10 +1259,11 @@ fn fake_keygen(directory: &Path, name: &str, refuses_verify: bool) -> PathBuf {
     } else {
         ""
     };
+    let handle = fake_handle();
     script(
         &directory.join("fake-ssh-keygen"),
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = -O ]; then exit 0; fi\n{refuse}out=\nfor word in \"$@\"; do\n  if [ \"$previous\" = -f ]; then out=$word; fi\n  previous=$word\ndone\nprintf '%s' '{FAKE_HANDLE}' > \"$out\"\nprintf '%s\\n' '{line}' > \"$out.pub\"\nexit 0\n"
+            "#!/bin/sh\nif [ \"$1\" = -O ]; then exit 0; fi\n{refuse}out=\nfor word in \"$@\"; do\n  if [ \"$previous\" = -f ]; then out=$word; fi\n  previous=$word\ndone\nprintf '%s' '{handle}' > \"$out\"\nprintf '%s\\n' '{line}' > \"$out.pub\"\nexit 0\n"
         ),
     )
 }
@@ -1405,13 +1430,14 @@ async fn the_handle_goes_to_ssh_with_i_alone_and_is_gone_when_ssh_has_ended() {
     assert!(file.starts_with(server.runtime()), "{file:?}");
     assert_eq!(
         std::fs::read_to_string(format!("{}.handle", record.display())).unwrap(),
-        FAKE_HANDLE
+        fake_handle()
     );
     // Gone once ssh has ended, with its directory.
     assert!(!file.exists());
     assert!(is_empty(&server.runtime()));
     // The handle is in no file Mimir keeps but the vault's own, sealed.
-    let handle = FAKE_HANDLE.as_bytes();
+    let fake = fake_handle();
+    let handle = fake.as_bytes();
     for found in contents_below(&server.path("data"))
         .into_iter()
         .chain(contents_below(&server.path("audit")))
@@ -1498,7 +1524,7 @@ async fn leftovers_of_an_earlier_run_go_when_the_core_starts() {
     };
     let left = server.runtime().join("0123456789abcdef0123456789abcdef");
     std::fs::create_dir_all(&left).unwrap();
-    std::fs::write(left.join("id_ed25519_sk"), FAKE_HANDLE).unwrap();
+    std::fs::write(left.join("id_ed25519_sk"), fake_handle()).unwrap();
     let (core, _events) = core_for(
         &server,
         Path::new("ssh"),

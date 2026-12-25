@@ -1653,6 +1653,13 @@ pub struct RecordStatus {
     pub place: Option<String>,
     /// The level for the panes on this machine.
     pub local: RecordLevel,
+    /// What the newest entry of the level in the store says, where that is
+    /// not the level that holds: it carries no seal that can be read, so
+    /// it is not known to be the user's choice, and it is not followed
+    /// (finding SF-3 of the audit of 25 December 2026). The page says so,
+    /// and choosing a level there makes it the user's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_stored: Option<RecordLevel>,
     /// Bytes on disk now, and the limits.
     pub bytes: u64,
     pub max_bytes: u64,

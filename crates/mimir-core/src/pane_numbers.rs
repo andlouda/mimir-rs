@@ -43,12 +43,15 @@
 
 use std::fs::{File, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::data_place::DataPlace;
 use crate::store::{Store, StoreError};
 
 /// The kind of the entry in the store.
@@ -95,7 +98,7 @@ pub struct PaneNumbers {
 
 /// The entry on the disk, and the block reserved ahead.
 struct Keeper {
-    store: Store,
+    store: Arc<Store>,
     directory: PathBuf,
     ahead: Option<Block>,
     /// The run is over: nothing is reserved any more.
@@ -112,31 +115,49 @@ fn credible(value: Option<&Highest>) -> Option<u64> {
 impl PaneNumbers {
     /// The numbers of a run, with the data directory of the core if it has
     /// one.
+    #[cfg(test)]
     pub fn open(data: Option<&Path>) -> Self {
         Self::open_at(data, now_ms())
     }
 
     /// The same at a given moment, in milliseconds since the Unix epoch.
+    #[cfg(test)]
     pub fn open_at(data: Option<&Path>, now: u64) -> Self {
-        let Some(data) = data else {
-            return Self {
-                keeper: None,
-                next: 1,
-                last: u64::MAX,
-                asked: false,
-            };
-        };
-        let Ok(store) = Store::open(data) else {
-            return Self {
-                keeper: None,
-                next: now.max(1),
-                last: u64::MAX,
-                asked: false,
-            };
+        Self::of_at(&DataPlace::of_embedded(data), now)
+    }
+
+    /// The numbers of a run, by the place of its entries
+    /// (`crate::data_place`).
+    pub fn of(place: &DataPlace) -> Self {
+        Self::of_at(place, now_ms())
+    }
+
+    /// The same at a given moment, in milliseconds since the Unix epoch.
+    pub fn of_at(place: &DataPlace, now: u64) -> Self {
+        let store = match place {
+            // Nothing was ever kept: counted from 1, as in tests.
+            DataPlace::NoPlace(_) => {
+                return Self {
+                    keeper: None,
+                    next: 1,
+                    last: u64::MAX,
+                    asked: false,
+                };
+            }
+            // What was given before is not known: never guessed low.
+            DataPlace::Unusable(_) => {
+                return Self {
+                    keeper: None,
+                    next: now.max(1),
+                    last: u64::MAX,
+                    asked: false,
+                };
+            }
+            DataPlace::Open(store) => Arc::clone(store),
         };
         let mut keeper = Keeper {
+            directory: store.directory().to_owned(),
             store,
-            directory: data.to_owned(),
             ahead: None,
             over: false,
         };

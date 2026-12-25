@@ -703,6 +703,7 @@ impl World {
         match name {
             "HOME" => Some(self.layout.home.display().to_string()),
             "XDG_RUNTIME_DIR" => Some(self.root.path().join("run").display().to_string()),
+            "TMUX_TMPDIR" => Some(self.root.path().join("tmux").display().to_string()),
             _ => None,
         }
     }

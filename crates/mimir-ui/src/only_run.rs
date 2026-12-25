@@ -20,9 +20,18 @@ use rust_i18n::t;
 use crate::places::Paths;
 use crate::startup::Persistence;
 
-/// The kinds of entries that come and go with every session. None is asked
-/// for a deleted entry, so its mark gives and takes nothing.
-const CHURNING_KINDS: [&str; 6] = [
+/// The kinds of entries that come and go with every session. None of
+/// them is asked for a deleted entry: a mark of such a kind decides
+/// nothing, and one that is gone says the same as one that never was.
+///
+/// The switches and the highest levels of panes are among them since 25
+/// December 2026 (finding SF-5 of the audit of what Mimir writes to this
+/// machine): one entry each per session, deleted when the session ends,
+/// and the gate lists the kind on every call, opening every mark. A live
+/// entry of these two counts only with its seal; the mark of a deleted one
+/// was never read for anything, and the seal of the entry went with it.
+/// Only marks older than `MARK_AGE_MS` go, as for the others.
+pub const CHURNING_KINDS: [&str; 8] = [
     crate::session_list::KIND,
     mimir_core::HOST_SESSION_KIND,
     crate::pane_names::KIND,
@@ -31,6 +40,8 @@ const CHURNING_KINDS: [&str; 6] = [
     mimir_core::seal::KNOWN_KIND,
     // A new entry for every click on a set in a pane.
     mimir_core::sets::PANE_SETS_KIND,
+    mimir_core::access::SWITCH_KIND,
+    mimir_core::access::PANE_LEVEL_KIND,
 ];
 
 /// What this run may keep of the window.

@@ -3614,6 +3614,7 @@ fn listed_key() -> mimir_proto::ssh::SshKeyInfo {
         install_command: format!(
             "umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && grep -qxF '{line}' ~/.ssh/authorized_keys 2>/dev/null || printf '%s\\n' '{line}' >> ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys"
         ),
+        standing: mimir_proto::ssh::SshKeyStanding::Checked,
     }
 }
 

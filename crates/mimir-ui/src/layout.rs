@@ -435,19 +435,37 @@ pub struct Kept {
     pub panel: PanelPlace,
 }
 
+/// What reading says of a file that is no text, in the words reading a
+/// file as text always had.
+pub(crate) const NOT_TEXT: &str = "stream did not contain valid UTF-8";
+
+/// The bytes of one of the window's small files (`layout.json`,
+/// `geometry.json`, the settings file of before), at most [`MAX_BYTES`];
+/// `None` if there is no file. Only a regular file is read, its size is
+/// asked of the open file and it is never waited for
+/// (`mimir_core::plain_file`; finding SF-6 of the audit of 25 December
+/// 2026: a pipe at this name kept the start waiting, and a file of some
+/// GiB was read whole). `what` names the file in the words about its size.
+pub(crate) fn read_small(path: &Path, what: &str) -> Result<Option<Vec<u8>>, String> {
+    use mimir_core::plain_file::Unread;
+
+    match mimir_core::plain_file::read(path, MAX_BYTES, true) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(Unread::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(Unread::Io(error)) => Err(error.to_string()),
+        Err(Unread::TooLarge(size)) => Err(format!("{size} bytes are too many for {what}")),
+        Err(Unread::Grew) => Err(format!("more than {MAX_BYTES} bytes are too many for {what}")),
+    }
+}
+
 /// The entries of the file, if it is one of this version: `None` if there
 /// is no file or it is of another version. The error says why the file
 /// could not be read.
 fn read(path: &Path) -> Result<Option<serde_json::Map<String, Value>>, String> {
-    let size = match std::fs::metadata(path) {
-        Ok(file) => file.len(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+    let Some(content) = read_small(path, "a layout")? else {
+        return Ok(None);
     };
-    if size > MAX_BYTES {
-        return Err(format!("{size} bytes are too many for a layout"));
-    }
-    let content = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let content = String::from_utf8(content).map_err(|_| NOT_TEXT.to_owned())?;
     let value: Value = serde_json::from_str(&content).map_err(|error| error.to_string())?;
     // A file of another version is not guessed at, in neither of its parts.
     if value.get("version").and_then(Value::as_u64) != Some(VERSION.into()) {

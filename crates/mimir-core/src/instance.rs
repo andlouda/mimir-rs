@@ -254,6 +254,17 @@ impl Instance {
         Some(base.join(self.directory()))
     }
 
+    /// Where tmux puts the socket of its own server (`tmux -L`) for the
+    /// user with this number: below `TMUX_TMPDIR` if that names an absolute
+    /// path, else below `/tmp`. The one place that says it: the window
+    /// lists it, and the uninstall looks there for a server that still runs.
+    pub fn tmux_socket(&self, variable: impl Fn(&str) -> Option<String>, user: u32) -> PathBuf {
+        absolute(&variable, "TMUX_TMPDIR")
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join(format!("tmux-{user}"))
+            .join(self.tmux_server())
+    }
+
     /// Its directory of sockets and of what goes with the login. There is
     /// no place that would do in its stead.
     pub fn runtime(&self, variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {

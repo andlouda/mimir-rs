@@ -88,12 +88,15 @@ fn is_sound_name(name: &str) -> bool {
 /// The folders and their panes in a store.
 #[derive(Debug)]
 pub struct PaneFolders {
-    store: Store,
+    store: std::sync::Arc<Store>,
 }
 
 impl PaneFolders {
-    pub fn new(store: Store) -> Self {
-        Self { store }
+    /// In this store: the one of the run (shared), or one of its own.
+    pub fn new(store: impl Into<std::sync::Arc<Store>>) -> Self {
+        Self {
+            store: store.into(),
+        }
     }
 
     /// The folders that are sound, in their order: by their place, then

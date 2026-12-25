@@ -92,6 +92,10 @@ pub struct CoreOptions {
     /// Where the core keeps its data as single entries (SSH profiles
     /// first). Without it everything that needs stored data is refused.
     pub data: Option<PathBuf>,
+    /// The place of those entries where the program has opened it already,
+    /// so that the window, the gate and the core hold the same one
+    /// ([`crate::data_place`]). `None`: the core opens `data` itself, once.
+    pub place: Option<crate::data_place::DataPlace>,
     /// Where the user's private SSH keys are looked for, to offer them for
     /// a profile. Without it none are offered.
     pub ssh_directory: Option<PathBuf>,
@@ -206,6 +210,7 @@ impl fmt::Debug for CoreOptions {
             .field("environment", &self.environment)
             .field("tmux", &self.tmux)
             .field("data", &self.data)
+            .field("place", &self.place)
             .field("ssh_directory", &self.ssh_directory)
             .field("home", &self.home)
             .field("vault", &self.vault)
@@ -263,6 +268,7 @@ impl Default for CoreOptions {
             environment: Vec::new(),
             tmux: TmuxServer::default(),
             data: None,
+            place: None,
             ssh_directory: None,
             home: None,
             go_profiles: None,
@@ -684,6 +690,9 @@ pub struct Core {
     /// The seals of what grants rights, kept in the vault of this core
     /// (`crate::seal`); none without a vault.
     seals: crate::seal::Seals,
+    /// The place of the entries of this run, as it was found at the start
+    /// (`crate::data_place`).
+    place: crate::data_place::DataPlace,
 }
 
 impl Core {
@@ -724,11 +733,23 @@ impl Core {
         // nothing is forwarded.
         // The same store holds the user's own dangerous patterns, which the
         // checking hook judges with ("Hooks prüfen (PreToolUse)").
-        let store = options
-            .data
-            .as_deref()
-            .and_then(|data| crate::store::Store::open(data).ok())
-            .map(Arc::new);
+        // The place of the entries, found once: the one the program opened,
+        // or the directory it named. One that does not open is not "none"
+        // (`crate::data_place`, finding SF-1 of the audit of 25 December
+        // 2026): the checker asks about every command, the remembered
+        // sessions hide every session, and nothing below takes it for a
+        // core without data.
+        let place = options
+            .place
+            .take()
+            .unwrap_or_else(|| crate::data_place::DataPlace::of_embedded(options.data.as_deref()));
+        let store = match &place {
+            crate::data_place::DataPlace::Open(store) => Some(Arc::clone(store)),
+            // No entry is read or written; what that means is said by
+            // whoever is handed `place` below.
+            crate::data_place::DataPlace::NoPlace(_)
+            | crate::data_place::DataPlace::Unusable(_) => None,
+        };
         let device = store
             .as_ref()
             .and_then(|store| remote_hooks::device_digits(store.device()));
@@ -738,17 +759,15 @@ impl Core {
                 log: listener.log(),
                 directory: listener.path().parent()?.to_owned(),
                 device: device?,
-                store: store.clone(),
+                place: place.clone(),
                 modes: Arc::default(),
             })
         });
-        let record_local = store
-            .as_deref()
-            .map_or(RecordLevel::default(), record::local_level_in);
         let hook_log = hook_listener.as_ref().map(HookListener::log);
         let hook_task = hook_listener.map(|listener| {
             let link = CoreLink(envelopes.downgrade());
-            tokio::spawn(crate::hook_server::serve(listener, link, store.clone()))
+            let checker = crate::hook_server::Checker::of(&place);
+            tokio::spawn(crate::hook_server::serve(listener, link, checker))
         });
         // One guard for the whole run, made here and nowhere else: it
         // counts the wrong PINs of the run, and a second guard for the
@@ -770,7 +789,7 @@ impl Core {
             Arc::new(Mutex::new(guard))
         });
         // Above every number an earlier run on this device gave.
-        let numbers = PaneNumbers::open(options.data.as_deref());
+        let numbers = PaneNumbers::of(&place);
         let vault = options
             .vault
             .as_deref()
@@ -904,15 +923,28 @@ impl Core {
         if vault.is_some() {
             crate::seal::use_for_process(seals.clone());
         }
+        // The level of the record for this machine, as the user chose it:
+        // an entry nobody sealed decides nothing, and while the seals
+        // cannot be read the default holds (`crate::record_level`; read
+        // again at every opening of the vault).
+        let record_local = Arc::new(crate::record_level::Local::of(&place, &seals));
         // After how long without use the vault locks itself: the user's
         // setting, 30 minutes where there is none (decision D2), and no
         // longer than that while its seal cannot be read (finding M7; read
         // again at every opening of the vault).
-        let auto_lock = store
-            .as_deref()
-            .map_or_else(crate::vault_lock::AutoLockSetting::default, |store| {
+        let auto_lock = match &place {
+            crate::data_place::DataPlace::Open(store) => {
                 crate::vault_lock::setting_in(store, &seals)
-            });
+            }
+            crate::data_place::DataPlace::NoPlace(_) => {
+                crate::vault_lock::AutoLockSetting::default()
+            }
+            // The user's choice cannot be read, and it may have been the
+            // shortest: that one holds until the directory opens again.
+            crate::data_place::DataPlace::Unusable(_) => {
+                crate::vault_lock::AutoLockSetting::place_unusable()
+            }
+        };
         // Mimir as the password helper of `ssh`, with the secrets of this
         // vault; the window hears when a login waits for it to be opened.
         // Never where this process's memory is not protected, also not
@@ -947,8 +979,8 @@ impl Core {
             last_ways: crate::last_ways::LastWays::new(options.last_ways.clone()),
             retired: RetiredHosts::new(),
             pane_hosts: HashMap::new(),
-            profiles: Profiles::open(options.data.as_deref()).sealed_by(seals.clone()),
-            host_sessions: HostSessions::open(options.data.as_deref()),
+            profiles: Profiles::of(&place).sealed_by(seals.clone()),
+            host_sessions: HostSessions::of(place.clone()),
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
             vault,
@@ -985,6 +1017,7 @@ impl Core {
             record_rate: RecordRate::default(),
             record_dropped: 0,
             data_store: store,
+            data_place: place.clone(),
             hook_log,
             auto_lock: Arc::new(Mutex::new(auto_lock)),
             sleep_watch: crate::vault_lock::SleepWatch::default(),
@@ -998,8 +1031,16 @@ impl Core {
             envelopes,
             held_input: Arc::default(),
             seals,
+            place,
         };
         (core, events_receiver)
+    }
+
+    /// The place of the entries of this run as the core found it at its
+    /// start: for whoever shares it, and for the word to the user where it
+    /// cannot be used (`crate::data_place`).
+    pub fn data_place(&self) -> crate::data_place::DataPlace {
+        self.place.clone()
     }
 
     /// The seals of what grants rights, in the vault of this core: for the
@@ -1121,7 +1162,7 @@ impl Core {
 /// machine, its size (read away from the core) and its limits.
 async fn record_status(
     store: Option<Arc<RecordStore>>,
-    local: RecordLevel,
+    local: crate::record_level::Standing,
     dropped: u64,
 ) -> RecordStatus {
     let limits = store
@@ -1138,7 +1179,8 @@ async fn record_status(
     };
     RecordStatus {
         place,
-        local,
+        local: local.level,
+        local_stored: local.stored,
         bytes,
         max_bytes: limits.store_bytes,
         max_pane_bytes: limits.file_bytes.saturating_mul(2),
@@ -1527,7 +1569,7 @@ struct State {
     /// The record of what the agents did, if the core has a place for it.
     record_store: Option<Arc<RecordStore>>,
     /// The level of the record for the panes on this machine.
-    record_local: RecordLevel,
+    record_local: Arc<crate::record_level::Local>,
     /// How many entries of each pane came in the current second.
     record_rate: RecordRate,
     /// Entries dropped since the start: beyond the rate, or kept by no
@@ -1536,6 +1578,10 @@ struct State {
     /// The store of the entries, for the level of the record of this
     /// machine.
     data_store: Option<Arc<crate::store::Store>>,
+    /// The place of the entries as it was found at the start: for what has
+    /// to tell a place that cannot be used from no place
+    /// (`crate::data_place`).
+    data_place: crate::data_place::DataPlace,
     /// The log of hooks: what the user did with the record is written
     /// there first.
     hook_log: Option<Arc<AuditLog>>,
@@ -2747,6 +2793,7 @@ impl State {
                 let (seen, markers) = (self.vault_seen.clone(), self.vault_markers.clone());
                 let (seals, store) = (self.profiles.seals().clone(), self.data_store.clone());
                 let auto_lock = Arc::clone(&self.auto_lock);
+                let record_local = Arc::clone(&self.record_local);
                 let memory = self.memory.clone();
                 answer_later(reply, move || {
                     // Never a new vault silently over a missing one: only
@@ -2768,6 +2815,7 @@ impl State {
                     markers_after_opening(&markers, vault.as_deref());
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
                     auto_lock_after_opening(store.as_deref(), &seals, &auto_lock);
+                    record_local.after_opening(store.as_deref(), &seals);
                     answer
                 });
                 return;
@@ -2777,6 +2825,7 @@ impl State {
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
                 let markers = self.vault_markers.clone();
                 let (store, auto_lock) = (self.data_store.clone(), Arc::clone(&self.auto_lock));
+                let record_local = Arc::clone(&self.record_local);
                 let memory = self.memory.clone();
                 answer_later(reply, move || {
                     // Before the master password becomes a key.
@@ -2792,6 +2841,7 @@ impl State {
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
                     seals_after_opening(&seals, log.as_deref());
                     auto_lock_after_opening(store.as_deref(), &seals, &auto_lock);
+                    record_local.after_opening(store.as_deref(), &seals);
                     answer
                 });
                 return;
@@ -2968,6 +3018,7 @@ impl State {
                 let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
                 let markers = self.vault_markers.clone();
                 let (store, auto_lock) = (self.data_store.clone(), Arc::clone(&self.auto_lock));
+                let record_local = Arc::clone(&self.record_local);
                 let memory = self.memory.clone();
                 answer_later(reply, move || {
                     // Before the key is asked: no touch for a vault that
@@ -2981,6 +3032,7 @@ impl State {
                     record_after_opening(record.as_deref(), vault, log.as_deref());
                     seals_after_opening(&seals, log.as_deref());
                     auto_lock_after_opening(store.as_deref(), &seals, &auto_lock);
+                    record_local.after_opening(store.as_deref(), &seals);
                     answer
                 });
                 return;
@@ -3072,6 +3124,10 @@ impl State {
                 return;
             }
             Request::DeleteVault { proof, name } => {
+                if let Some(refused) = self.vault_end_refused() {
+                    let _ = reply.send(refused);
+                    return;
+                }
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let seals = self.profiles.seals().clone();
                 let record = self.record_store.clone();
@@ -3143,6 +3199,10 @@ impl State {
                 return;
             }
             Request::ConfirmVaultGone {} => {
+                if let Some(refused) = self.vault_end_refused() {
+                    let _ = reply.send(refused);
+                    return;
+                }
                 let vault = self.vault.clone();
                 let (seen, markers) = (self.vault_seen.clone(), self.vault_markers.clone());
                 let (seals, record) = (self.profiles.seals().clone(), self.record_store.clone());
@@ -3324,15 +3384,16 @@ impl State {
             // The SSH keys of Mimir (`docs/SPEC.md`, "SSH-Schlüssel"): for
             // the window alone, no tool leads here.
             Request::ListSshKeys {} => {
-                let store = self.data_store.clone();
+                let (store, vault) = (self.data_store.clone(), self.vault.clone());
+                let seals = self.profiles.seals().clone();
                 answer_later(reply, move || {
                     let Some(store) = store else {
                         return no_data();
                     };
-                    match KeyStore::new(&store).list() {
-                        Ok(keys) => Response::SshKeys {
-                            keys: keys.iter().filter_map(crate::key_login::info).collect(),
-                        },
+                    // Each entry held against the vault: only a key that is
+                    // the vault's has a command (`crate::key_vouch`).
+                    match crate::key_vouch::listed(&store, vault.as_deref(), &seals) {
+                        Ok(keys) => Response::SshKeys { keys },
                         Err(failure) => ssh_key_refusal(failure),
                     }
                 });
@@ -3341,6 +3402,7 @@ impl State {
             Request::MakeVaultSshKey { name } => {
                 let (store, vault, log) =
                     (self.data_store.clone(), self.vault.clone(), self.key_log());
+                let seals = self.profiles.seals().clone();
                 answer_later(reply, move || {
                     let Some(store) = store else {
                         return no_data();
@@ -3356,18 +3418,22 @@ impl State {
                         Ok(made) => made,
                         Err(failure) => return ssh_key_refusal(failure),
                     };
+                    // Held against the vault like every other key, and
+                    // sealed; one that is not the vault's is taken back.
+                    let Some(key) = crate::key_vouch::made(&made, &vault, &seals) else {
+                        let _ = keys.delete(&made.id, &*vault);
+                        return error(
+                            ErrorCode::Unavailable,
+                            "the key was made but is not the key in the vault; it was taken back",
+                        );
+                    };
                     // Written down, or taken back.
                     if !crate::key_login::record_key_event_now(&log, "ssh_key_made", &made.id) {
                         let _ = keys.delete(&made.id, &*vault);
+                        seals.dropped(crate::ssh_keys::KIND, &made.id);
                         return no_key_log();
                     }
-                    match crate::key_login::info(&made) {
-                        Some(key) => Response::SshKeyMade { key: Box::new(key) },
-                        None => error(
-                            ErrorCode::Unavailable,
-                            "the key was made but cannot be read",
-                        ),
-                    }
+                    Response::SshKeyMade { key: Box::new(key) }
                 });
                 return;
             }
@@ -3383,6 +3449,7 @@ impl State {
             Request::DeleteSshKey { id } => {
                 let (store, vault, log) =
                     (self.data_store.clone(), self.vault.clone(), self.key_log());
+                let seals = self.profiles.seals().clone();
                 answer_later(reply, move || {
                     let Some(store) = store else {
                         return no_data();
@@ -3404,7 +3471,12 @@ impl State {
                         return no_key_log();
                     }
                     match keys.delete(&id, &*vault) {
-                        Ok(_) => Response::Done,
+                        Ok(_) => {
+                            // Its seal goes with it, now or at the next
+                            // opening: a copy put back is no key.
+                            seals.dropped(crate::ssh_keys::KIND, &id);
+                            Response::Done
+                        }
                         Err(failure) => ssh_key_refusal(failure),
                     }
                 });
@@ -4176,7 +4248,7 @@ impl State {
     /// told it. A host the core does not know records nothing.
     fn record_level(&self, site: &RecordSite) -> RecordLevel {
         match site {
-            RecordSite::Local => self.record_local,
+            RecordSite::Local => self.record_local.get().level,
             RecordSite::Host(profile) => self
                 .ssh_hosts
                 .get(profile)
@@ -4244,7 +4316,7 @@ impl State {
             ssh_key: None,
         };
         let vault = self.vault.clone();
-        let (local, dropped) = (self.record_local, self.record_dropped);
+        let (local, dropped) = (self.record_local.get(), self.record_dropped);
         tokio::spawn(async move {
             let blocking_store = store.clone();
             let done = tokio::task::spawn_blocking(move || {
@@ -4444,7 +4516,7 @@ impl State {
                 });
             }
             Request::RecordStatus {} => {
-                let (local, dropped) = (self.record_local, self.record_dropped);
+                let (local, dropped) = (self.record_local.get(), self.record_dropped);
                 tokio::spawn(async move {
                     let status = record_status(store, local, dropped).await;
                     let _ = reply.send(Response::RecordStatus { status });
@@ -4493,14 +4565,17 @@ impl State {
                     ));
                     return;
                 }
-                if let Err(failure) = record::set_local_level_in(&data, level) {
+                // Sealed as the user's word, now or at the next opening of
+                // the vault in this run (`crate::record_level`).
+                let seals = self.profiles.seals().clone();
+                if let Err(failure) = crate::record_level::save(&data, &seals, level) {
                     let _ = reply.send(error(ErrorCode::Unavailable, failure.to_string()));
                     return;
                 }
-                self.record_local = level;
-                let dropped = self.record_dropped;
+                self.record_local.chosen(level);
+                let (local, dropped) = (self.record_local.get(), self.record_dropped);
                 tokio::spawn(async move {
-                    let status = record_status(store, level, dropped).await;
+                    let status = record_status(store, local, dropped).await;
                     let _ = reply.send(Response::RecordStatus { status });
                 });
             }
@@ -5035,6 +5110,26 @@ impl State {
         }
     }
 
+    /// Why the vault is not ended in this run (deleted, or said to be
+    /// gone), if it is not: the data directory does not open. Ending a
+    /// vault puts every entry that grants a right aside, to wait for the
+    /// user's word (`Seals::before_end`, `note_end`, `end_with`), and that
+    /// is written into the store. Without the store nothing was put aside
+    /// (finding SO-8 of the review of 25 December 2026: an unusable place
+    /// was taken for "no place" here), and after the mend the entries
+    /// would have stood there with no vault, counting as stored, planted
+    /// ones among them. So the vault stays until the directory is mended.
+    fn vault_end_refused(&self) -> Option<Response> {
+        self.data_place.unusable().map(|_| {
+            error(
+                ErrorCode::Unavailable,
+                "the data directory cannot be used: mend it and start Mimir again before the \
+                 vault is deleted or said to be gone, or the entries that give rights could \
+                 not be put aside",
+            )
+        })
+    }
+
     /// The log of the logins, where the SSH keys of Mimir are written
     /// down; only where the core serves the password helper.
     fn key_log(&self) -> Option<Arc<AuditLog>> {
@@ -5119,6 +5214,7 @@ impl State {
         let (to_pane, from_watch) = mpsc::channel(STAGE_QUEUE);
         let pane = self.adopt(Session::new(backend, from_watch), columns, rows, false);
         let events = self.events.clone();
+        let seals = self.profiles.seals().clone();
         tokio::spawn(async move {
             // The end of what ssh-keygen wrote, to tell a refused
             // `verify-required` from any other failure.
@@ -5145,8 +5241,9 @@ impl State {
                 };
                 let outcome = if exit == Exit::Code(0) {
                     let (store, vault, log) = (store.clone(), vault.clone(), log.clone());
+                    let seals = seals.clone();
                     tokio::task::spawn_blocking(move || {
-                        keep_hardware_key(keygen, &store, &vault, &log)
+                        keep_hardware_key(keygen, &store, &vault, &log, &seals)
                     })
                     .await
                     .unwrap_or(SshKeygenOutcome::Failed)
@@ -6118,19 +6215,25 @@ fn keep_hardware_key(
     store: &crate::store::Store,
     vault: &Vault,
     log: &AuditLog,
+    seals: &crate::seal::Seals,
 ) -> SshKeygenOutcome {
     let keys = KeyStore::new(store);
     let Ok(made) = keygen.finish(&keys, vault) else {
         return SshKeygenOutcome::Failed;
     };
-    if !crate::key_login::record_key_event_now(log, "ssh_key_made", &made.id) {
+    // The public key came from a file beside the handle: held against the
+    // handle that is in the vault now, like every other key (finding SO-9).
+    // One that is not the handle's key is taken back.
+    let Some(key) = crate::key_vouch::made(&made, vault, seals) else {
         let _ = keys.delete(&made.id, vault);
         return SshKeygenOutcome::Failed;
+    };
+    if !crate::key_login::record_key_event_now(log, "ssh_key_made", &made.id) {
+        let _ = keys.delete(&made.id, vault);
+        seals.dropped(crate::ssh_keys::KIND, &made.id);
+        return SshKeygenOutcome::Failed;
     }
-    match crate::key_login::info(&made) {
-        Some(key) => SshKeygenOutcome::Made { key },
-        None => SshKeygenOutcome::Failed,
-    }
+    SshKeygenOutcome::Made { key }
 }
 
 /// The answer of a core that has no place for its data.

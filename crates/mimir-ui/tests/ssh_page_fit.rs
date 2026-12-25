@@ -50,6 +50,7 @@ fn ssh_keys() -> Vec<SshKeyInfo> {
         fingerprint: format!("SHA256:{}", "A".repeat(43)),
         public_key: line.to_owned(),
         install_command: format!("printf '%s\\n' '{line}' >> ~/.ssh/authorized_keys"),
+        standing: mimir_proto::ssh::SshKeyStanding::Checked,
     };
     vec![
         key(

@@ -381,6 +381,7 @@ mod hops;
 mod local_mode;
 mod lowered;
 mod open_call;
+mod place;
 mod sets;
 mod taken_over;
 
@@ -1761,6 +1762,9 @@ struct State {
     remotes_patience: Duration,
     /// Where the rules are kept, and where that is.
     hosts: Option<(Arc<Store>, std::path::PathBuf)>,
+    /// What holds while there is a data directory that does not open
+    /// (`place`): never the same as having none.
+    lacking: place::Lacking,
     /// What the user allowed for a pane, and to whom.
     pane_allowed: BTreeSet<Permitted>,
     /// How often each pane was isolated: a permission is not kept if this
@@ -2099,6 +2103,7 @@ impl Gate {
                 patience: CONFIRM_PATIENCE,
                 remotes_patience: REMOTES_PATIENCE,
                 hosts: None,
+                lacking: place::Lacking::default(),
                 pane_allowed: BTreeSet::new(),
                 isolations: BTreeMap::new(),
                 developer: DeveloperMode::default(),
@@ -2206,6 +2211,7 @@ impl Gate {
         let mut state = self.state();
         let takes = match &change {
             UserChange::Isolated { pane, isolated } => {
+                state.lacking.heard(*pane, *isolated);
                 if *isolated {
                     // Nothing that was allowed for it stays.
                     state.pane_allowed.retain(|allowed| allowed.pane != *pane);
@@ -2372,11 +2378,12 @@ impl Gate {
     /// it, or a seal keeps it from clients ([`Gate::withheld_panes`]). Both
     /// look the same to a client: a pane that does not exist.
     pub fn is_isolated(&self, pane: u64) -> bool {
-        if self.state().isolated.contains(&pane) {
-            return true;
-        }
         let (held, profile) = {
             let state = self.state();
+            // Also where nothing kept can be read of it (`place`).
+            if state.isolated.contains(&pane) || state.lacks(pane) {
+                return true;
+            }
             (
                 state.held.get(&pane).cloned(),
                 state.pane_profiles.get(&pane).cloned(),
@@ -2449,10 +2456,10 @@ impl Gate {
 
     /// The panes kept from clients right now: those the user isolated and
     /// those a seal or a server keeps.
-    fn hidden_panes(&self) -> BTreeSet<u64> {
+    fn hidden_panes(&self) -> place::Hidden {
         let (mut hidden, profiles) = {
             let state = self.state();
-            (state.isolated.clone(), state.pane_profiles.clone())
+            (state.hidden(), state.pane_profiles.clone())
         };
         hidden.extend(self.withheld_panes());
         if !profiles.is_empty() {
@@ -2587,6 +2594,7 @@ impl Gate {
         // A session that is known says itself where it runs.
         let site = session.as_ref().map_or(site, PaneSession::site);
         let may = !state.isolated.contains(&pane)
+            && !state.lacks(pane)
             && !withheld.contains(&pane)
             && !state.closed.contains(&pane)
             && (site == PaneSite::Local || ssh_free);
@@ -2858,6 +2866,10 @@ impl Gate {
     /// switches of the levels say; [`Level::Run`] where the pane has none of
     /// its own.
     pub fn pane_level(&self, pane: u64) -> Level {
+        // The levels that are kept cannot be read (`place`).
+        if self.caps_every_pane() {
+            return Level::Read;
+        }
         self.pane_levels().get(&pane).copied().unwrap_or(Level::Run)
     }
 
@@ -3262,6 +3274,7 @@ impl Gate {
         withheld: &BTreeSet<u64>,
     ) -> bool {
         !state.isolated.contains(&pane)
+            && !state.lacks(pane)
             && !withheld.contains(&pane)
             && !state.takes_simple(pane)
             && (site == PaneSite::Local || ssh_free)
@@ -3640,9 +3653,16 @@ impl Gate {
     }
 
     /// The user's own patterns and whether it can be said which hold.
+    ///
+    /// Without a place for data there are none and nothing is in doubt.
+    /// With a place that does not open (`place`) there may be patterns
+    /// nobody can read: everything is in doubt, and every command asks.
     pub fn pattern_reading(&self) -> PatternReading {
         let Some(store) = self.store() else {
-            return PatternReading::default();
+            return PatternReading {
+                patterns: Vec::new(),
+                doubtful: self.data_unusable(),
+            };
         };
         read_patterns(&store, &self.seals())
     }
@@ -3815,6 +3835,9 @@ impl Gate {
     pub fn isolated_by_seal(&self) -> IsolatedBySeal {
         match self.store() {
             Some(store) => isolated_by_seal(&self.seals(), &store),
+            // What is kept cannot be read: no session without a pane is
+            // named to a client (`place`).
+            None if self.data_unusable() => IsolatedBySeal::Unknown,
             None => IsolatedBySeal::default(),
         }
     }
@@ -4111,7 +4134,7 @@ impl Gate {
     }
 
     /// The panes that are isolated at this moment.
-    fn isolated(&self) -> BTreeSet<u64> {
+    fn isolated(&self) -> place::Hidden {
         self.hidden_panes()
     }
 
@@ -4395,7 +4418,10 @@ impl Gate {
             return Ok(());
         }
         let levels = self.pane_levels();
-        if levels.is_empty() {
+        // Where the levels that are kept cannot be read, no pane has more
+        // than level 1 (`place`).
+        let capped = self.caps_every_pane();
+        if levels.is_empty() && !capped {
             return Ok(());
         }
         let mut touched = named;
@@ -4409,6 +4435,9 @@ impl Gate {
                 .map(|(pane, _)| *pane)
                 .collect();
             touched.extend(showing.into_iter().filter(|pane| !self.is_isolated(*pane)));
+        }
+        if capped && !touched.is_empty() {
+            return Err(fixed(RefusalCode::Level, PANE_LEVEL_LOW));
         }
         if touched
             .iter()
@@ -4462,6 +4491,11 @@ impl Gate {
             return ProfileStanding::Reachable;
         }
         let Some(store) = self.store() else {
+            // A place that does not open (`place`) is an entry that does
+            // not read, not a gate without profiles.
+            if self.data_unusable() {
+                return ProfileStanding::Server;
+            }
             return ProfileStanding::Reachable;
         };
         // One read of its entry; the core opens a client's pane only from
@@ -5053,7 +5087,8 @@ impl Gate {
         let mut state = self.state();
         // Looked at again under the lock that isolating takes as well.
         let now = state.isolations.get(&pane).copied().unwrap_or(0);
-        if now == isolations && !state.isolated.contains(&pane) {
+        let hidden = state.isolated.contains(&pane) || state.lacks(pane);
+        if now == isolations && !hidden {
             state.pane_allowed.insert(Permitted {
                 pane,
                 to: record.caller(),
@@ -5618,6 +5653,7 @@ impl Gate {
         let unasked = self.simple_commands_panes();
         let given = self.pane_permissions();
         let levels = self.pane_levels();
+        let capped = self.caps_every_pane();
         let (approval_sets, mut sets_on) = self.sets_for_clients();
         let total = all.len();
         let panes: Vec<PaneRights> = all
@@ -5626,7 +5662,11 @@ impl Gate {
             .filter(|pane| !hidden.contains(pane))
             .map(|pane| PaneRights {
                 pane,
-                highest: levels.get(&pane).copied(),
+                highest: if capped {
+                    Some(Level::Read)
+                } else {
+                    levels.get(&pane).copied()
+                },
                 simple_commands_unasked: unasked.contains(&pane),
                 permissions: given
                     .get(&pane)
