@@ -37,10 +37,21 @@ use mimir_proto::{ErrorCode, PaneId, Request, Response, Said};
 use rust_i18n::t;
 use tokio::sync::oneshot;
 
+use super::access::Opener;
 use super::Workspace;
 use crate::overview_page::{agent_state_text, waits_text, Project};
 use crate::sessions_page::{Listing, Machine, Running, SessionsPage, SessionsPageEvent};
 use crate::split::Edge;
+
+/// What the window answers where it is asked to carry out one of the two
+/// tools for earlier sessions: the code and the very words of the gate's
+/// refusal (`HELD_BACK` in `mimir_core::access::past_sessions`, which is
+/// not public), so that a slip that let a call through to the window
+/// would not also give a client an answer it can tell from the gate's
+/// (finding R5-L9).
+pub const HELD_BACK: &str = "Earlier sessions are not available to clients yet: \
+     list_panes, read_agent, read_inbox and wait_for tell the agents that run now, \
+     and the user resumes a session on Mimir's page of sessions.";
 
 mod records;
 mod wishes;
@@ -468,7 +479,8 @@ impl Workspace {
             None => {
                 let placement = self.active.map(|pane| (pane, Edge::Right));
                 let (opened, answered) = oneshot::channel();
-                self.open_pane_for(placement, Some(opened), window, cx);
+                // The user's own pane, although its number is listened for.
+                self.open_pane_for(placement, Some((Opener::User, opened)), window, cx);
                 cx.spawn(async move |this, cx| {
                     // Why no pane opened is said where panes are opened.
                     if let Ok(Ok(Carried::Opened { pane })) = answered.await {

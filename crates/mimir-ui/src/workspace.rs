@@ -102,7 +102,7 @@ pub use access::{
 };
 pub use branch::BRANCHES_EVERY;
 pub use hosts_without_pane::HOSTS_WITHOUT_PANE_EVERY;
-pub use past_sessions::Patience as ResumePatience;
+pub use past_sessions::{Patience as ResumePatience, HELD_BACK};
 pub use ssh_keys::{switch_offer_words, switched_words};
 
 actions!(
@@ -3146,7 +3146,7 @@ impl Workspace {
     fn open_pane_for(
         &mut self,
         placement: Option<(PaneId, Edge)>,
-        opened: Option<access::Answer>,
+        opened: Option<access::Opened>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3166,7 +3166,7 @@ impl Workspace {
         &mut self,
         placement: Option<(PaneId, Edge)>,
         session: Option<String>,
-        opened: Option<access::Answer>,
+        opened: Option<access::Opened>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3200,7 +3200,7 @@ impl Workspace {
                             this.in_session_here(pane, name, cx);
                         }
                         this.place(pane, placement, cx);
-                        if let Some(opened) = opened {
+                        if let Some((_, opened)) = opened {
                             let _ = opened.send(Ok(Carried::Opened { pane: pane.0 }));
                         }
                     }
@@ -3219,7 +3219,7 @@ impl Workspace {
                     }
                     Response::Error { message, .. } => {
                         this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
-                        if let Some(opened) = opened {
+                        if let Some((_, opened)) = opened {
                             let _ = opened.send(Err(Refusal {
                                 code: RefusalCode::Busy,
                                 message: "The pane could not be opened.".to_owned(),
@@ -6396,7 +6396,7 @@ impl Workspace {
         // The user sees that a client did this.
         self.note =
             Some(t!("notice.ai_opened_local_session", session = session.as_str()).into_owned());
-        self.request_pane(None, Some(session), Some(asked), window, cx);
+        self.request_pane(None, Some(session), Some((access::Opener::Client, asked)), window, cx);
         self.update_sidebar(cx);
     }
 

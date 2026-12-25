@@ -231,6 +231,10 @@ fn resume_opens_a_pane_as_every_pane_opens_and_asks_the_core_to_type(cx: &mut Te
     );
     // The user's wish, not a client's.
     assert!(setup.core.for_clients.borrow().is_empty());
+    // And the user's pane: it gets the keyboard below, although the wish
+    // listens for its number (finding R5-M3; `Opener::User` in
+    // `Workspace::resume`. On a branch that reads "somebody listens" as
+    // "a client opened it", this pane would stay without the keyboard).
     // The page went, and the line stands in the pane: nothing more to say.
     assert!(!sessions_shown(&mut setup));
     setup.announce(3);
@@ -540,9 +544,19 @@ fn the_window_carries_out_neither_tool_for_earlier_sessions(cx: &mut TestAppCont
 
     for tool in tools {
         let answer = carry(&mut setup, tool);
-        assert!(
-            matches!(&answer, Err(refusal) if refusal.code == RefusalCode::Invalid),
-            "{answer:?}"
+        // The code and the words of the gate's own refusal (finding
+        // R5-L9; fails if the arm in `carry_out` answers with another code
+        // or sentence than `HELD_BACK`). The gate's constant is not
+        // public: its words stand here once more, and
+        // `mimir-core/src/access/past_sessions.rs` holds its own.
+        let refusal = answer.expect_err("refused");
+        assert_eq!(refusal.code, RefusalCode::Barred);
+        assert_eq!(refusal.message, mimir_ui::workspace::HELD_BACK);
+        assert_eq!(
+            refusal.message,
+            "Earlier sessions are not available to clients yet: list_panes, read_agent, \
+             read_inbox and wait_for tell the agents that run now, and the user resumes a \
+             session on Mimir's page of sessions."
         );
     }
 
