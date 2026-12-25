@@ -99,8 +99,61 @@ fn one_nobody_sealed_waits_for_the_user() {
     assert_eq!(listed[0].what, "Mine");
     assert!(gate.confirm(&listed[0]));
     assert!(only_bars(&gate));
+    assert_eq!(setup.said().last(), Some(&LOCAL_ONLY_BAR));
     // One that says something Mimir does not write is none.
     let odd = json!({"hooks_mode": "only_bar", "bar_set": "../x"});
     setup.plant(LOCAL_MODE_KIND, PLANTED, &odd);
     assert_eq!(gate.local_hook_mode().says, None);
+}
+
+/// Finding H4 of the review of 25 December 2026: a planted mode that names a
+/// planted list. A yes to the mode is a yes to the list, so the list comes
+/// first; and the log says what every other way to switch it on says.
+///
+/// Fails if `Gate::confirm` seals the mode without `Gate::list_in_force_of`,
+/// if it does not write `LOCAL_ONLY_BAR`, or if a list without a name is told
+/// like the one of Mimir.
+#[test]
+fn a_mode_is_confirmed_only_after_the_list_it_names() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    let list = "cc11cc11cc11cc11cc11cc11cc11cc11";
+    setup.plant(
+        BAR_KIND,
+        list,
+        &json!({"name": "", "rules": [["shred"]]}),
+    );
+    let planted = json!({"hooks_mode": "only_bar", "bar_set": list});
+    setup.plant(LOCAL_MODE_KIND, PLANTED, &planted);
+    let mode = |gate: &Gate| {
+        let listed = gate.unconfirmed();
+        let mut found = listed.into_iter();
+        found
+            .find(|entry| entry.kind == SealedKind::LocalHookMode)
+            .expect("listed")
+    };
+    let shown = mode(&gate);
+    assert_eq!(shown.what, list, "by its id, not as the one of Mimir");
+    assert!(!shown.list.as_ref().expect("a list").stands);
+    assert!(!gate.confirm(&shown));
+    assert!(!only_bars(&gate));
+    assert!(setup.said().is_empty(), "{:?}", setup.said());
+
+    // The list, with a name a list can have, and then the mode.
+    setup.plant(
+        BAR_KIND,
+        list,
+        &json!({"name": "Theirs", "rules": [["shred"]]}),
+    );
+    let listed = gate.unconfirmed();
+    let bar = listed
+        .iter()
+        .find(|entry| entry.kind == SealedKind::BarList)
+        .expect("listed");
+    assert!(gate.confirm(bar));
+    let shown = mode(&gate);
+    assert!(shown.list.as_ref().expect("a list").stands);
+    assert!(gate.confirm(&shown));
+    assert!(only_bars(&gate));
+    assert_eq!(setup.said().last(), Some(&LOCAL_ONLY_BAR));
 }

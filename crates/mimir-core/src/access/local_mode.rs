@@ -4,7 +4,9 @@
 //!
 //! "Only bar" asks less, so it is a right like the others: switched on only
 //! with the vault open where there is one, after its entry in the log, and
-//! counting only with its seal. Back to asking is what the user can always
+//! counting only with its seal. Whether it is chosen on the page "Hooks" or an
+//! entry is confirmed on the page "AI", the list it names has to carry its
+//! seal ([`super::named_list`]) and the log gets the same entry. Back to asking is what the user can always
 //! do: at the click, the seal first and then the entry
 //! ([`Gate::local_hook_asks`]). Without an entry the hook asks.
 //!
@@ -12,9 +14,10 @@
 //! no tool for one, and there must never be one.
 
 use super::at_click::Click;
-use super::{BarStanding, Gate, SealedKind, Unconfirmed, UserChange};
+use super::named_list::NamedList;
+use super::{Gate, SealedKind, Unconfirmed, UserChange};
 use crate::audit::AuditEntry;
-use crate::bar_sets::{named_in_log, read_bar, read_local, LocalMode, BAR_KIND, LOCAL_MODE_KIND};
+use crate::bar_sets::{named_in_log, read_bar, read_local, LocalMode, LOCAL_MODE_KIND};
 use crate::seal::Reading;
 use crate::store::Store;
 
@@ -35,25 +38,22 @@ pub struct LocalHookMode {
 
 /// The mode without its seal, for the page "AI".
 pub(super) fn unconfirmed_local_mode(store: &Store, reading: &Reading) -> Option<Unconfirmed> {
-    let (read, mode) = read_local(store, reading)?;
+    let (read, _) = read_local(store, reading)?;
     if read.counts() {
         return None;
     }
-    // The list by its name, as the entry of it says.
-    let list = mode.bar_set.map(|id| {
-        let entry = Reading::Unsealed.entry(store, BAR_KIND, &id).ok().flatten();
-        let name = entry.and_then(|entry| {
-            let name = entry.shown_only().get("name")?.as_str()?;
-            Some(name.to_owned())
-        });
-        name.unwrap_or(id)
-    });
-    Some(Unconfirmed::of(
+    // The list by its name, or by its id: only the one of Mimir has none.
+    let list = NamedList::in_content(store, reading, read.shown_only());
+    let mut waits = Unconfirmed::of(
         SealedKind::LocalHookMode,
         read.id().to_owned(),
-        list.unwrap_or_default(),
+        list.as_ref()
+            .map(|list| list.name.clone())
+            .unwrap_or_default(),
         read.shown_only(),
-    ))
+    );
+    waits.list = list;
+    Some(waits)
 }
 
 impl Gate {
@@ -90,24 +90,17 @@ impl Gate {
             return false;
         };
         let seen = self.takes_seen();
-        let stands = |id: &str| {
-            let lists = self.bar_lists();
-            let mut known = lists.iter().filter(|known| known.id == id);
-            known.any(|known| known.standing == BarStanding::Stands)
-        };
-        if !list.is_none_or(stands) {
+        let Some(in_force) = self.list_in_force(&store, list) else {
             return false;
-        }
-        let entry = AuditEntry {
-            pane: None,
-            allowed_by: list.map(named_in_log),
-            ..self.pane_entry(0, LOCAL_ONLY_BAR)
         };
-        if self.audit.record(&entry).is_err() {
+        if !self.note_local_only_bar(list) {
             return false;
         }
         let mode = LocalMode::only_bar(list);
         let write = || {
+            if !self.still_in_force(&store, &in_force) {
+                return false;
+            }
             let Ok(id) = Store::new_id() else {
                 return false;
             };
@@ -121,6 +114,24 @@ impl Gate {
                 && self.sealed_now(LOCAL_MODE_KIND, &id, &mode)
         };
         self.gives(seen, write) == Some(true)
+    }
+
+    /// Writes that the hook of this machine decides nothing but this list
+    /// from now on. `false` if the log does not take it, and then it does
+    /// not.
+    fn note_local_only_bar(&self, list: Option<&str>) -> bool {
+        let entry = AuditEntry {
+            pane: None,
+            allowed_by: list.map(named_in_log),
+            ..self.pane_entry(0, LOCAL_ONLY_BAR)
+        };
+        self.audit.record(&entry).is_ok()
+    }
+
+    /// The same for an entry the user confirms on the page "AI".
+    pub(super) fn note_local_mode_confirmed(&self, content: &serde_json::Value) -> bool {
+        serde_json::from_value::<LocalMode>(content.clone())
+            .is_ok_and(|mode| self.note_local_only_bar(mode.bar_set.as_deref()))
     }
 
     /// Has the checking hook of this machine ask at dangers again. Done at

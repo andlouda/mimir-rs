@@ -379,6 +379,7 @@ mod at_click;
 mod bars;
 mod hops;
 mod local_mode;
+mod named_list;
 mod lowered;
 mod open_call;
 mod sets;
@@ -388,6 +389,7 @@ use at_click::Click;
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use local_mode::{LocalHookMode, LOCAL_ASKS, LOCAL_ONLY_BAR};
 pub use lowered::SEALS_SETTLED;
+pub use named_list::NamedList;
 use open_call::{Carrying, OpenCall};
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 pub use sets::{
@@ -3889,8 +3891,9 @@ impl Gate {
     /// with the very content of `shown` is that content sealed, not what
     /// the store holds a moment later. If the file changed in between,
     /// nothing is done, and the page shows it anew. `false`, and nothing
-    /// done, if the vault is not open, the entry is not listed as shown or
-    /// the audit log does not take the entry for it.
+    /// done, if the vault is not open, the entry is not listed as shown, the
+    /// bar list it names does not stand ([`NamedList`]) or the audit log does
+    /// not take the entry for it.
     pub fn confirm(&self, shown: &Unconfirmed) -> bool {
         let Some(store) = self.store() else {
             return false;
@@ -3906,7 +3909,15 @@ impl Gate {
         else {
             return false;
         };
-        if now.content != shown.content || !self.note_user(SEAL_CONFIRMED) {
+        if now.content != shown.content {
+            return false;
+        }
+        // An entry that names a bar list is confirmed only while that list
+        // carries its seal, now and when this one gets its own.
+        let Some(list) = self.list_in_force_of(&store, &now.content) else {
+            return false;
+        };
+        if !self.note_user(SEAL_CONFIRMED) {
             return false;
         }
         // What a yes switches on stands in the log like every other way to
@@ -3914,9 +3925,13 @@ impl Gate {
         if now.kind == SealedKind::PaneSets && !self.note_sets_confirmed(&now.content) {
             return false;
         }
+        if now.kind == SealedKind::LocalHookMode && !self.note_local_mode_confirmed(&now.content) {
+            return false;
+        }
         let seals = self.seals();
         let id = now.id.as_str();
         let seal = || match now.kind {
+            _ if !self.still_in_force(&store, &list) => false,
             SealedKind::Rule => seals.seal_written(RULE_KIND, id, &now.content),
             SealedKind::Developer => seals.seal_written(DEVELOPER_KIND, id, &now.content),
             SealedKind::PaneSwitch => seals.seal_written(SWITCH_KIND, id, &now.content),
@@ -6144,6 +6159,9 @@ pub struct Unconfirmed {
     /// For the sets of a pane: which it would switch on, and where. `None`
     /// for every other kind.
     pub switches_on: Option<SwitchesOn>,
+    /// The bar list the entry names, for the mode of this machine's hook and
+    /// for a profile. One that does not stand is to be confirmed first.
+    pub list: Option<NamedList>,
     /// What was sealed for this entry before, against what it says now
     /// (finding P16 of the fifth review): the page marks what changed.
     pub before: SealedBefore,
@@ -6163,6 +6181,7 @@ impl Unconfirmed {
             what,
             profile: None,
             switches_on: None,
+            list: None,
             before: SealedBefore::Unknown,
             content: serde_json::Value::Null,
         }
@@ -6194,6 +6213,7 @@ impl Unconfirmed {
             what,
             profile,
             switches_on: None,
+            list: None,
             before: SealedBefore::Unknown,
             content,
         }
@@ -6450,10 +6470,10 @@ fn unconfirmed_profiles(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
                 .filter(|name| !name.is_empty())
                 .or_else(|| value.get("host").and_then(serde_json::Value::as_str))
                 .unwrap_or_default();
-            Some(
-                Unconfirmed::of(kind, read.id().to_owned(), name.to_owned(), value)
-                    .compared(reading, seal::PROFILE_KIND),
-            )
+            let mut waits = Unconfirmed::of(kind, read.id().to_owned(), name.to_owned(), value)
+                .compared(reading, seal::PROFILE_KIND);
+            waits.list = NamedList::in_content(store, reading, value);
+            Some(waits)
         })
         .collect()
 }
@@ -6525,6 +6545,7 @@ impl RemovedSession {
                 what: self.name,
                 profile: None,
                 switches_on: None,
+                list: None,
                 before: SealedBefore::Unknown,
                 content: serde_json::Value::Null,
             },

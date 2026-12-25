@@ -61,7 +61,7 @@ pub struct ListedBar {
 }
 
 /// The name in an entry, whatever else it says.
-fn name_in(value: &Value, id: &str) -> String {
+pub(super) fn name_in(value: &Value, id: &str) -> String {
     let name = value.get("name").and_then(Value::as_str);
     match one_line(name.unwrap_or_default(), MAX_NAME) {
         name if name.is_empty() => id.to_owned(),

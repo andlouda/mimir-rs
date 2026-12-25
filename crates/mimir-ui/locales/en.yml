@@ -2297,6 +2297,7 @@ audit.tool_local_hook_asks: "Checking hook of this machine: asks at dangers agai
 ai.over_local_hook: "The checking hook of this machine bars its list only"
 ai.seal_local_hook: "The checking hook of this machine is to bar Mimir's bar list only. Without your seal it goes on asking about everything dangerous."
 ai.seal_local_hook_list: "The checking hook of this machine is to bar the bar list %{what} only. Without your seal it goes on asking about everything dangerous."
+ai.seal_list_first: "The bar list %{what} named here does not carry your seal or is not there. Confirm the list first or choose another one; before that this cannot be confirmed."
 hooks.checking_differs: "The entry in this file does not fit what the hook is to do now. Until then the stricter of the two holds. Set up checking anew."
 hooks.bar_not_whole: "The bar list that holds has more rules than fit into a hook entry: it was changed outside this window. Mimir does not shorten it, so nothing was written. Decide about the list on the page AI, then set up checking anew."
 hooks.local_only_bar: "Only bar: it denies the bar list, SSH files and Mimir's directories. The rules of Claude Code decide everything else."

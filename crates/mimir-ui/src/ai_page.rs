@@ -3356,7 +3356,7 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
             .and_then(serde_json::Value::as_u64)
             .map_or_else(|| "?".to_owned(), |level| level.to_string())
     };
-    match entry.kind {
+    let said = match entry.kind {
         SealedKind::Rule => t!("ai.seal_rule", what = what),
         SealedKind::Developer if entry.what == "ssh" => t!("ai.seal_developer_ssh"),
         SealedKind::Developer => t!("ai.seal_developer"),
@@ -3399,7 +3399,15 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
             }
         }
     }
-    .into_owned()
+    .into_owned();
+    // A yes to it would be a yes to a list nobody confirmed.
+    match entry.list.as_ref().filter(|list| !list.stands) {
+        Some(list) => {
+            let first = t!("ai.seal_list_first", what = as_asked(&list.name));
+            format!("{said} {first}")
+        }
+        None => said,
+    }
 }
 
 /// What an entry to confirm says otherwise than what was sealed before,
