@@ -360,7 +360,8 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
         return Verdict::ask("too_long");
     };
     let named = std::env::var_os(super::SOCKET_VARIABLE).map(PathBuf::from);
-    let others = places(seams).and_then(|places| other_sockets(named.as_deref(), &places));
+    let (places, unseen) = places(seams);
+    let (others, not_asked) = other_sockets(named.as_deref(), &places);
 
     let asked = Instant::now();
     // Nobody is waited for beyond the end of the run.
@@ -384,26 +385,24 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
             waiting.named = false;
         }
     }
-    match others {
-        Ok(others) => {
-            for socket in others {
-                let (said, lines) = (said.clone(), without_mark.clone());
-                let asked = std::thread::Builder::new().spawn(move || {
-                    // Never the mark, and never a wait for a connection:
-                    // one that does not take it said nothing.
-                    let reached = || reach_at_once(&socket);
-                    let verdict = lines.ask(reached(), until_other, reached);
-                    let _ = said.send(Answer::Other(verdict));
-                });
-                // One that cannot be asked is one that said nothing.
-                if asked.is_ok() {
-                    waiting.others += 1;
-                }
-            }
+    for socket in others {
+        let (said, lines) = (said.clone(), without_mark.clone());
+        let asked = std::thread::Builder::new().spawn(move || {
+            // Never the mark, and never a wait for a connection:
+            // one that does not take it said nothing.
+            let reached = || reach_at_once(&socket);
+            let verdict = lines.ask(reached(), until_other, reached);
+            let _ = said.send(Answer::Other(verdict));
+        });
+        // One that cannot be asked is one that said nothing.
+        if asked.is_ok() {
+            waiting.others += 1;
         }
-        // More directories than are looked into, or a place that cannot
-        // be read: who was not asked might have had a rule for the call.
-        Err(not_asked) => take(&mut strictest, not_asked),
+    }
+    // More directories than are looked into, or a place that cannot be read:
+    // who was not asked might have had a rule for the call.
+    for not_asked in unseen.into_iter().chain(not_asked) {
+        take(&mut strictest, not_asked);
     }
     drop(said);
 
@@ -561,7 +560,13 @@ fn spells_what_is_refused(call: &Call) -> bool {
 /// entry names did not reach an agent outside a pane). No variable moves
 /// either: the shell around this program hands it no `XDG_RUNTIME_DIR`, an
 /// agent could set that as well.
-fn places(seams: &Seams) -> Result<Vec<PathBuf>, Verdict> {
+///
+/// With what is to be asked about because one of them could not be looked at:
+/// the other one counts all the same (finding M5.1 of the review of the fixes
+/// of that day: a directory in `/tmp` with a wrong mode kept a healthy Mimir
+/// from denying). A Mimir whose login has its runtime directory elsewhere is
+/// not found from outside a pane; `docs/SPEC.md` says so.
+fn places(seams: &Seams) -> (Vec<PathBuf>, Option<Verdict>) {
     let user = rustix::process::getuid().as_raw();
     let system = PathBuf::from("/run/user").join(user.to_string());
     let base = match (&seams.runtime, &seams.fallback) {
@@ -570,10 +575,13 @@ fn places(seams: &Seams) -> Result<Vec<PathBuf>, Verdict> {
         (None, None) => Some(PathBuf::from(names::FALLBACK_BASE)),
     };
     let mut places = vec![seams.runtime.clone().unwrap_or(system)];
-    if let Some(base) = base {
-        places.extend(fallback_place(&base, user)?);
+    let mut not_asked = None;
+    match base.map(|base| fallback_place(&base, user)) {
+        Some(Ok(place)) => places.extend(place),
+        Some(Err(verdict)) => not_asked = Some(verdict),
+        None => {}
     }
-    Ok(places)
+    (places, not_asked)
 }
 
 /// The runtime directory below `base` that a Mimir of this user made: a real
@@ -600,17 +608,19 @@ fn fallback_place(base: &Path, user: u32) -> Result<Option<PathBuf>, Verdict> {
 
 /// The sockets of every Mimir of this user that may listen beside the one
 /// the variable of the pane names, in these places ([`places`]), with one
-/// bound for all of them. A place that is not there has none. A place that cannot be read, an entry that
-/// cannot, and more directories of Mimir's name than [`MAX_MIMIRS`] are a
-/// question: what was not asked is never "nothing" (finding J16).
-fn other_sockets(named: Option<&Path>, places: &[PathBuf]) -> Result<Vec<PathBuf>, Verdict> {
-    let not_asked = Verdict::ask("check_failed");
+/// bound for all of them. A place that is not there has none. A place that
+/// cannot be read, an entry that cannot, and more directories of Mimir's name
+/// than [`MAX_MIMIRS`] are a question: what was not asked is never "nothing"
+/// (finding J16). Those that were found are asked beside it.
+fn other_sockets(named: Option<&Path>, places: &[PathBuf]) -> (Vec<PathBuf>, Option<Verdict>) {
+    let mut not_asked = None;
+    let failed = || Some(Verdict::ask("check_failed"));
     let mut found = Vec::new();
     for place in places {
         match std::fs::read_dir(place) {
             Ok(entries) => found.push(entries),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(not_asked),
+            Err(_) => not_asked = failed(),
         }
     }
     // The same file by another spelling is the same socket.
@@ -624,7 +634,8 @@ fn other_sockets(named: Option<&Path>, places: &[PathBuf]) -> Result<Vec<PathBuf
     let mut sockets = Vec::new();
     for entry in found.into_iter().flatten() {
         let Ok(entry) = entry else {
-            return Err(not_asked);
+            not_asked = failed();
+            continue;
         };
         if !entry
             .file_name()
@@ -638,12 +649,13 @@ fn other_sockets(named: Option<&Path>, places: &[PathBuf]) -> Result<Vec<PathBuf
             continue;
         }
         if sockets.len() >= MAX_MIMIRS {
-            return Err(not_asked);
+            not_asked = failed();
+            break;
         }
         sockets.push(socket);
     }
     sockets.sort();
-    Ok(sockets)
+    (sockets, not_asked)
 }
 
 /// A connection to a socket that only this user can have made, if somebody
