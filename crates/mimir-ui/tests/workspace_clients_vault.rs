@@ -437,7 +437,10 @@ fn the_vault_opens_also_after_an_answer_that_never_came(cx: &mut TestAppContext)
     setup.cx.run_until_parked();
     assert!(setup.cx.debug_bounds("vault-master").is_none());
     setup.core.locking_hangs.set(false);
-    setup.cx.executor().advance_clock(Duration::from_secs(1));
+    setup
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     setup.cx.run_until_parked();
     assert!(setup.cx.debug_bounds("vault-master").is_some());
 }
@@ -452,7 +455,10 @@ fn the_vault_opens_also_where_the_profiles_are_not_named(cx: &mut TestAppContext
     choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
     setup.cx.run_until_parked();
     assert!(setup.cx.debug_bounds("vault-master").is_none());
-    setup.cx.executor().advance_clock(Duration::from_secs(1));
+    setup
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     setup.cx.run_until_parked();
     assert!(setup.cx.debug_bounds("vault-master").is_some());
 }
@@ -1780,11 +1786,17 @@ fn the_sidebar_shows_the_tool_an_agent_runs_and_its_duration_moves_with_the_cloc
 
     // A minute passes and the core names the same call: the duration has
     // moved by the clock of the window.
-    setup.cx.executor().advance_clock(Duration::from_secs(60));
+    setup
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(60));
     setup.cx.run_until_parked();
     assert_eq!(tool_in_sidebar(&mut setup, 1), bash_for(72));
     // A second more, with no answer of the core in between.
-    setup.cx.executor().advance_clock(Duration::from_secs(1));
+    setup
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(1));
     setup.cx.run_until_parked();
     assert_eq!(tool_in_sidebar(&mut setup, 1), bash_for(73));
     assert_eq!(

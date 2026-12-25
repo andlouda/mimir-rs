@@ -4,11 +4,12 @@
 //! and the log names the set and the rule. The vault is a place in memory
 //! that the test opens and locks; the store is a real one.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mimir_core::access::{
     AccessSettings, Carried, ClientInfo, Confirmation, Executor, Gate, Offer, PaneSession, Refusal,
-    Reply, Role, SealedKind, Service, UserChange, Verdict,
+    Reply, Role, SealedKind, Service, UserChange, Verdict, SET_OFF, SET_ON,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::command;
@@ -57,10 +58,20 @@ impl AuditSink for Log {
 struct Window {
     answer: Mutex<Verdict>,
     questions: Mutex<Vec<Confirmation>>,
+    /// Happens once, when the gate looks at the panes again after an answer.
+    after_answer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The user has answered a question.
+    answered: AtomicBool,
 }
 
 impl Executor for Window {
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
+        if self.answered.load(Ordering::SeqCst) {
+            let step = self.after_answer.lock().unwrap().take();
+            if let Some(step) = step {
+                step();
+            }
+        }
         let panes = (1..=3)
             .map(|pane| PaneInfo {
                 pane,
@@ -90,6 +101,7 @@ impl Executor for Window {
     fn confirm_offer(&self, question: Confirmation, _offer: Offer) -> Reply<'_, Verdict> {
         self.questions.lock().unwrap().push(question);
         let answer = *self.answer.lock().unwrap();
+        self.answered.store(true, Ordering::SeqCst);
         Box::pin(async move { answer })
     }
 
@@ -99,7 +111,7 @@ impl Executor for Window {
 }
 
 struct Setup {
-    gate: Gate,
+    gate: Arc<Gate>,
     window: Arc<Window>,
     place: Arc<MemorySeals>,
     seals: Seals,
@@ -114,7 +126,7 @@ fn started(
     seals: &Seals,
     store: &Arc<Store>,
     directory: &tempfile::TempDir,
-) -> Gate {
+) -> Arc<Gate> {
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
     gate.set_settings(AccessSettings {
         enabled: true,
@@ -127,7 +139,7 @@ fn started(
     });
     gate.use_seals(seals.clone());
     gate.use_store(store.clone(), directory.path().to_owned());
-    gate
+    Arc::new(gate)
 }
 
 /// With the vault open, and pane 1 in a session on this machine.
@@ -136,6 +148,8 @@ fn setup() -> Setup {
     let window = Arc::new(Window {
         answer: Mutex::new(Verdict::Once),
         questions: Mutex::new(Vec::new()),
+        after_answer: Mutex::new(None),
+        answered: AtomicBool::new(false),
     });
     let log = Arc::new(Log::default());
     let place = MemorySeals::open();
@@ -571,14 +585,18 @@ async fn a_set_or_a_choice_changed_outside_the_window_allows_nothing_until_it_is
 
 /// The profile of a host, sealed as the window's save does, with this set
 /// for its panes.
+/// As the core saves such a profile: with its sets in order. One that says
+/// them otherwise was not written by Mimir, and no client reaches its panes.
 fn agent_host(sets: &[&str]) -> SshProfile {
+    let mut approval_sets: Vec<String> = sets.iter().map(|set| (*set).to_owned()).collect();
+    approval_sets.sort();
     SshProfile {
         id: PROFILE.to_owned(),
         host: "10.0.0.5".to_owned(),
         user: "dev".to_owned(),
         purpose: Some(SshPurpose::AgentHost),
         agent_host: true,
-        approval_sets: sets.iter().map(|set| (*set).to_owned()).collect(),
+        approval_sets,
         ..SshProfile::default()
     }
 }
@@ -932,6 +950,64 @@ async fn an_answer_puts_the_beginning_into_a_set_that_is_on_in_the_pane() {
         })
         .await;
     assert!(matches!(answer, ServerMessage::Refused { .. }));
+}
+
+/// Finding M1.4 of the review of the fixes of 25 December 2026: the moment
+/// of an answer is when it was given. What the user takes away while the gate
+/// still looks at the panes is the later word, and the rule is not written.
+///
+/// Fails if `Gate::keep` takes the moment of its own turn
+/// (`self.add_set_rule`) instead of the one of the answer.
+#[tokio::test]
+async fn an_answer_puts_nothing_in_a_set_once_something_was_taken_away_since() {
+    let setup = setup();
+    let own = setup.own_set("MR review", &[]);
+    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    assert!(setup.gate.set_pane_set(1, &own, true));
+    *setup.window.answer.lock().unwrap() = Verdict::CommandIntoSet { words: 2, set: 0 };
+    let gate = Arc::downgrade(&setup.gate);
+    *setup.window.after_answer.lock().unwrap() = Some(Box::new(move || {
+        let gate = gate.upgrade().unwrap();
+        assert!(!gate.set_pane_set(1, REVIEW, false));
+    }));
+    let _ = setup.unasked(1, "git diff main").await;
+    assert!(
+        setup.window.after_answer.lock().unwrap().is_none(),
+        "it went"
+    );
+    let kept = setup.kept(SET_KIND);
+    let rules = kept.iter().find(|(id, _)| *id == own).unwrap().1["rules"].clone();
+    assert_eq!(rules.as_array().map(Vec::len), Some(0), "{rules}");
+    // The next answer does.
+    let _ = setup.unasked(1, "git diff main").await;
+    assert!(setup.unasked(1, "git diff other").await);
+}
+
+/// Finding H4.3 of the same review, for the sets of a pane: a yes that was
+/// logged and then not written is logged as off.
+///
+/// Fails if `Gate::confirm` does not call `Gate::note_sets_not_confirmed`.
+#[tokio::test]
+async fn sets_that_were_logged_and_not_switched_on_are_logged_as_off() {
+    let setup = setup();
+    let planted = json!({
+        "profile": null, "session": "pane-1", "created": MADE, "sets": [REVIEW],
+    });
+    let id = "0f".repeat(16);
+    setup.store.put(PANE_SETS_KIND, &id, &planted).unwrap();
+    let listed = setup.gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == SealedKind::PaneSets)
+        .expect("listed");
+    let clicked = setup.gate.clicked();
+    // Something is taken away before the yes has its turn.
+    assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+    let before = setup.log.entries.lock().unwrap().len();
+    assert!(!setup.gate.confirm(clicked, shown));
+    let entries = setup.log.entries.lock().unwrap();
+    let said: Vec<&str> = entries[before..].iter().map(|entry| entry.tool).collect();
+    assert_eq!(said[said.len() - 2..], [SET_ON, SET_OFF], "{said:?}");
 }
 
 #[tokio::test]

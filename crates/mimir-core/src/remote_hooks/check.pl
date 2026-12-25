@@ -341,7 +341,7 @@ sub wd_ {
     }
     return $g;
 }
-sub sb_ {
+sub zo_ {
     my $v = dq_(jn_($_[0]));
     $v =~ s{\x7d/}{/}g;
     my %w = map { $_ => 1 } split /[\s;|&<>()`\x24\x7b\x7d\x21,*?\[\]]+/, $v;
@@ -1608,7 +1608,7 @@ eval {
         utf8::encode($z);
         $tl = 1 if length($z) > 16384;
     }
-    $o = q{deny} if $tl and grep { sb_($_) } values %c;
+    $o = q{deny} if $tl and grep { zo_($_) } values %c;
     if ($o ne q{deny} and pipe(my $hr, my $hw)) {
         my $k = fork();
         if (defined $k and not $k) {

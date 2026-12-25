@@ -1238,6 +1238,9 @@ mod tests {
         let place = MemorySeals::open();
         let profiles = profiles(&place, directory.path());
         let naming = SshProfile {
+            // Without it the check leaves the list out.
+            hooks_check: true,
+            hooks_mode: HookMode::OnlyBar,
             bar_set: Some(LIST.to_owned()),
             ..agent_host()
         };
