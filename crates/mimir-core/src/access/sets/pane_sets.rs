@@ -1,0 +1,414 @@
+//! The sets of a pane, as they are kept and ended.
+
+use super::*;
+
+impl Gate {
+    /// The sets that are on in each pane right now: only panes a client
+    /// reaches, only sets that count. A pane without one is left out.
+    pub fn pane_sets(&self) -> BTreeMap<u64, PaneSets> {
+        self.pane_sets_among(&self.counting_sets())
+    }
+
+    pub(super) fn pane_sets_among(&self, counting: &[ApprovalSet]) -> BTreeMap<u64, PaneSets> {
+        let hidden = self.hidden_panes();
+        let mut sets = self.pane_sets_as_written();
+        let state = self.state();
+        sets.retain(|pane, sets| {
+            sets.on.retain(|id| {
+                counting.iter().any(|set| set.id == *id) && !state.takes_pane_set(*pane, id)
+            });
+            !sets.on.is_empty() && !hidden.contains(pane) && !state.closed.contains(pane)
+        });
+        sets
+    }
+
+    /// The sets the user or the profile of the host chose for each pane,
+    /// whether such a set exists and counts or not. A pane where nothing can
+    /// be on is left out.
+    pub(super) fn pane_sets_as_written(&self) -> BTreeMap<u64, PaneSets> {
+        let (own, places, sessions, profiles, store) = {
+            let state = self.state();
+            (
+                state.own_sets.clone(),
+                state.places.clone(),
+                state.sessions.clone(),
+                state.pane_profiles.clone(),
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+            )
+        };
+        let reading = self.seals().reading();
+        if matches!(reading, Reading::Withheld(_)) {
+            return BTreeMap::new();
+        }
+        let choices = store.as_ref().map(|store| Choices::read(store, &reading));
+        let panes: BTreeSet<u64> = own
+            .keys()
+            .chain(places.keys())
+            .chain(profiles.keys())
+            .copied()
+            .collect();
+        let mut found = BTreeMap::new();
+        for pane in panes {
+            if let Some(sets) = own.get(&pane) {
+                found.insert(
+                    pane,
+                    PaneSets {
+                        on: sets.clone(),
+                        by_profile: false,
+                    },
+                );
+                continue;
+            }
+            let choice = match (&choices, places.get(&pane)) {
+                (Some(choices), Some(place)) => choices.of(place, sessions.get(&pane)),
+                _ => Choice::None,
+            };
+            match choice {
+                Choice::These(on) => {
+                    let by_profile = false;
+                    found.insert(pane, PaneSets { on, by_profile });
+                }
+                Choice::Broken => {}
+                Choice::None => {
+                    let on = store
+                        .as_ref()
+                        .zip(profiles.get(&pane))
+                        .map(|(store, profile)| profile_sets(store, &reading, profile))
+                        .unwrap_or_default();
+                    let by_profile = true;
+                    found.insert(pane, PaneSets { on, by_profile });
+                }
+            }
+        }
+        found
+    }
+
+    /// The set and the rule that let this simple command run unasked in this
+    /// pane, as the log names them. Asked last, and only for a command a
+    /// rule may cover.
+    pub(in crate::access) fn set_that_covers(&self, pane: u64, words: &[String]) -> Option<String> {
+        let counting = self.counting_sets();
+        let on = self.pane_sets_among(&counting).remove(&pane)?.on;
+        counting
+            .iter()
+            .filter(|set| on.contains(&set.id))
+            .find_map(|set| {
+                let rule = set.rule_for(words)?;
+                Some(sets::allowed_by(&set.id, &rule.id))
+            })
+    }
+
+    /// The user's own sets that are on in this pane, for the question before
+    /// a command: a rule can go into one of them. None while no right can be
+    /// kept.
+    pub(in crate::access) fn sets_to_offer(&self, pane: u64) -> Vec<SetOffered> {
+        if self.rights_wait_for_vault() {
+            return Vec::new();
+        }
+        let counting = self.counting_sets();
+        let on = self
+            .pane_sets_among(&counting)
+            .remove(&pane)
+            .map(|sets| sets.on)
+            .unwrap_or_default();
+        counting
+            .into_iter()
+            .filter(|set| !set.is_built_in() && on.contains(&set.id))
+            .map(|set| SetOffered {
+                id: set.id,
+                name: set.set.name,
+            })
+            .collect()
+    }
+
+    /// Switches a set on or off in a pane, as the user did on the page "AI".
+    /// Returns whether it is on there afterwards. The choice that is written
+    /// holds what was on before, with this change.
+    ///
+    /// Switched on only in a pane a client reaches, for a set that counts,
+    /// and only if the log takes the entry for it; while the vault cannot be
+    /// opened for seals nothing is on anywhere and nothing goes on. Switched
+    /// off at the click, whatever the vault says ([`Gate::begin`]).
+    pub fn set_pane_set(&self, pane: u64, set: &str, on: bool) -> bool {
+        let set = set.to_owned();
+        self.finish(self.begin(UserChange::PaneSet { pane, set, on }))
+    }
+
+    /// Switches a set on in a pane, for a change that was begun when `seen`
+    /// takings had been ([`Gate::gives`]).
+    pub(in crate::access) fn switch_pane_set_on(&self, pane: u64, set: &str, seen: u64) -> bool {
+        let _turn = self.switching();
+        if self.rights_wait_for_vault() {
+            return false;
+        }
+        let counting = self.counting_sets();
+        let mut chosen = self
+            .pane_sets_as_written()
+            .remove(&pane)
+            .map(|sets| sets.on)
+            .unwrap_or_default();
+        // What does not count is not carried on into a sealed choice.
+        chosen.retain(|id| counting.iter().any(|known| known.id == *id));
+        let was = chosen.contains(set);
+        let may = counting.iter().any(|known| known.id == set)
+            && !self.hidden_panes().contains(&pane)
+            && !self.state().closed.contains(&pane)
+            && (was || chosen.len() < MAX_PANE_SETS);
+        if !may {
+            return false;
+        }
+        if !was && !self.note_set(SET_ON, Some(pane), set) {
+            return false;
+        }
+        chosen.insert(set.to_owned());
+        let kept = self.keep_pane_sets(pane, &chosen, true, Some(seen));
+        if !was && !kept {
+            let _ = self.note_set(SET_OFF, Some(pane), set);
+        }
+        kept
+    }
+
+    /// Writes the choice for a pane, sealed at once where there is a vault;
+    /// for this run only where its session is not known, and where it takes
+    /// something away and cannot be written. Called with the turn at the
+    /// switches. `given`: it gives something, begun when that many takings
+    /// had been ([`Gate::gives`]).
+    fn keep_pane_sets(
+        &self,
+        pane: u64,
+        chosen: &BTreeSet<String>,
+        grants: bool,
+        given: Option<u64>,
+    ) -> bool {
+        let (session, store) = {
+            let state = self.state();
+            (
+                state.sessions.get(&pane).cloned(),
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+            )
+        };
+        let written = match (session, store) {
+            (Some(session), Some(store)) => {
+                if self.write_pane_sets(&store, &session, chosen, given) {
+                    self.state().own_sets.remove(&pane);
+                    return true;
+                }
+                false
+            }
+            _ => true,
+        };
+        if written || !grants {
+            self.state().own_sets.insert(pane, chosen.clone());
+        }
+        written
+    }
+
+    /// Writes the choice for a session in the place of any it had. Called
+    /// with the turn at the switches.
+    fn write_pane_sets(
+        &self,
+        store: &Store,
+        session: &PaneSession,
+        chosen: &BTreeSet<String>,
+        given: Option<u64>,
+    ) -> bool {
+        let Ok(id) = Store::new_id() else {
+            return false;
+        };
+        let value = PaneSetsValue::of(session, chosen);
+        if !value.is_sound() {
+            return false;
+        }
+        // Left behind without its seal it does not count, and nothing is on.
+        let put = || {
+            store.put(PANE_SETS_KIND, &id, &value).is_ok()
+                && self.sealed_now(PANE_SETS_KIND, &id, &value)
+        };
+        let written = match given {
+            // Not if the user took something away since it was begun: then
+            // the choice that stands stays as it is.
+            Some(seen) => match self.gives(seen, put) {
+                Some(put) => put,
+                None => return false,
+            },
+            None => put(),
+        };
+        // Only then the one before: while both are there neither counts, and
+        // the profile never decides in between.
+        self.end_pane_sets(store, |known, value| {
+            known != id && value.names(session.profile.as_deref(), &session.session)
+        });
+        written
+    }
+
+    /// Ends every kept choice `ends` names by its id and what it holds,
+    /// sealed or not. Called with the turn at the switches.
+    pub(in crate::access) fn end_pane_sets(
+        &self,
+        store: &Store,
+        ends: impl Fn(&str, &PaneSetsValue) -> bool,
+    ) {
+        let seals = self.seals();
+        let mut gone: BTreeSet<String> = Reading::Unsealed
+            .entries(store, PANE_SETS_KIND)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|read| {
+                read.shown_as::<PaneSetsValue>()
+                    .is_some_and(|value| ends(read.id(), &value))
+            })
+            .map(|read| read.id().to_owned())
+            .collect();
+        if let Reading::Open(opened) = seals.reading() {
+            gone.extend(
+                opened
+                    .kept(PANE_SETS_KIND)
+                    .into_iter()
+                    .filter(|(id, value)| {
+                        serde_json::from_value::<PaneSetsValue>(value.clone())
+                            .is_ok_and(|value| ends(id, &value))
+                    })
+                    .map(|(id, _)| id),
+            );
+        }
+        for id in gone {
+            // The entry first: a seal without one keeps everything off.
+            let _ = store.delete(PANE_SETS_KIND, &id);
+            seals.dropped(PANE_SETS_KIND, &id);
+        }
+    }
+
+    /// The pane was isolated: nothing that was allowed for it stays. An
+    /// empty choice takes the place of what was on, so that the sets of its
+    /// profile do not come back with the end of the isolation either. Called
+    /// with the turn at the switches.
+    pub(in crate::access) fn drop_sets_of(&self, pane: u64) {
+        let on = self
+            .pane_sets_as_written()
+            .remove(&pane)
+            .map(|sets| sets.on)
+            .unwrap_or_default();
+        if on.is_empty() && !self.may_have_sets_when_open(pane) {
+            return;
+        }
+        let _ = self.keep_pane_sets(pane, &BTreeSet::new(), false, None);
+        for set in on {
+            let _ = self.note_set(SET_OFF, Some(pane), &set);
+        }
+    }
+
+    /// The user takes away the choice for a pane whose entry does not carry
+    /// its seal: an empty one stands in its place, sealed, so that taking it
+    /// away never brings the sets of the profile back.
+    pub(in crate::access) fn discard_pane_sets(&self, store: &Store, id: &str) -> bool {
+        let _turn = self.switching();
+        let Ok(Some(entry)) = store.get::<PaneSetsValue>(PANE_SETS_KIND, id) else {
+            return false;
+        };
+        let Some(value) = entry.value else {
+            return false;
+        };
+        let none = PaneSetsValue {
+            sets: BTreeSet::new(),
+            ..value
+        };
+        store.put(PANE_SETS_KIND, id, &none).is_ok() && self.sealed_now(PANE_SETS_KIND, id, &none)
+    }
+
+    /// While the seals cannot be checked nothing is on, and nothing says what
+    /// would be: whether the pane may have sets once the vault is open.
+    pub(super) fn may_have_sets_when_open(&self, pane: u64) -> bool {
+        if !matches!(self.seals().reading(), Reading::Withheld(_)) {
+            return false;
+        }
+        let (place, profile, store) = {
+            let state = self.state();
+            (
+                state.places.get(&pane).cloned(),
+                state.pane_profiles.get(&pane).cloned(),
+                state.hosts.as_ref().map(|(store, _)| store.clone()),
+            )
+        };
+        let Some(store) = store else {
+            return false;
+        };
+        let chosen = place.is_some_and(|place| {
+            Reading::Unsealed
+                .entries(&store, PANE_SETS_KIND)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Verified::shown_as::<PaneSetsValue>)
+                .any(|value| {
+                    !value.sets.is_empty() && value.names(place.profile.as_deref(), &place.session)
+                })
+        });
+        chosen
+            || profile.is_some_and(|profile| {
+                !profile_sets(&store, &Reading::Unsealed, &profile).is_empty()
+            })
+    }
+
+    /// The session of a pane is known now: a choice for an earlier session of
+    /// its name ends, and one the user made before is kept from now on.
+    /// Called with the turn at the switches.
+    ///
+    /// `seen`: how many takings had been when this was begun. The early
+    /// choice gives, so it is not written if the user took something away
+    /// since, nor with a set the user has just switched off
+    /// ([`Gate::gives`]).
+    pub(in crate::access) fn settle_pane_sets(
+        &self,
+        pane: u64,
+        session: &PaneSession,
+        store: &Store,
+        isolated: bool,
+        seen: u64,
+    ) {
+        self.end_pane_sets(store, |_, value| {
+            value.names(session.profile.as_deref(), &session.session) && !value.is_for(session)
+        });
+        // The pane is isolated: nothing that was allowed for it stays, as
+        // with the switch of simple commands, also where it was isolated
+        // before its session was known. An empty choice, so that the sets of
+        // its profile do not come back with the end of the isolation
+        // (finding L2 of the review of 24 December 2026 of what had landed).
+        if isolated {
+            self.state().own_sets.remove(&pane);
+            let mut empty = false;
+            let mut chosen = false;
+            for read in Reading::Unsealed
+                .entries(store, PANE_SETS_KIND)
+                .unwrap_or_default()
+            {
+                if let Some(value) = read.shown_as::<PaneSetsValue>() {
+                    if value.is_for(session) {
+                        empty |= value.sets.is_empty();
+                        chosen |= !value.sets.is_empty();
+                    }
+                }
+            }
+            // On this machine nothing is on without a choice.
+            if chosen || (!empty && session.profile.is_some()) {
+                let _ = self.write_pane_sets(store, session, &BTreeSet::new(), None);
+            }
+            return;
+        }
+        let early = {
+            let state = self.state();
+            state.own_sets.get(&pane).map(|chosen| {
+                chosen
+                    .iter()
+                    .filter(|set| !state.takes_pane_set(pane, set))
+                    .cloned()
+                    .collect::<BTreeSet<String>>()
+            })
+        };
+        if let Some(chosen) = early {
+            if !self.rights_wait_for_vault()
+                && self.write_pane_sets(store, session, &chosen, Some(seen))
+            {
+                self.state().own_sets.remove(&pane);
+            }
+        }
+    }
+}
