@@ -415,10 +415,18 @@ pub enum WorkspaceEvent {
     /// way: for the audit log. What was confirmed follows as its own
     /// event.
     Confirmed {
-        pane: PaneId,
-        what: mimir_core::access::Confirmed,
+        ticket: u64,
+        what: mimir_core::access::Widening,
         way: mimir_core::access::AnswerWay,
     },
+    /// The window asks the user whether to give an AI more: the gate is
+    /// told, and holds the ticket of that number (`confirm_lift`).
+    WideningAsked {
+        ticket: u64,
+        what: mimir_core::access::Widening,
+    },
+    /// The bar with that ticket went without a yes.
+    WideningDropped { ticket: u64 },
     /// The user wants simple AI commands to run unasked in a pane (`on`),
     /// or asked again. Only the gate of the core decides, and says so in
     /// the next state of AI access; `site` is where the pane runs.
@@ -870,7 +878,7 @@ pub struct Workspace {
     lifts_asked: u64,
     /// What the user has just confirmed there, for the moment in which the
     /// window does it.
-    lift_confirmed: Option<(PaneId, mimir_core::access::Confirmed)>,
+    lift_confirmed: Option<mimir_core::access::Widening>,
     /// What that page works with: the two files, Mimir's hook and the
     /// audit log, as the owner said.
     hooks_setup: HooksSetup,
@@ -2457,9 +2465,9 @@ impl Workspace {
     pub(super) fn isolate_by_user(&mut self, pane: PaneId, isolated: bool, cx: &mut Context<Self>) {
         // Lifting an isolation never happens at one key press or click:
         // the user confirms it first (`confirm_lift`). Isolating does.
-        let lifted = mimir_core::access::Confirmed::IsolationLifted;
-        if !isolated && self.isolated.contains(&pane) && !self.lift_is_confirmed(pane, lifted) {
-            self.ask_to_lift(pane, lifted, cx);
+        let lifted = mimir_core::access::Widening::IsolationLifted { pane: pane.0 };
+        if !isolated && self.isolated.contains(&pane) && !self.lift_is_confirmed(&lifted) {
+            self.ask_to_lift(lifted, None, cx);
             return;
         }
         // What the user decides is no longer provisional.
@@ -3472,7 +3480,7 @@ impl Workspace {
         self.lifted_by_user.remove(&id);
         self.answered.remove(&id);
         self.asking_to_close.remove(&id);
-        self.lift_gone_with(id);
+        self.lift_gone_with(id, cx);
         let went = self.pane_goes(id, window, cx);
         let detached = self.detaching.remove(&id);
         // An offer for the host of a pane goes with the pane, and so do
@@ -3799,8 +3807,9 @@ impl Workspace {
                         pane if this.pane_switched_on_page(pane, cx) => {}
                         // The switches decide nothing here: whoever owns
                         // the gate hears of them and says what is true
-                        // afterwards.
-                        other => cx.emit(WorkspaceEvent::Ai(other.clone())),
+                        // afterwards; one that gives an AI more, after the
+                        // user's yes to the bar (`confirm_lift`).
+                        other => this.page_asks(other, cx),
                     }
                 });
             self.ai = Some((page, closed));

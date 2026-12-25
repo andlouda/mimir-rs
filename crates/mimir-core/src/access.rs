@@ -379,7 +379,6 @@ use crate::store::Store;
 
 mod answer_way;
 mod at_click;
-mod confirmed;
 mod hops;
 mod lowered;
 mod open_call;
@@ -387,9 +386,9 @@ mod openings;
 mod own_forwards;
 mod sets;
 mod taken_over;
+mod widening;
 
 pub use answer_way::{AnswerWay, How};
-pub use confirmed::Confirmed;
 use at_click::Click;
 pub use lowered::SEALS_SETTLED;
 use open_call::{Carrying, OpenCall};
@@ -400,6 +399,9 @@ pub use sets::{
     SET_SAVED,
 };
 pub use taken_over::{TakenOver, SEALS_CONFIRMED_TOGETHER};
+pub use widening::{
+    Ticket, Widening, WideningRefused, WIDENING_PATIENCE_MS, WIDENING_REST_MS,
+};
 
 /// The most bytes the text of a `Tool::WriteText` may have.
 pub const MAX_TEXT: usize = 64 << 10;
@@ -1871,6 +1873,8 @@ struct State {
     /// Whether a client may say hello as a test: only in a run in test
     /// mode ([`Gate::admit_test_clients`]).
     test_clients: bool,
+    /// The tickets for what gives an AI more (`widening`).
+    widenings: widening::Widenings,
     /// The panes that were closed, the newest [`CLOSED_KEPT`].
     closed: BTreeSet<u64>,
     /// What the user has taken away and what is not written down yet, by
@@ -2165,6 +2169,7 @@ impl Gate {
                 left_work: open_call::LeftWork::default(),
                 own_forwards: own_forwards::OwnForwards::default(),
                 test_clients: false,
+                widenings: widening::Widenings::default(),
                 closed: BTreeSet::new(),
                 taken: BTreeMap::new(),
                 changes: 0,

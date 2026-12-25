@@ -3551,13 +3551,38 @@ fn confirm_lift(setup: &mut Setup) {
 }
 
 /// The event that says the user confirmed, by a click on the yes of the
-/// bar.
-fn confirmed_by_click(pane: u64, what: mimir_core::access::Confirmed) -> WorkspaceEvent {
+/// bar; its ticket as `decided` leaves it.
+fn confirmed_by_click(what: mimir_core::access::Widening) -> WorkspaceEvent {
     WorkspaceEvent::Confirmed {
-        pane: PaneId(pane),
+        ticket: 0,
         what,
         way: mimir_core::access::AnswerWay::Click,
     }
+}
+
+/// What the window told its owner that decides something: without the
+/// asking itself (`WideningAsked`, `WideningDropped`), and with every
+/// ticket as 0, so that a test need not count the bars.
+fn decided(events: &Rc<RefCell<Vec<WorkspaceEvent>>>) -> Vec<WorkspaceEvent> {
+    events
+        .borrow()
+        .iter()
+        .filter(|event| {
+            !matches!(
+                event,
+                WorkspaceEvent::WideningAsked { .. } | WorkspaceEvent::WideningDropped { .. }
+            )
+        })
+        .cloned()
+        .map(|event| match event {
+            WorkspaceEvent::Confirmed { what, way, .. } => WorkspaceEvent::Confirmed {
+                ticket: 0,
+                what,
+                way,
+            },
+            other => other,
+        })
+        .collect()
 }
 
 fn isolate(setup: &mut Setup, pane: u64) {

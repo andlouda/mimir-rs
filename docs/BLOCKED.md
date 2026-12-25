@@ -2981,3 +2981,37 @@ Gebaut wie vom Prüfer vorgeschlagen, beides zusammen: Ein Client, der nie aufge
 1. **Zwei Wörter statt eines Felds:** Ob mit der Verbindung eine Erlaubnis "für dieses Pane" oder das Recht an einer eigenen Weiterleitung wegfällt, sagt das Wort des Eintrags. Ein neues Feld hätte jede Stelle geändert, die einen Eintrag baut.
 2. **"Eine Zeile auf der Seite":** Die Seite Protokoll zeigt die Einträge in Worten. Eine eigene Zeile auf der Seite KI ("ein Client wurde verdrängt") ist nicht gebaut; offen.
 3. Die drei Tests in `tests/access_server.rs` schlafen nicht mehr: Mit Grenzen, bei denen ein Client ohne Aufruf sofort und einer mit Aufruf nie abgibt, entscheidet die Reihenfolge dessen, was der Test getan hat.
+
+### GF-M4: Das Tor hält das Ticket für alles, was einer KI mehr gibt
+
+Gebaut: `mimir-core/src/access/widening.rs` (`Widening`, `Ticket`, `Gate::ask_to_widen`, `Gate::confirm_widening`, `Gate::begin_ticketed`, `Gate::set_settings_ticketed`), im Programm `GateWork::change`, `GateWork::confirm`, `GateWork::switch`; im Fenster stehen jetzt auch die anderen gebenden Schalter der Seite KI hinter der Leiste (`Workspace::page_asks`). `Gate::note_confirmed` und `Confirmed` aus der ersten Fassung sind dadurch ersetzt.
+
+**Je Schalter entschieden, mit der Frage "gibt er einer KI mehr?":**
+
+| Schalter | zweiter Schritt? | Grund |
+| --- | --- | --- |
+| Isolation aufheben | ja | Clients erreichen das Pane wieder |
+| einfache Befehle ohne Frage ein | ja | Befehle laufen ungefragt |
+| Zugang ein | ja | jeder Prozess des Nutzers wird Client |
+| Stufe ein | ja | mehr Werkzeuge für alle Clients |
+| höchste Stufe eines Panes anheben | ja | mehr Werkzeuge in dem Pane |
+| Set von Freigaben in einem Pane ein | ja | Befehle laufen dort ungefragt |
+| Entwicklermodus ein, SSH ein | ja | Aufrufe laufen ungefragt |
+| Zugang aus, Stufe aus, Stufe senken, Set aus, Regel oder Set entfernen, Erlaubnisse eines Panes nehmen, trennen, "beim Start aus" | nein | nimmt nur |
+| Eintrag ohne Siegel bestätigen | nein | ist selbst die Bestätigung, eine Zeile je Eintrag mit eigenem Knopf |
+| Set anlegen oder aus Datei übernehmen | nein | gibt nichts, bis es in einem Pane eingeschaltet wird (das fragt) |
+| "immer" in einer Frage eines Clients | nein | ist die Antwort auf eine Frage mit Ruhezeit; steht im Log mit seinem Weg |
+
+**Entscheidungen beim Bau:**
+
+1. **Der ticketlose Weg bleibt bestehen** (`Gate::begin`, `Gate::set_settings`, `Gate::set_isolated` und Geschwister). Der Auftrag verlangt, dass sie ohne Ticket abgelehnt werden; so weit geht dieser Stand nicht, und das ist offen gesagt: Diese Setzer benutzen der Start des Programms, die vorläufige Isolation des Fensters und über vierzig Testaufbauten in rund zwanzig Testdateien, die alle den Zugang einschalten. Sie ohne Übersetzer umzustellen hieße, jede davon blind zu ändern. Gebaut ist deshalb: Alles, was der Nutzer im laufenden Programm ändert, geht durch `GateWork::change` und `GateWork::switch`, und die lehnen eine Erweiterung ohne Gewährung im Kern ab. **Nächster Schritt, sobald es übersetzt:** die einfachen Setzer in `…_unticketed` umbenennen (ein mechanisches Ersetzen in den Tests) und in `Gate::begin` selbst ablehnen; dann ist die Vorgabe die sichere, wie es der Prüfer für GF-M2 verlangt hat.
+2. **Die Ticketnummer vergibt das Fenster** (seine Leisten sind nummeriert), der Kern nimmt jede Nummer nur einmal und nur aufsteigend. So braucht das Fenster keine Antwort des Kerns abzuwarten, bevor es die Leiste zeigt.
+3. **Zwei Ruhezeiten, beide 700 Millisekunden:** die des Fensters (seit die Leiste zu sehen ist) und die des Kerns (seit dem Ticket, nach seiner eigenen Uhr). Die des Kerns beginnt früher, ist also nie die strengere; sie ist die, an der ein Fehler im Fenster nicht vorbeikommt.
+4. **Die Gewährung gilt zehn Sekunden und einmal**, für genau die Erweiterung, die gefragt wurde (dasselbe Pane, dieselbe Stufe, dasselbe Set).
+5. **Bei gesperrtem Tresor** bleibt, wie es war: Der Kern gibt dann ohnehin nichts (Schalter mit Siegel), das Fenster sagt es vorher und zeigt keine Leiste.
+
+**Wie das mit `w-watch-touch` zusammentrifft** (Berührung des Hardware-Schlüssels bei `isolate_by_user` und `GateWork::change`): Die Berührung ist das, was das Ticket bestätigt. Der Zweig sollte (a) im Fenster an `Workspace::answer_lift` ansetzen statt an `isolate_by_user` (dort kommt das Ja an; `isolate_by_user` fragt nur noch), mit `AnswerWay::HardwareKey`, und (b) im Programm an `GateWork::confirm` statt an `GateWork::change`: `Gate::confirm_widening(ticket, AnswerWay::HardwareKey)` ist die eine Stelle, die prüft und gewährt. Soll für Erweiterungen nur noch die Berührung gelten, lehnt `confirm_widening` jeden anderen Weg ab (eine Zeile, eine Einstellung). Die Leiste bleibt als Anzeige dessen, was bestätigt wird; ihr Klick-Knopf entfällt dann oder fordert zur Berührung auf. `yes_hardware_key` ist im Audit-Log schon ein zulässiges Wort.
+
+Geänderte bestehende Tests, mit Grund: Wo Tests die Ereignisse des Fensters vergleichen, gibt es jetzt `WideningAsked` und `WideningDropped`, und `Confirmed` trägt das Ticket; der Helfer `decided` lässt beides weg (`workspace_hosts.rs`, `workspace_pages.rs`, `workspace_confirm_lift.rs`). `workspace_pages.rs`, `a_switch_on_the_page_about_ai_is_passed_on_and_decides_nothing_here`: Der Schalter "Zugang ein" wird erst nach der Leiste weitergegeben (die alte Erwartung "ein Klick schaltet ein" ist der Befund). Im Kern: `tests/answer_way.rs` hat den Test von `note_confirmed` verloren; was er prüfte, prüft `tests/widening.rs` für alle acht Erweiterungen.
+
+Ungeprüft ohne Lauf: ob Tests der Seite KI oder des Hauptprogramms Schalter über das echte Tor einschalten und das Ergebnis sofort erwarten (über `GateWork` geht es jetzt nur mit Ticket).

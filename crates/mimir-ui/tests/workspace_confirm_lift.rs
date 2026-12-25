@@ -13,10 +13,10 @@
 
 include!("support/workspace.rs");
 
-use mimir_core::access::{AnswerWay, Confirmed, DeveloperMode, PaneSite};
+use mimir_core::access::{AnswerWay, DeveloperMode, PaneSite, Widening};
 use mimir_ui::workspace::ToggleSimpleCommands;
 
-fn lift_asked(setup: &mut Setup) -> Option<(PaneId, Confirmed)> {
+fn lift_asked(setup: &mut Setup) -> Option<Widening> {
     setup
         .workspace
         .read_with(setup.cx, |workspace, _| workspace.lift_asked())
@@ -51,7 +51,7 @@ fn one_key_press_does_not_end_an_isolation(cx: &mut TestAppContext) {
     assert_eq!(isolated(&mut setup), [2]);
     assert_eq!(
         lift_asked(&mut setup),
-        Some((PaneId(2), Confirmed::IsolationLifted))
+        Some(Widening::IsolationLifted { pane: 2 })
     );
     assert!(setup.cx.debug_bounds("lift").is_some());
     // Pressed again, and again: nothing is confirmed by asking.
@@ -73,13 +73,13 @@ fn one_key_press_does_not_end_an_isolation(cx: &mut TestAppContext) {
     assert_eq!(lift_asked(&mut setup), None);
     assert!(setup.cx.debug_bounds("lift").is_none());
     assert_eq!(
-        *events.borrow(),
+        decided(&events),
         [
             WorkspaceEvent::Isolated {
                 pane: PaneId(2),
                 isolated: true
             },
-            confirmed_by_click(2, Confirmed::IsolationLifted),
+            confirmed_by_click(Widening::IsolationLifted { pane: 2 }),
             WorkspaceEvent::Isolated {
                 pane: PaneId(2),
                 isolated: false
@@ -228,7 +228,7 @@ fn no_takes_the_bar_away_at_once(cx: &mut TestAppContext) {
 
     assert_eq!(lift_asked(&mut setup), None);
     assert_eq!(isolated(&mut setup), [2]);
-    assert_eq!(*events.borrow(), []);
+    assert_eq!(decided(&events), []);
 }
 
 /// Fails if `toggle_simple_commands_of` asks the gate to switch on without
@@ -242,17 +242,17 @@ fn one_key_press_does_not_let_simple_commands_run_unasked(cx: &mut TestAppContex
     setup.cx.dispatch_action(ToggleSimpleCommands);
     setup.cx.run_until_parked();
 
-    assert_eq!(*events.borrow(), []);
+    assert_eq!(decided(&events), []);
     assert_eq!(
         lift_asked(&mut setup),
-        Some((PaneId(2), Confirmed::SimpleCommandsUnasked))
+        Some(Widening::SimpleCommandsUnasked { pane: 2 })
     );
     let_the_bar_rest(&mut setup);
     press(&mut setup, "lift-confirm");
     assert_eq!(
-        *events.borrow(),
+        decided(&events),
         [
-            confirmed_by_click(2, Confirmed::SimpleCommandsUnasked),
+            confirmed_by_click(Widening::SimpleCommandsUnasked { pane: 2 }),
             simple_commands_asked(2, true, PaneSite::Local),
         ]
     );
@@ -292,4 +292,94 @@ fn the_bar_goes_with_its_time_and_with_its_pane(cx: &mut TestAppContext) {
     assert!(lift_asked(&mut setup).is_some());
     setup.event(Event::PaneClosed { pane: PaneId(2) });
     assert_eq!(lift_asked(&mut setup), None);
+}
+
+/// Finding GF-M4: the window tells the owner of the gate that it asks,
+/// with a ticket, and presents that same ticket with the yes; a bar that
+/// goes without a yes takes its ticket back. Fails if `ask_to_lift` or
+/// `drop_lift` stops telling the owner.
+#[gpui::test]
+fn the_owner_of_the_gate_hears_of_every_asking_and_of_its_end(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(ToggleIsolation);
+    let events = told(&mut setup);
+    let lifted = Widening::IsolationLifted { pane: 2 };
+
+    // Asked, and left as it is.
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    press(&mut setup, "lift-keep");
+    // Asked again, and confirmed.
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    let_the_bar_rest(&mut setup);
+    press(&mut setup, "lift-confirm");
+
+    assert_eq!(
+        *events.borrow(),
+        [
+            WorkspaceEvent::WideningAsked {
+                ticket: 1,
+                what: lifted.clone()
+            },
+            WorkspaceEvent::WideningDropped { ticket: 1 },
+            WorkspaceEvent::WideningAsked {
+                ticket: 2,
+                what: lifted.clone()
+            },
+            WorkspaceEvent::Confirmed {
+                ticket: 2,
+                what: lifted,
+                way: AnswerWay::Click
+            },
+            WorkspaceEvent::Isolated {
+                pane: PaneId(2),
+                isolated: false
+            },
+        ]
+    );
+}
+
+/// The other switches that give an AI more stand behind the same bar: a
+/// level switched on, on the page "AI". Switching one off is passed on at
+/// once. Fails if `page_asks` passes a widening on without the bar.
+#[gpui::test]
+fn a_level_is_switched_on_only_after_the_bar_and_off_at_once(cx: &mut TestAppContext) {
+    use mimir_proto::control::Level;
+    use mimir_ui::ai_page::AiPageEvent;
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    let events = told(&mut setup);
+    let page = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.ai_page().cloned())
+        .expect("the page is shown");
+
+    page.update(setup.cx, |_, cx| {
+        cx.emit(AiPageEvent::LevelToggled(Level::Run, true))
+    });
+    setup.cx.run_until_parked();
+    assert_eq!(decided(&events), []);
+    assert_eq!(lift_asked(&mut setup), Some(Widening::LevelOn(Level::Run)));
+    confirm_lift(&mut setup);
+    assert_eq!(
+        decided(&events),
+        [
+            confirmed_by_click(Widening::LevelOn(Level::Run)),
+            WorkspaceEvent::Ai(AiPageEvent::LevelToggled(Level::Run, true)),
+        ]
+    );
+
+    page.update(setup.cx, |_, cx| {
+        cx.emit(AiPageEvent::LevelToggled(Level::Run, false))
+    });
+    setup.cx.run_until_parked();
+    assert_eq!(lift_asked(&mut setup), None);
+    assert_eq!(
+        decided(&events).last(),
+        Some(&WorkspaceEvent::Ai(AiPageEvent::LevelToggled(
+            Level::Run,
+            false
+        )))
+    );
 }

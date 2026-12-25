@@ -139,13 +139,20 @@ pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
 /// (`crate::access::USER_ROLE`), and the only words such an entry may have
 /// as its tool.
 pub const USER: &str = "user";
-pub const USER_ACTIONS: [&str; 6] = [
+pub const USER_ACTIONS: [&str; 10] = [
     "developer_mode_on",
     "developer_mode_off",
     "developer_ssh_on",
     "developer_ssh_off",
     "developer_off_at_start_on",
     "developer_off_at_start_off",
+    // What the user confirmed in the window before it gave an AI more
+    // (`crate::access::Widening`); `allowed_by` says how the yes came, one
+    // of [`YES_WAYS`], and `level` which level where it is about one.
+    "access_confirmed",
+    "level_confirmed",
+    "developer_mode_confirmed",
+    "developer_ssh_confirmed",
 ];
 /// The words of the entries the gate writes when the user lets simple
 /// commands run unasked in a pane, or has them asked again
@@ -154,7 +161,7 @@ pub const USER_ACTIONS: [&str; 6] = [
 /// (`crate::access::Gate::set_pane_level`). They belong to the role
 /// [`USER`] alone, and the entry names the pane. The last two are for a set
 /// of approvals switched on or off in the pane; `allowed_by` says which.
-pub const PANE_ACTIONS: [&str; 10] = [
+pub const PANE_ACTIONS: [&str; 12] = [
     "simple_commands_on",
     "simple_commands_off",
     "pane_level_read",
@@ -164,10 +171,12 @@ pub const PANE_ACTIONS: [&str; 10] = [
     "approval_set_on",
     "approval_set_off",
     // What the user confirmed in the window before it widened what AI
-    // clients reach (`crate::access::Confirmed`); `allowed_by` says how the
-    // yes came, one of [`YES_WAYS`].
+    // clients reach in a pane (`crate::access::Widening`); `allowed_by`
+    // says how the yes came, one of [`YES_WAYS`].
     "isolation_lifted",
     "simple_commands_confirmed",
+    "pane_level_confirmed",
+    "approval_set_confirmed",
 ];
 /// The words of the entries the gate writes when the user makes or changes a
 /// set of approvals, removes one, takes one from a file or confirms that one

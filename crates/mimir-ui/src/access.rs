@@ -455,16 +455,75 @@ impl GateWork {
 
     /// Begins a change of the user's now and has the thread finish it; then
     /// `after` is called there.
+    ///
+    /// A change that gives an AI more (`mimir_core::access::Widening`) is
+    /// begun on the thread as well, after everything before it, and only
+    /// with the ticket the user confirmed: the confirmation is finished
+    /// there too ([`GateWork::confirm`]), so it comes first. Without it the
+    /// gate begins nothing, and nothing changes. What takes a right away
+    /// holds at once, as ever.
     pub fn change(
         &self,
         gate: &Arc<Gate>,
         change: UserChange,
         after: impl FnOnce() + Send + 'static,
     ) {
+        if gate.widens(&change) {
+            let gate = Arc::clone(gate);
+            self.push(move || {
+                if let Some(begun) = gate.begin_ticketed(change) {
+                    gate.finish(begun);
+                }
+                after();
+            });
+            return;
+        }
         let begun = gate.begin(change);
         let gate = Arc::clone(gate);
         self.push(move || {
             gate.finish(begun);
+            after();
+        });
+    }
+
+    /// The user said yes to the bar that asks before an AI is given more:
+    /// the gate checks the ticket, writes its entry and grants the
+    /// widening, on the thread, before the change that follows it there.
+    /// A ticket the gate does not take grants nothing, and the change is
+    /// refused when it comes.
+    pub fn confirm(
+        &self,
+        gate: &Arc<Gate>,
+        ticket: mimir_core::access::Ticket,
+        way: mimir_core::access::AnswerWay,
+    ) {
+        let gate = Arc::clone(gate);
+        self.push(move || {
+            let _ = gate.confirm_widening(ticket, way);
+        });
+    }
+
+    /// Access or a level switched by the user: switching on is a widening
+    /// and waits on the thread for its ticket; switching off holds at once.
+    /// `settings` says what the settings become from what they are when it
+    /// is their turn.
+    pub fn switch(
+        &self,
+        gate: &Arc<Gate>,
+        widens: bool,
+        settings: impl FnOnce(mimir_core::access::AccessSettings) -> mimir_core::access::AccessSettings
+            + Send
+            + 'static,
+        after: impl FnOnce() + Send + 'static,
+    ) {
+        if !widens {
+            gate.set_settings(settings(gate.settings()));
+            after();
+            return;
+        }
+        let gate = Arc::clone(gate);
+        self.push(move || {
+            gate.set_settings_ticketed(settings(gate.settings()));
             after();
         });
     }

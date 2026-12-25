@@ -3597,12 +3597,12 @@ fn an_ssh_pane_is_switched_only_while_the_developer_mode_with_ssh_is_on(cx: &mut
     gate_says(&mut setup, &[], with_ssh);
     setup.cx.dispatch_action(ToggleSimpleCommands);
     // Not at one key press: the window asks first (finding T2).
-    assert_eq!(*events.borrow(), []);
+    assert_eq!(decided(&events), []);
     confirm_lift(&mut setup);
     assert_eq!(
-        *events.borrow(),
+        decided(&events),
         [
-            confirmed_by_click(3, mimir_core::access::Confirmed::SimpleCommandsUnasked),
+            confirmed_by_click(mimir_core::access::Widening::SimpleCommandsUnasked { pane: 3 }),
             simple_commands_asked(3, true, PaneSite::Ssh)
         ]
     );

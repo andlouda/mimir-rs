@@ -815,9 +815,17 @@ fn a_switch_on_the_page_about_ai_is_passed_on_and_decides_nothing_here(cx: &mut 
 
     press(&mut setup, "ai-access");
 
+    // Switching access on gives an AI more: not at one click (finding
+    // GF-M4 of the review of 24 December 2026). The window asks first, and
+    // passes the switch on with the user's yes.
+    assert_eq!(decided(&events), []);
+    confirm_lift(&mut setup);
     assert_eq!(
-        *events.borrow(),
-        [WorkspaceEvent::Ai(AiPageEvent::AccessToggled(true))]
+        decided(&events),
+        [
+            confirmed_by_click(mimir_core::access::Widening::AccessOn),
+            WorkspaceEvent::Ai(AiPageEvent::AccessToggled(true))
+        ]
     );
     // The page shows what is true, and nobody has said yet that it is on.
     let enabled = setup.workspace.read_with(setup.cx, |workspace, cx| {
@@ -3709,14 +3717,14 @@ fn the_key_asks_the_core_to_let_simple_ai_commands_run_unasked_in_the_active_pan
 
     setup.cx.dispatch_action(ToggleSimpleCommands);
     // Not at one key press: the window asks the user first (finding T2).
-    assert_eq!(*events.borrow(), []);
+    assert_eq!(decided(&events), []);
     confirm_lift(&mut setup);
 
     // The window only asks; the core decides. No mark before it has.
     assert_eq!(
-        *events.borrow(),
+        decided(&events),
         [
-            confirmed_by_click(2, mimir_core::access::Confirmed::SimpleCommandsUnasked),
+            confirmed_by_click(mimir_core::access::Widening::SimpleCommandsUnasked { pane: 2 }),
             simple_commands_asked(2, true, PaneSite::Local)
         ]
     );
@@ -3772,13 +3780,13 @@ fn the_context_menu_of_a_pane_switches_simple_ai_commands(cx: &mut TestAppContex
     let entry = painted_at(&mut setup, "menu-simple-commands").expect("the entry");
     setup.cx.simulate_click(entry.center(), Modifiers::none());
     // Not at one click: the window asks the user first (finding T2).
-    assert_eq!(*events.borrow(), []);
+    assert_eq!(decided(&events), []);
     confirm_lift(&mut setup);
 
     assert_eq!(
-        *events.borrow(),
+        decided(&events),
         [
-            confirmed_by_click(1, mimir_core::access::Confirmed::SimpleCommandsUnasked),
+            confirmed_by_click(mimir_core::access::Widening::SimpleCommandsUnasked { pane: 1 }),
             simple_commands_asked(1, true, PaneSite::Local)
         ]
     );
@@ -3826,12 +3834,12 @@ fn the_overview_shows_the_switch_and_its_key_switches_the_row_with_the_cursor(
     // The cursor stands on the first row: the key asks for pane 1, and
     // the window asks the user first (finding T2).
     setup.cx.simulate_keystrokes("ctrl-shift-x");
-    assert_eq!(*events.borrow(), []);
+    assert_eq!(decided(&events), []);
     confirm_lift(&mut setup);
     assert_eq!(
-        *events.borrow(),
+        decided(&events),
         [
-            confirmed_by_click(1, mimir_core::access::Confirmed::SimpleCommandsUnasked),
+            confirmed_by_click(mimir_core::access::Widening::SimpleCommandsUnasked { pane: 1 }),
             simple_commands_asked(1, true, PaneSite::Local)
         ]
     );

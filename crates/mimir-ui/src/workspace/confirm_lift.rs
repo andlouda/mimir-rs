@@ -25,8 +25,19 @@
 //! rest starts anew whenever the questions change, and while this bar
 //! stands the keys of the questions answer nothing.
 //!
-//! Making things stricter stays one press: isolating a pane, and asking
-//! about simple commands again.
+//! Making things stricter stays one press: isolating a pane, asking about
+//! simple commands again, switching access or a level off.
+//!
+//! The same bar stands before everything else on the page "AI" that gives
+//! an AI more (finding GF-M4): access on, a level on, a higher highest
+//! level for a pane, a set of approvals on in a pane, the developer mode
+//! and its switch SSH. And the gate holds it: the window tells whoever
+//! owns the gate that it asks ([`WorkspaceEvent::WideningAsked`], a
+//! ticket), and presents the ticket with the user's yes
+//! ([`WorkspaceEvent::Confirmed`]). The gate checks the ticket and its
+//! rest itself, writes the entry and only then lets the widening through
+//! (`mimir_core::access::Widening`); the window's own rest is the first
+//! of two.
 //!
 //! This does not close made input (a program can press the second chord
 //! as well; that waits for the owner's decision on the hardware key,
@@ -37,11 +48,13 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use gpui::{div, prelude::*, rgb, Context, Div, MouseButton, Window};
-use mimir_core::access::{AnswerWay, Confirmed};
+use mimir_core::access::{AnswerWay, DeveloperSwitch, Widening};
+use mimir_proto::control::Level;
 use mimir_proto::PaneId;
 use rust_i18n::t;
 
 use super::{Workspace, WorkspaceEvent};
+use crate::ai_page::AiPageEvent;
 use crate::answer_rest::{Standing, ANSWER_REST};
 use crate::theme;
 
@@ -50,41 +63,54 @@ pub const LIFT_PATIENCE: Duration = Duration::from_secs(60);
 
 /// What the window asks the user to confirm right now.
 pub(super) struct Lift {
-    /// Tells this bar from one that stood before it.
+    /// Tells this bar from one that stood before it, and is its ticket at
+    /// the gate.
     id: u64,
-    pane: PaneId,
-    what: Confirmed,
+    what: Widening,
+    /// The switch of the page "AI" that asked for it, to be passed on with
+    /// the yes; `None` for what the window does itself (an isolation, the
+    /// simple commands of a pane).
+    page: Option<AiPageEvent>,
     /// Since when it has stood before the user.
     standing: Cell<Standing>,
 }
 
 impl Workspace {
-    /// Whether the user has just confirmed this for the pane: the one
-    /// moment in which the window does it ([`Workspace::answer_lift`]).
-    pub(super) fn lift_is_confirmed(&self, pane: PaneId, what: Confirmed) -> bool {
-        self.lift_confirmed == Some((pane, what))
+    /// Whether the user has just confirmed this: the one moment in which
+    /// the window does it ([`Workspace::answer_lift`]).
+    pub(super) fn lift_is_confirmed(&self, what: &Widening) -> bool {
+        self.lift_confirmed.as_ref() == Some(what)
     }
 
-    /// Puts the bar before the user in the place of doing it. One that
-    /// stands already gives way: asking twice confirms nothing, it starts
-    /// the rest anew.
-    pub(super) fn ask_to_lift(&mut self, pane: PaneId, what: Confirmed, cx: &mut Context<Self>) {
+    /// Puts the bar before the user in the place of doing it, and tells
+    /// the owner of the gate that it asks. One that stands already gives
+    /// way: asking twice confirms nothing, it starts the rest anew.
+    pub(super) fn ask_to_lift(
+        &mut self,
+        what: Widening,
+        page: Option<AiPageEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_lift(cx);
         self.lifts_asked = self.lifts_asked.wrapping_add(1);
         let id = self.lifts_asked;
+        cx.emit(WorkspaceEvent::WideningAsked {
+            ticket: id,
+            what: what.clone(),
+        });
         self.lifting = Some(Lift {
             id,
-            pane,
             what,
+            page,
             standing: Cell::default(),
         });
-        // Without an answer it goes by itself: no yes waits for a key
-        // press hours later.
+        // Without an answer it goes by itself: no yes waits for a click
+        // hours later.
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LIFT_PATIENCE).await;
             let _ = this.update(cx, |this, cx| {
                 if this.lifting.as_ref().is_some_and(|lift| lift.id == id) {
-                    this.lifting = None;
-                    cx.notify();
+                    this.drop_lift(cx);
                 }
             });
         })
@@ -92,31 +118,87 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What the window asks the user to confirm, if it asks: the pane and
-    /// what for. For tests and the test interface.
-    pub fn lift_asked(&self) -> Option<(PaneId, Confirmed)> {
-        self.lifting.as_ref().map(|lift| (lift.pane, lift.what))
+    /// Takes the bar away without a yes, and tells the owner of the gate
+    /// that its ticket is no longer asked with.
+    fn drop_lift(&mut self, cx: &mut Context<Self>) {
+        if let Some(lift) = self.lifting.take() {
+            cx.emit(WorkspaceEvent::WideningDropped { ticket: lift.id });
+            cx.notify();
+        }
+    }
+
+    /// What the window asks the user to confirm, if it asks. For tests and
+    /// the test interface.
+    pub fn lift_asked(&self) -> Option<Widening> {
+        self.lifting.as_ref().map(|lift| lift.what.clone())
     }
 
     /// A pane is gone: nothing is asked about it any more.
-    pub(super) fn lift_gone_with(&mut self, pane: PaneId) {
-        if self.lifting.as_ref().is_some_and(|lift| lift.pane == pane) {
-            self.lifting = None;
+    pub(super) fn lift_gone_with(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let about_it = self
+            .lifting
+            .as_ref()
+            .is_some_and(|lift| lift.what.pane() == Some(pane.0));
+        if about_it {
+            self.drop_lift(cx);
+        }
+    }
+
+    /// A switch of the page "AI" that the window does not decide: passed
+    /// on to the owner of the gate at once if it gives an AI nothing more,
+    /// and after the user's yes to the bar if it does.
+    pub(super) fn page_asks(&mut self, event: &AiPageEvent, cx: &mut Context<Self>) {
+        match self.widening_of_page(event) {
+            Some(what) => self.ask_to_lift(what, Some(event.clone()), cx),
+            None => cx.emit(WorkspaceEvent::Ai(event.clone())),
+        }
+    }
+
+    /// What a switch of the page "AI" would give an AI, as the window knows
+    /// the state; the gate decides it again by its own.
+    fn widening_of_page(&self, event: &AiPageEvent) -> Option<Widening> {
+        match event {
+            AiPageEvent::AccessToggled(true) => Some(Widening::AccessOn),
+            AiPageEvent::LevelToggled(level, true) => Some(Widening::LevelOn(*level)),
+            AiPageEvent::PaneLevelChosen(pane, highest) => {
+                let now = self
+                    .ai_state
+                    .pane_levels
+                    .get(pane)
+                    .copied()
+                    .unwrap_or(Level::Run);
+                (*highest > now).then_some(Widening::PaneLevelRaised {
+                    pane: *pane,
+                    highest: *highest,
+                })
+            }
+            AiPageEvent::PaneSetToggled { pane, set, on: true } => Some(Widening::PaneSetOn {
+                pane: *pane,
+                set: set.clone(),
+            }),
+            AiPageEvent::DeveloperChanged(DeveloperSwitch::Mode, true) => {
+                Some(Widening::DeveloperOn)
+            }
+            AiPageEvent::DeveloperChanged(DeveloperSwitch::Ssh, true) => {
+                Some(Widening::DeveloperSshOn)
+            }
+            _ => None,
         }
     }
 
     /// The user's answer to the bar. A no takes it away at once. A yes
     /// counts only once the bar has stood before the user for
-    /// [`ANSWER_REST`]; then the owner is told for the audit log, with the
-    /// way the yes came, and the window does what was asked, by the same
-    /// way as before, which looks at everything once more.
+    /// [`ANSWER_REST`]; then the owner of the gate is told, with the
+    /// ticket and the way the yes came, and the window does what was
+    /// asked, by the same way as before, which looks at everything once
+    /// more. The gate checks the ticket itself and lets nothing through
+    /// without it.
     pub(super) fn answer_lift(&mut self, yes: bool, way: AnswerWay, cx: &mut Context<Self>) {
         let Some(lift) = self.lifting.as_ref() else {
             return;
         };
         if !yes {
-            self.lifting = None;
-            cx.notify();
+            self.drop_lift(cx);
             return;
         }
         // Not while a question of a client stands: one at a time, and that
@@ -124,9 +206,9 @@ impl Workspace {
         if !self.questions.is_empty() {
             return;
         }
-        // A key or a click got here: the user is at this window, whatever
-        // the desktop says of it. Where the bar was never drawn in the
-        // active window, the first try starts its time.
+        // A click got here: the user is at this window, whatever the
+        // desktop says of it. Where the bar was never drawn in the active
+        // window, the first try starts its time.
         let now = cx.background_executor().now();
         let mut standing = lift.standing.get();
         let first = standing.seen(now);
@@ -138,29 +220,34 @@ impl Workspace {
         if !standing.takes_yes(now) {
             return;
         }
-        let (pane, what) = (lift.pane, lift.what);
-        self.lifting = None;
-        if !self.panes.contains_key(&pane) {
-            cx.notify();
+        let Some(Lift { id, what, page, .. }) = self.lifting.take() else {
+            return;
+        };
+        cx.notify();
+        if what.pane().is_some_and(|pane| !self.panes.contains_key(&PaneId(pane))) {
+            cx.emit(WorkspaceEvent::WideningDropped { ticket: id });
             return;
         }
-        self.lift_confirmed = Some((pane, what));
-        match what {
-            Confirmed::IsolationLifted => {
-                if self.isolated.contains(&pane) {
-                    cx.emit(WorkspaceEvent::Confirmed { pane, what, way });
-                    self.isolate_by_user(pane, false, cx);
+        cx.emit(WorkspaceEvent::Confirmed {
+            ticket: id,
+            what: what.clone(),
+            way,
+        });
+        self.lift_confirmed = Some(what.clone());
+        match (&what, page) {
+            (_, Some(event)) => cx.emit(WorkspaceEvent::Ai(event)),
+            (Widening::IsolationLifted { pane }, None) => {
+                self.isolate_by_user(PaneId(*pane), false, cx)
+            }
+            (Widening::SimpleCommandsUnasked { pane }, None) => {
+                if !self.simple_commands_unasked(PaneId(*pane)) {
+                    self.toggle_simple_commands_of(PaneId(*pane), cx);
                 }
             }
-            Confirmed::SimpleCommandsUnasked => {
-                if !self.simple_commands_unasked(pane) {
-                    cx.emit(WorkspaceEvent::Confirmed { pane, what, way });
-                    self.toggle_simple_commands_of(pane, cx);
-                }
-            }
+            // Only the page asks for the others.
+            (_, None) => {}
         }
         self.lift_confirmed = None;
-        cx.notify();
     }
 
     /// Whether the yes of the bar is offered: no question of a client
@@ -186,6 +273,35 @@ impl Workspace {
         .detach();
     }
 
+    /// What the bar says for a widening, and the words on its yes.
+    fn lift_words(what: &Widening) -> (String, String) {
+        let on = || t!("lift.switch_on").into_owned();
+        match what {
+            Widening::IsolationLifted { pane } => (
+                t!("lift.isolation", pane = *pane).into_owned(),
+                t!("lift.isolation_yes").into_owned(),
+            ),
+            Widening::SimpleCommandsUnasked { pane } => (
+                t!("lift.simple", pane = *pane).into_owned(),
+                t!("lift.simple_yes").into_owned(),
+            ),
+            Widening::AccessOn => (t!("lift.access").into_owned(), on()),
+            Widening::LevelOn(level) => (
+                t!("lift.level", level = level.number()).into_owned(),
+                on(),
+            ),
+            Widening::PaneLevelRaised { pane, highest } => (
+                t!("lift.pane_level", pane = *pane, level = highest.number()).into_owned(),
+                on(),
+            ),
+            Widening::PaneSetOn { pane, .. } => {
+                (t!("lift.pane_set", pane = *pane).into_owned(), on())
+            }
+            Widening::DeveloperOn => (t!("lift.developer").into_owned(), on()),
+            Widening::DeveloperSshOn => (t!("lift.developer_ssh").into_owned(), on()),
+        }
+    }
+
     /// The bar with what is to be confirmed, if anything is.
     pub(super) fn lift_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let lift = self.lifting.as_ref()?;
@@ -200,17 +316,7 @@ impl Workspace {
             }
         }
         let counts = offered && lift.standing.get().takes_yes(now);
-        let pane = lift.pane.0;
-        let (asks, yes) = match lift.what {
-            Confirmed::IsolationLifted => (
-                t!("lift.isolation", pane = pane).into_owned(),
-                t!("lift.isolation_yes").into_owned(),
-            ),
-            Confirmed::SimpleCommandsUnasked => (
-                t!("lift.simple", pane = pane).into_owned(),
-                t!("lift.simple_yes").into_owned(),
-            ),
-        };
+        let (asks, yes) = Self::lift_words(&lift.what);
         let button = |name: &'static str, label: String| {
             div()
                 .id(name)

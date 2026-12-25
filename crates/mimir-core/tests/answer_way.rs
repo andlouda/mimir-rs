@@ -6,8 +6,8 @@
 use std::sync::{Arc, Mutex};
 
 use mimir_core::access::{
-    AccessSettings, AnswerWay, Carried, ClientInfo, Confirmation, Confirmed, Executor, Gate, Offer,
-    Refusal, Reply, Role, Service, Shown, Verdict,
+    AccessSettings, AnswerWay, Carried, ClientInfo, Confirmation, Executor, Gate, Offer, Refusal,
+    Reply, Role, Service, Shown, Verdict,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditLog, AuditOutcome, AuditSink, YES_WAYS};
 use mimir_proto::control::{Levels, PaneInfo, RefusalCode, ServerMessage, Tool};
@@ -170,55 +170,4 @@ fn the_log_keeps_the_way_of_a_yes_and_reads_it_back() {
         .map(|entry| entry.allowed_by.as_deref())
         .collect();
     assert_eq!(ways, YES_WAYS.map(Some));
-}
-
-/// What the user confirmed in the window before it widened what AI clients
-/// reach (lifting an isolation, simple commands unasked; finding T2 of the
-/// threat model) is an entry of the user's with the pane and the way the
-/// yes came, and the log on disk takes it. Fails if `Gate::note_confirmed`
-/// drops the way, or `PANE_ACTIONS` in `audit.rs` loses the two words.
-#[test]
-fn what_the_user_confirmed_in_the_window_is_logged_with_the_way_of_the_yes() {
-    let directory = tempfile::tempdir().unwrap();
-    let on_disk = Arc::new(AuditLog::open(directory.path()).unwrap());
-    let window = Arc::new(Window {
-        answer: Mutex::new((Verdict::Refuse, None)),
-    });
-    let gate = Gate::with_clock(window, on_disk.clone(), || 1_766_160_000_000);
-
-    for (what, way) in [
-        (Confirmed::IsolationLifted, AnswerWay::Key),
-        (Confirmed::SimpleCommandsUnasked, AnswerWay::Click),
-    ] {
-        assert!(gate.note_confirmed(3, what, way), "{what:?}");
-    }
-
-    let read = on_disk.recent(10).unwrap();
-    assert_eq!(read.damaged, 0);
-    let told: Vec<(&str, &str, &str, Option<u64>, Option<&str>)> = read
-        .entries
-        .iter()
-        .map(|entry| {
-            (
-                entry.role.as_str(),
-                entry.client.as_str(),
-                entry.tool.as_str(),
-                entry.pane,
-                entry.allowed_by.as_deref(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        told,
-        [
-            ("user", "window", "isolation_lifted", Some(3), Some("yes_key")),
-            (
-                "user",
-                "window",
-                "simple_commands_confirmed",
-                Some(3),
-                Some("yes_click")
-            ),
-        ]
-    );
 }
