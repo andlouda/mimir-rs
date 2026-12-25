@@ -1815,53 +1815,87 @@ impl RecordStore {
     /// Without this act the only way out of an orphaned record was to
     /// delete the vault, with every password in it (review of 25 December
     /// 2026, "ways this could lock a user out", 2).
-    pub fn make_key_anew(&self, now_ms: u64) -> Result<(), RecordError> {
+    ///
+    /// **In this order** (third review of 25 December 2026, VH3-M2; before,
+    /// the key was made first, and a failure after it left the record "not
+    /// orphaned" with the unreadable files still among the live ones, for
+    /// good): the files no key opens are known before a key is made (there
+    /// is no key of today, so: every file no retired key opens). First the
+    /// vault keeps the floor and the place for the files is made; if that
+    /// fails, nothing is changed and the record is still orphaned
+    /// ([`AnewStep::Closing`]). Then the key ([`AnewStep::Key`]). Then the
+    /// files are moved ([`AnewStep::Aside`]: the key is made, the move is
+    /// not finished). A move that broke off is finished by this act again
+    /// ([`RecordStore::anew_unfinished`]) and at the next opening of the
+    /// vault ([`RecordStore::finish_aside`]).
+    pub fn make_key_anew(&self, now_ms: u64) -> Result<(), (AnewStep, RecordError)> {
         let mut turn = self.turn();
+        let vault = self
+            .sealed_vault()
+            .ok_or((AnewStep::NotNeeded, RecordError::NoVault))?;
         if !self.orphaned(&turn) {
-            return Err(RecordError::Invalid("the record is not orphaned"));
+            // The key is there: what is left to do is a move that broke
+            // off, if any.
+            if !self.unfinished(&mut turn) {
+                let not_needed = RecordError::Invalid("the record is not orphaned");
+                return Err((AnewStep::NotNeeded, not_needed));
+            }
+            return self
+                .finish_with(&mut turn, vault, now_ms)
+                .map_err(|failure| (AnewStep::Aside, failure));
         }
-        let vault = self.sealed_vault().ok_or(RecordError::NoVault)?;
-        let private = PrivateKey::generate().map_err(RecordError::Seal)?;
-        vault
-            .keep_record_key(&Secret::new(private.expose().to_vec()))
-            .map_err(vault_error)?;
+        let private = PrivateKey::generate()
+            .map_err(|failure| (AnewStep::Key, RecordError::Seal(failure)))?;
+        let to_keep = Secret::new(private.expose().to_vec());
         let public = private.public();
+        // Known before the key is kept: a key nothing was sealed to opens
+        // nothing, so these are the files no retired key opens.
+        let unread = self.unread_isolation(&ReadKeys::of(private, vault));
+        if !unread.is_empty() {
+            self.close_before_aside(vault, now_ms)
+                .map_err(|failure| (AnewStep::Closing, failure))?;
+        }
+        vault
+            .keep_record_key(&to_keep)
+            .map_err(|failure| (AnewStep::Key, vault_error(failure)))?;
+        drop(to_keep);
+        // From here on the vault has the key: whatever fails now is "made,
+        // and not finished".
         let path = self.directory.join(PUBLIC_FILE);
-        write_whole(&path, format!("{}\n", public.to_text()).as_bytes())?;
-        drop(private);
-        // From here on it is the key the vault vouches for: what the run
-        // sealed to before (if anything) is of another key.
+        write_whole(&path, format!("{}\n", public.to_text()).as_bytes())
+            .map_err(|failure| (AnewStep::Aside, failure))?;
+        // It is the key the vault vouches for: what the run sealed to
+        // before (if anything) is of another key.
         turn.public = Some(public);
         turn.writing.clear();
         turn.check = None;
         turn.finding = None;
         // Read as every opening reads it, and what waited is sealed.
-        let keys = self.key(&mut turn)?;
-        self.set_isolation_aside(vault, &keys, now_ms)
+        self.key(&mut turn)
+            .map_err(|failure| (AnewStep::Aside, failure))?;
+        self.move_aside(unread)
+            .map_err(|failure| (AnewStep::Aside, failure))
     }
 
-    /// Moves the sealed files of isolation that no key opens out of the
-    /// live ones, after the vault keeps that the record of every pane up to
-    /// `now_ms` is closed to clients. See [`RecordStore::make_key_anew`].
-    fn set_isolation_aside(
-        &self,
-        vault: &dyn RecordVault,
-        keys: &ReadKeys<'_>,
-        now_ms: u64,
-    ) -> Result<(), RecordError> {
-        let unread: Vec<PathBuf> = sealed_files(&self.directory.join(ISOLATION))
+    /// The sealed files of isolation among the live ones that none of
+    /// these keys opens.
+    fn unread_isolation(&self, keys: &ReadKeys<'_>) -> Vec<PathBuf> {
+        sealed_files(&self.directory.join(ISOLATION))
             .into_iter()
             .filter(|path| opened_header(keys, path).is_none())
-            .collect();
-        if unread.is_empty() {
-            return Ok(());
-        }
-        // The strictest reading of what those files said, kept first. Marks
-        // in the vault that do not read are left as they are: then every
-        // pane stays closed, and nothing is moved.
+            .collect()
+    }
+
+    /// Before a file is set aside: the vault keeps that the record of every
+    /// pane up to `now_ms` is closed to clients (what the files said is
+    /// lost with them), and the place for the files is there. Marks in the
+    /// vault that do not read are an error: nothing is written over them
+    /// here, and nothing is moved.
+    fn close_before_aside(&self, vault: &dyn RecordVault, now_ms: u64) -> Result<(), RecordError> {
         let mut marks = match vault.isolation_marks().map_err(vault_error)? {
-            Some(kept) => Marks::read(kept.expose())
-                .ok_or(RecordError::Vault(SecretError::Damaged))?,
+            Some(kept) => {
+                Marks::read(kept.expose()).ok_or(RecordError::Vault(SecretError::Damaged))?
+            }
             None => Marks::new(),
         };
         marks.floor = marks.floor.max(now_ms);
@@ -1869,9 +1903,13 @@ impl RecordStore {
         vault
             .keep_isolation_marks(&Secret::new(bytes))
             .map_err(vault_error)?;
+        private_directory(&self.directory.join(ISOLATION_ASIDE), true)
+    }
+
+    /// Moves these files, as they are, to where nothing reads them.
+    fn move_aside(&self, files: Vec<PathBuf>) -> Result<(), RecordError> {
         let aside = self.directory.join(ISOLATION_ASIDE);
-        private_directory(&aside, true)?;
-        for path in unread {
+        for path in files {
             let Some(name) = path.file_name() else {
                 continue;
             };
@@ -1882,6 +1920,61 @@ impl RecordStore {
             })?;
         }
         Ok(())
+    }
+
+    /// Whether a move of [`RecordStore::make_key_anew`] broke off: the
+    /// record has its key, the place for the files was made, and files no
+    /// key opens are still among the live ones. Cheap where there is no
+    /// such place.
+    fn unfinished(&self, turn: &mut Turn) -> bool {
+        let aside = self.directory.join(ISOLATION_ASIDE);
+        if !std::fs::symlink_metadata(&aside).is_ok_and(|seen| seen.is_dir()) {
+            return false;
+        }
+        if sealed_files(&self.directory.join(ISOLATION)).is_empty() {
+            return false;
+        }
+        match self.key(turn) {
+            Ok(keys) => !self.unread_isolation(&keys).is_empty(),
+            Err(_) => false,
+        }
+    }
+
+    /// Finishes such a move: the floor once more (it is what makes the
+    /// move safe, whatever became of the first one), then the files.
+    fn finish_with(
+        &self,
+        turn: &mut Turn,
+        vault: &dyn RecordVault,
+        now_ms: u64,
+    ) -> Result<(), RecordError> {
+        let unread = {
+            let keys = self.key(turn)?;
+            self.unread_isolation(&keys)
+        };
+        self.close_before_aside(vault, now_ms)?;
+        self.move_aside(unread)
+    }
+
+    /// Whether the act "make the key of the record anew" was begun and its
+    /// last step did not get done: the page goes on offering the act until
+    /// it is complete. False while the vault is locked.
+    pub fn anew_unfinished(&self) -> bool {
+        let mut turn = self.turn();
+        self.sealed_vault().is_some() && self.unfinished(&mut turn)
+    }
+
+    /// After an opening of the vault: finishes a move that broke off, if
+    /// there is one. Nothing otherwise; a failure leaves it for the next
+    /// opening or for the user's act.
+    pub fn finish_aside(&self, now_ms: u64) {
+        let mut turn = self.turn();
+        let Some(vault) = self.sealed_vault() else {
+            return;
+        };
+        if self.unfinished(&mut turn) {
+            let _ = self.finish_with(&mut turn, vault, now_ms);
+        }
     }
 
     /// How many sealed files of isolation were set aside as history that
@@ -2651,6 +2744,23 @@ fn decode(line: &[u8]) -> Stored {
 fn file_of(path: &Path) -> Option<[u8; FILE_ID_LENGTH]> {
     let name = path.file_name()?.to_str()?;
     record_seal::file_id(name.strip_suffix(SEALED_ENDING)?)
+}
+
+/// Which step of [`RecordStore::make_key_anew`] did not get done, so that
+/// what the user is told is true at each of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnewStep {
+    /// Nothing was to do: the record has its key, and no move broke off.
+    NotNeeded,
+    /// The vault did not take that every pane is closed to clients up to
+    /// now. Nothing was changed; the record is still orphaned.
+    Closing,
+    /// No key was made or kept. The record is still orphaned.
+    Key,
+    /// The key is made and kept. Setting the old files of isolation aside
+    /// did not finish: the act stays offered, and the next opening of the
+    /// vault tries again.
+    Aside,
 }
 
 /// How a vault that hands out no key for the record stands

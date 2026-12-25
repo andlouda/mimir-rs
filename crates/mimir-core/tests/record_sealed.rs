@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 
 use mimir_core::guard::{Call, Verdict};
 use mimir_core::record::{
-    self, check_entry, read_record_line, AgentRecord, KeyCheck, RecordError, RecordLimits,
+    self, check_entry, read_record_line, AgentRecord, AnewStep, KeyCheck, RecordError,
+    RecordLimits,
     RecordLine, RecordSite, RecordStore, RecordVault, PUBLIC_FILE,
 };
 use mimir_core::record_seal::{self, LinePlace, PrivateKey, PublicKey};
@@ -902,7 +903,10 @@ fn the_key_of_an_orphaned_record_is_made_anew_only_on_the_users_act() {
     // Not orphaned: refused, and the key stays the one it is.
     assert!(!store.key_is_orphaned());
     let kept = keys.key.lock().unwrap().clone();
-    assert!(matches!(store.make_key_anew(NOW + 5), Err(RecordError::Invalid(_))));
+    assert!(matches!(
+        store.make_key_anew(NOW + 5),
+        Err((AnewStep::NotNeeded, RecordError::Invalid(_)))
+    ));
     assert_eq!(*keys.key.lock().unwrap(), kept);
     drop(store);
 
@@ -941,7 +945,10 @@ fn the_key_of_an_orphaned_record_is_made_anew_only_on_the_users_act() {
     assert_eq!(subjects(&read.entries), ["waits"]);
     assert_eq!(read.unopened, 1);
     // A second time there is nothing to make anew.
-    assert!(matches!(store.make_key_anew(NOW + 5), Err(RecordError::Invalid(_))));
+    assert!(matches!(
+        store.make_key_anew(NOW + 5),
+        Err((AnewStep::NotNeeded, RecordError::Invalid(_)))
+    ));
 }
 
 /// Second review of 25 December 2026, VH2-M3: after the key of the record
@@ -997,6 +1004,70 @@ fn after_the_key_is_made_anew_unreadable_isolation_files_are_set_aside_and_panes
     next.unlocked().unwrap();
     assert_eq!(next.sealed_through(4), made_at);
     assert_eq!(next.isolation_set_aside(), 1);
+}
+
+/// Third review of 25 December 2026, VH3-M2: the floor is kept before the
+/// key is made. Marks in the vault that do not read stop the act with
+/// nothing changed, the record still orphaned, so that it can be repeated;
+/// and a move that broke off after the key was made is finished at the
+/// next opening.
+///
+/// Fails if `RecordStore::make_key_anew` makes the key before
+/// `close_before_aside` (the record is then "not orphaned" with the
+/// unreadable files among the live ones, for good), or if nothing finishes
+/// a move that broke off.
+#[test]
+fn the_key_is_not_made_anew_while_the_marks_do_not_read_and_a_broken_move_is_finished() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.seal(7, true, NOW + 1).unwrap();
+    drop(store);
+    let live = root(place.path()).join("isolation");
+    let aside = root(place.path()).join(mimir_core::record::ISOLATION_ASIDE);
+    let count = |directory: &Path| std::fs::read_dir(directory).map_or(0, |found| found.count());
+    assert_eq!(count(&live), 1);
+    let public = std::fs::read(root(place.path()).join(PUBLIC_FILE)).unwrap();
+
+    // No key for this record, and marks that do not read.
+    *keys.key.lock().unwrap() = None;
+    *keys.marks.lock().unwrap() = Some(b"no marks".to_vec());
+    let store = store_with(place.path(), &keys);
+    assert!(store.key_is_orphaned());
+    let stopped = store.make_key_anew(NOW + 10);
+    assert!(matches!(stopped, Err((AnewStep::Closing, _))), "{stopped:?}");
+    // Nothing was changed: no key, the same public key, the file in place.
+    assert!(keys.key.lock().unwrap().is_none());
+    assert_eq!(
+        std::fs::read(root(place.path()).join(PUBLIC_FILE)).unwrap(),
+        public
+    );
+    assert_eq!(count(&live), 1);
+    assert!(store.key_is_orphaned(), "the act can be repeated");
+
+    // The cause is gone (as after a new master password): the act goes
+    // through. Its move is undone here, as if it had broken off.
+    *keys.marks.lock().unwrap() = None;
+    store.make_key_anew(NOW + 20).unwrap();
+    assert_eq!((count(&live), count(&aside)), (0, 1));
+    let moved = std::fs::read_dir(&aside).unwrap().next().unwrap().unwrap();
+    std::fs::rename(moved.path(), live.join(moved.file_name())).unwrap();
+    assert!(!store.key_is_orphaned());
+    assert!(store.anew_unfinished(), "the act stays offered");
+    assert_eq!(store.sealed_through(4), u64::MAX, "closed until it is finished");
+    // The next opening finishes it.
+    store.finish_aside(NOW + 30);
+    assert!(!store.anew_unfinished());
+    assert_eq!((count(&live), count(&aside)), (0, 1));
+    assert_eq!(store.sealed_through(4), NOW + 30);
+    // And the act itself would have done the same.
+    let moved = std::fs::read_dir(&aside).unwrap().next().unwrap().unwrap();
+    std::fs::rename(moved.path(), live.join(moved.file_name())).unwrap();
+    store.make_key_anew(NOW + 40).unwrap();
+    assert_eq!((count(&live), count(&aside)), (0, 1));
+    assert!(matches!(
+        store.make_key_anew(NOW + 50),
+        Err((AnewStep::NotNeeded, _))
+    ));
 }
 
 /// Second review, VH2-M2: "the key was taken from it" is the likeliest

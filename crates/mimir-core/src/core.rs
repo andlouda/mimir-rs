@@ -1164,6 +1164,8 @@ fn record_after_opening(
     };
     if vault.state() == VaultState::Unlocked {
         let _ = store.unlocked();
+        // A move of "make the key of the record anew" that broke off.
+        store.finish_aside(crate::hook_server::now_ms());
     }
     let word = match store.take_key_finding() {
         Some(record::KeyCheck::Swapped) => record::KEY_SWAPPED_WORD,
@@ -3039,8 +3041,9 @@ impl State {
                     // anew: said here, where the page asks how the vault
                     // stands.
                     if let Response::VaultHealth { health } = &mut answer {
-                        health.record_orphaned =
-                            record.as_deref().is_some_and(RecordStore::key_is_orphaned);
+                        health.record_orphaned = record.as_deref().is_some_and(|record| {
+                            record.key_is_orphaned() || record.anew_unfinished()
+                        });
                         health.record_set_aside = record
                             .as_deref()
                             .map_or(0, RecordStore::isolation_set_aside);
@@ -6957,7 +6960,10 @@ fn make_record_key_anew(
 ) -> Result<Response, Response> {
     let vault = proved(vault, key, proof)?;
     vault_open(vault)?;
-    let Some(record) = record.filter(|record| record.key_is_orphaned()) else {
+    // Offered as well while its last step is still to do (the key is
+    // made, old files of isolation are not set aside yet).
+    let waits = |record: &&RecordStore| record.key_is_orphaned() || record.anew_unfinished();
+    let Some(record) = record.filter(waits) else {
         return Err(error(
             ErrorCode::Invalid,
             "the record has its key: there is nothing to make anew",
@@ -6973,13 +6979,37 @@ fn make_record_key_anew(
     let log = log.ok_or_else(refused)?;
     log.record(&crate::vault_lock::vault_entry(record::KEY_ANEW_WORD))
         .map_err(|_| refused())?;
-    record.make_key_anew(crate::hook_server::now_ms()).map_err(|_| {
-        error(
-            ErrorCode::Unavailable,
-            "the vault did not take the new key of the record",
-        )
-    })?;
+    record
+        .make_key_anew(crate::hook_server::now_ms())
+        .map_err(|(step, _)| key_anew_refusal(step))?;
     Ok(Response::Done)
+}
+
+/// What the user is told when a step of making the key of the record anew
+/// did not get done: true at each step (third review of 25 December 2026,
+/// VH3-M2; before, every failure said that the vault did not take the key,
+/// also after it had).
+fn key_anew_refusal(step: record::AnewStep) -> Response {
+    match step {
+        record::AnewStep::NotNeeded => error(
+            ErrorCode::Invalid,
+            "the record has its key: there is nothing to make anew",
+        ),
+        record::AnewStep::Closing => error(
+            ErrorCode::Unavailable,
+            "the vault did not take the marks of isolation (they may be missing or damaged): \
+             nothing was changed, no key was made; a new master password resets the marks",
+        ),
+        record::AnewStep::Key => error(
+            ErrorCode::Unavailable,
+            "the vault did not take the new key of the record: nothing else was changed",
+        ),
+        record::AnewStep::Aside => error(
+            ErrorCode::Unavailable,
+            "the key of the record is made anew; setting the old files of isolation aside \
+             did not finish: do it again, or open the vault again",
+        ),
+    }
 }
 
 /// Writes the entry of making the seals anew into the log of hooks; without
