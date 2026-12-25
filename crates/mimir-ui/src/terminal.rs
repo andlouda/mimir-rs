@@ -109,10 +109,11 @@ pub enum TerminalViewEvent {
     /// the picture is behind what the program wrote. The owner says so
     /// where the user looks.
     OutputWaits(bool),
-    /// A copy left out what this many cells hold, because the screen does
-    /// not show it. The owner tells the user, who can have it all the same
-    /// ("Copy raw" in the menu of the pane).
-    CopyBlanked(usize),
+    /// A copy left something out: what `blanked` cells hold, because the
+    /// screen does not show it, or the frame of a box. The owner tells
+    /// the user, who can have it all the same ("Copy raw" in the menu of
+    /// the pane).
+    CopyLeftOut { blanked: usize, frame: bool },
     /// More output waits than the grid takes in time: the owner asks the
     /// core to hold the output of this pane back (`true`), or to let it
     /// flow again (`false`).
@@ -2312,7 +2313,7 @@ impl TerminalView {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(output.text));
-        self.tell_blanked(output.blanked, cx);
+        self.tell_left_out(output.blanked, false, cx);
         if !output.complete {
             cx.emit(TerminalViewEvent::OutputIncomplete);
         }
@@ -2618,7 +2619,7 @@ impl TerminalView {
             });
         }
         // Only where a copy of the selection would leave something out.
-        if self.selection_blanked() > 0 {
+        if self.copy_leaves_out() {
             entries.push(MenuEntry {
                 selector: "menu-copy-raw",
                 label: t!("menu.copy_raw").into_owned(),

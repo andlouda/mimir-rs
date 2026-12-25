@@ -31,7 +31,7 @@ fn ways_not_to_show() -> Vec<(&'static str, String)> {
             "in the colour of the pane",
             "\x1b[38;2;0;0;0m".to_owned(),
         ),
-        ("nearly so", "\x1b[38;2;20;20;20m".to_owned()),
+        ("nearly so", "\x1b[38;2;10;10;10m".to_owned()),
         (
             "in its own background",
             "\x1b[38;2;200;90;10;48;2;200;90;10m".to_owned(),
@@ -83,16 +83,20 @@ fn text_that_shows_is_copied_whatever_its_colours() {
 }
 
 /// A pane paints its ground in its own colour, whatever colour a program
-/// names for it (OSC 11). White text is seen on it, so it is copied and
-/// found; a link is made only of what would show on the named ground too.
+/// names for it (OSC 11). White text is seen on it: it is copied, found
+/// and a link, by the one rule for all of them.
 #[test]
-fn what_shows_on_the_ground_of_the_pane_is_copied_but_not_opened() {
+fn what_shows_on_the_ground_the_pane_paints_is_seen_whatever_ground_is_named() {
     let white = "\x1b]11;rgb:ff/ff/ff\x07\x1b[38;2;255;255;255m";
     let term = terminal(&format!("{white}see https://example.org/a"));
 
     assert_eq!(term.row_text(0), "see https://example.org/a");
     assert_eq!(search(&term, "example", true).len(), 1);
-    assert_eq!(links_in_rows(&term, 0, 0), []);
+    let addresses: Vec<String> = links_in_rows(&term, 0, 0)
+        .into_iter()
+        .map(|link| link.address)
+        .collect();
+    assert_eq!(addresses, ["https://example.org/a"]);
 }
 
 #[test]
@@ -186,10 +190,11 @@ fn of_characters_that_do_not_show_only_those_that_belong_to_the_text_are_copied(
 }
 
 /// What is seen goes by how bright text and what is behind it are (the
-/// contrast of the WCAG, at least 1.3), in both directions: the examples
-/// of the review of 25 December 2026 (finding TB-6). By the measure of
-/// before (48 steps in one colour) the first group was not copied although
-/// anybody reads it, and the second was copied although nobody can.
+/// contrast of the WCAG, at least 1.1), in both directions: the examples
+/// of the reviews of 25 December 2026 (findings TB-6 and TB2-5). By the
+/// measure of the beginning (48 steps in one colour) the first group was
+/// not copied although anybody reads it, and `0;0;48` was copied although
+/// nobody can. Only what really is not seen is left out.
 ///
 /// Fails with any measure that goes by the distance of the numbers.
 #[test]
@@ -201,8 +206,14 @@ fn what_is_seen_goes_by_brightness() {
         ("240 on 236", "\x1b[38;5;240;48;5;236m"),
         // The dimmed colour of ordinary text on the black of the pane.
         ("dimmed text", "\x1b[2m"),
-        // The lightest of the four darkest greys on black: 1.39.
+        // The dark greys of the grey ramp on black, down to 1.12, and the
+        // palette's own black on the black of the pane: 1.27.
         ("grey 235", "\x1b[38;5;235m"),
+        ("grey 233", "\x1b[38;5;233m"),
+        ("palette black", "\x1b[30m"),
+        // White on cyan and blue on cyan: a file manager's menu, 1.2.
+        ("white on cyan", "\x1b[37;46m"),
+        ("bright blue on cyan", "\x1b[94;46m"),
         // Two dark colours that are not equally bright: 1.7.
         ("dark red on dark blue", "\x1b[38;2;120;0;0;48;2;0;0;40m"),
     ];
@@ -214,14 +225,15 @@ fn what_is_seen_goes_by_brightness() {
     }
 
     let unseen = [
-        // 48 steps of blue or of red on black: 1.04 and 1.13.
+        // 48 steps of blue on black: 1.04.
         ("blue 48 on black", "\x1b[38;2;0;0;48m"),
-        ("red 48 on black", "\x1b[38;2;48;0;0m"),
-        // The three darkest greys on black: 1.05 to 1.23.
+        // The darkest grey of the grey ramp on black: 1.05.
         ("grey 232", "\x1b[38;5;232m"),
-        ("grey 234", "\x1b[38;5;234m"),
-        // White on nearly white: 1.14.
-        ("white on nearly white", "\x1b[38;2;255;255;255;48;2;240;240;240m"),
+        // White on nearly white: 1.04.
+        ("white on nearly white", "\x1b[38;2;255;255;255;48;2;250;250;250m"),
+        // Two colours that are equally bright: what the measure does not
+        // see, said here so that it is known.
+        ("red on a grey as bright", "\x1b[38;2;255;0;0;48;2;127;127;127m"),
     ];
     for (what, sequence) in unseen {
         let term = terminal(&format!("a {sequence}seen by nobody\x1b[0m b"));

@@ -45,6 +45,8 @@ notice.output_incomplete: "Der Anfang dieser Ausgabe ist nicht mehr im Verlauf; 
 menu.copy_one_line: "Als eine Zeile kopieren"
 menu.copy_raw: "Roh kopieren"
 notice.copy_blanked: "%{count} Zeichen nicht zu sehen, nicht kopiert. \"Roh kopieren\" im Menü des Panes nimmt alles."
+notice.copy_frame: "Der Rahmen einer Box wurde nicht mitkopiert. \"Roh kopieren\" im Menü des Panes nimmt alles."
+notice.copy_blanked_and_frame: "%{count} Zeichen nicht zu sehen und der Rahmen einer Box: nicht kopiert. \"Roh kopieren\" im Menü des Panes nimmt alles."
 menu.copy_address: "Adresse kopieren"
 terminal.link_target_differs: "Dieser Link führt nicht dorthin, wo sein Text es sagt. Er führt hierhin:"
 notice.tmux_missing: "Programme in den Panes enden mit Mimir, weil sich keine tmux-Sitzung starten ließ: %{reason}"

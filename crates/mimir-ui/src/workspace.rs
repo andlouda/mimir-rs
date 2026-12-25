@@ -75,6 +75,7 @@ mod agent;
 mod arrange;
 mod branch;
 mod connection_test;
+mod copy_notice;
 mod held_input;
 mod host_clipboard;
 mod host_hooks;
@@ -6701,8 +6702,8 @@ impl Workspace {
             }
             // The header says that output waits.
             TerminalViewEvent::OutputWaits(_) => cx.notify(),
-            TerminalViewEvent::CopyBlanked(count) => {
-                self.notice = Some(t!("notice.copy_blanked", count = count).into_owned());
+            TerminalViewEvent::CopyLeftOut { blanked, frame } => {
+                self.notice = Some(copy_notice::copy_left_out(*blanked, *frame));
                 cx.notify();
             }
             TerminalViewEvent::HoldOutput(held) => {

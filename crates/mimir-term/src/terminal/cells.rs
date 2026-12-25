@@ -17,10 +17,9 @@
 //!   search, links and references, copying, a client's read;
 //! - behind a cell without a background of its own is the ground of the
 //!   pane, which the pane paints in its own colour whatever colour a
-//!   program names for it (OSC 11). Text that shows on the pane's ground
-//!   and would not on the named one is seen, so it is copied, read and
-//!   found; but no link or reference is made of it: what is opened has to
-//!   show on both, should a pane ever paint the other.
+//!   program names for it (OSC 11). The ground the pane paints is the one
+//!   that counts, for all of them alike: copying, a client's read, the
+//!   search, links and references go by this one rule and no other.
 //!
 //! Whoever hands text out (copying, a client's read) also leaves out the
 //! characters of the program's one list of what does not show
@@ -153,24 +152,16 @@ impl Terminal {
         }
         let (foreground, background) = self.colours_of(cell);
         // What is behind a cell without a background of its own: the
-        // ground of the pane, which has its own colour, and maybe one day
-        // the colour the program named in its place.
-        let painted = background.unwrap_or(default_color(BACKGROUND));
-        let named = background.unwrap_or_else(|| self.color(BACKGROUND));
-        if !stands_out(foreground, painted) {
-            Sight::Faint
-        } else if !stands_out(foreground, named) {
-            Sight::OnThisGround
-        } else {
-            Sight::Shown
-        }
+        // ground of the pane, which the pane paints in its own colour.
+        let behind = background.unwrap_or(default_color(BACKGROUND));
+        let seen = stands_out(foreground, behind);
+        if seen { Sight::Shown } else { Sight::Faint }
     }
 
     /// What a cell shows to whoever takes text from the grid: its
     /// character and its characters without width, or a blank where the
-    /// text does not meet the eye (see the head of this file). With `sure`
-    /// the text has to show on whatever ground a pane may paint.
-    fn shown<'a>(&self, cell: &'a Cell, sure: bool) -> (char, &'a [char]) {
+    /// text does not meet the eye (see the head of this file).
+    fn shown<'a>(&self, cell: &'a Cell) -> (char, &'a [char]) {
         let marks = marks_of(cell);
         // Most cells are blank; their colours need no look.
         if cell.c == ' ' && marks.is_empty() {
@@ -178,8 +169,7 @@ impl Terminal {
         }
         match self.sight(cell) {
             Sight::Shown => (cell.c, marks),
-            Sight::OnThisGround if !sure => (cell.c, marks),
-            Sight::OnThisGround | Sight::Faint | Sight::Concealed => (' ', &[][..]),
+            Sight::Faint | Sight::Concealed => (' ', &[][..]),
         }
     }
 
@@ -264,7 +254,7 @@ impl Terminal {
             if unseen {
                 return (cell.c, all.to_vec(), false);
             }
-            let (character, marks) = self.shown(cell, false);
+            let (character, marks) = self.shown(cell);
             let character = match character {
                 '\t' => '\t',
                 character if is_hidden(character) => ' ',
@@ -348,16 +338,6 @@ impl Terminal {
     /// search finds, and a link is made of, what the screen shows. A line
     /// outside the grid has no characters.
     pub fn row_chars(&self, line: i32) -> Vec<RowChar> {
-        self.row_characters(line, false)
-    }
-
-    /// The same for what is opened (links and references): a character
-    /// counts only if it shows on whatever ground a pane may paint.
-    pub(crate) fn row_chars_for_links(&self, line: i32) -> Vec<RowChar> {
-        self.row_characters(line, true)
-    }
-
-    fn row_characters(&self, line: i32, sure: bool) -> Vec<RowChar> {
         let top = self.term.topmost_line().0;
         let bottom = self.term.bottommost_line().0;
         if !(top..=bottom).contains(&line) {
@@ -378,7 +358,7 @@ impl Terminal {
             // where its second cell is cut off: no width leaves the row.
             let wide = cell.flags.contains(Flags::WIDE_CHAR) && column + 1 < columns;
             let width = if wide { 2 } else { 1 };
-            let (character, marks) = self.shown(cell, sure);
+            let (character, marks) = self.shown(cell);
             let character = if character == '\t' { ' ' } else { character };
             characters.push(RowChar {
                 column,
@@ -473,9 +453,6 @@ impl Terminal {
 enum Sight {
     /// It can be read.
     Shown,
-    /// It can be read on the ground the pane paints, and could not on
-    /// the ground the program named.
-    OnThisGround,
     /// It can hardly be told from what is behind it.
     Faint,
     /// The program conceals it (SGR 8).
@@ -520,9 +497,15 @@ fn luminance(colour: Rgb) -> f32 {
 /// colour and is read without effort (finding TB-6 of the review of this
 /// branch, which found both wrong by the measure of before).
 ///
-/// What this does not see: two colours of the same brightness and another
-/// hue. Such text is rare, is hard to read, and is counted and offered
-/// raw like everything that is left out.
+/// The bar is low on purpose ([`LEAST_CONTRAST`]): only what really is
+/// not seen is left out. Mimir's own palette is pastel, its colours are
+/// nearly equally bright, and programs put one of them on another all the
+/// time (the menus of a file manager, an editor comparing two files); by a
+/// bar of 1.3 a third of those pairs was "not seen" (finding TB2-5 of the
+/// second review). What this still does not see: two colours of the same
+/// brightness and another hue (blue on magenta of this palette). They are
+/// counted and offered raw like everything that is left out, and
+/// tests/shown_palette.rs lists every such pair of the palette.
 fn stands_out(text: Rgb, behind: Rgb) -> bool {
     let (text, behind) = (luminance(text), luminance(behind));
     let (lighter, darker) = if text >= behind {

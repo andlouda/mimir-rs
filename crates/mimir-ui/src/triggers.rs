@@ -621,7 +621,7 @@ const ALL: &[Trigger] = &[
     entry("event:TerminalViewEvent.RecordRequested", READ_RECORD),
     entry("event:TerminalViewEvent.Resize", NOT_USER),
     entry("event:TerminalViewEvent.OutputWaits", NOT_USER),
-    entry("event:TerminalViewEvent.CopyBlanked", NOT_USER),
+    entry("event:TerminalViewEvent.CopyLeftOut", NOT_USER),
     entry("event:TerminalViewEvent.HoldOutput", NOT_USER),
     entry("click:close-question.close", tools(&["close_pane"])),
     entry("click:close-question.detach", tools(&["detach_pane"])),
@@ -1236,7 +1236,9 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         }
         TerminalViewEvent::Resize { .. } => on_list!("event:TerminalViewEvent.Resize"),
         TerminalViewEvent::OutputWaits(_) => on_list!("event:TerminalViewEvent.OutputWaits"),
-        TerminalViewEvent::CopyBlanked(_) => on_list!("event:TerminalViewEvent.CopyBlanked"),
+        TerminalViewEvent::CopyLeftOut { .. } => {
+            on_list!("event:TerminalViewEvent.CopyLeftOut")
+        }
         TerminalViewEvent::HoldOutput(_) => on_list!("event:TerminalViewEvent.HoldOutput"),
     }
 }

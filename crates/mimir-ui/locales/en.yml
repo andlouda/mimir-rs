@@ -45,6 +45,8 @@ notice.output_incomplete: "The start of that output is no longer in the scrollba
 menu.copy_one_line: "Copy as one line"
 menu.copy_raw: "Copy raw"
 notice.copy_blanked: "%{count} cell(s) hold text the screen does not show; it was not copied. \"Copy raw\" in the menu of the pane takes everything."
+notice.copy_frame: "The frame of a box was left out of the copy. \"Copy raw\" in the menu of the pane takes everything."
+notice.copy_blanked_and_frame: "%{count} cell(s) hold text the screen does not show, and the frame of a box was left out; neither was copied. \"Copy raw\" in the menu of the pane takes everything."
 menu.copy_address: "Copy the address"
 terminal.link_target_differs: "This link does not lead where its words say. It leads here:"
 notice.tmux_missing: "Programs in the panes end with Mimir, because no tmux session could be started: %{reason}"

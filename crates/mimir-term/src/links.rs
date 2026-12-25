@@ -429,13 +429,11 @@ pub(crate) fn rows_of_bytes(columns: usize, bytes: usize) -> i32 {
 }
 
 /// The characters of a grid row as they are shown: with a blank in every
-/// cell whose character does not show. Those are the cells the program
-/// conceals and the cells whose character has the colour of what is behind
-/// it, be that the ground the pane paints or the one the program named.
-/// The terminal says which they are, in one place for painting, copying,
-/// searching and this (`terminal/cells.rs`).
+/// cell whose character does not show. The terminal says which they are,
+/// by the one rule for painting, copying, searching and this
+/// (`terminal/cells.rs`).
 pub(crate) fn shown_characters(terminal: &Terminal, line: i32) -> Vec<RowChar> {
-    terminal.row_chars_for_links(line)
+    terminal.row_chars(line)
 }
 
 /// Where a character of a [`Reading`] stands.

@@ -61,9 +61,11 @@ pub const MAX_LINK_ID: usize = 256;
 /// count as seen: the ratio of their relative luminance by the formula of
 /// the WCAG (1 is no contrast at all, 21 is black on white). Below it text
 /// is not copied, not found and not given to a client; it is painted as it
-/// is. Comments in a dark editor theme are about 1.7, `#000030` on black
-/// is 1.04.
-pub const LEAST_CONTRAST: f32 = 1.3;
+/// is. Only what really is not seen is below it: `#000030` on black is
+/// 1.04; the comments of a dark editor theme are about 1.7, and the
+/// closest pair of colours that a program is likely to mean to be read
+/// (the palette's black on the pane's black) is 1.27.
+pub const LEAST_CONTRAST: f32 = 1.1;
 
 /// The longest answer to a query of the program, in bytes.
 pub const MAX_ANSWER: usize = 64;
