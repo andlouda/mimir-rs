@@ -694,6 +694,11 @@ fn every_text_of_the_page_exists_in_german_and_english() {
     // a text used in a part of the page was not looked for). To see it
     // fail: use a key in a part of the page that only one language has.
     let source = mimir_testkit::sources::module_code("mimir-ui", "vault_page");
+    // And the texts the features of this build choose between: no `t!` with
+    // the key itself stands there.
+    let by_feature = mimir_testkit::sources::module_code("mimir-ui", "build_features")
+        .replace("\"vault.", "t!(\"vault.");
+    let source = source + &by_feature;
     let keys: BTreeSet<String> = source
         .split("t!(")
         .skip(1)
