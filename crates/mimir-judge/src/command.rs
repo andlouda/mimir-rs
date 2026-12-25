@@ -629,7 +629,7 @@ pub fn judge_shown(line: &str, own: &[Vec<String>]) -> Judgment {
         }
     }
     if work.over {
-        judgment.refused |= spells_barred_name(line);
+        judgment.refused |= too_long_names_barred(line);
         judgment.dangers.push(Danger::Pattern(Pattern::ManyBraces));
     }
     judgment.dangers.sort();
@@ -689,7 +689,8 @@ pub fn names_ssh_file(text: &str) -> bool {
 /// Whether a text of any length spells what is barred: a look at every name
 /// that is written out, for a text too long to be judged. Quotes and
 /// backslashes are taken off; patterns, variables and escapes are not read.
-/// Its cost is one pass over the text.
+/// A bracket that ends a variable in front of a path stays out of its way
+/// (`${XDG_DATA_HOME}/mimir-rs`). Its cost is one pass over the text.
 pub fn spells_barred_name(text: &str) -> bool {
     let plain: String = text
         .replace("\\\n", "")
@@ -697,6 +698,7 @@ pub fn spells_barred_name(text: &str) -> bool {
         .filter(|character| !matches!(character, '\'' | '"' | '\\'))
         .collect();
     plain
+        .replace("}/", "/")
         .split(|character: char| {
             character.is_whitespace()
                 || matches!(
@@ -706,6 +708,15 @@ pub fn spells_barred_name(text: &str) -> bool {
                 || matches!(character, '{' | '}' | ',' | '*' | '?' | '[' | ']')
         })
         .any(|word| !word.is_empty() && written_named(word) == Named::Protected)
+}
+
+/// All that is looked for in a text beyond the bound of a field
+/// ([`Limit::Field`]): a barred name that is written out, and a key file handed
+/// to `ssh`. The scripts of the checking hook on a host look for the same in
+/// such a text (`lt` and `sb`), so all three deny it or ask about it alike
+/// (finding M4.1 of the review of the fixes of 25 December 2026).
+pub fn too_long_names_barred(text: &str) -> bool {
+    spells_barred_name(text) || ssh_keys::hands_ssh_a_key(text)
 }
 
 /// How strongly a text names what is barred: SSH files, the programs that

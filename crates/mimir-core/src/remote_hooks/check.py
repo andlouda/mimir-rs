@@ -13,7 +13,7 @@ O = "mimir-rs"
 K = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
 P = ("ssh-keygen", "ssh-add", "ssh-agent", "ssh-keyscan", "ssh-copy-id")
 U = ("share", "state", "config", ".config", "cache", ".cache", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR")
-S = ("ssh", "scp", "sftp", "sshfs", "autossh", "mosh")
+S = ("ssh", "scp", "sftp", "sshfs", "autossh", "mosh", "slogin")
 Z = []
 def out(x):
     k = [x]
@@ -47,7 +47,7 @@ V = r"\s;|&<>()`${}\x21/"
 X = "[" + V + "=:,~@]"
 Y = "(?=" + X + r"|\Z)"
 T = "(?=" + X + r"|[*?\[-]|\Z)"
-LT = re.compile(r"(?:\A|" + X + r")(?:\.ssh" + Y + r"|id_(?:rsa|dsa|ecdsa|ed25519)(?=" + X + r"|[.*?\[_-]|\Z)|ssh-(?:keygen|add|agent|keyscan|copy-id)" + Y + r"|ssh_host_[A-Za-z0-9_.-]{0,64}_key(?=" + X + r"|\.|\Z)|/tmp/" + O + "-[0-9]{1,32}" + Y + r"|\." + O + T + "|" + O + r"-(?:[A-Za-z0-9_-]{0,64}-)?record" + Y + r")|(?:\A|[" + V + r"])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\}?/" + O + T + r"|etc/ssh" + Y + r"|(?i:identityfile|certificatefile|\.p(?:em|pk)" + Y + ")")
+LT = re.compile(r"(?:\A|" + X + r")(?:\.ssh" + Y + r"|id_(?:rsa|dsa|ecdsa|ed25519)(?=" + X + r"|[.*?\[_-]|\Z)|ssh-(?:keygen|add|agent|keyscan|copy-id)" + Y + r"|ssh_host_[A-Za-z0-9_.-]{0,64}_key(?=" + X + r"|\.|\Z)|\." + O + T + "|" + O + r"-(?:[A-Za-z0-9_-]{0,64}-)?record" + Y + r")|(?:\A|[" + V + r"=:,])/tmp/" + O + "-[0-9]+" + Y + r"|(?:\A|[" + V + r"])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\}?/" + O + T + r"|etc/ssh" + Y + r"|(?i:identityfile|certificatefile|\.p(?:em|pk)" + Y + ")")
 def dq(s):
     return re.sub(r"[\x27\x22\\]", "", s)
 def qb(s):
@@ -265,6 +265,9 @@ def wd(w, k=True):
         if (x.strip("${}") in U or ug(x.strip("${}")) or re.match(r"[0-9]+\Z", x) or cu(C, j)) and any(dn(y, O) for y in Z):
             return 2
     return g
+def sb(v):
+    v = dq(jn(v)).replace("}/", "/")
+    return any(re.search(r"(?i)ssh|id_|mimir-rs|\.p(?:em|pk)", x) and (wd(x) == 2 or wd("/".join(cc(x))) == 2) for x in set(re.split(r"[\s;|&<>()`${}\x21,*?\[\]]+", v)))
 def rl(ws):
     d = m = False
     b = ""
@@ -1389,6 +1392,8 @@ c = {k: i[k] for k in F[t] if type(i.get(k)) is str}
 t == "Bash" and "command" not in c and say("ask", "unreadable")
 o = "deny" if any(lt(v) or lt(jn(v)) for v in c.values()) else "undecided"
 TL = any(len(v.encode("utf-8")) > 16384 for v in c.values())
+if TL and any(sb(v) for v in c.values()):
+    o = "deny"
 def hl():
     try:
         r, w = os.pipe()
@@ -1419,7 +1424,7 @@ Jb = Jw is not None and not pk(Jw)
 Jw = None if Jb else Jw
 J = None if Jw is None else th(Jw)
 if o == "undecided":
-    o = "too_long" if TL else off(t)
+    o = off(t) if not TL else "deny" if J is not None and dp(J) else "too_long"
 Jb and fail("unreadable")
 p or (fail if hs() else away)("mimir_unreachable")
 M = os.environ.get("MIMIR_PANE_MARK", "")

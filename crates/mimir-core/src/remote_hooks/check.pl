@@ -14,7 +14,7 @@ my $O = q{mimir-rs};
 my @K = qw(id_rsa id_dsa id_ecdsa id_ed25519);
 my %P = map { $_ => 1 } qw(ssh-keygen ssh-add ssh-agent ssh-keyscan ssh-copy-id);
 my %U = map { $_ => 1 } qw(share state config .config cache .cache XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR);
-my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh);
+my %S = map { $_ => 1 } qw(ssh scp sftp sshfs autossh mosh slogin);
 my $Z = 0;
 sub out_ { return if $Z++; alarm(0); syswrite(STDOUT, $_[0] . qq{\n}); exit 0; }
 sub say_ {
@@ -45,10 +45,10 @@ my $LT = join q{},
     q{|id_(?:rsa|dsa|ecdsa|ed25519)(?=}, $X, q{|[.*?\[_-]|\z)},
     q{|ssh-(?:keygen|add|agent|keyscan|copy-id)}, $Y,
     q{|ssh_host_[A-Za-z0-9_.-]{0,64}_key(?=}, $X, q{|\.|\z)},
-    q{|/tmp/}, $O, q{-[0-9]{1,32}}, $Y,
     q{|\.}, $O, $T,
     q{|}, $O, q{-(?:[A-Za-z0-9_-]{0,64}-)?record}, $Y,
-    q{)|(?:\A|[}, $V, q{])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\x7d?/}, $O, $T,
+    q{)|(?:\A|[}, $V, q{=:,])/tmp/}, $O, q{-[0-9]+}, $Y,
+    q{|(?:\A|[}, $V, q{])(?:share|state|\.?config|\.?cache|XDG_(?:DATA|STATE|CONFIG)_HOME|XDG_RUNTIME_DIR|[0-9]{1,32})\x7d?/}, $O, $T,
     q{|etc/ssh}, $Y,
     q{|(?i:identityfile|certificatefile|\.p(?:em|pk)}, $Y, q{)};
 $LT = qr/$LT/;
@@ -340,6 +340,16 @@ sub wd_ {
         }
     }
     return $g;
+}
+sub sb_ {
+    my $v = dq_(jn_($_[0]));
+    $v =~ s{\x7d/}{/}g;
+    my %w = map { $_ => 1 } split /[\s;|&<>()`\x24\x7b\x7d\x21,*?\[\]]+/, $v;
+    for my $x (keys %w) {
+        next unless $x =~ /ssh|id_|mimir-rs|\.p(?:em|pk)/i;
+        return 1 if wd_($x) == 2 or wd_(join(q{/}, cc_($x))) == 2;
+    }
+    return 0;
 }
 sub rl_ {
     my ($d, $m, $b) = (0, 0, q{});
@@ -1598,6 +1608,7 @@ eval {
         utf8::encode($z);
         $tl = 1 if length($z) > 16384;
     }
+    $o = q{deny} if $tl and grep { sb_($_) } values %c;
     if ($o ne q{deny} and pipe(my $hr, my $hw)) {
         my $k = fork();
         if (defined $k and not $k) {
@@ -1628,7 +1639,7 @@ eval {
     my $jb = (defined $jw and not pk_($jw)) ? 1 : 0;
     $jw = undef if $jb;
     $J = th_($jw) if defined $jw;
-    $o = $tl ? q{too_long} : off_($t) unless $o eq q{deny};
+    $o = (not $tl) ? off_($t) : (defined $J and dp_($J)) ? q{deny} : q{too_long} unless $o eq q{deny};
     fail_(q{unreadable}) if $jb;
     unless (length $p) {
         fail_(q{mimir_unreachable}) if hs_();
