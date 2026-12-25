@@ -462,7 +462,9 @@ fn a_permission_mode_is_one_of_a_closed_list_and_only_in_its_version() {
         assert_eq!(wire, word);
         let line = call.moded_check_line(Some(MARK), word);
         match guard::read_check_line(line.strip_suffix(b"\n").unwrap()) {
-            CheckLine::Check { mode, call: read, .. } => {
+            CheckLine::Check {
+                mode, call: read, ..
+            } => {
                 assert_eq!(mode, PermissionMode::from_word(word));
                 assert_eq!(read, call, "no rule sees the mode");
             }

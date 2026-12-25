@@ -166,9 +166,9 @@ mod problems;
 mod rights;
 
 use hops::{HopAct, HopDraft};
-pub use rights::Offered;
-use rights::OfferAct;
 pub use problems::{forward_problem_text, problem_text};
+use rights::OfferAct;
+pub use rights::Offered;
 
 actions!(
     ssh_page,

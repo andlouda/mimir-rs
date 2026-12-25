@@ -126,6 +126,8 @@ fn what_a_seal_keeps_of_a_list_outlasts_every_change_over_a_shortened_one() {
         assert!(bars(&setup, &id, "rm") && bars(&setup, &id, "make clean"));
         assert_eq!(standing(&gate, &id), BarStanding::Waits, "{vault:?}");
         assert!(!gate.remove_bar_rule(&id, &rule("rm")));
+        assert!(!gate.remove_bar_rule(&id, &rule("make clean")));
+        assert!(bars(&setup, &id, "make clean"), "{vault:?}");
         // Kept: what the seal keeps goes back.
         waiting(&gate, SealedKind::BarListRemoved);
         assert!(gate.discard(SealedKind::BarListRemoved, &id));
@@ -142,7 +144,8 @@ fn what_a_seal_keeps_of_a_list_outlasts_every_change_over_a_shortened_one() {
 }
 
 /// Fails if a list nobody sealed is not shown with every rule, or if a
-/// change of the window seals the rest of it on the way.
+/// change of the window seals the rest of it on the way: with `shown_as`
+/// for `counted_as` in `Gate::change_bar` a rule goes out of it.
 #[test]
 fn a_list_nobody_sealed_holds_and_waits_with_everything_it_says() {
     let setup = Setup::new(Vault::Open);
@@ -153,6 +156,11 @@ fn a_list_nobody_sealed_holds_and_waits_with_everything_it_says() {
     assert!(gate.add_bar_rule(PLANTED, &rule("rm")));
     assert!(bars(&setup, PLANTED, "rm"));
     assert_eq!(standing(&gate, PLANTED), BarStanding::Waits);
+    // Nothing is made from what nobody sealed: no rule goes out of it, and
+    // no new name seals the rest.
+    assert!(!gate.remove_bar_rule(PLANTED, &rule("dd")));
+    assert!(!gate.name_bar_list(PLANTED, "Mine"));
+    assert!(bars(&setup, PLANTED, "dd"));
     let shown = waiting(&gate, SealedKind::BarList);
     assert_eq!(shown.what, "Theirs: make clean, dd, rm");
     assert!(gate.confirm(&shown));

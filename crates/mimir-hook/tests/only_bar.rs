@@ -58,7 +58,11 @@ fn the_word_behind_check_is_the_bar_and_nothing_else_is_decided() {
         ("ls", None, None),
         ("cat ~/.ssh/id_ed25519", Some("deny"), Some("deny")),
     ] {
-        assert_eq!(told(bar, None, command).as_deref(), by_the_list, "{command}");
+        assert_eq!(
+            told(bar, None, command).as_deref(),
+            by_the_list,
+            "{command}"
+        );
         for word in [None, Some("bar="), Some("bar=a;b")] {
             let said = told(word, None, command);
             assert_eq!(said.as_deref(), usual, "{word:?} {command}");
