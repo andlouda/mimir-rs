@@ -63,6 +63,7 @@ fn what_the_core_says_about_the_hooks_of_a_host_has_exactly_this_form() {
         },
         sender: Some(HookSenderKind::Python3),
         dropped: 3,
+        lines: Default::default(),
         forwards_agent: false,
     };
     assert_eq!(

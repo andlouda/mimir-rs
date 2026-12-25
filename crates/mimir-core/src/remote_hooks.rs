@@ -73,6 +73,7 @@ use crate::pane_mark::PaneMark;
 
 mod entry;
 pub mod inventory;
+mod line_ids;
 pub mod mark;
 mod standing;
 // Behind a path, so that the text up to the tests of this file stays one
@@ -1612,6 +1613,7 @@ pub(crate) struct RemoteHookServer {
     socket: (u64, u64),
     task: tokio::task::JoinHandle<()>,
     dropped: Arc<AtomicU64>,
+    ids: Arc<line_ids::LineIds>,
 }
 
 impl std::fmt::Debug for RemoteHookServer {
@@ -1662,6 +1664,7 @@ impl RemoteHookServer {
             return Err(HostHooksProblem::NoHookServer);
         };
         let dropped = Arc::new(AtomicU64::new(0));
+        let ids = Arc::new(line_ids::LineIds::default());
         let checker =
             hook_server::Checker::new(serving.store.clone()).sharing(Arc::clone(&serving.modes));
         checker.begins_for(profile);
@@ -1670,6 +1673,7 @@ impl RemoteHookServer {
             log: Arc::clone(&serving.log),
             profile: profile.to_owned(),
             dropped: Arc::clone(&dropped),
+            ids: Arc::clone(&ids),
             checker,
         });
         let task = tokio::spawn(serve(listener, shared));
@@ -1678,6 +1682,7 @@ impl RemoteHookServer {
             socket,
             task,
             dropped,
+            ids,
         })
     }
 
@@ -1689,6 +1694,13 @@ impl RemoteHookServer {
     /// How many lines were dropped by the limits so far.
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// How many lines of events came so far, with a session and without
+    /// ([`line_ids`]): a host from which only lines without one come
+    /// reports without ids.
+    pub(crate) fn lines(&self) -> mimir_proto::HostLines {
+        self.ids.told()
     }
 }
 
@@ -1713,6 +1725,8 @@ struct Shared {
     log: Arc<AuditLog>,
     profile: String,
     dropped: Arc<AtomicU64>,
+    /// Whether the lines of events name a session ([`line_ids`]).
+    ids: Arc<line_ids::LineIds>,
     /// Judges the checks of the checking hook of this host.
     checker: hook_server::Checker,
 }
@@ -1871,7 +1885,14 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
 /// What the core makes of a line of a host: the pane of that host with
 /// exactly that mark, the entry in the log, and the event for the core.
 async fn take(line: &[u8], shared: &Shared) {
-    let parsed = hooks::parse_line(line).filter(|(_, event)| hooks::is_remote_event(event));
+    let read = hooks::parse_line(line);
+    // Counted before the core decides whether it takes the line: whether
+    // the host sends ids is a fact about its entries, not about this
+    // build (finding AI-1 of the re-review of 25 December 2026).
+    if let Some((_, event)) = &read {
+        shared.ids.saw(event.session_id.is_some());
+    }
+    let parsed = read.filter(|(_, event)| hooks::is_remote_event(event));
     let Some((mark, event)) = parsed else {
         hook_server::record(
             &shared.log,

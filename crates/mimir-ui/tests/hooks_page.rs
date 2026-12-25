@@ -886,6 +886,7 @@ fn vm_hooks(forward: HostHooksForward) -> HostHooks {
         forward,
         sender: Some(HookSenderKind::Python3),
         dropped: 3,
+        lines: Default::default(),
         forwards_agent: false,
     }
 }

@@ -60,6 +60,7 @@ fn view(label: &str, checking: Option<HostChecking>) -> HostView {
         forward: HostHooksForward::Up,
         sender: None,
         dropped: 0,
+        lines: Default::default(),
         forwards_agent: false,
     };
     let mut view = HostView::new(label.to_owned(), hooks);

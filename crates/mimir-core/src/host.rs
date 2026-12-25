@@ -599,6 +599,9 @@ pub struct HooksState {
     pub socket: Option<String>,
     /// Lines dropped by the limits since the socket was forwarded.
     pub dropped: u64,
+    /// Lines of events since the socket was forwarded, by whether they
+    /// named a session.
+    pub lines: mimir_proto::HostLines,
     /// The checker of the host, once it was asked for.
     pub checker: Option<HookSender>,
     /// The host's `timeout` fails as the shell around the checker runs it
@@ -613,6 +616,7 @@ impl Default for HooksState {
             sender: None,
             socket: None,
             dropped: 0,
+            lines: mimir_proto::HostLines::default(),
             checker: None,
             deadline_refused: false,
         }

@@ -3162,15 +3162,20 @@ impl Host for SshHost {
 
     fn hooks_state(&self) -> HooksState {
         let forwarding = self.forwarding();
-        let (socket, dropped) = match &forwarding.state {
-            Some(Ok(forwarded)) => (Some(forwarded.remote.clone()), forwarded.server.dropped()),
-            _ => (None, 0),
+        let (socket, dropped, lines) = match &forwarding.state {
+            Some(Ok(forwarded)) => (
+                Some(forwarded.remote.clone()),
+                forwarded.server.dropped(),
+                forwarded.server.lines(),
+            ),
+            _ => (None, 0, mimir_proto::HostLines::default()),
         };
         HooksState {
             forward: forward_of(&forwarding),
             sender: forwarding.sender.clone(),
             socket,
             dropped,
+            lines,
             checker: forwarding.checker.clone(),
             deadline_refused: forwarding.deadline_refused,
         }

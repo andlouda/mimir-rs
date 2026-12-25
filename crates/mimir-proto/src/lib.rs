@@ -13,12 +13,14 @@ pub mod control;
 pub mod copies;
 pub mod hidden;
 pub mod host_check;
+pub mod host_lines;
 pub mod host_truth;
 pub mod open_place;
 pub mod ssh;
 
 pub use copies::{CopyLeftBehind, CopyToAdjust};
 pub use host_check::HostCheckEntry;
+pub use host_lines::HostLines;
 pub use host_truth::{
     HostFileRead, HostInventory, HostStanding, HostThing, HostThingRow, KeptRules, KeptRulesWhy,
     PartStanding, StaysWhy,
@@ -1283,6 +1285,11 @@ pub struct HostHooks {
     /// Lines of this host dropped by the limits (rate, connections) since
     /// the socket was forwarded.
     pub dropped: u64,
+    /// Lines of events of this host since the socket was forwarded, by
+    /// whether they named a session: a host from which only lines without
+    /// one come reports without ids ([`HostLines::without_ids`]).
+    #[serde(default, skip_serializing_if = "HostLines::is_empty")]
+    pub lines: HostLines,
     /// The user's own SSH settings forward their agent to this host, where
     /// agents run: every program there can log in elsewhere with the
     /// user's keys. Said only of a host agents run on.
