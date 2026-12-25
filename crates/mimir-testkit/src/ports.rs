@@ -131,6 +131,12 @@ mod tests {
         let other = OpenOptions::new().write(true).open(&file).unwrap();
         assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
         drop(first);
-        assert!(other.try_lock().is_ok());
+        // Not at once: a program another thread starts right now carries the
+        // file, and with it the lock, until it runs.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while other.try_lock().is_err() {
+            assert!(std::time::Instant::now() < until, "the port stays held");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }

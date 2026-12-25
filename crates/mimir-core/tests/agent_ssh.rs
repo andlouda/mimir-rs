@@ -63,9 +63,7 @@ impl Server {
         if !mimir_testkit::sshd::installed() {
             return None;
         }
-        if mimir_testkit::programs::need("tmux").is_none() {
-            return None;
-        }
+        mimir_testkit::programs::need("tmux")?;
         let directory = tempfile::tempdir().expect("a temporary directory");
         let at = |name: &str| directory.path().join(name);
         // Written first, long before anything runs it.
