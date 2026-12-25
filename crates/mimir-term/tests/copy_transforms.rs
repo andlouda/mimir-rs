@@ -196,7 +196,8 @@ fn text_around_a_box_stays_and_gets_no_blank_line() {
 #[test]
 fn a_box_of_borders_only_leaves_nothing() {
     assert_eq!(without_box_frame("╭──────╮\n╰──────╯"), "");
-    assert_eq!(without_box_frame("┌─┐"), "");
+    // A border alone is no box: it stays (byte-equal goes first).
+    assert_eq!(without_box_frame("┌─┐"), "┌─┐");
 }
 
 #[test]
@@ -208,13 +209,13 @@ fn a_box_that_is_indented_keeps_the_indentation_for_its_content() {
 
 #[test]
 fn blanks_behind_the_right_side_go_with_it() {
-    let boxed = "│ text │  \n│ more │\t";
+    let boxed = "╭──────╮\n│ text │  \n│ more │\t\n╰──────╯";
     assert_eq!(without_box_frame(boxed), "text\nmore");
 }
 
 #[test]
 fn content_may_hold_the_other_characters_of_a_frame() {
-    let boxed = "│ ────────── │\n│ ├── src    │\n│ └── docs   │";
+    let boxed = "╭────────────╮\n│ ────────── │\n│ ├── src    │\n│ └── docs   │\n╰────────────╯";
     let content = "──────────\n├── src\n└── docs";
     assert_eq!(without_box_frame(boxed), content);
 }
@@ -291,21 +292,23 @@ fn a_rule_without_corners_stays() {
 
 #[test]
 fn a_line_with_a_bar_between_the_sides_stays_as_it_is() {
-    // It looks like the row of a table. The price: such a line keeps its
-    // frame also inside the box of an agent.
+    // It looks like the row of a table. The price: a box with such a line
+    // in it is no whole box, and all of it keeps its frame.
     let boxed = "\
 ╭─────────────────╮
 │ src             │
 │ │   └── lib.rs  │
 ╰─────────────────╯";
-    assert_eq!(without_box_frame(boxed), "src\n│ │   └── lib.rs  │");
+    assert_eq!(without_box_frame(boxed), boxed);
 }
 
 #[test]
-fn lines_selected_from_inside_a_box_lose_their_sides() {
+fn lines_selected_from_inside_a_box_stay_as_they_are() {
     // The selection began below the top border and ended above the bottom.
+    // Without the borders nothing says that this is a box, and a copy
+    // never changes a line that may be a line of the source.
     let selected = "│ first line   │\n│ second line  │";
-    assert_eq!(without_box_frame(selected), "first line\nsecond line");
+    assert_eq!(without_box_frame(selected), selected);
 }
 
 #[test]
@@ -314,17 +317,14 @@ fn a_selection_from_the_middle_of_a_line_to_the_middle_of_another() {
     // its right side. A line with one side cannot be told from other text
     // (the output of tree begins with a bar), so both keep what they have.
     let selected = "line one   │\n│ line two   │\n│ line th";
-    assert_eq!(
-        without_box_frame(selected),
-        "line one   │\nline two\n│ line th"
-    );
+    assert_eq!(without_box_frame(selected), selected);
 }
 
 #[test]
 fn a_border_that_is_selected_in_part_stays() {
     // Without both of its ends it cannot be told from a drawn line.
     let selected = "──────╮\n│ text │\n╰───";
-    assert_eq!(without_box_frame(selected), "──────╮\ntext\n╰───");
+    assert_eq!(without_box_frame(selected), selected);
 }
 
 #[test]
@@ -348,4 +348,41 @@ fn a_wrapped_command_in_a_box_becomes_one_line() {
         as_one_line(&without_box_frame(boxed)),
         "cargo test --workspace --no-fail-fast"
     );
+}
+
+/// Decided on 25 December 2026: "byte-gleich" of acceptance test 2 goes
+/// before the removal of frames. A copy never loses a line of its source:
+/// a line of some output that looks like the border of a box, or stands
+/// between two bars, is a line like any other unless the selection holds
+/// a whole box.
+///
+/// Fails if `without_box_frame` judges every line by itself.
+#[test]
+fn lines_of_a_source_that_look_like_a_frame_are_never_lost() {
+    let source = "\
+values:
+┌──────────┐
+total: 3
+│ a │
+└──────────┘
+│ b │
+╰── end ───╯ of the list";
+    assert_eq!(without_box_frame(source), source);
+
+    // Five thousand lines of a file with such lines among them.
+    let lines: Vec<String> = (0..5000)
+        .map(|i| match i % 3 {
+            0 => format!("┌{}┐", "─".repeat(3 + i % 40)),
+            1 => format!("│ row {i} │"),
+            _ => format!("row {i}"),
+        })
+        .collect();
+    let source = lines.join("\n");
+    assert_eq!(without_box_frame(&source).as_bytes(), source.as_bytes());
+}
+
+#[test]
+fn two_boxes_one_below_the_other_both_lose_their_frames() {
+    let boxes = "╭───╮\n│ a │\n╰───╯\n╭───╮\n│ b │\n╰───╯\nafter";
+    assert_eq!(without_box_frame(boxes), "a\nb\nafter");
 }
