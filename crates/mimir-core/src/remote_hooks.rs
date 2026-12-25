@@ -196,12 +196,17 @@ fn plain_program_path(path: &str) -> bool {
 /// with the event as `$1`, the kind of notice (or nothing) as `$2` and the
 /// sender with its words after them.
 ///
-/// It throws the input of Claude Code away unread. Without a mark of 32
-/// digits of `0-9a-f` or without a socket at `MIMIR_HOOK_SOCKET` it ends at
-/// once. Otherwise it writes one line of fixed words with the mark into the
-/// sender, which hands it to the socket. It prints nothing and ends with 0
-/// whatever happens. No single quote and no exclamation mark, so that the
-/// script is one word in single quotes for any shell.
+/// Without a mark of 32 digits of `0-9a-f` or without a socket at
+/// `MIMIR_HOOK_SOCKET` it throws the input of Claude Code away unread and
+/// ends. Otherwise it starts the sender ([`PERL_SEND`], [`PYTHON_SEND`])
+/// with the socket, the mark, the event and the kind of notice as its
+/// words and the input of Claude Code as its input: the sender writes the
+/// line, of fixed words and of the ids it finds in the input in a fixed
+/// form, and of nothing else. It prints nothing and ends with 0 whatever
+/// happens, also where an entry lost its words (`shift` would end a shell
+/// with 2, which Claude Code reads as "block"). No single quote and no
+/// exclamation mark, so that the script is one word in single quotes for
+/// any shell.
 ///
 /// It reports only to the instance it was set up by (its name is in `$0`,
 /// [`crate::instance::Instance::hook_word`]): where the socket is in the
@@ -222,21 +227,51 @@ fn plain_program_path(path: &str) -> bool {
 /// nothing. The forms of before are in
 /// `tests/data/host_entry_forms.json`; an entry with one of them is still
 /// Mimir's by its mark ([`mark`]), never "on".
-const HOOK_SCRIPT: &str = r##"cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z "$(printf %s "$m" | tr -d 0123456789abcdef)" ] || exit 0; [ -S "$s" ] || exit 0; [ -O "$s" ] || exit 0; [ -O "${s%/*}" ] || exit 0; i=${0#mimir-hook}; case "$s" in */.mimir-rs"$i"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) exit 0;; esac; e=$1; n=$2; shift 2; if [ -n "$n" ]; then l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\",\"notification_type\":\"$n\"}}"; else l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\"}}"; fi; printf "%s\n" "$l" | "$@" "$s" >/dev/null 2>&1; exit 0"##;
+const HOOK_SCRIPT: &str = r##"m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; i=${0#mimir-hook}; if [ $# -ge 3 ] && [ ${#m} -eq 32 ] && [ -z "$(printf %s "$m" | tr -d 0123456789abcdef)" ] && [ -S "$s" ] && [ -O "$s" ] && [ -O "${s%/*}" ]; then case "$s" in */.mimir-rs"$i"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) s=;; esac; else s=; fi; if [ -n "$s" ]; then e=$1; n=$2; shift 2; "$@" "$s" "$m" "$e" "$n" >/dev/null 2>&1; else cat >/dev/null 2>&1; fi; exit 0"##;
 
 /// [`HOOK_SCRIPT`] until 23 December 2026, before there were instances: it
 /// reports to whichever Mimir the pane is of. An entry with it is still
 /// Mimir's (a removal takes it, a setup replaces it), never "on".
 const PREVIOUS_HOOK_SCRIPT: &str = r##"cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z "$(printf %s "$m" | tr -d 0123456789abcdef)" ] || exit 0; [ -S "$s" ] || exit 0; e=$1; n=$2; shift 2; if [ -n "$n" ]; then l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\",\"notification_type\":\"$n\"}}"; else l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\"}}"; fi; printf "%s\n" "$l" | "$@" "$s" >/dev/null 2>&1; exit 0"##;
 
-/// The sender in perl: one line from its input, at most 4096 bytes, to the
-/// socket named as its argument, and one byte of answer awaited. Two
-/// seconds at most (`alarm`); every failure ends it quietly.
-pub(crate) const PERL_SEND: &str = "use IO::Socket::UNIX; alarm 2; my $l = <STDIN>; exit 0 unless defined $l && length($l) <= 4096; my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 0; print {$s} $l; shutdown($s, 1); my $b; sysread($s, $b, 1); exit 0;";
+/// The most bytes of the input of Claude Code a sender reads to find the
+/// ids of an event; a longer input is reported without ids.
+pub const MAX_REPORT_INPUT: usize = 1_048_576;
+
+/// The sender in perl, with the socket, the mark, the event and the kind
+/// of notice (or nothing) as its words and the input of Claude Code as its
+/// input (`docs/SPEC.md`, "Hooks über SSH", "Was den Host verlässt").
+///
+/// It sends one line to the socket and awaits one byte of answer:
+///
+/// ```text
+/// {"v":1,"mark":"<mark>","event":{"hook_event_name":"<event>"[,"notification_type":"<kind>"]
+///   [,"tool_use_id":"…"][,"agent_id":"…"][,"session_id":"…"][,"source":"…"]}}
+/// ```
+///
+/// (one line, without the break shown here). The four last fields are
+/// taken from the input where it is JSON of at most [`MAX_REPORT_INPUT`]
+/// bytes, an object, and the field is a text of the fixed form:
+/// `tool_use_id` and `agent_id` 1 to 64 of `A-Z a-z 0-9 _ -`, `session_id`
+/// 1 to 64 of `A-Z a-z 0-9 -`, `source` 1 to 32 of `a-z _` and only for
+/// `SessionStart`. A field of another form is left out, and nothing else
+/// of the input is ever sent: no tool, no input of a tool, no path, no
+/// prompt. The line is put together from these checked pieces, none of
+/// which can hold a quote, so it needs no encoder.
+///
+/// The ids are an addition, the line is not: the input is read and parsed
+/// (`JSON::PP`, a core module, loaded only then: a perl without it still
+/// reports, without ids) within one second, and what is not there by then
+/// (an input that does not end, a parse that takes too long, a module that
+/// is missing) is reported without ids. Then one second for the socket.
+/// The alarm is armed before any module is loaded (`BEGIN`); when it rings
+/// the sender ends by itself, quietly. It never prints and always ends
+/// with 0.
+pub(crate) const PERL_SEND: &str = include_str!("remote_hooks/report.pl");
 
 /// The same in Python, started isolated from the user's site and
-/// variables (`-I`).
-pub(crate) const PYTHON_SEND: &str = "import signal, socket, sys; signal.alarm(2); l = sys.stdin.buffer.readline(4097); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1]); s.sendall(l[:4096]); s.shutdown(socket.SHUT_WR); s.recv(1)";
+/// variables (`-I`), with `json` loaded only when the input is parsed.
+pub(crate) const PYTHON_SEND: &str = include_str!("remote_hooks/report.py");
 
 /// What the recording hook on a host runs: `/bin/sh` hands its words to the
 /// reader, unless the pane is of another instance than the entry (as
@@ -1865,6 +1900,9 @@ async fn take(line: &[u8], shared: &Shared) {
 }
 
 #[cfg(test)]
+mod report_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1921,7 +1959,7 @@ mod tests {
         let prefix = command_prefix();
         assert!(command.starts_with(&prefix), "{command}");
         assert!(
-            prefix.starts_with("/bin/sh -c 'cat >/dev/null 2>&1; "),
+            prefix.starts_with("/bin/sh -c 'm=${MIMIR_PANE_MARK-}; "),
             "{prefix}"
         );
         assert!(command.starts_with(&format!("{prefix}Stop '' /usr/bin/perl -e '")));
@@ -1929,13 +1967,16 @@ mod tests {
         // so the one word it is cannot end early in any shell.
         assert!(!HOOK_SCRIPT.contains('\''));
         assert!(!HOOK_SCRIPT.contains('!'));
-        // It ends with 0, says nothing, and asks for a mark and a socket.
-        assert!(HOOK_SCRIPT.ends_with(">/dev/null 2>&1; exit 0"));
-        assert!(HOOK_SCRIPT.contains("[ ${#m} -eq 32 ] || exit 0"));
-        assert!(HOOK_SCRIPT.contains("[ -S \"$s\" ] || exit 0"));
-        // The line is the version, the mark and the fixed words.
-        let line = r#"l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\"}}""#;
-        assert!(HOOK_SCRIPT.contains(line));
+        // It ends with 0, says nothing, and asks for a mark and a socket;
+        // what is not for it, it reads away.
+        assert!(HOOK_SCRIPT.ends_with("else cat >/dev/null 2>&1; fi; exit 0"));
+        assert!(HOOK_SCRIPT.contains("[ ${#m} -eq 32 ] && "));
+        assert!(HOOK_SCRIPT.contains("[ -S \"$s\" ] && "));
+        // The sender gets the socket, the mark and the fixed words, and
+        // the input of Claude Code; the line is the sender's
+        // (`report_tests`), the script writes none.
+        assert!(HOOK_SCRIPT.contains(r#""$@" "$s" "$m" "$e" "$n" >/dev/null 2>&1; "#));
+        assert!(!HOOK_SCRIPT.contains("hook_event_name"));
         // Two seconds at most in either sender.
         assert!(PERL_SEND.contains("alarm 2"));
         assert!(PYTHON_SEND.contains("signal.alarm(2)"));
