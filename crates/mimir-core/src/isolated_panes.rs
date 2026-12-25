@@ -320,7 +320,10 @@ impl IsolatedPanes {
 
     /// What the window is to be told of entries that do not read, if it
     /// was not told the same already: how many files (0 where the place
-    /// itself cannot be used or listed).
+    /// itself cannot be used or listed). It counts as told only once
+    /// [`IsolatedPanes::said_unread`] says that the window took the word
+    /// (finding IK3-10: it was marked as said before the word was sent,
+    /// and a full queue lost it for good).
     pub(crate) fn unread_to_say(&self) -> Option<u32> {
         let mut known = self.known();
         let unread = match (&self.place, &known.disk) {
@@ -332,11 +335,19 @@ impl IsolatedPanes {
                 (files > 0).then_some(files)
             }
         };
+        if unread.is_none() {
+            // Nothing is unread any more: the next time is news again.
+            known.said_unread = None;
+        }
         if unread == known.said_unread {
             return None;
         }
-        known.said_unread = unread;
         unread
+    }
+
+    /// The window took the word of [`IsolatedPanes::unread_to_say`].
+    pub(crate) fn said_unread(&self, files: u32) {
+        self.known().said_unread = Some(files);
     }
 
     /// Notes that a pane is isolated (`isolated`, with how that came) or

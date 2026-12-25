@@ -659,4 +659,11 @@ async fn in_a_run_without_a_usable_place_the_core_lifts_only_for_a_pane_that_is_
     host.now(Tmux::Lists(vec![session("pane-1", 100, 0)]));
     let (new, _) = enters(&core, &host, &mut events, "pane-2").await;
     assert_eq!(isolation(&core, new, false).await, Response::Done);
+
+    // tmux does not answer: the reason the pane names stays the data
+    // directory, not its session (finding IK3-10; fails if `enters_here`
+    // puts "its session cannot be judged" over every reason).
+    host.now(Tmux::Fails);
+    let (_, began) = enters(&core, &host, &mut events, "pane-3").await;
+    assert_eq!(began.closed, Some(ClosedWhy::Unjudged));
 }

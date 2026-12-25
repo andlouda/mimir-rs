@@ -472,6 +472,9 @@ fn an_entry_that_does_not_read_closes_what_it_could_concern_and_is_told() {
     assert_eq!(again.begins_closed(None, "pane-5"), None);
     assert!(!again.begins_isolated(None, "pane-3"));
     assert_eq!(again.unread_to_say(), Some(1));
+    // Not said before the window took the word (finding IK3-10).
+    assert_eq!(again.unread_to_say(), Some(1));
+    again.said_unread(1);
     assert_eq!(again.unread_to_say(), None, "said once");
 
     // One that names no session could concern any: every session that is

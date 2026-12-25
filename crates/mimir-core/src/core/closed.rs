@@ -568,7 +568,12 @@ impl State {
         if seen.shown != Shown::NoSuch && self.isolated_panes.begins_isolated(None, session) {
             self.begins_isolated = true;
         }
-        if seen.shown == Shown::Unjudged && self.begins_closed.is_some() {
+        // Only a mark of the name becomes "its session cannot be judged":
+        // where the entries themselves cannot be read, the pane names
+        // them, not tmux, as the reason (finding IK3-10).
+        if seen.shown == Shown::Unjudged
+            && self.begins_closed == Some(mimir_proto::ClosedWhy::Entered)
+        {
             self.begins_closed = Some(mimir_proto::ClosedWhy::SessionUnjudged);
         }
         if let Some(stood) = seen.other {
@@ -592,7 +597,12 @@ impl State {
     /// know why and where.
     pub(super) fn say_unread_entries(&self) {
         if let Some(files) = self.isolated_panes.unread_to_say() {
-            let _ = self.events.try_send(Event::IsolatedEntriesUnread { files });
+            // Said once the window took it: with its queue full now, the
+            // next pane that is opened says it.
+            let told = Event::IsolatedEntriesUnread { files };
+            if self.events.try_send(told).is_ok() {
+                self.isolated_panes.said_unread(files);
+            }
         }
     }
 
