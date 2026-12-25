@@ -73,6 +73,60 @@ pub fn own_hour_bytes(file_bytes: u64) -> u64 {
     hour_bytes(file_bytes) / OWN_SHARE
 }
 
+/// A minute of the clock of the entries, in milliseconds.
+pub const MINUTE_MS: u64 = 60 * 1000;
+
+/// What a pane has left of a budget that fills again.
+#[derive(Debug, Clone, Copy)]
+struct Left {
+    bytes: u64,
+    /// The minute, counted from the epoch, up to which it was filled.
+    minute: u64,
+}
+
+/// A budget per pane that fills again by the minute, for Mimir's own
+/// entries (review finding AS2-5): each minute brings a sixtieth of the
+/// hour's bytes back, up to the hour's bytes. A window per hour could be
+/// spent at its start (a few hundred quick calls that Mimir judges), and
+/// the verdict on what came after in that hour was then not stored. With
+/// this, keeping Mimir's verdicts out needs calls that are judged all the
+/// time, and a minute later there is room again. A clock that was set
+/// back fills nothing.
+#[derive(Debug, Default)]
+pub struct Refilling {
+    panes: HashMap<u64, Left>,
+}
+
+impl Refilling {
+    /// Whether `bytes` more of this pane fit now, with `hour_bytes` to
+    /// spend in an hour, and takes them if so.
+    pub fn take(&mut self, pane: u64, bytes: u64, now_ms: u64, hour_bytes: u64) -> bool {
+        let minute = now_ms / MINUTE_MS;
+        if !self.panes.contains_key(&pane) && self.panes.len() >= MAX_PANES {
+            // Whoever was filled up an hour ago is full again anyway.
+            self.panes
+                .retain(|_, left| left.minute.saturating_add(60) > minute);
+            if self.panes.len() >= MAX_PANES {
+                return false;
+            }
+        }
+        let left = self.panes.entry(pane).or_insert(Left {
+            bytes: hour_bytes,
+            minute,
+        });
+        if minute > left.minute {
+            let back = (minute - left.minute).saturating_mul(hour_bytes / 60);
+            left.bytes = left.bytes.saturating_add(back).min(hour_bytes);
+            left.minute = minute;
+        }
+        if bytes > left.bytes {
+            return false;
+        }
+        left.bytes -= bytes;
+        true
+    }
+}
+
 // What is pushed out has more than `(PANE_FILES - 2)` files written after
 // it (see `to_drop`), which are `(PANE_FILES - 2) * HOUR_SHARE` budgets of
 // an hour. More than N budgets need N + 1 hours of the clock, the first
@@ -170,6 +224,18 @@ pub struct PaneNote {
     pub pushed_out_at: Option<u64>,
 }
 
+/// Several notes as one: the counts added, the times the latest.
+pub fn sum_of(notes: impl IntoIterator<Item = PaneNote>) -> PaneNote {
+    let mut all = PaneNote::default();
+    for note in notes {
+        all.over_budget = all.over_budget.saturating_add(note.over_budget);
+        all.over_budget_at = all.over_budget_at.max(note.over_budget_at);
+        all.pushed_out = all.pushed_out.saturating_add(note.pushed_out);
+        all.pushed_out_at = all.pushed_out_at.max(note.pushed_out_at);
+    }
+    all
+}
+
 /// The note of one pane, as [`Notes::list`] gives it. `pane` is `None` for
 /// what cannot be told of a pane: a sealed file of an earlier run goes
 /// without its key.
@@ -208,14 +274,10 @@ impl Notes {
         first
     }
 
-    /// The notes of an earlier run, as they were kept beside the record:
-    /// what this run counts comes on top.
-    pub fn from_kept(kept: Vec<Limited>) -> Self {
-        let mut notes = Self::default();
-        for limited in kept {
-            *notes.of(limited.pane) = limited.note;
-        }
-        notes
+    /// Everything these notes hold as one: what the limits did to all
+    /// panes together.
+    pub fn sum(&self) -> PaneNote {
+        sum_of(self.panes.values().copied())
     }
 
     /// `entries` entries of this pane were pushed out by a size.
@@ -275,6 +337,27 @@ mod tests {
         // A line that still fits is taken after one that did not.
         assert!(budget.take(7, 40, NOON + 600, BUDGET));
         assert!(!budget.take(7, 1, NOON + 601, BUDGET));
+    }
+
+    // Review finding AS2-5. Fails if Mimir's own entries had a window per
+    // hour again (`Budget` in the place of `Refilling` for
+    // `Turn::own_budget`): spent at the start of the hour, nothing of the
+    // rest of that hour was stored.
+    #[test]
+    fn the_budget_of_mimirs_own_entries_fills_again_by_the_minute() {
+        let mut own = Refilling::default();
+        // 600 an hour: ten come back each minute.
+        assert!(own.take(7, 600, NOON, 600));
+        assert!(!own.take(7, 1, NOON + 1, 600));
+        // A minute later there is room for ten bytes, not for eleven.
+        assert!(!own.take(7, 11, NOON + MINUTE_MS, 600));
+        assert!(own.take(7, 10, NOON + MINUTE_MS, 600));
+        // Never more than the hour's bytes, however long nothing came.
+        assert!(!own.take(7, 601, NOON + 10 * HOUR_MS, 600));
+        assert!(own.take(7, 600, NOON + 10 * HOUR_MS, 600));
+        // A clock set back fills nothing, and another pane has its own.
+        assert!(!own.take(7, 1, NOON, 600));
+        assert!(own.take(8, 600, NOON, 600));
     }
 
     // Fails if `Budget` kept one sum for all panes (the key `pane` of

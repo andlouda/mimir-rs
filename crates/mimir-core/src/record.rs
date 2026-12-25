@@ -1114,8 +1114,13 @@ struct Turn {
     budget: budget::Budget,
     /// The same for Mimir's own entries (verdicts), apart from the lines
     /// of the host.
-    own_budget: budget::Budget,
+    own_budget: budget::Refilling,
     notes: budget::Notes,
+    /// What the limits did in earlier runs, of all panes together, and
+    /// whether this store keeps such notes beside the record
+    /// ([`kept_notes`]).
+    earlier: budget::PaneNote,
+    keeps_notes: bool,
 }
 
 impl Turn {

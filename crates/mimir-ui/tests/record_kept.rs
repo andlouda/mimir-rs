@@ -60,6 +60,8 @@ fn status(limited: Vec<RecordLimited>) -> RecordStatus {
         plain_newest_ms: None,
         pane_hour_bytes: 512 * 1024,
         limited,
+        earlier: None,
+        limits_file: None,
     }
 }
 
@@ -205,4 +207,33 @@ fn the_page_says_what_went_only_when_something_went(cx: &mut TestAppContext) {
     assert!(shown(cx, KeptLine::OverBudget.selector()));
     assert!(!shown(cx, KeptLine::PushedOutUnknown.selector()));
     assert!(shown(cx, "record-kept"));
+}
+
+// Review finding AS2-5. Fails without the `status.earlier` and
+// `status.limits_file` steps of `RecordKept::of`, and if what earlier runs
+// counted were told under a pane of this run: pane numbers start anew
+// with every run, so the gap of the old pane 3 is not the new pane 3's.
+#[test]
+fn what_earlier_runs_counted_is_told_as_theirs_and_the_file_is_named() {
+    let told = RecordStatus {
+        earlier: Some(limited(None, 350, 12, NOW + 1_000)),
+        limits_file: Some("/home/dev/.local/share/mimir-rs-record.limits.json".to_owned()),
+        ..status(Vec::new())
+    };
+    for of in [pane(3), host()] {
+        let kept = RecordKept::of(&told, &of);
+        // Nothing of it is this run's or this pane's.
+        assert_eq!((kept.over_budget, kept.pushed_out), (0, 0));
+        assert_eq!((kept.earlier_over, kept.earlier_pushed), (350, 12));
+        let happened = kept.happened();
+        assert_eq!(happened.len(), 1);
+        assert_eq!(happened[0].0, KeptLine::Earlier);
+        assert!(happened[0].1.contains("350") && happened[0].1.contains("12"));
+        // The note says where the numbers are kept.
+        assert!(kept.note_text().contains("mimir-rs-record.limits.json"));
+    }
+    // A run that keeps no such file names none.
+    let plain = RecordKept::of(&status(Vec::new()), &pane(3));
+    assert!(!plain.note_text().contains("limits.json"));
+    assert!(plain.happened().is_empty());
 }

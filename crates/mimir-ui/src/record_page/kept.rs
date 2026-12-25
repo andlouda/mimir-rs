@@ -41,6 +41,13 @@ pub struct RecordKept {
     /// Entries pushed out of sealed files whose pane cannot be told.
     pub pushed_out_unknown: u64,
     pub pushed_out_unknown_at: Option<u64>,
+    /// What the limits did in earlier runs of Mimir, of all panes
+    /// together: lines not stored, entries pushed out, and when last.
+    pub earlier_over: u64,
+    pub earlier_pushed: u64,
+    pub earlier_at: Option<u64>,
+    /// The file beside the record that keeps those numbers, if any.
+    pub limits_file: Option<String>,
 }
 
 impl Default for RecordKept {
@@ -56,6 +63,10 @@ impl Default for RecordKept {
             pushed_out_at: None,
             pushed_out_unknown: 0,
             pushed_out_unknown_at: None,
+            earlier_over: 0,
+            earlier_pushed: 0,
+            earlier_at: None,
+            limits_file: None,
         }
     }
 }
@@ -81,6 +92,12 @@ impl RecordKept {
         if status.max_pane_bytes > 0 {
             kept.pane_bytes = status.max_pane_bytes;
         }
+        if let Some(earlier) = &status.earlier {
+            kept.earlier_over = earlier.over_budget;
+            kept.earlier_pushed = earlier.pushed_out;
+            kept.earlier_at = later(earlier.over_budget_at_ms, earlier.pushed_out_at_ms);
+        }
+        kept.limits_file.clone_from(&status.limits_file);
         for limited in &status.limited {
             let Some(pane) = limited.pane else {
                 let unknown = kept.pushed_out_unknown.saturating_add(limited.pushed_out);
@@ -108,7 +125,16 @@ impl RecordKept {
     pub fn note_text(&self) -> String {
         let kib = self.hour_bytes / 1024;
         let mib = self.pane_bytes >> 20;
-        t!("record.kept", kib = kib, mib = mib).into_owned()
+        let mut text = t!("record.kept", kib = kib, mib = mib).into_owned();
+        // The file that keeps the numbers from run to run is named where
+        // the user reads what is kept: no file that the program does not
+        // show. A path is the user's own; shown as data.
+        if let Some(file) = &self.limits_file {
+            let file = crate::workspace::visible_text(file);
+            text.push(' ');
+            text.push_str(&t!("record.kept_file", file = file));
+        }
+        text
     }
 
     /// What happened, in the sentences of the page: each with whether it
@@ -151,6 +177,17 @@ impl RecordKept {
             };
             lines.push((KeptLine::OverBudget, text.into_owned()));
         }
+        if self.earlier_over > 0 || self.earlier_pushed > 0 {
+            let (day, time) = when(self.earlier_at);
+            let text = t!(
+                "record.kept_earlier",
+                over = self.earlier_over,
+                pushed = self.earlier_pushed,
+                day = day,
+                time = time
+            );
+            lines.push((KeptLine::Earlier, text.into_owned()));
+        }
         lines
     }
 }
@@ -164,15 +201,23 @@ pub enum KeptLine {
     PushedOutUnknown,
     /// Lines were counted and not stored.
     OverBudget,
+    /// What the limits did in earlier runs, of all panes together.
+    Earlier,
 }
 
 impl KeptLine {
+    /// Whether entries went (said in bold), not only lines uncounted.
+    fn is_a_warning(self) -> bool {
+        matches!(self, KeptLine::PushedOut | KeptLine::PushedOutUnknown)
+    }
+
     /// The name the page gives the sentence.
     pub fn selector(self) -> &'static str {
         match self {
             KeptLine::PushedOut => "record-kept-pushed",
             KeptLine::PushedOutUnknown => "record-kept-pushed-unknown",
             KeptLine::OverBudget => "record-kept-over",
+            KeptLine::Earlier => "record-kept-earlier",
         }
     }
 }
@@ -185,7 +230,7 @@ impl RecordPage {
             let selector = line.selector();
             let sentence = said(text)
                 .text_color(rgb(TEXT))
-                .when(line != KeptLine::OverBudget, |sentence| {
+                .when(line.is_a_warning(), |sentence| {
                     sentence.font_weight(FontWeight::BOLD)
                 })
                 .debug_selector(move || selector.into());

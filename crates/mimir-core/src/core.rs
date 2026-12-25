@@ -1144,13 +1144,19 @@ async fn record_status(
     let place = store
         .as_ref()
         .map(|store| store.directory().to_string_lossy().into_owned());
-    let (bytes, seal, limited) = match store {
+    let (bytes, seal, limited, earlier, notes_file) = match store {
         Some(store) => tokio::task::spawn_blocking(move || {
-            (store.bytes(), store.seal_state(), store.limited())
+            (
+                store.bytes(),
+                store.seal_state(),
+                store.limited(),
+                store.earlier(),
+                store.notes_file(),
+            )
         })
         .await
         .unwrap_or_default(),
-        None => (0, record::SealState::default(), Vec::new()),
+        None => Default::default(),
     };
     RecordStatus {
         place,
@@ -1185,6 +1191,14 @@ async fn record_status(
                 pushed_out_at_ms: limited.note.pushed_out_at,
             })
             .collect(),
+        earlier: (earlier != record::PaneNote::default()).then(|| mimir_proto::RecordLimited {
+            pane: None,
+            over_budget: earlier.over_budget,
+            over_budget_at_ms: earlier.over_budget_at,
+            pushed_out: earlier.pushed_out,
+            pushed_out_at_ms: earlier.pushed_out_at,
+        }),
+        limits_file: notes_file.map(|file| file.to_string_lossy().into_owned()),
     }
 }
 

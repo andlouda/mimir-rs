@@ -1667,6 +1667,14 @@ pub struct RecordStatus {
     /// for the window: it names panes, also isolated ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limited: Vec<RecordLimited>,
+    /// What the limits did in earlier runs, of all panes together (pane
+    /// numbers start anew with every run, so no pane is named).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<RecordLimited>,
+    /// The file beside the record that keeps those numbers from run to
+    /// run: plain, counts only. `None` if this run keeps none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits_file: Option<String>,
 }
 
 /// What the limits of the record did to one pane since the start of the

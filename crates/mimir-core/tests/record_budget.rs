@@ -551,7 +551,7 @@ fn verdict(pane: u64, time: u64, rule: &str) -> RecordEntry {
 fn a_flood_does_not_keep_mimirs_own_verdicts_out_and_a_restart_does_not_forget_the_gap() {
     let place = outer();
     let record = place.path().join("record");
-    let store = plain_store(place.path(), 256 << 20);
+    let store = plain_store(place.path(), 256 << 20).with_kept_notes();
     // The agent spends the hour of its pane in one second.
     for at in 0..300 {
         store
@@ -589,10 +589,28 @@ fn a_flood_does_not_keep_mimirs_own_verdicts_out_and_a_restart_does_not_forget_t
     let again = RecordStore::with_limits(&record, limits(256 << 20))
         .expect("a store")
         .with_kept_notes();
-    let kept = note(&again, Some(1)).expect("the note survived").note;
+    let kept = again.earlier();
     assert!(kept.over_budget >= 1);
     assert_eq!(kept.over_budget_at.map(|at| at / HOUR_MS), Some(NOW / HOUR_MS));
-    // Without the notes of the earlier run there is none.
+    // It is told as of earlier runs, not of the pane that has the number 1
+    // in this run (review finding AS2-5: pane numbers start anew). Fails
+    // if the kept notes are taken up by pane again.
+    assert_eq!(note(&again, Some(1)), None);
+    assert!(again.notes_file().is_some_and(|file| file.is_file()));
+    // What this run counts comes on top in the file, for the next run.
+    for at in 0..300 {
+        again
+            .append(&entry(1, NOW + HOUR_MS + at, "more"), NOW + HOUR_MS + at)
+            .unwrap();
+    }
+    drop(again);
+    let third = RecordStore::with_limits(&record, limits(256 << 20))
+        .expect("a store")
+        .with_kept_notes();
+    assert!(third.earlier().over_budget >= 2);
+    // Without the notes of the earlier runs there is none, and such a
+    // store keeps no file.
     let forgetful = RecordStore::with_limits(&record, limits(256 << 20)).expect("a store");
-    assert_eq!(note(&forgetful, Some(1)), None);
+    assert_eq!(forgetful.earlier(), Default::default());
+    assert_eq!(forgetful.notes_file(), None);
 }

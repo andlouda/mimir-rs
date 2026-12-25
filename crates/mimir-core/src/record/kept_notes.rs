@@ -10,10 +10,18 @@
 //!
 //! A file beside the directory of the record, `<record>.limits.json`
 //! (beside and not inside, so that nothing that lists, counts, tidies or
-//! deletes the record ever meets it), holds the notes of every pane
-//! ([`super::budget::Notes`]): how many lines were counted and not
-//! stored, how many entries a size pushed out, and when last. Numbers
-//! only; nothing a pane or a host said. It is written whole (0600, by
+//! deletes the record ever meets it), holds what the limits did, of all
+//! panes and all runs together ([`super::budget::sum_of`]): how many
+//! lines were counted and not stored, how many entries a size pushed out,
+//! and when last. Numbers only; nothing a pane or a host said. Not by
+//! pane: the number of a pane starts anew with every run, and a gap of
+//! the old pane 1 must not stand at the new pane 1 (review finding
+//! AS2-5). The record page shows it as "earlier runs" and names the file.
+//!
+//! It is a plain file, also beside a sealed record, and nothing vouches
+//! for it: whoever can write the user's files can delete or change it.
+//! Deleting it loses these counts and never an entry; what was pushed out
+//! also stands in the log of hooks (`record_dropped`). It is written whole (0600, by
 //! [`crate::whole_file::write`]) when a pane goes over its budget for the
 //! first time in an hour and whenever entries are pushed out, so a flood
 //! makes it be written once an hour per pane, not once a line. The counts

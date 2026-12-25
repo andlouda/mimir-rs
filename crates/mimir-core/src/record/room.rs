@@ -71,13 +71,39 @@ impl RecordStore {
     /// restart.
     pub fn with_kept_notes(self) -> Self {
         let kept = kept_notes::load(&self.directory);
-        self.turn().notes = budget::Notes::from_kept(kept);
+        let earlier = budget::sum_of(kept.into_iter().map(|limited| limited.note));
+        {
+            let mut turn = self.turn();
+            turn.earlier = earlier;
+            turn.keeps_notes = true;
+        }
         self
     }
 
-    /// Writes the notes beside the record. A failure keeps them in memory.
+    /// What the limits did in earlier runs, of all panes together, as it
+    /// was kept beside the record: which pane cannot be told, the numbers
+    /// of the panes start anew with every run.
+    pub fn earlier(&self) -> budget::PaneNote {
+        self.turn().earlier
+    }
+
+    /// Where the notes are kept, if this store keeps them.
+    pub fn notes_file(&self) -> Option<PathBuf> {
+        let keeps = self.turn().keeps_notes;
+        keeps.then(|| kept_notes::place(&self.directory))
+    }
+
+    /// Writes what the limits did, in the earlier runs and in this one
+    /// together, beside the record. A failure keeps it in memory.
     fn keep_notes(&self, turn: &Turn) {
-        let _ = kept_notes::save(&self.directory, &turn.notes.list());
+        if !turn.keeps_notes {
+            return;
+        }
+        let all = Limited {
+            pane: None,
+            note: budget::sum_of([turn.earlier, turn.notes.sum()]),
+        };
+        let _ = kept_notes::save(&self.directory, &[all]);
     }
 
     /// Whether `bytes` more on disk fit into the hour of this pane. A line
@@ -95,6 +121,8 @@ impl RecordStore {
     ) -> bool {
         let file_bytes = self.limits.file_bytes;
         let fits = if own {
+            // Filling again by the minute: it cannot be spent for an
+            // hour at the start of the hour.
             let most = budget::own_hour_bytes(file_bytes);
             turn.own_budget.take(pane, bytes, now_ms, most)
         } else {
