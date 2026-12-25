@@ -96,9 +96,26 @@ fn sieved(pieces: &[&[u8]], limits: Limits) -> (Vec<u8>, Vec<(usize, Sign)>) {
                 bytes.push(last);
                 marks.push((bytes.len(), sign));
             }
+            Part::Cost(_) => {}
         });
     }
     (bytes, marks)
+}
+
+/// What the output costs beyond its bytes, each cost with the number of
+/// bytes that were handed on before it.
+fn costs(pieces: &[&[u8]], limits: Limits) -> Vec<(usize, usize)> {
+    let mut sieve = Sieve::default();
+    let mut handed = 0;
+    let mut costs = Vec::new();
+    for piece in pieces {
+        sieve.feed(piece, limits, &mut |part| match part {
+            Part::Bytes(part) => handed += part.len(),
+            Part::Ends(_, _) => handed += 1,
+            Part::Cost(cells) => costs.push((handed, cells)),
+        });
+    }
+    costs
 }
 
 /// Numbers that look random and are the same in every run.
@@ -260,6 +277,10 @@ fn the_pieces_the_output_comes_in_change_nothing() {
         assert_eq!(whole, in_pieces, "round {round}");
         let single: Vec<&[u8]> = output.chunks(1).collect();
         assert_eq!(whole, sieved(&single, limits), "round {round}, byte by byte");
+        // Also what the output costs, and where.
+        let cost = costs(&[&output], limits);
+        assert_eq!(cost, costs(&cut(&mut dice, &output), limits), "round {round}");
+        assert_eq!(cost, costs(&single, limits), "round {round}, byte by byte");
     }
 }
 
@@ -341,6 +362,10 @@ fn erasing_is_found_where_the_parser_finds_it() {
     assert_eq!(marks(b"\x1b[\n2J"), [(5, Sign::ScreenErased)]);
     // Other sequences, and these with something between parameter and end.
     assert_eq!(marks(b"\x1b[J\x1b[0J\x1b[1J\x1b[?2J\x1b[2 J\x1b[2K\x1b(c"), []);
+    // Where a synchronized update begins, as the library reads it.
+    assert_eq!(marks(b"\x1b[?2026h"), [(8, Sign::UpdateBegins)]);
+    assert_eq!(marks(b"\x1b[?25;2026h"), [(11, Sign::UpdateBegins)]);
+    assert_eq!(marks(b"\x1b[?2026l\x1b[2026h\x1b[?2027h\x1b[?1:2026h"), []);
     // An escape ends a string; without one the bytes are its text.
     assert_eq!(marks(b"\x1b]0;\x1b[2J"), [(8, Sign::ScreenErased)]);
     assert_eq!(marks(b"\x1b]0;[2J\x07"), []);
@@ -458,10 +483,12 @@ fn the_characters_of_repeats_are_counted() {
         repeat: 20,
         ..LIMITS
     };
-    let mut sieve = Sieve::default();
-    sieve.feed(b"x\x1b[5b\x1b[9999b\x1b[b", limits, &mut |_| {});
-    assert_eq!(sieve.take_work(), 5 + 20 + 1);
-    assert_eq!(sieve.take_work(), 0);
+    // Each right behind its sequence: nine bytes are handed on for the
+    // second, whose count is made smaller.
+    assert_eq!(
+        costs(&[&b"x\x1b[5b\x1b[9999b\x1b[b"[..]], limits),
+        [(5, 5), (10, 20), (13, 1)]
+    );
 }
 
 /// Finding TB-4 of the review of this branch: work was counted for repeats
@@ -472,11 +499,9 @@ fn the_characters_of_repeats_are_counted() {
 /// Fails without `Watch::costs` in `csi_dispatch` and `esc_dispatch`.
 #[test]
 fn a_sequence_counts_as_the_work_it_is() {
-    let work = |output: &[u8]| {
-        let mut sieve = Sieve::default();
-        sieve.feed(output, LIMITS, &mut |_| {});
-        sieve.feed(b"\x18", LIMITS, &mut |_| {});
-        sieve.take_work()
+    let work = |output: &[u8]| -> usize {
+        let all = costs(&[output], LIMITS);
+        all.iter().map(|(_, cells)| cells).sum()
     };
     // The review's list, each a screen (1000 cells here).
     for screen in [

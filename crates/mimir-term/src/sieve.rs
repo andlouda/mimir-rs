@@ -69,6 +69,9 @@ pub(crate) enum Sign {
     ScreenErased,
     /// The scrollback is gone (`CSI 3 J` or a full reset).
     ScrollbackErased,
+    /// A synchronized update begins (`CSI ? 2026 h`), or one that is open
+    /// is begun again.
+    UpdateBegins,
 }
 
 /// What the sieve hands on, in the order of the output.
@@ -79,6 +82,11 @@ pub(crate) enum Part<'a> {
     /// The last byte of a sequence that means `Sign`. Everything before it
     /// was handed on already; with this byte the library acts.
     Ends(Sign, u8),
+    /// What was handed on last costs the grid this many cells of work
+    /// beyond its bytes: the characters a repeat writes, a screen or a row
+    /// for a sequence that works on one. It stands right behind the bytes
+    /// of that sequence, so that whoever counts work knows where it falls.
+    Cost(usize),
 }
 
 /// The limits that depend on the terminal.
@@ -173,6 +181,12 @@ impl Watch {
         self.over = true;
     }
 
+    /// What the sequences of this step cost, in cells.
+    fn cost(&self, limits: Limits) -> usize {
+        (self.screens.saturating_mul(limits.screen))
+            .saturating_add(self.rows.saturating_mul(limits.row))
+    }
+
     fn costs(&mut self, cost: Cost) {
         match cost {
             Cost::Nothing => {}
@@ -219,7 +233,12 @@ impl Perform for Watch {
             return;
         }
         self.costs(cost_of_sequence(params, intermediates, action));
-        // These three have no byte between parameter and final byte.
+        // As the library reads it: any of the switches may be the one.
+        let begins = |parameter: &[u16]| parameter.first() == Some(&2026);
+        if intermediates == [b'?'] && action == 'h' && params.iter().any(begins) {
+            self.found = Some(Found::Sign(Sign::UpdateBegins));
+        }
+        // The next three have no byte between parameter and final byte.
         if !intermediates.is_empty() {
             return;
         }
@@ -246,14 +265,14 @@ impl Perform for Watch {
         }
     }
 
-    /// The parser stops right behind what was found, so that its place in
-    /// the output is known to the byte. It also stops behind a control
+    /// The parser stops right behind what was found or costs work, so that
+    /// its place in the output is known to the byte. It also stops behind a control
     /// character that acted without ending anything: inside a sequence
     /// that is the last byte it was not silent for, and what follows may
     /// be a string. (Behind text, or behind the end of a sequence, it
     /// reads text or the data of a device string, which it keeps none of.)
     fn terminated(&self) -> bool {
-        self.found.is_some() || (self.acted && !self.over)
+        self.found.is_some() || self.screens + self.rows > 0 || (self.acted && !self.over)
     }
 }
 
@@ -276,10 +295,6 @@ pub(crate) struct Sieve {
     holding: bool,
     /// The part of such a sequence that came with earlier output.
     held: Vec<u8>,
-    /// What the output cost beyond its bytes since the last question, in
-    /// cells: the characters repeats wrote, and a screen or a row for every
-    /// sequence that works on one.
-    work: usize,
     /// What the second parser reported for the last step.
     last: Watch,
 }
@@ -299,7 +314,7 @@ impl Sieve {
             if byte == ESCAPE {
                 // What was held from earlier output is no repeat.
                 self.hand_on_held(sink);
-                self.step(&bytes[at..at + 1], limits);
+                self.step(&bytes[at..at + 1]);
                 self.holding = true;
                 self.silent = 0;
                 self.overrun = 0;
@@ -350,8 +365,9 @@ impl Sieve {
                 }
             }
 
-            let taken = self.step(run, limits);
+            let taken = self.step(run);
             at += taken;
+            let mut cost = self.last.cost(limits);
             match self.take_found() {
                 None => {
                     let length = self.held.len() + (at - sequence);
@@ -381,7 +397,7 @@ impl Sieve {
                         from = at;
                     }
                     self.holding = false;
-                    self.work = self.work.saturating_add(count.min(limits.repeat));
+                    cost = cost.saturating_add(count.min(limits.repeat));
                 }
                 Some(Found::Sign(sign)) => {
                     self.holding = false;
@@ -389,6 +405,12 @@ impl Sieve {
                     from = at;
                     sink(Part::Ends(sign, bytes[at - 1]));
                 }
+            }
+            if cost > 0 {
+                // Right behind the sequence that costs it.
+                self.holding = false;
+                self.hand_on(bytes, &mut from, at, sink);
+                sink(Part::Cost(cost));
             }
         }
         if self.holding {
@@ -399,12 +421,6 @@ impl Sieve {
         } else {
             self.hand_on(bytes, &mut from, bytes.len(), sink);
         }
-    }
-
-    /// What the output cost beyond its bytes since this was asked last, in
-    /// cells.
-    pub(crate) fn take_work(&mut self) -> usize {
-        std::mem::take(&mut self.work)
     }
 
     /// How many bytes the parser may be silent for behind the last escape.
@@ -426,7 +442,7 @@ impl Sieve {
 
     /// Lets the second parser read `bytes`, up to and with the byte that
     /// ends something worth a [`Found`]. Returns how many bytes it read.
-    fn step(&mut self, bytes: &[u8], limits: Limits) -> usize {
+    fn step(&mut self, bytes: &[u8]) -> usize {
         let mut watch = Watch::default();
         let mut taken = self.twin.advance_until_terminated(&mut watch, bytes);
         if taken == 0 {
@@ -447,9 +463,6 @@ impl Sieve {
         } else {
             self.silent += taken;
         }
-        let cost = (watch.screens.saturating_mul(limits.screen))
-            .saturating_add(watch.rows.saturating_mul(limits.row));
-        self.work = self.work.saturating_add(cost);
         self.last = watch;
         taken
     }

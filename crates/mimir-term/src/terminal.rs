@@ -11,7 +11,7 @@ use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Processor};
 
 use crate::guard::{Guard, Titles};
-use crate::limits::{repeat_limit, MAX_CLIPBOARD_STRING, MAX_CONTROL_STRING};
+use crate::limits::{repeat_limit, MAX_CLIPBOARD_STRING, MAX_CONTROL_STRING, SLICE_WORK};
 use crate::mouse::{MouseModes, MouseReporting};
 use crate::palette::{default_color, Rgb, COLOR_COUNT};
 use crate::requests::{is_known_answer, Requests};
@@ -201,6 +201,11 @@ pub struct Terminal {
     titles: Titles,
     /// Whether the program may write to the clipboard (OSC 52).
     clipboard_write: bool,
+    /// What the output cost beyond its bytes since the last question
+    /// ([`Terminal::take_work`]), in cells.
+    work: usize,
+    /// The same for what an open synchronized update holds back.
+    sync_work: usize,
     /// Width and height of a cell in pixels.
     cell_size: (u16, u16),
     /// Rows of history the owner asked for. The grid itself is allowed
@@ -268,6 +273,8 @@ impl Terminal {
             sieve: Sieve::default(),
             titles: Titles::default(),
             clipboard_write: options.clipboard_write,
+            work: 0,
+            sync_work: 0,
             cell_size: (0, 0),
             scrollback: options.scrollback,
             evicted: 0,
@@ -425,6 +432,28 @@ impl Terminal {
     fn stop_sync(&mut self) {
         let mut guard = Guard::new(&mut self.term, &mut self.titles);
         self.parser.stop_sync(&mut guard);
+        self.sync_work = 0;
+        self.settle_history();
+    }
+
+    /// How much an open synchronized update holds back: the bytes the
+    /// library keeps for it, and what they cost beyond that.
+    fn held_back(&self) -> usize {
+        self.parser
+            .sync_bytes_count()
+            .saturating_add(self.sync_work)
+    }
+
+    /// Ends a synchronized update that holds back more than a slice of
+    /// work. The library would let it hold 2 MiB and then carry all of it
+    /// out in one go, past every slice (finding TB-5 of the review of this
+    /// branch: about 300 000 screens in one call). Where that is depends
+    /// on the output alone, to the byte (`parse` sees to that), so every
+    /// grid that is fed the same output ends the update at the same place.
+    fn end_overdue_update(&mut self) {
+        if self.sync_update_pending() && self.held_back() > SLICE_WORK {
+            self.stop_sync();
+        }
     }
 
     /// Feeds program output (bytes read from the PTY) into the grid. A chunk
@@ -476,13 +505,33 @@ impl Terminal {
     /// a row for every sequence that works on one. The part of the work of
     /// feeding that the bytes do not show.
     pub fn take_work(&mut self) -> usize {
-        self.sieve.take_work()
+        std::mem::take(&mut self.work)
     }
 
     /// Takes a part of the output from the sieve.
     fn take_part(&mut self, part: Part<'_>) {
         let (sign, last) = match part {
             Part::Bytes(bytes) => return self.parse(bytes),
+            // It stands right behind the sequence that costs it, so
+            // whether that sequence is held back is known here.
+            Part::Cost(cells) => {
+                self.work = self.work.saturating_add(cells);
+                if self.sync_update_pending() {
+                    self.sync_work = self.sync_work.saturating_add(cells);
+                    self.end_overdue_update();
+                }
+                return;
+            }
+            Part::Ends(Sign::UpdateBegins, last) => {
+                // What an update holds back is counted from where it
+                // begins; one that is begun again goes on counting.
+                let begins = !self.sync_update_pending();
+                self.parse(&[last]);
+                if begins {
+                    self.sync_work = 0;
+                }
+                return;
+            }
             Part::Ends(sign, last) => (sign, [last]),
         };
         // Asked before the parser acts: the look at the scrollback after
@@ -493,6 +542,8 @@ impl Terminal {
         match sign {
             Sign::ScreenErased => self.screen_erased(),
             Sign::ScrollbackErased => self.scrollback_erased(was_running),
+            // Taken above.
+            Sign::UpdateBegins => {}
         }
     }
 
@@ -540,7 +591,16 @@ impl Terminal {
         let mut rest = bytes;
         while !rest.is_empty() {
             let mut length = rest.len().min(PARSE_PIECE);
-            if length < rest.len() {
+            if self.sync_update_pending() {
+                // No more than brings what the update holds back just
+                // over a slice, and on to the end of a character: so the
+                // update is ended at a place the output alone decides.
+                let room = SLICE_WORK.saturating_sub(self.held_back());
+                length = length.min(room + 1);
+                while length < rest.len() && (0x80..=0xBF).contains(&rest[length]) {
+                    length += 1;
+                }
+            } else if length < rest.len() {
                 match len_without_partial_character(&rest[..length]) {
                     // Nothing but the start of a character: not text at all.
                     0 => {}
@@ -550,6 +610,7 @@ impl Terminal {
             let mut guard = Guard::new(&mut self.term, &mut self.titles);
             self.parser.advance(&mut guard, &rest[..length]);
             self.settle_history();
+            self.end_overdue_update();
             rest = &rest[length..];
         }
     }

@@ -2,6 +2,7 @@
 //! Claude Code wrap a redraw in it so that the terminal never shows half a
 //! frame. The parser holds the bytes back until the update ends.
 
+use mimir_term::limits::SLICE_WORK;
 use mimir_term::{Backlog, Mark, Terminal, TerminalEvent};
 
 #[test]
@@ -218,4 +219,91 @@ fn a_program_cannot_send_the_mark() {
     assert_eq!(term.all_text(), "");
     term.mark(Mark::UpdateEnds);
     assert_eq!(term.all_text(), "stuck");
+}
+
+/// Finding TB-5 of the review of this branch: the library lets an open
+/// update hold back 2 MiB and then carries all of it out in one call, past
+/// every slice: `CSI ? 2026 h`, 2 MiB of repeats, `CSI ? 2026 l` were
+/// about 300 000 screens in one go on the window's thread. Mimir ends an
+/// update itself once it holds back more than one slice of work.
+///
+/// Fails without `Terminal::end_overdue_update`.
+#[test]
+fn an_update_that_holds_back_more_than_a_slice_is_ended() {
+    // On 80x24 a screen is 1920 cells: 136 of them, with their bytes, are
+    // just under a slice, 137 are over it.
+    let mut term = Terminal::new(80, 24, 100);
+    term.feed(b"\x1b[?2026h");
+    for _ in 0..136 {
+        term.feed(b"\x1b#8");
+    }
+    assert!(term.sync_update_pending(), "a slice may be held back");
+    assert_eq!(term.all_text(), "");
+
+    term.feed(b"\x1b#8");
+
+    assert!(!term.sync_update_pending(), "more may not");
+    assert_eq!(term.row_text(0), "E".repeat(80));
+
+    // The same for bytes alone: text that costs nothing but itself.
+    let mut term = Terminal::new(80, 24, 100);
+    term.feed(b"\x1b[?2026h");
+    let line = "0123456789abcde\r\n".repeat(1024);
+    let mut fed = 0;
+    while fed <= SLICE_WORK {
+        assert!(term.sync_update_pending(), "after {fed} bytes");
+        term.feed(line.as_bytes());
+        fed += line.len();
+    }
+    assert!(!term.sync_update_pending());
+    assert_eq!(term.row_text(22), "0123456789abcde");
+}
+
+/// Where Mimir ends such an update depends on the output alone, so every
+/// grid that is fed it ends it at the same byte. Here the update is begun
+/// again right around that place: a grid that ended it a little earlier
+/// would be in a new update and show nothing of what follows, one that
+/// ended it a little later would not.
+///
+/// Fails if the place depends on the pieces the output comes in (the
+/// length of a piece in `Terminal::parse` while an update is open).
+#[test]
+fn every_grid_ends_an_overdue_update_at_the_same_place() {
+    for screens in 130..=140 {
+        let mut output = b"\x1b[?2026h".to_vec();
+        output.extend_from_slice(&b"\x1b#8".repeat(screens));
+        output.extend_from_slice("\x1b[2J\x1b[Hä\x1b[?2026hbehind".as_bytes());
+        output.extend_from_slice(&b"\x1b#8".repeat(3));
+
+        let mut whole = Terminal::new(80, 24, 100);
+        whole.feed(&output);
+        let mut single = Terminal::new(80, 24, 100);
+        for byte in &output {
+            single.feed(&[*byte]);
+        }
+        let mut sliced = Terminal::new(80, 24, 100);
+        let mut backlog = Backlog::default();
+        for part in output.chunks(7) {
+            backlog.push(part);
+        }
+        backlog.finish(&mut sliced);
+
+        assert_same(&single, &whole, &format!("{screens} screens, byte by byte"));
+        assert_same(&sliced, &whole, &format!("{screens} screens, in slices"));
+    }
+}
+
+/// An update that is begun again while it is open goes on counting: a
+/// program cannot hold back slice after slice by saying "begin" in
+/// between.
+#[test]
+fn beginning_an_open_update_again_does_not_start_the_count_anew() {
+    let mut term = Terminal::new(80, 24, 100);
+    for _ in 0..10 {
+        term.feed(b"\x1b[?2026h");
+        for _ in 0..20 {
+            term.feed(b"\x1b#8");
+        }
+    }
+    assert_eq!(term.row_text(0), "E".repeat(80), "200 screens were not held back");
 }
