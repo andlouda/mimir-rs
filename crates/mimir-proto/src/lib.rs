@@ -69,6 +69,39 @@ pub enum UploadSource {
     Image { bytes: Vec<u8>, extension: String },
 }
 
+/// How the isolation of a pane came (`Request::SealRecord`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IsolatedHow {
+    /// The user isolated the pane.
+    #[default]
+    User,
+    /// The pane is one of a server profile: isolated because of what its
+    /// profile is for.
+    Profile,
+    /// Its session was isolated when a pane showed it last.
+    Carried,
+    /// Only until the window knows whose pane it is: a pane of a server
+    /// was on its way when it came. Not an isolation to write down.
+    Provisional,
+}
+
+/// Why everything a pane holds was closed to clients
+/// (`Event::PaneClosedToClients`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClosedWhy {
+    /// The user lifted its isolation.
+    Lifted,
+    /// Output that was on its way when the isolation was lifted arrived.
+    Tail,
+    /// The pane entered a session in which a pane ran isolated.
+    Entered,
+    /// The pane entered a session of which nobody can say that: entries
+    /// do not read.
+    Unjudged,
+}
+
 impl Request {
     /// The pane a request touches, if it names one. Whoever lets requests
     /// in from outside the window refuses the ones for an isolated pane.
@@ -2236,8 +2269,16 @@ pub enum Request {
     DeleteRecord { scope: RecordScope },
     /// The window isolated a pane (`isolated`) or lifted its isolation: the
     /// core marks up to when the record of the pane is kept from clients.
-    /// Answer: `Response::Done`.
-    SealRecord { pane: PaneId, isolated: bool },
+    /// With `isolated`, `how` says how the isolation came: the core writes
+    /// down which pane runs isolated, and one that only stands until the
+    /// window knows whose pane it is, is none to write down
+    /// ([`IsolatedHow::Provisional`]). Answer: `Response::Done`.
+    SealRecord {
+        pane: PaneId,
+        isolated: bool,
+        #[serde(default)]
+        how: IsolatedHow,
+    },
     /// The user isolated a pane or lifted its isolation: the core keeps
     /// that with the session on a host the pane shows, so that every later
     /// run knows it, also after one that keeps no list of sessions of its
@@ -2248,7 +2289,8 @@ pub enum Request {
     /// of such a pane. Asked for every program that connects to the socket
     /// of the control interface (`docs/SPEC.md`, "Isolation: was über ein
     /// Terminal hinaus gilt", T10). Where the core cannot tell, it says
-    /// that it does. Answer: `Response::FromIsolatedPane`.
+    /// that it does; 0 stands for a process the system did not name, of
+    /// which nothing can be told. Answer: `Response::FromIsolatedPane`.
     FromIsolatedPane { pid: u32 },
     /// Where the record is and how it stands. Answer:
     /// `Response::RecordStatus`.
@@ -2684,9 +2726,12 @@ pub enum Response {
         connected: bool,
     },
     /// The answer to `Request::FromIsolatedPane`: the process runs inside
-    /// an isolated pane, or the core cannot tell that it does not.
+    /// an isolated pane, or the core cannot tell that it does not
+    /// (`isolated`); `placed` says that it is known to run inside one.
     FromIsolatedPane {
         isolated: bool,
+        #[serde(default)]
+        placed: bool,
     },
     Host {
         name: String,
@@ -2907,11 +2952,28 @@ pub enum Event {
     /// stream is closed to clients (`docs/SPEC.md`, "Isolation: was über
     /// ein Terminal hinaus gilt"): its isolation was lifted, output that
     /// was on its way then arrived, or it entered a session in which a
-    /// pane ran isolated. The window closes its own copy of the terminal
-    /// at the same place and holds the title of before back. It only ever
-    /// closes more; nothing opens by it.
+    /// pane ran isolated. The window's own copy of the terminal is closed
+    /// by a mark in the output itself (`mimir_term::CLOSED_HERE`), at the
+    /// same byte; this event says why, so that the window holds the title
+    /// of before back and tells the user. It only ever closes more;
+    /// nothing opens by it.
     PaneClosedToClients {
         pane: PaneId,
+        why: ClosedWhy,
+    },
+    /// Entries of the panes that ran isolated do not read (`files` of
+    /// them), or their place cannot be used at all (`files` is 0): what
+    /// they could concern is closed to clients, and the user is told
+    /// which. Goes to the window only.
+    IsolatedEntriesUnread {
+        files: u32,
+    },
+    /// A program that connected to the socket of the control interface
+    /// was turned away before it was greeted: it runs inside an isolated
+    /// pane (`placed`), or nobody could say where it runs. Nothing of the
+    /// program is in here. Goes to the window only.
+    ClientTurnedAway {
+        placed: bool,
     },
     /// The vault was locked: on request, after the time without use,
     /// because the machine was suspended, or because the screen was

@@ -3,10 +3,15 @@
 //! hinaus gilt", findings I1, I6, I7 and I8 of the audit of the isolation).
 //!
 //! - The window has its own copy of the terminal of every pane, and
-//!   answers a client's "last output" from it. The core says at which
-//!   place of the stream of a pane everything so far is closed to clients
-//!   (`Event::PaneClosedToClients`): the window closes its copy there, not
-//!   by its own clock ([`Workspace::closed_to_clients`]).
+//!   answers a client's "last output" from it. That copy closes at the
+//!   byte the core closed its own, by a mark in the output of the pane
+//!   (`mimir_term::CLOSED_HERE`); the core says beside it why
+//!   (`Event::PaneClosedToClients`), and the window tells the user when a
+//!   pane begins closed ([`Workspace::closed_to_clients`]).
+//! - **How an isolation came** is the window's to say
+//!   ([`Workspace::isolation_began`]): the core writes down which pane
+//!   runs isolated, and one that is isolated only until the window knows
+//!   whose pane it is, is none to write down.
 //! - **The title** a program set is content of the pane. One of the time a
 //!   pane was isolated, or of before a pane entered a session that is
 //!   closed, is not told to a client: it hears "Shell" until the program
@@ -18,7 +23,7 @@
 
 use mimir_core::CLOSED_TAIL;
 use mimir_proto::control::PaneInfo;
-use mimir_proto::{ErrorCode, PaneId};
+use mimir_proto::{ClosedWhy, ErrorCode, IsolatedHow, PaneId};
 use rust_i18n::t;
 
 use super::Workspace;
@@ -33,14 +38,62 @@ impl Workspace {
     }
 
     /// The core closed everything the pane holds at this place of its
-    /// stream: the window's copy is closed at the same place, and the
-    /// title of before is held back.
-    pub(super) fn closed_to_clients(&mut self, pane: PaneId, cx: &mut gpui::Context<Self>) {
-        if let Some(held) = self.panes.get(&pane) {
-            held.view.update(cx, |view, _| view.close_to_clients());
-        }
+    /// stream (the window's copy closed with the mark in the output): the
+    /// title of before is held back, and a pane that begins closed says
+    /// so to the user, with the reason.
+    pub(super) fn closed_to_clients(
+        &mut self,
+        pane: PaneId,
+        why: ClosedWhy,
+        cx: &mut gpui::Context<Self>,
+    ) {
         let awaited = self.titles_held.entry(pane).or_insert(0);
         *awaited = awaited.saturating_sub(1);
+        let said = match why {
+            ClosedWhy::Lifted | ClosedWhy::Tail => return,
+            ClosedWhy::Entered => t!("notice.pane_began_closed", pane = pane.0),
+            ClosedWhy::Unjudged => t!("notice.pane_began_closed_unjudged", pane = pane.0),
+        };
+        self.note = Some(said.into_owned());
+        cx.notify();
+    }
+
+    /// How the isolation of a pane came, for the core that writes down
+    /// which pane runs isolated: only until the window knows whose pane it
+    /// is, because of what its profile is for, carried over from the pane
+    /// that showed its session before, or by the user.
+    pub fn isolation_began(&self, pane: PaneId) -> IsolatedHow {
+        if self.unclaimed.contains(&pane) {
+            IsolatedHow::Provisional
+        } else if self.is_server_pane(pane) {
+            IsolatedHow::Profile
+        } else if self.was_isolated.contains(&pane) {
+            IsolatedHow::Carried
+        } else {
+            IsolatedHow::User
+        }
+    }
+
+    /// Entries of the panes that ran isolated do not read (`files` of
+    /// them), or their place cannot be used (`files` is 0): the user is
+    /// told what follows and where to look.
+    pub(super) fn isolated_entries_unread(&mut self, files: u32, cx: &mut gpui::Context<Self>) {
+        let said = match files {
+            0 => t!("notice.isolated_entries_no_place"),
+            files => t!("notice.isolated_entries_unread", files = files),
+        };
+        self.show_notice(said.into_owned(), cx);
+    }
+
+    /// A program that connected as an AI client was turned away before it
+    /// was greeted: the user is told, with nothing of the program.
+    pub(super) fn client_turned_away(&mut self, placed: bool, cx: &mut gpui::Context<Self>) {
+        let said = if placed {
+            t!("notice.client_in_isolated_pane")
+        } else {
+            t!("notice.client_not_placed")
+        };
+        self.show_notice(said.into_owned(), cx);
     }
 
     /// The program of a pane set its title. A client is told it again,

@@ -367,7 +367,7 @@ pub enum PlaceKind {
     LastWays,
     /// Which pane ran isolated, in which session, on which machine, since
     /// when and until when: one entry for each time, and nothing out of
-    /// the pane (`mimir_core::closed_sessions`).
+    /// the pane (`mimir_core::isolated_panes`).
     IsolatedPanes,
 }
 

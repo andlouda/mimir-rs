@@ -2431,7 +2431,7 @@ impl Workspace {
     /// "Kein gemeinsamer Verlauf der Shell").
     pub(super) fn isolate_by_user(&mut self, pane: PaneId, isolated: bool, cx: &mut Context<Self>) {
         // What the user decides is no longer provisional.
-        self.unclaimed.remove(&pane);
+        let was_provisional = self.unclaimed.remove(&pane);
         if isolated {
             self.lifted_by_user.remove(&pane);
         } else {
@@ -2440,6 +2440,12 @@ impl Workspace {
         }
         let was = self.isolated.contains(&pane);
         self.set_isolated(pane, isolated, cx);
+        // Isolated already, but only until the window knew whose pane it
+        // is: the core wrote nothing down for that, and hears now that the
+        // user means it (`Workspace::isolation_began`).
+        if isolated && was && was_provisional {
+            cx.emit(WorkspaceEvent::Isolated { pane, isolated });
+        }
         let said = t!("notice.isolated_shell_history", pane = pane.0).into_owned();
         if !isolated {
             if self.note.as_deref() == Some(said.as_str()) {
@@ -2981,8 +2987,12 @@ impl Workspace {
                 self.set_isolated(pane, true, cx);
             }
             // The core closed what the pane holds at this place of its
-            // stream: the window's copy follows, and the title of before.
-            Event::PaneClosedToClients { pane } => self.closed_to_clients(pane, cx),
+            // stream. The window's copy closed with the mark in the output;
+            // the title of before is held back, and the user is told why
+            // a pane begins closed.
+            Event::PaneClosedToClients { pane, why } => self.closed_to_clients(pane, why, cx),
+            Event::IsolatedEntriesUnread { files } => self.isolated_entries_unread(files, cx),
+            Event::ClientTurnedAway { placed } => self.client_turned_away(placed, cx),
             // `ssh-keygen` for a key on the hardware key has ended.
             Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),
             // The vault was locked (`docs/SPEC.md`, "Selbstsperre des

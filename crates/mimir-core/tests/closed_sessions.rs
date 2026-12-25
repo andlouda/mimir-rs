@@ -13,14 +13,16 @@
 //! Both tests fail if the mark lives in the terminal of the pane alone
 //! again: in `State::adopt`, take out `terminal.close_to_clients()` for a
 //! pane that enters a marked session, or in the handler of
-//! `Request::SealRecord`, take out `self.note_isolation(pane, isolated)`.
+//! `Request::SealRecord`, take out `self.note_isolation(..)`. The second
+//! fails as well if a session Mimir ends keeps its marks (`pane_goes`
+//! without `retire`).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
-use mimir_proto::{Event, PaneId, ReadScope, Request, Response};
+use mimir_proto::{ClosedWhy, Event, IsolatedHow, PaneId, ReadScope, Request, Response};
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
@@ -132,7 +134,12 @@ async fn typed(core: &Core, pane: PaneId, line: &str) {
 }
 
 async fn isolation(core: &Core, pane: PaneId, isolated: bool) {
-    let said = core.request(Request::SealRecord { pane, isolated }).await;
+    let request = Request::SealRecord {
+        pane,
+        isolated,
+        how: IsolatedHow::User,
+    };
+    let said = core.request(request).await;
     assert_eq!(said, Response::Done, "the mark was not written");
 }
 
@@ -199,8 +206,9 @@ async fn what_a_pane_showed_while_isolated_stays_closed_when_its_session_is_ente
 /// A pane that was isolated when it went is isolated when its session is
 /// entered again, on this machine as on a host (finding R8 of the seventh
 /// review, for the sessions of this machine): the core says so in front of
-/// the pane's own first word. And a session of the same name that is new
-/// is nobody's past.
+/// the pane's own first word. And a session Mimir ended takes its marks
+/// along: a new one of the same name is nobody's past (finding IK-3 of the
+/// review).
 #[tokio::test]
 async fn a_session_left_isolated_is_entered_isolated_and_a_new_one_of_its_name_is_not() {
     let Some(server) = Server::start() else {
@@ -230,7 +238,8 @@ async fn a_session_left_isolated_is_entered_isolated_and_a_new_one_of_its_name_i
             .position(|event| matches!(event, Event::PaneOpened { pane, .. } if *pane == again));
         assert!(isolated.is_some(), "the pane did not begin isolated");
         assert!(isolated < opened, "said after the pane's own first word");
-        let closed = place(&Event::PaneClosedToClients { pane: again });
+        let why = ClosedWhy::Entered;
+        let closed = place(&Event::PaneClosedToClients { pane: again, why });
         assert!(closed > opened, "the window was not told to close its copy");
     }
 
@@ -253,7 +262,9 @@ async fn a_session_left_isolated_is_entered_isolated_and_a_new_one_of_its_name_i
         "a new session began isolated"
     );
     assert!(
-        !seen.contains(&Event::PaneClosedToClients { pane: new }),
+        !seen
+            .iter()
+            .any(|event| matches!(event, Event::PaneClosedToClients { pane, .. } if *pane == new)),
         "a new session began closed"
     );
 }

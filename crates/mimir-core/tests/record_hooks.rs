@@ -290,6 +290,7 @@ async fn an_isolated_pane_is_recorded_but_no_client_ever_reads_it() {
         .request(Request::SealRecord {
             pane,
             isolated: true,
+            how: mimir_proto::IsolatedHow::User,
         })
         .await;
     assert_eq!(sealed, Response::Done);
@@ -302,6 +303,7 @@ async fn an_isolated_pane_is_recorded_but_no_client_ever_reads_it() {
     core.request(Request::SealRecord {
         pane,
         isolated: false,
+        how: mimir_proto::IsolatedHow::User,
     })
     .await;
     tokio::time::sleep(Duration::from_millis(5)).await;

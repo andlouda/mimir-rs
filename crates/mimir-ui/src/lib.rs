@@ -27,7 +27,6 @@ pub mod overview_page;
 pub mod page;
 pub mod pane_folders;
 pub mod pane_names;
-pub mod peer_check;
 pub mod places;
 pub mod record_page;
 pub mod refusal;

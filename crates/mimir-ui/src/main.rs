@@ -1521,11 +1521,19 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             gate_work.change(&access.gate, gate_change.clone(), shows_it());
                         }
                         let turn = isolation_turns.borrow_mut().next(pane);
+                        // How the isolation came, as the window knows it
+                        // now: one that only stands until a pane is placed
+                        // is none the core writes down.
+                        let how = emitter.read(cx).isolation_began(pane);
                         // `send` queues the request at once.
-                        let written = sealer.send(Request::SealRecord { pane, isolated });
+                        let written = sealer.send(Request::SealRecord {
+                            pane,
+                            isolated,
+                            how,
+                        });
                         // After the core was told: whoever looks at a
                         // client again because of this count finds the
-                        // pane isolated there (`mimir_ui::peer_check`).
+                        // pane isolated there (`mimir_core::peer_lineage`).
                         if let (Some(access), true) = (&access, isolated) {
                             access.isolation_seen.isolated();
                         }

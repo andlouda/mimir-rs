@@ -10,6 +10,8 @@
 
 include!("support/workspace.rs");
 
+use mimir_proto::{ClosedWhy, IsolatedHow};
+
 /// The title a program set while its pane was isolated, as the gate is
 /// told it.
 fn title_for_the_gate(setup: &mut Setup, pane: u64) -> String {
@@ -79,14 +81,20 @@ fn a_title_of_the_isolated_time_is_not_told_until_the_program_sets_a_new_one(
     assert_eq!(title_for_the_gate(&mut setup, 2), untitled);
     // The core closes at the lifting. Output that was on its way sets the
     // title once more: still one of the isolated time.
-    setup.event(Event::PaneClosedToClients { pane: PaneId(2) });
+    setup.event(Event::PaneClosedToClients {
+        pane: PaneId(2),
+        why: ClosedWhy::Lifted,
+    });
     setup.event(Event::Title {
         pane: PaneId(2),
         title: Some("ssh root@db".into()),
     });
     assert_eq!(title_for_the_gate(&mut setup, 2), untitled);
     for _ in 0..mimir_core::CLOSED_TAIL {
-        setup.event(Event::PaneClosedToClients { pane: PaneId(2) });
+        setup.event(Event::PaneClosedToClients {
+            pane: PaneId(2),
+            why: ClosedWhy::Tail,
+        });
     }
     assert_eq!(title_for_the_gate(&mut setup, 2), untitled);
 
@@ -99,11 +107,13 @@ fn a_title_of_the_isolated_time_is_not_told_until_the_program_sets_a_new_one(
     // The user saw the title all along; nothing of this is their view.
 }
 
-/// Findings I1 and I8: the window's own copy of a terminal is closed at
-/// the place of the stream the core names, also for a pane that was never
-/// isolated in this window (it entered a session that is closed), and the
-/// title it has is held back with it. Fails if `Event::PaneClosedToClients`
-/// is passed over by the window.
+/// Findings I1 and I8, and IK-11 of the review: the window's own copy of a
+/// terminal is closed at the byte of the output the core marks, also for
+/// a pane that was never isolated in this window (it entered a session
+/// that is closed); the title it has is held back, and the user is told
+/// that the pane began closed. Fails if the window's terminal does not
+/// obey the mark in the output, or if `Event::PaneClosedToClients` is
+/// passed over by the window.
 #[gpui::test]
 fn the_windows_copy_of_a_terminal_is_closed_where_the_core_says(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
@@ -118,10 +128,87 @@ fn the_windows_copy_of_a_terminal_is_closed_where_the_core_says(cx: &mut TestApp
     });
     assert_eq!(open_from(&mut setup), Some(0));
 
-    setup.event(Event::PaneClosedToClients { pane: PaneId(1) });
+    // The mark comes in the output, the reason beside it.
+    setup.event(Event::Output {
+        pane: PaneId(1),
+        bytes: mimir_term::CLOSED_HERE.to_vec(),
+    });
+    assert_eq!(open_from(&mut setup), Some(2), "closed by the mark alone");
+    setup.event(Event::PaneClosedToClients {
+        pane: PaneId(1),
+        why: ClosedWhy::Entered,
+    });
 
     // The two rows are closed; what comes on the third is open.
     assert_eq!(open_from(&mut setup), Some(2));
     assert_eq!(title_for_the_gate(&mut setup, 1), untitled);
+    let said = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().map(str::to_owned)
+    });
+    let said = said.expect("the user is told that the pane began closed");
+    assert!(said.contains('1'), "{said}");
+    assert!(!setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.notice_is_failure()));
     assert_eq!(isolated(&mut setup), [0u64; 0], "closing isolates nothing");
+}
+
+/// How the isolation of a pane came, as the window says it.
+fn began(setup: &mut Setup, pane: u64) -> IsolatedHow {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.isolation_began(PaneId(pane))
+    })
+}
+
+/// What the window says went wrong.
+fn failure_said(setup: &mut Setup) -> String {
+    setup.workspace.read_with(setup.cx, |workspace, _| {
+        assert!(workspace.notice_is_failure());
+        workspace.notice().map(str::to_owned).expect("a notice")
+    })
+}
+
+/// Finding IK-4 of the review: how an isolation came is the window's to
+/// say, and one that stands only until the window knows whose pane it is
+/// is none the core writes down. Fails if `isolation_began` calls every
+/// isolation the user's.
+#[gpui::test]
+fn the_window_says_how_an_isolation_came(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [2]);
+    assert_eq!(began(&mut setup, 2), IsolatedHow::User);
+
+    // The core says that the session of a pane was isolated before.
+    setup.event(Event::PaneWasIsolated { pane: PaneId(3) });
+    setup.event(Event::PaneOpened {
+        pane: PaneId(3),
+        columns: 80,
+        rows: 24,
+    });
+    assert_eq!(began(&mut setup, 3), IsolatedHow::Carried);
+}
+
+/// Entries that do not read, and a client that was turned away, are told
+/// to the user (findings IK-1 and IK-6 of the review): nothing is closed
+/// or refused in silence. Fails if the window passes these events over.
+#[gpui::test]
+fn the_user_is_told_of_entries_that_do_not_read_and_of_a_client_turned_away(
+    cx: &mut TestAppContext,
+) {
+    let mut setup = open_two(cx);
+    let mut said = Vec::new();
+    for event in [
+        Event::IsolatedEntriesUnread { files: 2 },
+        Event::IsolatedEntriesUnread { files: 0 },
+        Event::ClientTurnedAway { placed: true },
+        Event::ClientTurnedAway { placed: false },
+    ] {
+        setup.event(event);
+        said.push(failure_said(&mut setup));
+    }
+    assert!(said[0].contains('2'), "{}", said[0]);
+    said.sort();
+    said.dedup();
+    assert_eq!(said.len(), 4, "four things, four sentences: {said:?}");
 }

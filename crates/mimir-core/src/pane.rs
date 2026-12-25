@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use mimir_proto::ssh::ConnectFailure;
-use mimir_proto::{ClipboardText, ErrorCode, Event, Exit, PaneId, ReadScope, Response};
-use mimir_term::{clean_paste, encode_paste, host_may_write, Paste, Terminal, TerminalEvent};
+use mimir_proto::{ClipboardText, ClosedWhy, ErrorCode, Event, Exit, PaneId, ReadScope, Response};
+use mimir_term::{
+    clean_paste, encode_paste, host_may_write, Paste, Terminal, TerminalEvent, CLOSED_HERE,
+};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{sleep_until, timeout, Instant};
 
@@ -39,6 +41,12 @@ const COALESCE_LIMIT: usize = 256 * 1024;
 /// of the isolation). Counted, not timed: a read takes what a pipe holds,
 /// and the second one what stood behind a full one.
 pub const CLOSED_TAIL: u8 = 2;
+/// How many waiting pieces of output a pane takes at most in the one pass
+/// before it closes its terminal to clients, whether or not the client has
+/// room for them: output that waits when the isolation is lifted is of
+/// before it (finding IK-10 of the review). Bounded, so that a program
+/// that writes without end does not hold the pane in that pass.
+const TAKEN_BEFORE_CLOSING: usize = 16;
 /// How long a closing pane tries to deliver its last events.
 const LAST_EVENTS_PATIENCE: Duration = Duration::from_secs(5);
 
@@ -448,10 +456,12 @@ pub(crate) struct Begins {
     /// Its session was isolated when it was shown last: the pane says so
     /// in front of its own first word.
     pub(crate) isolated: bool,
-    /// It is on its way into a session on a host that a pane ran isolated
-    /// in: once it hears that the session was there, everything up to that
-    /// moment is closed to clients.
-    pub(crate) closes_if_resumed: bool,
+    /// It enters a session a pane ran isolated in, or one nobody can say
+    /// that of: everything up to the moment it is in the session is closed
+    /// to clients. A pane of this machine is in its session from its first
+    /// byte, and its terminal is closed when it is handed over; a pane on
+    /// a host closes when it hears that it is in its session.
+    pub(crate) closed: Option<ClosedWhy>,
 }
 
 /// Starts a pane. `clipboard_write` says whether its program may put text
@@ -486,10 +496,18 @@ pub(crate) fn start(
     });
     // A pane whose terminal begins closed to clients (it enters a session
     // in which a pane ran isolated) says so right behind its own first
-    // word, in the same queue: the window closes its copy before any
+    // word, in the same queue: the window's copy is closed before any
     // output of the pane reaches it.
-    if terminal.was_closed_to_clients() {
-        outbox.push_back(Event::PaneClosedToClients { pane: id });
+    let begins_closed = terminal.was_closed_to_clients();
+    if begins_closed {
+        outbox.push_back(Event::Output {
+            pane: id,
+            bytes: CLOSED_HERE.to_vec(),
+        });
+        outbox.push_back(Event::PaneClosedToClients {
+            pane: id,
+            why: begins.closed.unwrap_or(ClosedWhy::Entered),
+        });
     }
     let to_close = Arc::new(AtomicBool::new(false));
     let pane = Pane {
@@ -501,7 +519,7 @@ pub(crate) fn start(
         in_session: Arc::clone(&in_session),
         to_close: Arc::clone(&to_close),
         close_tail: 0,
-        closes_if_resumed: begins.closes_if_resumed,
+        closes_on_entering: begins.closed.filter(|_| !begins_closed),
         clipboard_write,
         input: InputLatch::default(),
         answers: Vec::new(),
@@ -533,10 +551,10 @@ struct Pane {
     /// arrive ([`CLOSED_TAIL`]).
     close_tail: u8,
     /// The pane is on its way into a session on a host that a pane ran
-    /// isolated in (`crate::closed_sessions`): if the session was there,
-    /// everything up to the moment the pane enters it is closed to clients
-    /// ([`Pane::kept`]).
-    closes_if_resumed: bool,
+    /// isolated in (`crate::isolated_panes`): everything up to the moment
+    /// the pane is in its session is closed to clients ([`Pane::kept`]),
+    /// whatever the host said of whether the session was there before.
+    closes_on_entering: Option<ClosedWhy>,
     /// Whether the program may put text into the clipboard.
     clipboard_write: bool,
     /// Input the program had no room for ([`InputLatch`]).
@@ -581,14 +599,7 @@ impl Pane {
             tokio::select! {
                 request = &mut close => break request.ok(),
                 command = commands.recv() => match command {
-                    Some(command) => {
-                        // What the program wrote before the isolation was
-                        // lifted lands before the mark, not behind it.
-                        if self.to_close.load(Ordering::SeqCst) {
-                            self.take_what_waits(&mut pty_events);
-                        }
-                        self.handle(command);
-                    }
+                    Some(command) => self.command(command, &mut pty_events),
                     // The core dropped its end; a close request comes with
                     // that and may be waiting already.
                     None => break close.try_recv().ok(),
@@ -629,13 +640,26 @@ impl Pane {
         }
     }
 
-    /// Takes everything of the program that waits already, as far as the
-    /// client has room for it: called right before what the terminal holds
-    /// is closed to clients, so that output of before the lifting is in
-    /// the terminal when the mark is set (finding I8 of the audit of the
-    /// isolation). Never waits.
+    /// Takes a command. If the terminal is to be closed to clients, what
+    /// the program wrote before lands before the mark, not behind it: the
+    /// pane takes what waits first (finding I8 of the audit of the
+    /// isolation).
+    fn command(&mut self, command: Command, pty_events: &mut mpsc::Receiver<PtyEvent>) {
+        if self.to_close.load(Ordering::SeqCst) {
+            self.take_what_waits(pty_events);
+        }
+        self.handle(command);
+    }
+
+    /// Takes what of the program waits already, at most
+    /// [`TAKEN_BEFORE_CLOSING`] pieces, also where the client has no room
+    /// for more events: called right before what the terminal holds is
+    /// closed to clients. Never waits.
     fn take_what_waits(&mut self, pty_events: &mut mpsc::Receiver<PtyEvent>) {
-        while self.backend.is_some() && self.outbox.len() < OUTBOX_LIMIT {
+        for _ in 0..TAKEN_BEFORE_CLOSING {
+            if self.backend.is_none() {
+                break;
+            }
             match pty_events.try_recv() {
                 Ok(event) => self.pty_event(Some(event), pty_events),
                 Err(_) => break,
@@ -643,13 +667,17 @@ impl Pane {
         }
     }
 
-    /// Closes everything the terminal holds now to clients and tells the
-    /// window, at this place of the stream of the pane, to do the same
-    /// with its copy.
-    fn close_to_clients(&mut self) {
+    /// Closes everything the terminal holds now to clients. The window's
+    /// copy closes at the same byte, by a mark in the output of the pane
+    /// ([`CLOSED_HERE`]); the event behind it says why.
+    fn close_to_clients(&mut self, why: ClosedWhy) {
         self.terminal.close_to_clients();
+        self.outbox.push_back(Event::Output {
+            pane: self.id,
+            bytes: CLOSED_HERE.to_vec(),
+        });
         self.outbox
-            .push_back(Event::PaneClosedToClients { pane: self.id });
+            .push_back(Event::PaneClosedToClients { pane: self.id, why });
     }
 
     /// Takes output of the program: into the grid, and on to the client.
@@ -684,17 +712,27 @@ impl Pane {
             }
         }
         let requests = self.terminal.feed(&bytes);
+        // Output that was on its way when the isolation was lifted: closed
+        // like what stood before it. The mark goes into the same piece, so
+        // that no copy of the terminal holds the piece without it.
+        let tail = self.close_tail > 0;
+        if tail {
+            self.close_tail -= 1;
+            self.terminal.close_to_clients();
+            bytes.extend_from_slice(CLOSED_HERE);
+        }
         self.outbox.push_back(Event::Output {
             pane: self.id,
             bytes,
         });
         self.apply(requests);
-        // Output that was on its way when the isolation was lifted: closed
-        // like what stood before it, behind its own events, so that a title
-        // it set is held back as well.
-        if self.close_tail > 0 {
-            self.close_tail -= 1;
-            self.close_to_clients();
+        // Behind the events of the piece, so that a title it set is held
+        // back as well.
+        if tail {
+            self.outbox.push_back(Event::PaneClosedToClients {
+                pane: self.id,
+                why: ClosedWhy::Tail,
+            });
         }
         if let Some(kept) = kept {
             self.kept(kept);
@@ -720,9 +758,12 @@ impl Pane {
         };
         // Said before the first byte of the session: what the pane showed
         // of its login is closed, and the picture tmux rebuilds next is
-        // closed with its end (`mimir_term::PICTURE_ENDS`).
-        if resumed && self.closes_if_resumed {
-            self.close_to_clients();
+        // closed with its end (`mimir_term::PICTURE_ENDS`). Whether the
+        // host said the session was there before is not asked: that answer
+        // is empty when the host could not be asked (finding IK-2 of the
+        // review), and a session that is new loses an empty picture.
+        if let (Some(why), true) = (self.closes_on_entering, session.is_some()) {
+            self.close_to_clients(why);
         }
         self.outbox.push_back(Event::PaneKept {
             pane: self.id,
@@ -836,7 +877,7 @@ impl Pane {
 
     fn handle(&mut self, command: Command) {
         if self.to_close.swap(false, Ordering::SeqCst) {
-            self.close_to_clients();
+            self.close_to_clients(ClosedWhy::Lifted);
             self.close_tail = CLOSED_TAIL;
         }
         match command {
@@ -1184,7 +1225,7 @@ mod tests {
             clipboard_write: false,
             to_close: Arc::new(AtomicBool::new(false)),
             close_tail: 0,
-            closes_if_resumed: false,
+            closes_on_entering: None,
             input: InputLatch::default(),
             answers: Vec::new(),
             answers_since: None,
@@ -1251,7 +1292,7 @@ mod tests {
             false,
             Begins {
                 isolated: true,
-                closes_if_resumed: false,
+                closed: None,
             },
         );
         assert_eq!(told.recv().await, Some(Event::PaneWasIsolated { pane }));

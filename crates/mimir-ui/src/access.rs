@@ -347,7 +347,7 @@ impl Access {
 
     /// [`Access::start`] as the program calls it: with the core, which is
     /// asked for every client whether its process runs inside an isolated
-    /// pane (`crate::peer_check`; `docs/SPEC.md`, "Isolation: was über ein
+    /// pane (`mimir_core::peer_lineage`; `docs/SPEC.md`, "Isolation: was über ein
     /// Terminal hinaus gilt", T10). `start` itself looks at no peer: it is
     /// for tests, which have no panes.
     pub fn start_with_core(
@@ -387,7 +387,11 @@ impl Access {
         let gate = Arc::new(Gate::new(executor, log.clone()));
         let isolation_seen = Arc::new(mimir_core::peer_lineage::IsolationSeen::default());
         let peers = core.map(|core| {
-            let check = crate::peer_check::LineageCheck::new(core, isolation_seen.clone());
+            let check = mimir_core::peer_lineage::LineageCheck::new(
+                core,
+                isolation_seen.clone(),
+                log.clone(),
+            );
             Arc::new(check) as Arc<dyn mimir_core::peer_lineage::PeerCheck>
         });
         let limits = Limits {

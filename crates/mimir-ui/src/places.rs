@@ -228,7 +228,7 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
     // Terminal hinaus gilt").
     place(
         PlaceKind::IsolatedPanes,
-        kept(mimir_core::closed_sessions::KIND),
+        kept(mimir_core::isolated_panes::pane_records::KIND),
     );
     place(PlaceKind::OldProfiles, paths.old_profiles.clone());
     // The known hosts of the old Mimir lie beside its profiles; Mimir only
