@@ -3000,7 +3000,9 @@ impl Gate {
         found.retain(|(id, value)| {
             !kept
                 .iter()
-                .any(|(known, sealed)| known == id && !seal::same_session(sealed, value))
+                .any(|(known, sealed)| {
+                    known == id && !seal::same_session(PANE_LEVEL_KIND, sealed, value)
+                })
         });
         found.extend(kept);
         let mut ids: Vec<String> = found
@@ -3962,7 +3964,7 @@ impl Gate {
             SealedKind::PaneLevel => seals.seal_written(PANE_LEVEL_KIND, id, &now.content),
             SealedKind::ApprovalSet => seals.seal_written(SET_KIND, id, &now.content),
             SealedKind::PaneSets => {
-                self.keep_choice_of_other_session(&store, id)
+                self.keep_choice_of_other_session(&store, id, &now.content)
                     && seals.seal_written(PANE_SETS_KIND, id, &now.content)
             }
             SealedKind::BarList => seals.seal_written(BAR_KIND, id, &now.content),

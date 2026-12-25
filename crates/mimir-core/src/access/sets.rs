@@ -591,12 +591,16 @@ impl Gate {
         if !value.is_sound() {
             return false;
         }
-        // Left behind without its seal it does not count, and nothing is on.
+        // Whether it is in the store, and whether it carries its seal. Left
+        // behind without its seal it does not count, and nothing is on.
         let put = || {
-            store.put(PANE_SETS_KIND, &id, &value).is_ok()
-                && self.sealed_now(PANE_SETS_KIND, &id, &value)
+            let stored = store.put(PANE_SETS_KIND, &id, &value).is_ok();
+            (
+                stored,
+                stored && self.sealed_now(PANE_SETS_KIND, &id, &value),
+            )
         };
-        let written = match given {
+        let (stored, written) = match given {
             // Not if the user took something away since it was begun: then
             // the choice that stands stays as it is.
             Some(seen) => match self.gives(seen, put) {
@@ -605,6 +609,11 @@ impl Gate {
             },
             None => put(),
         };
+        // Nothing came in the place of the one before, so that one stays: with
+        // it gone the profile would decide again after the next start.
+        if !stored {
+            return false;
+        }
         // Only then the one before: while both are there neither counts, and
         // the profile never decides in between.
         self.end_pane_sets(store, |known, value| {
@@ -677,7 +686,8 @@ impl Gate {
     /// taking the changed entry away must not end the choice for that one.
     pub(super) fn discard_pane_sets(&self, store: &Store, id: &str, clicked: Clicked) -> bool {
         let _turn = self.switching();
-        if let Some(kept) = self.choice_of_other_session(store, id) {
+        let said = super::live_value(store, PANE_SETS_KIND, id);
+        if let Some(kept) = said.and_then(|said| self.choice_of_other_session(id, &said)) {
             // That switches on again what the seal names.
             let put_back = || store.put(PANE_SETS_KIND, id, &kept).is_ok();
             return self.gives(clicked.seen, put_back) == Some(true);
@@ -696,14 +706,17 @@ impl Gate {
     }
 
     /// What the seal of this entry keeps, where it was made for another
-    /// session than the entry names now.
-    fn choice_of_other_session(&self, store: &Store, id: &str) -> Option<serde_json::Value> {
+    /// session than the one `said` names.
+    fn choice_of_other_session(
+        &self,
+        id: &str,
+        said: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
         let Reading::Open(opened) = self.seals().reading() else {
             return None;
         };
-        let said = super::live_value(store, PANE_SETS_KIND, id)?;
         opened
-            .seals_other_session(PANE_SETS_KIND, id, &said)
+            .seals_other_session(PANE_SETS_KIND, id, said)
             .then(|| opened.kept_of(PANE_SETS_KIND, id))
             .flatten()
     }
@@ -712,8 +725,24 @@ impl Gate {
     /// that seal was made for another session, its choice is kept in an entry
     /// of its own first. `false` if it could not be, and then nothing may be
     /// confirmed. Called with the turn at the disk.
-    pub(super) fn keep_choice_of_other_session(&self, store: &Store, id: &str) -> bool {
-        let Some(kept) = self.choice_of_other_session(store, id) else {
+    ///
+    /// Compared with `content`, which is what gets the seal, and never with
+    /// what the file says by now: one that is gone or changed back meanwhile
+    /// would say that there is nothing to keep (finding H1.2 of the review of
+    /// the fixes of 25 December 2026). A seal that does not say whose choice it
+    /// keeps is not replaced either.
+    pub(super) fn keep_choice_of_other_session(
+        &self,
+        store: &Store,
+        id: &str,
+        content: &serde_json::Value,
+    ) -> bool {
+        if let Reading::Open(opened) = self.seals().reading() {
+            if opened.has_seal(PANE_SETS_KIND, id) && opened.kept_of(PANE_SETS_KIND, id).is_none() {
+                return false;
+            }
+        }
+        let Some(kept) = self.choice_of_other_session(id, content) else {
             return true;
         };
         Store::new_id().is_ok_and(|other| {
