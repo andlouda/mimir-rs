@@ -390,12 +390,7 @@ fn goes_to(
 
 /// Where the next command stands, behind one that goes to `gone`: there
 /// alone behind `&&`, else there or where this one stood.
-fn stands_after(
-    directories: &[String],
-    gone: &[String],
-    end: End,
-    homes: &[&str],
-) -> Vec<String> {
+fn stands_after(directories: &[String], gone: &[String], end: End, homes: &[&str]) -> Vec<String> {
     if end == End::And {
         each_once(gone.iter().cloned(), homes)
     } else {
