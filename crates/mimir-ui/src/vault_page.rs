@@ -1983,16 +1983,32 @@ impl VaultPage {
         if health.ways_differing.is_empty() {
             return Some(said);
         }
+        // The way of the master password has no name of its own.
         let names = health
             .ways_differing
             .iter()
-            .map(|way| way.name.as_str())
+            .map(|way| match way.kind {
+                VaultWayKind::MasterPassword => way_kind_text(way.kind),
+                VaultWayKind::HardwareKey => as_data(&way.name),
+            })
             .collect::<Vec<_>>()
             .join(", ");
         Some(format!(
             "{said} {}",
             t!("vault.ways_differing", names = names)
         ))
+    }
+
+    /// What the form that adds a key says while the ways read "changed":
+    /// adding one makes the list as it stands the one the vault vouches
+    /// for, so the list is shown and sending the form is the user's
+    /// confirmation of it, which is written into the log (third review of
+    /// 25 December 2026, VH3-M1). `None` while nothing differs.
+    pub fn ways_confirm_says(&self) -> Option<String> {
+        self.health
+            .as_ref()
+            .is_some_and(|health| health.ways_changed)
+            .then(|| t!("vault.ways_confirm", ways = self.left_without()).into_owned())
     }
 
     /// What the page says where a change of the ways broke off, or where
@@ -4813,6 +4829,12 @@ impl VaultPage {
                 PAD,
             );
             self.proof_blocks(blocks, false, problem, window, cx);
+            // While the ways read "changed": the list as it stands, which
+            // sending this form confirms.
+            if let Some(confirm) = self.ways_confirm_says() {
+                let line = form_sentence("vault-ways-confirm", confirm);
+                self.push(blocks, line.mt(m(PAD)));
+            }
             // Said before the first touch: there will be two, and why.
             let touches = form_sentence("vault-two-touches", t!("vault.two_touches").into_owned());
             self.push(blocks, touches.mt(m(PAD)));

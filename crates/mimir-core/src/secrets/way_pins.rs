@@ -43,11 +43,12 @@
 //!   the list itself. A crash or a full disk between two of them is
 //!   recognised by that: the head is the list or the pending one, and the
 //!   page says "interrupted", never "changed from outside".
-//! - **A new key of the vault takes a way from the head only where the
-//!   head says of it what this record says.** A way that differs stops the
-//!   new key ([`SecretError::Inconsistent`]), and the user decides: the way
-//!   that differs is removed (a way that leaves needs no match), then the
-//!   new key goes through.
+//! - **The record tells; it stops nothing.** The page names the ways of
+//!   which the head says something else, and a new key of the vault goes
+//!   through with whatever proves itself: the proofs of the ways are what
+//!   decides (third review, VH3-M1). Of the PIN of a way that differs
+//!   nothing is known afterwards. A change of the ways made while they
+//!   read "changed" or "lost" is written into the log with that state.
 //! - **A record that is lost is not the end** (second review, VH2-M2): where
 //!   the vault lists this secret and its file is gone or does not open,
 //!   the ways cannot be vouched for. The page says so, and every act of
@@ -129,7 +130,8 @@ pub enum WaysStand {
 }
 
 /// What the head says of a way, without its wrapped key and without the
-/// word about its PIN, as a digest.
+/// word about its PIN, as a digest. Whoever adds a field here raises
+/// [`VERSION`]: a record of before would read every way as changed.
 fn digest(way: &WayOnDisk) -> String {
     let said = match way {
         WayOnDisk::MasterPassword {
@@ -259,10 +261,19 @@ impl Vault {
     }
 
     /// For a new key of the vault: what each hardware key that stays
-    /// granted for its PIN, as the vault keeps it. A way that stays and of
-    /// which the head says something else than the record stops the new key
-    /// ([`SecretError::Inconsistent`]): it is removed first, or put right.
-    /// Where the record is lost, nothing is known of any PIN.
+    /// granted for its PIN, as the vault keeps it. Of a way that stays and
+    /// of which the head says something else than the record, nothing is
+    /// known: not the record's word (it is of another way), not the
+    /// head's. Where the record is lost, nothing is known of any PIN.
+    ///
+    /// Nothing stops here (third review of 25 December 2026, VH3-M1). A new
+    /// key of the vault already needs every way that stays to prove itself
+    /// for what the head says of it (the master password under the head's
+    /// salt, each hardware key for the head's credential), so a stop at a
+    /// way that differs guarded only its name, and it froze the ways
+    /// exactly where two names were swapped. The page tells what differs
+    /// ([`Vault::ways_differing`]), and the change is logged with that
+    /// state (`crate::vault_ways_log`).
     pub(super) fn ways_for_new_key(
         &self,
         key: &VaultKey,
@@ -283,12 +294,16 @@ impl Vault {
                 .flatten()
                 .any(|list| list.contains(&listed))
         };
-        if kept.list.is_some() && !staying.iter().all(|way| known(way)) {
-            return Err(SecretError::Inconsistent);
-        }
+        let differing: Vec<&str> = staying
+            .iter()
+            .filter(|way| kept.list.is_some() && !known(way))
+            .map(|way| way.id())
+            .collect();
+        let mut pins = kept.ways.clone();
+        pins.retain(|id, _| !differing.contains(&id.as_str()));
         Ok(ForNewKey {
             kept_before: kept.list.is_some() || !kept.ways.is_empty(),
-            pins: kept.ways,
+            pins,
         })
     }
 

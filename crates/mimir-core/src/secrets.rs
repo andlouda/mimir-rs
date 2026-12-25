@@ -2872,6 +2872,8 @@ impl Vault {
                 let Some(at) = head.ways.iter().position(|known| known.id() == way) else {
                     return Err(SecretError::NoSuchWay);
                 };
+                // The head as it was read, for the record of the ways.
+                let read = head.clone();
                 let gone = head.ways.remove(at);
                 if !enough(&head.ways) {
                     return Err(SecretError::TooFewWays);
@@ -2886,7 +2888,7 @@ impl Vault {
                 // Format 2: the ways the vault has from now on, noted under
                 // its key before the head says so.
                 let ways = head.ways.clone();
-                self.begin_ways(turn, &key, HeadOnDisk::Now(head.clone()), &ways, None)?;
+                self.begin_ways(turn, &key, HeadOnDisk::Now(read), &ways, None)?;
                 self.write_head(held, &head)?;
                 let _ = sync_directory(&self.directory);
                 let _ = self.finish_ways(turn, &key, head);
@@ -3880,9 +3882,8 @@ impl Vault {
         let new_key = VaultKey::random()?;
         // What each hardware key granted for its PIN, as the vault keeps it
         // under its key: the word in the head is never taken for it.
-        // A way that stays and of which the head says something else than
-        // the vault keeps stops the new key here, before anything is
-        // written (`way_pins`).
+        // Of a way that stays and of which the head says something else
+        // than the vault keeps, nothing is known (`way_pins`).
         let for_new_key = self.ways_for_new_key(key, head, &staying)?;
         let pins = &for_new_key.pins;
         let ways = wrapped_anew(&staying, proofs, &new_key, made, pins)?;

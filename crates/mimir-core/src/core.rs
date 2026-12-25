@@ -2968,9 +2968,17 @@ impl State {
                 confirmed,
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
+                let log = self.hook_log.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(add_key(vault, key, &proof, &name, &pin, confirmed))
+                    // Adding a key writes the record of the ways anew from
+                    // the head: made while they read "changed" or "lost",
+                    // that is logged (`vault_ways_log`).
+                    let act = crate::vault_ways_log::Act::KeyAdded;
+                    let before = crate::vault_ways_log::before(vault);
+                    let answer = either(add_key(vault, key, &proof, &name, &pin, confirmed));
+                    crate::vault_ways_log::after(&before, act, &answer, log.as_deref());
+                    answer
                 });
                 return;
             }
@@ -2978,7 +2986,10 @@ impl State {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let (record, log) = (self.record_store.clone(), self.hook_log.clone());
                 answer_later(reply, move || {
+                    let act = crate::vault_ways_log::Act::NewKey;
+                    let before = crate::vault_ways_log::before(vault.as_deref());
                     let answer = either(remove_way(vault.as_deref(), key.as_deref(), &proof, &way));
+                    crate::vault_ways_log::after(&before, act, &answer, log.as_deref());
                     // A new key of the vault retired the key of the record:
                     // the new one is made now (V-M3 of the audit of the vault).
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
@@ -2996,6 +3007,8 @@ impl State {
                     if let Err(refused) = memory.lets_open() {
                         return refused;
                     }
+                    let act = crate::vault_ways_log::Act::NewKey;
+                    let before = crate::vault_ways_log::before(vault.as_deref());
                     // The old master password is the proof here, and the
                     // vault checks it before it looks at the new one.
                     let answer = with_vault(vault.as_deref(), |vault| {
@@ -3010,6 +3023,7 @@ impl State {
                         }
                         Ok(changed?)
                     });
+                    crate::vault_ways_log::after(&before, act, &answer, log.as_deref());
                     // A new key of the vault retired the key of the record:
                     // the new one is made now (V-M3 of the audit of the vault).
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
@@ -3051,7 +3065,10 @@ impl State {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let (record, log) = (self.record_store.clone(), self.hook_log.clone());
                 answer_later(reply, move || {
+                    let act = crate::vault_ways_log::Act::NewKey;
+                    let before = crate::vault_ways_log::before(vault.as_deref());
                     let answer = either(take_over_vault(vault.as_deref(), key.as_deref(), &proof));
+                    crate::vault_ways_log::after(&before, act, &answer, log.as_deref());
                     // A new key of the vault retired the key of the record:
                     // the new one is made now (V-M3 of the audit of the vault).
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());

@@ -139,7 +139,9 @@ fn locked_page() -> io::Result<MmapMut> {
     // Not in a child either: every pane, shell and ssh is a fork and an
     // exec, and between the two the child would share the page, unlocked
     // (second review of 25 December 2026, VH2-L2).
-    page.advise(Advice::DontFork)?;
+    // If that advice is refused the page is kept all the same: locked and
+    // out of dumps is better than the heap (third review, VH3-L6).
+    let _ = page.advise(Advice::DontFork);
     Ok(page)
 }
 

@@ -80,12 +80,19 @@ fn with_ways(directory: &Path, change: &dyn Fn(&mut Vec<serde_json::Value>)) {
     std::fs::write(directory.join(HEAD), head.to_string()).unwrap();
 }
 
-// VH2-M5. Fails if the record of the ways compares only ids and kinds
-// (`way_pins::digest`), or if `Vault::ways_for_new_key` lets a new key of
-// the vault take a way from the head of which the record says something
-// else.
+// VH2-M5 and, for the way out, the third review (VH3-M1): the record tells
+// a swapped name, and it stops nothing. Before, a new key of the vault
+// stopped while a way that stays differed: with two names swapped no way
+// could be removed and the master password could not be changed, and the
+// stop guarded nothing the proofs of the ways do not guard. The
+// expectations of `Inconsistent` are gone for that reason.
+//
+// Fails if the record of the ways compares only ids and kinds
+// (`way_pins::digest`), if `Vault::ways_for_new_key` stops a new key at a
+// way that differs, if it carries the PIN word of such a way, or if a way
+// whose key does not answer for the credential in the head can stay.
 #[test]
-fn a_swapped_name_is_told_and_stops_a_new_key_until_the_way_that_differs_leaves() {
+fn swapped_names_are_told_and_the_user_removes_either_way_with_the_key_that_answers() {
     let place = tempfile::tempdir().unwrap();
     let directory = place.path().join("vault");
     let vault = Vault::open(&directory);
@@ -95,45 +102,51 @@ fn a_swapped_name_is_told_and_stops_a_new_key_until_the_way_that_differs_leaves(
     assert_eq!(vault.ways_stand(), Ok(WaysStand::Same));
     assert_eq!(vault.ways_differing(), Ok(Vec::new()));
 
-    // The names of the two keys swapped in the head: the user would remove
-    // the key they hold and keep the lost one.
+    // The names of the two keys swapped in the head.
     with_ways(&directory, &|ways| {
         let (one, two) = (ways[1]["name"].clone(), ways[2]["name"].clone());
         ways[1]["name"] = two;
         ways[2]["name"] = one;
     });
+    // Told, and both named.
     assert_eq!(vault.ways_stand(), Ok(WaysStand::Changed));
     let mut differing = vault.ways_differing().unwrap();
     differing.sort();
     let mut both = vec![first.id.clone(), second.id.clone()];
     both.sort();
     assert_eq!(differing, both);
-    // A new key of the vault with both staying: stopped, nothing written.
-    let before = std::fs::read(directory.join(HEAD)).unwrap();
+
+    // The way that stays must prove itself for the credential the head
+    // gives it: without the answer of its key, no new key of the vault.
+    let master = secret(MASTER);
+    let nobody = Proofs {
+        master: Some(&master),
+        keys: &[],
+    };
+    assert_eq!(
+        vault.remove_way(&first.id, &nobody),
+        Err(SecretError::KeysNeeded)
+    );
+    assert_eq!(vault.ways().unwrap().len(), 3);
+
+    // The user's way out: either entry is removed, with the key that
+    // really answers for the one that stays.
+    remove_way(&vault, MASTER, &first.id).unwrap();
+    assert_eq!(vault.ways_stand(), Ok(WaysStand::Same));
+    assert_eq!(vault.ways_differing(), Ok(Vec::new()));
+    let left = vault.ways().unwrap();
+    assert_eq!(left.len(), 2);
+    // Of the PIN of the way that differed and stayed, nothing is known:
+    // not the record's word, not the head's.
+    let stayed = left.iter().find(|way| way.id == second.id).expect("it stays");
+    assert_eq!(stayed.pin, Some(PinBound::Unknown));
+    assert_eq!(vault.kept_pins().unwrap().get(&second.id), None);
+    // And the master password can be changed.
     let keys = answers(&vault, None);
     assert_eq!(
         vault.change_master_password(&secret(MASTER), &secret(NEW_MASTER), &keys),
-        Err(SecretError::Inconsistent)
+        Ok(())
     );
-    assert_eq!(std::fs::read(directory.join(HEAD)).unwrap(), before);
-    // Removing one of them while the other differs and stays: stopped too.
-    assert_eq!(
-        remove_way(&vault, MASTER, &first.id),
-        Err(SecretError::Inconsistent)
-    );
-
-    // Only one way differs (its credential): removing it goes through, and
-    // the record follows.
-    with_ways(&directory, &|ways| {
-        let (one, two) = (ways[1]["name"].clone(), ways[2]["name"].clone());
-        ways[1]["name"] = two;
-        ways[2]["name"] = one;
-        ways[2]["credential"] = serde_json::Value::from("c0ff");
-    });
-    assert_eq!(vault.ways_differing(), Ok(vec![second.id.clone()]));
-    remove_way(&vault, MASTER, &second.id).unwrap();
-    assert_eq!(vault.ways_stand(), Ok(WaysStand::Same));
-    assert_eq!(vault.ways().unwrap().len(), 2);
     assert!(vault.findings().unwrap().is_clean());
 }
 

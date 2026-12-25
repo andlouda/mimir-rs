@@ -472,6 +472,14 @@ fn a_key_whose_pin_is_not_bound_is_named_on_the_page(cx: &mut TestAppContext) {
         .read_with(cx, |page, _| page.ways_changed_says())
         .expect("said");
     assert!(differing.contains("Desk key"), "{differing}");
+    // Third review, VH3-M1: while the ways read "changed", the form that
+    // adds a key shows the list it confirms. Fails if
+    // `VaultPage::ways_confirm_says` says nothing then, or says something
+    // while nothing differs.
+    let confirm = page
+        .read_with(cx, |page, _| page.ways_confirm_says())
+        .expect("the list to confirm");
+    assert!(confirm.contains("Desk key"), "{confirm}");
     assert_eq!(page.read_with(cx, |page, _| page.ways_stand_says()), None);
     for (interrupted, unvouched, key) in [
         (true, false, "vault.ways_interrupted"),
@@ -491,6 +499,7 @@ fn a_key_whose_pin_is_not_bound_is_named_on_the_page(cx: &mut TestAppContext) {
             Some(mimir_ui::text(key, "en"))
         );
         assert_eq!(page.read_with(cx, |page, _| page.ways_changed_says()), None);
+        assert_eq!(page.read_with(cx, |page, _| page.ways_confirm_says()), None);
         assert!(shown(cx, "vault-ways-stand"));
     }
     // A key that only says so of itself is named as that (VH-M1). Fails if
