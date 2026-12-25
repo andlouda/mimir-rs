@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use mimir_judge::bar::{self, is_bar_words, MAX_BARS};
-pub use mimir_judge::bar::{destructive, PIPE};
+pub use mimir_judge::bar::{destructive, DELETED_REF, PIPE};
 use mimir_proto::ssh::{HookMode, HostAgents, SshProfile};
 use serde::{Deserialize, Serialize};
 

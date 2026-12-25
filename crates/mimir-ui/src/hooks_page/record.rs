@@ -60,7 +60,10 @@ pub fn three_switches_text(host: &HostView) -> String {
     let check = match host.checking.as_ref().map(|checking| checking.state) {
         Some(CheckState::On) => t!("hooks.three_on").into_owned(),
         Some(CheckState::Unreachable) => t!("hooks.three_unreachable").into_owned(),
-        Some(CheckState::Off) | None => t!("hooks.three_off").into_owned(),
+        Some(CheckState::Off) => t!("hooks.three_off").into_owned(),
+        // The core says nothing of a host nobody connected to in this run:
+        // not known, which is not "off".
+        None => t!("hooks.three_unknown").into_owned(),
     };
     let record = record_level_text(host.record);
     t!(

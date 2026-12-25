@@ -259,6 +259,12 @@ fn the_open_list_fits_a_narrow_window(cx: &mut TestAppContext) {
         let bounds = bounds_if_any(cx, &selector).expect("a rule");
         assert!(bounds.right() <= px(ROOM), "{selector}: {bounds:?}");
     }
+    // A field there is wide enough to write in, whatever stands beside it.
+    for selector in ["hooks-field-bar-new", "hooks-field-bar-rule"] {
+        let bounds = bounds_if_any(cx, selector).expect("a field");
+        assert!(bounds.size.width >= px(180.), "{selector}: {bounds:?}");
+        assert!(bounds.right() <= px(ROOM), "{selector}: {bounds:?}");
+    }
     for selector in ["hooks-bar-rule-add", "hooks-bar-add", "hooks-bar-says"] {
         let bounds = bounds_if_any(cx, selector).expect("shown");
         assert!(bounds.right() <= px(ROOM), "{selector}: {bounds:?}");
@@ -338,5 +344,15 @@ fn no_tool_changes_a_bar_list() {
             matches!(entry.parity, Parity::Exception(Reason::ClientRights)),
             "{id}"
         );
+    }
+}
+
+/// Fails if a rule of Mimir's own list is shown with a marker that is a word
+/// of Mimir's and stands in no command (`@pipe_to_shell`, `@deleted_ref`).
+#[test]
+fn no_marker_of_mimirs_own_is_shown_in_a_rule() {
+    for rule in destructive() {
+        let text = mimir_ui::hooks_page::bar_rule_text(&rule);
+        assert!(!text.contains('@') && !text.contains("hooks."), "{text}");
     }
 }
