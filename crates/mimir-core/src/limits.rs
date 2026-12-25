@@ -1,0 +1,345 @@
+//! What the user restricted, as one model: the highest level and the sets of
+//! approvals of a session, the bar lists, and whether the checking hook of
+//! this machine asks (`docs/SPEC.md`, "Eine Einschränkung endet nur durch
+//! deinen Klick"; decision 18 of 25 December 2026).
+//!
+//! # Why a model of its own
+//!
+//! These restrictions were kept as entries of the store with seals beside
+//! them, and four reviews in a row found another way to lose one: a file that
+//! went, changed, stood twice, or said another session. Here a restriction
+//! has a key, what it is about, and the state is changed by the words of the
+//! user alone:
+//!
+//! - [`Take`] restricts. It names what goes, never what is left, and is
+//!   applied to the state as it is at that moment. It never allows more.
+//! - [`Give`] lifts. It changes exactly what it names.
+//! - [`Note`] is what a file outside the vault says. It narrows what is in
+//!   force and is never written into the state by being read.
+//!
+//! There is no other way to change a [`Limits`]. This module is pure: no
+//! disk, no vault, no clock. Nothing calls it yet; the vault keeps it from
+//! the next step on.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use mimir_judge::bar::{destructive, MAX_BARS};
+use mimir_proto::control::Level;
+
+use crate::bar_sets::MAX_BAR_LISTS;
+
+/// The most sessions with a restriction of their own.
+pub const MAX_SESSIONS: usize = 120;
+
+/// The words of one rule of a bar list.
+pub type Rule = Vec<String>;
+
+/// The session a restriction is about: the profile of its host (`None` on
+/// this machine) and its name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Place {
+    pub profile: Option<String>,
+    pub session: String,
+}
+
+/// A session as it is now, for a reading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub place: Place,
+    /// When the session was made, as its host says; `None` until it did.
+    pub made: Option<u64>,
+    /// The core itself made this session, and did not find it running.
+    pub ours: bool,
+    /// The sets the profile of the host switches on right now, as far as its
+    /// seal vouches for them; none where that cannot be told.
+    pub by_profile: BTreeSet<String>,
+}
+
+/// What is kept for one session.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Session {
+    /// The making of the session its sets were chosen for. In another one,
+    /// or with none, `sets` only narrows what the profile switches on.
+    made: Option<u64>,
+    /// `None`: the user never chose a level here.
+    highest: Option<Level>,
+    /// `None`: the user never chose sets here, and the profile decides.
+    sets: Option<BTreeSet<String>>,
+}
+
+/// What the checking hook of this machine does.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Hook {
+    /// It asks at dangers.
+    #[default]
+    Asks,
+    /// It decides nothing but a bar list: this one of the user's, or the
+    /// list that comes with Mimir.
+    OnlyBar(Option<String>),
+}
+
+/// One bar list as the user made it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct BarList {
+    name: String,
+    rules: BTreeSet<Rule>,
+}
+
+/// Everything the user restricted.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Limits {
+    /// The state was lost and made anew when nobody remembered it: a session
+    /// that may be older than that has no right of its own until the user
+    /// gives it one.
+    rebuilt: bool,
+    hook: Hook,
+    sessions: BTreeMap<Place, Session>,
+    bars: BTreeMap<String, BarList>,
+}
+
+/// A word of the user's that restricts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Take {
+    /// No more than this level in the session.
+    AtMost(Shown, Level),
+    /// This set off in the session. Where nothing was chosen there yet, what
+    /// its profile switches on now is all that can be on from here on.
+    SetOff(Shown, String),
+    /// Every set off in the session: its pane was isolated.
+    AllSetsOff(Place),
+    /// The pane of the session is gone: what was switched on in it ends, and
+    /// what was switched off stays.
+    LetGo(Place),
+    /// The hook of this machine asks.
+    HookAsks,
+    /// These rules are in the list as well. A list that is not kept yet gets
+    /// this name, and the rules that come with Mimir: they held for it before
+    /// ([`bar`]).
+    Bar {
+        list: String,
+        name: String,
+        rules: BTreeSet<Rule>,
+    },
+}
+
+/// A word of the user's that lifts something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Give {
+    /// This is the highest level in the session.
+    Level(Place, Level),
+    /// This set on in the session, which has to say when it was made.
+    SetOn(Shown, String),
+    /// The hook decides nothing but this list.
+    HookOnlyBar(Option<String>),
+    /// These rules, as the page showed them, leave the list. One without a
+    /// rule left goes.
+    Unbar { list: String, rules: BTreeSet<Rule> },
+}
+
+/// What an entry outside the vault says. It can only restrict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Note {
+    /// No more than this level, and no other sets than these.
+    Session {
+        place: Place,
+        highest: Option<Level>,
+        sets: Option<BTreeSet<String>>,
+    },
+    HookAsks,
+    Bar {
+        list: String,
+        rules: BTreeSet<Rule>,
+    },
+    /// It says neither what it is about nor what it restricts: every session
+    /// is at the lowest level and has no set.
+    Unreadable,
+}
+
+/// Why a word was not applied. Nothing changed then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// [`MAX_SESSIONS`] sessions have a restriction already, or there are as
+    /// many bar lists, or rules in one, as there may be.
+    NoRoom,
+    /// The host has not said yet when the session was made, so a set cannot
+    /// be switched on for it.
+    NotMadeYet,
+}
+
+impl Limits {
+    /// The state to begin with where the one there was is lost and nobody
+    /// remembers it.
+    pub fn after_a_loss() -> Self {
+        Self {
+            rebuilt: true,
+            ..Self::default()
+        }
+    }
+
+    /// Applies a word that restricts. For every session, list and the hook
+    /// alike, no more is in force afterwards than before.
+    pub fn take(&mut self, take: &Take) -> Result<(), Refused> {
+        match take {
+            Take::AtMost(shown, highest) => {
+                let now = level(Some(self), &[], shown);
+                self.session(&shown.place)?.highest = Some(now.min(*highest));
+            }
+            // When the session was made is left as it is: a word that takes
+            // never turns what only narrows into a choice that gives.
+            Take::SetOff(shown, set) => {
+                let first = self.chosen(shown);
+                let kept = self.session(&shown.place)?;
+                kept.sets.get_or_insert(first).remove(set);
+            }
+            Take::AllSetsOff(place) => {
+                self.session(place)?.sets = Some(BTreeSet::new());
+            }
+            Take::LetGo(place) => {
+                if let Some(kept) = self.sessions.get_mut(place) {
+                    kept.made = None;
+                }
+            }
+            Take::HookAsks => self.hook = Hook::Asks,
+            Take::Bar { list, name, rules } => {
+                let mut kept = match self.bars.get(list) {
+                    Some(kept) => kept.clone(),
+                    None if self.bars.len() >= MAX_BAR_LISTS => return Err(Refused::NoRoom),
+                    None => BarList {
+                        name: name.clone(),
+                        rules: destructive().into_iter().collect(),
+                    },
+                };
+                kept.rules.extend(rules.iter().cloned());
+                if kept.rules.len() > MAX_BARS {
+                    return Err(Refused::NoRoom);
+                }
+                self.bars.insert(list.clone(), kept);
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies a word that lifts something: exactly what it names changes.
+    pub fn give(&mut self, give: &Give) -> Result<(), Refused> {
+        match give {
+            Give::Level(place, highest) => self.session(place)?.highest = Some(*highest),
+            Give::SetOn(shown, set) => {
+                if shown.made.is_none() {
+                    return Err(Refused::NotMadeYet);
+                }
+                let mut on = self.chosen(shown);
+                on.insert(set.clone());
+                let kept = self.session(&shown.place)?;
+                kept.sets = Some(on);
+                kept.made = shown.made;
+            }
+            Give::HookOnlyBar(list) => self.hook = Hook::OnlyBar(list.clone()),
+            Give::Unbar { list, rules } => {
+                if let Some(kept) = self.bars.get_mut(list) {
+                    kept.rules.retain(|rule| !rules.contains(rule));
+                    if kept.rules.is_empty() {
+                        self.bars.remove(list);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn session(&mut self, place: &Place) -> Result<&mut Session, Refused> {
+        if !self.sessions.contains_key(place) && self.sessions.len() >= MAX_SESSIONS {
+            return Err(Refused::NoRoom);
+        }
+        Ok(self.sessions.entry(place.clone()).or_default())
+    }
+
+    /// What the state itself has on in this session, without any note.
+    fn chosen(&self, shown: &Shown) -> BTreeSet<String> {
+        let kept = self.sessions.get(&shown.place);
+        match kept.and_then(|kept| Some((kept.made, kept.sets.as_ref()?))) {
+            Some((made, sets)) if made.is_some() && made == shown.made => sets.clone(),
+            Some((_, sets)) => shown.by_profile.intersection(sets).cloned().collect(),
+            None if self.rebuilt && !shown.ours => BTreeSet::new(),
+            None => shown.by_profile.clone(),
+        }
+    }
+}
+
+/// The highest level in this session. `limits` is `None` where the state
+/// cannot be read: the strictest holds then, here and in every reading.
+pub fn level(limits: Option<&Limits>, notes: &[Note], shown: &Shown) -> Level {
+    let Some(limits) = limits else {
+        return Level::Read;
+    };
+    let kept = limits
+        .sessions
+        .get(&shown.place)
+        .and_then(|kept| kept.highest);
+    let unknown = if limits.rebuilt && !shown.ours {
+        Level::Read
+    } else {
+        Level::Run
+    };
+    notes
+        .iter()
+        .filter_map(|note| match note {
+            Note::Session { place, highest, .. } if *place == shown.place => *highest,
+            Note::Unreadable => Some(Level::Read),
+            _ => None,
+        })
+        .fold(kept.unwrap_or(unknown), Level::min)
+}
+
+/// The sets that are on in this session.
+pub fn sets(limits: Option<&Limits>, notes: &[Note], shown: &Shown) -> BTreeSet<String> {
+    let Some(limits) = limits else {
+        return BTreeSet::new();
+    };
+    let mut on = limits.chosen(shown);
+    for note in notes {
+        match note {
+            Note::Session {
+                place,
+                sets: Some(sets),
+                ..
+            } if *place == shown.place => on.retain(|set| sets.contains(set)),
+            Note::Unreadable => on.clear(),
+            _ => {}
+        }
+    }
+    on
+}
+
+/// What the checking hook of this machine does.
+pub fn hook(limits: Option<&Limits>, notes: &[Note]) -> Hook {
+    match limits {
+        Some(limits) if !notes.contains(&Note::HookAsks) => limits.hook.clone(),
+        _ => Hook::Asks,
+    }
+}
+
+/// What this bar list bars: its rules and those of every note about it. The
+/// rules that come with Mimir hold beside them where the state has no such
+/// list, so that a list nobody knows never bars less than none would.
+pub fn bar(limits: Option<&Limits>, notes: &[Note], list: &str) -> BTreeSet<Rule> {
+    let kept = limits.and_then(|limits| limits.bars.get(list));
+    let mut rules = kept.map_or_else(
+        || destructive().into_iter().collect(),
+        |kept| kept.rules.clone(),
+    );
+    for note in notes {
+        match note {
+            Note::Bar {
+                list: of,
+                rules: more,
+            } if of == list => rules.extend(more.iter().cloned()),
+            _ => {}
+        }
+    }
+    rules
+}
+
+/// The name of a list the user made.
+pub fn bar_name<'a>(limits: &'a Limits, list: &str) -> Option<&'a str> {
+    limits.bars.get(list).map(|kept| kept.name.as_str())
+}

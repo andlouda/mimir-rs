@@ -48,6 +48,7 @@ pub mod keyring_session;
 pub mod keyring_system;
 pub mod known_hosts;
 pub mod last_ways;
+pub mod limits;
 mod lineage;
 pub mod mcp;
 mod only_mine;
