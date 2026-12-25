@@ -433,6 +433,13 @@ impl IsolatedPanes {
         }
     }
 
+    /// A time of the clock of the entries, for "before this moment": never
+    /// one that was given before, and every entry noted afterwards begins
+    /// later (`Known::tick`).
+    pub(crate) fn tick(&self) -> u64 {
+        self.known().tick(crate::record_clock::now_ms())
+    }
+
     /// Whether an isolated pane is one to write down, is held in a session,
     /// and nobody has said yet when that session was made: tmux is asked.
     pub(crate) fn asks_made(&self, pane: u64) -> bool {
@@ -502,19 +509,27 @@ impl IsolatedPanes {
     /// them stays a mark (finding IK3-1: a renamed session must not lose
     /// its mark because its old name was ended). An entry that does not
     /// say when its session was made goes with the name.
+    ///
+    /// The times are when the end was asked ([`IsolatedPanes::tick`]) and
+    /// now. An entry that began after the end was asked, and the entry of
+    /// an isolation that stands right now, are of a pane that came to the
+    /// name since, and stay (finding IK3-6: the retiring runs a moment
+    /// after the end, and took whatever the name had by then).
     pub(crate) fn retire(
         &self,
         profile: Option<&str>,
         session: &str,
-        now_ms: u64,
+        (asked_ms, now_ms): (u64, u64),
         alive: &[Made],
     ) -> Vec<String> {
         let session = &pane_records::held_as(session);
         let mut known = self.known();
         let now_ms = known.tick(now_ms);
+        let stands: Vec<&String> = known.now.values().map(|period| &period.id).collect();
         let its: Vec<(String, PaneEntry)> = known
             .of(profile, session)
             .into_iter()
+            .filter(|(id, entry)| entry.since_ms < asked_ms && !stands.contains(id))
             .filter(|(_, entry)| {
                 !entry
                     .made()

@@ -2227,7 +2227,10 @@ impl State {
                     return;
                 }
                 let host = Arc::clone(&self.host);
+                // Asked now: what a pane notes of the name after this
+                // moment is none of the session that ends.
                 let isolated = self.isolated_panes.clone();
+                let ending = closed::Ended::new(isolated, Arc::clone(&host), None, session.clone());
                 tokio::spawn(async move {
                     let ended = match host.end_session_heard(&session).await {
                         Ok(heard) => {
@@ -2235,10 +2238,7 @@ impl State {
                             // session of that name can its marks retire: a
                             // kill that found none ended nothing.
                             if heard {
-                                let asked = Arc::clone(&host);
-                                closed::Ended::new(isolated, asked, None, session)
-                                    .over()
-                                    .await;
+                                ending.over().await;
                             }
                             Response::Done
                         }
@@ -2388,16 +2388,18 @@ impl State {
                     }
                     let ended = match host {
                         Some(host) if host.connected().await => {
+                            // Asked now, before the end is carried out.
+                            let asked = Arc::clone(&host) as Arc<dyn Host>;
+                            let (gone, of) = (session.clone(), Some(profile));
+                            let ending = closed::Ended::new(isolated, asked, of, gone);
                             match host.end_session_heard(&session).await {
                                 Ok(heard) => {
-                                    let (gone, of) = (session.clone(), Some(profile));
                                     on_disk(move || remembered.forget(&session)).await;
                                     // Only where tmux there said that it
                                     // ended a session of that name can its
                                     // marks retire.
                                     if heard {
-                                        let asked = Arc::clone(&host) as Arc<dyn Host>;
-                                        closed::Ended::new(isolated, asked, of, gone).over().await;
+                                        ending.over().await;
                                     }
                                     Response::Done
                                 }

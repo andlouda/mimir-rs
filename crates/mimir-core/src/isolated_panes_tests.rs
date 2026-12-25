@@ -198,7 +198,7 @@ fn a_session_mimir_ended_marks_nothing_and_stays_as_what_was() {
     // The pane is closed while it is isolated: the session ends with it.
     assert!(panes.write(&panes.gone(3, 2_000)));
     assert!(panes.begins_isolated(None, "pane-3"));
-    assert!(panes.write(&panes.retire(None, "pane-3", 3_000, &[])));
+    assert!(panes.write(&panes.retire(None, "pane-3", (2_500, 3_000), &[])));
 
     for panes in [opened(place.path()), panes] {
         assert_eq!(panes.begins_closed(None, "pane-3"), None);
@@ -258,7 +258,7 @@ fn what_the_disk_loses_or_rewrites_during_a_run_takes_no_mark_from_the_run() {
 
     // Only this run takes a mark out (whether the disk takes the entry
     // back after its removal is not the point here).
-    let _ = panes.write(&panes.retire(None, "pane-3", 9_500, &[]));
+    let _ = panes.write(&panes.retire(None, "pane-3", (9_400, 9_500), &[]));
     panes.refresh();
     assert_eq!(panes.begins_closed(None, "pane-3"), None);
 }
@@ -381,21 +381,59 @@ fn a_session_tmux_still_shows_under_another_name_keeps_its_mark_when_its_name_is
     );
 
     // tmux still shows that session, whatever it is called now.
-    assert!(panes.retire(None, "pane-3", 3_000, &[made]).is_empty());
+    let times = (2_500, 3_000);
+    assert!(panes.retire(None, "pane-3", times, &[made]).is_empty());
     assert!(panes.begins_closed(None, "pane-3").is_some());
     // Where tmux gave no id, the second it was made in is all there is.
     let without_id = Made { at: 100, id: None };
     assert!(panes
-        .retire(None, "pane-3", 3_000, &[without_id])
+        .retire(None, "pane-3", times, &[without_id])
         .is_empty());
     // Another session made in the same second is another session.
     let sibling = Made {
         at: 100,
         id: Some(7),
     };
-    assert_eq!(panes.retire(None, "pane-3", 3_000, &[sibling]).len(), 1);
+    assert_eq!(panes.retire(None, "pane-3", times, &[sibling]).len(), 1);
     assert_eq!(panes.begins_closed(None, "pane-3"), None);
     assert!(panes.marked(None).is_empty());
+}
+
+/// Finding IK3-6 of the third review: the retiring runs a moment after the
+/// end of a session, and took every mark the name had by then, also that
+/// of a new pane that got the name and was isolated in between. Fails if
+/// `retire` takes an entry that began after the end was asked, or the
+/// entry of an isolation that stands.
+#[test]
+fn what_a_pane_notes_of_a_name_after_its_end_was_asked_is_not_retired_with_it() {
+    let panes = IsolatedPanes::of(Place::NoPlace);
+    let session = || Some("pane-3".to_owned());
+    let noted = panes.note(3, session(), None, Some(IsolatedHow::User), 1_000);
+    assert_eq!(noted.len(), 1);
+    assert_eq!(panes.gone(3, 2_000), noted);
+    // A pane that was isolated before the end was asked, and stands.
+    let stands = panes.note(5, session(), None, Some(IsolatedHow::User), 2_100);
+    assert_eq!(stands.len(), 1);
+    // Mimir asks for the end of the session.
+    let asked = panes.tick();
+    // A new session gets the name, and its pane is isolated and goes,
+    // before the retiring runs.
+    let new = panes.note(8, session(), None, Some(IsolatedHow::User), 5_000);
+    assert_eq!(panes.gone(8, 5_500), new);
+
+    let retired = panes.retire(None, "pane-3", (asked, 6_000), &[]);
+    assert_eq!(retired, noted, "only the entry of the session that ended");
+    assert_eq!(panes.isolated_now(), [5]);
+    let left: Vec<u64> = panes
+        .entries()
+        .kept
+        .iter()
+        .filter(|kept| kept.entry.marks())
+        .map(|kept| kept.entry.pane)
+        .collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.contains(&5) && left.contains(&8));
+    assert!(panes.begins_isolated(None, "pane-3"));
 }
 
 /// Fails if an entry that does not read is passed over, or if one of them

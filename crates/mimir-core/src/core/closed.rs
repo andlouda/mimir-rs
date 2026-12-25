@@ -316,20 +316,27 @@ pub(super) struct Ended {
     host: Arc<dyn Host>,
     profile: Option<String>,
     session: String,
+    /// When the end was asked, by the clock of the entries: what a pane
+    /// notes of the name after this moment is none of the session that
+    /// ends (finding IK3-6).
+    asked_ms: u64,
 }
 
 impl Ended {
+    /// To be made when the end is asked, before it is carried out.
     pub(super) fn new(
         panes: IsolatedPanes,
         host: Arc<dyn Host>,
         profile: Option<String>,
         session: String,
     ) -> Self {
+        let asked_ms = panes.tick();
         Self {
             panes,
             host,
             profile,
             session,
+            asked_ms,
         }
     }
 
@@ -377,11 +384,12 @@ impl Ended {
             panes,
             profile,
             session,
+            asked_ms,
             ..
         } = self;
         let _ = tokio::task::spawn_blocking(move || {
-            let now_ms = crate::record_clock::now_ms();
-            let ids = panes.retire(profile.as_deref(), &session, now_ms, &alive);
+            let times = (asked_ms, crate::record_clock::now_ms());
+            let ids = panes.retire(profile.as_deref(), &session, times, &alive);
             panes.write(&ids)
         })
         .await;
