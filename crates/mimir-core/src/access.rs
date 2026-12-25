@@ -4010,23 +4010,35 @@ impl Gate {
     /// a seal kept goes over an entry that may hold more, or a pattern, a
     /// level or a bar list goes) is a gift like the others (finding M3 of the
     /// review of 25 December 2026): only while the entry says what the page
-    /// showed, and not if the user took something away since `clicked`.
+    /// showed, also at the moment of the write, and not if the user took
+    /// something away since `clicked`.
+    ///
+    /// An entry that is not listed any more because a yes of the user's to the
+    /// same row was carried out first is taken away all the same: the later
+    /// word holds (finding M1.3 of the review of the fixes of that day).
     pub fn discard(&self, clicked: Clicked, shown: &Unconfirmed) -> bool {
         let Some(store) = self.store() else {
             return false;
         };
         let (kind, id) = (shown.kind, shown.id.as_str());
-        let Some(now) = self.listed(kind, id) else {
-            return false;
+        let as_shown = || {
+            self.listed(kind, id)
+                .is_some_and(|now| now.content == shown.content)
         };
-        if gives_when_discarded(kind) && now.content != shown.content {
-            return false;
-        }
-        if !self.note_user(SEAL_DISCARDED) {
+        let may = if gives_when_discarded(kind) {
+            as_shown()
+        } else {
+            self.listed(kind, id).is_some() || shown.is_still_said(&store)
+        };
+        if !may || !self.note_user(SEAL_DISCARDED) {
             return false;
         }
         let seals = self.seals();
-        let given = |write: &dyn Fn() -> bool| self.gives(clicked.seen, write) == Some(true);
+        // The log may have kept this waiting: the entry is looked at once more
+        // in the one step with the write.
+        let given = |write: &dyn Fn() -> bool| {
+            self.gives(clicked.seen, || as_shown() && write()) == Some(true)
+        };
         // What the seal of the entry keeps goes back into the store, read in
         // the one step with the write.
         let put_back = |stored_kind: &str| {
@@ -4107,11 +4119,14 @@ impl Gate {
                 given(&|| self.delete_with_seal(&store, PANE_LEVEL_KIND, id))
             }
             SealedKind::ApprovalSet => self.delete_with_seal(&store, SET_KIND, id),
-            SealedKind::PaneSets => self.discard_pane_sets(&store, id, clicked),
+            SealedKind::PaneSets => self.discard_pane_sets(&store, shown, clicked),
             // Kept: what its seal keeps goes back into the store.
             SealedKind::PaneLevelRemoved => put_back(PANE_LEVEL_KIND),
             SealedKind::BarList => given(&|| self.delete_with_seal(&store, BAR_KIND, id)),
-            SealedKind::LocalHookMode => self.delete_with_seal(&store, LOCAL_MODE_KIND, id),
+            // Every entry of the mode, as the choice on the page "Hooks" does
+            // it: an older one with its seal would hold again behind the one
+            // that goes.
+            SealedKind::LocalHookMode => self.local_hook_asks(),
             SealedKind::BarListRemoved => put_back(BAR_KIND),
         };
         self.ring();
@@ -6251,6 +6266,25 @@ impl Unconfirmed {
     /// for this list.
     pub fn content(&self) -> &serde_json::Value {
         &self.content
+    }
+
+    /// Whether the store still holds the entry with the very content shown,
+    /// sealed or not.
+    fn is_still_said(&self, store: &Store) -> bool {
+        let kind = self.kind.store_kind();
+        live_value(store, kind, &self.id)
+            .is_some_and(|now| seal::sealed_content(kind, &now) == self.content)
+    }
+
+    /// A choice of sets whose seal was made for another session than the
+    /// entry names now. Whatever the user answers, the choice of that other
+    /// session holds again, and the page says so.
+    pub fn is_of_other_session(&self) -> bool {
+        let tells = |field: &ChangedField| {
+            ["profile", "session", "created"].contains(&field.name.as_str())
+        };
+        self.kind == SealedKind::PaneSets
+            && matches!(&self.before, SealedBefore::Kept(changed) if changed.iter().any(tells))
     }
 }
 

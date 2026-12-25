@@ -328,7 +328,7 @@ pub(super) fn unconfirmed_sets(store: &Store, reading: &Reading) -> Vec<Unconfir
                     read.shown_only(),
                 );
                 waits.switches_on = Some(switches_on);
-                Some(waits)
+                Some(waits.compared(reading, PANE_SETS_KIND))
             }),
     );
     found
@@ -683,26 +683,57 @@ impl Gate {
     /// its seal: an empty one stands in its place, sealed, so that taking it
     /// away never brings the sets of the profile back. Where the seal was made
     /// for another session, what it keeps goes back into the store instead:
-    /// taking the changed entry away must not end the choice for that one.
-    pub(super) fn discard_pane_sets(&self, store: &Store, id: &str, clicked: Clicked) -> bool {
+    /// taking the changed entry away must not end the choice for that one. The
+    /// session the entry names gets the empty choice then in an entry of its
+    /// own, unless it has one. That switches on again what the seal names, so
+    /// it is done only to the entry the page showed (finding M3.1 of the review
+    /// of the fixes of 25 December 2026), and the page says it
+    /// ([`Unconfirmed::is_of_other_session`]).
+    pub(super) fn discard_pane_sets(
+        &self,
+        store: &Store,
+        shown: &Unconfirmed,
+        clicked: Clicked,
+    ) -> bool {
         let _turn = self.switching();
-        let said = super::live_value(store, PANE_SETS_KIND, id);
-        if let Some(kept) = said.and_then(|said| self.choice_of_other_session(id, &said)) {
-            // That switches on again what the seal names.
-            let put_back = || store.put(PANE_SETS_KIND, id, &kept).is_ok();
-            return self.gives(clicked.seen, put_back) == Some(true);
-        }
-        let Ok(Some(entry)) = store.get::<PaneSetsValue>(PANE_SETS_KIND, id) else {
+        let id = shown.id.as_str();
+        let Some(said) = super::live_value(store, PANE_SETS_KIND, id) else {
             return false;
         };
-        let Some(value) = entry.value else {
+        let Ok(value) = serde_json::from_value::<PaneSetsValue>(said.clone()) else {
             return false;
         };
         let none = PaneSetsValue {
             sets: BTreeSet::new(),
             ..value
         };
+        if let Some(kept) = self.choice_of_other_session(id, &said) {
+            let put_back = || {
+                shown.is_still_said(store)
+                    && self.keep_off(store, id, &none)
+                    && store.put(PANE_SETS_KIND, id, &kept).is_ok()
+            };
+            return self.gives(clicked.seen, put_back) == Some(true);
+        }
         store.put(PANE_SETS_KIND, id, &none).is_ok() && self.sealed_now(PANE_SETS_KIND, id, &none)
+    }
+
+    /// Writes and seals this empty choice in an entry of its own, unless one
+    /// beside the entry `id` names the session already: two would stand in
+    /// each other's way.
+    fn keep_off(&self, store: &Store, id: &str, none: &PaneSetsValue) -> bool {
+        let has_one = Reading::Unsealed
+            .entries(store, PANE_SETS_KIND)
+            .unwrap_or_default()
+            .iter()
+            .filter(|read| read.id() != id)
+            .filter_map(Verified::shown_as::<PaneSetsValue>)
+            .any(|value| value.names(none.profile.as_deref(), &none.session));
+        has_one
+            || Store::new_id().is_ok_and(|other| {
+                store.put(PANE_SETS_KIND, &other, none).is_ok()
+                    && self.sealed_now(PANE_SETS_KIND, &other, none)
+            })
     }
 
     /// What the seal of this entry keeps, where it was made for another

@@ -1732,11 +1732,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // deleted but isolated: the gate marks its
                                 // entry, and the window isolates its pane
                                 // as the user's own isolation.
-                                AiPageEvent::SealDiscarded(entry) => {
-                                    let entry = entry.clone();
+                                AiPageEvent::SealDiscarded(shown) => {
+                                    let entry = shown.clone();
                                     let after = shows_it();
                                     let (tell, told) = oneshot::channel();
-                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                    gate_work.take_away(&access.gate, shown, move |gate, clicked| {
                                         let kind = entry.kind;
                                         let panes = gate.panes_of_entry(&entry.id);
                                         // A session kept isolated is named

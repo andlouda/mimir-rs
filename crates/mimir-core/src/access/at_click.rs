@@ -69,8 +69,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    read_developer, stored_developer, stored_switches, Begun, DeveloperMode, Gate, UserChange,
-    DEVELOPER_KIND, RULE_KIND, SWITCH_KIND,
+    gives_when_discarded, read_developer, stored_developer, stored_switches, Begun, DeveloperMode,
+    Gate, Unconfirmed, UserChange, DEVELOPER_KIND, RULE_KIND, SWITCH_KIND,
 };
 use crate::audit::is_profile_id;
 use crate::seal::Reading;
@@ -131,6 +131,21 @@ impl Gate {
         Clicked {
             seen: self.takes_seen(),
         }
+    }
+
+    /// The user has just taken away an entry the page "AI" lists. Where that
+    /// takes a right it is a taking from now on, so a yes that still waits for
+    /// its turn is not written any more, whichever of the two the page sent
+    /// first (finding M1.3 of the review of the fixes of 25 December 2026).
+    /// Handed to [`Gate::discard`]. For the window's own thread.
+    pub fn clicked_away(&self, shown: &Unconfirmed) -> Clicked {
+        if gives_when_discarded(shown.kind) {
+            return self.clicked();
+        }
+        let _turn = self.kept_turn();
+        let mut state = self.state();
+        state.takes = state.takes.wrapping_add(1);
+        Clicked { seen: state.takes }
     }
 
     /// The turn at what the store keeps of rights, see the field `kept`.

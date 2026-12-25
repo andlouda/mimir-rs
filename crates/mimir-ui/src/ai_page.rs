@@ -2791,6 +2791,7 @@ impl AiPage {
                 SealedKind::SessionRemoved => t!("ai.seal_keep_isolated"),
                 SealedKind::PaneLevelRemoved => t!("ai.seal_keep_level"),
                 SealedKind::BarListRemoved => t!("ai.seal_keep_bar_list"),
+                SealedKind::PaneSets if entry.is_of_other_session() => t!("ai.seal_keep_sets"),
                 SealedKind::Developer
                 | SealedKind::PaneSwitch
                 | SealedKind::PaneSets
@@ -3401,6 +3402,10 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         }
     }
     .into_owned();
+    // Either answer puts the choice of the sealed session in force again.
+    if entry.is_of_other_session() {
+        return format!("{said} {}", t!("ai.seal_sets_other"));
+    }
     // A yes to it would be a yes to a list nobody confirmed.
     match entry.list.as_ref().filter(|list| !list.stands) {
         Some(list) => {

@@ -772,6 +772,51 @@ async fn a_file_that_goes_while_the_log_is_written_does_not_end_the_sealed_choic
     assert!(setup.unasked(2, "git diff").await, "and left this on");
 }
 
+/// Finding M3.1 of the same review: a changed choice is taken away. The page
+/// says that the sealed one comes back, and in the session the entry names
+/// nothing is on, not the sets of its profile either.
+///
+/// Fails if `Gate::discard_pane_sets` leaves the named session without a
+/// choice, writes over an entry the page did not show, or if
+/// `Unconfirmed::is_of_other_session` does not tell it.
+#[tokio::test]
+async fn taking_a_changed_choice_away_switches_nothing_on_in_the_named_session() {
+    let mut setup = setup();
+    let own = setup.own_set("deploy", &["git diff"]);
+    let profile = agent_host(&[REVIEW, &own]);
+    setup.store.put(PROFILE_KIND, PROFILE, &profile).unwrap();
+    let content = serde_json::to_value(&profile).unwrap();
+    assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &content));
+    setup.gate.set_pane_profile(2, PROFILE.to_owned());
+    setup.gate.set_pane_session(2, on_host("work", MADE));
+    assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+    setup.restart();
+    let (id, mut choice) = setup.kept(PANE_SETS_KIND).remove(0);
+    choice["session"] = json!("other");
+    setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
+    setup.gate.set_pane_profile(3, PROFILE.to_owned());
+    setup.gate.set_pane_session(3, on_host("other", MADE));
+    let shown = |setup: &Setup| {
+        let listed = setup.gate.unconfirmed();
+        let mut found = listed.into_iter();
+        found
+            .find(|entry| entry.kind == SealedKind::PaneSets)
+            .expect("listed")
+    };
+    let first = shown(&setup);
+    assert!(first.is_of_other_session());
+    // The file changes once more after the page showed it.
+    choice["sets"] = json!([REVIEW]);
+    setup.store.put(PANE_SETS_KIND, &id, &choice).unwrap();
+    assert!(!setup.gate.discard(setup.gate.clicked(), &first));
+    let now = shown(&setup);
+    assert!(setup.gate.discard(setup.gate.clicked_away(&now), &now));
+    assert!(!setup.unasked(3, "ls").await && !setup.unasked(3, "git diff").await);
+    setup.gate.set_pane_profile(2, PROFILE.to_owned());
+    setup.gate.set_pane_session(2, on_host("work", MADE));
+    assert!(setup.unasked(2, "git diff").await && !setup.unasked(2, "ls").await);
+}
+
 /// Finding H1.3: a set is switched on and the disk does not take the new
 /// choice. The one that stood stands on.
 ///

@@ -2310,3 +2310,5 @@ hooks.local_unsealed: "Er fragt bei allem Gefährlichen. „Nur sperren“ steht
 hooks.local_ask: "Bei Gefahren fragen"
 hooks.local_bar: "Nur sperren: %{list}"
 hooks.local_help: "Das gilt für jeden Claude Code auf diesem Rechner, dessen Datei Mimirs Prüfen enthält. „Nur sperren“ ist für Agenten, deren eigenen Regeln du vertraust. Die Liste ist ein Netz, keine Wand: Ein geschriebenes und gestartetes Skript fällt nicht auf. Nach einer Änderung richte das Prüfen unten in der Datei neu ein. Was eine KI über Mimir darf, ändert sich nicht."
+ai.seal_keep_sets: "Alte Wahl zurückholen"
+ai.seal_sets_other: "Dein Siegel gilt für eine andere Sitzung. Was du auch wählst: Die Sets, die für jene Sitzung versiegelt sind, sind dort wieder an; mit „Alte Wahl zurückholen“ ist in der hier genannten Sitzung keines an."

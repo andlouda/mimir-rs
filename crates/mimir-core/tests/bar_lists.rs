@@ -370,3 +370,28 @@ fn the_old_list_never_goes_over_a_rule_put_in_since() {
         assert!(!bars(&setup, &id, "make clean") && bars(&setup, &id, "rm"));
     }
 }
+
+/// Finding M3.3 of the review of the fixes of 25 December 2026: the file is
+/// changed by somebody else while the log is written, past the gate. What the
+/// page did not show is not written over.
+///
+/// Fails if `Gate::discard` compares the content only before the log.
+#[test]
+fn the_old_list_goes_over_nothing_that_came_while_the_log_was_written() {
+    let setup = Setup::new(Vault::Open);
+    let log = Arc::new(Meanwhile::default());
+    let gate = Gate::with_clock(Arc::new(Window), log.clone(), || 1_000_000);
+    gate.use_seals(setup.seals.clone());
+    gate.use_store(setup.store.clone(), setup.directory.path().to_owned());
+    let id = gate.add_bar_list("Mine").expect("a list");
+    let short = json!({"name": "Mine", "rules": [["shred"]]});
+    setup.plant(BAR_KIND, &id, &short);
+    let shown = waiting(&gate, SealedKind::BarListRemoved);
+    let (store, place) = (setup.store.clone(), id.clone());
+    let longer = json!({"name": "Mine", "rules": [["shred"], ["make", "clean"]]});
+    *log.0.lock().unwrap() = Some(Box::new(move || {
+        store.put(BAR_KIND, &place, &longer).unwrap();
+    }));
+    assert!(!gate.discard(gate.clicked(), &shown));
+    assert!(bars(&setup, &id, "make clean") && bars(&setup, &id, "rm"));
+}

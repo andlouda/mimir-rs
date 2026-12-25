@@ -104,3 +104,44 @@ fn a_rule_put_in_again_outlasts_its_removal_that_still_waits() {
     assert!(work.done_within(LONG));
     assert!(!bars());
 }
+
+/// Finding M1.3 of the review of the fixes of 25 December 2026: on the page
+/// "AI" the user confirms the mode of this machine's hook, and switches it off
+/// in the same row, which is still there. The hook asks, whether the thread
+/// had got to the yes by then or not.
+///
+/// Fails, with the thread held, if `GateWork::take_away` counts nothing as
+/// taken and `Gate::discard` asks for the row to be listed; with the yes
+/// carried out, if `Gate::discard` asks for that.
+#[test]
+fn switching_off_outlasts_a_yes_to_the_same_row() {
+    for waits in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let gate = gate(directory.path());
+        let store = Store::open(&directory.path().join("data")).unwrap();
+        let planted = serde_json::json!({"hooks_mode": "only_bar"});
+        let id = "bb11bb11bb11bb11bb11bb11bb11bb11";
+        store.put("local_hook_mode", id, &planted).unwrap();
+        let shown = gate.unconfirmed().remove(0);
+        let work = GateWork::start().expect("a thread");
+        let go = held(&work);
+        let (yes, no) = (shown.clone(), shown.clone());
+        work.give(&gate, move |gate, clicked| {
+            gate.confirm(clicked, &yes);
+        });
+        if !waits {
+            go.send(()).unwrap();
+            assert!(work.done_within(LONG));
+            assert!(gate.local_hook_mode().counts, "the yes was carried out");
+        }
+        work.take_away(&gate, &shown, move |gate, clicked| {
+            gate.discard(clicked, &no);
+        });
+        if waits {
+            go.send(()).unwrap();
+        }
+        assert!(work.done_within(LONG));
+        assert!(!gate.local_hook_mode().counts, "waits: {waits}");
+        assert_eq!(gate.local_hook_mode().says, None, "waits: {waits}");
+    }
+}

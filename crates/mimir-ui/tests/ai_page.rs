@@ -2638,6 +2638,29 @@ fn a_mode_that_names_an_unsealed_list_says_that_the_list_comes_first() {
     assert!(unsealed.contains("Confirm the list first"), "{unsealed}");
 }
 
+/// Finding M3.1 of the review of the fixes of 25 December 2026: the seal of a
+/// choice of sets was made for another session. The row says that an answer
+/// puts that choice in force again; one that only holds other sets does not.
+///
+/// Fails if `unconfirmed_text` leaves `is_of_other_session` out.
+#[test]
+fn a_choice_sealed_for_another_session_says_that_it_comes_back() {
+    use mimir_core::access::{ChangedField, SealedBefore, SealedKind, Unconfirmed};
+    let line = |field: &str| {
+        let mut entry = Unconfirmed::new(SealedKind::PaneSets, "x".to_owned(), "b".to_owned());
+        entry.before = SealedBefore::Kept(vec![ChangedField {
+            name: field.to_owned(),
+            sealed: Some("a".to_owned()),
+            now: Some("b".to_owned()),
+        }]);
+        ai_page::unconfirmed_text(&entry)
+    };
+    for field in ["profile", "session", "created"] {
+        assert!(line(field).contains("another session"), "{field}");
+    }
+    assert!(!line("sets").contains("another session"));
+}
+
 /// Finding P15: where the user decides, a blank that is none and a letter
 /// written from right to left are codes; a list that only names a pane
 /// leaves a Hebrew name readable.
