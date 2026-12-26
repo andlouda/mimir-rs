@@ -496,12 +496,26 @@ impl Gate {
         };
         let value = LevelValue::of(place, highest);
         if store.put(PANE_LEVEL_KIND, &id, &value).is_err() {
-            return false;
+            // An open vault keeps it without its entry, until the register is
+            // made from its seals.
+            return self.before_the_register() && self.sealed_now(PANE_LEVEL_KIND, &id, &value);
+        }
+        if self.before_the_register() {
+            let _ = self.sealed_now(PANE_LEVEL_KIND, &id, &value);
         }
         for other in ids.iter().filter(|other| **other != id) {
             self.end_level(store, other);
         }
         true
+    }
+
+    /// Whether the vault is open and has no register yet: until the first
+    /// settling has made it ([`Gate::settle_seals`]), or while the vault
+    /// takes no write. A level is kept by its entry and a seal then, as it
+    /// was before there was a register, and that is what it is made from.
+    fn before_the_register(&self) -> bool {
+        let seals = self.seals();
+        matches!(seals.reading(), Reading::Open(_)) && seals.limits() == InForce::Nothing
     }
 
     /// Whether the register of an open vault itself says that this session
@@ -543,7 +557,12 @@ impl Gate {
                 let id = ids.first().cloned().map_or_else(Store::new_id, Ok);
                 let value = LevelValue::of(place, highest);
                 match id {
-                    Ok(id) if store.put(PANE_LEVEL_KIND, &id, &value).is_ok() => Some(id),
+                    Ok(id) if store.put(PANE_LEVEL_KIND, &id, &value).is_ok() => {
+                        if self.before_the_register() {
+                            let _ = self.sealed_now(PANE_LEVEL_KIND, &id, &value);
+                        }
+                        Some(id)
+                    }
                     _ => return false,
                 }
             };
@@ -598,14 +617,17 @@ impl Gate {
     }
 
     /// The user confirms on the page "AI" what a note says: it is their word
-    /// from now on. `false` if the register does not take it, and then the
-    /// note holds on.
+    /// from now on, in the register, or under a seal while there is none yet.
+    /// `false` if the vault does not take it, and then the note holds on.
     pub(super) fn confirm_level_note(
         &self,
         store: &Store,
         id: &str,
         content: &serde_json::Value,
     ) -> bool {
+        if self.before_the_register() {
+            return self.seals().seal_written(PANE_LEVEL_KIND, id, content);
+        }
         let Some(level) = LevelValue::read(content) else {
             return false;
         };
