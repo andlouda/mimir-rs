@@ -624,6 +624,7 @@ fn main() -> ExitCode {
     };
     // The role `test` is a client's only in a run in test mode: on the
     // socket of the program the user works with, nothing is a test.
+    #[cfg(feature = "test-mode")]
     if let (Some(access), Some(_)) = (&access, &options.test_socket) {
         access.gate.admit_test_clients();
     }
