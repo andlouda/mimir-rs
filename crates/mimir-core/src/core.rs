@@ -3726,6 +3726,7 @@ impl State {
                             forward: state.forward,
                             sender: state.sender.map(|sender| sender.kind),
                             dropped: state.dropped,
+                            lines: state.lines,
                             forwards_agent: agents && host.forwards_agent().await,
                         });
                     }
