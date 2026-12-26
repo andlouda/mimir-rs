@@ -1388,7 +1388,7 @@ impl RecordStore {
         } else {
             let line = encode(&entry)?;
             if self.charged(&mut turn, entry.pane, line.len() as u64, now_ms, own) {
-                crate::writing::file(|| plain::append(self, &mut turn, &entry, &line, now_ms))?;
+                plain::append(self, &mut turn, &entry, &line, now_ms)?;
             }
         }
         let due = turn
@@ -1736,11 +1736,7 @@ impl RecordStore {
                 Stream::Pane { .. } => match decode(&line.plain) {
                     // Counted against the budget when it came.
                     Stored::Entry(entry) => encode(&entry)
-                        .and_then(|bytes| {
-                            crate::writing::file(|| {
-                                plain::append(self, &mut turn, &entry, &bytes, line.time)
-                            })
-                        })
+                        .and_then(|bytes| plain::append(self, &mut turn, &entry, &bytes, line.time))
                         .map(|_| ()),
                     Stored::Other | Stored::Damaged => Ok(()),
                 },
