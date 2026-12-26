@@ -72,8 +72,22 @@ use crate::hooks::{self, HookEventName};
 use crate::pane_mark::PaneMark;
 
 mod entry;
+pub mod inventory;
+pub mod mark;
+mod standing;
+// Behind a path, so that the text up to the tests of this file stays one
+// piece for the checks that read it (`tests/instance.rs`).
+#[cfg(test)]
+#[path = "remote_hooks/rules_note_tests.rs"]
+mod rules_note_tests;
 
 pub use entry::{CheckParts, SeenChecks, WantedCheck};
+pub use standing::{HostRead, LastSeen, Noticed, OnHost, Wanted};
+
+/// The agent whose hooks this module sets up on a host. Everything here is
+/// its own way until it moves into the adapter of that agent (`docs/SPEC.md`,
+/// "Agenten über Adapter"); what is kept about it carries its id.
+pub const AGENT: mimir_agents::AgentKind = mimir_agents::AgentKind::ClaudeCode;
 
 /// The directory below the home on the host that holds the sockets of this
 /// instance.
@@ -198,7 +212,22 @@ fn plain_program_path(path: &str) -> bool {
 /// [`crate::instance::Instance::hook_word`]): where the socket is in the
 /// directory of another one, that one's own hook reports, and an event does
 /// not arrive twice.
-const HOOK_SCRIPT: &str = r##"cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z "$(printf %s "$m" | tr -d 0123456789abcdef)" ] || exit 0; [ -S "$s" ] || exit 0; case "$s" in */.mimir-rs"${0#mimir-hook}"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) exit 0;; esac; e=$1; n=$2; shift 2; if [ -n "$n" ]; then l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\",\"notification_type\":\"$n\"}}"; else l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\"}}"; fi; printf "%s\n" "$l" | "$@" "$s" >/dev/null 2>&1; exit 0"##;
+///
+/// The name of the instance is taken into a variable before it stands in
+/// the pattern: bash does not match a pattern with a quoted `${0#word}`
+/// that is empty, so under a `/bin/sh` that is bash the script of 23
+/// December 2026 took every socket of the default instance for another
+/// instance's and sent nothing, with exit 0 (finding HT-H1 of the review of
+/// 25 December 2026; `tests/host_commands_arrive.rs` runs every command
+/// under every shell of the machine and waits for the line).
+///
+/// It sends only to a socket that is the login user's own, in a directory
+/// that is (finding L2 of the audit of the hooks on hosts, 25 December
+/// 2026): a socket somebody else put where the environment points gets
+/// nothing. The forms of before are in
+/// `tests/data/host_entry_forms.json`; an entry with one of them is still
+/// Mimir's by its mark ([`mark`]), never "on".
+const HOOK_SCRIPT: &str = r##"cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z "$(printf %s "$m" | tr -d 0123456789abcdef)" ] || exit 0; [ -S "$s" ] || exit 0; [ -O "$s" ] || exit 0; [ -O "${s%/*}" ] || exit 0; i=${0#mimir-hook}; case "$s" in */.mimir-rs"$i"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) exit 0;; esac; e=$1; n=$2; shift 2; if [ -n "$n" ]; then l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\",\"notification_type\":\"$n\"}}"; else l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\"}}"; fi; printf "%s\n" "$l" | "$@" "$s" >/dev/null 2>&1; exit 0"##;
 
 /// [`HOOK_SCRIPT`] until 23 December 2026, before there were instances: it
 /// reports to whichever Mimir the pane is of. An entry with it is still
@@ -216,9 +245,12 @@ pub(crate) const PYTHON_SEND: &str = "import signal, socket, sys; signal.alarm(2
 
 /// What the recording hook on a host runs: `/bin/sh` hands its words to the
 /// reader, unless the pane is of another instance than the entry (as
-/// [`HOOK_SCRIPT`] does: nothing is recorded twice). Recording only
-/// watches; a reader that does not start loses an entry and stops nothing.
-const RECORD_SHELL: &str = r#"case "${MIMIR_HOOK_SOCKET-}" in */.mimir-rs"${0#mimir-record}"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) cat >/dev/null 2>&1; exit 0;; esac; exec "$@""#;
+/// [`HOOK_SCRIPT`] does: nothing is recorded twice), and unless the socket
+/// or its directory is not the login user's own (finding L2 of the audit
+/// of 25 December 2026: what an agent did, and at the level "prompts" what
+/// was said, goes to nobody else's socket). Recording only watches; a
+/// reader that does not start loses an entry and stops nothing.
+const RECORD_SHELL: &str = r#"i=${0#mimir-record}; case "${MIMIR_HOOK_SOCKET-}" in */.mimir-rs"$i"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) cat >/dev/null 2>&1; exit 0;; esac; s=${MIMIR_HOOK_SOCKET-}; if [ -n "$s" ]; then if [ -O "$s" ] && [ -O "${s%/*}" ]; then :; else cat >/dev/null 2>&1; exit 0; fi; fi; exec "$@""#;
 
 /// What the recording hook ran until 23 December 2026, before there were
 /// instances, and the checking hook until 22 December 2026: an entry of
@@ -391,10 +423,14 @@ pub fn check_command(checker: &HookSender, agents: HostAgents, directory: &str) 
 }
 
 /// Whether a handler is Mimir's checking hook on a host, whatever checker
-/// and kind of agents it names, also in its forms before the shell around
-/// it, before its deadline and before its clean environment
+/// and kind of agents it names and whichever build wrote it: by its mark
+/// ([`mark::kind_of`], finding M3 of the audit of 25 December 2026), and as
+/// before by the texts this build knows
 /// ([`crate::guard::former_check_prefixes`]).
 pub fn is_mimirs_check(handler: &Value) -> bool {
+    if mark::is_of(handler, mark::Kind::Check) {
+        return true;
+    }
     let starts: Vec<String> = [check_prefix(), old_check_prefix()]
         .into_iter()
         .chain(crate::guard::former_check_prefixes(&check_name()))
@@ -567,9 +603,11 @@ pub fn record_command(reader: &HookSender, level: RecordLevel) -> Option<String>
 }
 
 /// Whether a handler is this instance's recording hook on a host, whatever
-/// reader and level it names, also in its form of before.
+/// reader and level it names and whichever build wrote it ([`mark`]).
 pub fn is_mimirs_record(handler: &Value) -> bool {
-    begins_with(handler, &record_prefix()) || begins_with(handler, &previous_record_prefix())
+    mark::is_of(handler, mark::Kind::Record)
+        || begins_with(handler, &record_prefix())
+        || begins_with(handler, &previous_record_prefix())
 }
 
 /// The level of Mimir's recording hook in the hooks of a host: the level
@@ -715,10 +753,13 @@ pub fn recommended_entries() -> Vec<(&'static str, Option<&'static str>)> {
     entries
 }
 
-/// Whether a handler is one of this instance's reporting hooks on a host:
-/// a command that starts with [`command_prefix`], or as it did before.
+/// Whether a handler is one of this instance's reporting hooks on a host,
+/// whichever build wrote it: a command with Mimir's mark ([`mark`]), or one
+/// that starts with [`command_prefix`] or as it did before.
 pub fn is_mimirs(handler: &Value) -> bool {
-    begins_with(handler, &command_prefix()) || begins_with(handler, &previous_command_prefix())
+    mark::is_of(handler, mark::Kind::Report)
+        || begins_with(handler, &command_prefix())
+        || begins_with(handler, &previous_command_prefix())
 }
 
 /// Whether a group has exactly this matcher; `None` is a group for
@@ -1008,6 +1049,18 @@ fn member_of(object: Option<&Map<String, Value>>, key: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Whether these bytes are a settings file with a checking entry of
+/// Mimir's: its rules for permissions may be in it then.
+fn checks_already(file: &[u8]) -> bool {
+    match serde_json::from_slice::<Value>(file) {
+        Ok(Value::Object(object)) => {
+            let hooks = hooks_of(Some(&object));
+            remove_checking(&hooks) != hooks
+        }
+        _ => false,
+    }
+}
+
 /// The hooks as JSON to be shown, `None` for none.
 fn shown(hooks: &Value) -> Option<String> {
     (!hooks.is_null()).then(|| serde_json::to_string_pretty(hooks).unwrap_or_default())
@@ -1085,6 +1138,13 @@ pub struct Planned {
     pub plan: HostHooksPlan,
     pub before: Seen,
     pub after: Option<Vec<u8>>,
+    /// What a removal takes away on the host beside the settings file,
+    /// read from the inventory the plan shows ([`inventory::for_removal`]);
+    /// `None` for a setup and where the host was not asked.
+    pub clear: Option<inventory::Clear>,
+    /// What becomes of Mimir's note about the rules once the file is
+    /// written ([`RulesMark`]).
+    pub mark: MarkWrite,
 }
 
 /// Exactly what a setup or a removal of Mimir's hooks writes into the
@@ -1188,6 +1248,62 @@ pub fn plan_recorded(
     checking: Checking<'_>,
     recording: Recording<'_>,
 ) -> Result<Planned, PlanError> {
+    plan_marked(
+        profile,
+        token,
+        change,
+        settings,
+        sender,
+        checking,
+        recording,
+        RulesMark::None,
+    )
+}
+
+/// What Mimir noted beside the settings file of a host when it added its
+/// rules of `permissions.deny`: which of them stood there already
+/// (`settings.json.mimir-rules`, one number, [`crate::guard::rules_listed`];
+/// finding HT-M4 of the review of 25 December 2026). The backup only knows
+/// the file from before the first setup; a rule the user added later, and a
+/// file Mimir made that Claude Code rewrote since, are told by this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RulesMark {
+    /// The host has none: a setup of before, or one that never checked.
+    /// The backup says what it can.
+    None,
+    /// These rules were the user's when Mimir added its own.
+    Listed(u16),
+    /// There is one and it cannot be read, or the host did not say: nobody
+    /// knows whose the rules are, and none is taken.
+    NotKnown,
+}
+
+/// What a plan does with the note of [`RulesMark`] once the file is
+/// written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkWrite {
+    /// Nothing.
+    Leave,
+    /// The plan adds Mimir's rules where they were not: these stood there
+    /// before.
+    Set(u16),
+    /// The plan takes Mimir's rules out: the note has done its work.
+    Remove,
+}
+
+/// [`plan_recorded`] with what Mimir noted on the host about the rules of
+/// `permissions.deny` ([`RulesMark`]).
+#[allow(clippy::too_many_arguments)]
+pub fn plan_marked(
+    profile: &str,
+    token: &str,
+    change: HostHooksChange,
+    settings: &HostSettings,
+    sender: Option<&HookSender>,
+    checking: Checking<'_>,
+    recording: Recording<'_>,
+    mark: RulesMark,
+) -> Result<Planned, PlanError> {
     let judged = judge(&settings.file);
     if let Some(read_only) = judged.read_only {
         return Err(PlanError::ReadOnly(read_only));
@@ -1200,24 +1316,79 @@ pub fn plan_recorded(
     // Whether Mimir's checking entry is there now: only then do its rules
     // for permissions go.
     let checked_before = remove_checking(&before_hooks) != before_hooks;
-    let without_rules = |permissions: &Value| {
-        if checked_before {
-            crate::guard::remove_deny_rules(permissions)
-        } else {
-            permissions.clone()
+    let bytes = settings.file.bytes();
+    // Whose the rules are that equal Mimir's (finding M1 of the audit of
+    // 25 December 2026): the backup is the file from before Mimir, and a
+    // rule that stands in it was the user's. Only a backup nobody else can
+    // have written is believed. Without one, there was no file before only
+    // where the file is still the one Mimir makes for its entries alone.
+    // Mimir's rules come only with its checking entry, so every backup
+    // without one is from before them, also one that has Mimir's reporting
+    // entries (a write over a file Mimir made leaves that file as the
+    // backup). One with a checking entry says nothing of the user's rules.
+    // What Mimir noted when it added the rules goes before all of that
+    // (finding HT-M4 of the review of 25 December 2026): it knows a rule
+    // the user added after the first setup, and a file Mimir made that was
+    // rewritten since. A note that cannot be read knows nothing.
+    let rules_before = match &settings.backup {
+        _ if mark != RulesMark::None => match mark {
+            RulesMark::Listed(bits) => crate::guard::RulesBefore::Listed(bits),
+            _ => crate::guard::RulesBefore::NotKnown,
+        },
+        HostFile::Regular(backup) if !checks_already(backup) => {
+            crate::guard::RulesBefore::File(backup)
+        }
+        HostFile::Regular(_) | HostFile::Missing
+            if bytes.is_some_and(|bytes| {
+                claude_hooks::fresh_with(&before_hooks, &before_permissions).as_deref()
+                    == Some(bytes)
+            }) =>
+        {
+            crate::guard::RulesBefore::NoFile
+        }
+        _ => crate::guard::RulesBefore::NotKnown,
+    };
+    // With a note on the host the rules it does not name are Mimir's
+    // whatever became of the checking entry (finding HT-L7: an agent that
+    // took the entry out left sixteen rules nobody named).
+    let rules_known = checked_before || mark != RulesMark::None;
+    let rules_out = if rules_known {
+        crate::guard::remove_own_deny_rules(&before_permissions, rules_before)
+    } else {
+        crate::guard::RulesWithout {
+            permissions: before_permissions.clone(),
+            kept: Vec::new(),
+            why: None,
         }
     };
-    let bytes = settings.file.bytes();
+    // Whether this plan takes Mimir's rules out: only then does it say
+    // which of them stay.
+    let takes_rules = match (change, checking) {
+        (HostHooksChange::Remove, _) | (HostHooksChange::SetUp, Checking::Off) => rules_known,
+        _ => false,
+    };
+    // The note: set where this plan adds Mimir's rules and none is there
+    // yet (what stands in the file now is the user's), taken away with the
+    // rules. A setup over rules Mimir added before leaves it as it is.
+    let mark_write = match (change, checking) {
+        (HostHooksChange::SetUp, Checking::With(..) | Checking::OnlyBar(..)) => {
+            if mark == RulesMark::None && !checked_before {
+                MarkWrite::Set(crate::guard::rules_listed(&before_permissions))
+            } else {
+                MarkWrite::Leave
+            }
+        }
+        (HostHooksChange::SetUp, Checking::NoChecker) => MarkWrite::Leave,
+        _ if mark != RulesMark::None => MarkWrite::Remove,
+        _ => MarkWrite::Leave,
+    };
     let (after_hooks, after_permissions, after, file_after) = match change {
         HostHooksChange::SetUp => {
             let sender = sender.ok_or(PlanError::NoSender)?;
             let reporting =
                 add_recommended(&before_hooks, sender).map_err(|_| PlanError::NotEditable)?;
             let (new, permissions) = match checking {
-                Checking::Off => (
-                    remove_checking(&reporting),
-                    without_rules(&before_permissions),
-                ),
+                Checking::Off => (remove_checking(&reporting), rules_out.permissions.clone()),
                 Checking::With(checker, agents) | Checking::OnlyBar(checker, agents, _) => (
                     {
                         let bar = match checking {
@@ -1264,7 +1435,7 @@ pub fn plan_recorded(
         }
         HostHooksChange::Remove => {
             let new = remove_recording(&remove_checking(&remove_recommended(&before_hooks)));
-            let permissions = without_rules(&before_permissions);
+            let permissions = rules_out.permissions.clone();
             let changed = new != before_hooks || permissions != before_permissions;
             match (bytes, &judged.object) {
                 (Some(bytes), Some(object)) if changed => {
@@ -1367,12 +1538,33 @@ pub fn plan_recorded(
             },
             recording_impossible: change == HostHooksChange::SetUp
                 && recording == Recording::NoReader,
+            kept_rules: rules_out
+                .why
+                .filter(|_| takes_rules)
+                .map(|why| mimir_proto::KeptRules {
+                    rules: rules_out
+                        .kept
+                        .iter()
+                        .map(|rule| (*rule).to_owned())
+                        .collect(),
+                    why: match why {
+                        crate::guard::RulesKeptWhy::YoursBefore => {
+                            mimir_proto::KeptRulesWhy::YoursBefore
+                        }
+                        crate::guard::RulesKeptWhy::NotKnown => mimir_proto::KeptRulesWhy::NotKnown,
+                    },
+                }),
+            // Filled in by the core for a removal, from the host as it
+            // stands ([`inventory`]).
+            inventory: None,
         },
         before: match bytes {
             Some(bytes) => Seen::bytes_of(bytes.to_vec()),
             None => Seen::missing(),
         },
         after,
+        clear: None,
+        mark: mark_write,
     })
 }
 
@@ -1889,13 +2081,9 @@ mod tests {
         };
         let backup = match (planned.plan.file_after, before.file.bytes()) {
             (HostFileAfter::Unchanged, _) | (_, None) => before.backup.clone(),
-            // As the host is told: the backup from before Mimir stays.
-            (_, Some(old))
-                if claude_hooks::has_entries_of_mimir(old)
-                    && before.backup != HostFile::Missing =>
-            {
-                before.backup.clone()
-            }
+            // As the host is told: the backup from before Mimir stays, and
+            // a file with Mimir's entries never becomes one (HT-M3).
+            (_, Some(old)) if claude_hooks::has_entries_of_mimir(old) => before.backup.clone(),
             (_, Some(old)) => HostFile::Regular(old.to_vec()),
         };
         settings(file, backup)
@@ -2704,20 +2892,55 @@ mod tests {
         let middle = carried(&at, &set_up);
         let removal = plan("p", "t", HostHooksChange::Remove, &middle, None).unwrap();
         assert_eq!(carried(&middle, &removal).file, at.file);
-        // A setup that stops checking takes the checking hook and the rules
-        // out, and keeps reporting.
+        // A setup that stops checking takes the checking hook and Mimir's
+        // rules out, keeps reporting, and leaves the rule the user had
+        // before Mimir: the backup beside the file, as the host keeps it,
+        // says which that is.
+        //
+        // Changed on 25 December 2026 (finding M1 of the audit of the hooks
+        // on hosts): this test built a host without the backup and held
+        // that `permissions` is gone afterwards, the user's own rule with
+        // it. With `rules_out.permissions` replaced by
+        // `guard::remove_deny_rules(&before_permissions)` in
+        // `plan_recorded` it fails again.
         let checking = checked_plan(HostHooksChange::SetUp, &at);
-        let checked = settings(
-            HostFile::Regular(checking.after.unwrap()),
-            HostFile::Missing,
-        );
+        let checked = carried(&at, &checking);
+        assert_eq!(checked.backup, at.file);
         let off = plan("p", "t", HostHooksChange::SetUp, &checked, Some(&perl())).unwrap();
         let written: Value = serde_json::from_slice(off.after.as_deref().unwrap()).unwrap();
         assert!(!is_checking_on(&written["hooks"], None));
         assert!(entries(&written["hooks"], Some(&perl()))
             .iter()
             .all(|entry| entry.on));
-        assert!(written.get("permissions").is_none(), "{written}");
+        assert_eq!(
+            written["permissions"],
+            json!({"deny": ["Read(~/.ssh/**)"]}),
+            "{written}"
+        );
+        assert_eq!(
+            off.plan.kept_rules,
+            Some(mimir_proto::KeptRules {
+                rules: vec!["Read(~/.ssh/**)".to_owned()],
+                why: mimir_proto::KeptRulesWhy::YoursBefore,
+            })
+        );
+        // A removal gives the file back byte for byte, the user's rule in
+        // it: Mimir was the only writer since.
+        let removal = plan("p", "t", HostHooksChange::Remove, &checked, None).unwrap();
+        assert_eq!(removal.plan.file_after, HostFileAfter::Restored);
+        assert_eq!(carried(&checked, &removal).file, at.file);
+        // Without the file from before Mimir nobody can say whose the rules
+        // are: none is taken, and the plan says so.
+        let unknown = settings(checked.file.clone(), HostFile::Missing);
+        let removal = plan("p", "t", HostHooksChange::Remove, &unknown, None).unwrap();
+        let written: Value = serde_json::from_slice(removal.after.as_deref().unwrap()).unwrap();
+        assert!(written.get("hooks").is_none(), "{written}");
+        assert!(crate::guard::has_deny_rules(&written["permissions"]));
+        let kept = removal.plan.kept_rules.expect("the rules that stay");
+        assert_eq!(kept.rules.len(), crate::guard::DENY_RULES.len());
+        assert_eq!(kept.why, mimir_proto::KeptRulesWhy::NotKnown);
+        // A setup that checks takes no rule out and names none.
+        assert_eq!(checking.plan.kept_rules, None);
         // Checking without a checker: no plan.
         assert_eq!(
             plan_checked(

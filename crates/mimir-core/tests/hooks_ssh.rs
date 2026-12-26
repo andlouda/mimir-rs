@@ -775,10 +775,11 @@ async fn the_setup_shows_then_writes_and_the_removal_gives_the_file_back_byte_fo
         "hooks_host_recommended_off".to_owned(),
         Some(profile.id.clone()),
     );
-    assert_eq!(
-        words,
-        [on.clone(), off.clone(), on.clone(), off.clone(), on, off]
-    );
+    // What a removal clears away beside the file (the backup that is the file
+    // again, a `~/.claude` that held nothing else) has an entry of its own.
+    let cleared = ("hooks_host_cleared".to_owned(), Some(profile.id.clone()));
+    let round = [on, off, cleared];
+    assert_eq!(words, [&round[..], &round[..], &round[..]].concat());
     timeout(PATIENCE, setup.core.stop()).await.expect("stops");
 }
 
@@ -1621,16 +1622,40 @@ async fn the_setup_with_checking_and_its_removal_give_every_file_back_byte_for_b
         let plan = setup.plan(&profile, HostHooksChange::Remove).await;
         assert_eq!(setup.apply(&plan).await, Response::Done);
         assert_eq!(std::fs::read(&file).ok(), start, "not given back as it was");
-        // And without the backup: only the members change, and back.
-        if let Some(bytes) = &start {
+        // And without the backup: only the members change, and back, for the
+        // note beside the file says which rules were the user's (finding
+        // HT-M4). Without the note as well nobody can say it any more: then
+        // none of the rules that equal Mimir's is taken (finding M1 of the
+        // audit of the hooks on hosts, 25 December 2026).
+        let note = claude.join("settings.json.mimir-rules");
+        for noted in [true, false] {
+            let Some(bytes) = &start else {
+                continue;
+            };
+            std::fs::write(&file, bytes).unwrap();
+            let _ = std::fs::remove_file(&backup);
             let plan = setup.plan(&profile, HostHooksChange::SetUp).await;
             assert_eq!(setup.apply(&plan).await, Response::Done);
             std::fs::remove_file(&backup).unwrap();
+            if !noted {
+                std::fs::remove_file(&note).unwrap();
+            }
             let plan = setup.plan(&profile, HostHooksChange::Remove).await;
+            let why = plan.kept_rules.as_ref().map(|kept| kept.why);
             assert_eq!(setup.apply(&plan).await, Response::Done);
             let left: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-            let before: Value = serde_json::from_slice(bytes).unwrap();
-            assert_eq!(left, before);
+            let mut expected: Value = serde_json::from_slice(bytes).unwrap();
+            if noted {
+                assert_eq!(why, None);
+            } else {
+                assert_eq!(why, Some(mimir_proto::KeptRulesWhy::NotKnown));
+                let deny = expected["permissions"]["deny"].as_array_mut().unwrap();
+                for rule in mimir_core::guard::DENY_RULES {
+                    deny.push(Value::from(rule));
+                }
+            }
+            assert_eq!(left, expected, "noted: {noted}");
+            assert!(!note.exists(), "the note goes with the rules");
         }
     }
     // A setup with the switch off takes the checking part out again and

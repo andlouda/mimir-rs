@@ -88,6 +88,7 @@ mod bars;
 pub mod check_entry;
 mod host;
 mod record;
+pub mod standing;
 
 pub use bars::{bar_rule_text, BarChange, BarsView};
 pub use host::{
@@ -2097,7 +2098,14 @@ impl HooksPage {
                 .flex_col()
                 .gap(m(PAD_SMALL))
                 .child(page::note_title(t!(title).into_owned()))
-                .child(page::note(t!(text).into_owned()));
+                // The note about checking is built from the hosts shown:
+                // what it says depends on their modes (finding T5 of the
+                // audit of 25 December 2026).
+                .child(page::note(if text == "hooks.note_check" {
+                    standing::check_note(&self.hosts)
+                } else {
+                    t!(text).into_owned()
+                }));
             if !links.is_empty() {
                 let mut row = div().flex().flex_wrap().gap(m(PAD_SMALL));
                 for slug in links {

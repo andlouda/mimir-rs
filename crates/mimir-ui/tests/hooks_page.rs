@@ -932,6 +932,8 @@ fn vm_plan(change: HostHooksChange) -> HostHooksPlan {
         permissions_after: None,
         recording: None,
         recording_impossible: false,
+        kept_rules: None,
+        inventory: None,
     }
 }
 
@@ -1285,8 +1287,9 @@ fn a_host_without_perl_or_python3_says_mimir_installs_nothing_and_reads_the_sess
 }
 
 /// A removal takes the directory of the socket off the host only if
-/// nothing else is in it: another device's socket keeps it, and the plan
-/// says so before anything is written.
+/// nothing else is in it: a socket somebody listens on keeps it (another
+/// device's), and the plan says so before anything is written. Sockets
+/// nobody listens on go with it since the plan lists them one by one.
 #[gpui::test]
 fn a_removal_plan_says_the_directory_goes_only_if_nothing_else_is_in_it(cx: &mut TestAppContext) {
     let home = Home::new();
@@ -1298,8 +1301,9 @@ fn a_removal_plan_says_the_directory_goes_only_if_nothing_else_is_in_it(cx: &mut
     assert!(removal.starts_with("/home/dev/.mimir-rs"), "{removal}");
     for words in [
         "this device",
-        "only if nothing else is in it",
-        "another device",
+        "that nobody listens on any more",
+        "goes if nothing is left in it",
+        "what stays",
     ] {
         assert!(removal.contains(words), "{words:?} in {removal}");
     }
@@ -1981,6 +1985,15 @@ fn a_timeout_without_its_kill_option_on_the_host_is_named_on_the_page() {
         agents: mimir_proto::ssh::HostAgents::Autonomous,
         mode: Default::default(),
         entry: Default::default(),
+        // The core read the host, and the entry stands there as the profile
+        // says: only then does the row speak of the way to Mimir (finding
+        // HT-M1 of the review of 25 December 2026; with nothing read the
+        // row says "not known").
+        standing: mimir_proto::HostStanding {
+            read: mimir_proto::HostFileRead::Read,
+            checking: mimir_proto::PartStanding::AsWanted,
+            ..Default::default()
+        },
     };
     let (mark, said) = hooks_page::host_checking_text(&checking);
     assert_ne!(mark, ON_MARK);

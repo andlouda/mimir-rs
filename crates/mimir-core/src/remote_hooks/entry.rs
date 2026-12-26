@@ -165,6 +165,22 @@ impl SeenChecks {
         })
     }
 
+    /// What the checking entry of today's form on the host says itself:
+    /// the kind of agents it is for, and whether it carries a bar list
+    /// ("only bar"). `None` where no such entry stands there. This is the
+    /// host's word, whatever the profile says.
+    pub fn says(&self) -> Option<(HostAgents, bool)> {
+        self.sound
+            .first()
+            .map(|parts| (parts.agents, parts.bar.is_some()))
+    }
+
+    /// Whether a checking handler of Mimir's, of whatever form, stands in
+    /// the file.
+    pub fn any(&self) -> bool {
+        self.any
+    }
+
     /// How what was read stands against what the profile says now: `wanted`
     /// is what a setup would write, `None` where the profile does not check
     /// (or does not report at all).

@@ -4,7 +4,8 @@
 
 use mimir_proto::ssh::{HookMode, HostAgents};
 use mimir_proto::{
-    CheckState, HostCheckEntry, HostChecking, HostFileAfter, HostHooksChange, HostHooksPlan,
+    CheckState, HostCheckEntry, HostChecking, HostFileAfter, HostFileRead, HostHooksChange,
+    HostHooksPlan, HostStanding, PartStanding,
 };
 use mimir_ui::hooks_page::check_entry::{as_wish, entry_text, overview_state, plan_mode_text};
 use mimir_ui::hooks_page::{self, mode_text, ON_MARK};
@@ -19,6 +20,26 @@ fn checking(state: CheckState, entry: HostCheckEntry) -> HostChecking {
         agents: HostAgents::Autonomous,
         mode: HookMode::OnlyBar,
         entry,
+        // What the core read on the host, of which `entry` is one part:
+        // the page takes its words about the host from this and from
+        // nothing else (finding HT-M1 of the review of 25 December 2026;
+        // until then this helper left it "not read", and the row said "on"
+        // from the switch).
+        standing: match (state, entry) {
+            (_, HostCheckEntry::Unknown) => HostStanding::default(),
+            (CheckState::Off, _) | (_, HostCheckEntry::AsProfile) => read(PartStanding::AsWanted),
+            (_, HostCheckEntry::Missing) => read(PartStanding::WantedNotOnHost),
+            (_, HostCheckEntry::Other) => read(PartStanding::Other),
+        },
+    }
+}
+
+/// A host whose file the core read, with its checking part standing so.
+fn read(checking: PartStanding) -> HostStanding {
+    HostStanding {
+        read: HostFileRead::Read,
+        checking,
+        ..HostStanding::default()
     }
 }
 
@@ -39,6 +60,8 @@ fn plan(mode: Option<HookMode>, bar_rules: Option<u32>) -> HostHooksPlan {
         permissions_after: None,
         recording: None,
         recording_impossible: false,
+        kept_rules: None,
+        inventory: None,
     }
 }
 
@@ -170,11 +193,14 @@ fn both_languages_say_that_the_host_has_the_old_entry_and_what_to_do() {
             );
         }
     }
-    for key in ["hooks.entry_other", "overview.host_hooks_old_entry"] {
-        assert!(mimir_ui::text(key, "en").contains("set up again"), "{key}");
-        assert!(
-            mimir_ui::text(key, "de").contains("neu einrichten"),
-            "{key}"
-        );
+    // What to do about it: on the page "Hooks" itself, and from the overview
+    // the way there. An entry can differ by standing where the profile wants
+    // none, and then setting up again is the wrong advice.
+    for (key, english, german) in [
+        ("hooks.entry_other", "set up again", "neu einrichten"),
+        ("overview.host_hooks_old_entry", "see Hooks", "siehe Hooks"),
+    ] {
+        assert!(mimir_ui::text(key, "en").contains(english), "{key}");
+        assert!(mimir_ui::text(key, "de").contains(german), "{key}");
     }
 }

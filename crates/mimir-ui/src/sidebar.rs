@@ -3995,6 +3995,7 @@ pub fn host_hooks_text_in(tag: crate::hooks_page::HooksTag, short: bool, locale:
     let key = match (tag, short) {
         (HooksTag::On, _) => "hooks.host_tag_on",
         (HooksTag::Off, _) => "hooks.host_tag_off",
+        (HooksTag::NotKnown, _) => "hooks.host_tag_not_known",
         (HooksTag::OnWithoutEvents, false) => "hooks.host_tag_no_events",
         (HooksTag::OnWithoutEvents, true) => "sidebar.hooks_short_no_events",
     };

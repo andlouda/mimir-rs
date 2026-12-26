@@ -433,11 +433,18 @@ fn the_rules_for_permissions_go_in_and_out_and_leave_the_rest() {
     assert_eq!(guard::remove_deny_rules(&added), own);
     // Twice is once.
     assert_eq!(guard::add_deny_rules(&added).unwrap(), added);
-    // A rule the user wrote that Mimir also writes is not doubled, and goes
-    // only with Mimir's removal (it cannot be told apart).
+    // A rule the user wrote that Mimir also writes is not doubled. Whose it
+    // is says the file from before Mimir, and with it the rule stays where
+    // Mimir's go (changed on 25 December 2026, finding M1 of the audit of
+    // the hooks on hosts: the comment here said "it cannot be told apart",
+    // and a removal took the user's rule with Mimir's).
     let shared = json!({"deny": ["Read(~/.ssh/**)"]});
     let added = guard::add_deny_rules(&shared).unwrap();
     assert_eq!(added["deny"].as_array().unwrap().len(), DENY_RULES.len());
+    let before = serde_json::to_vec(&json!({"permissions": shared})).unwrap();
+    let without = guard::remove_own_deny_rules(&added, guard::RulesBefore::File(&before));
+    assert_eq!(without.permissions, shared);
+    assert_eq!(without.why, Some(guard::RulesKeptWhy::YoursBefore));
     // Permissions of a shape Mimir does not write are not touched.
     assert!(guard::add_deny_rules(&json!({"deny": "Read(x)"})).is_err());
     assert!(guard::add_deny_rules(&json!(["x"])).is_err());
