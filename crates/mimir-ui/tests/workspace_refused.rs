@@ -177,7 +177,9 @@ fn a_lift_the_gate_refuses_leaves_the_pane_isolated_and_saved_so(cx: &mut TestAp
     assert_eq!(layout_of(&mut setup).isolated, ["pane-1"]);
     assert_eq!(let_go(&events), 0);
     let notice = notice_of(&mut setup).expect("the user is told");
-    assert!(notice.contains('1'), "{notice}");
+    // (Not the older line that its shell keeps its history.)
+    let said = mimir_ui::text("notice.lift_void", "en").replace("%{pane}", "1");
+    assert_eq!(notice, said);
 
     // Confirmed once more: an answer to the first yes decides nothing.
     setup.cx.dispatch_action(ToggleIsolation);
