@@ -101,7 +101,7 @@ async fn a_key_the_pane_did_not_take_answers_nothing() {
     assert!(waits_for_the_permission(agent.as_ref()), "{agent:?}");
 
     // It begins, and takes the key: the question is answered.
-    let (program, _output) = Pty::spawn(
+    let (program, _output) = crate::pty::Pty::spawn(
         crate::pty::PtyCommand::new("/bin/cat"),
         PtySize {
             columns: 80,
