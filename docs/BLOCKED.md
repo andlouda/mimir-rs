@@ -4277,6 +4277,8 @@ Beide Zweige kamen zusammen auf `main`; was der Bau zeigte und wo eine Erwartung
 - **Gedreht, `hooks.rs`, `another_session_replaces_everything_…` und `the_count_is_the_larger_…`:** Eine andere Sitzung mitten im Zug ersetzt den Zustand nur noch, wenn derselbe Prozess sie meldet (Befund A2). Der Test sagt jetzt beide Fälle.
 - **Gedreht, `agent.rs`, `a_round_reads_little_…`:** Der gemerkte Stand zählt jetzt, wie viele Runden die Datei gleich blieb (`quiet`).
 - **Prüfstand geändert, `core.rs`:** Der langsame Host der Tests antwortet, sobald er nicht mehr langsam ist, statt nach einer Stunde. Höchstens zwei Fragen laufen je Host zugleich, und eine hängende macht ihren Platz erst nach 30 Sekunden frei: So ist es gewollt, und der Test fragte schneller.
+- **Gedreht, `hooks_ssh.rs`, beide Tests über den Zustand eines Panes auf einem Host:** Ein `Stop` ohne Kennungen beendet keine offene Frage mehr (Befund AS2-1). Der Test antwortet jetzt wie der Nutzer mit Enter im Pane, und erst danach geht es weiter.
+- **Eine fertige Frage an einen Host belegt keinen Platz mehr:** Eine Runde fragte sonst nicht neu und nahm die ältere Antwort.
 - **Entscheidung 21:** Der Zustand eines Agenten arbeitet auf neutralen Ereignissen, der Adapter übersetzt (SPEC, "Agenten über Adapter", "Heutiger Stand").
 
 ## Prüfung von `f2123bf6`: M1 bis M4 (26. Dezember 2026, gebaut)
