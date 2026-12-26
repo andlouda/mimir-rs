@@ -115,11 +115,13 @@ async fn a_key_the_pane_did_not_take_answers_nothing() {
     }
     let in_time = async {
         while waits_for_the_permission(listed(&core, pane).await.as_ref()) {
+            // Whoever types on after a refusal is held out until they pause
+            // (`input_latch::QUIET`).
+            tokio::time::sleep(crate::input_latch::QUIET + Duration::from_millis(100)).await;
             let _ = core.request(enter()).await;
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), in_time)
+    tokio::time::timeout(Duration::from_secs(60), in_time)
         .await
         .expect("the key the pane took ends the wait");
 }

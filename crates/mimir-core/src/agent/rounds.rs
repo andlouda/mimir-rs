@@ -117,7 +117,10 @@ pub(crate) async fn asked(hosts: Vec<OnHost>, patience: Duration, turns: &Turns)
         unanswered.extend(panes.iter().map(|one| one.pane));
         let under_way = turns.asking.entry(key).or_default();
         // As many questions as one host gets are under way already.
-        if under_way.len() >= QUESTIONS_PER_HOST {
+        // One that is over takes no place: its answer is older than the one
+        // this round could have.
+        let running = under_way.iter().filter(|one| !one.task.is_finished());
+        if running.count() >= QUESTIONS_PER_HOST {
             continue;
         }
         let about: Vec<PaneId> = panes.iter().map(|one| one.pane).collect();
