@@ -84,6 +84,7 @@ use crate::store::{Store, StoreError};
 use crate::vault_seen::VaultSeen;
 
 mod known;
+pub(crate) mod limits;
 mod taken_over;
 
 pub use known::KNOWN_KIND;
@@ -1166,6 +1167,8 @@ struct Inner {
     /// ([`Seals::noted`]). In memory only: after a restart each entry waits
     /// for a yes of its own.
     at_set_up: Mutex<Vec<known::Known>>,
+    /// What the user restricted, as the vault keeps it.
+    limits: limits::Held,
 }
 
 /// The rights entries that wait for the user's confirmation without a vault
@@ -1276,6 +1279,7 @@ impl HeldCopy for Inner {
     /// a call of the vault.
     fn end(&self) {
         *lock(&self.cache) = None;
+        self.limits.stale();
     }
 }
 
@@ -1300,6 +1304,7 @@ impl Seals {
     /// not taken for "no vault" here either.
     pub fn with_seen(vault: Arc<dyn SealVault>, seen: VaultSeen) -> Self {
         let inner = Arc::new(Inner {
+            limits: limits::Held::new(vault.clone()),
             vault,
             cache: Mutex::new(None),
             turn: Mutex::new(()),
@@ -1337,6 +1342,12 @@ impl Seals {
             Reading::Held(held) if held.run.is_none() => SealState::NoVault,
             Reading::Held(_) => SealState::AfterVault,
             Reading::Withheld(state) => state,
+            // What the user restricted was kept and does not read: said the
+            // same way, and made anew the same way ([`Seals::start_anew`]).
+            // No right is given until then.
+            Reading::Open(_) if self.limits() == limits::InForce::Unreadable => {
+                SealState::Unreadable
+            }
             Reading::Open(_) => SealState::Open {
                 rollback_checked: self
                     .inner
@@ -1423,7 +1434,9 @@ impl Seals {
         let Some(inner) = self.inner.as_ref() else {
             return false;
         };
-        inner.vault.is_open() && matches!(read_kept(inner.vault.as_ref()), Kept::Unreadable)
+        inner.vault.is_open()
+            && (matches!(read_kept(inner.vault.as_ref()), Kept::Unreadable)
+                || Self::limits_unreadable(inner))
     }
 
     /// Makes the key and the index of the seals anew while they do not read
@@ -1460,10 +1473,27 @@ impl Seals {
     /// them. `false`, and nothing written, without a vault, while it is not
     /// open, or while the seals read; `false` as well if the vault did not
     /// take a write.
+    ///
+    /// What the user restricted is kept beside the seals, in its register
+    /// (`limits`). Where that does not read it is written anew after them, from
+    /// what the seals keep of it and what this run read last. Where the seals
+    /// read, only that is done.
     pub fn start_anew(&self) -> bool {
         let Some(inner) = self.inner.as_ref() else {
             return false;
         };
+        if !inner.vault.is_open() {
+            return false;
+        }
+        if matches!(read_kept(inner.vault.as_ref()), Kept::Unreadable) {
+            // The mark of the register goes with the index: asked before.
+            let lost = inner.limits_do_not_read();
+            return self.start_index_anew(inner) && (!lost || self.limits_anew(inner));
+        }
+        self.limits() == limits::InForce::Unreadable && self.limits_anew(inner)
+    }
+
+    fn start_index_anew(&self, inner: &Inner) -> bool {
         let _turn = lock(&inner.turn);
         if !inner.vault.is_open() || !matches!(read_kept(inner.vault.as_ref()), Kept::Unreadable) {
             return false;
@@ -1690,6 +1720,7 @@ impl Seals {
     pub fn vault_ended(&self) {
         if let Some(inner) = self.inner.as_ref() {
             inner.end();
+            inner.limits.ended();
             inner.seen.ended();
             lock(&inner.pending).clear();
         }

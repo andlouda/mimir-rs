@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use mimir_core::limits::register::{Kept, NotKept, Register, BARS_NAME, LIMITS_NAME};
+use mimir_core::limits::register::{Kept, NotKept, Register, Word, BARS_NAME, LIMITS_NAME};
 use mimir_core::limits::{
     bar, bar_name, hook, level, sets, Give, Hook, Limits, Place, Refused, Shown, Take, MAX_SESSIONS,
 };
@@ -48,7 +48,7 @@ fn made() -> (Arc<MemorySeals>, Register) {
     let place = MemorySeals::open();
     let register = Register::new(place.clone());
     assert_eq!(register.read(false), Kept::Never);
-    register.make(&Limits::default()).expect("made");
+    register.make(&Limits::default(), false).expect("made");
     (place, register)
 }
 
@@ -114,7 +114,7 @@ fn every_word_reads_back_after_a_restart_as_the_model_says_it() {
             }
             Word::Give(give) => {
                 model.give(give).unwrap();
-                assert_eq!(register.give(give), Ok(()), "{give:?}");
+                assert_eq!(register.give(give, register.moment()), Ok(()), "{give:?}");
             }
         }
         assert_eq!(after_a_restart(&place), model);
@@ -127,16 +127,22 @@ fn every_word_reads_back_after_a_restart_as_the_model_says_it() {
 fn a_register_made_after_a_loss_stays_one() {
     let place = MemorySeals::open();
     let register = Register::new(place.clone());
-    register.make(&Limits::after_a_loss()).unwrap();
+    register.make(&Limits::after_a_loss(), false).unwrap();
     assert_eq!(after_a_restart(&place), Limits::after_a_loss());
     // It is made once: a second state never goes over the first.
-    assert_eq!(register.make(&Limits::default()), Err(NotKept::Vault));
+    assert_eq!(
+        register.make(&Limits::default(), false),
+        Err(NotKept::Vault)
+    );
     assert_eq!(after_a_restart(&place), Limits::after_a_loss());
 
     // Nor over its bar lists, which are written before it is known.
     register.take(&barred("mine", "make-all")).unwrap();
     let kept = place.get_raw(BARS_NAME);
-    assert_eq!(register.make(&Limits::default()), Err(NotKept::Vault));
+    assert_eq!(
+        register.make(&Limits::default(), false),
+        Err(NotKept::Vault)
+    );
     assert_eq!(place.get_raw(BARS_NAME), kept);
 }
 
@@ -155,11 +161,14 @@ fn making_the_register_never_drops_a_rule_that_is_there() {
         state
     };
     let first = Register::new(place.clone());
-    assert_eq!(first.make(&state("mine", "make-all")), Err(NotKept::Vault));
+    assert_eq!(
+        first.make(&state("mine", "make-all"), false),
+        Err(NotKept::Vault)
+    );
     place.set_refuse_writes(false);
     let mut second = state("mine", "reboot-all");
     second.take(&barred("other", "one-more")).unwrap();
-    Register::new(place.clone()).make(&second).unwrap();
+    Register::new(place.clone()).make(&second, false).unwrap();
 
     let kept = after_a_restart(&place);
     let kept = Some(&kept);
@@ -180,11 +189,11 @@ fn making_the_register_never_drops_a_rule_that_is_there() {
         }
         many
     };
-    let _ = Register::new(place.clone()).make(&many(0));
+    let _ = Register::new(place.clone()).make(&many(0), false);
     place.set_refuse_writes(false);
     let there = place.get_raw(BARS_NAME);
     assert_eq!(
-        Register::new(place.clone()).make(&many(100)),
+        Register::new(place.clone()).make(&many(100), false),
         Err(NotKept::Refused(Refused::NoRoom))
     );
     assert_eq!(place.get_raw(BARS_NAME), there);
@@ -225,7 +234,10 @@ fn a_register_taken_away_or_put_back_reads_as_the_strictest() {
         is_the_strictest(&register.read(false));
         is_the_strictest(&Register::new(place.clone()).read(false));
         assert_eq!(register.take(&take), Err(NotKept::Vault));
-        assert_eq!(register.make(&Limits::default()), Err(NotKept::Vault));
+        assert_eq!(
+            register.make(&Limits::default(), false),
+            Err(NotKept::Vault)
+        );
         assert_eq!(place.get_raw(name), None, "nothing is made anew over it");
     }
 }
@@ -260,7 +272,10 @@ fn a_second_window_with_an_old_copy_drops_nothing() {
     place.after_put(LIMITS_NAME, move || {
         late.take(&Take::AllSetsOff(at("s"))).unwrap();
     });
-    one.give(&Give::Level(at("t"), Level::Run)).unwrap();
+    // The first window looks again before the user clicks there.
+    let _ = one.read(true);
+    one.give(&Give::Level(at("t"), Level::Run), one.moment())
+        .unwrap();
 
     let kept = after_a_restart(&place);
     let kept = Some(&kept);
@@ -274,6 +289,116 @@ fn a_second_window_with_an_old_copy_drops_nothing() {
     );
     // The first sees the later word as well.
     assert_eq!(one.read(true).limits().as_ref(), kept);
+}
+
+/// Finding M1 of the review of 26 December 2026: the user says yes in one
+/// window, the yes waits, and they say no in another one. The later no stands,
+/// whichever of the two reaches the vault first, for every kind of word that
+/// lifts; and once the window has seen it, a new yes lifts.
+///
+/// Fails if `Register::change` does not ask for the moment of the click, or
+/// `see` does not count what another window restricted.
+#[test]
+fn an_older_yes_lifts_nothing_another_window_restricted_since() {
+    let set_off = Take::SetOff(shown("s"), "a".to_owned());
+    let set_on = Give::SetOn(shown("s"), "a".to_owned());
+    let less = Give::Unbar {
+        list: "mine".to_owned(),
+        rules: rules(&["make-all"]),
+    };
+    let words = [
+        (
+            Take::AtMost(shown("s"), Level::Read),
+            Give::Level(at("s"), Level::Run),
+        ),
+        (set_off, set_on),
+        (Take::HookAsks, Give::HookOnlyBar(None)),
+        (barred("mine", "make-all"), less),
+    ];
+    for (no, yes) in words {
+        let (place, one) = made();
+        let two = Register::new(place.clone());
+        // Something to take away in each case.
+        one.give(&Give::HookOnlyBar(None), one.moment()).unwrap();
+        let _ = two.read(true);
+        let clicked = two.moment();
+        one.take(&no).unwrap();
+        let kept = after_a_restart(&place);
+        assert_eq!(two.give(&yes, clicked), Err(NotKept::Overtaken), "{yes:?}");
+        assert_eq!(after_a_restart(&place), kept, "{yes:?}");
+        // Also once this window has read it: the click was before that.
+        let _ = two.read(true);
+        assert_eq!(two.give(&yes, clicked), Err(NotKept::Overtaken), "{yes:?}");
+        assert_eq!(after_a_restart(&place), kept, "{yes:?}");
+        // The same yes, said over what the window shows now.
+        two.give(&yes, two.moment()).unwrap();
+        assert_ne!(after_a_restart(&place), kept, "{yes:?}");
+    }
+}
+
+/// What does not restrict anything does not stand in the way of a yes that
+/// waits: a yes of another window, a word said twice, a pane that goes (a
+/// client can do that). Fails if every write counts as a "no".
+#[test]
+fn only_what_restricts_overtakes_a_yes() {
+    let (place, one) = made();
+    let two = Register::new(place.clone());
+    one.take(&Take::AtMost(shown("s"), Level::Read)).unwrap();
+    one.give(&Give::SetOn(shown("s"), "c".to_owned()), one.moment())
+        .unwrap();
+    let _ = two.read(true);
+    let clicked = two.moment();
+    one.take(&Take::AtMost(shown("s"), Level::Read)).unwrap();
+    one.take(&Take::LetGo(at("s"))).unwrap();
+    one.give(&Give::Level(at("t"), Level::Write), one.moment())
+        .unwrap();
+    two.give(&Give::Level(at("s"), Level::Run), clicked)
+        .unwrap();
+}
+
+/// Several words are one write, and one of them that is refused leaves the
+/// others in force. Fails if a refused word ends the rest of its batch.
+#[test]
+fn words_said_together_are_one_write_and_each_stands_for_itself() {
+    let (place, register) = made();
+    let unmade = Shown {
+        made: None,
+        ..shown("t")
+    };
+    let writes = place.writes();
+    let said = register.say(
+        &[
+            Word::Give(Give::SetOn(unmade, "a".to_owned())),
+            Word::Take(Take::AtMost(shown("s"), Level::Read)),
+            Word::Take(Take::AllSetsOff(at("s"))),
+        ],
+        register.moment(),
+    );
+    assert_eq!(said, Err(NotKept::Refused(Refused::NotMadeYet)));
+    assert_eq!(place.writes(), writes + 1);
+    let kept = after_a_restart(&place);
+    assert_eq!(level(Some(&kept), &[], &shown("s")), Level::Read);
+    assert!(sets(Some(&kept), &[], &shown("s")).is_empty());
+}
+
+/// Finding L3 of that review: a register that is known to have been made is
+/// not made anew over its loss, in no format of the vault; and bar lists that
+/// were put back are not taken for those that are there.
+#[test]
+fn a_lost_register_is_not_made_anew_by_make() {
+    let (place, register) = made();
+    place.set_rollback_checked(false);
+    register.take(&barred("mine", "make-all")).unwrap();
+    place.take_away(LIMITS_NAME);
+    place.take_away(BARS_NAME);
+    let next = Register::new(place.clone());
+    assert_eq!(next.make(&Limits::default(), true), Err(NotKept::Vault));
+    is_the_strictest(&next.read(true));
+    // The user says so: it is made from what is known.
+    let mut known = Limits::default();
+    known.take(&Take::AtMost(shown("s"), Level::Read)).unwrap();
+    assert!(next.make_anew(&known));
+    assert_eq!(after_a_restart(&place), known);
 }
 
 /// Nothing changes, in the vault and in what is read, where a word cannot be
@@ -304,7 +429,7 @@ fn a_refused_write_changes_nothing() {
         ..shown("s")
     };
     assert_eq!(
-        register.give(&Give::SetOn(unmade, "a".to_owned())),
+        register.give(&Give::SetOn(unmade, "a".to_owned()), register.moment()),
         Err(NotKept::Refused(Refused::NotMadeYet))
     );
     unchanged(&place);
@@ -356,14 +481,17 @@ fn half_a_register_is_none_and_is_made_whole() {
 
     let gone = place.clone();
     place.after_put(BARS_NAME, move || gone.set_refuse_writes(true));
-    assert_eq!(register.make(&Limits::default()), Err(NotKept::Vault));
+    assert_eq!(
+        register.make(&Limits::default(), false),
+        Err(NotKept::Vault)
+    );
     assert_eq!(place.writes(), 1);
     is_the_strictest(&Register::new(place.clone()).read(false));
 
     place.set_refuse_writes(false);
     let mut wanted = Limits::default();
     wanted.take(&barred("mine", "make-all")).unwrap();
-    Register::new(place.clone()).make(&wanted).unwrap();
+    Register::new(place.clone()).make(&wanted, false).unwrap();
     assert_eq!(after_a_restart(&place), wanted);
 }
 
@@ -374,11 +502,12 @@ fn half_a_register_is_none_and_is_made_whole() {
 fn anything_else_under_the_two_names_does_not_read() {
     let session = json!({"session": "s", "highest": 1});
     let limits = |change: &dyn Fn(&mut Value)| {
-        let mut value = json!({"v": 1, "revision": 9, "rebuilt": false, "sessions": [session]});
+        let mut value =
+            json!({"v": 1, "revision": 9, "takes": 4, "rebuilt": false, "sessions": [session]});
         change(&mut value);
         value
     };
-    let bars = json!({"v": 1, "revision": 9, "lists": [
+    let bars = json!({"v": 1, "revision": 9, "takes": 4, "lists": [
         {"id": "mine", "name": "Mine", "rules": [["dd"]]}
     ]});
     let (place, _) = made();

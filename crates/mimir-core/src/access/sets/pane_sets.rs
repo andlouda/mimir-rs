@@ -1,5 +1,7 @@
 //! The sets of a pane, as they are kept and ended.
 
+use super::super::at_click::Seen;
+use super::super::limits::narrow_sets;
 use super::*;
 
 impl Gate {
@@ -37,9 +39,10 @@ impl Gate {
             )
         };
         let reading = self.seals().reading();
-        if matches!(reading, Reading::Withheld(_)) {
+        if matches!(reading, Reading::Withheld(_)) || self.limits_unreadable() {
             return BTreeMap::new();
         }
+        let kept = self.kept_register();
         let choices = store.as_ref().map(|store| Choices::read(store, &reading));
         let panes: BTreeSet<u64> = own
             .keys()
@@ -63,9 +66,16 @@ impl Gate {
                 (Some(choices), Some(place)) => choices.of(place, sessions.get(&pane)),
                 _ => Choice::None,
             };
+            // The user's word for the session bounds both.
+            let bounded = |mut on: BTreeSet<String>| {
+                if let (Some(kept), Some(place)) = (&kept, places.get(&pane)) {
+                    narrow_sets(kept, place, &mut on);
+                }
+                on
+            };
             match choice {
                 Choice::These(on) => {
-                    let by_profile = false;
+                    let (on, by_profile) = (bounded(on), false);
                     found.insert(pane, PaneSets { on, by_profile });
                 }
                 Choice::Broken => {}
@@ -75,7 +85,7 @@ impl Gate {
                         .zip(profiles.get(&pane))
                         .map(|(store, profile)| profile_sets(store, &reading, profile))
                         .unwrap_or_default();
-                    let by_profile = true;
+                    let (on, by_profile) = (bounded(on), true);
                     found.insert(pane, PaneSets { on, by_profile });
                 }
             }
@@ -136,7 +146,7 @@ impl Gate {
 
     /// Switches a set on in a pane, for a change that was begun when `seen`
     /// takings had been ([`Gate::gives`]).
-    pub(in crate::access) fn switch_pane_set_on(&self, pane: u64, set: &str, seen: u64) -> bool {
+    pub(in crate::access) fn switch_pane_set_on(&self, pane: u64, set: &str, seen: Seen) -> bool {
         let _turn = self.switching();
         if self.rights_wait_for_vault() {
             return false;
@@ -178,7 +188,7 @@ impl Gate {
         pane: u64,
         chosen: &BTreeSet<String>,
         grants: bool,
-        given: Option<u64>,
+        given: Option<Seen>,
     ) -> bool {
         let (session, store) = {
             let state = self.state();
@@ -223,7 +233,7 @@ impl Gate {
         store: &Store,
         session: &PaneSession,
         chosen: &BTreeSet<String>,
-        given: Option<u64>,
+        given: Option<Seen>,
     ) -> bool {
         let Ok(id) = Store::new_id() else {
             return false;
@@ -233,6 +243,11 @@ impl Gate {
             return false;
         }
         let put = || {
+            match given {
+                Some(seen) if !self.lift_sets(session, chosen, seen) => return false,
+                Some(_) => {}
+                None => self.restrict_sets(session, chosen),
+            }
             let stored = store.put(PANE_SETS_KIND, &id, &value).is_ok();
             // Where the entry cannot be written and the user takes something
             // away, the seal is made without it: then nothing is on in that
@@ -363,6 +378,7 @@ impl Gate {
             };
             return self.gives(clicked.seen, put_back) == Some(true);
         }
+        self.restrict_sets_of(&none);
         store.put(PANE_SETS_KIND, id, &none).is_ok() && self.sealed_now(PANE_SETS_KIND, id, &none)
     }
 
@@ -477,7 +493,7 @@ impl Gate {
         session: &PaneSession,
         store: &Store,
         isolated: bool,
-        seen: u64,
+        seen: Seen,
     ) {
         self.end_pane_sets(store, |_, value| {
             value.names(session.profile.as_deref(), &session.session) && !value.is_for(session)

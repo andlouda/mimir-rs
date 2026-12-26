@@ -18,8 +18,9 @@
 //!   force and is never written into the state by being read.
 //!
 //! There is no other way to change a [`Limits`]. This module is pure: no
-//! disk, no vault, no clock. Where it is kept is [`register`]'s; nothing in
-//! the program calls either yet (step 4 of the plan does).
+//! disk, no vault, no clock. Where it is kept is [`register`]'s; how it is
+//! made from the entries and seals of before, and follows them until they go,
+//! is [`moved`]'s.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,6 +29,7 @@ use mimir_proto::control::Level;
 
 use crate::bar_sets::MAX_BAR_LISTS;
 
+pub(crate) mod moved;
 pub mod register;
 
 /// The most sessions with a restriction of their own.
@@ -109,6 +111,10 @@ pub enum Take {
     SetOff(Shown, String),
     /// Every set off in the session: its pane was isolated.
     AllSetsOff(Place),
+    /// No other sets than these in the session. Switches none of them on.
+    /// Where nothing was chosen there yet, they bound what its profile
+    /// switches on now, as with [`Take::SetOff`].
+    NoOthers(Shown, BTreeSet<String>),
     /// The pane of the session is gone: what was switched on in it ends, and
     /// what was switched off stays.
     LetGo(Place),
@@ -131,6 +137,9 @@ pub enum Give {
     Level(Place, Level),
     /// This set on in the session, which has to say when it was made.
     SetOn(Shown, String),
+    /// Nothing is restricted in the session any more, and nothing the user
+    /// switched on there is left: its profile decides.
+    Lifted(Place),
     /// The hook decides nothing but this list.
     HookOnlyBar(Option<String>),
     /// These rules, as the page showed them, leave the list. One without a
@@ -196,6 +205,13 @@ impl Limits {
             Take::AllSetsOff(place) => {
                 self.session(place)?.sets = Some(BTreeSet::new());
             }
+            Take::NoOthers(shown, these) => {
+                let first = self.chosen(shown);
+                let kept = self.session(&shown.place)?;
+                kept.sets
+                    .get_or_insert(first)
+                    .retain(|set| these.contains(set));
+            }
             Take::LetGo(place) => {
                 if let Some(kept) = self.sessions.get_mut(place) {
                     kept.made = None;
@@ -224,7 +240,10 @@ impl Limits {
     /// Applies a word that lifts something: exactly what it names changes.
     pub fn give(&mut self, give: &Give) -> Result<(), Refused> {
         match give {
-            Give::Level(place, highest) => self.session(place)?.highest = Some(*highest),
+            Give::Level(place, highest) => {
+                self.session(place)?.highest = Some(*highest);
+                self.tidy(place);
+            }
             Give::SetOn(shown, set) => {
                 if shown.made.is_none() {
                     return Err(Refused::NotMadeYet);
@@ -234,6 +253,14 @@ impl Limits {
                 let kept = self.session(&shown.place)?;
                 kept.sets = Some(on);
                 kept.made = shown.made;
+            }
+            Give::Lifted(place) => {
+                let kept = self.session(place)?;
+                *kept = Session {
+                    highest: Some(Level::Run),
+                    ..Session::default()
+                };
+                self.tidy(place);
             }
             Give::HookOnlyBar(list) => self.hook = Hook::OnlyBar(list.clone()),
             Give::Unbar { list, rules } => {
@@ -253,6 +280,37 @@ impl Limits {
             return Err(Refused::NoRoom);
         }
         Ok(self.sessions.entry(place.clone()).or_default())
+    }
+
+    /// A session with the highest level and no choice of sets has what one
+    /// has that is not kept: it takes no place. Not after a loss, where one
+    /// that is not kept has nothing.
+    fn tidy(&mut self, place: &Place) {
+        let says_nothing = self
+            .sessions
+            .get(place)
+            .is_some_and(|kept| kept.sets.is_none() && kept.highest == Some(Level::Run));
+        if says_nothing && !self.rebuilt {
+            self.sessions.remove(place);
+        }
+    }
+
+    /// The level the user chose for the session, if they did. As
+    /// [`Limits::sets_at_most`] for whoever reads the state beside the
+    /// entries of before ([`moved`]).
+    pub(crate) fn level_at_most(&self, place: &Place) -> Option<Level> {
+        self.sessions.get(place)?.highest
+    }
+
+    /// The sets that can be on in the session, if the user ever chose any
+    /// there; whether they are is not said by it.
+    pub(crate) fn sets_at_most(&self, place: &Place) -> Option<&BTreeSet<String>> {
+        self.sessions.get(place)?.sets.as_ref()
+    }
+
+    /// Every session with a level or a choice of sets.
+    pub(crate) fn places(&self) -> impl Iterator<Item = &Place> {
+        self.sessions.keys()
     }
 
     /// What the state itself has on in this session, without any note.

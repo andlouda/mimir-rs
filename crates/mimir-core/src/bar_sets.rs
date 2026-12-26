@@ -104,6 +104,18 @@ fn read_rules(value: &serde_json::Value, known: &mut Vec<Vec<String>>) -> Option
     whole.then_some(())
 }
 
+/// The rules this content of a bar list bars by, and those that come with
+/// Mimir beside them where it is no list the window could have made: what
+/// [`read_bar`] makes of a sealed one.
+pub(crate) fn rules_known_in(value: &serde_json::Value) -> std::collections::BTreeSet<Vec<String>> {
+    let mut rules = Vec::new();
+    let whole = read_rules(value, &mut rules).is_some() && BarValue::sound_in(value).is_some();
+    if !whole {
+        rules.extend(bar::destructive());
+    }
+    rules.into_iter().collect()
+}
+
 /// The bar list of this id as it holds now, whole: more than [`MAX_BARS`]
 /// rules where lists come together; without an id the one that comes
 /// with Mimir. Where there is a vault, the one of Mimir is left out only for a

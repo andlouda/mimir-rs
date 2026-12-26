@@ -120,6 +120,19 @@ impl PaneSetsValue {
         self.profile.as_deref() == profile && self.session == session
     }
 
+    /// The session it names and what it chooses there.
+    pub(super) fn as_choice(&self) -> (crate::limits::Place, crate::limits::moved::Choice) {
+        let place = crate::limits::Place {
+            profile: self.profile.clone(),
+            session: self.session.clone(),
+        };
+        let choice = crate::limits::moved::Choice {
+            made: Some(self.created),
+            sets: self.sets.clone(),
+        };
+        (place, choice)
+    }
+
     fn is_for(&self, session: &PaneSession) -> bool {
         self.names(session.profile.as_deref(), &session.session) && self.created == session.created
     }
