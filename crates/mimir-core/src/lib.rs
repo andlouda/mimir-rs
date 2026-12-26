@@ -31,6 +31,7 @@ pub mod host;
 mod host_keys;
 pub mod host_load;
 mod host_sessions;
+mod in_order;
 mod input_latch;
 pub mod installed;
 pub mod installer;

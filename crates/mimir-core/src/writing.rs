@@ -85,6 +85,37 @@ pub fn under_way() -> UnderWay {
     OF_THIS_RUN.begin()
 }
 
+/// A write that waits for its turn. Dropped without [`Queued::done`] it was
+/// never made: once the end has begun, that is a write that failed.
+#[derive(Debug)]
+#[must_use]
+pub struct Queued {
+    _under_way: UnderWay,
+    done: bool,
+}
+
+/// Says that something is going to be written, until it is done or dropped.
+pub fn queued() -> Queued {
+    Queued {
+        _under_way: under_way(),
+        done: false,
+    }
+}
+
+impl Queued {
+    pub fn done(mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for Queued {
+    fn drop(&mut self) {
+        if !self.done {
+            OF_THIS_RUN.failed();
+        }
+    }
+}
+
 /// Does a write of a file, counted while it is under way. An error is handed
 /// on and, once the end has begun, remembered.
 pub fn file<T, E>(write: impl FnOnce() -> Result<T, E>) -> Result<T, E> {

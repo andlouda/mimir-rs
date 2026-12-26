@@ -124,6 +124,11 @@ fn a_run_for_the_other_tests() {
             writing::end_begins();
             assert!(log.record(&entry()).is_err());
         }
+        // Its job was thrown away with the runtime.
+        "a write that never began" => {
+            writing::end_begins();
+            drop(writing::queued());
+        }
         "a writer that panicked" => {
             writing::end_begins();
             let gone = std::thread::spawn(|| {
@@ -200,6 +205,7 @@ fn an_end_in_which_a_write_failed_is_not_clean() {
         "an entry of the store",
         "an entry of the log",
         "a writer that panicked",
+        "a write that never began",
     ] {
         assert!(!run(case).0, "{case}");
     }
