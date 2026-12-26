@@ -870,13 +870,18 @@ fn is_of_the_control_interface(name: &str) -> bool {
 /// (`crate::…`) and may name. None of them holds the hooks of Claude Code
 /// or of a host, the checking hook, the record of the agents, the vault or
 /// a key. A module more is a decision: it is added here with its reason.
-const MODULES_OF_THE_GATE: [&str; 13] = [
+///
+/// `limits`: what the user restricted for clients, in the vault beside the
+/// entries of before. The gate is its one caller; no tool lifts anything in it
+/// (`crate::access::Gate::gives` alone does, by a click in the window).
+const MODULES_OF_THE_GATE: [&str; 14] = [
     "access",
     "audit",
     "command",
     "forge",
     "host_sessions",
     "instance",
+    "limits",
     "pace",
     "pane_name",
     "profiles",
@@ -896,12 +901,14 @@ const FILES_OF_THE_BARS: [&str; 3] = [
     "mimir-core/src/access/named_list.rs",
 ];
 
-/// Those two, and the two that seal, confirm and lower entries of every kind.
-const MAY_NAME_THE_BARS: [&str; 5] = [
+/// Those, the two that seal, confirm and lower entries of every kind, and the
+/// one that takes them over into the register.
+const MAY_NAME_THE_BARS: [&str; 6] = [
     FILES_OF_THE_BARS[0],
     FILES_OF_THE_BARS[1],
     FILES_OF_THE_BARS[2],
     "mimir-core/src/access.rs",
+    "mimir-core/src/access/limits.rs",
     "mimir-core/src/access/lowered.rs",
 ];
 

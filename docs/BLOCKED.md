@@ -4000,6 +4000,7 @@ Erster Benutzer des Registers. Was gilt, steht in der SPEC ("Das Register im Tre
 5. **Beendete Sitzungen dieses Rechners** gehen aus dem Register wie bisher aus den Einträgen, wenn tmux sie nicht mehr nennt. Schritt 7 macht daraus das Vormerken. Bis dahin bleibt Befund M-3 (ein anderes `TMUX_TMPDIR` fragt einen anderen Server) offen wie zuvor.
 
 Geänderte bestehende Tests, mit Grund: `limits_vault.rs`, `a_second_window_with_an_old_copy_drops_nothing`: Das erste Fenster liest neu, bevor dort geklickt wird; ohne das ist sein Ja seit M1 überholt, und genau das prüft ein eigener Test. Im selben Aufbau steht das neue Feld `takes`.
+`claude_hooks.rs`, `no_tool_of_the_control_interface_reads_or_changes_hooks`: Die Liste der Module, die das Tor nennen darf, hat eins mehr (`limits`), mit dem Grund an der Stelle; aufheben kann dort kein Werkzeug etwas.
 
 ## Agenten über Adapter (Entscheidung 21 des Eigentümers, 26. Dezember 2026)
 
