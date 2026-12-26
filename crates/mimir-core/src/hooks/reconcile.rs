@@ -29,9 +29,10 @@
 //! the answer of the user or by the end of the turn ([`super::calls`]).
 //! In doubt the pane says "waits for you".
 
-use mimir_proto::{AgentState, PaneAgent, WaitsFor};
+use mimir_proto::agent_event::AgentEventKind as K;
+use mimir_proto::{AgentEvent, AgentState, PaneAgent, WaitsFor};
 
-use super::{calls, HookEvent, HookEventName, HookState};
+use super::HookState;
 use crate::agent::Hooked;
 
 /// For how long no event of a pane must have come before the notice that
@@ -47,17 +48,16 @@ pub(crate) const QUIET_ROUNDS: u32 = 5;
 
 /// What an event heals of the counts, before it is taken. `now_ms` is the
 /// time of the event; `kept.last_ms` still that of the event before it.
-pub(super) fn heal(kept: &mut HookState, event: &HookEvent, now_ms: u64) {
-    match event.name {
-        HookEventName::UserPromptSubmit | HookEventName::SessionStart => {
+pub(super) fn heal(kept: &mut HookState, event: &AgentEvent, now_ms: u64) {
+    match event.kind {
+        K::Prompt | K::SessionBegan | K::SessionWentOn => {
             kept.counted = 0;
             kept.lost = 0;
         }
         // Never while a question is open (review finding AS-3): ten quiet
         // minutes are then the user being away, not a lost line.
-        HookEventName::Notification
-            if event.notification_type.as_deref() == Some(calls::IDLE)
-                && kept.calls.asking().is_none()
+        K::Idle
+            if kept.calls.asking().is_none()
                 && kept.turn_ended
                 && now_ms.saturating_sub(kept.last_ms) >= QUIET_MS =>
         {
@@ -132,7 +132,8 @@ pub(crate) fn against_file(
 /// overwritten by it, nor one that was answered meanwhile be shown on.
 ///
 /// `agent` is what the answer says, `file` what it read of the session
-/// (`None` if it read none). Only for Claude Code, whose hooks they are.
+/// (`None` if it read none). Hooks of another agent than
+/// the one the answer found say nothing of it.
 /// Without hook state now, an answer that told the hooks' state tells the
 /// file's, or "unknown" where no file was read.
 pub(crate) fn tell_now(
@@ -140,10 +141,8 @@ pub(crate) fn tell_now(
     hooked: Option<Hooked>,
     file: Option<&crate::agent::Remembered>,
 ) {
-    if agent.kind != mimir_proto::AgentKind::ClaudeCode {
-        return;
-    }
-    let Some(hooked) = hooked else {
+    // The hooks of another agent say nothing of this one.
+    let Some(hooked) = hooked.filter(|hooked| hooked.agent == agent.kind) else {
         if agent.from_hooks {
             agent.from_hooks = false;
             agent.waits_for = None;

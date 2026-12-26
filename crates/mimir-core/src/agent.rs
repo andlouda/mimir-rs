@@ -29,9 +29,9 @@ use std::time::Duration;
 
 use mimir_agents::process::agent_runs_below;
 use mimir_agents::{
-    current_session, find_agent, foreground, parse_ps, program_name, project_directory_name,
-    read_end_bytes, running_call, state, AgentKind, AgentState, Ending, FoundAgent, Part, Role,
-    RunningCall, SessionFile, Transcript, PROJECTS_DIRECTORY,
+    adapter, current_session, find_agent, foreground, parse_ps, program_name,
+    project_directory_name, read_end_bytes, running_call, state, AgentKind, AgentState, Ending,
+    FoundAgent, Part, Role, RunningCall, SessionFile, Transcript, PROJECTS_DIRECTORY,
 };
 use mimir_proto::{
     AgentPart, AgentReport, AgentSession, AgentStamp, AgentTurn, ErrorCode, GitHead, PaneAgent,
@@ -97,6 +97,8 @@ pub(crate) struct Asked {
 /// tool that runs while it works. Nothing that was said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Hooked {
+    /// Whose hooks they are.
+    pub(crate) agent: AgentKind,
     pub(crate) state: mimir_proto::AgentState,
     pub(crate) running: Option<RunningTool>,
     /// How many subagents run, at most 64.
@@ -207,20 +209,20 @@ pub(crate) async fn report_with(
 /// The answer about one pane with what the hooks of its agent told it
 /// does, in place of what its session file says: the hooks come first, on
 /// this machine and over SSH (the head of the agent panel shows this
-/// state). Only for Claude Code, whose hooks they are, and only where the
+/// state). Only for the agent whose hooks they are, and only where the
 /// session file was read; any other answer stays as it is. `told` is the
 /// state the hooks of the pane told last, if they told one.
 pub(crate) fn with_hook_state(
     response: Response,
-    told: Option<mimir_proto::AgentState>,
+    told: Option<(AgentKind, mimir_proto::AgentState)>,
 ) -> Response {
-    let Some(told) = told else {
+    let Some((whose, told)) = told else {
         return response;
     };
     match response {
         Response::Agent {
             agent: Some(mut agent),
-        } if agent.kind == mimir_proto::AgentKind::ClaudeCode => {
+        } if agent.kind == whose => {
             if let Some(session) = agent.session.as_mut() {
                 session.state = told;
             }
@@ -615,7 +617,8 @@ async fn in_pane(
     seen: crate::hooks::bound::SeenAgent,
 ) -> InPane {
     let directory = host.working_directory(agent.pid).await.ok().flatten();
-    if let (AgentKind::ClaudeCode, Some(hooked)) = (agent.kind, hooked) {
+    // The hooks of another agent say nothing of this one.
+    if let Some(hooked) = hooked.filter(|hooked| hooked.agent == agent.kind) {
         let tool_from_file = hooked.tool_from_file;
         let subagents = hooked.subagents;
         let running = hooked.running.clone();
@@ -648,7 +651,7 @@ async fn in_pane(
         return InPane {
             agent: PaneAgent {
                 pane,
-                kind: kind_of(agent.kind),
+                kind: agent.kind,
                 directory,
                 state,
                 running,
@@ -678,7 +681,7 @@ async fn in_pane(
     InPane {
         agent: PaneAgent {
             pane,
-            kind: kind_of(agent.kind),
+            kind: agent.kind,
             directory,
             state: doing,
             running,
@@ -844,13 +847,6 @@ async fn agent_now(
     Ok(Some((agent.kind, directory)))
 }
 
-fn kind_back(kind: mimir_proto::AgentKind) -> AgentKind {
-    match kind {
-        mimir_proto::AgentKind::ClaudeCode => AgentKind::ClaudeCode,
-        mimir_proto::AgentKind::OpenCode => AgentKind::OpenCode,
-    }
-}
-
 async fn find(
     host: &dyn Host,
     root: Root,
@@ -864,13 +860,13 @@ async fn find(
     // and the inbox.
     let settled = saw.as_ref().and_then(|saw| saw.remembered.clone());
     let now = match saw {
-        Some(saw) => Some((kind_back(saw.kind), saw.directory)),
+        Some(saw) => Some((saw.kind, saw.directory)),
         None => agent_now(host, root).await?,
     };
     let Some((agent_kind, directory)) = now else {
         return Ok(Found::Agent(None));
     };
-    let kind = kind_of(agent_kind);
+    let kind = agent_kind;
     let without_session = |directory: Option<String>| {
         Found::Agent(Some(AgentReport {
             kind,
@@ -980,7 +976,7 @@ async fn current_of(
     kind: AgentKind,
     directory: Option<&str>,
 ) -> Result<Option<Current>, HostError> {
-    if !kind.has_session_files() {
+    if !adapter(kind).abilities().session_files {
         return Ok(None);
     }
     let Some(place) = directory.and_then(sessions_of) else {
@@ -1092,13 +1088,6 @@ fn session_file(file: FileInfo) -> SessionFile {
         name: file.name,
         modified_ms: file.modified_ms,
         size: file.size,
-    }
-}
-
-fn kind_of(kind: AgentKind) -> mimir_proto::AgentKind {
-    match kind {
-        AgentKind::ClaudeCode => mimir_proto::AgentKind::ClaudeCode,
-        AgentKind::OpenCode => mimir_proto::AgentKind::OpenCode,
     }
 }
 
@@ -1909,6 +1898,7 @@ mod tests {
         // The file says the agent works; its hooks say it waits.
         let host = Told::with(prompt(10));
         let waits = Hooked {
+            agent: AgentKind::ClaudeCode,
             state: mimir_proto::AgentState::Waiting,
             running: Some(RunningTool {
                 name: "Bash".to_owned(),
@@ -1939,6 +1929,7 @@ mod tests {
 
         // While it works, the tool the hooks named runs.
         let works = Hooked {
+            agent: AgentKind::ClaudeCode,
             state: mimir_proto::AgentState::Working,
             running: Some(RunningTool {
                 name: "Edit".to_owned(),
@@ -2027,6 +2018,7 @@ mod tests {
         // With hooks: what they counted, and what the agent waits for; the
         // file is not read.
         let manager = Hooked {
+            agent: AgentKind::ClaudeCode,
             state: mimir_proto::AgentState::Working,
             running: None,
             subagents: 5,
@@ -2050,6 +2042,7 @@ mod tests {
 
         // Hooks that count none: none, even though the file has two.
         let none = Hooked {
+            agent: AgentKind::ClaudeCode,
             subagents: 0,
             waits_for: None,
             ..manager.clone()
@@ -2066,6 +2059,7 @@ mod tests {
 
         // Never more than 64.
         let too_many = Hooked {
+            agent: AgentKind::ClaudeCode,
             subagents: 1000,
             ..manager
         };
@@ -2086,6 +2080,7 @@ mod tests {
         // the hooks (of a host, naming no tool) say it waits.
         let host = Told::with(prompt(10));
         let waits = Hooked {
+            agent: AgentKind::ClaudeCode,
             state: mimir_proto::AgentState::Waiting,
             running: None,
             subagents: 2,
@@ -2117,6 +2112,7 @@ mod tests {
             host: host.clone(),
             panes: vec![Asked {
                 hooked: Some(Hooked {
+                    agent: AgentKind::ClaudeCode,
                     state: mimir_proto::AgentState::Working,
                     waits_for: None,
                     ..waits

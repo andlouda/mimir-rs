@@ -4004,7 +4004,7 @@ Geänderte bestehende Tests, mit Grund: `limits_vault.rs`, `a_second_window_with
 
 ## Agenten über Adapter (Entscheidung 21 des Eigentümers, 26. Dezember 2026)
 
-Die Schnittstelle steht in der SPEC ("Agenten über Adapter"), die Bestandsaufnahme mit Zeilennummern in `target/m2/ADAPTER-MAP.md`. Gebaut ist davon nichts.
+Die Schnittstelle steht in der SPEC ("Agenten über Adapter"), die Bestandsaufnahme mit Zeilennummern in `target/m2/ADAPTER-MAP.md`. Gebaut sind seit dem 26. Dezember 2026 die neutralen Ereignisse und der Teil des Adapters, den der Zustand eines Agenten braucht (Fähigkeiten, Programmnamen, Ereignis, Tasten); der Rest folgt der Reihenfolge der SPEC.
 
 **Nicht bekannt, nicht geraten.** Im Repository steht über OpenCode nur, wie sein Programm heißt und dass es seine Sitzungen in einer SQLite-Datenbank hält (die Go-Version las sie, `agents/opencode.go`, nur lokal). Im Netz nachgesehen wurde nicht; der Auftrag schloss es aus. Offen, vor dem Adapter für OpenCode an Dokumentation und einer Probe zu klären:
 

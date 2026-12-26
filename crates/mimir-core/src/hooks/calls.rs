@@ -6,12 +6,12 @@
 //! others go on: their events say nothing about the question. So a wait is
 //! bound to the calls that may be the one that asks, and it ends only
 //!
-//! - by the end of those calls (`PostToolUse`, `PostToolUseFailure` with
-//!   their id, the end of their subagent),
+//! - by the end of those calls (told with their id, or by the end of their
+//!   subagent),
 //! - by the end of the turn, a prompt of the user or a new session,
-//! - by the answer of the user: Enter or Escape that the pane has taken,
-//!   for a question about a permission ([`AnswerKeys`],
-//!   [`Calls::answered`]),
+//! - by the answer of the user: a key that the pane has taken and that ends
+//!   the question whatever it shows, as the adapter of the agent says
+//!   ([`AnswerKeys`], [`Calls::answered`]),
 //!
 //! and never by an event of another call. Where a wait cannot be bound to
 //! one call, it is bound to every call that was open when it came, and
@@ -21,18 +21,13 @@
 //! side: the pane says "waits for you" for longer, never shorter.
 //!
 //! Nothing here is a text an agent or the user wrote: ids of the fixed
-//! form of [`super::HookEvent`], counts and times.
+//! form of [`AgentEvent`], counts and times.
 
-use mimir_proto::WaitsFor;
+use mimir_agents::AnswerKeys;
+use mimir_proto::agent_event::AgentEventKind as K;
+use mimir_proto::{AgentEvent, WaitsFor};
 
-use super::{HookEvent, HookEventName, MAX_OPEN};
-
-/// The notice of Claude Code that asks the user for a permission.
-const ASKING_PERMISSION: &str = "permission_prompt";
-/// The notices of Claude Code that ask the user for an input.
-const ASKING_INPUT: [&str; 2] = ["elicitation_dialog", "agent_needs_input"];
-/// The notice of Claude Code that says it sits idle at its prompt.
-pub(super) const IDLE: &str = "idle_prompt";
+use super::MAX_OPEN;
 
 /// A call of a tool that began and has not ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +45,7 @@ enum By {
     /// The events carry no ids: over once fewer calls are open than waits
     /// of this kind are kept.
     Counted,
-    /// No call was open when the question came (its `PreToolUse` was lost
+    /// No call was open when the question came (its beginning was lost
     /// or never sent): over at the end of the turn, at a prompt, at the
     /// end of this subagent, or with the answer of the user.
     Bare(Option<String>),
@@ -64,49 +59,6 @@ struct Ask {
     /// A notice told it, which names no call: the request of the same
     /// question takes its place.
     from_notice: bool,
-}
-
-/// What of the input of a user answers a question of Claude Code. Only
-/// that there was such a key is kept, never a byte of the input.
-///
-/// Narrow on purpose (review finding AS-5): a key counts only if it ends
-/// the dialog whatever the dialog shows.
-///
-/// - A dialog that asks for a **permission** is ended by Enter (the choice
-///   that is marked) and by Escape alone (no). A digit is not taken: one
-///   that is no choice of the dialog would hide the wait.
-/// - A dialog that asks for an **input** is ended by no key Mimir could
-///   know: it may have several steps, and Enter ends only the first. Its
-///   wait ends with its call, the turn or a prompt.
-///
-/// Arrow keys, Tab and text answer nothing. Not seen at all: Escape in
-/// the form of the kitty keyboard protocol, and a paste.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct AnswerKeys {
-    /// Enter, or Escape alone.
-    ends_a_permission: bool,
-}
-
-impl AnswerKeys {
-    /// What these bytes, typed into a pane at once, hold of it.
-    pub(crate) fn of(bytes: &[u8]) -> Self {
-        Self {
-            ends_a_permission: bytes.iter().any(|byte| matches!(byte, b'\r' | b'\n'))
-                || matches!(bytes, [0x1b]),
-        }
-    }
-
-    /// Whether there is anything in them that could answer a question.
-    pub(crate) fn any(self) -> bool {
-        self.ends_a_permission
-    }
-
-    fn answers(self, what: WaitsFor) -> bool {
-        match what {
-            WaitsFor::Permission => self.ends_a_permission,
-            _ => false,
-        }
-    }
 }
 
 /// The open calls of the agent of a pane and the questions among them.
@@ -136,80 +88,65 @@ impl Calls {
         self.asks.first().map(|ask| ask.what)
     }
 
-    /// Whether this event asks the user something.
-    pub(super) fn is_asking(event: &HookEvent) -> bool {
-        match event.name {
-            HookEventName::PermissionRequest => true,
-            HookEventName::Notification => event
-                .notification_type
-                .as_deref()
-                .is_some_and(|kind| kind == ASKING_PERMISSION || ASKING_INPUT.contains(&kind)),
-            _ => false,
-        }
-    }
-
     /// Takes an event: which calls are open after it and which questions.
     /// `counting` for events that carry no ids (an SSH host).
     /// `subagents_run` says whether subagents of the agent still run, for
     /// the end of its turn.
-    pub(super) fn take(&mut self, event: &HookEvent, counting: bool, subagents_run: bool) {
-        match event.name {
+    pub(super) fn take(&mut self, event: &AgentEvent, counting: bool, subagents_run: bool) {
+        match event.kind {
             // A new session: nothing from before is open.
-            HookEventName::SessionStart => self.clear(),
+            K::SessionBegan | K::SessionWentOn => self.clear(),
             // A prompt of the user: no question from before is open. What
             // ran in the background runs on, uncounted.
-            HookEventName::UserPromptSubmit => {
+            K::Prompt => {
                 let open = self.counted > 0 || !self.open.is_empty() || subagents_run;
                 self.clear();
                 self.reset_open = open;
             }
-            HookEventName::PreToolUse => match &event.tool_use_id {
-                Some(id) => self.opened(id, event.agent_id.as_deref()),
+            K::CallBegan => match &event.call {
+                Some(id) => self.opened(id, event.subagent.as_deref()),
                 None if counting => {
                     let most = u32::try_from(MAX_OPEN).unwrap_or(u32::MAX);
                     self.counted = self.counted.saturating_add(1).min(most);
                 }
                 None => {}
             },
-            HookEventName::PostToolUse | HookEventName::PostToolUseFailure => {
-                match &event.tool_use_id {
-                    Some(id) => self.closed(id),
-                    None if counting => self.closed_counted(),
-                    None => {}
-                }
+            K::CallEnded | K::CallFailed => match &event.call {
+                Some(id) => self.closed(id),
+                None if counting => self.closed_counted(),
+                None => {}
+            },
+            K::AsksPermission if event.by_notice => {
+                self.noticed(WaitsFor::Permission, counting);
             }
-            HookEventName::PermissionRequest => self.asked(
-                WaitsFor::Permission,
-                event.tool_use_id.as_deref(),
-                event.agent_id.as_deref(),
+            K::AsksInput if event.by_notice => self.noticed(WaitsFor::Input, counting),
+            K::AsksPermission | K::AsksInput => self.asked(
+                if event.kind == K::AsksInput {
+                    WaitsFor::Input
+                } else {
+                    WaitsFor::Permission
+                },
+                event.call.as_deref(),
+                event.subagent.as_deref(),
                 counting,
             ),
-            HookEventName::Notification => match event.notification_type.as_deref() {
-                Some(ASKING_PERMISSION) => self.noticed(WaitsFor::Permission, counting),
-                Some(kind) if ASKING_INPUT.contains(&kind) => {
-                    self.noticed(WaitsFor::Input, counting);
-                }
-                // Idle at its prompt ends no question (review finding
-                // AS-3): everything may be quiet because everything waits
-                // for the user.
-                _ => {}
-            },
-            HookEventName::Stop => self.turn_ended(subagents_run),
-            HookEventName::SubagentStop => {
-                if let Some(agent) = &event.agent_id {
+            K::TurnEnded => self.turn_ended(subagents_run),
+            K::SubagentEnded => {
+                if let Some(agent) = &event.subagent {
                     self.agent_ended(agent);
                 }
             }
-            HookEventName::SubagentStart
-            | HookEventName::SessionEnd
-            | HookEventName::PreCompact => {}
+            // Idle at its prompt ends no question (review finding AS-3):
+            // everything may be quiet because everything waits for the
+            // user.
+            K::Idle | K::OtherNotice | K::SubagentBegan | K::SessionEnded | K::HistoryShortens => {}
         }
     }
 
     /// The user typed this into the pane: the oldest question it can
     /// answer is answered. True if one was.
     pub(crate) fn answered(&mut self, keys: AnswerKeys) -> bool {
-        // Claude Code shows one question at a time, the oldest first.
+        // An agent shows one question at a time, the oldest first.
         match self.asks.first() {
             Some(ask) if keys.answers(ask.what) => {
                 self.asks.remove(0);
@@ -319,7 +256,7 @@ impl Calls {
     }
 
     /// A notice that asks the user something. It names neither a call nor
-    /// an agent, and Claude Code sends it beside the request for the same
+    /// an agent, and comes beside the request for the same
     /// question: while a question of this kind is open it adds none.
     fn noticed(&mut self, what: WaitsFor, counting: bool) {
         if self.asks.iter().any(|ask| ask.what == what) {

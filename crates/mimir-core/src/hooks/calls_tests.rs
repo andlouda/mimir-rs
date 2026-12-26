@@ -3,10 +3,16 @@
 
 use mimir_proto::{AgentState, WaitsFor};
 
-use super::AnswerKeys;
-use crate::hooks::{apply, apply_remote, HookEvent, HookEventName, HookState};
+use crate::hooks::told_by_claude::{apply, apply_remote, HookEvent, HookEventName};
+use crate::hooks::HookState;
+use mimir_agents::{adapter, AgentKind, AnswerKeys};
 
 const SESSION: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10";
+
+/// What these bytes, typed into a pane of Claude Code, answer.
+fn keys(bytes: &[u8]) -> AnswerKeys {
+    adapter(AgentKind::ClaudeCode).answer_keys(bytes)
+}
 
 fn event(name: HookEventName) -> HookEvent {
     HookEvent {
@@ -187,16 +193,16 @@ fn the_answer_of_the_user_ends_the_wait_and_moving_in_the_dialog_does_not() {
     // dialog would hide the wait; review finding AS-5): the dialog is
     // still open.
     for moving in [&b"\x1b[B"[..], b"\t", b"x", b"12", b"7", b"1"] {
-        assert!(!kept.answer_seen(AnswerKeys::of(moving)), "{moving:?}");
+        assert!(!kept.answer_seen(keys(moving)), "{moving:?}");
         assert_eq!(told(&kept), WAITS, "{moving:?}");
     }
     // Enter: answered. The command now runs for ten minutes without an
     // event, and the pane does not say "waits for you" all that time.
-    assert!(kept.answer_seen(AnswerKeys::of(b"\r")));
+    assert!(kept.answer_seen(keys(b"\r")));
     assert_eq!(told(&kept), WORKS);
     // Escape alone answers a permission as well.
     let mut permission = after(&[event(E::UserPromptSubmit), event(E::PermissionRequest)]);
-    assert!(permission.answer_seen(AnswerKeys::of(b"\x1b")));
+    assert!(permission.answer_seen(keys(b"\x1b")));
     assert_eq!(told(&permission), WORKS);
     // No key ends a wait for an input: the dialog may have several steps,
     // and Enter ends only the first (review finding AS-5). Fails if
@@ -208,7 +214,7 @@ fn the_answer_of_the_user_ends_the_wait_and_moving_in_the_dialog_does_not() {
     ];
     let mut input = after(&asks);
     for key in [&b"\r"[..], b"yes\r", b"\x1b", b"2"] {
-        assert!(!input.answer_seen(AnswerKeys::of(key)), "{key:?}");
+        assert!(!input.answer_seen(keys(key)), "{key:?}");
         assert_eq!(input.waits_for, Some(WaitsFor::Input), "{key:?}");
     }
     // It ends with its call.
@@ -216,8 +222,8 @@ fn the_answer_of_the_user_ends_the_wait_and_moving_in_the_dialog_does_not() {
     events.push(call(E::PostToolUse, "q1", None));
     assert_eq!(told(&after(&events)), WORKS);
     // Keys that answer nothing are not even watched.
-    assert!(!AnswerKeys::of(b"abc").any() && !AnswerKeys::of(b"3").any());
-    assert!(AnswerKeys::of(b"\r").any());
+    assert!(!keys(b"abc").any() && !keys(b"3").any());
+    assert!(keys(b"\r").any());
     // Two questions: one answer ends one of them.
     let mut two = after(&[
         event(E::UserPromptSubmit),
@@ -226,9 +232,9 @@ fn the_answer_of_the_user_ends_the_wait_and_moving_in_the_dialog_does_not() {
         call(E::PermissionRequest, "b1", Some("s1")),
         call(E::PermissionRequest, "b2", Some("s2")),
     ]);
-    assert!(two.answer_seen(AnswerKeys::of(b"\r")));
+    assert!(two.answer_seen(keys(b"\r")));
     assert_eq!(told(&two), WAITS);
-    assert!(two.answer_seen(AnswerKeys::of(b"\r")));
+    assert!(two.answer_seen(keys(b"\r")));
     assert_eq!(told(&two), WORKS);
 }
 
@@ -267,7 +273,7 @@ fn without_ids_a_wait_ends_only_when_fewer_calls_are_open_than_questions() {
         remote(E::PreToolUse),
         remote(E::PermissionRequest),
     ]);
-    assert!(kept.answer_seen(AnswerKeys::of(b"\r")));
+    assert!(kept.answer_seen(keys(b"\r")));
     assert_eq!(told(&kept), WORKS);
 }
 
@@ -304,7 +310,7 @@ fn two_requests_that_name_no_call_are_two_questions() {
     ]);
     assert_eq!(told(&kept), WAITS);
     // The user answers the first dialog: the second one is open.
-    assert!(kept.answer_seen(AnswerKeys::of(b"\r")));
+    assert!(kept.answer_seen(keys(b"\r")));
     assert_eq!(told(&kept), WAITS);
     // A request told twice with its id stays one question.
     let mut twice = after(&[
@@ -313,7 +319,7 @@ fn two_requests_that_name_no_call_are_two_questions() {
         call(E::PermissionRequest, "a", None),
         call(E::PermissionRequest, "a", None),
     ]);
-    assert!(twice.answer_seen(AnswerKeys::of(b"\r")));
+    assert!(twice.answer_seen(keys(b"\r")));
     assert_eq!(told(&twice), WORKS);
 }
 
@@ -344,7 +350,7 @@ fn over_ssh_a_call_from_before_the_prompt_does_not_end_a_wait() {
     assert_eq!(told(&after_remote(&events)), WAITS);
     // The answer of the user ends it, and so does the next prompt.
     let mut kept = after_remote(&events);
-    assert!(kept.answer_seen(AnswerKeys::of(b"\r")));
+    assert!(kept.answer_seen(keys(b"\r")));
     assert_eq!(told(&kept), WORKS);
     events.push(remote(E::UserPromptSubmit));
     assert_eq!(told(&after_remote(&events)), WORKS);

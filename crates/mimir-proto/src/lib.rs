@@ -9,6 +9,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub mod agent_event;
 pub mod control;
 pub mod copies;
 pub mod hidden;
@@ -19,6 +20,7 @@ pub mod open_place;
 pub mod permission_mode;
 pub mod ssh;
 
+pub use agent_event::{AgentEvent, AgentEventKind};
 pub use copies::{CopyLeftBehind, CopyToAdjust};
 pub use host_check::HostCheckEntry;
 pub use host_lines::HostLines;
@@ -455,6 +457,25 @@ impl fmt::Debug for ClipboardText {
 pub enum AgentKind {
     ClaudeCode,
     OpenCode,
+}
+
+impl AgentKind {
+    /// Every kind.
+    pub const ALL: [Self; 2] = [Self::ClaudeCode, Self::OpenCode];
+
+    /// The name of the kind in data, as the Go version wrote it. Not a text
+    /// for the user: those are in the files of the user interface.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    /// The kind with this name in data, written exactly so.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.id() == id)
+    }
 }
 
 /// What an agent does right now, as far as its session says.

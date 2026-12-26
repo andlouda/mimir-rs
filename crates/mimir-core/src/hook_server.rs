@@ -768,11 +768,12 @@ async fn take(line: &[u8], sender: ProcessId, shared: &Shared) {
     let (above, sender_agent) = match (chain, proven) {
         (Some(chain), Some((_, first))) => {
             let numbers: Vec<u32> = chain.iter().map(|process| process.number).collect();
+            let agent = event.agent;
             let looked = move || {
                 let command_of = hooks::bound::command_in_proc;
                 (
-                    hooks::bound::above(&numbers, first, command_of),
-                    hooks::bound::nearest(&numbers, first, command_of),
+                    hooks::bound::above(&numbers, first, agent, command_of),
+                    hooks::bound::nearest(&numbers, first, agent, command_of),
                 )
             };
             tokio::task::spawn_blocking(looked)
@@ -782,7 +783,7 @@ async fn take(line: &[u8], sender: ProcessId, shared: &Shared) {
         _ => (hooks::bound::Above::One, None),
     };
     let inner = above == hooks::bound::Above::Apart;
-    let word = event.name.audit_word();
+    let word = hooks::audit_word(&event);
     let refusal = match pane {
         None => Some(RefusalCode::UnknownPane),
         // Never taken for the pane, whatever it says.

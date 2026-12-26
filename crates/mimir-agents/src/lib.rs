@@ -6,6 +6,8 @@
 //! that of the Go version (`app/agents`), and each module says where it
 //! differs.
 //!
+//! - [`adapter`]: what one agent does its own way, behind one interface;
+//!   [`claude`] and [`opencode`] implement it.
 //! - [`claude`]: how Claude Code names the directory of a working directory,
 //!   and which of the files in it is the current session.
 //! - [`transcript`]: the turns of the user and of the agent out of a session
@@ -56,8 +58,10 @@
 //! assert_eq!(state(&transcript, ending), AgentState::Done);
 //! ```
 
+pub mod adapter;
 pub mod claude;
 pub mod files;
+pub mod opencode;
 pub mod process;
 pub mod registry;
 pub mod state;
@@ -66,6 +70,7 @@ pub mod transcript;
 mod line;
 mod time;
 
+pub use adapter::{adapter, adapters, Abilities, Adapter, AnswerKeys, AGENT_OF_UNNAMED_LINES};
 pub use claude::{
     current_session, is_recent, is_session_name, names_working_directory, project_directory_name,
     sessions_newest_first, SessionFile, CANDIDATE_MAX_AGE_MS, HEAD_PROBE_BYTES, PROJECTS_DIRECTORY,

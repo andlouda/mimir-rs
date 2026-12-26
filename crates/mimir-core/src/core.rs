@@ -10,6 +10,7 @@ use mimir_proto::{
     pane_session_number, ErrorCode, Event, Exit, HostCapabilities, PaneAgent, PaneId, Request,
     Response,
 };
+use mimir_proto::{AgentEvent, AgentEventKind};
 
 use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
@@ -21,7 +22,7 @@ use crate::guard::{Call, Decision, Verdict};
 use crate::harden::Hardened;
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
 use crate::hook_server::HookListener;
-use crate::hooks::{self, HookEvent, HookEventName, HookState};
+use crate::hooks::{self, HookState};
 use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_keys;
 use crate::host_sessions::{self, HostSessions};
@@ -474,7 +475,7 @@ enum Envelope {
     HookEvent {
         pane: PaneId,
         mark: PaneMark,
-        event: HookEvent,
+        event: AgentEvent,
         at_ms: u64,
         /// The Claude Code process nearest above the sender, if one was
         /// found ([`hooks::bound::nearest`]): whose hook it was.
@@ -493,14 +494,14 @@ enum Envelope {
         profile: String,
         pane: PaneId,
         mark: PaneMark,
-        event: HookEvent,
+        event: AgentEvent,
         at_ms: u64,
     },
     /// A pane has taken input that answers a question of Claude Code
     /// (only that it did; nothing of the input).
     AnswerDelivered {
         pane: PaneId,
-        keys: hooks::calls::AnswerKeys,
+        keys: mimir_agents::AnswerKeys,
     },
     /// Lines of hooks on the host of this profile were lost to a limit:
     /// one of this pane, or lines nobody read (`None`).
@@ -580,7 +581,7 @@ impl CoreLink {
         &self,
         pane: PaneId,
         mark: PaneMark,
-        event: HookEvent,
+        event: AgentEvent,
         at_ms: u64,
         sender: Option<u32>,
     ) {
@@ -701,7 +702,7 @@ impl CoreLink {
         profile: &str,
         pane: PaneId,
         mark: PaneMark,
-        event: HookEvent,
+        event: AgentEvent,
         at_ms: u64,
     ) {
         if let Some(core) = self.0.upgrade() {
@@ -3589,7 +3590,7 @@ impl State {
                 // and what its hooks told it does: that comes first.
                 let kept = self.hook_states.get(&pane);
                 let hooked = kept.and_then(|kept| kept.transcript.clone());
-                let told = kept.and_then(|kept| kept.state);
+                let told = kept.and_then(|kept| Some((kept.agent, kept.state?)));
                 // What the last round found here, and the end of the
                 // session that was read before: the host is asked for
                 // what is new only.
@@ -4361,7 +4362,7 @@ impl State {
         &mut self,
         pane: PaneId,
         mark: PaneMark,
-        event: &HookEvent,
+        event: &AgentEvent,
         at_ms: u64,
         sender: Option<u32>,
     ) {
@@ -4762,19 +4763,19 @@ impl State {
     /// checking hook made Claude Code ask: the user has answered, or the
     /// agent went on. `PreToolUse` does not: the reporting hook of the
     /// same call runs beside the checking one and may come after it.
-    fn check_asked_over(&mut self, pane: PaneId, event: &HookEvent) {
-        if matches!(
-            event.name,
-            HookEventName::PermissionRequest
-                | HookEventName::Notification
-                | HookEventName::PreToolUse
-        ) {
+    fn check_asked_over(&mut self, pane: PaneId, event: &AgentEvent) {
+        if event.by_notice
+            || matches!(
+                event.kind,
+                AgentEventKind::AsksPermission | AgentEventKind::CallBegan
+            )
+        {
             return;
         }
         if let Some(counts) = self.check_counts.get_mut(&pane) {
             counts.asking = None;
             // The next session may run in another mode.
-            if event.name == HookEventName::SessionEnd {
+            if event.kind == AgentEventKind::SessionEnded {
                 counts.permission_mode = None;
             }
         }
@@ -4876,7 +4877,7 @@ impl State {
         profile: &str,
         pane: PaneId,
         mark: &PaneMark,
-        event: &HookEvent,
+        event: &AgentEvent,
         at_ms: u64,
     ) {
         if !self.on_host_with(pane, profile, mark) {
@@ -8224,8 +8225,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
-    use crate::hooks::HookEventName;
     use crate::host::{Answer, Capabilities, FileInfo, HomePath};
+    use mimir_agents::claude::{HookEvent, HookEventName};
     use mimir_proto::{AgentKind, AgentState, VaultAutoLock, WaitsFor};
 
     /// A machine on which the session `s` has a shell (40) as its first
@@ -8241,6 +8242,11 @@ mod tests {
         claude_gone: AtomicBool,
         /// The session has ended.
         session_gone: AtomicBool,
+        /// It says when it was asked for its processes, and answers with
+        /// what it saw then once it is told to.
+        late: AtomicBool,
+        asked: tokio::sync::Notify,
+        answer: tokio::sync::Notify,
         /// What keeps the panes it opened open.
         kept: Mutex<Vec<(Stages, mpsc::Sender<PtyEvent>)>>,
     }
@@ -8292,7 +8298,12 @@ mod tests {
                 if self.unconnected.load(Ordering::SeqCst) {
                     return Err(HostError::NotConnected);
                 }
-                Ok(if self.claude_gone.load(Ordering::SeqCst) {
+                let gone = self.claude_gone.load(Ordering::SeqCst);
+                if self.late.load(Ordering::SeqCst) {
+                    self.asked.notify_one();
+                    self.answer.notified().await;
+                }
+                Ok(if gone {
                     "40 1 -bash\n".to_owned()
                 } else {
                     "40 1 -bash\n41 40 claude\n".to_owned()
@@ -8321,6 +8332,10 @@ mod tests {
     /// Hands the core an event of a hook of the agent in `pane`, as the
     /// server of the hooks does once it is proven for the pane.
     async fn hook_says(core: &Core, pane: PaneId, name: HookEventName) {
+        hook_says_at(core, pane, name, 1).await;
+    }
+
+    async fn hook_says_at(core: &Core, pane: PaneId, name: HookEventName, at_ms: u64) {
         let event = HookEvent {
             name,
             session_id: Some(HOOKED_SESSION.to_owned()),
@@ -8338,8 +8353,8 @@ mod tests {
             .send(Envelope::HookEvent {
                 pane,
                 mark,
-                event,
-                at_ms: 1,
+                event: event.neutral(),
+                at_ms,
                 sender: None,
             })
             .await;
@@ -8456,8 +8471,22 @@ mod tests {
         drop(core);
     }
 
+    mod answers_in_time;
+
     /// A core with a pane whose program never ends.
     async fn with_a_pane_that_stays() -> (Core, mpsc::Receiver<Event>, PaneId, Arc<Machine>) {
+        with_a_pane(None).await
+    }
+
+    /// The same in the session `s` of the machine, so that its agent is
+    /// looked for.
+    async fn with_a_pane_in_a_session() -> (Core, mpsc::Receiver<Event>, PaneId, Arc<Machine>) {
+        with_a_pane(Some("s".to_owned())).await
+    }
+
+    async fn with_a_pane(
+        session: Option<String>,
+    ) -> (Core, mpsc::Receiver<Event>, PaneId, Arc<Machine>) {
         let machine = Arc::new(Machine::default());
         let (core, events) = Core::start_on(
             CoreOptions::default(),
@@ -8467,7 +8496,7 @@ mod tests {
             .request(Request::OpenPane {
                 command: None,
                 directory: None,
-                session: None,
+                session,
                 columns: 80,
                 rows: 24,
             })

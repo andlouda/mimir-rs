@@ -50,13 +50,13 @@ impl State {
         self.agent_more.round_ended_ms = now_ms();
         for one in found.iter() {
             let began = one.asked_ms;
-            if one.agent.kind != mimir_proto::AgentKind::ClaudeCode {
-                continue;
-            }
             let pane = one.agent.pane;
+            // The state of another agent's hooks goes with the round
+            // ([`hooks::keep_while_told`]).
             let stays = self
                 .hook_states
                 .get_mut(&pane)
+                .filter(|kept| kept.agent == one.agent.kind)
                 .is_none_or(|kept| hooks::bound::at_round(kept, one.seen, began));
             if !stays {
                 self.hook_states.remove(&pane);
@@ -85,7 +85,7 @@ impl State {
 
     /// The agent of a pane nobody answered about, by what its hooks say
     /// now: as the answer before listed it, or, where none did (the agent
-    /// is new), as Claude Code, whose hooks they are.
+    /// is new), as the agent whose hooks they are.
     pub(super) fn listed_from_hooks(&self, pane: PaneId) -> Option<mimir_proto::PaneAgent> {
         let kept = self.hook_states.get(&pane)?;
         match self.last_agents.get(&pane) {
@@ -93,7 +93,7 @@ impl State {
             None => hooks::told_agent(
                 &mimir_proto::PaneAgent {
                     pane,
-                    kind: mimir_proto::AgentKind::ClaudeCode,
+                    kind: kept.agent,
                     directory: None,
                     state: mimir_proto::AgentState::Unknown,
                     running: None,
@@ -151,8 +151,8 @@ impl State {
     /// A prompt of the user came for a pane: the count of its lost lines
     /// starts anew, with the doubt about its state (review finding AS-14:
     /// a tag that never goes is one nobody reads).
-    pub(super) fn lost_lines_healed(&mut self, pane: PaneId, event: &hooks::HookEvent) {
-        if event.name != hooks::HookEventName::UserPromptSubmit {
+    pub(super) fn lost_lines_healed(&mut self, pane: PaneId, event: &mimir_proto::AgentEvent) {
+        if event.kind != mimir_proto::AgentEventKind::Prompt {
             return;
         }
         if let Some(counts) = self.check_counts.get_mut(&pane) {
@@ -185,12 +185,13 @@ impl State {
         bytes: &[u8],
         reply: oneshot::Sender<Response>,
     ) -> oneshot::Sender<Response> {
-        let keys = hooks::calls::AnswerKeys::of(bytes);
-        let waits = self
+        let keys = self
             .hook_states
             .get(&pane)
-            .is_some_and(|kept| kept.calls.asking().is_some());
-        if !keys.any() || !waits {
+            .filter(|kept| kept.calls.asking().is_some())
+            .map(|kept| kept.keys_of(bytes))
+            .unwrap_or_default();
+        if !keys.any() {
             return reply;
         }
         let (taken, answer) = oneshot::channel();
@@ -216,7 +217,7 @@ impl State {
 
     /// A pane has taken input that answers a question of Claude Code: the
     /// wait of that pane for it is over ([`hooks::calls`]).
-    pub(super) fn answer_seen(&mut self, pane: PaneId, keys: hooks::calls::AnswerKeys) {
+    pub(super) fn answer_seen(&mut self, pane: PaneId, keys: mimir_agents::AnswerKeys) {
         if let Some(kept) = self.hook_states.get_mut(&pane) {
             kept.answer_seen(keys);
         }

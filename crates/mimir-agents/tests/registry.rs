@@ -2,7 +2,7 @@
 //! the Go version (`agents/registry.go`) only Claude Code and OpenCode are
 //! taken over.
 
-use mimir_agents::{agent_for_program, AgentKind};
+use mimir_agents::{adapter, agent_for_program, AgentKind};
 
 #[test]
 fn the_programs_of_claude_code_and_of_opencode_are_agents() {
@@ -70,8 +70,8 @@ fn every_kind_has_its_programs_and_its_name_in_data() {
     assert_eq!(AgentKind::OpenCode.id(), "opencode");
     assert_eq!(AgentKind::ALL, [AgentKind::ClaudeCode, AgentKind::OpenCode]);
     for kind in AgentKind::ALL {
-        assert!(!kind.programs().is_empty(), "{kind:?}");
-        for program in kind.programs() {
+        assert!(!adapter(kind).programs().is_empty(), "{kind:?}");
+        for program in adapter(kind).programs() {
             assert_eq!(agent_for_program(program), Some(kind), "{program}");
         }
     }
@@ -80,6 +80,6 @@ fn every_kind_has_its_programs_and_its_name_in_data() {
 #[test]
 fn only_claude_code_keeps_its_sessions_in_files() {
     // OpenCode keeps them in a database, which this crate does not read yet.
-    assert!(AgentKind::ClaudeCode.has_session_files());
-    assert!(!AgentKind::OpenCode.has_session_files());
+    assert!(adapter(AgentKind::ClaudeCode).abilities().session_files);
+    assert!(!adapter(AgentKind::OpenCode).abilities().session_files);
 }

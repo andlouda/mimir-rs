@@ -69,7 +69,9 @@ use crate::audit::AuditLog;
 use crate::claude_hooks::{self, shell_word, EditError, Seen, RECOMMENDED_TIMEOUT};
 use crate::core::CoreLink;
 use crate::hook_server::{self, Line};
-use crate::hooks::{self, HookEventName};
+use mimir_agents::claude::HookEventName;
+
+use crate::hooks;
 use crate::pane_mark::PaneMark;
 
 mod entry;
@@ -277,11 +279,11 @@ pub const MAX_REPORT_INPUT: usize = 1_048_576;
 /// The alarm is armed before any module is loaded (`BEGIN`); when it rings
 /// the sender ends by itself, quietly. It never prints and always ends
 /// with 0.
-pub(crate) const PERL_SEND: &str = include_str!("remote_hooks/report.pl");
+pub(crate) const PERL_SEND: &str = mimir_agents::claude::REPORT_PERL;
 
 /// The same in Python, started isolated from the user's site and
 /// variables (`-I`), with `json` loaded only when the input is parsed.
-pub(crate) const PYTHON_SEND: &str = include_str!("remote_hooks/report.py");
+pub(crate) const PYTHON_SEND: &str = mimir_agents::claude::REPORT_PYTHON;
 
 /// What the recording hook on a host runs: `/bin/sh` hands its words to the
 /// reader, unless the pane is of another instance than the entry (as
@@ -2029,9 +2031,9 @@ async fn take(line: &[u8], shared: &Shared) {
     // the host sends ids is a fact about its entries, not about this
     // build (finding AI-1 of the re-review of 25 December 2026).
     if let Some((_, event)) = &read {
-        shared.ids.saw(event.session_id.is_some());
+        shared.ids.saw(event.session.is_some());
     }
-    let parsed = read.filter(|(_, event)| hooks::is_remote_event(event));
+    let parsed = read.filter(|(_, event)| event.fits_host_command);
     let Some((mark, event)) = parsed else {
         hook_server::record(
             &shared.log,
@@ -2046,7 +2048,7 @@ async fn take(line: &[u8], shared: &Shared) {
     let at_ms = hook_server::now_ms();
     let pane = shared.link.remote_pane(&shared.profile, mark.clone()).await;
     let refusal = pane.is_none().then_some(RefusalCode::UnknownPane);
-    let word = event.name.audit_word();
+    let word = hooks::audit_word(&event);
     let profile = Some(shared.profile.as_str());
     if !hook_server::record(&shared.log, word, pane, refusal, profile).await {
         return;

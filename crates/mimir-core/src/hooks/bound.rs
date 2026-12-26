@@ -25,17 +25,15 @@
 use std::io::Read;
 
 use mimir_agents::process::agent_for_command;
-use mimir_agents::AgentKind;
-use mimir_proto::AgentState;
+use mimir_proto::agent_event::AgentEventKind as K;
+use mimir_proto::{AgentEvent, AgentKind, AgentState};
 
-use super::{HookEvent, HookEventName, HookState};
+use super::HookState;
 
 /// The most sessions that are counted as started inside the kept one.
 const MAX_INNER: u32 = 8;
-/// The source of a `SessionStart` after the session was made shorter.
-const COMPACTED: &str = "compact";
 
-/// How the Claude Code processes stand above the sender of a line, up to
+/// How the processes of one agent stand above the sender of a line, up to
 /// the first process of its pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Above {
@@ -49,21 +47,26 @@ pub(crate) enum Above {
     Apart,
 }
 
-/// How the Claude Code processes stand in `chain` (the sender first, then
+/// Whether a command line starts this agent.
+fn is_program_of(agent: AgentKind, command: Option<String>) -> bool {
+    command.as_deref().and_then(agent_for_command) == Some(agent)
+}
+
+/// How the processes of `agent` stand in `chain` (the sender first, then
 /// its ancestors), up to and with `first`, the first process of the pane.
 /// `command_of` is the command line of a process; one that cannot be read
 /// is no agent.
 pub(crate) fn above(
     chain: &[u32],
     first: u32,
+    agent: AgentKind,
     command_of: impl Fn(u32) -> Option<String>,
 ) -> Above {
     let mut agents = 0_u32;
     let mut runs = 0_u32;
     let mut last_was_one = false;
     for process in chain {
-        let is_one = command_of(*process).as_deref().and_then(agent_for_command)
-            == Some(AgentKind::ClaudeCode);
+        let is_one = is_program_of(agent, command_of(*process));
         if is_one {
             agents += 1;
             if !last_was_one {
@@ -106,17 +109,17 @@ fn in_turn(kept: &HookState) -> bool {
     matches!(kept.state, Some(AgentState::Working | AgentState::Waiting))
 }
 
-/// The Claude Code process nearest above the sender of a line, up to and
+/// The process of `agent` nearest above the sender of a line, up to and
 /// with `first`, the first process of the pane: the one whose hook it is.
 /// `None` if none is found there.
 pub(crate) fn nearest(
     chain: &[u32],
     first: u32,
+    agent: AgentKind,
     command_of: impl Fn(u32) -> Option<String>,
 ) -> Option<u32> {
     for process in chain {
-        let is_one = command_of(*process).as_deref().and_then(agent_for_command)
-            == Some(AgentKind::ClaudeCode);
+        let is_one = is_program_of(agent, command_of(*process));
         if is_one {
             return Some(*process);
         }
@@ -140,8 +143,12 @@ pub(crate) fn nearest(
 ///   session there is its own, after `/clear` or `/resume`).
 ///
 /// The same process with another session is the agent itself.
-pub(super) fn is_inner(before: Option<&HookState>, event: &HookEvent, sender: Option<u32>) -> bool {
-    let (Some(kept), Some(session)) = (before, event.session_id.as_deref()) else {
+pub(super) fn is_inner(
+    before: Option<&HookState>,
+    event: &AgentEvent,
+    sender: Option<u32>,
+) -> bool {
+    let (Some(kept), Some(session)) = (before, event.session.as_deref()) else {
         return false;
     };
     if kept.session_id == session {
@@ -155,29 +162,26 @@ pub(super) fn is_inner(before: Option<&HookState>, event: &HookEvent, sender: Op
 
 /// Whether an event is the `SessionStart` of the kept session after it was
 /// made shorter: the turn goes on.
-pub(super) fn is_compaction(before: Option<&HookState>, event: &HookEvent) -> bool {
-    event.name == HookEventName::SessionStart
-        && event.source.as_deref() == Some(COMPACTED)
-        && match (before, event.session_id.as_deref()) {
+pub(super) fn is_compaction(before: Option<&HookState>, event: &AgentEvent) -> bool {
+    event.kind == K::SessionWentOn
+        && match (before, event.session.as_deref()) {
             (Some(kept), Some(session)) => kept.session_id == session,
             _ => false,
         }
 }
 
 /// Whether a line of an SSH host is the `SessionStart` of the kept session
-/// after it was made shorter, as far as the line says: its source is
-/// `compact` (the command on the host passes the source on, branch
-/// `w-agent-ids`), and it names no other session than the one kept. The
-/// turn goes on; nothing is counted.
-pub(super) fn is_remote_compaction(before: Option<&HookState>, event: &HookEvent) -> bool {
+/// after it was made shorter, as far as the line says, and it names no
+/// other session than the one kept. The turn goes on; nothing is counted.
+pub(super) fn is_remote_compaction(before: Option<&HookState>, event: &AgentEvent) -> bool {
     let Some(kept) = before else {
         return false;
     };
-    let same = match (kept.host_session.as_deref(), event.session_id.as_deref()) {
+    let same = match (kept.host_session.as_deref(), event.session.as_deref()) {
         (Some(known), Some(session)) => known == session,
         _ => true,
     };
-    event.name == HookEventName::SessionStart && event.source.as_deref() == Some(COMPACTED) && same
+    event.kind == K::SessionWentOn && same
 }
 
 /// Whether a line of an SSH host that names no session must not touch a
@@ -194,17 +198,41 @@ pub(super) fn is_remote_compaction(before: Option<&HookState>, event: &HookEvent
 /// What remains on a host that sends no ids at all: a `UserPromptSubmit`
 /// there ends the questions of its pane, and nothing tells the user's
 /// own from a forged one.
-pub(super) fn spares_the_question(before: Option<&HookState>, event: &HookEvent) -> bool {
+pub(super) fn spares_the_question(before: Option<&HookState>, event: &AgentEvent) -> bool {
     let Some(kept) = before else {
         return false;
     };
-    if kept.calls.asking().is_none() || event.session_id.is_some() {
+    if kept.calls.asking().is_none() || event.session.is_some() {
         return false;
     }
-    match event.name {
-        HookEventName::SessionStart | HookEventName::SessionEnd => true,
-        HookEventName::Stop | HookEventName::UserPromptSubmit => kept.host_session.is_some(),
+    match event.kind {
+        K::SessionBegan | K::SessionWentOn | K::SessionEnded => true,
+        K::TurnEnded | K::Prompt => kept.host_session.is_some(),
         _ => false,
+    }
+}
+
+/// Takes an event of another agent than the one whose hooks are kept. While
+/// that one is in its turn the other is a program it started: it changes
+/// nothing, except that a question to the user is never hidden, whoever
+/// asks. Otherwise it takes the place; its end alone ends nothing.
+pub(super) fn of_this_agent(
+    before: Option<HookState>,
+    event: &AgentEvent,
+    now_ms: u64,
+    remote: bool,
+) -> Taken {
+    match before {
+        Some(kept) if kept.agent != event.agent => {
+            if in_turn(&kept) && event.kind.asks_the_user() {
+                Taken::Kept(super::change(kept, event, now_ms, remote))
+            } else if in_turn(&kept) || event.kind == K::SessionEnded {
+                Taken::Kept(kept)
+            } else {
+                Taken::Open(None)
+            }
+        }
+        before => Taken::Open(before),
     }
 }
 
@@ -229,7 +257,7 @@ pub(super) enum Taken {
 ///   stays.
 /// - `Stop` and `UserPromptSubmit` while one is counted: the inner one's.
 /// - A count older than [`UNHEARD_MS`] counts no more.
-pub(super) fn inner_event(before: Option<HookState>, event: &HookEvent, now_ms: u64) -> Taken {
+pub(super) fn inner_event(before: Option<HookState>, event: &AgentEvent, now_ms: u64) -> Taken {
     let Some(mut kept) = before else {
         return Taken::Open(None);
     };
@@ -249,17 +277,17 @@ pub(super) fn inner_event(before: Option<HookState>, event: &HookEvent, now_ms: 
     if kept.inner > 0 && quiet && kept.calls.asking().is_none() {
         kept.inner = 0;
     }
-    let about_inner = match event.name {
-        HookEventName::SessionStart if in_turn(&kept) => {
+    let about_inner = match event.kind {
+        K::SessionBegan | K::SessionWentOn if in_turn(&kept) => {
             kept.inner = kept.inner.saturating_add(1).min(MAX_INNER);
             kept.inner_since_ms = now_ms;
             true
         }
-        HookEventName::SessionEnd if kept.inner > 0 => {
+        K::SessionEnded if kept.inner > 0 => {
             kept.inner -= 1;
             true
         }
-        HookEventName::Stop | HookEventName::UserPromptSubmit => kept.inner > 0,
+        K::TurnEnded | K::Prompt => kept.inner > 0,
         _ => false,
     };
     if about_inner {
@@ -286,11 +314,11 @@ pub(crate) const UNHEARD_MS: u64 = 5 * 60 * 1000;
 ///   a pane in which anybody asks waits (never hidden, whoever asks).
 /// - Another session otherwise: it takes the place (after `/clear` or
 ///   `/resume`); its `SessionEnd` alone ends nothing.
-pub(super) fn named_session(before: Option<HookState>, event: &HookEvent, now_ms: u64) -> Taken {
+pub(super) fn named_session(before: Option<HookState>, event: &AgentEvent, now_ms: u64) -> Taken {
     let Some(mut kept) = before else {
         return Taken::Open(None);
     };
-    let Some(session) = event.session_id.as_deref() else {
+    let Some(session) = event.session.as_deref() else {
         return Taken::Open(Some(kept));
     };
     let other = kept
@@ -307,13 +335,13 @@ pub(super) fn named_session(before: Option<HookState>, event: &HookEvent, now_ms
     // that runs long keeps the pane heard.
     let heard = kept.calls.asking().is_some() || now_ms.saturating_sub(kept.last_ms) < UNHEARD_MS;
     if in_turn(&kept) && heard {
-        if super::calls::Calls::is_asking(event) {
+        if event.kind.asks_the_user() {
             return Taken::Open(Some(kept));
         }
         kept.last_ms = now_ms;
         return Taken::Kept(kept);
     }
-    if event.name == HookEventName::SessionEnd {
+    if event.kind == K::SessionEnded {
         return Taken::Kept(kept);
     }
     Taken::Open(None)

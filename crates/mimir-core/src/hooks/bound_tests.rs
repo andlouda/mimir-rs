@@ -4,7 +4,8 @@
 use mimir_proto::AgentState;
 
 use super::{above, at_round, Above, SeenAgent};
-use crate::hooks::{apply, apply_from, apply_remote, HookEvent, HookEventName, HookState};
+use crate::hooks::told_by_claude::{apply, apply_from, apply_remote, HookEvent, HookEventName};
+use crate::hooks::HookState;
 
 const OUTER: &str = "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10";
 const INNER: &str = "11111111-2222-4333-8444-555555555555";
@@ -48,7 +49,10 @@ fn the_ancestry_tells_an_inner_claude_code_from_the_agent_of_the_pane() {
         (10, "-bash"),
         (1, "init"),
     ]);
-    assert_eq!(above(&[30, 20, 10, 1], 10, plain), Above::One);
+    assert_eq!(
+        above(&[30, 20, 10, 1], 10, AgentKind::ClaudeCode, plain),
+        Above::One
+    );
     // Claude Code (20) runs `claude -p` (40) through its shell (35).
     let nested = commands(&[
         (50, "mimir-hook"),
@@ -57,7 +61,10 @@ fn the_ancestry_tells_an_inner_claude_code_from_the_agent_of_the_pane() {
         (20, "claude"),
         (10, "-bash"),
     ]);
-    assert_eq!(above(&[50, 40, 35, 20, 10, 1], 10, nested), Above::Apart);
+    assert_eq!(
+        above(&[50, 40, 35, 20, 10, 1], 10, AgentKind::ClaudeCode, nested),
+        Above::Apart
+    );
     // A start script and the program it runs are one agent; the session
     // decides.
     let script = commands(&[
@@ -69,7 +76,10 @@ fn the_ancestry_tells_an_inner_claude_code_from_the_agent_of_the_pane() {
         (20, "bash /usr/local/bin/claude"),
         (10, "-bash"),
     ]);
-    assert_eq!(above(&[30, 21, 20, 10, 1], 10, script), Above::Close);
+    assert_eq!(
+        above(&[30, 21, 20, 10, 1], 10, AgentKind::ClaudeCode, script),
+        Above::Close
+    );
     // What stands above the first process of the pane is not looked at:
     // Mimir itself may have been started from a Claude Code.
     let outside = commands(&[
@@ -78,9 +88,15 @@ fn the_ancestry_tells_an_inner_claude_code_from_the_agent_of_the_pane() {
         (10, "-bash"),
         (5, "claude"),
     ]);
-    assert_eq!(above(&[30, 20, 10, 5, 1], 10, outside), Above::One);
+    assert_eq!(
+        above(&[30, 20, 10, 5, 1], 10, AgentKind::ClaudeCode, outside),
+        Above::One
+    );
     // A process that cannot be read is no agent.
-    assert_eq!(above(&[30, 20, 10], 10, |_| None), Above::One);
+    assert_eq!(
+        above(&[30, 20, 10], 10, AgentKind::ClaudeCode, |_| None),
+        Above::One
+    );
 }
 
 // Review finding AS-7. Fails if `is_inner` decides by "in its turn" where

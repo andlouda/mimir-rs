@@ -5,7 +5,8 @@ use mimir_proto::{AgentState, WaitsFor};
 use super::{
     against_file, line_lost, seen_at, FileSays, QUIET_MS, QUIET_ROUNDS, SUBAGENTS_QUIET_MS,
 };
-use crate::hooks::{apply, apply_remote, HookEvent, HookEventName, HookState};
+use crate::hooks::told_by_claude::{apply, apply_remote, HookEvent, HookEventName};
+use crate::hooks::HookState;
 
 fn remote(name: HookEventName) -> HookEvent {
     HookEvent {

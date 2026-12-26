@@ -58,7 +58,7 @@ mod tests {
     /// does it: read, then counted, whatever the core makes of it after.
     fn take(ids: &LineIds, line: &[u8]) {
         if let Some((_, event)) = hooks::parse_line(line) {
-            ids.saw(event.session_id.is_some());
+            ids.saw(event.session.is_some());
         }
     }
 
@@ -70,7 +70,7 @@ mod tests {
     }
 
     /// Guards [`LineIds::saw`] and the place it is called from in
-    /// `remote_hooks::take` (before the filter `is_remote_event`): with the
+    /// `remote_hooks::take` (before the filter `fits_host_command`): with the
     /// two counters swapped, or with the call moved behind the filter (so
     /// that on a core that refuses lines with ids nothing with a session
     /// is ever counted), the host below reads as "without ids" although
