@@ -36,22 +36,25 @@ use std::path::{Path, PathBuf};
 
 use mimir_proto::ssh::{AcceptedKey, OnlyChosenBlocked};
 
-use crate::ssh_keys::{is_safe_for_ssh, KeyError, PrivateDir, RuntimeDir, STAND_IN_KEY};
+use crate::ssh_keys::{is_chosen, is_safe_for_ssh, KeyError, PrivateDir, RuntimeDir, STAND_IN_KEY};
 
 /// The keys the user's settings would offer besides the chosen one: every
-/// `identityfile` line of the dump of `ssh -G` but the stand-in, in their
-/// order, each once. Paths only, as `ssh -G` prints them.
-pub fn offered_keys(dump: &str) -> Vec<String> {
+/// `identityfile` line of the dump of `ssh -G` but the stand-in and the
+/// chosen key file itself ([`is_chosen`]), in their order, each once. Paths
+/// only, as `ssh -G` prints them.
+pub fn offered_keys(dump: &str, chosen: Option<&str>) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for line in dump.lines() {
         let Some(path) = line.strip_prefix("identityfile ") else {
             continue;
         };
-        let path = path.trim();
-        if path == STAND_IN_KEY || found.iter().any(|seen| seen == path) {
+        if path.trim() == STAND_IN_KEY || is_chosen(path, chosen) {
             continue;
         }
-        found.push(printable(path));
+        let path = printable(path.trim());
+        if !found.contains(&path) {
+            found.push(path);
+        }
     }
     found
 }
@@ -299,8 +302,17 @@ mod tests {
             "user dev\nidentityfile {STAND_IN_KEY}\nidentityfile ~/.ssh/id_work\n\
              identityfile /k/two\nidentityfile ~/.ssh/id_work\n"
         );
-        assert_eq!(offered_keys(&dump), ["~/.ssh/id_work", "/k/two"]);
-        assert_eq!(offered_keys("identityfile /a\u{1b}[31m\n"), ["/a?[31m"]);
+        assert_eq!(offered_keys(&dump, None), ["~/.ssh/id_work", "/k/two"]);
+        assert_eq!(
+            offered_keys("identityfile /a\u{1b}[31m\n", None),
+            ["/a?[31m"]
+        );
+        // The chosen key is none of the others, whatever else is named.
+        assert_eq!(offered_keys(&dump, Some("/k/two")), ["~/.ssh/id_work"]);
+        assert_eq!(
+            offered_keys(&dump, Some("/k/tw")),
+            ["~/.ssh/id_work", "/k/two"]
+        );
     }
 
     #[test]

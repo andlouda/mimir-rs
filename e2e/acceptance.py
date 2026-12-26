@@ -443,10 +443,23 @@ class Run:
         # before it; had a pasted line break been an Enter, its command had
         # run by then and its mark were there (finding TQ-4: a fixed sleep
         # of 1.5 s said nothing on a loaded machine).
+        #
+        # Where the sign is shown: the paste ends with a line break, so it
+        # is the first character of a new line. 41 lines do not fit into 24
+        # rows, and bash (readline) then writes every line past the last row
+        # onto that row, one over the other: the sign stands over the first
+        # character of line 39, "ouch …/39" behind it. Seen the same in raw
+        # bytes of bash and in tmux as the terminal (docs/PROBE-RESULTS.md,
+        # 26 December 2026); the sign is never at the end of the screen.
+        def last_row():
+            return self.mimir.screen(self.pane).rstrip("\n").split("\n")[-1]
+
+        before = last_row()
+        if before != f"touch {marks}/39":
+            raise Failure(f"the last row before the sign is {before!r}")
         self.mimir.type(self.pane, ":")
         self.mimir.wait_for(
-            "the sign typed behind the paste",
-            lambda: self.mimir.screen(self.pane).rstrip().endswith(":"),
+            "the sign typed behind the paste", lambda: last_row() == ":" + before[1:]
         )
         if os.listdir(marks):
             raise Failure(f"{len(os.listdir(marks))} of the pasted lines ran before Enter")

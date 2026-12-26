@@ -1127,17 +1127,36 @@ pub fn only_this_key(arguments: &mut Vec<OsString>) {
 pub const STAND_IN_KEY: &str = "/dev/null";
 
 /// Whether the effective configuration, as `ssh -G` prints it when it was
-/// given [`STAND_IN_KEY`] as the only key, offers any other key: every
-/// `identityfile` line but exactly that one counts, from the user's own
-/// settings. A dump without the line counts as well: not known is not
-/// allowed.
-pub fn config_offers_other_keys(dump: &str) -> bool {
-    let files: Vec<&str> = dump
+/// given [`STAND_IN_KEY`] as the only key, offers any key but the chosen
+/// one: every `identityfile` line but exactly the stand-in counts, from the
+/// user's own settings. A dump without the stand-in counts as well: not
+/// known is not allowed.
+///
+/// `chosen` is the key file this login is given with `-i`, if it has one.
+/// Settings that name that very file add no key ([`is_chosen`]).
+pub fn config_offers_other_keys(dump: &str, chosen: Option<&str>) -> bool {
+    let mut stand_ins = 0;
+    let mut others = false;
+    for path in dump
         .lines()
         .filter_map(|line| line.strip_prefix("identityfile "))
-        .map(str::trim)
-        .collect();
-    files != [STAND_IN_KEY]
+    {
+        if path.trim() == STAND_IN_KEY {
+            stand_ins += 1;
+        } else if !is_chosen(path, chosen) {
+            others = true;
+        }
+    }
+    others || stand_ins != 1
+}
+
+/// Whether an `identityfile` line of `ssh -G` names the chosen key file: the
+/// same text as Mimir gives `ssh` with `-i`, which `ssh` then reads the same
+/// way, `~` and `%` included. Another way to write the path counts as
+/// another key: which file it is only `ssh` could say, and asking once too
+/// often is the safe side.
+pub fn is_chosen(path: &str, chosen: Option<&str>) -> bool {
+    chosen.is_some_and(|chosen| !chosen.is_empty() && path == chosen)
 }
 
 // Agent forwarding.
