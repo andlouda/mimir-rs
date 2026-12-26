@@ -1033,6 +1033,32 @@ fn a_pane_on_a_host_that_was_left_in_good_order_closes_like_any_other(cx: &mut T
     assert_eq!(setup.core.take(), [Request::ClosePane { pane: PaneId(3) }]);
 }
 
+/// After a loss of the register a session nobody knows has no right, and one
+/// Mimir made itself has. Fails if the window calls a session new that was
+/// found running, or does not say it of one that was just made.
+#[gpui::test]
+fn the_window_says_of_a_session_on_a_host_whether_mimir_has_just_made_it(cx: &mut TestAppContext) {
+    for resumed in [true, false] {
+        let mut setup = open_two(cx);
+        connect_to_build_box(&mut setup);
+        let events = told(&mut setup);
+        setup.event(Event::PaneKept {
+            pane: PaneId(3),
+            session: Some(SESSION_ON_HOST.to_owned()),
+            resumed,
+        });
+        let named: Vec<bool> = events
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                WorkspaceEvent::SessionNamed { pane, new, .. } if pane.0 == 3 => Some(*new),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(named, [!resumed]);
+    }
+}
+
 #[gpui::test]
 fn a_pane_whose_session_on_the_host_is_over_closes_like_any_other(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
