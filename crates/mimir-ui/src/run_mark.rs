@@ -70,7 +70,11 @@ fn boot() -> Option<String> {
 impl Mark {
     fn of_this_run() -> io::Result<Self> {
         let untold = || io::Error::other("the system does not say when this process began");
-        let process = std::process::id();
+        // The kernel names the process that asks: the window has no use for
+        // `std::process` but to end (`mimir_core::spawn`).
+        let own = fs::read_link("/proc/self")?;
+        let number = own.to_str().and_then(|number| number.parse().ok());
+        let process: u32 = number.ok_or_else(untold)?;
         Ok(Self {
             run: mimir_core::store::Store::new_id().map_err(io::Error::other)?,
             process,
