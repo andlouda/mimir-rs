@@ -163,6 +163,8 @@ struct FakeCore {
     shell_waits: Cell<Option<Option<bool>>>,
     /// Why the core does not let a pane go, if it does not.
     detach_fails: RefCell<Option<String>>,
+    /// Whether the core refuses to close a pane.
+    close_fails: Cell<bool>,
     /// The Git remote the core tells for every pane; without a word none.
     remote: RefCell<Option<String>>,
     /// The sessions on Mimir's tmux server of this machine that the core
@@ -771,6 +773,10 @@ impl CoreClient for FakeCore {
             Request::PaneRemote { .. } => Response::PaneRemote {
                 remote: self.remote.borrow().clone(),
             },
+            Request::ClosePane { .. } if self.close_fails.get() => Response::Error {
+                code: ErrorCode::Invalid,
+                message: "not closed".to_owned(),
+            },
             Request::DetachPane { .. } => match self.detach_fails.borrow().clone() {
                 Some(message) => Response::Error {
                     code: ErrorCode::Invalid,
@@ -1093,12 +1099,28 @@ fn open(cx: &mut TestAppContext) -> Setup<'_> {
     setup
 }
 
+/// Plays the owner of the gate where a test has none: every isolation the
+/// user confirmed to end is let go (`WorkspaceEvent::LiftWanted`).
+fn the_gate_lets_go(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.subscribe(workspace, |workspace, event: &WorkspaceEvent, cx| {
+            if let WorkspaceEvent::LiftWanted { pane, number } = event {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.lift_decided(*pane, *number, true, cx)
+                });
+            }
+        })
+        .detach();
+    });
+}
+
 fn open_without_pane(cx: &mut TestAppContext) -> Setup<'_> {
     cx.update(workspace::init);
     let core = Rc::new(FakeCore::default());
     let client: Rc<dyn CoreClient> = core.clone();
     let (workspace, cx) =
         cx.add_window_view(|window, cx| Workspace::new(client, FirstPanes::Plain, window, cx));
+    the_gate_lets_go(&workspace, cx);
     cx.run_until_parked();
     Setup {
         core,
@@ -1122,6 +1144,7 @@ fn open_with_sessions<'a>(
     let (workspace, cx) = cx.add_window_view(|window, cx| {
         Workspace::new(client, FirstPanes::Sessions(sessions), window, cx)
     });
+    the_gate_lets_go(&workspace, cx);
     cx.run_until_parked();
     Setup {
         core,
@@ -1339,6 +1362,7 @@ fn open_with_layout<'a>(
         workspace.restore_layout(layout, cx);
         workspace
     });
+    the_gate_lets_go(&workspace, cx);
     cx.run_until_parked();
     Setup {
         core,
@@ -1786,6 +1810,7 @@ fn open_with_host_sessions<'a>(
         workspace.reopen_host_sessions(left, profiles, window, cx);
         workspace
     });
+    the_gate_lets_go(&workspace, cx);
     cx.run_until_parked();
     Setup {
         core,
@@ -2706,6 +2731,7 @@ fn open_with_names<'a>(
         workspace.keep_pane_names(names);
         workspace
     });
+    the_gate_lets_go(&workspace, cx);
     cx.run_until_parked();
     Setup {
         core,
@@ -3068,6 +3094,7 @@ fn open_with_folders<'a>(
         workspace.keep_pane_folders(folders);
         workspace
     });
+    the_gate_lets_go(&workspace, cx);
     cx.run_until_parked();
     Setup {
         core,
@@ -3616,7 +3643,9 @@ fn decided(events: &Rc<RefCell<Vec<WorkspaceEvent>>>) -> Vec<WorkspaceEvent> {
         .filter(|event| {
             !matches!(
                 event,
-                WorkspaceEvent::WideningAsked { .. } | WorkspaceEvent::WideningDropped { .. }
+                WorkspaceEvent::WideningAsked { .. }
+                    | WorkspaceEvent::WideningDropped { .. }
+                    | WorkspaceEvent::LiftWanted { .. }
             )
         })
         .cloned()
@@ -3879,6 +3908,7 @@ fn open_after_restart<'a>(
         workspace.restore_layout(layout, cx);
         workspace
     });
+    the_gate_lets_go(&workspace, cx);
     cx.run_until_parked();
     Setup {
         core,

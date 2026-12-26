@@ -416,6 +416,11 @@ pub enum WorkspaceEvent {
     /// The user isolated a pane or ended its isolation. Whoever lets AI
     /// clients in has to know before the next call.
     Isolated { pane: PaneId, isolated: bool },
+    /// The user confirmed that the isolation of a pane ends. The pane stays
+    /// isolated, here and in what is saved, until the owner says that the
+    /// gate has let it go, or has not ([`Workspace::lift_decided`] with the
+    /// same number).
+    LiftWanted { pane: PaneId, number: u64 },
     /// The user said yes to the bar that asks before an isolation is
     /// lifted or simple commands run unasked (`confirm_lift`), by this
     /// way: for the audit log. What was confirmed follows as its own
@@ -1016,6 +1021,9 @@ pub struct Workspace {
     /// Panes whose isolation the user lifted, and not something the window
     /// learned about them.
     lifted_by_user: HashSet<PaneId>,
+    /// The panes whose isolation the user confirmed to end and the gate has
+    /// not decided on yet, with the number of the last yes.
+    lifts_waiting: HashMap<PaneId, u64>,
     /// The panes whose request the core has answered: the window knows
     /// what they are.
     answered: HashSet<PaneId>,
@@ -1309,6 +1317,7 @@ impl Workspace {
             data_unusable: None,
             was_isolated: HashSet::new(),
             lifted_by_user: HashSet::new(),
+            lifts_waiting: HashMap::new(),
             answered: HashSet::new(),
             uploads: HashMap::new(),
             questions: VecDeque::new(),
@@ -2536,16 +2545,21 @@ impl Workspace {
             self.ask_to_lift(lifted, None, cx);
             return;
         }
-        // What the user decides is no longer provisional.
-        self.unclaimed.remove(&pane);
-        if isolated {
-            self.lifted_by_user.remove(&pane);
-        } else {
-            self.was_isolated.remove(&pane);
-            self.lifted_by_user.insert(pane);
+        // Confirmed: the gate decides, and the pane is let go when it has
+        // ([`Workspace::lift_decided`]).
+        if !isolated && self.isolated.contains(&pane) {
+            let number = self.lifts_asked;
+            self.lifts_waiting.insert(pane, number);
+            cx.emit(WorkspaceEvent::LiftWanted { pane, number });
+            return;
+        }
+        // Isolated again while a yes waits: the pane is isolated still, and
+        // the gate has to hear the later word all the same.
+        if isolated && self.lifts_waiting.remove(&pane).is_some() {
+            cx.emit(WorkspaceEvent::Isolated { pane, isolated });
         }
         let was = self.isolated.contains(&pane);
-        self.set_isolated(pane, isolated, cx);
+        self.decided_by_user(pane, isolated, cx);
         let said = t!("notice.isolated_shell_history", pane = pane.0).into_owned();
         if !isolated {
             if self.note.as_deref() == Some(said.as_str()) {
@@ -2557,6 +2571,48 @@ impl Workspace {
         if !was && !without_file && !self.ended.contains_key(&pane) {
             self.note = Some(said);
         }
+    }
+
+    /// What the user decided about the isolation of a pane holds in the
+    /// window from now on, and is no longer provisional.
+    fn decided_by_user(&mut self, pane: PaneId, isolated: bool, cx: &mut Context<Self>) {
+        self.unclaimed.remove(&pane);
+        if isolated {
+            self.lifted_by_user.remove(&pane);
+        } else {
+            self.was_isolated.remove(&pane);
+            self.lifted_by_user.insert(pane);
+        }
+        self.set_isolated(pane, isolated, cx);
+    }
+
+    /// The gate has let the pane go, or has not: the log took no entry, or
+    /// the user took something away after the yes
+    /// ([`WorkspaceEvent::LiftWanted`]; finding M4 of the review of 26
+    /// December 2026: the window showed and saved a pane as open which the
+    /// gate kept from clients, and the next start believed it). An answer to
+    /// a yes that is not the last one changes nothing.
+    pub fn lift_decided(
+        &mut self,
+        pane: PaneId,
+        number: u64,
+        lifted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lifts_waiting.get(&pane) != Some(&number) {
+            return;
+        }
+        self.lifts_waiting.remove(&pane);
+        if lifted {
+            self.decided_by_user(pane, false, cx);
+            let said = t!("notice.isolated_shell_history", pane = pane.0).into_owned();
+            if self.note.as_deref() == Some(said.as_str()) {
+                self.note = None;
+            }
+        } else {
+            self.notice = Some(t!("notice.lift_void", pane = pane.0).into_owned());
+        }
+        cx.notify();
     }
 
     /// Whether the isolation of a pane, or its end, is to be kept with its
@@ -3584,6 +3640,7 @@ impl Workspace {
         self.unclaimed.remove(&id);
         self.was_isolated.remove(&id);
         self.lifted_by_user.remove(&id);
+        self.lifts_waiting.remove(&id);
         self.answered.remove(&id);
         self.asking_to_close.remove(&id);
         self.lift_gone_with(id, cx);
@@ -5401,7 +5458,7 @@ impl Workspace {
                         this.place(pane, Some((lost, Edge::Right)), cx);
                         // The user asked for the session back: the pane
                         // that had lost it goes by their word.
-                        this.close_for_user(lost);
+                        this.close_for_user(lost, cx);
                         this.update_sidebar(cx);
                     }
                     Response::Error { message, .. } => {
@@ -6738,7 +6795,7 @@ impl Workspace {
             TerminalViewEvent::RemoteWanted => self.ask_remote(pane, cx),
             TerminalViewEvent::RenameRequested => self.start_naming(pane, window, cx),
             // The user answered the question in the pane: the program ends.
-            TerminalViewEvent::CloseConfirmed => self.close_for_user(pane),
+            TerminalViewEvent::CloseConfirmed => self.close_for_user(pane, cx),
             TerminalViewEvent::DetachRequested => self.detach(pane, None, window, cx),
             TerminalViewEvent::KeysAnswered { answer, always } => {
                 self.answer_other_keys(pane, *answer, *always, window, cx);
@@ -6820,7 +6877,7 @@ impl Workspace {
         // A pane whose program has ended has nothing left to end, and one
         // that lost the way to its session ends nothing by closing.
         if self.ended.contains_key(&pane) {
-            self.close_for_user(pane);
+            self.close_for_user(pane, cx);
             return;
         }
         // Asked once: while the question stands or is on its way, the key
@@ -6830,6 +6887,11 @@ impl Workspace {
             return;
         }
         let response = self.client.send(Request::ShellWaits { pane });
+        // The pane the keys go to at this moment: if the user has gone on to
+        // another one by the time the host answers, the question waits in
+        // its pane and takes no keyboard (finding L3 of the review of 26
+        // December 2026).
+        let before = self.active;
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -6842,11 +6904,12 @@ impl Workspace {
                     // An answer that is none: nobody can tell.
                     _ => None,
                 };
+                let stayed = this.active == before;
                 match waits {
-                    _ if this.ended.contains_key(&pane) => this.close_for_user(pane),
-                    Some(true) => this.close_for_user(pane),
-                    Some(false) => this.put_close_question(pane, true, window, cx),
-                    None => this.put_close_question(pane, false, window, cx),
+                    _ if this.ended.contains_key(&pane) => this.close_for_user(pane, cx),
+                    Some(true) => this.close_for_user(pane, cx),
+                    Some(false) => this.put_close_question(pane, true, stayed, window, cx),
+                    None => this.put_close_question(pane, false, stayed, window, cx),
                 }
             });
         })
@@ -6859,6 +6922,7 @@ impl Workspace {
         &mut self,
         pane: PaneId,
         known: bool,
+        stayed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -6872,8 +6936,8 @@ impl Workspace {
         });
         // The answer is given in the pane: it gets the keyboard, unless a
         // page stands in the place of the panes, which keeps what was typed
-        // into it.
-        if !self.page_open() && self.tree.contains(pane) {
+        // into it, or the user went on to another pane (not `stayed`).
+        if stayed && !self.page_open() && self.tree.contains(pane) {
             if self.active == Some(pane) {
                 view.focus_handle(cx).focus(window, cx);
             } else {

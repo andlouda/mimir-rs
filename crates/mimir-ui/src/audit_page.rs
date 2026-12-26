@@ -531,6 +531,7 @@ pub fn tool_text(entry: &LogRow) -> String {
         "level_confirmed" => "audit.tool_level_confirmed",
         "developer_mode_confirmed" => "audit.tool_developer_mode_confirmed",
         "developer_ssh_confirmed" => "audit.tool_developer_ssh_confirmed",
+        "developer_stays_confirmed" => "audit.tool_developer_stays_confirmed",
         "pane_level_confirmed" => "audit.tool_pane_level_confirmed",
         "pane_set_confirmed" => "audit.tool_pane_set_confirmed",
         "pane_level_read" => "audit.tool_pane_level_read",

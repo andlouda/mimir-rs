@@ -266,7 +266,7 @@ impl Workspace {
             self.connect_answered(id, None, Some((pane, answer)), window, cx);
         }
         // The pane that asked ran nothing: it goes.
-        self.close_for_user(pane);
+        self.close_for_user(pane, cx);
         cx.notify();
     }
 }

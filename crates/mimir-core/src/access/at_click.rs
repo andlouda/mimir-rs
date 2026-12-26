@@ -144,8 +144,17 @@ impl Gate {
         }
         let _turn = self.kept_turn();
         let mut state = self.state();
-        state.takes = state.takes.wrapping_add(1);
+        state.took_away();
         Clicked { seen: state.takes }
+    }
+
+    /// The user took something away that is no change of the gate's: they
+    /// disconnected the clients, or left a bar with "leave it as it is"
+    /// ([`Gate::withdraw_widening`]). Whatever they said yes to before and
+    /// that still waits is void (`docs/SPEC.md`, "Was du nach dem Ja
+    /// wegnimmst, gilt"). Never waits.
+    pub fn taken_away(&self) {
+        self.state().took_away();
     }
 
     /// The turn at what the store keeps of rights, see the field `kept`.
@@ -399,7 +408,9 @@ impl Gate {
         } else {
             mode
         };
-        self.state().developer = target;
+        // What gives counts once it is logged and written, or logged alone
+        // where nothing can be kept.
+        self.state().developer = before.at_most(target);
         // Panes on an SSH host ask again, and stay so when the mode comes
         // back: the user switches them on once more. Also where it comes
         // on: no switch from before it counts then.
@@ -437,21 +448,29 @@ impl Gate {
             // for the vault.
             return before.at_most(mode) == mode;
         }
+        let gives = target.gives_beyond(before);
+        let goes_on = || self.state().developer = target;
         let Some(store) = store else {
+            // For this run only: no more than one that is kept.
+            if gives && !(logged && self.gives(begun.seen, goes_on).is_some()) {
+                return self.developer_not_given(before, target);
+            }
             return false;
         };
-        // The click wrote it all, with its seal: nothing is given.
+        // The click wrote it all, with its seal, or it stood there.
         let holds = matches!(
             read_developer(&store, &self.seals().reading()),
             Some((read, stored)) if stored == target && read.counts()
         );
-        if holds {
-            return logged;
-        }
-        let gives = target.gives_beyond(before);
         // No right without its entry in the log.
         if gives && !logged {
             return self.developer_not_given(before, target);
+        }
+        if holds {
+            if gives && self.gives(begun.seen, goes_on).is_none() {
+                return self.developer_not_given(before, target);
+            }
+            return logged;
         }
         let id = match stored_developer(&store) {
             Some((id, _)) => id,
@@ -464,10 +483,10 @@ impl Gate {
         // The user switched it in the window: sealed now where there is a
         // vault (it is open: a locked one was told above).
         let written = self.gives(begun.seen, || {
-            store
-                .put(DEVELOPER_KIND, &id, &target)
-                .is_ok()
-                .then(|| self.sealed_now(DEVELOPER_KIND, &id, &target))
+            store.put(DEVELOPER_KIND, &id, &target).is_ok().then(|| {
+                goes_on();
+                self.sealed_now(DEVELOPER_KIND, &id, &target)
+            })
         });
         match written.flatten() {
             Some(sealed) => logged && sealed,

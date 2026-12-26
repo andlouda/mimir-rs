@@ -191,7 +191,7 @@ impl Workspace {
                     return;
                 };
                 self.connect(profile, window, cx);
-                self.close_for_user(*pane);
+                self.close_for_user(*pane, cx);
             }
         }
     }

@@ -332,6 +332,11 @@ fn the_owner_of_the_gate_hears_of_every_asking_and_of_its_end(cx: &mut TestAppCo
                 what: lifted,
                 way: AnswerWay::Click
             },
+            // The owner decides, and only then is the pane let go.
+            WorkspaceEvent::LiftWanted {
+                pane: PaneId(2),
+                number: 2
+            },
             WorkspaceEvent::Isolated {
                 pane: PaneId(2),
                 isolated: false
