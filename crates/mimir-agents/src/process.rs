@@ -25,6 +25,8 @@ pub const MAX_PROCESSES: usize = 65_536;
 /// The programs that run another program named after their options
 /// (`node …/claude-code/cli.js`).
 const INTERPRETERS: [&str; 7] = ["node", "nodejs", "bun", "deno", "sh", "bash", "zsh"];
+/// Those of them that take a command line behind `-c`.
+const SHELLS: [&str; 3] = ["sh", "bash", "zsh"];
 /// Scripts whose name says nothing; the directory of their package does.
 const GENERIC_SCRIPTS: [&str; 6] = [
     "cli.js",
@@ -235,8 +237,22 @@ pub fn agent_for_command(command: &str) -> Option<AgentKind> {
     if !INTERPRETERS.contains(&interpreter.as_str()) {
         return None;
     }
-    // The first word after the interpreter that is no option.
-    let script = words.find(|word| !word.starts_with('-'))?;
+    // The first word after the interpreter that is no option. What stands
+    // behind `-c` of a shell is a command line and no script: the shell is
+    // not the agent, it starts one (a tool of an agent that runs `claude
+    // -p`, say), which is a process of its own.
+    let shell = SHELLS.contains(&interpreter.as_str());
+    let mut script = None;
+    for word in words {
+        if !word.starts_with('-') {
+            script = Some(word);
+            break;
+        }
+        if shell && !word.starts_with("--") && word.contains('c') {
+            return None;
+        }
+    }
+    let script = script?;
     agent_for_program(script).or_else(|| agent_for_script(script))
 }
 

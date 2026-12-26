@@ -8234,7 +8234,7 @@ mod tests {
     /// Each switch changes how it answers from then on.
     #[derive(Default)]
     struct Machine {
-        /// Listing its processes takes an hour.
+        /// Listing its processes takes until this is off again.
         slow: AtomicBool,
         /// The connection to it is gone: it says so to every question.
         unconnected: AtomicBool,
@@ -8292,8 +8292,8 @@ mod tests {
 
         fn processes(&self) -> Answer<'_, Result<String, HostError>> {
             Box::pin(async move {
-                if self.slow.load(Ordering::SeqCst) {
-                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                while self.slow.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 if self.unconnected.load(Ordering::SeqCst) {
                     return Err(HostError::NotConnected);

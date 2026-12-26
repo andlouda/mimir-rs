@@ -4267,3 +4267,14 @@ Befund A1 (`target/m2/audit/agents-data.md`), Befunde AS-2 und AS-6 (`target/m2/
 - **Geänderte Tests:** je eine Zeile `lines: Default::default(),` in sechs Literalen von `HostHooks` (`mimir-ui/src/workspace/host_hooks.rs`, `mimir-ui/tests/hooks_page.rs`, `hooks_page_narrow_de.rs`, `hooks_standing.rs`, `support/workspace.rs`, `mimir-proto/tests/host_hooks_wire.rs`); keine Erwartung geändert. Die Form auf der Leitung in `host_hooks_wire.rs` bleibt, wie sie war, weil das leere Feld nicht geschrieben wird.
 - **AI-1 als Regel:** in der SPEC ("Erst alle Geräte, dann der Host") und in den Notizen zum Patch. Nicht gebaut: eine Sperre, die das Einrichten verweigert, solange ein anderes Gerät älter ist (Mimir kennt die anderen Geräte nicht).
 - **Offen:** Die Zeile sagt nicht, *warum* ein Host ohne Kennungen meldet (alter Eintrag oder kein JSON-Leser); beides zusammen steht im Text. Der Kern könnte es aus der gelesenen Datei sagen (Einträge "von einer anderen Version"), das ist nicht verbunden. Ein BOM vor der Eingabe gibt in perl keine Kennungen, in python schon (Fund der Prüfung; Claude Code schreibt keinen).
+
+### Beim Bauen von w-agent-state und w-agent-ids (26. Dezember 2026)
+
+Beide Zweige kamen zusammen auf `main`; was der Bau zeigte und wo eine Erwartung gedreht ist:
+
+- **Echter Fehler, vom Test gefunden:** `agent_for_command` hielt `bash -c claude -p …` für Claude Code selbst (das erste Wort nach den Optionen galt als Skript). Damit standen in der Abstammung zwei Claude Code "direkt übereinander", und ein inneres Claude Code wurde nicht als solches erkannt. Hinter `-c` einer Shell steht jetzt eine Befehlszeile, nie ein Skript.
+- **Unnötiges Lesen:** Ist das gehaltene Ende einer Sitzungsdatei kürzer als die Überlappung, wird gleich ganz gelesen, nicht erst der Zuwachs und dann noch einmal alles.
+- **Gedreht, `hooks.rs`, `another_session_replaces_everything_…` und `the_count_is_the_larger_…`:** Eine andere Sitzung mitten im Zug ersetzt den Zustand nur noch, wenn derselbe Prozess sie meldet (Befund A2). Der Test sagt jetzt beide Fälle.
+- **Gedreht, `agent.rs`, `a_round_reads_little_…`:** Der gemerkte Stand zählt jetzt, wie viele Runden die Datei gleich blieb (`quiet`).
+- **Prüfstand geändert, `core.rs`:** Der langsame Host der Tests antwortet, sobald er nicht mehr langsam ist, statt nach einer Stunde. Höchstens zwei Fragen laufen je Host zugleich, und eine hängende macht ihren Platz erst nach 30 Sekunden frei: So ist es gewollt, und der Test fragte schneller.
+- **Entscheidung 21:** Der Zustand eines Agenten arbeitet auf neutralen Ereignissen, der Adapter übersetzt (SPEC, "Agenten über Adapter", "Heutiger Stand").
