@@ -102,6 +102,7 @@ use mimir_term::{references, Reference, ReferenceSign};
 use rust_i18n::t;
 
 use crate::ai_page::{as_data, utc_day, utc_time};
+use crate::inbox::command_text::shown_on_one_line;
 use crate::markdown::{
     self, stops_of, tidy_links, BlockKind, Document, MarkdownEvent, MarkdownStop, MarkdownView,
     Names, TextLink,
@@ -248,7 +249,9 @@ pub struct PanelTurn {
 pub enum PanelPart {
     /// Markdown, as the agent wrote it.
     Text(String),
-    /// A tool the agent called, and one line that says on what.
+    /// A tool the agent called, and on what: the text as the agent wrote
+    /// it, not cleaned. The panel makes its one line of it
+    /// ([`crate::inbox::command_text::shown_on_one_line`]).
     Tool { name: String, on: String },
 }
 
@@ -618,10 +621,13 @@ enum Part {
 impl Part {
     fn new(from_user: bool, part: &PanelPart, remote: Option<&str>) -> Self {
         match part {
-            // Names come from a session file: they are shown as data.
+            // The name comes from a session file: it is shown as data. On
+            // what the tool was called comes as the agent wrote it, and is
+            // made one line here by the rule for the text of a command: a
+            // line break is a sign that shows, nothing in it is hidden.
             PanelPart::Tool { name, on } => Part::Tool {
                 name: as_data(name),
-                on: as_data(on),
+                on: shown_on_one_line(on),
             },
             // What the user typed is literal: nothing in it is formatting.
             PanelPart::Text(text) if from_user => {

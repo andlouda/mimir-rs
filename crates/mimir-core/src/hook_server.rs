@@ -701,6 +701,13 @@ async fn proven_pane(sender: ProcessId, mark: PaneMark, link: &CoreLink) -> Opti
     pane_of(&chain, mark, link).await
 }
 
+/// [`pane_and_first`] without the first process.
+async fn pane_of(chain: &[ProcessId], mark: PaneMark, link: &CoreLink) -> Option<PaneId> {
+    pane_and_first(chain, mark, link)
+        .await
+        .map(|(pane, _)| pane)
+}
+
 /// Reads up to the first line break, and never more than a line may have:
 /// a line of a check ([`guard::MAX_CHECK_LINE`]) at most; a line of an
 /// event is held to [`hooks::MAX_LINE`] when it is read
@@ -750,23 +757,59 @@ async fn take(line: &[u8], sender: ProcessId, shared: &Shared) {
         .await
         .ok()
         .flatten();
-    let pane = match chain {
-        Some(chain) => pane_of(&chain, mark.clone(), &shared.link).await,
+    let proven = match &chain {
+        Some(chain) => pane_and_first(chain, mark.clone(), &shared.link).await,
         None => None,
     };
+    let pane = proven.map(|(pane, _)| pane);
+    // Whose hooks they are: the agent of the pane, or a Claude Code that
+    // this agent started itself, whose session is not the pane's
+    // ([`hooks::bound`]).
+    let (above, sender_agent) = match (chain, proven) {
+        (Some(chain), Some((_, first))) => {
+            let numbers: Vec<u32> = chain.iter().map(|process| process.number).collect();
+            let looked = move || {
+                let command_of = hooks::bound::command_in_proc;
+                (
+                    hooks::bound::above(&numbers, first, command_of),
+                    hooks::bound::nearest(&numbers, first, command_of),
+                )
+            };
+            tokio::task::spawn_blocking(looked)
+                .await
+                .unwrap_or((hooks::bound::Above::One, None))
+        }
+        _ => (hooks::bound::Above::One, None),
+    };
+    let inner = above == hooks::bound::Above::Apart;
     let word = event.name.audit_word();
-    let refusal = pane.is_none().then_some(RefusalCode::UnknownPane);
+    let refusal = match pane {
+        None => Some(RefusalCode::UnknownPane),
+        // Never taken for the pane, whatever it says.
+        Some(_) if inner => Some(RefusalCode::Barred),
+        Some(_) => None,
+    };
     if !record(&shared.log, word, pane, refusal, None).await {
         return;
     }
-    if let Some(pane) = pane {
-        shared.link.deliver(pane, mark, event, at_ms).await;
+    if let (Some(pane), false) = (pane, inner) {
+        // Whose hook it was: the session of another process than the
+        // kept one's is not the pane's ([`hooks::bound::is_inner`]).
+        shared
+            .link
+            .deliver(pane, mark, event, at_ms, sender_agent)
+            .await;
     }
 }
 
 /// The pane a line with this mark from a process with this ancestry is
-/// for, if the core has one that is proven.
-async fn pane_of(chain: &[ProcessId], mark: PaneMark, link: &CoreLink) -> Option<PaneId> {
+/// for, if the core has one that is proven, with the number of its first
+/// process.
+async fn pane_and_first(
+    chain: &[ProcessId],
+    mark: PaneMark,
+    link: &CoreLink,
+) -> Option<(PaneId, u32)> {
     let candidates = link.candidates(mark).await?;
     let mut roots = Vec::with_capacity(candidates.panes.len());
     for (pane, root) in candidates.panes {
@@ -796,7 +839,7 @@ async fn pane_of(chain: &[ProcessId], mark: PaneMark, link: &CoreLink) -> Option
     chain
         .iter()
         .any(|process| process.number == *first && process.still_runs())
-        .then_some(proven)
+        .then_some((proven, *first))
 }
 
 /// Writes the entry of a line into the log, away from the runtime, with the

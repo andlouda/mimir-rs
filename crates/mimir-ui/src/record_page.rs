@@ -40,6 +40,8 @@
 //! press an action. The arrow keys and the page keys scroll; Escape leaves
 //! the page from anywhere.
 
+mod kept;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -50,6 +52,8 @@ use gpui::{
 };
 use mimir_proto::{PaneId, RecordEntry, RecordKeyCheck, RecordLevel};
 use rust_i18n::t;
+
+pub use kept::{KeptLine, RecordKept};
 
 use crate::ai_page::{as_data, span_text, utc_day, utc_time};
 use crate::page::{self, Tone};
@@ -178,6 +182,9 @@ pub struct RecordState {
     pub locked: bool,
     /// How the seal stands, as the core said it.
     pub seal: RecordSeal,
+    /// What the limits of the record did since Mimir started: lines
+    /// counted and not stored, entries pushed out.
+    pub kept: RecordKept,
 }
 
 /// How the seal of the record stands ("Mit dem Vault verschlüsseln").
@@ -234,6 +241,7 @@ impl RecordState {
             deleted: None,
             locked: false,
             seal: RecordSeal::default(),
+            kept: RecordKept::default(),
         }
     }
 }
@@ -570,6 +578,8 @@ impl HoldsVaultContent for RecordPage {
         state.place = self.state.place.clone();
         state.locked = self.state.seal.vault;
         state.seal = self.state.seal.clone();
+        // Counts and times of the core, nothing the vault holds.
+        state.kept = self.state.kept.clone();
         self.text.clear();
         self.field.update(cx, |field, cx| field.set_text("", cx));
         self.set_state(state, cx);
@@ -1500,7 +1510,7 @@ impl RecordPage {
             .debug_selector(|| "record-trust".into())
             .child(page::note_title(t!("record.trust_title").into_owned()))
             .child(page::note(t!("record.trust").into_owned()));
-        vec![what, level, place, trust]
+        vec![what, level, place, trust, self.kept_note()]
     }
 
     fn note_blocks(&mut self, blocks: &mut Vec<AnyElement>, notes: Vec<Div>) {
@@ -1683,6 +1693,7 @@ impl Render for RecordPage {
             self.delete_block(&mut blocks, window, cx);
         }
         self.seal_blocks(&mut blocks, window, cx);
+        self.kept_blocks(&mut blocks);
         match self.state.unavailable.clone() {
             // The page says why it shows nothing and offers the way to the
             // vault, where it is opened: a page that says "locked" and

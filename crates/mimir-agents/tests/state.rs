@@ -105,7 +105,8 @@ fn after_its_answer_the_agent_is_done() {
         told_by(&[PROMPT, TOOL, RESULT, ANSWER]),
         (
             AgentState::Done,
-            Ending::Answer,
+            // `ANSWER` names no reason for stopping (finding A6).
+            Ending::Unclosed,
             Some("Done. Shall I commit?".to_owned())
         )
     );
@@ -117,7 +118,7 @@ fn an_entry_that_claude_code_made_itself_does_not_change_the_state() {
         told_by(&[PROMPT, ANSWER, META]),
         (
             AgentState::Done,
-            Ending::Answer,
+            Ending::Unclosed,
             Some("Done. Shall I commit?".to_owned())
         )
     );
@@ -745,4 +746,22 @@ fn no_more_subagents_are_counted_than_open_calls_are_kept() {
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     let many = starts("Agent", &ids);
     assert_eq!(subagents_of(&[PROMPT, many.as_str()]), 64);
+}
+
+// Fails if an entry of the agent without a reason for stopping is read as
+// `Ending::Answer` again (the `else if content...` arm of `Reader::agent`
+// in `transcript.rs`): then nobody can hold its "done" back, and a block
+// in the middle of a message is told as the end of the turn (finding A6).
+#[test]
+fn an_answer_without_a_reason_for_stopping_is_told_apart_from_one_with_it() {
+    let null_reason = r#"{"type":"assistant","message":{"stop_reason":null,"content":[{"type":"text","text":"I read the places."}]}}"#;
+    let (told, ending, _) = told_by(&[PROMPT, null_reason]);
+    assert_eq!((told, ending), (AgentState::Done, Ending::Unclosed));
+    let closing = entry("assistant", "end_turn", TEXT);
+    let (told, ending, _) = told_by(&[PROMPT, closing.as_str()]);
+    assert_eq!((told, ending), (AgentState::Done, Ending::Answer));
+    // Thoughts alone, without a reason: not closed either.
+    let thoughts =
+        r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"..."}]}}"#;
+    assert_eq!(told_by(&[PROMPT, thoughts]).1, Ending::Unclosed);
 }

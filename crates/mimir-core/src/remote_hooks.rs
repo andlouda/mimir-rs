@@ -33,9 +33,10 @@
 //!   machine. Every process of the user on the host can forge an event for
 //!   a pane of that host; none can reach another host, another profile, a
 //!   permission or an AI client.
-//! - **Limits.** A line of at most 4096 bytes, one second to read it, at
-//!   most eight connections at once and 50 events a second on one
-//!   forwarded socket. What is beyond is dropped and counted.
+//! - **Limits.** A line of at most 4096 bytes, one second to read it; by
+//!   pane 50 lines a second, a short queue, and places of their own for
+//!   the checks ([`limits`]). What is beyond is dropped and counted, for
+//!   the host and for the pane it was for.
 //! - **The file on the host** is read and written over the side channel of
 //!   the connection with fixed scripts (`crate::ssh`), by the rules of the
 //!   local file ([`crate::claude_hooks`]): only the member `hooks` is
@@ -54,7 +55,7 @@ use mimir_proto::control::RefusalCode;
 use mimir_proto::ssh::{HookMode, HostAgents};
 use mimir_proto::{
     HookSenderKind, HostFileAfter, HostFileProblem, HostFileReadOnly, HostHookEntry,
-    HostHooksChange, HostHooksPlan, HostHooksProblem, HostSettingsFile, RecordLevel,
+    HostHooksChange, HostHooksPlan, HostHooksProblem, HostSettingsFile, PaneId, RecordLevel,
 };
 use serde_json::{json, Map, Value};
 use tokio::io::AsyncWriteExt;
@@ -73,6 +74,7 @@ use crate::pane_mark::PaneMark;
 
 mod entry;
 pub mod inventory;
+pub mod limits;
 pub mod mark;
 mod standing;
 // Behind a path, so that the text up to the tests of this file stays one
@@ -97,10 +99,12 @@ pub fn remote_directory() -> String {
 /// The directory of Claude Code below the home on the host, and its file.
 pub const CLAUDE_DIRECTORY: &str = ".claude";
 pub const SETTINGS_FILE: &str = "settings.json";
-/// Lines one forwarded socket takes in a second; more are dropped and
-/// counted.
+/// Lines one pane of a forwarded socket has room for in a second, and as
+/// many for the lines that name no pane of the host; more are dropped and
+/// counted ([`limits`]).
 pub const MAX_EVENTS_PER_SECOND: u32 = 50;
-/// Hooks served at once on one forwarded socket.
+/// Hooks served at once on the socket of this machine. A forwarded socket
+/// has its own bounds ([`limits`]).
 pub const MAX_CONNECTIONS: usize = hook_server::MAX_CONNECTIONS;
 /// The longest path of a socket, here and on the host: a Unix socket has
 /// room for 107 bytes, and `ssh` wants some to spare.
@@ -1670,6 +1674,10 @@ impl RemoteHookServer {
             profile: profile.to_owned(),
             dropped: Arc::clone(&dropped),
             checker,
+            rates: std::sync::Mutex::new(limits::Rates::default()),
+            marks: std::sync::Mutex::new(limits::Marks::default()),
+            event_slots: Arc::new(Semaphore::new(limits::EVENT_SLOTS)),
+            check_slots: Arc::new(Semaphore::new(limits::CHECK_SLOTS)),
         });
         let task = tokio::spawn(serve(listener, shared));
         Ok(Self {
@@ -1714,6 +1722,56 @@ struct Shared {
     dropped: Arc<AtomicU64>,
     /// Judges the checks of the checking hook of this host.
     checker: hook_server::Checker,
+    /// The lines of each pane in the running second.
+    rates: std::sync::Mutex<limits::Rates>,
+    /// Which pane each mark names, as the core said it not long ago.
+    marks: std::sync::Mutex<limits::Marks>,
+    /// The places of the lines that are worked on at once: events and the
+    /// record, and the checks for themselves.
+    event_slots: Arc<Semaphore>,
+    check_slots: Arc<Semaphore>,
+}
+
+impl Shared {
+    /// A line was lost to a limit: counted for the host, and told to the
+    /// core for the pane it was for (`None`: it was not read, or named no
+    /// pane of this host).
+    /// The core hears of it at most once a second per pane, with the
+    /// number since ([`limits::Rates::lost`]).
+    async fn lost(&self, pane: Option<PaneId>) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+        let tell = self
+            .rates
+            .lock()
+            .ok()
+            .and_then(|mut rates| rates.lost(pane, Instant::now()));
+        if let Some(lines) = tell {
+            self.link.lost_remote(&self.profile, pane, lines).await;
+        }
+    }
+
+    /// The pane of this host a mark names: as the core said it not long
+    /// ago, or asked of the core now ([`limits::Marks::look`]: a mark of
+    /// a real pane always, another within the room for lookups). `Err` if
+    /// there is no room to ask.
+    async fn pane_of(&self, mark: &PaneMark) -> Result<Option<PaneId>, ()> {
+        let now = Instant::now();
+        let known = self
+            .marks
+            .lock()
+            .map(|mut marks| marks.look(mark.as_str(), now))
+            .unwrap_or(limits::Known::NoRoom);
+        match known {
+            limits::Known::Now(pane) => return Ok(pane),
+            limits::Known::NoRoom => return Err(()),
+            limits::Known::Ask | limits::Known::AskAgain => {}
+        }
+        let pane = self.link.remote_pane(&self.profile, mark.clone()).await;
+        if let Ok(mut marks) = self.marks.lock() {
+            marks.put(mark.as_str(), pane, now);
+        }
+        Ok(pane)
+    }
 }
 
 /// Counts the lines of one second.
@@ -1745,7 +1803,11 @@ impl Rate {
 /// Serves one forwarded socket until it is dropped.
 async fn serve(listener: UnixListener, shared: Arc<Shared>) {
     let me = rustix::process::getuid().as_raw();
-    let free = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    // The connections that are read or wait for their place.
+    let free = Arc::new(Semaphore::new(limits::HELD_CONNECTIONS));
+    // The rate at the door, before anything is read or asked of the core.
+    let mut door = limits::Door::default();
+    // Only to tell the log of a drop once a second.
     let mut rate = Rate {
         since: Instant::now(),
         taken: 0,
@@ -1765,22 +1827,26 @@ async fn serve(listener: UnixListener, shared: Arc<Shared>) {
                 if stream.peer_cred().ok().map(|peer| peer.uid()) != Some(me) {
                     continue;
                 }
-                let slot = if rate.take(Instant::now()) {
-                    Arc::clone(&free).try_acquire_owned().ok()
-                } else {
-                    None
-                };
+                let admitted = door.take(Instant::now());
+                let slot = admitted
+                    .then(|| Arc::clone(&free).try_acquire_owned().ok())
+                    .flatten();
                 let Some(slot) = slot else {
-                    // Beyond a limit the connection is answered `ask rate`
-                    // unread, counted, and the log hears of it once a
-                    // second.
+                    // Beyond the limit the connection is answered `ask
+                    // rate` unread, counted, and the log hears of it once
+                    // a second. Whose line it was is not known: every
+                    // pane of the host may have lost one, and the core
+                    // hears that once a second as well.
                     hook_server::turn_away(&stream);
                     drop(stream);
                     shared.dropped.fetch_add(1, Ordering::Relaxed);
+                    // A new second forgets that the log was told.
+                    let _ = rate.take(Instant::now());
                     if !rate.told {
                         rate.told = true;
                         let shared = Arc::clone(&shared);
                         tokio::spawn(async move {
+                            shared.link.lost_remote(&shared.profile, None, 1).await;
                             hook_server::record(
                                 &shared.log,
                                 hooks::INVALID_WORD,
@@ -1820,6 +1886,45 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
             .await;
         }
         Line::Complete(line) => {
+            // The limits, by pane and by kind ([`limits`]). A line beyond
+            // them is lost for its pane; a check among them is answered
+            // `ask rate`, never left without a word.
+            let kind = limits::kind_of(&line);
+            let pane = match limits::mark_in(&line) {
+                Some(mark) => match shared.pane_of(&mark).await {
+                    Ok(pane) => pane,
+                    // No room to ask whose line it is: lost, for no pane.
+                    Err(()) => {
+                        hook_server::turn_away(&stream);
+                        shared.lost(None).await;
+                        return;
+                    }
+                },
+                None => None,
+            };
+            let in_rate = kind == limits::LineKind::Check
+                || shared
+                    .rates
+                    .lock()
+                    .map(|mut rates| rates.take(pane, Instant::now()))
+                    .unwrap_or(false);
+            let slots = match kind {
+                limits::LineKind::Check => &shared.check_slots,
+                limits::LineKind::Other => &shared.event_slots,
+            };
+            let place = if in_rate {
+                timeout(limits::QUEUE_PATIENCE, Arc::clone(slots).acquire_owned())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            } else {
+                None
+            };
+            let Some(_place) = place else {
+                hook_server::turn_away(&stream);
+                shared.lost(pane).await;
+                return;
+            };
             // A check is answered with its verdict instead of the one
             // byte; its pane is the pane of this host with exactly the
             // mark it names, as for an event.

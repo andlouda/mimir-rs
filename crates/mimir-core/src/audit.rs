@@ -49,7 +49,10 @@
 //! have none of the other fields; no session, no tool of the agent and
 //! nothing it said. An entry of a hook on an SSH host with `count` stands for
 //! that many more lines refused for the same reason in the minute before
-//! ([`AuditLog::first_refused`]). Entries with the role `login` and the client `ssh` say
+//! ([`AuditLog::first_refused`]). The entry `record_dropped` of that role
+//! says that a size pushed entries out of the record of the agents
+//! (`crate::record::budget`): it has `count`, their number, the pane where
+//! it can be told, and no profile ([`AuditLog::record_dropped`]). Entries with the role `login` and the client `ssh` say
 //! that Mimir, as the password helper of `ssh`, gave a stored secret for the
 //! login of a profile in a pane or withheld it (`crate::askpass`): their
 //! tool is one of `LOGIN_EVENTS`, they name the profile and the pane (or
@@ -207,7 +210,7 @@ pub const BAR_ACTIONS: [&str; 4] = [
 /// that was none.
 pub const HOOK: &str = "hook";
 pub const HOOK_CLIENT: &str = "claude-code";
-pub const HOOK_EVENTS: [&str; 14] = [
+pub const HOOK_EVENTS: [&str; 15] = [
     "hook_session_start",
     "hook_session_end",
     "hook_user_prompt_submit",
@@ -221,6 +224,11 @@ pub const HOOK_EVENTS: [&str; 14] = [
     "hook_subagent_stop",
     "hook_pre_compact",
     "hook_record",
+    // Entries of the record of the agents that a size pushed out
+    // (`crate::record::DROPPED_WORD`, written by
+    // [`AuditLog::record_dropped`]): the pane where it can be told and
+    // their number (`count`), outcome `done`.
+    "record_dropped",
     "hook_invalid",
 ];
 /// The words of the entries the window writes when the user changed the
@@ -839,6 +847,38 @@ impl AuditLog {
         let line = encode_refused_more(time, key, count).ok_or(AuditError)?;
         self.write_line(&line)
     }
+}
+
+/// Finding M5 of the audit of the hooks on hosts: what a size pushes out of
+/// the record of the agents is written down before it goes.
+impl AuditLog {
+    /// Writes the entry for `count` entries of the record of `pane` that
+    /// are pushed out now (`crate::record::DROPPED_WORD`) and brings it to
+    /// the disk: the pane where it can be told, the number, and nothing of
+    /// what they said. Fails, and writes nothing, for no entries.
+    pub fn record_dropped(
+        &self,
+        time: u64,
+        pane: Option<u64>,
+        count: u64,
+    ) -> Result<(), AuditError> {
+        let line = encode_dropped(time, pane, count).ok_or(AuditError)?;
+        self.write_line(&line)
+    }
+}
+
+/// The line of entries pushed out of the record, or nothing for none.
+fn encode_dropped(time: u64, pane: Option<u64>, count: u64) -> Option<String> {
+    if count == 0 {
+        return None;
+    }
+    let tool = crate::record::DROPPED_WORD;
+    let pane = pane
+        .map(|pane| format!(r#","pane":{pane}"#))
+        .unwrap_or_default();
+    Some(format!(
+        "{{\"time\":{time},\"role\":\"{HOOK}\",\"client\":\"{HOOK_CLIENT}\",\"tool\":\"{tool}\"{pane},\"count\":{count},\"outcome\":\"done\"}}\n"
+    ))
 }
 
 /// The line of a number of refused lines, or nothing if it holds what the
@@ -1714,9 +1754,17 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         _ => return None,
     };
     // The number of refused lines stands beside the refusal of a hook of a
-    // host and nowhere else.
+    // host, the number of entries pushed out of the record beside its word
+    // (with the pane where it could be told, and no profile), and a number
+    // stands nowhere else.
+    let is_dropped = role == HOOK && tool == crate::record::DROPPED_WORD;
     let count = match fields.remove("count") {
-        Some(count) if role == HOOK && !is_check && profile.is_some() && pane.is_none() => {
+        Some(count) if is_dropped && profile.is_none() => {
+            Some(count.as_u64().filter(|count| *count > 0)?)
+        }
+        Some(count)
+            if role == HOOK && !is_check && !is_dropped && profile.is_some() && pane.is_none() =>
+        {
             Some(count.as_u64().filter(|count| *count > 0)?)
         }
         Some(_) => return None,
@@ -1746,7 +1794,13 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         ("unknown", None) => ReadOutcome::Unknown,
         _ => return None,
     };
-    if count.is_some() && !matches!(outcome, ReadOutcome::Refused(_)) {
+    // Refused lines were refused; entries that were pushed out are gone.
+    let count_fits = if is_dropped {
+        matches!(outcome, ReadOutcome::Done)
+    } else {
+        matches!(outcome, ReadOutcome::Refused(_))
+    };
+    if count.is_some() && !count_fits {
         return None;
     }
     Some(ReadEntry {

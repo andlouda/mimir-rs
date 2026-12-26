@@ -55,4 +55,7 @@ workspace = true
 [dev-dependencies]
 mimir-testkit.workspace = true
 tempfile.workspace = true
+# Only for the test that sends a session line through the reader to the
+# inbox (`tests/command_text.rs`); the window itself never reads a session.
+mimir-agents.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

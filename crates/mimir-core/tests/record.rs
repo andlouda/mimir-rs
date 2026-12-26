@@ -303,8 +303,15 @@ fn the_store_is_for_its_owner_alone_and_follows_no_link() {
     assert!(store.append(&strange, NOW).is_err());
 }
 
+// Changed with finding M5 of the audit of the hooks on hosts (was
+// `a_pane_keeps_two_files_at_most_and_the_store_keeps_its_size`): the old
+// test held fast that 200 lines within a moment push the first ones out
+// ("the oldest went with their file"), which is how the recorded party
+// washed its own record. Now the first ones stay and what is beyond the
+// budget of the hour is counted. Fails without the call of
+// `self.charged(..)` in `RecordStore::append`.
 #[test]
-fn a_pane_keeps_two_files_at_most_and_the_store_keeps_its_size() {
+fn a_pane_keeps_the_budget_of_its_hour_and_the_store_keeps_its_size() {
     let place = tempfile::tempdir().unwrap();
     let limits = RecordLimits {
         file_bytes: 4096,
@@ -326,29 +333,33 @@ fn a_pane_keeps_two_files_at_most_and_the_store_keeps_its_size() {
         .flatten()
         .map(|entry| entry.file_name().into_string().unwrap())
         .collect();
-    assert!(files.len() <= 2, "{files:?}");
-    for name in &files {
-        assert!(
-            std::fs::metadata(local.join(name)).unwrap().len() <= 4096,
-            "{name}"
-        );
-    }
-    // The newest entries are there; the oldest went with their file.
+    // All of it within one hour: a quarter of a file at most, in one file.
+    assert_eq!(files, ["pane-1.jsonl"]);
+    let kept = std::fs::metadata(local.join("pane-1.jsonl")).unwrap().len();
+    assert!(kept <= 4096 / 4, "{kept}");
+    // The first entries are there; the flood pushed nothing out, and what
+    // came beyond the budget was counted and not stored.
     let read = store
         .read(&RecordScope::Pane { pane: PaneId(1) }, NOW + 200, 5000)
         .unwrap();
     assert_eq!(
-        read.entries.last().unwrap().subject.as_deref(),
-        Some("command number 0199")
+        read.entries.first().unwrap().subject.as_deref(),
+        Some("command number 0000")
     );
     assert!(read
         .entries
         .iter()
-        .all(|entry| entry.subject.as_deref() != Some("command number 0000")));
+        .all(|entry| entry.subject.as_deref() != Some("command number 0199")));
     assert!(read
         .entries
         .windows(2)
         .all(|two| two[0].time <= two[1].time));
+    let limited = store.limited();
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0].pane, Some(1));
+    assert_eq!(limited[0].note.over_budget, 200 - read.entries.len() as u64);
+    assert_eq!(limited[0].note.over_budget_at, Some(NOW + 199));
+    assert_eq!(limited[0].note.pushed_out, 0);
 
     // Many panes: the store as a whole stays below its limit once tidied.
     for pane in 10..40 {

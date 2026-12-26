@@ -87,7 +87,8 @@
 //!
 //! ```text
 //! <record>/local/pane-<n>.jsonl          a pane on this machine
-//! <record>/local/pane-<n>.1.jsonl        its older half
+//! <record>/local/pane-<n>.1.jsonl        the file before it (`.2` the one
+//!                                        before that, and so on)
 //! <record>/host-<profile>/pane-<n>.jsonl a pane on the host of a profile
 //! <record>/seals/pane-<n>                up to when clients may not read
 //! ```
@@ -104,10 +105,21 @@
 //! another kind (a later recording of the terminal) is passed over and
 //! counted, never called damaged.
 //!
-//! Limits: [`MAX_FILE_BYTES`] per file, two files per pane (in one run,
-//! for the sealed record), a sealed file takes lines for at most
-//! [`FILE_SPAN_MS`], [`MAX_STORE_BYTES`] for all, [`MAX_AGE_MS`]. Deleting
-//! removes the files.
+//! Limits: [`MAX_FILE_BYTES`] per file, a sealed file takes lines for at
+//! most [`FILE_SPAN_MS`], [`MAX_STORE_BYTES`] for all, [`MAX_AGE_MS`] (a
+//! day at least). Deleting removes the files.
+//!
+//! What is kept never depends on how much is sent ([`budget`], finding M5
+//! of the audit of the hooks on hosts): a pane adds at most
+//! [`budget::PANE_HOUR_BYTES`] in an hour, and a line beyond that is
+//! counted and not stored. A pane keeps [`budget::PANE_BYTES`] (in one
+//! run, for the sealed record), and its oldest file goes only when its
+//! older files hold more: by bytes, never by a number of files, and so
+//! never an entry of the last day. Lines that wait for a key make no room
+//! for each other either: one that does not fit is counted. Whatever a
+//! size pushes out (of a pane, or of the whole record) is told to the log
+//! of hooks before it goes ([`DropLog`], [`DROPPED_WORD`]), and stays if
+//! it cannot be told.
 //!
 //! # What a client gets
 //!
@@ -137,6 +149,15 @@ use crate::secrets::{Secret, SecretError, SecretId, Vault, VaultState};
 use crate::vault_seen::VaultSeen;
 
 pub use crate::record_seal::RECORD_KEY;
+
+pub mod budget;
+pub mod drop_log;
+pub mod kept_notes;
+mod plain;
+mod room;
+
+pub use budget::{DropLog, Limited, PaneNote, DROPPED_WORD};
+pub use drop_log::AuditDrops;
 
 /// The version of a line, on the socket and on disk.
 pub const RECORD_VERSION: u64 = 1;
@@ -1111,28 +1132,34 @@ struct Turn {
     /// The marks of isolation of this run not yet kept in the vault
     /// (pane, isolated, time): they count beside it until they are.
     marks_waiting: Vec<(u64, bool, u64)>,
+    /// What each pane added in its hour, and what the limits did.
+    budget: budget::Budget,
+    /// The same for Mimir's own entries (verdicts), apart from the lines
+    /// of the host.
+    own_budget: budget::Refilling,
+    notes: budget::Notes,
+    /// What the limits did in earlier runs, of all panes together, and
+    /// whether this store keeps such notes beside the record
+    /// ([`kept_notes`]).
+    earlier: budget::PaneNote,
+    keeps_notes: bool,
 }
 
 impl Turn {
-    /// Keeps a line in memory until there is a key. Beyond
-    /// [`MAX_WAITING_BYTES`] the oldest entries go and are counted; a seal
-    /// never goes, so that an isolation is never lost.
-    fn wait(&mut self, line: Waiting) {
+    /// Keeps a line in memory until there is a key. An entry that does
+    /// not fit into [`MAX_WAITING_BYTES`] does not get in and is counted
+    /// (`false`): what waits never makes room for what comes, so that a
+    /// flood pushes nothing out (finding M5). A seal always gets in, so
+    /// that an isolation is never lost.
+    fn wait(&mut self, line: Waiting) -> bool {
+        let fits = self.waiting_bytes.saturating_add(line.plain.len()) <= MAX_WAITING_BYTES;
+        if !fits && line.stream != Stream::Isolation {
+            self.lost += 1;
+            return false;
+        }
         self.waiting_bytes += line.plain.len();
         self.waiting.push_back(line);
-        while self.waiting_bytes > MAX_WAITING_BYTES {
-            let Some(at) = self
-                .waiting
-                .iter()
-                .position(|line| line.stream != Stream::Isolation)
-            else {
-                break;
-            };
-            if let Some(gone) = self.waiting.remove(at) {
-                self.waiting_bytes = self.waiting_bytes.saturating_sub(gone.plain.len());
-                self.lost += 1;
-            }
-        }
+        true
     }
 
     /// Lets go of the waiting lines `drop` takes.
@@ -1176,6 +1203,9 @@ pub struct RecordStore {
     /// Whether a vault was seen in this run: then the record is never
     /// plain, whatever the vault says now.
     seen: VaultSeen,
+    /// Where what a size pushes out is said before it goes
+    /// ([`RecordStore::with_drop_log`]).
+    drop_log: Option<Arc<dyn DropLog>>,
     turn: Mutex<Turn>,
 }
 
@@ -1256,9 +1286,15 @@ impl RecordStore {
         }
         Ok(Self {
             directory: directory.to_owned(),
-            limits,
+            // Never below a day: what the age limit takes is then never an
+            // entry of the last day, and needs no word in the log.
+            limits: RecordLimits {
+                age_ms: limits.age_ms.max(budget::DAY_MS),
+                ..limits
+            },
             vault,
             seen,
+            drop_log: None,
             // No key until the vault vouches for one (finding H4).
             turn: Mutex::new(Turn::default()),
         })
@@ -1317,7 +1353,10 @@ impl RecordStore {
     }
 
     /// Writes one entry into the record of its pane: sealed (or waiting for
-    /// a key) while there is a vault, plain without one. Private keys were
+    /// a key) while there is a vault, plain without one. An entry beyond
+    /// the budget of the hour of its pane, and one there is no room for,
+    /// is counted and not written ([`RecordStore::limited`]); that is no
+    /// error. Private keys were
     /// taken out of its texts by whoever made it ([`AgentRecord::entry`],
     /// [`check_entry`]); they are taken out once more here.
     pub fn append(&self, entry: &RecordEntry, now_ms: u64) -> Result<(), RecordError> {
@@ -1331,15 +1370,26 @@ impl RecordStore {
             return Err(RecordError::Invalid("the profile is no id"));
         }
         let mut turn = self.turn();
+        // An entry of Mimir's own making, which no line of a host can be:
+        // a host's line with a verdict is refused where it is read.
+        let own = entry.event == CHECK_EVENT && entry.verdict.is_some();
+        // Within the budget of the hour of its pane, by the bytes it takes
+        // on disk: beyond it the line is counted and not stored.
         if self.is_sealed() {
             let plain = plain_line(&entry_value(&entry)?)?;
+            let length = record_seal::sealed_length(plain.len()) as u64 + 1;
             let stream = Stream::Pane {
                 profile: entry.profile.clone(),
                 pane: entry.pane,
             };
-            self.put(&mut turn, stream, plain, now_ms)?;
+            if self.charged(&mut turn, entry.pane, length, now_ms, own) {
+                self.put(&mut turn, stream, plain, now_ms)?;
+            }
         } else {
-            crate::writing::file(|| self.append_plain(&entry))?;
+            let line = encode(&entry)?;
+            if self.charged(&mut turn, entry.pane, line.len() as u64, now_ms, own) {
+                crate::writing::file(|| plain::append(self, &mut turn, &entry, &line, now_ms))?;
+            }
         }
         let due = turn
             .tidied
@@ -1367,36 +1417,37 @@ impl RecordStore {
             if turn.public.is_some() {
                 self.keep_marks(&mut turn, None);
             }
-            put
+            put.map(|_| ())
         } else {
             self.seal_plainly(pane, isolated, now_ms)
         }
     }
 
+    /// `false` if the line was counted and not kept: no room in memory
+    /// while it waits, or no room on disk that could be made.
     fn put(
         &self,
         turn: &mut Turn,
         stream: Stream,
         plain: Zeroizing<Vec<u8>>,
         now_ms: u64,
-    ) -> Result<(), RecordError> {
+    ) -> Result<bool, RecordError> {
         let public = turn.public;
         match public {
             Some(public) => self.write_sealed(turn, &public, stream, &plain, now_ms, true),
-            None => {
-                turn.wait(Waiting {
-                    stream,
-                    plain,
-                    time: now_ms,
-                });
-                Ok(())
-            }
+            None => Ok(turn.wait(Waiting {
+                stream,
+                plain,
+                time: now_ms,
+            })),
         }
     }
 
     /// Seals a line and adds it to the file of its stream, beginning a new
     /// file where there is none in this run, it is gone, full or a day old.
-    /// With `prune`, a stream of a pane keeps two files of this run.
+    /// With `prune`, the older files of this run of a pane make room first
+    /// ([`RecordStore::make_room`]); `false` if they could not, and then
+    /// nothing is written.
     fn write_sealed(
         &self,
         turn: &mut Turn,
@@ -1405,7 +1456,7 @@ impl RecordStore {
         plain: &[u8],
         now_ms: u64,
         prune: bool,
-    ) -> Result<(), RecordError> {
+    ) -> Result<bool, RecordError> {
         crate::writing::file(|| {
             self.write_sealed_uncounted(turn, public, stream, plain, now_ms, prune)
         })
@@ -1419,7 +1470,7 @@ impl RecordStore {
         plain: &[u8],
         now_ms: u64,
         prune: bool,
-    ) -> Result<(), RecordError> {
+    ) -> Result<bool, RecordError> {
         let length = record_seal::sealed_length(plain.len()) as u64 + 1;
         let directory = self.directory.join(stream.directory());
         private_directory(&directory, true)?;
@@ -1433,6 +1484,9 @@ impl RecordStore {
             None => false,
         };
         if !goes_on {
+            if prune && !self.make_room(turn, &stream, now_ms) {
+                return Ok(false);
+            }
             let file = record_seal::new_file_id().map_err(RecordError::Seal)?;
             let path = directory.join(format!("{}{SEALED_ENDING}", record_seal::file_stem(&file)));
             let header = plain_line(&stream.header())?;
@@ -1450,14 +1504,6 @@ impl RecordStore {
                 earlier = before.earlier;
                 if regular_file(&before.path).ok().flatten().is_some() {
                     earlier.push_back(before.path);
-                }
-            }
-            if prune && stream != Stream::Isolation {
-                while earlier.len() > 1 {
-                    if let Some(old) = earlier.pop_front() {
-                        let _ = remove(&old);
-                        turn.last_written.remove(&old);
-                    }
                 }
             }
             turn.writing.insert(
@@ -1493,7 +1539,7 @@ impl RecordStore {
         let path = writing.path.clone();
         let last = turn.last_written.entry(path).or_insert(now_ms);
         *last = (*last).max(now_ms);
-        Ok(())
+        Ok(true)
     }
 
     /// The private key of the record from the vault, with the public key
@@ -1688,7 +1734,14 @@ impl RecordStore {
                     None => Ok(()),
                 },
                 Stream::Pane { .. } => match decode(&line.plain) {
-                    Stored::Entry(entry) => crate::writing::file(|| self.append_plain(&entry)),
+                    // Counted against the budget when it came.
+                    Stored::Entry(entry) => encode(&entry)
+                        .and_then(|bytes| {
+                            crate::writing::file(|| {
+                                plain::append(self, &mut turn, &entry, &bytes, line.time)
+                            })
+                        })
+                        .map(|_| ()),
                     Stored::Other | Stored::Damaged => Ok(()),
                 },
             };
@@ -1716,7 +1769,8 @@ impl RecordStore {
 
     /// Tidies the store: files older than the age limit go, plain files
     /// whose first entries are older are cut to the newer ones, and while
-    /// the store is larger than its limit the oldest files go. Needs no
+    /// the store is larger than its limit the oldest files go, each one
+    /// told to the log of hooks first (finding M5). Needs no
     /// key: a sealed file goes by its time, and by the time of its last
     /// entry for the files of this run. The seals of isolated panes are
     /// never tidied.
@@ -1769,6 +1823,11 @@ impl RecordStore {
         files.sort();
         for (_, size, path) in files {
             if total <= self.limits.store_bytes {
+                break;
+            }
+            // Pushed out by the size of the record, not by its age: told
+            // to the log of hooks first, or it stays.
+            if !self.tell_file(turn, &path, now_ms) {
                 break;
             }
             if remove(&path).is_ok() {
@@ -1859,8 +1918,8 @@ impl RecordStore {
             Want::Host(profile) => {
                 let directory = self.host_directory(profile.as_deref())?;
                 let mut files = record_files(&directory);
-                // The older half of a pane before the newer one.
-                files.sort_by_key(|path| !is_older_half(path));
+                // The older files of a pane before the newer ones.
+                plain::oldest_first(&mut files);
                 files
             }
         };
@@ -2232,47 +2291,9 @@ impl RecordStore {
             .collect()
     }
 
-    /// Writes one entry into the plain file of its pane.
-    fn append_plain(&self, entry: &RecordEntry) -> Result<(), RecordError> {
-        let line = encode(entry)?;
-        let directory = self.host_directory(entry.profile.as_deref())?;
-        private_directory(&directory, true)?;
-        let path = directory.join(format!("pane-{}.jsonl", entry.pane));
-        let older = directory.join(format!("pane-{}.1.jsonl", entry.pane));
-        let size = match regular_file(&path)? {
-            Some(seen) => seen.len(),
-            None => 0,
-        };
-        if size > 0 && size + line.len() as u64 > self.limits.file_bytes {
-            // The older half goes, this file becomes it.
-            if regular_file(&older)?.is_some() {
-                remove(&older)?;
-            }
-            std::fs::rename(&path, &older).map_err(|source| RecordError::Io {
-                path: path.clone(),
-                source,
-            })?;
-        }
-        let mut file = open_append(&path)?;
-        file.write_all(&line).map_err(|source| RecordError::Io {
-            path: path.clone(),
-            source,
-        })
-    }
-
-    /// The plain files of a pane, wherever its host is, the older half
-    /// first.
+    /// The plain files of a pane, wherever its host is, the oldest first.
     fn pane_files(&self, pane: u64) -> Vec<PathBuf> {
-        let mut files = Vec::new();
-        for directory in self.host_directories() {
-            for name in [format!("pane-{pane}.1.jsonl"), format!("pane-{pane}.jsonl")] {
-                let path = directory.join(name);
-                if regular_file(&path).ok().flatten().is_some() {
-                    files.push(path);
-                }
-            }
-        }
-        files
+        plain::pane_files(&self.host_directories(), pane)
     }
 
     /// Removes the plain files of a pane, a host or all of them. Returns
@@ -2602,7 +2623,8 @@ fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), RecordError> {
     })
 }
 
-/// The plain files of entries in one directory of a host.
+/// The plain files of entries in one directory of a host, of every pane
+/// and every age ([`plain::parse`]).
 fn record_files(directory: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let Ok(listing) = std::fs::read_dir(directory) else {
@@ -2610,25 +2632,12 @@ fn record_files(directory: &Path) -> Vec<PathBuf> {
     };
     for item in listing.flatten() {
         let name = item.file_name();
-        let Some(name) = name.to_str() else { continue };
-        let Some(rest) = name.strip_prefix("pane-") else {
-            continue;
-        };
-        let number = rest
-            .strip_suffix(".1.jsonl")
-            .or_else(|| rest.strip_suffix(".jsonl"));
-        if number
-            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
-        {
+        if name.to_str().and_then(plain::parse).is_some() {
             files.push(item.path());
         }
     }
     files.sort();
     files
-}
-
-fn is_older_half(path: &Path) -> bool {
-    path.to_str().is_some_and(|path| path.ends_with(".1.jsonl"))
 }
 
 /// Milliseconds since the Unix epoch of the last change of a file.

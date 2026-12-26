@@ -679,7 +679,9 @@ fn a_command_is_shown_whole_with_what_does_not_show_made_visible() {
     // code, so that nothing hides in the command.
     assert_eq!(shown_exactly("ls\nrm -rf /"), "ls\nrm -rf /");
     assert_eq!(shown_exactly("echo\u{200b}hi"), "echo\\u{200b}hi");
-    assert_eq!(shown_exactly("a\u{1b}[2Jb"), "a\\u{1b}[2Jb");
+    // A control character is written as the confirmation writes it: one
+    // way (`visible_text`) for every place where the user decides.
+    assert_eq!(shown_exactly("a\u{1b}[2Jb"), "a^[[2Jb");
     // A command too long for a list says how much is left out.
     let long = "x".repeat(COMMAND_SHOWN + 10);
     let shown = shown_exactly(&long);
@@ -729,6 +731,9 @@ fn an_agent_that_begins_to_wait_or_finishes_behind_the_front_gets_one_notice(
     setup.a_round();
     assert_eq!(setup.notices(), []);
     setup.agents_do(vec![pane_agent(1, AgentState::Done)]);
+    setup.a_round();
+    // "Done" has to hold for one more answer of the core.
+    assert_eq!(setup.notices(), []);
     setup.a_round();
     assert_eq!(
         setup.notices(),
@@ -881,18 +886,20 @@ fn a_notice_names_the_host_and_nothing_of_the_pane_or_the_directory(cx: &mut Tes
         at_the_marker(2, AgentState::Waiting),
     ]);
     setup.a_round();
+    // "Waits" is told at once, "done" once it has held for a round.
+    setup.a_round();
 
     let notices = setup.notices();
     assert_eq!(
         notices,
         [
             DesktopNotice {
-                summary: "Claude Code is done".to_owned(),
-                body: "Pane 1 on this machine".to_owned(),
-            },
-            DesktopNotice {
                 summary: "Claude Code waits for you".to_owned(),
                 body: "Pane 2 on Build box".to_owned(),
+            },
+            DesktopNotice {
+                summary: "Claude Code is done".to_owned(),
+                body: "Pane 1 on this machine".to_owned(),
             },
         ]
     );
@@ -978,8 +985,10 @@ fn a_manager_that_waits_for_its_subagents_gets_no_notice_that_it_is_done(cx: &mu
         setup.a_round();
         assert_eq!(setup.notices(), [], "{subagents}");
     }
-    // The last one is over: now it is done.
+    // The last one is over: now it is done, and told once that has held.
     setup.agents_do(vec![pane_agent(1, AgentState::Done)]);
+    setup.a_round();
+    assert_eq!(setup.notices(), []);
     setup.a_round();
     assert_eq!(
         setup.notices(),

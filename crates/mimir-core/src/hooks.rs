@@ -35,6 +35,10 @@ use crate::agent::{Hooked, Root};
 use crate::host::{HomePath, Host};
 use crate::pane_mark::PaneMark;
 
+pub(crate) mod bound;
+pub(crate) mod calls;
+pub(crate) mod reconcile;
+
 /// The variable that holds the path of the socket in the environment of a
 /// pane on this machine.
 pub const SOCKET_VARIABLE: &str = "MIMIR_HOOK_SOCKET";
@@ -333,6 +337,39 @@ pub(crate) struct HookState {
     /// The turn of the agent ended (`Stop`) while subagents ran: it works
     /// on through them until the last one is over, and is then done.
     pub(crate) turn_ended: bool,
+    /// The calls that are open and the questions to the user among them
+    /// ([`calls`]): while one is open the agent waits for the user,
+    /// whatever its other calls do.
+    pub(crate) calls: calls::Calls,
+    /// What `state` and `waits_for` said beneath an open question, to come
+    /// back to when it is over.
+    under: Option<(Option<AgentState>, Option<WaitsFor>)>,
+    /// The number of the agent's process this state is of, once a round
+    /// found it ([`bound`]): a round that finds another one there drops
+    /// the state.
+    pub(crate) bound: Option<u32>,
+    /// Sessions that started inside the kept one and have not ended, as
+    /// far as an SSH host tells ([`bound`]): a program of its own the
+    /// agent started. Its end is not the agent's.
+    pub(crate) inner: u32,
+    /// When the last of them started, in milliseconds since the Unix
+    /// epoch.
+    pub(crate) inner_since_ms: u64,
+    /// Lines of this pane that were lost to a limit since the counts were
+    /// last known to be right ([`reconcile`]): what is kept may be wrong.
+    pub(crate) lost: u32,
+    /// The session the lines of an SSH host name, once one named one
+    /// ([`bound::named_session`]). Never shown or logged.
+    pub(crate) host_session: Option<String>,
+    /// When the first event of this state came: an answer of a host to a
+    /// question older than that says nothing of it ([`bound::at_round`]).
+    pub(crate) born_ms: u64,
+    /// The Claude Code process whose hooks told the kept session, on this
+    /// machine, once the hook server named one ([`bound::is_inner`]).
+    pub(crate) sender: Option<u32>,
+    /// When the last line of that session came, in milliseconds since the
+    /// Unix epoch.
+    pub(crate) own_ms: u64,
 }
 
 impl HookState {
@@ -348,7 +385,46 @@ impl HookState {
             counted: 0,
             waits_for: None,
             turn_ended: false,
+            calls: calls::Calls::default(),
+            under: None,
+            bound: None,
+            inner: 0,
+            inner_since_ms: 0,
+            lost: 0,
+            born_ms: 0,
+            host_session: None,
+            sender: None,
+            own_ms: 0,
         }
+    }
+
+    /// Takes the question off the state: what stood beneath it is there
+    /// again.
+    fn uncover(&mut self) {
+        if let Some((state, waits_for)) = self.under.take() {
+            self.state = state;
+            self.waits_for = waits_for;
+        }
+    }
+
+    /// Puts the open question over the state, if there is one: the agent
+    /// waits for the user.
+    fn cover(&mut self) {
+        if let Some(what) = self.calls.asking() {
+            self.under = Some((self.state, self.waits_for));
+            self.state = Some(AgentState::Waiting);
+            self.waits_for = Some(what);
+        }
+    }
+
+    /// The user typed into the pane: what of it answers a question of
+    /// Claude Code ends the oldest one it can answer ([`calls`]). True if
+    /// a question ended.
+    pub(crate) fn answer_seen(&mut self, keys: calls::AnswerKeys) -> bool {
+        self.uncover();
+        let answered = self.calls.answered(keys);
+        self.cover();
+        answered
     }
 
     /// Whether this is what the hooks of an agent on an SSH host said
@@ -383,6 +459,7 @@ impl HookState {
             subagents: self.subagent_count(),
             waits_for: self.waits_for,
             tool_from_file: self.is_remote(),
+            doubt: self.lost > 0,
         })
     }
 }
@@ -393,13 +470,6 @@ fn add(set: &mut Vec<String>, text: &str) {
         set.push(text.to_owned());
     }
 }
-
-/// The notices of Claude Code that ask the user something.
-const ASKING: [&str; 3] = [
-    "permission_prompt",
-    "elicitation_dialog",
-    "agent_needs_input",
-];
 
 /// What the core keeps of a pane after an event, from what it kept before.
 /// `None` if nothing is kept: after `SessionEnd`, and for an event without
@@ -428,6 +498,38 @@ pub(crate) fn apply(
     now_ms: u64,
     home: Option<&Path>,
 ) -> Option<HookState> {
+    apply_from(before, event, now_ms, home, None)
+}
+
+/// [`apply`] for an event of which the hook server knows whose hook sent
+/// it: `sender` is the Claude Code process nearest above the sender of the
+/// line ([`bound::nearest`]). An event of another session from another
+/// process than the kept session's is a Claude Code the agent started
+/// itself ([`bound::is_inner`]): it changes nothing of the pane, except
+/// that a question to the user is never hidden, whoever asks.
+pub(crate) fn apply_from(
+    before: Option<HookState>,
+    event: &HookEvent,
+    now_ms: u64,
+    home: Option<&Path>,
+    sender: Option<u32>,
+) -> Option<HookState> {
+    if bound::is_inner(before.as_ref(), event, sender) {
+        return match before {
+            Some(kept) if calls::Calls::is_asking(event) => {
+                Some(change(kept, event, now_ms, false))
+            }
+            other => other,
+        };
+    }
+    if bound::is_compaction(before.as_ref(), event) {
+        // The session goes on after it was made shorter: nothing of what
+        // the agent does has changed.
+        return before.map(|mut kept| {
+            kept.last_ms = now_ms;
+            kept
+        });
+    }
     let Some(session) = event.session_id.as_deref() else {
         // Without a session: the end of the one kept, or for it.
         return match event.name {
@@ -444,6 +546,7 @@ pub(crate) fn apply(
         Some(kept) if kept.session_id == session => kept,
         _ => HookState::new(session),
     };
+    kept.sender = sender.or(kept.sender);
     if let Some(file) = event
         .transcript_path
         .as_deref()
@@ -460,23 +563,27 @@ pub(crate) fn apply(
 pub(crate) const REMOTE_SESSION: &str = "~ssh";
 
 /// Whether a line from an SSH host is one Mimir's command there sends: the
-/// name of the event and, for a notice, its kind, and nothing else. A line
-/// with a session, a path, a tool or an id is not Mimir's and is dropped
-/// whole.
+/// name of the event and, for a notice, its kind; and, since the command
+/// passes them on (branch `w-agent-ids`), the ids that tell the calls
+/// apart: the session, the call of a tool, the subagent, and for a
+/// `SessionStart` its source. Each is a plain token of the fixed form of
+/// [`HookEvent`] ([`parse_line`] has held it to that), none is a text an
+/// agent or the user wrote, and none is ever logged. A line with a path, a
+/// tool name or a reason is not Mimir's and is dropped whole.
 pub(crate) fn is_remote_event(event: &HookEvent) -> bool {
-    event.session_id.is_none()
-        && event.transcript_path.is_none()
+    event.transcript_path.is_none()
         && event.tool_name.is_none()
-        && event.tool_use_id.is_none()
-        && event.agent_id.is_none()
-        && event.source.is_none()
         && event.reason.is_none()
+        && (event.source.is_none() || event.name == HookEventName::SessionStart)
         && (event.notification_type.is_none() || event.name == HookEventName::Notification)
 }
 
 /// What the core keeps of a pane on an SSH host after an event of its
-/// hooks, from what it kept before. The events there carry no session and
-/// no ids ([`is_remote_event`]):
+/// hooks, from what it kept before. The events there carry no tool name,
+/// and ids only if the command on the host passes them on
+/// ([`is_remote_event`]). With ids the calls are told apart as on this
+/// machine ([`calls`]) and another session is known by its name
+/// ([`bound::named_session`]); without them:
 ///
 /// - `SessionStart` starts anew, `SessionEnd` keeps nothing.
 /// - Subagents are counted from `SubagentStart` and `SubagentStop`, at
@@ -490,26 +597,74 @@ pub(crate) fn apply_remote(
     event: &HookEvent,
     now_ms: u64,
 ) -> Option<HookState> {
-    let kept = match (event.name, before) {
+    if bound::spares_the_question(before.as_ref(), event)
+        || bound::is_remote_compaction(before.as_ref(), event)
+    {
+        return before.map(|mut kept| {
+            kept.last_ms = now_ms;
+            kept
+        });
+    }
+    // A session that starts or ends inside the one kept is not the
+    // agent's: nothing of it restarts or ends what is kept ([`bound`]).
+    // Where the line names its session, the name says it; else the
+    // sessions are counted.
+    let taken = if event.session_id.is_some() {
+        bound::named_session(before, event, now_ms)
+    } else {
+        bound::inner_event(before, event, now_ms)
+    };
+    let before = match taken {
+        bound::Taken::Kept(kept) => return Some(kept),
+        bound::Taken::Open(before) => before,
+    };
+    let mut kept = match (event.name, before) {
         (HookEventName::SessionEnd, _) => return None,
         (HookEventName::SessionStart, _) | (_, None) => HookState::new(REMOTE_SESSION),
         (_, Some(kept)) => kept,
     };
+    if let Some(session) = &event.session_id {
+        if kept.host_session.is_none() {
+            kept.host_session = Some(session.clone());
+        }
+        if kept.host_session.as_ref() == Some(session) {
+            kept.own_ms = now_ms;
+        }
+    }
     Some(change(kept, event, now_ms, true))
 }
 
-/// The notices of Claude Code that ask the user for a permission.
-const ASKING_PERMISSION: &str = "permission_prompt";
-
-/// The change an event makes to what is kept of its session.
+/// The change an event makes to what is kept of its session: which calls
+/// are open and which of them ask the user ([`calls`]), what the agent
+/// does beneath that ([`change_beneath`]), and the question over it.
 fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> HookState {
+    if kept.born_ms == 0 {
+        kept.born_ms = now_ms;
+    }
+    kept.uncover();
+    // Before the counts are healed: whether subagents ran is what a prompt
+    // has to know to tell that its reset may be wrong (finding AS-2).
+    let subagents_run = kept.subagent_count() > 0;
+    reconcile::heal(&mut kept, event, now_ms);
     kept.last_ms = now_ms;
+    kept.calls.take(event, remote, subagents_run);
+    change_beneath(&mut kept, event, now_ms, remote);
+    // A question that is still open stands over whatever the agent does
+    // beneath it, "done" included: a pane whose dialog is open is never
+    // shown as working or done (review finding AS-3).
+    kept.cover();
+    kept
+}
+
+/// What the agent does after an event, without the questions to the user.
+fn change_beneath(kept: &mut HookState, event: &HookEvent, now_ms: u64, remote: bool) {
     // An event of a tool that a subagent calls, after the turn of the agent
     // ended: the agent itself does nothing new, it still waits for its
     // subagents (a permission the subagent asked for has been answered).
     // Over SSH there is no id to tell: after the end of the turn every tool
     // event is a subagent's.
-    let of_a_subagent = (remote || event.agent_id.is_some())
+    // A line that names its call but no subagent is the agent's own.
+    let of_a_subagent = ((remote && event.tool_use_id.is_none()) || event.agent_id.is_some())
         && matches!(
             event.name,
             HookEventName::PreToolUse
@@ -520,7 +675,16 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> 
         kept.state = Some(AgentState::Working);
         kept.running = None;
         kept.waits_for = Some(WaitsFor::Subagents);
-        return kept;
+        return;
+    }
+    // A question to the user comes from an agent in its turn: it works
+    // beneath the question, unless it waits for its subagents already.
+    if calls::Calls::is_asking(event) {
+        if !kept.turn_ended {
+            kept.state = Some(AgentState::Working);
+            kept.waits_for = None;
+        }
+        return;
     }
     match event.name {
         HookEventName::SessionStart => {
@@ -529,7 +693,7 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> 
             kept.waits_for = None;
             kept.turn_ended = false;
         }
-        HookEventName::Stop => end_turn(&mut kept),
+        HookEventName::Stop => end_turn(kept),
         HookEventName::UserPromptSubmit => {
             kept.state = Some(AgentState::Working);
             kept.running = None;
@@ -554,7 +718,7 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> 
             }
             if kept.turn_ended && starts_subagent(event) {
                 // A subagent of the ended turn is over.
-                end_turn(&mut kept);
+                end_turn(kept);
             } else {
                 kept.state = Some(AgentState::Working);
                 kept.running = None;
@@ -562,23 +726,14 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> 
                 kept.turn_ended = false;
             }
         }
-        HookEventName::PermissionRequest => {
-            kept.state = Some(AgentState::Waiting);
-            kept.waits_for = Some(WaitsFor::Permission);
-        }
-        HookEventName::Notification => match event.notification_type.as_deref() {
-            Some(ASKING_PERMISSION) => {
-                kept.state = Some(AgentState::Waiting);
-                kept.waits_for = Some(WaitsFor::Permission);
-            }
-            Some(asking) if ASKING.contains(&asking) => {
-                kept.state = Some(AgentState::Waiting);
-                kept.waits_for = Some(WaitsFor::Input);
-            }
+        // Asked above ([`calls::Calls::is_asking`]).
+        HookEventName::PermissionRequest => {}
+        HookEventName::Notification => {
             // Idle at its prompt: as at the end of its turn.
-            Some("idle_prompt") => end_turn(&mut kept),
-            _ => {}
-        },
+            if event.notification_type.as_deref() == Some(calls::IDLE) {
+                end_turn(kept);
+            }
+        }
         HookEventName::SubagentStart => match &event.agent_id {
             Some(id) => add(&mut kept.subagents, id),
             None if remote => {
@@ -594,12 +749,11 @@ fn change(mut kept: HookState, event: &HookEvent, now_ms: u64, remote: bool) -> 
                 None => {}
             }
             if kept.turn_ended {
-                end_turn(&mut kept);
+                end_turn(kept);
             }
         }
         HookEventName::SessionEnd | HookEventName::PreCompact => {}
     }
-    kept
 }
 
 /// Whether the tool of an event starts a subagent.
@@ -707,6 +861,7 @@ pub(crate) fn told_agent(before: &PaneAgent, kept: &HookState) -> Option<PaneAge
         subagents,
         waits_for,
         tool_from_file: _,
+        doubt: _,
     } = kept.seen()?;
     Some(PaneAgent {
         pane: before.pane,
@@ -753,8 +908,13 @@ mod tests {
         let words: Vec<&str> = HookEventName::ALL
             .into_iter()
             .map(HookEventName::audit_word)
-            // A line of the record of the agents has its own word.
-            .chain([crate::record::AUDIT_WORD, INVALID_WORD])
+            // A line of the record of the agents has its own word, and so
+            // have entries of the record that a size pushed out.
+            .chain([
+                crate::record::AUDIT_WORD,
+                crate::record::DROPPED_WORD,
+                INVALID_WORD,
+            ])
             .collect();
         assert_eq!(words, crate::audit::HOOK_EVENTS);
         for event in HookEventName::ALL {
@@ -1245,10 +1405,13 @@ mod tests {
         events.push(notice("auth_success"));
         assert_eq!(told(&events), waits(WaitsFor::Permission));
 
-        // Every one of these ends the wait.
+        // Every one of these ends the wait: the end of the call that
+        // asks (`b1`), the end of the turn, a prompt, a new session. (Until
+        // 25 December 2026 any tool event ended it; finding A1 of the audit
+        // `agents-data`: the event of another call says nothing about the
+        // question. `docs/BLOCKED.md`, "Schreiber w-agent-state".)
         for ends in [
             event(E::UserPromptSubmit),
-            tool(E::PreToolUse, "Bash", "b1"),
             tool(E::PostToolUse, "Bash", "b1"),
             tool(E::PostToolUseFailure, "Bash", "b1"),
             event(E::Stop),
@@ -1256,6 +1419,7 @@ mod tests {
         ] {
             for asked in [event(E::PermissionRequest), notice("elicitation_dialog")] {
                 let mut events = works.to_vec();
+                events.push(tool(E::PreToolUse, "Bash", "b1"));
                 events.push(asked.clone());
                 events.push(ends.clone());
                 assert_eq!(told(&events).2, None, "{asked:?} then {ends:?}");
@@ -1263,6 +1427,29 @@ mod tests {
                     told(&events).0,
                     Some(AgentState::Waiting),
                     "{asked:?} then {ends:?}"
+                );
+            }
+        }
+        // None of these does: they are events of another call. Fails if
+        // `change` takes the wait away on any tool event again (without
+        // `kept.cover()` at its end, or with `Calls::closed` ending every
+        // question).
+        for goes_on in [
+            tool(E::PreToolUse, "Read", "r2"),
+            tool(E::PostToolUse, "Read", "r2"),
+            tool(E::PostToolUseFailure, "Read", "r2"),
+            tool_of_subagent(E::PreToolUse, "Bash", "b9"),
+            tool_of_subagent(E::PostToolUse, "Bash", "b9"),
+        ] {
+            for asked in [event(E::PermissionRequest), notice("elicitation_dialog")] {
+                let mut events = works.to_vec();
+                events.push(tool(E::PreToolUse, "Bash", "b1"));
+                events.push(asked.clone());
+                events.push(goes_on.clone());
+                assert_eq!(
+                    told(&events).0,
+                    Some(AgentState::Waiting),
+                    "{asked:?} then {goes_on:?}"
                 );
             }
         }
@@ -1312,8 +1499,11 @@ mod tests {
         );
         assert_eq!(after(&events).unwrap().running, None);
         // It asks the user for a permission: the manager waits for that.
+        // (The request names the subagent whose call it is, `s1` as in
+        // `tool_of_subagent`: since finding A1 only the end of that call
+        // ends the wait, not a tool event of another subagent.)
         events.push(HookEvent {
-            agent_id: Some("s2".to_owned()),
+            agent_id: Some("s1".to_owned()),
             ..event(E::PermissionRequest)
         });
         assert_eq!(
@@ -1470,22 +1660,12 @@ mod tests {
             assert!(is_remote_event(&remote(name)), "{name:?}");
         }
         assert!(is_remote_event(&remote_notice("permission_prompt")));
-        // A kind of notice on another event, a session, a path, a tool, an
-        // id: no line Mimir's command sends.
-        let not_mimirs = [
-            HookEvent {
-                notification_type: Some("idle_prompt".to_owned()),
-                ..remote(E::Stop)
-            },
+        // The ids that tell the calls apart, each a plain token: the
+        // command on the host passes them on (decision of 25 December 2026
+        // on review finding AS-2; until then a line with any of them was
+        // refused whole, `docs/BLOCKED.md`, "Schreiber w-agent-state").
+        let with_ids = [
             event(E::Stop),
-            HookEvent {
-                transcript_path: Some("/home/u/x.jsonl".to_owned()),
-                ..remote(E::Stop)
-            },
-            HookEvent {
-                tool_name: Some("Bash".to_owned()),
-                ..remote(E::PreToolUse)
-            },
             HookEvent {
                 tool_use_id: Some("t1".to_owned()),
                 ..remote(E::PreToolUse)
@@ -1495,8 +1675,31 @@ mod tests {
                 ..remote(E::SubagentStart)
             },
             HookEvent {
-                source: Some("startup".to_owned()),
+                source: Some("compact".to_owned()),
                 ..remote(E::SessionStart)
+            },
+        ];
+        for event in with_ids {
+            assert!(is_remote_event(&event), "{event:?}");
+        }
+        // A kind of notice or a source on another event, a path, a tool, a
+        // reason: no line Mimir's command sends.
+        let not_mimirs = [
+            HookEvent {
+                notification_type: Some("idle_prompt".to_owned()),
+                ..remote(E::Stop)
+            },
+            HookEvent {
+                transcript_path: Some("/home/u/x.jsonl".to_owned()),
+                ..remote(E::Stop)
+            },
+            HookEvent {
+                tool_name: Some("Bash".to_owned()),
+                ..remote(E::PreToolUse)
+            },
+            HookEvent {
+                source: Some("startup".to_owned()),
+                ..remote(E::Stop)
             },
             HookEvent {
                 reason: Some("other".to_owned()),

@@ -800,6 +800,10 @@ pub struct Workspace {
     /// that a core that could not look for a moment does not make every
     /// agent that waits look new.
     agents_heard: Option<HashMap<PaneId, PaneAgent>>,
+    /// When a change of an agent is told on the desktop: "is done" once it
+    /// has held, and one pane at most one notice of a state in a while
+    /// ([`crate::desktop_notice::pace::Pace`]).
+    notice_pace: crate::desktop_notice::pace::Pace,
     /// Since when the window counts each tool call that runs, and what
     /// draws the sidebar anew while one does.
     running_tools: agent::RunningClock,
@@ -1241,6 +1245,7 @@ impl Workspace {
             agents: HashMap::new(),
             _agents_watch: None,
             agents_heard: None,
+            notice_pace: crate::desktop_notice::pace::Pace::default(),
             running_tools: agent::RunningClock::default(),
             wait_order: HashMap::new(),
             next_wait: 0,

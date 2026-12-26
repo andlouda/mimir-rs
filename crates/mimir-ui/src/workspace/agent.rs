@@ -72,8 +72,11 @@
 //! # Desktop notices
 //!
 //! Each answer about the agents of all panes is held against the one
-//! before ([`crate::desktop_notice::notices`]). A notice holds metadata
-//! alone; see [`crate::desktop_notice`] for what it says and when.
+//! before ([`crate::desktop_notice::notices`]), and what changed is told
+//! when [`crate::desktop_notice::pace::Pace`] lets it: "is done" once it
+//! has held for one more answer, and one pane at most one notice of a
+//! state in a while. A notice holds metadata alone; see
+//! [`crate::desktop_notice`] for what it says and when.
 //!
 //! # Without its key
 //!
@@ -104,7 +107,7 @@ use crate::agent_panel::{
     names_references, AgentPanel, AgentPanelEvent, PanelContent, PanelPart, PanelState, PanelTurn,
 };
 use crate::desktop_notice::{notice_for, notices, DesktopNotice, DesktopNotifier, NoticeState};
-use crate::inbox::{Inbox, InboxCall, InboxEntry, InboxEvent};
+use crate::inbox::{last_tool, Inbox, InboxCall, InboxEntry, InboxEvent};
 use crate::layout::PanelPlace;
 use crate::link_opener::LinkOpener;
 use crate::sidebar::{Manager, ToolCall};
@@ -637,7 +640,9 @@ impl Workspace {
             _ => None,
         };
         if let Some(now) = heard.as_ref() {
-            self.tell_desktop(now, window);
+            // By the clock of the window, which a test moves by hand.
+            let at = cx.background_executor().now();
+            self.tell_desktop(now, at, window);
             self.agents_heard = Some(now.clone());
         }
         let agents = heard.unwrap_or_default();
@@ -693,17 +698,25 @@ impl Workspace {
             .filter(|pane| self.panes.contains_key(pane) && !self.is_minimized(*pane))
     }
 
-    /// Shows a notice on the desktop for every agent that has begun to
-    /// wait or has finished since the last answer, as
-    /// [`crate::desktop_notice::notices`] decides.
-    fn tell_desktop(&self, now: &HashMap<PaneId, PaneAgent>, window: &Window) {
+    /// Shows the notices on the desktop that are due with this answer of
+    /// the core, heard at the moment `at`: which agents have begun to wait
+    /// or have finished since the last answer is for
+    /// [`crate::desktop_notice::notices`] to say, and when that is told
+    /// for [`crate::desktop_notice::pace::Pace`].
+    fn tell_desktop(&mut self, now: &HashMap<PaneId, PaneAgent>, at: Instant, window: &Window) {
         let empty = HashMap::new();
         let (before, first) = match &self.agents_heard {
             Some(before) => (before, false),
             None => (&empty, true),
         };
         let front = self.front_pane(window);
-        for pane in notices(before, now, front, &self.isolated, first) {
+        let changed = notices(before, now, front, &self.isolated, first);
+        let due = self
+            .notice_pace
+            .round(&changed, now, front, &self.isolated, at);
+        // A notice says the state the agent has now; a notice is only due
+        // for that state.
+        for (pane, _) in due {
             if let Some(notice) = now.get(&pane).and_then(|agent| self.desktop_notice(agent)) {
                 self.notifier.show(&notice);
             }
@@ -1170,21 +1183,6 @@ impl Workspace {
         self.inbox
             .update(cx, |inbox, cx| inbox.set_entries(entries, cx));
     }
-}
-
-/// The last tool the agent called in a session, and what on: the newest
-/// first, whatever came after it.
-fn last_tool(turns: Vec<AgentTurn>) -> Option<(String, String)> {
-    turns
-        .into_iter()
-        .rev()
-        .filter(|turn| !turn.from_user)
-        .find_map(|turn| {
-            turn.parts.into_iter().rev().find_map(|part| match part {
-                AgentPart::Tool { name, on } => Some((name, on.into_string())),
-                AgentPart::Text { .. } => None,
-            })
-        })
 }
 
 /// What the core reports about an agent, as the panel shows it.

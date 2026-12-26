@@ -21,9 +21,14 @@
 //!
 //! - Text is passed on exactly as it was written. It is Markdown, and who
 //!   shows it also cleans it.
-//! - The name of a tool and the line that says on what it was called are
-//!   shown as they are, so they are cleaned here: one line, no control
-//!   characters, limited length.
+//! - The name of a tool is shown as it is, so it is cleaned here: one line,
+//!   no control characters, limited length.
+//! - On what a tool was called (for the shell: the command) is passed on
+//!   exactly as it was written, up to [`MAX_TOOL_BYTES`]: the user reads it
+//!   before deciding, and a line break or a character that does not show is
+//!   part of what would run. Who shows it also cleans it, and makes visible
+//!   what does not show. A text that was cut says so ([`TOOL_CUT_MARK`],
+//!   [`tool_text_was_cut`]).
 //! - What is not read is counted ([`Transcript::skipped`]), and how much is
 //!   read at all is limited ([`MAX_READ_BYTES`], [`MAX_LINE_BYTES`],
 //!   [`MAX_TURNS`]).
@@ -38,7 +43,7 @@ use std::collections::VecDeque;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::line::one_line;
+use crate::line::{one_line, unchanged_up_to};
 use crate::state::{Ending, RunningCall};
 use crate::time::rfc3339_ms;
 
@@ -50,8 +55,15 @@ pub const MAX_LINE_BYTES: usize = 4 << 20;
 pub const MAX_TURNS: usize = 2000;
 /// The most characters of the name of a tool.
 pub const MAX_TOOL_NAME: usize = 100;
-/// The most characters of the line that says on what a tool was called.
-pub const MAX_TOOL_LINE: usize = 200;
+/// The most bytes of the text that says on what a tool was called: room for
+/// the 4096 characters of a command that the inbox shows, whatever the
+/// characters are (a character takes at most four bytes).
+pub const MAX_TOOL_BYTES: usize = 4 * 4096;
+/// What stands at the end of such a text where it was cut. It is four bytes
+/// long, so that a cut text is always longer than [`MAX_TOOL_BYTES`] and a
+/// whole one never is ([`tool_text_was_cut`]): the cut leaves more than
+/// `MAX_TOOL_BYTES - 4` bytes, because no character is longer than four.
+pub const TOOL_CUT_MARK: &str = " \u{2026}";
 /// The most characters of the name of a tool that runs. A longer name is
 /// not plain ([`Transcript::last_open_call`]).
 pub const MAX_RUNNING_NAME: usize = 48;
@@ -154,9 +166,14 @@ pub enum Part {
     /// what the user typed, without what Claude Code added to it and
     /// without spaces around it.
     Text(String),
-    /// A tool the agent called: its name and one line that says on what.
-    /// Both are cleaned and cut ([`MAX_TOOL_NAME`], [`MAX_TOOL_LINE`]); the
-    /// line is empty for a tool this crate does not know.
+    /// A tool the agent called: its name, and on what it was called.
+    ///
+    /// The name is cleaned to one line and cut ([`MAX_TOOL_NAME`]). `on` is
+    /// not cleaned: it is the text as it was written, line breaks, control
+    /// characters and characters without width included, cut only past
+    /// [`MAX_TOOL_BYTES`] (then it ends with [`TOOL_CUT_MARK`]). Who shows
+    /// it makes it fit to be shown; it is never put on a screen or into a
+    /// log as it is. Empty for a tool this crate does not know.
     Tool { name: String, on: String },
 }
 
@@ -177,12 +194,25 @@ pub fn read_with_ending(jsonl: &str) -> (Transcript, Ending) {
 /// that are no UTF-8 are replaced by U+FFFD and the line is read all the
 /// same. The end of a file may start in the middle of a character.
 pub fn read_bytes(jsonl: &[u8]) -> (Transcript, Ending) {
+    read_end_bytes(jsonl, false)
+}
+
+/// Like [`read_bytes`], for the end of a file. `starts_inside` says that
+/// the bytes do not start where the file starts: then the first piece, up
+/// to the first line break, is the rest of a line whose start was not
+/// read. It is left out and counted as skipped, never as damaged: nothing
+/// is wrong with the file.
+pub fn read_end_bytes(jsonl: &[u8], starts_inside: bool) -> (Transcript, Ending) {
     let mut reader = Reader::default();
     let (newest, cut) = newest_part(jsonl);
     if cut {
         reader.skipped += 1;
     }
     let mut lines = newest.split(|byte| *byte == b'\n').peekable();
+    // What `newest_part` cut starts at a whole line already.
+    if starts_inside && !cut && lines.next().is_some() {
+        reader.skipped += 1;
+    }
     while let Some(line) = lines.next() {
         // The last piece has no line break after it: if it cannot be read,
         // it may be a line that is still being written.
@@ -429,9 +459,17 @@ impl Reader {
             self.ending = Ending::ToolCall;
         } else if stop_reason == "tool_use" {
             self.ending = Ending::ToolAnnounced;
-        } else if !stop_reason.is_empty() || content.is_some_and(|content| !content.is_null()) {
+        } else if !stop_reason.is_empty() {
             self.ending = Ending::Answer;
             // The turn is over: no call of it runs on.
+            self.open_calls.clear();
+        } else if content.is_some_and(|content| !content.is_null()) {
+            // No reason for stopping: the end of a turn in an older file,
+            // or a block in the middle of a message. Whoever reads the
+            // file again and again tells the two apart
+            // ([`Ending::Unclosed`]). The calls are closed as at the end
+            // of a turn, as they always were here.
+            self.ending = Ending::Unclosed;
             self.open_calls.clear();
         }
 
@@ -626,15 +664,23 @@ fn without_paste_tags(text: &str) -> String {
     kept
 }
 
-/// A tool call as a part: the name of the tool and on what it was called,
-/// both cleaned to one line of limited length.
+/// A tool call as a part: the name of the tool, cleaned to one line of
+/// limited length, and on what it was called, unchanged up to
+/// [`MAX_TOOL_BYTES`]. See [`Part::Tool`].
 fn tool_part(block: &Value) -> Part {
     let name = block.get("name").and_then(Value::as_str).unwrap_or("");
     let on = called_on(name, block.get("input"));
     Part::Tool {
         name: one_line(name, MAX_TOOL_NAME),
-        on: one_line(&on, MAX_TOOL_LINE),
+        on: unchanged_up_to(&on, MAX_TOOL_BYTES, TOOL_CUT_MARK),
     }
+}
+
+/// Whether the text of a [`Part::Tool`] that says on what the tool was
+/// called is only the beginning of what was written: it was longer than
+/// [`MAX_TOOL_BYTES`] and ends with [`TOOL_CUT_MARK`].
+pub fn tool_text_was_cut(on: &str) -> bool {
+    on.len() > MAX_TOOL_BYTES
 }
 
 /// On what a tool of Claude Code was called: the field of its input that
