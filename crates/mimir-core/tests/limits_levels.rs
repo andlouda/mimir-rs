@@ -150,6 +150,11 @@ fn a_level_is_raised_only_with_a_click_nothing_overtook() {
     assert_eq!(gate.pane_level(1), Level::Read);
     assert_eq!(setup.live(PANE_LEVEL_KIND), [PLANTED], "nothing went");
     assert_eq!(in_register(&setup, takings::SESSION), Level::Read);
+    // The refused yes is no yes in the next run either.
+    let gate = restart(&mut setup);
+    assert_eq!(gate.pane_level(1), Level::Read);
+    assert_eq!(in_register(&setup, takings::SESSION), Level::Read);
+    setup.plant(PANE_LEVEL_KIND, PLANTED, &note);
     // Clicked with that seen, it does, and the note goes with it.
     assert!(gate.set_pane_level_unticketed(1, Level::Run));
     assert!(setup.live(PANE_LEVEL_KIND).is_empty());

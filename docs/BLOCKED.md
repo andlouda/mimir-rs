@@ -4291,3 +4291,17 @@ Quelle `target/m2/review-landed-f2123bf6.md`; der Prüfer hat nur gelesen. Jeder
 - **M3 und M4, die Seite sagte "an" zu etwas Ungeprüftem.** Eine Klasse, an einer Stelle behoben: SPEC, "'An' heißt: Es kann laufen". **Frage:** Was, wenn `disableAllHooks` etwas anderes als `true` oder `false` ist? **Entscheidung:** gilt als abgeschaltet; ausprobiert ist es nicht. **Folge:** Ein Host, auf dem perl eingerichtet ist und der jetzt python3 nennt, steht als "anders" da und will neu eingerichtet werden. Das verlangt der neue meldende Befehl ohnehin.
 - **Gedrehte Erwartung:** `remote_hooks/mark.rs`, `only_the_form_of_this_build_is_on`, hielt einen meldenden und einen aufzeichnenden Eintrag mit einem erfundenen Programm hinter dem Skript für einen von heute. Genau das war M4. Jetzt ist keiner der nachgestellten Einträge "an", und der ganze Befehl, den dieser Bau schreibt, ist es.
 - **Offen aus derselben Prüfung:** L1 bis L8 und L10; L9 zum Teil (der Prüfer muss jetzt `perl` oder `python3` heißen). Ob ein Hook wirklich lief, zeigt nur, was ankommt; eine Zeile "zuletzt kam etwas an" je Host gibt es noch nicht. Für OpenCode wäre sie nötig, weil dort ein Plugin still ausfallen kann.
+
+## Register der Einschränkungen, Schritt 5: die Stufen allein aus dem Register (26. Dezember 2026)
+
+Was gilt, steht in der SPEC ("Das Register im Tresor", "Die höchste Stufe steht mit Tresor allein im Register"). Code: `access/levels.rs`; Tests: `limits_levels.rs`. Gebaut und geprüft nur mit Daten, die die Tests anlegen.
+
+**Entscheidungen, die vom Plan abweichen:**
+
+1. **Solange es kein Register gibt, bleibt alles wie vorher:** Ohne Tresor, und bei offenem Tresor bis zum ersten Abgleich (oder wenn der Tresor das Register nicht annimmt), hält ein Eintrag mit Siegel die Stufe. Aus den Siegeln wird das Register gemacht. Ein Schritt, der dort schon auf das Register setzt, hätte bei einem Fehler weniger gehalten als vorher. Die Tests in `pane_level/` prüfen genau diesen Weg weiter, unverändert; der Plan wollte sie umschreiben.
+2. **`level_ids`, `end_level` und `free_from_other_levels` gibt es noch**, für die Einträge und Siegel von früher. Sie gehen mit ihnen in Schritt 12. `keep_level` und `take_level` sind eine Funktion geworden (`raise_level`).
+3. **Lässt sich beim Anheben eine Notiz nicht löschen, geht das Register zurück.** Sonst hielte nur noch die Datei die Stufe (Befund L3 der Prüfung von `f2123bf6`, für Stufen geschlossen; für Sets und den Modus des Hooks offen bis Schritt 6 und 8).
+4. **Ein volles Register** lässt die Notiz stehen, und die Seite "KI" listet sie unter "Bestätigen". Ein eigenes Wort dafür ("kein Platz") gibt es noch nicht (Schritt 11).
+5. **Nach einem Verlust zählt kein altes Siegel über eine Stufe:** Es kann älter sein als der Klick, der sie senkte.
+
+**Folge für den Nutzer:** Ein älteres Mimir sieht Stufen nicht, die mit diesem gesenkt wurden.
