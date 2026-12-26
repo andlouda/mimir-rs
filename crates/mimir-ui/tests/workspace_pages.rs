@@ -815,9 +815,17 @@ fn a_switch_on_the_page_about_ai_is_passed_on_and_decides_nothing_here(cx: &mut 
 
     press(&mut setup, "ai-access");
 
+    // Switching access on gives an AI more: not at one click (finding
+    // GF-M4 of the review of 24 December 2026). The window asks first, and
+    // passes the switch on with the user's yes.
+    assert_eq!(decided(&events), []);
+    confirm_lift(&mut setup);
     assert_eq!(
-        *events.borrow(),
-        [WorkspaceEvent::Ai(AiPageEvent::AccessToggled(true))]
+        decided(&events),
+        [
+            confirmed_by_click(mimir_core::access::Widening::AccessOn),
+            WorkspaceEvent::Ai(AiPageEvent::AccessToggled(true))
+        ]
     );
     // The page shows what is true, and nobody has said yet that it is on.
     let enabled = setup.workspace.read_with(setup.cx, |workspace, cx| {
@@ -992,7 +1000,11 @@ fn a_pane_is_isolated_in_the_window_and_the_window_says_so(cx: &mut TestAppConte
     // The gate is still told that the pane exists: it has to count it.
     assert_eq!(panes_for_the_gate(&mut setup).len(), 2);
 
+    // Ending it is not done at one key press: the window asks first
+    // (finding T2 of the threat model; `workspace_confirm_lift.rs`).
     setup.cx.dispatch_action(ToggleIsolation);
+    assert_eq!(isolated(&mut setup), [2]);
+    confirm_lift(&mut setup);
     assert_eq!(isolated(&mut setup), Vec::<u64>::new());
     assert_eq!(
         events.borrow().last(),
@@ -2383,10 +2395,14 @@ fn closing_a_pane_leaves_the_keyboard_in_the_sidebar(cx: &mut TestAppContext) {
     assert!(sidebar_has_keyboard(&mut setup));
     assert_eq!(setup.active(), Some(PaneId(2)));
 
-    // A pane that has the keyboard and goes still hands it to a pane.
+    // A pane that has the keyboard and that the user closes still hands
+    // it to a pane (one that ends by itself hands it to nobody, finding
+    // GF-H1: `workspace_users_place.rs`). Its shell waits: the key closes.
     setup.split_right(4);
     assert_eq!(setup.active(), Some(PaneId(4)));
     assert!(!sidebar_has_keyboard(&mut setup));
+    setup.core.shell_waits.set(Some(Some(true)));
+    close_key(&mut setup);
     setup.event(Event::PaneClosed { pane: PaneId(4) });
     assert!(!sidebar_has_keyboard(&mut setup));
     assert_eq!(setup.active(), Some(PaneId(2)));
@@ -3041,28 +3057,43 @@ fn the_agent_panel_is_shown_for_a_pane_as_focus_pane_would_and_is_no_toggle(
         Ok(Carried::Changed(Change::InboxShown {}))
     );
 
+    // Pane 1 is not the user's pane (pane 3 is): it comes back and is
+    // pointed at, as with focus_pane; the panel and the keyboard stay as
+    // the user has them, and the answer says that nothing was shown.
     assert_eq!(
         carry(&mut setup, Tool::ShowAgentPanel { pane: 1 }),
-        Ok(Carried::Changed(Change::AgentPanelShown { pane: 1 }))
+        Ok(Carried::Changed(Change::Nothing {}))
     );
-
-    // The pane is back and active, and the panel shows its agent in the
-    // place of the inbox.
     assert_eq!(minimised(&mut setup), Vec::<u64>::new());
-    assert_eq!(setup.active(), Some(PaneId(1)));
-    assert!(panel_out_for(&mut setup, 1));
+    assert_eq!(setup.active(), Some(PaneId(3)));
+    assert!(inbox_shown(&mut setup));
+    let pointed = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.pointed_pane());
+    assert_eq!(pointed, Some(PaneId(1)));
+    setup.core.take();
+    setup.cx.simulate_keystrokes("x");
+    assert!(setup.core.take().contains(&input(3, b"x")));
+
+    // For the user's own pane the panel shows its agent in the place of
+    // the inbox.
+    assert_eq!(
+        carry(&mut setup, Tool::ShowAgentPanel { pane: 3 }),
+        Ok(Carried::Changed(Change::AgentPanelShown { pane: 3 }))
+    );
+    assert!(panel_out_for(&mut setup, 3));
     assert!(!inbox_shown(&mut setup));
     // A second call leaves the panel out.
     assert_eq!(
-        carry(&mut setup, Tool::ShowAgentPanel { pane: 1 }),
-        Ok(Carried::Changed(Change::AgentPanelShown { pane: 1 }))
+        carry(&mut setup, Tool::ShowAgentPanel { pane: 3 }),
+        Ok(Carried::Changed(Change::AgentPanelShown { pane: 3 }))
     );
-    assert!(panel_out_for(&mut setup, 1));
+    assert!(panel_out_for(&mut setup, 3));
     assert!(panel_shown(&mut setup));
-    // The pane has the keyboard, as with focus_pane.
+    // The keyboard is where it was.
     setup.core.take();
     setup.cx.simulate_keystrokes("x");
-    assert!(setup.core.take().contains(&input(1, b"x")));
+    assert!(setup.core.take().contains(&input(3, b"x")));
 }
 
 #[gpui::test]
@@ -3690,11 +3721,17 @@ fn the_key_asks_the_core_to_let_simple_ai_commands_run_unasked_in_the_active_pan
     let events = told(&mut setup);
 
     setup.cx.dispatch_action(ToggleSimpleCommands);
+    // Not at one key press: the window asks the user first (finding T2).
+    assert_eq!(decided(&events), []);
+    confirm_lift(&mut setup);
 
     // The window only asks; the core decides. No mark before it has.
     assert_eq!(
-        *events.borrow(),
-        [simple_commands_asked(2, true, PaneSite::Local)]
+        decided(&events),
+        [
+            confirmed_by_click(mimir_core::access::Widening::SimpleCommandsUnasked { pane: 2 }),
+            simple_commands_asked(2, true, PaneSite::Local)
+        ]
     );
     assert!(painted_at(&mut setup, "pane-simple-2").is_none());
 
@@ -3747,10 +3784,16 @@ fn the_context_menu_of_a_pane_switches_simple_ai_commands(cx: &mut TestAppContex
         .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     let entry = painted_at(&mut setup, "menu-simple-commands").expect("the entry");
     setup.cx.simulate_click(entry.center(), Modifiers::none());
+    // Not at one click: the window asks the user first (finding T2).
+    assert_eq!(decided(&events), []);
+    confirm_lift(&mut setup);
 
     assert_eq!(
-        *events.borrow(),
-        [simple_commands_asked(1, true, PaneSite::Local)]
+        decided(&events),
+        [
+            confirmed_by_click(mimir_core::access::Widening::SimpleCommandsUnasked { pane: 1 }),
+            simple_commands_asked(1, true, PaneSite::Local)
+        ]
     );
     // The pane's view knows what the core said, for the words of its menu.
     gate_says(&mut setup, &[1], DeveloperMode::default());
@@ -3793,11 +3836,17 @@ fn the_overview_shows_the_switch_and_its_key_switches_the_row_with_the_cursor(
         Some(vec![PaneMark::SimpleCommandsUnasked])
     );
 
-    // The cursor stands on the first row: the key asks for pane 1.
+    // The cursor stands on the first row: the key asks for pane 1, and
+    // the window asks the user first (finding T2).
     setup.cx.simulate_keystrokes("ctrl-shift-x");
+    assert_eq!(decided(&events), []);
+    confirm_lift(&mut setup);
     assert_eq!(
-        *events.borrow(),
-        [simple_commands_asked(1, true, PaneSite::Local)]
+        decided(&events),
+        [
+            confirmed_by_click(mimir_core::access::Widening::SimpleCommandsUnasked { pane: 1 }),
+            simple_commands_asked(1, true, PaneSite::Local)
+        ]
     );
     // The page stays, with the keyboard.
     assert!(overview_has_keyboard(&mut setup));
@@ -4629,6 +4678,7 @@ fn a_pane_with_a_lower_level_is_marked_in_the_header_and_the_sidebar(cx: &mut Te
     assert!(!header_words(&mut setup, 2).contains(&word));
     setup.cx.dispatch_action(ToggleIsolation);
     setup.cx.run_until_parked();
+    confirm_lift(&mut setup);
 
     // It goes when the gate takes the level away.
     gate_says_levels(&mut setup, &[], None);

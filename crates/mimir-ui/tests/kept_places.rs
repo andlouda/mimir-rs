@@ -606,6 +606,10 @@ fn window(core: Core, local: PaneId, mut asks: mpsc::Receiver<Ask>) {
                 Ask::Remotes { answer, .. } => {
                     let _ = answer.send(Vec::new());
                 }
+                // No forward here was opened by a client.
+                Ask::ForwardOfAClient { answer, .. } => {
+                    let _ = answer.send(false);
+                }
                 Ask::Withdraw { .. } => {}
             }
         }

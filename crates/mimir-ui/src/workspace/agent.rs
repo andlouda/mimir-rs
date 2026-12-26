@@ -914,16 +914,16 @@ impl Workspace {
 
     /// `Tool::ShowInbox`: brings out the inbox in the place of the panel, as
     /// the lamp does, but the keyboard stays where it is: a client does not
-    /// take it from the user. Only where the keyboard was in the panel,
-    /// which goes, does it go into the inbox in its place. A page in the
+    /// take it from the user. Where the keyboard was in the panel, which
+    /// goes, the window itself keeps it (`users_place`): a client does not
+    /// choose that the inbox gets it. A page in the
     /// place of the panes stays (leaving it would move the keyboard, and
     /// some pages drop what was typed into them): the inbox is there when
     /// the user leaves the page.
-    pub(super) fn show_inbox_for_client(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_inbox_for_client(&mut self, cx: &mut Context<Self>) {
         if self.agent_shown && self.inbox_shown {
             return;
         }
-        let panel_had_keyboard = self.agent_has_keyboard(window, cx);
         self.inbox_shown = true;
         self.update_inbox(cx);
         self.inbox.update(cx, |inbox, cx| inbox.to_first(cx));
@@ -932,36 +932,41 @@ impl Workspace {
         } else {
             self.show_agent_panel(cx);
         }
-        if panel_had_keyboard {
-            self.inbox.focus_handle(cx).focus(window, cx);
-        }
         cx.notify();
     }
 
-    /// `Tool::ShowAgentPanel`: the panel with the agent of this pane. The
-    /// pane becomes the active one and gets the keyboard, as with
-    /// `focus_pane`; a minimised one comes back. Not a toggle: with the
-    /// panel out for the pane already, nothing changes.
+    /// `Tool::ShowAgentPanel`: the panel with the agent of this pane, if
+    /// it is the user's own pane (the active one); a minimised one comes
+    /// back. The panel shows the agent of the active pane, and which pane
+    /// that is only the user decides (`users_place`): for another pane the
+    /// pane is marked as with `focus_pane`, the panel stays as it is, and
+    /// `false` comes back. Not a toggle: with the panel out for the pane
+    /// already, nothing changes.
     pub(super) fn show_agent_panel_for_client(
         &mut self,
         pane: PaneId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if !self.panes.contains_key(&pane) {
-            return;
+            return false;
+        }
+        if self.is_minimized(pane) {
+            self.restore(pane, window, cx);
+        }
+        if self.active != Some(pane) {
+            self.point_out(pane, cx);
+            return false;
         }
         // The inbox gives way to the agent of this pane.
         self.inbox_shown = false;
-        if self.is_minimized(pane) {
-            self.restore(pane, window, cx);
+        if self.agent_shown {
+            self.ask_agent(cx);
         } else {
-            self.activate(pane, window, cx);
-        }
-        if !self.agent_shown {
             self.show_agent_panel(cx);
         }
         cx.notify();
+        true
     }
 
     /// `Tool::HideAgentPanel`: puts the panel or the inbox in its place

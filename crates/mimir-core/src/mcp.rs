@@ -344,6 +344,15 @@ pub trait Connection {
     fn cutter(&self) -> Option<Cutter> {
         None
     }
+
+    /// Whether the other end still holds the connection, as far as can be
+    /// told without sending anything. Mimir closes a connection that has
+    /// been silent when another client needs its place
+    /// (`crate::access_server`, `seats`); the next call then goes over a
+    /// new one. The default cannot tell and says yes.
+    fn is_open(&mut self) -> bool {
+        true
+    }
 }
 
 /// The connection over Mimir's control socket: one line of JSON each way.
@@ -392,6 +401,23 @@ impl SocketConnection {
 }
 
 impl Connection for SocketConnection {
+    /// Looks whether Mimir has closed the socket, without waiting and
+    /// without taking anything off it: the end of the stream is there, or
+    /// it is not. Bytes that came unasked stay for the next `send`, which
+    /// finds them out of step.
+    fn is_open(&mut self) -> bool {
+        use std::io::BufRead as _;
+        if self.reader.get_ref().set_nonblocking(true).is_err() {
+            return true;
+        }
+        let open = match self.reader.fill_buf() {
+            Ok(waiting) => !waiting.is_empty(),
+            Err(error) => error.kind() == io::ErrorKind::WouldBlock,
+        };
+        // The reader and the writer are one socket: both block again.
+        open && self.reader.get_ref().set_nonblocking(false).is_ok()
+    }
+
     /// Shuts the socket down both ways: Mimir sees the client go and drops
     /// the call, and the read that waits for its answer ends.
     fn cutter(&self) -> Option<Cutter> {
@@ -1121,6 +1147,16 @@ where
             tool: tool.clone(),
         };
         let requests = Arc::clone(&self.requests);
+        // A connection Mimir closed while no call was under way (it gave
+        // its place to another client) is opened anew: nothing was sent on
+        // it that could have been carried out.
+        if self
+            .link
+            .as_mut()
+            .is_some_and(|open| !open.connection.is_open())
+        {
+            self.link = None;
+        }
         let open = self.open()?;
         requests.waits(open.connection.cutter());
         let sent = open.connection.send(&message);
@@ -1612,11 +1648,14 @@ fn description(tool: &Tool) -> String {
              answer) only what scrolled in after it and the screen again, which programs may \
              have redrawn"
         }
-        Tool::FocusPane { .. } => "Brings a pane to the front and gives it the keyboard",
+        Tool::FocusPane { .. } => {
+            "Brings a pane into view and marks it for the user; the keyboard stays where the \
+             user has it, and a page the user has open stays"
+        }
         Tool::OpenPane { .. } => {
             "Opens a new pane with the user's shell, to the right of or below the pane named in \
              beside if one is named, under the name in name if one is given, and returns its \
-             number"
+             number; the new pane is marked for the user and does not get the keyboard"
         }
         Tool::MinimizePane { .. } => {
             "Takes a pane out of the arrangement of the window while its program runs on"
@@ -1684,15 +1723,15 @@ fn description(tool: &Tool) -> String {
              browser, named by the pane, the kind (merge_request, pull_request or issue) and \
              the number; Mimir makes the address itself from the Git remote of the directory \
              the pane works in (GitLab and GitHub), so you give none, and refuses a remote of \
-             another kind. At most five addresses a minute are opened for you"
+             another kind. The user is asked in Mimir's window, with the whole address, unless \
+             they allowed its host always. At most five addresses a minute are opened for you"
         }
         Tool::OpenLink { .. } => {
             "Opens an address (http or https, plain form, at most 2048 bytes) in the user's \
              browser, which is logged in. The user is asked in Mimir's window and may allow it \
              once, always for that host, or refuse; the address is then shown to them whole. \
-             Nobody is asked where the user allowed the host always, or for the page of a \
-             merge request, pull request or issue of a pane's project. At most five addresses a minute are opened \
-             for you, and each one is in the audit log"
+             Nobody is asked where the user allowed the host always, and only there. At most \
+             five addresses a minute are opened for you, and each one is in the audit log"
         }
         Tool::RunCommand { .. } => {
             "Writes a command into a pane whose shell waits at its prompt and sends Enter, in \
@@ -1715,12 +1754,13 @@ fn description(tool: &Tool) -> String {
              panel; the keyboard stays where it is"
         }
         Tool::ShowAgentPanel { .. } => {
-            "Shows the agent panel with the agent of a pane; the pane becomes the active one and \
-             gets the keyboard, as with focus_pane, and a minimised one comes back"
+            "Shows the agent panel with the agent of a pane if the user is in that pane; any \
+             other pane is only marked for the user, as with focus_pane, and the answer says \
+             that nothing changed; a minimised one comes back; the keyboard stays where it is"
         }
         Tool::HideAgentPanel {} => {
-            "Hides the agent panel or the inbox in its place; if it had the keyboard, the active \
-             pane gets it back"
+            "Hides the agent panel or the inbox in its place; if it had the keyboard, no pane \
+             gets it until the user chooses one"
         }
         Tool::DetachPane { .. } => {
             "Closes a pane while the program in it runs on in its session, as when Mimir quits; \
@@ -1829,14 +1869,17 @@ fn description(tool: &Tool) -> String {
         }
         Tool::RemoveForward { .. } => {
             "Ends the port forward of an SSH profile that listens on this port of this \
-             machine; what runs on the host goes on, only the way to it closes"
+             machine; what runs on the host goes on, only the way to it closes. Unasked only \
+             for a forward you opened yourself over this connection; for any other the user is \
+             asked every time and may allow it once or refuse"
         }
         Tool::ShowSidebar {} => {
             "Shows Mimir's sidebar, the list of all panes at the left of the window, where it \
              is hidden; the keyboard stays where it is"
         }
         Tool::HideSidebar {} => {
-            "Hides Mimir's sidebar; if it had the keyboard, the active pane gets it back"
+            "Hides Mimir's sidebar; if it had the keyboard, no pane gets it until the user \
+             chooses one"
         }
         Tool::ShowPage { .. } => {
             "Brings out one of Mimir's pages in the place of the panes, for the user to look \

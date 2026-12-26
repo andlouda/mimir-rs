@@ -288,9 +288,14 @@ async fn access_that_is_off_refuses_both() {
 
 // A reference.
 
+/// Until 24 December 2026 a reference asked nobody (finding M1 of the audit
+/// of the control interface): its host is the remote's, and the remote is a
+/// file the program in the pane can write. Now it is unasked only for a
+/// host the user allowed, as a link is.
 #[tokio::test]
-async fn a_merge_request_is_opened_from_the_remote_of_the_pane_without_a_question() {
+async fn a_merge_request_is_opened_from_the_remote_of_the_pane_for_an_allowed_host() {
     let setup = setup();
+    assert!(setup.gate.allow_open_host("gitlab.example.org"));
 
     let answer = call(&setup, reference(1, ReferenceKind::MergeRequest, 482)).await;
 
@@ -303,6 +308,86 @@ async fn a_merge_request_is_opened_from_the_remote_of_the_pane_without_a_questio
     );
     assert_eq!(questions(&setup), 0);
     assert_eq!(*setup.window.remotes_asked.lock().unwrap(), vec![vec![1]]);
+}
+
+/// Finding M1. The program in pane 1 has set its remote to a host of its
+/// own; the reference made from it is asked about with the whole address,
+/// as a link to that host would be, and nothing opens without the yes.
+/// Fails if `Gate::plan_opening` gives a reference `ask: false` again in
+/// the place of `Gate::opening_of`.
+#[tokio::test]
+async fn a_reference_on_a_host_the_user_did_not_allow_asks_with_the_whole_address() {
+    let setup = setup();
+    setup.window.remotes.lock().unwrap().insert(
+        1,
+        "https://gitlab.evil.example/c2VjcmV0/x.git".to_owned(),
+    );
+    says(&setup, Verdict::Refuse);
+
+    let answer = call(&setup, reference(1, ReferenceKind::Issue, 7)).await;
+
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+    assert!(carried(&setup).is_empty());
+    // The question is the one for a link: the address whole, and the
+    // answers of a link (once, always for this host, no).
+    let asked = setup.window.questions.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        asked[0].tool,
+        link("https://gitlab.evil.example/c2VjcmV0/x/-/issues/7")
+    );
+    // Once or no: a host the program in the pane chose is not allowed
+    // for good from this question (finding GF-L5 of the review).
+    assert_eq!(*setup.window.offers.lock().unwrap(), [Offer::Once]);
+    // The log names the tool the client called, with the address.
+    let entries = entries(&setup);
+    assert!(entries.iter().all(|entry| entry.tool == "open_reference"));
+    assert_eq!(
+        entries.last().unwrap().outcome,
+        AuditOutcome::Refused(RefusalCode::NotConfirmed)
+    );
+}
+
+/// The question about a reference offers no "always for this host": the
+/// host came from the Git remote, which the program in the pane writes
+/// (finding GF-L5). A host is allowed from the question about a link, or
+/// in the settings; then the next reference and the next link there ask
+/// nobody. Fails if a reference's question offers `Offer::Host` again.
+#[tokio::test]
+async fn a_host_is_not_allowed_for_good_from_the_question_about_a_reference() {
+    let setup = setup();
+    says(&setup, Verdict::Always);
+
+    let first = call(&setup, reference(2, ReferenceKind::Issue, 1)).await;
+    assert_eq!(code_of(&first), RefusalCode::NotConfirmed);
+    assert!(setup.gate.open_hosts().is_empty());
+    assert!(carried(&setup).is_empty());
+
+    // Allowed through the question about a link the user was shown whole.
+    let by_link = call(&setup, link("https://github.com/owner/repo")).await;
+    assert!(is_done(&by_link), "{by_link:?}");
+    assert_eq!(questions(&setup), 2);
+    let hosts: Vec<_> = setup
+        .gate
+        .open_hosts()
+        .into_iter()
+        .map(|rule| rule.allows)
+        .collect();
+    assert_eq!(hosts, [Allows::Host("github.com".to_owned())]);
+
+    says(&setup, Verdict::Refuse);
+    let second = call(&setup, reference(2, ReferenceKind::PullRequest, 2)).await;
+    let third = call(&setup, link("https://github.com/owner/repo/issues/3")).await;
+    assert!(is_done(&second), "{second:?}");
+    assert!(is_done(&third), "{third:?}");
+    assert_eq!(questions(&setup), 2);
+    // Not without TLS: the same host over http asks all the same.
+    let plain = call(&setup, link("http://github.com/owner/repo/issues/3")).await;
+    assert_eq!(code_of(&plain), RefusalCode::NotConfirmed);
+    // The other host of a remote was not allowed by that. (Another
+    // client: this one has had its five addresses of the minute.)
+    let other = call_as(&setup, "another", reference(1, ReferenceKind::Issue, 4)).await;
+    assert_eq!(code_of(&other), RefusalCode::NotConfirmed);
 }
 
 #[tokio::test]
@@ -333,7 +418,9 @@ async fn a_pull_request_and_an_issue_on_github_and_an_issue_on_gitlab() {
         assert!(is_done(&answer), "{answer:?}");
         assert_eq!(carried(&setup).last(), Some(&link(url)));
     }
-    assert_eq!(questions(&setup), 0);
+    // Each was asked about (the user of these tests says "once"): no host
+    // is allowed here (finding M1).
+    assert_eq!(questions(&setup), 3);
 }
 
 #[tokio::test]
@@ -431,22 +518,30 @@ async fn a_pane_isolated_while_its_host_is_asked_gets_nothing_opened() {
 
 // A link that Mimir would make itself.
 
+/// Until 24 December 2026 such a link asked nobody, because a reference
+/// asked nobody (finding M1): both now ask unless the host is allowed, by
+/// the one rule (`Gate::opening_of`). Fails if a remote of a pane lets an
+/// address through again.
 #[tokio::test]
-async fn a_link_that_mimir_makes_itself_from_the_remote_of_a_pane_opens_without_a_question() {
+async fn a_link_that_mimir_would_make_itself_from_the_remote_of_a_pane_asks_like_any_other() {
     let setup = setup();
+    says(&setup, Verdict::Refuse);
 
-    for url in [
+    let urls = [
         "https://gitlab.example.org/group/project/-/merge_requests/482",
         "https://gitlab.example.org/group/project/-/issues/17",
         "https://github.com/owner/repo/pull/1",
         "https://github.com/owner/repo/issues/999999999",
-    ] {
+    ];
+    for url in urls {
         let answer = call(&setup, link(url)).await;
-        assert!(is_done(&answer), "{url}: {answer:?}");
-        assert_eq!(carried(&setup).last(), Some(&link(url)));
+        assert_eq!(code_of(&answer), RefusalCode::NotConfirmed, "{url}");
     }
 
-    assert_eq!(questions(&setup), 0);
+    assert_eq!(questions(&setup), urls.len());
+    assert!(carried(&setup).is_empty());
+    // No host is asked for a remote to decide about a link.
+    assert!(setup.window.remotes_asked.lock().unwrap().is_empty());
 }
 
 /// Findings C3 and G6: that a pane has a remote on the host let every
@@ -1494,21 +1589,45 @@ async fn the_level_switched_off_while_the_question_stands_opens_nothing() {
 }
 
 #[tokio::test]
-async fn a_reference_for_a_pane_with_a_known_remote_asks_no_question_and_is_carried_out() {
-    // The host of a reference is the host of the remote of the pane: known
-    // by that, so there is no question during which anything could change.
+async fn a_reference_for_a_pane_with_a_known_remote_is_asked_about_and_a_no_opens_nothing() {
+    // The host of a reference is the host of the remote of the pane, and
+    // the remote is the pane's to write: known is only a host the user
+    // allowed (finding M1; until then this call asked nobody and opened).
     let setup = setup();
     says(&setup, Verdict::Refuse);
 
     let answer = call(&setup, reference(1, ReferenceKind::Issue, 5)).await;
 
-    assert!(is_done(&answer), "{answer:?}");
-    assert_eq!(questions(&setup), 0);
+    assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
+    assert_eq!(questions(&setup), 1);
+    assert!(carried(&setup).is_empty());
     assert_eq!(
-        carried(&setup),
-        opens("https://gitlab.example.org/group/project/-/issues/5")
+        last_outcome(&setup),
+        AuditOutcome::Refused(RefusalCode::NotConfirmed)
     );
-    assert_eq!(last_outcome(&setup), AuditOutcome::Done);
+}
+
+/// Access or the pane's reach may change while the host is asked for the
+/// remote: the question about the reference is then not even put.
+#[tokio::test]
+async fn access_switched_off_while_the_remote_is_looked_up_puts_no_question() {
+    let setup = setup();
+    *setup.window.slow.lock().unwrap() = Some(Duration::from_millis(100));
+
+    let (answer, ()) = tokio::join!(
+        call(&setup, reference(1, ReferenceKind::Issue, 5)),
+        async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            setup.gate.set_settings(AccessSettings {
+                enabled: false,
+                ..levels(true)
+            });
+        }
+    );
+
+    assert_eq!(code_of(&answer), RefusalCode::Disabled);
+    assert_eq!(questions(&setup), 0);
+    assert!(carried(&setup).is_empty());
 }
 
 #[tokio::test]
@@ -1547,8 +1666,10 @@ async fn access_or_level_switched_off_while_the_remotes_are_looked_up_opens_noth
         let setup = setup();
         *setup.window.slow.lock().unwrap() = Some(Duration::from_millis(100));
 
-        let issue = "https://gitlab.example.org/group/project/-/issues/17";
-        let (answer, ()) = tokio::join!(call(&setup, link(issue)), async {
+        // A reference: only it has a host looked up since a link no longer
+        // asks for remotes (finding M1). The address is the same.
+        let issue = reference(1, ReferenceKind::Issue, 17);
+        let (answer, ()) = tokio::join!(call(&setup, issue), async {
             tokio::time::sleep(Duration::from_millis(30)).await;
             setup.gate.set_settings(after);
         });

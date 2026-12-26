@@ -75,7 +75,10 @@ mod agent;
 mod arrange;
 mod bars;
 mod branch;
+mod client_forwards;
+mod confirm_lift;
 mod connection_test;
+mod forwards;
 mod held_input;
 mod host_clipboard;
 mod host_hooks;
@@ -83,6 +86,7 @@ mod hosts_without_pane;
 mod known_hosts;
 mod overview;
 mod pane_rights;
+mod reads;
 mod record;
 mod restarted;
 mod shell_tag;
@@ -96,6 +100,7 @@ mod ssh_keys;
 mod standing;
 mod tmux_offer;
 mod unreached;
+mod users_place;
 mod way_line;
 
 pub use agent::{
@@ -411,6 +416,23 @@ pub enum WorkspaceEvent {
     /// The user isolated a pane or ended its isolation. Whoever lets AI
     /// clients in has to know before the next call.
     Isolated { pane: PaneId, isolated: bool },
+    /// The user said yes to the bar that asks before an isolation is
+    /// lifted or simple commands run unasked (`confirm_lift`), by this
+    /// way: for the audit log. What was confirmed follows as its own
+    /// event.
+    Confirmed {
+        ticket: u64,
+        what: mimir_core::access::Widening,
+        way: mimir_core::access::AnswerWay,
+    },
+    /// The window asks the user whether to give an AI more: the gate is
+    /// told, and holds the ticket of that number (`confirm_lift`).
+    WideningAsked {
+        ticket: u64,
+        what: mimir_core::access::Widening,
+    },
+    /// The bar with that ticket went without a yes.
+    WideningDropped { ticket: u64 },
     /// The user wants simple AI commands to run unasked in a pane (`on`),
     /// or asked again. Only the gate of the core decides, and says so in
     /// the next state of AI access; `site` is where the pane runs.
@@ -868,6 +890,20 @@ pub struct Workspace {
     /// that page. Only the last wish of a client counts, the overview's or
     /// this.
     page_pending: Option<mimir_proto::control::Page>,
+    /// What the calls of AI clients left for what comes later; see
+    /// `users_place`.
+    clients_hand: users_place::ClientsHand,
+    /// The port forwards an AI client opened (profile and port here) that
+    /// nobody has ended or replaced since; see `client_forwards`.
+    client_forwards: HashSet<(String, u16)>,
+    /// What the window asks the user to confirm before it widens what AI
+    /// clients reach in a pane; see `confirm_lift`.
+    lifting: Option<confirm_lift::Lift>,
+    /// How many such bars there were: each has its own number.
+    lifts_asked: u64,
+    /// What the user has just confirmed there, for the moment in which the
+    /// window does it.
+    lift_confirmed: Option<mimir_core::access::Widening>,
     /// What that page works with: the two files, Mimir's hook and the
     /// audit log, as the owner said.
     hooks_setup: HooksSetup,
@@ -1230,6 +1266,11 @@ impl Workspace {
             overview: None,
             overview_pending: None,
             page_pending: None,
+            clients_hand: users_place::ClientsHand::default(),
+            client_forwards: HashSet::new(),
+            lifting: None,
+            lifts_asked: 0,
+            lift_confirmed: None,
             hooks_setup: HooksSetup::default(),
             vault_state: None,
             vault_shell_settings: Vec::new(),
@@ -2488,6 +2529,13 @@ impl Workspace {
         if !isolated && self.refuses_to_let_go(pane, cx) {
             return;
         }
+        // Lifting an isolation never happens at one key press or click:
+        // the user confirms it first (`confirm_lift`). Isolating does.
+        let lifted = mimir_core::access::Widening::IsolationLifted { pane: pane.0 };
+        if !isolated && self.isolated.contains(&pane) && !self.lift_is_confirmed(&lifted) {
+            self.ask_to_lift(lifted, None, cx);
+            return;
+        }
         // What the user decides is no longer provisional.
         self.unclaimed.remove(&pane);
         if isolated {
@@ -3252,6 +3300,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let name = session.clone();
+        let by_client = opened.is_some();
+        if by_client {
+            self.client_pane_coming();
+        }
         // While its pane is on its way, a session is not one without a pane.
         if let Some(name) = &name {
             self.opening.insert(name.clone());
@@ -3272,8 +3324,18 @@ impl Workspace {
                     this.opening.remove(name);
                 }
                 // A pane of this machine is no server's.
-                if let Response::PaneOpened { pane } = &response {
-                    this.pane_answered(*pane, false, cx);
+                match &response {
+                    Response::PaneOpened { pane } => {
+                        this.pane_answered(*pane, false, cx);
+                        // Whose pane it is decides who gets the keyboard.
+                        if by_client {
+                            this.client_pane_opened(*pane, cx);
+                        } else {
+                            this.users_pane_opened(*pane, window, cx);
+                        }
+                    }
+                    _ if by_client => this.client_pane_failed(),
+                    _ => {}
                 }
                 match response {
                     Response::PaneOpened { pane } => {
@@ -3509,7 +3571,7 @@ impl Workspace {
         // A border or a pane the pointer holds is no longer where it was,
         // and its name may now mean another one.
         self.drag = None;
-        self.activate(id, window, cx);
+        self.new_pane_arrived(id, window, cx);
         // The core may have said already that the pane is in a session.
         self.tell_detachable(id, cx);
         // This may be the pane the layout of the last run waited for.
@@ -3524,6 +3586,8 @@ impl Workspace {
         self.lifted_by_user.remove(&id);
         self.answered.remove(&id);
         self.asking_to_close.remove(&id);
+        self.lift_gone_with(id, cx);
+        let went = self.pane_goes(id, window, cx);
         let detached = self.detaching.remove(&id);
         // An offer for the host of a pane goes with the pane, and so do
         // the bar of its keys and its run of `ssh-keygen`.
@@ -3662,22 +3726,9 @@ impl Workspace {
         if self.active == Some(id) {
             self.active = None;
             let next = next.or_else(|| self.tree.panes().first().copied());
-            // The agent panel or the sidebar keeps the keyboard if it has
-            // it: the pane that went did not. The pane that takes its
-            // place is the active one, and the panel is for it now.
-            let keyboard_stays = self.agent_has_keyboard(window, cx)
-                || self.sidebar.focus_handle(cx).contains_focused(window, cx);
-            match next {
-                Some(next) if keyboard_stays => {
-                    self.active = Some(next);
-                    self.ask_agent(cx);
-                }
-                Some(next) => self.activate(next, window, cx),
-                // Only minimised panes are left: the keys that bring one
-                // back still have to work.
-                None if keyboard_stays => self.ask_agent(cx),
-                None => self.focus_handle.focus(window, cx),
-            }
+            // Only a pane the user closed hands the keyboard on
+            // (`users_place`).
+            self.hand_on_after(went, next, window, cx);
         }
         // Minimised panes are not gone: the window stays for them.
         if self.panes.is_empty() {
@@ -3686,7 +3737,8 @@ impl Workspace {
         if local_session {
             self.look_at_this_machine(window, cx);
         }
-        if back_to_ssh {
+        // Not for a client's close, and never over the page Vault.
+        if back_to_ssh && !went.by_client && !self.secret_page_open() {
             self.show_ssh(window, cx);
         }
         self.update_sidebar(cx);
@@ -3696,6 +3748,10 @@ impl Workspace {
 
     /// Gives a pane the keyboard.
     fn activate(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        // Never for a call of an AI client (`users_place`).
+        if self.keyboard_stays_for_client(id) {
+            return;
+        }
         if let Some(pane) = self.panes.get(&id) {
             // A field in which a pane was being named loses the keyboard:
             // what was typed into it is dropped.
@@ -3857,8 +3913,9 @@ impl Workspace {
                         pane if this.pane_switched_on_page(pane, cx) => {}
                         // The switches decide nothing here: whoever owns
                         // the gate hears of them and says what is true
-                        // afterwards.
-                        other => cx.emit(WorkspaceEvent::Ai(other.clone())),
+                        // afterwards; one that gives an AI more, after the
+                        // user's yes to the bar (`confirm_lift`).
+                        other => this.page_asks(other, cx),
                     }
                 });
             self.ai = Some((page, closed));
@@ -4984,6 +5041,9 @@ impl Workspace {
                 isolated: false,
             },
         });
+        if by_client {
+            self.client_pane_coming();
+        }
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
@@ -4995,6 +5055,8 @@ impl Workspace {
                 }
                 if let Response::PaneOpened { pane } = &response {
                     this.pane_answered(*pane, server, cx);
+                } else if by_client {
+                    this.client_pane_failed();
                 }
                 if server {
                     this.server_arrived(cx);
@@ -5031,10 +5093,14 @@ impl Workspace {
                             }
                         }
                         // The pane may be there already, announced by the
-                        // core's event before this answer was read.
-                        if this.panes.contains_key(&pane) {
-                            this.activate(pane, window, cx);
-                        } else {
+                        // core's event before this answer was read. A
+                        // client's pane is marked and closes no page; the
+                        // keyboard stays the user's (`users_place`).
+                        if by_client {
+                            this.client_pane_opened(pane, cx);
+                        } else if this.panes.contains_key(&pane) {
+                            this.activate_later(pane, window, cx);
+                        } else if !this.secret_page_open() {
                             this.ssh_shown = false;
                             this.known_hosts = None;
                         }
@@ -5141,14 +5207,28 @@ impl Workspace {
             // If the host has lost the session, its shell is made anew.
             isolated: self.remembered_isolated(&name),
         });
+        let by_client = asked.is_some();
+        if by_client {
+            self.client_pane_coming();
+        }
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.awaited = this.awaited.saturating_sub(1);
                 this.opening.remove(&name);
-                if let Response::PaneOpened { pane } = &response {
-                    this.pane_answered(*pane, server, cx);
+                match &response {
+                    Response::PaneOpened { pane } => {
+                        this.pane_answered(*pane, server, cx);
+                        // Whose pane it is decides who gets the keyboard.
+                        if by_client {
+                            this.client_pane_opened(*pane, cx);
+                        } else {
+                            this.users_pane_opened(*pane, window, cx);
+                        }
+                    }
+                    _ if by_client => this.client_pane_failed(),
+                    _ => {}
                 }
                 if server {
                     this.server_arrived(cx);
@@ -5319,7 +5399,9 @@ impl Workspace {
                         }
                         this.session_known(pane, cx);
                         this.place(pane, Some((lost, Edge::Right)), cx);
-                        drop(this.client.send(Request::ClosePane { pane: lost }));
+                        // The user asked for the session back: the pane
+                        // that had lost it goes by their word.
+                        this.close_for_user(lost);
                         this.update_sidebar(cx);
                     }
                     Response::Error { message, .. } => {
@@ -5620,8 +5702,13 @@ impl Workspace {
             .active
             .filter(|active| self.tree.contains(*active))
             .or_else(|| self.tree.panes().first().copied());
+        // This runs when the last awaited pane has come, also in the
+        // answer to a client's call: it closes no page and takes no
+        // keyboard from one (`users_place`).
         match shown {
+            Some(pane) if self.page_open() => self.active = Some(pane),
             Some(pane) => self.activate(pane, window, cx),
+            None if self.page_open() => self.active = None,
             None => {
                 self.active = None;
                 self.focus_handle.focus(window, cx);
@@ -5820,8 +5907,10 @@ impl Workspace {
             .get(&pane.0)
             .filter(|_| reached && runs)
             .and_then(|sets| tags::sets_tag(sets.on.len()));
-        server
+        // The pane an AI client points at says so before everything else.
+        self.pointed_tag(pane)
             .into_iter()
+            .chain(server)
             .chain(isolated)
             .chain(withheld)
             .chain(level)
@@ -6573,213 +6662,6 @@ impl Workspace {
         .detach();
     }
 
-    /// `Tool::ListForwards`: the forwards the core lists, as they are.
-    pub(crate) fn forwards_for_client(
-        &mut self,
-        asked: access::Answer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let response = self.client.send(Request::ListForwards {});
-        cx.spawn_in(window, async move |this, cx| {
-            let response = response.await;
-            let _ = this.update(cx, |this, _| {
-                let answer = match response {
-                    // Nothing of a server reaches a client, its forwards
-                    // neither, nor those of a profile that is gone (the
-                    // gate leaves them out as well).
-                    Response::Forwards { forwards } => Ok(Carried::Forwards(
-                        forwards
-                            .into_iter()
-                            .filter(|forward| !this.is_server_or_gone(&forward.profile))
-                            .collect(),
-                    )),
-                    _ => Err(Refusal {
-                        code: RefusalCode::Busy,
-                        message: "The core did not say which ports are forwarded.".to_owned(),
-                    }),
-                };
-                let _ = asked.send(answer);
-            });
-        })
-        .detach();
-    }
-
-    /// `Tool::AddForward`, with the user's yes: the core opens the forward
-    /// over the connection that stands, and the user sees that a client
-    /// did this, where it listens and where it leads.
-    pub(crate) fn add_forward_for_client(
-        &mut self,
-        forward: mimir_proto::PortForward,
-        asked: access::Answer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self
-            .profiles
-            .iter()
-            .any(|known| known.id == forward.profile)
-        {
-            let _ = asked.send(Err(no_such("There is no profile with this id.")));
-            return;
-        }
-        // The gate refused already; this is the second layer.
-        if self.is_server_profile(&forward.profile) {
-            let _ = asked.send(Err(Refusal {
-                code: RefusalCode::Barred,
-                message: SERVER_PROFILE.to_owned(),
-            }));
-            return;
-        }
-        let label = self.profile_name(&forward.profile);
-        let local = forward.local_port;
-        let target = format!("{}:{}", forward.remote_host, forward.remote_port);
-        let response = self.client.send(Request::AddForward { forward });
-        cx.spawn_in(window, async move |this, cx| {
-            let response = response.await;
-            let _ = this.update(cx, |this, cx| {
-                let answer = match response {
-                    Response::Done => {
-                        this.note = Some(
-                            t!(
-                                "notice.ai_forwarded",
-                                local = local,
-                                target = target,
-                                profile = label
-                            )
-                            .into_owned(),
-                        );
-                        Ok(Carried::Done)
-                    }
-                    Response::ForwardRefused { problem } => Err(forward_refusal(problem)),
-                    _ => Err(forward_refusal(mimir_proto::ForwardProblem::Refused)),
-                };
-                let _ = asked.send(answer);
-                this.ask_forwards(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// `Tool::RemoveForward`: ends the forward of the profile on that port.
-    pub(crate) fn remove_forward_for_client(
-        &mut self,
-        profile: String,
-        local_port: u16,
-        asked: access::Answer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.is_server_profile(&profile) {
-            let _ = asked.send(Err(Refusal {
-                code: RefusalCode::Barred,
-                message: SERVER_PROFILE.to_owned(),
-            }));
-            return;
-        }
-        let label = self.profile_name(&profile);
-        let response = self.client.send(Request::RemoveForward {
-            profile,
-            local_port,
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let response = response.await;
-            let _ = this.update(cx, |this, cx| {
-                let answer = match response {
-                    Response::Done => {
-                        this.note = Some(
-                            t!(
-                                "notice.ai_forward_ended",
-                                local = local_port,
-                                profile = label
-                            )
-                            .into_owned(),
-                        );
-                        Ok(Carried::Done)
-                    }
-                    Response::ForwardRefused { problem } => Err(forward_refusal(problem)),
-                    _ => Err(forward_refusal(mimir_proto::ForwardProblem::Refused)),
-                };
-                let _ = asked.send(answer);
-                this.ask_forwards(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Asks the core which ports are forwarded and hands that to the page
-    /// "SSH", if it is there.
-    pub(crate) fn ask_forwards(&mut self, cx: &mut Context<Self>) {
-        if self.ssh.is_none() {
-            return;
-        }
-        let response = self.client.send(Request::ListForwards {});
-        cx.spawn(async move |this, cx| {
-            let forwards = match response.await {
-                Response::Forwards { forwards } => forwards,
-                _ => Vec::new(),
-            };
-            let _ = this.update(cx, |this, cx| {
-                if let Some((page, _)) = &this.ssh {
-                    page.update(cx, |page, cx| page.set_forwards(forwards, cx));
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// The page "SSH" asks for a forward: the core opens it, and the page
-    /// hears whether it did, and why not.
-    fn add_forward_from_page(&mut self, forward: mimir_proto::PortForward, cx: &mut Context<Self>) {
-        let response = self.client.send(Request::AddForward { forward });
-        cx.spawn(async move |this, cx| {
-            let response = response.await;
-            let _ = this.update(cx, |this, cx| {
-                let problem = match response {
-                    Response::Done => None,
-                    Response::ForwardRefused { problem } => Some(problem),
-                    _ => Some(mimir_proto::ForwardProblem::Refused),
-                };
-                if let Some((page, _)) = &this.ssh {
-                    page.update(cx, |page, cx| page.forward_answered(problem, cx));
-                }
-                this.ask_forwards(cx);
-            });
-        })
-        .detach();
-    }
-
-    /// The page "SSH" asks to end a forward.
-    fn remove_forward_from_page(
-        &mut self,
-        profile: String,
-        local_port: u16,
-        cx: &mut Context<Self>,
-    ) {
-        let response = self.client.send(Request::RemoveForward {
-            profile,
-            local_port,
-        });
-        cx.spawn(async move |this, cx| {
-            let response = response.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Response::ForwardRefused { problem } = response {
-                    // Gone already is what was wanted.
-                    if problem != mimir_proto::ForwardProblem::NotForwarded {
-                        let reason = crate::ssh_page::forward_problem_text(problem);
-                        this.notice =
-                            Some(t!("notice.forward_not_ended", reason = reason).into_owned());
-                    }
-                }
-                this.ask_forwards(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
         self.set_sidebar_shown(!self.sidebar_shown, window, cx);
     }
@@ -6856,9 +6738,7 @@ impl Workspace {
             TerminalViewEvent::RemoteWanted => self.ask_remote(pane, cx),
             TerminalViewEvent::RenameRequested => self.start_naming(pane, window, cx),
             // The user answered the question in the pane: the program ends.
-            TerminalViewEvent::CloseConfirmed => {
-                drop(self.client.send(Request::ClosePane { pane }));
-            }
+            TerminalViewEvent::CloseConfirmed => self.close_for_user(pane),
             TerminalViewEvent::DetachRequested => self.detach(pane, None, window, cx),
             TerminalViewEvent::KeysAnswered { answer, always } => {
                 self.answer_other_keys(pane, *answer, *always, window, cx);
@@ -6940,7 +6820,7 @@ impl Workspace {
         // A pane whose program has ended has nothing left to end, and one
         // that lost the way to its session ends nothing by closing.
         if self.ended.contains_key(&pane) {
-            drop(self.client.send(Request::ClosePane { pane }));
+            self.close_for_user(pane);
             return;
         }
         // Asked once: while the question stands or is on its way, the key
@@ -6963,10 +6843,8 @@ impl Workspace {
                     _ => None,
                 };
                 match waits {
-                    _ if this.ended.contains_key(&pane) => {
-                        drop(this.client.send(Request::ClosePane { pane }));
-                    }
-                    Some(true) => drop(this.client.send(Request::ClosePane { pane })),
+                    _ if this.ended.contains_key(&pane) => this.close_for_user(pane),
+                    Some(true) => this.close_for_user(pane),
                     Some(false) => this.put_close_question(pane, true, window, cx),
                     None => this.put_close_question(pane, false, window, cx),
                 }
@@ -7064,6 +6942,11 @@ impl Workspace {
         }
         self.detaching.insert(pane);
         let by_client = asked.is_some();
+        if by_client {
+            self.leaves_for_client(pane);
+        } else {
+            self.user_closes(pane);
+        }
         let response = self.client.send(Request::DetachPane { pane });
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
@@ -7071,6 +6954,7 @@ impl Workspace {
                 let answer = match response {
                     Response::Error { message, .. } => {
                         this.detaching.remove(&pane);
+                        this.stays_after_all(pane);
                         this.notice =
                             Some(t!("notice.detach_failed", reason = message.clone()).into_owned());
                         Err(Refusal {
@@ -8361,6 +8245,7 @@ impl Render for Workspace {
             }))
             .child(beside)
             .children(self.question_bar(window, cx))
+            .children(self.lift_bar(window, cx))
             .children(self.tmux_offer_bar(window, cx))
             .children(self.ssh_key_bar(cx))
             .children(self.connection_test_bar(cx))

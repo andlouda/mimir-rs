@@ -439,6 +439,10 @@ fn setup(levels: Levels) -> Setup {
     // The window has told its agents: none. Untold, no text goes unasked.
     gate.set_agents(Vec::new(), BTreeSet::new());
     gate.set_settings(on(levels));
+    // These tests say hello as a test, which only a run in test mode
+    // admits (finding L8 of the audit of 24 December 2026; the gate as the
+    // program makes it is `the_role_test_is_a_clients_only_in_test_mode`).
+    gate.admit_test_clients();
     Setup {
         gate,
         window,
@@ -990,6 +994,48 @@ fn the_name_a_client_gives_itself_is_cut_and_cleaned() {
     for (entry, (_, kept)) in entries.iter().zip(cases) {
         assert_eq!(entry.client, kept);
     }
+}
+
+/// Finding L8 of the audit of 24 December 2026: the role `test` was
+/// admitted on the socket of the program the user works with, and a
+/// question then said "test client". Fails if `Role::is_for_clients` admits
+/// `Role::Test` without the gate's word that this run is in test mode.
+#[test]
+fn the_role_test_is_a_clients_only_in_test_mode() {
+    let log = Arc::new(Log::new());
+    let window = Arc::new(Window::new(log.clone()));
+    let gate = Gate::with_clock(window, log.clone(), || 1_000);
+    gate.set_settings(on(ALL));
+
+    let as_a_test = gate.hello(PROTOCOL, "test", "a test").unwrap_err();
+    let as_nobody = gate.hello(PROTOCOL, "nobody", "a test").unwrap_err();
+
+    // Refused as a role nobody knows, word for word, and logged so.
+    assert!(
+        matches!(
+            as_a_test,
+            ServerMessage::Refused {
+                id: None,
+                code: RefusalCode::Protocol,
+                ..
+            }
+        ),
+        "{as_a_test:?}"
+    );
+    assert_eq!(as_a_test, as_nobody);
+    for entry in log.entries() {
+        assert_eq!(entry.role, "unknown");
+        assert_eq!(entry.outcome, AuditOutcome::Refused(RefusalCode::Protocol));
+    }
+    // An agent's adapter is admitted as ever.
+    assert!(gate.hello(PROTOCOL, "mcp", "an agent").is_ok());
+
+    // A run in test mode says so to its gate.
+    gate.admit_test_clients();
+    let (client, _) = gate
+        .hello(PROTOCOL, "test", "a test")
+        .expect("admitted in test mode");
+    assert_eq!(client.role, Role::Test);
 }
 
 /// Findings C7 and G10: any process of the user can say hello. None of them
@@ -1788,13 +1834,27 @@ async fn a_call_of_level_four_asks_the_user_before_it_is_carried_out() {
 }
 
 #[tokio::test]
-async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
+async fn the_user_is_asked_for_every_call_of_level_four_for_an_address_and_for_no_other() {
     let setup = setup(ALL);
     let mut expected = Vec::new();
 
     for tool in every_tool(2) {
         if tool.level() == Level::Run {
             expected.push(question(tool.clone()));
+        }
+        // An address on a host the user did not allow is asked about as
+        // the link it is, the one a client wrote and the one Mimir made of
+        // a reference alike (finding M1 of the audit of 24 December 2026;
+        // until then neither of these two asked).
+        match &tool {
+            Tool::OpenLink { .. } => expected.push(question(tool.clone())),
+            Tool::OpenReference { .. } => expected.push(question(Tool::OpenLink {
+                url: "https://gitlab.example.org/group/project/-/merge_requests/1".to_owned(),
+            })),
+            // Ending a forward this client did not open over its own
+            // connection (finding L3; `tests/own_forwards.rs`).
+            Tool::RemoveForward { .. } => expected.push(question(tool.clone())),
+            _ => {}
         }
         let name = tool.name();
         let answer = call(&setup, tool).await;
@@ -1808,8 +1868,9 @@ async fn the_user_is_asked_for_every_call_of_level_four_and_for_no_other() {
     // with a line break, a connection to a host, and opening or ending a
     // session there. The key Down is not asked about.
     // And a command, which is a chain here, a name for a pane and a name
-    // for a folder, and a port forward opened to a host.
-    assert_eq!(expected.len(), 11);
+    // for a folder, and a port forward opened to a host. And the two
+    // addresses, and a port forward ended that is not the client's own.
+    assert_eq!(expected.len(), 14);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
     call(&setup, Tool::SendEnter { pane: 2 }).await;
@@ -5271,8 +5332,11 @@ async fn no_mode_and_no_rule_opens_a_port_without_the_users_yes() {
     assert_eq!(setup.window.carried(), Vec::<Tool>::new());
 }
 
+/// Until 24 December 2026 ending a forward asked nobody (finding L3): now
+/// only the client that opened it ends it unasked, and a call over no
+/// connection, as here, opened none (`tests/own_forwards.rs`).
 #[tokio::test]
-async fn ending_a_forward_and_listing_them_ask_nobody() {
+async fn listing_forwards_asks_nobody_and_ending_one_that_is_not_the_clients_own_asks() {
     let setup = setup(ALL);
     let end = Tool::RemoveForward {
         profile: PROFILE.to_owned(),
@@ -5293,7 +5357,7 @@ async fn ending_a_forward_and_listing_them_ask_nobody() {
         matches!(ended, ServerMessage::Done { id: ID, .. }),
         "{ended:?}"
     );
-    assert_eq!(setup.window.questions(), Vec::<Confirmation>::new());
+    assert_eq!(setup.window.questions(), [question(end.clone())]);
     assert_eq!(setup.window.carried(), [Tool::ListForwards {}, end]);
     // Each on its own level: listing reads, ending only closes.
     for (tool, level) in [

@@ -20,14 +20,15 @@
 //! is told, every other state is unknown to every client (see
 //! `Workspace::told_agents`).
 
-use mimir_core::access::{Carried, Check, Confirmation, Offer, Refusal, Role, Shown, Verdict};
-use mimir_core::reading;
+use mimir_core::access::{
+    AnswerWay, Carried, Check, Confirmation, Offer, Refusal, Role, Shown, Verdict,
+};
 use mimir_proto::control::{
-    AgentInfo, Change, FolderInfo, NamedKey, PaneInfo, ProfileInfo, ReadWhat, RefusalCode, Side,
-    Tool, MAX_AGENT_DIRECTORY, THIS_MACHINE,
+    AgentInfo, Change, FolderInfo, NamedKey, PaneInfo, ProfileInfo, RefusalCode, Side, Tool,
+    MAX_AGENT_DIRECTORY, THIS_MACHINE,
 };
 use mimir_proto::hidden::{is_emoji_style, misleads};
-use mimir_proto::{AgentReport, ErrorCode, PaneId, ReadScope, Request, Response};
+use mimir_proto::{AgentReport, PaneId, Request, Response};
 use mimir_term::{encode_key, KeyModifiers};
 use rust_i18n::t;
 use tokio::sync::oneshot;
@@ -158,6 +159,14 @@ pub enum Ask {
         pane: u64,
         text: String,
         reply: Answer,
+    },
+    /// Whether the forward of this profile on this port of this machine,
+    /// as it stands now, is one a client opened and nobody has ended or
+    /// replaced since (`client_forwards`).
+    ForwardOfAClient {
+        profile: String,
+        local_port: u16,
+        answer: oneshot::Sender<bool>,
     },
     /// The gate no longer waits for the answer to this question: the
     /// client is gone or the time is up. A yes that came later would carry
@@ -379,12 +388,12 @@ fn danger_words(check: &Check) -> String {
 
 /// The one answer for a pane a client may not reach, whether it is
 /// isolated or does not exist. The gate says the same.
-const UNKNOWN_PANE: &str = "There is no such pane.";
+pub(super) const UNKNOWN_PANE: &str = "There is no such pane.";
 
 /// What a call is told that names a folder that is not there.
 const NO_FOLDER: &str = "There is no such folder.";
 
-fn refusal(code: RefusalCode, message: &str) -> Refusal {
+pub(super) fn refusal(code: RefusalCode, message: &str) -> Refusal {
     Refusal {
         code,
         message: message.to_owned(),
@@ -436,7 +445,7 @@ fn question_part((place, part): (usize, Part)) -> Div {
 /// it is and where it works. The session in the report is dropped here and
 /// nothing of it goes on: not what the agent said, not what was typed to
 /// it, not what it does, not how much there is, not the name of the file.
-fn agent_info(report: AgentReport) -> AgentInfo {
+pub(super) fn agent_info(report: AgentReport) -> AgentInfo {
     let AgentReport {
         kind,
         directory,
@@ -465,8 +474,15 @@ fn told_directory(directory: &str) -> Option<String> {
 }
 
 impl Workspace {
-    /// Answers the gate.
+    /// Answers the gate. Everything a client has the window do comes
+    /// through here, and so under the one rule of `users_place`: the
+    /// keyboard, the page the user has open and the user's own pane stay
+    /// as they are.
     pub fn handle_ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
+        self.for_client(window, cx, |this, window, cx| this.answer_ask(ask, window, cx));
+    }
+
+    fn answer_ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
         match ask {
             Ask::Panes(reply) => {
                 let _ = reply.send(self.pane_infos());
@@ -534,6 +550,13 @@ impl Workspace {
                 window,
                 cx,
             ),
+            Ask::ForwardOfAClient {
+                profile,
+                local_port,
+                answer,
+            } => {
+                let _ = answer.send(self.is_forward_of_a_client(&profile, local_port));
+            }
             Ask::Withdraw { id } => {
                 // Dropping the question tells whoever asked that it is gone.
                 self.questions.retain(|question| question.id != id);
@@ -626,6 +649,9 @@ impl Workspace {
     /// After the questions changed: shows the one at the front, and keeps
     /// the clock of the bar going while a question stands and only then.
     fn show_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The questions changed: the bar that asks before an isolation is
+        // lifted rests anew (`confirm_lift`).
+        self.lift_rests_anew();
         if self.questions.is_empty() {
             self.question_clock = None;
             return;
@@ -959,6 +985,18 @@ impl Workspace {
                 text.push_str(&t!("question.add_forward_warning"));
                 text
             }
+            // A forward the client did not open itself: the user's, or
+            // another client's.
+            Tool::RemoveForward {
+                profile,
+                local_port,
+            } => t!(
+                "question.remove_forward",
+                client = client,
+                local = local_port,
+                profile = as_asked(&self.profile_name(profile))
+            )
+            .into_owned(),
             Tool::EndHostSession { profile, session } if profile == THIS_MACHINE => t!(
                 "question.end_local_session",
                 client = client,
@@ -1079,6 +1117,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.answer_question_by(id, verdict, None, window, cx);
+    }
+
+    /// The same, with the way the answer came: the key chord or a press of
+    /// the pointer on the button. The gate writes it into the audit entry
+    /// of the call (`mimir_core::access::AnswerWay`): Mimir cannot tell a
+    /// key or a click a program of the desktop made from the user's own,
+    /// so the log says at least how the yes arrived. `None` where the
+    /// caller does not know (a test that answers without either).
+    fn answer_question_by(
+        &mut self,
+        id: u64,
+        verdict: Verdict,
+        way: Option<AnswerWay>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A key or a click got here: the user is at this window, whatever
         // the desktop says of it. Where it never says that the window is
         // the active one, the first try starts the time, and the question
@@ -1097,6 +1152,9 @@ impl Workspace {
         }
         self.question_words = None;
         if let Some(question) = self.questions.pop_front() {
+            if let Some(way) = way {
+                question.shown.answered_by(way);
+            }
             question.answer.send(verdict);
             // The next one comes to the front.
             self.show_front(window, cx);
@@ -1108,9 +1166,15 @@ impl Workspace {
     /// can have read. While the end of its text was not in view, the key for
     /// "yes" goes on in the text instead.
     pub(super) fn allow_ai(&mut self, _: &AllowAi, window: &mut Window, cx: &mut Context<Self>) {
+        // While the bar stands that asks before an isolation is lifted,
+        // the keys answer nothing: a yes meant for one bar must not land
+        // on the other (`confirm_lift`; finding GF-M1).
+        if self.lift_asked().is_some() {
+            return;
+        }
         if let Some(id) = self.question_drawn.get() {
             if !self.read_on(id, window, cx) {
-                self.answer_question(id, Verdict::Once, window, cx);
+                self.answer_question_by(id, Verdict::Once, Some(AnswerWay::Key), window, cx);
             }
         }
     }
@@ -1156,8 +1220,11 @@ impl Workspace {
     }
 
     pub(super) fn refuse_ai(&mut self, _: &RefuseAi, window: &mut Window, cx: &mut Context<Self>) {
+        if self.lift_asked().is_some() {
+            return;
+        }
         if let Some(id) = self.question_drawn.get() {
-            self.answer_question(id, Verdict::Refuse, window, cx);
+            self.answer_question_by(id, Verdict::Refuse, Some(AnswerWay::Key), window, cx);
         }
     }
 
@@ -1221,7 +1288,7 @@ impl Workspace {
             answer(name, label, color).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
-                    this.answer_question(id, verdict, window, cx)
+                    this.answer_question_by(id, verdict, Some(AnswerWay::Click), window, cx)
                 }),
             )
         };
@@ -1612,6 +1679,12 @@ impl Workspace {
             )));
             return;
         }
+        // A folder that holds an isolated pane is not a client's to
+        // arrange: as a folder that is not there (`arrange`).
+        if self.arranges_a_folder_kept_from_clients(&tool) {
+            let _ = reply.send(Err(refusal(RefusalCode::Invalid, NO_FOLDER)));
+            return;
+        }
         match tool {
             Tool::ListPanes {} => {
                 let _ = reply.send(Err(refusal(
@@ -1641,13 +1714,15 @@ impl Workspace {
                     "What a client may do in a pane is not for the window to carry out.",
                 )));
             }
+            // The pane comes into view and is marked; the keyboard stays
+            // where the user has it (`users_place`).
             Tool::FocusPane { pane: number } => {
                 let pane = PaneId(number);
                 if self.is_minimized(pane) {
                     self.restore(pane, window, cx);
-                } else {
-                    self.activate(pane, window, cx);
                 }
+                self.point_out(pane, cx);
+                self.note = Some(t!("notice.ai_pointed", pane = number).into_owned());
                 let _ = reply.send(Ok(Carried::Changed(Change::Focused { pane: number })));
             }
             Tool::MinimizePane { pane: number } => {
@@ -1657,6 +1732,7 @@ impl Workspace {
                     Change::Nothing {}
                 } else {
                     self.minimize(pane, window, cx);
+                    self.note = Some(t!("notice.ai_minimized", pane = number).into_owned());
                     Change::Minimized { pane: number }
                 };
                 let _ = reply.send(Ok(Carried::Changed(change)));
@@ -1665,6 +1741,8 @@ impl Workspace {
                 let pane = PaneId(number);
                 let change = if self.is_minimized(pane) {
                     self.restore(pane, window, cx);
+                    self.point_out(pane, cx);
+                    self.note = Some(t!("notice.ai_restored", pane = number).into_owned());
                     Change::Restored { pane: number }
                 } else {
                     Change::Nothing {}
@@ -1678,6 +1756,12 @@ impl Workspace {
                 }
                 self.toggle_zoom(pane, window, cx);
                 let on = self.zoomed == Some(pane);
+                self.point_out(pane, cx);
+                self.note = Some(if on {
+                    t!("notice.ai_zoomed", pane = number).into_owned()
+                } else {
+                    t!("notice.ai_unzoomed", pane = number).into_owned()
+                });
                 let _ = reply.send(Ok(Carried::Changed(Change::Zoomed { pane: number, on })));
             }
             Tool::OpenPane { beside, side, name } => {
@@ -1691,6 +1775,7 @@ impl Workspace {
                     .or(self.active)
                     .map(|pane| (pane, edge));
                 let reply = self.naming_new_pane(name, reply, window, cx);
+                self.note = Some(t!("notice.ai_opened_pane").into_owned());
                 self.open_pane_for(placement, Some(reply), window, cx);
             }
             Tool::NamePane { pane, name } => match pane_names::normalized(&name) {
@@ -1776,6 +1861,7 @@ impl Workspace {
             }
             Tool::MoveFolder { folder, up } => {
                 if self.move_folder(&folder, up, cx) {
+                    self.note = Some(t!("notice.ai_arranged").into_owned());
                     let _ = reply.send(Ok(Carried::Changed(Change::FolderMoved { folder, up })));
                 } else {
                     let _ = reply.send(Err(refusal(RefusalCode::Invalid, NO_FOLDER)));
@@ -1834,16 +1920,19 @@ impl Workspace {
             }
             Tool::ShowSidebar {} => {
                 let change = self.sidebar_for_client(true, window, cx);
+                self.say_arranged(&change);
                 let _ = reply.send(Ok(Carried::Changed(change)));
             }
             Tool::HideSidebar {} => {
                 let change = self.sidebar_for_client(false, window, cx);
+                self.say_arranged(&change);
                 let _ = reply.send(Ok(Carried::Changed(change)));
             }
             // The page comes forward without the keyboard; nothing of it
             // goes to the client, not even of the log.
             Tool::ShowPage { page } => {
                 let change = self.show_page_for_client(page, window, cx);
+                self.say_arranged(&change);
                 let _ = reply.send(Ok(Carried::Changed(change)));
             }
             Tool::FoldGroup {
@@ -1853,6 +1942,7 @@ impl Workspace {
                 folded,
             } => {
                 let answer = self.fold_group_for_client(folder, host, pane, folded, cx);
+                self.say_arranged_if(&answer);
                 let _ = reply.send(answer.map(Carried::Changed));
             }
             Tool::ResizeSplit {
@@ -1861,14 +1951,17 @@ impl Workspace {
                 percent,
             } => {
                 let answer = self.resize_split_for_client(pane, side, percent, cx);
+                self.say_arranged_if(&answer);
                 let _ = reply.send(answer.map(Carried::Changed));
             }
             Tool::SetWidth { part, width } => {
                 let change = self.set_width_for_client(part, width, window, cx);
+                self.say_arranged(&change);
                 let _ = reply.send(Ok(Carried::Changed(change)));
             }
             Tool::MovePane { pane, beside, side } => {
                 let answer = self.move_pane_for_client(pane, beside, side, cx);
+                self.say_arranged_if(&answer);
                 let _ = reply.send(answer.map(Carried::Changed));
             }
             Tool::ListForwards {} => self.forwards_for_client(reply, window, cx),
@@ -1892,8 +1985,8 @@ impl Workspace {
             } => self.remove_forward_for_client(profile, local_port, reply, window, cx),
             Tool::ClosePane { pane } => {
                 self.note = Some(t!("notice.ai_closed", pane = pane).into_owned());
-                let request = Request::ClosePane { pane: PaneId(pane) };
-                self.send_for(request, Change::Closed { pane }, reply, window, cx);
+                // No neighbour gets the keyboard for it (`users_place`).
+                self.close_for_client(PaneId(pane), reply, window, cx);
             }
             // The program runs on; only a pane held in a session can go so.
             Tool::DetachPane { pane } => self.detach(PaneId(pane), Some(reply), window, cx),
@@ -1915,22 +2008,32 @@ impl Workspace {
                 } else {
                     Change::InboxShown {}
                 };
-                self.show_inbox_for_client(window, cx);
+                self.show_inbox_for_client(cx);
+                self.say_arranged(&change);
                 let _ = reply.send(Ok(Carried::Changed(change)));
             }
             // The page comes forward without the keyboard; nothing of it
             // goes to the client.
             Tool::ShowTerminalOverview {} => {
                 self.show_overview_for_client(OverviewView::Terminals, window, cx);
+                self.say_arranged(&Change::TerminalOverviewShown {});
                 let _ = reply.send(Ok(Carried::Changed(Change::TerminalOverviewShown {})));
             }
             Tool::ShowAgentOverview {} => {
                 self.show_overview_for_client(OverviewView::Agents, window, cx);
+                self.say_arranged(&Change::AgentOverviewShown {});
                 let _ = reply.send(Ok(Carried::Changed(Change::AgentOverviewShown {})));
             }
+            // The panel is for the user's own pane; another pane is
+            // marked, and the user brings the panel out for it themselves.
             Tool::ShowAgentPanel { pane } => {
-                self.show_agent_panel_for_client(PaneId(pane), window, cx);
-                let _ = reply.send(Ok(Carried::Changed(Change::AgentPanelShown { pane })));
+                let change = if self.show_agent_panel_for_client(PaneId(pane), window, cx) {
+                    Change::AgentPanelShown { pane }
+                } else {
+                    self.note = Some(t!("notice.ai_pointed_agent", pane = pane).into_owned());
+                    Change::Nothing {}
+                };
+                let _ = reply.send(Ok(Carried::Changed(change)));
             }
             Tool::HideAgentPanel {} => {
                 // A panel that is away already stays away: nothing changed.
@@ -1940,6 +2043,7 @@ impl Workspace {
                     Change::Nothing {}
                 };
                 self.hide_agent_panel_for_client(window, cx);
+                self.say_arranged(&change);
                 let _ = reply.send(Ok(Carried::Changed(change)));
             }
             Tool::SetTextSize { size } => match theme::TextSize::from_pixels(size) {
@@ -2171,205 +2275,5 @@ impl Workspace {
             let _ = reply.send(answer);
         })
         .detach();
-    }
-
-    /// `Tool::ReadPane`. `bounds`: the last so many lines, and the marker
-    /// to read after; the gate has checked both.
-    fn read_for(
-        &mut self,
-        pane: u64,
-        what: ReadWhat,
-        bounds: (Option<u32>, Option<u64>),
-        reply: Answer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (lines, since) = bounds;
-        let scope = match what {
-            ReadWhat::Screen => ReadScope::Screen,
-            ReadWhat::Scrollback => ReadScope::All,
-            ReadWhat::LastOutput => {
-                // What the last command wrote is known to the view of the
-                // pane, which follows the marks of the shell. It has no
-                // lasting row numbers, so no marker; private keys are
-                // hidden on all of it before the last lines are taken.
-                let output = self.panes.get(&PaneId(pane)).and_then(|held| {
-                    held.view
-                        .read(cx)
-                        .terminal()
-                        .last_command_output_for_clients()
-                });
-                let _ = reply.send(match output {
-                    Some(output) => {
-                        let (text, whole) = reading::last_lines(&output.text, lines);
-                        Ok(Carried::Content {
-                            pane,
-                            text,
-                            complete: output.complete && whole,
-                            marker: None,
-                        })
-                    }
-                    None => Err(refusal(
-                        RefusalCode::Busy,
-                        "No command has finished in this pane that could be read.",
-                    )),
-                });
-                return;
-            }
-        };
-        let response = self.client.send(Request::ReadPane {
-            pane: PaneId(pane),
-            scope,
-            lines,
-            since,
-        });
-        cx.spawn_in(window, async move |_, _| {
-            let answer = match response.await {
-                Response::PaneContent {
-                    text,
-                    complete,
-                    marker,
-                    ..
-                } => Ok(Carried::Content {
-                    pane,
-                    text,
-                    complete,
-                    marker,
-                }),
-                _ => Err(refusal(RefusalCode::Busy, "The pane could not be read.")),
-            };
-            let _ = reply.send(answer);
-        })
-        .detach();
-    }
-
-    /// `Tool::ReadAgent`: asks the core which agent runs in the pane and
-    /// answers the gate with what a client may know of it.
-    fn agent_for(&mut self, pane: u64, reply: Answer, window: &mut Window, cx: &mut Context<Self>) {
-        // The one question the core has for this. Its answer holds the
-        // session of the agent as well, for the agent panel; none of that
-        // is passed on (`agent_info`).
-        let response = self.client.send(Request::Agent {
-            pane: PaneId(pane),
-            known: None,
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let response = response.await;
-            let _ = this.update(cx, |this, _| {
-                let _ = reply.send(this.told_of_agent(pane, response));
-            });
-        })
-        .detach();
-    }
-
-    /// `Tool::ReadRecord`: asks the core for what a client may read of the
-    /// record of the agents of the pane (nothing of a time it was
-    /// isolated, nor before it) and answers the gate with it.
-    fn record_for(
-        &mut self,
-        pane: u64,
-        limit: Option<u32>,
-        reply: Answer,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let id = PaneId(pane);
-        if !self.panes.contains_key(&id) || self.isolated.contains(&id) {
-            let _ = reply.send(Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE)));
-            return;
-        }
-        let response = self.client.send(Request::ReadRecord {
-            scope: mimir_proto::RecordScope::Pane { pane: id },
-            most: limit.unwrap_or(mimir_proto::control::DEFAULT_RECORD_ENTRIES),
-            for_client: true,
-        });
-        let locks = self.vault_locks;
-        cx.spawn_in(window, async move |this, cx| {
-            let response = response.await;
-            let _ = this.update(cx, |this, _| {
-                // The user may have isolated or closed the pane while it
-                // was read: then what was read stays here.
-                let answer = if !this.panes.contains_key(&id) || this.isolated.contains(&id) {
-                    Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE))
-                } else if this.vault_locked_since(locks) {
-                    // The vault was locked while it was read: what was
-                    // opened with it before the lock goes to nobody after
-                    // it (finding M9 of the third review).
-                    Err(refusal(
-                        RefusalCode::Locked,
-                        "The record is sealed with the vault, and the vault is locked.",
-                    ))
-                } else {
-                    match response {
-                        Response::Record {
-                            entries, complete, ..
-                        } => Ok(Carried::Record {
-                            pane,
-                            entries: entries
-                                .into_iter()
-                                .map(mimir_proto::control::RecordInfo::from)
-                                .collect(),
-                            complete,
-                        }),
-                        // Sealed with the vault, and the vault is locked:
-                        // said as such, never as an empty record. The gate
-                        // gives the client its one fixed sentence for it.
-                        Response::Error {
-                            code: ErrorCode::Locked,
-                            ..
-                        } => Err(refusal(
-                            RefusalCode::Locked,
-                            "The record is sealed with the vault, and the vault is locked.",
-                        )),
-                        _ => Err(refusal(
-                            RefusalCode::Busy,
-                            "The core could not read the record of the pane.",
-                        )),
-                    }
-                };
-                let _ = reply.send(answer);
-            });
-        })
-        .detach();
-    }
-
-    /// What the gate is answered about the agent of a pane, from what the
-    /// core said.
-    fn told_of_agent(&self, pane: u64, response: Response) -> Result<Carried, Refusal> {
-        // A host may have been asked, and that takes a while: the user may
-        // have isolated or closed the pane since. Then what was learned
-        // stays here, and the answer is the one for a pane that is not
-        // there.
-        let id = PaneId(pane);
-        if !self.panes.contains_key(&id) || self.isolated.contains(&id) {
-            return Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE));
-        }
-        match response {
-            Response::Agent { agent } => Ok(Carried::Agent {
-                pane,
-                known: true,
-                agent: agent.map(agent_info),
-            }),
-            // The core cannot tell what runs in this pane. That is an
-            // answer, not a failure: the client hears that nothing is
-            // known.
-            Response::Error {
-                code: ErrorCode::Unavailable,
-                ..
-            } => Ok(Carried::Agent {
-                pane,
-                known: false,
-                agent: None,
-            }),
-            // The core has closed the pane already.
-            Response::Error {
-                code: ErrorCode::UnknownPane,
-                ..
-            } => Err(refusal(RefusalCode::UnknownPane, UNKNOWN_PANE)),
-            _ => Err(refusal(
-                RefusalCode::Busy,
-                "The core did not say what runs in the pane.",
-            )),
-        }
     }
 }

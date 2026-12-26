@@ -113,8 +113,8 @@ impl Workspace {
                         // The pane may be there already, announced by the
                         // core's event before this answer was read.
                         if this.panes.contains_key(&pane) {
-                            this.activate(pane, window, cx);
-                        } else {
+                            this.activate_later(pane, window, cx);
+                        } else if !this.secret_page_open() {
                             this.ssh_shown = false;
                         }
                         this.update_sidebar(cx);

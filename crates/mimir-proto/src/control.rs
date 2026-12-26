@@ -463,7 +463,8 @@ pub enum Tool {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<u64>,
     },
-    /// Brings a pane to the front and gives it the keyboard.
+    /// Brings a pane into view and marks it for the user. The keyboard
+    /// stays where the user has it: no call of a client moves it.
     FocusPane { pane: u64 },
     /// Opens a pane with the user's shell; with `beside` next to that pane,
     /// on the `side` named; with `name` under that name. A name given at
@@ -556,11 +557,12 @@ pub enum Tool {
     /// Brings out the inbox in the place of the agent panel. The keyboard
     /// stays where it is.
     ShowInbox {},
-    /// Shows the agent panel with the agent of this pane. The pane becomes
-    /// the active one, as with `FocusPane`; a minimised one comes back.
+    /// Shows the agent panel with the agent of this pane if it is the pane
+    /// the user is in; another pane is marked as with `FocusPane`, and the
+    /// answer says that nothing changed. A minimised one comes back.
     ShowAgentPanel { pane: u64 },
     /// Hides the agent panel or the inbox in its place. If it had the
-    /// keyboard, the active pane gets it back.
+    /// keyboard, no pane gets it: the user chooses where to type next.
     HideAgentPanel {},
     /// Lets a pane go while its session runs on, as Mimir does when it
     /// quits: the pane is closed and its program goes on in its session,
@@ -662,8 +664,8 @@ pub enum Tool {
     RemoveForward { profile: String, local_port: u16 },
     /// Shows the sidebar, as Ctrl+Shift+B does where it is hidden.
     ShowSidebar {},
-    /// Hides the sidebar. If it had the keyboard, the active pane gets it
-    /// back.
+    /// Hides the sidebar. If it had the keyboard, no pane gets it: the
+    /// user chooses where to type next.
     HideSidebar {},
     /// Brings out a page in the place of the panes, as its shortcut does,
     /// but without the keyboard: a page that is open stays, and this one
@@ -992,8 +994,10 @@ impl Tool {
     }
 
     /// Whether Mimir may put a call of this tool to the user before it is
-    /// carried out: every call of `Level::Run`, `OpenLink`, which asks for
-    /// an address of the client's own, and `WriteText` and `SendKey`, which ask
+    /// carried out: every call of `Level::Run`, `OpenLink` and
+    /// `OpenReference`, which ask for an address on a host the user has not
+    /// allowed, `RemoveForward`, which asks for a forward the client did
+    /// not open itself, and `WriteText` and `SendKey`, which ask
     /// wherever the pane does not wait for text as Mimir can prove it (its
     /// shell at its prompt, or for text a program that asked for pasted
     /// text, is not on the alternate screen and is no agent Mimir found).
@@ -1003,7 +1007,11 @@ impl Tool {
         self.level() == Level::Run
             || matches!(
                 self,
-                Tool::OpenLink { .. } | Tool::WriteText { .. } | Tool::SendKey { .. }
+                Tool::OpenLink { .. }
+                    | Tool::OpenReference { .. }
+                    | Tool::RemoveForward { .. }
+                    | Tool::WriteText { .. }
+                    | Tool::SendKey { .. }
             )
     }
 

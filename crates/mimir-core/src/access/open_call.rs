@@ -15,7 +15,7 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::{Carried, Clock, Refusal, Reply, State, LEFT_PATIENCE};
+use super::{AnswerWay, Carried, Clock, Refusal, Reply, State, LEFT_PATIENCE};
 use crate::audit::{AuditEntry, AuditOutcome, AuditSink};
 
 /// How many tools may still be carried out for one client after it left,
@@ -123,6 +123,19 @@ impl OpenCall {
         let mut entry = self.0.entry.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = entry.as_mut() {
             entry.outcome = outcome;
+        }
+    }
+
+    /// The user said yes to the question about this call, and the window
+    /// said how the yes came: the second entry names it. Nothing else let
+    /// the call through, or the user would not have been asked.
+    pub(super) fn allowed_by_the_user(&self, way: Option<AnswerWay>) {
+        let Some(way) = way else {
+            return;
+        };
+        let mut entry = self.0.entry.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = entry.as_mut() {
+            entry.allowed_by = Some(way.word().to_owned());
         }
     }
 

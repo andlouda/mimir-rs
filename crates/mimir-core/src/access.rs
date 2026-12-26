@@ -185,11 +185,14 @@
 //!   ([`Executor::remotes`]); the client names no address. A link has to
 //!   pass `mimir_term::links::is_web_link`, else it is refused before
 //!   anybody is asked;
-//! - a link is confirmed by the user (once, always for this host, or no)
-//!   unless a rule allows its host, or it is to the byte an address Mimir
-//!   makes itself from the remote of a pane that is not isolated
-//!   ([`forge::is_own_address`]). That a pane has a remote on the host is
-//!   not enough: the rest of the address is the client's own words;
+//! - every address, the one a client wrote and the one the gate made of a
+//!   reference alike, is confirmed by the user (once, always for this
+//!   host, or no) unless a rule allows its host ([`Gate::opening_of`], the
+//!   one place that decides it). That a pane has a remote on the host is
+//!   not enough, and neither is that the gate made the address: the remote
+//!   is a file the program in the pane can write, so its host is as much a
+//!   client's choice as an address it spells out (finding M1 of the audit
+//!   of 24 December 2026);
 //! - the audit entries of the call carry the address.
 //!
 //! The executor is only ever handed `Tool::OpenLink`, with an address that
@@ -375,6 +378,7 @@ use crate::seal::{self, Reading, SealState, Seals, Verified};
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
 
+mod answer_way;
 mod at_click;
 mod bars;
 mod hops;
@@ -383,11 +387,15 @@ mod local_mode;
 mod lowered;
 mod named_list;
 mod open_call;
+mod openings;
+mod own_forwards;
 mod place;
 mod sets;
 mod standing_line;
 mod taken_over;
+mod widening;
 
+pub use answer_way::{AnswerWay, How};
 use at_click::Click;
 pub use at_click::Clicked;
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
@@ -397,12 +405,16 @@ pub use lowered::SEALS_SETTLED;
 pub(crate) use named_list::stands_as_named;
 pub use named_list::{ListInForce, NamedList};
 use open_call::{Carrying, OpenCall};
+use openings::is_open_host;
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 pub use sets::{
     ListedSet, PaneSets, SetOffered, SET_CONFIRMED, SET_IMPORTED, SET_OFF, SET_ON, SET_REMOVED,
     SET_SAVED,
 };
 pub use taken_over::{TakenOver, SEALS_CONFIRMED_TOGETHER};
+pub use widening::{
+    Ticket, Widening, WideningRefused, WIDENING_PATIENCE_MS, WIDENING_REST_MS,
+};
 
 /// The most bytes the text of a `Tool::WriteText` may have.
 pub const MAX_TEXT: usize = 64 << 10;
@@ -428,6 +440,8 @@ pub const LEFT_PATIENCE: Duration = Duration::from_secs(60);
 pub struct Shown {
     signal: Option<tokio::sync::oneshot::Sender<()>>,
     patience: Duration,
+    /// Where the window says how the answer came (`answer_way`).
+    how: How,
 }
 
 impl Shown {
@@ -439,6 +453,7 @@ impl Shown {
             Self {
                 signal: Some(signal),
                 patience,
+                how: How::default(),
             },
             seen,
         )
@@ -463,6 +478,7 @@ impl Default for Shown {
         Self {
             signal: None,
             patience: CONFIRM_PATIENCE,
+            how: How::default(),
         }
     }
 }
@@ -653,6 +669,8 @@ const LINE_CHANGED: &str = "The line at the cursor changed while the user was as
      the user confirmed is not what would run. Nothing was sent; ask again.";
 const NOT_AT_PROMPT: &str = "The shell of this pane does not wait at its prompt, or Mimir cannot \
      tell; write the text with write_text and send Enter with send_enter instead.";
+const PROMPT_GONE: &str = "The shell of this pane no longer waits at its prompt for this, or Mimir \
+     cannot tell any more. Nothing was sent; call again, and the user is asked.";
 
 /// What the user answers to a question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -781,6 +799,16 @@ pub fn asks_every_time(tool: &Tool) -> bool {
         || names_pane(tool)
         || names_folder(tool)
         || types_into_pane(tool)
+        || ends_forward(tool)
+}
+
+/// Whether a tool ends a port forward (`remove_forward`). Where it is asked
+/// at all (the forward is not one this client opened itself,
+/// `own_forwards`), it is asked once, every time, and nothing lasting
+/// covers it: a rule would let every client end every forward of the
+/// user's.
+pub fn ends_forward(tool: &Tool) -> bool {
+    matches!(tool, Tool::RemoveForward { .. })
 }
 
 /// Whether a tool reaches another machine. The tools for sessions count
@@ -897,6 +925,7 @@ fn is_ruleable(name: &str) -> bool {
                 | "name_pane"
                 | "rename_folder"
                 | "add_forward"
+                | "remove_forward"
         )
 }
 
@@ -1389,14 +1418,15 @@ impl Role {
     /// Whether a client that says hello may have this role. The built-in AI
     /// and the voice control are parts of Mimir: any process of the user
     /// can say hello, so none of them is believed to be one. They will come
-    /// to the gate inside the program. A test is a client only of a
-    /// program built with test mode (`docs/SPEC.md`, "Testmodus"; finding
-    /// L8 of the audit of 25 December 2026): a release program refuses the
-    /// role like any other word it does not take.
-    fn is_for_clients(self) -> bool {
+    /// to the gate inside the program. A test is a client only of a program
+    /// built with test mode (`docs/SPEC.md`, "Testmodus"; finding L8 of the
+    /// audit of 25 December 2026), and there only in a run in test mode
+    /// (`test_mode`, [`Gate::admit_test_clients`]): everywhere else the role
+    /// is refused like any other word the gate does not take.
+    fn is_for_clients(self, test_mode: bool) -> bool {
         match self {
             Role::Mcp => true,
-            Role::Test => cfg!(feature = "test-mode"),
+            Role::Test => cfg!(feature = "test-mode") && test_mode,
             Role::BuiltIn | Role::Voice => false,
         }
     }
@@ -1448,6 +1478,14 @@ pub trait Service: Send + Sync + 'static {
     fn left(&self, connection: u64) {
         let _ = connection;
     }
+
+    /// The server is about to end this connection because another client
+    /// needs its place (`crate::access_server`, `seats`). Called before
+    /// `left`: whoever keeps the log says that it happened, and whether
+    /// anything the user had given to the connection goes with it.
+    fn gave_way(&self, connection: u64, client: &ClientInfo) {
+        let _ = (connection, client);
+    }
 }
 
 /// Whether clients are admitted at all, and which levels are switched on.
@@ -1455,6 +1493,16 @@ pub trait Service: Send + Sync + 'static {
 pub struct AccessSettings {
     pub enabled: bool,
     pub levels: Levels,
+}
+
+impl AccessSettings {
+    /// Whether these switch off something that is on in `before`.
+    fn takes_from(&self, before: &AccessSettings) -> bool {
+        (before.enabled && !self.enabled)
+            || Level::ALL
+                .iter()
+                .any(|level| before.levels.allows(*level) && !self.levels.allows(*level))
+    }
 }
 
 // Written out although it could be derived: that access is off until the
@@ -1737,6 +1785,16 @@ pub trait Executor: Send + Sync + 'static {
     fn write_as_paste(&self, _pane: u64, _text: String) -> Reply<'_, Result<Carried, Refusal>> {
         Box::pin(async { Err(fixed(RefusalCode::Busy, NO_PASTE)) })
     }
+
+    /// Whether the forward of this profile on this port of this machine,
+    /// as it stands now, is one a client opened (`add_forward`) and that
+    /// nobody has ended or replaced since. The gate lets a client end
+    /// unasked only such a one, and only the client that opened it
+    /// (`own_forwards`). The default cannot tell and says no: the user is
+    /// asked.
+    fn forward_of_a_client(&self, _profile: String, _local_port: u16) -> Reply<'_, bool> {
+        Box::pin(async { false })
+    }
 }
 
 /// Why text or a key of level 3 goes into a pane without a question.
@@ -1837,6 +1895,13 @@ struct State {
     waits_all: usize,
     /// The tools that are carried out for clients that have left.
     left_work: open_call::LeftWork,
+    /// The port forwards clients opened, and over which connection.
+    own_forwards: own_forwards::OwnForwards,
+    /// Whether a client may say hello as a test: only in a run in test
+    /// mode ([`Gate::admit_test_clients`]).
+    test_clients: bool,
+    /// The tickets for what gives an AI more (`widening`).
+    widenings: widening::Widenings,
     /// The panes that were closed, the newest [`CLOSED_KEPT`].
     closed: BTreeSet<u64>,
     /// What the user has taken away and what is not written down yet, by
@@ -2136,6 +2201,9 @@ impl Gate {
                 waits: HashMap::new(),
                 waits_all: 0,
                 left_work: open_call::LeftWork::default(),
+                own_forwards: own_forwards::OwnForwards::default(),
+                test_clients: false,
+                widenings: widening::Widenings::default(),
                 closed: BTreeSet::new(),
                 taken: BTreeMap::new(),
                 changes: 0,
@@ -2177,7 +2245,20 @@ impl Gate {
     /// Holds for every check from now on, also for calls that are waiting
     /// for the user's answer.
     pub fn set_settings(&self, settings: AccessSettings) {
-        self.state().settings = settings;
+        let turn = self.kept_turn();
+        self.set_settings_in_turn(settings, &turn);
+    }
+
+    /// The same for a caller that has the turn at the disk already.
+    fn set_settings_in_turn(&self, settings: AccessSettings, _: &std::sync::MutexGuard<'_, ()>) {
+        let mut state = self.state();
+        // Switched off is a word like every other that takes: a yes from
+        // before it that still waits for its turn is not carried out.
+        if settings.takes_from(&state.settings) {
+            state.takes = state.takes.wrapping_add(1);
+        }
+        state.settings = settings;
+        drop(state);
         self.ring();
     }
 
@@ -2204,11 +2285,16 @@ impl Gate {
     /// gives a right holds once the change is finished, after its entry in
     /// the log.
     pub fn begin(&self, change: UserChange) -> Begun {
-        let mut dropped = false;
         // One at the disk at a time: a write that gives is either done
         // before this, and then what this takes goes over it, or it comes
         // after and sees that something was taken.
         let turn = self.kept_turn();
+        self.begin_in_turn(change, turn)
+    }
+
+    /// [`Gate::begin`] for a caller that has the turn at the disk already.
+    fn begin_in_turn(&self, change: UserChange, turn: std::sync::MutexGuard<'_, ()>) -> Begun {
+        let mut dropped = false;
         let change = match change {
             UserChange::DeveloperSwitch(switch, on) => {
                 UserChange::Developer(self.developer_switches().with(switch, on))
@@ -3273,15 +3359,20 @@ impl Gate {
         self.simple_commands_panes().contains(&pane)
     }
 
-    /// The panes in which simple commands run unasked right now; never an
-    /// isolated one.
+    /// The panes in which simple commands run unasked right now; never one
+    /// that is kept from clients, for whichever of the three reasons
+    /// ([`Gate::hidden_panes`], the one set every answer to a client uses):
+    /// isolated by the user, held back by a seal, or on a profile that is a
+    /// server as its entry stands now. The third was missing here until 24
+    /// December 2026 (finding L6): `current_access` named a pane whose
+    /// profile the user had made a server after switching.
     pub fn simple_commands_panes(&self) -> BTreeSet<u64> {
         let switched = self.switched_on();
         if switched.is_empty() {
             return BTreeSet::new();
         }
         let ssh_free = self.developer().ssh_free();
-        let withheld = self.withheld_panes();
+        let withheld = self.hidden_panes();
         let state = self.state();
         switched
             .into_iter()
@@ -3381,6 +3472,14 @@ impl Gate {
     /// Tests set it so that they need not wait.
     pub fn set_confirm_patience(&self, patience: Duration) {
         self.state().patience = patience;
+    }
+
+    /// From now on a client may say hello with the role `test`. Only the
+    /// program calls this, and only for a run in test mode (started with
+    /// `--test-socket`); tests of the gate call it for themselves. Without
+    /// it the role is refused like one that is not known.
+    pub fn admit_test_clients(&self) {
+        self.state().test_clients = true;
     }
 
     /// Gives the gate the store the allowed hosts are kept in, and says
@@ -4316,6 +4415,16 @@ impl Gate {
         };
         if let Some(opening) = &opening {
             record.address = Some(opening.url.clone());
+            // The remote was asked of a host, and that takes a while: what
+            // the user switched off or isolated meanwhile is refused before
+            // a question could be put about it.
+            if opening.ask {
+                if let Err(refusal) = self.check(&tool).await {
+                    self.note(&record, AuditOutcome::Refused(refusal.code))
+                        .await;
+                    return Err(refusal);
+                }
+            }
         }
 
         // Step 4c: a command, a text or the line before Enter is judged
@@ -4361,7 +4470,8 @@ impl Gate {
         // level 3 where the pane is not proven to wait for it.
         let asks = (tool.level() == Level::Run && permission.is_none())
             || opening.as_ref().is_some_and(|opening| opening.ask)
-            || (types_into_pane(&tool) && unasked.is_none());
+            || (types_into_pane(&tool) && unasked.is_none())
+            || self.ends_a_forward_of_the_users(&record, &tool).await;
         let line = judged.as_ref().and_then(|judged| judged.line.as_deref());
         let question = asks.then(|| self.question_key(&tool, line));
 
@@ -4459,9 +4569,17 @@ impl Gate {
     /// says the question is shown; until then the gate waits at most
     /// [`QUEUE_PATIENCE`]. Whatever is not an answer of the user in that
     /// time is no.
-    async fn ask_user(&self, question: Confirmation, offer: Offer) -> Verdict {
+    ///
+    /// With the answer comes the way it reached the window, if the window
+    /// said so (`answer_way`).
+    async fn ask_user(
+        &self,
+        question: Confirmation,
+        offer: Offer,
+    ) -> (Verdict, Option<AnswerWay>) {
         let patience = self.confirm_patience();
         let (shown, seen) = Shown::new(patience);
+        let how = shown.how();
         let mut asking = self.executor.ask_user(question, offer, shown);
         let before_shown = timeout(QUEUE_PATIENCE, async {
             tokio::select! {
@@ -4472,12 +4590,13 @@ impl Gate {
             }
         })
         .await;
-        match before_shown {
+        let verdict = match before_shown {
             Ok(Some(verdict)) => verdict,
             Ok(None) => timeout(patience, asking).await.unwrap_or(Verdict::Refuse),
             // Never shown in time.
             Err(_) => Verdict::Refuse,
-        }
+        };
+        (verdict, how.get())
     }
 
     /// Steps 1 to 3: access, the level, the profile and the pane the tool
@@ -4746,9 +4865,25 @@ impl Gate {
                 .as_ref()
                 .map(|judged| judged.check.sets.clone())
                 .unwrap_or_default();
+            // An address is asked about as the link it is, whichever tool
+            // made it: the user sees it whole and may allow its host.
+            let asked_about = match &opening {
+                Some(opening) => Tool::OpenLink {
+                    url: opening.url.clone(),
+                },
+                None => tool.clone(),
+            };
+            // A host that came from the Git remote of a pane is not
+            // allowed for good from this question: the program in the
+            // pane chose it. Once or no (finding GF-L5).
+            let offer = match (&opening, &tool) {
+                (Some(_), Tool::OpenReference { .. }) => Offer::Once,
+                (Some(_), _) => offer_for(&asked_about),
+                (None, _) => offer,
+            };
             let question = Confirmation {
                 client: client.clone(),
-                tool: tool.clone(),
+                tool: asked_about,
                 // Only where the gate found something to show.
                 check: judged.map(|judged| judged.check).filter(|check| {
                     !check.dangers.is_empty() || check.shown.is_some() || !check.words.is_empty()
@@ -4757,7 +4892,7 @@ impl Gate {
             // Dropped while the question stands (the client went or took
             // the call back): the log says it was not confirmed.
             open.stands(AuditOutcome::Refused(RefusalCode::NotConfirmed));
-            let verdict = self.ask_user(question, offer).await;
+            let (verdict, way) = self.ask_user(question, offer).await;
             // The moment of the answer: what the user takes away from here on
             // is the later word, whatever is waited for in between.
             let clicked = self.clicked();
@@ -4785,6 +4920,9 @@ impl Gate {
             if verdict == Verdict::Refuse {
                 return Err(fixed(RefusalCode::NotConfirmed, NOT_CONFIRMED));
             }
+            // The log says by which way the yes came, so that a yes
+            // nobody gave can be found (`answer_way`).
+            open.allowed_by_the_user(way);
             answered = Some((verdict, words, sets, isolations, clicked));
         }
         // Right before the call is carried out, on every path: access, the
@@ -4869,10 +5007,26 @@ impl Gate {
             | Tool::SetWidth { .. }
             | Tool::MovePane { .. } => Expected::Done,
         };
+        // Text or a key of level 3 that nobody was asked about goes in on a
+        // proof, and since the proof was made the log was written (which
+        // may wait for another Mimir) and the pane looked up: a program
+        // that started in the pane meanwhile, an agent's dialog for one,
+        // would get the key or the paste. The proof is made once more, as
+        // `still_as_asked` does after a question, right before the window
+        // is told (finding L1 of the audit of 24 December 2026).
+        if let Some(way) = unasked {
+            if self.unasked(&tool).await != Some(way) {
+                return Err(fixed(RefusalCode::Invalid, PROMPT_GONE));
+            }
+        }
         // What the window says it changed is held against the call as the
         // window got it.
         let asked = matches!(expected, Expected::Done).then(|| tool.clone());
         let carried = self.carry(record, tool, unasked, open).await?;
+        // Who opened a forward decides who may end it unasked.
+        if let Some(asked) = &asked {
+            self.note_forward(record, asked);
+        }
         match (expected, carried) {
             (Expected::Done, Carried::Done) => Ok(ServerMessage::Done { id, changed: None }),
             (Expected::Done, Carried::Changed(change))
@@ -5505,131 +5659,6 @@ impl Gate {
         Ok(())
     }
 
-    /// Counts an attempt to open an address for this client. Refused if the
-    /// client or all clients together had enough in the last minute.
-    fn count_opening(&self, client: &ClientInfo) -> Result<(), Refusal> {
-        let now = (self.clock)();
-        let cutoff = now.saturating_sub(OPEN_WINDOW_MS);
-        let mut state = self.state();
-        state.opened_all.retain(|time| *time > cutoff);
-        state.opened.retain(|_, times| {
-            times.retain(|time| *time > cutoff);
-            !times.is_empty()
-        });
-        let key = (client.role.name(), client.name.clone());
-        let mine = state.opened.get(&key).map_or(0, VecDeque::len);
-        if mine >= MAX_OPENED_PER_MINUTE
-            || state.opened_all.len() >= MAX_OPENED_ALL_CLIENTS_PER_MINUTE
-        {
-            return Err(fixed(RefusalCode::RateLimited, TOO_MANY_OPENED));
-        }
-        state.opened.entry(key).or_default().push_back(now);
-        state.opened_all.push_back(now);
-        Ok(())
-    }
-
-    /// Step 4b: the address of a call that opens one, and whether the user
-    /// has to be asked. `None` for every other tool.
-    async fn plan_opening(&self, tool: &Tool) -> Result<Option<Opening>, Refusal> {
-        match tool {
-            Tool::OpenLink { url } => {
-                // The rule was checked in step 4; the host is read from
-                // what passes it only.
-                let host = forge::address_host(url)
-                    .ok_or_else(|| fixed(RefusalCode::Invalid, NOT_A_LINK))?;
-                // A rule lets it through and is named; an address Mimir
-                // would make itself goes through without a mark. That a pane
-                // has a remote on the host is not enough: the path and the
-                // query of any other address there are the client's own words
-                // and can carry data out.
-                let rule = self
-                    .open_hosts()
-                    .into_iter()
-                    .find(|rule| matches!(&rule.allows, Allows::Host(known) if *known == host))
-                    .map(|rule| rule.id);
-                let ask = rule.is_none() && !self.is_own_address(url).await;
-                Ok(Some(Opening {
-                    url: url.clone(),
-                    host,
-                    ask,
-                    allowed_by: rule,
-                }))
-            }
-            Tool::OpenReference { pane, kind, number } => {
-                let remotes = self.remotes_of(&[*pane]).await;
-                let Some((_, remote)) = remotes.into_iter().find(|(asked, _)| asked == pane) else {
-                    // A pane isolated or closed while its remote was asked
-                    // for is refused like one that is not there, before
-                    // "no remote" can tell the client otherwise.
-                    self.check(tool).await?;
-                    return Err(fixed(RefusalCode::Invalid, NO_REMOTE));
-                };
-                let url = forge::reference_address(&remote, *kind, *number).map_err(|error| {
-                    fixed(
-                        RefusalCode::Invalid,
-                        match error {
-                            forge::ReferenceError::Unreadable => UNREADABLE_REMOTE,
-                            forge::ReferenceError::UnknownForge => UNKNOWN_FORGE,
-                            forge::ReferenceError::NoSuchKind => NO_SUCH_KIND,
-                            forge::ReferenceError::Unusable => BAD_NUMBER,
-                        },
-                    )
-                })?;
-                let host = forge::address_host(&url)
-                    .ok_or_else(|| fixed(RefusalCode::Invalid, NOT_A_LINK))?;
-                // The address was made by Mimir from a remote on the pane's
-                // own directory: no question.
-                Ok(Some(Opening {
-                    url,
-                    host,
-                    ask: false,
-                    allowed_by: None,
-                }))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    /// Whether an address is, to the byte, one Mimir makes itself from the
-    /// remote of a pane that is not isolated ([`forge::is_own_address`]).
-    /// Such a one says no more than `Tool::OpenReference` could, which asks
-    /// nobody either. A host that does not answer vouches for nothing.
-    async fn is_own_address(&self, url: &str) -> bool {
-        let Ok(panes) = self.executor.panes().await else {
-            return false;
-        };
-        let open: Vec<u64> = panes
-            .iter()
-            .map(|info| info.pane)
-            .filter(|pane| !self.is_isolated(*pane))
-            .collect();
-        if open.is_empty() {
-            return false;
-        }
-        self.remotes_of(&open)
-            .await
-            .iter()
-            .any(|(_, remote)| forge::is_own_address(remote, url))
-    }
-
-    /// The remotes of these panes, as far as the hosts say them in time.
-    /// What comes back is held to the panes asked and to panes that are
-    /// not isolated now: one that was isolated while its host was asked
-    /// lends nothing.
-    async fn remotes_of(&self, panes: &[u64]) -> Vec<(u64, String)> {
-        let patience = self.state().remotes_patience;
-        let told = timeout(patience, self.executor.remotes(panes.to_vec()))
-            .await
-            .unwrap_or_default();
-        told.into_iter()
-            .filter(|(pane, remote)| {
-                panes.contains(pane)
-                    && !self.is_isolated(*pane)
-                    && remote.len() <= forge::MAX_REMOTE_BYTES
-            })
-            .collect()
-    }
-
     /// `Tool::WaitFor`, after every check: waits for the condition, for
     /// the time or for the pane to go. Woken by [`Gate::ring`] alone.
     ///
@@ -5836,7 +5865,8 @@ impl Service for Gate {
         name: &str,
     ) -> Result<(ClientInfo, ServerMessage), ServerMessage> {
         let name = clean_name(name);
-        let known = Role::from_name(role).filter(|role| role.is_for_clients());
+        let test_mode = self.state().test_clients;
+        let known = Role::from_name(role).filter(|role| role.is_for_clients(test_mode));
         // Every hello is an entry in the log: they have a limit too.
         let (room, noted) = {
             let now = (self.clock)();
@@ -5907,10 +5937,16 @@ impl Service for Gate {
         self.call_from(0, client, id, tool)
     }
 
+    fn gave_way(&self, connection: u64, client: &ClientInfo) {
+        self.note_gave_way(connection, client);
+    }
+
     fn left(&self, connection: u64) {
-        self.state()
+        let mut state = self.state();
+        state
             .pane_allowed
             .retain(|allowed| allowed.to.connection != connection);
+        state.own_forwards.left(connection);
     }
 
     fn call_from<'a>(
@@ -7023,35 +7059,6 @@ struct Opening {
 /// Whether a tool hands an address to the browser.
 fn opens_address(tool: &Tool) -> bool {
     matches!(tool, Tool::OpenReference { .. } | Tool::OpenLink { .. })
-}
-
-/// Whether this is a host as an allowed host is written: in lower case,
-/// labels of a-z, 0-9 and `-`, with `:port` at most. Nothing else is kept
-/// or read as one.
-fn is_open_host(host: &str) -> bool {
-    let (name, port) = host
-        .split_once(':')
-        .map_or((host, None), |(n, p)| (n, Some(p)));
-    let name_fits = !name.is_empty()
-        && name.len() <= 253
-        && name.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        });
-    let port_fits = port.is_none_or(|port| {
-        !port.is_empty()
-            && port.len() <= 5
-            && port.bytes().all(|byte| byte.is_ascii_digit())
-            && port
-                .parse::<u32>()
-                .is_ok_and(|number| (1..=65535).contains(&number))
-    });
-    name_fits && port_fits
 }
 
 /// An address as the log may hold it: its first line without control

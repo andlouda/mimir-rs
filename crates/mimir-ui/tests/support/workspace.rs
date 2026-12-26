@@ -3569,6 +3569,68 @@ fn add_forward(local_port: u16, remote_port: u16) -> Tool {
 // the key, the click or the drag of the user does.
 
 /// Gives a pane the keyboard and isolates it, as the user does.
+/// Says yes to the bar that asks before an isolation is lifted or simple
+/// commands run unasked (`workspace/confirm_lift.rs`): lets it stand in the
+/// active window for as long as it takes no yes, then clicks its yes (the
+/// bar takes no key, finding GF-M1). Since 24 December 2026 neither happens
+/// at one key press (finding T2 of the threat model).
+fn confirm_lift(setup: &mut Setup) {
+    let asked = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.lift_asked());
+    assert!(asked.is_some(), "the window asks before it lifts");
+    setup.cx.update(|window, _| window.activate_window());
+    setup.cx.run_until_parked();
+    // The first click starts the time of a bar the desktop never said was
+    // in the active window; it cannot count yet.
+    press(setup, "lift-confirm");
+    setup
+        .cx
+        .executor()
+        .advance_clock(mimir_ui::workspace::ANSWER_REST);
+    setup.cx.run_until_parked();
+    press(setup, "lift-confirm");
+    let asked = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.lift_asked());
+    assert_eq!(asked, None, "the yes was taken");
+}
+
+/// The event that says the user confirmed, by a click on the yes of the
+/// bar; its ticket as `decided` leaves it.
+fn confirmed_by_click(what: mimir_core::access::Widening) -> WorkspaceEvent {
+    WorkspaceEvent::Confirmed {
+        ticket: 0,
+        what,
+        way: mimir_core::access::AnswerWay::Click,
+    }
+}
+
+/// What the window told its owner that decides something: without the
+/// asking itself (`WideningAsked`, `WideningDropped`), and with every
+/// ticket as 0, so that a test need not count the bars.
+fn decided(events: &Rc<RefCell<Vec<WorkspaceEvent>>>) -> Vec<WorkspaceEvent> {
+    events
+        .borrow()
+        .iter()
+        .filter(|event| {
+            !matches!(
+                event,
+                WorkspaceEvent::WideningAsked { .. } | WorkspaceEvent::WideningDropped { .. }
+            )
+        })
+        .cloned()
+        .map(|event| match event {
+            WorkspaceEvent::Confirmed { what, way, .. } => WorkspaceEvent::Confirmed {
+                ticket: 0,
+                what,
+                way,
+            },
+            other => other,
+        })
+        .collect()
+}
+
 fn isolate(setup: &mut Setup, pane: u64) {
     choose_in_sidebar(setup, SidebarEvent::PaneChosen(PaneId(pane)));
     setup.cx.dispatch_action(ToggleIsolation);
