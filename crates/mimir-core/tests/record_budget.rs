@@ -640,7 +640,7 @@ fn a_flood_does_not_keep_mimirs_own_verdicts_out_and_a_restart_does_not_forget_t
 #[test]
 fn lines_that_waited_for_the_vault_until_the_end_are_counted() {
     let place = outer();
-    let keys = Arc::new(Keys::default());
+    let keys = Keys::new(false);
     let store = sealed_store(place.path(), &keys, limits(256 << 20)).with_kept_notes();
     for at in 0..3 {
         store

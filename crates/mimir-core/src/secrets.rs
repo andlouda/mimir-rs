@@ -240,7 +240,7 @@ const DERIVE_ROUNDS: usize = 5;
 /// So in a vault of format 3 a note of a deletion counts for nothing for
 /// them, and one that the sealed index lists and whose file is gone is
 /// damaged, never absent (`handed_out`).
-pub const OWN_SECRETS: [&str; 7] = [
+pub const OWN_SECRETS: [&str; 8] = [
     crate::seal::KEY_NAME,
     crate::seal::INDEX_NAME,
     crate::seal::STRICT_NAME,
@@ -248,6 +248,7 @@ pub const OWN_SECRETS: [&str; 7] = [
     crate::record::ISOLATION_MARKS,
     crate::limits::register::LIMITS_NAME,
     crate::limits::register::BARS_NAME,
+    crate::log_ends::ENDS_NAME,
 ];
 
 /// Whether this is one of [`OWN_SECRETS`].

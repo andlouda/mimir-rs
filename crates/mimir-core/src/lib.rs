@@ -52,6 +52,7 @@ pub mod last_ways;
 pub mod limits;
 mod line_file;
 mod lineage;
+pub mod log_ends;
 pub mod mcp;
 mod only_mine;
 pub mod open_link;

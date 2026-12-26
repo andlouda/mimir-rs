@@ -1206,6 +1206,8 @@ audit.tool_vault_locked_idle: "Tresor hat sich nach der Zeit ohne Benutzung gesp
 audit.tool_vault_locked_suspend: "Tresor hat sich beim Ruhezustand gesperrt"
 audit.tool_vault_locked_screen: "Tresor hat sich bei der Bildschirmsperre gesperrt"
 audit.tool_vault_seals_unreadable: "Tresor geöffnet: Schlüssel oder Liste der Siegel fehlt oder lässt sich nicht lesen"
+audit.tool_vault_log_cut: "Tresor geöffnet: Die letzten Einträge eines Protokolls fehlen, die beim letzten Nachsehen noch dastanden. Mimir hat sie nicht entfernt"
+audit.tool_vault_record_cut: "Tresor geöffnet: Eine Datei der Aufzeichnung der Agenten hat weniger Zeilen als beim letzten Nachsehen. Mimir hat sie nicht entfernt"
 audit.tool_vault_gone_confirmed: "Vermissten Tresor als weg bestätigt: ab jetzt gibt es keinen Tresor"
 audit.tool_vault_deletions_taken_in: "Tresor: während er gesperrt war gelöschte Geheimnisse übernommen, ihre Dateien entfernt"
 audit.tool_vault_attempts_damaged: "Tresor: Datei mit dem Zähler falscher Master-Passwörter war kein Zähler; Master-Passwort für eine Stunde gesperrt"

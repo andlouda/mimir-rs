@@ -374,6 +374,8 @@ pub const VAULT_ACTIONS: [&str; 19] = [
     "vault_record_key_swapped",
     "vault_record_key_orphaned",
     "vault_seals_unreadable",
+    crate::log_ends::LOG_CUT,
+    crate::log_ends::RECORD_CUT,
     "vault_gone_confirmed",
     "vault_deletions_taken_in",
     "vault_attempts_damaged",
@@ -483,7 +485,7 @@ const MAX_FILE_BYTES: u64 = 16 << 20;
 /// The most old files that are kept.
 const MAX_OLD_FILES: usize = 100;
 /// The file with the entries written last.
-const CURRENT_FILE: &str = "audit.log";
+pub(crate) const CURRENT_FILE: &str = "audit.log";
 /// How often a name is looked at again when the file behind it changes
 /// while it is being opened.
 const OPEN_ATTEMPTS: usize = 8;
@@ -1021,6 +1023,26 @@ pub struct AuditLog {
     refused: Mutex<HashMap<RefusedKey, u64>>,
 }
 
+/// An entry of the log, by its time and the SHA-256 of its line: enough to
+/// find it again, and nothing of what it says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogEnd {
+    time: u64,
+    line: String,
+}
+
+impl LogEnd {
+    fn of(time: u64, line: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+        let line = Sha256::digest(line)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Self { time, line }
+    }
+}
+
 /// Which refused lines of the hooks of a host count as the same: the
 /// profile of the host, the word of the entry and the reason.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1193,6 +1215,56 @@ impl AuditLog {
         }
         entries.reverse();
         Ok(Recent { entries, damaged })
+    }
+
+    /// What stands last in the log, to be found again by
+    /// ([`AuditLog::still_has`]). `None` for an empty log.
+    pub fn end(&self) -> Result<Option<LogEnd>, AuditOpenError> {
+        let mut end = None;
+        self.each_from_the_newest(|line| {
+            end = decode(line).map(|entry| LogEnd::of(entry.time, line));
+            end.is_none()
+        })?;
+        Ok(end)
+    }
+
+    /// Whether the entry that once stood last is still there, or can have
+    /// left the log in the way entries do: with the oldest file, when all
+    /// that is left is newer. `false` where older entries stand there without
+    /// it, or where fewer files are left than a rotation leaves.
+    pub fn still_has(&self, end: &LogEnd) -> Result<bool, AuditOpenError> {
+        let (mut found, mut older) = (false, false);
+        let files = self.each_from_the_newest(|line| {
+            if let Some(entry) = decode(line) {
+                found |= LogEnd::of(entry.time, line) == *end;
+                older |= entry.time <= end.time;
+            }
+            !found
+        })?;
+        Ok(found || (!older && files > self.limits.old_files))
+    }
+
+    /// Hands every line to `look`, the newest first, until it says `false`.
+    /// How many files were there.
+    fn each_from_the_newest(
+        &self,
+        mut look: impl FnMut(&[u8]) -> bool,
+    ) -> Result<usize, AuditOpenError> {
+        let deadline = Deadline::after(RECORD_PATIENCE);
+        let state = self.state(deadline)?;
+        let _among_readers =
+            among_readers(&state.handle, deadline).map_err(|source| self.at_directory(source))?;
+        let mut files = 0;
+        for number in 0..=self.limits.old_files {
+            let Some(bytes) = read_end(&self.file(number), self.read_limit())? else {
+                continue;
+            };
+            files += 1;
+            if !bytes.is_empty() && !lines(&bytes).rev().all(&mut look) {
+                break;
+            }
+        }
+        Ok(files)
     }
 
     /// Adds a line and brings it to the disk, or gives up after

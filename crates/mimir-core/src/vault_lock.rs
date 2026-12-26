@@ -1192,6 +1192,8 @@ mod tests {
             crate::record::KEY_SWAPPED_WORD,
             crate::record::KEY_ORPHANED_WORD,
             "vault_seals_unreadable",
+            crate::log_ends::LOG_CUT,
+            crate::log_ends::RECORD_CUT,
             "vault_gone_confirmed",
             "vault_deletions_taken_in",
             "vault_attempts_damaged",

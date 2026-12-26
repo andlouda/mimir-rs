@@ -87,6 +87,31 @@ impl RecordStore {
         self.turn().earlier
     }
 
+    /// How many lines the sealed files this run writes to have, by their
+    /// names ([`crate::log_ends`]).
+    pub(crate) fn written_lines(&self) -> Vec<(String, u64)> {
+        let turn = self.turn();
+        let name = |path: &Path| Some(path.file_name()?.to_str()?.to_owned());
+        turn.writing
+            .iter()
+            .filter(|(stream, _)| **stream != super::Stream::Isolation)
+            .filter_map(|(_, writing)| Some((name(&writing.path)?, writing.next)))
+            .collect()
+    }
+
+    /// How many lines a sealed file of the record has now; `None` if there is
+    /// none of this name.
+    pub(crate) fn sealed_lines(&self, name: &str) -> Option<u64> {
+        let path = self.directory.join(super::SEALED).join(name);
+        if Path::new(name).components().count() != 1 {
+            return None;
+        }
+        super::regular_file(&path).ok().flatten()?;
+        let bytes = std::fs::read(&path).ok()?;
+        let lines = bytes.iter().filter(|byte| **byte == b'\n').count();
+        Some(lines as u64)
+    }
+
     /// Where the notes are kept, if this store keeps them.
     pub fn notes_file(&self) -> Option<PathBuf> {
         let keeps = self.turn().keeps_notes;
