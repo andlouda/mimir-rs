@@ -202,7 +202,8 @@ mod tests {
     /// The way the servers were left behind: one is started while the end is
     /// on its way.
     ///
-    /// Fails if `end_all_in` looks once only, or not by the directory.
+    /// Fails if only a server that listens already is ended, as `kill-server`
+    /// does, and not what is about to start one.
     #[test]
     fn one_that_is_just_being_started_is_ended_too() {
         if crate::programs::need("tmux").is_none() {
@@ -245,7 +246,9 @@ mod tests {
                 .join("mimir"),
             PathBuf::from("/run/user/1000/mimir"),
         ] {
-            let refused = std::panic::catch_unwind(|| Guard::at(path.clone()));
+            // The question alone, without a `Guard`: where this test fails,
+            // one that was made would end the very server it is about.
+            let refused = std::panic::catch_unwind(|| assert_of_a_test(&path));
             assert!(refused.is_err(), "{}", path.display());
         }
     }

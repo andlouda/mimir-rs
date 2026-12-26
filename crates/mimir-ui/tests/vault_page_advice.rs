@@ -1,7 +1,7 @@
 //! What the page "Vault" recommends under the ways in (`docs/SPEC.md`,
 //! "Empfehlung unter der Liste der Zugänge"): a first or a second hardware
-//! key, and with two of them to remove the master password, through the
-//! form that removes a way.
+//! key, and with two of them why it does not recommend to remove the master
+//! password (decision 20 of 25 December 2026).
 //!
 //! Things are found by the names the page gives them. The tests run in
 //! English. No secret in this file is anyone's.
@@ -134,63 +134,53 @@ fn type_into(cx: &mut VisualTestContext, field: &str, text: &str) {
     cx.simulate_input(text);
 }
 
-/// The three recommendations.
+/// The two recommendations, and why there is no third.
 const ADVICE: [&str; 3] = [
     "vault-advice-first-key",
     "vault-advice-second-key",
-    "vault-advice-remove-master",
+    "vault-advice-master-stays",
 ];
 
 fn all_three() -> Vec<VaultWay> {
     vec![master_way(), desk_key(), spare_key()]
 }
 
-/// Holds that the page recommends this and nothing else. The action that
-/// removes the master password is there with its recommendation alone.
+/// Holds that the page says this and nothing else, and that no advice leads
+/// to the removal of the master password.
 fn assert_advice(cx: &mut VisualTestContext, name: &str, expected: Option<&str>) {
     for part in ADVICE {
         assert_eq!(shown(cx, part), expected == Some(part), "{name}: {part}");
     }
-    let removes = expected == Some("vault-advice-remove-master");
-    for part in ["vault-advice-remove", "vault-advice-key-lost"] {
-        assert_eq!(shown(cx, part), removes, "{name}: {part}");
+    for part in ["vault-advice-remove-master", "vault-advice-remove"] {
+        assert!(!shown(cx, part), "{name}: {part}");
     }
 }
 
-/// Fails if the recommendation is not there with two keys, if its action
-/// sends something by itself or leads anywhere but to the removal of the
-/// master password with its proof, or if either place stops saying what it
-/// means.
+/// Two entries can be one device that was added twice, and Mimir cannot tell.
+/// The page recommended the removal of the master password then: who followed
+/// it and lost the device lost every secret (decision 20 of 25 December
+/// 2026, turned round until the same key is refused a second time).
+///
+/// Fails if the removal is recommended again, or if the page does not say
+/// why it is not. The row still removes it, with its warning and its proof.
 #[gpui::test]
-fn with_two_keys_the_page_recommends_to_remove_the_master_password_and_leads_there(
-    cx: &mut TestAppContext,
-) {
+fn with_two_keys_the_page_says_why_the_master_password_stays(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, open_with(all_three()));
     set_health(
         &page,
         cx,
         health(VaultLayout::Current, Vec::new(), &[DESK, SPARE]),
     );
-    assert_advice(cx, "two keys", Some("vault-advice-remove-master"));
-    // Both keys have answered for the new key: nothing is missing.
-    assert!(!shown(cx, "vault-advice-keys-first"));
-    // It stands under the list, and what it means above its action.
+    assert_advice(cx, "two keys", Some("vault-advice-master-stays"));
+    // It stands under the list.
     let place = |cx: &mut VisualTestContext, part: &str| {
         bounds_if_any(cx, part).unwrap_or_else(|| panic!("the page shows no {part}"))
     };
-    let order = [
-        "vault-way-2",
-        "vault-advice-remove-master",
-        "vault-advice-key-lost",
-        "vault-advice-remove",
-    ];
-    for pair in order.windows(2) {
-        let (first, second) = (place(cx, pair[0]), place(cx, pair[1]));
-        assert!(first.bottom() <= second.top(), "{pair:?}");
-    }
+    let list = place(cx, "vault-way-2");
+    assert!(list.bottom() <= place(cx, "vault-advice-master-stays").top());
 
-    // One step into the form that was there before. Nothing is sent.
-    click(cx, "vault-advice-remove");
+    // One step into the form from the row. Nothing is sent.
+    click(cx, "vault-way-remove-0");
     assert!(events.borrow().is_empty(), "{:?}", events.borrow());
     assert!(shown(cx, "vault-form-remove") && shown(cx, "vault-proof-master"));
     // What it means is read before the proof is typed.
@@ -244,7 +234,7 @@ fn the_page_recommends_nothing_that_is_done_or_cannot_be_done(cx: &mut TestAppCo
     let (page, cx, _events) = open(cx, VaultView::default());
     let first = Some("vault-advice-first-key");
     let second = Some("vault-advice-second-key");
-    let remove = Some("vault-advice-remove-master");
+    let stays = Some("vault-advice-master-stays");
     let locked = |ways: Vec<VaultWay>| VaultView {
         status: Some(VaultStatus::Locked),
         ..open_with(ways)
@@ -256,7 +246,7 @@ fn the_page_recommends_nothing_that_is_done_or_cannot_be_done(cx: &mut TestAppCo
     let cases: Vec<(&str, VaultView, Option<&str>)> = vec![
         ("no key", open_with(vec![master_way()]), first),
         ("one key", open_with(vec![master_way(), desk_key()]), second),
-        ("two keys", open_with(all_three()), remove),
+        ("two keys", open_with(all_three()), stays),
         // The master password is no way in any more.
         (
             "two keys alone",
@@ -307,19 +297,18 @@ fn an_older_vault_is_taken_over_before_its_master_password_is_spoken_of(cx: &mut
     assert_advice(cx, "an older format", None);
 }
 
-/// Fails if the page does not say that keys still have to answer, or if the
-/// recommendation finds a way past them.
+/// Fails if the form does not say that keys still have to answer, or offers
+/// a way past them.
 #[gpui::test]
-fn keys_that_still_have_to_answer_are_said_with_the_recommendation(cx: &mut TestAppContext) {
+fn keys_that_still_have_to_answer_are_said_in_the_form(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, open_with(all_three()));
     set_health(
         &page,
         cx,
         health(VaultLayout::Current, vec![spare_key()], &[DESK]),
     );
-    assert_advice(cx, "a key is missing", Some("vault-advice-remove-master"));
-    assert!(shown(cx, "vault-advice-keys-first"));
-    click(cx, "vault-advice-remove");
+    assert_advice(cx, "a key is missing", Some("vault-advice-master-stays"));
+    click(cx, "vault-way-remove-0");
     assert!(shown(cx, "vault-form-remove") && shown(cx, "vault-keys-waiting"));
     assert!(!shown(cx, "vault-remove-yes"));
     assert!(events.borrow().is_empty(), "{:?}", events.borrow());
@@ -359,12 +348,13 @@ fn the_warning_says_what_is_lost_and_that_the_keys_belong_in_different_places() 
     ] {
         assert!(english.contains(part), "{part}: {english}");
     }
-    // Each is a recommendation in its words.
-    for key in [
-        "vault.advice_first_key",
-        "vault.advice_second_key",
-        "vault.advice_remove_master",
-    ] {
+    // Each is a recommendation in its words, and the third says why it is
+    // none.
+    let why = mimir_ui::text("vault.advice_master_stays_why", "de");
+    assert!(why.contains("Einträge, nicht Geräte"), "{why}");
+    let why = mimir_ui::text("vault.advice_master_stays_why", "en");
+    assert!(why.contains("entries, not devices"), "{why}");
+    for key in ["vault.advice_first_key", "vault.advice_second_key"] {
         assert!(
             mimir_ui::text(key, "de").starts_with("Empfohlen: "),
             "{key}"

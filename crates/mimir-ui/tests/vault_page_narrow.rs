@@ -278,8 +278,9 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                 );
             }
 
-            // The recommendation to remove the master password, and the
-            // form it leads to: no sentence and no button past the edge.
+            // Why the removal of the master password is not recommended, and
+            // the form that removes it: no sentence and no button past the
+            // edge.
             {
                 let mut view = vault(VaultStatus::Unlocked);
                 view.ways
@@ -289,13 +290,7 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                         name: name.to_owned(),
                     }));
                 let (_page, cx) = open_narrow(cx, view, text_size);
-                assert_fits(
-                    cx,
-                    &at("recommendation"),
-                    locale,
-                    &[],
-                    &[("vault-advice-remove", "vault.advice_remove")],
-                );
+                assert_fits(cx, &at("recommendation"), locale, &[], &[]);
                 let inside = |cx: &mut VisualTestContext, part: &str| {
                     let painted = bounds(cx, part);
                     assert!(
@@ -304,9 +299,8 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                         at("recommendation")
                     );
                 };
-                inside(cx, "vault-advice-remove-master");
-                inside(cx, "vault-advice-key-lost");
-                click(cx, "vault-advice-remove");
+                inside(cx, "vault-advice-master-stays");
+                click(cx, "vault-way-remove-0");
                 inside(cx, "vault-remove-key-lost");
                 assert_fits(
                     cx,

@@ -134,7 +134,7 @@ impl Setup {
     }
 
     /// The same before the window knows which session pane 1 shows.
-    fn start_without_session(&self) -> Gate {
+    pub fn start_without_session(&self) -> Gate {
         let gate = Gate::with_clock(Arc::new(Window), self.log.clone(), || 1_000_000);
         gate.set_settings(AccessSettings {
             enabled: true,
@@ -154,6 +154,14 @@ impl Setup {
     pub fn restart(&mut self) -> Gate {
         self.seals = Self::seals_of(self.vault, &self.place, &self.store);
         self.start()
+    }
+
+    /// The whole program ends and starts again: a new store over the same
+    /// directory and new seals over the same vault. What only a store or a
+    /// gate of the last run remembered is gone.
+    pub fn restart_whole(&mut self) -> Gate {
+        self.store = Arc::new(Store::open(self.directory.path()).unwrap());
+        self.restart_without_session()
     }
 
     /// A restart, before the window knows which session pane 1 shows.
