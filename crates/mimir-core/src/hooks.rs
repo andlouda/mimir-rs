@@ -826,6 +826,11 @@ mod tests {
             ])
             .collect();
         assert_eq!(words, crate::audit::HOOK_EVENTS);
+        // A notice is logged as one, whatever it asks: the request of the
+        // call has the other word.
+        for kind in ["permission_prompt", "elicitation_dialog", "idle_prompt"] {
+            assert_eq!(audit_word(&notice(kind).neutral()), "hook_notification");
+        }
         for event in HookEventName::ALL {
             assert_eq!(HookEventName::from_name(event.name()), Some(event));
         }

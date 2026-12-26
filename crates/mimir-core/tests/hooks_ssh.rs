@@ -1177,6 +1177,39 @@ async fn forged_lines_are_dropped_logged_and_never_reach_another_profile() {
         send_raw(&host, &sender, &socket_one, line, 1, true).await;
     }
     setup.agent_until(pane_one, working).await;
+    // Whether a host sends ids is a fact about its entries: counted for a
+    // line that is refused as well. Fails if it is counted behind the filter.
+    assert_eq!(setup.hooks_of(&one).await.lines.with_session, 0);
+    let refused = format!(
+        "{{\"v\":1,\"mark\":\"{mark_one}\",\"event\":{{\"hook_event_name\":\"Stop\",\"tool_name\":\"Bash\",\"session_id\":\"s-1\"}}}}"
+    );
+    send_raw(&host, &sender, &socket_one, &refused, 1, true).await;
+    assert_eq!(setup.hooks_of(&one).await.lines.with_session, 1);
+    setup.agent_until(pane_one, working).await;
+
+    // Lines a pane sends beyond its second are lost for it, and it says how
+    // many: the state shown of its agent may be wrong. Fails if the core does
+    // not count them (finding M4 of the hooks on hosts).
+    let many = format!(
+        "{{\"v\":1,\"mark\":\"{mark_one}\",\"event\":{{\"hook_event_name\":\"PreCompact\"}}}}"
+    );
+    send_raw(&host, &sender, &socket_one, &many, 300, false).await;
+    let mut lost = 0;
+    for _ in 0..50 {
+        let (_, panes) = setup.checks().await;
+        assert!(panes
+            .iter()
+            .all(|one| one.pane != pane_two || one.lost_lines == 0));
+        lost = panes
+            .iter()
+            .find(|one| one.pane == pane_one)
+            .map_or(0, |one| one.lost_lines);
+        if lost > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(lost > 0, "the pane does not say that it lost lines");
 
     // More than a second takes: dropped and counted.
     let flood =
