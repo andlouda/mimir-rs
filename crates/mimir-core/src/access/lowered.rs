@@ -142,6 +142,14 @@ impl Gate {
         self.seals_to_drop().len()
     }
 
+    /// Whether there is no room for one more seal ([`Seals::is_full`]), for
+    /// the page "AI".
+    ///
+    /// [`Seals::is_full`]: crate::seal::Seals::is_full
+    pub fn seals_full(&self) -> bool {
+        self.seals().is_full()
+    }
+
     /// Settles what the seals vouch for beyond their entries, see the
     /// description of this module. How many seals were dropped or made
     /// anew. Nothing while the vault is not open. Only the window calls

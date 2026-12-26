@@ -15,14 +15,13 @@
 //! lines decided what fell out.
 
 use std::cmp::Reverse;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use mimir_proto::RecordEntry;
 
 use super::{
-    budget, open_append, private_directory, regular_file, remove, room, RecordError, RecordStore,
-    Turn,
+    add_line, budget, open_append, private_directory, regular_file, remove, room, RecordError,
+    RecordStore, Turn,
 };
 
 /// The name of a file of a pane: generation 0 is written to, a higher one
@@ -143,10 +142,13 @@ fn append_uncounted(
         turn.notes.counted(entry.pane, now_ms);
         return Ok(false);
     }
-    let mut file = open_append(&path)?;
-    file.write_all(line)
-        .map(|()| true)
-        .map_err(|source| RecordError::Io { path, source })
+    let file = open_append(&path)?;
+    add_line(&file, &path, line)?;
+    if size == 0 {
+        crate::line_file::sync_directory(&directory);
+    }
+    turn.unsynced.insert(path, file);
+    Ok(true)
 }
 
 /// Makes the file that is written to the newest of the older ones. Before
@@ -194,6 +196,7 @@ fn rotate(
             }
         })?;
     }
+    crate::line_file::sync_directory(directory);
     Ok(true)
 }
 

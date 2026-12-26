@@ -4279,6 +4279,7 @@ Beide Zweige kamen zusammen auf `main`; was der Bau zeigte und wo eine Erwartung
 - **Prüfstand geändert, `core.rs`:** Der langsame Host der Tests antwortet, sobald er nicht mehr langsam ist, statt nach einer Stunde. Höchstens zwei Fragen laufen je Host zugleich, und eine hängende macht ihren Platz erst nach 30 Sekunden frei: So ist es gewollt, und der Test fragte schneller.
 - **Gedreht, `hooks_ssh.rs`, beide Tests über den Zustand eines Panes auf einem Host:** Ein `Stop` ohne Kennungen beendet keine offene Frage mehr (Befund AS2-1). Der Test antwortet jetzt wie der Nutzer mit Enter im Pane, und erst danach geht es weiter.
 - **Eine fertige Frage an einen Host belegt keinen Platz mehr:** Eine Runde fragte sonst nicht neu und nahm die ältere Antwort.
+- **Ein Wettlauf im Test, kein Fehler im Programm:** `start_checks.rs`, `a_socket_answers_only_while_somebody_listens`, scheiterte einmal im vollen Lauf. Ein Programm, das ein anderer Test gerade startet, hält den Socket vom `fork` bis zum `exec` mit offen. Der Test wartet jetzt darauf, dass niemand mehr antwortet, höchstens zehn Sekunden; verlangt wird dasselbe.
 - **Entscheidung 21:** Der Zustand eines Agenten arbeitet auf neutralen Ereignissen, der Adapter übersetzt (SPEC, "Agenten über Adapter", "Heutiger Stand").
 
 ## Prüfung von `f2123bf6`: M1 bis M4 (26. Dezember 2026, gebaut)
@@ -4291,6 +4292,17 @@ Quelle `target/m2/review-landed-f2123bf6.md`; der Prüfer hat nur gelesen. Jeder
 - **M3 und M4, die Seite sagte "an" zu etwas Ungeprüftem.** Eine Klasse, an einer Stelle behoben: SPEC, "'An' heißt: Es kann laufen". **Frage:** Was, wenn `disableAllHooks` etwas anderes als `true` oder `false` ist? **Entscheidung:** gilt als abgeschaltet; ausprobiert ist es nicht. **Folge:** Ein Host, auf dem perl eingerichtet ist und der jetzt python3 nennt, steht als "anders" da und will neu eingerichtet werden. Das verlangt der neue meldende Befehl ohnehin.
 - **Gedrehte Erwartung:** `remote_hooks/mark.rs`, `only_the_form_of_this_build_is_on`, hielt einen meldenden und einen aufzeichnenden Eintrag mit einem erfundenen Programm hinter dem Skript für einen von heute. Genau das war M4. Jetzt ist keiner der nachgestellten Einträge "an", und der ganze Befehl, den dieser Bau schreibt, ist es.
 - **Offen aus derselben Prüfung:** L1 bis L8 und L10; L9 zum Teil (der Prüfer muss jetzt `perl` oder `python3` heißen). Ob ein Hook wirklich lief, zeigt nur, was ankommt; eine Zeile "zuletzt kam etwas an" je Host gibt es noch nicht. Für OpenCode wäre sie nötig, weil dort ein Plugin still ausfallen kann.
+
+## Speicherung, Block S1 (26. Dezember 2026, Auftrag des Eigentümers: "schoen alle fehler fixen bitte")
+
+Jeder Punkt der Durchsicht ist am Code nachgesehen; alle stimmten. Was gilt, steht in der SPEC ("Zeilen, die zwei Fenster schreiben", "Das Ende der Protokolle", "Zwei Fenster, ein Siegelverzeichnis").
+
+- **1, 2, 6:** eine gemeinsame Routine (`line_file.rs`) für Audit-Log und Aufzeichnung. **Frage:** Jede Zeile einzeln auf die Platte bringen? **Entscheidung:** ja; jede angenommene Zeile eines Hooks tut es im Hook-Log schon, und das Budget je Pane begrenzt sie.
+- **6, zweiter Teil:** Zeilen, die auf den Tresor warten, offen auf die Platte zu schreiben, wäre schlimmer als sie zu verlieren. **Entscheidung:** zählen und sagen.
+- **7:** laufende Zahl im Tresor statt einer Kette. Die Kette (`w-audit-chain`) sähe auch Änderungen in der Mitte, braucht aber bei jeder Zeile einen Schlüssel, und das Log wird auch bei gesperrtem Tresor geschrieben. Sie bleibt zurückgestellt.
+- **5:** Eine gemerkte Sitzung, deren Datei sich nicht lesen lässt, nennt das Fenster beim Start mit Zahl und Pfad. Läuft sie noch, beginnt ihr Pane isoliert (das galt schon, SO-1).
+- **3, 4:** Das Verzeichnis der Siegel wird im Zug des Schreibens gelesen. Das Register ersetzt Siegel erst für Stufen (Schritt 5); für Sets und Sperrlisten bleibt die Grenze von 300 bis Schritt 6 und 9. Sie schwieg nur dort, wo ein Siegel auf das Öffnen des Tresors gewartet hatte; jetzt sagt die Seite "KI", dass kein Platz ist.
+- **Offen:** Der Widerspruch in der SPEC, ob Zeitleiste und Sitzungsindex in SQLite liegen (Tabelle am Anfang) oder in Dateien (so gebaut), wartet auf die Antwort des Eigentümers.
 
 ## Register der Einschränkungen, Schritt 5: die Stufen allein aus dem Register (26. Dezember 2026)
 

@@ -709,6 +709,7 @@ pub fn ai_state(
         bars: access.gate.bar_lists(),
         local_hook: access.gate.local_hook_mode(),
         seals_left: access.gate.seals_left(),
+        seals_full: access.gate.seals_full(),
     }
 }
 
