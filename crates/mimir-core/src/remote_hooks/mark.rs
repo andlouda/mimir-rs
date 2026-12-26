@@ -193,6 +193,7 @@ mod tests {
     };
     use super::*;
     use crate::claude_hooks::shell_word;
+    use mimir_proto::RecordLevel;
     use serde_json::json;
 
     /// The script of every form of an entry found in the history of
