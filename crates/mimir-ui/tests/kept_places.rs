@@ -1241,12 +1241,15 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // per user of 23 December 2026, and one with the lock of a run
     // (finding S1). Two came with the sets of approvals: the sets, and which
     // are on in a pane. One came with finding R6 of the seventh review: the
-    // note of an end that was missed. One came with finding R3: which
+    // note of an end that was missed, since 26 December 2026 the marks of
+    // the runs in its place. One came with finding R3: which
     // entries the user wrote or confirmed without a vault. One came with
     // finding C6 of the review of it: the marker of what was taken over
     // once. Two came with the user's own bar lists of the checking hook: the
     // lists, and that the hook of this machine goes by one.
     assert_eq!(PlaceKind::ALL.len(), 48);
+    let marks = place(PlaceKind::RunMarks, "/s/mimir-rs/runs");
+    assert!(marks.holds(Path::new("/s/mimir-rs/runs/ab.json")));
     let mode = place(PlaceKind::LocalHookMode, "/d/mimir-rs/local_hook_mode");
     assert!(mode.holds(Path::new("/d/mimir-rs/local_hook_mode/ab.json")));
     let bars = place(PlaceKind::BarLists, "/d/mimir-rs/bar_set");

@@ -352,8 +352,8 @@ pub enum PlaceKind {
     RightsTakenOver,
     /// What the user took away from AI access and what is not carried out
     /// yet, one entry each.
-    /// The note that the last run did not come to its end in time.
-    EndMissed,
+    /// The marks of the runs whose end was not clean yet, one file each.
+    RunMarks,
     /// The level of the record of the agents for this machine, as one
     /// entry.
     RecordLevel,
@@ -436,7 +436,7 @@ impl PlaceKind {
         PlaceKind::AwaitsConfirmation,
         PlaceKind::KnownEntries,
         PlaceKind::RightsTakenOver,
-        PlaceKind::EndMissed,
+        PlaceKind::RunMarks,
         PlaceKind::RecordLevel,
         PlaceKind::HookLog,
         PlaceKind::LoginLog,
@@ -463,7 +463,6 @@ impl PlaceKind {
             | PlaceKind::ClaudeSettings
             | PlaceKind::Device
             | PlaceKind::RunLock
-            | PlaceKind::EndMissed
             | PlaceKind::RightsTakenOver
             | PlaceKind::LastWays
             | PlaceKind::VaultMarker
@@ -491,6 +490,7 @@ impl PlaceKind {
             | PlaceKind::LocalHookMode
             | PlaceKind::AwaitsConfirmation
             | PlaceKind::KnownEntries
+            | PlaceKind::RunMarks
             | PlaceKind::RecordLevel
             | PlaceKind::HookLog
             | PlaceKind::LoginLog
@@ -595,7 +595,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::AwaitsConfirmation => "settings.place_awaits_confirmation",
         PlaceKind::KnownEntries => "settings.place_known_entries",
         PlaceKind::RightsTakenOver => "settings.place_rights_taken_over",
-        PlaceKind::EndMissed => "settings.place_end_missed",
+        PlaceKind::RunMarks => "settings.place_run_marks",
         PlaceKind::RecordLevel => "settings.place_record_level",
         PlaceKind::HookLog => "settings.place_hook_log",
         PlaceKind::LoginLog => "settings.place_login_log",
