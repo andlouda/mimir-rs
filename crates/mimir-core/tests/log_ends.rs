@@ -83,6 +83,9 @@ fn an_end_that_left_with_the_oldest_file_is_not_missing_and_a_log_taken_away_is(
     assert!(missing(vault.as_ref(), &[("hooks", &log)], None).is_empty());
 
     keep(vault.as_ref(), &[("hooks", &log)], None);
+    // Every file is there, and older entries with them: only the end is not.
+    cut(&current(place.path()), 1);
+    assert_eq!(missing(vault.as_ref(), &[("hooks", &log)], None), [LOG_CUT]);
     for name in ["audit.log", "audit.1.log", "audit.2.log"] {
         std::fs::remove_file(place.path().join("hooks").join(name)).unwrap();
     }
