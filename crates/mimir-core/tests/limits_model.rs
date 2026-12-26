@@ -71,8 +71,7 @@ impl Dice {
 
     fn give(&mut self, world: &[Shown]) -> Give {
         let shown = world[self.below(world.len())].clone();
-        match self.below(6) {
-            5 => Give::Began(shown.place),
+        match self.below(5) {
             4 => Give::Lifted(shown.place),
             0 => Give::Level(shown.place, self.level()),
             1 => Give::SetOn(shown, self.set()),
@@ -320,17 +319,7 @@ fn a_give_changes_only_what_it_names() {
                     }
                 }
             }
-            // Without a loss nothing; after one it frees at most a session of
-            // which nothing is kept.
-            Give::Began(place) => {
-                let of = world.iter().zip(&mut expected.sessions).zip(&now.sessions);
-                for ((shown, at), is) in of {
-                    let free = (Level::Run, shown.by_profile.clone());
-                    if rebuilt && shown.place == *place && *is == free {
-                        *at = free;
-                    }
-                }
-            }
+            Give::Began(_) => unreachable!("no word of the user's: it has its own test"),
             Give::HookOnlyBar(list) => expected.hook = Hook::OnlyBar(list.clone()),
             Give::Unbar { list, rules } => {
                 let at = LISTS.iter().position(|known| known == list).unwrap();
@@ -342,6 +331,34 @@ fn a_give_changes_only_what_it_names() {
         assert_eq!(given, Ok(()));
         assert_eq!(now, expected, "round {round}: {give:?}");
     }
+}
+
+/// Fails if the word changes anything without a loss, another session, or one
+/// of which anything is kept.
+#[test]
+fn a_session_mimir_began_is_free_only_after_a_loss_and_where_nothing_is_kept() {
+    let mut freed = 0;
+    for round in 1..=ROUNDS {
+        let mut dice = Dice(round);
+        let world = world(&mut dice);
+        let mut limits = lived(&mut dice, &world);
+        let rebuilt = level(Some(&limits), &[], &stranger()) == Level::Read;
+        let before = in_force(Some(&limits), &[], &world);
+        let place = world[dice.below(world.len())].place.clone();
+        assert_eq!(limits.give(&Give::Began(place.clone())), Ok(()));
+        let now = in_force(Some(&limits), &[], &world);
+        assert_eq!((&now.hook, &now.bars), (&before.hook, &before.bars));
+        for ((shown, was), is) in world.iter().zip(&before.sessions).zip(&now.sessions) {
+            if was == is {
+                continue;
+            }
+            assert!(rebuilt && shown.place == place, "round {round}");
+            assert_eq!((was.0, was.1.len()), (Level::Read, 0), "round {round}");
+            assert_eq!(*is, (Level::Run, shown.by_profile.clone()));
+            freed += 1;
+        }
+    }
+    assert!(freed > 0, "no session was ever freed");
 }
 
 #[test]
