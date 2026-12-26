@@ -785,7 +785,9 @@ pub(crate) mod told_by_claude {
 mod tests {
     use std::collections::HashMap;
 
-    use super::told_by_claude::{apply, apply_remote, audit_word_of, HookEvent, HookEventName};
+    use super::told_by_claude::{
+        apply, apply_from, apply_remote, audit_word_of, HookEvent, HookEventName,
+    };
     use super::*;
     use crate::lineage::MAX_ANCESTRY;
 
@@ -1204,15 +1206,28 @@ mod tests {
             session_id: Some("11111111-2222-4333-8444-555555555555".to_owned()),
             ..event(name)
         };
-        let kept = after(&[
-            event(E::SessionStart),
-            tool(E::PreToolUse, "Task", "t9"),
-            other(E::UserPromptSubmit),
-        ])
-        .unwrap();
+        // Told by the same process: the agent itself, after `/clear` or
+        // `/resume`. (Until 25 December 2026 any other session replaced the
+        // one kept, also that of a program the agent had started; finding A2,
+        // `docs/BLOCKED.md`, "Schreiber w-agent-state".)
+        let told_by = |last_sender: Option<u32>| {
+            let begun = [event(E::SessionStart), tool(E::PreToolUse, "Task", "t9")];
+            let kept = begun.iter().fold(None, |kept, event| {
+                apply_from(kept, event, 1000, None, Some(20))
+            });
+            let last = other(E::UserPromptSubmit);
+            apply_from(kept, &last, 1001, None, last_sender).unwrap()
+        };
+        let kept = told_by(Some(20));
         assert_eq!(kept.session_id, "11111111-2222-4333-8444-555555555555");
         assert_eq!(kept.state, Some(AgentState::Working));
         assert!(kept.open_tasks.is_empty());
+        // By another one, or by nobody known: a program of its own.
+        for of_another in [Some(40), None] {
+            let kept = told_by(of_another);
+            assert_eq!(kept.session_id, SESSION, "{of_another:?}");
+            assert_eq!(kept.open_tasks, ["t9"], "{of_another:?}");
+        }
         // The end of another session leaves the pane's as it is.
         let kept = after(&[event(E::UserPromptSubmit), other(E::SessionEnd)]).unwrap();
         assert_eq!(kept.state, Some(AgentState::Working));
@@ -1321,13 +1336,15 @@ mod tests {
         ended.push(tool(E::PostToolUse, "Agent", "a1"));
         ended.push(tool(E::PostToolUseFailure, "Task", "a3"));
         assert_eq!(told(&ended).1, 1);
-        // A new session forgets the count.
-        let mut other = calls.to_vec();
-        other.push(HookEvent {
+        // A new session of the same process forgets the count.
+        let other = HookEvent {
             session_id: Some("11111111-2222-4333-8444-555555555555".to_owned()),
             ..event(E::UserPromptSubmit)
+        };
+        let kept = calls.iter().chain([&other]).fold(None, |kept, event| {
+            apply_from(kept, event, 1000, None, Some(20))
         });
-        assert_eq!(told(&other).1, 0);
+        assert_eq!(kept.unwrap().subagent_count(), 0);
     }
 
     #[test]

@@ -181,7 +181,13 @@ pub(super) async fn read(
 ) -> Result<Option<(Vec<u8>, bool)>, HostError> {
     // A lock nobody can take any more keeps nothing; the file is read
     // whole then.
-    let before = ends.lock().ok().and_then(|mut ends| ends.take(pane, file));
+    let before = ends
+        .lock()
+        .ok()
+        .and_then(|mut ends| ends.take(pane, file))
+        // Too short to be found again: asking for the growth first would only
+        // be one reading more.
+        .filter(|kept| kept.bytes.len() >= OVERLAP_BYTES);
     let mut read = None;
     if let Some(before) = before {
         if let Some(want) = wanted(before.listed, listed, whole) {

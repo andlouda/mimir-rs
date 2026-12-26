@@ -179,7 +179,7 @@ async fn a_join_that_added_less_than_the_file_grew_by_is_read_whole() {
     // A long result whose end is the same both times it is written.
     // (Lines unlike one another, so that the place is found exactly
     // once in what is read: the later one.)
-    let same_end = lines(900_000, 900_080);
+    let same_end = lines(900_000, 900_400);
     assert!(same_end.len() >= 2 * OVERLAP_BYTES);
     let mut first = lines(0, 100);
     first.extend(&same_end);

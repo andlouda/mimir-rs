@@ -1837,7 +1837,12 @@ mod tests {
             }],
         }];
         let found = round(hosts, Duration::from_secs(60)).await;
-        assert_eq!(found[0].remembered.as_ref(), Some(&kept));
+        // One more round has found the file as it is.
+        let again = Remembered {
+            quiet: kept.quiet + 1,
+            ..kept
+        };
+        assert_eq!(found[0].remembered.as_ref(), Some(&again));
         assert_eq!(host.asked_for.lock().unwrap().len(), 2);
     }
 
