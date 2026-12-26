@@ -935,7 +935,14 @@ impl HooksPage {
     /// its program is the one that was installed, or one nobody can
     /// compare.
     pub fn checks_here(&self, which: Which) -> bool {
-        self.checking_on(which) && self.program_checks().is_on()
+        self.checking_on(which) && self.program_checks().is_on() && !self.switched_off()
+    }
+
+    /// Whether a settings file of this machine switches every hook off. In
+    /// whichever of the files it stands: which of two files counts for
+    /// Claude Code is not held against each other here.
+    pub fn switched_off(&self) -> bool {
+        self.files.iter().any(|file| file.loaded.switched_off())
     }
 
     /// Sets Mimir's checking hook and its rules for permissions up in a
@@ -1581,8 +1588,25 @@ impl HooksPage {
                 .mt(m(PAD))
                 .debug_selector(move || format!("hooks-{tag}-summary")),
         );
+        let off = on > 0 && self.switched_off();
+        if off {
+            stops.push(
+                blocks,
+                false,
+                marked(FAILED_MARK, t!("hooks.switched_off_here").into_owned())
+                    .max_w(m(PROSE_WIDTH))
+                    .text_color(rgb(TEXT))
+                    .debug_selector(move || format!("hooks-{tag}-switched-off")),
+            );
+        }
         for (event, is_on) in &status {
-            let (mark, word, colour) = if *is_on {
+            let (mark, word, colour) = if *is_on && off {
+                (
+                    FAILED_MARK,
+                    t!("hooks.three_switched_off").into_owned(),
+                    TEXT_MUTED,
+                )
+            } else if *is_on {
                 (ON_MARK, t!("hooks.on").into_owned(), TEXT)
             } else {
                 (MISSING_MARK, t!("hooks.missing").into_owned(), TEXT_MUTED)
@@ -1652,6 +1676,9 @@ impl HooksPage {
         let checking = self.checking_on(which);
         // An entry whose program is not Mimir's any more checks nothing.
         let (mark, state) = match (checking, self.program_checks()) {
+            (true, _) if self.switched_off() => {
+                (FAILED_MARK, t!("hooks.switched_off_here").into_owned())
+            }
             (false, _) => (MISSING_MARK, t!("hooks.checking_off").into_owned()),
             (true, Checks::Compared) => (ON_MARK, t!("hooks.checking_on").into_owned()),
             (true, Checks::NotCompared) => {

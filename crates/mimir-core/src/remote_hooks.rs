@@ -170,6 +170,48 @@ pub struct HookSender {
     pub path: String,
 }
 
+/// The program a command of Mimir's starts, read back from what stands
+/// behind the script of its shell. Only by the name the probe of a host
+/// looks for: another program there reports, checks and records nothing,
+/// however whole the rest of the command is (finding M4 of the review of 26
+/// December 2026).
+pub(super) fn program_in(run: &str) -> Option<HookSender> {
+    let (path, _) = run.split_once(' ')?;
+    let kind = match path.rsplit('/').next()? {
+        "perl" => HookSenderKind::Perl,
+        "python3" => HookSenderKind::Python3,
+        _ => return None,
+    };
+    plain_program_path(path).then(|| HookSender {
+        kind,
+        path: path.to_owned(),
+    })
+}
+
+/// The commands of the handlers in the groups of an event with this
+/// matcher that run as Mimir writes them: with nothing beside the command
+/// but a timeout that leaves it time.
+fn commands_of<'a>(
+    hooks: &'a Value,
+    event: &str,
+    notice: Option<&'a str>,
+) -> impl Iterator<Item = &'a str> {
+    hooks
+        .get(event)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(move |group| has_matcher(group, notice))
+        .filter_map(|group| group.get("hooks").and_then(Value::as_array))
+        .flatten()
+        .filter(|handler| {
+            handler.get("type").and_then(Value::as_str) == Some("command")
+                && claude_hooks::is_plain_checking_handler(handler)
+                && claude_hooks::gives_time(handler, RECOMMENDED_TIMEOUT)
+        })
+        .filter_map(|handler| handler.get("command").and_then(Value::as_str))
+}
+
 /// What the probe of a host printed (`perl <path>` or `python3 <path>`, one
 /// line), if it names a sender by an absolute path of plain characters.
 /// Anything else from a host is no sender.
@@ -656,34 +698,47 @@ pub fn is_mimirs_record(handler: &Value) -> bool {
 /// its commands name, if every event of that level has one in a group for
 /// everything; `None` if there is none or it is not whole.
 pub fn recorded_level(hooks: &Value) -> Option<RecordLevel> {
+    recorded_by(hooks).map(|(level, _)| level)
+}
+
+/// [`recorded_level`] with the readers that record at that level: each
+/// stands in a whole command of today at every event of it.
+pub(super) fn recorded_by(hooks: &Value) -> Option<(RecordLevel, Vec<HookSender>)> {
     [RecordLevel::Prompts, RecordLevel::Actions]
         .into_iter()
-        .find(|level| {
-            let ending = format!(" {}", level.word());
-            crate::record::events_for(*level).into_iter().all(|event| {
-                hooks
-                    .get(event)
-                    .and_then(Value::as_array)
-                    .is_some_and(|groups| {
-                        groups.iter().any(|group| {
-                            has_matcher(group, None)
-                                && group.get("hooks").and_then(Value::as_array).is_some_and(
-                                    |handlers| {
-                                        handlers.iter().any(|handler| {
-                                            begins_with(handler, &record_prefix())
-                                                && handler
-                                                    .get("command")
-                                                    .and_then(Value::as_str)
-                                                    .is_some_and(|command| {
-                                                        command.ends_with(&ending)
-                                                    })
-                                        })
-                                    },
-                                )
-                        })
-                    })
-            })
+        .find_map(|level| {
+            let mut everywhere: Option<Vec<HookSender>> = None;
+            for event in crate::record::events_for(level) {
+                let here: Vec<HookSender> = commands_of(hooks, event, None)
+                    .filter_map(|command| reader_in(command, level))
+                    .collect();
+                everywhere = Some(match everywhere {
+                    None => here,
+                    Some(mut all) => {
+                        all.retain(|reader| here.contains(reader));
+                        all
+                    }
+                });
+            }
+            everywhere
+                .filter(|readers| !readers.is_empty())
+                .map(|readers| (level, readers))
         })
+}
+
+/// The reader of a command that is word for word what [`record_command`]
+/// writes for it at this level.
+fn reader_in(command: &str, level: RecordLevel) -> Option<HookSender> {
+    let reader = program_in(command.strip_prefix(&record_prefix())?)?;
+    (record_command(&reader, level).as_deref() == Some(command)).then_some(reader)
+}
+
+/// Whether a command is a recording hook of today, whatever its reader and
+/// its level.
+fn is_whole_record(command: &str) -> bool {
+    [RecordLevel::Prompts, RecordLevel::Actions]
+        .into_iter()
+        .any(|level| reader_in(command, level).is_some())
 }
 
 /// The hooks with Mimir's recording hook for this reader at this level:
@@ -816,39 +871,41 @@ fn has_matcher(group: &Value, notice: Option<&str>) -> bool {
 }
 
 /// Whether Mimir's hook for this event (and kind of notice) is in the
-/// hooks: with this sender exactly, or without a sender whichever.
+/// hooks: with this sender exactly, or without a sender with any of those
+/// Mimir starts.
 pub fn is_on(
     hooks: &Value,
     sender: Option<&HookSender>,
     event: &str,
     notice: Option<&str>,
 ) -> bool {
-    let expected = sender.and_then(|sender| hook_command(sender, event, notice));
-    let start = event_prefix(event, notice);
-    let fits = |command: &str| match &expected {
-        Some(expected) => command == expected,
-        None => command.starts_with(&start),
-    };
-    hooks
-        .get(event)
-        .and_then(Value::as_array)
-        .is_some_and(|groups| {
-            groups.iter().any(|group| {
-                has_matcher(group, notice)
-                    && group
-                        .get("hooks")
-                        .and_then(Value::as_array)
-                        .is_some_and(|handlers| {
-                            handlers.iter().any(|handler| {
-                                handler.get("type").and_then(Value::as_str) == Some("command")
-                                    && handler
-                                        .get("command")
-                                        .and_then(Value::as_str)
-                                        .is_some_and(fits)
-                            })
-                        })
-            })
-        })
+    let there = senders_of(hooks, event, notice);
+    match sender {
+        Some(sender) => there.contains(sender),
+        None => !there.is_empty(),
+    }
+}
+
+/// The senders of Mimir's hooks for this event (and kind of notice): each
+/// read back from a command that is word for word what [`hook_command`]
+/// writes for it.
+pub(super) fn senders_of(hooks: &Value, event: &str, notice: Option<&str>) -> Vec<HookSender> {
+    commands_of(hooks, event, notice)
+        .filter_map(|command| sender_in(command, event, notice))
+        .collect()
+}
+
+fn sender_in(command: &str, event: &str, notice: Option<&str>) -> Option<HookSender> {
+    let sender = program_in(command.strip_prefix(&event_prefix(event, notice))?)?;
+    (hook_command(&sender, event, notice).as_deref() == Some(command)).then_some(sender)
+}
+
+/// Whether a command is a reporting hook of today, whatever its sender and
+/// its event.
+fn is_whole_report(command: &str) -> bool {
+    recommended_entries()
+        .into_iter()
+        .any(|(event, notice)| sender_in(command, event, notice).is_some())
 }
 
 /// Each of Mimir's entries for a host and whether it is in the hooks.
@@ -1043,6 +1100,26 @@ struct Judged {
     read_only: Option<HostFileReadOnly>,
     problem: Option<HostFileProblem>,
     object: Option<Map<String, Value>>,
+}
+
+impl HostFile {
+    /// What was read of it, whoever may write it.
+    fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Regular(bytes)
+            | Self::Foreign(bytes)
+            | Self::Open(bytes, _)
+            | Self::Link(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    /// Whether the file says that no hook of it runs
+    /// ([`mimir_agents::Adapter::hooks_switched_off`]).
+    fn switches_hooks_off(&self) -> bool {
+        self.bytes()
+            .is_some_and(|bytes| mimir_agents::adapter(AGENT).hooks_switched_off(bytes))
+    }
 }
 
 fn judge(file: &HostFile) -> Judged {

@@ -402,3 +402,28 @@ fn the_help_of_the_switch_says_that_a_setup_stays_until_it_is_removed() {
     assert!(!german.contains("frei von Mimir"), "{german}");
     assert!(german.contains("bleibt, bis du"), "{german}");
 }
+
+/// Finding M3 of the review of 26 December 2026. Fails if a part whose
+/// hooks the file switches off has a tick, or the words of one that runs.
+#[test]
+fn a_part_the_file_switches_off_is_on_nowhere() {
+    let mut off = as_wanted();
+    off.switched_off = true;
+    off.reporting = PartStanding::SwitchedOff;
+    off.checking = PartStanding::SwitchedOff;
+    off.recording = PartStanding::SwitchedOff;
+    for part in [Part::Reporting, Part::Checking, Part::Recording] {
+        let (mark, said) = part_text(part, &off);
+        assert_ne!(mark, ON_MARK);
+        assert_ne!(said, part_text(part, &as_wanted()).1);
+        assert!(said.contains("disableAllHooks"), "{said}");
+    }
+    assert!(short_word(PartStanding::SwitchedOff).is_some());
+    assert!(reporting_override(&off, true).is_some());
+    let (mark, _) = hooks_page::host_checking_text(&checking(CheckState::On, off.clone()));
+    assert_ne!(mark, ON_MARK);
+    assert_ne!(
+        HooksTag::of_standing(&view("vm", None).hooks, &off),
+        HooksTag::On
+    );
+}

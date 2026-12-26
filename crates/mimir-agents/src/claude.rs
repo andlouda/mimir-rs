@@ -211,6 +211,21 @@ impl Adapter for ClaudeCode {
         event_from(fields).map(HookEvent::neutral)
     }
 
+    /// The member `disableAllHooks` of a settings file
+    /// (`docs/PROBE-RESULTS.md`, "Hooks prüfen"). Only `false` and none at
+    /// all leave the hooks on: what Claude Code makes of any other value
+    /// than `true` was not tried, and a page must not claim that they run.
+    /// The settings of a project and the words Claude Code is started with
+    /// can switch them off as well; those are not in this file.
+    fn hooks_switched_off(&self, hook_file: &[u8]) -> bool {
+        match serde_json::from_slice::<Value>(hook_file) {
+            Ok(Value::Object(members)) => members
+                .get("disableAllHooks")
+                .is_some_and(|value| *value != Value::Bool(false)),
+            _ => false,
+        }
+    }
+
     /// Narrow on purpose (review finding AS-5): a key counts only if it
     /// ends the dialog whatever the dialog shows. A dialog that asks for a
     /// permission is ended by Enter (the choice that is marked) and by

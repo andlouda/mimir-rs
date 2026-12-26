@@ -111,9 +111,9 @@ pub fn is_of(handler: &Value, kind: Kind) -> bool {
 /// that is Mimir's by its mark and is not this is "of another version".
 pub fn is_of_today(command: &str) -> bool {
     match kind_of(command) {
-        Some(Kind::Report) => command.starts_with(&super::command_prefix()),
+        Some(Kind::Report) => super::is_whole_report(command),
         Some(Kind::Check) => super::is_whole_check(command),
-        Some(Kind::Record) => command.starts_with(&super::record_prefix()),
+        Some(Kind::Record) => super::is_whole_record(command),
         None => false,
     }
 }

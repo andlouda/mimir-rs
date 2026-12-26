@@ -2054,3 +2054,33 @@ fn a_checking_hook_whose_program_was_replaced_counts_as_off(cx: &mut TestAppCont
         );
     }
 }
+
+/// Finding M3 of the review of 26 December 2026, for this machine: a
+/// settings file that switches every hook off was shown as checking.
+///
+/// Fails if `checks_here` or the rows go by the entries alone.
+#[gpui::test]
+fn a_file_that_switches_its_hooks_off_checks_nothing(cx: &mut TestAppContext) {
+    use mimir_core::hook_program::HookProgram;
+
+    for (off, checks) in [(json!(true), false), (json!(false), true)] {
+        let home = Home::new();
+        let command = claude_hooks::check_command(&home.program());
+        let hooks = claude_hooks::add_checking(&Value::Null, &command).unwrap();
+        let reporting = claude_hooks::hook_command(&home.program());
+        let hooks = claude_hooks::add_recommended(&hooks, &reporting).unwrap();
+        let file = json!({ "hooks": hooks, "disableAllHooks": off });
+        put(&home.user_file(), &file.to_string());
+        let (page, cx, _events) = open(cx, home.setup());
+        page.update(cx, |page, cx| {
+            page.set_compared(HookProgram::AsInstalled, false, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            page.read_with(cx, |page, _| page.checks_here(Which::User)),
+            checks,
+            "{off}"
+        );
+        assert_eq!(shown(cx, "hooks-user-switched-off"), !checks, "{off}");
+    }
+}

@@ -208,6 +208,9 @@ pub fn part_text(part: Part, standing: &HostStanding) -> (&'static str, String) 
     let none = || (MISSING_MARK, t!("hooks.stands_none_wanted").into_owned());
     match (part, part.of(standing)) {
         (_, PartStanding::Unknown) => (KEPT_MARK, t!("hooks.stands_unknown").into_owned()),
+        (_, PartStanding::SwitchedOff) => {
+            (FAILED_MARK, t!("hooks.stands_switched_off").into_owned())
+        }
 
         (Part::Reporting, PartStanding::AsWanted) if on == 0 => none(),
         (Part::Reporting, PartStanding::AsWanted) => (
@@ -303,6 +306,7 @@ pub fn short_word(part: PartStanding) -> Option<String> {
         PartStanding::WantedNotOnHost => t!("hooks.three_wanted_missing").into_owned(),
         PartStanding::OnHostNotWanted => t!("hooks.three_unwanted").into_owned(),
         PartStanding::Other => t!("hooks.three_other").into_owned(),
+        PartStanding::SwitchedOff => t!("hooks.three_switched_off").into_owned(),
         PartStanding::Unknown | PartStanding::AsWanted => return None,
     })
 }

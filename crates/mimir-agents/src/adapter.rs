@@ -68,6 +68,10 @@ pub trait Adapter: Sync {
     /// another form, an event Mimir does not know.
     fn event(&self, fields: Map<String, Value>) -> Option<AgentEvent>;
 
+    /// Whether the file its hooks are set up in says itself that none of
+    /// them runs. An entry that stands in such a file does nothing.
+    fn hooks_switched_off(&self, hook_file: &[u8]) -> bool;
+
     /// What these bytes, typed into its pane at once, answer.
     fn answer_keys(&self, bytes: &[u8]) -> AnswerKeys;
 }

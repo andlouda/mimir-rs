@@ -29,6 +29,11 @@ impl Adapter for OpenCode {
         None
     }
 
+    fn hooks_switched_off(&self, _: &[u8]) -> bool {
+        // It has no hooks as far as Mimir knows: nothing of it runs.
+        true
+    }
+
     fn answer_keys(&self, _: &[u8]) -> AnswerKeys {
         AnswerKeys::default()
     }
