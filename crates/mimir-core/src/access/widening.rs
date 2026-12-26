@@ -281,7 +281,11 @@ impl Gate {
                     highest: *highest,
                 })
             }
-            UserChange::PaneSet { pane, set, on: true } => Some(Widening::PaneSetOn {
+            UserChange::PaneSet {
+                pane,
+                set,
+                on: true,
+            } => Some(Widening::PaneSetOn {
                 pane: *pane,
                 set: set.clone(),
             }),

@@ -18,6 +18,9 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditLog, AuditSink};
 use mimir_proto::control::{Level, Levels, PaneInfo, Tool};
 
+/// The word of an entry, its pane, its level and what let it through.
+type Logged = (&'static str, Option<u64>, Option<u8>, Option<String>);
+
 /// Keeps every entry, or takes none while a test says so.
 struct Log {
     entries: Mutex<Vec<AuditEntry>>,
@@ -63,13 +66,20 @@ impl Setup {
 
     /// The words of the entries, each with its pane, its level and what
     /// let it through.
-    fn logged(&self) -> Vec<(&'static str, Option<u64>, Option<u8>, Option<String>)> {
+    fn logged(&self) -> Vec<Logged> {
         self.log
             .entries
             .lock()
             .unwrap()
             .iter()
-            .map(|entry| (entry.tool, entry.pane, entry.level, entry.allowed_by.clone()))
+            .map(|entry| {
+                (
+                    entry.tool,
+                    entry.pane,
+                    entry.level,
+                    entry.allowed_by.clone(),
+                )
+            })
             .collect()
     }
 
@@ -128,12 +138,18 @@ fn an_isolation_is_lifted_only_with_a_confirmed_ticket_and_only_once() {
     );
 
     // Nobody asked: refused, and the pane stays isolated.
-    assert!(setup.gate.begin_ticketed(lifted(3), setup.gate.clicked()).is_none());
+    assert!(setup
+        .gate
+        .begin_ticketed(lifted(3), setup.gate.clicked())
+        .is_none());
     assert!(setup.gate.is_isolated(3));
 
     // Asked and confirmed: let go, and the log said so first, with the way.
     setup.confirmed(1, Widening::IsolationLifted { pane: 3 });
-    let begun = setup.gate.begin_ticketed(lifted(3), setup.gate.clicked()).expect("confirmed");
+    let begun = setup
+        .gate
+        .begin_ticketed(lifted(3), setup.gate.clicked())
+        .expect("confirmed");
     let _ = setup.gate.finish(begun);
     assert!(!setup.gate.is_isolated(3));
     assert!(setup.logged().contains(&(
@@ -145,7 +161,10 @@ fn an_isolation_is_lifted_only_with_a_confirmed_ticket_and_only_once() {
 
     // The grant is used up: isolated again, it is not let go once more.
     setup.gate.set_isolated(3, true);
-    assert!(setup.gate.begin_ticketed(lifted(3), setup.gate.clicked()).is_none());
+    assert!(setup
+        .gate
+        .begin_ticketed(lifted(3), setup.gate.clicked())
+        .is_none());
     assert!(setup.gate.is_isolated(3));
 }
 
@@ -158,16 +177,25 @@ fn a_ticket_covers_what_it_was_asked_for_and_nothing_else() {
     setup.gate.set_isolated(4, true);
     setup.confirmed(1, Widening::IsolationLifted { pane: 3 });
 
-    assert!(setup.gate.begin_ticketed(lifted(4), setup.gate.clicked()).is_none());
+    assert!(setup
+        .gate
+        .begin_ticketed(lifted(4), setup.gate.clicked())
+        .is_none());
     let simple = UserChange::SimpleCommands {
         pane: 3,
         site: PaneSite::Local,
         on: true,
     };
-    assert!(setup.gate.begin_ticketed(simple, setup.gate.clicked()).is_none());
+    assert!(setup
+        .gate
+        .begin_ticketed(simple, setup.gate.clicked())
+        .is_none());
     assert!(setup.gate.is_isolated(4));
     // What it was asked for is still there.
-    assert!(setup.gate.begin_ticketed(lifted(3), setup.gate.clicked()).is_some());
+    assert!(setup
+        .gate
+        .begin_ticketed(lifted(3), setup.gate.clicked())
+        .is_some());
 }
 
 /// The gate keeps the rest and the end of a ticket itself. Fails if
@@ -215,7 +243,9 @@ fn a_ticket_takes_no_yes_before_its_rest_and_none_after_its_time() {
     setup.later(WIDENING_REST_MS);
     for ticket in [3, 99] {
         assert_eq!(
-            setup.gate.confirm_widening(Ticket(ticket), AnswerWay::Click),
+            setup
+                .gate
+                .confirm_widening(Ticket(ticket), AnswerWay::Click),
             Err(WideningRefused::NoSuchTicket)
         );
     }
@@ -240,7 +270,10 @@ fn a_confirmation_the_log_does_not_take_grants_nothing() {
     );
 
     setup.log.fails.store(false, Ordering::SeqCst);
-    assert!(setup.gate.begin_ticketed(lifted(3), setup.gate.clicked()).is_none());
+    assert!(setup
+        .gate
+        .begin_ticketed(lifted(3), setup.gate.clicked())
+        .is_none());
     assert!(setup.gate.is_isolated(3));
     // And the ticket is gone: a second try does not pass on the same yes.
     assert_eq!(
@@ -258,7 +291,10 @@ fn only_the_users_isolation_needs_a_ticket_and_isolating_needs_none() {
     setup.gate.isolation_is_the_windows_own(5, true);
     setup.gate.set_isolated(5, true);
     assert_eq!(setup.gate.widening_of(&lifted(5)), None);
-    let begun = setup.gate.begin_ticketed(lifted(5), setup.gate.clicked()).expect("no ticket needed");
+    let begun = setup
+        .gate
+        .begin_ticketed(lifted(5), setup.gate.clicked())
+        .expect("no ticket needed");
     let _ = setup.gate.finish(begun);
     assert!(!setup.gate.is_isolated(5));
 
@@ -268,12 +304,18 @@ fn only_the_users_isolation_needs_a_ticket_and_isolating_needs_none() {
         isolated: true,
     };
     assert_eq!(setup.gate.widening_of(&isolate), None);
-    let begun = setup.gate.begin_ticketed(isolate, setup.gate.clicked()).expect("no ticket needed");
+    let begun = setup
+        .gate
+        .begin_ticketed(isolate, setup.gate.clicked())
+        .expect("no ticket needed");
     let _ = setup.gate.finish(begun);
     assert!(setup.gate.is_isolated(5));
     // The user isolated it: now it is theirs.
     setup.gate.isolation_is_the_windows_own(5, false);
-    assert!(setup.gate.begin_ticketed(lifted(5), setup.gate.clicked()).is_none());
+    assert!(setup
+        .gate
+        .begin_ticketed(lifted(5), setup.gate.clicked())
+        .is_none());
     assert!(setup.gate.is_isolated(5));
 }
 
@@ -292,18 +334,27 @@ fn access_and_a_level_are_switched_on_only_with_their_tickets() {
         ..now
     };
 
-    assert!(!setup.gate.set_settings_ticketed(with_run, setup.gate.clicked()));
+    assert!(!setup
+        .gate
+        .set_settings_ticketed(with_run, setup.gate.clicked()));
     assert!(!setup.gate.settings().levels.run);
 
     // The ticket for another level does not do.
     setup.confirmed(1, Widening::LevelOn(Level::Write));
-    assert!(!setup.gate.set_settings_ticketed(with_run, setup.gate.clicked()));
+    assert!(!setup
+        .gate
+        .set_settings_ticketed(with_run, setup.gate.clicked()));
     setup.confirmed(2, Widening::LevelOn(Level::Run));
-    assert!(setup.gate.set_settings_ticketed(with_run, setup.gate.clicked()));
-    assert!(setup.gate.settings().levels.run);
     assert!(setup
-        .logged()
-        .contains(&("level_confirmed", None, Some(4), Some("yes_click".to_owned()))));
+        .gate
+        .set_settings_ticketed(with_run, setup.gate.clicked()));
+    assert!(setup.gate.settings().levels.run);
+    assert!(setup.logged().contains(&(
+        "level_confirmed",
+        None,
+        Some(4),
+        Some("yes_click".to_owned())
+    )));
 
     // Off: at once. On again: a new ticket.
     let off = AccessSettings {
@@ -312,9 +363,13 @@ fn access_and_a_level_are_switched_on_only_with_their_tickets() {
     };
     assert!(setup.gate.set_settings_ticketed(off, setup.gate.clicked()));
     assert!(!setup.gate.settings().enabled);
-    assert!(!setup.gate.set_settings_ticketed(with_run, setup.gate.clicked()));
+    assert!(!setup
+        .gate
+        .set_settings_ticketed(with_run, setup.gate.clicked()));
     setup.confirmed(3, Widening::AccessOn);
-    assert!(setup.gate.set_settings_ticketed(with_run, setup.gate.clicked()));
+    assert!(setup
+        .gate
+        .set_settings_ticketed(with_run, setup.gate.clicked()));
     assert!(setup.gate.settings().enabled);
 }
 
@@ -351,11 +406,15 @@ fn the_gate_says_which_changes_give_an_ai_more() {
     assert_eq!(setup.gate.widening_of(&set(false)), None);
     let developer = |switch, on| UserChange::DeveloperSwitch(switch, on);
     assert_eq!(
-        setup.gate.widening_of(&developer(DeveloperSwitch::Mode, true)),
+        setup
+            .gate
+            .widening_of(&developer(DeveloperSwitch::Mode, true)),
         Some(Widening::DeveloperOn)
     );
     assert_eq!(
-        setup.gate.widening_of(&developer(DeveloperSwitch::Mode, false)),
+        setup
+            .gate
+            .widening_of(&developer(DeveloperSwitch::Mode, false)),
         None
     );
     assert_eq!(
@@ -407,13 +466,16 @@ fn the_log_on_disk_takes_the_entry_of_every_widening() {
 
     let read = on_disk.recent(20).unwrap();
     assert_eq!(read.damaged, 0);
-    let words: Vec<&str> = read.entries.iter().map(|entry| entry.tool.as_str()).collect();
-    let wanted: Vec<&str> = all.iter().map(Widening::word).collect();
-    assert_eq!(words, wanted);
-    assert!(read
+    let words: Vec<&str> = read
         .entries
         .iter()
-        .all(|entry| entry.role == "user" && entry.allowed_by.as_deref() == Some("yes_hardware_key")));
+        .map(|entry| entry.tool.as_str())
+        .collect();
+    let wanted: Vec<&str> = all.iter().map(Widening::word).collect();
+    assert_eq!(words, wanted);
+    assert!(read.entries.iter().all(
+        |entry| entry.role == "user" && entry.allowed_by.as_deref() == Some("yes_hardware_key")
+    ));
 }
 
 /// Finding M1 of the review of 25 December 2026 for changes that wait for

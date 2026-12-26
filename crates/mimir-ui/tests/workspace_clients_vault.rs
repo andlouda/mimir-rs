@@ -2250,9 +2250,7 @@ fn the_inbox_shown_for_a_client_leaves_a_page_where_it_is(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn hiding_the_agent_panel_for_a_client_leaves_the_keyboard_with_nobody(
-    cx: &mut TestAppContext,
-) {
+fn hiding_the_agent_panel_for_a_client_leaves_the_keyboard_with_nobody(cx: &mut TestAppContext) {
     let mut setup = open(cx);
     // Nothing is out: nothing changes.
     assert_eq!(

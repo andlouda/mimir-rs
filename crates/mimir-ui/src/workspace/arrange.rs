@@ -291,8 +291,7 @@ impl Workspace {
         let mut tree = self.tree.clone();
         // A border an isolated pane stands at is refused as one that is
         // not there, and nothing moves.
-        if !tree.move_divider(PaneId(pane), edge, amount) || self.reshapes_an_isolated_pane(&tree)
-        {
+        if !tree.move_divider(PaneId(pane), edge, amount) || self.reshapes_an_isolated_pane(&tree) {
             return Err(no_such(NO_BORDER));
         }
         self.tree = tree;

@@ -172,7 +172,11 @@ impl Workspace {
                     highest: *highest,
                 })
             }
-            AiPageEvent::PaneSetToggled { pane, set, on: true } => Some(Widening::PaneSetOn {
+            AiPageEvent::PaneSetToggled {
+                pane,
+                set,
+                on: true,
+            } => Some(Widening::PaneSetOn {
                 pane: *pane,
                 set: set.clone(),
             }),
@@ -224,7 +228,10 @@ impl Workspace {
             return;
         };
         cx.notify();
-        if what.pane().is_some_and(|pane| !self.panes.contains_key(&PaneId(pane))) {
+        if what
+            .pane()
+            .is_some_and(|pane| !self.panes.contains_key(&PaneId(pane)))
+        {
             cx.emit(WorkspaceEvent::WideningDropped { ticket: id });
             return;
         }
@@ -286,10 +293,9 @@ impl Workspace {
                 t!("lift.simple_yes").into_owned(),
             ),
             Widening::AccessOn => (t!("lift.access").into_owned(), on()),
-            Widening::LevelOn(level) => (
-                t!("lift.level", level = level.number()).into_owned(),
-                on(),
-            ),
+            Widening::LevelOn(level) => {
+                (t!("lift.level", level = level.number()).into_owned(), on())
+            }
             Widening::PaneLevelRaised { pane, highest } => (
                 t!("lift.pane_level", pane = *pane, level = highest.number()).into_owned(),
                 on(),

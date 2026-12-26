@@ -118,10 +118,7 @@ fn remove(local_port: u16) -> Tool {
 }
 
 async fn call_over(setup: &Setup, connection: u64, tool: Tool) -> ServerMessage {
-    setup
-        .gate
-        .call_from(connection, &client(), ID, tool)
-        .await
+    setup.gate.call_from(connection, &client(), ID, tool).await
 }
 
 fn is_done(answer: &ServerMessage) -> bool {
@@ -215,7 +212,10 @@ async fn another_connection_does_not_end_it_unasked_whatever_it_calls_itself() {
     assert_eq!(code_of(&other), RefusalCode::NotConfirmed);
     // Not asked again at once (the question was just refused), and not
     // let through either.
-    assert!(matches!(nobody, ServerMessage::Refused { .. }), "{nobody:?}");
+    assert!(
+        matches!(nobody, ServerMessage::Refused { .. }),
+        "{nobody:?}"
+    );
 
     setup.gate.left(1);
     let back = call_over(&setup, 1, remove(8081)).await;

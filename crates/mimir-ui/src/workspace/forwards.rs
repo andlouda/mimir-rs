@@ -181,7 +181,11 @@ impl Workspace {
 
     /// The page "SSH" asks for a forward: the core opens it, and the page
     /// hears whether it did, and why not.
-    pub(super) fn add_forward_from_page(&mut self, forward: mimir_proto::PortForward, cx: &mut Context<Self>) {
+    pub(super) fn add_forward_from_page(
+        &mut self,
+        forward: mimir_proto::PortForward,
+        cx: &mut Context<Self>,
+    ) {
         // What the user opens is the user's (`client_forwards`).
         self.forward_is_the_users(&forward.profile, forward.local_port);
         let response = self.client.send(Request::AddForward { forward });

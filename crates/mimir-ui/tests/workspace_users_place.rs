@@ -182,12 +182,31 @@ fn expected(name: &str) -> Answered {
     match name {
         "focus_pane" | "open_pane" | "minimize_pane" | "restore_pane" | "zoom_pane"
         | "show_agent_panel" | "detach_pane" => Answered::Carried,
-        "write_text" | "send_enter" | "close_pane" | "list_profiles" | "connect_profile"
-        | "send_key" | "open_link" | "run_command" | "read_inbox" | "show_inbox"
-        | "hide_agent_panel" | "set_text_size" | "name_pane" | "list_folders"
-        | "show_terminal_overview" | "show_agent_overview" | "list_forwards" | "add_forward"
-        | "remove_forward" | "show_sidebar" | "hide_sidebar" | "show_page" | "resize_split"
-        | "set_width" | "move_pane" => Answered::Carried,
+        "write_text"
+        | "send_enter"
+        | "close_pane"
+        | "list_profiles"
+        | "connect_profile"
+        | "send_key"
+        | "open_link"
+        | "run_command"
+        | "read_inbox"
+        | "show_inbox"
+        | "hide_agent_panel"
+        | "set_text_size"
+        | "name_pane"
+        | "list_folders"
+        | "show_terminal_overview"
+        | "show_agent_overview"
+        | "list_forwards"
+        | "add_forward"
+        | "remove_forward"
+        | "show_sidebar"
+        | "hide_sidebar"
+        | "show_page"
+        | "resize_split"
+        | "set_width"
+        | "move_pane" => Answered::Carried,
         // The gate answers these four itself, and makes the address of a
         // reference; the folder, the group and the sessions named are not
         // there.
@@ -219,7 +238,9 @@ fn call(setup: &mut Setup, name: &str) {
     if !there {
         setup.announce(opened);
     }
-    let answer = answer.try_recv().unwrap_or_else(|_| panic!("{name}: no answer"));
+    let answer = answer
+        .try_recv()
+        .unwrap_or_else(|_| panic!("{name}: no answer"));
     let code = answer.as_ref().err().map(|refusal| refusal.code);
     match expected(name) {
         Answered::Carried => assert_eq!(code, None, "{name} was refused: {answer:?}"),

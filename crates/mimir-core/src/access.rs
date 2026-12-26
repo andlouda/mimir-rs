@@ -405,16 +405,14 @@ pub use lowered::SEALS_SETTLED;
 pub(crate) use named_list::stands_as_named;
 pub use named_list::{ListInForce, NamedList};
 use open_call::{Carrying, OpenCall};
-use openings::is_open_host;
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
+use openings::is_open_host;
 pub use sets::{
     ListedSet, PaneSets, SetOffered, SET_CONFIRMED, SET_IMPORTED, SET_OFF, SET_ON, SET_REMOVED,
     SET_SAVED,
 };
 pub use taken_over::{TakenOver, SEALS_CONFIRMED_TOGETHER};
-pub use widening::{
-    Ticket, Widening, WideningRefused, WIDENING_PATIENCE_MS, WIDENING_REST_MS,
-};
+pub use widening::{Ticket, Widening, WideningRefused, WIDENING_PATIENCE_MS, WIDENING_REST_MS};
 
 /// The most bytes the text of a `Tool::WriteText` may have.
 pub const MAX_TEXT: usize = 64 << 10;
@@ -669,7 +667,8 @@ const LINE_CHANGED: &str = "The line at the cursor changed while the user was as
      the user confirmed is not what would run. Nothing was sent; ask again.";
 const NOT_AT_PROMPT: &str = "The shell of this pane does not wait at its prompt, or Mimir cannot \
      tell; write the text with write_text and send Enter with send_enter instead.";
-const PROMPT_GONE: &str = "The shell of this pane no longer waits at its prompt for this, or Mimir \
+const PROMPT_GONE: &str =
+    "The shell of this pane no longer waits at its prompt for this, or Mimir \
      cannot tell any more. Nothing was sent; call again, and the user is asked.";
 
 /// What the user answers to a question.
@@ -3419,7 +3418,7 @@ impl Gate {
         pane: u64,
         site: PaneSite,
         ssh_free: bool,
-        withheld: &BTreeSet<u64>,
+        withheld: &place::Hidden,
     ) -> bool {
         !state.isolated.contains(&pane)
             && !state.lacks(pane)
@@ -4572,11 +4571,7 @@ impl Gate {
     ///
     /// With the answer comes the way it reached the window, if the window
     /// said so (`answer_way`).
-    async fn ask_user(
-        &self,
-        question: Confirmation,
-        offer: Offer,
-    ) -> (Verdict, Option<AnswerWay>) {
+    async fn ask_user(&self, question: Confirmation, offer: Offer) -> (Verdict, Option<AnswerWay>) {
         let patience = self.confirm_patience();
         let (shown, seen) = Shown::new(patience);
         let how = shown.how();

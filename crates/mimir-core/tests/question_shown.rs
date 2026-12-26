@@ -300,7 +300,11 @@ async fn a_no_is_told_at_once_and_differs_from_no_answer_only_in_its_time() {
     let refused = running.await.unwrap();
 
     assert!(not_confirmed(&refused), "{refused:?}");
-    assert!(begun.elapsed() < Duration::from_secs(1), "{:?}", begun.elapsed());
+    assert!(
+        begun.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        begun.elapsed()
+    );
 
     // The same answer, to the byte, as for a question nobody answered.
     let later = Instant::now();

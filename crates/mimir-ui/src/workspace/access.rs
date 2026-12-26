@@ -479,7 +479,9 @@ impl Workspace {
     /// keyboard, the page the user has open and the user's own pane stay
     /// as they are.
     pub fn handle_ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
-        self.for_client(window, cx, |this, window, cx| this.answer_ask(ask, window, cx));
+        self.for_client(window, cx, |this, window, cx| {
+            this.answer_ask(ask, window, cx)
+        });
     }
 
     fn answer_ask(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {

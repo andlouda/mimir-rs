@@ -318,10 +318,12 @@ async fn a_merge_request_is_opened_from_the_remote_of_the_pane_for_an_allowed_ho
 #[tokio::test]
 async fn a_reference_on_a_host_the_user_did_not_allow_asks_with_the_whole_address() {
     let setup = setup();
-    setup.window.remotes.lock().unwrap().insert(
-        1,
-        "https://gitlab.evil.example/c2VjcmV0/x.git".to_owned(),
-    );
+    setup
+        .window
+        .remotes
+        .lock()
+        .unwrap()
+        .insert(1, "https://gitlab.evil.example/c2VjcmV0/x.git".to_owned());
     says(&setup, Verdict::Refuse);
 
     let answer = call(&setup, reference(1, ReferenceKind::Issue, 7)).await;
@@ -1614,16 +1616,13 @@ async fn access_switched_off_while_the_remote_is_looked_up_puts_no_question() {
     let setup = setup();
     *setup.window.slow.lock().unwrap() = Some(Duration::from_millis(100));
 
-    let (answer, ()) = tokio::join!(
-        call(&setup, reference(1, ReferenceKind::Issue, 5)),
-        async {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            setup.gate.set_settings(AccessSettings {
-                enabled: false,
-                ..levels(true)
-            });
-        }
-    );
+    let (answer, ()) = tokio::join!(call(&setup, reference(1, ReferenceKind::Issue, 5)), async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        setup.gate.set_settings(AccessSettings {
+            enabled: false,
+            ..levels(true)
+        });
+    });
 
     assert_eq!(code_of(&answer), RefusalCode::Disabled);
     assert_eq!(questions(&setup), 0);

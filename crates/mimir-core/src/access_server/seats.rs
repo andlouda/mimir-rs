@@ -118,7 +118,9 @@ impl Seats {
         let longest = held
             .seats
             .iter()
-            .filter_map(|(connection, taken)| Some((taken.silent_since?, taken.called, *connection)))
+            .filter_map(|(connection, taken)| {
+                Some((taken.silent_since?, taken.called, *connection))
+            })
             .filter(|(since, called, _)| {
                 let needed = if *called {
                     yielding.after_calls

@@ -85,7 +85,13 @@ impl Workspace {
 
     /// `Tool::ReadAgent`: asks the core which agent runs in the pane and
     /// answers the gate with what a client may know of it.
-    pub(super) fn agent_for(&mut self, pane: u64, reply: Answer, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn agent_for(
+        &mut self,
+        pane: u64,
+        reply: Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // The one question the core has for this. Its answer holds the
         // session of the agent as well, for the agent panel; none of that
         // is passed on (`agent_info`).

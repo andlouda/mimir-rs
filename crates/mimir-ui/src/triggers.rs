@@ -645,7 +645,10 @@ const ALL: &[Trigger] = &[
     // The bar that asks before an isolation is lifted or simple commands
     // run unasked (`workspace/confirm_lift.rs`): the user's alone, as
     // what it confirms.
-    entry("click:lift-bar.answer", Parity::Exception(Reason::Isolation)),
+    entry(
+        "click:lift-bar.answer",
+        Parity::Exception(Reason::Isolation),
+    ),
     entry("click:hooks-offer", HOOKS),
     entry("click:notice.dismiss", HAND),
     // The sidebar.
