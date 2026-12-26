@@ -1138,7 +1138,7 @@ impl AuditLog {
         // One entry after the other, in the order they came.
         let _turn = self.turns.wait(deadline).map_err(|_| AuditError)?;
         let mut state = self.state(deadline).map_err(|_| AuditError)?;
-        self.append(&mut state, line.as_bytes(), deadline)
+        crate::writing::file(|| self.append(&mut state, line.as_bytes(), deadline))
             .map_err(|_| AuditError)
     }
 

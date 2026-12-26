@@ -23,7 +23,7 @@
 //! | End: the panes, inside the core | [`END_PANES`], 6 s | a program is killed after two, a tmux client gets five |
 //! | End: the hosts, inside the core | [`END_HOSTS`], 5 s | `ssh -O exit`, asked of this machine |
 //! | End: the core as a whole | [`END_CORE`], 12 s | panes and hosts and a second to spare |
-//! | End: threads with a file | [`END_THREADS`], 1 s | what is left of the runtime |
+//! | End: threads with a file | [`END_THREADS`], 1 s | what is left of the runtime; one that needs it all makes the end unclean |
 //! | The whole end at most | [`END_WHOLE`], 22 s | the sum of the steps |
 
 use std::time::Duration;

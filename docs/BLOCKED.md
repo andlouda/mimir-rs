@@ -199,7 +199,7 @@ Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
 **R6, Frist am Protokoll und verpasstes Ende** (der Teil von R6, der ohne die weggenommenen Rechte steht; die folgen in einem eigenen Schritt)
 
 - **Drei Sekunden** für einen Eintrag ins Protokoll. Ein anderes Mimir hält die Sperre nur für eine Zeile; auf einer langsamen Karte dauert das Schreiben selbst länger, und es zählt mit, wenn mehrere Threads anstehen.
-- **Ein verpasstes Ende wird gesagt, nicht geheilt:** Der Vermerk `end-missed` sagt beim nächsten Start einmal, dass etwas fehlen kann (seit 26. Dezember 2026 ein Merkzeichen je Lauf, `docs/SPEC.md`). Dass ein weggenommenes Recht dabei nicht zurückkommt, leistet erst der Schritt über die weggenommenen Rechte.
+- **Ein verpasstes Ende wird gesagt, nicht geheilt:** Der Vermerk `end-missed` sagt beim nächsten Start einmal, dass etwas fehlen kann (seit 26. Dezember 2026 ein Merkzeichen je Lauf, `docs/SPEC.md`; es bleibt auch liegen, wenn am Ende ein Schreiben abgeschnitten wurde oder scheiterte. Die Sekunde dafür bleibt: Länger zu warten hilft nicht sicher, gesagt zu bekommen, dass etwas fehlt, schon). Dass ein weggenommenes Recht dabei nicht zurückkommt, leistet erst der Schritt über die weggenommenen Rechte.
 
 **R26, Fristen am Ende:** je Schritt eine statt einer für drei, dadurch im schlimmsten Fall rund 19 statt 17 Sekunden. **Geänderter Test:** `ending.rs`, `what_does_not_come_to_an_end_is_left_at_the_deadline` ist in `a_step_that_does_not_come_to_an_end_takes_nothing_from_the_next` aufgegangen; er verlangt das Alte und dazu, dass der nächste Schritt noch kommt.
 
