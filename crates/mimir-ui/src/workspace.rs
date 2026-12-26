@@ -474,6 +474,9 @@ pub enum WorkspaceEvent {
         pane: PaneId,
         profile: Option<String>,
         session: String,
+        /// Mimir made the session itself just now, and did not find it
+        /// running.
+        new: bool,
     },
     /// The window knows now which tmux session a pane shows, on the host of
     /// this profile or on this machine: whoever keeps the switches of panes
@@ -967,6 +970,9 @@ pub struct Workspace {
     /// The panes that take up a session an earlier run left, until the
     /// core says what they found there.
     taken_up: HashSet<PaneId>,
+    /// Panes whose session on a host was made just now, until the session is
+    /// told ([`WorkspaceEvent::SessionNamed`]).
+    new_on_host: HashSet<PaneId>,
     /// The panes that came back to a session that was gone: their program
     /// is a new one. Said until the pane is used.
     restarted: HashSet<PaneId>,
@@ -1304,6 +1310,7 @@ impl Workspace {
             kept: HashSet::new(),
             no_session: HashSet::new(),
             taken_up: HashSet::new(),
+            new_on_host: HashSet::new(),
             restarted: HashSet::new(),
             reopened: HashMap::new(),
             directories: BTreeMap::new(),
@@ -2202,10 +2209,15 @@ impl Workspace {
         };
         // Also for the pane of a server: the profile may become another
         // kind while the pane is open.
+        let new = match &key.profile {
+            None => self.new_sessions.contains(&key.session),
+            Some(_) => self.new_on_host.remove(&pane),
+        };
         cx.emit(WorkspaceEvent::SessionNamed {
             pane,
             profile: key.profile.clone(),
             session: key.session.clone(),
+            new,
         });
         // Nothing is asked of the host of a server: no AI reaches it.
         if !self.is_server_pane(pane) {
@@ -2972,6 +2984,7 @@ impl Workspace {
                 // says; one that was taken up keeps the shell it had.
                 if !resumed {
                     self.shell_started(pane);
+                    self.new_on_host.insert(pane);
                 }
                 // The layout names a pane by its session: with the name the
                 // next run finds the place of this one. One that shows a
@@ -3762,6 +3775,7 @@ impl Workspace {
         self.no_session.remove(&id);
         self.forget_shell_start(id);
         self.taken_up.remove(&id);
+        self.new_on_host.remove(&id);
         self.restarted.remove(&id);
         self.reopened.remove(&id);
         self.ended.remove(&id);

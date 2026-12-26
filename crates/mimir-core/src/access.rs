@@ -2014,6 +2014,9 @@ pub enum UserChange {
         pane: u64,
         profile: Option<String>,
         session: String,
+        /// Mimir made this session itself just now, and did not find it
+        /// running.
+        new: bool,
     },
     /// [`Gate::remove_rule`]
     RuleRemoved(String),
@@ -2490,7 +2493,11 @@ impl Gate {
                 pane,
                 profile,
                 session,
+                new,
             } => {
+                if *new {
+                    self.session_begun(profile.clone(), session.clone());
+                }
                 self.set_pane_place(*pane, profile.clone(), session.clone());
                 true
             }
@@ -3028,7 +3035,7 @@ impl Gate {
     /// its own.
     pub fn pane_level(&self, pane: u64) -> Level {
         // The levels that are kept cannot be read (`place`).
-        if self.caps_every_pane() || self.limits_unreadable() {
+        if self.caps_every_pane() {
             return Level::Read;
         }
         self.pane_levels().get(&pane).copied().unwrap_or(Level::Run)

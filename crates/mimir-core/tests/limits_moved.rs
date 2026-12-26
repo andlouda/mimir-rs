@@ -625,7 +625,8 @@ fn a_no_in_another_window_stands_against_every_kind_of_yes() {
 }
 
 /// The register is taken away: the strictest holds, no right can be given,
-/// and "Siegel neu anlegen" writes it anew from what is known, no less strict.
+/// and "Siegel neu anlegen" writes it anew, no less strict than what is known,
+/// and with nothing allowed where nobody knows.
 ///
 /// Fails if a missing register counts as none, or if it is made anew from the
 /// entries of before alone.
@@ -650,10 +651,23 @@ fn a_register_that_is_gone_holds_everything_back_until_it_is_made_anew() {
             assert_eq!(gate.pane_level(3), Level::Read, "{case}");
 
             assert!(setup.seals.start_anew(), "{case}");
-            assert_eq!(held(&gate), was, "{case}");
+            // Where the levels and sets read still, they are what they were.
+            // Where they do not, this run never read them, and what the
+            // seals say is not all there was: nothing is given back beyond
+            // it (`limits_lost.rs`).
+            let holds = |gate: &Gate, when: &str| {
+                let now = held(gate);
+                if name == BARS_NAME {
+                    assert_eq!(now, was, "{case}{when}");
+                } else {
+                    assert!(now.allows_no_more_than(&was), "{case}{when}: {now:?}");
+                    assert_eq!(now.panes[2], (Level::Read, BTreeSet::new()), "{case}");
+                    assert_eq!(now.bars, was.bars, "{case}{when}");
+                }
+            };
+            holds(&gate, "");
             assert!(!setup.seals.start_anew(), "{case}: only while it is lost");
-            let gate = restart(&mut setup);
-            assert_eq!(held(&gate), was, "{case}: after a restart");
+            holds(&restart(&mut setup), ": after a restart");
         }
     }
 }

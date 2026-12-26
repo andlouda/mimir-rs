@@ -69,6 +69,25 @@ struct Session {
     highest: Option<Level>,
     /// `None`: the user never chose sets here, and the profile decides.
     sets: Option<BTreeSet<String>>,
+    /// Only after a loss ([`Limits::after_a_loss`]): what is not said here
+    /// was never restricted, or the user lifted it since. Without it, it is
+    /// not known, and the strictest holds.
+    known: bool,
+}
+
+/// What can be on where nothing can be said.
+static NO_SETS: BTreeSet<String> = BTreeSet::new();
+
+impl Session {
+    /// It has what a session has in which the user never restricted
+    /// anything.
+    fn says_nothing(&self) -> bool {
+        self.sets.is_none()
+            && match self.highest {
+                Some(highest) => highest == Level::Run,
+                None => self.known,
+            }
+    }
 }
 
 /// What the checking hook of this machine does.
@@ -140,6 +159,10 @@ pub enum Give {
     /// Nothing is restricted in the session any more, and nothing the user
     /// switched on there is left: its profile decides.
     Lifted(Place),
+    /// Mimir made this session itself after a loss, and nothing is kept for
+    /// one of its name: nothing was ever restricted in it. Said of any other
+    /// session it changes nothing.
+    Began(Place),
     /// The hook decides nothing but this list.
     HookOnlyBar(Option<String>),
     /// These rules, as the page showed them, leave the list. One without a
@@ -258,9 +281,22 @@ impl Limits {
                 let kept = self.session(place)?;
                 *kept = Session {
                     highest: Some(Level::Run),
+                    known: true,
                     ..Session::default()
                 };
                 self.tidy(place);
+            }
+            Give::Began(place) => {
+                if self.rebuilt && !self.sessions.contains_key(place) {
+                    if self.sessions.len() >= MAX_SESSIONS {
+                        return Err(Refused::NoRoom);
+                    }
+                    let begun = Session {
+                        known: true,
+                        ..Session::default()
+                    };
+                    self.sessions.insert(place.clone(), begun);
+                }
             }
             Give::HookOnlyBar(list) => self.hook = Hook::OnlyBar(list.clone()),
             Give::Unbar { list, rules } => {
@@ -277,7 +313,11 @@ impl Limits {
 
     fn session(&mut self, place: &Place) -> Result<&mut Session, Refused> {
         if !self.sessions.contains_key(place) && self.sessions.len() >= MAX_SESSIONS {
-            return Err(Refused::NoRoom);
+            // One that is kept only because nothing is restricted in it
+            // makes room: without it the strictest holds there.
+            let free = self.sessions.iter().find(|(_, kept)| kept.says_nothing());
+            let free = free.map(|(place, _)| place.clone());
+            self.sessions.remove(&free.ok_or(Refused::NoRoom)?);
         }
         Ok(self.sessions.entry(place.clone()).or_default())
     }
@@ -286,10 +326,7 @@ impl Limits {
     /// has that is not kept: it takes no place. Not after a loss, where one
     /// that is not kept has nothing.
     fn tidy(&mut self, place: &Place) {
-        let says_nothing = self
-            .sessions
-            .get(place)
-            .is_some_and(|kept| kept.sets.is_none() && kept.highest == Some(Level::Run));
+        let says_nothing = self.sessions.get(place).is_some_and(Session::says_nothing);
         if says_nothing && !self.rebuilt {
             self.sessions.remove(place);
         }
@@ -299,13 +336,39 @@ impl Limits {
     /// [`Limits::sets_at_most`] for whoever reads the state beside the
     /// entries of before ([`moved`]).
     pub(crate) fn level_at_most(&self, place: &Place) -> Option<Level> {
-        self.sessions.get(place)?.highest
+        let kept = self.sessions.get(place);
+        let said = kept.and_then(|kept| kept.highest);
+        said.or_else(|| self.is_lost(kept).then_some(Level::Read))
     }
 
     /// The sets that can be on in the session, if the user ever chose any
     /// there; whether they are is not said by it.
     pub(crate) fn sets_at_most(&self, place: &Place) -> Option<&BTreeSet<String>> {
-        self.sessions.get(place)?.sets.as_ref()
+        let kept = self.sessions.get(place);
+        let said = kept.and_then(|kept| kept.sets.as_ref());
+        said.or_else(|| self.is_lost(kept).then_some(&NO_SETS))
+    }
+
+    /// Whether the state was lost and made anew when nobody remembered it.
+    pub(crate) fn is_rebuilt(&self) -> bool {
+        self.rebuilt
+    }
+
+    /// This state, as one that begins where nobody remembers the one before.
+    pub(crate) fn rebuilt(mut self) -> Self {
+        self.rebuilt = true;
+        self
+    }
+
+    /// The bar lists of another state in the place of these.
+    pub(crate) fn with_bars_of(mut self, other: Limits) -> Self {
+        self.bars = other.bars;
+        self
+    }
+
+    /// Whether what is not said of a session was lost with the state before.
+    fn is_lost(&self, kept: Option<&Session>) -> bool {
+        self.rebuilt && !kept.is_some_and(|kept| kept.known)
     }
 
     /// Every session with a level or a choice of sets.
@@ -319,7 +382,7 @@ impl Limits {
         match kept.and_then(|kept| Some((kept.made, kept.sets.as_ref()?))) {
             Some((made, sets)) if made.is_some() && made == shown.made => sets.clone(),
             Some((_, sets)) => shown.by_profile.intersection(sets).cloned().collect(),
-            None if self.rebuilt && !shown.ours => BTreeSet::new(),
+            None if self.is_lost(kept) && !shown.ours => BTreeSet::new(),
             None => shown.by_profile.clone(),
         }
     }
@@ -331,11 +394,8 @@ pub fn level(limits: Option<&Limits>, notes: &[Note], shown: &Shown) -> Level {
     let Some(limits) = limits else {
         return Level::Read;
     };
-    let kept = limits
-        .sessions
-        .get(&shown.place)
-        .and_then(|kept| kept.highest);
-    let unknown = if limits.rebuilt && !shown.ours {
+    let kept = limits.sessions.get(&shown.place);
+    let unknown = if limits.is_lost(kept) && !shown.ours {
         Level::Read
     } else {
         Level::Run
@@ -347,7 +407,10 @@ pub fn level(limits: Option<&Limits>, notes: &[Note], shown: &Shown) -> Level {
             Note::Unreadable => Some(Level::Read),
             _ => None,
         })
-        .fold(kept.unwrap_or(unknown), Level::min)
+        .fold(
+            kept.and_then(|kept| kept.highest).unwrap_or(unknown),
+            Level::min,
+        )
 }
 
 /// The sets that are on in this session.

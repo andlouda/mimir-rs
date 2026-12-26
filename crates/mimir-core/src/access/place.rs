@@ -157,9 +157,12 @@ impl Gate {
         self.state().lacking.unusable
     }
 
-    /// Whether no pane has more than the lowest level because the levels
-    /// that are kept cannot be read.
+    /// Whether no pane has more than the lowest level, because the levels
+    /// that are kept or the register of what the user restricted cannot be
+    /// read. The one place that says it, for a pane with a known session and
+    /// for one without (finding M2 of the review of 26 December 2026: the
+    /// check of a call asked for the entries alone).
     pub(super) fn caps_every_pane(&self) -> bool {
-        self.data_unusable()
+        self.data_unusable() || self.limits_unreadable()
     }
 }

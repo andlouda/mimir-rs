@@ -58,6 +58,7 @@ impl Old {
                     made: choice.and_then(|choice| choice.made),
                     highest: self.levels.get(place).copied(),
                     sets: choice.map(|choice| choice.sets.clone()),
+                    known: false,
                 };
                 (place, kept)
             })

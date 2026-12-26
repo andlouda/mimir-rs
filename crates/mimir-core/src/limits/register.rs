@@ -166,6 +166,15 @@ impl Register {
         }
     }
 
+    /// What each of the two says by itself where they do not read together:
+    /// the hook, the levels and the sets; and the bar lists.
+    pub(crate) fn what_reads(&self) -> (Option<Limits>, Option<Limits>) {
+        (
+            self.part::<SessionsOnDisk>(true).flatten(),
+            self.part::<BarsOnDisk>(true).flatten(),
+        )
+    }
+
     /// What a click right now has seen of other windows.
     pub fn moment(&self) -> Moment {
         Moment(self.known().overtaken)
@@ -458,6 +467,8 @@ struct SessionOnDisk {
     highest: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sets: Option<BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    known: bool,
 }
 
 impl Part for SessionsOnDisk {
@@ -487,6 +498,7 @@ impl Part for SessionsOnDisk {
                 made: kept.made,
                 highest,
                 sets: kept.sets,
+                known: kept.known,
             };
             // Each session once: nobody could say which of two counts.
             if sessions.insert(place, session).is_some() {
@@ -527,6 +539,7 @@ impl Part for SessionsOnDisk {
                     made: kept.made,
                     highest: kept.highest.map(Level::number),
                     sets: kept.sets.clone(),
+                    known: kept.known,
                 })
                 .collect(),
         })

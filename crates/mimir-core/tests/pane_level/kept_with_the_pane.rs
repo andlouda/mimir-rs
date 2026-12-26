@@ -262,6 +262,7 @@ async fn a_level_that_is_lowered_holds_before_it_is_written_and_a_raised_one_aft
         pane: 2,
         profile: None,
         session: "work".to_owned(),
+        new: false,
     });
     assert_eq!(setup.gate.pane_level(2), Level::Write);
     assert!(setup.gate.finish(shown));
