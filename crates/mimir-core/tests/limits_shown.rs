@@ -228,7 +228,10 @@ fn what_is_kept_for_a_session_without_a_pane_is_listed_and_can_be_lifted() {
         show(&gate, 2, Some(PROFILE), ON_HOST);
         show(&gate, 3, Some(PROFILE), "mimir-other");
         assert_eq!(gate.pane_level(2), Level::Run, "{vault:?}");
-        assert!(set_is_on(&gate, 2, REVIEW), "{vault:?}: by its profile");
+        // By its profile, which counts. Where a vault ended, what gives a
+        // right holds for the run it was given in, and no longer.
+        let by_profile = vault != Vault::Ended;
+        assert_eq!(set_is_on(&gate, 2, REVIEW), by_profile, "{vault:?}");
         assert_eq!(gate.pane_level(3), Level::Navigate, "{vault:?}");
         assert!(!set_is_on(&gate, 3, REVIEW), "{vault:?}");
         assert_eq!(setup.live(PANE_LEVEL_KIND).len(), 1, "{vault:?}");
