@@ -8369,6 +8369,12 @@ mod tests {
         }
     }
 
+    /// The questions a slow machine was asked are over by now. While as many
+    /// as one host gets still run, a round asks nothing anew.
+    async fn late_answers_are_in() {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
     #[tokio::test]
     async fn what_the_hooks_said_stays_until_something_says_it_is_over() {
         let machine = Arc::new(Machine::default());
@@ -8416,6 +8422,7 @@ mod tests {
         }
         // It answers again: what the hooks said is still there.
         set(&machine.slow, false);
+        late_answers_are_in().await;
         let agent = listed(&core, pane).await.expect("the agent is found");
         assert!(waits(&agent), "{agent:?}");
 
@@ -8432,6 +8439,7 @@ mod tests {
         set(&machine.slow, true);
         assert_eq!(listed(&core, pane).await, None);
         set(&machine.slow, false);
+        late_answers_are_in().await;
 
         // The program of the pane ends (its session is gone): the same.
         hook_says(&core, pane, HookEventName::UserPromptSubmit).await;
@@ -8465,6 +8473,7 @@ mod tests {
         set(&machine.slow, true);
         assert_eq!(listed(&core, pane).await, None);
         set(&machine.slow, false);
+        late_answers_are_in().await;
         // The core is not stopped: the panes of this machine never end,
         // and a stop would wait its whole deadline for them. It goes with
         // its last handle.
