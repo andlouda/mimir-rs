@@ -18,8 +18,8 @@
 //!   force and is never written into the state by being read.
 //!
 //! There is no other way to change a [`Limits`]. This module is pure: no
-//! disk, no vault, no clock. Nothing calls it yet; the vault keeps it from
-//! the next step on.
+//! disk, no vault, no clock. Where it is kept is [`register`]'s; nothing in
+//! the program calls either yet (step 4 of the plan does).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,6 +27,8 @@ use mimir_judge::bar::{destructive, MAX_BARS};
 use mimir_proto::control::Level;
 
 use crate::bar_sets::MAX_BAR_LISTS;
+
+pub mod register;
 
 /// The most sessions with a restriction of their own.
 pub const MAX_SESSIONS: usize = 120;

@@ -3966,3 +3966,16 @@ Geänderte bestehende Tests, mit Grund:
 - `workspace_confirm_lift.rs`, `the_owner_of_the_gate_hears_of_every_asking_and_of_its_end`: Zwischen dem Ja und dem Ende der Isolation steht jetzt `LiftWanted` (M4). Der gemeinsame Aufbau (`support/workspace.rs`, `the_gate_lets_go`) spielt den Besitzer des Tors und sagt zu jedem Ja "aufgehoben"; was danach erwartet wird, ist in keinem Test anders.
 - `workspace_users_place.rs`: Der Gang durch alle Werkzeuge verlangt jetzt von jedem die eine erwartete Antwort; "so oder so" gibt es nicht mehr, und Ordner, Gruppe und beendete Sitzung sind wirklich da.
 - Zwei Änderungen des Zweigs `w-gate-focus`, die dort nicht genannt waren: `workspace_data_unusable.rs` sagt Ja auf der Leiste (`confirm_lift`), weil das Aufheben sie seitdem braucht; die Liste in `vault_holders.rs` nennt `workspace/reads.rs` statt `workspace/access.rs`, weil der Code dorthin gezogen ist.
+
+## Register der Einschränkungen, Schritt 3: der Tresor hält es (26. Dezember 2026, `target/m2/restrict/BUILD-PLAN.md`)
+
+Gebaut und noch von niemandem benutzt: `mimir_core::limits::register`, zwei eigene Geheimnisse des Tresors (`mimir-limits`, `mimir-limits-bars`) und `Vault::change_quietly` (lesen, ändern, schreiben in einem Zug, auch gegen ein zweites Fenster). Verdrahtet wird es mit Schritt 4, dem ersten, der Daten des Eigentümers berührt.
+
+Entscheidungen beim Bau, die der Entwurf nicht nennt:
+
+1. **Ein Wort allein legt kein Register an.** Es gibt eins, sobald `mimir-limits` geschrieben ist; angelegt wird es einmal im Ganzen (`make`), danach ändern es nur einzelne Worte. So kann ein Klick vor der Übernahme der alten Daten kein leeres Register hinterlassen, das "nichts eingeschränkt" sagt.
+2. **Eins der beiden ohne das andere liest sich als das Strengste.** Bricht das Anlegen dazwischen ab, macht der nächste Lauf es fertig. Listen, die schon da sind, behält er und fügt seine hinzu: Sie können von einem zweiten Fenster sein, das gerade dasselbe tut (gefunden bei der Gegenprobe).
+3. **Eine ältere Fassung als die, die dieser Lauf schon gesehen hat, zählt nicht**, auch in einem Tresor im Format 2, der das selbst nicht merkt. Über einen Neustart hinweg merkt es nur Format 3.
+4. **Zu groß heißt "kein Platz", nie gekürzt.**
+
+Offen für die späteren Schritte: Eigene Geheimnisse stehen nicht im Export des Tresors; wer ihn in einen neuen Tresor einliest, beginnt ohne die Einschränkungen (heute ebenso mit den Siegeln). Gehört zu Schritt 11 ("der Weg zurück").

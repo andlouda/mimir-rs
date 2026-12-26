@@ -240,12 +240,14 @@ const DERIVE_ROUNDS: usize = 5;
 /// So in a vault of format 3 a note of a deletion counts for nothing for
 /// them, and one that the sealed index lists and whose file is gone is
 /// damaged, never absent (`handed_out`).
-pub const OWN_SECRETS: [&str; 5] = [
+pub const OWN_SECRETS: [&str; 7] = [
     crate::seal::KEY_NAME,
     crate::seal::INDEX_NAME,
     crate::seal::STRICT_NAME,
     crate::record_seal::RECORD_KEY,
     crate::record::ISOLATION_MARKS,
+    crate::limits::register::LIMITS_NAME,
+    crate::limits::register::BARS_NAME,
 ];
 
 /// Whether this is one of [`OWN_SECRETS`].
@@ -3156,6 +3158,17 @@ impl Vault {
             Use::Counted => self.opened()?,
             Use::Quiet => self.opened_quietly()?,
         };
+        self.put_in_turn(&turn, key, id, secret)
+    }
+
+    /// The write itself, for a caller that has the turn at the vault.
+    fn put_in_turn(
+        &self,
+        turn: &Turn<'_>,
+        key: VaultKey,
+        id: &SecretId,
+        secret: &Secret,
+    ) -> Result<(), SecretError> {
         if secret.expose().len() > MAX_SECRET {
             return Err(SecretError::TooLarge);
         }
@@ -5214,6 +5227,8 @@ mod faults {
         mutex.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+mod change;
 
 #[cfg(test)]
 #[path = "secrets_tests.rs"]
