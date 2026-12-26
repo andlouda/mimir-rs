@@ -378,6 +378,11 @@ impl Limits {
         self.rebuilt && !kept.is_some_and(|kept| kept.known)
     }
 
+    /// Whether anything is kept for this session.
+    pub(crate) fn names(&self, place: &Place) -> bool {
+        self.sessions.contains_key(place)
+    }
+
     /// Every session with a level or a choice of sets.
     pub(crate) fn places(&self) -> impl Iterator<Item = &Place> {
         self.sessions.keys()

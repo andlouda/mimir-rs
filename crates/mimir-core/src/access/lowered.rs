@@ -164,7 +164,9 @@ impl Gate {
                 settled += 1;
             }
         }
-        for kind in [PANE_LEVEL_KIND, PANE_SETS_KIND] {
+        // The level of a pane is in the register, and its notes are taken in
+        // below.
+        for kind in [PANE_SETS_KIND] {
             for (id, sealed) in opened.kept(kind) {
                 let Some(now) = live_value(&store, kind, &id) else {
                     continue;

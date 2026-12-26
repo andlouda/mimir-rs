@@ -240,10 +240,14 @@ impl Seals {
         let sealed = crate::access::sealed_limits(&opened);
         let (sessions, bars) = inner.limits.register.what_reads();
         let remembered = sealed.tightened_by(known.as_deref());
+        let sealed_sets_and_bars = sealed.without_levels().tightened_by(known.as_deref());
         let mut limits = match sessions {
             Some(sessions) => sessions.with_bars_of(remembered),
             None if known.is_some_and(|known| !known.is_rebuilt()) => remembered,
-            None => remembered.rebuilt(),
+            // Of the levels the seals say nothing any more since the register
+            // alone is written: one that is there may be older than a click
+            // that lowered it.
+            None => sealed_sets_and_bars.rebuilt(),
         };
         if let Some(bars) = bars {
             limits = limits.with_bars_of(bars);

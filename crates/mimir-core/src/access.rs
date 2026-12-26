@@ -383,6 +383,7 @@ mod at_click;
 mod bars;
 mod hops;
 mod kept_limits;
+mod levels;
 mod limits;
 mod local_mode;
 mod lowered;
@@ -402,6 +403,7 @@ pub use at_click::Clicked;
 use at_click::{Click, Seen};
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use kept_limits::{KeptLimit, LIMITS_LIFTED};
+use levels::{LevelValue, SessionPlace};
 pub(crate) use limits::sealed_limits;
 pub use local_mode::{LocalHookMode, LOCAL_ASKS, LOCAL_ONLY_BAR};
 pub use lowered::SEALS_SETTLED;
@@ -1081,160 +1083,6 @@ impl SwitchValue {
     /// Whether it is for this very session.
     fn is_for(&self, session: &PaneSession) -> bool {
         self.names(session.profile.as_deref(), &session.session) && self.created == session.created
-    }
-}
-
-/// The session a pane shows, by the profile of its host (`None` on this
-/// machine) and its name: what the highest level of a pane is kept for
-/// ([`Gate::set_pane_place`]). Without when it was made, which the host says
-/// and only later: a new session under the name keeps the lower level.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct SessionPlace {
-    profile: Option<String>,
-    session: String,
-}
-
-impl SessionPlace {
-    /// `None` for a name Mimir gives no session: it could not be read back.
-    fn sound(profile: Option<String>, session: String) -> Option<Self> {
-        let sound = profile.as_deref().is_none_or(is_profile_id)
-            && crate::tmux::check_session(&session).is_ok();
-        sound.then_some(Self { profile, session })
-    }
-}
-
-/// What an entry of kind [`PANE_LEVEL_KIND`] holds. No secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct LevelValue {
-    /// `null` for a session on this machine.
-    profile: Option<String>,
-    session: String,
-    /// The number of the highest level, 1 to 4.
-    highest: Level,
-}
-
-impl LevelValue {
-    fn of(place: &SessionPlace, highest: Level) -> Self {
-        Self {
-            profile: place.profile.clone(),
-            session: place.session.clone(),
-            highest,
-        }
-    }
-
-    /// The level an entry holds. Read leniently, for it only takes rights
-    /// away: a session that can be told with a level that cannot has level
-    /// 1. `None` if it cannot be told which session it is for.
-    fn read(value: &serde_json::Value) -> Option<Self> {
-        let profile = match value.get("profile") {
-            None | Some(serde_json::Value::Null) => None,
-            Some(serde_json::Value::String(id)) if is_profile_id(id) => Some(id.clone()),
-            Some(_) => return None,
-        };
-        let session = value.get("session")?.as_str()?;
-        crate::tmux::check_session(session).ok()?;
-        let highest = value
-            .get("highest")
-            .and_then(|level| serde_json::from_value(level.clone()).ok())
-            .unwrap_or(Level::Read);
-        Some(Self {
-            profile,
-            session: session.to_owned(),
-            highest,
-        })
-    }
-
-    fn is_for(&self, place: &SessionPlace) -> bool {
-        self.profile == place.profile && self.session == place.session
-    }
-}
-
-/// The levels of panes as they stand in the store and under the seals
-/// ([`read_levels`]).
-struct LevelReading {
-    /// Every level that counts: each one stored, and each one a seal keeps.
-    known: Vec<LevelValue>,
-    /// The ids of entries that do not say whose level they hold, and that
-    /// no seal says it of.
-    unreadable: Vec<String>,
-    /// The entries cannot be listed at all.
-    blind: bool,
-    /// The seals were never read in this run: a level that was removed
-    /// cannot be told.
-    untold: bool,
-}
-
-impl LevelReading {
-    /// The highest level of a pane that shows this session. `older`: the
-    /// session may be from before this run, so it may have had a level.
-    /// What cannot be told is level 1, never more.
-    fn highest(&self, place: &SessionPlace, older: bool) -> Level {
-        if self.blind || !self.unreadable.is_empty() || (self.untold && older) {
-            return Level::Read;
-        }
-        self.known_for(place).unwrap_or(Level::Run)
-    }
-
-    /// The lowest level that is known for this session.
-    fn known_for(&self, place: &SessionPlace) -> Option<Level> {
-        self.known
-            .iter()
-            .filter(|level| level.is_for(place))
-            .map(|level| level.highest)
-            .min()
-    }
-}
-
-/// The one reading of the levels of panes. They only make the gate
-/// stricter, so they are read like the user's patterns ([`read_patterns`]).
-fn read_levels(store: &Store, seals: &Seals) -> LevelReading {
-    let kept = match seals.reading() {
-        Reading::Open(opened) => Some(opened.kept(PANE_LEVEL_KIND)),
-        Reading::Unsealed | Reading::Held(_) => Some(Vec::new()),
-        Reading::Withheld(_) => seals.remembered_of(PANE_LEVEL_KIND),
-    };
-    let untold = kept.is_none();
-    let kept = kept.unwrap_or_default();
-    let is_kept = |id: &str| kept.iter().any(|(known, _)| known == id);
-    let mut known = Vec::new();
-    let mut unreadable = Vec::new();
-    let mut blind = false;
-    match store.list::<serde_json::Value>(PANE_LEVEL_KIND) {
-        Ok(listing) => {
-            for entry in listing.live() {
-                match entry.value.as_ref().and_then(LevelValue::read) {
-                    Some(level) => known.push(level),
-                    None if is_kept(&entry.id) => {}
-                    None => unreadable.push(entry.id.clone()),
-                }
-            }
-            for damaged in &listing.damaged {
-                // A file whose name is no id is none that Mimir wrote.
-                let id = damaged.file.file_stem().and_then(|stem| stem.to_str());
-                if let Some(id) = id.filter(|id| is_profile_id(id) && !is_kept(id)) {
-                    unreadable.push(id.to_owned());
-                }
-            }
-        }
-        Err(_) => blind = true,
-    }
-    known.extend(kept.iter().filter_map(|(_, value)| LevelValue::read(value)));
-    LevelReading {
-        known,
-        unreadable,
-        blind,
-        untold,
-    }
-}
-
-/// What the audit log calls the user giving a pane this highest level
-/// (`crate::audit::PANE_ACTIONS`).
-fn level_word(highest: Level) -> &'static str {
-    match highest {
-        Level::Read => "pane_level_read",
-        Level::Navigate => "pane_level_navigate",
-        Level::Write => "pane_level_write",
-        Level::Run => "pane_level_all",
     }
 }
 
@@ -2946,429 +2794,6 @@ impl Gate {
         }
     }
 
-    /// Notes which session a pane shows, by the profile of its host (`None`
-    /// on this machine) and its name, as soon as the window knows it. From
-    /// now on the highest level kept for that session is the pane's: a pane
-    /// that comes back is never without it, not even until the host has
-    /// said when the session was made ([`Gate::set_pane_session`]).
-    ///
-    /// Only the window calls this, before the pane is reported to anybody.
-    pub fn set_pane_place(&self, pane: u64, profile: Option<String>, session: String) {
-        let Some(place) = SessionPlace::sound(profile, session) else {
-            return;
-        };
-        let _turn = self.switching();
-        let (early, store) = {
-            let mut state = self.state();
-            if state.closed.contains(&pane) {
-                return;
-            }
-            state.places.insert(pane, place.clone());
-            (
-                state.own_levels.get(&pane).copied(),
-                state.hosts.as_ref().map(|(store, _)| store.clone()),
-            )
-        };
-        // Given before the session was known: kept from now on, and never
-        // in the place of a lower one the session has already.
-        if let (Some(early), Some(store)) = (early, store) {
-            let _kept = self.kept_turn();
-            if self.level_at_most(&store, &place, early) {
-                self.state().own_levels.remove(&pane);
-            }
-        }
-    }
-
-    /// The panes with a highest level of their own that is lower than
-    /// [`Level::Run`], as it holds right now. Every other pane has what the
-    /// switches of the levels say; so has none of these more than that.
-    ///
-    /// A level the user has just lowered holds, also while that is not
-    /// written down yet ([`Gate::begin`]).
-    pub fn pane_levels(&self) -> BTreeMap<u64, Level> {
-        let mut levels = self.pane_levels_as_written();
-        for taken in self.state().taken.values() {
-            if let Taken::Level(pane, highest) = taken {
-                let level = levels.entry(*pane).or_insert(*highest);
-                *level = (*level).min(*highest);
-            }
-        }
-        levels.retain(|_, level| *level < Level::Run);
-        levels
-    }
-
-    fn level_as_written(&self, pane: u64) -> Level {
-        self.pane_levels_as_written()
-            .get(&pane)
-            .copied()
-            .unwrap_or(Level::Run)
-    }
-
-    fn pane_levels_as_written(&self) -> BTreeMap<u64, Level> {
-        let (mut levels, places, sessions, store) = {
-            let state = self.state();
-            (
-                state.own_levels.clone(),
-                state.places.clone(),
-                state.sessions.clone(),
-                state.hosts.as_ref().map(|(store, _)| store.clone()),
-            )
-        };
-        let all_places = places.clone();
-        if let (false, Some(store)) = (places.is_empty(), store) {
-            let reading = read_levels(&store, &self.seals());
-            for (pane, place) in places {
-                let older = sessions
-                    .get(&pane)
-                    .is_none_or(|session| session.created.saturating_mul(1_000) < self.began);
-                let highest = reading.highest(&place, older);
-                let level = levels.entry(pane).or_insert(highest);
-                *level = (*level).min(highest);
-            }
-        }
-        self.narrow_levels(&mut levels, &all_places);
-        levels.retain(|_, level| *level < Level::Run);
-        levels
-    }
-
-    /// The highest level a client may use in this pane, whatever the
-    /// switches of the levels say; [`Level::Run`] where the pane has none of
-    /// its own.
-    pub fn pane_level(&self, pane: u64) -> Level {
-        // The levels that are kept cannot be read (`place`).
-        if self.caps_every_pane() {
-            return Level::Read;
-        }
-        self.pane_levels().get(&pane).copied().unwrap_or(Level::Run)
-    }
-
-    /// Gives a pane this highest level, as the user chose it on the page
-    /// "AI"; [`Level::Run`] takes its own level away. `true` if the pane has
-    /// exactly this level afterwards. Holds from the next check on, also
-    /// for a call whose question stands. Only the window calls this: there
-    /// is no tool for it, and there must never be one.
-    ///
-    /// Lowering always holds, also while the vault is locked (its seal is
-    /// made at the next opening in this run) and where nothing can be
-    /// written (then for this run). Raising gives a right: while the vault
-    /// cannot be opened for seals ([`Gate::rights_wait_for_vault`]) nothing
-    /// changes, and none is raised without its entry in the log.
-    pub fn set_pane_level(&self, pane: u64, highest: Level) -> bool {
-        self.finish(self.begin(UserChange::PaneLevel { pane, highest }))
-    }
-
-    /// What is left of a change of the level of a pane after its click:
-    /// the log, and the write itself where it raises the level. What the
-    /// pane had before is what the click found ([`Click`]): lowered, it is
-    /// on the disk already.
-    fn finish_pane_level(&self, pane: u64, highest: Level, begun: &Begun) -> bool {
-        let _turn = self.switching();
-        let before = begun.click.level_before.unwrap_or(Level::Run);
-        let raises = highest > before;
-        if raises && self.rights_wait_for_vault() {
-            return false;
-        }
-        let (closed, place, store) = {
-            let state = self.state();
-            (
-                state.closed.contains(&pane),
-                state.places.get(&pane).cloned(),
-                state.hosts.as_ref().map(|(store, _)| store.clone()),
-            )
-        };
-        if closed {
-            return false;
-        }
-        if raises
-            && self
-                .audit
-                .record(&self.pane_entry(pane, level_word(highest)))
-                .is_err()
-        {
-            return false;
-        }
-        let kept_on_disk = place.is_some() && store.is_some();
-        let kept = match (place, store) {
-            // Raising gives: written only if the user took nothing away
-            // since ([`Gate::gives`]).
-            (Some(place), Some(store)) if raises => {
-                self.settle_unreadable_levels(&store, &place)
-                    && if highest == Level::Run {
-                        self.take_level(&store, &place, begun.seen)
-                    } else {
-                        self.keep_level(&store, &place, highest, begun.seen)
-                    }
-            }
-            // The highest level, and it had no other: nothing is kept.
-            (Some(_), Some(_)) if highest == Level::Run => true,
-            // Lowered, or as it was: the click wrote it, and here only
-            // what it could not.
-            (Some(place), Some(store)) => {
-                let _kept = self.kept_turn();
-                self.level_at_most(&store, &place, highest)
-            }
-            // For this run only.
-            _ => false,
-        };
-        let remember = || {
-            let mut state = self.state();
-            if kept || highest == Level::Run {
-                state.own_levels.remove(&pane);
-            } else {
-                state.own_levels.insert(pane, highest);
-            }
-        };
-        if !raises || kept {
-            remember();
-        } else if !kept_on_disk {
-            // Raised for this run only: no more than one that is kept, if
-            // the user took anything away since. One that should have been
-            // kept and was not is no raise at all: what this run remembers
-            // of the pane stays.
-            let _ = self.gives(begun.seen, remember);
-        }
-        let now = self.level_as_written(pane);
-        // What holds is what the log says last.
-        let unsaid = if raises {
-            now != highest
-        } else {
-            now != before
-        };
-        if unsaid {
-            self.note_level(pane, now);
-        }
-        now == highest
-    }
-
-    /// The ids of the entries and seals of the level of this session.
-    fn level_ids(&self, store: &Store, place: &SessionPlace) -> Vec<String> {
-        self.level_ids_where(store, |level| level.is_for(place))
-    }
-
-    /// Takes entries away that name this session while their seal was made
-    /// for another one: the user raises the level of this session, and what
-    /// the seal keeps for the other holds on. Called where a level is given.
-    fn free_from_other_levels(&self, store: &Store, place: &SessionPlace) {
-        let Reading::Open(opened) = self.seals().reading() else {
-            return;
-        };
-        let Ok(listing) = store.list::<serde_json::Value>(PANE_LEVEL_KIND) else {
-            return;
-        };
-        for entry in listing.live() {
-            let of_other = entry.value.as_ref().is_some_and(|value| {
-                LevelValue::read(value).is_some_and(|level| level.is_for(place))
-                    && opened.seals_other_session(PANE_LEVEL_KIND, &entry.id, value)
-            });
-            if of_other {
-                let _ = store.delete(PANE_LEVEL_KIND, &entry.id);
-            }
-        }
-    }
-
-    /// The ids of the entries and seals of the levels `wanted` names. An
-    /// entry whose seal was made for another session is not among them: what
-    /// is done to these ids is done to their seals.
-    fn level_ids_where(&self, store: &Store, wanted: impl Fn(&LevelValue) -> bool) -> Vec<String> {
-        let seals = self.seals();
-        let mut found: Vec<(String, serde_json::Value)> = store
-            .list::<serde_json::Value>(PANE_LEVEL_KIND)
-            .map(|listing| {
-                listing
-                    .live()
-                    .filter_map(|entry| Some((entry.id.clone(), entry.value.clone()?)))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let kept = match seals.reading() {
-            Reading::Open(opened) => opened.kept(PANE_LEVEL_KIND),
-            _ => seals.remembered_of(PANE_LEVEL_KIND).unwrap_or_default(),
-        };
-        found.retain(|(id, value)| {
-            !kept.iter().any(|(known, sealed)| {
-                known == id && !seal::same_session(PANE_LEVEL_KIND, sealed, value)
-            })
-        });
-        found.extend(kept);
-        let mut ids: Vec<String> = found
-            .into_iter()
-            .filter(|(_, value)| LevelValue::read(value).is_some_and(|level| wanted(&level)))
-            .map(|(id, _)| id)
-            .collect();
-        ids.sort();
-        ids.dedup();
-        ids
-    }
-
-    /// Makes sure that the store holds no more than `highest` for a
-    /// session: writes it unless an entry says that or less already, and
-    /// seals what it wrote where there is a vault, now or at its next
-    /// opening in this run. Never raises what holds, be it by an entry or
-    /// by a seal whose entry is gone (finding E3 of the third review of 24
-    /// December 2026: a level only its seal still kept was written over
-    /// with a higher one), so it needs no word of the log and no open
-    /// vault. `false` if it could not be
-    /// written. Called with the turn at the disk ([`Gate::kept_turn`]).
-    fn level_at_most(&self, store: &Arc<Store>, place: &SessionPlace, highest: Level) -> bool {
-        self.restrict_level(place, highest);
-        let ids = self.level_ids(store, place);
-        let lower_already = ids.iter().any(|id| {
-            live_value(store, PANE_LEVEL_KIND, id)
-                .as_ref()
-                .and_then(LevelValue::read)
-                .is_some_and(|level| level.is_for(place) && level.highest <= highest)
-        });
-        let lower_holds = read_levels(store, &self.seals())
-            .known_for(place)
-            .is_some_and(|known| known < highest);
-        if lower_already || lower_holds {
-            return true;
-        }
-        let id = match ids.first().cloned().map_or_else(Store::new_id, Ok) {
-            Ok(id) => id,
-            Err(_) => return false,
-        };
-        let value = LevelValue::of(place, highest);
-        if store.put(PANE_LEVEL_KIND, &id, &value).is_err() {
-            // An open vault keeps it without its entry ([`read_levels`]): a
-            // level that lived in memory alone ended with the pane, which a
-            // client can let go without a question (finding M-1 of the
-            // review of 26 December 2026).
-            return matches!(self.seals().reading(), Reading::Open(_))
-                && self.sealed_now(PANE_LEVEL_KIND, &id, &value);
-        }
-        // Without its seal it counts all the same, and is listed on the
-        // page "AI".
-        let _ = self.sealed_now_or_at_opening(store, PANE_LEVEL_KIND, &id, &value);
-        for other in ids.iter().filter(|other| **other != id) {
-            self.end_level(store, other);
-        }
-        true
-    }
-
-    /// Writes this level for a session where it raises what the session
-    /// had, in the place of any it had, and seals it where there is a
-    /// vault, now or at its next opening in this run. `false` if it could
-    /// not be written, or was not because the user took something away
-    /// since `seen` ([`Gate::gives`]). Called with the turn at the
-    /// switches.
-    fn keep_level(
-        &self,
-        store: &Arc<Store>,
-        place: &SessionPlace,
-        highest: Level,
-        seen: Seen,
-    ) -> bool {
-        let mut ids = self.level_ids(store, place).into_iter();
-        let id = match ids.next().map_or_else(Store::new_id, Ok) {
-            Ok(id) => id,
-            Err(_) => return false,
-        };
-        let value = LevelValue::of(place, highest);
-        let written = self.gives(seen, || {
-            if !self.lift_level(place, highest, seen) {
-                return false;
-            }
-            self.free_from_other_levels(store, place);
-            let put = store.put(PANE_LEVEL_KIND, &id, &value).is_ok();
-            if put {
-                // Without its seal it counts all the same, and is listed on
-                // the page "AI".
-                let _ = self.sealed_now_or_at_opening(store, PANE_LEVEL_KIND, &id, &value);
-            }
-            put
-        });
-        if written != Some(true) {
-            return false;
-        }
-        // A second one for the session, if somebody put one there.
-        for other in ids {
-            self.end_level(store, &other);
-        }
-        true
-    }
-
-    /// Takes the level of a session away as the user wants it: the seal
-    /// first, so that a level never ends while its seal stands. `false` if
-    /// something of it is left, and then it holds on. That gives, so no
-    /// entry goes if the user took something away since `seen`
-    /// ([`Gate::gives`]).
-    fn take_level(&self, store: &Store, place: &SessionPlace, seen: Seen) -> bool {
-        let seals = self.seals();
-        // One step: a seal that went while its entry stayed would leave a
-        // cap that ends with the file.
-        let taken = self.gives(seen, || {
-            if !self.lift_level(place, Level::Run, seen) {
-                return false;
-            }
-            self.free_from_other_levels(store, place);
-            self.level_ids(store, place).iter().all(|id| {
-                seals.unseal(PANE_LEVEL_KIND, id) && store.delete(PANE_LEVEL_KIND, id).is_ok()
-            })
-        });
-        taken == Some(true)
-    }
-
-    /// Ends one entry of [`PANE_LEVEL_KIND`] whose pane or session is gone:
-    /// its seal goes now or at the next opening of the vault in this run.
-    fn end_level(&self, store: &Store, id: &str) {
-        let seals = self.seals();
-        // Locked since the start, only the entry says whose level it is:
-        // whether its seal says the same is looked at when the vault opens.
-        let untold = matches!(seals.reading(), Reading::Withheld(_))
-            && seals.remembered_of(PANE_LEVEL_KIND).is_none();
-        match live_value(store, PANE_LEVEL_KIND, id).filter(|_| untold) {
-            Some(said) => seals.dropped_as(PANE_LEVEL_KIND, id, &said),
-            None => seals.dropped(PANE_LEVEL_KIND, id),
-        }
-        // One that stays keeps a session of that name at a lower level.
-        let _ = store.delete(PANE_LEVEL_KIND, id);
-    }
-
-    /// Ends every level `ends` names. Called with the turn at the switches.
-    fn end_levels(&self, store: &Store, ends: impl Fn(&LevelValue) -> bool) {
-        for id in self.level_ids_where(store, ends) {
-            self.end_level(store, &id);
-        }
-    }
-
-    /// While an entry does not say whose level it holds, every pane with a
-    /// known session is at level 1 ([`LevelReading::highest`]). When the
-    /// user raises one of them (`raised`), such entries go, and each other
-    /// open pane without a level that reads gets level 1 as its own: the
-    /// user raises one pane and never the others with it. `false` if that
-    /// could not be done.
-    fn settle_unreadable_levels(&self, store: &Arc<Store>, raised: &SessionPlace) -> bool {
-        let reading = read_levels(store, &self.seals());
-        if reading.blind {
-            return false;
-        }
-        if reading.unreadable.is_empty() {
-            return true;
-        }
-        let others: BTreeSet<SessionPlace> = self
-            .state()
-            .places
-            .values()
-            .filter(|place| *place != raised && reading.known_for(place).is_none())
-            .cloned()
-            .collect();
-        others.iter().all(|place| {
-            let _kept = self.kept_turn();
-            self.level_at_most(store, place, Level::Read)
-        }) && reading.unreadable.iter().all(|id| {
-            self.seals().unseal(PANE_LEVEL_KIND, id) && store.delete(PANE_LEVEL_KIND, id).is_ok()
-        })
-    }
-
-    /// Writes the highest level a pane has now into the log. It holds
-    /// whether the entry can be written or not.
-    fn note_level(&self, pane: u64, highest: Level) {
-        let _ = self
-            .audit
-            .record(&self.pane_entry(pane, level_word(highest)));
-    }
-
     /// Ends the switches of every pane and session on SSH hosts: the
     /// developer mode with its switch SSH went off, and they stay off when
     /// it comes back.
@@ -4072,7 +3497,10 @@ impl Gate {
         if let Reading::Open(opened) = &reading {
             found.extend(unconfirmed_patterns(&store, opened));
             let shown: BTreeSet<SessionPlace> = self.state().places.values().cloned().collect();
-            found.extend(unconfirmed_levels(&store, &reading, opened, &shown));
+            let register = self.kept_register().is_some();
+            found.extend(unconfirmed_levels(
+                &store, &reading, opened, &shown, register,
+            ));
             found.extend(bars::unconfirmed_bars(&store, &reading, opened));
         }
         found
@@ -4195,7 +3623,7 @@ impl Gate {
                 let _ = store.delete(DANGER_KIND, id);
                 seals.unseal(DANGER_KIND, id)
             }
-            SealedKind::PaneLevel => seals.seal_written(PANE_LEVEL_KIND, id, &now.content),
+            SealedKind::PaneLevel => self.confirm_level_note(&store, id, &now.content),
             SealedKind::ApprovalSet => seals.seal_written(SET_KIND, id, &now.content),
             SealedKind::PaneSets => {
                 self.keep_choice_of_other_session(&store, id, &now.content)
@@ -7025,12 +6453,14 @@ fn unconfirmed_patterns(store: &Store, opened: &seal::Opened) -> Vec<Unconfirmed
 /// The levels of panes that nobody sealed, and those of a pane that is open
 /// (`shown`: the sessions of the panes) whose seal stands while their entry
 /// is gone or says something else. A seal left behind for a session no pane
-/// shows holds nobody back and is not listed.
+/// shows holds nobody back and is not listed. None of the latter where the
+/// register is in force: it says the level, whatever became of the entry.
 fn unconfirmed_levels(
     store: &Store,
     reading: &Reading,
     opened: &seal::Opened,
     shown: &BTreeSet<SessionPlace>,
+    register: bool,
 ) -> Vec<Unconfirmed> {
     let live: Vec<(String, serde_json::Value)> = store
         .list::<serde_json::Value>(PANE_LEVEL_KIND)
@@ -7054,6 +6484,9 @@ fn unconfirmed_levels(
                     .compared(reading, PANE_LEVEL_KIND),
             );
         }
+    }
+    if register {
+        return found;
     }
     for (id, kept) in opened.kept(PANE_LEVEL_KIND) {
         let Some(level) = LevelValue::read(&kept) else {

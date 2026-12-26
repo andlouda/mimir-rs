@@ -33,7 +33,7 @@ use crate::seal::limits::InForce;
 use crate::seal::{Opened, Reading};
 use crate::sets::PANE_SETS_KIND;
 
-fn place_of(place: &SessionPlace) -> Place {
+pub(super) fn place_of(place: &SessionPlace) -> Place {
     Place {
         profile: place.profile.clone(),
         session: place.session.clone(),
@@ -111,6 +111,9 @@ impl Gate {
         // It does nothing where the register is made and marked.
         let _ = self.seals().make_limits(&old);
         self.take_in(&old);
+        if let Some(store) = self.store() {
+            self.take_in_level_notes(&store);
+        }
     }
 
     /// Has the register restrict what the seals of before restrict. Called

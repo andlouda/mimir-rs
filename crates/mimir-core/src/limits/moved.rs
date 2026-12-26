@@ -88,6 +88,12 @@ impl Old {
         }
     }
 
+    /// The same without a word on any level.
+    pub(crate) fn without_levels(mut self) -> Self {
+        self.levels.clear();
+        self
+    }
+
     /// Leaves the longest bar list out; `false` if there is none.
     pub(crate) fn drop_longest_bar(&mut self) -> bool {
         let longest = self

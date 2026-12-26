@@ -14,7 +14,8 @@ use mimir_proto::control::Level;
 
 use super::limits::restricted;
 use super::sets::PaneSetsValue;
-use super::{called, live_value, read_levels, Clicked, Gate, LevelValue, SessionPlace};
+use super::levels::{read_levels, LevelValue, SessionPlace};
+use super::{called, live_value, Clicked, Gate};
 use crate::audit::AuditEntry;
 use crate::seal::Reading;
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
