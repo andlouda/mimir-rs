@@ -50,7 +50,7 @@ ci/install-local.sh   # Installation für den eigenen Nutzer, ohne root
 
 ## Lizenz und Bestandteile
 
-**Die Lizenz von Mimir ist noch nicht gewählt: Die Entscheidung des Eigentümers ist offen.** Der Eintrag `license = "MIT"` in `Cargo.toml` und in der AppStream-Datei stammt von vor dieser Entscheidung; einen Lizenztext gibt es in diesem Repository noch nicht (`NOTICE`).
+**Mimir steht unter der Apache-Lizenz, Version 2.0** (`Apache-2.0`): Der Text steht in [`LICENSE`](LICENSE), der Urhebervermerk in [`NOTICE`](NOTICE).
 
 Woraus das Programm gebaut ist, mit Version und Lizenz jedes Pakets, steht in [`THIRD-PARTY.md`](THIRD-PARTY.md) und im Programm auf der Seite Einstellungen; `mimir --third-party` gibt dieselbe Liste aus. Die Lizenztexte dieser Pakete schreibt `ci/build-release.sh` neben die Programme (`target/release/mimir-third-party-licenses.txt`).
 
@@ -88,6 +88,6 @@ ci/install-local.sh   # installs for the current user, without root
 
 ### Licence and parts
 
-**The licence of Mimir is not chosen yet: the owner's decision is open.** The entry `license = "MIT"` in `Cargo.toml` and in the AppStream file is from before that decision; there is no licence text in this repository yet (`NOTICE`).
+**Mimir is under the Apache License, Version 2.0** (`Apache-2.0`): the text is in [`LICENSE`](LICENSE), the notice in [`NOTICE`](NOTICE).
 
 What the program is built from, with the version and licence of every package, is in [`THIRD-PARTY.md`](THIRD-PARTY.md) and in the program on the settings page; `mimir --third-party` prints the same list. `ci/build-release.sh` writes the licence texts of these packages beside the programs (`target/release/mimir-third-party-licenses.txt`).
