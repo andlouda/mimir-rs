@@ -39,6 +39,7 @@ use mimir_ui::only_run::OnlyRun;
 use mimir_ui::pane_folders::PaneFolders;
 use mimir_ui::pane_names::{PaneNames, SessionKey};
 use mimir_ui::places::{listen_for_hooks, listen_for_logins, KeptIn, Paths, Running};
+use mimir_ui::run_mark::{self, RunMark};
 use mimir_ui::session_list::{self, Hosts, KeepAt, TakeOver};
 use mimir_ui::settings_entries::{self, SettingsEntries};
 use mimir_ui::settings_page::SettingsInfo;
@@ -78,6 +79,14 @@ const ASK_QUEUE: usize = 32;
 const VULKAN_DRIVERS: [&str; 2] = ["VK_ICD_FILENAMES", "VK_DRIVER_FILES"];
 /// Exit code for wrong arguments.
 const EXIT_USAGE: u8 = 2;
+
+/// This run ends before anybody could connect and before a program started:
+/// it says itself why, and the next start has nothing to say about it.
+fn not_started(mark: Option<RunMark>) {
+    if let Some(mark) = mark {
+        mark.ended_cleanly();
+    }
+}
 
 fn main() -> ExitCode {
     // What this process was started with, as the kernel keeps it
@@ -251,6 +260,29 @@ fn main() -> ExitCode {
     // read, and before a file of before is taken over.
     let only_run = OnlyRun::start(&paths, mimir_core::run_lock::START_WAIT);
     notices.extend(only_run.notice());
+    // Whether the runs before this one ended cleanly, and the mark of this
+    // one: on the disk before a client can connect and before a program
+    // starts in a pane (`mimir_ui::run_mark`). Without it Mimir starts all
+    // the same and says so.
+    let mut before = None;
+    let mut mark_of_run = None;
+    let mut no_mark = None;
+    if let Some(marks) = paths.run_marks() {
+        if let (true, Some(state)) = (only_run.keeps_the_window(), marks.parent()) {
+            let read = run_mark::Before::read(state);
+            standing.extend(read.end.notice());
+            before = Some(read);
+        }
+        match RunMark::write(&marks) {
+            Ok(mark) => mark_of_run = Some(mark),
+            Err(error) => no_mark = Some(error.to_string()),
+        }
+    } else {
+        no_mark = Some(t!("notice.run_mark_no_place").into_owned());
+    }
+    if let Some(reason) = &no_mark {
+        standing.push(run_mark::not_written_notice(reason));
+    }
     // The place of the entries, found once for the whole run: the window,
     // the gate and the core are handed this one. A directory that does not
     // open is not "no directory" (`mimir_core::data_place`): the user is
@@ -510,6 +542,7 @@ fn main() -> ExitCode {
         }
         Err(_) => {
             eprintln!("mimir: {}", t!("cli.no_software_driver"));
+            not_started(mark_of_run);
             return ExitCode::FAILURE;
         }
     }
@@ -531,6 +564,7 @@ fn main() -> ExitCode {
                 "mimir: {}",
                 t!("cli.cannot_start", reason = error.to_string())
             );
+            not_started(mark_of_run);
             return ExitCode::FAILURE;
         }
     };
@@ -561,18 +595,13 @@ fn main() -> ExitCode {
         });
     }
     drop(asked);
-    let missed_at_once = paths.end_missed();
     runtime.spawn(ending::obey_signals(
         asked_receiver,
         move || {
             let _ = quit.try_send(());
         },
-        move || {
-            if let Some(file) = &missed_at_once {
-                ending::note_missed(file);
-            }
-            mimir_core::end_now()
-        },
+        // The mark of this run stays, and the next start says so.
+        move || mimir_core::end_now(),
     ));
 
     // The access of AI clients: the gate, its log and its socket. Access is
@@ -620,6 +649,7 @@ fn main() -> ExitCode {
                 "mimir: {}",
                 t!("cli.cannot_start", reason = error.to_string())
             );
+            not_started(mark_of_run);
             return ExitCode::FAILURE;
         }
     };
@@ -629,10 +659,6 @@ fn main() -> ExitCode {
     // open. One run does this, the one that keeps the window.
     if let (true, Some(access)) = (only_run.keeps_the_window(), &access) {
         gate_work.settle(&access.gate, || {});
-    }
-    let end_missed = paths.end_missed();
-    if only_run.keeps_the_window() && end_missed.as_deref().is_some_and(ending::was_missed) {
-        notices.push(t!("notice.end_missed").into_owned());
     }
 
     let access_at_the_end = access.clone();
@@ -664,6 +690,7 @@ fn main() -> ExitCode {
                         "mimir: {}",
                         t!("cli.no_test_socket", reason = error.to_string())
                     );
+                    not_started(mark_of_run);
                     return ExitCode::FAILURE;
                 }
             }
@@ -877,9 +904,14 @@ fn main() -> ExitCode {
             instance: instance::current().name().map(str::to_owned),
             production,
             installation,
-            started_with: StartedWith::gather(&at_start, this_program(), arguments_given()),
+            started_with: StartedWith {
+                last_end: before.as_ref().map(|before| before.end),
+                no_mark,
+                ..StartedWith::gather(&at_start, this_program(), arguments_given())
+            },
         },
         no_window: Arc::default(),
+        before,
         standing,
         vault_is_shut,
         text_size: settings.text_size,
@@ -904,13 +936,20 @@ fn main() -> ExitCode {
     let no_window_at_the_end = start.no_window.clone();
     application().run(move |cx: &mut App| {
         workspace::init(cx);
+        // Before the layout is written the last time: what fails from here
+        // on, nobody hears of in this run.
+        cx.on_app_quit(|_| {
+            mimir_core::writing::end_begins();
+            async {}
+        })
+        .detach();
         cx.spawn(async move |cx: &mut AsyncApp| run(cx, start).await)
             .detach();
     });
 
+    mimir_core::writing::end_begins();
     // The window is gone and its last picture is written: a Mimir started
     // now keeps the window, while the programs here are still ending.
-    let kept_the_window = only_run.keeps_the_window();
     drop(only_run);
     // What the user changed last about the access of clients is written.
     let written = gate_work_at_the_end.done_within(ending::CHANGES_DEADLINE);
@@ -936,12 +975,13 @@ fn main() -> ExitCode {
     let ended = runtime.block_on(ending::each_in_time(steps));
     // Dropped, the runtime would wait for every thread that reads or
     // writes a file, without end.
+    let until = std::time::Instant::now() + ending::THREADS_DEADLINE;
     runtime.shutdown_timeout(ending::THREADS_DEADLINE);
-    // The next start says that something may be missing.
-    // Said at the next start of the run that keeps the window: another one
-    // beside it says nothing in its name.
-    if let (false, true, Some(file)) = (written && ended, kept_the_window, &end_missed) {
-        ending::note_missed(file);
+    let nothing_lost = ending::nothing_lost(until);
+    // The last thing a clean end does. What was cut off or not written
+    // leaves the mark, and the next start says so.
+    if let (true, Some(mark)) = (written && ended && nothing_lost, mark_of_run) {
+        mark.ended_cleanly();
     }
     if no_window_at_the_end.load(std::sync::atomic::Ordering::SeqCst) {
         return ExitCode::FAILURE;
@@ -955,6 +995,9 @@ struct Start {
     no_window: Arc<std::sync::atomic::AtomicBool>,
     /// What holds for the whole run and stays said in the window.
     standing: Vec<String>,
+    /// The marks of runs that did not end cleanly: they go once the window
+    /// is open, which says so.
+    before: Option<run_mark::Before>,
     /// The start shut the vault for this run.
     vault_is_shut: bool,
     core: Core,
@@ -1138,6 +1181,7 @@ fn serve_agent(named: Option<Instance>) -> ExitCode {
 async fn run(cx: &mut AsyncApp, start: Start) {
     let Start {
         no_window,
+        before,
         standing,
         vault_is_shut,
         core,
@@ -1473,6 +1517,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             return;
         }
     };
+    if let Some(before) = before {
+        before.said();
+    }
 
     // The page about AI and the sidebar show what is true of AI access:
     // whenever something may have changed, the state is put together anew
@@ -1788,6 +1835,16 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                         after();
                                     });
                                 }
+                                // What is kept for a session no pane
+                                // shows: only what the page listed.
+                                AiPageEvent::LimitLifted(limit) => {
+                                    let limit = limit.clone();
+                                    let after = shows_it();
+                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                        gate.lift_kept_limit(clicked, &limit);
+                                        after();
+                                    });
+                                }
                                 // A remembered session taken away is not
                                 // deleted but isolated: the gate marks its
                                 // entry, and the window isolates its pane
@@ -1814,17 +1871,32 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                                 } else {
                                                     Vec::new()
                                                 };
-                                                let _ = tell.send((panes, session));
+                                                let _ = tell.send(Ok((panes, session)));
+                                            } else if let Some((file, reason)) =
+                                                gate.unread_stays(&entry)
+                                            {
+                                                let _ = tell.send(Err(
+                                                    mimir_ui::ai_page::file_stays_text(
+                                                        &file, &reason,
+                                                    ),
+                                                ));
                                             }
                                             after();
                                         },
                                     );
                                     let workspace = emitter.downgrade();
                                     cx.spawn(async move |cx: &mut AsyncApp| {
-                                        let Ok((panes, session)) = told.await else {
+                                        let Ok(told) = told.await else {
                                             return;
                                         };
                                         let _ = workspace.update(cx, |workspace, cx| {
+                                            let (panes, session) = match told {
+                                                Ok(done) => done,
+                                                Err(said) => {
+                                                    workspace.show_notice(said, cx);
+                                                    return;
+                                                }
+                                            };
                                             for pane in panes {
                                                 workspace.isolate_pane(PaneId(pane), cx);
                                             }

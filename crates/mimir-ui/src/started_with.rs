@@ -346,6 +346,11 @@ pub struct StartedWith {
     pub features: Vec<&'static str>,
     /// Why the vault stays shut in this run because of how it was started.
     pub vault_shut: Option<VaultShut>,
+    /// How the runs before this one ended ([`crate::run_mark`]), and why
+    /// this run has no mark, if it has none. `None` in a run beside the one
+    /// that keeps the window, which does not ask.
+    pub last_end: Option<crate::run_mark::LastEnd>,
+    pub no_mark: Option<String>,
 }
 
 /// The features this program was built with, by their names in
@@ -388,6 +393,8 @@ impl StartedWith {
             environment_known: at_start.is_known(),
             features: features(),
             vault_shut: at_start.vault_shut(),
+            last_end: None,
+            no_mark: None,
         }
     }
 }
@@ -530,6 +537,21 @@ pub fn rows(started: &StartedWith) -> Vec<Row> {
             Standing::Warning,
         )),
         None => {}
+    }
+    if let Some(end) = started.last_end {
+        let standing = if end == crate::run_mark::LastEnd::Clean {
+            Standing::Plain
+        } else {
+            Standing::Warning
+        };
+        rows.push(row(text("settings.last_end"), end.row(), standing));
+    }
+    if let Some(reason) = &started.no_mark {
+        rows.push(row(
+            text("settings.run_mark"),
+            crate::run_mark::not_written_notice(&shown_value(reason)),
+            Standing::Warning,
+        ));
     }
     // What Mimir does about all this, and what it cannot do: said where
     // the facts stand.

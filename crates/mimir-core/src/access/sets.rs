@@ -337,10 +337,71 @@ pub(super) fn unconfirmed_sets(store: &Store, reading: &Reading) -> Vec<Unconfir
                 Some(waits.compared(reading, PANE_SETS_KIND))
             }),
     );
+    found.extend(unread_choices(store));
     found
 }
 
+/// The entries of [`PANE_SETS_KIND`] that do not say whose choice they hold
+/// ([`Choices::read`] calls them blind): while one is there no set is on in
+/// any pane, so the page lists it and the user can take it away (finding M5
+/// of the second review of 25 December 2026). A file that does not read has
+/// no content to show.
+fn unread_choices(store: &Store) -> Vec<Unconfirmed> {
+    let Ok(listing) = store.list::<serde_json::Value>(PANE_SETS_KIND) else {
+        // Not one of them can be listed: said as well, by the name of the
+        // directory. There is nothing to delete, and [`Gate::unread_stays`]
+        // says why.
+        let all = PANE_SETS_KIND.to_owned();
+        return vec![Unconfirmed::of(
+            super::SealedKind::PaneSetsUnread,
+            all.clone(),
+            all,
+            &serde_json::Value::Null,
+        )];
+    };
+    let damaged = listing.damaged.iter().filter_map(|damaged| {
+        let id = damaged.file.file_stem()?.to_str()?;
+        is_profile_id(id).then(|| (id.to_owned(), serde_json::Value::Null))
+    });
+    let malformed = listing.live().filter_map(|entry| {
+        let value = entry.value.clone()?;
+        serde_json::from_value::<PaneSetsValue>(value.clone())
+            .is_err()
+            .then(|| (entry.id.clone(), value))
+    });
+    damaged
+        .chain(malformed)
+        .map(|(id, value)| {
+            Unconfirmed::of(super::SealedKind::PaneSetsUnread, id.clone(), id, &value)
+        })
+        .collect()
+}
+
 impl Gate {
+    /// The file or directory of a choice of sets that does not read, and why,
+    /// if it is there still after the user wanted it gone
+    /// ([`Gate::discard`]): the window names it, so that they can take it
+    /// away by hand (finding M-2 of the review of 26 December 2026). The
+    /// reason is empty where the file reads and says no choice.
+    pub fn unread_stays(&self, shown: &Unconfirmed) -> Option<(std::path::PathBuf, String)> {
+        let store = self.store()?;
+        if shown.kind != super::SealedKind::PaneSetsUnread
+            || self.listed(shown.kind, &shown.id).is_none()
+        {
+            return None;
+        }
+        let directory = self.state().hosts.as_ref()?.1.join(PANE_SETS_KIND);
+        let file = directory.join(format!("{}.json", shown.id));
+        match store.list::<serde_json::Value>(PANE_SETS_KIND) {
+            Err(error) => Some((directory, error.to_string())),
+            Ok(listing) => {
+                let damaged = listing.damaged.into_iter().find(|known| known.file == file);
+                let reason = damaged.map(|damaged| damaged.reason).unwrap_or_default();
+                Some((file, reason))
+            }
+        }
+    }
+
     /// Every set there is, for the page "AI": the one that comes with Mimir
     /// first, then the user's by their names.
     pub fn sets(&self) -> Vec<ListedSet> {

@@ -819,6 +819,9 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         bars: Vec::new(),
         local_hook: Default::default(),
         unconfirmed: Vec::new(),
+        // Sessions without a pane, with their host, level and sets: no entry
+        // of the log.
+        kept_limits: Vec::new(),
         withheld_panes: Default::default(),
         // Session names and ids of entries, no entry of the log.
         isolated_by_seal: Default::default(),
@@ -2279,6 +2282,27 @@ fn after_a_vault_ended_the_page_says_that_a_right_holds_for_the_run(cx: &mut Tes
             mimir_ui::text("ai.seals_no_vault", locale)
         );
     }
+}
+
+/// A choice of sets nobody can read switches every set off, so the page says
+/// that, and offers to delete it and nothing else (finding M5 of the second
+/// review of 25 December 2026).
+///
+/// Fails if the page asks only for bar lists whether a yes can mean anything.
+#[gpui::test]
+fn a_choice_nobody_can_read_can_only_be_deleted(cx: &mut TestAppContext) {
+    use mimir_core::access::{SealedKind, Unconfirmed};
+    let id = "aa11aa11aa11aa11aa11aa11aa11aa11";
+    let entry = Unconfirmed::new(SealedKind::PaneSetsUnread, id.to_owned(), id.to_owned());
+    let said = mimir_ui::ai_page::unconfirmed_text(&entry);
+    assert!(said.contains(id) && !said.starts_with("ai."), "{said}");
+    let state = AiState {
+        unconfirmed: vec![entry],
+        ..with_seals(mimir_core::seal::SealState::AfterVault)
+    };
+    let (_page, cx, _events) = open(cx, state);
+    assert!(shown(cx, "ai-seal-discard"));
+    assert!(!shown(cx, "ai-seal-confirm"));
 }
 
 /// Locked: what holds is said, with the way to open the vault, and no entry

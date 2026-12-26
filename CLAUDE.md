@@ -86,6 +86,8 @@ crates/
   mimir-ui/        GPUI-Oberfläche
   mimir-agents/    Erkennung und Datenquellen für Claude Code und OpenCode
   mimir-hook/      kleines Programm, das Claude Code als Hook aufruft
+  mimir-judge/     Richter über Befehle: ein Urteil für Kern, Hook und Steuerschnittstelle; keine UI-Abhängigkeit
+  mimir-testkit/   Hilfen für die Tests der anderen Crates; kein Teil des Programms
 probe/             GPUI-Probe aus Meilenstein 0 (kein Teil des Workspace)
 docs/
 ```

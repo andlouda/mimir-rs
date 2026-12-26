@@ -27,6 +27,8 @@ Vorgabe des Eigentümers: "ja genau empfehlung master passwort zu loeschen nachd
 5. *Die Warnung "Key weg = Daten weg" steht auch im Formular,* gleich welche Schaltfläche es geöffnet hat.
 6. *Log:* Beim Schreiben gefunden: Das Entfernen eines Zugangs stand bisher nicht im Log, obwohl die Entscheidung davon ausging. Neu: `vault_way_removed`, geschrieben nach dem Entfernen. Hinzufügen eines Schlüssels, neues Master-Passwort und Löschen des Tresors stehen weiterhin nicht im Log. **Frage an den Eigentümer:** Sollen sie es?
 
+**Seit dem 25. Dezember 2026 ausgesetzt** (Entscheidung 20): Die Seite rät nicht mehr, das Master-Passwort zu entfernen, solange zwei Einträge ein Gerät sein können. Der Rat kommt mit `excludeList` zurück (Zweig `w-vault-head`).
+
 **Offen, wichtig für diese Empfehlung:** Mimir lässt denselben Hardware-Schlüssel zweimal als Zugang eintragen (`core.rs`, `add_key`, vergleicht nicht mit den vorhandenen). Zwei Zugänge können also ein einziges Gerät sein; geht es verloren, sind ohne Master-Passwort alle Geheimnisse weg. Die Seite sagt das jetzt. Besser wäre, der Kern lehnte es ab: beim Anlernen dem Schlüssel die Credentials der vorhandenen Zugänge als Ausschlussliste mitgeben (CTAP2 `excludeList`). Nicht gebaut, weil es den Weg zum Schlüssel ändert und eine Probe am echten Gerät braucht.
 
 ## Sperrlisten, Modus des Agenten, "Nur sperren" auf diesem Rechner: Entscheidungen beim Bau (24. Dezember 2026)
@@ -197,7 +199,7 @@ Grundlage: `target/m2/review-findings-7.md`. Je Befund ein Commit.
 **R6, Frist am Protokoll und verpasstes Ende** (der Teil von R6, der ohne die weggenommenen Rechte steht; die folgen in einem eigenen Schritt)
 
 - **Drei Sekunden** für einen Eintrag ins Protokoll. Ein anderes Mimir hält die Sperre nur für eine Zeile; auf einer langsamen Karte dauert das Schreiben selbst länger, und es zählt mit, wenn mehrere Threads anstehen.
-- **Ein verpasstes Ende wird gesagt, nicht geheilt:** Der Vermerk `end-missed` sagt beim nächsten Start einmal, dass etwas fehlen kann. Dass ein weggenommenes Recht dabei nicht zurückkommt, leistet erst der Schritt über die weggenommenen Rechte.
+- **Ein verpasstes Ende wird gesagt, nicht geheilt:** Der Vermerk `end-missed` sagt beim nächsten Start einmal, dass etwas fehlen kann (seit 26. Dezember 2026 ein Merkzeichen je Lauf, `docs/SPEC.md`; es bleibt auch liegen, wenn am Ende ein Schreiben abgeschnitten wurde oder scheiterte. Die Sekunde dafür bleibt: Länger zu warten hilft nicht sicher, gesagt zu bekommen, dass etwas fehlt, schon). Dass ein weggenommenes Recht dabei nicht zurückkommt, leistet erst der Schritt über die weggenommenen Rechte.
 
 **R26, Fristen am Ende:** je Schritt eine statt einer für drei, dadurch im schlimmsten Fall rund 19 statt 17 Sekunden. **Geänderter Test:** `ending.rs`, `what_does_not_come_to_an_end_is_left_at_the_deadline` ist in `a_step_that_does_not_come_to_an_end_takes_nothing_from_the_next` aufgegangen; er verlangt das Alte und dazu, dass der nächste Schritt noch kommt.
 
@@ -3353,7 +3355,7 @@ Zweig `w-release-clean` auf `main` (3b42ac2), ein Commit je Befund. Ohne `cargo`
 
 ### Fragen an den Eigentümer
 
-1. **Lizenz von Mimir** (S1). Die Lizenz von Mimir ist noch nicht gewählt: Die Entscheidung des Eigentümers ist offen. In `Cargo.toml` und in der AppStream-Datei steht der Eintrag MIT von vor dieser Entscheidung (nicht angefasst); einen Lizenztext und eine Urheberzeile gibt es nicht. `README.md` und `NOTICE` sagen dasselbe mit denselben Worten. Vorbereitet: `NOTICE` mit markiertem Platzhalter. Zu tun nach der Entscheidung: `LICENSE` anlegen, die Zeile in `NOTICE` füllen.
+1. **Lizenz von Mimir** (S1): entschieden. Mimir steht unter der Apache-Lizenz, Version 2.0 (`Apache-2.0`; Entscheidung des Eigentümers vom 25. Dezember 2026). `LICENSE`, `NOTICE` (Urheber "The Mimir authors", ohne Namen einer Person), `Cargo.toml` und die AppStream-Datei sagen es.
 2. **Lizenzen der Bausteine** (S1), in `THIRD-PARTY.md` mit "owner to confirm" markiert:
    - `option-ext` 0.2.0, MPL-2.0 (Copyleft je Datei), kommt über GPUIs Schriftcode. Steht **vorläufig** in `ci/licences-allowed.txt` und als Ausnahme in `deny.toml`, damit der Prüflauf den Baum beschreibt, wie er ist, statt vom ersten Lauf an zu scheitern. Bei "nein": Zeile entfernen; der Prüflauf nennt dann das Paket, und GPUI müsste es loswerden.
    - `self_cell` 1.3.0 ("Apache-2.0 OR GPL-2.0-only"): genommen Apache-2.0.
@@ -3605,7 +3607,7 @@ Offen, je eine Zeile:
 
 Befunde H1 bis H5, M1 bis M9, L1 und L2 sowie die Tabelle der schwachen Tests. Ein Commit je Befund. Was entschieden wurde, mit Grund:
 
-1. **H1:** Wessen Wahl oder Stufe ein Eintrag ist, sagt sein Siegel, nicht der Eintrag. Ein Siegel für eine andere Sitzung wird nirgends mehr weggenommen oder ersetzt, auch nicht durch eine vorgemerkte Änderung beim Öffnen des Tresors (`Opened::seals_other_session`). Bestätigt der Nutzer eine Wahl, die die Sitzung gewechselt hat, bleibt die versiegelte in einem eigenen Eintrag; "Wegnehmen" stellt sie wieder her.
+1. **H1** (nicht geschlossen, wie hier zuerst stand: Es gab drei weitere Wege, siehe "Einschränkungen" am Ende)**:** Wessen Wahl oder Stufe ein Eintrag ist, sagt sein Siegel, nicht der Eintrag. Ein Siegel für eine andere Sitzung wird nirgends mehr weggenommen oder ersetzt, auch nicht durch eine vorgemerkte Änderung beim Öffnen des Tresors (`Opened::seals_other_session`). Bestätigt der Nutzer eine Wahl, die die Sitzung gewechselt hat, bleibt die versiegelte in einem eigenen Eintrag; "Wegnehmen" stellt sie wieder her.
 2. **H3:** Eine Liste ohne Siegel gilt neben Mimirs eigener. Folge: Eine Liste, die bei gesperrtem Tresor angelegt wird, sperrt bis zum nächsten Öffnen mehr, als sie sagt.
 3. **H2:** Kein Kürzen, sondern eine Ablehnung beim Einrichten. Abgelehnt wird auch auf diesem Rechner; ohne Liste einzurichten wäre dort zwar strenger bei Gefahren, sperrte aber eigene Regeln nicht.
 4. **H4:** Auch ein SSH-Profil, das eine Sperrliste nennt, lässt sich erst bestätigen, wenn die Liste ihr Siegel trägt. Nennt es eine, die es nicht mehr gibt, wählt der Nutzer auf der Seite "SSH" eine andere.
@@ -3644,6 +3646,41 @@ Offen:
 - **H2.2:** Wie lange das Urteilen nach sehr vielen fremden Regeln neben einer versiegelten Liste dauert, ist nicht gemessen.
 - **H4.2, geschlossen:** Der Kern lehnt das Speichern eines SSH-Profils aus dem Fenster ab, wenn es bei offenem Tresor eine Sperrliste neu nennt, die ihr Siegel nicht trägt. Eine, die das Profil schon nannte, darf bleiben: Sie gilt neben Mimirs eigener.
 - **M1.4, geschlossen:** Der Zeitpunkt der Antwort auf eine Frage hat jetzt einen Test.
-- **H1.3, Rest:** Nimmt der Datenträger den Eintrag nicht an, mit dem einem Pane die Sets genommen werden, wird das Siegel ohne den Eintrag gemacht: Nach dem nächsten Start ist in dieser Sitzung nichts an. Bei gesperrtem Tresor, ohne Tresor oder wenn auch der Tresor nicht geschrieben werden kann, gilt es nur in diesem Lauf.
+- **H1.3, Rest** (berichtigt am 25. Dezember 2026 abends: Das galt nur für die Isolation eines Panes, nicht für das Ausschalten eines einzelnen Sets; seit "Einschränkungen", Schritt 1, für beides)**:** Nimmt der Datenträger den Eintrag nicht an, mit dem einem Pane die Sets genommen werden, wird das Siegel ohne den Eintrag gemacht: Nach dem nächsten Start ist in dieser Sitzung nichts an. Bei gesperrtem Tresor, ohne Tresor oder wenn auch der Tresor nicht geschrieben werden kann, gilt es nur in diesem Lauf.
 - **Ohne eigenen Test:** M8.3 (es werden keine Texte mehr gebaut, wenn die Arbeit aufgebraucht ist) und der Zähler in `Gate::clicked_away`: Wer ihn herausnimmt, lässt keinen Test scheitern, weil der Eintrag dann schon weg ist (zweite Sicherung).
 - **Beim Bauen gefunden:** In `check.pl` trug die neue Suche in überlangen Feldern den Namen einer älteren Funktion und lief deshalb nie (die Antwort war "zu lang" statt der Ablehnung). Ein Test hält jetzt fest, dass kein Name zweimal vergeben ist.
+
+## Einschränkungen, die nur der Nutzer aufhebt: Schritt 1 (25. Dezember 2026)
+
+Anlass: `target/m2/restrict/VERIFIED-cb4dab96.md` (Befunde H1, H3, M1, M5, N1, N2, N4 am Stand `cb4dab96`). Entscheidung 18: Einschränkungen überleben ein geschlossenes oder getrenntes Pane. Sie wurde nach "Sicherheit und Stabilität zuerst" getroffen; der Eigentümer kann sie zurücknehmen. Dies ist die Notlösung vor dem Verzeichnis im Tresor (`target/m2/restrict/BUILD-PLAN.md`, Schritte 2 bis 12).
+
+Geschlossen:
+
+- **N1:** Ein KI-Client konnte mit `detach_pane` (Stufe 2, ohne Frage) und erneutem Öffnen die Stufe und die ausgeschalteten Sets einer Sitzung loswerden. Beides bleibt jetzt bei der Sitzung; nur was gab, endet mit dem Pane.
+- **H1 und N2 für Hosts:** Beim Start endet keine Stufe und keine Wahl mehr, weil Mimirs eigene Liste eine Sitzung nicht nennt.
+- **H3:** "B an", gleich danach "A aus": A war nach dem Neustart wieder an.
+- **M1, erste Hälfte, und M1 b:** Ein Ausschalten, das der Datenträger ablehnt, hält bei offenem Tresor über den Neustart. Eine neue Wahl ohne Siegel ersetzt die alte nicht.
+- **M5 und N4:** Eine unlesbare Wahl lässt sich im Fenster löschen; eine zweite Wahl für dieselbe Sitzung macht den Klick nicht mehr wirkungslos.
+
+Entschieden:
+
+- Von einer Wahl bleibt, wenn das Pane geht, was auch das Profil einschaltet. Bei gesperrtem Tresor bleibt nichts an: mehr genommen als nötig, nie weniger.
+- Drei Erwartungen in zwei Tests wurden umgekehrt, weil sie das alte Verhalten verlangten: `approval_sets.rs` (die Sets des Profils kamen mit dem Schließen zurück) und `pane_level/kept_with_the_pane.rs` (die Stufe endete mit dem Pane).
+
+Offen, bis das Verzeichnis im Tresor da ist:
+
+- Stufen und Wahlen beendeter Sitzungen auf Hosts bleiben liegen und belegen Platz im Siegelverzeichnis, auch wenn du dort nur ein Set eingeschaltet hattest. KI-Clients können keine anlegen; ist es voll, lässt sich nichts Neues versiegeln. Seit dem 26. Dezember 2026 zeigt die Seite "KI" sie und kann sie aufheben.
+- Konnte eine Einschränkung nirgends geschrieben werden, gilt sie nur in diesem Lauf, endet mit dem Pane, und das Fenster sagt es nicht (Schritt 11).
+- Eine Einschränkung an einem Pane, dessen Sitzung nicht bekannt ist, endet mit dem Pane.
+- H2, H4, M2, M3, M4, M6, N3: noch nicht gebaut (Schritte 5 bis 11).
+- `HostSessions::list()` nennt weiter nicht, dass ein Eintrag beschädigt ist: Name, Ordner und Schalter so einer Sitzung enden beim Start. Das nimmt nur.
+
+### Nachprüfung von Schritt 1 (26. Dezember 2026)
+
+Anlass: `target/m2/review-landed-e411856a.md` (0 hohe, 4 mittlere Befunde).
+
+- **M-1, M-2, M-4: geschlossen.** Eine Stufe, die der Datenträger ablehnt, hält der offene Tresor. Eine Wahl, die Mimir nicht lesen darf, lässt sich löschen, und was nicht geht, nennt das Fenster mit Pfad und Grund. Was ohne Pane weiter gilt, steht auf der Seite "KI" mit "Aufheben".
+- **Entschieden zu M-4:** eine Liste schon jetzt, statt auf die Schritte 7 und 12 zu warten. Verworfen: den Eintrag beim Schließen zu löschen, wenn das Profil gerade nichts einschaltet. Bekäme das Profil das Set später zurück, wäre dein "aus" verloren.
+- **M-3, offen (Schritt 7):** "tmux sagt es selbst" gilt für den tmux-Server, den dieser Start fragt. Startest du Mimir mit einem anderen `TMUX_TMPDIR`, fragt es einen anderen Server, und beim zweiten Start dort enden Stufen von Sitzungen, die auf dem ersten noch laufen. Nur lokale Sitzungen, nur Stufen.
+- **Offen, niedrig:** L-1 (ohne Schreiben und ohne Tresor bleibt ein eingeschaltetes Set nach dem Pane an), L-2 (bei gesperrtem Tresor übernommene Isolation lässt die alte Wahl stehen), L-3 (`end_host_session` kennt die Stufe nur, solange ein Pane die Sitzung zeigt; gefragt wird trotzdem immer), L-5 (mehr Schreiben unter der Sperre des Klicks), L-6 (Ausschalten bei zwei Wahlen nennt im Protokoll kein Set), L-7 ("Löschen" sagt nicht, dass ein "aus" darin verloren sein kann).
+- **Schwache Tests, offen:** die Reihenfolge in `Daemon::end` (erst `sshd`, dann tmux) prüft kein Test.

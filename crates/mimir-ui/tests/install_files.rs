@@ -105,6 +105,15 @@ fn the_script_that_tidies_the_build_directory_passes_its_tests() {
     passes("tidy-target.test.sh", None);
 }
 
+/// `ci/check.sh` fails when the tests left a tmux server behind, by what
+/// `ci/tmux-left.sh` finds (review of 26 December 2026: a socket without
+/// "tmux" in its path was not seen, and a list that cannot be read passed for
+/// "nothing is left").
+#[test]
+fn the_script_that_looks_for_left_tmux_servers_passes_its_tests() {
+    passes("tmux-left.test.sh", None);
+}
+
 /// The core gives codes, the interface has the sentences: a code without a
 /// text in one of the languages fails here (finding R17 of the seventh
 /// review).
