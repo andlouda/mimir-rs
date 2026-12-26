@@ -734,7 +734,7 @@ fn device_id(directory: &Path) -> Result<String, StoreError> {
     };
     let id = Store::new_id()?;
     let beside = file_beside(&file)?;
-    write_new(&beside, format!("{id}\n").as_bytes()).map_err(failed)?;
+    crate::writing::file(|| write_new(&beside, format!("{id}\n").as_bytes())).map_err(failed)?;
     // A link and not a rename: it fails if another window made the file in
     // the meantime, instead of replacing an id that is in use. Either way
     // the file is whole from the moment it has its name.
@@ -959,6 +959,10 @@ fn write_new(file: &Path, bytes: &[u8]) -> io::Result<()> {
 /// the new one and never half of either: into a file beside it first, then
 /// over it.
 fn replace(directory: &Path, file: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    crate::writing::file(|| replace_uncounted(directory, file, bytes))
+}
+
+fn replace_uncounted(directory: &Path, file: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     match DirBuilder::new().mode(0o700).create(directory) {
         Ok(()) => {
             if let Some(above) = directory.parent() {

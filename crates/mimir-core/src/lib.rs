@@ -31,6 +31,7 @@ pub mod host;
 mod host_keys;
 pub mod host_load;
 mod host_sessions;
+mod in_order;
 mod input_latch;
 pub mod installed;
 pub mod installer;
@@ -97,6 +98,7 @@ pub mod vault_lock;
 pub mod vault_marker;
 pub mod vault_seen;
 pub mod whole_file;
+pub mod writing;
 
 /// The judge of commands, which the checking hook carries as well.
 pub use mimir_judge::command;

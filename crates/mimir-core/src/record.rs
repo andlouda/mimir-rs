@@ -1339,7 +1339,7 @@ impl RecordStore {
             };
             self.put(&mut turn, stream, plain, now_ms)?;
         } else {
-            self.append_plain(&entry)?;
+            crate::writing::file(|| self.append_plain(&entry))?;
         }
         let due = turn
             .tidied
@@ -1398,6 +1398,20 @@ impl RecordStore {
     /// file where there is none in this run, it is gone, full or a day old.
     /// With `prune`, a stream of a pane keeps two files of this run.
     fn write_sealed(
+        &self,
+        turn: &mut Turn,
+        public: &PublicKey,
+        stream: Stream,
+        plain: &[u8],
+        now_ms: u64,
+        prune: bool,
+    ) -> Result<(), RecordError> {
+        crate::writing::file(|| {
+            self.write_sealed_uncounted(turn, public, stream, plain, now_ms, prune)
+        })
+    }
+
+    fn write_sealed_uncounted(
         &self,
         turn: &mut Turn,
         public: &PublicKey,
@@ -1674,7 +1688,7 @@ impl RecordStore {
                     None => Ok(()),
                 },
                 Stream::Pane { .. } => match decode(&line.plain) {
-                    Stored::Entry(entry) => self.append_plain(&entry),
+                    Stored::Entry(entry) => crate::writing::file(|| self.append_plain(&entry)),
                     Stored::Other | Stored::Damaged => Ok(()),
                 },
             };
@@ -2673,6 +2687,10 @@ fn open_append(path: &Path) -> Result<File, RecordError> {
 /// Removes a file for good: cut to nothing first, so that its bytes are
 /// not found under another name, then its name.
 fn remove(path: &Path) -> Result<(), RecordError> {
+    crate::writing::file(|| remove_uncounted(path))
+}
+
+fn remove_uncounted(path: &Path) -> Result<(), RecordError> {
     let io = |source| RecordError::Io {
         path: path.to_owned(),
         source,

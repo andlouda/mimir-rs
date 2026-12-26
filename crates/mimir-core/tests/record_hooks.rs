@@ -9,6 +9,7 @@
 //! would, isolates the pane, switches the level of this machine, deletes,
 //! and looks into the log of hooks.
 
+use std::future::Future;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -505,4 +506,43 @@ async fn the_mode_of_an_agent_is_shown_and_recorded_when_it_begins() {
         Some(mimir_proto::PermissionMode::BypassPermissions)
     );
     assert_eq!((panes[0].denied, panes[0].asked), (0, 1), "asked as ever");
+}
+
+/// Of several changes of an isolation, one right after the other, the last
+/// one is the last mark: what the agent does afterwards stays hidden from a
+/// client.
+///
+/// The production change this fails for: each mark written by a blocking job
+/// of its own, which can overtake the one before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_last_change_of_an_isolation_is_the_last_mark() {
+    let places = places();
+    let (core, pane) = start(&places).await;
+    for round in 1..=12 {
+        let changes = (0..41).map(|number| {
+            let isolated = number % 2 == 0;
+            core.request(Request::SealRecord { pane, isolated })
+        });
+        // All of them are asked, in this order, before any is waited for.
+        let mut asked: Vec<_> = changes.map(Box::pin).collect();
+        std::future::poll_fn(|cx| {
+            asked.retain_mut(|change| match change.as_mut().poll(cx) {
+                std::task::Poll::Ready(answer) => {
+                    assert_eq!(answer, Response::Done);
+                    false
+                }
+                std::task::Poll::Pending => true,
+            });
+            if asked.is_empty() {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+        send(&places, tool(&format!("hidden-{round}"))).await;
+        let _ = record_has(&core, pane, round).await;
+        let shown = read(&core, pane, true).await;
+        assert!(shown.is_empty(), "round {round}: {} entries", shown.len());
+    }
 }

@@ -1015,6 +1015,7 @@ impl Core {
             record_store,
             record_local,
             record_rate: RecordRate::default(),
+            record_line: crate::in_order::InOrder::default(),
             record_dropped: 0,
             data_store: store,
             data_place: place.clone(),
@@ -1568,6 +1569,9 @@ struct State {
     numbers: PaneNumbers,
     /// The record of what the agents did, if the core has a place for it.
     record_store: Option<Arc<RecordStore>>,
+    /// What is written into the record: entries and marks of isolation, in
+    /// the order the core heard of them.
+    record_line: crate::in_order::InOrder,
     /// The level of the record for the panes on this machine.
     record_local: Arc<crate::record_level::Local>,
     /// How many entries of each pane came in the current second.
@@ -4271,7 +4275,7 @@ impl State {
             self.record_dropped += 1;
             return;
         }
-        tokio::task::spawn_blocking(move || {
+        self.record_line.push(move || {
             // What cannot be written is lost: the agent goes on, and the
             // window shows the place and its size.
             let _ = store.append(&entry, at_ms);
@@ -4502,15 +4506,13 @@ impl State {
                     let _ = reply.send(Response::Done);
                     return;
                 };
-                tokio::spawn(async move {
-                    let now = crate::hook_server::now_ms();
-                    let sealed =
-                        tokio::task::spawn_blocking(move || store.seal(pane.0, isolated, now))
-                            .await;
-                    let response = match sealed {
-                        Ok(Ok(())) => Response::Done,
-                        Ok(Err(failure)) => error(ErrorCode::Unavailable, failure.to_string()),
-                        Err(_) => error(ErrorCode::Unavailable, "the seal could not be written"),
+                // In the order the user changed it, behind the entries from
+                // before: of two changes the later mark is the last one.
+                let now = crate::hook_server::now_ms();
+                self.record_line.push(move || {
+                    let response = match store.seal(pane.0, isolated, now) {
+                        Ok(()) => Response::Done,
+                        Err(failure) => error(ErrorCode::Unavailable, failure.to_string()),
                     };
                     let _ = reply.send(response);
                 });

@@ -53,6 +53,10 @@ pub fn beside(file: &Path) -> io::Result<PathBuf> {
 /// not call it kept either. A file system that has no such promise to give is
 /// no error.
 pub fn write(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    crate::writing::file(|| write_uncounted(file, bytes))
+}
+
+fn write_uncounted(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let directory = file
         .parent()
         .filter(|directory| !directory.as_os_str().is_empty())
