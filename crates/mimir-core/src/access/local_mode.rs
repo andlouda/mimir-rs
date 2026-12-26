@@ -106,6 +106,9 @@ impl Gate {
             let Ok(id) = Store::new_id() else {
                 return false;
             };
+            if !self.lift_hook(list, clicked.seen) {
+                return false;
+            }
             // One entry says it: any other goes first.
             for old in self.local_mode_entries(&store) {
                 if !self.delete_with_seal(&store, LOCAL_MODE_KIND, &old) {
@@ -157,6 +160,7 @@ impl Gate {
 
     /// The click of [`Gate::local_hook_asks`].
     pub(super) fn end_local_mode(&self, store: &Store, click: &mut Click) {
+        self.restrict_hook();
         for id in self.local_mode_entries(store) {
             self.drop_and_delete(store, LOCAL_MODE_KIND, &id, click);
         }

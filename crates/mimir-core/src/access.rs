@@ -383,6 +383,7 @@ mod at_click;
 mod bars;
 mod hops;
 mod kept_limits;
+mod limits;
 mod local_mode;
 mod lowered;
 mod named_list;
@@ -397,10 +398,11 @@ mod unticketed;
 mod widening;
 
 pub use answer_way::{AnswerWay, How};
-use at_click::Click;
 pub use at_click::Clicked;
+use at_click::{Click, Seen};
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use kept_limits::{KeptLimit, LIMITS_LIFTED};
+pub(crate) use limits::sealed_limits;
 pub use local_mode::{LocalHookMode, LOCAL_ASKS, LOCAL_ONLY_BAR};
 pub use lowered::SEALS_SETTLED;
 pub(crate) use named_list::stands_as_named;
@@ -2068,7 +2070,7 @@ pub struct Begun {
     refused: bool,
     /// How many takings were begun up to this change, itself included:
     /// what it gives is written only while that is still so.
-    seen: u64,
+    seen: Seen,
     /// What the click itself did on the disk.
     click: Click,
 }
@@ -2328,7 +2330,7 @@ impl Gate {
         // says that nothing came of it.
         if self.widens(&change) {
             return Begun {
-                seen: self.state().takes,
+                seen: self.state().seen(),
                 change,
                 taken: None,
                 dropped: false,
@@ -2411,7 +2413,9 @@ impl Gate {
         if change.takes() {
             state.took_away();
         }
-        let seen = state.takes;
+        // Before the click writes anything: what it finds of another window
+        // the user has not seen.
+        let seen = state.seen();
         drop(state);
         // On the disk before the page says it: the entry, and its seal as
         // far as the vault lets it. Never the log.
@@ -2685,7 +2689,7 @@ impl Gate {
 
     /// Switches simple commands on in a pane, for a change that was begun
     /// when `seen` takings had been ([`Gate::gives`]).
-    fn switch_simple_on(&self, pane: u64, site: PaneSite, seen: u64) -> bool {
+    fn switch_simple_on(&self, pane: u64, site: PaneSite, seen: Seen) -> bool {
         let _turn = self.switching();
         if self.rights_wait_for_vault() {
             return false;
@@ -2770,7 +2774,7 @@ impl Gate {
     /// vault. `true` if the entry counts now; else none is left. Called
     /// with the turn at the switches. Not written if the user took
     /// something away since `seen` ([`Gate::gives`]).
-    fn keep_switch(&self, store: &Store, session: &PaneSession, seen: u64) -> bool {
+    fn keep_switch(&self, store: &Store, session: &PaneSession, seen: Seen) -> bool {
         let value = SwitchValue::on(session);
         let there = stored_switches(store, &Reading::Unsealed)
             .into_iter()
@@ -2857,7 +2861,7 @@ impl Gate {
                 // Not one the user has just switched off again.
                 state.simple.contains_key(&pane) && !state.takes_simple(pane),
                 state.hosts.as_ref().map(|(store, _)| store.clone()),
-                state.takes,
+                state.seen(),
             )
         };
         if let Some(store) = store {
@@ -2929,6 +2933,9 @@ impl Gate {
         self.end_switches(&store, |kept| gone(&kept.profile, &kept.session));
         self.end_levels(&store, |level| gone_here(&level.profile, &level.session));
         self.end_pane_sets(&store, |_, sets| gone_here(&sets.profile, &sets.session));
+        if let Some(local) = local {
+            self.lift_gone(local);
+        }
     }
 
     /// Notes which session a pane shows, by the profile of its host (`None`
@@ -2999,6 +3006,7 @@ impl Gate {
                 state.hosts.as_ref().map(|(store, _)| store.clone()),
             )
         };
+        let all_places = places.clone();
         if let (false, Some(store)) = (places.is_empty(), store) {
             let reading = read_levels(&store, &self.seals());
             for (pane, place) in places {
@@ -3010,6 +3018,7 @@ impl Gate {
                 *level = (*level).min(highest);
             }
         }
+        self.narrow_levels(&mut levels, &all_places);
         levels.retain(|_, level| *level < Level::Run);
         levels
     }
@@ -3019,7 +3028,7 @@ impl Gate {
     /// its own.
     pub fn pane_level(&self, pane: u64) -> Level {
         // The levels that are kept cannot be read (`place`).
-        if self.caps_every_pane() {
+        if self.caps_every_pane() || self.limits_unreadable() {
             return Level::Read;
         }
         self.pane_levels().get(&pane).copied().unwrap_or(Level::Run)
@@ -3193,6 +3202,7 @@ impl Gate {
     /// vault. `false` if it could not be
     /// written. Called with the turn at the disk ([`Gate::kept_turn`]).
     fn level_at_most(&self, store: &Arc<Store>, place: &SessionPlace, highest: Level) -> bool {
+        self.restrict_level(place, highest);
         let ids = self.level_ids(store, place);
         let lower_already = ids.iter().any(|id| {
             live_value(store, PANE_LEVEL_KIND, id)
@@ -3239,7 +3249,7 @@ impl Gate {
         store: &Arc<Store>,
         place: &SessionPlace,
         highest: Level,
-        seen: u64,
+        seen: Seen,
     ) -> bool {
         let mut ids = self.level_ids(store, place).into_iter();
         let id = match ids.next().map_or_else(Store::new_id, Ok) {
@@ -3248,6 +3258,9 @@ impl Gate {
         };
         let value = LevelValue::of(place, highest);
         let written = self.gives(seen, || {
+            if !self.lift_level(place, highest, seen) {
+                return false;
+            }
             self.free_from_other_levels(store, place);
             let put = store.put(PANE_LEVEL_KIND, &id, &value).is_ok();
             if put {
@@ -3272,11 +3285,14 @@ impl Gate {
     /// something of it is left, and then it holds on. That gives, so no
     /// entry goes if the user took something away since `seen`
     /// ([`Gate::gives`]).
-    fn take_level(&self, store: &Store, place: &SessionPlace, seen: u64) -> bool {
+    fn take_level(&self, store: &Store, place: &SessionPlace, seen: Seen) -> bool {
         let seals = self.seals();
         // One step: a seal that went while its entry stayed would leave a
         // cap that ends with the file.
         let taken = self.gives(seen, || {
+            if !self.lift_level(place, Level::Run, seen) {
+                return false;
+            }
             self.free_from_other_levels(store, place);
             self.level_ids(store, place).iter().all(|id| {
                 seals.unseal(PANE_LEVEL_KIND, id) && store.delete(PANE_LEVEL_KIND, id).is_ok()
@@ -4178,7 +4194,11 @@ impl Gate {
                     && seals.seal_written(PANE_SETS_KIND, id, &now.content)
             }
             SealedKind::BarList => seals.seal_written(BAR_KIND, id, &now.content),
-            SealedKind::LocalHookMode => seals.seal_written(LOCAL_MODE_KIND, id, &now.content),
+            SealedKind::LocalHookMode => {
+                limits::list_of_mode(&now.content)
+                    .is_some_and(|list| self.lift_hook(list.as_deref(), clicked.seen))
+                    && seals.seal_written(LOCAL_MODE_KIND, id, &now.content)
+            }
             // The user says the change was theirs: the entry as the page
             // showed it is sealed, or the seal of one that is gone goes.
             SealedKind::PaneLevelRemoved => {
@@ -5420,7 +5440,7 @@ impl Gate {
         let now = state.isolations.get(&pane).copied().unwrap_or(0);
         let hidden = state.isolated.contains(&pane) || state.lacks(pane);
         // Taking the permissions of the pane away needs this lock as well.
-        let later_no = state.takes != clicked.seen;
+        let later_no = state.seen() != clicked.seen;
         if now == isolations && !hidden && !later_no {
             state.pane_allowed.insert(Permitted {
                 pane,

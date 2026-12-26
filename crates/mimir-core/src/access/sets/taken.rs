@@ -118,6 +118,7 @@ impl Gate {
         } else {
             BTreeSet::new()
         };
+        self.restrict_set(&session, set, &on);
         let without = |sets: &BTreeSet<String>| -> BTreeSet<String> {
             match set {
                 Some(set) => sets
@@ -265,6 +266,11 @@ impl Gate {
         session: &str,
     ) {
         let _kept = self.kept_turn();
+        self.end_sets_kept(store, profile, session);
+        self.let_go_of(profile, session);
+    }
+
+    fn end_sets_kept(&self, store: &Arc<Store>, profile: Option<&str>, session: &str) {
         let Some(host) = profile else {
             self.end_pane_sets(store, |_, sets| sets.names(None, session));
             return;

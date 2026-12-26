@@ -1510,6 +1510,59 @@ fn a_change_holds_its_turn_from_the_read_to_the_write() {
     assert_eq!(locked, Err(SecretError::Locked));
 }
 
+/// Finding M2 of the review of 26 December 2026: the third step of a write,
+/// which only tidies the index, fails. The secret is in its place and counts,
+/// so the write has happened: a yes that was called refused would hold, in
+/// this run and in the next.
+///
+/// Fails if `Vault::put_listed` answers with the error of its last step.
+#[test]
+fn a_write_whose_last_step_fails_is_told_as_what_the_vault_reads() {
+    use crate::limits::register::{Kept, Register};
+    use crate::limits::{level, Give, Limits, Place, Shown, Take};
+    use mimir_proto::control::Level;
+    let place = tempfile::tempdir().unwrap();
+    let vault = Arc::new(Vault::open(place.path()));
+    vault.set_up(&secret(MASTER)).unwrap();
+    let shown = Shown {
+        place: Place {
+            profile: None,
+            session: "pane-1".to_owned(),
+        },
+        made: Some(1),
+        ours: true,
+        by_profile: std::collections::BTreeSet::new(),
+    };
+    let register = Register::new(Arc::new(crate::seal::VaultSeals::new(vault.clone())));
+    register.make(&Limits::default(), false).unwrap();
+    register
+        .take(&Take::AtMost(shown.clone(), Level::Read))
+        .unwrap();
+    let highest = |vault: &Arc<Vault>| {
+        let register = Register::new(Arc::new(crate::seal::VaultSeals::new(vault.clone())));
+        match register.read(true) {
+            Kept::Is(limits) => level(Some(&limits), &[], &shown),
+            other => panic!("it reads: {other:?}"),
+        }
+    };
+    assert_eq!(highest(&vault), Level::Read);
+
+    vault.fault.fail_the_last_step();
+    let give = Give::Level(shown.place.clone(), Level::Run);
+    let told = register.give(&give, register.moment());
+    assert_eq!(highest(&vault), Level::Run, "the file is in its place");
+    assert_eq!(told, Ok(()), "and that is what is said");
+    // The next run reads the same, and nothing is taken for an attack.
+    let next = Arc::new(Vault::open(place.path()));
+    next.unlock(&secret(MASTER)).unwrap();
+    assert_eq!(highest(&next), Level::Run);
+    register.take(&Take::HookAsks).unwrap();
+    register
+        .take(&Take::AtMost(shown.clone(), Level::Write))
+        .unwrap();
+    assert_eq!(highest(&next), Level::Write);
+}
+
 #[test]
 fn a_run_whose_key_another_run_replaced_is_locked_and_opens_with_the_new_one() {
     let place = tempfile::tempdir().unwrap();

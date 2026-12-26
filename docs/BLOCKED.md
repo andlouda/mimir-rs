@@ -3954,7 +3954,8 @@ Gefunden mit `ci/e2e.sh`: Nennt das Profil eine Schlüsseldatei und die SSH-Konf
 Alle fünf mittleren und die ersten drei kleinen Befunde stimmten im Code; jeder ist mit einem Test nachgestellt.
 
 - **M1** (behoben): Das Merkzeichen "vom Nutzer geschlossen" geht mit einer Ablehnung des Kerns. Derselbe Fehler stand auch beim Schließen (`close_for_user` sah die Antwort nicht an).
-- **M2** (behoben): Gezählt wird an einer Stelle, `State::took_away`. Beim Nachsehen gefunden und mit behoben: Sets eines Panes, dessen Sitzung nicht bekannt ist, gingen ebenso ohne Blick auf ein späteres Nein ein; der Entwicklermodus ohne Platz für Daten blieb auch dann ein, wenn das Log den Eintrag nicht nahm; eine Anhebung, die nicht geschrieben werden konnte, vergaß die Stufe, die nur dieser Lauf kannte.
+- **M2** (zum Teil behoben, berichtigt am 26. Dezember 2026): Gezählt wird an einer Stelle, `State::took_away`. Beim Nachsehen gefunden und mit behoben: Sets eines Panes, dessen Sitzung nicht bekannt ist, gingen ebenso ohne Blick auf ein späteres Nein ein; der Entwicklermodus ohne Platz für Daten blieb auch dann ein, wenn das Log den Eintrag nicht nahm; eine Anhebung, die nicht geschrieben werden konnte, vergaß die Stufe, die nur dieser Lauf kannte.
+  **Noch offen** (Befund M3 der Prüfung von `7dceb8b8`; hier stand zuerst "behoben"): "Behalten" an einem Muster, einer Stufe oder einer Sperrliste, die außerhalb des Fensters entfernt wurde, zählt nicht als Nein. Wer erst "Bestätigen" drückt und es sich anders überlegt, solange das Log den ersten Klick aufhält, verliert die Einschränkung trotzdem. Kommt mit Schritt 9 und 10 des Registers (`clicked_away` zählt dann immer).
   **Entscheidung:** Ein Profil zum Server zu machen zählt nicht als Wegnehmen am Tor. Es braucht das nicht: Wofür ein Profil ist, liest das Tor bei jedem Aufruf neu, und ein offenes Pane dieses Profils wird isoliert, was zählt.
 - **M3** (behoben): "immer" und "in diesem Pane" nehmen den Moment der Antwort mit (`add_rule_at`).
 - **M4** (behoben): Das Fenster hebt eine Isolation erst auf, wenn das Tor es getan hat (`WorkspaceEvent::LiftWanted`, `Workspace::lift_decided`). Ein bestätigtes Ja, aus dem nichts wurde, wird gesagt.
@@ -3979,3 +3980,38 @@ Entscheidungen beim Bau, die der Entwurf nicht nennt:
 4. **Zu groß heißt "kein Platz", nie gekürzt.**
 
 Offen für die späteren Schritte: Eigene Geheimnisse stehen nicht im Export des Tresors; wer ihn in einen neuen Tresor einliest, beginnt ohne die Einschränkungen (heute ebenso mit den Siegeln). Gehört zu Schritt 11 ("der Weg zurück").
+
+## Register der Einschränkungen, Schritt 4: die alten Daten (26. Dezember 2026)
+
+Erster Benutzer des Registers. Was gilt, steht in der SPEC ("Das Register im Tresor"). Gebaut und geprüft wurde nur mit Daten, die die Tests in eigenen Verzeichnissen anlegen; die echten Daten des Eigentümers hat niemand gelesen oder kopiert.
+
+**Befunde der Prüfung von `7dceb8b8`, vor der Verdrahtung nachgesehen; alle drei stimmten:**
+
+- **M1** (behoben): Ein "Ja", das in einem Fenster wartete, überschrieb ein späteres "Nein" eines anderen. Beide Geheimnisse zählen jetzt die Worte, die einschränken (`takes`); ein Lauf, der mehr findet, als er kannte, ist überholt, und ein Klick von davor hebt nichts mehr auf (`Moment`, `NotKept::Overtaken`), geprüft im selben Zug mit dem Schreiben. Am Tor gilt das für alles, was gibt (`Gate::gives`), auch für Regeln und Schalter. **Grenze:** Gezählt wird nur, was ins Register kommt: Nimmt ein anderes Fenster eine Regel weg, merkt das ein wartendes Ja hier nicht.
+- **M2** (behoben, an der Wurzel): Scheitert beim Schreiben eines Geheimnisses nur der letzte Schritt, zählt das neue schon. Der Tresor sagt jetzt für jedes Geheimnis, dass es geschrieben ist (`Vault::put_listed`), nicht nur für das Register: Ein Siegel, das als abgelehnt gemeldet wurde und nach dem Neustart galt, war derselbe Fehler.
+- **L3** (behoben): `make` legt nichts neu an, wenn bekannt ist, dass es ein Register gab.
+
+**Entscheidungen beim Bau, die vom Plan abweichen:**
+
+1. **Übernommen wird, was die Siegel festhalten, nicht, was die Dateien dazu sagen.** Der Plan wollte eine Wahl ohne passenden Eintrag als "nichts an" übernehmen. Solange beide gelesen werden, hält ohnehin die alte Lesart alles aus; eine Datei, die nur im Augenblick der Übernahme fehlt, soll aber nicht für immer etwas festschreiben.
+2. **Ein `debug_assert` gibt es nicht.** Dass beide übereinstimmen, prüft ein Test, der dieselben zufälligen Klicks mit und ohne Register macht und nach jedem vergleicht (`the_register_follows_every_click`).
+3. **Der Weg zurück ist vorgezogen** (Plan: Schritt 11). Ein unlesbares Register sperrt; ohne "Siegel neu anlegen" käme der Nutzer da nicht heraus.
+4. **Neue Worte des Modells:** `NoOthers` (keine anderen Sets als diese) und `Lifted` (alles in dieser Sitzung aufgehoben). Eine Sitzung ohne jede Einschränkung belegt keinen Platz mehr.
+5. **Beendete Sitzungen dieses Rechners** gehen aus dem Register wie bisher aus den Einträgen, wenn tmux sie nicht mehr nennt. Schritt 7 macht daraus das Vormerken. Bis dahin bleibt Befund M-3 (ein anderes `TMUX_TMPDIR` fragt einen anderen Server) offen wie zuvor.
+
+Geänderte bestehende Tests, mit Grund: `limits_vault.rs`, `a_second_window_with_an_old_copy_drops_nothing`: Das erste Fenster liest neu, bevor dort geklickt wird; ohne das ist sein Ja seit M1 überholt, und genau das prüft ein eigener Test. Im selben Aufbau steht das neue Feld `takes`.
+
+## Agenten über Adapter (Entscheidung 21 des Eigentümers, 26. Dezember 2026)
+
+Die Schnittstelle steht in der SPEC ("Agenten über Adapter"), die Bestandsaufnahme mit Zeilennummern in `target/m2/ADAPTER-MAP.md`. Gebaut ist davon nichts.
+
+**Nicht bekannt, nicht geraten.** Im Repository steht über OpenCode nur, wie sein Programm heißt und dass es seine Sitzungen in einer SQLite-Datenbank hält (die Go-Version las sie, `agents/opencode.go`, nur lokal). Im Netz nachgesehen wurde nicht; der Auftrag schloss es aus. Offen, vor dem Adapter für OpenCode an Dokumentation und einer Probe zu klären:
+
+1. Ruft OpenCode bei Ereignissen ein fremdes Programm auf, oder braucht es eigenen Code in seinem Prozess? Davon hängt ab, was "Einrichten" schreibt und ob `mimir-hook` überhaupt der Weg ist.
+2. Kann so ein Hook einen Aufruf **vor** der Ausführung aufhalten, und was geschieht, wenn der Hook nicht antwortet oder abstürzt? Lässt OpenCode den Aufruf dann zu, darf Mimir es nicht als "geprüft" zeigen.
+3. Welche Ereignisse gibt es, und tragen sie eine Kennung der Sitzung und des Aufrufs?
+4. Welche Dateien, Optionen und Umgebungsvariablen schalten Hooks ab (für `guarded`)?
+5. Lässt sich die Datenbank lesen, während OpenCode schreibt, und wie über SSH ohne Programm auf dem Host?
+6. Wie wird eine Sitzung fortgesetzt?
+
+**Entscheidung bis dahin:** Der Adapter für OpenCode sagt zu Hooks, Prüfen, Aufzeichnen, lesbaren Sitzungen und Fortsetzen "nein". Ein Agent, der ungeprüft läuft, darf nie geprüft aussehen.

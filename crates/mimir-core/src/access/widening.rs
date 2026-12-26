@@ -353,7 +353,7 @@ impl Gate {
         }
         // The question and the change are one step against a click.
         let turn = self.kept_turn();
-        if self.state().takes != clicked.seen {
+        if self.state().seen() != clicked.seen {
             return None;
         }
         // An isolation that is let go is nobody's any more, and one that
@@ -404,7 +404,7 @@ impl Gate {
             return false;
         }
         let turn = self.kept_turn();
-        if self.state().takes != clicked.seen {
+        if self.state().seen() != clicked.seen {
             return false;
         }
         self.set_settings_in_turn(settings, &turn);
