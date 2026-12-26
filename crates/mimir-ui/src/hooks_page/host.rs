@@ -968,7 +968,9 @@ impl HooksPage {
                 cx,
             ));
         }
-        if can_write && host.plan.is_none() && (stands || (offered && (any_on || host.hooks.switched_on)))
+        if can_write
+            && host.plan.is_none()
+            && (stands || (offered && (any_on || host.hooks.switched_on)))
         {
             row = row.child(control(
                 stops,

@@ -20,8 +20,7 @@
 //! that the plan the user saw is the one that is carried out.
 
 use mimir_proto::{
-    HostFileAfter, HostHooksChange, HostInventory, HostThing, HostThingRow, KeptRulesWhy,
-    StaysWhy,
+    HostFileAfter, HostHooksChange, HostInventory, HostThing, HostThingRow, KeptRulesWhy, StaysWhy,
 };
 use serde_json::Value;
 
@@ -215,7 +214,10 @@ fn rules_in(shown: Option<&str>) -> u32 {
 
 /// What the removal does with the backup, from the settings as read and
 /// the plan.
-fn backup_goes(settings: &HostSettings, planned: &Planned) -> Option<(BackupGoes, Option<StaysWhy>)> {
+fn backup_goes(
+    settings: &HostSettings,
+    planned: &Planned,
+) -> Option<(BackupGoes, Option<StaysWhy>)> {
     match &settings.backup {
         HostFile::Missing => None,
         HostFile::Regular(backup) => {
@@ -269,7 +271,12 @@ pub fn rows(
     // The rules: what the plan takes, and what it leaves and why.
     let before = rules_in(planned.plan.permissions_before.as_deref());
     let after = rules_in(planned.plan.permissions_after.as_deref());
-    push(HostThing::DenyRules, before.saturating_sub(after), None, None);
+    push(
+        HostThing::DenyRules,
+        before.saturating_sub(after),
+        None,
+        None,
+    );
     if let Some(kept) = &planned.plan.kept_rules {
         let why = match kept.why {
             KeptRulesWhy::YoursBefore => StaysWhy::YoursBefore,
@@ -475,7 +482,10 @@ mod tests {
         assert_eq!(rules[0].count, 16);
         let sockets = row(&inventory, HostThing::OtherSocket);
         assert_eq!(sockets.len(), 2);
-        assert_eq!((sockets[0].name.as_deref(), sockets[0].stays), (Some(DEAD), None));
+        assert_eq!(
+            (sockets[0].name.as_deref(), sockets[0].stays),
+            (Some(DEAD), None)
+        );
         assert_eq!(
             (sockets[1].name.as_deref(), sockets[1].stays),
             (Some(LIVE), Some(StaysWhy::SomebodyListens))
@@ -580,7 +590,12 @@ mod tests {
         }
         assert!(is_socket_name(OWN));
         assert!(is_socket_name("hook-0123456789abcdef0123456789abcdef.sock"));
-        for name in ["hook-.sock/x", "hook-a b.sock", "x-hook-a.sock", "hook-a.sock.bak"] {
+        for name in [
+            "hook-.sock/x",
+            "hook-a b.sock",
+            "x-hook-a.sock",
+            "hook-a.sock.bak",
+        ] {
             assert!(!is_socket_name(name), "{name}");
         }
         // A row whose name was changed on the way is not cleared.

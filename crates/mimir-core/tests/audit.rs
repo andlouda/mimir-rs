@@ -2537,7 +2537,11 @@ fn what_the_core_saw_on_a_host_is_logged_as_the_cores_and_never_as_the_users() {
             ..followed.clone()
         };
         assert!(setup.log.record(&nameless).is_err(), "{tool}");
-        for (role, client) in [("hook", "claude-code"), ("core", "mimir"), ("mcp", "client")] {
+        for (role, client) in [
+            ("hook", "claude-code"),
+            ("core", "mimir"),
+            ("mcp", "client"),
+        ] {
             let other = AuditEntry {
                 role,
                 client: client.to_owned(),
@@ -2598,7 +2602,13 @@ fn what_the_core_saw_on_a_host_is_logged_as_the_cores_and_never_as_the_users() {
     assert!(setup.log.record(&stop).is_err());
     let read = setup.log.recent(10).unwrap();
     assert_eq!(read.entries.len(), 4);
-    assert_eq!(read.entries.iter().filter(|entry| entry.role == "core").count(), 2);
+    assert_eq!(
+        read.entries
+            .iter()
+            .filter(|entry| entry.role == "core")
+            .count(),
+        2
+    );
 }
 
 /// An old host key the user removed from Mimir's own file (`docs/SPEC.md`,

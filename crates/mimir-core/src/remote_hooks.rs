@@ -1542,7 +1542,11 @@ pub fn plan_marked(
                 .why
                 .filter(|_| takes_rules)
                 .map(|why| mimir_proto::KeptRules {
-                    rules: rules_out.kept.iter().map(|rule| (*rule).to_owned()).collect(),
+                    rules: rules_out
+                        .kept
+                        .iter()
+                        .map(|rule| (*rule).to_owned())
+                        .collect(),
                     why: match why {
                         crate::guard::RulesKeptWhy::YoursBefore => {
                             mimir_proto::KeptRulesWhy::YoursBefore

@@ -27,9 +27,11 @@ use mimir_proto::HostStanding;
 use super::{socket_check_due, SshHost, SSH_FAILED};
 use serde::{Deserialize, Serialize};
 
-use crate::audit::{AuditEntry, AuditOutcome, AuditSink, CORE, CORE_CLIENT, HOST_SEEN_EVENTS, USER};
+use crate::audit::{
+    AuditEntry, AuditOutcome, AuditSink, CORE, CORE_CLIENT, HOST_SEEN_EVENTS, USER,
+};
 use crate::host::{Host, HostError};
-use crate::remote_hooks::{AGENT, HostRead, HostSettings, Noticed, Seen, Wanted, WantedCheck};
+use crate::remote_hooks::{HostRead, HostSettings, Noticed, Seen, Wanted, WantedCheck, AGENT};
 use crate::store::Store;
 
 /// The kind of the entry that keeps, per profile, the digest of Mimir's
@@ -105,15 +107,16 @@ impl SshHost {
         };
         let (noticed, keep) = {
             let mut kept = self.kept();
-            let seen = kept
-                .seen
-                .get_or_insert_with(|| Seen::of(stored.flatten()));
+            let seen = kept.seen.get_or_insert_with(|| Seen::of(stored.flatten()));
             let before = seen.digest.clone();
             let noticed = seen.note(&now, own);
             let after = seen.digest.clone();
             kept.read = now;
             kept.read_at = Some(crate::hook_server::now_ms());
-            (noticed, after.filter(|after| Some(after) != before.as_ref()))
+            (
+                noticed,
+                after.filter(|after| Some(after) != before.as_ref()),
+            )
         };
         if let Some(digest) = keep {
             self.keep_digest(digest);

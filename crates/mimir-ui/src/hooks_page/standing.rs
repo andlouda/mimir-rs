@@ -135,10 +135,7 @@ pub fn read_text_at(
         // A reading that is old is no longer "read" with a tick.
         Some(minutes) => (
             if mark == ON_MARK { KEPT_MARK } else { mark },
-            format!(
-                "{text} {}",
-                t!("hooks.stands_read_age", minutes = minutes)
-            ),
+            format!("{text} {}", t!("hooks.stands_read_age", minutes = minutes)),
         ),
         None => (mark, text),
     }
@@ -443,7 +440,12 @@ pub fn inventory_line(row: &HostThingRow) -> (&'static str, String) {
         ),
         Some(why) => (
             MISSING_MARK,
-            t!("hooks.plan_thing_stays", thing = thing, why = stays_text(why)).into_owned(),
+            t!(
+                "hooks.plan_thing_stays",
+                thing = thing,
+                why = stays_text(why)
+            )
+            .into_owned(),
         ),
     }
 }
@@ -629,7 +631,8 @@ impl HooksPage {
                     .map(|line| div().child(line)),
             );
         if more > 0 {
-            shown = shown.child(div().child(t!("hooks.host_member_more", count = more).into_owned()));
+            shown =
+                shown.child(div().child(t!("hooks.host_member_more", count = more).into_owned()));
         }
         stops.push(
             blocks,
@@ -662,12 +665,10 @@ pub(super) fn plan_rows(index: usize, plan: &HostHooksPlan) -> Vec<Div> {
     }
     let selector = name("plan-inventory");
     let list = match &plan.inventory {
-        None => div()
-            .debug_selector(move || selector)
-            .child(marked(
-                FAILED_MARK,
-                t!("hooks.plan_inventory_unread").into_owned(),
-            )),
+        None => div().debug_selector(move || selector).child(marked(
+            FAILED_MARK,
+            t!("hooks.plan_inventory_unread").into_owned(),
+        )),
         Some(inventory) => {
             let mut list = div()
                 .debug_selector(move || selector)

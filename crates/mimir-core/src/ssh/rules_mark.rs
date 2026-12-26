@@ -164,7 +164,13 @@ mod tests {
         assert_eq!(read(home), RulesMark::None);
         assert_eq!(std::fs::read_dir(&claude).unwrap().count(), 0);
         // What a host says is taken whole or not at all.
-        for told in [&b"mark 5"[..], b"mark 5\nmark 6\n", b"note 5\n", b"mark \n", b""] {
+        for told in [
+            &b"mark 5"[..],
+            b"mark 5\nmark 6\n",
+            b"note 5\n",
+            b"mark \n",
+            b"",
+        ] {
             assert_eq!(parse_mark(told), RulesMark::NotKnown);
         }
         assert_eq!(parse_mark(b"mark none\n"), RulesMark::None);

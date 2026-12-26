@@ -116,7 +116,10 @@ impl Host {
 #[test]
 fn a_rule_the_user_added_between_two_setups_stays_on_removal() {
     let mut host = Host::new(HostFile::Regular(b"{\"model\":\"opus\"}".to_vec()));
-    assert_eq!(host.go(HostHooksChange::SetUp, false).mark, MarkWrite::Leave);
+    assert_eq!(
+        host.go(HostHooksChange::SetUp, false).mark,
+        MarkWrite::Leave
+    );
     host.edit(|object| object["permissions"] = json!({"deny": ["Read(~/.ssh/**)"]}));
     let wednesday = host.go(HostHooksChange::SetUp, true);
     assert_eq!(wednesday.mark, MarkWrite::Set(1));
@@ -147,7 +150,10 @@ fn a_rule_the_user_added_between_two_setups_stays_on_removal() {
 #[test]
 fn on_a_host_mimir_made_the_file_on_a_removal_takes_every_rule_of_mimirs() {
     let mut host = Host::new(HostFile::Missing);
-    assert_eq!(host.go(HostHooksChange::SetUp, true).mark, MarkWrite::Set(0));
+    assert_eq!(
+        host.go(HostHooksChange::SetUp, true).mark,
+        MarkWrite::Set(0)
+    );
     assert_eq!(host.settings.backup, HostFile::Missing);
     // Removed at once: no file, no backup, no note.
     let mut clean = Host::new(HostFile::Missing);

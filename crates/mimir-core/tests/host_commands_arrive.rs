@@ -93,7 +93,11 @@ fn programs() -> Vec<HookSender> {
         (
             HookSenderKind::Python3,
             ["/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3"],
-            &["-I", "-c", "import _signal, json, re, socket; socket.AF_UNIX"][..],
+            &[
+                "-I",
+                "-c",
+                "import _signal, json, re, socket; socket.AF_UNIX",
+            ][..],
         ),
         (
             HookSenderKind::Perl,
@@ -230,11 +234,18 @@ fn every_command_for_a_host_reaches_its_socket_under_every_shell() {
                 let (_, other_socket, other_seen) = listening(home.path(), there);
                 let directory = directory.display().to_string();
                 let reporting = remote_hooks::hook_command(program, "Stop", None).unwrap();
-                let recording = remote_hooks::record_command(program, RecordLevel::Actions).unwrap();
+                let recording =
+                    remote_hooks::record_command(program, RecordLevel::Actions).unwrap();
                 let checking =
                     remote_hooks::check_command(program, HostAgents::Personal, &directory).unwrap();
                 for (what, word, command, input, expected) in [
-                    ("reporting", "mimir-hook", reporting, event("Stop"), "\"event\""),
+                    (
+                        "reporting",
+                        "mimir-hook",
+                        reporting,
+                        event("Stop"),
+                        "\"event\"",
+                    ),
                     (
                         "recording",
                         "mimir-record",

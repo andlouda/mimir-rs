@@ -1408,8 +1408,7 @@ pub fn save_checking(
         // audit of 25 December 2026; `crate::guard::remove_own_deny_rules`).
         let permissions = if without != hooks {
             let backup = fs::read(backup_path(path));
-            let made_here =
-                || current.as_deref() == fresh_with(&hooks, &permissions).as_deref();
+            let made_here = || current.as_deref() == fresh_with(&hooks, &permissions).as_deref();
             // Mimir's rules come only with its checking entry: a backup
             // without one is from before them.
             let checks = |file: &[u8]| match serde_json::from_slice::<Value>(file) {
@@ -1422,9 +1421,7 @@ pub fn save_checking(
             let before = match &backup {
                 Ok(backup) if !checks(backup) => crate::guard::RulesBefore::File(backup),
                 Ok(_) if made_here() => crate::guard::RulesBefore::NoFile,
-                Err(failure)
-                    if failure.kind() == std::io::ErrorKind::NotFound && made_here() =>
-                {
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound && made_here() => {
                     crate::guard::RulesBefore::NoFile
                 }
                 _ => crate::guard::RulesBefore::NotKnown,

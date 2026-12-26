@@ -180,12 +180,9 @@ mod tests {
     /// one: python3 or perl. Without one the tests that need it say so and
     /// end.
     fn connector() -> Option<(&'static str, &'static str)> {
-        [
-            ("python3", "/usr/bin/python3"),
-            ("perl", "/usr/bin/perl"),
-        ]
-        .into_iter()
-        .find(|(_, path)| Path::new(path).is_file())
+        [("python3", "/usr/bin/python3"), ("perl", "/usr/bin/perl")]
+            .into_iter()
+            .find(|(_, path)| Path::new(path).is_file())
     }
 
     /// Runs a script of this module as the host would, below a home made

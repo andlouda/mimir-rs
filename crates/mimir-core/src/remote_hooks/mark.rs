@@ -234,7 +234,11 @@ mod tests {
             .find(|(kind, _)| *kind == form.kind)
             .map(|(_, word)| crate::instance::current().hook_word(word))
             .expect("a word");
-        format!("/bin/sh -c {} {word} {}", shell_word(&form.script), form.tail)
+        format!(
+            "/bin/sh -c {} {word} {}",
+            shell_word(&form.script),
+            form.tail
+        )
     }
 
     fn handler(command: &str) -> Value {

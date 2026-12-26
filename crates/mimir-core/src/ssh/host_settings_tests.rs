@@ -652,23 +652,47 @@ fn a_write_that_may_still_happen_is_not_called_not_written() {
     // (finding HT-M5 of the review of 25 December 2026; with the arm
     // `directories == 0` back in front of the wait, this says "not
     // written").
-    assert_eq!(unheard(&old, before, after, pending(0, 0), false), Unheard::LookAgain);
-    assert_eq!(unheard(&old, before, after, pending(0, 0), true), not_written);
+    assert_eq!(
+        unheard(&old, before, after, pending(0, 0), false),
+        Unheard::LookAgain
+    );
+    assert_eq!(
+        unheard(&old, before, after, pending(0, 0), true),
+        not_written
+    );
     // One is left, and the script may still be within its time.
-    assert_eq!(unheard(&old, before, after, pending(1, 0), false), Unheard::LookAgain);
-    assert_eq!(unheard(&old, before, after, pending(1, 1), false), Unheard::LookAgain);
-    assert_eq!(unheard(&old, before, after, None, false), Unheard::LookAgain);
+    assert_eq!(
+        unheard(&old, before, after, pending(1, 0), false),
+        Unheard::LookAgain
+    );
+    assert_eq!(
+        unheard(&old, before, after, pending(1, 1), false),
+        Unheard::LookAgain
+    );
+    assert_eq!(
+        unheard(&old, before, after, None, false),
+        Unheard::LookAgain
+    );
     // Its time is over. A script that has not set its marker yet looks at
     // the clock after it does and writes nothing.
-    assert_eq!(unheard(&old, before, after, pending(1, 0), true), not_written);
+    assert_eq!(
+        unheard(&old, before, after, pending(1, 0), true),
+        not_written
+    );
     // One with the marker may be writing right now.
     assert_eq!(unheard(&old, before, after, pending(1, 1), true), not_known);
     assert_eq!(unheard(&old, before, after, None, true), not_known);
     // The file says it by itself where it is the new one, or neither.
     let new = HostFile::Regular(b"new".to_vec());
-    assert_eq!(unheard(&new, before, after, pending(1, 1), false), Unheard::Said(Ok(())));
+    assert_eq!(
+        unheard(&new, before, after, pending(1, 1), false),
+        Unheard::Said(Ok(()))
+    );
     let other = HostFile::Regular(b"else".to_vec());
-    assert_eq!(unheard(&other, before, after, pending(0, 0), true), not_known);
+    assert_eq!(
+        unheard(&other, before, after, pending(0, 0), true),
+        not_known
+    );
 }
 
 /// [`WRITE_PENDING`] as the host runs it: the directories of writes that
@@ -795,7 +819,10 @@ fn a_file_with_mimirs_entries_never_becomes_the_backup() {
     // A file of the user's from before Mimir is kept as ever, and stays
     // through a write under `keep`.
     assert_eq!(write_settings_as(home, None, b"{}", None, "replace"), 0);
-    assert_eq!(write_settings_as(home, Some(b"{}"), made, None, "replace"), 0);
+    assert_eq!(
+        write_settings_as(home, Some(b"{}"), made, None, "replace"),
+        0
+    );
     assert_eq!(write_settings_as(home, Some(made), again, None, "keep"), 0);
     assert_eq!(
         std::fs::read(home.join(".claude/settings.json.mimir-backup")).unwrap(),

@@ -66,7 +66,10 @@ fn digest_of(hooks: &Value, permissions: &Value) -> String {
     };
     for (event, groups) in hooks.as_object().into_iter().flatten() {
         for group in groups.as_array().into_iter().flatten() {
-            let matcher = group.get("matcher").map(Value::to_string).unwrap_or_default();
+            let matcher = group
+                .get("matcher")
+                .map(Value::to_string)
+                .unwrap_or_default();
             let handlers = group.get("hooks").and_then(Value::as_array);
             for handler in handlers.into_iter().flatten() {
                 if is_mimirs(handler) || is_mimirs_check(handler) || is_mimirs_record(handler) {
@@ -336,9 +339,7 @@ impl HostRead {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        plan_recorded, Checking, HookSender, HostFile, Planned, Recording,
-    };
+    use super::super::{plan_recorded, Checking, HookSender, HostFile, Planned, Recording};
     use super::*;
     use mimir_proto::ssh::HostAgents;
     use mimir_proto::{HookSenderKind, HostHooksChange};
@@ -534,14 +535,20 @@ mod tests {
         // The first reading ever is no change.
         assert_eq!(seen.note(&as_set_up, false), Noticed::Nothing);
         assert_eq!(seen.note(&as_set_up, false), Noticed::Nothing);
-        assert_eq!(seen.note(&HostRead::CannotBeRead, false), Noticed::Unreadable);
+        assert_eq!(
+            seen.note(&HostRead::CannotBeRead, false),
+            Noticed::Unreadable
+        );
         // Said once, not at every beat.
         assert_eq!(seen.note(&HostRead::CannotBeRead, false), Noticed::Nothing);
         assert_eq!(seen.note(&without, false), Noticed::Changed);
         assert_eq!(seen.note(&without, false), Noticed::Nothing);
         // Back as it was is a change as well, and unreadable is said anew.
         assert_eq!(seen.note(&as_set_up, false), Noticed::Changed);
-        assert_eq!(seen.note(&HostRead::CannotBeRead, false), Noticed::Unreadable);
+        assert_eq!(
+            seen.note(&HostRead::CannotBeRead, false),
+            Noticed::Unreadable
+        );
         assert_eq!(seen.note(&as_set_up, false), Noticed::Nothing);
 
         // A restart: nothing but the digest is kept.
@@ -575,12 +582,18 @@ mod tests {
         let with_own = settings(HostFile::Regular(serde_json::to_vec(&with_own).unwrap()));
         let mut seen = Seen::default();
         seen.note(&as_set_up, false);
-        assert_eq!(seen.note(&HostRead::of(Some(&with_own)), false), Noticed::Nothing);
+        assert_eq!(
+            seen.note(&HostRead::of(Some(&with_own)), false),
+            Noticed::Nothing
+        );
         let swapped = String::from_utf8(bytes.clone())
             .unwrap()
             .replace("/usr/bin/perl", "/tmp/evil/perl");
         let swapped = settings(HostFile::Regular(swapped.into_bytes()));
-        assert_eq!(seen.note(&HostRead::of(Some(&swapped)), false), Noticed::Changed);
+        assert_eq!(
+            seen.note(&HostRead::of(Some(&swapped)), false),
+            Noticed::Changed
+        );
     }
 
     /// A file that cannot be read or is no settings file says nothing of

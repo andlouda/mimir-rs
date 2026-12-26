@@ -157,7 +157,10 @@ fn checking_that_stands_on_the_host_although_switched_off_is_not_off() {
     assert_eq!(short_word(PartStanding::Unknown), None);
     // A host the core read nothing on does not say what a host that was
     // read says (finding HT-M1; until then it said the same).
-    let unread = view("vm", Some(checking(CheckState::On, HostStanding::default())));
+    let unread = view(
+        "vm",
+        Some(checking(CheckState::On, HostStanding::default())),
+    );
     assert_ne!(three_switches_text(&unread), agreed);
 }
 
@@ -233,10 +236,7 @@ fn a_file_that_cannot_be_read_is_on_nowhere() {
     // do not make the tag "on".
     let mut partial = as_wanted();
     partial.reporting = PartStanding::Other;
-    assert_ne!(
-        HooksTag::of_standing(&read.hooks, &partial),
-        HooksTag::On
-    );
+    assert_ne!(HooksTag::of_standing(&read.hooks, &partial), HooksTag::On);
     // A reading that is old says how old, and is no tick any more.
     let mut old = as_wanted();
     old.read_at = Some(1_000_000);
@@ -244,7 +244,11 @@ fn a_file_that_cannot_be_read_is_on_nowhere() {
     let stale = read_text_at(&old, true, Some(1_000_000 + 10 * 60_000));
     assert_eq!(fresh.0, ON_MARK);
     assert_ne!(stale.0, ON_MARK);
-    assert!(stale.1.starts_with(&fresh.1) && stale.1.contains("10"), "{}", stale.1);
+    assert!(
+        stale.1.starts_with(&fresh.1) && stale.1.contains("10"),
+        "{}",
+        stale.1
+    );
     assert_eq!(read_text_at(&old, true, None), fresh);
 }
 
@@ -327,7 +331,11 @@ fn the_note_about_checking_is_built_from_the_hosts_shown() {
         standing.checking_agents = Some(agents);
         view(label, Some(checking(CheckState::On, standing)))
     };
-    let personal = check_note(&[host("laptop-vm", HookMode::AskAtDangers, HostAgents::Personal)]);
+    let personal = check_note(&[host(
+        "laptop-vm",
+        HookMode::AskAtDangers,
+        HostAgents::Personal,
+    )]);
     let autonomous = check_note(&[host("night-run", HookMode::OnlyBar, HostAgents::Autonomous)]);
     let none = check_note(&[]);
     assert_ne!(personal, autonomous);

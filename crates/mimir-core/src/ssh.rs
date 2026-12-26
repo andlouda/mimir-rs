@@ -66,8 +66,8 @@ use mimir_proto::ssh::{
 mod chain;
 mod handed_input;
 mod host_settings;
-mod local_version;
 mod inventory;
+mod local_version;
 mod own_connection;
 mod rules_mark;
 mod way_settings;

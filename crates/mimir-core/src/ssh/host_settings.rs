@@ -86,7 +86,8 @@ pub(super) const WRITE_DEADLINE_SECONDS: u64 = 20;
 /// How long Mimir goes on looking after a write whose end nobody heard:
 /// a little longer than the script may take to reach its deadline, after
 /// which it cannot write any more.
-const UNHEARD_WAIT: std::time::Duration = std::time::Duration::from_secs(WRITE_DEADLINE_SECONDS + 1);
+const UNHEARD_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(WRITE_DEADLINE_SECONDS + 1);
 /// How long it waits between two looks.
 const UNHEARD_STEP: std::time::Duration = std::time::Duration::from_secs(3);
 
