@@ -102,7 +102,7 @@ fn digest_of(hooks: &Value, permissions: &Value) -> String {
 /// file made unreadable for one beat, or changed while Mimir did not run,
 /// was changed without a word in the log).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Seen {
+pub struct LastSeen {
     /// The digest of Mimir's part as last written or read; `None` where
     /// Mimir never read the file of this host.
     pub digest: Option<String>,
@@ -121,7 +121,7 @@ pub enum Noticed {
     Unreadable,
 }
 
-impl Seen {
+impl LastSeen {
     /// What was kept from the run before, if anything.
     pub fn of(digest: Option<String>) -> Self {
         Self {
@@ -505,7 +505,7 @@ mod tests {
 
     /// Finding HT-M2 of the review of 25 December 2026, its three readings:
     /// the file as set up, the file made unreadable for one beat, the file
-    /// back without Mimir's `PreToolUse` group. Guards [`Seen::note`]: with
+    /// back without Mimir's `PreToolUse` group. Guards [`LastSeen::note`]: with
     /// the comparison made only between two readings in a row that both
     /// understood the file (`HostRead::changed_from`, as before), the last
     /// step says `Nothing`. The same across a restart, where only the digest
@@ -531,7 +531,7 @@ mod tests {
         let tampered = settings(HostFile::Regular(serde_json::to_vec(&object).unwrap()));
         let (as_set_up, without) = (HostRead::of(Some(&host)), HostRead::of(Some(&tampered)));
 
-        let mut seen = Seen::default();
+        let mut seen = LastSeen::default();
         // The first reading ever is no change.
         assert_eq!(seen.note(&as_set_up, false), Noticed::Nothing);
         assert_eq!(seen.note(&as_set_up, false), Noticed::Nothing);
@@ -555,19 +555,19 @@ mod tests {
         let kept = seen.digest.clone().expect("a digest");
         assert_eq!(kept.len(), 64);
         assert!(kept.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        let mut next_run = Seen::of(Some(kept.clone()));
+        let mut next_run = LastSeen::of(Some(kept.clone()));
         assert_eq!(next_run.note(&without, false), Noticed::Changed);
-        let mut same = Seen::of(Some(kept));
+        let mut same = LastSeen::of(Some(kept));
         assert_eq!(same.note(&as_set_up, false), Noticed::Nothing);
 
         // Mimir's own write is the new state, and no change of another's.
-        let mut written = Seen::default();
+        let mut written = LastSeen::default();
         written.note(&as_set_up, false);
         assert_eq!(written.note(&without, true), Noticed::Nothing);
         assert_eq!(written.note(&without, false), Noticed::Nothing);
         assert_eq!(written.note(&as_set_up, false), Noticed::Changed);
         // A host Mimir never read has nothing that could have changed.
-        let mut never = Seen::default();
+        let mut never = LastSeen::default();
         assert_eq!(never.note(&HostRead::CannotBeRead, false), Noticed::Nothing);
 
         // The digest is of Mimir's part alone: the user's own hook and
@@ -580,7 +580,7 @@ mod tests {
             .unwrap()
             .push(serde_json::json!({"hooks": [{"type": "command", "command": "say done"}]}));
         let with_own = settings(HostFile::Regular(serde_json::to_vec(&with_own).unwrap()));
-        let mut seen = Seen::default();
+        let mut seen = LastSeen::default();
         seen.note(&as_set_up, false);
         assert_eq!(
             seen.note(&HostRead::of(Some(&with_own)), false),

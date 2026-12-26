@@ -31,7 +31,7 @@ use crate::audit::{
     AuditEntry, AuditOutcome, AuditSink, CORE, CORE_CLIENT, HOST_SEEN_EVENTS, USER,
 };
 use crate::host::{Host, HostError};
-use crate::remote_hooks::{HostRead, HostSettings, Noticed, Seen, Wanted, WantedCheck, AGENT};
+use crate::remote_hooks::{HostRead, HostSettings, LastSeen, Noticed, Wanted, WantedCheck, AGENT};
 use crate::store::Store;
 
 /// The kind of the entry that keeps, per profile, the digest of Mimir's
@@ -81,7 +81,7 @@ pub(super) struct Kept {
     /// What Mimir last wrote or read there, to hold the next reading
     /// against; `None` until the first reading of this run has looked up
     /// what the run before kept.
-    seen: Option<Seen>,
+    seen: Option<LastSeen>,
     /// When the window's question last had the file read again.
     looked: Option<Instant>,
     /// A write of Mimir's may still be under way there.
@@ -107,7 +107,9 @@ impl SshHost {
         };
         let (noticed, keep) = {
             let mut kept = self.kept();
-            let seen = kept.seen.get_or_insert_with(|| Seen::of(stored.flatten()));
+            let seen = kept
+                .seen
+                .get_or_insert_with(|| LastSeen::of(stored.flatten()));
             let before = seen.digest.clone();
             let noticed = seen.note(&now, own);
             let after = seen.digest.clone();
@@ -131,8 +133,8 @@ impl SshHost {
     /// The digest the run before kept for this profile, if it kept one that
     /// has the form of one.
     fn stored_digest(&self) -> Option<String> {
-        let store = self.serving.as_ref()?.store.as_ref()?;
-        let mut digests = digests_in(store, &self.profile.id);
+        let store = self.serving.as_ref()?.store()?;
+        let mut digests = digests_in(&store, &self.profile.id);
         let digest = digests.remove(AGENT.id())?;
         (digest.len() == 64
             && digest
@@ -145,11 +147,7 @@ impl SshHost {
     /// the runtime. Where it cannot be kept, a change between two runs goes
     /// unseen, as before; within a run nothing depends on it.
     fn keep_digest(&self, digest: String) {
-        let Some(store) = self
-            .serving
-            .as_ref()
-            .and_then(|serving| serving.store.clone())
-        else {
+        let Some(store) = self.serving.as_ref().and_then(|serving| serving.store()) else {
             return;
         };
         let id = self.profile.id.clone();

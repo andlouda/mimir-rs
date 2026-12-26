@@ -82,7 +82,7 @@ mod standing;
 mod rules_note_tests;
 
 pub use entry::{CheckParts, SeenChecks, WantedCheck};
-pub use standing::{HostRead, Noticed, OnHost, Seen, Wanted};
+pub use standing::{HostRead, LastSeen, Noticed, OnHost, Wanted};
 
 /// The agent whose hooks this module sets up on a host. Everything here is
 /// its own way until it moves into the adapter of that agent (`docs/SPEC.md`,

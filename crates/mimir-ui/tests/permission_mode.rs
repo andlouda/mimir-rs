@@ -75,6 +75,11 @@ fn host(mode: HookMode, bypassing: usize) -> HostView {
         agents: HostAgents::Autonomous,
         mode,
         entry: mimir_proto::HostCheckEntry::AsProfile,
+        standing: mimir_proto::HostStanding {
+            read: mimir_proto::HostFileRead::Read,
+            checking: mimir_proto::PartStanding::AsWanted,
+            ..mimir_proto::HostStanding::default()
+        },
     });
     view.bypassing = bypassing;
     view
