@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mimir_core::access::{
-    AccessSettings, AnswerWay, Carried, ClientInfo, Confirmation, DeveloperMode, DeveloperSwitch,
-    Executor, Gate, Offer, PaneSite, Refusal, Reply, Role, Ticket, UserChange, Verdict, Widening,
-    WIDENING_REST_MS,
+    AccessSettings, AnswerWay, Begun, Carried, ClientInfo, Confirmation, DeveloperMode,
+    DeveloperSwitch, Executor, Gate, Offer, PaneSite, Refusal, Reply, Role, Service, Ticket,
+    UserChange, Verdict, Widening, WIDENING_REST_MS,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::store::Store;
@@ -108,6 +108,8 @@ struct Setup {
     window: Arc<Window>,
     now: Arc<AtomicU64>,
     tickets: AtomicU64,
+    /// The no that came meanwhile, to be finished behind the yes.
+    begun: Arc<Mutex<Option<Begun>>>,
 }
 
 const HALF: AccessSettings = AccessSettings {
@@ -144,6 +146,7 @@ fn setup(settings: AccessSettings) -> Setup {
         window,
         now,
         tickets: AtomicU64::new(0),
+        begun: Arc::default(),
     }
 }
 
@@ -174,31 +177,49 @@ impl Setup {
             .expect("confirmed");
         let done = self.gate.finish(begun);
         assert!(self.log.step.lock().unwrap().is_none(), "the no came");
+        if let Some(no) = self.begun.lock().unwrap().take() {
+            self.gate.finish(no);
+        }
         done
     }
 }
 
+/// A way of taking away, with its name. As in the program it is only begun
+/// here: another thread finishes it, after the yes that has the turn.
+type No = (&'static str, fn(&Gate) -> Option<Begun>);
+
 /// Every way the user takes something away, none of it about what waits.
-fn every_no() -> Vec<(&'static str, fn(&Gate))> {
+fn every_no() -> Vec<No> {
     vec![
         ("the permissions of another pane", |gate| {
-            gate.drop_pane_permissions(9)
+            gate.drop_pane_permissions(9);
+            None
         }),
         ("leave it as it is, on another bar", |gate| {
             assert!(gate.ask_to_widen(Ticket(90), Widening::IsolationLifted { pane: 9 }));
             gate.withdraw_widening(Ticket(90));
+            None
         }),
-        ("the clients disconnected", Gate::taken_away),
-        ("another pane isolated", |gate| gate.set_isolated(9, true)),
+        ("the clients disconnected", |gate| {
+            gate.taken_away();
+            None
+        }),
+        ("another pane isolated", |gate| {
+            Some(gate.begin(UserChange::Isolated {
+                pane: 9,
+                isolated: true,
+            }))
+        }),
         ("the developer mode switched off", |gate| {
             let off = UserChange::DeveloperSwitch(DeveloperSwitch::Mode, false);
-            gate.finish(gate.begin(off));
+            Some(gate.begin(off))
         }),
         ("access switched off", |gate| {
             gate.set_settings(AccessSettings {
                 enabled: false,
                 ..gate.settings()
-            })
+            });
+            None
         }),
     ]
 }
@@ -220,7 +241,9 @@ fn every_way_of_taking_away_voids_a_yes_that_waits() {
         let waits = setup(HALF);
         waits.confirmed(Widening::LevelOn(Level::Run));
         let yes = waits.gate.clicked();
-        no(&waits.gate);
+        if let Some(begun) = no(&waits.gate) {
+            waits.gate.finish(begun);
+        }
         let with_run = AccessSettings {
             levels: Levels {
                 run: true,
@@ -248,15 +271,16 @@ fn every_way_of_taking_away_voids_a_yes_that_waits() {
 /// one of them goes on without `Gate::gives`.
 #[test]
 fn a_no_while_the_entry_is_written_holds_for_what_lives_in_memory() {
-    let nothing = |_: &Gate| {};
+    let nothing = |_: &Gate| None;
     let nos = every_no()
         .into_iter()
-        .chain([("nothing", nothing as fn(&Gate))]);
+        .chain([("nothing", nothing as fn(&Gate) -> Option<Begun>)]);
     for (what, no) in nos {
         let holds = what == "nothing";
         let step = |setup: &Setup| -> Option<Step> {
             let gate = setup.gate.clone();
-            Some(Box::new(move || no(&gate)))
+            let begun = setup.begun.clone();
+            Some(Box::new(move || *begun.lock().unwrap() = no(&gate)))
         };
 
         let one = setup(FULL);
@@ -299,7 +323,7 @@ fn a_no_while_the_entry_is_written_holds_for_what_lives_in_memory() {
             on: true,
         };
         assert_eq!(
-            one.give(on, "pane_set_on", step(&one)),
+            one.give(on, "approval_set_on", step(&one)),
             holds,
             "a set, {what}"
         );
