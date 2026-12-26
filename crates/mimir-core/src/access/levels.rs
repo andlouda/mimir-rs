@@ -498,9 +498,11 @@ impl Gate {
         if store.put(PANE_LEVEL_KIND, &id, &value).is_err() {
             // An open vault keeps it without its entry, until the register is
             // made from its seals.
-            return self.before_the_register() && self.sealed_now(PANE_LEVEL_KIND, &id, &value);
+            return self.kept_by_entries()
+                && matches!(self.seals().reading(), Reading::Open(_))
+                && self.sealed_now(PANE_LEVEL_KIND, &id, &value);
         }
-        if self.before_the_register() {
+        if self.kept_by_entries() {
             let _ = self.sealed_now(PANE_LEVEL_KIND, &id, &value);
         }
         for other in ids.iter().filter(|other| **other != id) {
@@ -509,13 +511,15 @@ impl Gate {
         true
     }
 
-    /// Whether the vault is open and has no register yet: until the first
-    /// settling has made it ([`Gate::settle_seals`]), or while the vault
-    /// takes no write. A level is kept by its entry and a seal then, as it
-    /// was before there was a register, and that is what it is made from.
-    fn before_the_register(&self) -> bool {
+    /// Whether the entries are where a level is kept: without a vault, and
+    /// while an open one has no register yet, until the first settling has
+    /// made it ([`Gate::settle_seals`]) or because the vault takes no write.
+    /// An entry the user's click writes then gets its seal, or the note that
+    /// stands for one without a vault; what the seals say is what the register
+    /// is made from.
+    fn kept_by_entries(&self) -> bool {
         let seals = self.seals();
-        matches!(seals.reading(), Reading::Open(_)) && seals.limits() == InForce::Nothing
+        !matches!(seals.reading(), Reading::Withheld(_)) && seals.limits() == InForce::Nothing
     }
 
     /// Whether the register of an open vault itself says that this session
@@ -558,7 +562,7 @@ impl Gate {
                 let value = LevelValue::of(place, highest);
                 match id {
                     Ok(id) if store.put(PANE_LEVEL_KIND, &id, &value).is_ok() => {
-                        if self.before_the_register() {
+                        if self.kept_by_entries() {
                             let _ = self.sealed_now(PANE_LEVEL_KIND, &id, &value);
                         }
                         Some(id)
@@ -625,7 +629,7 @@ impl Gate {
         id: &str,
         content: &serde_json::Value,
     ) -> bool {
-        if self.before_the_register() {
+        if self.kept_by_entries() {
             return self.seals().seal_written(PANE_LEVEL_KIND, id, content);
         }
         let Some(level) = LevelValue::read(content) else {
