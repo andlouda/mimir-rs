@@ -8,8 +8,8 @@ use std::time::Instant;
 use mimir_core::access::WINDOW;
 use mimir_core::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, RECORD_PATIENCE, USER};
 use mimir_core::deadlines::{
-    END_CHANGES, END_CLIENTS, END_CORE, END_HOSTS, END_PANES, END_TEST, END_THREADS,
-    END_WHOLE, LOG_ENTRY, LOG_ENTRY_BEHIND,
+    END_CHANGES, END_CLIENTS, END_CORE, END_HOSTS, END_PANES, END_TEST, END_THREADS, END_WHOLE,
+    LOG_ENTRY, LOG_ENTRY_BEHIND,
 };
 
 fn entry() -> AuditEntry {

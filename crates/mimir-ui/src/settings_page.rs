@@ -490,6 +490,7 @@ impl PlaceKind {
             | PlaceKind::LocalHookMode
             | PlaceKind::AwaitsConfirmation
             | PlaceKind::KnownEntries
+            | PlaceKind::RunMarks
             | PlaceKind::RecordLevel
             | PlaceKind::HookLog
             | PlaceKind::LoginLog

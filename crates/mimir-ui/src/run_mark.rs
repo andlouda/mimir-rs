@@ -133,38 +133,66 @@ impl RunMark {
     }
 }
 
-/// Reads the marks of the runs before this one and takes away what was read,
-/// so that each unclean end is said in one run. Asked before this run writes
-/// its own, and only by the run that keeps the window: another one beside it
-/// would say it where nobody looks for it.
-pub fn last_end(state: &Path) -> LastEnd {
-    let mut end = LastEnd::Clean;
-    if fs::remove_file(state.join(NOTE_OF_BEFORE)).is_ok() {
-        end = LastEnd::NotClean;
-    }
-    let found = match fs::read_dir(state.join(DIRECTORY)) {
-        Ok(found) => found,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return end,
-        Err(_) => return LastEnd::Untold,
-    };
-    for item in found {
-        let Ok(item) = item else {
-            return LastEnd::Untold;
+/// What the marks of the runs before this one said, and the files that said
+/// it.
+#[derive(Debug, Default)]
+#[must_use]
+pub struct Before {
+    pub end: LastEnd,
+    files: Vec<PathBuf>,
+}
+
+impl Before {
+    /// Reads the marks and changes nothing. Asked before this run writes its
+    /// own, and only by the run that keeps the window: another one beside it
+    /// would say it where nobody looks for it.
+    pub fn read(state: &Path) -> Self {
+        let mut before = Self::default();
+        let note = state.join(NOTE_OF_BEFORE);
+        if fs::symlink_metadata(&note).is_ok() {
+            before.unclean(note);
+        }
+        let found = match fs::read_dir(state.join(DIRECTORY)) {
+            Ok(found) => found,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return before,
+            Err(_) => return before.untold(),
         };
-        let file = item.path();
-        // One that was being written when its run ended: nothing had started
-        // yet.
-        if file.extension().is_none_or(|ending| ending != "json") {
-            continue;
+        for item in found {
+            let Ok(item) = item else {
+                return before.untold();
+            };
+            let file = item.path();
+            // One that was being written when its run ended: nothing had
+            // started yet.
+            if file.extension().is_none_or(|ending| ending != "json") {
+                continue;
+            }
+            if !Mark::read(&file).is_some_and(|mark| mark.runs_still()) {
+                before.unclean(file);
+            }
         }
-        if Mark::read(&file).is_some_and(|mark| mark.runs_still()) {
-            continue;
-        }
-        end = LastEnd::NotClean;
-        // What cannot be taken away is said again the next time.
-        let _ = fs::remove_file(&file);
+        before
     }
-    end
+
+    fn unclean(&mut self, file: PathBuf) {
+        self.end = LastEnd::NotClean;
+        self.files.push(file);
+    }
+
+    fn untold(mut self) -> Self {
+        self.end = LastEnd::Untold;
+        self
+    }
+
+    /// The window that says it is open: what was read goes, so that each
+    /// unclean end is said in one run. Not before: a start that fails would
+    /// take the marks with it, and nobody would hear of them. What cannot be
+    /// taken away is said again the next time.
+    pub fn said(self) {
+        for file in self.files {
+            let _ = fs::remove_file(file);
+        }
+    }
 }
 
 impl LastEnd {

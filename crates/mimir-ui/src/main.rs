@@ -264,14 +264,14 @@ fn main() -> ExitCode {
     // one: on the disk before a client can connect and before a program
     // starts in a pane (`mimir_ui::run_mark`). Without it Mimir starts all
     // the same and says so.
-    let mut last_end = None;
+    let mut before = None;
     let mut mark_of_run = None;
     let mut no_mark = None;
     if let Some(marks) = paths.run_marks() {
         if let (true, Some(state)) = (only_run.keeps_the_window(), marks.parent()) {
-            let end = run_mark::last_end(state);
-            standing.extend(end.notice());
-            last_end = Some(end);
+            let read = run_mark::Before::read(state);
+            standing.extend(read.end.notice());
+            before = Some(read);
         }
         match RunMark::write(&marks) {
             Ok(mark) => mark_of_run = Some(mark),
@@ -905,12 +905,13 @@ fn main() -> ExitCode {
             production,
             installation,
             started_with: StartedWith {
-                last_end,
+                last_end: before.as_ref().map(|before| before.end),
                 no_mark,
                 ..StartedWith::gather(&at_start, this_program(), arguments_given())
             },
         },
         no_window: Arc::default(),
+        before,
         standing,
         vault_is_shut,
         text_size: settings.text_size,
@@ -984,6 +985,9 @@ struct Start {
     no_window: Arc<std::sync::atomic::AtomicBool>,
     /// What holds for the whole run and stays said in the window.
     standing: Vec<String>,
+    /// The marks of runs that did not end cleanly: they go once the window
+    /// is open, which says so.
+    before: Option<run_mark::Before>,
     /// The start shut the vault for this run.
     vault_is_shut: bool,
     core: Core,
@@ -1167,6 +1171,7 @@ fn serve_agent(named: Option<Instance>) -> ExitCode {
 async fn run(cx: &mut AsyncApp, start: Start) {
     let Start {
         no_window,
+        before,
         standing,
         vault_is_shut,
         core,
@@ -1502,6 +1507,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             return;
         }
     };
+    if let Some(before) = before {
+        before.said();
+    }
 
     // The page about AI and the sidebar show what is true of AI access:
     // whenever something may have changed, the state is put together anew

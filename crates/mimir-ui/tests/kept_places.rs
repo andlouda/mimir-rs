@@ -1248,6 +1248,8 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // once. Two came with the user's own bar lists of the checking hook: the
     // lists, and that the hook of this machine goes by one.
     assert_eq!(PlaceKind::ALL.len(), 48);
+    let marks = place(PlaceKind::RunMarks, "/s/mimir-rs/runs");
+    assert!(marks.holds(Path::new("/s/mimir-rs/runs/ab.json")));
     let mode = place(PlaceKind::LocalHookMode, "/d/mimir-rs/local_hook_mode");
     assert!(mode.holds(Path::new("/d/mimir-rs/local_hook_mode/ab.json")));
     let bars = place(PlaceKind::BarLists, "/d/mimir-rs/bar_set");

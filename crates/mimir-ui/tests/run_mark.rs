@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use mimir_testkit::sources::{production_sources, program_crates, AtLeast};
-use mimir_ui::run_mark::{last_end, LastEnd, RunMark, DIRECTORY, NOTE_OF_BEFORE};
+use mimir_ui::run_mark::{Before, LastEnd, RunMark, DIRECTORY, NOTE_OF_BEFORE};
 use mimir_ui::started_with::{rows, Standing, StartedWith};
 
 /// Names the state directory to the process that plays a run.
@@ -47,6 +47,14 @@ fn run(state: &Path) -> Child {
     run
 }
 
+/// What a run that opens its window says about the runs before it.
+fn last_end(state: &Path) -> LastEnd {
+    let before = Before::read(state);
+    let end = before.end;
+    before.said();
+    end
+}
+
 fn marks(state: &Path) -> usize {
     read_dir(state.join(DIRECTORY)).map_or(0, |found| found.count())
 }
@@ -75,13 +83,35 @@ fn a_killed_run_is_said_by_the_next_and_by_no_later_one() {
     let place = tempfile::tempdir().unwrap();
     let mut run = run(place.path());
     run.kill().unwrap(); // SIGKILL
-    // Not asked for yet, it is a zombie: it runs no more all the same.
-    while !read_to_string(format!("/proc/{}/stat", run.id())).is_ok_and(|line| line.contains(") Z")) {
+                         // Not asked for yet, it is a zombie: it runs no more all the same.
+    while !read_to_string(format!("/proc/{}/stat", run.id())).is_ok_and(|line| line.contains(") Z"))
+    {
         std::thread::yield_now();
     }
     assert_eq!(last_end(place.path()), LastEnd::NotClean);
     run.wait().unwrap();
     assert_eq!(marks(place.path()), 0);
+    assert_eq!(last_end(place.path()), LastEnd::Clean);
+}
+
+/// Seen in the built program: a start that failed had read the marks and
+/// taken them away, and nobody heard of the unclean end.
+///
+/// Fails if reading takes a mark away.
+#[test]
+fn a_start_that_fails_leaves_it_to_the_next_to_say() {
+    let place = tempfile::tempdir().unwrap();
+    let mut run = run(place.path());
+    run.kill().unwrap();
+    run.wait().unwrap();
+    write(place.path().join(NOTE_OF_BEFORE), "missed\n").unwrap();
+    for _ in 0..2 {
+        // Dropped: this start never opened its window.
+        assert_eq!(Before::read(place.path()).end, LastEnd::NotClean);
+        assert_eq!(marks(place.path()), 1);
+        assert!(place.path().join(NOTE_OF_BEFORE).exists());
+    }
+    assert_eq!(last_end(place.path()), LastEnd::NotClean);
     assert_eq!(last_end(place.path()), LastEnd::Clean);
 }
 
@@ -109,7 +139,12 @@ fn a_number_that_was_given_again_is_another_run() {
         let place = tempfile::tempdir().unwrap();
         let directory = place.path().join(DIRECTORY);
         let mark = RunMark::write(&directory).unwrap();
-        let file = read_dir(&directory).unwrap().next().unwrap().unwrap().path();
+        let file = read_dir(&directory)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         let mut said: serde_json::Value =
             serde_json::from_str(&read_to_string(&file).unwrap()).unwrap();
         assert_eq!(last_end(place.path()), LastEnd::Clean, "it is this process");
@@ -163,7 +198,12 @@ fn a_mark_that_cannot_be_written_is_said_and_one_that_is_holds_no_more_than_it_m
 
     let directory = place.path().join(DIRECTORY);
     let mark = RunMark::write(&directory).unwrap();
-    let file = read_dir(&directory).unwrap().next().unwrap().unwrap().path();
+    let file = read_dir(&directory)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
     let mode = file.metadata().unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     let said: serde_json::Value = serde_json::from_str(&read_to_string(&file).unwrap()).unwrap();
@@ -196,7 +236,10 @@ fn the_settings_page_says_it_for_the_whole_run() {
     assert!(!warns(&shown(Some(LastEnd::Clean), None), "clean"));
     for (locale, causes) in [
         ("en", ["crash", "from outside", "power cut", "not finished"]),
-        ("de", ["Absturz", "von außen", "Stromausfall", "nicht fertig"]),
+        (
+            "de",
+            ["Absturz", "von außen", "Stromausfall", "nicht fertig"],
+        ),
     ] {
         let said = mimir_ui::text("notice.end_not_clean", locale);
         for cause in causes {
@@ -215,11 +258,17 @@ fn the_settings_page_says_it_for_the_whole_run() {
 fn nothing_the_user_relies_on_reads_the_mark() {
     let crates = program_crates();
     let crates: Vec<&str> = crates.iter().map(String::as_str).collect();
-    let mut naming: Vec<String> = production_sources(&crates, AtLeast { files: 50, bytes: 100_000 })
-        .into_iter()
-        .filter(|source| source.code.contains("run_mark") || source.code.contains("RunMark::"))
-        .map(|source| source.name)
-        .collect();
+    let mut naming: Vec<String> = production_sources(
+        &crates,
+        AtLeast {
+            files: 50,
+            bytes: 100_000,
+        },
+    )
+    .into_iter()
+    .filter(|source| source.code.contains("run_mark") || source.code.contains("RunMark::"))
+    .map(|source| source.name)
+    .collect();
     naming.sort();
     assert_eq!(
         naming,
@@ -241,7 +290,13 @@ fn nothing_the_user_relies_on_reads_the_mark() {
 /// Fails if the start or the end of the program puts them in another order.
 #[test]
 fn the_mark_is_the_first_thing_written_and_the_last_thing_taken_away() {
-    let sources = production_sources(&["mimir-ui"], AtLeast { files: 20, bytes: 50_000 });
+    let sources = production_sources(
+        &["mimir-ui"],
+        AtLeast {
+            files: 20,
+            bytes: 50_000,
+        },
+    );
     let main = sources
         .iter()
         .find(|source| source.is("mimir-ui/src/main.rs"))
@@ -256,4 +311,6 @@ fn the_mark_is_the_first_thing_written_and_the_last_thing_taken_away() {
     assert!(written < at("tokio::runtime::Builder::new_multi_thread()"));
     let gone = main.code.rfind(".ended_cleanly()").unwrap();
     assert!(gone > at("runtime.shutdown_timeout("));
+    // The marks of runs before go once the window is open.
+    assert!(at("before.said()") > at("let window = match opened"));
 }
