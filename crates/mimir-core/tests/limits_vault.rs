@@ -132,6 +132,63 @@ fn a_register_made_after_a_loss_stays_one() {
     // It is made once: a second state never goes over the first.
     assert_eq!(register.make(&Limits::default()), Err(NotKept::Vault));
     assert_eq!(after_a_restart(&place), Limits::after_a_loss());
+
+    // Nor over its bar lists, which are written before it is known.
+    register.take(&barred("mine", "make-all")).unwrap();
+    let kept = place.get_raw(BARS_NAME);
+    assert_eq!(register.make(&Limits::default()), Err(NotKept::Vault));
+    assert_eq!(place.get_raw(BARS_NAME), kept);
+}
+
+/// Bar lists that are there without a register are of a run that broke off,
+/// or of a window that is making it at this moment and may have been told a
+/// rule already. Whoever makes the register adds to them. Fails if
+/// `make_part` writes over what it finds.
+#[test]
+fn making_the_register_never_drops_a_rule_that_is_there() {
+    let place = MemorySeals::open();
+    let gone = place.clone();
+    place.after_put(BARS_NAME, move || gone.set_refuse_writes(true));
+    let state = |list: &str, word: &str| {
+        let mut state = Limits::default();
+        state.take(&barred(list, word)).unwrap();
+        state
+    };
+    let first = Register::new(place.clone());
+    assert_eq!(first.make(&state("mine", "make-all")), Err(NotKept::Vault));
+    place.set_refuse_writes(false);
+    let mut second = state("mine", "reboot-all");
+    second.take(&barred("other", "one-more")).unwrap();
+    Register::new(place.clone()).make(&second).unwrap();
+
+    let kept = after_a_restart(&place);
+    let kept = Some(&kept);
+    let mine = bar(kept, &[], "mine");
+    assert!(mine.is_superset(&rules(&["make-all", "reboot-all"])));
+    assert!(bar(kept, &[], "other").contains(&vec!["one-more".to_owned()]));
+
+    // More than there may be is refused, and what was there stays.
+    let place = MemorySeals::open();
+    let gone = place.clone();
+    place.after_put(BARS_NAME, move || gone.set_refuse_writes(true));
+    let word = |number: usize| format!("rule-{number}");
+    let many = |from: usize| {
+        let mut many = Limits::default();
+        let own = bar(Some(&many), &[], "mine").len();
+        for number in from..from + mimir_judge::bar::MAX_BARS - own {
+            many.take(&barred("mine", &word(number))).unwrap();
+        }
+        many
+    };
+    let _ = Register::new(place.clone()).make(&many(0));
+    place.set_refuse_writes(false);
+    let there = place.get_raw(BARS_NAME);
+    assert_eq!(
+        Register::new(place.clone()).make(&many(100)),
+        Err(NotKept::Refused(Refused::NoRoom))
+    );
+    assert_eq!(place.get_raw(BARS_NAME), there);
+    assert_eq!(place.get_raw(LIMITS_NAME), None);
 }
 
 /// In a vault of format 3 one that is gone is never "nothing restricted",

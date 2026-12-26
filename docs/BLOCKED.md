@@ -3974,7 +3974,7 @@ Gebaut und noch von niemandem benutzt: `mimir_core::limits::register`, zwei eige
 Entscheidungen beim Bau, die der Entwurf nicht nennt:
 
 1. **Ein Wort allein legt kein Register an.** Es gibt eins, sobald `mimir-limits` geschrieben ist; angelegt wird es einmal im Ganzen (`make`), danach ändern es nur einzelne Worte. So kann ein Klick vor der Übernahme der alten Daten kein leeres Register hinterlassen, das "nichts eingeschränkt" sagt.
-2. **Eins der beiden ohne das andere liest sich als das Strengste.** Bricht das Anlegen dazwischen ab, macht der nächste Lauf es fertig.
+2. **Eins der beiden ohne das andere liest sich als das Strengste.** Bricht das Anlegen dazwischen ab, macht der nächste Lauf es fertig. Listen, die schon da sind, behält er und fügt seine hinzu: Sie können von einem zweiten Fenster sein, das gerade dasselbe tut (gefunden bei der Gegenprobe).
 3. **Eine ältere Fassung als die, die dieser Lauf schon gesehen hat, zählt nicht**, auch in einem Tresor im Format 2, der das selbst nicht merkt. Über einen Neustart hinweg merkt es nur Format 3.
 4. **Zu groß heißt "kein Platz", nie gekürzt.**
 

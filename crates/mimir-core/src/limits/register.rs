@@ -108,8 +108,10 @@ impl Register {
     /// `Vault` if there is one: what is kept is changed by words alone.
     ///
     /// The bar lists are written first, and the levels make it a register: a
-    /// run that broke off between the two leaves lists that are none's, which
-    /// read as the strictest and which the next `make` writes over.
+    /// run that broke off between the two leaves lists alone, which read as
+    /// the strictest. The next `make` keeps them and adds its own: another
+    /// window may be making the register right now, and may have been told a
+    /// rule already.
     pub fn make(&self, limits: &Limits) -> Result<(), NotKept> {
         if self.part::<SessionsOnDisk>(false) != Some(None) {
             return Err(NotKept::Vault);
@@ -192,15 +194,21 @@ impl Register {
     fn make_part<P: Part>(&self, limits: &Limits) -> Result<(), NotKept> {
         let mut answer = Err(NotKept::Vault);
         let mut wrote = 1;
+        let mut whole = limits.clone();
         let changed = self.vault.change(P::NAME, &mut |before| {
             if let Some(bytes) = before {
                 // Another window was first, and it is one.
                 if P::MAKES_IT {
                     return None;
                 }
-                wrote = P::read(bytes)?.0.checked_add(1)?;
+                let (revision, there) = P::read(bytes)?;
+                wrote = revision.checked_add(1)?;
+                if !add_bars(&mut whole, there) {
+                    answer = Err(NotKept::Refused(Refused::NoRoom));
+                    return None;
+                }
             }
-            let after = P::write(wrote, limits);
+            let after = P::write(wrote, &whole);
             if after.is_none() {
                 answer = Err(NotKept::Refused(Refused::NoRoom));
             }
@@ -229,6 +237,24 @@ impl Register {
         *highest = revision.max(*highest);
         newer
     }
+}
+
+/// Adds bar lists and rules that are kept already; `false` if there are more
+/// than there may be.
+fn add_bars(limits: &mut Limits, there: Limits) -> bool {
+    for (id, kept) in there.bars {
+        match limits.bars.get_mut(&id) {
+            Some(list) => list.rules.extend(kept.rules),
+            None => {
+                limits.bars.insert(id, kept);
+            }
+        }
+    }
+    limits.bars.len() <= MAX_BAR_LISTS
+        && limits
+            .bars
+            .values()
+            .all(|list| list.rules.len() <= MAX_BARS)
 }
 
 /// One of the two secrets: the part of [`Limits`] it holds, and its form.
