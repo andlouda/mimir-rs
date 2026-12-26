@@ -375,6 +375,9 @@ crate::secrets::never_implements!(SealKey: Clone, fmt::Display, serde::Serialize
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VaultUnreadable;
 
+/// Makes a value of the one there was; `None` leaves it as it is.
+pub type Changing<'a> = dyn FnMut(Option<&[u8]>) -> Option<Zeroizing<Vec<u8>>> + 'a;
+
 /// Where the key and the index of the seals are kept: the vault, or in
 /// tests a place in memory. Each read or write is of one whole value.
 pub trait SealVault: Send + Sync {
@@ -391,6 +394,12 @@ pub trait SealVault: Send + Sync {
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable>;
     /// Keeps the value under this name, in the place of what was there.
     fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable>;
+    /// Hands `change` the value of this name as it is now and keeps what it
+    /// makes of it, in one turn: nobody writes in between, no other window
+    /// either. `Ok(false)` if it made nothing. Where [`SealVault::get`] is an
+    /// error, so is this, and `change` is not asked. It must not ask this
+    /// place for anything.
+    fn change(&self, name: &str, change: &mut Changing<'_>) -> Result<bool, VaultUnreadable>;
     /// Calls `listener` at every lock from now on.
     fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>);
 }
@@ -439,6 +448,15 @@ impl SealVault for VaultSeals {
             .map_err(|_| VaultUnreadable)
     }
 
+    fn change(&self, name: &str, change: &mut Changing<'_>) -> Result<bool, VaultUnreadable> {
+        let id = SecretId::new(name).ok_or(VaultUnreadable)?;
+        self.vault
+            .change_quietly(&id, &mut |before| {
+                change(before.map(Secret::expose)).map(|after| Secret::new(after.to_vec()))
+            })
+            .map_err(|_| VaultUnreadable)
+    }
+
     fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>) {
         self.vault.tell_on_lock(listener);
     }
@@ -461,7 +479,13 @@ pub struct MemorySeals {
     writes: AtomicUsize,
     /// Every write is refused, as by a full disk.
     refuse_writes: AtomicBool,
+    /// One write or change at a time, as with the vault.
+    turn: Mutex<()>,
+    /// What is done once a value is written under a name.
+    after_put: Mutex<Option<(String, AfterPut)>>,
 }
+
+type AfterPut = Box<dyn FnOnce() + Send>;
 
 impl MemorySeals {
     fn with(state: VaultState) -> Arc<Self> {
@@ -473,6 +497,8 @@ impl MemorySeals {
             listeners: Mutex::new(Vec::new()),
             writes: AtomicUsize::new(0),
             refuse_writes: AtomicBool::new(false),
+            turn: Mutex::new(()),
+            after_put: Mutex::new(None),
         })
     }
 
@@ -534,6 +560,34 @@ impl MemorySeals {
         self.refuse_writes.store(refuse, Ordering::SeqCst);
     }
 
+    /// Does `step` once, right after the next value was written under this
+    /// name and the turn at this place is free again, on the thread that
+    /// wrote: the gap between two writes, without threads or sleeps.
+    pub fn after_put(&self, name: &str, step: impl FnOnce() + Send + 'static) {
+        *lock(&self.after_put) = Some((name.to_owned(), Box::new(step)));
+    }
+
+    fn written(&self, name: &str) {
+        let step = {
+            let mut waiting = lock(&self.after_put);
+            let now = waiting.as_ref().is_some_and(|(of, _)| of == name);
+            now.then(|| waiting.take()).flatten()
+        };
+        if let Some((_, step)) = step {
+            step();
+        }
+    }
+
+    /// The write itself, for a caller that has the turn.
+    fn write(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
+        if !self.is_open() || self.refuse_writes.load(Ordering::SeqCst) {
+            return Err(VaultUnreadable);
+        }
+        self.writes.fetch_add(1, Ordering::SeqCst);
+        self.put_raw(name, value);
+        Ok(())
+    }
+
     /// How many values were written into it so far.
     pub fn writes(&self) -> usize {
         self.writes.load(Ordering::SeqCst)
@@ -583,12 +637,25 @@ impl SealVault for MemorySeals {
     }
 
     fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
-        if !self.is_open() || self.refuse_writes.load(Ordering::SeqCst) {
-            return Err(VaultUnreadable);
+        {
+            let _turn = lock(&self.turn);
+            self.write(name, value)?;
         }
-        self.writes.fetch_add(1, Ordering::SeqCst);
-        self.put_raw(name, value);
+        self.written(name);
         Ok(())
+    }
+
+    fn change(&self, name: &str, change: &mut Changing<'_>) -> Result<bool, VaultUnreadable> {
+        {
+            let _turn = lock(&self.turn);
+            let before = self.get(name)?;
+            let Some(after) = change(before.as_ref().map(|value| value.as_slice())) else {
+                return Ok(false);
+            };
+            self.write(name, &after)?;
+        }
+        self.written(name);
+        Ok(true)
     }
 
     fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>) {
@@ -2486,6 +2553,10 @@ mod tests {
 
         fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
             self.place.put(name, value)
+        }
+
+        fn change(&self, name: &str, change: &mut Changing<'_>) -> Result<bool, VaultUnreadable> {
+            self.place.change(name, change)
         }
 
         fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>) {

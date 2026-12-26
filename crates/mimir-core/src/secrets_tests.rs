@@ -4,6 +4,7 @@
 //!
 //! No secret in this file is anyone's: the words are made up for the tests.
 
+use std::cell::Cell;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -1450,6 +1451,63 @@ fn a_second_vault_on_the_same_directory_waits_while_the_first_holds_it() {
         b"made-up-login-changed"
     );
     assert!(first.findings().unwrap().is_clean());
+}
+
+/// Reading, changing and writing is one turn (`Vault::change_quietly`): what
+/// another run writes meanwhile comes after it, and is not lost. Fails if the
+/// turn is let go between the read and the write.
+#[test]
+fn a_change_holds_its_turn_from_the_read_to_the_write() {
+    let place = tempfile::tempdir().unwrap();
+    let first = Vault::open(place.path());
+    first.set_up(&secret(MASTER)).unwrap();
+    let name = id(crate::limits::register::LIMITS_NAME);
+    let asked = Cell::new(0);
+    let more = |before: Option<&Secret>, word: &str| {
+        let mut text = before.map_or_else(Vec::new, |before| before.expose().to_vec());
+        text.extend_from_slice(word.as_bytes());
+        Some(Secret::new(text))
+    };
+    assert_eq!(
+        first.change_quietly(&name, &mut |before| {
+            assert!(before.is_none());
+            more(before, "a")
+        }),
+        Ok(true)
+    );
+    let second = Arc::new(Vault::open(place.path()));
+    second.unlock(&secret(MASTER)).unwrap();
+    let mut other = None;
+    let changed = first.change_quietly(&name, &mut |before| {
+        asked.set(asked.get() + 1);
+        let (second, name) = (second.clone(), name.clone());
+        let (tell, told) = std::sync::mpsc::channel();
+        other = Some(std::thread::spawn(move || {
+            let changed = second.change_quietly(&name, &mut |before| more(before, "c"));
+            let _ = tell.send(());
+            changed
+        }));
+        assert!(
+            told.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the other run wrote between the read and the write"
+        );
+        more(before, "b")
+    });
+    assert_eq!(changed, Ok(true));
+    assert_eq!(other.unwrap().join().unwrap(), Ok(true));
+    assert_eq!(asked.get(), 1);
+    let kept = first.get_quietly(&name).unwrap().unwrap();
+    assert_eq!(kept.expose(), b"abc");
+
+    // Nothing made of it: nothing written.
+    assert_eq!(first.change_quietly(&name, &mut |_| None), Ok(false));
+    // One of Mimir's own that is gone is not made anew over the loss.
+    std::fs::remove_file(place.path().join(ENTRIES).join(name.file_name())).unwrap();
+    let over_the_loss = first.change_quietly(&name, &mut |_| panic!("asked over a loss"));
+    assert_eq!(over_the_loss, Err(SecretError::Damaged));
+    first.lock();
+    let locked = first.change_quietly(&name, &mut |_| panic!("asked while locked"));
+    assert_eq!(locked, Err(SecretError::Locked));
 }
 
 #[test]
