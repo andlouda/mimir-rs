@@ -19,7 +19,7 @@
 //! the profile as it is at that moment ([`SshHost::standing`]).
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use mimir_proto::HostStanding;
@@ -88,6 +88,35 @@ pub(super) struct Kept {
     writing: bool,
 }
 
+/// The digest on its way into the store. Two readings close to each other
+/// start two jobs, and nothing says which runs first: each writes what is the
+/// latest by then, one at a time, so an older digest never ends up over a
+/// newer one (the next run would call that a change nobody made).
+#[derive(Debug, Default)]
+pub(super) struct Keeping {
+    turn: Mutex<()>,
+    latest: Mutex<Option<String>>,
+}
+
+impl Keeping {
+    fn hand_over(&self, digest: String) {
+        *lock(&self.latest) = Some(digest);
+    }
+
+    /// Writes the latest digest, if no other job has written it.
+    fn write(&self, put: impl FnOnce(String)) {
+        let _turn = lock(&self.turn);
+        let latest = lock(&self.latest).take();
+        if let Some(digest) = latest {
+            put(digest);
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl SshHost {
     fn kept(&self) -> MutexGuard<'_, Kept> {
         self.on_host.lock().unwrap_or_else(PoisonError::into_inner)
@@ -151,8 +180,10 @@ impl SshHost {
             return;
         };
         let id = self.profile.id.clone();
+        self.keeping.hand_over(digest);
+        let keeping = Arc::clone(&self.keeping);
         let keep = move || {
-            keep_digest_of(&store, &id, AGENT.id(), digest);
+            keeping.write(|digest| keep_digest_of(&store, &id, AGENT.id(), digest));
         };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => drop(runtime.spawn_blocking(keep)),
@@ -336,6 +367,21 @@ mod tests {
             file: HostFile::Regular(planned.after.expect("a file")),
             ..nothing()
         }
+    }
+
+    /// Two digests are handed over, and their jobs run the other way round:
+    /// the later one stands. Fails if a job writes the digest it was started
+    /// with.
+    #[test]
+    fn the_latest_digest_is_the_one_that_is_kept() {
+        let keeping = super::Keeping::default();
+        let mut written = Vec::new();
+        keeping.hand_over("older".to_owned());
+        keeping.hand_over("newer".to_owned());
+        for _ in 0..2 {
+            keeping.write(|digest| written.push(digest));
+        }
+        assert_eq!(written, ["newer"]);
     }
 
     /// What Mimir saw of one agent on a host stays when it sees something of

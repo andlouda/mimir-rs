@@ -741,6 +741,8 @@ pub struct SshHost {
     /// Everything the core last read of Mimir's hooks in the settings file
     /// of this host, and when it looked (`standing.rs`).
     on_host: std::sync::Mutex<standing::Kept>,
+    /// What of it is on its way into the store.
+    keeping: Arc<standing::Keeping>,
     /// What a socket for the hooks of this host needs on this machine;
     /// without it no hook of the host reaches Mimir.
     serving: Option<HookServing>,
@@ -969,6 +971,7 @@ impl SshHost {
             record_on,
             seen_checks: std::sync::Mutex::new(None),
             on_host: std::sync::Mutex::default(),
+            keeping: Arc::default(),
             serving: None,
             agent_forward: Mutex::new(None),
             hook_turn: Mutex::new(()),
