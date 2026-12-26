@@ -4279,6 +4279,7 @@ Beide Zweige kamen zusammen auf `main`; was der Bau zeigte und wo eine Erwartung
 - **Prüfstand geändert, `core.rs`:** Der langsame Host der Tests antwortet, sobald er nicht mehr langsam ist, statt nach einer Stunde. Höchstens zwei Fragen laufen je Host zugleich, und eine hängende macht ihren Platz erst nach 30 Sekunden frei: So ist es gewollt, und der Test fragte schneller.
 - **Gedreht, `hooks_ssh.rs`, beide Tests über den Zustand eines Panes auf einem Host:** Ein `Stop` ohne Kennungen beendet keine offene Frage mehr (Befund AS2-1). Der Test antwortet jetzt wie der Nutzer mit Enter im Pane, und erst danach geht es weiter.
 - **Eine fertige Frage an einen Host belegt keinen Platz mehr:** Eine Runde fragte sonst nicht neu und nahm die ältere Antwort.
+- **Ein Wettlauf im Test, kein Fehler im Programm:** `start_checks.rs`, `a_socket_answers_only_while_somebody_listens`, scheiterte einmal im vollen Lauf. Ein Programm, das ein anderer Test gerade startet, hält den Socket vom `fork` bis zum `exec` mit offen. Der Test wartet jetzt darauf, dass niemand mehr antwortet, höchstens zehn Sekunden; verlangt wird dasselbe.
 - **Entscheidung 21:** Der Zustand eines Agenten arbeitet auf neutralen Ereignissen, der Adapter übersetzt (SPEC, "Agenten über Adapter", "Heutiger Stand").
 
 ## Prüfung von `f2123bf6`: M1 bis M4 (26. Dezember 2026, gebaut)
