@@ -58,7 +58,7 @@ fn sample(name: &str) -> Tool {
         },
         "end_host_session" => Tool::EndHostSession {
             profile,
-            session: "pane-7".to_owned(),
+            session: WITHOUT_PANE.to_owned(),
         },
         "read_agent" => Tool::ReadAgent { pane: 1 },
         "send_key" => Tool::SendKey {
@@ -170,10 +170,6 @@ enum Answered {
     /// Refused as not for the window to do, or for what the call names
     /// that is not there (`invalid`).
     NotHere,
-    /// Carried out or refused with `invalid` or `busy`, as the stand-in for
-    /// the core happens to answer: the tool is one that only reads or names
-    /// something the setup does not pin down.
-    Either,
 }
 
 /// The seven tools of finding H1 are carried out here, every one: a walk
@@ -210,23 +206,57 @@ fn expected(name: &str) -> Answered {
         | "resize_split"
         | "set_width"
         | "move_pane" => Answered::Carried,
+        // On a folder, a group and a session that are there (`there`).
+        "remove_folder" | "rename_folder" | "move_folder" | "fold_group" | "end_host_session"
+        | "read_pane" | "list_host_sessions" | "read_agent" | "create_folder"
+        | "move_to_folder" | "read_record" => Answered::Carried,
         // The gate answers these four itself, and makes the address of a
-        // reference; the folder, the group and the session to end are not
-        // there.
-        "list_panes" | "wait_for" | "current_access" | "list_pane_rights" | "open_reference"
-        | "remove_folder" | "rename_folder" | "move_folder" | "fold_group" | "end_host_session" => {
+        // reference.
+        "list_panes" | "wait_for" | "current_access" | "list_pane_rights" | "open_reference" => {
             Answered::NotHere
         }
-        "read_pane" | "list_host_sessions" | "read_agent" | "create_folder" | "move_to_folder"
-        | "read_record" => Answered::Either,
         other => panic!("the walk does not say what {other} is answered with"),
+    }
+}
+
+/// Puts what the call names into the window, so that it is carried out: the
+/// lower of two folders, and a session without a pane.
+fn there(setup: &mut Setup, tool: Tool) -> Tool {
+    let mut lower = || {
+        setup.workspace.update(setup.cx, |workspace, cx| {
+            let mut made = |name| workspace.create_folder(name, None, cx).expect("made");
+            let _ = made("upper");
+            made("lower")
+        })
+    };
+    match tool {
+        Tool::RemoveFolder { .. } => Tool::RemoveFolder { folder: lower() },
+        Tool::RenameFolder { name, .. } => Tool::RenameFolder {
+            folder: lower(),
+            name,
+        },
+        Tool::MoveFolder { up, .. } => Tool::MoveFolder {
+            folder: lower(),
+            up,
+        },
+        Tool::MoveToFolder { pane, .. } => Tool::MoveToFolder {
+            pane,
+            folder: Some(lower()),
+        },
+        Tool::FoldGroup { folded, .. } => Tool::FoldGroup {
+            folder: Some(lower()),
+            host: None,
+            pane: None,
+            folded,
+        },
+        other => other,
     }
 }
 
 /// Lets the window carry out a tool, announces the pane the core opened
 /// for it as the core does, and holds the answer against `expected`.
 fn call(setup: &mut Setup, name: &str) {
-    let tool = sample(name);
+    let tool = there(setup, sample(name));
     assert_eq!(tool.name(), name, "the call for {name} is of another tool");
     let (reply, mut answer) = tokio::sync::oneshot::channel();
     setup
@@ -249,10 +279,6 @@ fn call(setup: &mut Setup, name: &str) {
     match expected(name) {
         Answered::Carried => assert_eq!(code, None, "{name} was refused: {answer:?}"),
         Answered::NotHere => assert_eq!(code, Some(RefusalCode::Invalid), "{name}: {answer:?}"),
-        Answered::Either => assert!(
-            matches!(code, None | Some(RefusalCode::Invalid | RefusalCode::Busy)),
-            "{name}: {answer:?}"
-        ),
     }
 }
 
@@ -268,6 +294,7 @@ fn walk_setup(cx: &mut TestAppContext) -> (Setup<'_>, Rc<OpenedLinks>) {
         .profiles
         .borrow_mut()
         .extend([build_box(), staging()]);
+    *setup.core.on_host.borrow_mut() = vec![WITHOUT_PANE.to_owned()];
     setup
         .workspace
         .update_in(setup.cx, |workspace, window, cx| {

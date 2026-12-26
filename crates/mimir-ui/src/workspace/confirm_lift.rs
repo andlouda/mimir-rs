@@ -133,6 +133,12 @@ impl Workspace {
         self.lifting.as_ref().map(|lift| lift.what.clone())
     }
 
+    /// What the bar says it asks about, if it stands. For tests.
+    pub fn lift_says(&self) -> Option<String> {
+        let lift = self.lifting.as_ref()?;
+        Some(Self::lift_words(&lift.what, self.ai_state.developer.ssh).0)
+    }
+
     /// A pane is gone: nothing is asked about it any more.
     pub(super) fn lift_gone_with(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         let about_it = self
@@ -185,6 +191,9 @@ impl Workspace {
             }
             AiPageEvent::DeveloperChanged(DeveloperSwitch::Ssh, true) => {
                 Some(Widening::DeveloperSshOn)
+            }
+            AiPageEvent::DeveloperChanged(DeveloperSwitch::OffAtStart, false) => {
+                Some(Widening::DeveloperStays)
             }
             _ => None,
         }
@@ -280,8 +289,10 @@ impl Workspace {
         .detach();
     }
 
-    /// What the bar says for a widening, and the words on its yes.
-    fn lift_words(what: &Widening) -> (String, String) {
+    /// What the bar says for a widening, and the words on its yes. `ssh`:
+    /// the switch SSH of the developer mode is on already, and comes with
+    /// the mode.
+    fn lift_words(what: &Widening, ssh: bool) -> (String, String) {
         let on = || t!("lift.switch_on").into_owned();
         match what {
             Widening::IsolationLifted { pane } => (
@@ -303,7 +314,15 @@ impl Workspace {
             Widening::PaneSetOn { pane, .. } => {
                 (t!("lift.pane_set", pane = *pane).into_owned(), on())
             }
+            Widening::DeveloperOn if ssh => {
+                let says = [t!("lift.developer"), t!("lift.developer_with_ssh")];
+                (says.join(" "), on())
+            }
             Widening::DeveloperOn => (t!("lift.developer").into_owned(), on()),
+            Widening::DeveloperStays => (
+                t!("lift.developer_stays").into_owned(),
+                t!("lift.developer_stays_yes").into_owned(),
+            ),
             Widening::DeveloperSshOn => (t!("lift.developer_ssh").into_owned(), on()),
         }
     }
@@ -322,7 +341,7 @@ impl Workspace {
             }
         }
         let counts = offered && lift.standing.get().takes_yes(now);
-        let (asks, yes) = Self::lift_words(&lift.what);
+        let (asks, yes) = Self::lift_words(&lift.what, self.ai_state.developer.ssh);
         let button = |name: &'static str, label: String| {
             div()
                 .id(name)

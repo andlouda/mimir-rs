@@ -1918,10 +1918,19 @@ struct State {
     /// the number of the change: it holds already ([`Gate::begin`]).
     taken: BTreeMap<u64, Taken>,
     changes: u64,
-    /// How many changes that take a right away were begun. Whatever gives a
-    /// right is written only if this is what it was when the giving was
-    /// begun ([`Gate::gives`]): the user's later "no" stands.
+    /// How often the user took something away ([`State::took_away`], the
+    /// one place that counts it). Whatever gives a right is written only if
+    /// this is what it was when the giving was begun ([`Gate::gives`]): the
+    /// user's later "no" stands.
     takes: u64,
+}
+
+impl State {
+    /// The user took something away, whatever it is and also where nothing
+    /// was there to take: every yes that still waits for its turn is void.
+    fn took_away(&mut self) {
+        self.takes = self.takes.wrapping_add(1);
+    }
 }
 
 /// A right the user took away.
@@ -2260,6 +2269,12 @@ impl Gate {
         let turn = self.kept_turn();
         // Something that goes on needs its ticket
         // ([`Gate::set_settings_ticketed`]); what goes off with it does.
+        // Access off is a word of its own, also where it is off already: a
+        // yes that would switch it on may still wait for its turn (finding
+        // C2, and M2 of the review of 26 December 2026).
+        if !settings.enabled {
+            self.state().took_away();
+        }
         let before = self.settings();
         let settings = AccessSettings {
             enabled: settings.enabled && before.enabled,
@@ -2274,7 +2289,7 @@ impl Gate {
         // Switched off is a word like every other that takes: a yes from
         // before it that still waits for its turn is not carried out.
         if settings.takes_from(&state.settings) {
-            state.takes = state.takes.wrapping_add(1);
+            state.took_away();
         }
         state.settings = settings;
         drop(state);
@@ -2394,7 +2409,7 @@ impl Gate {
             number
         });
         if change.takes() {
-            state.takes = state.takes.wrapping_add(1);
+            state.took_away();
         }
         let seen = state.takes;
         drop(state);
@@ -2686,8 +2701,10 @@ impl Gate {
             return false;
         }
         // Looked at again, and set in the same look: an isolation or a
-        // change of the developer mode may have come in between.
-        let (session, store) = match self.may_switch_on(pane, site, true) {
+        // change of the developer mode may have come in between. Nor does
+        // one that lives in memory go on if anything was taken away since.
+        let may = self.gives(seen, || self.may_switch_on(pane, site, true));
+        let (session, store) = match may.unwrap_or(SwitchOn::Refused) {
             SwitchOn::Refused => {
                 if !was {
                     self.note_simple(pane, false);
@@ -3053,6 +3070,7 @@ impl Gate {
         {
             return false;
         }
+        let kept_on_disk = place.is_some() && store.is_some();
         let kept = match (place, store) {
             // Raising gives: written only if the user took nothing away
             // since ([`Gate::gives`]).
@@ -3075,13 +3093,22 @@ impl Gate {
             // For this run only.
             _ => false,
         };
-        {
+        let remember = || {
             let mut state = self.state();
             if kept || highest == Level::Run {
                 state.own_levels.remove(&pane);
             } else {
                 state.own_levels.insert(pane, highest);
             }
+        };
+        if !raises || kept {
+            remember();
+        } else if !kept_on_disk {
+            // Raised for this run only: no more than one that is kept, if
+            // the user took anything away since. One that should have been
+            // kept and was not is no raise at all: what this run remembers
+            // of the pane stays.
+            let _ = self.gives(begun.seen, remember);
         }
         let now = self.level_as_written(pane);
         // What holds is what the log says last.
@@ -3441,6 +3468,7 @@ impl Gate {
     /// the page "AI". Holds from the next call on. Only the window.
     pub fn drop_pane_permissions(&self, pane: u64) {
         let mut state = self.state();
+        state.took_away();
         state.pane_allowed.retain(|allowed| allowed.pane != pane);
     }
 
@@ -3810,6 +3838,13 @@ impl Gate {
     /// user answered "always" runs once, and the window does not offer
     /// "always" then ([`Gate::rights_wait_for_vault`]).
     pub fn add_rule(&self, allows: &Allows) -> bool {
+        self.add_rule_at(self.clicked(), allows)
+    }
+
+    /// [`Gate::add_rule`] for an answer given at `clicked`: nothing is
+    /// written if the user took anything away since ([`Gate::gives`];
+    /// finding M3 of the review of 26 December 2026).
+    pub(super) fn add_rule_at(&self, clicked: Clicked, allows: &Allows) -> bool {
         if self.rights_wait_for_vault() {
             return false;
         }
@@ -3830,11 +3865,10 @@ impl Gate {
         let Ok(id) = Store::new_id() else {
             return false;
         };
-        if store.put(RULE_KIND, &id, &value).is_err() {
-            return false;
-        }
         // The user's word in the window: sealed now where there is a vault.
-        self.sealed_now(RULE_KIND, &id, &value)
+        let write =
+            || store.put(RULE_KIND, &id, &value).is_ok() && self.sealed_now(RULE_KIND, &id, &value);
+        self.gives(clicked.seen, write) == Some(true)
     }
 
     /// The user's own dangerous patterns as they hold, read from the disk
@@ -5335,7 +5369,8 @@ impl Gate {
     /// Keeps what the user allowed beyond this one call, after everything
     /// was checked once more. Nothing is kept if the pane was isolated since
     /// the question was put (`isolations` is what [`Gate::isolations`] said
-    /// then), also if it is not isolated any more.
+    /// then), also if it is not isolated any more, nor if the user took
+    /// anything away since the answer (`clicked`).
     #[allow(clippy::too_many_arguments)]
     fn keep(
         &self,
@@ -5356,14 +5391,15 @@ impl Gate {
         let allows = match verdict {
             Verdict::Once | Verdict::Refuse => return,
             Verdict::CommandAlways(count) => {
-                let _ = self.add_rule(&Allows::Command(words[..count].to_vec()));
+                let _ = self.add_rule_at(clicked, &Allows::Command(words[..count].to_vec()));
                 return;
             }
             Verdict::Always => {
-                let _ = self.add_rule(&match opening {
+                let allows = match opening {
                     Some(opening) => Allows::Host(opening.host.clone()),
                     None => Allows::Tool(tool.name().to_owned()),
-                });
+                };
+                let _ = self.add_rule_at(clicked, &allows);
                 return;
             }
             // Only into a set the question named.
@@ -5383,7 +5419,9 @@ impl Gate {
         // Looked at again under the lock that isolating takes as well.
         let now = state.isolations.get(&pane).copied().unwrap_or(0);
         let hidden = state.isolated.contains(&pane) || state.lacks(pane);
-        if now == isolations && !hidden {
+        // Taking the permissions of the pane away needs this lock as well.
+        let later_no = state.takes != clicked.seen;
+        if now == isolations && !hidden && !later_no {
             state.pane_allowed.insert(Permitted {
                 pane,
                 to: record.caller(),

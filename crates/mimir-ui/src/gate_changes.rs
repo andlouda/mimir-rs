@@ -9,12 +9,16 @@
 
 use std::sync::Arc;
 
+use gpui::{App, AsyncApp, Entity, WindowHandle};
 use mimir_core::access::{BarStanding, Begun, Clicked, Gate, ListInForce, UserChange};
+use mimir_proto::PaneId;
 use rust_i18n::t;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::access::GateWork;
 use crate::ai_page::AiPageEvent;
 use crate::hooks_page::BarChange;
+use crate::workspace::Workspace;
 
 /// Makes, confirms, takes from a file or writes into one a set of approvals,
 /// as the user asked on the page "AI". What the window says about it; `None`
@@ -125,4 +129,61 @@ pub fn change_bars(
     work.give(gate, move |gate, clicked| {
         after(finish_bars(gate, clicked, begun, list, &change) || is_so(gate, &change));
     });
+}
+
+/// The user confirmed that the isolation of a pane ends
+/// (`WorkspaceEvent::LiftWanted`): the gate decides, and the window hears
+/// what came of it. Without a gate no client gets in, and there is nothing
+/// to decide. A gate that never answers has not let the pane go.
+pub fn lift(
+    work: &GateWork,
+    gate: Option<&Arc<Gate>>,
+    workspace: &Entity<Workspace>,
+    (pane, number): (PaneId, u64),
+    cx: &mut App,
+) {
+    let Some(gate) = gate else {
+        workspace.update(cx, |workspace, cx| {
+            workspace.lift_decided(pane, number, true, cx)
+        });
+        return;
+    };
+    let (tell, told) = oneshot::channel();
+    work.lift(gate, pane.0, move |lifted| {
+        let _ = tell.send(lifted);
+    });
+    let workspace = workspace.downgrade();
+    cx.spawn(async move |cx| {
+        let lifted = told.await.unwrap_or(false);
+        let _ = workspace.update(cx, |workspace, cx| {
+            workspace.lift_decided(pane, number, lifted, cx)
+        });
+    })
+    .detach();
+}
+
+/// Says at the bottom of the window whenever the user confirmed something and
+/// the gate did not do it (`GateWork::tell_void`): what they see on the page
+/// is then not what they said yes to.
+pub fn say_what_came_to_nothing(
+    work: &GateWork,
+    window: WindowHandle<Workspace>,
+    cx: &mut AsyncApp,
+) {
+    // Room for one: a second one says the same.
+    let (void, mut voids) = mpsc::channel::<()>(1);
+    work.tell_void(move || {
+        let _ = void.try_send(());
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while voids.recv().await.is_some() {
+            let said = t!("notice.yes_void").into_owned();
+            let shown = cx
+                .update(|cx| window.update(cx, |workspace, _, cx| workspace.show_notice(said, cx)));
+            if shown.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
 }

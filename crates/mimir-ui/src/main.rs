@@ -29,7 +29,7 @@ use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
-use mimir_ui::gate_changes::{change_bars, change_sets};
+use mimir_ui::gate_changes::{change_bars, change_sets, lift, say_what_came_to_nothing};
 use mimir_ui::hook_watch::HookWatch;
 use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::install_files;
@@ -1617,6 +1617,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         }
     })
     .detach();
+    say_what_came_to_nothing(&gate_work, window, cx);
     // Clients come and go without the user doing anything in the window.
     if let Some(mut clients) = access.as_ref().and_then(|access| access.watch_clients()) {
         let refresh = refresh.clone();
@@ -1657,6 +1658,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
             cx.subscribe(&workspace, move |emitter, event: &WorkspaceEvent, cx| {
                 match event {
                     WorkspaceEvent::Empty => cx.quit(),
+                    WorkspaceEvent::LiftWanted { pane, number } => {
+                        let gate = access.as_ref().map(|access| &access.gate);
+                        lift(&gate_work, gate, &emitter, (*pane, *number), cx);
+                    }
                     // The gate knows of an isolation before the next call.
                     WorkspaceEvent::Isolated { pane, isolated } => {
                         if let Some(access) = &access {

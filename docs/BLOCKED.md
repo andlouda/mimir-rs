@@ -3948,3 +3948,21 @@ Gefunden mit `ci/e2e.sh`: Nennt das Profil eine Schlüsseldatei und die SSH-Konf
 - Ziel und Jump Hosts werden je mit ihrem eigenen Schlüssel verglichen: Der Schlüssel des Jump Hosts ist am Ziel ein anderer.
 - Geänderte Tests: `only_the_stand_in_key_in_the_dump_of_ssh_counts_as_no_other_key` gibt den gewählten Schlüssel mit (`None` und ein fremder); jede bisherige Erwartung steht noch. `e2e/acceptance.py`, Test 5: die Bedingung, siehe `docs/PROBE-RESULTS.md`, 26. Dezember 2026.
 - **Noch ein Fund derselben Läufe:** Verweise wie `!243` blieben tot, wenn Strg vorher in einem Verzeichnis ohne Remote gedrückt war (`docs/PROBE-RESULTS.md`, 26. Dezember 2026). Entscheidung: Enter beendet die Frist der Antwort. Das kostet höchstens einen Befehl auf dem Host je Strg nach einem Enter. Das alte Remote bleibt bis zur neuen Antwort stehen; ein Strg+Klick gleich nach `cd` kann also noch zur alten Adresse führen, die das Pane am Fuß zeigt.
+
+## Nachprüfung des gebauten `w-gate-focus` (26. Dezember 2026, `target/m2/review-landed-76a3a0fb.md`, Block GF2)
+
+Alle fünf mittleren und die ersten drei kleinen Befunde stimmten im Code; jeder ist mit einem Test nachgestellt.
+
+- **M1** (behoben): Das Merkzeichen "vom Nutzer geschlossen" geht mit einer Ablehnung des Kerns. Derselbe Fehler stand auch beim Schließen (`close_for_user` sah die Antwort nicht an).
+- **M2** (behoben): Gezählt wird an einer Stelle, `State::took_away`. Beim Nachsehen gefunden und mit behoben: Sets eines Panes, dessen Sitzung nicht bekannt ist, gingen ebenso ohne Blick auf ein späteres Nein ein; der Entwicklermodus ohne Platz für Daten blieb auch dann ein, wenn das Log den Eintrag nicht nahm; eine Anhebung, die nicht geschrieben werden konnte, vergaß die Stufe, die nur dieser Lauf kannte.
+  **Entscheidung:** Ein Profil zum Server zu machen zählt nicht als Wegnehmen am Tor. Es braucht das nicht: Wofür ein Profil ist, liest das Tor bei jedem Aufruf neu, und ein offenes Pane dieses Profils wird isoliert, was zählt.
+- **M3** (behoben): "immer" und "in diesem Pane" nehmen den Moment der Antwort mit (`add_rule_at`).
+- **M4** (behoben): Das Fenster hebt eine Isolation erst auf, wenn das Tor es getan hat (`WorkspaceEvent::LiftWanted`, `Workspace::lift_decided`). Ein bestätigtes Ja, aus dem nichts wurde, wird gesagt.
+- **M5** (zum Teil behoben): "Nach jedem Start aus" ausschalten steht jetzt hinter der Leiste, mit Ticket und Eintrag. Offen, in der SPEC genannt ("Grenze des Tickets, ehrlich"), kommt mit Schritt 12 des Registers: "Aufheben" ohne Pane, "Wegnehmen" wo es gibt, "Nur sperren", Entfernen von Sperrlisten und ihren Regeln.
+- **L1, L2, L3** (behoben). **L4** bleibt, wie zu GF-H1 entschieden.
+
+Geänderte bestehende Tests, mit Grund:
+
+- `workspace_confirm_lift.rs`, `the_owner_of_the_gate_hears_of_every_asking_and_of_its_end`: Zwischen dem Ja und dem Ende der Isolation steht jetzt `LiftWanted` (M4). Der gemeinsame Aufbau (`support/workspace.rs`, `the_gate_lets_go`) spielt den Besitzer des Tors und sagt zu jedem Ja "aufgehoben"; was danach erwartet wird, ist in keinem Test anders.
+- `workspace_users_place.rs`: Der Gang durch alle Werkzeuge verlangt jetzt von jedem die eine erwartete Antwort; "so oder so" gibt es nicht mehr, und Ordner, Gruppe und beendete Sitzung sind wirklich da.
+- Zwei Änderungen des Zweigs `w-gate-focus`, die dort nicht genannt waren: `workspace_data_unusable.rs` sagt Ja auf der Leiste (`confirm_lift`), weil das Aufheben sie seitdem braucht; die Liste in `vault_holders.rs` nennt `workspace/reads.rs` statt `workspace/access.rs`, weil der Code dorthin gezogen ist.

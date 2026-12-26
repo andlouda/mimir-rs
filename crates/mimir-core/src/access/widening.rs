@@ -70,6 +70,8 @@ pub enum Widening {
     DeveloperOn,
     /// The switch SSH of the developer mode is switched on.
     DeveloperSshOn,
+    /// The developer mode no longer goes off at every start.
+    DeveloperStays,
 }
 
 impl Widening {
@@ -83,7 +85,8 @@ impl Widening {
             Widening::AccessOn
             | Widening::LevelOn(_)
             | Widening::DeveloperOn
-            | Widening::DeveloperSshOn => None,
+            | Widening::DeveloperSshOn
+            | Widening::DeveloperStays => None,
         }
     }
 
@@ -100,6 +103,7 @@ impl Widening {
             Widening::LevelOn(_) => "level_confirmed",
             Widening::DeveloperOn => "developer_mode_confirmed",
             Widening::DeveloperSshOn => "developer_ssh_confirmed",
+            Widening::DeveloperStays => "developer_stays_confirmed",
         }
     }
 
@@ -182,9 +186,14 @@ impl Gate {
     }
 
     /// The window no longer asks: the user said no, the bar went with its
-    /// time or its pane, or another asking took its place.
+    /// time or its pane, or another asking took its place. A no is a taking
+    /// like every other: a yes from before that still waits for the log is
+    /// void with it. The gate cannot tell a no from the rest, and a right
+    /// that is not given is the smaller mistake.
     pub fn withdraw_widening(&self, ticket: Ticket) {
-        self.state().widenings.asked.remove(&ticket.0);
+        let mut state = self.state();
+        state.widenings.asked.remove(&ticket.0);
+        state.took_away();
     }
 
     /// The user said yes to what this ticket asked, and the yes came this
@@ -258,8 +267,38 @@ impl Gate {
     }
 
     /// What a change of the user's would give an AI that it does not have
-    /// as things stand; `None` for a change that gives nothing more.
+    /// as things stand; empty for a change that gives nothing more. The
+    /// developer mode can give several at once.
+    pub fn widenings_of(&self, change: &UserChange) -> Vec<Widening> {
+        if let UserChange::Developer(_) | UserChange::DeveloperSwitch(..) = change {
+            let now = self.developer_switches();
+            let then = match change {
+                UserChange::DeveloperSwitch(switch, on) => now.with(*switch, *on),
+                UserChange::Developer(mode) => *mode,
+                _ => now,
+            };
+            return [
+                (then.on && !now.on, Widening::DeveloperOn),
+                (then.ssh && !now.ssh, Widening::DeveloperSshOn),
+                (
+                    now.off_at_start && !then.off_at_start,
+                    Widening::DeveloperStays,
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(given, what)| given.then_some(what))
+            .collect();
+        }
+        self.one_widening(change).into_iter().collect()
+    }
+
+    /// The first of [`Gate::widenings_of`].
     pub fn widening_of(&self, change: &UserChange) -> Option<Widening> {
+        self.widenings_of(change).into_iter().next()
+    }
+
+    /// [`Gate::widenings_of`] for a change that gives one thing at most.
+    fn one_widening(&self, change: &UserChange) -> Option<Widening> {
         match change {
             UserChange::Isolated {
                 pane,
@@ -283,24 +322,12 @@ impl Gate {
                 pane,
                 set,
                 on: true,
-            } => Some(Widening::PaneSetOn {
-                pane: *pane,
-                set: set.clone(),
-            }),
-            UserChange::Developer(_) | UserChange::DeveloperSwitch(..) => {
-                let now = self.developer_switches();
-                let then = match change {
-                    UserChange::DeveloperSwitch(switch, on) => now.with(*switch, *on),
-                    UserChange::Developer(mode) => *mode,
-                    _ => now,
-                };
-                if then.on && !now.on {
-                    Some(Widening::DeveloperOn)
-                } else if then.ssh && !now.ssh {
-                    Some(Widening::DeveloperSshOn)
-                } else {
-                    None
-                }
+            } => {
+                let is_on = (self.pane_sets().get(pane)).is_some_and(|sets| sets.on.contains(set));
+                (!is_on).then(|| Widening::PaneSetOn {
+                    pane: *pane,
+                    set: set.clone(),
+                })
             }
             _ => None,
         }
@@ -308,7 +335,7 @@ impl Gate {
 
     /// Whether a change of the user's needs a ticket as things stand.
     pub fn widens(&self, change: &UserChange) -> bool {
-        self.widening_of(change).is_some()
+        !self.widenings_of(change).is_empty()
     }
 
     /// [`Gate::begin`] for what the user does in the running program: a
@@ -321,11 +348,8 @@ impl Gate {
     /// changes, and the grant is used up all the same (finding M1 of the
     /// review of 25 December 2026, for changes that wait for their ticket).
     pub fn begin_ticketed(&self, change: UserChange, clicked: Clicked) -> Option<Begun> {
-        if let Some(what) = self.widening_of(&change) {
-            let now = (self.clock)();
-            if !self.state().widenings.take(&what, now) {
-                return None;
-            }
+        if !self.use_grants(&self.widenings_of(&change)) {
+            return None;
         }
         // The question and the change are one step against a click.
         let turn = self.kept_turn();
@@ -340,6 +364,24 @@ impl Gate {
             }
         }
         Some(self.begin_in_turn(change, turn))
+    }
+
+    /// Uses up the grants for all of these, or for none of them if one is
+    /// missing.
+    fn use_grants(&self, wanted: &[Widening]) -> bool {
+        let now = (self.clock)();
+        let mut state = self.state();
+        let kept = &mut state.widenings;
+        kept.granted.retain(|(_, until)| *until >= now);
+        let all_there = wanted
+            .iter()
+            .all(|what| kept.granted.iter().any(|(granted, _)| granted == what));
+        if all_there {
+            for what in wanted {
+                kept.take(what, now);
+            }
+        }
+        all_there
     }
 
     /// [`Gate::set_settings`] for what the user switches in the running
@@ -358,20 +400,8 @@ impl Gate {
                 wanted.push(Widening::LevelOn(level));
             }
         }
-        {
-            let now = (self.clock)();
-            let mut state = self.state();
-            let kept = &mut state.widenings;
-            kept.granted.retain(|(_, until)| *until >= now);
-            let all_there = wanted
-                .iter()
-                .all(|what| kept.granted.iter().any(|(granted, _)| granted == what));
-            if !all_there {
-                return false;
-            }
-            for what in &wanted {
-                kept.take(what, now);
-            }
+        if !self.use_grants(&wanted) {
+            return false;
         }
         let turn = self.kept_turn();
         if self.state().takes != clicked.seen {

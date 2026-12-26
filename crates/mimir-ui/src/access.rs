@@ -11,7 +11,7 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use mimir_core::access::{
@@ -404,7 +404,10 @@ impl Access {
 
     /// Ends every connection now. For the moment the user switches access
     /// off: switch the gate off first, then call this.
+    ///
+    /// It is a no of the user's: a yes that still waits is void.
     pub fn disconnect_all(&self) {
+        self.gate.taken_away();
         self.server(AccessServer::disconnect_all);
     }
 
@@ -429,6 +432,9 @@ impl Access {
 /// (`mimir_core::access::UserChange`).
 pub struct GateWork {
     jobs: std::sync::mpsc::Sender<Job>,
+    /// Told of every yes of the user's that came to nothing
+    /// ([`GateWork::tell_void`]).
+    void: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -446,7 +452,19 @@ impl GateWork {
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                 }
             })?;
-        Ok(Self { jobs })
+        Ok(Self {
+            jobs,
+            void: Arc::default(),
+        })
+    }
+
+    /// Has `tell` called whenever the user confirmed that an AI is given
+    /// more and the gate did not do it: the log took no entry, or the user
+    /// took something away after the yes. Called on the thread. An isolation
+    /// that stays is told by its own answer ([`GateWork::lift`]).
+    /// The first one who asks for it is told.
+    pub fn tell_void(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let _ = self.void.set(Box::new(tell));
     }
 
     /// Hands the thread something to do after everything before it.
@@ -474,9 +492,10 @@ impl GateWork {
             // turn of this one comes is the later word.
             let clicked = gate.clicked();
             let gate = Arc::clone(gate);
+            let void = Arc::clone(&self.void);
             self.push(move || {
-                if let Some(begun) = gate.begin_ticketed(change, clicked) {
-                    gate.finish(begun);
+                if !carried_out(&gate, change, clicked) {
+                    came_to_nothing(&void);
                 }
                 after();
             });
@@ -488,6 +507,25 @@ impl GateWork {
             gate.finish(begun);
             after();
         });
+    }
+
+    /// The user confirmed that the isolation of a pane ends. `after` hears
+    /// on the thread whether the gate has let it go: until then, and where
+    /// it has not, the pane is isolated everywhere (finding M4 of the review
+    /// of 26 December 2026).
+    ///
+    /// The isolation counts as the user's own from here on, whatever the
+    /// window took it for when it made it: they were asked, so the gate
+    /// wants the ticket as well (finding L1).
+    pub fn lift(&self, gate: &Arc<Gate>, pane: u64, after: impl FnOnce(bool) + Send + 'static) {
+        gate.isolation_is_the_windows_own(pane, false);
+        let clicked = gate.clicked();
+        let gate = Arc::clone(gate);
+        let change = UserChange::Isolated {
+            pane,
+            isolated: false,
+        };
+        self.push(move || after(carried_out(&gate, change, clicked)));
     }
 
     /// Hands the thread a change that gives, with the moment of the click:
@@ -550,8 +588,11 @@ impl GateWork {
         }
         let clicked = gate.clicked();
         let gate = Arc::clone(gate);
+        let void = Arc::clone(&self.void);
         self.push(move || {
-            gate.set_settings_ticketed(settings(gate.settings()), clicked);
+            if !gate.set_settings_ticketed(settings(gate.settings()), clicked) {
+                came_to_nothing(&void);
+            }
             after();
         });
     }
@@ -580,6 +621,23 @@ impl GateWork {
         });
         answer.recv_timeout(wait).is_ok()
     }
+}
+
+fn came_to_nothing(void: &OnceLock<Box<dyn Fn() + Send + Sync>>) {
+    if let Some(tell) = void.get() {
+        tell();
+    }
+}
+
+/// Carries a change out that gives an AI more and that the user confirmed at
+/// `clicked`. `false` if it is still to be given afterwards: the gate did
+/// not begin it, or did not finish it.
+fn carried_out(gate: &Gate, change: UserChange, clicked: Clicked) -> bool {
+    let Some(begun) = gate.begin_ticketed(change.clone(), clicked) else {
+        return false;
+    };
+    gate.finish(begun);
+    !gate.widens(&change)
 }
 
 /// What the page about AI shows: what is true of the gate and the server

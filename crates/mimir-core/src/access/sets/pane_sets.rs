@@ -195,7 +195,15 @@ impl Gate {
                 }
                 false
             }
-            _ => true,
+            // For this run: no more than one that is kept, if the user
+            // took anything away since.
+            _ => match given {
+                Some(seen) => {
+                    let remember = || self.state().own_sets.insert(pane, chosen.clone());
+                    return self.gives(seen, remember).is_some();
+                }
+                None => true,
+            },
         };
         if written || !grants {
             self.state().own_sets.insert(pane, chosen.clone());

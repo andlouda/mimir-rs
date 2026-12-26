@@ -139,7 +139,7 @@ pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
 /// (`crate::access::USER_ROLE`), and the only words such an entry may have
 /// as its tool.
 pub const USER: &str = "user";
-pub const USER_ACTIONS: [&str; 10] = [
+pub const USER_ACTIONS: [&str; 11] = [
     "developer_mode_on",
     "developer_mode_off",
     "developer_ssh_on",
@@ -153,6 +153,7 @@ pub const USER_ACTIONS: [&str; 10] = [
     "level_confirmed",
     "developer_mode_confirmed",
     "developer_ssh_confirmed",
+    "developer_stays_confirmed",
 ];
 /// The words of the entries the gate writes when the user lets simple
 /// commands run unasked in a pane, or has them asked again

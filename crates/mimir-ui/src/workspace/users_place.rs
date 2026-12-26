@@ -329,10 +329,18 @@ impl Workspace {
         self.clients_hand.leaving.remove(&pane);
     }
 
-    /// Asks the core to close a pane for the user.
-    pub(super) fn close_for_user(&mut self, pane: PaneId) {
+    /// Asks the core to close a pane for the user. If it does not close it,
+    /// the pane is not one the user closed: ending later, by itself, it
+    /// hands no keyboard on.
+    pub(super) fn close_for_user(&mut self, pane: PaneId, cx: &mut Context<Self>) {
         self.user_closes(pane);
-        drop(self.client.send(Request::ClosePane { pane }));
+        let response = self.client.send(Request::ClosePane { pane });
+        cx.spawn(async move |this, cx| {
+            if let Response::Error { .. } = response.await {
+                let _ = this.update(cx, |this, _| this.stays_after_all(pane));
+            }
+        })
+        .detach();
     }
 
     /// Whether a page is open whose fields take secrets: the page Vault.
@@ -464,9 +472,13 @@ impl Workspace {
         .detach();
     }
 
-    /// The pane did not go after all.
+    /// The pane did not go after all: nobody has it closed any more, neither
+    /// a client nor the user (finding M1 of the review of 26 December 2026:
+    /// the user's mark stayed, and the pane that ended by itself hours later
+    /// handed the keyboard to its neighbour).
     pub(super) fn stays_after_all(&mut self, pane: PaneId) {
         self.clients_hand.leaving.remove(&pane);
+        self.clients_hand.closing_by_user.remove(&pane);
     }
 
     /// A pane is gone (`Workspace::remove_pane`): nothing is kept about it.
