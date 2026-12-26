@@ -246,7 +246,9 @@ mod tests {
                 .join("mimir"),
             PathBuf::from("/run/user/1000/mimir"),
         ] {
-            let refused = std::panic::catch_unwind(|| Guard::at(path.clone()));
+            // The question alone, without a `Guard`: where this test fails,
+            // one that was made would end the very server it is about.
+            let refused = std::panic::catch_unwind(|| assert_of_a_test(&path));
             assert!(refused.is_err(), "{}", path.display());
         }
     }
