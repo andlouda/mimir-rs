@@ -18,6 +18,7 @@
 //! The answer for the pages is made when they ask, from what was read and
 //! the profile as it is at that moment ([`SshHost::standing`]).
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -28,7 +29,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::audit::{AuditEntry, AuditOutcome, AuditSink, CORE, CORE_CLIENT, HOST_SEEN_EVENTS, USER};
 use crate::host::{Host, HostError};
-use crate::remote_hooks::{HostRead, HostSettings, Noticed, Seen, Wanted, WantedCheck};
+use crate::remote_hooks::{AGENT, HostRead, HostSettings, Noticed, Seen, Wanted, WantedCheck};
+use crate::store::Store;
 
 /// The kind of the entry that keeps, per profile, the digest of Mimir's
 /// part of the settings file of its host as Mimir last wrote or read it
@@ -41,8 +43,30 @@ pub const SEEN_KIND: &str = "host_hooks_seen";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SeenOnHost {
-    /// SHA-256 of Mimir's part of the file, 64 lowercase hex digits.
-    digest: String,
+    /// For each agent, by its id, the SHA-256 of Mimir's part of its file,
+    /// 64 lowercase hex digits: a host can have the hooks of more than one,
+    /// and what stands for one says nothing of another (`docs/SPEC.md`,
+    /// "Agenten über Adapter").
+    digests: BTreeMap<String, String>,
+}
+
+/// What is kept for the agents of this profile; nothing where the entry is
+/// not there or does not read.
+fn digests_in(store: &Store, profile: &str) -> BTreeMap<String, String> {
+    store
+        .get::<SeenOnHost>(SEEN_KIND, profile)
+        .ok()
+        .flatten()
+        .and_then(|entry| entry.value)
+        .map(|seen| seen.digests)
+        .unwrap_or_default()
+}
+
+/// Keeps the digest of one agent, and what is kept for the others with it.
+fn keep_digest_of(store: &Store, profile: &str, agent: &str, digest: String) {
+    let mut digests = digests_in(store, profile);
+    digests.insert(agent.to_owned(), digest);
+    let _ = store.put(SEEN_KIND, profile, &SeenOnHost { digests });
 }
 
 /// What a host keeps of its settings file between two readings.
@@ -105,10 +129,8 @@ impl SshHost {
     /// has the form of one.
     fn stored_digest(&self) -> Option<String> {
         let store = self.serving.as_ref()?.store.as_ref()?;
-        let entry = store
-            .get::<SeenOnHost>(SEEN_KIND, &self.profile.id)
-            .ok()??;
-        let digest = entry.value?.digest;
+        let mut digests = digests_in(store, &self.profile.id);
+        let digest = digests.remove(AGENT.id())?;
         (digest.len() == 64
             && digest
                 .bytes()
@@ -129,7 +151,7 @@ impl SshHost {
         };
         let id = self.profile.id.clone();
         let keep = move || {
-            let _ = store.put(SEEN_KIND, &id, &SeenOnHost { digest });
+            keep_digest_of(&store, &id, AGENT.id(), digest);
         };
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => drop(runtime.spawn_blocking(keep)),
@@ -313,6 +335,26 @@ mod tests {
             file: HostFile::Regular(planned.after.expect("a file")),
             ..nothing()
         }
+    }
+
+    /// What Mimir saw of one agent on a host stays when it sees something of
+    /// another, and after a restart. Fails if the entry holds one digest
+    /// for the profile, or if keeping one writes over the rest.
+    #[test]
+    fn what_is_kept_of_two_agents_on_one_host_stays_apart() {
+        use super::{digests_in, keep_digest_of};
+        let directory = tempfile::tempdir().unwrap();
+        let profile = "0123456789abcdef0123456789abcdef";
+        let store = crate::store::Store::open(directory.path()).unwrap();
+        assert!(digests_in(&store, profile).is_empty());
+        for (agent, digit) in [("claude", "a"), ("opencode", "b"), ("claude", "c")] {
+            keep_digest_of(&store, profile, agent, digit.repeat(64));
+        }
+        let store = crate::store::Store::open(directory.path()).unwrap();
+        let kept = digests_in(&store, profile);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept["claude"], "c".repeat(64));
+        assert_eq!(kept["opencode"], "b".repeat(64));
     }
 
     /// Finding H1 as the core answers it (`Request::ListChecks`, field

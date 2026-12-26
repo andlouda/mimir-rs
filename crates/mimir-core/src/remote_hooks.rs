@@ -84,6 +84,11 @@ mod rules_note_tests;
 pub use entry::{CheckParts, SeenChecks, WantedCheck};
 pub use standing::{HostRead, Noticed, OnHost, Seen, Wanted};
 
+/// The agent whose hooks this module sets up on a host. Everything here is
+/// its own way until it moves into the adapter of that agent (`docs/SPEC.md`,
+/// "Agenten über Adapter"); what is kept about it carries its id.
+pub const AGENT: mimir_agents::AgentKind = mimir_agents::AgentKind::ClaudeCode;
+
 /// The directory below the home on the host that holds the sockets of this
 /// instance.
 pub fn remote_directory() -> String {
