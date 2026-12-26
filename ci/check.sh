@@ -61,6 +61,10 @@ tree_before="$(ci/tree-hash.sh || true)"
 # The tmux servers of tests that are there already, from a run that was cut
 # off. Only a new one is this run's, and it fails the check at the end.
 tmux_before="$(ci/tmux-left.sh)"
+if [ -n "$tmux_before" ]; then
+  echo "check: tmux servers of tests are there already, from a run before or one beside this:"
+  printf '  %s\n' "$tmux_before"
+fi
 
 # The programs the tests need: the list and the rule the tests themselves
 # use (ci/test-programs.txt, crates/mimir-testkit/src/programs.rs), not a

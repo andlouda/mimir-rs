@@ -348,7 +348,16 @@ pub(super) fn unconfirmed_sets(store: &Store, reading: &Reading) -> Vec<Unconfir
 /// no content to show.
 fn unread_choices(store: &Store) -> Vec<Unconfirmed> {
     let Ok(listing) = store.list::<serde_json::Value>(PANE_SETS_KIND) else {
-        return Vec::new();
+        // Not one of them can be listed: said as well, by the name of the
+        // directory. There is nothing to delete, and [`Gate::unread_stays`]
+        // says why.
+        let all = PANE_SETS_KIND.to_owned();
+        return vec![Unconfirmed::of(
+            super::SealedKind::PaneSetsUnread,
+            all.clone(),
+            all,
+            &serde_json::Value::Null,
+        )];
     };
     let damaged = listing.damaged.iter().filter_map(|damaged| {
         let id = damaged.file.file_stem()?.to_str()?;
@@ -369,6 +378,30 @@ fn unread_choices(store: &Store) -> Vec<Unconfirmed> {
 }
 
 impl Gate {
+    /// The file or directory of a choice of sets that does not read, and why,
+    /// if it is there still after the user wanted it gone
+    /// ([`Gate::discard`]): the window names it, so that they can take it
+    /// away by hand (finding M-2 of the review of 26 December 2026). The
+    /// reason is empty where the file reads and says no choice.
+    pub fn unread_stays(&self, shown: &Unconfirmed) -> Option<(std::path::PathBuf, String)> {
+        let store = self.store()?;
+        if shown.kind != super::SealedKind::PaneSetsUnread
+            || self.listed(shown.kind, &shown.id).is_none()
+        {
+            return None;
+        }
+        let directory = self.state().hosts.as_ref()?.1.join(PANE_SETS_KIND);
+        let file = directory.join(format!("{}.json", shown.id));
+        match store.list::<serde_json::Value>(PANE_SETS_KIND) {
+            Err(error) => Some((directory, error.to_string())),
+            Ok(listing) => {
+                let damaged = listing.damaged.into_iter().find(|known| known.file == file);
+                let reason = damaged.map(|damaged| damaged.reason).unwrap_or_default();
+                Some((file, reason))
+            }
+        }
+    }
+
     /// Every set there is, for the page "AI": the one that comes with Mimir
     /// first, then the user's by their names.
     pub fn sets(&self) -> Vec<ListedSet> {

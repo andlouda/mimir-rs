@@ -357,6 +357,28 @@ impl Store {
             Err(Unreadable::Damaged(_)) => {}
             Err(cause @ Unreadable::Io(_)) => return Err(cause.at(&file)),
         }
+        self.mark_deleted(&directory, &file, id)?;
+        Ok(true)
+    }
+
+    /// Marks an entry as deleted whose file cannot be read: the user saw
+    /// that on the page "AI" and wants it gone ([`Store::delete`] refuses
+    /// then, for it cannot say what it would delete). The mark takes the
+    /// place of the file, and of an empty directory with its name. One with
+    /// something in it stays, and the error says so.
+    pub(crate) fn delete_unread(&self, kind: &str, id: &str) -> Result<(), StoreError> {
+        let (directory, file) = self.place(kind, id)?;
+        if std::fs::symlink_metadata(&file).is_ok_and(|what| what.is_dir()) {
+            std::fs::remove_dir(&file).map_err(|source| StoreError::Io {
+                path: file.clone(),
+                source,
+            })?;
+        }
+        self.mark_deleted(&directory, &file, id)
+    }
+
+    /// Writes the mark of a deletion in the place of this file.
+    fn mark_deleted(&self, directory: &Path, file: &Path, id: &str) -> Result<(), StoreError> {
         let now = (self.clock)();
         let bytes = encode(&OnDisk {
             id,
@@ -366,11 +388,10 @@ impl Store {
             value: None,
         })
         .map_err(|reason| StoreError::InvalidValue {
-            path: file.clone(),
+            path: file.to_owned(),
             reason: reason.to_owned(),
         })?;
-        replace(&directory, &file, &bytes)?;
-        Ok(true)
+        replace(directory, file, &bytes)
     }
 
     /// Reads one entry. `None` if there is none with this id; a deleted one

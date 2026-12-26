@@ -458,9 +458,9 @@ pub enum WorkspaceEvent {
         session: String,
     },
     /// The pane that showed this session was closed, let go or lost for
-    /// good, and no other pane shows it: what the user switched for the
-    /// pane and its highest level end (`Gate::end_switch`), whether the
-    /// session runs on or not.
+    /// good, and no other pane shows it: what the user had switched on for
+    /// it ends (`Gate::end_switch`), whether the session runs on or not. Its
+    /// highest level and what they switched off stay with the session.
     /// Never said when Mimir itself ends.
     SessionLeft {
         pane: PaneId,

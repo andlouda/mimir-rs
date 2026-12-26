@@ -384,7 +384,8 @@ fn a_planted_second_choice_does_not_disarm_the_click() {
 /// window took it away.
 ///
 /// Fails if `unconfirmed_sets` leaves out what does not read, if it can be
-/// confirmed, or if taking it away is no gift.
+/// confirmed, or if taking it away goes past a later no of the user's
+/// (`Gate::gives`).
 #[test]
 fn a_malformed_choice_can_be_taken_away_in_the_window() {
     for vault in [Vault::Open, Vault::Absent] {

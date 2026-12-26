@@ -97,7 +97,7 @@ use gpui::{
     ScrollHandle, Stateful, Window,
 };
 use mimir_core::access::{
-    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, ListedSet, OwnPattern, PanePermission,
+    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, KeptLimit, ListedSet, OwnPattern, PanePermission,
     PaneSets, Rule, SealedBefore, SealedKind, Unconfirmed,
 };
 use mimir_core::command::{Danger, Pattern};
@@ -116,8 +116,10 @@ use crate::theme::{
     TEXT_SIZE, TEXT_SMALL,
 };
 
+mod limits;
 mod sets;
 
+pub use limits::{file_stays_text, limit_text};
 use sets::SetControl;
 pub use sets::{rule_text, set_name};
 
@@ -248,6 +250,8 @@ pub struct AiState {
     /// away (`Gate::unconfirmed`). Empty unless the vault is open, or
     /// entries wait since one ended.
     pub unconfirmed: Vec<Unconfirmed>,
+    /// What is kept for sessions no open pane shows (`Gate::kept_limits`).
+    pub kept_limits: Vec<KeptLimit>,
     /// The entries Mimir took over once without a vault and that still say
     /// what they said then (`Gate::taken_over`): they count without the
     /// user having been asked, so the page lists them.
@@ -542,6 +546,10 @@ pub enum AiPageEvent {
     /// window: kept it), as the page showed it: what gives something back is
     /// done only while the entry still says that.
     SealDiscarded(Box<Unconfirmed>),
+    /// The user lifted what is kept for a session no pane shows, as the page
+    /// showed it: the owner has the gate do it, only while exactly that is
+    /// still kept.
+    LimitLifted(Box<KeptLimit>),
     /// The user wants to open or set up the vault, from the part about
     /// seals: the page "Vault", in the place of this one.
     VaultRequested,
@@ -1156,6 +1164,8 @@ enum Stop {
     /// An action on the entry without its seal in this row: confirm it
     /// (`true`) or take it away.
     Seal(usize, bool),
+    /// The action that lifts what is kept for the session in this row.
+    Limit(usize),
     /// An action at the set in this row.
     Set(usize, SetControl),
     /// The action that takes this rule out of the set in this row.
@@ -1196,6 +1206,7 @@ enum Act {
     /// Confirm (`true`) or take away the entry without its seal in this
     /// row.
     Seal(usize, bool),
+    LiftLimit(usize),
     Set(usize, SetControl),
     RemoveSetRule(usize, usize),
     AddSet,
@@ -1281,6 +1292,8 @@ pub struct AiPage {
     shown_seals: Vec<Unconfirmed>,
     /// Of those, the entries the action "seal these" is for, as shown.
     shown_noted: Vec<Unconfirmed>,
+    /// The sessions with something kept as they were last drawn.
+    shown_limits: Vec<KeptLimit>,
     /// The sets as the frame that is shown lists them, for the same reason.
     shown_sets: Vec<ListedSet>,
     /// The name of a new set, and the path of a file with one.
@@ -1334,6 +1347,7 @@ impl AiPage {
             shown_rules: Vec::new(),
             shown_seals: Vec::new(),
             shown_noted: Vec::new(),
+            shown_limits: Vec::new(),
             shown_sets: Vec::new(),
             set_name,
             set_path,
@@ -1660,6 +1674,7 @@ impl AiPage {
                     cx.emit(AiPageEvent::DeveloperChanged(switch, !shown));
                 }
             }
+            Act::LiftLimit(row) => self.lift_limit(row, cx),
             // Only the entry the user saw in that row, and only on a page
             // that can be used in this run.
             Act::Seal(row, confirm) => {
@@ -1778,6 +1793,7 @@ impl AiPage {
                     | Stop::Pane(..)
                     | Stop::Developer(_)
                     | Stop::Seal(..)
+                    | Stop::Limit(_)
                     | Stop::Set(..)
                     | Stop::SetRule(..)
                     | Stop::SetName
@@ -3272,6 +3288,7 @@ impl Render for AiPage {
         // of this run reads.
         if self.state.unavailable.is_none() {
             self.seal_blocks(&mut blocks, window, cx);
+            self.limit_blocks(&mut blocks, window, cx);
             self.taken_over_blocks(&mut blocks);
         }
         self.danger_blocks(&mut blocks);
@@ -3382,6 +3399,9 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         SealedKind::BarListRemoved => t!("ai.seal_bar_list_removed", what = what),
         SealedKind::LocalHookMode if entry.what.is_empty() => t!("ai.seal_local_hook"),
         SealedKind::LocalHookMode => t!("ai.seal_local_hook_list", what = what),
+        SealedKind::PaneSetsUnread if entry.what == mimir_core::sets::PANE_SETS_KIND => {
+            t!("ai.seal_sets_unlisted")
+        }
         SealedKind::PaneSetsUnread => t!("ai.seal_sets_unread", what = what),
         SealedKind::PaneSets => {
             let on = entry.switches_on.as_ref();

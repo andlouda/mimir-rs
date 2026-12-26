@@ -564,6 +564,7 @@ pub fn tool_text(entry: &LogRow) -> String {
         "seals_settled" => "audit.tool_seals_settled",
         "rights_taken_over" => "audit.tool_rights_taken_over",
         "seals_confirmed_together" => "audit.tool_seals_confirmed_together",
+        "session_limits_lifted" => "audit.tool_session_limits_lifted",
         mimir_core::audit::KEYRING_FROM_PANE => "audit.tool_keyring_from_pane",
         mimir_core::audit::KEYRING_UNREAD => "audit.tool_keyring_unread",
         _ => return as_data(&entry.tool),
