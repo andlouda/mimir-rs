@@ -406,13 +406,15 @@ pub fn read_file(path: &Path) -> Option<Vec<u8>> {
 /// Writes a set into a new file for the user alone. Nothing that is there is
 /// replaced.
 pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+    crate::writing::file(|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })
 }
 
 /// A text as one line without what does not show, cut to so many characters.

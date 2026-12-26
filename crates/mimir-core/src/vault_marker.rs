@@ -200,8 +200,10 @@ impl VaultMarkers {
             let removed = match fs::symlink_metadata(&path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                 Err(error) => Err(error),
-                Ok(seen) if seen.file_type().is_dir() => fs::remove_dir(&path),
-                Ok(_) => fs::remove_file(&path),
+                Ok(seen) if seen.file_type().is_dir() => {
+                    crate::writing::file(|| fs::remove_dir(&path))
+                }
+                Ok(_) => crate::writing::file(|| fs::remove_file(&path)),
             };
             match removed {
                 Ok(()) => {

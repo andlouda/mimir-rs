@@ -1189,6 +1189,9 @@ struct VaultLock {
     directory: File,
     /// Where it was taken, for the check that it is this vault's.
     place: PathBuf,
+    /// A change of the vault is several files: none of them may be written
+    /// at the moment the end looks, and the change is cut off all the same.
+    _writes: crate::writing::UnderWay,
 }
 
 impl VaultLock {
@@ -1231,6 +1234,7 @@ impl VaultLock {
                     return Ok(Some(Self {
                         directory: handle,
                         place: directory.to_owned(),
+                        _writes: crate::writing::under_way(),
                     }));
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -3736,7 +3740,7 @@ impl Vault {
         sync_directory(&self.directory)?;
         self.step()?;
         // 5.
-        fs::rename(&beside, self.head_file())?;
+        crate::writing::file(|| fs::rename(&beside, self.head_file()))?;
         made.head = None;
         made.committed = true;
         sync_directory(&self.directory)?;
@@ -4265,6 +4269,10 @@ fn no_note_stands(entries: &Path, id: &SecretId) -> Result<(), SecretError> {
 
 /// Writes a note: an empty file for its owner alone, kept by the disk.
 fn write_note(file: &Path) -> Result<(), SecretError> {
+    crate::writing::file(|| write_note_uncounted(file))
+}
+
+fn write_note_uncounted(file: &Path) -> Result<(), SecretError> {
     let note = OpenOptions::new()
         .write(true)
         .create(true)
@@ -4676,6 +4684,10 @@ fn characters(secret: &Secret) -> usize {
 /// writing fails, the file that was begun is removed again: an export is
 /// there whole or not at all.
 fn write_once(file: &Path, text: &str) -> Result<(), SecretError> {
+    crate::writing::file(|| write_once_uncounted(file, text))
+}
+
+fn write_once_uncounted(file: &Path, text: &str) -> Result<(), SecretError> {
     let mut made = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -5061,6 +5073,10 @@ fn read_small(file: &Path, limit: u64) -> Result<Option<String>, SecretError> {
 
 /// Writes a file that must not be there yet.
 fn write_new(file: &Path, text: &str) -> Result<(), SecretError> {
+    crate::writing::file(|| write_new_uncounted(file, text))
+}
+
+fn write_new_uncounted(file: &Path, text: &str) -> Result<(), SecretError> {
     let mut made = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -5078,6 +5094,10 @@ fn write_new(file: &Path, text: &str) -> Result<(), SecretError> {
 /// Writes a file whole or not at all: beside its place first, then over
 /// it.
 fn write_whole(file: &Path, text: &str) -> Result<(), SecretError> {
+    crate::writing::file(|| write_whole_uncounted(file, text))
+}
+
+fn write_whole_uncounted(file: &Path, text: &str) -> Result<(), SecretError> {
     let beside = file.with_extension(format!("{}.new", hex(&random::<8>()?)));
     let written = (|| {
         let mut made = OpenOptions::new()

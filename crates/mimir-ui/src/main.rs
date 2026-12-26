@@ -936,10 +936,18 @@ fn main() -> ExitCode {
     let no_window_at_the_end = start.no_window.clone();
     application().run(move |cx: &mut App| {
         workspace::init(cx);
+        // Before the layout is written the last time: what fails from here
+        // on, nobody hears of in this run.
+        cx.on_app_quit(|_| {
+            mimir_core::writing::end_begins();
+            async {}
+        })
+        .detach();
         cx.spawn(async move |cx: &mut AsyncApp| run(cx, start).await)
             .detach();
     });
 
+    mimir_core::writing::end_begins();
     // The window is gone and its last picture is written: a Mimir started
     // now keeps the window, while the programs here are still ending.
     drop(only_run);
@@ -967,10 +975,12 @@ fn main() -> ExitCode {
     let ended = runtime.block_on(ending::each_in_time(steps));
     // Dropped, the runtime would wait for every thread that reads or
     // writes a file, without end.
+    let until = std::time::Instant::now() + ending::THREADS_DEADLINE;
     runtime.shutdown_timeout(ending::THREADS_DEADLINE);
-    // The last thing a clean end does. What was cut off leaves the mark, and
-    // the next start says so.
-    if let (true, Some(mark)) = (written && ended, mark_of_run) {
+    let nothing_lost = ending::nothing_lost(until);
+    // The last thing a clean end does. What was cut off or not written
+    // leaves the mark, and the next start says so.
+    if let (true, Some(mark)) = (written && ended && nothing_lost, mark_of_run) {
         mark.ended_cleanly();
     }
     if no_window_at_the_end.load(std::sync::atomic::Ordering::SeqCst) {

@@ -97,6 +97,7 @@ pub mod vault_lock;
 pub mod vault_marker;
 pub mod vault_seen;
 pub mod whole_file;
+pub mod writing;
 
 /// The judge of commands, which the checking hook carries as well.
 pub use mimir_judge::command;

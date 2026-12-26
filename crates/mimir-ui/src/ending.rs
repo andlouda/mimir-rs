@@ -89,6 +89,17 @@ pub async fn each_in_time(steps: Vec<(Duration, Step)>) -> bool {
     all
 }
 
+/// Whether nothing was lost at the end, asked once the runtime was given its
+/// time (`until`) and is gone. `false` if it needed all of it: then a thread
+/// was cut off, and nobody can say in the middle of what. `false` as well if
+/// a file is still being written then, by a thread of the runtime or by any
+/// other, or if a write failed since the end began. Waits only for a write
+/// that is under way, and never past `until`.
+pub fn nothing_lost(until: Instant) -> bool {
+    let in_time = Instant::now() < until;
+    mimir_core::writing::all_done_by(until) && in_time
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;

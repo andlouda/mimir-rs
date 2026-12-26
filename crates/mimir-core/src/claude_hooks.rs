@@ -1476,7 +1476,7 @@ pub fn save_checking(
         if audit.record(&entry).is_err() {
             return Err(SaveError::Audit);
         }
-        fs::remove_file(path)?;
+        crate::writing::file(|| fs::remove_file(path))?;
         return Ok(Saved::Written);
     };
     write(path, current.as_deref(), &content, mode, &entry, audit)?;
@@ -1977,6 +1977,17 @@ fn fill(file: &mut File, bytes: &[u8], mode: u32) -> io::Result<()> {
 /// Writes the new file and the backup of the old one, with the entry of
 /// the audit log between preparing and renaming.
 fn write(
+    path: &Path,
+    previous: Option<&[u8]>,
+    content: &[u8],
+    mode: u32,
+    entry: &AuditEntry,
+    audit: &dyn AuditSink,
+) -> Result<(), SaveError> {
+    crate::writing::file(|| write_uncounted(path, previous, content, mode, entry, audit))
+}
+
+fn write_uncounted(
     path: &Path,
     previous: Option<&[u8]>,
     content: &[u8],
