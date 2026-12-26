@@ -458,6 +458,39 @@ async fn at_the_end_the_socket_is_gone_and_clients_with_it() {
     access.disconnect_all();
 }
 
+/// Disconnecting the clients is a no like every other: a yes from before it
+/// that still waits is void (finding M2 of the review of 26 December 2026).
+/// Fails if `Access::disconnect_all` does not tell the gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnecting_the_clients_voids_a_yes_that_waits() {
+    use mimir_core::access::{AnswerWay, Ticket, Widening, WIDENING_REST_MS};
+    use mimir_proto::control::Level;
+    let places = Places::new();
+    let (asks, _window) = mpsc::channel(8);
+    let access = Access::start(asks, &places.log(), &places.socket()).expect("it starts");
+    let gate = &access.gate;
+    let mut wanted = AccessSettings {
+        enabled: true,
+        levels: Levels {
+            run: false,
+            ..Levels::default()
+        },
+    };
+    gate.set_settings_unticketed(wanted);
+    wanted.levels.run = true;
+    for (ticket, disconnected) in [(1, true), (2, false)] {
+        assert!(gate.ask_to_widen(Ticket(ticket), Widening::LevelOn(Level::Run)));
+        tokio::time::sleep(Duration::from_millis(WIDENING_REST_MS + 50)).await;
+        gate.confirm_widening(Ticket(ticket), AnswerWay::Click)
+            .expect("confirmed");
+        let yes = gate.clicked();
+        if disconnected {
+            access.disconnect_all();
+        }
+        assert_eq!(gate.set_settings_ticketed(wanted, yes), !disconnected);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_of_the_log() {
     let places = Places::new();
