@@ -38,8 +38,9 @@
 //! and the number alone ([`crate::agent_panel::reference_address`]), never
 //! from other text on the screen. Without a remote a reference is text.
 //! The pane asks its owner for the remote ([`TerminalViewEvent::RemoteWanted`])
-//! when Ctrl goes down over it or its menu opens, and not again for
-//! [`REMOTE_FRESH`] after an answer.
+//! when Ctrl goes down over it, when its menu opens and at a click with Ctrl
+//! on a reference, and not again for [`REMOTE_FRESH`] after an answer,
+//! unless Enter was pressed since.
 
 use crate::agent_panel::{names_another_address, reference_address};
 use crate::answer_rest::{Standing, ANSWER_REST};
@@ -532,6 +533,9 @@ pub struct TerminalView {
     remote_watched: bool,
     /// Whether a question for the remote is on its way.
     remote_asked: bool,
+    /// Enter was pressed while that question was on its way: its answer is
+    /// about the directory before it.
+    remote_overtaken: bool,
     search: Option<OpenSearch>,
     /// Where the pointer is and which keys are held, while it is over the
     /// pane and the keys are those that choose an address
@@ -577,6 +581,7 @@ impl TerminalView {
             remote_told: None,
             remote_watched: false,
             remote_asked: false,
+            remote_overtaken: false,
             search: None,
             link_pointer: None,
             hitbox: None,
@@ -604,10 +609,11 @@ impl TerminalView {
     /// The Git remote of the directory the pane works in, as an address on
     /// the web without a user or a password (`https://host/group/project`),
     /// or `None`. It is the owner's answer to `RemoteWanted`, and it holds
-    /// for [`REMOTE_FRESH`].
+    /// for [`REMOTE_FRESH`], and no longer than to the next Enter.
     pub fn set_remote(&mut self, remote: Option<String>, cx: &mut Context<Self>) {
         self.remote_asked = false;
-        self.remote_told = Some(Instant::now());
+        let overtaken = std::mem::take(&mut self.remote_overtaken);
+        self.remote_told = (!overtaken).then(Instant::now);
         if self.remote != remote {
             self.remote = remote;
             cx.notify();
@@ -1373,6 +1379,10 @@ impl TerminalView {
             // Enter sends a line off: what follows is that command's output.
             if bytes.contains(&b'\r') {
                 self.terminal.mark_command_submitted();
+                // It may lead to another directory: the remote holds until
+                // the next occasion to ask.
+                self.remote_told = None;
+                self.remote_overtaken = self.remote_asked;
             }
             cx.emit(TerminalViewEvent::Input(bytes));
             cx.stop_propagation();
@@ -2525,7 +2535,19 @@ impl TerminalView {
                     .flatten();
                 match chosen {
                     Some(link) => cx.emit(TerminalViewEvent::LinkChosen(link.address)),
-                    None => self.mouse_down(position, cx),
+                    None => {
+                        // A reference that is no link yet: an occasion to
+                        // ask for the remote, for a window without the
+                        // keyboard never hears of Ctrl alone.
+                        if self.chooses_links(modifiers)
+                            && self
+                                .cell_under(position)
+                                .is_some_and(|point| reference_at(&self.terminal, point).is_some())
+                        {
+                            self.want_remote(cx);
+                        }
+                        self.mouse_down(position, cx);
+                    }
                 }
             }
             MouseButton::Middle => self.paste_primary(cx),

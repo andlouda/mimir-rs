@@ -168,6 +168,57 @@ fn the_pane_asks_for_the_remote_when_ctrl_goes_down_and_not_again_while_it_is_fr
     assert_eq!(chosen(&events), Vec::<String>::new());
 }
 
+/// Found by acceptance test 6: Ctrl went down once where there is no remote,
+/// the shell went into a project, and from then on a click on `!243` with
+/// Ctrl opened nothing, however often: the pane had not seen the key come
+/// up (a window without the keyboard is not told) and never asked again.
+#[gpui::test]
+fn a_click_with_ctrl_on_a_reference_asks_anew_once_a_line_was_sent_off(cx: &mut TestAppContext) {
+    let (view, cx, events, geometry) = open(cx, 40, REFERENCES);
+    view.update(cx, |view, _| view.watch_remote());
+    let on_it = geometry.cell_center(0, 5);
+    point_at(cx, on_it, Modifiers::control());
+    tell_remote(&view, cx, None);
+    assert_eq!(remote_wanted(&events), 1);
+    // The answer is fresh: a click asks nothing.
+    cx.simulate_click(on_it, Modifiers::control());
+    assert_eq!(remote_wanted(&events), 1);
+
+    // `cd project` and Enter. The next click asks, once.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_click(on_it, Modifiers::control());
+    cx.simulate_click(on_it, Modifiers::control());
+    assert_eq!(remote_wanted(&events), 2);
+    tell_remote(&view, cx, Some(GITLAB));
+    cx.simulate_click(on_it, Modifiers::control());
+    assert_eq!(chosen(&events), [GITLAB_MR]);
+    assert_eq!(remote_wanted(&events), 2);
+
+    // Beside a reference, and without Ctrl, a click is no occasion.
+    cx.simulate_keystrokes("enter");
+    cx.simulate_click(geometry.cell_center(0, 1), Modifiers::control());
+    cx.simulate_click(geometry.cell_center(0, 14), Modifiers::none());
+    assert_eq!(remote_wanted(&events), 2);
+}
+
+/// An answer to a question from before Enter says where the pane was then.
+#[gpui::test]
+fn an_answer_that_was_on_its_way_at_enter_is_shown_and_not_fresh(cx: &mut TestAppContext) {
+    let (view, cx, events, geometry) = open(cx, 40, REFERENCES);
+    view.update(cx, |view, _| view.watch_remote());
+    cx.simulate_modifiers_change(Modifiers::none());
+    point_at(cx, geometry.cell_center(0, 5), Modifiers::control());
+    assert_eq!(remote_wanted(&events), 1);
+    cx.simulate_keystrokes("enter");
+    tell_remote(&view, cx, None);
+    cx.simulate_click(geometry.cell_center(0, 5), Modifiers::control());
+    assert_eq!(remote_wanted(&events), 2);
+    // The answer to that one is fresh again.
+    tell_remote(&view, cx, None);
+    cx.simulate_click(geometry.cell_center(0, 5), Modifiers::control());
+    assert_eq!(remote_wanted(&events), 2);
+}
+
 #[gpui::test]
 fn the_menu_over_a_reference_offers_its_address_once_the_remote_is_there(cx: &mut TestAppContext) {
     let (view, cx, events, geometry) = open(cx, 40, REFERENCES);
