@@ -359,7 +359,7 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// removed a way into the vault (`vault_way_removed`). They belong to the
 /// role [`USER`] alone and name nothing: no path, no secret, no name of
 /// one, nothing that was typed.
-pub const VAULT_ACTIONS: [&str; 19] = [
+pub const VAULT_ACTIONS: [&str; 21] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
