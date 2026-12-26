@@ -65,6 +65,7 @@ use crate::seal::{self, Seals};
 use crate::store::Store;
 
 mod reading;
+pub(crate) use reading::STORE_PATIENCE;
 
 /// Hooks served at once. A further one is answered with [`turn_away`]: a
 /// check is asked, the line of an event is lost.
