@@ -209,11 +209,12 @@ fn expected(name: &str) -> Answered {
         // On a folder, a group and a session that are there (`there`).
         "remove_folder" | "rename_folder" | "move_folder" | "fold_group" | "end_host_session"
         | "read_pane" | "list_host_sessions" | "read_agent" | "create_folder"
-        | "move_to_folder" => Answered::Carried,
-        // The gate answers these five itself, and makes the address of a
+        | "move_to_folder" | "read_record" => Answered::Carried,
+        // The gate answers these four itself, and makes the address of a
         // reference.
-        "list_panes" | "wait_for" | "current_access" | "list_pane_rights" | "read_record"
-        | "open_reference" => Answered::NotHere,
+        "list_panes" | "wait_for" | "current_access" | "list_pane_rights" | "open_reference" => {
+            Answered::NotHere
+        }
         other => panic!("the walk does not say what {other} is answered with"),
     }
 }
