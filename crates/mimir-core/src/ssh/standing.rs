@@ -250,7 +250,8 @@ impl SshHost {
         let reports = self.hooks_wanted();
         let checks = reports && self.check_wanted();
         let bar = if checks { self.bar_list().await } else { None };
-        let checker = self.hooks_state().checker;
+        let state = self.hooks_state();
+        let checker = state.checker;
         let check = checks.then(|| WantedCheck {
             checker: checker.as_ref(),
             agents: self.agents(),
@@ -258,6 +259,8 @@ impl SshHost {
         });
         let mut standing = read.against(Wanted {
             reports,
+            sender: state.sender.as_ref(),
+            reader: checker.as_ref(),
             check,
             record: self.record_wanted(),
         });

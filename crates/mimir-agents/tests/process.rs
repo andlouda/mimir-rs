@@ -254,6 +254,7 @@ fn a_command_is_an_agent_by_the_script_an_interpreter_runs() {
         "node /home/u/bin/claude",
         "node /home/u/bin/claude.js",
         "bash /home/u/bin/claude",
+        "bash --norc -e /home/u/bin/claude",
     ] {
         assert_eq!(agent_for_command(command), Some(AgentKind::ClaudeCode), "{command}");
     }
@@ -289,6 +290,9 @@ fn a_command_that_only_mentions_an_agent_is_none() {
         "claude-code-router",
         "-bash",
         "tmux new -s claude",
+        // A command line, not a script (the shell of an agent's own tool).
+        "/bin/bash -c claude -p hello",
+        "sh -lc claude",
     ] {
         assert_eq!(agent_for_command(command), None, "{command:?}");
     }

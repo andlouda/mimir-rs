@@ -651,6 +651,19 @@ impl HooksPage {
                 value_row(title, div().child(value).debug_selector(move || selector)),
             );
         }
+        // A host whose lines name no session reports without the ids of
+        // its calls: said here, and only then (finding AI-1).
+        if let Some((mark, text)) = super::line_ids::without_ids_text(hooks) {
+            let selector = name("ids");
+            stops.push(
+                blocks,
+                false,
+                value_row(
+                    super::line_ids::ids_title(),
+                    marked(mark, text).debug_selector(move || selector),
+                ),
+            );
+        }
         if hooks.forwards_agent {
             let selector = name("agent-forward");
             let text = t!("hooks.host_agent_forward").into_owned();

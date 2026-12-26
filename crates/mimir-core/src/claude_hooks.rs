@@ -285,6 +285,16 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// Whether the file says that no hook of it runs
+    /// ([`mimir_agents::Adapter::hooks_switched_off`]).
+    pub fn switched_off(&self) -> bool {
+        self.seen.bytes().is_some_and(|bytes| {
+            mimir_agents::adapter(crate::remote_hooks::AGENT).hooks_switched_off(bytes)
+        })
+    }
+}
+
+impl Loaded {
     /// Whether [`save`] may write this file.
     pub fn writable(&self) -> bool {
         self.read_only.is_none() && !matches!(self.state, FileState::Invalid(_))
@@ -1251,11 +1261,16 @@ pub fn checking_handler(command: &str) -> Value {
 /// [`crate::guard::HOOK_TIMEOUT`]. A handler with less does not count as
 /// checking; a setup writes it anew.
 pub fn gives_the_checker_time(handler: &Value) -> bool {
+    gives_time(handler, crate::guard::HOOK_TIMEOUT)
+}
+
+/// Whether a handler may run for at least so many seconds.
+pub(crate) fn gives_time(handler: &Value, least: u64) -> bool {
     match handler.get("timeout") {
         None => true,
         Some(timeout) => timeout
             .as_f64()
-            .is_some_and(|seconds| seconds >= crate::guard::HOOK_TIMEOUT as f64),
+            .is_some_and(|seconds| seconds >= least as f64),
     }
 }
 

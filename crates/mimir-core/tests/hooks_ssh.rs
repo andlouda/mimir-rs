@@ -894,6 +894,13 @@ async fn lines_change_the_state_of_their_pane(tmux: bool) {
         .await;
     assert_eq!(agent.waits_for, Some(WaitsFor::Permission));
     assert!(agent.from_hooks);
+    // Without ids a `Stop` proves nothing about an open question (finding
+    // AS2-1 of 25 December 2026); until then it ended the wait here. The
+    // answer of the user does, once the pane has taken it.
+    setup.type_in(pane, "\r").await;
+    setup
+        .agent_until(pane, |agent| agent.state == AgentState::Working)
+        .await;
     sending.send("SubagentStart", None).await;
     sending.send("SubagentStart", None).await;
     sending.send("Stop", None).await;
@@ -988,6 +995,8 @@ async fn hooks_tell_the_round_and_the_panel(tmux: bool) {
     assert!(!session.turns.is_empty());
 
     sending.send("SubagentStop", None).await;
+    // The user answers: only that ends a question told without ids.
+    setup.type_in(pane, "\r").await;
     sending.send("Stop", None).await;
     setup
         .agent_until(pane, |agent| {
@@ -1158,8 +1167,11 @@ async fn forged_lines_are_dropped_logged_and_never_reach_another_profile() {
         "{{\"v\":1,\"mark\":\"{mark_one}\",\"event\":{{\"hook_event_name\":\"Stop\",\"x\":\"{}\"}}}}",
         "x".repeat(5000)
     );
+    // A tool name is a text of the agent's making: never taken from a
+    // host. (Until 25 December 2026 this line carried a session id; ids
+    // are plain tokens and are taken now, review finding AS-2.)
     let with_session = format!(
-        "{{\"v\":1,\"mark\":\"{mark_one}\",\"event\":{{\"hook_event_name\":\"Stop\",\"session_id\":\"abc\"}}}}"
+        "{{\"v\":1,\"mark\":\"{mark_one}\",\"event\":{{\"hook_event_name\":\"Stop\",\"tool_name\":\"Bash\"}}}}"
     );
     for line in [long.as_str(), "garbage", with_session.as_str()] {
         send_raw(&host, &sender, &socket_one, line, 1, true).await;

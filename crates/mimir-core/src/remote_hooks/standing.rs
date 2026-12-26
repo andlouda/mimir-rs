@@ -18,9 +18,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{
-    hooks_of, is_mimirs, is_mimirs_check, is_mimirs_record, is_on, judge, mark, member_of,
-    recommended_entries, recorded_level, remove_recommended, remove_recording, HostFile,
-    HostSettings, SeenChecks, WantedCheck,
+    hooks_of, is_mimirs, is_mimirs_check, is_mimirs_record, judge, mark, member_of,
+    recommended_entries, recorded_by, remove_recommended, remove_recording, senders_of, HookSender,
+    HostFile, HostSettings, SeenChecks, WantedCheck,
 };
 use crate::claude_hooks;
 
@@ -30,14 +30,14 @@ use crate::claude_hooks;
 pub struct OnHost {
     /// Mimir's checking entries ([`SeenChecks`]).
     checks: SeenChecks,
-    /// How many of Mimir's reporting entries of today's form stand there,
-    /// of how many a setup writes.
-    reporting_on: u32,
-    reporting_all: u32,
+    /// For each reporting entry a setup writes, the senders that stand
+    /// there in a whole command of today.
+    reporting: Vec<Vec<HookSender>>,
     /// A reporting entry of Mimir's, of whatever form, stands there.
     reporting_any: bool,
-    /// The level the recording entries name, where they are whole.
-    recorded: Option<RecordLevel>,
+    /// The level the recording entries name and their readers, where they
+    /// are whole.
+    recorded: Option<(RecordLevel, Vec<HookSender>)>,
     /// A recording entry of Mimir's, of whatever form, stands there.
     recording_any: bool,
     /// How many of Mimir's rules of `permissions.deny` stand there.
@@ -55,10 +55,11 @@ pub struct OnHost {
 /// SHA-256, as lowercase hex, over Mimir's part of a settings file: every
 /// handler that is Mimir's (by its mark or by a text this build knows) with
 /// its event, the matcher of its group and its whole text, and the rules
-/// of Mimir's list that stand in `permissions.deny`. Another sender in an
+/// of Mimir's list that stand in `permissions.deny`, and whether the file
+/// switches its hooks off. Another sender in an
 /// entry, an entry taken out, a rule taken out: each is another digest. The
 /// user's own hooks and settings are no part of it.
-fn digest_of(hooks: &Value, permissions: &Value) -> String {
+fn digest_of(hooks: &Value, permissions: &Value, switched_off: bool) -> String {
     let mut hasher = Sha256::new();
     let mut take = |part: &str| {
         hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_le_bytes());
@@ -85,6 +86,11 @@ fn digest_of(hooks: &Value, permissions: &Value) -> String {
         if deny.is_some_and(|deny| deny.iter().any(|one| one.as_str() == Some(rule))) {
             take(rule);
         }
+    }
+    // Only where it is said: the digest of every other file is what it was
+    // before this was looked at.
+    if switched_off {
+        take("switched off");
     }
     let mut text = String::with_capacity(64);
     for byte in hasher.finalize() {
@@ -165,6 +171,11 @@ impl LastSeen {
 pub struct Wanted<'a> {
     /// The switch "report the hooks of this host".
     pub reports: bool,
+    /// The sender the host named on this connection, which a setup would
+    /// write; without one every sender of Mimir's fits.
+    pub sender: Option<&'a HookSender>,
+    /// The same for the reader of the record.
+    pub reader: Option<&'a HookSender>,
     /// What a setup would write for the checking hook; `None` where the
     /// profile does not check.
     pub check: Option<WantedCheck<'a>>,
@@ -187,11 +198,10 @@ impl OnHost {
         }
         let hooks = hooks_of(judged.object.as_ref());
         let permissions = member_of(judged.object.as_ref(), claude_hooks::PERMISSIONS);
-        let entries = recommended_entries();
-        let on = entries
-            .iter()
-            .filter(|(event, notice)| is_on(&hooks, None, event, *notice))
-            .count();
+        let reporting = recommended_entries()
+            .into_iter()
+            .map(|(event, notice)| senders_of(&hooks, event, notice))
+            .collect();
         let deny = permissions.get("deny").and_then(Value::as_array);
         let rules = crate::guard::DENY_RULES
             .into_iter()
@@ -201,16 +211,15 @@ impl OnHost {
             .count();
         let counted = mark::count(&hooks);
         Some(Self {
-            checks,
-            reporting_on: count(on),
-            reporting_all: count(entries.len()),
+            reporting,
             reporting_any: remove_recommended(&hooks) != hooks,
-            recorded: recorded_level(&hooks),
+            recorded: recorded_by(&hooks),
             recording_any: remove_recording(&hooks) != hooks,
             deny_rules: count(rules),
             other_version: counted.other_version,
             foreign: counted.foreign,
-            digest: digest_of(&hooks, &permissions),
+            digest: digest_of(&hooks, &permissions, checks.switched_off()),
+            checks,
         })
     }
 
@@ -223,15 +232,32 @@ impl OnHost {
 
     /// How what was read stands against what the profile says now.
     pub fn against(&self, wanted: Wanted<'_>) -> HostStanding {
+        let off = self.checks.switched_off();
+        // What would work as wanted does not where no hook runs at all.
+        let runs = |wanted: bool, part: PartStanding| match part {
+            PartStanding::AsWanted if wanted && off => PartStanding::SwitchedOff,
+            part => part,
+        };
+        let is_whole = |there: &[HookSender], known: Option<&HookSender>| match known {
+            Some(known) => there.contains(known),
+            None => !there.is_empty(),
+        };
+        let reporting_on = self
+            .reporting
+            .iter()
+            .filter(|there| is_whole(there, wanted.sender))
+            .count();
         let reporting = match (wanted.reports, self.reporting_any) {
-            (true, _) if self.reporting_on == self.reporting_all => PartStanding::AsWanted,
+            (true, _) if reporting_on == self.reporting.len() => runs(true, PartStanding::AsWanted),
             (true, false) => PartStanding::WantedNotOnHost,
             (true, true) => PartStanding::Other,
             (false, true) => PartStanding::OnHostNotWanted,
             (false, false) => PartStanding::AsWanted,
         };
-        let checking = match (wanted.check, self.checks.against(wanted.check)) {
-            (_, mimir_proto::HostCheckEntry::AsProfile) => PartStanding::AsWanted,
+        let checking = match (wanted.check, self.checks.entry_against(wanted.check)) {
+            (check, mimir_proto::HostCheckEntry::AsProfile) => {
+                runs(check.is_some(), PartStanding::AsWanted)
+            }
             (_, mimir_proto::HostCheckEntry::Missing) => PartStanding::WantedNotOnHost,
             (Some(_), mimir_proto::HostCheckEntry::Other) => PartStanding::Other,
             (None, mimir_proto::HostCheckEntry::Other) => PartStanding::OnHostNotWanted,
@@ -239,7 +265,13 @@ impl OnHost {
         };
         let records = wanted.reports && wanted.record != RecordLevel::Off;
         let recording = match (records, self.recording_any) {
-            (true, _) if self.recorded == Some(wanted.record) => PartStanding::AsWanted,
+            (true, _)
+                if self.recorded.as_ref().is_some_and(|(level, readers)| {
+                    *level == wanted.record && is_whole(readers, wanted.reader)
+                }) =>
+            {
+                runs(true, PartStanding::AsWanted)
+            }
             (true, false) => PartStanding::WantedNotOnHost,
             (true, true) => PartStanding::Other,
             (false, true) => PartStanding::OnHostNotWanted,
@@ -260,8 +292,9 @@ impl OnHost {
             read: HostFileRead::Read,
             writing: false,
             reporting,
-            reporting_on: self.reporting_on,
-            reporting_all: self.reporting_all,
+            switched_off: off,
+            reporting_on: count(reporting_on),
+            reporting_all: count(self.reporting.len()),
             checking,
             checking_mode: says.map(|(_, only_bar)| {
                 if only_bar {
@@ -272,7 +305,7 @@ impl OnHost {
             }),
             checking_agents: says.map(|(agents, _)| agents),
             recording,
-            recorded: self.recorded,
+            recorded: self.recorded.as_ref().map(|(level, _)| *level),
             deny,
             deny_rules: self.deny_rules,
             deny_all: all,
@@ -401,6 +434,8 @@ mod tests {
             &host,
             Wanted {
                 reports: true,
+                sender: None,
+                reader: None,
                 check: wanted_check(HostAgents::Personal),
                 record: RecordLevel::Actions,
             },
@@ -432,6 +467,8 @@ mod tests {
         );
         let wanted = Wanted {
             reports: true,
+            sender: None,
+            reader: None,
             check: wanted_check(HostAgents::Autonomous),
             record: RecordLevel::Prompts,
         };
@@ -479,6 +516,8 @@ mod tests {
             &host,
             Wanted {
                 reports: false,
+                sender: None,
+                reader: None,
                 check: None,
                 record: RecordLevel::Actions,
             },
@@ -494,6 +533,8 @@ mod tests {
             &host,
             Wanted {
                 reports: true,
+                sender: None,
+                reader: None,
                 check: wanted_check(HostAgents::Autonomous),
                 record: RecordLevel::Prompts,
             },
@@ -596,6 +637,165 @@ mod tests {
         );
     }
 
+    /// Everything of Mimir's on a host whose file was set up with perl for
+    /// all of it, after `edit` changed the text of that file.
+    fn all_parts(edit: impl Fn(&mut Value)) -> HostRead {
+        let set_up = set_up(
+            Checking::With(&perl(), HostAgents::Personal),
+            Recording::With(&perl(), RecordLevel::Actions),
+        );
+        let HostFile::Regular(bytes) = &set_up.file else {
+            panic!("a file");
+        };
+        let mut whole: Value = serde_json::from_slice(bytes).unwrap();
+        edit(&mut whole);
+        HostRead::of(Some(&settings(HostFile::Regular(
+            serde_json::to_vec(&whole).unwrap(),
+        ))))
+    }
+
+    /// Every part wanted, on a host that named these programs.
+    fn all_wanted(named: Option<&HookSender>) -> Wanted<'_> {
+        Wanted {
+            reports: true,
+            sender: named,
+            reader: named,
+            check: Some(WantedCheck {
+                checker: named,
+                agents: HostAgents::Personal,
+                bar: None,
+            }),
+            record: RecordLevel::Actions,
+        }
+    }
+
+    /// Changes every handler of these hooks.
+    fn each_handler(whole: &mut Value, edit: impl Fn(&mut Value)) {
+        for groups in whole["hooks"].as_object_mut().unwrap().values_mut() {
+            for group in groups.as_array_mut().unwrap() {
+                group["hooks"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .for_each(&edit);
+            }
+        }
+    }
+
+    /// Finding M4 of the review of 26 December 2026: an entry counted as
+    /// "on" by the start of its command, whatever program it ran. Fails if
+    /// `senders_of` or `recorded_by` does not compare whole, takes any
+    /// program, or if `against` leaves out what the host named.
+    #[test]
+    fn an_entry_that_runs_another_program_or_no_time_is_not_on() {
+        let perl = perl();
+        let untouched = all_parts(|_| {}).against(all_wanted(Some(&perl)));
+        assert_eq!(untouched.parts(), [PartStanding::AsWanted; 4]);
+        assert_eq!(untouched.other_version, 0);
+
+        let another = |path: &'static str| {
+            all_parts(move |whole| {
+                each_handler(whole, |handler| {
+                    let command = handler["command"].as_str().unwrap();
+                    handler["command"] = command.replace("/usr/bin/perl", path).into();
+                });
+            })
+        };
+        let known_by_name = another("/bin/true").against(all_wanted(None));
+        // Mimir's by their mark, and none of them what this build writes.
+        assert!(known_by_name.other_version > 0);
+        let edits: [(&str, HostStanding); 5] = [
+            ("another program", known_by_name),
+            (
+                "not the perl the host named",
+                another("/tmp/evil/perl").against(all_wanted(Some(&perl))),
+            ),
+            (
+                "another word behind it",
+                all_parts(|whole| {
+                    each_handler(whole, |handler| {
+                        let command = handler["command"].as_str().unwrap();
+                        handler["command"] = command.replace("alarm", "allow").into();
+                    });
+                })
+                .against(all_wanted(None)),
+            ),
+            (
+                "no time to run",
+                all_parts(|whole| each_handler(whole, |one| one["timeout"] = 0.into()))
+                    .against(all_wanted(Some(&perl))),
+            ),
+            (
+                "in the background",
+                all_parts(|whole| each_handler(whole, |one| one["async"] = true.into()))
+                    .against(all_wanted(Some(&perl))),
+            ),
+        ];
+        for (what, found) in edits {
+            assert_eq!(found.reporting, PartStanding::Other, "{what}");
+            assert_eq!(found.reporting_on, 0, "{what}");
+            assert_eq!(found.checking, PartStanding::Other, "{what}");
+            assert_eq!(found.recording, PartStanding::Other, "{what}");
+            assert!(found.differs(), "{what}");
+        }
+    }
+
+    /// Finding M3 of the same review: a file with `disableAllHooks` was
+    /// shown as checking, and the change left no entry in the log. Fails
+    /// without `runs` in `against`, without the member in the digest, and
+    /// without the question in [`SeenChecks::against`].
+    #[test]
+    fn a_file_that_switches_its_hooks_off_has_none_of_them_on() {
+        let with = |value: Value| all_parts(move |whole| whole["disableAllHooks"] = value.clone());
+        let as_set_up = all_parts(|_| {});
+        for off in [true.into(), "true".into(), 1.into(), Value::Null] {
+            let read = with(off);
+            let found = read.against(all_wanted(None));
+            assert_eq!(
+                found.parts(),
+                [
+                    PartStanding::SwitchedOff,
+                    PartStanding::SwitchedOff,
+                    PartStanding::SwitchedOff,
+                    // Rules for permissions are no hooks: they hold.
+                    PartStanding::AsWanted,
+                ]
+            );
+            assert!(found.switched_off && found.differs());
+            let mut seen = LastSeen::default();
+            seen.note(&as_set_up, false);
+            assert_eq!(seen.note(&read, false), Noticed::Changed);
+            let HostRead::Read(on_host) = &read else {
+                panic!("it reads");
+            };
+            assert_eq!(
+                on_host.checks.against(all_wanted(None).check),
+                mimir_proto::HostCheckEntry::Other
+            );
+            // Nothing is wanted there, so nothing is missing.
+            let nothing = Wanted {
+                reports: false,
+                sender: None,
+                reader: None,
+                check: None,
+                record: RecordLevel::Off,
+            };
+            assert_eq!(found.reporting_on, found.reporting_all);
+            assert_eq!(
+                read.against(nothing).reporting,
+                PartStanding::OnHostNotWanted
+            );
+        }
+        let on = with(false.into());
+        assert_eq!(
+            on.against(all_wanted(None)).parts(),
+            [PartStanding::AsWanted; 4]
+        );
+        let mut seen = LastSeen::default();
+        seen.note(&as_set_up, false);
+        assert_eq!(seen.note(&on, false), Noticed::Nothing);
+    }
+
     /// A file that cannot be read or is no settings file says nothing of
     /// its parts, and never "as wanted". Rules for permissions on a host
     /// without Mimir's checking entry are the user's, not "to remove".
@@ -603,6 +803,8 @@ mod tests {
     fn a_file_that_cannot_be_read_says_nothing_and_foreign_things_are_counted() {
         let wanted = Wanted {
             reports: true,
+            sender: None,
+            reader: None,
             check: None,
             record: RecordLevel::Off,
         };

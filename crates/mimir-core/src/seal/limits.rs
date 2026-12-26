@@ -221,6 +221,14 @@ impl Seals {
     /// Writes the register anew over one that does not read, from what the
     /// seals of before keep and what this run read of it last, whichever is
     /// stricter. Called with the proof of [`Seals::start_anew`].
+    ///
+    /// Of its two secrets one may read still: it stays as it is. Where the
+    /// levels and sets do not, and this run never read them, nobody knows
+    /// what the register alone held: the seals of before lack what went from
+    /// them since. Then every session begins with the lowest level and
+    /// without a set wherever the seals do not say it, until the user lifts
+    /// it ([`Limits::after_a_loss`]; finding M1 of the review of 26 December
+    /// 2026: a set that was off came back on by this very click).
     pub(super) fn limits_anew(&self, inner: &Inner) -> bool {
         let Reading::Open(opened) = self.reading() else {
             return false;
@@ -229,7 +237,17 @@ impl Seals {
             InForce::Is(known) => Some(known),
             InForce::Nothing | InForce::Unreadable => None,
         };
-        let limits = crate::access::sealed_limits(&opened).tightened_by(known.as_deref());
+        let sealed = crate::access::sealed_limits(&opened);
+        let (sessions, bars) = inner.limits.register.what_reads();
+        let remembered = sealed.tightened_by(known.as_deref());
+        let mut limits = match sessions {
+            Some(sessions) => sessions.with_bars_of(remembered),
+            None if known.is_some_and(|known| !known.is_rebuilt()) => remembered,
+            None => remembered.rebuilt(),
+        };
+        if let Some(bars) = bars {
+            limits = limits.with_bars_of(bars);
+        }
         let made = inner.limits.register.make_anew(&limits);
         inner.limits.stale();
         made && self.limits() != InForce::Unreadable

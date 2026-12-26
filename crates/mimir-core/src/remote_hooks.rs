@@ -33,9 +33,10 @@
 //!   machine. Every process of the user on the host can forge an event for
 //!   a pane of that host; none can reach another host, another profile, a
 //!   permission or an AI client.
-//! - **Limits.** A line of at most 4096 bytes, one second to read it, at
-//!   most eight connections at once and 50 events a second on one
-//!   forwarded socket. What is beyond is dropped and counted.
+//! - **Limits.** A line of at most 4096 bytes, one second to read it; by
+//!   pane 50 lines a second, a short queue, and places of their own for
+//!   the checks ([`limits`]). What is beyond is dropped and counted, for
+//!   the host and for the pane it was for.
 //! - **The file on the host** is read and written over the side channel of
 //!   the connection with fixed scripts (`crate::ssh`), by the rules of the
 //!   local file ([`crate::claude_hooks`]): only the member `hooks` is
@@ -54,7 +55,7 @@ use mimir_proto::control::RefusalCode;
 use mimir_proto::ssh::{HookMode, HostAgents};
 use mimir_proto::{
     HookSenderKind, HostFileAfter, HostFileProblem, HostFileReadOnly, HostHookEntry,
-    HostHooksChange, HostHooksPlan, HostHooksProblem, HostSettingsFile, RecordLevel,
+    HostHooksChange, HostHooksPlan, HostHooksProblem, HostSettingsFile, PaneId, RecordLevel,
 };
 use serde_json::{json, Map, Value};
 use tokio::io::AsyncWriteExt;
@@ -68,11 +69,15 @@ use crate::audit::AuditLog;
 use crate::claude_hooks::{self, shell_word, EditError, Seen, RECOMMENDED_TIMEOUT};
 use crate::core::CoreLink;
 use crate::hook_server::{self, Line};
-use crate::hooks::{self, HookEventName};
+use mimir_agents::claude::HookEventName;
+
+use crate::hooks;
 use crate::pane_mark::PaneMark;
 
 mod entry;
 pub mod inventory;
+pub mod limits;
+mod line_ids;
 pub mod mark;
 mod standing;
 // Behind a path, so that the text up to the tests of this file stays one
@@ -97,10 +102,12 @@ pub fn remote_directory() -> String {
 /// The directory of Claude Code below the home on the host, and its file.
 pub const CLAUDE_DIRECTORY: &str = ".claude";
 pub const SETTINGS_FILE: &str = "settings.json";
-/// Lines one forwarded socket takes in a second; more are dropped and
-/// counted.
+/// Lines one pane of a forwarded socket has room for in a second, and as
+/// many for the lines that name no pane of the host; more are dropped and
+/// counted ([`limits`]).
 pub const MAX_EVENTS_PER_SECOND: u32 = 50;
-/// Hooks served at once on one forwarded socket.
+/// Hooks served at once on the socket of this machine. A forwarded socket
+/// has its own bounds ([`limits`]).
 pub const MAX_CONNECTIONS: usize = hook_server::MAX_CONNECTIONS;
 /// The longest path of a socket, here and on the host: a Unix socket has
 /// room for 107 bytes, and `ssh` wants some to spare.
@@ -163,6 +170,48 @@ pub struct HookSender {
     pub path: String,
 }
 
+/// The program a command of Mimir's starts, read back from what stands
+/// behind the script of its shell. Only by the name the probe of a host
+/// looks for: another program there reports, checks and records nothing,
+/// however whole the rest of the command is (finding M4 of the review of 26
+/// December 2026).
+pub(super) fn program_in(run: &str) -> Option<HookSender> {
+    let (path, _) = run.split_once(' ')?;
+    let kind = match path.rsplit('/').next()? {
+        "perl" => HookSenderKind::Perl,
+        "python3" => HookSenderKind::Python3,
+        _ => return None,
+    };
+    plain_program_path(path).then(|| HookSender {
+        kind,
+        path: path.to_owned(),
+    })
+}
+
+/// The commands of the handlers in the groups of an event with this
+/// matcher that run as Mimir writes them: with nothing beside the command
+/// but a timeout that leaves it time.
+fn commands_of<'a>(
+    hooks: &'a Value,
+    event: &str,
+    notice: Option<&'a str>,
+) -> impl Iterator<Item = &'a str> {
+    hooks
+        .get(event)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(move |group| has_matcher(group, notice))
+        .filter_map(|group| group.get("hooks").and_then(Value::as_array))
+        .flatten()
+        .filter(|handler| {
+            handler.get("type").and_then(Value::as_str) == Some("command")
+                && claude_hooks::is_plain_checking_handler(handler)
+                && claude_hooks::gives_time(handler, RECOMMENDED_TIMEOUT)
+        })
+        .filter_map(|handler| handler.get("command").and_then(Value::as_str))
+}
+
 /// What the probe of a host printed (`perl <path>` or `python3 <path>`, one
 /// line), if it names a sender by an absolute path of plain characters.
 /// Anything else from a host is no sender.
@@ -201,12 +250,17 @@ fn plain_program_path(path: &str) -> bool {
 /// with the event as `$1`, the kind of notice (or nothing) as `$2` and the
 /// sender with its words after them.
 ///
-/// It throws the input of Claude Code away unread. Without a mark of 32
-/// digits of `0-9a-f` or without a socket at `MIMIR_HOOK_SOCKET` it ends at
-/// once. Otherwise it writes one line of fixed words with the mark into the
-/// sender, which hands it to the socket. It prints nothing and ends with 0
-/// whatever happens. No single quote and no exclamation mark, so that the
-/// script is one word in single quotes for any shell.
+/// Without a mark of 32 digits of `0-9a-f` or without a socket at
+/// `MIMIR_HOOK_SOCKET` it throws the input of Claude Code away unread and
+/// ends. Otherwise it starts the sender ([`PERL_SEND`], [`PYTHON_SEND`])
+/// with the socket, the mark, the event and the kind of notice as its
+/// words and the input of Claude Code as its input: the sender writes the
+/// line, of fixed words and of the ids it finds in the input in a fixed
+/// form, and of nothing else. It prints nothing and ends with 0 whatever
+/// happens, also where an entry lost its words (`shift` would end a shell
+/// with 2, which Claude Code reads as "block"). No single quote and no
+/// exclamation mark, so that the script is one word in single quotes for
+/// any shell.
 ///
 /// It reports only to the instance it was set up by (its name is in `$0`,
 /// [`crate::instance::Instance::hook_word`]): where the socket is in the
@@ -227,21 +281,51 @@ fn plain_program_path(path: &str) -> bool {
 /// nothing. The forms of before are in
 /// `tests/data/host_entry_forms.json`; an entry with one of them is still
 /// Mimir's by its mark ([`mark`]), never "on".
-const HOOK_SCRIPT: &str = r##"cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z "$(printf %s "$m" | tr -d 0123456789abcdef)" ] || exit 0; [ -S "$s" ] || exit 0; [ -O "$s" ] || exit 0; [ -O "${s%/*}" ] || exit 0; i=${0#mimir-hook}; case "$s" in */.mimir-rs"$i"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) exit 0;; esac; e=$1; n=$2; shift 2; if [ -n "$n" ]; then l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\",\"notification_type\":\"$n\"}}"; else l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\"}}"; fi; printf "%s\n" "$l" | "$@" "$s" >/dev/null 2>&1; exit 0"##;
+const HOOK_SCRIPT: &str = r##"m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; i=${0#mimir-hook}; if [ $# -ge 3 ] && [ ${#m} -eq 32 ] && [ -z "$(printf %s "$m" | tr -d 0123456789abcdef)" ] && [ -S "$s" ] && [ -O "$s" ] && [ -O "${s%/*}" ]; then case "$s" in */.mimir-rs"$i"/*) ;; */.mimir-rs/*|*/.mimir-rs-*) s=;; esac; else s=; fi; if [ -n "$s" ]; then e=$1; n=$2; shift 2; "$@" "$s" "$m" "$e" "$n" >/dev/null 2>&1; else cat >/dev/null 2>&1; fi; exit 0"##;
 
 /// [`HOOK_SCRIPT`] until 23 December 2026, before there were instances: it
 /// reports to whichever Mimir the pane is of. An entry with it is still
 /// Mimir's (a removal takes it, a setup replaces it), never "on".
 const PREVIOUS_HOOK_SCRIPT: &str = r##"cat >/dev/null 2>&1; m=${MIMIR_PANE_MARK-}; s=${MIMIR_HOOK_SOCKET-}; [ ${#m} -eq 32 ] || exit 0; [ -z "$(printf %s "$m" | tr -d 0123456789abcdef)" ] || exit 0; [ -S "$s" ] || exit 0; e=$1; n=$2; shift 2; if [ -n "$n" ]; then l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\",\"notification_type\":\"$n\"}}"; else l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\"}}"; fi; printf "%s\n" "$l" | "$@" "$s" >/dev/null 2>&1; exit 0"##;
 
-/// The sender in perl: one line from its input, at most 4096 bytes, to the
-/// socket named as its argument, and one byte of answer awaited. Two
-/// seconds at most (`alarm`); every failure ends it quietly.
-pub(crate) const PERL_SEND: &str = "use IO::Socket::UNIX; alarm 2; my $l = <STDIN>; exit 0 unless defined $l && length($l) <= 4096; my $s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 0; print {$s} $l; shutdown($s, 1); my $b; sysread($s, $b, 1); exit 0;";
+/// The most bytes of the input of Claude Code a sender reads to find the
+/// ids of an event; a longer input is reported without ids.
+pub const MAX_REPORT_INPUT: usize = 1_048_576;
+
+/// The sender in perl, with the socket, the mark, the event and the kind
+/// of notice (or nothing) as its words and the input of Claude Code as its
+/// input (`docs/SPEC.md`, "Hooks über SSH", "Was den Host verlässt").
+///
+/// It sends one line to the socket and awaits one byte of answer:
+///
+/// ```text
+/// {"v":1,"mark":"<mark>","event":{"hook_event_name":"<event>"[,"notification_type":"<kind>"]
+///   [,"tool_use_id":"…"][,"agent_id":"…"][,"session_id":"…"][,"source":"…"]}}
+/// ```
+///
+/// (one line, without the break shown here). The four last fields are
+/// taken from the input where it is JSON of at most [`MAX_REPORT_INPUT`]
+/// bytes, an object, and the field is a text of the fixed form:
+/// `tool_use_id` and `agent_id` 1 to 64 of `A-Z a-z 0-9 _ -`, `session_id`
+/// 1 to 64 of `A-Z a-z 0-9 -`, `source` 1 to 32 of `a-z _` and only for
+/// `SessionStart`. A field of another form is left out, and nothing else
+/// of the input is ever sent: no tool, no input of a tool, no path, no
+/// prompt. The line is put together from these checked pieces, none of
+/// which can hold a quote, so it needs no encoder.
+///
+/// The ids are an addition, the line is not: the input is read and parsed
+/// (`JSON::PP`, a core module, loaded only then: a perl without it still
+/// reports, without ids) within one second, and what is not there by then
+/// (an input that does not end, a parse that takes too long, a module that
+/// is missing) is reported without ids. Then one second for the socket.
+/// The alarm is armed before any module is loaded (`BEGIN`); when it rings
+/// the sender ends by itself, quietly. It never prints and always ends
+/// with 0.
+pub(crate) const PERL_SEND: &str = mimir_agents::claude::REPORT_PERL;
 
 /// The same in Python, started isolated from the user's site and
-/// variables (`-I`).
-pub(crate) const PYTHON_SEND: &str = "import signal, socket, sys; signal.alarm(2); l = sys.stdin.buffer.readline(4097); s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(sys.argv[1]); s.sendall(l[:4096]); s.shutdown(socket.SHUT_WR); s.recv(1)";
+/// variables (`-I`), with `json` loaded only when the input is parsed.
+pub(crate) const PYTHON_SEND: &str = mimir_agents::claude::REPORT_PYTHON;
 
 /// What the recording hook on a host runs: `/bin/sh` hands its words to the
 /// reader, unless the pane is of another instance than the entry (as
@@ -614,34 +698,47 @@ pub fn is_mimirs_record(handler: &Value) -> bool {
 /// its commands name, if every event of that level has one in a group for
 /// everything; `None` if there is none or it is not whole.
 pub fn recorded_level(hooks: &Value) -> Option<RecordLevel> {
+    recorded_by(hooks).map(|(level, _)| level)
+}
+
+/// [`recorded_level`] with the readers that record at that level: each
+/// stands in a whole command of today at every event of it.
+pub(super) fn recorded_by(hooks: &Value) -> Option<(RecordLevel, Vec<HookSender>)> {
     [RecordLevel::Prompts, RecordLevel::Actions]
         .into_iter()
-        .find(|level| {
-            let ending = format!(" {}", level.word());
-            crate::record::events_for(*level).into_iter().all(|event| {
-                hooks
-                    .get(event)
-                    .and_then(Value::as_array)
-                    .is_some_and(|groups| {
-                        groups.iter().any(|group| {
-                            has_matcher(group, None)
-                                && group.get("hooks").and_then(Value::as_array).is_some_and(
-                                    |handlers| {
-                                        handlers.iter().any(|handler| {
-                                            begins_with(handler, &record_prefix())
-                                                && handler
-                                                    .get("command")
-                                                    .and_then(Value::as_str)
-                                                    .is_some_and(|command| {
-                                                        command.ends_with(&ending)
-                                                    })
-                                        })
-                                    },
-                                )
-                        })
-                    })
-            })
+        .find_map(|level| {
+            let mut everywhere: Option<Vec<HookSender>> = None;
+            for event in crate::record::events_for(level) {
+                let here: Vec<HookSender> = commands_of(hooks, event, None)
+                    .filter_map(|command| reader_in(command, level))
+                    .collect();
+                everywhere = Some(match everywhere {
+                    None => here,
+                    Some(mut all) => {
+                        all.retain(|reader| here.contains(reader));
+                        all
+                    }
+                });
+            }
+            everywhere
+                .filter(|readers| !readers.is_empty())
+                .map(|readers| (level, readers))
         })
+}
+
+/// The reader of a command that is word for word what [`record_command`]
+/// writes for it at this level.
+fn reader_in(command: &str, level: RecordLevel) -> Option<HookSender> {
+    let reader = program_in(command.strip_prefix(&record_prefix())?)?;
+    (record_command(&reader, level).as_deref() == Some(command)).then_some(reader)
+}
+
+/// Whether a command is a recording hook of today, whatever its reader and
+/// its level.
+fn is_whole_record(command: &str) -> bool {
+    [RecordLevel::Prompts, RecordLevel::Actions]
+        .into_iter()
+        .any(|level| reader_in(command, level).is_some())
 }
 
 /// The hooks with Mimir's recording hook for this reader at this level:
@@ -774,39 +871,41 @@ fn has_matcher(group: &Value, notice: Option<&str>) -> bool {
 }
 
 /// Whether Mimir's hook for this event (and kind of notice) is in the
-/// hooks: with this sender exactly, or without a sender whichever.
+/// hooks: with this sender exactly, or without a sender with any of those
+/// Mimir starts.
 pub fn is_on(
     hooks: &Value,
     sender: Option<&HookSender>,
     event: &str,
     notice: Option<&str>,
 ) -> bool {
-    let expected = sender.and_then(|sender| hook_command(sender, event, notice));
-    let start = event_prefix(event, notice);
-    let fits = |command: &str| match &expected {
-        Some(expected) => command == expected,
-        None => command.starts_with(&start),
-    };
-    hooks
-        .get(event)
-        .and_then(Value::as_array)
-        .is_some_and(|groups| {
-            groups.iter().any(|group| {
-                has_matcher(group, notice)
-                    && group
-                        .get("hooks")
-                        .and_then(Value::as_array)
-                        .is_some_and(|handlers| {
-                            handlers.iter().any(|handler| {
-                                handler.get("type").and_then(Value::as_str) == Some("command")
-                                    && handler
-                                        .get("command")
-                                        .and_then(Value::as_str)
-                                        .is_some_and(fits)
-                            })
-                        })
-            })
-        })
+    let there = senders_of(hooks, event, notice);
+    match sender {
+        Some(sender) => there.contains(sender),
+        None => !there.is_empty(),
+    }
+}
+
+/// The senders of Mimir's hooks for this event (and kind of notice): each
+/// read back from a command that is word for word what [`hook_command`]
+/// writes for it.
+pub(super) fn senders_of(hooks: &Value, event: &str, notice: Option<&str>) -> Vec<HookSender> {
+    commands_of(hooks, event, notice)
+        .filter_map(|command| sender_in(command, event, notice))
+        .collect()
+}
+
+fn sender_in(command: &str, event: &str, notice: Option<&str>) -> Option<HookSender> {
+    let sender = program_in(command.strip_prefix(&event_prefix(event, notice))?)?;
+    (hook_command(&sender, event, notice).as_deref() == Some(command)).then_some(sender)
+}
+
+/// Whether a command is a reporting hook of today, whatever its sender and
+/// its event.
+fn is_whole_report(command: &str) -> bool {
+    recommended_entries()
+        .into_iter()
+        .any(|(event, notice)| sender_in(command, event, notice).is_some())
 }
 
 /// Each of Mimir's entries for a host and whether it is in the hooks.
@@ -1001,6 +1100,15 @@ struct Judged {
     read_only: Option<HostFileReadOnly>,
     problem: Option<HostFileProblem>,
     object: Option<Map<String, Value>>,
+}
+
+impl HostFile {
+    /// Whether the file says that no hook of it runs
+    /// ([`mimir_agents::Adapter::hooks_switched_off`]).
+    fn switches_hooks_off(&self) -> bool {
+        self.bytes()
+            .is_some_and(|bytes| mimir_agents::adapter(AGENT).hooks_switched_off(bytes))
+    }
 }
 
 fn judge(file: &HostFile) -> Judged {
@@ -1612,6 +1720,7 @@ pub(crate) struct RemoteHookServer {
     socket: (u64, u64),
     task: tokio::task::JoinHandle<()>,
     dropped: Arc<AtomicU64>,
+    ids: Arc<line_ids::LineIds>,
 }
 
 impl std::fmt::Debug for RemoteHookServer {
@@ -1662,6 +1771,7 @@ impl RemoteHookServer {
             return Err(HostHooksProblem::NoHookServer);
         };
         let dropped = Arc::new(AtomicU64::new(0));
+        let ids = Arc::new(line_ids::LineIds::default());
         let checker = hook_server::Checker::of(&serving.place).sharing(Arc::clone(&serving.modes));
         checker.begins_for(profile);
         let shared = Arc::new(Shared {
@@ -1669,7 +1779,12 @@ impl RemoteHookServer {
             log: Arc::clone(&serving.log),
             profile: profile.to_owned(),
             dropped: Arc::clone(&dropped),
+            ids: Arc::clone(&ids),
             checker,
+            rates: std::sync::Mutex::new(limits::Rates::default()),
+            marks: std::sync::Mutex::new(limits::Marks::default()),
+            event_slots: Arc::new(Semaphore::new(limits::EVENT_SLOTS)),
+            check_slots: Arc::new(Semaphore::new(limits::CHECK_SLOTS)),
         });
         let task = tokio::spawn(serve(listener, shared));
         Ok(Self {
@@ -1677,6 +1792,7 @@ impl RemoteHookServer {
             socket,
             task,
             dropped,
+            ids,
         })
     }
 
@@ -1688,6 +1804,13 @@ impl RemoteHookServer {
     /// How many lines were dropped by the limits so far.
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// How many lines of events came so far, with a session and without
+    /// ([`line_ids`]): a host from which only lines without one come
+    /// reports without ids.
+    pub(crate) fn lines(&self) -> mimir_proto::HostLines {
+        self.ids.told()
     }
 }
 
@@ -1712,8 +1835,60 @@ struct Shared {
     log: Arc<AuditLog>,
     profile: String,
     dropped: Arc<AtomicU64>,
+    /// Whether the lines of events name a session ([`line_ids`]).
+    ids: Arc<line_ids::LineIds>,
     /// Judges the checks of the checking hook of this host.
     checker: hook_server::Checker,
+    /// The lines of each pane in the running second.
+    rates: std::sync::Mutex<limits::Rates>,
+    /// Which pane each mark names, as the core said it not long ago.
+    marks: std::sync::Mutex<limits::Marks>,
+    /// The places of the lines that are worked on at once: events and the
+    /// record, and the checks for themselves.
+    event_slots: Arc<Semaphore>,
+    check_slots: Arc<Semaphore>,
+}
+
+impl Shared {
+    /// A line was lost to a limit: counted for the host, and told to the
+    /// core for the pane it was for (`None`: it was not read, or named no
+    /// pane of this host).
+    /// The core hears of it at most once a second per pane, with the
+    /// number since ([`limits::Rates::lost`]).
+    async fn lost(&self, pane: Option<PaneId>) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+        let tell = self
+            .rates
+            .lock()
+            .ok()
+            .and_then(|mut rates| rates.lost(pane, Instant::now()));
+        if let Some(lines) = tell {
+            self.link.lost_remote(&self.profile, pane, lines).await;
+        }
+    }
+
+    /// The pane of this host a mark names: as the core said it not long
+    /// ago, or asked of the core now ([`limits::Marks::look`]: a mark of
+    /// a real pane always, another within the room for lookups). `Err` if
+    /// there is no room to ask.
+    async fn pane_of(&self, mark: &PaneMark) -> Result<Option<PaneId>, ()> {
+        let now = Instant::now();
+        let known = self
+            .marks
+            .lock()
+            .map(|mut marks| marks.look(mark.as_str(), now))
+            .unwrap_or(limits::Known::NoRoom);
+        match known {
+            limits::Known::Now(pane) => return Ok(pane),
+            limits::Known::NoRoom => return Err(()),
+            limits::Known::Ask | limits::Known::AskAgain => {}
+        }
+        let pane = self.link.remote_pane(&self.profile, mark.clone()).await;
+        if let Ok(mut marks) = self.marks.lock() {
+            marks.put(mark.as_str(), pane, now);
+        }
+        Ok(pane)
+    }
 }
 
 /// Counts the lines of one second.
@@ -1745,7 +1920,11 @@ impl Rate {
 /// Serves one forwarded socket until it is dropped.
 async fn serve(listener: UnixListener, shared: Arc<Shared>) {
     let me = rustix::process::getuid().as_raw();
-    let free = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    // The connections that are read or wait for their place.
+    let free = Arc::new(Semaphore::new(limits::HELD_CONNECTIONS));
+    // The rate at the door, before anything is read or asked of the core.
+    let mut door = limits::Door::default();
+    // Only to tell the log of a drop once a second.
     let mut rate = Rate {
         since: Instant::now(),
         taken: 0,
@@ -1765,22 +1944,26 @@ async fn serve(listener: UnixListener, shared: Arc<Shared>) {
                 if stream.peer_cred().ok().map(|peer| peer.uid()) != Some(me) {
                     continue;
                 }
-                let slot = if rate.take(Instant::now()) {
-                    Arc::clone(&free).try_acquire_owned().ok()
-                } else {
-                    None
-                };
+                let admitted = door.take(Instant::now());
+                let slot = admitted
+                    .then(|| Arc::clone(&free).try_acquire_owned().ok())
+                    .flatten();
                 let Some(slot) = slot else {
-                    // Beyond a limit the connection is answered `ask rate`
-                    // unread, counted, and the log hears of it once a
-                    // second.
+                    // Beyond the limit the connection is answered `ask
+                    // rate` unread, counted, and the log hears of it once
+                    // a second. Whose line it was is not known: every
+                    // pane of the host may have lost one, and the core
+                    // hears that once a second as well.
                     hook_server::turn_away(&stream);
                     drop(stream);
                     shared.dropped.fetch_add(1, Ordering::Relaxed);
+                    // A new second forgets that the log was told.
+                    let _ = rate.take(Instant::now());
                     if !rate.told {
                         rate.told = true;
                         let shared = Arc::clone(&shared);
                         tokio::spawn(async move {
+                            shared.link.lost_remote(&shared.profile, None, 1).await;
                             hook_server::record(
                                 &shared.log,
                                 hooks::INVALID_WORD,
@@ -1820,6 +2003,45 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
             .await;
         }
         Line::Complete(line) => {
+            // The limits, by pane and by kind ([`limits`]). A line beyond
+            // them is lost for its pane; a check among them is answered
+            // `ask rate`, never left without a word.
+            let kind = limits::kind_of(&line);
+            let pane = match limits::mark_in(&line) {
+                Some(mark) => match shared.pane_of(&mark).await {
+                    Ok(pane) => pane,
+                    // No room to ask whose line it is: lost, for no pane.
+                    Err(()) => {
+                        hook_server::turn_away(&stream);
+                        shared.lost(None).await;
+                        return;
+                    }
+                },
+                None => None,
+            };
+            let in_rate = kind == limits::LineKind::Check
+                || shared
+                    .rates
+                    .lock()
+                    .map(|mut rates| rates.take(pane, Instant::now()))
+                    .unwrap_or(false);
+            let slots = match kind {
+                limits::LineKind::Check => &shared.check_slots,
+                limits::LineKind::Other => &shared.event_slots,
+            };
+            let place = if in_rate {
+                timeout(limits::QUEUE_PATIENCE, Arc::clone(slots).acquire_owned())
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            } else {
+                None
+            };
+            let Some(_place) = place else {
+                hook_server::turn_away(&stream);
+                shared.lost(pane).await;
+                return;
+            };
             // A check is answered with its verdict instead of the one
             // byte; its pane is the pane of this host with exactly the
             // mark it names, as for an event.
@@ -1870,7 +2092,14 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
 /// What the core makes of a line of a host: the pane of that host with
 /// exactly that mark, the entry in the log, and the event for the core.
 async fn take(line: &[u8], shared: &Shared) {
-    let parsed = hooks::parse_line(line).filter(|(_, event)| hooks::is_remote_event(event));
+    let read = hooks::parse_line(line);
+    // Counted before the core decides whether it takes the line: whether
+    // the host sends ids is a fact about its entries, not about this
+    // build (finding AI-1 of the re-review of 25 December 2026).
+    if let Some((_, event)) = &read {
+        shared.ids.saw(event.session.is_some());
+    }
+    let parsed = read.filter(|(_, event)| event.fits_host_command);
     let Some((mark, event)) = parsed else {
         hook_server::record(
             &shared.log,
@@ -1885,7 +2114,7 @@ async fn take(line: &[u8], shared: &Shared) {
     let at_ms = hook_server::now_ms();
     let pane = shared.link.remote_pane(&shared.profile, mark.clone()).await;
     let refusal = pane.is_none().then_some(RefusalCode::UnknownPane);
-    let word = event.name.audit_word();
+    let word = hooks::audit_word(&event);
     let profile = Some(shared.profile.as_str());
     if !hook_server::record(&shared.log, word, pane, refusal, profile).await {
         return;
@@ -1897,6 +2126,9 @@ async fn take(line: &[u8], shared: &Shared) {
             .await;
     }
 }
+
+#[cfg(test)]
+mod report_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1955,7 +2187,7 @@ mod tests {
         let prefix = command_prefix();
         assert!(command.starts_with(&prefix), "{command}");
         assert!(
-            prefix.starts_with("/bin/sh -c 'cat >/dev/null 2>&1; "),
+            prefix.starts_with("/bin/sh -c 'm=${MIMIR_PANE_MARK-}; "),
             "{prefix}"
         );
         assert!(command.starts_with(&format!("{prefix}Stop '' /usr/bin/perl -e '")));
@@ -1963,13 +2195,16 @@ mod tests {
         // so the one word it is cannot end early in any shell.
         assert!(!HOOK_SCRIPT.contains('\''));
         assert!(!HOOK_SCRIPT.contains('!'));
-        // It ends with 0, says nothing, and asks for a mark and a socket.
-        assert!(HOOK_SCRIPT.ends_with(">/dev/null 2>&1; exit 0"));
-        assert!(HOOK_SCRIPT.contains("[ ${#m} -eq 32 ] || exit 0"));
-        assert!(HOOK_SCRIPT.contains("[ -S \"$s\" ] || exit 0"));
-        // The line is the version, the mark and the fixed words.
-        let line = r#"l="{\"v\":1,\"mark\":\"$m\",\"event\":{\"hook_event_name\":\"$e\"}}""#;
-        assert!(HOOK_SCRIPT.contains(line));
+        // It ends with 0, says nothing, and asks for a mark and a socket;
+        // what is not for it, it reads away.
+        assert!(HOOK_SCRIPT.ends_with("else cat >/dev/null 2>&1; fi; exit 0"));
+        assert!(HOOK_SCRIPT.contains("[ ${#m} -eq 32 ] && "));
+        assert!(HOOK_SCRIPT.contains("[ -S \"$s\" ] && "));
+        // The sender gets the socket, the mark and the fixed words, and
+        // the input of Claude Code; the line is the sender's
+        // (`report_tests`), the script writes none.
+        assert!(HOOK_SCRIPT.contains(r#""$@" "$s" "$m" "$e" "$n" >/dev/null 2>&1; "#));
+        assert!(!HOOK_SCRIPT.contains("hook_event_name"));
         // Two seconds at most in either sender.
         assert!(PERL_SEND.contains("alarm 2"));
         assert!(PYTHON_SEND.contains("signal.alarm(2)"));

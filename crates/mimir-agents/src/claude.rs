@@ -31,6 +31,12 @@
 //! The Go version also compared the newest sessions with the text on the
 //! screen to tell two sessions in one directory apart. That is not here.
 
+mod hook_event;
+
+use mimir_proto::{AgentEvent, AgentKind};
+use serde_json::{Map, Value};
+
+use crate::adapter::{Abilities, Adapter, AnswerKeys};
 use std::cmp::Reverse;
 
 /// The directory of the projects below the directory of Claude Code.
@@ -167,4 +173,70 @@ pub fn names_working_directory(head: &[u8], working_directory: &str) -> bool {
     let head = &head[..head.len().min(HEAD_PROBE_BYTES)];
     head.windows(field.len())
         .any(|window| window == field.as_bytes())
+}
+
+pub use hook_event::{event_from, is_session_id, HookEvent, HookEventName};
+
+/// What a host sends of an event, put together by a program every host has:
+/// the sender in perl and in Python that Mimir's reporting command starts
+/// there. The core says how it is started and what it is held to.
+pub const REPORT_PERL: &str = include_str!("claude/report.pl");
+pub const REPORT_PYTHON: &str = include_str!("claude/report.py");
+
+/// The adapter of Claude Code.
+#[derive(Debug)]
+pub struct ClaudeCode;
+
+impl Adapter for ClaudeCode {
+    fn kind(&self) -> AgentKind {
+        AgentKind::ClaudeCode
+    }
+
+    fn abilities(&self) -> Abilities {
+        Abilities {
+            hooks: true,
+            checks: true,
+            records: true,
+            session_files: true,
+            // It can; Mimir does not offer it yet.
+            resumes: false,
+        }
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        &["claude"]
+    }
+
+    fn event(&self, fields: Map<String, Value>) -> Option<AgentEvent> {
+        event_from(fields).map(HookEvent::neutral)
+    }
+
+    /// The member `disableAllHooks` of a settings file
+    /// (`docs/PROBE-RESULTS.md`, "Hooks prüfen"). Only `false` and none at
+    /// all leave the hooks on: what Claude Code makes of any other value
+    /// than `true` was not tried, and a page must not claim that they run.
+    /// The settings of a project and the words Claude Code is started with
+    /// can switch them off as well; those are not in this file.
+    fn hooks_switched_off(&self, hook_file: &[u8]) -> bool {
+        match serde_json::from_slice::<Value>(hook_file) {
+            Ok(Value::Object(members)) => members
+                .get("disableAllHooks")
+                .is_some_and(|value| *value != Value::Bool(false)),
+            _ => false,
+        }
+    }
+
+    /// Narrow on purpose (review finding AS-5): a key counts only if it
+    /// ends the dialog whatever the dialog shows. A dialog that asks for a
+    /// permission is ended by Enter (the choice that is marked) and by
+    /// Escape alone (no). A digit is not taken: one that is no choice of
+    /// the dialog would hide the wait. Arrow keys, Tab and text answer
+    /// nothing. Not seen at all: Escape in the form of the kitty keyboard
+    /// protocol, and a paste.
+    fn answer_keys(&self, bytes: &[u8]) -> AnswerKeys {
+        AnswerKeys {
+            ends_a_permission: bytes.iter().any(|byte| matches!(byte, b'\r' | b'\n'))
+                || matches!(bytes, [0x1b]),
+        }
+    }
 }

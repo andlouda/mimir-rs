@@ -32,6 +32,10 @@ pub enum PartStanding {
     /// The host has it otherwise than a setup would write it now: in
     /// another mode, at another level, of another version, or in part.
     Other,
+    /// The entries stand there as the profile says, and the file itself
+    /// switches every hook off: nothing of it runs (finding M3 of the review
+    /// of 26 December 2026).
+    SwitchedOff,
 }
 
 impl PartStanding {
@@ -39,7 +43,7 @@ impl PartStanding {
     pub fn differs(self) -> bool {
         matches!(
             self,
-            Self::WantedNotOnHost | Self::OnHostNotWanted | Self::Other
+            Self::WantedNotOnHost | Self::OnHostNotWanted | Self::Other | Self::SwitchedOff
         )
     }
 }
@@ -76,6 +80,9 @@ pub struct HostStanding {
     /// end of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub writing: bool,
+    /// The file switches every hook off, Mimir's and all others.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub switched_off: bool,
     pub reporting: PartStanding,
     /// How many of Mimir's reporting entries of today's form stand there,
     /// and how many a setup writes.

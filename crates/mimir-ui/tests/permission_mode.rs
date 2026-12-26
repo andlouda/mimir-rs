@@ -23,6 +23,7 @@ fn the_overview_says_the_mode_beside_what_the_hook_decided() {
         rule: Some("bar".into()),
         asking: None,
         permission_mode: None,
+        lost_lines: 0,
     };
     let said = |checks: &PaneChecks| waits_and_checks(Manager::default(), Some(checks));
     let decided = said(&checks).expect("a denial");
@@ -63,6 +64,7 @@ fn host(mode: HookMode, bypassing: usize) -> HostView {
         forward: HostHooksForward::Up,
         sender: Some(HookSenderKind::Python3),
         dropped: 0,
+        lines: Default::default(),
         forwards_agent: false,
     };
     let mut view = HostView::new("vm".into(), hooks);

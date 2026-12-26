@@ -29,6 +29,13 @@
 //!   The user sees it already.
 //! - One per pane and change. Nothing is repeated while the state stays.
 //!
+//! A change is not a notice yet. [`pace::Pace`] decides when it is told:
+//! "is done" only once it has held for one more answer of the core, and one
+//! pane at most one notice of the same state in
+//! [`pace::SAME_NOTICE_EVERY`], also when the state went away and came
+//! back. The owner hands every answer first to [`notices`] and then to
+//! [`pace::Pace::round`], and shows what that returns.
+//!
 //! # Where it goes
 //!
 //! [`SystemNotifier`] hands a notice to the desktop's notification service
@@ -43,6 +50,8 @@ use std::sync::mpsc::{self, SyncSender};
 
 use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId};
 use rust_i18n::t;
+
+pub mod pace;
 
 /// How many notices may wait for a service that is slow. Beyond that a
 /// notice is dropped: a service that hangs must not make Mimir keep an
@@ -77,7 +86,9 @@ pub enum NoticeState {
     Done,
 }
 
-/// The panes whose agent gets a notice now, in the order of their numbers.
+/// The panes whose agent changed in a way that is worth a notice, in the
+/// order of their numbers. When the notice is told, and whether at all, is
+/// for [`pace::Pace`] to say: this is only the change.
 ///
 /// `before` is what the core said about the agents the last time it said
 /// something, `now` what it says now. `front` is the pane in front, if one

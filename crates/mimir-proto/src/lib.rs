@@ -9,17 +9,21 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub mod agent_event;
 pub mod control;
 pub mod copies;
 pub mod hidden;
 pub mod host_check;
+pub mod host_lines;
 pub mod host_truth;
 pub mod open_place;
 pub mod permission_mode;
 pub mod ssh;
 
+pub use agent_event::{AgentEvent, AgentEventKind};
 pub use copies::{CopyLeftBehind, CopyToAdjust};
 pub use host_check::HostCheckEntry;
+pub use host_lines::HostLines;
 pub use host_truth::{
     HostFileRead, HostInventory, HostStanding, HostThing, HostThingRow, KeptRules, KeptRulesWhy,
     PartStanding, StaysWhy,
@@ -453,6 +457,25 @@ impl fmt::Debug for ClipboardText {
 pub enum AgentKind {
     ClaudeCode,
     OpenCode,
+}
+
+impl AgentKind {
+    /// Every kind.
+    pub const ALL: [Self; 2] = [Self::ClaudeCode, Self::OpenCode];
+
+    /// The name of the kind in data, as the Go version wrote it. Not a text
+    /// for the user: those are in the files of the user interface.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    /// The kind with this name in data, written exactly so.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.id() == id)
+    }
 }
 
 /// What an agent does right now, as far as its session says.
@@ -1308,6 +1331,11 @@ pub struct HostHooks {
     /// Lines of this host dropped by the limits (rate, connections) since
     /// the socket was forwarded.
     pub dropped: u64,
+    /// Lines of events of this host since the socket was forwarded, by
+    /// whether they named a session: a host from which only lines without
+    /// one come reports without ids ([`HostLines::without_ids`]).
+    #[serde(default, skip_serializing_if = "HostLines::is_empty")]
+    pub lines: HostLines,
     /// The user's own SSH settings forward their agent to this host, where
     /// agents run: every program there can log in elsewhere with the
     /// user's keys. Said only of a host agents run on.
@@ -1546,6 +1574,10 @@ pub struct PaneChecks {
     /// it. Data: nothing is decided by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<PermissionMode>,
+    /// How many lines of the hooks of this pane were lost to a limit in
+    /// this run: what Mimir says of its agent may be wrong since.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lost_lines: u32,
 }
 
 /// How much of what the agents did Mimir records ("Aufzeichnung der
@@ -1735,6 +1767,43 @@ pub struct RecordStatus {
     pub plain_oldest_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plain_newest_ms: Option<u64>,
+    /// The most bytes on disk one pane adds to the record in one hour;
+    /// what comes beyond is counted, not stored.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub pane_hour_bytes: u64,
+    /// What the limits did since the start of this run, per pane. Only
+    /// for the window: it names panes, also isolated ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limited: Vec<RecordLimited>,
+    /// What the limits did in earlier runs, of all panes together (pane
+    /// numbers start anew with every run, so no pane is named).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<RecordLimited>,
+    /// The file beside the record that keeps those numbers from run to
+    /// run: plain, counts only. `None` if this run keeps none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits_file: Option<String>,
+}
+
+/// What the limits of the record did to one pane since the start of the
+/// run. Times are milliseconds since the Unix epoch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordLimited {
+    /// `None` for sealed files of an earlier run: whose they were cannot
+    /// be told without the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneId>,
+    /// Lines counted and not stored, and when the last one came.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub over_budget: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_budget_at_ms: Option<u64>,
+    /// Entries pushed out by a size, and when the last ones went.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub pushed_out: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed_out_at_ms: Option<u64>,
 }
 
 fn is_zero_u32(number: &u32) -> bool {

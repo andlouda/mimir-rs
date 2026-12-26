@@ -25,6 +25,8 @@ pub const MAX_PROCESSES: usize = 65_536;
 /// The programs that run another program named after their options
 /// (`node …/claude-code/cli.js`).
 const INTERPRETERS: [&str; 7] = ["node", "nodejs", "bun", "deno", "sh", "bash", "zsh"];
+/// Those of them that take a command line behind `-c`.
+const SHELLS: [&str; 3] = ["sh", "bash", "zsh"];
 /// Scripts whose name says nothing; the directory of their package does.
 const GENERIC_SCRIPTS: [&str; 6] = [
     "cli.js",
@@ -235,8 +237,22 @@ pub fn agent_for_command(command: &str) -> Option<AgentKind> {
     if !INTERPRETERS.contains(&interpreter.as_str()) {
         return None;
     }
-    // The first word after the interpreter that is no option.
-    let script = words.find(|word| !word.starts_with('-'))?;
+    // The first word after the interpreter that is no option. What stands
+    // behind `-c` of a shell is a command line and no script: the shell is
+    // not the agent, it starts one (a tool of an agent that runs `claude
+    // -p`, say), which is a process of its own.
+    let shell = SHELLS.contains(&interpreter.as_str());
+    let mut script = None;
+    for word in words {
+        if !word.starts_with('-') {
+            script = Some(word);
+            break;
+        }
+        if shell && !word.starts_with("--") && word.contains('c') {
+            return None;
+        }
+    }
+    let script = script?;
     agent_for_program(script).or_else(|| agent_for_script(script))
 }
 
@@ -300,6 +316,46 @@ pub fn find_agent(processes: &[Process], root: u32) -> Option<FoundAgent> {
     None
 }
 
+/// How many agents run at or below `root`: the agent processes there
+/// whose parent is not an agent itself, so that a start script and the
+/// program it runs are one. More than one means that an agent started
+/// another, or that two run side by side. Every process is looked at
+/// once, whatever rings the listing has.
+pub fn agent_runs_below(processes: &[Process], root: u32) -> usize {
+    if root == 0 {
+        return 0;
+    }
+    let mut children: HashMap<u32, Vec<&Process>> = HashMap::new();
+    let mut first = None;
+    for process in processes {
+        if process.pid == root && first.is_none() {
+            first = Some(process);
+        }
+        children.entry(process.parent).or_default().push(process);
+    }
+    let Some(first) = first else {
+        return 0;
+    };
+    let first_is_one = agent_for_command(&first.command).is_some();
+    let mut runs = usize::from(first_is_one);
+    let mut seen = HashSet::from([root]);
+    // A process and whether it is an agent.
+    let mut open = vec![(root, first_is_one)];
+    while let Some((pid, parent_is_one)) = open.pop() {
+        for process in children.get(&pid).into_iter().flatten() {
+            if !seen.insert(process.pid) {
+                continue;
+            }
+            let is_one = agent_for_command(&process.command).is_some();
+            if is_one && !parent_is_one {
+                runs += 1;
+            }
+            open.push((process.pid, is_one));
+        }
+    }
+    runs
+}
+
 #[cfg(test)]
 mod foreground_tests {
     use super::*;
@@ -353,5 +409,30 @@ mod foreground_tests {
         ] {
             assert_eq!(program_name(none), None, "{none:?}");
         }
+    }
+
+    // Fails without the `!parent_is_one` in `agent_runs_below` (a start
+    // script and its program would be two), and without the walk below
+    // the first agent (an agent started by an agent would be missed).
+    #[test]
+    fn agents_below_a_process_are_counted_once_a_start_script_and_its_program() {
+        let alone = vec![
+            process(10, 1, "-bash"),
+            process(11, 10, "bash /usr/local/bin/claude"),
+            process(12, 11, "claude --resume"),
+            process(13, 12, "bash -c sleep 5"),
+        ];
+        assert_eq!(agent_runs_below(&alone, 10), 1);
+        assert_eq!(agent_runs_below(&alone, 12), 1);
+        assert_eq!(agent_runs_below(&alone, 13), 0);
+        assert_eq!(agent_runs_below(&alone, 99), 0);
+        assert_eq!(agent_runs_below(&alone, 0), 0);
+        // The agent runs another Claude Code through its shell.
+        let mut nested = alone.clone();
+        nested.push(process(14, 13, "claude -p hello"));
+        assert_eq!(agent_runs_below(&nested, 10), 2);
+        // A listing that runs in circles ends.
+        let circle = vec![process(5, 6, "claude"), process(6, 5, "sh")];
+        assert_eq!(agent_runs_below(&circle, 5), 1);
     }
 }

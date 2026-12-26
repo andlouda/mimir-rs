@@ -551,6 +551,7 @@ impl Workspace {
                 forward: HostHooksForward::Off,
                 sender: None,
                 dropped: 0,
+                lines: Default::default(),
                 forwards_agent: false,
             };
             views.push(self.host_view(hooks));

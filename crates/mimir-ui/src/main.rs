@@ -1998,12 +1998,14 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                         pane,
                         profile,
                         session,
+                        new,
                     } => {
                         if let Some(access) = &access {
                             let change = UserChange::PanePlace {
                                 pane: pane.0,
                                 profile: profile.clone(),
                                 session: session.clone(),
+                                new: *new,
                             };
                             gate_work.change(&access.gate, change, || {});
                         }

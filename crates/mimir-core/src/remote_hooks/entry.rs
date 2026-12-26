@@ -9,11 +9,11 @@
 //! would write now ([`SeenChecks::against`]).
 
 use mimir_proto::ssh::HostAgents;
-use mimir_proto::{HookSenderKind, HostCheckEntry};
+use mimir_proto::HostCheckEntry;
 use serde_json::Value;
 
 use super::{
-    check_command, check_prefix, hooks_of, is_mimirs_check, judge, remove_checking,
+    check_command, check_prefix, hooks_of, is_mimirs_check, judge, program_in, remove_checking,
     socket_directory, HookSender, HostFile, HostSettings,
 };
 use crate::claude_hooks::{self, shell_word};
@@ -56,27 +56,19 @@ pub(super) fn parts_of(command: &str) -> Option<CheckParts> {
         None => (command, None),
     };
     let run = command.strip_prefix(&check_prefix())?;
-    let (path, _) = run.split_once(' ')?;
+    let checker = program_in(run)?;
     let (_, last) = run.rsplit_once(' ')?;
     // The directory is quoted where it has a character a shell knows.
     let directory = unquoted(last);
-    [HookSenderKind::Perl, HookSenderKind::Python3]
+    let agents = HostAgents::ALL
         .into_iter()
-        .find_map(|kind| {
-            let checker = HookSender {
-                kind,
-                path: path.to_owned(),
-            };
-            let agents = HostAgents::ALL.into_iter().find(|agents| {
-                check_command(&checker, *agents, directory).as_deref() == Some(command)
-            })?;
-            Some(CheckParts {
-                checker,
-                agents,
-                directory: directory.to_owned(),
-                bar: bar.clone(),
-            })
-        })
+        .find(|agents| check_command(&checker, *agents, directory).as_deref() == Some(command))?;
+    Some(CheckParts {
+        checker,
+        agents,
+        directory: directory.to_owned(),
+        bar,
+    })
 }
 
 /// The command of every handler in these hooks that is Mimir's checking
@@ -140,6 +132,9 @@ pub struct SeenChecks {
     /// What each handler says that checks today ([`sound_checks`],
     /// [`parts_of`]).
     sound: Vec<CheckParts>,
+    /// The file says that no hook of it runs: none of them checks
+    /// (finding M3 of the review of 26 December 2026).
+    switched_off: bool,
 }
 
 impl SeenChecks {
@@ -162,6 +157,7 @@ impl SeenChecks {
                 .into_iter()
                 .filter_map(parts_of)
                 .collect(),
+            switched_off: settings.file.switches_hooks_off(),
         })
     }
 
@@ -181,10 +177,28 @@ impl SeenChecks {
         self.any
     }
 
+    /// Whether the file says that no hook of it runs.
+    pub fn switched_off(&self) -> bool {
+        self.switched_off
+    }
+
     /// How what was read stands against what the profile says now: `wanted`
     /// is what a setup would write, `None` where the profile does not check
     /// (or does not report at all).
+    /// An entry in a file that switches its hooks off is not the one of the
+    /// profile, however it reads: nothing is checked by it.
     pub fn against(&self, wanted: Option<WantedCheck<'_>>) -> HostCheckEntry {
+        match self.entry_against(wanted) {
+            HostCheckEntry::AsProfile if wanted.is_some() && self.switched_off => {
+                HostCheckEntry::Other
+            }
+            found => found,
+        }
+    }
+
+    /// [`SeenChecks::against`] for the entry alone, whether hooks run or
+    /// not.
+    pub(super) fn entry_against(&self, wanted: Option<WantedCheck<'_>>) -> HostCheckEntry {
         let Some(wanted) = wanted else {
             return if self.any {
                 HostCheckEntry::Other
@@ -222,7 +236,7 @@ impl SeenChecks {
 mod tests {
     use super::super::{add_checking_with, check_command_with, plan_checked, Checking};
     use super::*;
-    use mimir_proto::HostHooksChange;
+    use mimir_proto::{HookSenderKind, HostHooksChange};
 
     const HOME: &str = "/home/dev";
 

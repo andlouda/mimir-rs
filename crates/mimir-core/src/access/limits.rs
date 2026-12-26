@@ -11,9 +11,11 @@
 //!
 //! Lifting has one door, [`Gate::gives`]: what the click changed in the
 //! seals is changed in the register, and nothing an entry or a seal loses in
-//! another way is. Two paths beside it lift nothing the user set: a session
+//! another way is. Three paths beside it lift nothing the user set: a session
 //! of this machine that tmux says is gone ([`Gate::lift_gone`], as its entry
-//! goes), and the register made anew after a loss, from what is known.
+//! goes), the register made anew after a loss, which begins with nothing
+//! allowed where nobody knows what stood there, and a session Mimir makes
+//! itself after that ([`Gate::session_begun`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -256,6 +258,16 @@ impl Gate {
         let _ = seals.limits_say(&gone, seals.limits_moment());
     }
 
+    /// Mimir made this session itself: after a loss of the register it is
+    /// not one of those nobody knows anything of ([`Limits::after_a_loss`]).
+    pub(super) fn session_begun(&self, profile: Option<String>, session: String) {
+        let seals = self.seals();
+        if matches!(seals.limits(), InForce::Is(kept) if kept.is_rebuilt()) {
+            let began = Give::Began(Place { profile, session });
+            let _ = seals.limits_say(&[Word::Give(began)], seals.limits_moment());
+        }
+    }
+
     /// A rule is in a bar list from now on.
     pub(super) fn restrict_bar(&self, list: &str, name: String, rule: &[String]) {
         self.restrict(Take::Bar {
@@ -331,7 +343,7 @@ pub(super) fn restricted(
         let highest = kept
             .level_at_most(place)
             .filter(|highest| *highest < Level::Run);
-        let sets = kept.sets_at_most(place).filter(|_| place.profile.is_some());
+        let sets = kept.sets_chosen(place).filter(|_| place.profile.is_some());
         let shown = SessionPlace {
             profile: place.profile.clone(),
             session: place.session.clone(),

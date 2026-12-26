@@ -93,3 +93,46 @@ fn the_probes_load_every_module_the_scripts_load() {
         assert!(checker.contains(module), "{module}");
     }
 }
+
+/// Re-review of 25 December 2026 (AS2-2, AI-1). Guards the order of the
+/// four loops in `HOOK_SENDER`: with perl asked before python3 again, the
+/// sender of a host that has both is the one that parses the input of
+/// Claude Code ten times slower and obeys `PERL5OPT` of the pane; with an
+/// interpreter without its JSON parser asked before one with it, a host
+/// reports without ids although it could send them. And the last two
+/// loops stay: a host without any JSON parser still has a sender.
+#[test]
+fn the_probe_for_a_sender_takes_python_first_and_a_json_parser_before_none() {
+    let steps = [
+        (
+            "-I -c \"import json, signal, socket, sys; socket.AF_UNIX\"",
+            "python3 %s",
+        ),
+        ("-MIO::Socket::UNIX -MJSON::PP -e 1", "perl %s"),
+        (
+            "-I -c \"import signal, socket, sys; socket.AF_UNIX\"",
+            "python3 %s",
+        ),
+        ("-MIO::Socket::UNIX -e 1", "perl %s"),
+    ];
+    let mut from = 0;
+    for (asked, told) in steps {
+        let at = HOOK_SENDER[from..]
+            .find(asked)
+            .unwrap_or_else(|| panic!("{asked} is missing or out of its place"));
+        let rest = &HOOK_SENDER[from + at + asked.len()..];
+        // What it prints where that works is the kind of this step.
+        let (_, behind) = rest.split_once("printf \"").expect("what it says");
+        assert!(behind.starts_with(told), "{asked}: {behind}");
+        from += at + asked.len();
+    }
+    assert_eq!(HOOK_SENDER.matches("for p in ").count(), steps.len());
+    // Each python is started isolated, as the command of the hook does.
+    assert_eq!(HOOK_SENDER.matches("\"$p\" -I -c ").count(), 2);
+    let sender = crate::remote_hooks::HookSender {
+        kind: mimir_proto::HookSenderKind::Python3,
+        path: "/usr/bin/python3".to_owned(),
+    };
+    let command = crate::remote_hooks::hook_command(&sender, "Stop", None).expect("a command");
+    assert!(command.contains(" /usr/bin/python3 -I -c '"), "{command}");
+}

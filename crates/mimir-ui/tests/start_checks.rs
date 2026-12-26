@@ -188,6 +188,14 @@ fn a_socket_answers_only_while_somebody_listens() {
     // The compositor is gone and its socket file stays, as after a crash.
     drop(listener);
     assert!(path.exists());
+    // A program another test starts at this very moment has the listener for
+    // as long as it takes from its fork to its exec: it is gone soon, and then
+    // for good.
+    let soon = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while answers(&Door::Wayland(path.clone())) {
+        assert!(std::time::Instant::now() < soon, "it still answers");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert!(!answers(&Door::Wayland(path)));
     assert!(!answers(&Door::Wayland(place.path().join("never-there"))));
 }

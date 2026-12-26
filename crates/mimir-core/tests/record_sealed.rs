@@ -932,8 +932,14 @@ fn the_plain_record_beside_the_vault_is_removed_only_on_request() {
 
 // The limits, deletion and isolation of the sealed record.
 
+// Changed with finding M5 of the audit of the hooks on hosts (was
+// `a_sealed_pane_keeps_two_files_of_a_run_and_old_files_go_when_tidied`):
+// the old test held fast that 40 lines within a moment push the first ones
+// out of the two files of a pane. Now the first ones stay and what is
+// beyond the budget of the hour is counted. Fails without the call of
+// `self.charged(..)` in `RecordStore::append`.
 #[test]
-fn a_sealed_pane_keeps_two_files_of_a_run_and_old_files_go_when_tidied() {
+fn a_sealed_pane_keeps_the_budget_of_its_hour_and_old_files_go_when_tidied() {
     let place = tempfile::tempdir().unwrap();
     let keys = Keys::open();
     let limits = RecordLimits {
@@ -950,16 +956,23 @@ fn a_sealed_pane_keeps_two_files_of_a_run_and_old_files_go_when_tidied() {
             .unwrap();
     }
     let files = sealed_files(place.path());
-    assert!(files.len() <= 2, "{files:?}");
+    assert_eq!(files.len(), 1, "{files:?}");
     for file in &files {
         assert!(std::fs::metadata(file).unwrap().len() <= 4096);
     }
+    // The first entries are there; the flood pushed nothing out, and what
+    // came beyond the budget of the hour was counted and not stored.
     let shown = read_pane(&store, 1, NOW + 40);
     assert_eq!(
-        shown.last().map(String::as_str),
-        Some("command number 0039")
+        shown.first().map(String::as_str),
+        Some("command number 0000")
     );
-    assert!(!shown.iter().any(|subject| subject == "command number 0000"));
+    assert!(!shown.iter().any(|subject| subject == "command number 0039"));
+    let limited = store.limited();
+    assert_eq!(limited.len(), 1);
+    assert_eq!(limited[0].pane, Some(1));
+    assert_eq!(limited[0].note.over_budget, 40 - shown.len() as u64);
+    assert_eq!(limited[0].note.pushed_out, 0);
 
     // A day later a new file begins; 31 days after the last entry the old
     // ones are gone, by their time alone, with no key.

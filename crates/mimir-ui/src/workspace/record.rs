@@ -16,7 +16,7 @@ use mimir_proto::{
 
 use super::{ShowRecord, Workspace};
 use crate::record_page::{
-    RecordFor, RecordPage, RecordPageEvent, RecordSeal, RecordState, MOST_ENTRIES,
+    RecordFor, RecordKept, RecordPage, RecordPageEvent, RecordSeal, RecordState, MOST_ENTRIES,
 };
 use crate::ssh_page::SshPage;
 use crate::vault_content::{Holder, HoldsVaultContent, VaultClipboard};
@@ -216,6 +216,7 @@ impl Workspace {
                         plain_oldest: status.plain_oldest_ms,
                         plain_newest: status.plain_newest_ms,
                     };
+                    state.kept = RecordKept::of(status, &of);
                     this.set_record_standing(status, cx);
                     if matches!(of, RecordFor::Host { profile: None, .. }) {
                         state.level = Some(status.local);

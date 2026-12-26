@@ -22,15 +22,16 @@
 //! about all panes has no place for a text: the tool that runs is named by
 //! a plain name alone, never by what it was called on.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mimir_agents::process::agent_runs_below;
 use mimir_agents::{
-    current_session, find_agent, foreground, parse_ps, program_name, project_directory_name,
-    read_bytes, running_call, state, AgentKind, AgentState, Ending, FoundAgent, Part, Role,
-    RunningCall, SessionFile, Transcript, PROJECTS_DIRECTORY,
+    adapter, current_session, find_agent, foreground, parse_ps, program_name,
+    project_directory_name, read_end_bytes, running_call, state, AgentKind, AgentState, Ending,
+    FoundAgent, Part, Role, RunningCall, SessionFile, Transcript, PROJECTS_DIRECTORY,
 };
 use mimir_proto::{
     AgentPart, AgentReport, AgentSession, AgentStamp, AgentTurn, ErrorCode, GitHead, PaneAgent,
@@ -41,6 +42,10 @@ use tokio::time::timeout;
 
 use crate::host::{FileInfo, HomePath, Host, HostError};
 use crate::pane_mark::PaneMark;
+
+pub(crate) mod appended;
+pub(crate) mod rounds;
+mod settle;
 
 /// How much of the end of a session file is read for one answer, at least.
 /// A session of a long day is larger; what the user reads is at its end.
@@ -92,6 +97,8 @@ pub(crate) struct Asked {
 /// tool that runs while it works. Nothing that was said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Hooked {
+    /// Whose hooks they are.
+    pub(crate) agent: AgentKind,
     pub(crate) state: mimir_proto::AgentState,
     pub(crate) running: Option<RunningTool>,
     /// How many subagents run, at most 64.
@@ -102,6 +109,9 @@ pub(crate) struct Hooked {
     /// only fixed words): the tool that runs comes from the session file,
     /// as far as it says. The state stays the hooks'.
     pub(crate) tool_from_file: bool,
+    /// A line of the hooks of this pane was lost: what they said may be
+    /// wrong ([`crate::hooks::reconcile`]).
+    pub(crate) doubt: bool,
 }
 
 /// What is kept of a session from one round to the next: which state of
@@ -117,6 +127,12 @@ pub(crate) struct Remembered {
     /// How many subagents the agent runs: its open calls of `Agent` or
     /// `Task`, at most 64.
     pub(crate) subagents: u32,
+    /// The file ended with an entry of the agent that names no reason for
+    /// stopping, and no round has found it unchanged yet: whether the
+    /// turn is over is not settled ([`settle`]).
+    pub(crate) unsettled: bool,
+    /// For how many rounds in a row the file has stayed as it is.
+    pub(crate) quiet: u32,
 }
 
 /// The agent that a round found in a pane.
@@ -125,19 +141,62 @@ pub(crate) struct InPane {
     /// What to keep of its session for the next round; `None` if no
     /// session was read.
     pub(crate) remembered: Option<Remembered>,
+    /// The number of the agent's process, and whether it is the only
+    /// agent below the first process of the pane: what the hook state of
+    /// the pane is bound to ([`crate::hooks::bound`]).
+    pub(crate) seen: crate::hooks::bound::SeenAgent,
+    /// When the host was asked the question this is the answer to, in
+    /// milliseconds since the Unix epoch ([`rounds`]): the answer of a
+    /// slow host is older than the round that takes it in.
+    pub(crate) asked_ms: u64,
+}
+
+/// What the last round over all panes found in a pane, for the question
+/// about that pane alone ([`report`]): asked right after it, the host is
+/// not asked again for the first process, its processes and where the
+/// agent works.
+#[derive(Debug, Clone)]
+pub(crate) struct RoundSaw {
+    pub(crate) kind: mimir_proto::AgentKind,
+    pub(crate) directory: Option<String>,
+    /// What that round read of the session.
+    pub(crate) remembered: Option<Remembered>,
 }
 
 /// Answers [`mimir_proto::Request::Agent`] for a pane whose first process
 /// is `root`. `hooked` is the session file a hook of Claude Code in the
 /// pane named ([`crate::hooks`]): if Claude Code runs there, that file is
 /// read and not the newest of its directory, as long as it is there.
+#[cfg(test)]
 pub(crate) async fn report(
     host: &dyn Host,
     root: Root,
     known: Option<AgentStamp>,
     hooked: Option<HomePath>,
 ) -> Response {
-    match find(host, root, known, hooked).await {
+    report_with(host, root, known, hooked, About::default()).await
+}
+
+/// What the core knows beside the question about one pane.
+#[derive(Default)]
+pub(crate) struct About {
+    /// The pane and where the ends of session files are kept, so that
+    /// only what was appended is read again ([`appended`]).
+    pub(crate) ends: Option<(PaneId, appended::Ends)>,
+    /// What the last round over all panes found in the pane, if one
+    /// looked at it: the host is not asked for it again.
+    pub(crate) saw: Option<RoundSaw>,
+}
+
+/// [`report`] with what the core knows beside it.
+pub(crate) async fn report_with(
+    host: &dyn Host,
+    root: Root,
+    known: Option<AgentStamp>,
+    hooked: Option<HomePath>,
+    about: About,
+) -> Response {
+    match find(host, root, known, hooked, about).await {
         Ok(Found::Unchanged) => Response::AgentUnchanged,
         Ok(Found::Agent(agent)) => Response::Agent { agent },
         Err(refusal) => Response::Error {
@@ -150,20 +209,20 @@ pub(crate) async fn report(
 /// The answer about one pane with what the hooks of its agent told it
 /// does, in place of what its session file says: the hooks come first, on
 /// this machine and over SSH (the head of the agent panel shows this
-/// state). Only for Claude Code, whose hooks they are, and only where the
+/// state). Only for the agent whose hooks they are, and only where the
 /// session file was read; any other answer stays as it is. `told` is the
 /// state the hooks of the pane told last, if they told one.
 pub(crate) fn with_hook_state(
     response: Response,
-    told: Option<mimir_proto::AgentState>,
+    told: Option<(AgentKind, mimir_proto::AgentState)>,
 ) -> Response {
-    let Some(told) = told else {
+    let Some((whose, told)) = told else {
         return response;
     };
     match response {
         Response::Agent {
             agent: Some(mut agent),
-        } if agent.kind == mimir_proto::AgentKind::ClaudeCode => {
+        } if agent.kind == whose => {
             if let Some(session) = agent.session.as_mut() {
                 session.state = told;
             }
@@ -473,6 +532,12 @@ pub(crate) struct Round {
     /// that none does. A host that said it is not connected has answered:
     /// the connection of its panes has ended.
     pub(crate) unanswered: Vec<PaneId>,
+    /// The panes that were answered about, each with when its host was
+    /// asked the question this is the answer to, in milliseconds since
+    /// the Unix epoch: an answer says nothing of what began after its
+    /// question, also not that no agent runs there (review finding
+    /// AS2-3).
+    pub(crate) answered: Vec<(PaneId, u64)>,
 }
 
 /// Finds what [`mimir_proto::Request::Agents`] asks for: every host is
@@ -486,36 +551,14 @@ pub(crate) struct Round {
 /// such a host is dropped with the round, not left running. A slow host
 /// holds up the answer by its patience at most, and never the questions to
 /// the other hosts.
+///
+/// This is one round by itself, which lets go of every question with its
+/// end. The core keeps the questions from round to round
+/// ([`rounds::asked`]), so that a host that hangs costs its patience once
+/// and not in every round.
+#[cfg(test)]
 pub(crate) async fn asked_round(hosts: Vec<OnHost>, patience: Duration) -> Round {
-    let mut asking = JoinSet::new();
-    // Every pane that is asked about is unanswered until its host answers.
-    let mut unanswered = Vec::new();
-    for OnHost { host, panes } in hosts {
-        let asked: Vec<PaneId> = panes.iter().map(|one| one.pane).collect();
-        unanswered.extend(asked.iter().copied());
-        asking.spawn(async move {
-            let answered = timeout(patience, on_host(host.as_ref(), panes)).await;
-            (asked, answered)
-        });
-    }
-    let mut found = Vec::new();
-    let mut answered_for: HashSet<PaneId> = HashSet::new();
-    while let Some(answered) = asking.join_next().await {
-        match answered {
-            // In time and without a failure.
-            Ok((asked, Ok(Ok(agents)))) => {
-                found.extend(agents);
-                answered_for.extend(asked);
-            }
-            // The host said its connection is not there: the end of the
-            // connection of its panes, and so an answer about them.
-            Ok((asked, Ok(Err(HostError::NotConnected)))) => answered_for.extend(asked),
-            // Too slow, failed otherwise, or the task died: no answer.
-            _ => {}
-        }
-    }
-    unanswered.retain(|pane| !answered_for.contains(pane));
-    Round { found, unanswered }
+    rounds::asked(hosts, patience, &rounds::Turns::default()).await
 }
 
 /// The agents a round finds, without the panes it could not tell of.
@@ -548,7 +591,11 @@ async fn on_host(host: &dyn Host, panes: Vec<Asked>) -> Result<Vec<InPane>, Host
     let mut found = Vec::new();
     for (pane, first, known, hooked) in firsts {
         if let Some(agent) = find_agent(&processes, first) {
-            found.push(in_pane(host, pane, agent, known, hooked).await);
+            let seen = crate::hooks::bound::SeenAgent {
+                process: agent.pid,
+                alone: agent_runs_below(&processes, first) <= 1,
+            };
+            found.push(in_pane(host, pane, agent, known, hooked, seen).await);
         }
     }
     Ok(found)
@@ -567,16 +614,14 @@ async fn in_pane(
     agent: FoundAgent,
     known: Option<Remembered>,
     hooked: Option<Hooked>,
+    seen: crate::hooks::bound::SeenAgent,
 ) -> InPane {
     let directory = host.working_directory(agent.pid).await.ok().flatten();
-    if let (AgentKind::ClaudeCode, Some(hooked)) = (agent.kind, hooked) {
-        let Hooked {
-            state,
-            running,
-            subagents,
-            waits_for,
-            tool_from_file,
-        } = hooked;
+    // The hooks of another agent say nothing of this one.
+    if let Some(hooked) = hooked.filter(|hooked| hooked.agent == agent.kind) {
+        let tool_from_file = hooked.tool_from_file;
+        let subagents = hooked.subagents;
+        let running = hooked.running.clone();
         // Over SSH the hooks name no tool: the session file names it, and
         // what was read of it is kept for the next round as without hooks.
         let (running, remembered) = if tool_from_file {
@@ -591,12 +636,22 @@ async fn in_pane(
         } else {
             (running, None)
         };
+        // Where the file was read anyway, what the hooks said is checked
+        // against it: a `Stop` that was lost must not leave the agent
+        // "working" for ever ([`crate::hooks::reconcile`]).
+        let file = remembered
+            .as_ref()
+            .map(|session| crate::hooks::reconcile::FileSays {
+                state: session.state,
+                quiet_rounds: session.quiet,
+            });
+        let (state, waits_for) = crate::hooks::reconcile::against_file(&hooked, file);
         // Only while it works does a tool run, as for the session file.
         let running = running.filter(|_| state == mimir_proto::AgentState::Working);
         return InPane {
             agent: PaneAgent {
                 pane,
-                kind: kind_of(agent.kind),
+                kind: agent.kind,
                 directory,
                 state,
                 running,
@@ -605,6 +660,8 @@ async fn in_pane(
                 waits_for,
             },
             remembered,
+            seen,
+            asked_ms: 0,
         };
     }
     let remembered = session_state(host, agent.kind, directory.as_deref(), known)
@@ -624,7 +681,7 @@ async fn in_pane(
     InPane {
         agent: PaneAgent {
             pane,
-            kind: kind_of(agent.kind),
+            kind: agent.kind,
             directory,
             state: doing,
             running,
@@ -633,6 +690,8 @@ async fn in_pane(
             waits_for,
         },
         remembered,
+        seen,
+        asked_ms: 0,
     }
 }
 
@@ -647,23 +706,41 @@ async fn session_state(
     let Some(current) = current_of(host, kind, directory).await? else {
         return Ok(None);
     };
-    // The file is as it was when it was read: it is not read again.
-    if let Some(known) = known.filter(|known| known.stamp == current.stamp) {
-        return Ok(Some(known));
-    }
+    // The file is as it was when it was read: it is not read again. An
+    // end that was not settled is now.
+    let before = match known {
+        Some(known) if known.stamp == current.stamp => {
+            return Ok(Some(settle::same_again(known)));
+        }
+        other => other,
+    };
+    let grown = before
+        .as_ref()
+        .filter(|before| before.stamp.file == current.stamp.file)
+        .and_then(|before| current.stamp.size.checked_sub(before.stamp.size));
     let Some(StateRead {
         state: doing,
         running,
         subagents,
-    }) = state_in(host, &current).await?
+        unclosed,
+    }) = state_in(host, &current, grown).await?
     else {
         return Ok(None);
+    };
+    // "Done" from an end without a reason for stopping is held back for a
+    // round ([`settle`]).
+    let (doing, unsettled) = if unclosed {
+        settle::first_look(before.as_ref())
+    } else {
+        (doing, false)
     };
     Ok(Some(Remembered {
         stamp: current.stamp,
         state: doing,
         running,
         subagents,
+        unsettled,
+        quiet: 0,
     }))
 }
 
@@ -672,6 +749,26 @@ struct StateRead {
     state: mimir_proto::AgentState,
     running: Option<RunningTool>,
     subagents: u32,
+    /// The file ends with an entry of the agent that names no reason for
+    /// stopping.
+    unclosed: bool,
+}
+
+/// How much of the end of a session file a round reads at least.
+const STATE_LEAST_BYTES: u64 = 16 << 10;
+
+/// How many bytes of the end of a session file a round reads first, for a
+/// file that has grown by `grown` bytes since the round before read it
+/// (`None`: not read before, or another file): twice what was appended,
+/// at least [`STATE_LEAST_BYTES`], at most [`STATE_END_BYTES`]. The state
+/// stands at the very end, and over SSH every byte of it travels.
+fn first_state_bytes(grown: Option<u64>) -> u64 {
+    match grown {
+        Some(grown) => grown
+            .saturating_mul(2)
+            .clamp(STATE_LEAST_BYTES, STATE_END_BYTES),
+        None => STATE_END_BYTES,
+    }
 }
 
 /// The most subagents a round says an agent runs.
@@ -689,39 +786,41 @@ fn subagents_in(transcript: &Transcript) -> u32 {
 /// call that runs while it works, and how many subagents it runs. `None`
 /// if the file went away between the listing and now.
 ///
-/// Little of the file is read ([`STATE_END_BYTES`]). Only if that end says
-/// nothing and the file is longer (its last entry is larger than what was
-/// read, as the result of a tool can be) is as much read as for the answer
-/// about one pane. What was read is let go of here: only the state and the
-/// plain name of the tool that runs leave.
-async fn state_in(host: &dyn Host, current: &Current) -> Result<Option<StateRead>, HostError> {
-    let (told, running, subagents) = {
-        let Some((transcript, ending)) = read_end(host, current, STATE_END_BYTES).await? else {
+/// Little of the file is read: first about what was appended since the
+/// round before ([`first_state_bytes`]), then [`STATE_END_BYTES`]. Only if
+/// that end says nothing and the file is longer (its last entry is larger
+/// than what was read, as the result of a tool can be) is as much read as
+/// for the answer about one pane. What was read is let go of here: only
+/// the state and the plain name of the tool that runs leave.
+async fn state_in(
+    host: &dyn Host,
+    current: &Current,
+    grown: Option<u64>,
+) -> Result<Option<StateRead>, HostError> {
+    let first = first_state_bytes(grown);
+    let steps = [
+        Some(first),
+        (first < STATE_END_BYTES).then_some(STATE_END_BYTES),
+        Some(end_bytes_for(current.stamp.size)),
+    ];
+    let mut read = None;
+    for most in steps.into_iter().flatten() {
+        let Some((transcript, ending)) = read_end(host, current, most).await? else {
             return Ok(None);
         };
         let told = state(&transcript, ending);
-        (
-            told,
-            running_call(&transcript, ending),
-            subagents_in(&transcript),
-        )
-    };
-    if told != AgentState::Unknown || current.stamp.size <= STATE_END_BYTES {
-        return Ok(Some(StateRead {
+        read = Some(StateRead {
             state: state_of(told),
-            running: running.map(running_of),
-            subagents,
-        }));
+            running: running_call(&transcript, ending).map(running_of),
+            subagents: subagents_in(&transcript),
+            unclosed: ending == Ending::Unclosed,
+        });
+        // The end said something, or all of the file was read.
+        if told != AgentState::Unknown || current.stamp.size <= most {
+            break;
+        }
     }
-    let most = end_bytes_for(current.stamp.size);
-    let Some((transcript, ending)) = read_end(host, current, most).await? else {
-        return Ok(None);
-    };
-    Ok(Some(StateRead {
-        state: state_of(state(&transcript, ending)),
-        running: running_call(&transcript, ending).map(running_of),
-        subagents: subagents_in(&transcript),
-    }))
+    Ok(read)
 }
 
 enum Found {
@@ -729,23 +828,45 @@ enum Found {
     Unchanged,
 }
 
+/// The kind of agent in a pane and where it works, as the host says it
+/// now. `None` if no agent runs there.
+async fn agent_now(
+    host: &dyn Host,
+    root: Root,
+) -> Result<Option<(AgentKind, Option<String>)>, HostError> {
+    let Some(first) = first_of(host, root).await? else {
+        return Ok(None);
+    };
+    let listing = host.processes().await?;
+    let Some(agent) = find_agent(&parse_ps(&listing), first) else {
+        return Ok(None);
+    };
+    // The directory of the agent itself, not that of the shell it was
+    // started from: the agent names its sessions after its own.
+    let directory = host.working_directory(agent.pid).await?;
+    Ok(Some((agent.kind, directory)))
+}
+
 async fn find(
     host: &dyn Host,
     root: Root,
     known: Option<AgentStamp>,
     hooked: Option<HomePath>,
+    about: About,
 ) -> Result<Found, HostError> {
-    let Some(first) = first_of(host, root).await? else {
+    let About { ends, saw } = about;
+    // What the round over all panes has just found is not asked again:
+    // one listing of the processes of a host serves the round, the panel
+    // and the inbox.
+    let settled = saw.as_ref().and_then(|saw| saw.remembered.clone());
+    let now = match saw {
+        Some(saw) => Some((saw.kind, saw.directory)),
+        None => agent_now(host, root).await?,
+    };
+    let Some((agent_kind, directory)) = now else {
         return Ok(Found::Agent(None));
     };
-    let listing = host.processes().await?;
-    let Some(agent) = find_agent(&parse_ps(&listing), first) else {
-        return Ok(Found::Agent(None));
-    };
-    let kind = kind_of(agent.kind);
-    // The directory of the agent itself, not that of the shell it was
-    // started from: the agent names its sessions after its own.
-    let directory = host.working_directory(agent.pid).await?;
+    let kind = agent_kind;
     let without_session = |directory: Option<String>| {
         Found::Agent(Some(AgentReport {
             kind,
@@ -755,13 +876,13 @@ async fn find(
     };
     // The file a hook of Claude Code named, while it is there; else the
     // newest of the directory.
-    let named = match (hooked, agent.kind) {
+    let named = match (hooked, agent_kind) {
         (Some(file), AgentKind::ClaudeCode) => current_at(host, file).await?,
         _ => None,
     };
     let current = match named {
         Some(current) => Some(current),
-        None => current_of(host, agent.kind, directory.as_deref()).await?,
+        None => current_of(host, agent_kind, directory.as_deref()).await?,
     };
     let Some(current) = current else {
         return Ok(without_session(directory));
@@ -772,12 +893,36 @@ async fn find(
     // Gone between the listing and now: the agent is there, its session is
     // not.
     let most = end_bytes_for(current.stamp.size);
-    let Some((transcript, ending)) = read_end(host, &current, most).await? else {
+    let read = match &ends {
+        // Only what was appended since the last reading for this pane.
+        Some((pane, ends)) => {
+            let bounds = (
+                most,
+                usize::try_from(SESSION_END_BYTES).unwrap_or(usize::MAX),
+                usize::try_from(SESSION_STEP_BYTES).unwrap_or(usize::MAX),
+            );
+            let file = &current.file;
+            appended::read(host, ends, *pane, file, current.stamp.size, bounds)
+                .await?
+                .map(|(end, inside)| read_end_bytes(&end, inside))
+        }
+        None => read_end(host, &current, most).await?,
+    };
+    let Some((transcript, ending)) = read else {
         return Ok(without_session(directory));
+    };
+    // "Done" from an end without a reason for stopping is the round's to
+    // settle ([`settle`]): where a round read this very state of the
+    // file, the panel says what the round says.
+    let doing = match settled {
+        Some(settled) if ending == Ending::Unclosed && settled.stamp == current.stamp => {
+            settled.state
+        }
+        _ => state_of(state(&transcript, ending)),
     };
     let session = AgentSession {
         stamp: current.stamp,
-        state: state_of(state(&transcript, ending)),
+        state: doing,
         damaged: u32::try_from(transcript.damaged).unwrap_or(u32::MAX),
         turns: transcript.turns.into_iter().map(turn).collect(),
     };
@@ -831,7 +976,7 @@ async fn current_of(
     kind: AgentKind,
     directory: Option<&str>,
 ) -> Result<Option<Current>, HostError> {
-    if !kind.has_session_files() {
+    if !adapter(kind).abilities().session_files {
         return Ok(None);
     }
     let Some(place) = directory.and_then(sessions_of) else {
@@ -893,7 +1038,10 @@ async fn read_end(
     let Some(end) = host.read_file_end(&current.file, most).await? else {
         return Ok(None);
     };
-    Ok(Some(read_bytes(&end)))
+    // As many bytes as were asked for of a longer file: they start inside
+    // it, and the rest of a line at their start is no damage.
+    let inside = current.stamp.size > most && end.len() as u64 >= most;
+    Ok(Some(read_end_bytes(&end, inside)))
 }
 
 /// How many bytes of the end of a session file of this size are read.
@@ -940,13 +1088,6 @@ fn session_file(file: FileInfo) -> SessionFile {
         name: file.name,
         modified_ms: file.modified_ms,
         size: file.size,
-    }
-}
-
-fn kind_of(kind: AgentKind) -> mimir_proto::AgentKind {
-    match kind {
-        AgentKind::ClaudeCode => mimir_proto::AgentKind::ClaudeCode,
-        AgentKind::OpenCode => mimir_proto::AgentKind::OpenCode,
     }
 }
 
@@ -1696,7 +1837,12 @@ mod tests {
             }],
         }];
         let found = round(hosts, Duration::from_secs(60)).await;
-        assert_eq!(found[0].remembered.as_ref(), Some(&kept));
+        // One more round has found the file as it is.
+        let again = Remembered {
+            quiet: kept.quiet + 1,
+            ..kept
+        };
+        assert_eq!(found[0].remembered.as_ref(), Some(&again));
         assert_eq!(host.asked_for.lock().unwrap().len(), 2);
     }
 
@@ -1757,6 +1903,7 @@ mod tests {
         // The file says the agent works; its hooks say it waits.
         let host = Told::with(prompt(10));
         let waits = Hooked {
+            agent: AgentKind::ClaudeCode,
             state: mimir_proto::AgentState::Waiting,
             running: Some(RunningTool {
                 name: "Bash".to_owned(),
@@ -1765,6 +1912,7 @@ mod tests {
             subagents: 0,
             waits_for: Some(WaitsFor::Permission),
             tool_from_file: false,
+            doubt: false,
         };
         let hosts = vec![OnHost {
             host: host.clone(),
@@ -1786,6 +1934,7 @@ mod tests {
 
         // While it works, the tool the hooks named runs.
         let works = Hooked {
+            agent: AgentKind::ClaudeCode,
             state: mimir_proto::AgentState::Working,
             running: Some(RunningTool {
                 name: "Edit".to_owned(),
@@ -1794,6 +1943,7 @@ mod tests {
             subagents: 0,
             waits_for: None,
             tool_from_file: false,
+            doubt: false,
         };
         let hosts = vec![OnHost {
             host: host.clone(),
@@ -1873,11 +2023,13 @@ mod tests {
         // With hooks: what they counted, and what the agent waits for; the
         // file is not read.
         let manager = Hooked {
+            agent: AgentKind::ClaudeCode,
             state: mimir_proto::AgentState::Working,
             running: None,
             subagents: 5,
             waits_for: Some(WaitsFor::Subagents),
             tool_from_file: false,
+            doubt: false,
         };
         let hosts = vec![OnHost {
             host: host.clone(),
@@ -1895,6 +2047,7 @@ mod tests {
 
         // Hooks that count none: none, even though the file has two.
         let none = Hooked {
+            agent: AgentKind::ClaudeCode,
             subagents: 0,
             waits_for: None,
             ..manager.clone()
@@ -1911,6 +2064,7 @@ mod tests {
 
         // Never more than 64.
         let too_many = Hooked {
+            agent: AgentKind::ClaudeCode,
             subagents: 1000,
             ..manager
         };
@@ -1931,11 +2085,13 @@ mod tests {
         // the hooks (of a host, naming no tool) say it waits.
         let host = Told::with(prompt(10));
         let waits = Hooked {
+            agent: AgentKind::ClaudeCode,
             state: mimir_proto::AgentState::Waiting,
             running: None,
             subagents: 2,
             waits_for: Some(WaitsFor::Permission),
             tool_from_file: true,
+            doubt: false,
         };
         let hosts = vec![OnHost {
             host: host.clone(),
@@ -1961,6 +2117,7 @@ mod tests {
             host: host.clone(),
             panes: vec![Asked {
                 hooked: Some(Hooked {
+                    agent: AgentKind::ClaudeCode,
                     state: mimir_proto::AgentState::Working,
                     waits_for: None,
                     ..waits
