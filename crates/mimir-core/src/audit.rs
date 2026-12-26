@@ -347,15 +347,19 @@ pub const VAULT_ACTIONS: [&str; 19] = [
 /// `crate::seal::Seals::take_over_once`), and the user had every entry
 /// sealed at once that counted before a vault was set up
 /// (`seals_confirmed_together`, `crate::access::Gate::confirm_noted`; one
-/// `seal_confirmed` follows for each). They belong to the role [`USER`]
-/// alone and name nothing.
-pub const SEAL_ACTIONS: [&str; 6] = [
+/// `seal_confirmed` follows for each). And the user lifted what they had
+/// restricted in a session no pane shows any more
+/// (`session_limits_lifted`, `crate::access::Gate::lift_kept_limit`). They
+/// belong to the role [`USER`] alone and name nothing, but for the last one
+/// the profile of the host.
+pub const SEAL_ACTIONS: [&str; 7] = [
     "seal_confirmed",
     "seal_discarded",
     "seals_started_anew",
     "seals_settled",
     "rights_taken_over",
     "seals_confirmed_together",
+    "session_limits_lifted",
 ];
 /// The words of the entries the core writes when somebody answered as the
 /// system's keyring and Mimir did not use it (`crate::keyring_guard`): it

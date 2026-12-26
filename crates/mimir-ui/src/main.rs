@@ -1788,6 +1788,16 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                         after();
                                     });
                                 }
+                                // What is kept for a session no pane
+                                // shows: only what the page listed.
+                                AiPageEvent::LimitLifted(limit) => {
+                                    let limit = limit.clone();
+                                    let after = shows_it();
+                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                        gate.lift_kept_limit(clicked, &limit);
+                                        after();
+                                    });
+                                }
                                 // A remembered session taken away is not
                                 // deleted but isolated: the gate marks its
                                 // entry, and the window isolates its pane
@@ -1814,17 +1824,32 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                                 } else {
                                                     Vec::new()
                                                 };
-                                                let _ = tell.send((panes, session));
+                                                let _ = tell.send(Ok((panes, session)));
+                                            } else if let Some((file, reason)) =
+                                                gate.unread_stays(&entry)
+                                            {
+                                                let _ = tell.send(Err(
+                                                    mimir_ui::ai_page::file_stays_text(
+                                                        &file, &reason,
+                                                    ),
+                                                ));
                                             }
                                             after();
                                         },
                                     );
                                     let workspace = emitter.downgrade();
                                     cx.spawn(async move |cx: &mut AsyncApp| {
-                                        let Ok((panes, session)) = told.await else {
+                                        let Ok(told) = told.await else {
                                             return;
                                         };
                                         let _ = workspace.update(cx, |workspace, cx| {
+                                            let (panes, session) = match told {
+                                                Ok(done) => done,
+                                                Err(said) => {
+                                                    workspace.show_notice(said, cx);
+                                                    return;
+                                                }
+                                            };
                                             for pane in panes {
                                                 workspace.isolate_pane(PaneId(pane), cx);
                                             }

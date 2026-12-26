@@ -523,6 +523,9 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         developer_withheld: _,
         seals: _,
         unconfirmed: _,
+        // Sessions without a pane, with their host, level and sets: no entry
+        // of the log.
+        kept_limits: _,
         withheld_panes: _,
         // What the user allowed for a pane alone: tools, keys and words the
         // user chose, no entry of the log.

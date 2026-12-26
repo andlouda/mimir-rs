@@ -378,6 +378,7 @@ use crate::store::Store;
 mod at_click;
 mod bars;
 mod hops;
+mod kept_limits;
 mod local_mode;
 mod lowered;
 mod named_list;
@@ -390,6 +391,7 @@ mod taken_over;
 use at_click::Click;
 pub use at_click::Clicked;
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
+pub use kept_limits::{KeptLimit, LIMITS_LIFTED};
 pub use local_mode::{LocalHookMode, LOCAL_ASKS, LOCAL_ONLY_BAR};
 pub use lowered::SEALS_SETTLED;
 pub(crate) use named_list::stands_as_named;
@@ -3061,7 +3063,12 @@ impl Gate {
         };
         let value = LevelValue::of(place, highest);
         if store.put(PANE_LEVEL_KIND, &id, &value).is_err() {
-            return false;
+            // An open vault keeps it without its entry ([`read_levels`]): a
+            // level that lived in memory alone ended with the pane, which a
+            // client can let go without a question (finding M-1 of the
+            // review of 26 December 2026).
+            return matches!(self.seals().reading(), Reading::Open(_))
+                && self.sealed_now(PANE_LEVEL_KIND, &id, &value);
         }
         // Without its seal it counts all the same, and is listed on the
         // page "AI".
@@ -4162,7 +4169,9 @@ impl Gate {
             SealedKind::PaneSets => self.discard_pane_sets(&store, shown, clicked),
             // The entry alone: a seal under its id says whose choice it
             // keeps, and that one holds on.
-            SealedKind::PaneSetsUnread => given(&|| store.delete(PANE_SETS_KIND, id).is_ok()),
+            SealedKind::PaneSetsUnread => {
+                given(&|| store.delete_unread(PANE_SETS_KIND, id).is_ok())
+            }
             // Kept: what its seal keeps goes back into the store.
             SealedKind::PaneLevelRemoved => put_back(PANE_LEVEL_KIND),
             SealedKind::BarList => given(&|| self.delete_with_seal(&store, BAR_KIND, id)),

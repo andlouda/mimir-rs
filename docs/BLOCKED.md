@@ -3669,8 +3669,18 @@ Entschieden:
 
 Offen, bis das Verzeichnis im Tresor da ist:
 
-- Stufen und Wahlen beendeter Sitzungen auf Hosts bleiben liegen und belegen Platz im Siegelverzeichnis. KI-Clients können keine anlegen; ist es voll, lässt sich nichts Neues versiegeln.
+- Stufen und Wahlen beendeter Sitzungen auf Hosts bleiben liegen und belegen Platz im Siegelverzeichnis, auch wenn du dort nur ein Set eingeschaltet hattest. KI-Clients können keine anlegen; ist es voll, lässt sich nichts Neues versiegeln. Seit dem 26. Dezember 2026 zeigt die Seite "KI" sie und kann sie aufheben.
 - Konnte eine Einschränkung nirgends geschrieben werden, gilt sie nur in diesem Lauf, endet mit dem Pane, und das Fenster sagt es nicht (Schritt 11).
 - Eine Einschränkung an einem Pane, dessen Sitzung nicht bekannt ist, endet mit dem Pane.
 - H2, H4, M2, M3, M4, M6, N3: noch nicht gebaut (Schritte 5 bis 11).
 - `HostSessions::list()` nennt weiter nicht, dass ein Eintrag beschädigt ist: Name, Ordner und Schalter so einer Sitzung enden beim Start. Das nimmt nur.
+
+### Nachprüfung von Schritt 1 (26. Dezember 2026)
+
+Anlass: `target/m2/review-landed-e411856a.md` (0 hohe, 4 mittlere Befunde).
+
+- **M-1, M-2, M-4: geschlossen.** Eine Stufe, die der Datenträger ablehnt, hält der offene Tresor. Eine Wahl, die Mimir nicht lesen darf, lässt sich löschen, und was nicht geht, nennt das Fenster mit Pfad und Grund. Was ohne Pane weiter gilt, steht auf der Seite "KI" mit "Aufheben".
+- **Entschieden zu M-4:** eine Liste schon jetzt, statt auf die Schritte 7 und 12 zu warten. Verworfen: den Eintrag beim Schließen zu löschen, wenn das Profil gerade nichts einschaltet. Bekäme das Profil das Set später zurück, wäre dein "aus" verloren.
+- **M-3, offen (Schritt 7):** "tmux sagt es selbst" gilt für den tmux-Server, den dieser Start fragt. Startest du Mimir mit einem anderen `TMUX_TMPDIR`, fragt es einen anderen Server, und beim zweiten Start dort enden Stufen von Sitzungen, die auf dem ersten noch laufen. Nur lokale Sitzungen, nur Stufen.
+- **Offen, niedrig:** L-1 (ohne Schreiben und ohne Tresor bleibt ein eingeschaltetes Set nach dem Pane an), L-2 (bei gesperrtem Tresor übernommene Isolation lässt die alte Wahl stehen), L-3 (`end_host_session` kennt die Stufe nur, solange ein Pane die Sitzung zeigt; gefragt wird trotzdem immer), L-5 (mehr Schreiben unter der Sperre des Klicks), L-6 (Ausschalten bei zwei Wahlen nennt im Protokoll kein Set), L-7 ("Löschen" sagt nicht, dass ein "aus" darin verloren sein kann).
+- **Schwache Tests, offen:** die Reihenfolge in `Daemon::end` (erst `sshd`, dann tmux) prüft kein Test.
