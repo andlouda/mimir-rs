@@ -2384,6 +2384,7 @@ impl Gate {
                 pane,
                 profile,
                 session,
+                new: _,
             } => {
                 if let Some(place) = SessionPlace::sound(profile.clone(), session.clone()) {
                     if !state.closed.contains(pane) {

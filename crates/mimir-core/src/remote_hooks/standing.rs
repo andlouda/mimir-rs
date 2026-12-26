@@ -516,6 +516,8 @@ mod tests {
             &host,
             Wanted {
                 reports: false,
+                sender: None,
+                reader: None,
                 check: None,
                 record: RecordLevel::Actions,
             },

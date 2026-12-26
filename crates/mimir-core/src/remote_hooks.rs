@@ -1103,17 +1103,6 @@ struct Judged {
 }
 
 impl HostFile {
-    /// What was read of it, whoever may write it.
-    fn bytes(&self) -> Option<&[u8]> {
-        match self {
-            Self::Regular(bytes)
-            | Self::Foreign(bytes)
-            | Self::Open(bytes, _)
-            | Self::Link(bytes) => Some(bytes),
-            _ => None,
-        }
-    }
-
     /// Whether the file says that no hook of it runs
     /// ([`mimir_agents::Adapter::hooks_switched_off`]).
     fn switches_hooks_off(&self) -> bool {

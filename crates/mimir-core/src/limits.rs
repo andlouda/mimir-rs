@@ -69,9 +69,9 @@ struct Session {
     highest: Option<Level>,
     /// `None`: the user never chose sets here, and the profile decides.
     sets: Option<BTreeSet<String>>,
-    /// Only after a loss ([`Limits::after_a_loss`]): what is not said here
-    /// was never restricted, or the user lifted it since. Without it, it is
-    /// not known, and the strictest holds.
+    /// Only after a loss ([`Limits::after_a_loss`]): Mimir made the session
+    /// since, so what is not said here was never restricted. Without it, it
+    /// is not known, and the strictest holds.
     known: bool,
 }
 
@@ -157,7 +157,8 @@ pub enum Give {
     /// This set on in the session, which has to say when it was made.
     SetOn(Shown, String),
     /// Nothing is restricted in the session any more, and nothing the user
-    /// switched on there is left: its profile decides.
+    /// switched on there is left: its profile decides. After a loss a
+    /// session that may be older has no set until the user switches it on.
     Lifted(Place),
     /// Mimir made this session itself after a loss, and nothing is kept for
     /// one of its name: nothing was ever restricted in it. Said of any other
@@ -281,7 +282,7 @@ impl Limits {
                 let kept = self.session(place)?;
                 *kept = Session {
                     highest: Some(Level::Run),
-                    known: true,
+                    known: kept.known,
                     ..Session::default()
                 };
                 self.tidy(place);
@@ -347,6 +348,12 @@ impl Limits {
         let kept = self.sessions.get(place);
         let said = kept.and_then(|kept| kept.sets.as_ref());
         said.or_else(|| self.is_lost(kept).then_some(&NO_SETS))
+    }
+
+    /// The sets the user chose in the session, without what holds only
+    /// because nobody knows it ([`Limits::sets_at_most`]).
+    pub(crate) fn sets_chosen(&self, place: &Place) -> Option<&BTreeSet<String>> {
+        self.sessions.get(place)?.sets.as_ref()
     }
 
     /// Whether the state was lost and made anew when nobody remembered it.

@@ -9,7 +9,7 @@
 //! would write now ([`SeenChecks::against`]).
 
 use mimir_proto::ssh::HostAgents;
-use mimir_proto::{HookSenderKind, HostCheckEntry};
+use mimir_proto::HostCheckEntry;
 use serde_json::Value;
 
 use super::{
@@ -236,7 +236,7 @@ impl SeenChecks {
 mod tests {
     use super::super::{add_checking_with, check_command_with, plan_checked, Checking};
     use super::*;
-    use mimir_proto::HostHooksChange;
+    use mimir_proto::{HookSenderKind, HostHooksChange};
 
     const HOME: &str = "/home/dev";
 

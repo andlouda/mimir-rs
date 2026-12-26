@@ -343,7 +343,7 @@ pub(super) fn restricted(
         let highest = kept
             .level_at_most(place)
             .filter(|highest| *highest < Level::Run);
-        let sets = kept.sets_at_most(place).filter(|_| place.profile.is_some());
+        let sets = kept.sets_chosen(place).filter(|_| place.profile.is_some());
         let shown = SessionPlace {
             profile: place.profile.clone(),
             session: place.session.clone(),

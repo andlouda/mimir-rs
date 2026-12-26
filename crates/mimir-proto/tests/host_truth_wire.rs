@@ -47,6 +47,7 @@ fn what_stands_on_a_host_has_exactly_this_form_and_nothing_known_is_left_out() {
         read: HostFileRead::Read,
         read_at: None,
         writing: false,
+        switched_off: false,
         reporting: PartStanding::OnHostNotWanted,
         reporting_on: 14,
         reporting_all: 14,

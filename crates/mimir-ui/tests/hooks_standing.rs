@@ -20,6 +20,7 @@ fn as_wanted() -> HostStanding {
         read: HostFileRead::Read,
         read_at: None,
         writing: false,
+        switched_off: false,
         reporting: PartStanding::AsWanted,
         reporting_on: 14,
         reporting_all: 14,

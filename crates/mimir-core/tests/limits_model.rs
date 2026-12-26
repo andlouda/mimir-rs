@@ -71,7 +71,8 @@ impl Dice {
 
     fn give(&mut self, world: &[Shown]) -> Give {
         let shown = world[self.below(world.len())].clone();
-        match self.below(5) {
+        match self.below(6) {
+            5 => Give::Began(shown.place),
             4 => Give::Lifted(shown.place),
             0 => Give::Level(shown.place, self.level()),
             1 => Give::SetOn(shown, self.set()),
@@ -316,6 +317,17 @@ fn a_give_changes_only_what_it_names() {
                         // its profile switches on.
                         assert!(is.1.is_subset(&shown.by_profile), "round {round}");
                         at.1.clone_from(&is.1);
+                    }
+                }
+            }
+            // Without a loss nothing; after one it frees at most a session of
+            // which nothing is kept.
+            Give::Began(place) => {
+                let of = world.iter().zip(&mut expected.sessions).zip(&now.sessions);
+                for ((shown, at), is) in of {
+                    let free = (Level::Run, shown.by_profile.clone());
+                    if rebuilt && shown.place == *place && *is == free {
+                        *at = free;
                     }
                 }
             }
