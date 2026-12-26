@@ -61,7 +61,17 @@ pub const EVENT_SLOTS: usize = 8;
 /// Checks that are judged at once.
 pub const CHECK_SLOTS: usize = 8;
 /// How long a line that was read waits for its place.
-pub const QUEUE_PATIENCE: Duration = Duration::from_millis(750);
+pub const QUEUE_PATIENCE: Duration = Duration::from_millis(400);
+
+// A check that waited for its place, for the store and for the judge as long
+// as each may take is still answered before the checker on the host gives up
+// and has to say "ask" by itself.
+const _: () = assert!(
+    QUEUE_PATIENCE.as_millis()
+        + crate::hook_server::STORE_PATIENCE.as_millis()
+        + crate::guard::JUDGE_PATIENCE.as_millis()
+        < crate::guard::ANSWER_PATIENCE_MS as u128
+);
 /// Lines of events and of the record one pane has room for in a second.
 pub const PANE_LINES_PER_SECOND: u32 = 50;
 /// Lines that name no pane of the host, all together, in a second.
