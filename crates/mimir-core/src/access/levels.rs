@@ -554,8 +554,9 @@ impl Gate {
             }
             self.free_from_other_levels(store, place);
             let ids = self.level_ids(store, place);
-            // The entry that is to say it, where the register does not.
-            let own = if highest == Level::Run || matches!(seals.limits(), InForce::Is(_)) {
+            // The entry that is to say it, where the register does not: there
+            // is none, or it has no room for one more session.
+            let own = if highest == Level::Run || self.register_has(place, highest) {
                 None
             } else {
                 let id = ids.first().cloned().map_or_else(Store::new_id, Ok);

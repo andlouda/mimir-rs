@@ -202,6 +202,10 @@ fn a_full_register_makes_a_note_and_says_so() {
     let gate = restart(&mut setup);
     assert_eq!(gate.pane_level(1), Level::Navigate);
     assert_eq!(listed(&gate), notes, "it still waits for room");
+    // Raised a little, it is not raised altogether.
+    assert!(gate.set_pane_level_unticketed(1, Level::Write));
+    assert_eq!(gate.pane_level(1), Level::Write);
+    assert_eq!(restart(&mut setup).pane_level(1), Level::Write);
 }
 
 /// Planted files must not fill the register (finding D5): one that names a
