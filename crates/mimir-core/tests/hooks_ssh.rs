@@ -894,6 +894,13 @@ async fn lines_change_the_state_of_their_pane(tmux: bool) {
         .await;
     assert_eq!(agent.waits_for, Some(WaitsFor::Permission));
     assert!(agent.from_hooks);
+    // Without ids a `Stop` proves nothing about an open question (finding
+    // AS2-1 of 25 December 2026); until then it ended the wait here. The
+    // answer of the user does, once the pane has taken it.
+    setup.type_in(pane, "\r").await;
+    setup
+        .agent_until(pane, |agent| agent.state == AgentState::Working)
+        .await;
     sending.send("SubagentStart", None).await;
     sending.send("SubagentStart", None).await;
     sending.send("Stop", None).await;
@@ -988,6 +995,8 @@ async fn hooks_tell_the_round_and_the_panel(tmux: bool) {
     assert!(!session.turns.is_empty());
 
     sending.send("SubagentStop", None).await;
+    // The user answers: only that ends a question told without ids.
+    setup.type_in(pane, "\r").await;
     sending.send("Stop", None).await;
     setup
         .agent_until(pane, |agent| {

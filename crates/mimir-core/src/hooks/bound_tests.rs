@@ -1,7 +1,7 @@
 //! Whose hooks a line is from: the agent of the pane or a Claude Code it
 //! started itself.
 
-use mimir_proto::AgentState;
+use mimir_proto::{AgentKind, AgentState};
 
 use super::{above, at_round, Above, SeenAgent};
 use crate::hooks::told_by_claude::{apply, apply_from, apply_remote, HookEvent, HookEventName};

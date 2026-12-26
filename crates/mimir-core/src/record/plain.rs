@@ -118,6 +118,17 @@ pub(super) fn append(
     line: &[u8],
     now_ms: u64,
 ) -> Result<bool, RecordError> {
+    crate::writing::file(|| append_uncounted(store, turn, entry, line, now_ms))
+}
+
+/// [`append`] without telling the end of the program that it writes.
+fn append_uncounted(
+    store: &RecordStore,
+    turn: &mut Turn,
+    entry: &RecordEntry,
+    line: &[u8],
+    now_ms: u64,
+) -> Result<bool, RecordError> {
     let directory = store.host_directory(entry.profile.as_deref())?;
     private_directory(&directory, true)?;
     let path = directory.join(name(entry.pane, 0));
