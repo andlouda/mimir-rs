@@ -95,6 +95,7 @@ fn tag_word(tag: HooksTag) -> &'static str {
         HooksTag::On => "on",
         HooksTag::OnWithoutEvents => "no_events",
         HooksTag::Off => "off",
+        HooksTag::NotKnown => "not_known",
     }
 }
 

@@ -13,12 +13,17 @@ pub mod control;
 pub mod copies;
 pub mod hidden;
 pub mod host_check;
+pub mod host_truth;
 pub mod open_place;
 pub mod permission_mode;
 pub mod ssh;
 
 pub use copies::{CopyLeftBehind, CopyToAdjust};
 pub use host_check::HostCheckEntry;
+pub use host_truth::{
+    HostFileRead, HostInventory, HostStanding, HostThing, HostThingRow, KeptRules, KeptRulesWhy,
+    PartStanding, StaysWhy,
+};
 pub use open_place::{OpenPart, OpenPlace, OpenWhy};
 pub use permission_mode::PermissionMode;
 
@@ -1454,6 +1459,16 @@ pub struct HostHooksPlan {
     /// out when it is false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recording_impossible: bool,
+    /// Rules of `permissions.deny` that equal Mimir's and stay all the
+    /// same, and why (finding M1 of the audit of 25 December 2026). Left
+    /// out where none does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_rules: Option<crate::host_truth::KeptRules>,
+    /// For a removal: everything of Mimir's on the host, and what goes and
+    /// what stays, and why (finding M2). `None` for a setup, and where the
+    /// host could not be asked: the plan then says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory: Option<crate::host_truth::HostInventory>,
 }
 
 /// How the checking hook of a host stands ("Hooks prüfen (PreToolUse)").
@@ -1500,6 +1515,15 @@ pub struct HostChecking {
         skip_serializing_if = "crate::host_check::HostCheckEntry::is_default"
     )]
     pub entry: crate::host_check::HostCheckEntry,
+    /// Everything of Mimir's in the settings file of the host as the core
+    /// last read it, part by part against the profile (finding H1 of the
+    /// audit of 25 December 2026). The words of every page about what a
+    /// host has come from here. Left out where nothing was read.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::host_truth::HostStanding::is_default"
+    )]
+    pub standing: crate::host_truth::HostStanding,
 }
 
 /// What the checking hook decided for the agent of one pane in this run:

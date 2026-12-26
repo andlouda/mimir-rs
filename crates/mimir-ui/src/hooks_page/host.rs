@@ -117,7 +117,11 @@ pub fn host_state_text_for(
     hooks: &HostHooks,
     file: Option<&HostSettingsFile>,
 ) -> (&'static str, String) {
-    let tag = HooksTag::of_host(hooks, file);
+    host_state_text_of(hooks, HooksTag::of_host(hooks, file))
+}
+
+/// [`host_state_text`] for a tag that is decided already.
+pub fn host_state_text_of(hooks: &HostHooks, tag: HooksTag) -> (&'static str, String) {
     if hooks.active && tag == HooksTag::OnWithoutEvents {
         let why = t!("hooks.not_set_up_yet").into_owned();
         let said = t!("hooks.host_on_without_events", why = why).into_owned();
@@ -153,6 +157,13 @@ pub fn host_state_text_for(
 /// on, on but not reaching Mimir (and why, and that Claude Code asks for
 /// every checked call meanwhile), or off.
 pub fn host_checking_text(checking: &HostChecking) -> (&'static str, String) {
+    // Where the core read on the host that it stands otherwise than the
+    // switch says, that is what the row says (finding H1 of the audit of
+    // 25 December 2026): switched on and no entry there, or switched off
+    // and the entry still there, where it runs at every call.
+    if let Some(said) = super::standing::checking_override(checking) {
+        return said;
+    }
     // Switched on and reachable, but the host has no checking entry:
     // nothing checks there (finding S4).
     if let Some(said) = super::check_entry::not_set_up_text(checking) {
@@ -249,6 +260,10 @@ pub enum HooksTag {
     OnWithoutEvents,
     /// The switch of the profile is off.
     Off,
+    /// The switch is on and the core could not say what the host has: its
+    /// settings file was not read in this run, or cannot be read (finding
+    /// HT-M1 of the review of 25 December 2026). Never "on".
+    NotKnown,
 }
 
 impl HooksTag {
@@ -286,12 +301,34 @@ impl HooksTag {
         )
     }
 
+    /// The tag of a host the core answered about ([`HostStanding`]): the
+    /// one source of what the host has. The file the window read is not
+    /// asked. "On" needs a file that was read and holds Mimir's reporting
+    /// entries; with the switch on and nothing read it is "not known".
+    pub fn of_standing(hooks: &HostHooks, standing: &mimir_proto::HostStanding) -> Self {
+        if !hooks.switched_on {
+            return Self::Off;
+        }
+        match standing.read {
+            mimir_proto::HostFileRead::Read => Self::decide(
+                true,
+                hooks.active,
+                Some(
+                    standing.reporting_on > 0
+                        && standing.reporting == mimir_proto::PartStanding::AsWanted,
+                ),
+            ),
+            _ => Self::NotKnown,
+        }
+    }
+
     /// The short words of the tag.
     pub fn text(self) -> String {
         match self {
             Self::On => t!("hooks.host_tag_on").into_owned(),
             Self::OnWithoutEvents => t!("hooks.host_tag_no_events").into_owned(),
             Self::Off => t!("hooks.host_tag_off").into_owned(),
+            Self::NotKnown => t!("hooks.host_tag_not_known").into_owned(),
         }
     }
 }
@@ -431,7 +468,7 @@ pub fn plan_socket_text(plan: &HostHooksPlan) -> String {
 
 /// The member `hooks` of a plan as lines to show: indented where it is
 /// JSON, as it came where it is not, every line as data.
-fn json_lines(text: &str) -> Vec<String> {
+pub(super) fn json_lines(text: &str) -> Vec<String> {
     let pretty = serde_json::from_str::<serde_json::Value>(text)
         .ok()
         .and_then(|value| serde_json::to_string_pretty(&value).ok())
@@ -554,7 +591,16 @@ impl HooksPage {
             page::section(title).debug_selector(move || selector),
         );
         let hooks = &host.hooks;
-        let (mark, state) = host_state_text_for(hooks, host.file.as_ref());
+        // Where the core answered about the host, what it read there is
+        // the one source of this row; the file the window read once is
+        // asked only where the core said nothing at all (finding HT-M1).
+        let standing = host.checking.as_ref().map(|checking| &checking.standing);
+        let (mark, state) = standing
+            .and_then(|standing| super::standing::reporting_override(standing, hooks.switched_on))
+            .unwrap_or_else(|| match standing {
+                Some(standing) => host_state_text_of(hooks, HooksTag::of_standing(hooks, standing)),
+                None => host_state_text_for(hooks, host.file.as_ref()),
+            });
         let selector = name("state");
         stops.push(
             blocks,
@@ -672,11 +718,17 @@ impl HooksPage {
                 ),
             );
         }
+        // What the core read on the host, part by part against the
+        // profile: the rows above say what the profile wants, these say
+        // what the host has (finding H1 of the audit of 25 December 2026).
+        self.standing_blocks(index, host, stops, blocks);
         // Report, check and record in one place, with the choice of the
         // level of the record and the way to it.
         self.three_switches_row(index, host, stops, blocks);
         self.record_blocks(Some(index), host.record, stops, blocks, cx);
         self.host_file_blocks(index, host, stops, blocks);
+        // The whole member `hooks` of the file there, as data.
+        self.member_blocks(index, host, stops, blocks);
         self.host_action_blocks(index, host, stops, blocks, cx);
         if let Some(plan) = &host.plan {
             let block = self.plan_block(index, host, plan, stops, cx);
@@ -893,9 +945,20 @@ impl HooksPage {
         let offered = file.is_none_or(|file| !file.entries.is_empty());
         let all_on = file.is_some_and(|file| file.entries.iter().all(|entry| entry.on));
         let any_on = file.is_some_and(|file| file.entries.iter().any(|entry| entry.on));
+        // Whether the core read anything of Mimir's on the host: then it
+        // can be removed, whatever the switch says and whether or not the
+        // host could send (finding M2 of the audit of 25 December 2026).
+        let stands = host
+            .checking
+            .as_ref()
+            .is_some_and(|checking| checking.standing.has_mimirs());
+        let differs = host
+            .checking
+            .as_ref()
+            .is_some_and(|checking| checking.standing.differs());
         let mut row = div().mt(m(PAD_SMALL)).flex().flex_wrap().gap(m(PAD));
         if can_write && offered && host.plan.is_none() {
-            let missing = !(all_on && host.hooks.switched_on);
+            let missing = !(all_on && host.hooks.switched_on) || differs;
             row = row.child(control(
                 stops,
                 Stop::HostSetUp(index),
@@ -904,16 +967,17 @@ impl HooksPage {
                 if missing { Tone::Primary } else { Tone::Plain },
                 cx,
             ));
-            if any_on || host.hooks.switched_on {
-                row = row.child(control(
-                    stops,
-                    Stop::HostRemove(index),
-                    name("remove"),
-                    t!("hooks.host_remove").into_owned(),
-                    Tone::Plain,
-                    cx,
-                ));
-            }
+        }
+        if can_write && host.plan.is_none() && (stands || (offered && (any_on || host.hooks.switched_on)))
+        {
+            row = row.child(control(
+                stops,
+                Stop::HostRemove(index),
+                name("remove"),
+                t!("hooks.host_remove").into_owned(),
+                Tone::Plain,
+                cx,
+            ));
         }
         row = row.child(control(
             stops,
@@ -1060,6 +1124,10 @@ impl HooksPage {
                         ))
                 },
             )
+            // Which rules stay although they equal Mimir's, and for a
+            // removal everything of Mimir's on the host with what goes and
+            // what stays, and why (findings M1 and M2).
+            .children(super::standing::plan_rows(index, plan))
             .child(
                 div()
                     .flex()

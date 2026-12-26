@@ -22,6 +22,7 @@ fn checking(entry: HostCheckEntry) -> HostChecking {
         agents: HostAgents::Personal,
         mode: HookMode::OnlyBar,
         entry,
+        standing: Default::default(),
     }
 }
 
@@ -81,6 +82,8 @@ fn a_plan_names_the_mode_and_the_list_it_writes() {
         permissions_after: None,
         recording: None,
         recording_impossible: false,
+        kept_rules: None,
+        inventory: None,
     };
     let form = json!({
         "profile": "p",

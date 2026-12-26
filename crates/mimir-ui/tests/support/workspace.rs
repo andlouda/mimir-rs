@@ -3235,6 +3235,8 @@ fn build_box_plan() -> HostHooksPlan {
         permissions_after: None,
         recording: None,
         recording_impossible: false,
+        kept_rules: None,
+        inventory: None,
     }
 }
 

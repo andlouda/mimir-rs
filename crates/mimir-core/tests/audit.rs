@@ -2505,6 +2505,102 @@ fn an_entry_of_a_hook_on_an_ssh_host_names_the_profile_of_the_host() {
     assert_eq!(setup.log.recent(10).unwrap().entries.len(), 3);
 }
 
+/// What followed on a host from the user's own act, and what the core saw
+/// there by itself (`docs/SPEC.md`, "Was auf einem Host steht"; findings H1
+/// and M2 of the audit of the hooks on hosts and HT-M2 of the review, 25
+/// December 2026): fixed words, always with the profile. The first belong
+/// to the user's role, the second to the core's, and neither is a hook's or
+/// a client's to write.
+///
+/// Guards the lines for `HOST_HOOK_EVENTS` and `HOST_SEEN_EVENTS` in
+/// `audit::encode_with`: without them the first `record` of each loop
+/// fails, and nothing of a change on a host reaches the log; with the words
+/// of the core left in the user's list, the entry "changed" reads as the
+/// user's act and the assertion `by_user` fails.
+#[test]
+fn what_the_core_saw_on_a_host_is_logged_as_the_cores_and_never_as_the_users() {
+    let setup = setup();
+    let profile = Some("0123456789abcdef0123456789abcdef".to_owned());
+    for tool in mimir_core::audit::HOST_HOOK_EVENTS {
+        let followed = AuditEntry {
+            role: "user",
+            client: "window".to_owned(),
+            tool,
+            level: None,
+            pane: None,
+            profile: profile.clone(),
+            ..done(START)
+        };
+        setup.log.record(&followed).unwrap();
+        let nameless = AuditEntry {
+            profile: None,
+            ..followed.clone()
+        };
+        assert!(setup.log.record(&nameless).is_err(), "{tool}");
+        for (role, client) in [("hook", "claude-code"), ("core", "mimir"), ("mcp", "client")] {
+            let other = AuditEntry {
+                role,
+                client: client.to_owned(),
+                ..followed.clone()
+            };
+            assert!(setup.log.record(&other).is_err(), "{tool} as {role}");
+        }
+    }
+    for tool in mimir_core::audit::HOST_SEEN_EVENTS {
+        let seen = AuditEntry {
+            role: mimir_core::audit::CORE,
+            client: mimir_core::audit::CORE_CLIENT.to_owned(),
+            tool,
+            level: None,
+            pane: None,
+            profile: profile.clone(),
+            ..done(START)
+        };
+        setup.log.record(&seen).unwrap();
+        let nameless = AuditEntry {
+            profile: None,
+            ..seen.clone()
+        };
+        assert!(setup.log.record(&nameless).is_err(), "{tool}");
+        let with_pane = AuditEntry {
+            pane: Some(3),
+            ..seen.clone()
+        };
+        assert!(setup.log.record(&with_pane).is_err(), "{tool}");
+        let by_user = AuditEntry {
+            role: "user",
+            client: "window".to_owned(),
+            ..seen.clone()
+        };
+        assert!(setup.log.record(&by_user).is_err(), "{tool}");
+        let by_hook = AuditEntry {
+            role: "hook",
+            client: "claude-code".to_owned(),
+            ..seen.clone()
+        };
+        assert!(setup.log.record(&by_hook).is_err(), "{tool}");
+        // The core has no other client and no other word.
+        let other_client = AuditEntry {
+            client: "window".to_owned(),
+            ..seen.clone()
+        };
+        assert!(setup.log.record(&other_client).is_err(), "{tool}");
+    }
+    let stop = AuditEntry {
+        role: mimir_core::audit::CORE,
+        client: mimir_core::audit::CORE_CLIENT.to_owned(),
+        tool: "hook_stop",
+        level: None,
+        pane: None,
+        profile,
+        ..done(START)
+    };
+    assert!(setup.log.record(&stop).is_err());
+    let read = setup.log.recent(10).unwrap();
+    assert_eq!(read.entries.len(), 4);
+    assert_eq!(read.entries.iter().filter(|entry| entry.role == "core").count(), 2);
+}
+
 /// An old host key the user removed from Mimir's own file (`docs/SPEC.md`,
 /// "Seite 'Bekannte Hosts'"): the user's word alone, always with the
 /// profile, and never with anything else.

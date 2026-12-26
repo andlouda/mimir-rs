@@ -1621,16 +1621,27 @@ async fn the_setup_with_checking_and_its_removal_give_every_file_back_byte_for_b
         let plan = setup.plan(&profile, HostHooksChange::Remove).await;
         assert_eq!(setup.apply(&plan).await, Response::Done);
         assert_eq!(std::fs::read(&file).ok(), start, "not given back as it was");
-        // And without the backup: only the members change, and back.
+        // And without the backup: only the members change, and of the
+        // rules that equal Mimir's none is taken, because nobody can say
+        // any more which were the user's. Changed on 25 December 2026
+        // (finding M1 of the audit of the hooks on hosts): until then this
+        // held that the file is again what it was, which also took a rule
+        // of the user's own that equals one of Mimir's.
         if let Some(bytes) = &start {
             let plan = setup.plan(&profile, HostHooksChange::SetUp).await;
             assert_eq!(setup.apply(&plan).await, Response::Done);
             std::fs::remove_file(&backup).unwrap();
             let plan = setup.plan(&profile, HostHooksChange::Remove).await;
+            let kept = plan.kept_rules.clone().expect("the rules that stay");
+            assert_eq!(kept.why, mimir_proto::KeptRulesWhy::NotKnown);
             assert_eq!(setup.apply(&plan).await, Response::Done);
             let left: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-            let before: Value = serde_json::from_slice(bytes).unwrap();
-            assert_eq!(left, before);
+            let mut expected: Value = serde_json::from_slice(bytes).unwrap();
+            let deny = expected["permissions"]["deny"].as_array_mut().unwrap();
+            for rule in mimir_core::guard::DENY_RULES {
+                deny.push(Value::from(rule));
+            }
+            assert_eq!(left, expected);
         }
     }
     // A setup with the switch off takes the checking part out again and

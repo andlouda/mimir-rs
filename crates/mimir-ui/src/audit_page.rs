@@ -499,7 +499,9 @@ pub fn tool_text(entry: &LogRow) -> String {
         mimir_core::audit::GAVE_WAY_LOSING => return t!("audit.tool_gave_way_losing").into_owned(),
         _ => {}
     }
-    if entry.role != mimir_core::audit::USER {
+    // The words of the user's role, and those of what the core saw by
+    // itself on a host (`audit::CORE`).
+    if entry.role != mimir_core::audit::USER && entry.role != mimir_core::audit::CORE {
         return as_data(&entry.tool);
     }
     let key = match entry.tool.as_str() {
@@ -521,6 +523,10 @@ pub fn tool_text(entry: &LogRow) -> String {
         "hook_program_record_unreadable" => "audit.tool_hook_program_record_unreadable",
         "hooks_host_recommended_on" => "audit.tool_hooks_host_recommended_on",
         "hooks_host_recommended_off" => "audit.tool_hooks_host_recommended_off",
+        "hooks_host_changed" => "audit.tool_hooks_host_changed",
+        "hooks_host_unreadable" => "audit.tool_hooks_host_unreadable",
+        "hooks_host_left" => "audit.tool_hooks_host_left",
+        "hooks_host_cleared" => "audit.tool_hooks_host_cleared",
         "host_key_removed" => "audit.tool_host_key_removed",
         mimir_core::audit::WAY_CONFIRMED => "audit.tool_way_confirmed",
         "simple_commands_on" => "audit.tool_simple_commands_on",
