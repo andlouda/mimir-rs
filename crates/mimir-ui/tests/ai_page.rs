@@ -819,6 +819,9 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         bars: Vec::new(),
         local_hook: Default::default(),
         unconfirmed: Vec::new(),
+        // Sessions without a pane, with their host, level and sets: no entry
+        // of the log.
+        kept_limits: Vec::new(),
         withheld_panes: Default::default(),
         // Session names and ids of entries, no entry of the log.
         isolated_by_seal: Default::default(),

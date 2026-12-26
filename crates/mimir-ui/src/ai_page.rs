@@ -97,8 +97,8 @@ use gpui::{
     ScrollHandle, Stateful, Window,
 };
 use mimir_core::access::{
-    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, KeptLimit, ListedSet, OwnPattern, PanePermission,
-    PaneSets, Rule, SealedBefore, SealedKind, Unconfirmed,
+    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, KeptLimit, ListedSet, OwnPattern,
+    PanePermission, PaneSets, Rule, SealedBefore, SealedKind, Unconfirmed,
 };
 use mimir_core::command::{Danger, Pattern};
 use mimir_core::seal::SealState;
