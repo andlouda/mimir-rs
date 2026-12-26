@@ -660,3 +660,30 @@ fn lines_that_waited_for_the_vault_until_the_end_are_counted() {
         assert!(!text.contains("waits"), "{text}");
     }
 }
+
+/// The same survey, S1 7: a sealed file whose last lines were cut off reads
+/// as a whole one. Fails if the vault does not keep how many lines it had, or
+/// nobody asks.
+#[test]
+fn a_sealed_file_that_lost_its_last_lines_is_named() {
+    use mimir_core::log_ends::{keep, missing, RECORD_CUT};
+
+    let place = outer();
+    let store = sealed_store(place.path(), &Keys::new(true), limits(256 << 20));
+    store.unlocked().unwrap();
+    for at in 0..3 {
+        store.append(&entry(1, NOW + at, "x"), NOW + at).unwrap();
+    }
+    let vault = mimir_core::seal::MemorySeals::open();
+    keep(vault.as_ref(), &[], Some(&store));
+    store.append(&entry(1, NOW + 4, "x"), NOW + 4).unwrap();
+    assert!(missing(vault.as_ref(), &[], Some(&store)).is_empty());
+    let file = sealed_files(place.path()).remove(0);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    std::fs::write(&file, format!("{}\n", lines[..3].join("\n"))).unwrap();
+    assert_eq!(missing(vault.as_ref(), &[], Some(&store)), [RECORD_CUT]);
+    // One that is gone altogether may have gone for its age.
+    std::fs::remove_file(&file).unwrap();
+    assert!(missing(vault.as_ref(), &[], Some(&store)).is_empty());
+}
