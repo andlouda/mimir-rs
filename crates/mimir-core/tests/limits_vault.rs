@@ -99,10 +99,10 @@ fn every_word_reads_back_after_a_restart_as_the_model_says_it() {
         Word::Take(Take::AllSetsOff(at("t"))),
         Word::Give(Give::HookOnlyBar(None)),
         Word::Give(Give::HookOnlyBar(Some("mine".to_owned()))),
-        Word::Take(barred("mine", "shred")),
+        Word::Take(barred("mine", "make-all")),
         Word::Give(Give::Unbar {
             list: "mine".to_owned(),
-            rules: rules(&["shred"]),
+            rules: rules(&["make-all"]),
         }),
         Word::Take(Take::HookAsks),
     ] {
@@ -145,11 +145,11 @@ fn a_register_taken_away_or_put_back_reads_as_the_strictest() {
         register
             .take(&Take::AtMost(shown("s"), Level::Read))
             .unwrap();
-        register.take(&barred("mine", "shred")).unwrap();
+        register.take(&barred("mine", "make-all")).unwrap();
         let before = place.get_raw(name).expect("kept");
         register
             .take(&Take::AllSetsOff(at("s")))
-            .and(register.take(&barred("mine", "dd")))
+            .and(register.take(&barred("mine", "reboot-all")))
             .unwrap();
 
         // Put back by whoever has an older copy.
@@ -158,7 +158,7 @@ fn a_register_taken_away_or_put_back_reads_as_the_strictest() {
         // And no word is written onto the older one.
         let take = match name {
             LIMITS_NAME => Take::HookAsks,
-            _ => barred("mine", "mkfs"),
+            _ => barred("mine", "one-more"),
         };
         assert_eq!(register.take(&take), Err(NotKept::Vault));
         assert_eq!(place.get_raw(name), Some(before));
@@ -196,8 +196,8 @@ fn a_second_window_with_an_old_copy_drops_nothing() {
     assert!(matches!(two.read(true), Kept::Is(_)));
     one.take(&Take::AtMost(shown("s"), Level::Read)).unwrap();
     two.take(&Take::AtMost(shown("t"), Level::Write)).unwrap();
-    one.take(&barred("mine", "shred")).unwrap();
-    two.take(&barred("mine", "dd")).unwrap();
+    one.take(&barred("mine", "make-all")).unwrap();
+    two.take(&barred("mine", "reboot-all")).unwrap();
     // The word of the second right in the gap behind a write of the first.
     let late = Register::new(place.clone());
     place.after_put(LIMITS_NAME, move || {
@@ -211,7 +211,10 @@ fn a_second_window_with_an_old_copy_drops_nothing() {
     assert_eq!(level(kept, &[], &shown("t")), Level::Run);
     assert_eq!(sets(kept, &[], &shown("s")), BTreeSet::new());
     let bars = bar(kept, &[], "mine");
-    assert!(bars.is_superset(&rules(&["shred", "dd"])), "{bars:?}");
+    assert!(
+        bars.is_superset(&rules(&["make-all", "reboot-all"])),
+        "{bars:?}"
+    );
     // The first sees the later word as well.
     assert_eq!(one.read(true).limits().as_ref(), kept);
 }
@@ -302,7 +305,7 @@ fn half_a_register_is_none_and_is_made_whole() {
 
     place.set_refuse_writes(false);
     let mut wanted = Limits::default();
-    wanted.take(&barred("mine", "shred")).unwrap();
+    wanted.take(&barred("mine", "make-all")).unwrap();
     Register::new(place.clone()).make(&wanted).unwrap();
     assert_eq!(after_a_restart(&place), wanted);
 }
