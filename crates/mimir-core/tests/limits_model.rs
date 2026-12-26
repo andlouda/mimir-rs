@@ -319,6 +319,47 @@ fn a_note_never_allows_more() {
     }
 }
 
+/// A note that changes nothing allows no more either: so what it says is
+/// asked for by itself. Fails if a reading leaves a kind of note out.
+#[test]
+fn what_a_note_says_is_in_force() {
+    let mut hooks = 0;
+    for round in 1..=ROUNDS {
+        let mut dice = Dice(round);
+        let world = world(&mut dice);
+        let limits = lived(&mut dice, &world);
+        let note = dice.note(&world);
+        let now = in_force(Some(&limits), std::slice::from_ref(&note), &world);
+        match &note {
+            Note::Session {
+                place,
+                highest,
+                sets,
+            } => {
+                for (shown, now) in world.iter().zip(&now.sessions) {
+                    if shown.place == *place {
+                        assert!(highest.is_none_or(|highest| now.0 <= highest));
+                        assert!(sets.as_ref().is_none_or(|sets| now.1.is_subset(sets)));
+                    }
+                }
+            }
+            Note::HookAsks => {
+                hooks += usize::from(hook(Some(&limits), &[]) != Hook::Asks);
+                assert_eq!(now.hook, Hook::Asks, "round {round}");
+            }
+            Note::Bar { list, rules } => {
+                let at = LISTS.iter().position(|known| known == list).unwrap();
+                assert!(now.bars[at].is_superset(rules), "round {round}");
+            }
+            Note::Unreadable => assert!(now
+                .sessions
+                .iter()
+                .all(|(level, sets)| *level == Level::Read && sets.is_empty())),
+        }
+    }
+    assert!(hooks > 0, "no note met a hook that only bars");
+}
+
 #[test]
 fn a_state_that_cannot_be_read_is_the_strictest() {
     for round in 1..=ROUNDS {
