@@ -4066,6 +4066,12 @@ Zweig `w-hooks-truth`, Quelle `target/m2/audit/hooks-host.md` (alles außer M4 u
 - **H1, kein Fenstertest:** Die neuen Zeilen der Seite sind nur als Worte getestet (`mimir-ui/tests/hooks_standing.rs`), nicht gerendert; ob sie schmal und breit gut stehen, ist nicht angesehen.
 - **M4, M5:** nicht angefasst (Zweig `w-agent-state`).
 
+## `w-hooks-truth` auf dem Stand von main (26. Dezember 2026)
+
+Gebaut, geprüft und zusammengeführt von Lead 9; die beiden Abschnitte darunter und darüber stammen vom Schreiber, der nichts übersetzen konnte.
+
+- **Entscheidung 21, was neu ist und Mimir über einen Agenten festhält, trägt dessen Kennung:** `host_hooks_seen` hält je Profil einen Fingerabdruck **für jeden Agenten** (`digests: {"claude": …}`), nicht einen für den Host. Die Notiz `settings.json.mimir-rules` liegt neben der Einstellungsdatei des Agenten, in dessen eigenem Verzeichnis; ihre Skripte bekommen beide Namen als Worte und nennen keinen Agenten. Die neuen Module (`remote_hooks/*`, `ssh/rules_mark.rs`, `ssh/standing.rs`) gehören zu dem Teil, der mit dem Umbau hinter den Adapter kommt; `remote_hooks::AGENT` sagt, für wen sie sprechen.
+
 ## Prüfung des Zweigs `w-hooks-truth`: HT-H1, HT-M1 bis HT-M5, Lows (25. Dezember 2026; ungebaut und ungetestet geschrieben, alle Skripte gelaufen)
 
 Quelle `target/m2/patch-review-hooks-truth.md`. Weiter kein `cargo`. Jedes geänderte Skript für den Host ist in leeren Scratch-Homes unter dash, bash als `sh`, `bash --posix` und busybox sh gelaufen; die Läufe stehen im Bericht. Ausnahme: `PREPARE_HOOK_SOCKET` ist seit der ersten Runde unverändert und dort nur unter dash gelaufen; die Sicherheitsprüfung des Werkzeugs hat den Lauf unter den anderen Shells abgelehnt (das Skript enthält ein `rm`), und ich habe sie nicht umgangen.
