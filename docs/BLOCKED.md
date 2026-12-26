@@ -3939,3 +3939,12 @@ Ungeprüft ohne Lauf: ob Tests der Seite KI oder des Hauptprogramms Schalter üb
 6. **Ist die Wartezeit von 270 Sekunden tragbar:** nein; die Verzögerung ist entfernt, die Grenze steht in der SPEC (GF-M2).
 7. **L2, was das Log von einem Befehl behält:** Empfehlung Option A (der ganze Befehl, versiegelt in der Aufzeichnung). **Nicht gebaut**, weil es eine Entscheidung des Eigentümers über zwei seiner eigenen Vorgaben ist; steht weiter oben als Frage.
 8. **H2, das Ja als Tastenkombination:** Empfehlung Option A (Berührung des Hardware-Schlüssels für das, was immer fragt), B als Netz, die Art der Sitzung auf der Seite KI; dieselbe Berührung für die Leiste und ihre Geschwister (GF-M4: das Ticket ist dafür gebaut). **Nicht gebaut**; der Zweig `w-watch-touch` bringt die Berührung.
+
+## Der gewählte Schlüssel steht auch in den SSH-Einstellungen (26. Dezember 2026)
+
+Gefunden mit `ci/e2e.sh`: Nennt das Profil eine Schlüsseldatei und die SSH-Konfiguration des Nutzers dieselbe (`Host x`, `IdentityFile k`), fragte Mimir nach den Schlüsseln "neben dem gewählten" und nannte darunter den gewählten. Die SPEC verlangt die Frage nur bei einer **anderen** `identityfile`; behoben im Programm, nicht im Skript.
+
+- **Entscheidung:** Als der gewählte gilt nur derselbe Text, den Mimir `ssh` mit `-i` gibt. `ssh` öffnet dann sicher dieselbe Datei. Steht in den Einstellungen `~/.ssh/k` und im Profil `/home/ich/.ssh/k`, fragt Mimir weiter: Das `~` von `ssh` kommt aus der Benutzerliste des Systems und nicht aus `HOME`, und ein falsches "ist derselbe" böte still einen anderen Schlüssel an. **Offen:** Die Frage nennt dann noch den gewählten Schlüssel in anderer Schreibweise als "weiteren".
+- Ziel und Jump Hosts werden je mit ihrem eigenen Schlüssel verglichen: Der Schlüssel des Jump Hosts ist am Ziel ein anderer.
+- Geänderte Tests: `only_the_stand_in_key_in_the_dump_of_ssh_counts_as_no_other_key` gibt den gewählten Schlüssel mit (`None` und ein fremder); jede bisherige Erwartung steht noch. `e2e/acceptance.py`, Test 5: die Bedingung, siehe `docs/PROBE-RESULTS.md`, 26. Dezember 2026.
+- **Noch ein Fund derselben Läufe:** Verweise wie `!243` blieben tot, wenn Strg vorher in einem Verzeichnis ohne Remote gedrückt war (`docs/PROBE-RESULTS.md`, 26. Dezember 2026). Entscheidung: Enter beendet die Frist der Antwort. Das kostet höchstens einen Befehl auf dem Host je Strg nach einem Enter. Das alte Remote bleibt bis zur neuen Antwort stehen; ein Strg+Klick gleich nach `cd` kann also noch zur alten Adresse führen, die das Pane am Fuß zeigt.
