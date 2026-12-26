@@ -177,7 +177,11 @@ pub(super) fn read_levels(store: &Store, seals: &Seals) -> LevelReading {
     let register = match register {
         InForce::Is(kept) => Some(kept),
         InForce::Nothing | InForce::Unreadable => {
-            known.extend(sealed.iter().filter_map(|(_, value)| LevelValue::read(value)));
+            known.extend(
+                sealed
+                    .iter()
+                    .filter_map(|(_, value)| LevelValue::read(value)),
+            );
             None
         }
     };
@@ -422,7 +426,11 @@ impl Gate {
     /// The ids of the entries and seals of the levels `wanted` names. An
     /// entry whose seal was made for another session is not among them: what
     /// is done to these ids is done to their seals.
-    pub(super) fn level_ids_where(&self, store: &Store, wanted: impl Fn(&LevelValue) -> bool) -> Vec<String> {
+    pub(super) fn level_ids_where(
+        &self,
+        store: &Store,
+        wanted: impl Fn(&LevelValue) -> bool,
+    ) -> Vec<String> {
         let seals = self.seals();
         let mut found: Vec<(String, serde_json::Value)> = store
             .list::<serde_json::Value>(PANE_LEVEL_KIND)

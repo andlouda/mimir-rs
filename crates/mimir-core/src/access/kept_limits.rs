@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mimir_proto::control::Level;
 
+use super::levels::{read_levels, LevelValue, SessionPlace};
 use super::limits::restricted;
 use super::sets::PaneSetsValue;
-use super::levels::{read_levels, LevelValue, SessionPlace};
 use super::{called, live_value, Clicked, Gate};
 use crate::audit::AuditEntry;
 use crate::seal::Reading;

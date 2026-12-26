@@ -310,24 +310,31 @@ mod tests {
             let hooks = hooks_with(form);
             let since = &form.since;
             let counted = count(&hooks);
-            match form.kind {
-                // The tails of the fixture are stand-ins, so no checking
-                // entry of it is whole, and none checks.
-                Kind::Check => {
-                    assert!(!is_checking_on(&hooks, None), "{since}");
-                    assert_eq!(counted.other_version, 1, "{since}");
-                }
-                Kind::Report => {
-                    assert_eq!(is_on(&hooks, None, "Stop", None), today, "{since}");
-                    assert_eq!(counted.today, u32::from(today), "{since}");
-                    assert_eq!(counted.other_version, u32::from(!today), "{since}");
-                }
-                Kind::Record => {
-                    assert_eq!(recorded_level(&hooks), None, "{since}");
-                    assert_eq!(counted.today, u32::from(today), "{since}");
-                }
-            }
+            // The tails of the fixture are stand-ins, so no entry of it is
+            // whole, and none checks, reports or records. (Until 26 December
+            // 2026 a reporting and a recording entry were taken for today's
+            // by their script alone, whatever program stood behind it;
+            // finding M4 of that day.)
+            assert!(!is_checking_on(&hooks, None), "{since}");
+            assert!(!is_on(&hooks, None, "Stop", None), "{since}");
+            assert_eq!(recorded_level(&hooks), None, "{since}");
+            assert_eq!(counted.today, 0, "{since}");
+            assert_eq!(counted.other_version, 1, "{since}");
             assert_eq!(counted.foreign, 0, "{since}");
+            // The same script with what this build writes behind it is.
+            let perl = super::super::HookSender {
+                kind: mimir_proto::HookSenderKind::Perl,
+                path: "/usr/bin/perl".to_owned(),
+            };
+            let whole = match form.kind {
+                Kind::Report => super::super::hook_command(&perl, "Stop", None),
+                Kind::Record => super::super::record_command(&perl, RecordLevel::Actions),
+                Kind::Check => continue,
+            }
+            .expect("a command");
+            assert!(is_of_today(&whole));
+            let script = format!("/bin/sh -c {} ", shell_word(&form.script));
+            assert_eq!(whole.starts_with(&script), today, "{since}");
         }
     }
 
