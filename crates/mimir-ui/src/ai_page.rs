@@ -310,6 +310,8 @@ pub struct AiState {
     /// Until they are gone, the old file put back would count again; the
     /// page says so.
     pub seals_left: usize,
+    /// The vault has no room for one more seal (`Gate::seals_full`).
+    pub seals_full: bool,
 }
 
 impl AiState {
@@ -2676,6 +2678,12 @@ impl AiPage {
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-seals-left".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(left));
+        }
+        if self.state.seals_full {
+            let full = prose(t!("ai.seals_full").into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-seals-full".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(full));
         }
         if let Some(way) = way {
             let open = self.button(

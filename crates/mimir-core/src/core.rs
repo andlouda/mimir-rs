@@ -1837,7 +1837,13 @@ async fn run(
             None
         }
     };
+    let record = state.record_store.clone();
     finish(state).await;
+    if let Some(record) = record {
+        // After the panes, whose last lines may still have come.
+        let _ =
+            tokio::task::spawn_blocking(move || record.ends(crate::hook_server::now_ms())).await;
+    }
     // The user ended Mimir: nothing to tell or to write about it.
     vault.end(VaultLockReason::Asked);
     if let Some(done) = done {

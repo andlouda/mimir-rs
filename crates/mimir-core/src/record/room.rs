@@ -95,7 +95,7 @@ impl RecordStore {
 
     /// Writes what the limits did, in the earlier runs and in this one
     /// together, beside the record. A failure keeps it in memory.
-    fn keep_notes(&self, turn: &Turn) {
+    pub(super) fn keep_notes(&self, turn: &Turn) {
         if !turn.keeps_notes {
             return;
         }

@@ -794,6 +794,9 @@ fn main() -> ExitCode {
                     // pane from clients until its entry's seal reads
                     // (`Gate::hold_pane`, through the workspace).
                     held_sessions = session_list::not_isolated_entries(store.as_ref());
+                    if let Some(notice) = session_list::unreadable_notice(store.as_ref()) {
+                        notices.push(notice);
+                    }
                     isolated_by_seal = mimir_core::access::isolated_by_seal(&seals, store.as_ref());
                     (Some(at), session_list::load(geometry, Some(store.as_ref())))
                 }

@@ -113,8 +113,8 @@
 
 use std::collections::HashMap;
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -125,6 +125,7 @@ use mimir_proto::ProfileRestriction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::line_file::{alone, among_readers, sync_directory, End};
 use crate::patience::Deadline;
 
 /// How long an entry waits for the log at most, for the threads of this
@@ -1167,7 +1168,7 @@ impl AuditLog {
             let state = self.state(deadline)?;
             // No writer adds a line or moves a file while the files are
             // read, so no entry is seen twice and none is missed.
-            let _among_readers = Held::among_readers(&state.handle, deadline)
+            let _among_readers = among_readers(&state.handle, deadline)
                 .map_err(|source| self.at_directory(source))?;
             'files: for number in 0..=self.limits.old_files {
                 let Some(bytes) = read_end(&self.file(number), self.read_limit())? else {
@@ -1211,8 +1212,8 @@ impl AuditLog {
     fn look(&self) -> Result<(), AuditOpenError> {
         let deadline = Deadline::after(RECORD_PATIENCE);
         let state = self.state(deadline)?;
-        let _among_readers = Held::among_readers(&state.handle, deadline)
-            .map_err(|source| self.at_directory(source))?;
+        let _among_readers =
+            among_readers(&state.handle, deadline).map_err(|source| self.at_directory(source))?;
         open_existing(&self.file(0), false)?;
         Ok(())
     }
@@ -1263,26 +1264,8 @@ impl AuditLog {
             source,
         };
         let file = {
-            let behind = state
-                .gave_up
-                .is_some_and(|at| at.elapsed() < crate::deadlines::LOG_HELD_MEMORY);
-            let patience = if behind {
-                deadline.at_most(crate::deadlines::LOG_ENTRY_BEHIND)
-            } else {
-                deadline
-            };
-            let _alone = match Held::alone(&state.handle, patience) {
-                Ok(alone) => {
-                    state.gave_up = None;
-                    alone
-                }
-                Err(source) => {
-                    if source.kind() == io::ErrorKind::TimedOut && !behind {
-                        state.gave_up = Some(std::time::Instant::now());
-                    }
-                    return Err(self.at_directory(source));
-                }
-            };
+            let _alone = alone(&state.handle, deadline, &mut state.gave_up)
+                .map_err(|source| self.at_directory(source))?;
             // The file that is open is used only while it has the name of
             // the log. Another window may have moved it away since.
             let kept = match state.current.take() {
@@ -1300,15 +1283,7 @@ impl AuditLog {
                 file = open_for_appending(&path, &self.directory)?;
                 end = End::of(&file).map_err(failed)?;
             }
-            // One call for the whole line. A line that a writer was cut off
-            // in is closed in the same call, so that it is one damaged line
-            // and does not take this entry with it.
-            let written = if end.torn {
-                write_whole(&file, &[b"\n".as_slice(), line].concat())
-            } else {
-                write_whole(&file, line)
-            };
-            written.map_err(failed)?;
+            end.add(&file, line).map_err(failed)?;
             file
         };
         file.sync_data().map_err(failed)?;
@@ -1364,58 +1339,6 @@ impl AuditSink for AuditLog {
     fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
         let line = encode(entry).ok_or(AuditError)?;
         self.write_line(&line)
-    }
-}
-
-/// The lock on the directory of the log, held until this is dropped.
-struct Held<'a> {
-    directory: &'a File,
-}
-
-impl<'a> Held<'a> {
-    /// For a writer: nobody else writes, rotates or reads meanwhile. Waits
-    /// until the others are done, at most until `deadline`.
-    fn alone(directory: &'a File, deadline: Deadline) -> io::Result<Self> {
-        deadline.alone(directory)?;
-        Ok(Self { directory })
-    }
-
-    /// For a reader: other readers may read, no writer writes or rotates.
-    fn among_readers(directory: &'a File, deadline: Deadline) -> io::Result<Self> {
-        deadline.shared(directory)?;
-        Ok(Self { directory })
-    }
-}
-
-impl Drop for Held<'_> {
-    fn drop(&mut self) {
-        let _ = self.directory.unlock();
-    }
-}
-
-/// What an entry meets at the end of a file.
-struct End {
-    size: u64,
-    /// The last line has no line break: a writer was cut off in it.
-    torn: bool,
-}
-
-impl End {
-    fn of(file: &File) -> io::Result<Self> {
-        let size = file.metadata()?.len();
-        let torn = if size > 0 {
-            let mut last = [0u8; 1];
-            file.read_exact_at(&mut last, size.saturating_sub(1))?;
-            last != *b"\n"
-        } else {
-            false
-        };
-        Ok(Self { size, torn })
-    }
-
-    /// The bytes that writing `line` adds to the file.
-    fn needed(&self, line: &[u8]) -> u64 {
-        length_of(line.len()).saturating_add(u64::from(self.torn))
     }
 }
 
@@ -2129,22 +2052,6 @@ fn has_name(file: &File, path: &Path) -> io::Result<bool> {
     Ok(named.dev() == open.dev() && named.ino() == open.ino())
 }
 
-/// Writes `bytes` with one call, so that the lines of two writers never
-/// mix. A call that took only a part is an error: the rest is not sent
-/// after it, and the next entry closes the line that was cut off.
-fn write_whole(file: &File, bytes: &[u8]) -> io::Result<()> {
-    let mut target = file;
-    loop {
-        match target.write(bytes) {
-            Ok(written) if written == bytes.len() => return Ok(()),
-            Ok(_) => return Err(io::ErrorKind::WriteZero.into()),
-            // Nothing was written yet.
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-}
-
 /// Whether anything has this name, a link that leads nowhere included.
 fn is_there(path: &Path) -> Result<bool, AuditOpenError> {
     match std::fs::symlink_metadata(path) {
@@ -2179,14 +2086,5 @@ fn move_up(from: &Path, to: &Path) -> Result<(), AuditOpenError> {
             path: from.to_owned(),
             source,
         }),
-    }
-}
-
-/// Brings the names in a directory to the disk, so that a new file or a
-/// rotation is still there after a power cut. A file system that cannot do
-/// this is no reason to fail a write that has happened.
-fn sync_directory(directory: &Path) {
-    if let Ok(handle) = File::open(directory) {
-        let _ = handle.sync_all();
     }
 }

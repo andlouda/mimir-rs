@@ -143,7 +143,9 @@ use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
 use crate::guard::{Call, Decision, Verdict};
+use crate::line_file::{self, Held};
 use crate::pane_mark::PaneMark;
+use crate::patience::Deadline;
 use crate::record_seal::{self, LinePlace, PrivateKey, PublicKey, SealError, FILE_ID_LENGTH};
 use crate::secrets::{Secret, SecretError, SecretId, Vault, VaultState};
 use crate::vault_seen::VaultSeen;
@@ -1143,9 +1145,27 @@ struct Turn {
     /// ([`kept_notes`]).
     earlier: budget::PaneNote,
     keeps_notes: bool,
+    /// What was written and is not on the disk for certain yet, by its path
+    /// ([`Turn::to_disk`]).
+    unsynced: HashMap<PathBuf, File>,
+    /// When another program last kept the lock on the record for a whole
+    /// patience ([`crate::line_file::alone`]).
+    gave_up: Option<std::time::Instant>,
 }
 
 impl Turn {
+    /// Brings what was written to the disk. Whoever is told that an entry is
+    /// recorded, or removes what it was carried from, waits for this.
+    fn to_disk(&mut self) -> Result<(), RecordError> {
+        let mut failed = None;
+        for (path, file) in self.unsynced.drain() {
+            if let Err(source) = file.sync_data() {
+                failed.get_or_insert(RecordError::Io { path, source });
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
     /// Keeps a line in memory until there is a key. An entry that does
     /// not fit into [`MAX_WAITING_BYTES`] does not get in and is counted
     /// (`false`): what waits never makes room for what comes, so that a
@@ -1310,6 +1330,28 @@ impl RecordStore {
         self.limits
     }
 
+    /// The directory of the record, open for the lock on it.
+    fn handle(&self) -> Result<File, RecordError> {
+        File::open(&self.directory).map_err(|source| self.at_directory(source))
+    }
+
+    fn at_directory(&self, source: io::Error) -> RecordError {
+        RecordError::Io {
+            path: self.directory.clone(),
+            source,
+        }
+    }
+
+    /// The lock on the record over all programs, for whoever adds to a plain
+    /// file or moves, rewrites or removes files: another window writes to the
+    /// same ones. The files of a sealed record are of one run each, and what
+    /// is only added to them needs no lock.
+    fn alone<'a>(&self, handle: &'a File, turn: &mut Turn) -> Result<Held<'a>, RecordError> {
+        let deadline = Deadline::after(crate::audit::RECORD_PATIENCE);
+        line_file::alone(handle, deadline, &mut turn.gave_up)
+            .map_err(|source| self.at_directory(source))
+    }
+
     fn turn(&self) -> MutexGuard<'_, Turn> {
         self.turn.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1388,15 +1430,18 @@ impl RecordStore {
         } else {
             let line = encode(&entry)?;
             if self.charged(&mut turn, entry.pane, line.len() as u64, now_ms, own) {
+                let handle = self.handle()?;
+                let _alone = self.alone(&handle, &mut turn)?;
                 plain::append(self, &mut turn, &entry, &line, now_ms)?;
             }
         }
+        turn.to_disk()?;
         let due = turn
             .tidied
             .is_none_or(|last| now_ms.saturating_sub(last) >= TIDY_EVERY_MS);
         if due {
             turn.tidied = Some(now_ms);
-            self.tidy_now(&mut turn, now_ms);
+            self.tidy_alone(&mut turn, now_ms);
         }
         Ok(())
     }
@@ -1417,7 +1462,8 @@ impl RecordStore {
             if turn.public.is_some() {
                 self.keep_marks(&mut turn, None);
             }
-            put.map(|_| ())
+            put?;
+            turn.to_disk()
         } else {
             self.seal_plainly(pane, isolated, now_ms)
         }
@@ -1477,7 +1523,7 @@ impl RecordStore {
         let goes_on = match turn.writing.get(&stream) {
             Some(writing) => {
                 regular_file(&writing.path)?.is_some()
-                    && writing.bytes + length <= self.limits.file_bytes
+                    && writing.bytes.saturating_add(length) <= self.limits.file_bytes
                     && now_ms.saturating_sub(writing.started) < FILE_SPAN_MS
                     && now_ms >= writing.started
             }
@@ -1494,11 +1540,9 @@ impl RecordStore {
                 .map_err(RecordError::Seal)?
                 .into_bytes();
             first.push(b'\n');
-            let mut handle = create_private(&path)?;
-            handle.write_all(&first).map_err(|source| RecordError::Io {
-                path: path.clone(),
-                source,
-            })?;
+            let handle = create_private(&path)?;
+            add_line(&handle, &path, &first)?;
+            line_file::sync_directory(&directory);
             let mut earlier = VecDeque::new();
             if let Some(before) = turn.writing.remove(&stream) {
                 earlier = before.earlier;
@@ -1529,14 +1573,22 @@ impl RecordStore {
             .map_err(RecordError::Seal)?
             .into_bytes();
         line.push(b'\n');
-        let mut handle = open_append(&writing.path)?;
-        handle.write_all(&line).map_err(|source| RecordError::Io {
-            path: writing.path.clone(),
-            source,
-        })?;
+        let path = writing.path.clone();
+        let added =
+            open_append(&path).and_then(|handle| add_line(&handle, &path, &line).map(|()| handle));
+        let handle = match added {
+            Ok(handle) => handle,
+            Err(error) => {
+                // A part of the line may be there. A sealed line is bound to
+                // its place in the file, so nothing readable can follow: what
+                // comes next goes into a file of its own.
+                writing.bytes = u64::MAX;
+                return Err(error);
+            }
+        };
         writing.next += 1;
         writing.bytes += line.len() as u64;
-        let path = writing.path.clone();
+        turn.unsynced.insert(path.clone(), handle);
         let last = turn.last_written.entry(path).or_insert(now_ms);
         *last = (*last).max(now_ms);
         Ok(true)
@@ -1580,6 +1632,7 @@ impl RecordStore {
             }
         }
         self.keep_marks(turn, Some(&private));
+        turn.to_disk()?;
         Ok(private)
     }
 
@@ -1713,6 +1766,8 @@ impl RecordStore {
     /// clients. The latch is lowered for the whole run (the seals too).
     pub fn vault_ended(&self) -> Result<(), RecordError> {
         let mut turn = self.turn();
+        let handle = self.handle()?;
+        let _alone = self.alone(&handle, &mut turn)?;
         self.seen.ended();
         turn.public = None;
         turn.writing.clear();
@@ -1759,7 +1814,7 @@ impl RecordStore {
         }
         match failed {
             Some(error) => Err(error),
-            None => Ok(()),
+            None => turn.to_disk(),
         }
     }
 
@@ -1773,7 +1828,40 @@ impl RecordStore {
     pub fn tidy(&self, now_ms: u64) {
         let mut turn = self.turn();
         turn.tidied = Some(now_ms);
-        self.tidy_now(&mut turn, now_ms);
+        self.tidy_alone(&mut turn, now_ms);
+    }
+
+    /// [`RecordStore::tidy_now`] with the lock on the record. Where another
+    /// program has it nothing is tidied: the next time does it.
+    fn tidy_alone(&self, turn: &mut Turn, now_ms: u64) {
+        if let Ok(handle) = self.handle() {
+            if let Ok(_alone) = self.alone(&handle, turn) {
+                self.tidy_now(turn, now_ms);
+            }
+        }
+    }
+
+    /// The run ends. The lines that waited in memory for the vault go with
+    /// it: they are never written plain. How many is noted beside the record,
+    /// so that the next run says it ([`RecordStore::earlier`]).
+    pub fn ends(&self, now_ms: u64) {
+        let mut turn = self.turn();
+        let waited: Vec<u64> = turn
+            .waiting
+            .iter()
+            .filter_map(|line| match line.stream {
+                Stream::Pane { pane, .. } => Some(pane),
+                Stream::Isolation => None,
+            })
+            .collect();
+        for pane in &waited {
+            turn.notes.counted(*pane, now_ms);
+        }
+        if !waited.is_empty() {
+            turn.drop_waiting(|stream| *stream != Stream::Isolation);
+            self.keep_notes(&turn);
+        }
+        let _ = turn.to_disk();
     }
 
     fn tidy_now(&self, turn: &mut Turn, now_ms: u64) {
@@ -1909,6 +1997,11 @@ impl RecordStore {
     /// Every entry of a pane or host in the plain record that is not older
     /// than the age limit, in no order.
     fn gather_plain(&self, want: &Want, now_ms: u64) -> Result<RecordRead, RecordError> {
+        // No other window moves or rewrites a file while they are read.
+        let handle = self.handle()?;
+        let deadline = Deadline::after(crate::audit::RECORD_PATIENCE);
+        let _among_readers = line_file::among_readers(&handle, deadline)
+            .map_err(|source| self.at_directory(source))?;
         let files = match want {
             Want::Pane(pane) => self.pane_files(*pane),
             Want::Host(profile) => {
@@ -2102,6 +2195,8 @@ impl RecordStore {
             Some(_) if self.is_sealed() => Some(self.key(&mut turn)?),
             _ => None,
         };
+        let handle = self.handle()?;
+        let _alone = self.alone(&handle, &mut turn)?;
         let mut gone = self.delete_plain(scope)?;
         for path in sealed_files(&self.directory.join(SEALED)) {
             let takes = match (&want, &private) {
@@ -2141,13 +2236,19 @@ impl RecordStore {
     pub fn seal_plain(&self, now_ms: u64) -> Result<u32, RecordError> {
         let mut turn = self.turn();
         let public = self.key(&mut turn)?.public();
+        // From the first line that is read to the last file that goes: what
+        // another window adds in between would go unread.
+        let handle = self.handle()?;
+        let _alone = self.alone(&handle, &mut turn)?;
         let before: HashSet<PathBuf> = sealed_files(&self.directory.join(SEALED))
             .into_iter()
             .chain(sealed_files(&self.directory.join(ISOLATION)))
             .collect();
         // What is carried goes into files of its own.
         turn.writing.clear();
-        let carried = self.carry_plain(&mut turn, &public, now_ms);
+        let carried = self
+            .carry_plain(&mut turn, &public, now_ms)
+            .and_then(|sealed| turn.to_disk().map(|()| sealed));
         turn.writing.clear();
         match carried {
             Ok(sealed) => {
@@ -2218,12 +2319,14 @@ impl RecordStore {
     /// Removes the plain record, entries and seals, on the owner's word,
     /// while there is a vault. Returns how many files of entries went.
     pub fn remove_plain(&self) -> Result<u32, RecordError> {
-        let _turn = self.turn();
+        let mut turn = self.turn();
         if !self.is_sealed() {
             // Without a vault the plain record is the record: deleting it
             // is "Alle Aufzeichnungen löschen", and its seals stay.
             return Err(RecordError::NoVault);
         }
+        let handle = self.handle()?;
+        let _alone = self.alone(&handle, &mut turn)?;
         self.remove_plain_files()
     }
 
@@ -2663,6 +2766,7 @@ fn regular_file(path: &Path) -> Result<Option<std::fs::Metadata>, RecordError> {
 /// Makes a new file for its owner alone; never over anything there.
 fn create_private(path: &Path) -> Result<File, RecordError> {
     OpenOptions::new()
+        .read(true)
         .append(true)
         .create_new(true)
         .mode(0o600)
@@ -2681,8 +2785,20 @@ fn open_append(path: &Path) -> Result<File, RecordError> {
         return create_private(path);
     }
     OpenOptions::new()
+        .read(true)
         .append(true)
         .open(path)
+        .map_err(|source| RecordError::Io {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+/// Adds a whole line to a file opened by [`open_append`], and closes one
+/// before it that a writer was cut off in.
+fn add_line(file: &File, path: &Path, line: &[u8]) -> Result<(), RecordError> {
+    line_file::End::of(file)
+        .and_then(|end| end.add(file, line))
         .map_err(|source| RecordError::Io {
             path: path.to_owned(),
             source,

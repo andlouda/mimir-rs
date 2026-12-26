@@ -832,6 +832,7 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         taken_over_at: None,
         noted: Vec::new(),
         seals_left: 0,
+        seals_full: false,
     };
     assert_eq!(state, busy());
 }

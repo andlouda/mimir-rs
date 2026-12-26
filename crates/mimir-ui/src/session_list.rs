@@ -353,6 +353,21 @@ pub fn not_isolated_entries(store: &Store) -> HashMap<String, String> {
         .collect()
 }
 
+/// What the window says where entries of the list do not read: how many, and
+/// which file is the first of them. `None` where every one reads.
+pub fn unreadable_notice(store: &Store) -> Option<String> {
+    let files = mimir_core::open_sessions::unreadable(store).ok()?;
+    let first = files.first()?;
+    Some(
+        t!(
+            "notice.sessions_unreadable",
+            count = files.len(),
+            file = first.display()
+        )
+        .into_owned(),
+    )
+}
+
 /// Told of each entry [`write_kept`] writes: its id, what it was, what it
 /// is now (`None` where it was deleted).
 type Written<'a> = dyn FnMut(&str, Option<&OpenSession>, Option<&OpenSession>) + 'a;

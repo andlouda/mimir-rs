@@ -633,3 +633,30 @@ fn a_flood_does_not_keep_mimirs_own_verdicts_out_and_a_restart_does_not_forget_t
     assert_eq!(forgetful.earlier(), Default::default());
     assert_eq!(forgetful.notes_file(), None);
 }
+
+/// Survey of 26 December 2026, S1 6. Mimir ends before the vault was opened:
+/// what waited to be sealed is never written plain and goes. Fails if the next
+/// run does not say how many lines that were.
+#[test]
+fn lines_that_waited_for_the_vault_until_the_end_are_counted() {
+    let place = outer();
+    let keys = Arc::new(Keys::default());
+    let store = sealed_store(place.path(), &keys, limits(256 << 20)).with_kept_notes();
+    for at in 0..3 {
+        store
+            .append(&entry(1, NOW + at, "waits"), NOW + at)
+            .unwrap();
+    }
+    assert_eq!(store.seal_state().waiting, 3);
+    store.ends(NOW + 10);
+    store.ends(NOW + 11);
+    drop(store);
+    let next = sealed_store(place.path(), &keys, limits(256 << 20)).with_kept_notes();
+    assert_eq!(next.earlier().over_budget, 3);
+    assert_eq!(next.earlier().over_budget_at, Some(NOW + 10));
+    let written = std::fs::read_dir(place.path()).unwrap().flatten();
+    for file in written.filter(|file| file.path().is_file()) {
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(!text.contains("waits"), "{text}");
+    }
+}
