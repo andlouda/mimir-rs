@@ -74,13 +74,13 @@ fn a_level_the_store_refuses_outlives_its_pane_and_a_restart() {
         show(&gate, 1, None, takings::SESSION);
         show(&gate, 2, Some(PROFILE), ON_HOST);
         // The directory of the kind has to be there to be shut.
-        assert!(gate.set_pane_level(1, Level::Write));
+        assert!(gate.set_pane_level_unticketed(1, Level::Write));
         if had_one {
-            assert!(gate.set_pane_level(2, Level::Write));
+            assert!(gate.set_pane_level_unticketed(2, Level::Write));
         }
         let kind = setup.directory.path().join(PANE_LEVEL_KIND);
         mode(&kind, 0o500);
-        assert!(gate.set_pane_level(2, Level::Navigate));
+        assert!(gate.set_pane_level_unticketed(2, Level::Navigate));
 
         let_go(&gate, 2, Some(PROFILE), ON_HOST);
         show(&gate, 3, Some(PROFILE), ON_HOST);
@@ -92,7 +92,7 @@ fn a_level_the_store_refuses_outlives_its_pane_and_a_restart() {
         assert_eq!(gate.pane_level(2), Level::Navigate, "had one: {had_one}");
         assert_eq!(gate.pane_level(1), Level::Run, "not shown yet");
         // Nobody is locked out: the user raises it, and that holds.
-        assert!(gate.set_pane_level(2, Level::Run));
+        assert!(gate.set_pane_level_unticketed(2, Level::Run));
         let gate = setup.restart_whole();
         show(&gate, 2, Some(PROFILE), ON_HOST);
         assert_eq!(gate.pane_level(2), Level::Run);
@@ -116,7 +116,7 @@ fn a_choice_that_cannot_be_read_can_be_taken_away() {
         let mut setup = Setup::new(Vault::Open);
         let gate = setup.start();
         let own = gate.add_set(gate.clicked(), "own").expect("a set");
-        assert!(gate.set_pane_set(1, &own, true));
+        assert!(gate.set_pane_set_unticketed(1, &own, true));
         let kind = setup.directory.path().join(PANE_SETS_KIND);
         let file = kind.join(format!("{PLANTED}.json"));
         if a_directory {
@@ -147,7 +147,7 @@ fn what_cannot_be_taken_away_is_named() {
     let setup = Setup::new(Vault::Open);
     let gate = setup.start();
     let own = gate.add_set(gate.clicked(), "own").expect("a set");
-    assert!(gate.set_pane_set(1, &own, true));
+    assert!(gate.set_pane_set_unticketed(1, &own, true));
     let kind = setup.directory.path().join(PANE_SETS_KIND);
     let file = kind.join(format!("{PLANTED}.json"));
     create_dir(&file).unwrap();
@@ -187,8 +187,8 @@ fn what_is_kept_for_a_session_without_a_pane_is_listed_and_can_be_lifted() {
         let gate = setup.start_without_session();
         for (pane, session) in [(2, ON_HOST), (3, "mimir-other")] {
             show(&gate, pane, Some(PROFILE), session);
-            assert!(gate.set_pane_level(pane, Level::Navigate));
-            assert!(!gate.set_pane_set(pane, REVIEW, false));
+            assert!(gate.set_pane_level_unticketed(pane, Level::Navigate));
+            assert!(!gate.set_pane_set_unticketed(pane, REVIEW, false));
         }
         assert!(gate.kept_limits().is_empty(), "both have their pane");
         let_go(&gate, 2, Some(PROFILE), ON_HOST);
@@ -251,13 +251,13 @@ fn two_choices_stay_where_the_empty_one_gets_no_seal() {
     let gate = setup.start_without_session();
     show(&gate, 2, Some(PROFILE), ON_HOST);
     let own = gate.add_set(gate.clicked(), "own").expect("a set");
-    assert!(gate.set_pane_set(2, &own, true));
+    assert!(gate.set_pane_set_unticketed(2, &own, true));
     let id = setup.live(PANE_SETS_KIND).remove(0);
     let said = setup.on_disk(PANE_SETS_KIND, &id).unwrap();
     setup.plant(PANE_SETS_KIND, PLANTED, &said);
 
     setup.place.set_refuse_writes(true);
-    gate.set_pane_set(2, &own, false);
+    gate.set_pane_set_unticketed(2, &own, false);
     setup.place.set_refuse_writes(false);
     let live = setup.live(PANE_SETS_KIND);
     assert!(live.contains(&id) && live.iter().any(|known| known == PLANTED));

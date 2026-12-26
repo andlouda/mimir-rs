@@ -365,8 +365,8 @@ impl Workspace {
                         );
                         this.note = Some(t!("ssh_keys.hardware_touch").into_owned());
                         if this.panes.contains_key(&pane) {
-                            this.activate(pane, window, cx);
-                        } else {
+                            this.activate_later(pane, window, cx);
+                        } else if !this.secret_page_open() {
                             this.ssh_shown = false;
                         }
                         // Its header and its row say what runs in it.

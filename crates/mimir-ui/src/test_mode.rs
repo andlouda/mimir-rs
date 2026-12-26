@@ -246,7 +246,7 @@ fn control_handler(
                             message: "AI clients cannot connect in this run".to_owned(),
                         });
                     };
-                    access.gate.set_settings(AccessSettings {
+                    access.gate.set_settings_unticketed(AccessSettings {
                         enabled,
                         levels: Levels {
                             read,

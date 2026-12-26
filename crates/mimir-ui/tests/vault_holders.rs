@@ -95,7 +95,7 @@ const HANDS_ON: [(&str, &str); 5] = [
         "hands the entries to the page; an answer from before a lock is dropped",
     ),
     (
-        "workspace/access.rs",
+        "workspace/reads.rs",
         "hands entries to the gate; an answer from before a lock is refused",
     ),
 ];

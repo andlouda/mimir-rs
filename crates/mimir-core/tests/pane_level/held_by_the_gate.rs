@@ -12,7 +12,7 @@ async fn every_tool_that_names_a_pane_is_held_to_its_highest_level() {
         for tool in &tools {
             let setup = setup();
             setup.shows(1, "pane-1");
-            assert!(setup.gate.set_pane_level(1, highest));
+            assert!(setup.gate.set_pane_level_unticketed(1, highest));
 
             let answer = setup.call(tool.clone()).await;
 
@@ -47,8 +47,8 @@ async fn the_switches_of_the_levels_stay_the_upper_bound_and_other_panes_keep_th
     let setup = setup();
     setup.shows(1, "pane-1");
     setup.shows(2, "pane-2");
-    assert!(setup.gate.set_pane_level(1, Level::Write));
-    setup.gate.set_settings(AccessSettings {
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Write));
+    setup.gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             write: false,
@@ -80,7 +80,10 @@ async fn a_level_lowered_while_a_question_stands_holds_after_the_yes() {
     setup.shows(1, "pane-1");
     let gate = Arc::downgrade(&setup.gate);
     *setup.window.during.lock().unwrap() = Some(Box::new(move || {
-        assert!(gate.upgrade().unwrap().set_pane_level(1, Level::Read));
+        assert!(gate
+            .upgrade()
+            .unwrap()
+            .set_pane_level_unticketed(1, Level::Read));
     }));
 
     let answer = setup.call(Tool::ClosePane { pane: 1 }).await;
@@ -95,7 +98,7 @@ async fn the_session_of_a_pane_with_a_lower_level_is_not_ended_by_its_name() {
     let setup = setup();
     setup.shows(1, "pane-1");
     setup.shows(2, "pane-2");
-    assert!(setup.gate.set_pane_level(1, Level::Write));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Write));
     let end = |session: &str| Tool::EndHostSession {
         profile: THIS_MACHINE.to_owned(),
         session: session.to_owned(),
@@ -110,7 +113,7 @@ async fn the_session_of_a_pane_with_a_lower_level_is_not_ended_by_its_name() {
         Some(RefusalCode::Level)
     );
     // Of an isolated pane nothing is told, not even that it has a level.
-    setup.gate.set_isolated(1, true);
+    setup.gate.set_isolated_unticketed(1, true);
     assert_ne!(
         code(&setup.call(end("pane-1")).await),
         Some(RefusalCode::Level)
@@ -121,8 +124,8 @@ async fn the_session_of_a_pane_with_a_lower_level_is_not_ended_by_its_name() {
 async fn an_isolated_pane_with_a_level_is_refused_as_one_that_is_not_there() {
     let setup = setup();
     setup.shows(1, "pane-1");
-    assert!(setup.gate.set_pane_level(1, Level::Read));
-    setup.gate.set_isolated(1, true);
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Read));
+    setup.gate.set_isolated_unticketed(1, true);
 
     let isolated = setup.call(Tool::FocusPane { pane: 1 }).await;
     let missing = setup.call(Tool::FocusPane { pane: 9 }).await;
@@ -130,7 +133,7 @@ async fn an_isolated_pane_with_a_level_is_refused_as_one_that_is_not_there() {
     assert_eq!(code(&isolated), Some(RefusalCode::UnknownPane));
     assert_eq!(isolated, missing);
     // An isolation takes no level away: it only ever made it stricter.
-    setup.gate.set_isolated(1, false);
+    setup.gate.set_isolated_unticketed(1, false);
     assert_eq!(setup.gate.pane_level(1), Level::Read);
 }
 
@@ -140,9 +143,9 @@ async fn clients_read_the_level_of_the_panes_they_may_see_and_of_no_other() {
     for (pane, session) in [(1, "pane-1"), (2, "pane-2"), (3, "pane-3")] {
         setup.shows(pane, session);
     }
-    assert!(setup.gate.set_pane_level(1, Level::Navigate));
-    assert!(setup.gate.set_pane_level(3, Level::Read));
-    setup.gate.set_isolated(3, true);
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Navigate));
+    assert!(setup.gate.set_pane_level_unticketed(3, Level::Read));
+    setup.gate.set_isolated_unticketed(3, true);
 
     let ServerMessage::PaneRights {
         panes, isolated, ..
@@ -161,10 +164,10 @@ async fn clients_read_the_level_of_the_panes_they_may_see_and_of_no_other() {
 async fn setting_a_level_is_in_the_log_as_the_users_and_none_is_raised_without_it() {
     let setup = setup();
     setup.shows(1, "pane-1");
-    assert!(setup.gate.set_pane_level(1, Level::Read));
-    assert!(setup.gate.set_pane_level(1, Level::Write));
-    assert!(setup.gate.set_pane_level(1, Level::Write));
-    assert!(setup.gate.set_pane_level(1, Level::Run));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Read));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Write));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Write));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Run));
     assert_eq!(
         setup.said(),
         [
@@ -179,8 +182,11 @@ async fn setting_a_level_is_in_the_log_as_the_users_and_none_is_raised_without_i
     }
 
     *setup.log.broken.lock().unwrap() = true;
-    assert!(setup.gate.set_pane_level(1, Level::Read), "lowering holds");
-    assert!(!setup.gate.set_pane_level(1, Level::Run));
+    assert!(
+        setup.gate.set_pane_level_unticketed(1, Level::Read),
+        "lowering holds"
+    );
+    assert!(!setup.gate.set_pane_level_unticketed(1, Level::Run));
     assert_eq!(setup.gate.pane_level(1), Level::Read);
 }
 
@@ -210,7 +216,7 @@ fn no_tool_changes_the_level_of_a_pane() {
 /// either (`support/swept_gate.rs`, `Protected`).
 ///
 /// Fails if a call changes a level: for example with
-/// `if let Some(pane) = tool.pane() { self.set_pane_level(pane, Level::Run); }`
+/// `if let Some(pane) = tool.pane() { self.set_pane_level_unticketed(pane, Level::Run); }`
 /// before `self.carry(..)` in `Gate::perform` (`src/access.rs`), or with a
 /// new tool that calls `set_pane_level` (it has to be given a call in
 /// `support/tool_sweep.rs`, which panics for a tool without one).
@@ -221,7 +227,7 @@ async fn no_tool_that_is_carried_out_changes_the_level_of_any_pane() {
         swept
             .gate
             .set_pane_place(pane, None, format!("pane-{pane}"));
-        assert!(swept.gate.set_pane_level(pane, highest));
+        assert!(swept.gate.set_pane_level_unticketed(pane, highest));
     };
     // A pane no call names is held to level 1.
     for tool in tool_sweep::realistic(&names) {
@@ -273,7 +279,9 @@ async fn no_tool_that_is_carried_out_changes_the_level_of_any_pane() {
     let swept = swept_gate::swept();
     held(&swept, names.pane, Level::Read);
     let before = swept.protected();
-    assert!(swept.gate.set_pane_level(names.pane, Level::Write));
+    assert!(swept
+        .gate
+        .set_pane_level_unticketed(names.pane, Level::Write));
     assert!(swept_gate::changed(&before, &swept.protected())
         .iter()
         .any(|part| part == "the highest levels of panes"));
@@ -292,7 +300,7 @@ async fn a_level_whose_entry_names_another_session_holds_on_where_it_was_sealed(
     let setup = setup();
     setup.shows(1, "pane-1");
     setup.shows(2, "pane-2");
-    assert!(setup.gate.set_pane_level(1, Level::Navigate));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Navigate));
     let (id, _) = setup.kept().remove(0);
     setup
         .store
@@ -301,7 +309,7 @@ async fn a_level_whose_entry_names_another_session_holds_on_where_it_was_sealed(
     assert_eq!(setup.gate.pane_level(1), Level::Navigate, "by its seal");
     assert_eq!(setup.gate.pane_level(2), Level::Navigate, "by the entry");
 
-    assert!(setup.gate.set_pane_level(2, Level::Run));
+    assert!(setup.gate.set_pane_level_unticketed(2, Level::Run));
     assert_eq!(setup.gate.pane_level(2), Level::Run);
     assert_eq!(setup.gate.pane_level(1), Level::Navigate, "not its level");
 

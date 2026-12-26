@@ -14,13 +14,13 @@
 
 use gpui::{Context, Focusable, Window};
 use mimir_core::access::Refusal;
-use mimir_proto::control::{Change, Page, PaneSide, Side, WindowPart};
+use mimir_proto::control::{Change, Page, PaneSide, Side, Tool, WindowPart};
 use mimir_proto::PaneId;
 
 use super::{held_agent_width, no_such, Workspace};
 use crate::pane_names;
 use crate::sidebar::Target;
-use crate::split::Edge;
+use crate::split::{Edge, Rect, SplitTree};
 
 /// What a call is told that names no group a client may know of.
 const NO_GROUP: &str = "There is no such group in the sidebar.";
@@ -33,6 +33,71 @@ const NOT_MOVED: &str = "The pane cannot be put there: both panes have to stand 
      arrangement, not minimised.";
 
 impl Workspace {
+    /// Whether a folder holds an isolated pane. Such a folder is not a
+    /// client's to fold, move, rename or remove: "no AI access at all"
+    /// includes the group the pane stands in (finding L7 of the audit of
+    /// 24 December 2026). `list_folders` still tells the folder, without
+    /// that pane.
+    fn folder_holds_isolated(&self, folder: &str) -> bool {
+        self.pane_folder
+            .iter()
+            .any(|(pane, id)| id == folder && self.kept_from_clients(*pane))
+    }
+
+    /// Whether a pane is one no AI client reaches, for any of the reasons
+    /// the gate knows: the user isolated it, a seal holds it back until
+    /// the vault is open, or it is a pane of a server. The arranging tools
+    /// keep away from all three alike (finding GF-L1: they looked at the
+    /// user's isolation only).
+    pub(super) fn kept_from_clients(&self, pane: PaneId) -> bool {
+        self.isolated.contains(&pane) || self.is_withheld(pane) || self.is_server_pane(pane)
+    }
+
+    /// Whether a tool arranges a folder that holds an isolated pane
+    /// (`remove_folder`, `rename_folder`, `move_folder`): refused as a
+    /// folder that is not there.
+    pub(super) fn arranges_a_folder_kept_from_clients(&self, tool: &Tool) -> bool {
+        match tool {
+            Tool::RemoveFolder { folder }
+            | Tool::RenameFolder { folder, .. }
+            | Tool::MoveFolder { folder, .. } => self.folder_holds_isolated(folder),
+            _ => false,
+        }
+    }
+
+    /// Whether another arrangement of the panes would move or resize an
+    /// isolated pane: its place in the room of the panes is not the same.
+    /// A client moves no border an isolated pane stands at and no pane
+    /// whose going or coming reshapes one (finding L7).
+    fn reshapes_an_isolated_pane(&self, after: &SplitTree<PaneId>) -> bool {
+        let kept: Vec<PaneId> = self
+            .panes
+            .keys()
+            .copied()
+            .filter(|pane| self.kept_from_clients(*pane))
+            .collect();
+        if kept.is_empty() {
+            return false;
+        }
+        // Any room does: only whether the shares differ matters.
+        let room = Rect {
+            x: 0.,
+            y: 0.,
+            width: 1000.,
+            height: 1000.,
+        };
+        let before = self.tree.layout(room, 0.);
+        let after = after.layout(room, 0.);
+        let place = |layout: &[(PaneId, Rect)], pane: PaneId| {
+            layout
+                .iter()
+                .find(|(shown, _)| *shown == pane)
+                .map(|(_, rect)| *rect)
+        };
+        kept.iter()
+            .any(|pane| place(&before, *pane) != place(&after, *pane))
+    }
+
     /// `Tool::ShowSidebar` and `Tool::HideSidebar`: as Ctrl+Shift+B does.
     pub(super) fn sidebar_for_client(
         &mut self,
@@ -117,14 +182,19 @@ impl Workspace {
             && (self.settings.is_some() || self.ssh_shown || self.audit_shown)
     }
 
-    /// Whether a client may know of the group of this host in the sidebar:
+    /// Whether a client may fold the group of this host in the sidebar:
     /// this machine, which always stands there, or a host with a pane in
-    /// no folder that is not isolated. A host that stands there only for
-    /// isolated panes, or only for sessions without a pane, is none.
+    /// no folder, and in both cases only while no pane of the group is
+    /// isolated. A host that stands there only for sessions without a pane
+    /// is none. Until 24 December 2026 one pane that was not isolated was
+    /// enough, and folding the group took the rows of the isolated ones
+    /// out of sight with it (finding L7).
     fn host_group_told(&self, host: &str) -> bool {
         let (_, hosts) = self.panes_by_folder_and_host();
         hosts.iter().enumerate().any(|(place, (name, panes))| {
-            name == host && (place == 0 || panes.iter().any(|pane| !self.isolated.contains(pane)))
+            name == host
+                && (place == 0 || !panes.is_empty())
+                && !panes.iter().any(|pane| self.kept_from_clients(*pane))
         })
     }
 
@@ -147,7 +217,8 @@ impl Workspace {
                     known.id == folder
                         && pane_names::normalized(&known.name) == Ok(Some(known.name.clone()))
                 });
-                if !told {
+                // Not one that holds an isolated pane.
+                if !told || self.folder_holds_isolated(&folder) {
                     return Err(no_such(NO_GROUP));
                 }
                 Target::Folder(folder)
@@ -173,6 +244,18 @@ impl Workspace {
                 // Panes whose directory is not known stand under the host
                 // without a group of their own.
                 if path.is_empty() {
+                    return Err(no_such(NO_GROUP));
+                }
+                // Not a directory an isolated pane of that host stands in
+                // as well.
+                let shared_with_isolated = hosts
+                    .iter()
+                    .filter(|(name, _)| *name == host)
+                    .flat_map(|(_, panes)| panes)
+                    .any(|other| {
+                        self.kept_from_clients(*other) && self.git_tops.get(other) == Some(&path)
+                    });
+                if shared_with_isolated {
                     return Err(no_such(NO_GROUP));
                 }
                 Target::Directory { host, path }
@@ -205,9 +288,13 @@ impl Workspace {
             Side::Below => Edge::Bottom,
         };
         let amount = percent as f32 / 100.;
-        if !self.tree.move_divider(PaneId(pane), edge, amount) {
+        let mut tree = self.tree.clone();
+        // A border an isolated pane stands at is refused as one that is
+        // not there, and nothing moves.
+        if !tree.move_divider(PaneId(pane), edge, amount) || self.reshapes_an_isolated_pane(&tree) {
             return Err(no_such(NO_BORDER));
         }
+        self.tree = tree;
         // A border the pointer holds is no longer where it was.
         self.drag = None;
         cx.notify();
@@ -276,9 +363,16 @@ impl Workspace {
             PaneSide::Above => Edge::Top,
             PaneSide::Below => Edge::Bottom,
         };
-        if !self.tree.move_to(PaneId(pane), PaneId(beside), edge) {
+        let mut tree = self.tree.clone();
+        // A move that would reshape an isolated pane (the room the pane
+        // leaves goes to its neighbours) is refused as one that cannot be
+        // made.
+        if !tree.move_to(PaneId(pane), PaneId(beside), edge)
+            || self.reshapes_an_isolated_pane(&tree)
+        {
             return Err(no_such(NOT_MOVED));
         }
+        self.tree = tree;
         self.drag = None;
         cx.notify();
         Ok(Change::PaneMoved { pane })

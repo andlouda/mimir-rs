@@ -493,6 +493,12 @@ pub fn tool_text(entry: &LogRow) -> String {
             _ => as_data(&entry.tool),
         };
     }
+    // A client that gave its place among the connections to another.
+    match entry.tool.as_str() {
+        mimir_core::audit::GAVE_WAY => return t!("audit.tool_gave_way").into_owned(),
+        mimir_core::audit::GAVE_WAY_LOSING => return t!("audit.tool_gave_way_losing").into_owned(),
+        _ => {}
+    }
     if entry.role != mimir_core::audit::USER {
         return as_data(&entry.tool);
     }
@@ -519,6 +525,14 @@ pub fn tool_text(entry: &LogRow) -> String {
         mimir_core::audit::WAY_CONFIRMED => "audit.tool_way_confirmed",
         "simple_commands_on" => "audit.tool_simple_commands_on",
         "simple_commands_off" => "audit.tool_simple_commands_off",
+        "isolation_lifted" => "audit.tool_isolation_lifted",
+        "simple_commands_confirmed" => "audit.tool_simple_commands_confirmed",
+        "access_confirmed" => "audit.tool_access_confirmed",
+        "level_confirmed" => "audit.tool_level_confirmed",
+        "developer_mode_confirmed" => "audit.tool_developer_mode_confirmed",
+        "developer_ssh_confirmed" => "audit.tool_developer_ssh_confirmed",
+        "pane_level_confirmed" => "audit.tool_pane_level_confirmed",
+        "pane_set_confirmed" => "audit.tool_pane_set_confirmed",
         "pane_level_read" => "audit.tool_pane_level_read",
         "pane_level_navigate" => "audit.tool_pane_level_navigate",
         "pane_level_write" => "audit.tool_pane_level_write",
@@ -728,6 +742,22 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 "{} {}",
                 outcome_text(&entry.outcome),
                 t!("audit.allowed_by_bracketed_paste")
+            ),
+            // The user was asked and said yes: by which way the yes came.
+            Some("yes_key") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_yes_key")
+            ),
+            Some("yes_click") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_yes_click")
+            ),
+            Some("yes_hardware_key") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_yes_hardware_key")
             ),
             Some(by) => format!(
                 "{} {}",

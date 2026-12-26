@@ -41,6 +41,9 @@ impl AuditSink for Log {
 /// test says otherwise.
 struct Window {
     waits: Mutex<Option<bool>>,
+    /// What the shell says from its second answer on, if a test says so: a
+    /// program that starts in the pane between two looks.
+    waits_later: Mutex<Option<Option<bool>>>,
     bracketed: Mutex<Option<bool>>,
     alternate: Mutex<Option<bool>>,
     answer: Mutex<Verdict>,
@@ -56,6 +59,7 @@ impl Window {
     fn new() -> Self {
         Self {
             waits: Mutex::new(None),
+            waits_later: Mutex::new(None),
             bracketed: Mutex::new(None),
             alternate: Mutex::new(Some(false)),
             answer: Mutex::new(Verdict::Once),
@@ -109,7 +113,11 @@ impl Executor for Window {
     }
 
     fn shell_waits(&self, _pane: u64) -> Reply<'_, Option<bool>> {
-        let waits = *self.waits.lock().unwrap();
+        let mut said = self.waits.lock().unwrap();
+        let waits = *said;
+        if let Some(later) = self.waits_later.lock().unwrap().take() {
+            *said = later;
+        }
         Box::pin(async move { waits })
     }
 
@@ -140,7 +148,7 @@ fn setup() -> Setup {
     let window = Arc::new(Window::new());
     let log = Arc::new(Log(Mutex::new(Vec::new())));
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -235,6 +243,59 @@ fn user_answers(setup: &Setup, verdict: Verdict) {
 
 fn on_alternate_screen(setup: &Setup, alternate: Option<bool>) {
     *setup.window.alternate.lock().unwrap() = alternate;
+}
+
+/// Finding L1 of the audit of 24 December 2026: the proof that let text or
+/// a key through unasked was made before the log was written and the pane
+/// looked up, and not looked at again. A program that starts in the pane
+/// in between (an agent's own dialog) would get the key or the paste.
+/// Fails if `Gate::perform` no longer calls `Gate::unasked` a second time
+/// right before `Gate::carry`.
+#[tokio::test]
+async fn what_let_text_or_a_key_in_unasked_is_proven_again_right_before_it_goes_in() {
+    for tool in [text(2, "y"), key(2, NamedKey::Down)] {
+        let setup = setup();
+        shell_waits(&setup, Some(true));
+        takes_pasted_text(&setup, Some(true));
+        // The shell waits at the first look and not at the second.
+        *setup.window.waits_later.lock().unwrap() = Some(Some(false));
+
+        let answer = call(&setup, tool.clone()).await;
+
+        assert_eq!(code_of(&answer), RefusalCode::Invalid, "{tool:?}");
+        assert_eq!(asked(&setup), 0, "{tool:?}");
+        assert!(carried(&setup).is_empty(), "{tool:?}");
+        assert!(pasted(&setup).is_empty(), "{tool:?}");
+        // The log says that it was let through and then refused.
+        let outcomes: Vec<AuditOutcome> = setup
+            .log
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.outcome)
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                AuditOutcome::Allowed,
+                AuditOutcome::Refused(RefusalCode::Invalid)
+            ],
+            "{tool:?}"
+        );
+        // The same call again finds no proof and asks the user.
+        assert!(is_done(&call(&setup, tool).await));
+        assert_eq!(asked(&setup), 1);
+    }
+
+    // Nobody can tell any more: refused alike.
+    let setup = setup();
+    shell_waits(&setup, Some(true));
+    takes_pasted_text(&setup, Some(true));
+    *setup.window.waits_later.lock().unwrap() = Some(None);
+    let answer = call(&setup, text(2, "y")).await;
+    assert_eq!(code_of(&answer), RefusalCode::Invalid);
+    assert!(pasted(&setup).is_empty());
 }
 
 /// Claude Code in a pane, as the window tells the agents.
@@ -406,7 +467,7 @@ async fn a_key_off_the_prompt_is_asked_also_where_the_program_takes_pasted_text(
 #[tokio::test]
 async fn an_isolated_pane_is_refused_before_anything_is_asked_of_it() {
     let setup = setup();
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     takes_pasted_text(&setup, Some(true));
     for tool in [text(2, "y"), key(2, NamedKey::Up)] {
         let answer = call(&setup, tool.clone()).await;
@@ -452,7 +513,7 @@ async fn text_that_may_only_go_as_pasted_text_is_not_written_where_it_cannot_be_
     let log = Arc::new(Log(Mutex::new(Vec::new())));
     let gate = Gate::with_clock(Arc::new(CannotPaste), log.clone(), || 1_000_000);
     gate.set_agents(Vec::new(), BTreeSet::new());
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -525,7 +586,7 @@ async fn pasted_text_is_asked_while_the_agents_of_the_panes_are_not_known() {
     let window = Arc::new(Window::new());
     let log = Arc::new(Log(Mutex::new(Vec::new())));
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,

@@ -134,7 +134,7 @@ fn setup() -> Setup {
     let gate = Arc::new(Gate::with_clock(window.clone(), log.clone(), move || {
         clock.load(Ordering::SeqCst)
     }));
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -335,9 +335,9 @@ async fn nothing_is_kept_for_a_pane_that_was_isolated_while_the_question_stood()
             setup.says(verdict);
             let gate = setup.gate.clone();
             *setup.window.meanwhile.lock().unwrap() = Some(Arc::new(move || {
-                gate.set_isolated(1, true);
+                gate.set_isolated_unticketed(1, true);
                 if lifted {
-                    gate.set_isolated(1, false);
+                    gate.set_isolated_unticketed(1, false);
                 }
             }));
             let answer = setup.call(1, tool.clone()).await;
@@ -346,7 +346,7 @@ async fn nothing_is_kept_for_a_pane_that_was_isolated_while_the_question_stood()
             assert_eq!(code(&answer), refused, "{what}");
 
             *setup.window.meanwhile.lock().unwrap() = None;
-            setup.gate.set_isolated(1, false);
+            setup.gate.set_isolated_unticketed(1, false);
             assert!(setup.gate.rules().is_empty(), "{what}");
             setup.says(Verdict::Refuse);
             let answer = setup.call(1, tool).await;
@@ -531,7 +531,7 @@ async fn a_resting_question_tells_nothing_of_an_isolated_pane() {
     let setup = setup();
     setup.says(Verdict::Refuse);
     setup.call(1, close(1)).await;
-    setup.gate.set_isolated(1, true);
+    setup.gate.set_isolated_unticketed(1, true);
     let isolated = setup.call(1, close(1)).await;
     let missing = setup.call(1, close(77)).await;
     assert_eq!(isolated, missing);

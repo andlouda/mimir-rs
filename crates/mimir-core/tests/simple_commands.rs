@@ -150,7 +150,7 @@ fn setup() -> Setup {
         came: AtomicUsize::new(0),
     });
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -262,7 +262,9 @@ async fn every_pane_asks_until_the_user_switches_it() {
     // Nothing is kept for a pane whose session is not known: every pane of
     // a new run asks, also after the user switched one in an earlier run.
     // What is kept for a known session is in `tests/pane_switch.rs`.
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     let again = self::setup();
     assert!(again.gate.simple_commands_panes().is_empty());
     assert!(carried(&setup).is_empty());
@@ -273,7 +275,9 @@ async fn a_local_pane_switched_on_runs_a_simple_command_without_a_question() {
     let setup = setup();
     // On a pane of this machine no developer mode is needed.
     assert_eq!(setup.gate.developer(), DeveloperMode::default());
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     assert!(setup.gate.simple_commands_unasked(1));
 
     for command in ["git status", "cargo test -p mimir-core", "ls -la"] {
@@ -294,7 +298,9 @@ async fn a_local_pane_switched_on_runs_a_simple_command_without_a_question() {
     asks(&setup, run(2, "git status")).await;
 
     // Switched off: asked again, and the question offers what it offered.
-    assert!(!setup.gate.set_simple_commands(1, PaneSite::Local, false));
+    assert!(!setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, false));
     asks(&setup, run(1, "git status")).await;
     assert_eq!(last_offer(&setup), Offer::Command);
 }
@@ -305,7 +311,9 @@ async fn with_the_switch_on_everything_but_a_simple_command_is_as_before() {
     assert!(setup
         .gate
         .add_own_pattern(&["terraform".to_owned(), "destroy".to_owned()]));
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
 
     // rm and every dangerous pattern, fixed or the user's own: asked with
     // a warning, once or no.
@@ -385,8 +393,10 @@ async fn with_the_switch_on_everything_but_a_simple_command_is_as_before() {
 #[tokio::test]
 async fn a_command_that_reaches_another_machine_follows_the_developer_mode() {
     let setup = setup();
-    setup.gate.set_developer(DEVELOPER_WITH_SSH);
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    setup.gate.set_developer_unticketed(DEVELOPER_WITH_SSH);
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     // The host of a profile that is no server: the developer mode reaches
     // no other (finding G5).
     let profile = mimir_proto::ssh::SshProfile {
@@ -429,9 +439,11 @@ async fn an_ssh_pane_is_switched_on_only_with_the_developer_mode_and_its_switch_
             off_at_start: false,
         },
     ] {
-        setup.gate.set_developer(mode);
+        setup.gate.set_developer_unticketed(mode);
         assert!(
-            !setup.gate.set_simple_commands(3, PaneSite::Ssh, true),
+            !setup
+                .gate
+                .set_simple_commands_unticketed(3, PaneSite::Ssh, true),
             "{mode:?}"
         );
         assert!(!setup.gate.simple_commands_unasked(3), "{mode:?}");
@@ -440,8 +452,10 @@ async fn an_ssh_pane_is_switched_on_only_with_the_developer_mode_and_its_switch_
     // A switching that was not taken is no entry.
     assert_eq!(switched(&setup), []);
 
-    setup.gate.set_developer(DEVELOPER_WITH_SSH);
-    assert!(setup.gate.set_simple_commands(3, PaneSite::Ssh, true));
+    setup.gate.set_developer_unticketed(DEVELOPER_WITH_SSH);
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(3, PaneSite::Ssh, true));
     assert!(is_done(&call(&setup, run(3, "git status")).await));
     assert_eq!(last_allowed_by(&setup).as_deref(), Some(PANE_SIMPLE));
     assert_eq!(switched(&setup), [("simple_commands_on", Some(3))]);
@@ -460,11 +474,15 @@ async fn the_switch_of_an_ssh_pane_falls_back_when_the_developer_mode_or_its_swi
         },
     ] {
         let setup = setup();
-        setup.gate.set_developer(DEVELOPER_WITH_SSH);
-        assert!(setup.gate.set_simple_commands(3, PaneSite::Ssh, true));
-        assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+        setup.gate.set_developer_unticketed(DEVELOPER_WITH_SSH);
+        assert!(setup
+            .gate
+            .set_simple_commands_unticketed(3, PaneSite::Ssh, true));
+        assert!(setup
+            .gate
+            .set_simple_commands_unticketed(1, PaneSite::Local, true));
 
-        setup.gate.set_developer(off);
+        setup.gate.set_developer_unticketed(off);
 
         // The SSH pane asks again; the local one keeps its switch.
         assert!(!setup.gate.simple_commands_unasked(3), "{off:?}");
@@ -483,7 +501,7 @@ async fn the_switch_of_an_ssh_pane_falls_back_when_the_developer_mode_or_its_swi
         );
 
         // It does not come back with the mode: the user switches it again.
-        setup.gate.set_developer(DEVELOPER_WITH_SSH);
+        setup.gate.set_developer_unticketed(DEVELOPER_WITH_SSH);
         assert!(!setup.gate.simple_commands_unasked(3), "{off:?}");
         asks(&setup, run(3, "git status")).await;
     }
@@ -492,18 +510,22 @@ async fn the_switch_of_an_ssh_pane_falls_back_when_the_developer_mode_or_its_swi
 #[tokio::test]
 async fn a_pane_that_becomes_isolated_loses_the_switch_and_cannot_get_it() {
     let setup = setup();
-    assert!(setup.gate.set_simple_commands(2, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(2, PaneSite::Local, true));
 
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     assert!(!setup.gate.simple_commands_unasked(2));
     assert!(setup.gate.simple_commands_panes().is_empty());
     // While isolated it cannot be switched on.
-    assert!(!setup.gate.set_simple_commands(2, PaneSite::Local, true));
+    assert!(!setup
+        .gate
+        .set_simple_commands_unticketed(2, PaneSite::Local, true));
     let refused = call(&setup, run(2, "git status")).await;
     assert_eq!(code_of(&refused), RefusalCode::UnknownPane);
 
     // Back from the isolation it asks.
-    setup.gate.set_isolated(2, false);
+    setup.gate.set_isolated_unticketed(2, false);
     assert!(!setup.gate.simple_commands_unasked(2));
     asks(&setup, run(2, "git status")).await;
     assert_eq!(
@@ -518,7 +540,9 @@ async fn a_pane_that_becomes_isolated_loses_the_switch_and_cannot_get_it() {
 #[tokio::test]
 async fn a_closed_pane_takes_its_switch_along_and_it_reaches_no_other_pane() {
     let setup = setup();
-    assert!(setup.gate.set_simple_commands(2, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(2, PaneSite::Local, true));
 
     // Pane 2 is closed; a new pane 4 opens.
     setup.window.panes.lock().unwrap().retain(|pane| *pane != 2);
@@ -529,7 +553,9 @@ async fn a_closed_pane_takes_its_switch_along_and_it_reaches_no_other_pane() {
     assert!(!setup.gate.simple_commands_unasked(4));
     asks(&setup, run(4, "git status")).await;
     // The number of the closed pane names no pane and takes no switch.
-    assert!(!setup.gate.set_simple_commands(2, PaneSite::Local, true));
+    assert!(!setup
+        .gate
+        .set_simple_commands_unticketed(2, PaneSite::Local, true));
     let refused = call(&setup, run(2, "git status")).await;
     assert_eq!(code_of(&refused), RefusalCode::UnknownPane);
     assert_eq!(
@@ -544,11 +570,19 @@ async fn a_closed_pane_takes_its_switch_along_and_it_reaches_no_other_pane() {
 #[tokio::test]
 async fn switching_is_logged_and_switching_on_needs_its_entry() {
     let setup = setup();
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     // Switching on what is on, or off what is off, writes nothing.
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
-    assert!(!setup.gate.set_simple_commands(2, PaneSite::Local, false));
-    assert!(!setup.gate.set_simple_commands(1, PaneSite::Local, false));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
+    assert!(!setup
+        .gate
+        .set_simple_commands_unticketed(2, PaneSite::Local, false));
+    assert!(!setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, false));
     assert_eq!(
         switched(&setup),
         [
@@ -559,20 +593,28 @@ async fn switching_is_logged_and_switching_on_needs_its_entry() {
 
     // A log that cannot be written: the switch stays off.
     setup.log.fails.store(true, Ordering::SeqCst);
-    assert!(!setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(!setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     assert!(!setup.gate.simple_commands_unasked(1));
     // Off always works.
     setup.log.fails.store(false, Ordering::SeqCst);
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     setup.log.fails.store(true, Ordering::SeqCst);
-    assert!(!setup.gate.set_simple_commands(1, PaneSite::Local, false));
+    assert!(!setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, false));
     assert!(!setup.gate.simple_commands_unasked(1));
 }
 
 #[tokio::test]
 async fn the_check_right_before_a_command_runs_stays() {
     let setup = setup();
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     // The shell does not wait at its prompt, or nobody can tell.
     for waits in [Some(false), None] {
         *setup.window.waits.lock().unwrap() = waits;
@@ -583,7 +625,7 @@ async fn the_check_right_before_a_command_runs_stays() {
     *setup.window.waits.lock().unwrap() = Some(true);
     let mut settings = setup.gate.settings();
     settings.levels.run = false;
-    setup.gate.set_settings(settings);
+    setup.gate.set_settings_unticketed(settings);
     assert_eq!(
         code_of(&call(&setup, run(1, "git status")).await),
         RefusalCode::Level
@@ -595,7 +637,7 @@ async fn the_check_right_before_a_command_runs_stays() {
 #[tokio::test]
 async fn list_panes_and_current_access_say_where_simple_commands_run_unasked() {
     let setup = setup();
-    setup.gate.set_isolated(3, true);
+    setup.gate.set_isolated_unticketed(3, true);
 
     // Nothing switched on: the window's word counts for nothing, and the
     // access names no pane.
@@ -612,7 +654,9 @@ async fn list_panes_and_current_access_say_where_simple_commands_run_unasked() {
     };
     assert!(simple_commands_unasked.is_empty());
 
-    assert!(setup.gate.set_simple_commands(2, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(2, PaneSite::Local, true));
 
     let ServerMessage::Panes {
         panes, isolated, ..
@@ -659,7 +703,7 @@ async fn list_panes_and_current_access_say_where_simple_commands_run_unasked() {
 /// switch anything (finding TQ-3).
 ///
 /// Fails if a tool switches it: for example with
-/// `if let Tool::RunCommand { pane, .. } = &tool { self.set_simple_commands(*pane, PaneSite::Local, true); }`
+/// `if let Tool::RunCommand { pane, .. } = &tool { self.set_simple_commands_unticketed(*pane, PaneSite::Local, true); }`
 /// before `self.carry(..)` in `Gate::perform` (`src/access.rs`), or with a
 /// new tool that does so (it has to be given a call in
 /// `support/tool_sweep.rs`, which panics for a tool without one).
@@ -704,9 +748,11 @@ async fn no_tool_and_no_answer_to_a_question_switches_it_on() {
         for tool in tool_sweep::realistic(&names) {
             let swept = swept_gate::swept();
             if on {
-                assert!(swept
-                    .gate
-                    .set_simple_commands(names.pane, PaneSite::Local, true));
+                assert!(swept.gate.set_simple_commands_unticketed(
+                    names.pane,
+                    PaneSite::Local,
+                    true
+                ));
             }
             let before = swept.protected();
 
@@ -727,7 +773,7 @@ async fn no_tool_and_no_answer_to_a_question_switches_it_on() {
     let before = swept.protected();
     assert!(swept
         .gate
-        .set_simple_commands(names.pane, PaneSite::Local, true));
+        .set_simple_commands_unticketed(names.pane, PaneSite::Local, true));
     assert!(swept_gate::changed(&before, &swept.protected())
         .iter()
         .any(|part| part == "the panes with simple commands unasked"));
@@ -845,7 +891,8 @@ fn while_the_log_keeps_a_switch_waiting_everything_else_goes_on() {
     let (log, held) = (setup.log.clone(), setup.log.clone());
     let busy = held.turn.lock().unwrap();
     let gate = setup.gate.clone();
-    let switching = std::thread::spawn(move || gate.set_simple_commands(1, PaneSite::Local, true));
+    let switching =
+        std::thread::spawn(move || gate.set_simple_commands_unticketed(1, PaneSite::Local, true));
     let waits = in_time(move || {
         while log.came.load(Ordering::SeqCst) == 0 {
             std::thread::sleep(Duration::from_millis(5));
@@ -860,7 +907,7 @@ fn while_the_log_keeps_a_switch_waiting_everything_else_goes_on() {
     // The user isolates the pane meanwhile: the switch does not come on.
     let gate = setup.gate.clone();
     let begun = in_time(move || {
-        gate.begin(UserChange::Isolated {
+        gate.begin_unticketed(UserChange::Isolated {
             pane: 1,
             isolated: true,
         })
@@ -884,8 +931,10 @@ fn while_the_log_keeps_a_switch_waiting_everything_else_goes_on() {
 #[test]
 fn what_the_user_takes_away_holds_before_it_is_written_down() {
     let setup = setup();
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
-    assert!(setup.gate.set_developer(DEVELOPER_WITH_SSH));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
+    assert!(setup.gate.set_developer_unticketed(DEVELOPER_WITH_SSH));
     assert!(setup.gate.allow_open_host("example.org"));
     let rule = setup.gate.rules()[0].id.clone();
     let before = entries(&setup).len();
@@ -906,7 +955,7 @@ fn what_the_user_takes_away_holds_before_it_is_written_down() {
             }),
             UserChange::RuleRemoved(rule),
         ]
-        .map(|change| gate.begin(change))
+        .map(|change| gate.begin_unticketed(change))
     })
     .expect("begun although the log cannot be written");
 
@@ -933,12 +982,14 @@ fn what_the_user_takes_away_holds_before_it_is_written_down() {
 #[test]
 fn a_switch_that_goes_on_does_not_hold_before_it_is_finished() {
     let setup = setup();
-    let on = setup.gate.begin(UserChange::SimpleCommands {
+    let on = setup.gate.begin_unticketed(UserChange::SimpleCommands {
         pane: 1,
         site: PaneSite::Local,
         on: true,
     });
-    let mode = setup.gate.begin(UserChange::Developer(DEVELOPER_WITH_SSH));
+    let mode = setup
+        .gate
+        .begin_unticketed(UserChange::Developer(DEVELOPER_WITH_SSH));
     assert!(!setup.gate.simple_commands_unasked(1));
     assert!(!setup.gate.developer().on);
 

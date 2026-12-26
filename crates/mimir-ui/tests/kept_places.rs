@@ -606,6 +606,10 @@ fn window(core: Core, local: PaneId, mut asks: mpsc::Receiver<Ask>) {
                 Ask::Remotes { answer, .. } => {
                     let _ = answer.send(Vec::new());
                 }
+                // No forward here was opened by a client.
+                Ask::ForwardOfAClient { answer, .. } => {
+                    let _ = answer.send(false);
+                }
                 Ask::Withdraw { .. } => {}
             }
         }
@@ -807,7 +811,7 @@ async fn run_everything() -> Run {
 
     // An AI client lists, reads and writes.
     window(core.core.clone(), local, window_asks);
-    access.gate.set_settings(AccessSettings {
+    access.gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,

@@ -52,7 +52,7 @@ fn the_switches_of_a_planted_developer_entry_that_is_gone_again_are_nobodys() {
                     ..shown
                 },
             };
-            assert!(gate.set_developer(sent), "{vault:?}, {pressed}");
+            assert!(gate.set_developer_unticketed(sent), "{vault:?}, {pressed}");
             assert!(!gate.developer().ssh_free(), "{vault:?}, {pressed}");
             assert_eq!(gate.developer().on, pressed == "mode", "{vault:?}");
             let on = gate.developer().on;
@@ -87,7 +87,7 @@ fn a_click_changes_the_one_switch_that_was_pressed_and_no_other() {
     // page as it still stands there.
     setup.place.unlock();
     let change = UserChange::DeveloperSwitch(DeveloperSwitch::OffAtStart, true);
-    assert!(gate.finish(gate.begin(change)));
+    assert!(gate.finish(gate.begin_unticketed(change)));
     assert!(!gate.developer().on);
     assert!(!gate.developer_switches().ssh);
     assert!(setup.granting_seals().is_empty() || !gate.developer_switches().on);
@@ -97,7 +97,7 @@ fn a_click_changes_the_one_switch_that_was_pressed_and_no_other() {
     setup.plant(DEVELOPER_KIND, PLANTED, &developer_on());
     let gate = setup.restart();
     setup.place.lock();
-    let begun = gate.begin(UserChange::DeveloperSwitch(
+    let begun = gate.begin_unticketed(UserChange::DeveloperSwitch(
         DeveloperSwitch::OffAtStart,
         true,
     ));
@@ -127,9 +127,9 @@ fn off_after_every_start_is_done_at_the_click() {
         let given = give_everything(&gate);
         setup.lock_if_locked();
 
-        let begun = gate.begin(UserChange::Developer(careful));
+        let begun = gate.begin_unticketed(UserChange::Developer(careful));
         // Another taking before the first one is finished.
-        let rule = gate.begin(UserChange::RuleRemoved(given.rule.clone()));
+        let rule = gate.begin_unticketed(UserChange::RuleRemoved(given.rule.clone()));
         assert!(gate.finish(begun), "{vault:?}");
         let _ = gate.finish(rule);
         let id = setup.live(DEVELOPER_KIND)[0].clone();
@@ -154,7 +154,7 @@ fn a_level_only_its_seal_keeps_is_never_raised_at_the_click() {
     for locked in [false, true] {
         let setup = Setup::new(Vault::Locked);
         let gate = setup.start();
-        assert!(gate.set_pane_level(1, Level::Read));
+        assert!(gate.set_pane_level_unticketed(1, Level::Read));
         let id = setup.live(PANE_LEVEL_KIND)[0].clone();
         setup.store.delete(PANE_LEVEL_KIND, &id).unwrap();
         assert_eq!(gate.pane_level(1), Level::Read, "its seal keeps it");
@@ -162,7 +162,7 @@ fn a_level_only_its_seal_keeps_is_never_raised_at_the_click() {
             setup.place.lock();
         }
 
-        let begun = gate.begin(UserChange::PaneLevel {
+        let begun = gate.begin_unticketed(UserChange::PaneLevel {
             pane: 1,
             highest: Level::Write,
         });
@@ -178,10 +178,10 @@ fn a_level_only_its_seal_keeps_is_never_raised_at_the_click() {
     // A pane whose session was not known yet when its level was chosen.
     let setup = Setup::new(Vault::Open);
     let gate = setup.start();
-    assert!(gate.set_pane_level(1, Level::Read));
+    assert!(gate.set_pane_level_unticketed(1, Level::Read));
     let id = setup.live(PANE_LEVEL_KIND)[0].clone();
     setup.store.delete(PANE_LEVEL_KIND, &id).unwrap();
-    let _ = gate.set_pane_level(2, Level::Write);
+    let _ = gate.set_pane_level_unticketed(2, Level::Write);
     gate.set_pane_place(2, None, takings::SESSION.to_owned());
     assert_eq!(gate.pane_level(2), Level::Read);
     assert!(kept_level(&setup, &id).is_some_and(|kept| kept["highest"] == 1));
@@ -203,13 +203,13 @@ fn what_was_lowered_while_locked_holds_whatever_became_of_its_file() {
         let old = setup.on_disk(PANE_LEVEL_KIND, &level).unwrap();
         let sets = setup.live(PANE_SETS_KIND)[0].clone();
         setup.place.lock();
-        assert!(gate.set_pane_level(1, Level::Read));
+        assert!(gate.set_pane_level_unticketed(1, Level::Read));
         let off = UserChange::PaneSet {
             pane: 1,
             set: given.set.clone(),
             on: false,
         };
-        let _ = gate.finish(gate.begin(off));
+        let _ = gate.finish(gate.begin_unticketed(off));
         if changed == "deleted" {
             setup.store.delete(PANE_LEVEL_KIND, &level).unwrap();
             setup.store.delete(PANE_SETS_KIND, &sets).unwrap();

@@ -114,7 +114,7 @@ fn setup() -> Setup {
     let (asks, asked) = mpsc::unbounded_channel();
     let log = Arc::new(Log::default());
     let gate = Arc::new(Gate::new(Arc::new(Window { asks }), log.clone()));
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: ALL,
     });
@@ -277,4 +277,41 @@ async fn a_call_that_is_dropped_while_its_question_stands_is_refused_in_the_log(
         tokio::task::yield_now().await;
     }
     assert_eq!(setup.log.outcomes(), expected);
+}
+
+/// The limit the specification states (finding L4 of the audit of the
+/// control interface, GF-M2 of the review of its fix, the main session's
+/// decision of 24 December 2026): a no reaches the client at once, no
+/// answer after the user's time. The code of the two is one; the time is
+/// not, and no delay is put on the no. A hold of every refusal to the
+/// latest moment was built and taken out again: it hid nothing from a
+/// client that asks the same question over a second connection or looks
+/// at the log, and cost every refusal four and a half minutes. Fails if a
+/// delay is put on a refusal again without the two side channels closed.
+#[tokio::test(start_paused = true)]
+async fn a_no_is_told_at_once_and_differs_from_no_answer_only_in_its_time() {
+    let mut setup = setup();
+    let begun = Instant::now();
+    let running = start(&setup, 1, Tool::SendEnter { pane: 1 });
+    let mut asked = next(&mut setup).await;
+    asked.shown.now();
+    asked.answer.send(Verdict::Refuse).expect("the gate waits");
+
+    let refused = running.await.unwrap();
+
+    assert!(not_confirmed(&refused), "{refused:?}");
+    assert!(
+        begun.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        begun.elapsed()
+    );
+
+    // The same answer, to the byte, as for a question nobody answered.
+    let later = Instant::now();
+    let running = start(&setup, 1, Tool::SendEnter { pane: 2 });
+    let mut asked = next(&mut setup).await;
+    asked.shown.now();
+    let unanswered = running.await.unwrap();
+    assert!(later.elapsed() >= CONFIRM_PATIENCE);
+    assert_eq!(refused, unanswered);
 }

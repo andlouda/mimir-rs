@@ -1001,7 +1001,9 @@ fn the_window_arranges_panes_for_a_client(cx: &mut TestAppContext) {
         carry(&mut setup, Tool::FocusPane { pane: 1 }),
         Ok(Carried::Changed(Change::Focused { pane: 1 }))
     );
-    assert_eq!(setup.active(), Some(PaneId(1)));
+    // Pointed at, not given the keyboard: pane 3 stays the user's
+    // (`workspace_users_place.rs`).
+    assert_eq!(setup.active(), Some(PaneId(3)));
 
     assert_eq!(
         carry(&mut setup, Tool::MinimizePane { pane: 2 }),
@@ -1015,13 +1017,13 @@ fn the_window_arranges_panes_for_a_client(cx: &mut TestAppContext) {
         Ok(Carried::Changed(Change::Nothing {}))
     );
 
-    // Giving the keyboard to a minimised pane brings it back.
+    // Pointing at a minimised pane brings it back.
     assert_eq!(
         carry(&mut setup, Tool::FocusPane { pane: 2 }),
         Ok(Carried::Changed(Change::Focused { pane: 2 }))
     );
     assert_eq!(setup.shape(), "[1 2 3]");
-    assert_eq!(setup.active(), Some(PaneId(2)));
+    assert_eq!(setup.active(), Some(PaneId(3)));
 
     assert_eq!(
         carry(&mut setup, Tool::MinimizePane { pane: 3 }),
@@ -1972,7 +1974,7 @@ fn nothing_out_of_the_session_of_an_agent_reaches_a_client(cx: &mut TestAppConte
         carried,
     });
     let gate = Arc::new(Gate::with_clock(window, log.clone(), || 1_000));
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels::default(),
     });
@@ -2248,9 +2250,7 @@ fn the_inbox_shown_for_a_client_leaves_a_page_where_it_is(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn hiding_the_agent_panel_for_a_client_gives_the_keyboard_back_to_the_pane(
-    cx: &mut TestAppContext,
-) {
+fn hiding_the_agent_panel_for_a_client_leaves_the_keyboard_with_nobody(cx: &mut TestAppContext) {
     let mut setup = open(cx);
     // Nothing is out: nothing changes.
     assert_eq!(
@@ -2270,9 +2270,12 @@ fn hiding_the_agent_panel_for_a_client_gives_the_keyboard_back_to_the_pane(
 
     assert!(!panel_shown(&mut setup));
     assert!(!panel_has_keyboard(&mut setup));
+    // What the user was typing for the panel reaches no pane: the client
+    // took the panel away, and does not choose who types next
+    // (`workspace_users_place.rs`).
     setup.core.take();
     setup.cx.simulate_keystrokes("x");
-    assert!(setup.core.take().contains(&input(1, b"x")));
+    assert!(!typed_into_a_pane(&setup.core.take()));
 
     // The inbox in the place of the panel goes the same way.
     assert_eq!(
@@ -2404,6 +2407,22 @@ fn a_client_lists_no_isolated_pane_in_a_folder_and_cannot_move_one(cx: &mut Test
         Ok(Carried::Changed(Change::TakenOutOfFolder { pane: 1 }))
     );
     setup.core.take();
+    // The folder still holds the isolated pane: not a client's to remove
+    // (finding L7 of the audit of 24 December 2026; until then it was
+    // removed, `workspace_isolated_sideways.rs`). A folder with only a
+    // pane the client may reach is.
+    let held = carry(
+        &mut setup,
+        Tool::RemoveFolder {
+            folder: folder.clone(),
+        },
+    );
+    assert!(held.is_err(), "{held:?}");
+    let folder = setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace
+            .create_folder("free", Some(PaneId(1)), cx)
+            .expect("made")
+    });
     let removed = carry(
         &mut setup,
         Tool::RemoveFolder {

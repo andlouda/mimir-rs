@@ -3684,3 +3684,258 @@ Anlass: `target/m2/review-landed-e411856a.md` (0 hohe, 4 mittlere Befunde).
 - **M-3, offen (Schritt 7):** "tmux sagt es selbst" gilt für den tmux-Server, den dieser Start fragt. Startest du Mimir mit einem anderen `TMUX_TMPDIR`, fragt es einen anderen Server, und beim zweiten Start dort enden Stufen von Sitzungen, die auf dem ersten noch laufen. Nur lokale Sitzungen, nur Stufen.
 - **Offen, niedrig:** L-1 (ohne Schreiben und ohne Tresor bleibt ein eingeschaltetes Set nach dem Pane an), L-2 (bei gesperrtem Tresor übernommene Isolation lässt die alte Wahl stehen), L-3 (`end_host_session` kennt die Stufe nur, solange ein Pane die Sitzung zeigt; gefragt wird trotzdem immer), L-5 (mehr Schreiben unter der Sperre des Klicks), L-6 (Ausschalten bei zwei Wahlen nennt im Protokoll kein Set), L-7 ("Löschen" sagt nicht, dass ein "aus" darin verloren sein kann).
 - **Schwache Tests, offen:** die Reihenfolge in `Daemon::end` (erst `sshd`, dann tmux) prüft kein Test.
+
+## Steuerschnittstelle: nach der Prüfung `tools-gate` und dem Befund T2 der Bedrohungsprüfung (24. Dezember 2026, Zweig `w-gate-focus`)
+
+Befunde aus `target/m2/audit/tools-gate.md` (H1, H2, M1, L1 bis L8) und `target/m2/audit/threat-model.md` (T2), ein Commit je Befund. Geschrieben ohne `cargo` und ohne `rustfmt`: **weder übersetzt noch getestet noch formatiert**; die Tests sind geschrieben, nicht gelaufen.
+
+### H1: Ein Client nimmt dem Nutzer nie die Tastatur
+
+Entscheidungen beim Bau (Regel in `docs/SPEC.md`, "Ein Client nimmt dem Nutzer nie die Tastatur"):
+
+1. **Eine Stelle.** Jede Anfrage des Kerns an das Fenster geht durch `Workspace::handle_ask` und dort durch `Workspace::for_client` (`workspace/users_place.rs`). Solange sie läuft, tut `Workspace::activate` nichts; danach steht die Tastatur, wo sie war, oder bei niemandem.
+2. **Frage: Wohin geht die Tastatur, wenn ein Client das Pane wegnimmt, in dem der Nutzer tippt?** Entschieden: an niemanden (das Fenster selbst behält sie, eine Zeile sagt es). Grund: Jeder Erbe wäre eine Wahl des Clients (er bestimmt mit dem Pane, das er minimiert, wer daneben steht), und blind getippte Zeichen samt Enter landeten in einem Pane, das er lesen darf. Dasselbe gilt, wenn er das Pane durch den Zoom eines anderen oder durch eine Seite verdeckt und wenn er Agent-Panel, Inbox oder Sidebar ausblendet, in denen die Tastatur steht. Preis: Der Nutzer muss einmal klicken oder Alt+Ziffer drücken.
+3. **Frage: Darf ein Client das aktive Pane wechseln, wenn er schon nicht die Tastatur bekommt?** Entschieden: nein. Auf das aktive Pane wirken die Tasten des Nutzers für "dieses Pane" (Strg+Shift+I isoliert es oder hebt die Isolation auf, Strg+Shift+X schaltet einfache Befehle, Escape aus einer Seite gibt ihm die Tastatur). Ein Client, der es wählen könnte, lenkte diese Tasten.
+4. **Folge für `show_agent_panel`:** Das Panel zeigt den Agenten des aktiven Panes. Für ein anderes Pane kann ein Client es deshalb nicht mehr herausholen; das Pane wird markiert, die Antwort ist "nichts geändert". Offen für den Eigentümer: ob das Panel einen Agenten zeigen können soll, ohne dass sein Pane das aktive ist (dann könnte das Werkzeug wieder für jedes Pane wirken).
+5. **Kein Werkzeug "Tastatur nehmen".** Frage an den Eigentümer: Soll es eines geben? Wenn ja: als eigenes Werkzeug der Stufe 4, Rückfrage jedes Mal ("einmal" oder "nein", nichts Dauerhaftes), die Frage nennt das Pane und sagt, dass danach dort getippt wird; nie während eine Seite mit Feldern offen ist. Empfehlung: nicht bauen, solange es keinen Anwendungsfall gibt, den die Markierung nicht deckt.
+6. **Jeder anordnende Aufruf sagt sich an.** Werkzeuge ohne eigene Zeile (`show_sidebar`, `hide_sidebar`, `show_page`, die Übersichten, `show_inbox`, `hide_agent_panel`, `fold_group`, `resize_split`, `set_width`, `move_pane`, `move_folder`) bekommen eine gemeinsame ("Ein KI-Client hat das Fenster umgeordnet."), wenn sich etwas geändert hat.
+
+Geänderte bestehende Tests, mit Grund (keiner abgeschwächt; die neue Erwartung ist die strengere):
+
+- `workspace_clients_vault.rs`, `the_window_arranges_panes_for_a_client`: Nach `focus_pane` ist das aktive Pane weiter das des Nutzers (Pane 3), nicht mehr das genannte.
+- `workspace_clients_vault.rs`, `hiding_the_agent_panel_for_a_client_gives_the_keyboard_back_to_the_pane` heißt jetzt `…_leaves_the_keyboard_with_nobody`: Die Tastatur ging an das aktive Pane; jetzt erreicht die nächste Taste kein Pane.
+- `workspace_pages.rs`, `the_agent_panel_is_shown_for_a_pane_as_focus_pane_would_and_is_no_toggle`: Für ein Pane, das nicht das des Nutzers ist, wird markiert statt gezeigt (Antwort "nichts geändert"); für das Pane des Nutzers bleibt die alte Erwartung.
+
+Grenzen: siehe SPEC ("Grenzen, ehrlich"). Nicht angefasst: `Workspace::arrange_as_saved` gibt beim Start, sobald das letzte erwartete Pane da ist, dem aktiven oder ersten Pane die Tastatur; kommt in genau diesem Moment die Antwort auf ein `open_pane` eines Clients, ist es das Pane des Nutzers oder das erste der Anordnung, nie eines, das der Client nennt.
+
+### H1, zweiter Teil: Was einem Client verrät, ob der Tresor gesperrt ist
+
+**Frage:** Soll `read_record` bei gesperrtem Tresor so antworten, dass ein Client "gesperrt" nicht von "nichts da" unterscheiden kann?
+
+**Geprüft:** Was den Zustand außerdem verrät (alles Stufe 1): zurückgehaltene Panes fehlen in `list_panes` und erscheinen mit dem Öffnen; `simple_commands_unasked` in `list_panes` und die Liste in `current_access` sind bei gesperrtem Tresor leer; `list_pane_rights` zählt dann nichts von Siegeln Gedecktes; ein Aufruf der Stufe 4, den sonst eine Regel deckt, wartet auf eine Frage. Und `read_record` selbst verrät es mit jeder denkbaren Antwort, sobald das Pane eine Aufzeichnung hat: Bei gesperrtem Tresor kann der Kern sie nicht lesen, also unterscheidet sich die Antwort von der bei offenem.
+
+**Entschieden: nichts geändert**, die Grenze steht jetzt in der SPEC ("Ob der Tresor gesperrt ist, ist vor Clients nicht geheim"). Grund: Verbergen ginge nur, indem bei gesperrtem Tresor Rechte weiter gelten, deren Siegel niemand prüfen kann, oder indem `read_record` eine gesperrte Aufzeichnung als leer ausgibt (das hat die dritte Prüfung, M9, gerade abgestellt) und trotzdem beim Öffnen auffliegt. Gefährlich war der Zustand nur zusammen mit dem Wegnehmen der Tastatur; das ist mit H1 zu. Was ein Client weiterhin nicht erfährt: ob die Seite Tresor offen ist.
+
+**Offen für den Eigentümer:** Wer den Zustand vor Clients wirklich verbergen will, muss Stufe 1 für die Zeit der Sperre ganz schließen ("Tresor gesperrt: kein Client liest"). Das wäre eine eigene Einstellung; nicht gebaut.
+
+### M1: `open_reference` fragt wie `open_link`
+
+Gebaut: eine Stelle (`Gate::opening_of`) entscheidet für beide Werkzeuge, ob gefragt wird: nur ein Host aus `open_hosts` geht ungefragt. Die Frage zu einem Verweis ist die Frage zu dem Link, den Mimir daraus gemacht hat (ganze Adresse, "einmal", "immer für diesen Host", "nein"); im Audit-Log steht weiter `open_reference` mit der Adresse. Die Sonderregel "Adresse, die Mimir selbst bilden würde" für `open_link` entfällt mit ihrer Begründung (`Gate::is_own_address` ist entfernt; `forge::is_own_address` bleibt als geprüfte Funktion stehen, entscheidet aber nichts mehr). `remotes_for` im Fenster gelesen: Es fragt nur nicht isolierte, vorhandene Panes und hält die Antworten noch einmal daran; das Remote selbst kommt vom Host des Panes (`Request::PaneRemote`) und ist damit, wie der Befund sagt, die Angabe des Programms im Pane. Daran ist nichts zu ändern; deshalb die Frage.
+
+**Frage an den Eigentümer:** Sollen `github.com` und `gitlab.com` ab Werk erlaubt sein? Entschieden bis zur Antwort: nein. Grund: Auch dort trägt der Pfad Daten hinaus (ein Projekt des Angreifers auf github.com), und "immer für diesen Host" ist ein Klick bei der ersten Frage. Dafür spräche nur die Bequemlichkeit.
+
+Geänderte bestehende Tests, mit Grund (`tests/open_links.rs`, `tests/access.rs`): Die Erwartung "ein Verweis fragt nie" und "ein Link, den Mimir selbst bilden würde, fragt nie" war der Befund. `a_merge_request_is_opened_from_the_remote_of_the_pane_without_a_question` gilt jetzt für einen erlaubten Host; `a_pull_request_and_an_issue_on_github_and_an_issue_on_gitlab` zählt drei Fragen statt keiner; `a_link_that_mimir_makes_itself_…_opens_without_a_question` ist umgekehrt (`…_asks_like_any_other`); `a_reference_for_a_pane_with_a_known_remote_asks_no_question_and_is_carried_out` ist umgekehrt (ein Nein öffnet nichts); `access_or_level_switched_off_while_the_remotes_are_looked_up_opens_nothing` benutzt einen Verweis statt eines Links, weil nur noch der Verweis ein Remote nachschlägt; `the_user_is_asked_for_every_call_of_level_four_and_for_no_other` erwartet zusätzlich die zwei Fragen zu Adressen.
+
+### L1: Der Beweis "Shell am Prompt" wird vor der Eingabe wiederholt
+
+Gebaut wie im Befund vorgeschlagen (`Gate::perform`, direkt vor `Gate::carry`; Ablehnung `invalid` mit festem Satz). Preis: ein zweiter Blick auf den Host je ungefragtem Aufruf der Stufe 3 (bei SSH eine Frage über den Seitenkanal). Test: `tests/typed_input.rs`, `what_let_text_or_a_key_in_unasked_is_proven_again_right_before_it_goes_in`. Ungeprüft: ob bestehende Tests zählen, wie oft `shell_waits` gefragt wird (gelesen: keiner in `tests/typed_input.rs`).
+
+### L3: `remove_forward` ungefragt nur für die eigene Weiterleitung
+
+Entscheidungen beim Bau:
+
+1. **Wer ist "derselbe Client"?** Die Verbindung, nicht der Name: Den Namen wählt jeder Prozess selbst (C7/G10). Folge: `mimir mcp`, das neu verbindet, wird für seine alte Weiterleitung gefragt.
+2. **Stufe bleibt 2, die Frage kommt dazu** (der Befund schlug "sonst Stufe 4" vor). Grund: Die Stufe eines Werkzeugs ist eine feste Tabelle (`Tool::level`), an der die Seite KI, die Antwort `level` und die Pane-Stufen hängen; eine Stufe, die vom Zustand abhängt, gibt es sonst nur für Text mit Tasten. Die Frage ist dieselbe wie bei Stufe 4 ("einmal" oder "nein", nichts Dauerhaftes). Offen für den Eigentümer, ob das Werkzeug ganz auf Stufe 4 soll.
+3. **Der Kern allein kann es nicht wissen** (eine Weiterleitung endet mit ihrer Verbindung, der Nutzer kann dieselbe Nummer neu belegen): Er fragt das Fenster (`Executor::forward_of_a_client`, `Ask::ForwardOfAClient`). Sauberer wäre, wenn der Kern der Weiterleitungen (`core.rs`) selbst wüsste, wer sie geöffnet hat; das hieße `Request::AddForward` zu ändern und ist nicht Teil dieses Befunds.
+
+Geänderte bestehende Tests, mit Grund: `tests/access.rs`, `ending_a_forward_and_listing_them_ask_nobody` heißt jetzt `listing_forwards_asks_nobody_and_ending_one_that_is_not_the_clients_own_asks` und erwartet die Frage (die alte Erwartung war der Befund); `the_user_is_asked_for_every_call_of_level_four_for_an_address_and_for_no_other` zählt sie mit. `tests/kept_places.rs`: der Stellvertreter für das Fenster beantwortet die neue Anfrage (mit "nein").
+
+### L5: Plätze der Verbindungen werden frei
+
+**Frage:** Eine feste Frist für stille Clients, oder Abgeben nur bei Bedarf? Entschieden: nur bei Bedarf (der am längsten stille gibt ab, wenn alle Plätze belegt sind und er mindestens eine Minute still war). Grund: Der Adapter eines Agenten bleibt verbunden, solange der Agent läuft, und ist oft minutenlang still; eine feste Frist hätte ihm jedes Mal genommen, was der Nutzer "für dieses Pane" erlaubt hat. So verliert er es nur, wenn wirklich ein anderer den Platz braucht. Nebenwirkung, gewollt: Mehr als vier Agenten können sich die vier Plätze jetzt teilen, statt dass der fünfte dauerhaft abgewiesen wird.
+
+Dazu gehört eine Änderung an `mimir mcp` (`SocketConnection::is_open`): Bisher schlug der erste Aufruf nach einem Schließen durch Mimir mit "connection lost" fehl (nicht wiederholt, weil er ausgeführt sein könnte). Vor dem Senden lässt sich aber sicher sagen, dass nichts unterwegs ist; dann wird neu verbunden.
+
+Grenze: siehe SPEC. Ungeprüft ohne Lauf: `BufReader::fill_buf` auf dem kurz nicht blockierenden Socket (Ende des Stroms als leerer Puffer, sonst `WouldBlock`); `UnixStream::peek` ist in std noch instabil, deshalb dieser Weg.
+
+### L6: `current_access` nennt kein Pane eines Servers
+
+Gebaut wie vorgeschlagen (eine Zeile: `Gate::simple_commands_panes` filtert mit `hidden_panes()`). Damit läuft in einem solchen Pane auch kein einfacher Befehl ungefragt (derselbe Weg entscheidet das); erreicht hätte ihn ein Client ohnehin nicht, weil der Kern das Pane vorher wie ein fehlendes ablehnt. Nicht gelesen: ob das Fenster ein offenes Pane isoliert, wenn sein Profil nachträglich Server wird; der Kern hängt davon jetzt nicht mehr ab.
+
+### L7: Anordnen erreicht kein isoliertes Pane über Umwege
+
+**Frage:** Ablehnen oder die Grenze in die SPEC schreiben? Entschieden: ablehnen, wo ein Werkzeug gezielt etwas an einem isolierten Pane ändert (Grenze verschieben, Pane versetzen, Ordner oder Gruppe mit einem isolierten Pane falten, verschieben, umbenennen, entfernen); als Grenze stehen lassen, was nur als Nebenfolge den Platz ändert (`minimize_pane`, `restore_pane`, `zoom_pane`, ein neues Pane). Grund für die Grenze: Diese Werkzeuge abzulehnen, sobald irgendwo ein isoliertes Pane steht, nähme dem Client das Anordnen ganz, und eine Ablehnung nur bei Nachbarschaft verriete die Lage des isolierten Panes genauer als heute.
+
+**Preis, bewusst:** Eine Ablehnung verrät, dass in dem Ordner oder unter dem Host ein isoliertes Pane liegt. Die Zahl der isolierten Panes nennt Mimir ohnehin.
+
+Geänderter bestehender Test, mit Grund: `workspace_clients_vault.rs`, `a_client_lists_no_isolated_pane_in_a_folder_and_cannot_move_one` erwartete, dass ein Client den Ordner entfernt, in dem noch das isolierte Pane lag; das ist jetzt abgelehnt, und der Test entfernt stattdessen einen Ordner ohne isoliertes Pane (dass dabei kein Pane schließt, prüft er weiter).
+
+Ungeprüft ohne Lauf: dass `SplitTree::move_divider` zwischen dem ersten und zweiten von drei Panes den Anteil des dritten nicht ändert (`a_client_moves_no_border_an_isolated_pane_stands_at` setzt das voraus).
+
+### L8: Rolle `test` nur im Testmodus
+
+Gebaut: `Gate::admit_test_clients` (ab Werk aus), das Programm ruft es nur mit `--test-socket`. Geänderter Aufbau eines bestehenden Tests, mit Grund: `tests/access.rs`, `setup` ruft es auf, weil vier Tests dort als `test` grüßen; ihre Erwartungen sind unverändert. Nicht gelesen: ob `e2e/*.py` am Zugangs-Socket als `test` grüßt (dort läuft Mimir mit `--test-socket`, dann geht es weiter).
+
+### L4: "Nein" und "keine Antwort" zur selben Zeit
+
+**Frage:** In der SPEC als Grenze nennen, oder jede Ablehnung bis zum Ende der Geduld halten? Vorgabe des Auftrags: eine feste Verzögerung. Gebaut: Jedes `not_confirmed` auf eine gestellte Frage erreicht den Client 270 Sekunden nach dem Stellen (150 Sekunden bis zum Zeigen plus 120 Sekunden des Nutzers), siehe SPEC.
+
+Entscheidungen beim Bau:
+
+1. **Warum 270 und nicht 120 Sekunden?** Die späteste Ablehnung ist die einer Frage, die erst nach 150 Sekunden gezeigt und dann 120 Sekunden nicht beantwortet wurde. Jede kürzere feste Zeit ließe genau diesen Fall erkennbar. Die Geduld selbst zu kürzen (Frage endet spätestens 120 Sekunden nach dem Stellen) hätte die Regel "eine Frage läuft nie ungesehen ab" (`tests/question_shown.rs`) gebrochen.
+2. **Im Kern ab Werk aus, im Programm an.** Hunderte bestehende Tests des Tors lassen den Nutzer sofort Nein sagen und warten auf die Antwort; mit der Verzögerung ab Werk liefe jeder davon 270 Sekunden echter Zeit. `Gate::hold_refusals` schaltet sie ein, `Access::start` ruft es, und ein Test im Fenster hält fest, dass es das tut (`tests/access.rs`, `the_gate_the_program_runs_holds_a_refusal_back`). **Offen für den Prüfer:** ob das als Struktur genügt oder die Verzögerung ab Werk an sein und die Tests sie ausschalten sollen (strenger, aber eine Änderung an jedem Testaufbau).
+3. **Was es kostet:** Ein Agent wartet nach einem Nein viereinhalb Minuten; seine Verbindung nimmt in der Zeit keinen anderen Aufruf an (ein Aufruf nach dem anderen). **Frage an den Eigentümer:** Ist das im Alltag tragbar? Wenn nein, bleibt nur die ehrliche Grenze in der SPEC ("ein Client erfährt aus der Dauer, ob jemand geantwortet hat"); eine kürzere Verzögerung verbirgt nichts.
+4. Die Gesamttests (`e2e/`) sagen nach Lektüre nirgends Nein zu einer Frage und warten dann; falls doch, dauert der Schritt jetzt 270 Sekunden.
+
+Nicht verborgen bleibt: Ein Ja kommt sofort (der Nutzer ist da). Und `rate_limited` für dieselbe Frage direkt danach sagt nur, dass sie eben abgelehnt wurde, nicht wann.
+
+### L2: Das Audit-Log sagt nicht, was `run_command` ausgeführt hat (Entscheidung des Eigentümers, **nichts geändert**)
+
+**Befund:** Der Eintrag eines Aufrufs hält Werkzeug, Pane, Taste, Adresse, Ports und `allowed_by`. Für `run_command`, `write_text` und `send_enter` steht nichts vom Befehl oder Text darin.
+
+**Wo der Text heute landet:** im Pane (der Befehl wird in die Eingabezeile getippt und steht damit im Terminal-Verlauf und, je nach Shell, in ihrer History-Datei), in der Frage an den Nutzer, solange sie steht (ganz, gerahmt), und im Speicher des Tors bis zum Ende des Aufrufs. In keinem Log: nicht im Audit-Log (`audit.rs` nimmt keinen freien Text außer Client-Name und Adresse), nicht in der Aufzeichnung der Agenten (die schreibt, was die Hooks von Claude Code melden, nicht was ein Client über Mimir tut). Führt also ein Client über `run_command` etwas auf einem SSH-Host aus, lässt sich später nur sagen, dass, wann, in welchem Pane und wodurch erlaubt, nicht was.
+
+**Zwei Vorgaben des Eigentümers stehen gegeneinander:** "volle transparenz zu haben was der Agent per SSH gemacht hat ist gewuenscht" und "terminal content must be in no log".
+
+**Einordnung:** Der Text eines Befehls, den eine KI geschickt hat, ist die Handlung der KI, nicht Terminal-Inhalt. Terminal-Inhalt ist, was Programme im Pane ausgeben und was der Nutzer selbst tippt; das bleibt in keinem Log. Die Leitlinie "Transparent" ("keine KI-Aktion, die dort nicht auftaucht") verlangt den Befehl.
+
+**Option A (empfohlen): der ganze Befehl, versiegelt in der Aufzeichnung.** `run_command` (ganzer Befehl), `write_text` (Text) und `send_enter` (die Zeile am Cursor, wie sie beurteilt wurde) schreiben einen Eintrag in die Aufzeichnung des Panes (`record.rs`), die mit dem Tresor versiegelt ist und nur bei offenem Tresor gelesen wird; das Audit-Log bleibt, wie es ist, und bekommt höchstens einen Verweis (Zeit und Pane reichen zum Zuordnen). Dafür: volle Nachvollziehbarkeit; ein Befehl mit einem Geheimnis darin (`curl -H "Authorization: …"`) liegt nicht im Klartext auf der Platte; private Schlüssel werden wie überall geschwärzt. Dagegen: ohne Tresor ist die Aufzeichnung Klartext (das sagt Mimir heute schon); bei gesperrtem Tresor wird nur geschrieben, nicht gelesen; `read_record` gäbe einem Client seine eigenen und fremde Befehle des Panes zurück (wie heute die Befehle des Agenten). Zu klären beim Bau: eigener Ereignistyp, damit die Seite "Verlauf" "über Mimir von <Client>" sagt.
+
+**Option B: nur Kennzahlen im Audit-Log.** Programm (erstes Wort, wie beurteilt), Länge in Bytes, Namen der getroffenen Gefahrenmuster. Dafür: kein freier Text im Klartext-Log, kleine Änderung. Dagegen: "git push" und "git push --force origin main" sehen gleich aus; die Frage "was hat der Agent per SSH gemacht" bleibt unbeantwortet.
+
+**Option C: nichts ändern** und die Grenze in die SPEC schreiben ("das Protokoll sagt, dass ein Befehl lief, nicht welcher").
+
+**Empfehlung:** A; B allein genügt der Vorgabe "volle Transparenz" nicht. Bis zur Antwort gilt C ohne den Satz in der SPEC (nichts geändert).
+
+### H2: Das Ja ist eine Tastenkombination, die ein Programm der Sitzung drücken kann (wartet auf den Eigentümer; **am Verhalten nichts geändert**)
+
+**Befund:** `Strg+Shift+Y` (und jeder Klick) beantwortet eine Frage. Ein Client, der auch ein Programm in der Desktop-Sitzung starten kann (ein Agent in einem Pane: der Normalfall), ruft `run_command` mit `rm -rf …` oder `connect_profile` auf und lässt eine Sekunde später `xdotool key ctrl+shift+y` (X11) oder `wtype -M ctrl -M shift y` (wlroots) laufen. "rm und ssh werden immer bestätigt" gilt dann nur gegen einen Client, der allein den Socket hat. Das Log sagt, der Nutzer habe erlaubt. Aus Kenntnis der Fenstersysteme, nicht ausprobiert.
+
+**Gebaut (macht es sichtbar, schließt es nicht):** Der zweite Audit-Eintrag eines Aufrufs, zu dem gefragt wurde, nennt in `allowed_by`, wie das Ja kam (`yes_key`, `yes_click`; `yes_hardware_key` ist reserviert). Die Seite Protokoll schreibt es aus. Die Grenze steht in der SPEC ("Wie ein Ja kam, steht im Audit-Log"). Entscheidung beim Bau: kein neues Feld im Eintrag, sondern das vorhandene `allowed_by` ("was den Aufruf durchgelassen hat": eine Regel, ein Schalter, oder jetzt das Ja des Nutzers mit seinem Weg); ein neues Feld hätte jede Stelle geändert, die einen Eintrag baut (rund 45, davon 30 in Tests), ohne dass es jemand übersetzen konnte.
+
+**Frage an den Eigentümer, mit Optionen:**
+
+- **A (empfohlen): Berührung des Hardware-Schlüssels für das, was immer fragt.** Für `rm`, ssh, gefährliche Muster und die Werkzeuge, die eine andere Maschine erreichen (`connect_profile`, `open_host_session`, `end_host_session`, `add_forward`), und als Einstellung für jedes Ja der Stufe 4: Das Ja zählt nur mit einer Berührung des Schlüssels, den Mimir für den Tresor schon kennt (Anwesenheit des Nutzers, kein Programm kann sie geben). Ohne Schlüssel bleibt es, wie es ist, und die Seite KI sagt das. Preis: ein Griff zum Schlüssel je Ja; `libudev-dev` und der offene Punkt "Hardware-Schlüssel" hängen daran.
+- **B: Programme, die Eingaben erzeugen, als gefährliches Muster.** `xdotool`, `wtype`, `ydotool`, `dotool`, `xte` im Prüfer und im prüfenden Hook: jedes Mal gefragt, nie durch eine Regel gedeckt. Ein Netz, kein Schloss (ein eigenes Programm mit XTEST heißt nicht `xdotool`). Lässt sich zusätzlich zu A bauen.
+- **C: Die Antwort verlangt etwas, das der Client nicht kennt.** Eine in der Frage gezeigte Zufallsziffer tippen. Hilft nicht gegen ein Programm, das den Bildschirm lesen kann (unter X11 jedes), nur gegen blindes Drücken.
+- **D: Nur die Grenze sagen** (wie jetzt gebaut) und auf der Seite KI anzeigen, welche Sitzung dieser Lauf hat (X11: jedes Programm kann Tasten drücken; Wayland: je nach Compositor).
+
+Empfehlung: A, dazu B als Netz und die Anzeige aus D. Bis zur Antwort gilt D ohne die Anzeige auf der Seite KI (die ist nicht gebaut).
+
+Ungeprüft: ob bestehende Tests des Fensters, die eine Frage mit Taste oder Klick beantworten und danach den Eintrag `done` vergleichen, `allowed_by: None` erwarten; gelesen wurde keiner, der das tut.
+
+### T2: Aufheben einer Isolation und "einfache Befehle ohne Frage" nie auf einen Tastendruck (Vorgabe der Hauptsitzung)
+
+Gebaut: eine Leiste am unteren Rand (`workspace/confirm_lift.rs`), siehe SPEC "Aufheben braucht eine Bestätigung". Entscheidungen beim Bau:
+
+1. **Für jeden Weg, nicht nur die Tasten.** Der Befund nennt Strg+Shift+I und Strg+Shift+X; aufgehoben und freigegeben wird aber auch über das Kontextmenü eines Panes, die Übersicht und die Seite KI. Alle laufen durch `Workspace::isolate_by_user` und `Workspace::toggle_simple_commands_of`, und dort sitzt die Rückfrage: Sonst bliebe ein erzeugter Klick, wo der erzeugte Tastendruck geschlossen ist.
+2. **Die Tasten für Ja und Nein sind die der Fragen** (Strg+Shift+Y, Strg+Shift+N), solange keine Frage eines Clients steht. Grund: keine neue Tastenkombination, und die Leiste nimmt die Tastatur nicht (wie die Fragen). Steht eine Frage eines Clients, gehören die Tasten ihr.
+3. **Dasselbe noch einmal verlangen bestätigt nichts**, es startet die Ruhezeit neu: Zweimal Strg+Shift+I ist kein Ja.
+4. **60 Sekunden**, dann ist die Leiste weg (Nein). Offen, ob das zu kurz ist; die Fragen der Clients haben 120.
+5. **Eigener Eintrag statt eines Felds an `UserChange`:** `Gate::note_confirmed` schreibt `isolation_lifted` oder `simple_commands_confirmed` mit dem Weg des Ja; `UserChange::Isolated` und `UserChange::SimpleCommands` bleiben, wie sie sind (sie werden an vielen Stellen gebaut, auch in Tests).
+6. **Der Kern verlangt die Bestätigung nicht selbst** (`Gate::set_isolated(pane, false)` hebt weiter auf, wenn das Fenster es sagt): Die Bestätigung ist eine Sache des Fensters, wie das Ja zu einer Frage. Ein Programm, das das Fenster steuern kann, steuert auch das. Strenger ginge es nur mit der Berührung des Hardware-Schlüssels (H2, Option A).
+
+Geänderte bestehende Tests, mit Grund (alle: die alte Erwartung "ein Tastendruck oder Klick hebt auf oder schaltet frei" war der Befund; jetzt folgt `confirm_lift`, und wo die Ereignisse des Fensters verglichen werden, steht `Confirmed` vor dem bisherigen):
+
+- `workspace_hosts.rs`: `the_sidebar_shows_the_branch_or_worktree_…`, `list_panes_tells_each_agent_…`, `an_ssh_pane_is_switched_only_while_the_developer_mode_with_ssh_is_on`.
+- `workspace_pages.rs`: `a_pane_is_isolated_in_the_window_and_the_window_says_so`, `a_pane_with_a_lower_level_is_marked_…`, `the_key_asks_the_core_to_let_simple_ai_commands_run_unasked_in_the_active_pane`, `the_context_menu_of_a_pane_switches_simple_ai_commands`, `the_overview_shows_the_switch_and_its_key_switches_the_row_with_the_cursor`.
+- `workspace_panes.rs`: `isolating_a_pane_whose_shell_runs_says_that_its_history_goes_on`, `a_shell_that_began_isolated_is_not_said_to_write_its_history`, `the_user_can_end_the_isolation_of_a_pane_of_a_server`, `an_isolated_pane_says_so_with_a_tag_that_never_gives_way_at_text_sizes_14_and_20`.
+
+Ungeprüft ohne Lauf: ob Strg+Shift+Y das Fenster erreicht, während die Übersicht die Tastatur hat (der Test der Übersicht setzt es voraus; die Fragen der Clients werden dort ebenso beantwortet); ob die Gesamttests (`e2e/`) irgendwo eine Isolation per Taste aufheben (dann fehlt dort jetzt die Bestätigung); die Texte der Leiste in schmalen Fenstern (nicht im gebauten Programm angesehen, weder schmal noch breit; die Leiste ist der des tmux-Angebots nachgebaut).
+
+### Nachtrag zu M1 und L3: `current_access` sagt, dass die beiden Werkzeuge fragen können
+
+`Tool::may_ask` (das Feld `asks` in `current_access`) nennt jetzt auch `open_reference` und `remove_forward`. Geänderte bestehende Tests, mit Grund: `mimir-proto/tests/control_wire.rs`, `every_tool_has_its_plain_form_and_says_whether_it_may_ask` und der Test der Weiterleitungen erwarteten für beide "fragt nie"; das war vor M1 und L3 richtig. Ungeprüft: ob ein Test der Seite KI oder des MCP-Zugangs die Wörter "fragt" je Werkzeug als feste Liste vergleicht.
+
+## Steuerschnittstelle: nach der Prüfung des Zweigs `w-gate-focus` (24. Dezember 2026, `target/m2/patch-review-gate-focus.md`, Befunde GF-H1 bis GF-L8)
+
+Auf demselben Zweig, ein Commit je Befund. Wieder ohne `cargo` und ohne `rustfmt`: **weder übersetzt noch getestet noch formatiert.**
+
+### GF-H1: Ein Pane, das von selbst endet, gibt die Tastatur an niemanden
+
+Gebaut: Die Vorgabe in `Workspace::remove_pane` ist umgekehrt (`Workspace::hand_on_after` in `workspace/users_place.rs`). Nur ein Pane, das der Nutzer geschlossen hat (`close_for_user`, `user_closes`: Taste, Knopf, Antwort im Pane, eigenes Trennen, Rückweg in eine verlorene Sitzung, neuer Versuch nach geändertem Host-Schlüssel oder nach der Frage vor der Anmeldung), gibt die Tastatur weiter. Dazu `activate_later` für alles, was nicht die Handlung des Nutzers in diesem Moment ist: nie, solange die Seite Tresor offen ist. GF-L3 (`arrange_as_saved`) und GF-L4 (`back_to_ssh` nicht für das Schließen durch einen Client und nie über der Seite Tresor) sind in diesem Commit, GF-L2 (`close_pane`, das der Kern ablehnt, nimmt die Marke zurück) ebenso.
+
+Entscheidungen beim Bau:
+
+1. **Variante (b) des Prüfers ohne Abschwächung:** auch nach einem selbst getippten `exit` bekommt kein Nachbar die Tastatur. Die mildere Variante (Erbe bekommt sie, seine Eingabe wird kurz gehalten) schützt nicht gegen jemanden, der blind weitertippt. **Der Eigentümer kann das zurücknehmen;** dann bleibt (a) (keine Seite schließt), das ohne Preis ist.
+2. **Der Nachbar wird das aktive Pane** (ohne Tastatur), wenn das Pane von selbst endete; nicht, wenn ein Client es schließen ließ (wie bisher auf diesem Zweig). Grund: Sonst zeigte das Agent-Panel nach jedem `exit` nichts, und Escape aus einer Seite führte nirgendhin.
+3. **"Seite mit einem Feld für Geheimnisse" ist die Seite Tresor.** Der Editor eines SSH-Profils hat auch ein Passwortfeld; die Seite SSH zählt hier nicht, weil ein Pane, das der Nutzer von ihr aus öffnet, sie nach wie vor schließen soll. Für sie gilt: kein Ende eines Panes und kein Client schließt sie. Offen, ob sie strenger werden soll.
+
+Geänderte bestehende Tests, mit Grund (die alte Erwartung "ein Pane, das einfach endet, vererbt die Tastatur" war der Befund): `workspace_panes.rs`, `a_pane_whose_program_ended_is_closed` (die Taste nach dem Ende erreicht kein Pane, erst nach Alt+1); `workspace_pages.rs`, `closing_a_pane_leaves_the_keyboard_in_the_sidebar` (der letzte Teil schließt das Pane jetzt mit der Taste des Nutzers, damit er weiter prüft, was er prüfte). Nicht gelesen sind die übrigen rund 80 Stellen der Fenstertests, an denen ein Pane mit `Event::PaneClosed` geht; wer danach tippt und die Eingabe beim Nachbarn erwartet, schlägt jetzt fehl und braucht davor `close_key` (durchsucht wurden die jeweils nächsten 14 Zeilen nach `active()`, Tasten und Eingaben).
+
+### GF-M1: Die Leiste vor dem Aufheben hat ihre eigene Antwort
+
+Gebaut wie vom Prüfer vorgeschlagen, in der strengeren Form: nur Klick (kein eigenes Tastenkürzel), kein Ja-Knopf, solange eine Frage eines Clients steht, Ruhezeit neu bei jeder Änderung der Fragen, und die Tasten der Fragen tun nichts, solange die Leiste steht. Tests für beide Reihenfolgen in `workspace_confirm_lift.rs`.
+
+**Frage, entschieden:** eigenes Tastenkürzel oder nur Klick? Nur Klick. Grund: Jedes Kürzel ist wieder ein erzeugbarer Tastendruck neben dem ersten; ein neues Kürzel hätte außerdem die Liste der Tastenkürzel, die Seite Einstellungen und den Paritätstest geändert, ohne dass es jemand übersetzen konnte. **Offen für den Eigentümer:** Aufheben einer Isolation geht damit nicht mehr ohne Maus. Der vorgesehene zweite Weg ist die Berührung des Hardware-Schlüssels (Zweig `w-watch-touch`), nicht ein weiteres Kürzel.
+
+Geänderte Tests: der Helfer `confirm_lift` klickt statt Strg+Shift+Y zu drücken, und wo die Ereignisse des Fensters verglichen werden, steht der Weg `Click` statt `Key` (`workspace_hosts.rs`, `workspace_pages.rs`).
+
+### GF-M2: Die 270-Sekunden-Verzögerung ist wieder entfernt (Entscheidung der Hauptsitzung)
+
+L4 hatte jede Ablehnung auf den spätesten Zeitpunkt verzögert. Die Prüfung des Zweigs zeigte, dass das nichts verbirgt und viel kostet; die Hauptsitzung hat entschieden: weg damit. Entfernt: `access/held_no.rs`, `Gate::hold_refusals`, der Aufruf in `Access::start`, `tests/held_no.rs` und der Test im Fenster. Nichts anderes brauchte den Mechanismus.
+
+Die Begründung des Prüfers, wie sie jetzt als Grenze in der SPEC steht ("Ob der Nutzer geantwortet hat, ist vor einem Client nicht zu verbergen"):
+
+1. **Nebenweg im Tor:** Verbindung A stellt die Frage und wird gehalten; Verbindung B desselben Prozesses stellt dieselbe Frage fünf Sekunden später. `rate_limited` ("eben abgelehnt") heißt: Der Nutzer hat in fünf Sekunden Nein gesagt; eine neu gestellte Frage heißt: noch keine Antwort. Die Verzögerung merkte sich die Ablehnung am Ende noch einmal, verzögerte aber den ersten Vermerk nicht.
+2. **Nebenweg außerhalb:** Das Log bekommt den Eintrag sofort, und jeder Client ist ein Prozess desselben Nutzers, der Größe und Änderungszeit der Datei sieht; über `read_pane` sieht er ohnehin, ob getippt wird.
+3. **Kosten:** Jede Ablehnung und jede unbeantwortete Frage blockiert eine von vier Verbindungen 270 Sekunden; das liegt 30 Sekunden unter der Frist von `mimir mcp`, und ein MCP-Client mit kürzerer Frist macht daraus einen Transportfehler, den Agenten wiederholen.
+4. **Kürzer geht nicht, ohne dass es nichts mehr verbirgt:** Jede Freigabe vor der spätesten möglichen Ablehnung sagt "vorher beantwortet".
+
+Wenn der Eigentümer es doch will: Nebenweg 1 schließen (die Ablehnung für andere Verbindungen erst am Ende vermerken, eine zweite gleiche Frage an die erste anhängen), Nebenweg 2 als Grenze nennen, und die Verbindung nicht blockieren (Antwort "gefragt" sofort, Ergebnis später: eine Änderung des Protokolls).
+
+Der Test der Grenze steht in `tests/question_shown.rs` (`a_no_is_told_at_once_and_differs_from_no_answer_only_in_its_time`).
+
+### GF-M3: Wer seinen Platz abgibt
+
+Gebaut wie vom Prüfer vorgeschlagen, beides zusammen: Ein Client, der nie aufgerufen hat, gibt nach einer Minute Stille ab; einer, der aufgerufen hat, erst nach zehn Minuten; höchstens einer je Minute; ein Eintrag im Audit-Log für jeden (`gave_way`, `gave_way_losing_permissions`). Entscheidungen beim Bau:
+
+1. **Zwei Wörter statt eines Felds:** Ob mit der Verbindung eine Erlaubnis "für dieses Pane" oder das Recht an einer eigenen Weiterleitung wegfällt, sagt das Wort des Eintrags. Ein neues Feld hätte jede Stelle geändert, die einen Eintrag baut.
+2. **"Eine Zeile auf der Seite":** Die Seite Protokoll zeigt die Einträge in Worten. Eine eigene Zeile auf der Seite KI ("ein Client wurde verdrängt") ist nicht gebaut; offen.
+3. Die drei Tests in `tests/access_server.rs` schlafen nicht mehr: Mit Grenzen, bei denen ein Client ohne Aufruf sofort und einer mit Aufruf nie abgibt, entscheidet die Reihenfolge dessen, was der Test getan hat.
+
+### GF-M4: Das Tor hält das Ticket für alles, was einer KI mehr gibt
+
+Gebaut: `mimir-core/src/access/widening.rs` (`Widening`, `Ticket`, `Gate::ask_to_widen`, `Gate::confirm_widening`, `Gate::begin_ticketed`, `Gate::set_settings_ticketed`), im Programm `GateWork::change`, `GateWork::confirm`, `GateWork::switch`; im Fenster stehen jetzt auch die anderen gebenden Schalter der Seite KI hinter der Leiste (`Workspace::page_asks`). `Gate::note_confirmed` und `Confirmed` aus der ersten Fassung sind dadurch ersetzt.
+
+**Je Schalter entschieden, mit der Frage "gibt er einer KI mehr?":**
+
+| Schalter | zweiter Schritt? | Grund |
+| --- | --- | --- |
+| Isolation aufheben | ja | Clients erreichen das Pane wieder |
+| einfache Befehle ohne Frage ein | ja | Befehle laufen ungefragt |
+| Zugang ein | ja | jeder Prozess des Nutzers wird Client |
+| Stufe ein | ja | mehr Werkzeuge für alle Clients |
+| höchste Stufe eines Panes anheben | ja | mehr Werkzeuge in dem Pane |
+| Set von Freigaben in einem Pane ein | ja | Befehle laufen dort ungefragt |
+| Entwicklermodus ein, SSH ein | ja | Aufrufe laufen ungefragt |
+| Zugang aus, Stufe aus, Stufe senken, Set aus, Regel oder Set entfernen, Erlaubnisse eines Panes nehmen, trennen, "beim Start aus" | nein | nimmt nur |
+| Eintrag ohne Siegel bestätigen | nein | ist selbst die Bestätigung, eine Zeile je Eintrag mit eigenem Knopf |
+| Set anlegen oder aus Datei übernehmen | nein | gibt nichts, bis es in einem Pane eingeschaltet wird (das fragt) |
+| "immer" in einer Frage eines Clients | nein | ist die Antwort auf eine Frage mit Ruhezeit; steht im Log mit seinem Weg |
+
+**Entscheidungen beim Bau:**
+
+1. **Der ticketlose Weg** blieb beim Schreiben des Zweigs bestehen, weil rund vierzig Testaufbauten ihn brauchen. **Erledigt am 26. Dezember 2026 beim Bauen:** `Gate::begin` und die einfachen Setzer lehnen eine Erweiterung ab; die Tests rufen `…_unticketed`. An keinem dieser Tests änderte sich, was er erwartet.
+   Beim Bauen dazu gekommen: Die Erweiterung trägt den Moment des Klicks (`Gate::clicked`); der Klick auf die Leiste nimmt dem Fenster die Tastatur nicht mehr weg. Tests, die ein Pane mit dem Ereignis allein schließen ließen, schließen es jetzt mit der Taste des Nutzers (`workspace_hosts.rs`, `workspace_panes.rs`). Im Gang durch alle Werkzeuge zählt `open_host_session` jetzt als ausgeführt, er prüft damit mehr.
+   **Offen:** "Aufheben" in der Liste "Eingeschränkte Sitzungen ohne Pane" hebt eine Stufe an und fragt nicht über die Leiste. Kommt mit Schritt 12 des Registers, der die Liste neu baut.
+2. **Die Ticketnummer vergibt das Fenster** (seine Leisten sind nummeriert), der Kern nimmt jede Nummer nur einmal und nur aufsteigend. So braucht das Fenster keine Antwort des Kerns abzuwarten, bevor es die Leiste zeigt.
+3. **Zwei Ruhezeiten, beide 700 Millisekunden:** die des Fensters (seit die Leiste zu sehen ist) und die des Kerns (seit dem Ticket, nach seiner eigenen Uhr). Die des Kerns beginnt früher, ist also nie die strengere; sie ist die, an der ein Fehler im Fenster nicht vorbeikommt.
+4. **Die Gewährung gilt zehn Sekunden und einmal**, für genau die Erweiterung, die gefragt wurde (dasselbe Pane, dieselbe Stufe, dasselbe Set).
+5. **Bei gesperrtem Tresor** bleibt, wie es war: Der Kern gibt dann ohnehin nichts (Schalter mit Siegel), das Fenster sagt es vorher und zeigt keine Leiste.
+
+**Wie das mit `w-watch-touch` zusammentrifft** (Berührung des Hardware-Schlüssels bei `isolate_by_user` und `GateWork::change`): Die Berührung ist das, was das Ticket bestätigt. Der Zweig sollte (a) im Fenster an `Workspace::answer_lift` ansetzen statt an `isolate_by_user` (dort kommt das Ja an; `isolate_by_user` fragt nur noch), mit `AnswerWay::HardwareKey`, und (b) im Programm an `GateWork::confirm` statt an `GateWork::change`: `Gate::confirm_widening(ticket, AnswerWay::HardwareKey)` ist die eine Stelle, die prüft und gewährt. Soll für Erweiterungen nur noch die Berührung gelten, lehnt `confirm_widening` jeden anderen Weg ab (eine Zeile, eine Einstellung). Die Leiste bleibt als Anzeige dessen, was bestätigt wird; ihr Klick-Knopf entfällt dann oder fordert zur Berührung auf. `yes_hardware_key` ist im Audit-Log schon ein zulässiges Wort.
+
+Geänderte bestehende Tests, mit Grund: Wo Tests die Ereignisse des Fensters vergleichen, gibt es jetzt `WideningAsked` und `WideningDropped`, und `Confirmed` trägt das Ticket; der Helfer `decided` lässt beides weg (`workspace_hosts.rs`, `workspace_pages.rs`, `workspace_confirm_lift.rs`). `workspace_pages.rs`, `a_switch_on_the_page_about_ai_is_passed_on_and_decides_nothing_here`: Der Schalter "Zugang ein" wird erst nach der Leiste weitergegeben (die alte Erwartung "ein Klick schaltet ein" ist der Befund). Im Kern: `tests/answer_way.rs` hat den Test von `note_confirmed` verloren; was er prüfte, prüft `tests/widening.rs` für alle acht Erweiterungen.
+
+Ungeprüft ohne Lauf: ob Tests der Seite KI oder des Hauptprogramms Schalter über das echte Tor einschalten und das Ergebnis sofort erwarten (über `GateWork` geht es jetzt nur mit Ticket).
+
+### Die kleinen Befunde der Prüfung (GF-L1 bis GF-L8)
+
+- **GF-L1** (gebaut): Die Werkzeuge zum Anordnen halten sich von jedem Pane fern, das Clients vorenthalten ist: isoliert, von einem Siegel zurückgehalten, Server (`Workspace::kept_from_clients`).
+- **GF-L2, GF-L3, GF-L4** (gebaut, im Commit zu GF-H1).
+- **GF-L5** (gebaut): Die Frage zu einem Verweis bietet nur "einmal" und "nein"; ein Host wird nur aus der Frage zu einem `open_link` oder in den Einstellungen dauerhaft erlaubt. `http://` fragt auch auf einem erlaubten Host. Geänderter Test: `tests/open_links.rs`, der auf diesem Zweig neue Test "immer für einen Verweis erlaubt den Host" ist umgekehrt.
+- **GF-L6** (nichts zu bauen): Der Beweis vor ungefragter Eingabe wird direkt vor der Übergabe wiederholt; der eine Schritt bis zum Fenster bleibt, die SPEC sagt es.
+- **GF-L7** (in der SPEC genannt): Ein Client der Stufe 2 kann die Tastatur immer wieder zu niemandem schicken; die Seite KI bleibt dabei offen.
+- **GF-L8** (in der SPEC genannt): Ein Pane des Nutzers kann ohne Tastatur bleiben, wenn es kommt, während ein Pane eines Clients unterwegs ist, und seine Antwort es nicht meldet; ein Klick hilft.
+
+### Die acht Fragen an den Eigentümer: vorerst entschieden (Entscheidung der Hauptsitzung nach den Empfehlungen des Prüfers; der Eigentümer kann jede zurücknehmen)
+
+1. **Agent-Panel für ein Pane, das nicht das aktive ist:** nein. Es bleibt bei "markiert, nichts geändert".
+2. **Ein Werkzeug "Tastatur nehmen":** wird nicht gebaut.
+3. **Den Sperrzustand des Tresors verbergen (Stufe 1 schließen, solange gesperrt):** jetzt nicht. GF-H1 ist zu; als Einstellung später möglich.
+4. **`github.com` und `gitlab.com` ab Werk erlaubt:** nein.
+5. **`remove_forward` auf Stufe 4:** bleibt, wie gebaut (Stufe 2, fragt außer für die eigene Weiterleitung).
+6. **Ist die Wartezeit von 270 Sekunden tragbar:** nein; die Verzögerung ist entfernt, die Grenze steht in der SPEC (GF-M2).
+7. **L2, was das Log von einem Befehl behält:** Empfehlung Option A (der ganze Befehl, versiegelt in der Aufzeichnung). **Nicht gebaut**, weil es eine Entscheidung des Eigentümers über zwei seiner eigenen Vorgaben ist; steht weiter oben als Frage.
+8. **H2, das Ja als Tastenkombination:** Empfehlung Option A (Berührung des Hardware-Schlüssels für das, was immer fragt), B als Netz, die Art der Sitzung auf der Seite KI; dieselbe Berührung für die Leiste und ihre Geschwister (GF-M4: das Ticket ist dafür gebaut). **Nicht gebaut**; der Zweig `w-watch-touch` bringt die Berührung.

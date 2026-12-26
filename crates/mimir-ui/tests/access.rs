@@ -355,11 +355,11 @@ async fn a_client_reaches_the_window_through_socket_gate_and_log() {
         "{refused:?}"
     );
 
-    access.gate.set_settings(AccessSettings {
+    access.gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels::default(),
     });
-    access.gate.set_isolated(2, true);
+    access.gate.set_isolated_unticketed(2, true);
     let (mut connection, welcome) = hello(places.socket()).await;
     assert!(
         matches!(welcome, ServerMessage::Welcome { .. }),
@@ -438,7 +438,7 @@ async fn at_the_end_the_socket_is_gone_and_clients_with_it() {
     let places = Places::new();
     let (asks, _window) = mpsc::channel(8);
     let access = Access::start(asks, &places.log(), &places.socket()).expect("it starts");
-    access.gate.set_settings(AccessSettings {
+    access.gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels::default(),
     });
@@ -473,7 +473,7 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
     assert_eq!(state.command, command);
     assert!(state.clients.is_empty());
 
-    access.gate.set_settings(AccessSettings {
+    access.gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: with_level(Levels::default(), Level::Write, true),
     });

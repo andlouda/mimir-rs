@@ -191,7 +191,7 @@ impl Workspace {
                     return;
                 };
                 self.connect(profile, window, cx);
-                drop(self.client.send(Request::ClosePane { pane: *pane }));
+                self.close_for_user(*pane);
             }
         }
     }

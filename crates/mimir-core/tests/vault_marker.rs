@@ -129,7 +129,7 @@ impl Executor for Window {
 fn gate(core: &Core, places: &Places) -> Gate {
     let log = Arc::new(Log(Mutex::new(Vec::new())));
     let gate = Gate::with_clock(Arc::new(Window), log, || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,

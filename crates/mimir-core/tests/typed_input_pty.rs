@@ -171,7 +171,7 @@ async fn dialog(modes: &str) -> (Arc<Gate>, Arc<Window>, Receiver<Event>) {
     // the moment, so that what the test sees is the dialog waiting.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let gate = Gate::with_clock(window.clone(), Arc::new(Log), || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,

@@ -63,6 +63,7 @@ fn a_pane_this_run_made_can_be_let_go(cx: &mut TestAppContext) {
     choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(1)));
     setup.cx.dispatch_action(ToggleIsolation);
     setup.cx.run_until_parked();
+    confirm_lift(&mut setup);
     assert!(isolated(&mut setup).is_empty());
 }
 

@@ -2367,7 +2367,9 @@ fn every_tool_has_its_plain_form_and_says_whether_it_may_ask() {
         ("name_pane", true),
         ("connect_profile", true),
         ("open_link", true),
-        ("open_reference", false),
+        // Since 24 December 2026 (finding M1): a reference asks like a
+        // link unless the user allowed its host.
+        ("open_reference", true),
         ("write_text", true),
         ("send_key", true),
         ("focus_pane", false),
@@ -2375,7 +2377,9 @@ fn every_tool_has_its_plain_form_and_says_whether_it_may_ask() {
         ("list_pane_rights", false),
         ("list_forwards", false),
         ("add_forward", true),
-        ("remove_forward", false),
+        // Since 24 December 2026 (finding L3): a forward the client did
+        // not open itself is the user's to end.
+        ("remove_forward", true),
     ] {
         assert_eq!(Tool::plain(name).unwrap().may_ask(), asks, "{name}");
     }
@@ -2473,12 +2477,14 @@ fn the_list_of_forwards_has_profile_ports_and_host_and_nothing_else() {
     refused::<ServerMessage>(
         r#"{"type":"forwards","id":4,"forwards":[{"profile":"p","local_port":3000,"remote_host":"localhost","remote_port":3000,"bind":"0.0.0.0"}]}"#,
     );
-    // The tools name no pane, and only opening one may ask.
+    // The tools name no pane. Opening one may ask, and so may ending one
+    // since 24 December 2026 (finding L3: one the client did not open).
     assert_eq!(Tool::plain("list_forwards").unwrap().pane(), None);
     assert_eq!(Tool::plain("add_forward").unwrap().pane(), None);
     assert_eq!(Tool::plain("remove_forward").unwrap().pane(), None);
     assert!(Tool::plain("add_forward").unwrap().may_ask());
-    assert!(!Tool::plain("remove_forward").unwrap().may_ask());
+    assert!(Tool::plain("remove_forward").unwrap().may_ask());
+    assert!(!Tool::plain("list_forwards").unwrap().may_ask());
 }
 
 // Arranging the window, and the sessions of this machine (21 December
@@ -2733,4 +2739,15 @@ fn the_sessions_of_this_machine_are_named_by_a_word_no_profile_can_have() {
         },
         r#"{"type":"end_host_session","profile":"local","session":"pane-2"}"#,
     );
+}
+
+/// No call of a client moves the keyboard (finding H1 of 24 December 2026),
+/// so none is told that it did: an agent that believes it would tell the
+/// user to type into a pane that does not have it. Found on 26 December 2026
+/// in the built program.
+#[test]
+fn a_client_that_points_at_a_pane_is_not_told_that_it_has_the_keyboard() {
+    let said = Change::Focused { pane: 3 }.sentence();
+    assert!(said.contains("Pane 3 is marked for the user"), "{said}");
+    assert!(said.contains("keyboard stays"), "{said}");
 }

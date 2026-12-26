@@ -86,7 +86,7 @@ impl Executor for Window {
 /// A gate with AI access on at every level, handed this place.
 fn gate_at(place: &DataPlace) -> Gate {
     let gate = Gate::with_clock(Arc::new(Window), Arc::new(Log::default()), || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: ALL,
     });
@@ -104,7 +104,7 @@ fn used() -> tempfile::TempDir {
     let words = ["terraform".to_owned(), "destroy".to_owned()];
     assert!(gate.add_own_pattern(&words));
     gate.set_pane_place(1, None, "work".to_owned());
-    assert!(gate.set_pane_level(1, Level::Read));
+    assert!(gate.set_pane_level_unticketed(1, Level::Read));
     assert_eq!(gate.pane_level(1), Level::Read);
     assert_eq!(gate.pane_level(2), Level::Run);
     assert!(!gate.pattern_reading().doubtful);
@@ -202,7 +202,7 @@ async fn everything_strict_is_in_doubt(place: &DataPlace) {
     };
     gate.set_pane_session(3, session("mimir-3", LONG_AGO));
     for pane in [1, 3] {
-        gate.set_isolated(pane, false);
+        gate.set_isolated_unticketed(pane, false);
         assert!(
             gate.is_isolated(pane),
             "pane {pane} is from before this run"
@@ -210,14 +210,14 @@ async fn everything_strict_is_in_doubt(place: &DataPlace) {
     }
     assert_eq!(listed(&gate).await, (Vec::new(), 3));
     // Let go before its session is known: free once it is, not before.
-    gate.set_isolated(2, false);
+    gate.set_isolated_unticketed(2, false);
     assert!(gate.is_isolated(2));
     gate.set_pane_session(2, session("mimir-9", LATER));
     assert!(!gate.is_isolated(2));
     assert!(gate.is_isolated(1) && gate.is_isolated(3));
     assert_eq!(listed(&gate).await, (vec![2], 2));
     // Its level stays the lowest: what was kept for it cannot be read.
-    let _ = gate.set_pane_level(2, Level::Run);
+    let _ = gate.set_pane_level_unticketed(2, Level::Run);
     assert_eq!(gate.pane_level(2), Level::Read);
     let write = Tool::WriteText {
         pane: 2,
@@ -225,7 +225,7 @@ async fn everything_strict_is_in_doubt(place: &DataPlace) {
     };
     assert_eq!(code(&call(&gate, write).await), Some(RefusalCode::Level));
     // And the user isolates it again.
-    gate.set_isolated(2, true);
+    gate.set_isolated_unticketed(2, true);
     assert!(gate.is_isolated(2));
 }
 

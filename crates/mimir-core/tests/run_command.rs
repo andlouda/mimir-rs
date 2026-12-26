@@ -176,7 +176,7 @@ fn all_levels() -> AccessSettings {
 fn gate_on(window: &Arc<Window>, log: &Arc<Log>, data: &Path) -> Gate {
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
     gate.set_agents(Vec::new(), std::collections::BTreeSet::new());
-    gate.set_settings(all_levels());
+    gate.set_settings_unticketed(all_levels());
     gate.set_remotes_patience(Duration::from_millis(300));
     gate.use_store(Arc::new(Store::open(data).unwrap()), data.to_owned());
     gate
@@ -294,7 +294,7 @@ async fn a_command_that_names_ssh_files_is_refused_without_a_question_in_every_m
         assert_eq!(code_of(&answer), RefusalCode::Barred, "{command}");
     }
     // The developer mode with every switch on changes nothing.
-    setup.gate.set_developer(DeveloperMode {
+    setup.gate.set_developer_unticketed(DeveloperMode {
         on: true,
         ssh: true,
         off_at_start: false,
@@ -449,8 +449,8 @@ async fn commands_that_begin_so_can_be_allowed_for_a_pane_by_whole_words() {
         RefusalCode::NotConfirmed
     );
     // Isolated and back: nothing that was allowed for it stays.
-    setup.gate.set_isolated(1, true);
-    setup.gate.set_isolated(1, false);
+    setup.gate.set_isolated_unticketed(1, true);
+    setup.gate.set_isolated_unticketed(1, false);
     assert_eq!(
         code_of(&call(&setup, run(1, "git status")).await),
         RefusalCode::NotConfirmed
@@ -514,7 +514,7 @@ async fn a_command_that_is_wrong_in_itself_is_refused_before_it_is_judged() {
 #[tokio::test]
 async fn an_isolated_pane_is_refused_as_a_missing_one_before_the_command_is_judged() {
     let setup = setup();
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let isolated = call(&setup, run(2, "cat ~/.ssh/id_rsa")).await;
     let missing = call(&setup, run(8, "cat ~/.ssh/id_rsa")).await;
     assert_eq!(code_of(&isolated), RefusalCode::UnknownPane);
@@ -522,7 +522,7 @@ async fn an_isolated_pane_is_refused_as_a_missing_one_before_the_command_is_judg
     // Level 4 off: refused for its level.
     let mut settings = all_levels();
     settings.levels.run = false;
-    setup.gate.set_settings(settings);
+    setup.gate.set_settings_unticketed(settings);
     assert_eq!(
         code_of(&call(&setup, run(1, "ls")).await),
         RefusalCode::Level
@@ -657,7 +657,7 @@ async fn the_developer_mode_with_ssh_reaches_only_the_hosts_of_profiles_that_are
         "both",
         AgentHost,
     );
-    setup.gate.set_developer(DeveloperMode {
+    setup.gate.set_developer_unticketed(DeveloperMode {
         on: true,
         ssh: true,
         off_at_start: false,
@@ -722,14 +722,14 @@ async fn the_developer_mode_with_ssh_lets_only_what_reaches_another_machine_thro
             off_at_start: false,
         },
     ] {
-        setup.gate.set_developer(mode);
+        setup.gate.set_developer_unticketed(mode);
         assert_eq!(
             code_of(&call(&setup, run(1, "ssh host")).await),
             RefusalCode::NotConfirmed,
             "{mode:?}"
         );
     }
-    setup.gate.set_developer(DeveloperMode {
+    setup.gate.set_developer_unticketed(DeveloperMode {
         on: true,
         ssh: true,
         off_at_start: false,
@@ -785,7 +785,7 @@ async fn the_developer_mode_with_ssh_lets_only_what_reaches_another_machine_thro
         RefusalCode::NotConfirmed
     );
     // An isolated pane stays out of reach.
-    setup.gate.set_isolated(1, true);
+    setup.gate.set_isolated_unticketed(1, true);
     assert_eq!(
         code_of(&call(&setup, run(1, "ssh host")).await),
         RefusalCode::UnknownPane
@@ -800,7 +800,7 @@ async fn the_developer_mode_is_kept_logged_and_off_after_a_start_if_wished() {
         ssh: true,
         off_at_start: false,
     };
-    assert!(setup.gate.set_developer(on));
+    assert!(setup.gate.set_developer_unticketed(on));
     let switched: Vec<_> = entries(&setup)
         .into_iter()
         .filter(|entry| entry.role == "user")
@@ -823,7 +823,7 @@ async fn the_developer_mode_is_kept_logged_and_off_after_a_start_if_wished() {
         off_at_start: true,
         ..on
     };
-    assert!(again.set_developer(wished));
+    assert!(again.set_developer_unticketed(wished));
     let third = gate_on(&setup.window, &setup.log, setup.directory.path());
     assert_eq!(
         third.developer(),
@@ -911,7 +911,7 @@ async fn connect_profile_is_asked_every_time_and_only_the_developer_switch_ssh_s
     );
     // The developer mode without its switch SSH asks all the same.
     answer_with(&setup, Verdict::Refuse);
-    setup.gate.set_developer(DeveloperMode {
+    setup.gate.set_developer_unticketed(DeveloperMode {
         on: true,
         ssh: false,
         off_at_start: false,
@@ -923,7 +923,7 @@ async fn connect_profile_is_asked_every_time_and_only_the_developer_switch_ssh_s
     );
     assert_eq!(asked(&setup), before + 1);
     // With it, the call passes unasked, and the log names the reason.
-    setup.gate.set_developer(DeveloperMode {
+    setup.gate.set_developer_unticketed(DeveloperMode {
         on: true,
         ssh: true,
         off_at_start: false,

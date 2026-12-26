@@ -622,6 +622,12 @@ fn main() -> ExitCode {
         Ok(access) => (Some(access), String::new()),
         Err(reason) => (None, reason),
     };
+    // The role `test` is a client's only in a run in test mode: on the
+    // socket of the program the user works with, nothing is a test.
+    #[cfg(feature = "test-mode")]
+    if let (Some(access), Some(_)) = (&access, &options.test_socket) {
+        access.gate.admit_test_clients();
+    }
 
     // The approval rules are entries in the same store as the profiles. If
     // it cannot be opened, nothing is allowed for good in this run: every
@@ -1654,6 +1660,13 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     // The gate knows of an isolation before the next call.
                     WorkspaceEvent::Isolated { pane, isolated } => {
                         if let Some(access) = &access {
+                            // An isolation the window made itself, before
+                            // it knew whose pane it is, is let go without
+                            // the user's yes; the user's own is not.
+                            if *isolated {
+                                let kept = emitter.read(cx).is_isolation_kept(*pane, true);
+                                access.gate.isolation_is_the_windows_own(pane.0, !kept);
+                            }
                             let change = UserChange::Isolated {
                                 pane: pane.0,
                                 isolated: *isolated,
@@ -1673,6 +1686,31 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 pane: *pane,
                                 isolated: *isolated,
                             }));
+                        }
+                    }
+                    // The user confirmed in the window that an isolation
+                    // is lifted or simple commands run unasked: the log
+                    // says so and how the yes came, before what follows
+                    // from it.
+                    WorkspaceEvent::Confirmed { ticket, way, .. } => {
+                        if let Some(access) = &access {
+                            let ticket = mimir_core::access::Ticket(*ticket);
+                            gate_work.confirm(&access.gate, ticket, *way);
+                        }
+                    }
+                    // The window asks the user whether to give an AI more:
+                    // the gate holds the ticket from now, by its own clock.
+                    WorkspaceEvent::WideningAsked { ticket, what } => {
+                        if let Some(access) = &access {
+                            let ticket = mimir_core::access::Ticket(*ticket);
+                            access.gate.ask_to_widen(ticket, what.clone());
+                        }
+                    }
+                    WorkspaceEvent::WideningDropped { ticket } => {
+                        if let Some(access) = &access {
+                            access
+                                .gate
+                                .withdraw_widening(mimir_core::access::Ticket(*ticket));
                         }
                     }
                     // The user switched simple AI commands of a pane: the
@@ -1723,20 +1761,33 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                         if let Some(access) = &access {
                             let settings = access.gate.settings();
                             match event {
+                                // Switching on gives an AI more: the gate
+                                // takes it only with the ticket the user
+                                // confirmed (`GateWork::switch`). Switching
+                                // off holds at once.
                                 AiPageEvent::AccessToggled(enabled) => {
-                                    access.gate.set_settings(AccessSettings {
-                                        enabled: *enabled,
-                                        ..settings
-                                    });
+                                    let enabled = *enabled;
+                                    gate_work.switch(
+                                        &access.gate,
+                                        enabled && !settings.enabled,
+                                        move |now| AccessSettings { enabled, ..now },
+                                        shows_it(),
+                                    );
                                     if !enabled {
                                         access.disconnect_all();
                                     }
                                 }
                                 AiPageEvent::LevelToggled(level, on) => {
-                                    access.gate.set_settings(AccessSettings {
-                                        levels: with_level(settings.levels, *level, *on),
-                                        ..settings
-                                    });
+                                    let (level, on) = (*level, *on);
+                                    gate_work.switch(
+                                        &access.gate,
+                                        on && !settings.levels.allows(level),
+                                        move |now| AccessSettings {
+                                            levels: with_level(now.levels, level, on),
+                                            ..now
+                                        },
+                                        shows_it(),
+                                    );
                                 }
                                 AiPageEvent::DisconnectRequested => access.disconnect_all(),
                                 // A rule the user removed holds no longer

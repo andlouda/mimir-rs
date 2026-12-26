@@ -136,7 +136,7 @@ impl Setup {
     /// The same before the window knows which session pane 1 shows.
     pub fn start_without_session(&self) -> Gate {
         let gate = Gate::with_clock(Arc::new(Window), self.log.clone(), || 1_000_000);
-        gate.set_settings(AccessSettings {
+        gate.set_settings_unticketed(AccessSettings {
             enabled: true,
             levels: Levels {
                 read: true,
@@ -240,13 +240,13 @@ pub fn words(text: &str) -> Vec<String> {
 /// that is on in pane 1, and the level "write" for pane 1.
 pub fn give_everything(gate: &Gate) -> Given {
     assert!(gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
-    assert!(gate.set_developer(DEVELOPER_ON));
-    assert!(gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(gate.set_developer_unticketed(DEVELOPER_ON));
+    assert!(gate.set_simple_commands_unticketed(1, PaneSite::Local, true));
     let set = gate.add_set(gate.clicked(), "Review").expect("a set");
     assert!(gate.add_set_rule(&set, &words("git diff")));
     assert!(gate.add_set_rule(&set, &words("git status")));
-    assert!(gate.set_pane_set(1, &set, true));
-    assert!(gate.set_pane_level(1, Level::Write));
+    assert!(gate.set_pane_set_unticketed(1, &set, true));
+    assert!(gate.set_pane_level_unticketed(1, Level::Write));
     let rule = gate.rules()[0].id.clone();
     assert!(holds_everything(gate, &set), "given, and it holds");
     Given { rule, set }

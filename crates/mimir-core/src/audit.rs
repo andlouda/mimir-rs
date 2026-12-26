@@ -30,7 +30,9 @@
 //! [`NAMING_TOOLS`]; the name itself is never written. `allowed_by` is
 //! `"pane"`, `"developer_ssh"` (the developer mode with its switch SSH),
 //! `"pane_simple"` (the pane lets simple commands run unasked) or the id of
-//! the rule that let a call of level 4 through without a question. Entries
+//! the rule that let a call of level 4 through without a question; or, in
+//! the entry that says what became of a call the user was asked about, one
+//! of [`YES_WAYS`]: how the user's yes came. Entries
 //! with the role `user` and the client `window` say what the user switched
 //! about the developer mode, about simple commands in a pane or its highest
 //! level, or which
@@ -137,13 +139,20 @@ pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
 /// (`crate::access::USER_ROLE`), and the only words such an entry may have
 /// as its tool.
 pub const USER: &str = "user";
-pub const USER_ACTIONS: [&str; 6] = [
+pub const USER_ACTIONS: [&str; 10] = [
     "developer_mode_on",
     "developer_mode_off",
     "developer_ssh_on",
     "developer_ssh_off",
     "developer_off_at_start_on",
     "developer_off_at_start_off",
+    // What the user confirmed in the window before it gave an AI more
+    // (`crate::access::Widening`); `allowed_by` says how the yes came, one
+    // of [`YES_WAYS`], and `level` which level where it is about one.
+    "access_confirmed",
+    "level_confirmed",
+    "developer_mode_confirmed",
+    "developer_ssh_confirmed",
 ];
 /// The words of the entries the gate writes when the user lets simple
 /// commands run unasked in a pane, or has them asked again
@@ -152,7 +161,7 @@ pub const USER_ACTIONS: [&str; 6] = [
 /// (`crate::access::Gate::set_pane_level`). They belong to the role
 /// [`USER`] alone, and the entry names the pane. The last two are for a set
 /// of approvals switched on or off in the pane; `allowed_by` says which.
-pub const PANE_ACTIONS: [&str; 8] = [
+pub const PANE_ACTIONS: [&str; 12] = [
     "simple_commands_on",
     "simple_commands_off",
     "pane_level_read",
@@ -161,6 +170,13 @@ pub const PANE_ACTIONS: [&str; 8] = [
     "pane_level_all",
     "approval_set_on",
     "approval_set_off",
+    // What the user confirmed in the window before it widened what AI
+    // clients reach in a pane (`crate::access::Widening`); `allowed_by`
+    // says how the yes came, one of [`YES_WAYS`].
+    "isolation_lifted",
+    "simple_commands_confirmed",
+    "pane_level_confirmed",
+    "pane_set_confirmed",
 ];
 /// The words of the entries the gate writes when the user makes or changes a
 /// set of approvals, removes one, takes one from a file or confirms that one
@@ -403,6 +419,17 @@ pub const ACCEPTED_EVENTS: [&str; 3] = [
 ];
 /// What stands in `AuditEntry::tool` for the first message of a client.
 pub const HELLO: &str = "hello";
+/// The word of the entry for a client that gave its place among the
+/// connections to another one (`crate::access_server`, `seats`): the
+/// server closed its connection, no call of it was under way.
+pub const GAVE_WAY: &str = "gave_way";
+/// The same where something the user had given to that connection went
+/// with it: a permission "for this pane", or the right to end a forward
+/// it opened without a question.
+pub const GAVE_WAY_LOSING: &str = "gave_way_losing_permissions";
+/// What happened to a client apart from its hello and its calls. Under
+/// the role and the name of the client, with nothing beside them.
+pub const CLIENT_EVENTS: [&str; 2] = [GAVE_WAY, GAVE_WAY_LOSING];
 /// The most characters the name of a client may have.
 pub const MAX_CLIENT_CHARS: usize = 64;
 /// The most bytes the address of a call that opens one may have in the
@@ -1373,7 +1400,10 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
     } else if by_hook {
         HOOK_EVENTS.contains(&tool)
     } else {
-        tool == HELLO || Tool::NAMES.contains(&tool) || test_interface_word(role, tool)
+        tool == HELLO
+            || CLIENT_EVENTS.contains(&tool)
+            || Tool::NAMES.contains(&tool)
+            || test_interface_word(role, tool)
     } && is_word(tool);
     // An entry of a hook names the event, the pane and, for a hook on an SSH
     // host, the profile of that host (in the form of an id, checked below),
@@ -1807,6 +1837,16 @@ pub(crate) fn is_profile_id(text: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// The words in `allowed_by` that say how the user's yes to a question
+/// came: by the key chord, by a press of the pointer on the button, or (not
+/// built yet) by a touch of the hardware key
+/// (`crate::access::AnswerWay::word`). They stand in the entry that says
+/// what became of a call the user was asked about, and in the entries of
+/// what the user confirmed in the window (lifting an isolation, simple
+/// commands unasked): Mimir cannot tell a key a program made from one the
+/// user pressed, so the log says at least which way it came.
+pub const YES_WAYS: [&str; 3] = ["yes_key", "yes_click", "yes_hardware_key"];
+
 /// What `allowed_by` may be: the word for a permission for a pane, the word
 /// for the developer mode with its switch SSH, the word for a pane that
 /// lets simple commands run unasked, the words for text or a key of level 3
@@ -1819,7 +1859,8 @@ fn is_allowed_by(by: &str) -> bool {
     matches!(
         by,
         "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
-    ) || is_profile_id(by)
+    ) || YES_WAYS.contains(&by)
+        || is_profile_id(by)
         || crate::sets::read_allowed_by(by).is_some()
         || crate::bar_sets::read_named(by).is_some()
 }

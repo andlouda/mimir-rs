@@ -125,7 +125,7 @@ fn started(
     directory: &tempfile::TempDir,
 ) -> Gate {
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -245,7 +245,9 @@ fn discard_listed(gate: &Gate, kind: SealedKind, id: &str) -> bool {
 async fn the_switch_comes_back_with_the_pane_and_its_session_after_a_restart() {
     let mut setup = setup();
     setup.gate.set_pane_session(1, here("pane-1", MADE));
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     assert_eq!(setup.kept().len(), 1);
     assert_eq!(setup.kept()[0].1, value("pane-1", MADE));
 
@@ -270,7 +272,9 @@ async fn the_switch_comes_back_with_the_pane_and_its_session_after_a_restart() {
 async fn it_does_not_survive_its_session_nor_move_to_another_of_the_same_name() {
     let mut setup = setup();
     setup.gate.set_pane_session(1, here("pane-1", MADE));
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     let (id, kept) = setup.kept().remove(0);
 
     setup.restart();
@@ -293,8 +297,10 @@ async fn it_does_not_survive_its_session_nor_move_to_another_of_the_same_name() 
 async fn a_session_of_the_same_name_on_another_host_is_another_session() {
     let setup = setup();
     setup.gate.set_pane_session(1, here(ON_HOST, MADE));
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
-    assert!(setup.gate.set_developer(WITH_SSH));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
+    assert!(setup.gate.set_developer_unticketed(WITH_SSH));
 
     setup.gate.set_pane_session(2, on_host(MADE));
 
@@ -307,7 +313,9 @@ async fn it_ends_with_the_pane_and_with_the_session() {
     let setup = setup();
     for (pane, name) in [(1, "pane-1"), (2, "pane-2"), (3, "pane-3")] {
         setup.gate.set_pane_session(pane, here(name, MADE));
-        assert!(setup.gate.set_simple_commands(pane, PaneSite::Local, true));
+        assert!(setup
+            .gate
+            .set_simple_commands_unticketed(pane, PaneSite::Local, true));
     }
 
     // The window says that pane 1 is gone for good.
@@ -338,7 +346,9 @@ async fn it_ends_with_the_pane_and_with_the_session() {
     assert_eq!(names(&setup), ["pane-3"]);
 
     // Switched off by the user: no entry says so, there is just none.
-    assert!(!setup.gate.set_simple_commands(3, PaneSite::Local, false));
+    assert!(!setup
+        .gate
+        .set_simple_commands_unticketed(3, PaneSite::Local, false));
     assert!(setup.kept().is_empty());
 }
 
@@ -389,7 +399,9 @@ async fn a_sealed_switch_pointed_at_another_session_holds_for_none() {
     let setup = setup();
     setup.gate.set_pane_session(1, here("pane-1", MADE));
     setup.gate.set_pane_session(2, here("pane-2", MADE));
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     let (id, _) = setup.kept().remove(0);
 
     setup
@@ -406,9 +418,13 @@ async fn while_the_vault_is_locked_no_switch_holds_and_none_can_be_switched_on()
     let setup = setup();
     setup.gate.set_pane_session(1, here("pane-1", MADE));
     setup.gate.set_pane_session(2, here("pane-2", MADE));
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     // Pane 4 has no known session: in memory only.
-    assert!(setup.gate.set_simple_commands(4, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(4, PaneSite::Local, true));
     let before = setup.kept();
     let logged = setup.switched().len();
 
@@ -418,7 +434,9 @@ async fn while_the_vault_is_locked_no_switch_holds_and_none_can_be_switched_on()
     assert!(setup.gate.simple_commands_panes().is_empty());
     assert!(!setup.runs_unasked(1).await);
     for pane in [2, 3] {
-        assert!(!setup.gate.set_simple_commands(pane, PaneSite::Local, true));
+        assert!(!setup
+            .gate
+            .set_simple_commands_unticketed(pane, PaneSite::Local, true));
     }
     assert_eq!(setup.kept(), before, "nothing is written");
     assert_eq!(setup.switched().len(), logged, "nothing is logged");
@@ -433,11 +451,15 @@ async fn while_the_vault_is_locked_no_switch_holds_and_none_can_be_switched_on()
 async fn switched_off_while_the_vault_is_locked_it_stays_off_and_its_copy_counts_for_nothing() {
     let setup = setup();
     setup.gate.set_pane_session(1, here("pane-1", MADE));
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     let (id, kept) = setup.kept().remove(0);
     setup.place.lock();
 
-    assert!(!setup.gate.set_simple_commands(1, PaneSite::Local, false));
+    assert!(!setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, false));
     assert!(setup.kept().is_empty());
     setup.store.put(SWITCH_KIND, &id, &kept).unwrap();
     setup.place.unlock();
@@ -449,7 +471,9 @@ async fn switched_off_while_the_vault_is_locked_it_stays_off_and_its_copy_counts
 async fn without_a_vault_the_switch_counts_as_stored() {
     let mut setup = setup_with(MemorySeals::not_set_up());
     setup.gate.set_pane_session(1, here("pane-1", MADE));
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
 
     setup.restart();
 
@@ -462,17 +486,21 @@ async fn without_a_vault_the_switch_counts_as_stored() {
 async fn an_isolated_pane_loses_the_switch_for_good() {
     let mut setup = setup();
     setup.gate.set_pane_session(1, here("pane-1", MADE));
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
 
-    setup.gate.set_isolated(1, true);
+    setup.gate.set_isolated_unticketed(1, true);
     assert!(setup.kept().is_empty());
-    setup.gate.set_isolated(1, false);
+    setup.gate.set_isolated_unticketed(1, false);
     assert!(!setup.gate.simple_commands_unasked(1));
 
     // A pane that comes back isolated ends the switch of its session, too.
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     setup.restart();
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     setup.gate.set_pane_session(2, here("pane-1", MADE));
     assert!(setup.kept().is_empty());
 }
@@ -480,11 +508,15 @@ async fn an_isolated_pane_loses_the_switch_for_good() {
 #[tokio::test]
 async fn the_end_of_the_developer_mode_ends_the_switches_on_hosts_for_good() {
     let mut setup = setup();
-    assert!(setup.gate.set_developer(WITH_SSH));
+    assert!(setup.gate.set_developer_unticketed(WITH_SSH));
     setup.gate.set_pane_session(1, on_host(MADE));
     setup.gate.set_pane_session(2, here("pane-2", MADE));
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Ssh, true));
-    assert!(setup.gate.set_simple_commands(2, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Ssh, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(2, PaneSite::Local, true));
 
     // With the mode it comes back after a restart.
     setup.restart();
@@ -498,12 +530,14 @@ async fn the_end_of_the_developer_mode_ends_the_switches_on_hosts_for_good() {
     setup.place.unlock();
     assert!(setup.gate.simple_commands_unasked(1));
 
-    assert!(setup.gate.set_developer(DeveloperMode::default()));
+    assert!(setup
+        .gate
+        .set_developer_unticketed(DeveloperMode::default()));
     assert_eq!(
         setup.switched().last(),
         Some(&("simple_commands_off", Some(1)))
     );
-    assert!(setup.gate.set_developer(WITH_SSH));
+    assert!(setup.gate.set_developer_unticketed(WITH_SSH));
     assert!(!setup.gate.simple_commands_unasked(1));
     assert!(
         setup.gate.simple_commands_unasked(2),
@@ -511,11 +545,13 @@ async fn the_end_of_the_developer_mode_ends_the_switches_on_hosts_for_good() {
     );
 
     // A mode that is off after every start takes them with it.
-    assert!(setup.gate.set_developer(DeveloperMode {
+    assert!(setup.gate.set_developer_unticketed(DeveloperMode {
         off_at_start: true,
         ..WITH_SSH
     }));
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Ssh, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Ssh, true));
     setup.restart();
     assert_eq!(setup.kept().len(), 1);
 }
@@ -523,7 +559,9 @@ async fn the_end_of_the_developer_mode_ends_the_switches_on_hosts_for_good() {
 #[tokio::test]
 async fn a_switch_set_before_the_session_was_known_is_kept_once_it_is() {
     let setup = setup();
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     assert!(setup.kept().is_empty());
 
     setup.gate.set_pane_session(1, here("pane-1", MADE));
@@ -533,7 +571,9 @@ async fn a_switch_set_before_the_session_was_known_is_kept_once_it_is() {
     // A closed pane takes nothing any more.
     setup.gate.forget_pane(1);
     setup.gate.set_pane_session(1, here("pane-7", MADE));
-    assert!(!setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(!setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
 }
 
 #[tokio::test]
@@ -555,19 +595,58 @@ async fn an_entry_mimir_would_not_write_is_not_used() {
     }
 }
 
+/// Finding L6 of the audit of 24 December 2026: the panes with the switch
+/// left out the isolated ones and those a seal holds back, but not a pane
+/// whose profile is a server by its entry; `current_access` told its
+/// number. Fails if `Gate::simple_commands_panes` filters with
+/// `withheld_panes` again in the place of `hidden_panes`.
+#[tokio::test]
+async fn a_pane_whose_profile_became_a_server_is_not_named_with_its_switch() {
+    let setup = setup();
+    setup.gate.set_pane_session(3, here("pane-3", MADE));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(3, PaneSite::Local, true));
+    assert!(setup.gate.simple_commands_panes().contains(&3));
+
+    // The user makes the profile of the pane a server afterwards.
+    let server = SshProfile {
+        name: "mail".to_owned(),
+        host: "10.0.0.9".to_owned(),
+        purpose: Some(SshPurpose::Server),
+        ..SshProfile::default()
+    };
+    setup.store.put(PROFILE_KIND, PROFILE, &server).unwrap();
+    setup.gate.set_pane_profile(3, PROFILE.to_owned());
+
+    assert!(!setup.gate.simple_commands_panes().contains(&3));
+    assert!(!setup.gate.simple_commands_unasked(3));
+    let answer = setup.call(Tool::CurrentAccess {}).await;
+    let ServerMessage::Access {
+        simple_commands_unasked,
+        ..
+    } = answer
+    else {
+        panic!("not what a client may do: {answer:?}");
+    };
+    assert_eq!(simple_commands_unasked, Vec::<u64>::new());
+}
+
 #[tokio::test]
 async fn the_rights_in_the_panes_are_told_without_the_panes_kept_from_clients() {
     let setup = setup();
     // Pane 1: simple commands and a permission. Pane 2: isolated. Pane 3:
     // on a server. Pane 4: held back, its entry has no seal.
     setup.gate.set_pane_session(1, here("pane-1", MADE));
-    assert!(setup.gate.set_simple_commands(1, PaneSite::Local, true));
+    assert!(setup
+        .gate
+        .set_simple_commands_unticketed(1, PaneSite::Local, true));
     *setup.window.answer.lock().unwrap() = Verdict::ForPane;
     assert!(matches!(
         setup.call(Tool::ClosePane { pane: 1 }).await,
         ServerMessage::Done { .. }
     ));
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let server = SshProfile {
         name: "mail".to_owned(),
         host: "10.0.0.9".to_owned(),
@@ -648,7 +727,7 @@ async fn the_rights_in_the_panes_are_told_without_the_panes_kept_from_clients() 
 #[tokio::test]
 async fn the_rights_in_the_panes_need_level_one() {
     let setup = setup();
-    setup.gate.set_settings(AccessSettings {
+    setup.gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: false,
