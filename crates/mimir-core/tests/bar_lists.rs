@@ -79,7 +79,7 @@ fn a_rule_goes_in_at_the_click_however_the_vault_stands() {
         let gate = setup.start();
         let id = gate.add_bar_list("Mine").expect("a list");
         setup.lock_if_locked();
-        let begun = gate.begin(UserChange::BarRuleAdded {
+        let begun = gate.begin_unticketed(UserChange::BarRuleAdded {
             list: id.clone(),
             rule: rule("make clean"),
         });

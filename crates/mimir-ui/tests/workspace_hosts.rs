@@ -1115,6 +1115,8 @@ fn a_pane_that_is_closed_with_its_session_says_nothing_about_a_session_that_runs
     });
 
     // The way to the session stands: closing the pane ends the session.
+    // Its shell waits, so nothing is asked first.
+    setup.core.shell_waits.set(Some(Some(true)));
     setup.cx.dispatch_action(ClosePane);
     setup.event(Event::PaneClosed { pane: PaneId(3) });
 

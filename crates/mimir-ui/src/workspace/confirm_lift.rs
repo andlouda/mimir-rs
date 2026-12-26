@@ -338,7 +338,11 @@ impl Workspace {
         // The safe answer stands first and never waits.
         let keep = button("lift-keep", t!("lift.keep").into_owned()).on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, _, cx| this.answer_lift(false, AnswerWay::Click, cx)),
+            cx.listener(|this, _, window: &mut Window, cx| {
+                // The keyboard stays where the user has it.
+                window.prevent_default();
+                this.answer_lift(false, AnswerWay::Click, cx)
+            }),
         );
         // While a question of a client stands the yes is not there at
         // all, and the bar says why.
@@ -347,7 +351,11 @@ impl Workspace {
                 .when(!counts, |button| button.opacity(0.5))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.answer_lift(true, AnswerWay::Click, cx)),
+                    cx.listener(|this, _, window: &mut Window, cx| {
+                        // The keyboard stays where the user has it.
+                        window.prevent_default();
+                        this.answer_lift(true, AnswerWay::Click, cx)
+                    }),
                 )
         });
         let text = if offered {

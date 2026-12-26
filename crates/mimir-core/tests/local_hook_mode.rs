@@ -27,7 +27,7 @@ fn it_asks_again_at_the_click_however_the_vault_stands() {
         let id = setup.live(LOCAL_MODE_KIND).remove(0);
         let old = setup.on_disk(LOCAL_MODE_KIND, &id).unwrap();
         setup.lock_if_locked();
-        let begun = gate.begin(UserChange::LocalHookAsks);
+        let begun = gate.begin_unticketed(UserChange::LocalHookAsks);
         assert!(setup.live(LOCAL_MODE_KIND).is_empty(), "{vault:?}");
         assert!(gate.finish(begun));
         assert_eq!(setup.said(), [LOCAL_ONLY_BAR, LOCAL_ASKS]);
@@ -193,7 +193,7 @@ fn a_mode_that_was_logged_and_not_written_is_logged_as_off() {
     let setup = Setup::new(Vault::Open);
     let gate = setup.start();
     let clicked = gate.clicked();
-    let _ = gate.finish(gate.begin(UserChange::LocalHookAsks));
+    let _ = gate.finish(gate.begin_unticketed(UserChange::LocalHookAsks));
     assert!(!gate.local_hook_only_bar(clicked, None));
     assert_eq!(setup.said(), [LOCAL_ONLY_BAR, LOCAL_ASKS]);
     let planted = json!({"hooks_mode": "only_bar"});

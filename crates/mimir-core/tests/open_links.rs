@@ -182,7 +182,7 @@ fn gate_on(window: &Arc<Window>, log: &Arc<Log>, clock: &Arc<AtomicU64>, data: &
     let gate = Gate::with_clock(window.clone(), log.clone(), move || {
         tick.load(Ordering::SeqCst)
     });
-    gate.set_settings(levels(true));
+    gate.set_settings_unticketed(levels(true));
     gate.set_remotes_patience(Duration::from_millis(300));
     gate.use_store(Arc::new(Store::open(data).unwrap()), data.to_owned());
     gate
@@ -252,7 +252,7 @@ fn opens(url: &str) -> Vec<Tool> {
 #[tokio::test]
 async fn both_tools_need_level_two_and_nothing_is_asked_or_opened_below_it() {
     let setup = setup();
-    setup.gate.set_settings(levels(false));
+    setup.gate.set_settings_unticketed(levels(false));
 
     for tool in [
         reference(1, ReferenceKind::MergeRequest, 482),
@@ -275,7 +275,7 @@ async fn both_tools_need_level_two_and_nothing_is_asked_or_opened_below_it() {
 #[tokio::test]
 async fn access_that_is_off_refuses_both() {
     let setup = setup();
-    setup.gate.set_settings(AccessSettings {
+    setup.gate.set_settings_unticketed(AccessSettings {
         enabled: false,
         ..levels(true)
     });
@@ -489,7 +489,7 @@ async fn a_reference_that_cannot_be_made_is_refused_and_nothing_is_opened() {
 #[tokio::test]
 async fn an_isolated_pane_lends_no_remote_and_is_refused_like_one_that_is_not_there() {
     let setup = setup();
-    setup.gate.set_isolated(1, true);
+    setup.gate.set_isolated_unticketed(1, true);
 
     let isolated = call(&setup, reference(1, ReferenceKind::Issue, 1)).await;
     let missing = call(&setup, reference(99, ReferenceKind::Issue, 1)).await;
@@ -511,7 +511,7 @@ async fn a_pane_isolated_while_its_host_is_asked_gets_nothing_opened() {
         tokio::spawn(async move { call(&gate_setup, reference(1, ReferenceKind::Issue, 1)).await });
     tokio::time::sleep(Duration::from_millis(30)).await;
 
-    setup.gate.set_isolated(1, true);
+    setup.gate.set_isolated_unticketed(1, true);
     let answer = asking.await.unwrap();
 
     assert_eq!(code_of(&answer), RefusalCode::UnknownPane);
@@ -616,7 +616,7 @@ async fn the_remote_of_an_isolated_pane_makes_its_host_known_to_nobody() {
         .lock()
         .unwrap()
         .insert(3, "https://gitlab.secret.example/team/app.git".to_owned());
-    setup.gate.set_isolated(3, true);
+    setup.gate.set_isolated_unticketed(3, true);
     *setup.window.answer.lock().unwrap() = Verdict::Refuse;
 
     // An address Mimir would make itself, were the pane not isolated.
@@ -840,7 +840,7 @@ async fn without_a_store_always_still_opens_but_keeps_nothing() {
     *window.answer.lock().unwrap() = Verdict::Always;
     let log = Arc::new(Log(Mutex::new(Vec::new())));
     let gate = Gate::new(window.clone(), log);
-    gate.set_settings(levels(true));
+    gate.set_settings_unticketed(levels(true));
     gate.set_remotes_patience(Duration::from_millis(100));
 
     let answer = gate
@@ -1152,7 +1152,7 @@ async fn the_answer_a_client_gets_names_no_host_and_no_address() {
 // Permissions that stay: the four answers of a call of level 4.
 
 fn run_on(setup: &Setup) {
-    setup.gate.set_settings(AccessSettings {
+    setup.gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -1271,7 +1271,7 @@ async fn for_this_pane_ends_with_the_pane_and_with_the_core() {
 }
 
 fn run_on_gate(gate: &Gate) {
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -1289,8 +1289,8 @@ async fn for_this_pane_does_not_survive_the_pane_being_isolated() {
     says(&setup, Verdict::ForPane);
     call(&setup, lasting(1)).await;
 
-    setup.gate.set_isolated(1, true);
-    setup.gate.set_isolated(1, false);
+    setup.gate.set_isolated_unticketed(1, true);
+    setup.gate.set_isolated_unticketed(1, false);
     says(&setup, Verdict::Refuse);
     let answer = call(&setup, lasting(1)).await;
 
@@ -1315,7 +1315,7 @@ async fn always_is_a_rule_for_every_pane_that_is_not_isolated_and_it_stays() {
     let answer = call(&setup, escape(2)).await;
     assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
     // Not an isolated pane: no rule reaches it, and nobody is asked.
-    setup.gate.set_isolated(3, true);
+    setup.gate.set_isolated_unticketed(3, true);
     let isolated = call(&setup, lasting(3)).await;
     assert_eq!(code_of(&isolated), RefusalCode::UnknownPane);
     assert_eq!(questions(&setup), 2);
@@ -1556,7 +1556,7 @@ async fn access_switched_off_while_the_question_stands_opens_nothing() {
     says(&setup, Verdict::Once);
     let gate = setup.gate.clone();
     during_question(&setup, move || {
-        gate.set_settings(AccessSettings {
+        gate.set_settings_unticketed(AccessSettings {
             enabled: false,
             ..levels(true)
         })
@@ -1578,7 +1578,7 @@ async fn the_level_switched_off_while_the_question_stands_opens_nothing() {
     let setup = setup();
     says(&setup, Verdict::Always);
     let gate = setup.gate.clone();
-    during_question(&setup, move || gate.set_settings(levels(false)));
+    during_question(&setup, move || gate.set_settings_unticketed(levels(false)));
 
     let answer = call(&setup, link("https://docs.example.net/a")).await;
 
@@ -1618,7 +1618,7 @@ async fn access_switched_off_while_the_remote_is_looked_up_puts_no_question() {
 
     let (answer, ()) = tokio::join!(call(&setup, reference(1, ReferenceKind::Issue, 5)), async {
         tokio::time::sleep(Duration::from_millis(30)).await;
-        setup.gate.set_settings(AccessSettings {
+        setup.gate.set_settings_unticketed(AccessSettings {
             enabled: false,
             ..levels(true)
         });
@@ -1638,7 +1638,7 @@ async fn a_pane_isolated_while_the_remotes_are_looked_up_opens_nothing() {
         call(&setup, reference(1, ReferenceKind::MergeRequest, 482)),
         async {
             tokio::time::sleep(Duration::from_millis(30)).await;
-            setup.gate.set_isolated(1, true);
+            setup.gate.set_isolated_unticketed(1, true);
         }
     );
 
@@ -1670,7 +1670,7 @@ async fn access_or_level_switched_off_while_the_remotes_are_looked_up_opens_noth
         let issue = reference(1, ReferenceKind::Issue, 17);
         let (answer, ()) = tokio::join!(call(&setup, issue), async {
             tokio::time::sleep(Duration::from_millis(30)).await;
-            setup.gate.set_settings(after);
+            setup.gate.set_settings_unticketed(after);
         });
 
         assert_eq!(code_of(&answer), code);
@@ -1807,7 +1807,7 @@ async fn naming_a_pane_needs_level_four_and_nothing_is_asked_below_it() {
     let setup = setup();
     assert_eq!(name(1, "build").level(), Level::Run);
     for lower in [Level::Read, Level::Navigate, Level::Write] {
-        setup.gate.set_settings(AccessSettings {
+        setup.gate.set_settings_unticketed(AccessSettings {
             enabled: true,
             levels: Levels {
                 read: lower >= Level::Read,
@@ -1921,11 +1921,13 @@ async fn no_rule_in_the_file_and_no_permission_for_the_pane_covers_naming() {
     assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
     assert_eq!(questions(&setup), 2);
     // And the developer mode with its switch SSH lets nothing through.
-    setup.gate.set_developer(mimir_core::access::DeveloperMode {
-        on: true,
-        ssh: true,
-        off_at_start: false,
-    });
+    setup
+        .gate
+        .set_developer_unticketed(mimir_core::access::DeveloperMode {
+            on: true,
+            ssh: true,
+            off_at_start: false,
+        });
     let answer = call(&setup, name(1, "build")).await;
     assert_eq!(code_of(&answer), RefusalCode::NotConfirmed);
     assert_eq!(questions(&setup), 3);
@@ -1936,7 +1938,7 @@ async fn no_rule_in_the_file_and_no_permission_for_the_pane_covers_naming() {
 async fn naming_an_isolated_pane_is_refused_like_naming_a_missing_one_before_any_question() {
     let setup = setup();
     run_on(&setup);
-    setup.gate.set_isolated(1, true);
+    setup.gate.set_isolated_unticketed(1, true);
 
     let isolated = call(&setup, name(1, "build")).await;
     let missing = call(&setup, name(9, "build")).await;
@@ -2121,11 +2123,13 @@ async fn a_pane_opened_on_a_host_with_a_name_is_asked_about_once_with_the_name_a
 async fn the_developer_mode_opens_a_named_pane_on_a_host_with_the_cleaned_name_and_no_question() {
     let setup = setup();
     run_on(&setup);
-    setup.gate.set_developer(mimir_core::access::DeveloperMode {
-        on: true,
-        ssh: true,
-        off_at_start: false,
-    });
+    setup
+        .gate
+        .set_developer_unticketed(mimir_core::access::DeveloperMode {
+            on: true,
+            ssh: true,
+            off_at_start: false,
+        });
 
     let _ = call(&setup, connect_named(Some("db\u{1b}[31m"))).await;
     let _ = call(&setup, open_session_named(Some(" logs "))).await;

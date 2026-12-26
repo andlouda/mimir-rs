@@ -29,12 +29,10 @@
 //! has to change for it, and a gate that takes no other way for a widening
 //! is one comparison in `confirm_widening`.
 //!
-//! The limit, said plainly: [`Gate::begin`] and the plain setters still
-//! take a widening without a ticket. They are for the start of the
-//! program, for an isolation the window made itself before it knew whose
-//! pane it is, and for tests. Everything the user does in the running
-//! program goes through the ticketed way (`mimir-ui`, `GateWork::change`);
-//! the plain ones must never be reachable from a socket.
+//! [`Gate::begin`] and the plain setters refuse a widening. An isolation
+//! the window made itself, before it knew whose pane it is, is none.
+//! `super::unticketed` has the ways without a ticket, for tests and for the
+//! test interface.
 
 use std::collections::{BTreeMap, BTreeSet};
 

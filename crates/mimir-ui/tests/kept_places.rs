@@ -811,7 +811,7 @@ async fn run_everything() -> Run {
 
     // An AI client lists, reads and writes.
     window(core.core.clone(), local, window_asks);
-    access.gate.set_settings(AccessSettings {
+    access.gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,

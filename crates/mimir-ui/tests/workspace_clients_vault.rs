@@ -1974,7 +1974,7 @@ fn nothing_out_of_the_session_of_an_agent_reaches_a_client(cx: &mut TestAppConte
         carried,
     });
     let gate = Arc::new(Gate::with_clock(window, log.clone(), || 1_000));
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels::default(),
     });

@@ -2020,8 +2020,8 @@ fn the_tools_for_the_inbox_and_the_agent_panel_say_what_they_do_and_what_they_le
     ] {
         assert!(german.contains(part), "{german}");
     }
-    // The inbox leaves the keyboard where it is; the panel for a pane takes
-    // it, as focus_pane does.
+    // The inbox leaves the keyboard where it is; so does the panel, which
+    // points at a pane as focus_pane does (finding H1 of 24 December 2026).
     let show = words("show_inbox");
     assert!(show.contains("keyboard stays"), "{show}");
     let german = mimir_ui::text("ai.tool_show_inbox", "de");

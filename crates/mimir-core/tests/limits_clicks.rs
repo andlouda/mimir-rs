@@ -106,14 +106,14 @@ fn two_clicks_on_then_off_keep_the_off_after_a_restart() {
         let gate = Arc::new(setup.start());
         let a = gate.add_set(gate.clicked(), "A").expect("a set");
         let b = gate.add_set(gate.clicked(), "B").expect("a set");
-        assert!(gate.set_pane_set(1, &a, true));
+        assert!(gate.set_pane_set_unticketed(1, &a, true));
 
         let clicks: Arc<Mutex<Option<thread::JoinHandle<()>>>> = Arc::default();
         let (second, off, joins) = (gate.clone(), a.clone(), clicks.clone());
         *hook.lock().unwrap() = Some(Box::new(move || {
             let (done, waits) = channel();
             *joins.lock().unwrap() = Some(thread::spawn(move || {
-                let begun = second.begin(UserChange::PaneSet {
+                let begun = second.begin_unticketed(UserChange::PaneSet {
                     pane: 1,
                     set: off,
                     on: false,
@@ -123,7 +123,7 @@ fn two_clicks_on_then_off_keep_the_off_after_a_restart() {
             }));
             let _ = waits.recv_timeout(Duration::from_millis(500));
         }));
-        gate.set_pane_set(1, &b, true);
+        gate.set_pane_set_unticketed(1, &b, true);
         let click = clicks.lock().unwrap().take();
         click.expect("the second click came").join().unwrap();
 
@@ -159,16 +159,16 @@ fn a_session_let_go_and_opened_again_has_the_same_limits_and_none_of_the_grants(
         show_on_host(&gate, 3, "mimir-other");
         show_here(&gate, 1, takings::SESSION);
         let own = gate.add_set(gate.clicked(), "own").expect("a set");
-        assert!(gate.set_simple_commands(1, PaneSite::Local, true));
-        assert!(gate.set_pane_set(1, &own, true));
-        assert!(gate.set_pane_level(1, Level::Write));
-        assert!(gate.set_pane_level(2, Level::Navigate));
+        assert!(gate.set_simple_commands_unticketed(1, PaneSite::Local, true));
+        assert!(gate.set_pane_set_unticketed(1, &own, true));
+        assert!(gate.set_pane_level_unticketed(1, Level::Write));
+        assert!(gate.set_pane_level_unticketed(2, Level::Navigate));
         // The set of the profile off, one of the user's on.
         assert!(set_is_on(&gate, 2, REVIEW), "{vault:?}: by its profile");
-        assert!(gate.set_pane_set(2, &own, true));
-        assert!(!gate.set_pane_set(2, REVIEW, false));
+        assert!(gate.set_pane_set_unticketed(2, &own, true));
+        assert!(!gate.set_pane_set_unticketed(2, REVIEW, false));
         // And one where the set of the profile stays on beside it.
-        assert!(gate.set_pane_set(3, &own, true));
+        assert!(gate.set_pane_set_unticketed(3, &own, true));
         setup.lock_if_locked();
 
         let_go(&gate, 1, None, takings::SESSION);
@@ -218,7 +218,7 @@ fn a_changed_choice_gives_nothing_when_its_pane_goes() {
     agent_host(&setup);
     let gate = setup.start_without_session();
     show_on_host(&gate, 2, HOST_SESSION);
-    assert!(!gate.set_pane_set(2, REVIEW, false));
+    assert!(!gate.set_pane_set_unticketed(2, REVIEW, false));
     let id = setup.live(PANE_SETS_KIND).remove(0);
     let mut said = setup.on_disk(PANE_SETS_KIND, &id).unwrap();
     // More than the profile switches on, so that something of it would go.
@@ -247,9 +247,9 @@ fn a_session_that_was_not_written_down_keeps_its_limits() {
         let gate = setup.start_without_session();
         show_on_host(&gate, 2, HOST_SESSION);
         show_here(&gate, 1, "pane-gone");
-        assert!(gate.set_pane_level(1, Level::Read));
-        assert!(gate.set_pane_level(2, Level::Read));
-        assert!(!gate.set_pane_set(2, REVIEW, false));
+        assert!(gate.set_pane_level_unticketed(1, Level::Read));
+        assert!(gate.set_pane_level_unticketed(2, Level::Read));
+        assert!(!gate.set_pane_set_unticketed(2, REVIEW, false));
         setup.lock_if_locked();
 
         // The start: the list names another session of that host only.
@@ -283,18 +283,18 @@ fn an_off_click_the_store_refuses_holds_after_a_restart() {
         show_on_host(&gate, 2, HOST_SESSION);
         let own = gate.add_set(gate.clicked(), "own").expect("a set");
         if chosen_before {
-            assert!(gate.set_pane_set(2, &own, true));
+            assert!(gate.set_pane_set_unticketed(2, &own, true));
         } else {
             // The directory of the kind has to be there to be shut.
             show_here(&gate, 1, takings::SESSION);
-            assert!(gate.set_pane_set(1, &own, true));
+            assert!(gate.set_pane_set_unticketed(1, &own, true));
         }
         let kind = setup.directory.path().join(PANE_SETS_KIND);
         let mode = |bits| {
             std::fs::set_permissions(&kind, std::fs::Permissions::from_mode(bits)).unwrap();
         };
         mode(0o500);
-        gate.set_pane_set(2, REVIEW, false);
+        gate.set_pane_set_unticketed(2, REVIEW, false);
         assert!(!set_is_on(&gate, 2, REVIEW), "in this run");
         mode(0o700);
 
@@ -302,7 +302,7 @@ fn an_off_click_the_store_refuses_holds_after_a_restart() {
         show_on_host(&gate, 2, HOST_SESSION);
         assert!(!set_is_on(&gate, 2, REVIEW), "before: {chosen_before}");
         // Nobody is locked out: the next choice holds.
-        assert!(gate.set_pane_set(2, &own, true));
+        assert!(gate.set_pane_set_unticketed(2, &own, true));
         let gate = setup.restart_whole();
         show_on_host(&gate, 2, HOST_SESSION);
         assert!(set_is_on(&gate, 2, &own));
@@ -322,10 +322,10 @@ fn a_choice_without_its_seal_leaves_the_one_before() {
     let gate = setup.start_without_session();
     show_on_host(&gate, 2, HOST_SESSION);
     let own = gate.add_set(gate.clicked(), "own").expect("a set");
-    assert!(!gate.set_pane_set(2, REVIEW, false));
+    assert!(!gate.set_pane_set_unticketed(2, REVIEW, false));
 
     setup.place.set_refuse_writes(true);
-    assert!(!gate.set_pane_set(2, &own, true));
+    assert!(!gate.set_pane_set_unticketed(2, &own, true));
     setup.place.set_refuse_writes(false);
 
     assert_eq!(setup.live(PANE_SETS_KIND).len(), 1);
@@ -353,18 +353,18 @@ fn a_planted_second_choice_does_not_disarm_the_click() {
             let gate = setup.start_without_session();
             show_on_host(&gate, 2, HOST_SESSION);
             let own = gate.add_set(gate.clicked(), "own").expect("a set");
-            assert!(gate.set_pane_set(2, &own, true));
+            assert!(gate.set_pane_set_unticketed(2, &own, true));
             let id = setup.live(PANE_SETS_KIND).remove(0);
             let said = setup.on_disk(PANE_SETS_KIND, &id).unwrap();
             setup.plant(PANE_SETS_KIND, PLANTED, &said);
             setup.lock_if_locked();
 
             if isolated {
-                gate.set_isolated(2, true);
-                gate.set_isolated(2, false);
+                gate.set_isolated_unticketed(2, true);
+                gate.set_isolated_unticketed(2, false);
             } else {
-                gate.set_pane_set(2, &own, false);
-                gate.set_pane_set(2, REVIEW, false);
+                gate.set_pane_set_unticketed(2, &own, false);
+                gate.set_pane_set_unticketed(2, REVIEW, false);
             }
             let _ = setup.store.delete(PANE_SETS_KIND, PLANTED);
             setup.open_again();
@@ -393,7 +393,7 @@ fn a_malformed_choice_can_be_taken_away_in_the_window() {
             let mut setup = Setup::new(vault);
             let gate = setup.start();
             let own = gate.add_set(gate.clicked(), "own").expect("a set");
-            assert!(gate.set_pane_set(1, &own, true));
+            assert!(gate.set_pane_set_unticketed(1, &own, true));
             setup.plant(PANE_SETS_KIND, PLANTED, &json!({}));
             if damaged {
                 let file = setup.directory.path().join(PANE_SETS_KIND);

@@ -80,7 +80,7 @@ fn setup_with(place: Arc<MemorySeals>) -> Setup {
     let directory = tempfile::tempdir().unwrap();
     let log = Arc::new(Log(Mutex::new(Vec::new())));
     let gate = Gate::with_clock(Arc::new(Window), log.clone(), || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -113,7 +113,7 @@ impl Setup {
     /// the same store and the same vault does.
     fn restart(&self) -> Gate {
         let gate = Gate::with_clock(Arc::new(Window), self.log.clone(), || 1_000_000);
-        gate.set_settings(self.gate.settings());
+        gate.set_settings_unticketed(self.gate.settings());
         gate.use_seals(self.seals.clone());
         gate.use_store(self.store.clone(), self.directory.path().to_owned());
         gate
@@ -247,7 +247,7 @@ async fn without_a_vault_every_entry_counts_as_stored_and_the_page_says_so() {
     assert!(!gate.is_isolated(2));
     // Writing works as before, and nothing is put into a vault.
     assert!(gate.add_rule(&Allows::Host("docs.example.net".to_owned())));
-    assert!(gate.set_developer(DeveloperMode::default()));
+    assert!(gate.set_developer_unticketed(DeveloperMode::default()));
     assert_eq!(setup.place.writes(), 0);
 }
 
@@ -257,7 +257,7 @@ async fn without_a_vault_every_entry_counts_as_stored_and_the_page_says_so() {
 async fn with_the_vault_locked_nothing_grants() {
     let setup = setup();
     assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
-    assert!(setup.gate.set_developer(DEVELOPER_ON));
+    assert!(setup.gate.set_developer_unticketed(DEVELOPER_ON));
     setup
         .store
         .put(PROFILE_KIND, PROFILE, &agent_host())
@@ -318,7 +318,7 @@ async fn with_the_vault_locked_nothing_grants() {
 fn opening_the_vault_releases_everything_at_once_without_a_restart() {
     let setup = setup();
     assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
-    assert!(setup.gate.set_developer(DEVELOPER_ON));
+    assert!(setup.gate.set_developer_unticketed(DEVELOPER_ON));
     let entry = Store::new_id().unwrap();
     setup
         .store
@@ -366,7 +366,7 @@ fn opening_the_vault_releases_everything_at_once_without_a_restart() {
 fn nothing_is_written_while_the_vault_is_locked_and_opening_restores_exactly_what_was_kept() {
     let setup = setup();
     assert!(setup.gate.add_rule(&Allows::Tool("focus_pane".to_owned())));
-    assert!(setup.gate.set_developer(DEVELOPER_ON));
+    assert!(setup.gate.set_developer_unticketed(DEVELOPER_ON));
     assert!(setup
         .gate
         .add_own_pattern(&["terraform".to_owned(), "apply".to_owned()]));
@@ -493,7 +493,7 @@ fn a_sealed_rule_copied_to_another_id_or_kind_allows_nothing() {
 #[test]
 fn an_older_version_put_back_grants_nothing() {
     let setup = setup();
-    assert!(setup.gate.set_developer(DEVELOPER_ON));
+    assert!(setup.gate.set_developer_unticketed(DEVELOPER_ON));
     let id = setup
         .store
         .raw_list::<serde_json::Value>(DEVELOPER_KIND)
@@ -509,7 +509,9 @@ fn an_older_version_put_back_grants_nothing() {
         .value
         .unwrap();
     // The user switches it off: sealed so.
-    assert!(setup.gate.set_developer(DeveloperMode::default()));
+    assert!(setup
+        .gate
+        .set_developer_unticketed(DeveloperMode::default()));
     // The copy of before is put back, and Mimir starts again.
     setup.store.put(DEVELOPER_KIND, &id, &older).unwrap();
     let gate = setup.restart();
@@ -963,7 +965,7 @@ fn the_index_of_the_seals_deleted_with_a_pattern_is_never_silent() {
     // A start of Mimir: a gate with seals read anew from the vault.
     let start = || {
         let gate = Gate::with_clock(Arc::new(Window), log.clone(), || 1_000_000);
-        gate.set_settings(AccessSettings {
+        gate.set_settings_unticketed(AccessSettings {
             enabled: true,
             levels: Levels {
                 read: true,
@@ -1395,7 +1397,7 @@ async fn a_client_hears_a_profile_without_its_seal_as_a_server() {
     let directory = tempfile::tempdir().unwrap();
     let log = Arc::new(Log(Mutex::new(Vec::new())));
     let gate = Gate::with_clock(Arc::new(Lister), log, || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,

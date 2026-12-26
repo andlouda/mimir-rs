@@ -81,14 +81,14 @@ fn an_isolation_that_came_before_the_session_takes_the_sets_away_all_the_same() 
         let gate = setup.start();
         let set = gate.add_set(gate.clicked(), "deploy").expect("a set");
         assert!(gate.add_set_rule(&set, &words("git diff")));
-        assert!(gate.set_pane_set(1, &set, true));
+        assert!(gate.set_pane_set_unticketed(1, &set, true));
         drop(gate);
 
         // The pane comes back isolated in the next run, before the window
         // knows its session.
         let gate = setup.restart_without_session();
         let isolated = |isolated| UserChange::Isolated { pane: 1, isolated };
-        let _ = gate.finish(gate.begin(isolated(true)));
+        let _ = gate.finish(gate.begin_unticketed(isolated(true)));
         gate.set_pane_session(
             1,
             PaneSession {
@@ -97,7 +97,7 @@ fn an_isolation_that_came_before_the_session_takes_the_sets_away_all_the_same() 
                 created: MADE,
             },
         );
-        let _ = gate.finish(gate.begin(isolated(false)));
+        let _ = gate.finish(gate.begin_unticketed(isolated(false)));
         assert!(!set_is_on(&gate, 1, &set), "{vault:?}: it came back");
     }
 }

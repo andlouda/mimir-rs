@@ -114,7 +114,7 @@ fn setup() -> Setup {
     let (asks, asked) = mpsc::unbounded_channel();
     let log = Arc::new(Log::default());
     let gate = Arc::new(Gate::new(Arc::new(Window { asks }), log.clone()));
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: ALL,
     });

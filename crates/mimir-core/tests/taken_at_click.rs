@@ -61,7 +61,7 @@ fn what_is_taken_away_is_gone_after_a_restart_although_the_change_was_never_fini
 
         for change in takings(&given) {
             // The window's thread, and nothing after it.
-            drop(gate.begin(change));
+            drop(gate.begin_unticketed(change));
         }
         // At once, in this run.
         if vault != Vault::Locked {
@@ -89,11 +89,11 @@ fn a_set_removed_and_the_rights_of_an_isolated_pane_are_gone_after_a_restart() {
         let given = give_everything(&gate);
         setup.lock_if_locked();
 
-        drop(gate.begin(UserChange::Isolated {
+        drop(gate.begin_unticketed(UserChange::Isolated {
             pane: 1,
             isolated: true,
         }));
-        drop(gate.begin(UserChange::SetRemoved(given.set.clone())));
+        drop(gate.begin_unticketed(UserChange::SetRemoved(given.set.clone())));
         drop(gate);
 
         // The new run knows nothing of the isolation: the pane is as any.
@@ -121,7 +121,7 @@ fn with_the_vault_locked_everything_is_taken_away_at_once_and_stays_so_when_it_o
     setup.place.lock();
 
     for change in takings(&given) {
-        gate.finish(gate.begin(change));
+        gate.finish(gate.begin_unticketed(change));
     }
     assert!(setup.on_disk(RULE_KIND, &given.rule).is_none());
 
@@ -160,9 +160,9 @@ fn with_the_vault_locked_nothing_is_given() {
     let set = gate.add_set(gate.clicked(), "Review").expect("a set");
     setup.place.lock();
 
-    assert!(!gate.set_developer(DEVELOPER_ON));
-    assert!(!gate.set_simple_commands(1, PaneSite::Local, true));
-    assert!(!gate.set_pane_set(1, &set, true));
+    assert!(!gate.set_developer_unticketed(DEVELOPER_ON));
+    assert!(!gate.set_simple_commands_unticketed(1, PaneSite::Local, true));
+    assert!(!gate.set_pane_set_unticketed(1, &set, true));
     assert!(setup.live(DEVELOPER_KIND).is_empty());
     assert!(setup.live(SWITCH_KIND).is_empty());
     assert!(setup.live(PANE_SETS_KIND).is_empty());
@@ -191,8 +191,8 @@ fn a_seal_left_behind_gives_nothing_and_goes_at_the_next_opening() {
     let given = give_everything(&gate);
     let old_rule = setup.on_disk(RULE_KIND, &given.rule).unwrap();
     setup.place.lock();
-    drop(gate.begin(UserChange::RuleRemoved(given.rule.clone())));
-    drop(gate.begin(UserChange::Developer(DeveloperMode::default())));
+    drop(gate.begin_unticketed(UserChange::RuleRemoved(given.rule.clone())));
+    drop(gate.begin_unticketed(UserChange::Developer(DeveloperMode::default())));
     drop(gate);
 
     let again = setup.restart();
@@ -234,7 +234,7 @@ fn while_the_vault_stays_locked_an_old_file_put_back_fits_its_seal_as_spec_says(
     let given = give_everything(&gate);
     let old_rule = setup.on_disk(RULE_KIND, &given.rule).unwrap();
     setup.place.lock();
-    drop(gate.begin(UserChange::RuleRemoved(given.rule.clone())));
+    drop(gate.begin_unticketed(UserChange::RuleRemoved(given.rule.clone())));
     drop(gate);
 
     setup.plant(RULE_KIND, &given.rule, &old_rule);
@@ -256,8 +256,8 @@ fn with_the_vault_open_the_seal_goes_at_the_click_and_an_old_file_put_back_count
     let old_rule = setup.on_disk(RULE_KIND, &given.rule).unwrap();
     let old_set = setup.on_disk(SET_KIND, &given.set).unwrap();
 
-    drop(gate.begin(UserChange::RuleRemoved(given.rule.clone())));
-    drop(gate.begin(UserChange::SetRuleRemoved {
+    drop(gate.begin_unticketed(UserChange::RuleRemoved(given.rule.clone())));
+    drop(gate.begin_unticketed(UserChange::SetRuleRemoved {
         set: given.set.clone(),
         rule: "git_diff".to_owned(),
     }));
@@ -285,11 +285,11 @@ fn a_level_that_is_raised_and_then_lowered_never_ends_above_the_users_last_word(
     for vault in [Vault::Open, Vault::Absent, Vault::Ended] {
         let mut setup = Setup::new(vault);
         let gate = setup.start();
-        assert!(gate.set_pane_level(1, Level::Read));
+        assert!(gate.set_pane_level_unticketed(1, Level::Read));
         let level = |highest| UserChange::PaneLevel { pane: 1, highest };
 
-        let all = gate.begin(level(Level::Run));
-        let write = gate.begin(level(Level::Write));
+        let all = gate.begin_unticketed(level(Level::Run));
+        let write = gate.begin_unticketed(level(Level::Write));
         assert!(
             !gate.finish(all),
             "{vault:?}: not given, something came after"
@@ -306,8 +306,8 @@ fn a_level_that_is_raised_and_then_lowered_never_ends_above_the_users_last_word(
 
         // And finished in order it is the user's last word.
         let gate = again;
-        let all = gate.begin(level(Level::Run));
-        let write = gate.begin(level(Level::Write));
+        let all = gate.begin_unticketed(level(Level::Run));
+        let write = gate.begin_unticketed(level(Level::Write));
         assert!(!gate.finish(all), "{vault:?}");
         assert!(gate.finish(write), "{vault:?}");
         assert_eq!(gate.pane_level(1), Level::Write, "{vault:?}");
@@ -341,9 +341,9 @@ fn what_was_begun_to_be_given_before_a_taking_is_not_given() {
             on: true,
         },
     ]
-    .map(|change| gate.begin(change));
+    .map(|change| gate.begin_unticketed(change));
     // The user's later word, about something else altogether.
-    let taken = gate.begin(UserChange::RuleRemoved(rule));
+    let taken = gate.begin_unticketed(UserChange::RuleRemoved(rule));
     for given in gives {
         assert!(!gate.finish(given));
     }
@@ -371,9 +371,9 @@ fn what_was_begun_to_be_given_before_a_taking_is_not_given() {
         "{said:?}"
     );
     // Asked again, with nothing in between, they are given.
-    assert!(gate.set_developer(DEVELOPER_ON));
-    assert!(gate.set_simple_commands(1, PaneSite::Local, true));
-    assert!(gate.set_pane_set(1, &set, true));
+    assert!(gate.set_developer_unticketed(DEVELOPER_ON));
+    assert!(gate.set_simple_commands_unticketed(1, PaneSite::Local, true));
+    assert!(gate.set_pane_set_unticketed(1, &set, true));
 }
 
 /// Finding C1: entries nobody sealed, lowered by a click, must not come out
@@ -440,7 +440,7 @@ fn a_planted_entry_that_a_click_lowers_gives_nothing_and_gets_no_seal_that_gives
             }));
         }
         for change in changes {
-            gate.finish(gate.begin(change));
+            gate.finish(gate.begin_unticketed(change));
         }
         // The planted set has one rule less on the disk: the click did
         // lower it, and still it counts for nothing below.
@@ -511,7 +511,7 @@ fn the_switches_of_a_developer_mode_nobody_sealed_are_neither_shown_sent_nor_sea
             on: true,
             ..gate.developer_switches()
         };
-        assert!(gate.set_developer(pressed), "{vault:?}");
+        assert!(gate.set_developer_unticketed(pressed), "{vault:?}");
         assert!(
             gate.developer().on && !gate.developer().ssh_free(),
             "{vault:?}"
@@ -535,7 +535,7 @@ fn the_switches_of_a_developer_mode_nobody_sealed_are_neither_shown_sent_nor_sea
         setup.on_disk(DEVELOPER_KIND, PLANTED),
         Some(serde_json::to_value(DeveloperMode::LEAST).unwrap())
     );
-    assert!(gate.set_developer(DeveloperMode {
+    assert!(gate.set_developer_unticketed(DeveloperMode {
         on: true,
         ..gate.developer_switches()
     }));
@@ -558,16 +558,16 @@ fn a_lowered_level_and_choice_get_their_seal_at_the_next_opening_and_never_a_hig
     let mut setup = Setup::new(Vault::Locked);
     let gate = setup.start();
     let given = give_everything(&gate);
-    assert!(gate.set_pane_set(1, REVIEW, true));
+    assert!(gate.set_pane_set_unticketed(1, REVIEW, true));
     let level = setup.live(PANE_LEVEL_KIND)[0].clone();
     let choice = setup.live(PANE_SETS_KIND)[0].clone();
     let old_level = setup.on_disk(PANE_LEVEL_KIND, &level).unwrap();
     setup.place.lock();
-    drop(gate.begin(UserChange::PaneLevel {
+    drop(gate.begin_unticketed(UserChange::PaneLevel {
         pane: 1,
         highest: Level::Read,
     }));
-    drop(gate.begin(UserChange::PaneSet {
+    drop(gate.begin_unticketed(UserChange::PaneSet {
         pane: 1,
         set: given.set.clone(),
         on: false,

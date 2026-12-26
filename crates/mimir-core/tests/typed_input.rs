@@ -148,7 +148,7 @@ fn setup() -> Setup {
     let window = Arc::new(Window::new());
     let log = Arc::new(Log(Mutex::new(Vec::new())));
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -467,7 +467,7 @@ async fn a_key_off_the_prompt_is_asked_also_where_the_program_takes_pasted_text(
 #[tokio::test]
 async fn an_isolated_pane_is_refused_before_anything_is_asked_of_it() {
     let setup = setup();
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     takes_pasted_text(&setup, Some(true));
     for tool in [text(2, "y"), key(2, NamedKey::Up)] {
         let answer = call(&setup, tool.clone()).await;
@@ -513,7 +513,7 @@ async fn text_that_may_only_go_as_pasted_text_is_not_written_where_it_cannot_be_
     let log = Arc::new(Log(Mutex::new(Vec::new())));
     let gate = Gate::with_clock(Arc::new(CannotPaste), log.clone(), || 1_000_000);
     gate.set_agents(Vec::new(), BTreeSet::new());
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -586,7 +586,7 @@ async fn pasted_text_is_asked_while_the_agents_of_the_panes_are_not_known() {
     let window = Arc::new(Window::new());
     let log = Arc::new(Log(Mutex::new(Vec::new())));
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,

@@ -3020,6 +3020,9 @@ fn a_waiting_login_whose_pane_is_closed_leaves_no_word_behind(cx: &mut TestAppCo
     });
     assert!(notice_of(&mut setup).is_some());
 
+    // The user closes it, with nothing to ask first.
+    setup.core.shell_waits.set(Some(Some(true)));
+    close_key(&mut setup);
     setup.event(Event::PaneClosed { pane: PaneId(3) });
 
     assert_eq!(notice_of(&mut setup), None);

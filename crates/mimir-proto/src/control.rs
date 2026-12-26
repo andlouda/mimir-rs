@@ -1497,7 +1497,8 @@ pub enum Change {
     /// The window did nothing: what was asked was so already (a pane that
     /// is minimised already, an inbox that is shown already).
     Nothing {},
-    /// The pane has the keyboard.
+    /// The pane is in view and marked for the user. The keyboard stays
+    /// where the user has it.
     Focused {
         pane: u64,
     },
@@ -1704,7 +1705,9 @@ impl Change {
     pub fn sentence(&self) -> String {
         match self {
             Change::Nothing {} => "Nothing changed: it was so already.".to_owned(),
-            Change::Focused { pane } => format!("Pane {pane} has the keyboard."),
+            Change::Focused { pane } => {
+                format!("Pane {pane} is marked for the user. The keyboard stays where it was.")
+            }
             Change::Minimized { pane } => format!("Pane {pane} is minimised."),
             Change::Restored { pane } => format!("Pane {pane} is back in the arrangement."),
             Change::Zoomed { pane, on: true } => {

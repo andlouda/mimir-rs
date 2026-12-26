@@ -128,7 +128,7 @@ fn started(
     directory: &tempfile::TempDir,
 ) -> Arc<Gate> {
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -429,7 +429,7 @@ fn a_file_with_a_set_reads_whole_or_not_at_all_and_never_confirmed() {
 async fn a_set_lets_exactly_its_rules_through_in_its_pane_and_the_log_names_both() {
     let setup = setup();
     assert!(!setup.unasked(1, "ls src").await, "off until switched on");
-    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, REVIEW, true));
     assert!(setup.unasked(1, "ls src").await);
     assert!(!setup.unasked(2, "ls src").await, "in this pane alone");
     // What is in no rule, and what no rule may cover.
@@ -438,7 +438,7 @@ async fn a_set_lets_exactly_its_rules_through_in_its_pane_and_the_log_names_both
     }
 
     let own = setup.own_set("MR review", &["git diff"]);
-    assert!(setup.gate.set_pane_set(1, &own, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, &own, true));
     assert!(setup.unasked(1, "git diff main").await);
     assert!(!setup.unasked(1, "git status").await);
     // Both are on: the first one is on still.
@@ -456,7 +456,7 @@ async fn a_set_lets_exactly_its_rules_through_in_its_pane_and_the_log_names_both
         );
     }
     // Switched off it asks again.
-    assert!(!setup.gate.set_pane_set(1, REVIEW, false));
+    assert!(!setup.gate.set_pane_set_unticketed(1, REVIEW, false));
     assert!(!setup.unasked(1, "ls src").await);
     assert!(setup.unasked(1, "git diff").await);
 }
@@ -465,20 +465,20 @@ async fn a_set_lets_exactly_its_rules_through_in_its_pane_and_the_log_names_both
 async fn a_set_raises_no_level_and_does_not_outlast_an_isolation() {
     use mimir_proto::control::Level;
     let setup = setup();
-    assert!(setup.gate.set_pane_set(1, REVIEW, true));
-    setup.gate.set_pane_level(1, Level::Write);
+    assert!(setup.gate.set_pane_set_unticketed(1, REVIEW, true));
+    setup.gate.set_pane_level_unticketed(1, Level::Write);
     assert!(!setup.unasked(1, "ls").await);
-    assert!(setup.gate.set_pane_level(1, Level::Run));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Run));
     assert!(setup.unasked(1, "ls").await);
 
-    setup.gate.set_isolated(1, true);
+    setup.gate.set_isolated_unticketed(1, true);
     assert!(!setup.unasked(1, "ls").await);
     assert!(setup.gate.pane_sets().is_empty());
     assert!(
-        !setup.gate.set_pane_set(1, REVIEW, true),
+        !setup.gate.set_pane_set_unticketed(1, REVIEW, true),
         "not while isolated"
     );
-    setup.gate.set_isolated(1, false);
+    setup.gate.set_isolated_unticketed(1, false);
     assert!(
         !setup.unasked(1, "ls").await,
         "it does not come back by itself"
@@ -489,7 +489,7 @@ async fn a_set_raises_no_level_and_does_not_outlast_an_isolation() {
 async fn a_set_that_goes_off_or_goes_away_allows_nothing_from_the_moment_of_the_click() {
     let setup = setup();
     let own = setup.own_set("MR review", &["git diff", "git status"]);
-    assert!(setup.gate.set_pane_set(1, &own, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, &own, true));
     for change in [
         UserChange::SetRuleRemoved {
             set: own.clone(),
@@ -502,14 +502,16 @@ async fn a_set_that_goes_off_or_goes_away_allows_nothing_from_the_moment_of_the_
         },
     ] {
         // Begun and not written yet: the log or the disk may keep it waiting.
-        let begun = setup.gate.begin(change);
+        let begun = setup.gate.begin_unticketed(change);
         assert!(!setup.unasked(1, "git diff").await);
         setup.gate.finish(begun);
         assert!(!setup.unasked(1, "git diff").await);
     }
-    assert!(setup.gate.set_pane_set(1, &own, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, &own, true));
     assert!(setup.unasked(1, "git status").await);
-    let begun = setup.gate.begin(UserChange::SetRemoved(own.clone()));
+    let begun = setup
+        .gate
+        .begin_unticketed(UserChange::SetRemoved(own.clone()));
     assert!(!setup.unasked(1, "git status").await);
     assert!(setup.gate.finish(begun));
     assert!(!setup.unasked(1, "git status").await);
@@ -524,8 +526,8 @@ async fn a_set_that_goes_off_or_goes_away_allows_nothing_from_the_moment_of_the_
 async fn with_the_vault_locked_no_set_allows_anything_and_none_can_be_given() {
     let setup = setup();
     let own = setup.own_set("MR review", &["git diff"]);
-    assert!(setup.gate.set_pane_set(1, REVIEW, true));
-    assert!(setup.gate.set_pane_set(1, &own, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, REVIEW, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, &own, true));
     setup.place.lock();
     assert!(
         !setup.unasked(1, "ls").await,
@@ -535,7 +537,7 @@ async fn with_the_vault_locked_no_set_allows_anything_and_none_can_be_given() {
     assert!(setup.gate.pane_sets().is_empty());
     assert_eq!(setup.gate.add_set(setup.gate.clicked(), "Another"), None);
     assert!(!setup.gate.add_set_rule(&own, &words("git status")));
-    assert!(!setup.gate.set_pane_set(2, REVIEW, true));
+    assert!(!setup.gate.set_pane_set_unticketed(2, REVIEW, true));
     // Open again everything is as it was.
     setup.place.unlock();
     assert!(setup.unasked(1, "ls").await);
@@ -546,7 +548,7 @@ async fn with_the_vault_locked_no_set_allows_anything_and_none_can_be_given() {
 async fn a_set_or_a_choice_changed_outside_the_window_allows_nothing_until_it_is_confirmed() {
     let setup = setup();
     let own = setup.own_set("MR review", &["git diff"]);
-    assert!(setup.gate.set_pane_set(1, &own, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, &own, true));
 
     // A rule planted into the set.
     let mut planted = setup.kept(SET_KIND)[0].1.clone();
@@ -618,7 +620,7 @@ async fn the_sets_of_a_profile_are_on_in_its_panes_until_the_user_chooses_otherw
     assert!(setup.gate.pane_sets()[&2].by_profile);
 
     // Off in this pane, and so it stays over a restart.
-    assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+    assert!(!setup.gate.set_pane_set_unticketed(2, REVIEW, false));
     assert!(!setup.unasked(2, "ls").await);
     setup.restart();
     show(&setup);
@@ -634,7 +636,7 @@ async fn the_sets_of_a_profile_are_on_in_its_panes_until_the_user_chooses_otherw
     setup.gate.end_switch(2, Some(PROFILE), "work");
     assert!(!setup.unasked(2, "ls").await);
     // The user's own click brings it back.
-    assert!(setup.gate.set_pane_set(2, REVIEW, true));
+    assert!(setup.gate.set_pane_set_unticketed(2, REVIEW, true));
     assert!(setup.unasked(2, "ls").await);
 }
 
@@ -661,7 +663,7 @@ async fn a_choice_changed_to_another_session_switches_nothing_on_in_either() {
         setup.gate.set_pane_profile(2, PROFILE.to_owned());
         setup.gate.set_pane_session(2, on_host("work", MADE));
         assert!(setup.unasked(2, "ls").await, "by its profile");
-        assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+        assert!(!setup.gate.set_pane_set_unticketed(2, REVIEW, false));
 
         setup.restart();
         let (id, mut choice) = setup.kept(PANE_SETS_KIND).remove(0);
@@ -711,7 +713,7 @@ async fn what_happens_to_the_named_session_never_ends_the_choice_of_the_sealed_o
         setup.gate.set_pane_profile(2, PROFILE.to_owned());
         setup.gate.set_pane_session(2, on_host("work", MADE));
         // One of the two off: the choice is not empty, so the page lists it.
-        assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+        assert!(!setup.gate.set_pane_set_unticketed(2, REVIEW, false));
         assert!(!setup.unasked(2, "ls").await);
 
         setup.restart();
@@ -725,7 +727,7 @@ async fn what_happens_to_the_named_session_never_ends_the_choice_of_the_sealed_o
         setup.gate.set_pane_profile(3, PROFILE.to_owned());
         setup.gate.set_pane_session(3, on_host("other", MADE));
         if isolate {
-            setup.gate.set_isolated(3, true);
+            setup.gate.set_isolated_unticketed(3, true);
         } else {
             assert!(discard_listed(&setup.gate, SealedKind::PaneSets, &id));
             // The sealed choice is back as it was.
@@ -754,7 +756,7 @@ async fn a_changed_time_does_not_end_the_choice_once_the_session_is_known() {
         setup.gate.set_pane_session(2, on_host("work", MADE));
     };
     show(&setup);
-    assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+    assert!(!setup.gate.set_pane_set_unticketed(2, REVIEW, false));
     setup.restart();
     let (id, mut choice) = setup.kept(PANE_SETS_KIND).remove(0);
     choice["created"] = json!(MADE + 1);
@@ -766,7 +768,7 @@ async fn a_changed_time_does_not_end_the_choice_once_the_session_is_known() {
     show(&setup);
     assert!(!setup.unasked(2, "ls").await);
     // The user can always choose anew.
-    assert!(setup.gate.set_pane_set(2, REVIEW, true));
+    assert!(setup.gate.set_pane_set_unticketed(2, REVIEW, true));
     assert!(setup.unasked(2, "ls").await);
 }
 
@@ -785,7 +787,7 @@ async fn a_file_that_goes_while_the_log_is_written_does_not_end_the_sealed_choic
     assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &content));
     setup.gate.set_pane_profile(2, PROFILE.to_owned());
     setup.gate.set_pane_session(2, on_host("work", MADE));
-    assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+    assert!(!setup.gate.set_pane_set_unticketed(2, REVIEW, false));
     setup.restart();
     let (id, mut choice) = setup.kept(PANE_SETS_KIND).remove(0);
     choice["session"] = json!("other");
@@ -827,7 +829,7 @@ async fn taking_a_changed_choice_away_switches_nothing_on_in_the_named_session()
     assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &content));
     setup.gate.set_pane_profile(2, PROFILE.to_owned());
     setup.gate.set_pane_session(2, on_host("work", MADE));
-    assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+    assert!(!setup.gate.set_pane_set_unticketed(2, REVIEW, false));
     setup.restart();
     let (id, mut choice) = setup.kept(PANE_SETS_KIND).remove(0);
     choice["session"] = json!("other");
@@ -865,11 +867,11 @@ async fn a_choice_that_cannot_be_written_leaves_the_one_before() {
     use std::os::unix::fs::PermissionsExt;
     let setup = setup();
     let own = setup.own_set("deploy", &["git diff"]);
-    assert!(setup.gate.set_pane_set(1, &own, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, &own, true));
     let kind = setup.directory.path().join(PANE_SETS_KIND);
     let before = std::fs::metadata(&kind).unwrap().permissions();
     std::fs::set_permissions(&kind, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let on = setup.gate.set_pane_set(1, REVIEW, true);
+    let on = setup.gate.set_pane_set_unticketed(1, REVIEW, true);
     std::fs::set_permissions(&kind, before).unwrap();
     assert!(!on);
     assert!(setup.unasked(1, "git diff").await && !setup.unasked(1, "ls").await);
@@ -886,12 +888,12 @@ async fn a_choice_that_cannot_be_written_leaves_the_one_before() {
 async fn a_taking_that_cannot_be_written_holds_after_the_next_start() {
     use std::os::unix::fs::PermissionsExt;
     let mut setup = setup();
-    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, REVIEW, true));
     assert!(setup.unasked(1, "ls").await);
     let kind = setup.directory.path().join(PANE_SETS_KIND);
     let before = std::fs::metadata(&kind).unwrap().permissions();
     std::fs::set_permissions(&kind, std::fs::Permissions::from_mode(0o500)).unwrap();
-    setup.gate.set_isolated(1, true);
+    setup.gate.set_isolated_unticketed(1, true);
     std::fs::set_permissions(&kind, before).unwrap();
     assert_eq!(
         setup.kept(PANE_SETS_KIND).len(),
@@ -901,7 +903,7 @@ async fn a_taking_that_cannot_be_written_holds_after_the_next_start() {
     setup.restart();
     setup.gate.set_pane_session(1, here("pane-1", MADE));
     assert!(!setup.unasked(1, "ls").await);
-    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, REVIEW, true));
     assert!(setup.unasked(1, "ls").await);
 }
 
@@ -932,7 +934,7 @@ fn a_profile_sealed_before_there_were_sets_keeps_its_seal_and_no_set_can_be_put_
 async fn an_answer_puts_the_beginning_into_a_set_that_is_on_in_the_pane() {
     let setup = setup();
     let own = setup.own_set("MR review", &[]);
-    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, REVIEW, true));
     assert!(!setup.unasked(1, "git diff main").await);
     let offered = |setup: &Setup| {
         let questions = setup.window.questions.lock().unwrap();
@@ -940,7 +942,7 @@ async fn an_answer_puts_the_beginning_into_a_set_that_is_on_in_the_pane() {
     };
     assert!(offered(&setup).is_empty(), "not the one of Mimir");
 
-    assert!(setup.gate.set_pane_set(1, &own, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, &own, true));
     *setup.window.answer.lock().unwrap() = Verdict::CommandIntoSet { words: 2, set: 0 };
     assert!(!setup.unasked(1, "git diff main").await);
     let sets = offered(&setup);
@@ -967,13 +969,13 @@ async fn an_answer_puts_the_beginning_into_a_set_that_is_on_in_the_pane() {
 async fn an_answer_puts_nothing_in_a_set_once_something_was_taken_away_since() {
     let setup = setup();
     let own = setup.own_set("MR review", &[]);
-    assert!(setup.gate.set_pane_set(1, REVIEW, true));
-    assert!(setup.gate.set_pane_set(1, &own, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, REVIEW, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, &own, true));
     *setup.window.answer.lock().unwrap() = Verdict::CommandIntoSet { words: 2, set: 0 };
     let gate = Arc::downgrade(&setup.gate);
     *setup.window.after_answer.lock().unwrap() = Some(Box::new(move || {
         let gate = gate.upgrade().unwrap();
-        assert!(!gate.set_pane_set(1, REVIEW, false));
+        assert!(!gate.set_pane_set_unticketed(1, REVIEW, false));
     }));
     let _ = setup.unasked(1, "git diff main").await;
     assert!(
@@ -1007,7 +1009,7 @@ async fn sets_that_were_logged_and_not_switched_on_are_logged_as_off() {
         .expect("listed");
     let clicked = setup.gate.clicked();
     // Something is taken away before the yes has its turn.
-    assert!(!setup.gate.set_pane_set(2, REVIEW, false));
+    assert!(!setup.gate.set_pane_set_unticketed(2, REVIEW, false));
     let before = setup.log.entries.lock().unwrap().len();
     assert!(!setup.gate.confirm(clicked, shown));
     let entries = setup.log.entries.lock().unwrap();
@@ -1022,7 +1024,7 @@ async fn a_set_from_a_file_is_off_until_the_user_confirmed_what_was_shown() {
         .gate
         .import_set(setup.gate.clicked(), &review().set.to_file())
         .unwrap();
-    assert!(!setup.gate.set_pane_set(1, &id, true));
+    assert!(!setup.gate.set_pane_set_unticketed(1, &id, true));
     let shown = setup
         .gate
         .sets()
@@ -1039,7 +1041,7 @@ async fn a_set_from_a_file_is_off_until_the_user_confirmed_what_was_shown() {
     assert!(setup
         .gate
         .confirm_set(setup.gate.clicked(), &id, &shown.set.set));
-    assert!(setup.gate.set_pane_set(1, &id, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, &id, true));
     assert!(setup.unasked(1, "ls").await);
 }
 
@@ -1047,13 +1049,13 @@ async fn a_set_from_a_file_is_off_until_the_user_confirmed_what_was_shown() {
 async fn no_set_is_switched_on_or_made_without_its_entry_in_the_log() {
     let setup = setup();
     *setup.log.broken.lock().unwrap() = true;
-    assert!(!setup.gate.set_pane_set(1, REVIEW, true));
+    assert!(!setup.gate.set_pane_set_unticketed(1, REVIEW, true));
     assert_eq!(setup.gate.add_set(setup.gate.clicked(), "MR review"), None);
     *setup.log.broken.lock().unwrap() = false;
     assert!(setup.gate.pane_sets().is_empty());
     assert!(setup.kept(SET_KIND).is_empty());
 
-    assert!(setup.gate.set_pane_set(1, REVIEW, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, REVIEW, true));
     let entries = setup.log.entries.lock().unwrap();
     let last = entries.last().unwrap();
     assert_eq!(
@@ -1084,7 +1086,7 @@ async fn no_set_is_switched_on_or_made_without_its_entry_in_the_log() {
 async fn a_client_reads_the_names_of_the_sets_and_no_tool_changes_one() {
     let setup = setup();
     let own = setup.own_set("MR review", &["git diff"]);
-    assert!(setup.gate.set_pane_set(1, &own, true));
+    assert!(setup.gate.set_pane_set_unticketed(1, &own, true));
     let answer = setup.call(Tool::ListPaneRights {}).await;
     let ServerMessage::PaneRights {
         panes,
@@ -1118,7 +1120,7 @@ async fn a_client_reads_the_names_of_the_sets_and_no_tool_changes_one() {
             .add_set(swept.gate.clicked(), "MR review")
             .expect("a set");
         assert!(swept.gate.add_set_rule(&own, &words("git diff")));
-        assert!(swept.gate.set_pane_set(names.pane, &own, true));
+        assert!(swept.gate.set_pane_set_unticketed(names.pane, &own, true));
         own
     };
     for tool in tool_sweep::realistic(&names) {

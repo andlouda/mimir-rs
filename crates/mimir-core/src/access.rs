@@ -393,6 +393,7 @@ mod place;
 mod sets;
 mod standing_line;
 mod taken_over;
+mod unticketed;
 mod widening;
 
 pub use answer_way::{AnswerWay, How};
@@ -1494,6 +1495,16 @@ pub struct AccessSettings {
     pub levels: Levels,
 }
 
+/// The levels that are on in both.
+fn levels_in_both(one: Levels, other: Levels) -> Levels {
+    Levels {
+        read: one.read && other.read,
+        navigate: one.navigate && other.navigate,
+        write: one.write && other.write,
+        run: one.run && other.run,
+    }
+}
+
 impl AccessSettings {
     /// Whether these switch off something that is on in `before`.
     fn takes_from(&self, before: &AccessSettings) -> bool {
@@ -2044,6 +2055,8 @@ pub struct Begun {
     taken: Option<u64>,
     /// The pane that was forgotten had a switch that lived in memory.
     dropped: bool,
+    /// It gives an AI more and came without its ticket: nothing was begun.
+    refused: bool,
     /// How many takings were begun up to this change, itself included:
     /// what it gives is written only while that is still so.
     seen: u64,
@@ -2245,6 +2258,13 @@ impl Gate {
     /// for the user's answer.
     pub fn set_settings(&self, settings: AccessSettings) {
         let turn = self.kept_turn();
+        // Something that goes on needs its ticket
+        // ([`Gate::set_settings_ticketed`]); what goes off with it does.
+        let before = self.settings();
+        let settings = AccessSettings {
+            enabled: settings.enabled && before.enabled,
+            levels: levels_in_both(settings.levels, before.levels),
+        };
         self.set_settings_in_turn(settings, &turn);
     }
 
@@ -2288,6 +2308,19 @@ impl Gate {
         // before this, and then what this takes goes over it, or it comes
         // after and sees that something was taken.
         let turn = self.kept_turn();
+        // What gives an AI more needs its ticket ([`Gate::begin_ticketed`]).
+        // Refused here, whoever calls: nothing changes, and finishing it
+        // says that nothing came of it.
+        if self.widens(&change) {
+            return Begun {
+                seen: self.state().takes,
+                change,
+                taken: None,
+                dropped: false,
+                click: Click::default(),
+                refused: true,
+            };
+        }
         self.begin_in_turn(change, turn)
     }
 
@@ -2376,6 +2409,7 @@ impl Gate {
             dropped,
             seen,
             click,
+            refused: false,
         }
     }
 
@@ -2384,6 +2418,9 @@ impl Gate {
     /// ([`UserChange`]); `true` for one that answers nothing. Changes are
     /// finished in the order they were begun.
     pub fn finish(&self, mut begun: Begun) -> bool {
+        if begun.refused {
+            return false;
+        }
         // A seal the vault did not let go at the click: tried once more
         // here, where waiting keeps nobody, and not only at the next
         // opening (finding E9 of the third review of 24 December 2026).

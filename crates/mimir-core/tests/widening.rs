@@ -10,6 +10,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use mimir_core::access::DeveloperMode;
 use mimir_core::access::{
     AccessSettings, AnswerWay, Carried, Confirmation, DeveloperSwitch, Executor, Gate, PaneSite,
     Refusal, Reply, Ticket, UserChange, Widening, WideningRefused, WIDENING_PATIENCE_MS,
@@ -105,7 +106,7 @@ fn setup() -> Setup {
     let gate = Gate::with_clock(Arc::new(Window), log.clone(), move || {
         clock.load(Ordering::SeqCst)
     });
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -500,26 +501,109 @@ fn what_was_taken_away_after_the_yes_is_not_given_when_its_turn_comes() {
     assert!(setup.gate.is_isolated(3));
 }
 
-/// The same for access and levels: switched off after the yes, it stays off.
+/// The same for access and levels, whatever was switched off after the yes.
 /// Fails if switching off does not count as a taking, or if
 /// `set_settings_ticketed` does not ask.
 #[test]
-fn a_level_switched_off_after_the_yes_stays_off() {
+fn a_yes_to_a_level_is_void_once_something_was_switched_off() {
     let setup = setup();
-    let before = setup.gate.settings();
-    let mut with_run = before;
-    with_run.levels.run = true;
-    let mut without = before;
-    without.levels.navigate = false;
+    let mut less = setup.gate.settings();
+    less.levels.navigate = false;
     setup.confirmed(1, Widening::LevelOn(Level::Run));
     let yes = setup.gate.clicked();
-    setup.gate.set_settings(without);
+    setup.gate.set_settings(less);
+    // As the thread makes it from what is on when its turn comes.
+    let mut with_run = less;
+    with_run.levels.run = true;
 
     assert!(!setup.gate.set_settings_ticketed(with_run, yes));
-    assert_eq!(setup.gate.settings(), without);
+    assert_eq!(setup.gate.settings(), less);
     // Switching nothing off is no taking.
+    setup.confirmed(2, Widening::LevelOn(Level::Run));
     let yes = setup.gate.clicked();
-    setup.gate.set_settings(without);
-    setup.confirmed(2, Widening::LevelOn(Level::Navigate));
-    assert!(setup.gate.set_settings_ticketed(before, yes));
+    setup.gate.set_settings(less);
+    assert!(setup.gate.set_settings_ticketed(with_run, yes));
+    assert_eq!(setup.gate.settings(), with_run);
+}
+
+/// GF-M4, the last step: the gate itself refuses what gives an AI more
+/// without its ticket, whoever calls. Fails if one of the plain setters, or
+/// `Gate::begin`, carries a widening out.
+#[test]
+fn the_plain_setters_give_nothing() {
+    let setup = setup();
+    let gate = &setup.gate;
+    let before = gate.settings();
+    let all = Levels {
+        read: true,
+        navigate: true,
+        write: true,
+        run: true,
+    };
+    gate.set_settings(AccessSettings {
+        enabled: true,
+        levels: all,
+    });
+    assert_eq!(gate.settings(), before);
+
+    gate.set_isolated(3, true);
+    gate.set_isolated(3, false);
+    assert!(gate.is_isolated(3));
+    assert!(!gate.finish(gate.begin(lifted(3))));
+    assert!(gate.is_isolated(3));
+
+    assert!(!gate.set_simple_commands(4, PaneSite::Local, true));
+    assert!(!gate.simple_commands_unasked(4));
+
+    assert!(gate.set_pane_level(4, Level::Read));
+    assert!(!gate.set_pane_level(4, Level::Run));
+    assert_eq!(gate.pane_levels().get(&4), Some(&Level::Read));
+
+    let mode = DeveloperMode {
+        on: true,
+        ssh: true,
+        ..DeveloperMode::default()
+    };
+    assert!(!gate.set_developer(mode));
+    assert!(!gate.developer().on);
+    assert!(!gate.set_pane_set(4, "any", true));
+
+    // Switching off goes with what is refused beside it.
+    gate.set_settings(AccessSettings {
+        enabled: false,
+        levels: all,
+    });
+    assert!(!gate.settings().enabled);
+    assert_eq!(gate.settings().levels, before.levels);
+    // And access stays off.
+    gate.set_settings(before);
+    assert!(!gate.settings().enabled);
+}
+
+/// The names that take a widening without a ticket are for tests and for
+/// the test interface. Fails if the program calls one.
+#[test]
+fn the_program_never_goes_around_the_ticket() {
+    use mimir_testkit::sources::{production_sources, program_crates, AtLeast};
+    let crates = program_crates();
+    let crates: Vec<&str> = crates.iter().map(String::as_str).collect();
+    let sources = production_sources(
+        &crates,
+        AtLeast {
+            files: 190,
+            bytes: 2_300_000,
+        },
+    );
+    let naming: Vec<&str> = sources
+        .iter()
+        .filter(|source| source.code.contains("_unticketed("))
+        .map(|source| source.name.as_str())
+        .collect();
+    assert_eq!(
+        naming,
+        [
+            "mimir-core/src/access/unticketed.rs",
+            "mimir-ui/src/test_mode.rs"
+        ]
+    );
 }

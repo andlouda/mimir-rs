@@ -6,7 +6,7 @@ use super::*;
 async fn a_level_comes_back_with_its_pane_after_a_restart_before_anything_is_asked() {
     let mut setup = setup();
     setup.shows(1, "pane-1");
-    assert!(setup.gate.set_pane_level(1, Level::Read));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Read));
     assert_eq!(setup.kept().len(), 1);
     assert_eq!(setup.kept()[0].1, level_of("pane-1", 1));
 
@@ -35,7 +35,7 @@ async fn a_level_stays_with_its_session_until_that_is_gone() {
     let setup = setup();
     for (pane, session) in [(1, "pane-1"), (2, "pane-2")] {
         setup.shows(pane, session);
-        assert!(setup.gate.set_pane_level(pane, Level::Read));
+        assert!(setup.gate.set_pane_level_unticketed(pane, Level::Read));
     }
 
     // The pane goes, as the window says it: the level does not (decision 18
@@ -69,7 +69,7 @@ async fn a_level_stays_with_its_session_until_that_is_gone() {
 async fn a_sealed_level_holds_when_its_entry_is_gone_raised_or_broken() {
     let setup = setup();
     setup.shows(1, "pane-1");
-    assert!(setup.gate.set_pane_level(1, Level::Navigate));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Navigate));
     let (id, _) = setup.kept().remove(0);
     let file = setup
         .directory
@@ -115,7 +115,7 @@ async fn a_sealed_level_holds_when_its_entry_is_gone_raised_or_broken() {
 async fn a_stored_lower_level_counts_whoever_wrote_it_and_the_lowest_holds() {
     let setup = setup();
     setup.shows(1, "pane-1");
-    assert!(setup.gate.set_pane_level(1, Level::Write));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Write));
 
     let planted = setup.plant(&level_of("pane-1", 2));
 
@@ -134,7 +134,7 @@ async fn a_stored_lower_level_counts_whoever_wrote_it_and_the_lowest_holds() {
     setup.plant(&json!({"profile": null, "session": "pane-1", "highest": 9}));
     assert_eq!(setup.gate.pane_level(1), Level::Read);
     // What the user chooses then is what holds, and one entry says it.
-    assert!(setup.gate.set_pane_level(1, Level::Write));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Write));
     assert_eq!(setup.kept().len(), 1);
     assert_eq!(setup.gate.pane_level(1), Level::Write);
 }
@@ -151,10 +151,10 @@ async fn an_entry_that_does_not_say_whose_it_is_raises_no_pane() {
         let both = BTreeMap::from([(1, Level::Read), (2, Level::Read)]);
         assert_eq!(setup.gate.pane_levels(), both);
 
-        assert!(setup.gate.set_pane_level(1, Level::Run));
+        assert!(setup.gate.set_pane_level_unticketed(1, Level::Run));
 
         assert_eq!(setup.gate.pane_levels(), BTreeMap::from([(2, Level::Read)]));
-        assert!(setup.gate.set_pane_level(2, Level::Run));
+        assert!(setup.gate.set_pane_level_unticketed(2, Level::Run));
         assert!(setup.gate.pane_levels().is_empty());
         assert!(setup.kept().is_empty());
     }
@@ -164,14 +164,14 @@ async fn an_entry_that_does_not_say_whose_it_is_raises_no_pane() {
 async fn while_the_vault_is_locked_a_level_is_lowered_and_never_raised() {
     let mut setup = setup();
     setup.shows(1, "pane-1");
-    assert!(setup.gate.set_pane_level(1, Level::Write));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Write));
     setup.place.lock();
     let said = setup.said();
 
-    assert!(!setup.gate.set_pane_level(1, Level::Run));
+    assert!(!setup.gate.set_pane_level_unticketed(1, Level::Run));
     assert_eq!(setup.gate.pane_level(1), Level::Write);
     assert_eq!(setup.said(), said, "nothing is logged");
-    assert!(setup.gate.set_pane_level(1, Level::Read));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Read));
     assert_eq!(setup.gate.pane_level(1), Level::Read);
 
     // Its seal is made at the next opening in this run.
@@ -190,7 +190,7 @@ async fn while_the_vault_is_locked_a_level_is_lowered_and_never_raised() {
 async fn locked_since_the_start_a_session_from_before_is_at_level_one() {
     let mut setup = setup();
     setup.shows(1, "pane-1");
-    assert!(setup.gate.set_pane_level(1, Level::Read));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Read));
     std::fs::remove_dir_all(setup.directory.path().join(PANE_LEVEL_KIND)).unwrap();
     setup.place.lock();
     setup.restart(true);
@@ -217,7 +217,7 @@ async fn locked_since_the_start_a_session_from_before_is_at_level_one() {
 #[tokio::test]
 async fn a_pane_without_a_known_session_has_its_level_for_this_run_and_then_for_its_session() {
     let setup = setup();
-    assert!(setup.gate.set_pane_level(1, Level::Navigate));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Navigate));
     assert_eq!(setup.gate.pane_level(1), Level::Navigate);
     assert!(setup.kept().is_empty());
 
@@ -226,12 +226,12 @@ async fn a_pane_without_a_known_session_has_its_level_for_this_run_and_then_for_
     assert_eq!(setup.kept().len(), 1);
     assert_eq!(setup.gate.pane_level(1), Level::Navigate);
     // It never takes the place of a lower one the session has.
-    assert!(setup.gate.set_pane_level(2, Level::Write));
+    assert!(setup.gate.set_pane_level_unticketed(2, Level::Write));
     setup.shows(2, "pane-1");
     assert_eq!(setup.gate.pane_level(2), Level::Navigate);
     // A closed pane takes nothing any more.
     setup.gate.forget_pane(1);
-    assert!(!setup.gate.set_pane_level(1, Level::Read));
+    assert!(!setup.gate.set_pane_level_unticketed(1, Level::Read));
 }
 
 /// Finding S6: the window only begins a change, and another thread writes
@@ -243,7 +243,7 @@ async fn a_level_that_is_lowered_holds_before_it_is_written_and_a_raised_one_aft
     setup.shows(1, "work");
     let level = |highest| UserChange::PaneLevel { pane: 1, highest };
 
-    let lowered = setup.gate.begin(level(Level::Read));
+    let lowered = setup.gate.begin_unticketed(level(Level::Read));
     assert_eq!(setup.gate.pane_level(1), Level::Read);
     // Since 24 December 2026 (finding R6): what takes is written at the
     // click, so that an end before `finish` loses nothing.
@@ -252,13 +252,13 @@ async fn a_level_that_is_lowered_holds_before_it_is_written_and_a_raised_one_aft
     assert_eq!(setup.kept().len(), 1);
     assert_eq!(setup.gate.pane_level(1), Level::Read);
 
-    let raised = setup.gate.begin(level(Level::Write));
+    let raised = setup.gate.begin_unticketed(level(Level::Write));
     assert_eq!(setup.gate.pane_level(1), Level::Read);
     assert!(setup.gate.finish(raised));
     assert_eq!(setup.gate.pane_level(1), Level::Write);
 
     // Another pane comes to show the session: its level is known at once.
-    let shown = setup.gate.begin(UserChange::PanePlace {
+    let shown = setup.gate.begin_unticketed(UserChange::PanePlace {
         pane: 2,
         profile: None,
         session: "work".to_owned(),
@@ -273,7 +273,7 @@ async fn a_level_that_is_lowered_holds_before_it_is_written_and_a_raised_one_aft
 async fn seals_made_anew_keep_the_levels_of_panes() {
     let setup = setup();
     setup.shows(1, "pane-1");
-    assert!(setup.gate.set_pane_level(1, Level::Read));
+    assert!(setup.gate.set_pane_level_unticketed(1, Level::Read));
     std::fs::remove_dir_all(setup.directory.path().join(PANE_LEVEL_KIND)).unwrap();
     setup
         .place

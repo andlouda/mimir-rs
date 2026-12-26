@@ -82,7 +82,7 @@ fn setup() -> Setup {
     });
     let log = Arc::new(Log(Mutex::new(Vec::new())));
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,

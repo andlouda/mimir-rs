@@ -438,7 +438,7 @@ fn setup(levels: Levels) -> Setup {
     let gate = Arc::new(Gate::with_clock(window.clone(), log.clone(), clock));
     // The window has told its agents: none. Untold, no text goes unasked.
     gate.set_agents(Vec::new(), BTreeSet::new());
-    gate.set_settings(on(levels));
+    gate.set_settings_unticketed(on(levels));
     // These tests say hello as a test, which only a run in test mode
     // admits (finding L8 of the audit of 24 December 2026; the gate as the
     // program makes it is `the_role_test_is_a_clients_only_in_test_mode`).
@@ -830,7 +830,7 @@ async fn access_is_off_until_the_user_switches_it_on() {
 #[test]
 fn a_hello_is_refused_while_access_is_off_and_the_log_says_so() {
     let setup = setup(ALL);
-    setup.gate.set_settings(off(ALL));
+    setup.gate.set_settings_unticketed(off(ALL));
 
     let answer = setup.gate.hello(PROTOCOL, "mcp", "an agent").unwrap_err();
 
@@ -1005,7 +1005,7 @@ fn the_role_test_is_a_clients_only_in_test_mode() {
     let log = Arc::new(Log::new());
     let window = Arc::new(Window::new(log.clone()));
     let gate = Gate::with_clock(window, log.clone(), || 1_000);
-    gate.set_settings(on(ALL));
+    gate.set_settings_unticketed(on(ALL));
 
     let as_a_test = gate.hello(PROTOCOL, "test", "a test").unwrap_err();
     let as_nobody = gate.hello(PROTOCOL, "nobody", "a test").unwrap_err();
@@ -1126,7 +1126,7 @@ fn the_welcome_carries_the_levels_of_the_moment_and_the_guide() {
         .gate
         .hello(PROTOCOL, "mcp", "an agent")
         .expect("the client is admitted");
-    setup.gate.set_settings(on(ALL));
+    setup.gate.set_settings_unticketed(on(ALL));
     let (_, second) = setup
         .gate
         .hello(PROTOCOL, "mcp", "a second agent")
@@ -1239,7 +1239,7 @@ async fn a_call_is_refused_once_access_is_switched_off() {
     let setup = setup(ALL);
 
     let before = call(&setup, Tool::ListPanes {}).await;
-    setup.gate.set_settings(off(ALL));
+    setup.gate.set_settings_unticketed(off(ALL));
     let asked = setup.window.asked().len();
     let after = call(&setup, Tool::ListPanes {}).await;
 
@@ -1343,7 +1343,7 @@ async fn text_with_a_line_break_needs_the_level_for_running() {
 #[tokio::test]
 async fn an_isolated_pane_and_a_missing_pane_are_refused_alike() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let calls = tools_on(2).len();
 
     for (on_isolated, on_missing) in tools_on(2).into_iter().zip(tools_on(404)) {
@@ -1377,7 +1377,7 @@ async fn an_isolated_pane_and_a_missing_pane_are_refused_alike() {
 #[tokio::test]
 async fn a_wrong_call_does_not_tell_an_isolated_pane_from_a_missing_one() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let long = "x".repeat(MAX_TEXT + 1);
 
     for text in ["", long.as_str()] {
@@ -1397,7 +1397,7 @@ async fn a_wrong_call_does_not_tell_an_isolated_pane_from_a_missing_one() {
 async fn an_isolated_pane_is_refused_whatever_the_levels_are() {
     for level in Level::ALL {
         let setup = setup(only(level));
-        setup.gate.set_isolated(2, true);
+        setup.gate.set_isolated_unticketed(2, true);
 
         for tool in tools_on(2) {
             let name = tool.name();
@@ -1538,10 +1538,10 @@ async fn the_list_of_panes_leaves_isolated_ones_out_and_counts_them() {
     let setup = setup(ALL);
 
     let everything = call(&setup, Tool::ListPanes {}).await;
-    setup.gate.set_isolated(1, true);
-    setup.gate.set_isolated(3, true);
+    setup.gate.set_isolated_unticketed(1, true);
+    setup.gate.set_isolated_unticketed(3, true);
     // A mark for a pane that is not there counts for nothing.
-    setup.gate.set_isolated(50, true);
+    setup.gate.set_isolated_unticketed(50, true);
     let rest = call(&setup, Tool::ListPanes {}).await;
 
     assert_eq!(
@@ -1589,7 +1589,7 @@ async fn the_list_of_panes_passes_on_agent_tmux_and_folder_and_still_leaves_isol
         // A folder in no form of an id reaches no client as one.
         with(3, FOLDER_NAME),
     ];
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
 
     let answer = call(&setup, Tool::ListPanes {}).await;
 
@@ -1786,7 +1786,7 @@ async fn a_call_that_is_wrong_in_itself_is_refused() {
 #[tokio::test]
 async fn nothing_reaches_the_window_while_access_or_the_level_is_off() {
     let disabled = setup(ALL);
-    disabled.gate.set_settings(off(ALL));
+    disabled.gate.set_settings_unticketed(off(ALL));
     let no_level = setup(NONE);
 
     for tool in every_tool(1) {
@@ -1947,7 +1947,7 @@ async fn a_key_that_triggers_something_is_sent_only_on_the_users_yes() {
 #[tokio::test]
 async fn a_key_in_an_isolated_pane_and_in_a_missing_pane_is_refused_in_the_same_words() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
 
     for key in NamedKey::ALL {
         let isolated = call(&setup, key_on(2, key)).await;
@@ -1984,7 +1984,9 @@ async fn a_key_stands_in_the_log_by_its_name_with_the_tool_and_the_pane() {
 
     call(&setup, key_on(3, NamedKey::Left)).await;
     call(&setup, key_on(3, NamedKey::CtrlC)).await;
-    setup.gate.set_settings(on(Levels { run: false, ..ALL }));
+    setup
+        .gate
+        .set_settings_unticketed(on(Levels { run: false, ..ALL }));
     call(&setup, key_on(3, NamedKey::CtrlD)).await;
     // A call that names no key has none in its entry.
     call(&setup, Tool::SendEnter { pane: 3 }).await;
@@ -2077,7 +2079,9 @@ async fn a_level_switched_off_while_the_question_stands_refuses_the_call() {
 
     let running = start(&setup, Tool::SendEnter { pane: 1 });
     let asked = next(&mut questions).await;
-    setup.gate.set_settings(on(Levels { run: false, ..ALL }));
+    setup
+        .gate
+        .set_settings_unticketed(on(Levels { run: false, ..ALL }));
     asked.answer.send(true).expect("the gate still waits");
     let answer = finish(running).await;
 
@@ -2099,7 +2103,7 @@ async fn access_switched_off_while_the_question_stands_refuses_the_call() {
 
     let running = start(&setup, Tool::ClosePane { pane: 1 });
     let asked = next(&mut questions).await;
-    setup.gate.set_settings(off(ALL));
+    setup.gate.set_settings_unticketed(off(ALL));
     asked.answer.send(true).expect("the gate still waits");
     let answer = finish(running).await;
 
@@ -2115,7 +2119,7 @@ async fn a_pane_isolated_or_closed_while_the_question_stands_is_refused() {
     // The user isolates pane 1 while asked about it.
     let running = start(&setup, write(1, "make\n"));
     let asked = next(&mut questions).await;
-    setup.gate.set_isolated(1, true);
+    setup.gate.set_isolated_unticketed(1, true);
     asked.answer.send(true).expect("the gate still waits");
     let isolated = finish(running).await;
 
@@ -2141,8 +2145,8 @@ async fn a_question_that_stands_holds_up_neither_other_calls_nor_the_window() {
     // Another call is answered and the window changes what it likes while
     // the question stands.
     let listed = call(&setup, Tool::ListPanes {}).await;
-    setup.gate.set_isolated(3, true);
-    setup.gate.set_settings(on(ALL));
+    setup.gate.set_isolated_unticketed(3, true);
+    setup.gate.set_settings_unticketed(on(ALL));
     asked.answer.send(true).expect("the gate still waits");
     let answer = finish(running).await;
 
@@ -2263,7 +2267,9 @@ async fn the_entries_of_one_call_stand_in_the_log_in_order() {
     setup.gate.call(&agent, 3, Tool::ListPanes {}).await;
     // A call a check refuses: one entry.
     setup.now.store(5_000, Ordering::SeqCst);
-    setup.gate.set_settings(on(Levels { run: false, ..ALL }));
+    setup
+        .gate
+        .set_settings_unticketed(on(Levels { run: false, ..ALL }));
     setup
         .gate
         .call(&agent, 4, Tool::ClosePane { pane: 1 })
@@ -2445,11 +2451,13 @@ async fn an_answer_that_does_not_fit_the_call_is_not_passed_on() {
 #[tokio::test]
 async fn what_was_read_from_a_pane_isolated_in_the_meantime_is_not_passed_on() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let isolated = call(&setup, read(2)).await;
     // The user isolates pane 1 while the window reads it.
     let gate = setup.gate.clone();
-    setup.window.meanwhile(move || gate.set_isolated(1, true));
+    setup
+        .window
+        .meanwhile(move || gate.set_isolated_unticketed(1, true));
 
     let answer = call(&setup, read(1)).await;
 
@@ -2465,7 +2473,7 @@ async fn what_was_read_from_a_pane_isolated_in_the_meantime_is_not_passed_on() {
 #[tokio::test]
 async fn a_new_pane_that_is_marked_isolated_is_not_named_to_the_client() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(OPENED, true);
+    setup.gate.set_isolated_unticketed(OPENED, true);
 
     let answer = call(
         &setup,
@@ -2520,7 +2528,7 @@ async fn a_refusal_of_the_window_keeps_its_code_and_becomes_one_plain_line() {
 #[tokio::test]
 async fn a_pane_the_window_does_not_find_is_refused_like_an_isolated_one() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let isolated = call(&setup, Tool::FocusPane { pane: 2 }).await;
 
     // The pane was there when the gate looked and is gone when the window
@@ -2543,7 +2551,7 @@ async fn a_number_from_before_a_restart_is_refused_like_an_isolated_pane() {
     // run before (`docs/SPEC.md`, "Panes", Nummer), here 1001 and 1002.
     let setup = setup(ALL);
     *setup.window.panes.lock().unwrap() = vec![pane(1001), pane(1002)];
-    setup.gate.set_isolated(1002, true);
+    setup.gate.set_isolated_unticketed(1002, true);
     let isolated = call(&setup, Tool::FocusPane { pane: 1002 }).await;
 
     // A client still holds pane 7 from before Mimir restarted.
@@ -2573,7 +2581,7 @@ async fn a_number_from_before_a_restart_is_refused_like_an_isolated_pane() {
 #[tokio::test]
 async fn neither_the_log_nor_a_refusal_holds_the_text_of_a_call_or_of_a_pane() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let with_enter = format!("{TYPED}\n");
     let long = TYPED.repeat(MAX_TEXT / TYPED.len() + 1);
     let mut answers = Vec::new();
@@ -2598,10 +2606,10 @@ async fn neither_the_log_nor_a_refusal_holds_the_text_of_a_call_or_of_a_pane() {
     }));
     answers.push(call(&setup, write(1, TYPED)).await);
     // With the level switched off, and with access switched off.
-    setup.gate.set_settings(on(only(Level::Read)));
+    setup.gate.set_settings_unticketed(on(only(Level::Read)));
     answers.push(call(&setup, write(1, TYPED)).await);
     answers.push(call(&setup, write(1, &with_enter)).await);
-    setup.gate.set_settings(off(ALL));
+    setup.gate.set_settings_unticketed(off(ALL));
     answers.push(call(&setup, write(1, TYPED)).await);
 
     let entries = setup.log.entries();
@@ -2686,7 +2694,7 @@ async fn isolation_is_switched_per_pane_and_is_gone_with_the_pane() {
     let setup = setup(ALL);
     assert!(!setup.gate.is_isolated(2));
 
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let isolated = call(&setup, read(2)).await;
     let beside = call(&setup, read(1)).await;
     assert!(setup.gate.is_isolated(2));
@@ -2697,7 +2705,7 @@ async fn isolation_is_switched_per_pane_and_is_gone_with_the_pane() {
         "{beside:?}"
     );
 
-    setup.gate.set_isolated(2, false);
+    setup.gate.set_isolated_unticketed(2, false);
     let open_again = call(&setup, read(2)).await;
     assert!(!setup.gate.is_isolated(2));
     assert!(
@@ -2706,7 +2714,7 @@ async fn isolation_is_switched_per_pane_and_is_gone_with_the_pane() {
     );
 
     // A pane that was closed leaves nothing behind.
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     setup.gate.forget_pane(2);
     assert!(!setup.gate.is_isolated(2));
     // Forgetting a pane the gate knows nothing about is no failure.
@@ -2878,7 +2886,7 @@ async fn bounds_out_of_their_range_are_refused_before_the_window_hears_of_them()
 #[tokio::test]
 async fn a_read_in_pieces_of_an_isolated_pane_is_refused_like_one_of_no_pane() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
 
     for what in [ReadWhat::Screen, ReadWhat::Scrollback, ReadWhat::LastOutput] {
         let isolated = call(&setup, read_piece(2, what, Some(5), None)).await;
@@ -3384,7 +3392,7 @@ async fn the_agent_of_a_pane_needs_the_level_for_reading_and_no_other() {
 #[tokio::test]
 async fn the_agent_of_an_isolated_pane_is_refused_as_reading_the_pane_is() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
 
     let agent = call(&setup, agent_of(2)).await;
     let pane = call(&setup, read(2)).await;
@@ -3408,11 +3416,13 @@ async fn the_agent_of_an_isolated_pane_is_refused_as_reading_the_pane_is() {
 #[tokio::test]
 async fn which_agent_runs_in_a_pane_isolated_in_the_meantime_is_not_passed_on() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let isolated = call(&setup, agent_of(2)).await;
     // The user isolates pane 1 while the window asks about its agent.
     let gate = setup.gate.clone();
-    setup.window.meanwhile(move || gate.set_isolated(1, true));
+    setup
+        .window
+        .meanwhile(move || gate.set_isolated_unticketed(1, true));
 
     let answer = call(&setup, agent_of(1)).await;
 
@@ -3546,7 +3556,7 @@ async fn the_directory_of_an_agent_is_passed_on_only_as_one_plain_line_of_the_le
 #[tokio::test]
 async fn the_log_names_the_tool_and_the_pane_and_nothing_of_the_agent() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
 
     call(&setup, agent_of(3)).await;
     call(&setup, agent_of(2)).await;
@@ -3605,7 +3615,7 @@ async fn who_waits_is_read_on_level_one_and_isolated_panes_are_left_out() {
     let setup = setup(only(Level::Read));
 
     let everyone = call(&setup, Tool::ReadInbox {}).await;
-    setup.gate.set_isolated(3, true);
+    setup.gate.set_isolated_unticketed(3, true);
     let rest = call(&setup, Tool::ReadInbox {}).await;
 
     // In the order the window gave: the one that has waited longest first.
@@ -3644,7 +3654,9 @@ async fn who_waits_is_read_on_level_one_and_isolated_panes_are_left_out() {
 async fn a_pane_isolated_while_the_window_tells_who_waits_is_left_out() {
     let setup = setup(ALL);
     let gate = setup.gate.clone();
-    setup.window.meanwhile(move || gate.set_isolated(1, true));
+    setup
+        .window
+        .meanwhile(move || gate.set_isolated_unticketed(1, true));
 
     let answer = call(&setup, Tool::ReadInbox {}).await;
 
@@ -3782,7 +3794,7 @@ async fn the_overview_is_shown_on_level_two_without_a_question_and_logged() {
 #[tokio::test]
 async fn the_agent_panel_of_an_isolated_pane_is_refused_like_that_of_a_missing_one() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
 
     let isolated = call(&setup, Tool::ShowAgentPanel { pane: 2 }).await;
     let missing = call(&setup, Tool::ShowAgentPanel { pane: 404 }).await;
@@ -3818,7 +3830,7 @@ async fn a_pane_is_let_go_with_the_level_for_navigating_and_without_a_question()
     }
     // An isolated pane is not let go, and is refused like one that is not
     // there.
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let isolated = call(&setup, Tool::DetachPane { pane: 2 }).await;
     let missing = call(&setup, Tool::DetachPane { pane: 404 }).await;
     assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane);
@@ -3930,7 +3942,7 @@ async fn every_text_size_of_the_list_is_taken_and_no_other_number() {
 #[tokio::test]
 async fn the_folders_are_listed_without_the_isolated_panes_and_nobody_is_asked() {
     let setup = setup(only(Level::Read));
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
 
     let answer = call(&setup, Tool::ListFolders {}).await;
 
@@ -3959,7 +3971,9 @@ async fn the_folders_are_listed_without_the_isolated_panes_and_nobody_is_asked()
 async fn a_pane_isolated_while_the_folders_are_read_is_left_out_as_well() {
     let setup = setup(ALL);
     let gate = setup.gate.clone();
-    setup.window.meanwhile(move || gate.set_isolated(3, true));
+    setup
+        .window
+        .meanwhile(move || gate.set_isolated_unticketed(3, true));
 
     let answer = call(&setup, Tool::ListFolders {}).await;
 
@@ -4072,7 +4086,7 @@ async fn an_empty_or_long_folder_name_and_a_folder_named_by_anything_but_its_id_
 #[tokio::test]
 async fn putting_an_isolated_pane_into_a_folder_is_refused_like_a_missing_pane() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let into = |pane| Tool::MoveToFolder {
         pane,
         folder: Some(FOLDER.to_owned()),
@@ -4330,7 +4344,7 @@ async fn a_wait_of_no_time_or_of_more_than_four_minutes_is_refused() {
     assert_eq!(setup.window.acted(), Vec::<Asked>::new());
     // An isolated pane is refused as unknown before the time is looked
     // at, as for every call that is wrong in itself.
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let isolated = call(&setup, wait_on(2, None, 0)).await;
     let missing = call(&setup, wait_on(404, None, 0)).await;
     assert_eq!(refused(&isolated).0, RefusalCode::UnknownPane);
@@ -4356,7 +4370,7 @@ async fn a_wait_needs_level_one() {
 async fn an_isolated_pane_is_waited_on_as_little_as_one_that_does_not_exist() {
     let setup = setup(ALL);
     agents_now(&setup, vec![agent_in(2, AgentState::Waiting)]);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
 
     let isolated = call(&setup, wait_on(2, Some(WaitUntil::Waiting), 1_000)).await;
     let missing = call(&setup, wait_on(404, Some(WaitUntil::Waiting), 1_000)).await;
@@ -4374,7 +4388,7 @@ async fn a_pane_isolated_while_it_is_waited_on_ends_the_wait_as_unknown() {
 
     let running = start(&setup, wait_on(2, None, 10_000));
     waiting_calls(&setup, 1).await;
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let answer = finish(running).await;
 
     // Not a change, not the time: the pane is gone for the client.
@@ -4405,7 +4419,7 @@ async fn a_wait_ends_when_access_is_switched_off() {
 
     let running = start(&setup, wait_on(2, None, 10_000));
     waiting_calls(&setup, 1).await;
-    setup.gate.set_settings(off(ALL));
+    setup.gate.set_settings_unticketed(off(ALL));
     let answer = finish(running).await;
 
     assert_eq!(refused(&answer).0, RefusalCode::Disabled);
@@ -4414,7 +4428,7 @@ async fn a_wait_ends_when_access_is_switched_off() {
 #[tokio::test(start_paused = true)]
 async fn a_wait_tells_the_state_by_the_rule_for_isolated_panes() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(3, true);
+    setup.gate.set_isolated_unticketed(3, true);
     // Pane 1 reads its state from a session file in the place of the
     // isolated agent; pane 2 has hooks, but on an SSH host, where they
     // prove nothing; pane 3 is isolated.
@@ -4551,7 +4565,7 @@ async fn a_call_refused_for_its_level_names_the_level_it_needs() {
 
     // No other refusal names a level.
     let disabled = setup(ALL);
-    disabled.gate.set_settings(off(ALL));
+    disabled.gate.set_settings_unticketed(off(ALL));
     let answer = call(&disabled, Tool::ListPanes {}).await;
     assert_eq!(refused(&answer).0, RefusalCode::Disabled);
     assert_eq!(refused_level(&answer), None);
@@ -4567,7 +4581,7 @@ async fn a_call_refused_for_its_level_names_the_level_it_needs() {
 #[tokio::test]
 async fn an_isolated_pane_and_one_that_is_not_there_get_the_same_bytes() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(3, true);
+    setup.gate.set_isolated_unticketed(3, true);
 
     for (isolated, missing) in [
         (Tool::FocusPane { pane: 3 }, Tool::FocusPane { pane: 404 }),
@@ -4771,7 +4785,7 @@ async fn current_access_tells_the_levels_and_each_tool_and_nothing_of_a_pane() {
         run: false,
     };
     let reading = setup(levels);
-    reading.gate.set_isolated(3, true);
+    reading.gate.set_isolated_unticketed(3, true);
 
     let answer = call(&reading, Tool::CurrentAccess {}).await;
 
@@ -4840,7 +4854,7 @@ async fn current_access_needs_level_one() {
         [AuditOutcome::Refused(RefusalCode::Level)]
     );
     // And not at all while access is off.
-    without.gate.set_settings(off(ALL));
+    without.gate.set_settings_unticketed(off(ALL));
     let answer = call(&without, Tool::CurrentAccess {}).await;
     assert_eq!(refused(&answer).0, RefusalCode::Disabled);
 }
@@ -5312,11 +5326,13 @@ async fn no_mode_and_no_rule_opens_a_port_without_the_users_yes() {
     setup.gate.use_store(store, data.path().to_owned());
     // The developer mode with its switch SSH frees connections, never a
     // port that listens here.
-    setup.gate.set_developer(mimir_core::access::DeveloperMode {
-        on: true,
-        ssh: true,
-        off_at_start: false,
-    });
+    setup
+        .gate
+        .set_developer_unticketed(mimir_core::access::DeveloperMode {
+            on: true,
+            ssh: true,
+            off_at_start: false,
+        });
     // A rule for the tool is not taken, and not kept either.
     let kept = setup
         .gate
@@ -5660,7 +5676,7 @@ async fn the_tools_that_arrange_the_window_need_level_two_and_ask_nobody() {
 #[tokio::test]
 async fn a_pane_moved_beside_an_isolated_one_is_refused_as_beside_one_that_is_not_there() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let beside = |pane: u64, beside: u64| Tool::MovePane {
         pane,
         beside,
@@ -5699,7 +5715,7 @@ async fn a_pane_moved_beside_an_isolated_one_is_refused_as_beside_one_that_is_no
 #[tokio::test]
 async fn the_directory_of_an_isolated_pane_is_folded_for_nobody() {
     let setup = setup(ALL);
-    setup.gate.set_isolated(2, true);
+    setup.gate.set_isolated_unticketed(2, true);
     let fold = |pane: u64| Tool::FoldGroup {
         folder: None,
         host: None,
@@ -5933,11 +5949,13 @@ async fn no_mode_opens_a_session_of_this_machine_without_the_users_yes() {
     let store = Arc::new(mimir_core::store::Store::open(data.path()).expect("a store"));
     setup.gate.use_store(store, data.path().to_owned());
     // The switch SSH frees what reaches a host, and this is no host.
-    setup.gate.set_developer(mimir_core::access::DeveloperMode {
-        on: true,
-        ssh: true,
-        off_at_start: false,
-    });
+    setup
+        .gate
+        .set_developer_unticketed(mimir_core::access::DeveloperMode {
+            on: true,
+            ssh: true,
+            off_at_start: false,
+        });
     setup.window.user_says(false);
 
     let answer = call(&setup, local_open("pane-2")).await;

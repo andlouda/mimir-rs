@@ -2740,3 +2740,14 @@ fn the_sessions_of_this_machine_are_named_by_a_word_no_profile_can_have() {
         r#"{"type":"end_host_session","profile":"local","session":"pane-2"}"#,
     );
 }
+
+/// No call of a client moves the keyboard (finding H1 of 24 December 2026),
+/// so none is told that it did: an agent that believes it would tell the
+/// user to type into a pane that does not have it. Found on 26 December 2026
+/// in the built program.
+#[test]
+fn a_client_that_points_at_a_pane_is_not_told_that_it_has_the_keyboard() {
+    let said = Change::Focused { pane: 3 }.sentence();
+    assert!(said.contains("Pane 3 is marked for the user"), "{said}");
+    assert!(said.contains("keyboard stays"), "{said}");
+}

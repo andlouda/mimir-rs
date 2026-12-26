@@ -132,7 +132,7 @@ fn started(
     directory: &tempfile::TempDir,
 ) -> Arc<Gate> {
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: ALL,
     });

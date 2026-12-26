@@ -119,7 +119,7 @@ fn setup() -> Setup {
     let (tells, told) = mpsc::unbounded_channel();
     let log = Arc::new(Log::default());
     let gate = Arc::new(Gate::new(Arc::new(Window { told: tells }), log.clone()));
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
             read: true,
@@ -571,7 +571,7 @@ async fn a_log_that_is_held_stops_the_call_and_nothing_else() {
         written_when_told: written_when_told.clone(),
     };
     let gate = Arc::new(Gate::new(Arc::new(window), log.clone()));
-    gate.set_settings(setup().gate.settings());
+    gate.set_settings_unticketed(setup().gate.settings());
     let (free, wait) = std::sync::mpsc::channel::<()>();
     let (held, holds) = std::sync::mpsc::channel::<()>();
     let holder = {

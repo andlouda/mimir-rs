@@ -182,6 +182,9 @@ fn expected(name: &str) -> Answered {
     match name {
         "focus_pane" | "open_pane" | "minimize_pane" | "restore_pane" | "zoom_pane"
         | "show_agent_panel" | "detach_pane" => Answered::Carried,
+        // The host has the last word on whether the session is there; the
+        // window opens the pane, so the walk covers this way to one as well.
+        "open_host_session" => Answered::Carried,
         "write_text"
         | "send_enter"
         | "close_pane"
@@ -208,11 +211,12 @@ fn expected(name: &str) -> Answered {
         | "set_width"
         | "move_pane" => Answered::Carried,
         // The gate answers these four itself, and makes the address of a
-        // reference; the folder, the group and the sessions named are not
+        // reference; the folder, the group and the session to end are not
         // there.
         "list_panes" | "wait_for" | "current_access" | "list_pane_rights" | "open_reference"
-        | "remove_folder" | "rename_folder" | "move_folder" | "fold_group"
-        | "open_host_session" | "end_host_session" => Answered::NotHere,
+        | "remove_folder" | "rename_folder" | "move_folder" | "fold_group" | "end_host_session" => {
+            Answered::NotHere
+        }
         "read_pane" | "list_host_sessions" | "read_agent" | "create_folder" | "move_to_folder"
         | "read_record" => Answered::Either,
         other => panic!("the walk does not say what {other} is answered with"),
