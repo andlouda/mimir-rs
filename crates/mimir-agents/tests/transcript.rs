@@ -551,7 +551,7 @@ fn on_what_a_tool_was_called_is_handed_on_as_it_was_written() {
 #[test]
 fn on_what_a_tool_was_called_is_cut_only_past_its_limit_and_says_so() {
     // 4096 characters fit, whatever they are.
-    assert!(MAX_TOOL_BYTES >= 4 * 4096);
+    const { assert!(MAX_TOOL_BYTES >= 4 * 4096) };
     let widest = "\u{1f600}".repeat(4096);
     assert_eq!(
         called("Bash", json!({"command": widest})),

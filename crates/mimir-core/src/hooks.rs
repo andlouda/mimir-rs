@@ -492,6 +492,7 @@ fn add(set: &mut Vec<String>, text: &str) {
 /// - `SessionEnd`: nothing is kept.
 ///
 /// An event of another session than the one kept starts anew with it.
+#[cfg(test)]
 pub(crate) fn apply(
     before: Option<HookState>,
     event: &HookEvent,

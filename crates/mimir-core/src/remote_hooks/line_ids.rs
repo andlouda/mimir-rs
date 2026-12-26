@@ -35,7 +35,7 @@ impl LineIds {
         };
         // A count that is full stays full: it never turns to 0, which
         // would read as "no such line came".
-        let _ = count.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |now| {
+        let _ = count.try_update(Ordering::Relaxed, Ordering::Relaxed, |now| {
             now.checked_add(1)
         });
     }

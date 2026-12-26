@@ -44,6 +44,7 @@ fn status(limited: Vec<RecordLimited>) -> RecordStatus {
     RecordStatus {
         place: None,
         local: RecordLevel::Actions,
+        local_stored: None,
         bytes: 0,
         max_bytes: 256 << 20,
         max_pane_bytes: 20 << 20,

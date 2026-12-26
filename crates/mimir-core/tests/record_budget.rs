@@ -225,7 +225,7 @@ fn a_pane_makes_room_by_bytes_tells_the_log_first_and_keeps_the_last_day() {
     let place = outer();
     let log = Arc::new(AuditLog::open(&place.path().join("audit")).expect("the log opens"));
     let store =
-        plain_store(place.path(), 256 << 20).with_drop_log(AuditDrops::new(Some(log.clone())));
+        plain_store(place.path(), 256 << 20).with_drop_log(AuditDrops::into_log(Some(log.clone())));
     sixty_hours(&store, 5);
     let end = NOW + 60 * HOUR_MS;
     let stored = subjects(&store, 5, end);
@@ -292,7 +292,7 @@ fn what_the_log_cannot_be_told_is_not_pushed_out_of_a_pane() {
     assert!(bytes_below(&place.path().join("record")) <= 10 * FILE);
 
     // A run without a log of hooks is told nothing either.
-    assert!(!AuditDrops::new(None).dropped(Some(6), 1, NOW));
+    assert!(!AuditDrops::into_log(None).dropped(Some(6), 1, NOW));
 }
 
 // Fails without `self.tell_file(turn, &path, now_ms)` in
@@ -303,7 +303,8 @@ fn entries_younger_than_a_day_that_the_size_of_the_record_pushes_out_are_in_the_
     let place = outer();
     let log = Arc::new(AuditLog::open(&place.path().join("audit")).expect("the log opens"));
     // Room for the budget of one pane and a half.
-    let store = plain_store(place.path(), 1500).with_drop_log(AuditDrops::new(Some(log.clone())));
+    let store =
+        plain_store(place.path(), 1500).with_drop_log(AuditDrops::into_log(Some(log.clone())));
     let mut before = Vec::new();
     for pane in 1..=3u64 {
         for at in 0..10u64 {

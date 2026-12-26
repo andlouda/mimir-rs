@@ -19,7 +19,7 @@ pub struct AuditDrops {
 impl AuditDrops {
     /// The one for a run with this log of hooks, as the store takes it
     /// ([`super::RecordStore::with_drop_log`]).
-    pub fn new(log: Option<Arc<AuditLog>>) -> Arc<dyn DropLog> {
+    pub fn into_log(log: Option<Arc<AuditLog>>) -> Arc<dyn DropLog> {
         Arc::new(Self { log })
     }
 }

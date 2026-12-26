@@ -879,7 +879,7 @@ impl Core {
             })
             // What a size pushes out of the record is written into the log
             // of hooks before it goes; without a log nothing is pushed out.
-            .map(|store| store.with_drop_log(record::AuditDrops::new(hook_log.clone())))
+            .map(|store| store.with_drop_log(record::AuditDrops::into_log(hook_log.clone())))
             // What the limits did in earlier runs is kept beside the record.
             .map(record::RecordStore::with_kept_notes)
             .map(Arc::new);
@@ -1265,7 +1265,7 @@ async fn record_status(
                 pushed_out_at_ms: limited.note.pushed_out_at,
             })
             .collect(),
-        earlier: (earlier != record::PaneNote::default()).then(|| mimir_proto::RecordLimited {
+        earlier: (earlier != record::PaneNote::default()).then_some(mimir_proto::RecordLimited {
             pane: None,
             over_budget: earlier.over_budget,
             over_budget_at_ms: earlier.over_budget_at,
