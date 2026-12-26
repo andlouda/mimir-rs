@@ -131,7 +131,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{DirBuilder, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -1146,7 +1146,7 @@ struct Turn {
     earlier: budget::PaneNote,
     keeps_notes: bool,
     /// What was written and is not on the disk for certain yet, by its path
-    /// ([`Turn::to_disk`]).
+    /// ([`Turn::sync_written`]).
     unsynced: HashMap<PathBuf, File>,
     /// When another program last kept the lock on the record for a whole
     /// patience ([`crate::line_file::alone`]).
@@ -1156,7 +1156,7 @@ struct Turn {
 impl Turn {
     /// Brings what was written to the disk. Whoever is told that an entry is
     /// recorded, or removes what it was carried from, waits for this.
-    fn to_disk(&mut self) -> Result<(), RecordError> {
+    fn sync_written(&mut self) -> Result<(), RecordError> {
         let mut failed = None;
         for (path, file) in self.unsynced.drain() {
             if let Err(source) = file.sync_data() {
@@ -1435,7 +1435,7 @@ impl RecordStore {
                 plain::append(self, &mut turn, &entry, &line, now_ms)?;
             }
         }
-        turn.to_disk()?;
+        turn.sync_written()?;
         let due = turn
             .tidied
             .is_none_or(|last| now_ms.saturating_sub(last) >= TIDY_EVERY_MS);
@@ -1463,7 +1463,7 @@ impl RecordStore {
                 self.keep_marks(&mut turn, None);
             }
             put?;
-            turn.to_disk()
+            turn.sync_written()
         } else {
             self.seal_plainly(pane, isolated, now_ms)
         }
@@ -1632,7 +1632,7 @@ impl RecordStore {
             }
         }
         self.keep_marks(turn, Some(&private));
-        turn.to_disk()?;
+        turn.sync_written()?;
         Ok(private)
     }
 
@@ -1814,7 +1814,7 @@ impl RecordStore {
         }
         match failed {
             Some(error) => Err(error),
-            None => turn.to_disk(),
+            None => turn.sync_written(),
         }
     }
 
@@ -1861,7 +1861,7 @@ impl RecordStore {
             turn.drop_waiting(|stream| *stream != Stream::Isolation);
             self.keep_notes(&turn);
         }
-        let _ = turn.to_disk();
+        let _ = turn.sync_written();
     }
 
     fn tidy_now(&self, turn: &mut Turn, now_ms: u64) {
@@ -2248,7 +2248,7 @@ impl RecordStore {
         turn.writing.clear();
         let carried = self
             .carry_plain(&mut turn, &public, now_ms)
-            .and_then(|sealed| turn.to_disk().map(|()| sealed));
+            .and_then(|sealed| turn.sync_written().map(|()| sealed));
         turn.writing.clear();
         match carried {
             Ok(sealed) => {

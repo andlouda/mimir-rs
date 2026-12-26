@@ -643,17 +643,17 @@ fn lines_that_waited_for_the_vault_until_the_end_are_counted() {
     let keys = Keys::new(false);
     let store = sealed_store(place.path(), &keys, limits(256 << 20)).with_kept_notes();
     for at in 0..3 {
-        store
-            .append(&entry(1, NOW + at, "waits"), NOW + at)
-            .unwrap();
+        // Each in an hour of its own, so that no budget counts it.
+        let at = NOW + at * HOUR_MS;
+        store.append(&entry(1, at, "waits"), at).unwrap();
     }
     assert_eq!(store.seal_state().waiting, 3);
-    store.ends(NOW + 10);
-    store.ends(NOW + 11);
+    store.ends(NOW + 3 * HOUR_MS);
+    store.ends(NOW + 4 * HOUR_MS);
     drop(store);
     let next = sealed_store(place.path(), &keys, limits(256 << 20)).with_kept_notes();
     assert_eq!(next.earlier().over_budget, 3);
-    assert_eq!(next.earlier().over_budget_at, Some(NOW + 10));
+    assert_eq!(next.earlier().over_budget_at, Some(NOW + 3 * HOUR_MS));
     let written = std::fs::read_dir(place.path()).unwrap().flatten();
     for file in written.filter(|file| file.path().is_file()) {
         let text = std::fs::read_to_string(file.path()).unwrap();
@@ -672,11 +672,13 @@ fn a_sealed_file_that_lost_its_last_lines_is_named() {
     let store = sealed_store(place.path(), &Keys::new(true), limits(256 << 20));
     store.unlocked().unwrap();
     for at in 0..3 {
-        store.append(&entry(1, NOW + at, "x"), NOW + at).unwrap();
+        let at = NOW + at * HOUR_MS;
+        store.append(&entry(1, at, "x"), at).unwrap();
     }
     let vault = mimir_core::seal::MemorySeals::open();
     keep(vault.as_ref(), &[], Some(&store));
-    store.append(&entry(1, NOW + 4, "x"), NOW + 4).unwrap();
+    let later = NOW + 4 * HOUR_MS;
+    store.append(&entry(1, later, "x"), later).unwrap();
     assert!(missing(vault.as_ref(), &[], Some(&store)).is_empty());
     let file = sealed_files(place.path()).remove(0);
     let text = std::fs::read_to_string(&file).unwrap();

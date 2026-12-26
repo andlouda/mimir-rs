@@ -143,7 +143,7 @@ Alle Tests müssen auf dem Pi ohne Bildschirm laufen. Playwright ist kein Werkze
 
 Die Abnahmetests 1 bis 6 aus `docs/SPEC.md` (Abschnitt "Terminal und Copy/Paste") sind Pflicht und laufen unter Wayland und X11, lokal und über SSH, mit und ohne tmux.
 
-Ob `#[gpui::test]` in GPUI 0.3.0 wirklich ohne Fenster auskommt, ist noch nicht ausprobiert. Das ist eine Probe in Meilenstein 0.
+`#[gpui::test]` läuft ohne Fenster und ohne Bildschirm-Server; das ist ausprobiert (Probe 7 in `docs/PROBE-RESULTS.md`). Die Testumgebung hat nur Platzhalter-Schriftmaße; Tests leiten Positionen deshalb aus der Geometrie des Elements ab.
 
 ## Arbeitsweise
 

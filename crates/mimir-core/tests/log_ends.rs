@@ -4,10 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use mimir_core::audit::{AuditLog, AuditSink, Limits};
+use mimir_core::audit::{AuditLog, Limits};
 use mimir_core::log_ends::{keep, missing, ENDS_NAME, LOG_CUT};
 use mimir_core::seal::MemorySeals;
-use mimir_core::vault_lock::vault_entry;
 
 fn outer() -> tempfile::TempDir {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
@@ -27,10 +26,11 @@ fn log(place: &Path, count: usize) -> AuditLog {
 }
 
 fn write(log: &AuditLog, count: usize) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     for _ in 0..count {
         // Each entry later than the one before.
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        log.record(&vault_entry("vault_master_wrong")).unwrap();
+        let time = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        log.record_dropped(time, Some(1), 1).unwrap();
     }
 }
 
@@ -83,6 +83,9 @@ fn an_end_that_left_with_the_oldest_file_is_not_missing_and_a_log_taken_away_is(
     assert!(missing(vault.as_ref(), &[("hooks", &log)], None).is_empty());
 
     keep(vault.as_ref(), &[("hooks", &log)], None);
+    // Every file is there, and older entries with them: only the end is not.
+    cut(&current(place.path()), 1);
+    assert_eq!(missing(vault.as_ref(), &[("hooks", &log)], None), [LOG_CUT]);
     for name in ["audit.log", "audit.1.log", "audit.2.log"] {
         std::fs::remove_file(place.path().join("hooks").join(name)).unwrap();
     }

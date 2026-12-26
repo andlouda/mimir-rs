@@ -41,7 +41,7 @@ fn entry(subject: &str, time: u64) -> RecordEntry {
         time,
         pane: 1,
         event: "PostToolUse".into(),
-        tool_name: Some("Bash".into()),
+        tool: Some("Bash".into()),
         subject: Some(subject.into()),
         ..RecordEntry::default()
     }
