@@ -193,11 +193,14 @@ fn both_languages_say_that_the_host_has_the_old_entry_and_what_to_do() {
             );
         }
     }
-    for key in ["hooks.entry_other", "overview.host_hooks_old_entry"] {
-        assert!(mimir_ui::text(key, "en").contains("set up again"), "{key}");
-        assert!(
-            mimir_ui::text(key, "de").contains("neu einrichten"),
-            "{key}"
-        );
+    // What to do about it: on the page "Hooks" itself, and from the overview
+    // the way there. An entry can differ by standing where the profile wants
+    // none, and then setting up again is the wrong advice.
+    for (key, english, german) in [
+        ("hooks.entry_other", "set up again", "neu einrichten"),
+        ("overview.host_hooks_old_entry", "see Hooks", "siehe Hooks"),
+    ] {
+        assert!(mimir_ui::text(key, "en").contains(english), "{key}");
+        assert!(mimir_ui::text(key, "de").contains(german), "{key}");
     }
 }

@@ -1287,8 +1287,9 @@ fn a_host_without_perl_or_python3_says_mimir_installs_nothing_and_reads_the_sess
 }
 
 /// A removal takes the directory of the socket off the host only if
-/// nothing else is in it: another device's socket keeps it, and the plan
-/// says so before anything is written.
+/// nothing else is in it: a socket somebody listens on keeps it (another
+/// device's), and the plan says so before anything is written. Sockets
+/// nobody listens on go with it since the plan lists them one by one.
 #[gpui::test]
 fn a_removal_plan_says_the_directory_goes_only_if_nothing_else_is_in_it(cx: &mut TestAppContext) {
     let home = Home::new();
@@ -1300,8 +1301,9 @@ fn a_removal_plan_says_the_directory_goes_only_if_nothing_else_is_in_it(cx: &mut
     assert!(removal.starts_with("/home/dev/.mimir-rs"), "{removal}");
     for words in [
         "this device",
-        "only if nothing else is in it",
-        "another device",
+        "that nobody listens on any more",
+        "goes if nothing is left in it",
+        "what stays",
     ] {
         assert!(removal.contains(words), "{words:?} in {removal}");
     }
