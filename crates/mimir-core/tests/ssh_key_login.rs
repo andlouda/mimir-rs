@@ -38,6 +38,8 @@ use mimir_proto::{
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
+#[path = "ssh_key_login/chosen_key_in_settings.rs"]
+mod chosen_key_in_settings;
 #[path = "support/swept_gate.rs"]
 mod swept_gate;
 #[path = "support/tool_sweep.rs"]
@@ -1917,7 +1919,7 @@ async fn a_chosen_key_that_the_host_does_not_know_is_refused_and_no_other_key_st
 fn only_the_stand_in_key_in_the_dump_of_ssh_counts_as_no_other_key() {
     use mimir_core::ssh_keys::{config_offers_other_keys, STAND_IN_KEY};
     let alone = format!("user dev\nidentityfile {STAND_IN_KEY}\nforwardagent no\n");
-    assert!(!config_offers_other_keys(&alone));
+    assert!(!config_offers_other_keys(&alone, None));
     for dump in [
         // One of the user's settings, after the stand-in.
         format!("identityfile {STAND_IN_KEY}\nidentityfile ~/.ssh/id_work\n"),
@@ -1927,6 +1929,24 @@ fn only_the_stand_in_key_in_the_dump_of_ssh_counts_as_no_other_key() {
         "user dev\n".to_owned(),
         String::new(),
     ] {
-        assert!(config_offers_other_keys(&dump), "{dump:?}");
+        assert!(config_offers_other_keys(&dump, None), "{dump:?}");
+        assert!(config_offers_other_keys(&dump, Some("/k")), "{dump:?}");
     }
+    // The settings name the chosen key too: no other one. Only the same
+    // text is the same key, and one beside it still counts.
+    let named = format!("identityfile {STAND_IN_KEY}\nidentityfile /k/a b\n");
+    assert!(!config_offers_other_keys(&named, Some("/k/a b")));
+    for chosen in [
+        None,
+        Some(""),
+        Some("/k/a"),
+        Some("/k/a  b"),
+        Some("/K/a b"),
+    ] {
+        assert!(config_offers_other_keys(&named, chosen), "{chosen:?}");
+    }
+    let beside = format!("{named}identityfile /k/c\n");
+    assert!(config_offers_other_keys(&beside, Some("/k/a b")));
+    // Without the stand-in the answer is not one to Mimir's question.
+    assert!(config_offers_other_keys("identityfile /k\n", Some("/k")));
 }

@@ -522,25 +522,38 @@ impl SshHost {
         hops: &[Option<String>],
         keys: &KeysWay,
     ) -> Result<SettledKeys, HostError> {
-        let offers = |dump: Option<&str>| dump.is_none_or(config_offers_other_keys);
-        let at_target = self.chosen_key() && offers(target);
+        let offers = |dump: Option<&str>, chosen: Option<&str>| {
+            dump.is_none_or(|dump| config_offers_other_keys(dump, chosen))
+        };
+        // The key file each login is given: its own, for its own settings.
+        // A key of Mimir's lies where no settings name it.
+        let target_key = (self.profile.auth == SshAuth::Key).then_some(&*self.profile.key_path);
+        let hop_key = |index: usize| Some(&*self.profile.jumps[index].key_path);
+        let at_target = self.chosen_key() && offers(target, target_key);
         let at_hops: Vec<usize> = (0..hops.len())
             .filter(|index| {
-                self.profile.jumps[*index].auth == SshAuth::Key && offers(hops[*index].as_deref())
+                self.profile.jumps[*index].auth == SshAuth::Key
+                    && offers(hops[*index].as_deref(), hop_key(*index))
             })
             .collect();
         if !at_target && at_hops.is_empty() {
             return Ok(SettledKeys::default());
         }
-        let dumps: Vec<Option<&str>> = at_target
-            .then_some(target)
+        let dumps: Vec<(Option<&str>, Option<&str>)> = at_target
+            .then_some((target, target_key))
             .into_iter()
-            .chain(at_hops.iter().map(|index| hops[*index].as_deref()))
+            .chain(
+                at_hops
+                    .iter()
+                    .map(|index| (hops[*index].as_deref(), hop_key(*index))),
+            )
             .collect();
         let mut offered: Vec<String> = Vec::new();
-        for path in dumps.iter().flatten().flat_map(|dump| offered_keys(dump)) {
-            if !offered.contains(&path) {
-                offered.push(path);
+        for (dump, chosen) in &dumps {
+            for path in dump.map_or_else(Vec::new, |dump| offered_keys(dump, *chosen)) {
+                if !offered.contains(&path) {
+                    offered.push(path);
+                }
             }
         }
         let ask = |blocked| {
@@ -563,7 +576,7 @@ impl SshHost {
                 ..SettledKeys::default()
             });
         }
-        if dumps.contains(&None) {
+        if dumps.iter().any(|(dump, _)| dump.is_none()) {
             return ask(Some(OnlyChosenBlocked::SettingsUnread));
         }
         let runtime = keys.runtime.as_ref();
