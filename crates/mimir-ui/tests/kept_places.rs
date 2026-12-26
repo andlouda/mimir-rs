@@ -1241,7 +1241,8 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // per user of 23 December 2026, and one with the lock of a run
     // (finding S1). Two came with the sets of approvals: the sets, and which
     // are on in a pane. One came with finding R6 of the seventh review: the
-    // note of an end that was missed. One came with finding R3: which
+    // note of an end that was missed, since 26 December 2026 the marks of
+    // the runs in its place. One came with finding R3: which
     // entries the user wrote or confirmed without a vault. One came with
     // finding C6 of the review of it: the marker of what was taken over
     // once. Two came with the user's own bar lists of the checking hook: the

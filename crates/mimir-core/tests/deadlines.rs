@@ -8,7 +8,7 @@ use std::time::Instant;
 use mimir_core::access::WINDOW;
 use mimir_core::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, RECORD_PATIENCE, USER};
 use mimir_core::deadlines::{
-    END_CHANGES, END_CLIENTS, END_CORE, END_HOSTS, END_NOTE, END_PANES, END_TEST, END_THREADS,
+    END_CHANGES, END_CLIENTS, END_CORE, END_HOSTS, END_PANES, END_TEST, END_THREADS,
     END_WHOLE, LOG_ENTRY, LOG_ENTRY_BEHIND,
 };
 
@@ -46,7 +46,7 @@ fn a_step_of_the_end_that_writes_entries_outlasts_an_entry_that_waits() {
     assert!(END_CORE > END_PANES + END_HOSTS);
     assert_eq!(
         END_WHOLE,
-        END_CHANGES + END_CLIENTS + END_TEST + END_CORE + END_THREADS + END_NOTE
+        END_CHANGES + END_CLIENTS + END_TEST + END_CORE + END_THREADS
     );
 }
 

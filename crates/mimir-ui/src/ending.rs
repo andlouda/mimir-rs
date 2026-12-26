@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::Path;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
@@ -27,11 +26,6 @@ pub const CORE_DEADLINE: Duration = mimir_core::deadlines::END_CORE;
 /// How long the last changes about the access of clients get to be written,
 /// before anything else ends.
 pub const CHANGES_DEADLINE: Duration = mimir_core::deadlines::END_CHANGES;
-/// The file a run leaves beside the geometry if it did not come to its end
-/// in time: the next start says so ([`was_missed`]).
-pub const MISSED_FILE: &str = "end-missed";
-/// How long writing that note may take: the disk may be what was slow.
-const NOTE_DEADLINE: Duration = mimir_core::deadlines::END_NOTE;
 /// How long threads that read or write a file get after that.
 pub const THREADS_DEADLINE: Duration = mimir_core::deadlines::END_THREADS;
 
@@ -76,33 +70,6 @@ pub async fn obey_signals(
             return;
         }
     }
-}
-
-/// Leaves the note that this run ended before everything was done. Never
-/// waits longer than [`NOTE_DEADLINE`].
-pub fn note_missed(file: &Path) {
-    note_missed_within(file, NOTE_DEADLINE);
-}
-
-/// [`note_missed`] with another deadline, for its test: the write waits for
-/// the disk, and a busy one may take longer than the end of a run may.
-fn note_missed_within(file: &Path, deadline: Duration) {
-    let file = file.to_owned();
-    let (done, written) = std::sync::mpsc::channel();
-    let started = std::thread::Builder::new()
-        .name("mimir-end".to_owned())
-        .spawn(move || {
-            let _ = mimir_core::whole_file::write(&file, b"missed\n");
-            let _ = done.send(());
-        });
-    if started.is_ok() {
-        let _ = written.recv_timeout(deadline);
-    }
-}
-
-/// Whether the last run left that note. It is taken away: it is said once.
-pub fn was_missed(file: &Path) -> bool {
-    std::fs::remove_file(file).is_ok()
 }
 
 /// Something that is left to do at the end.
@@ -188,18 +155,6 @@ mod tests {
         ] {
             assert_eq!(obeyed(signals), ["quit"], "{signals:?}");
         }
-    }
-
-    /// Fails if the note is not written, or stays and is said at every
-    /// start.
-    #[test]
-    fn an_end_that_was_missed_is_said_once_at_the_next_start() {
-        let place = tempfile::tempdir().unwrap();
-        let file = place.path().join("state").join(MISSED_FILE);
-        assert!(!was_missed(&file));
-        note_missed_within(&file, Duration::from_secs(20));
-        assert!(was_missed(&file));
-        assert!(!was_missed(&file));
     }
 
     /// Fails if the steps share one time, or if one that is over its time

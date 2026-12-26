@@ -61,11 +61,11 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// Where a run that did not come to its end in time leaves a note
-    /// (`crate::ending`): beside the geometry.
-    pub fn end_missed(&self) -> Option<PathBuf> {
+    /// Where every run keeps its mark until its end was clean
+    /// (`crate::run_mark`): beside the geometry.
+    pub fn run_marks(&self) -> Option<PathBuf> {
         let geometry = self.geometry.as_deref()?;
-        Some(geometry.with_file_name(crate::ending::MISSED_FILE))
+        Some(geometry.with_file_name(crate::run_mark::DIRECTORY))
     }
 
     /// Where the core notes what it took over once without a vault
@@ -294,7 +294,7 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
             .as_deref()
             .map(|geometry| geometry.with_file_name(mimir_core::run_lock::LOCK_FILE)),
     );
-    place(PlaceKind::EndMissed, paths.end_missed());
+    place(PlaceKind::RunMarks, paths.run_marks());
     place(PlaceKind::RightsTakenOver, paths.rights_taken_over());
     place(
         PlaceKind::VaultMarker,
