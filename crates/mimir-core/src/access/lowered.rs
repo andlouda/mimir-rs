@@ -177,6 +177,7 @@ impl Gate {
                 }
             }
         }
+        self.settle_limits();
         if settled > 0 {
             // It holds whether the entry can be written or not.
             let _ = self.note_user(SEALS_SETTLED);

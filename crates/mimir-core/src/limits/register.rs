@@ -18,10 +18,18 @@
 //!   strictest then. In a vault of format 3 the vault itself refuses one that
 //!   is gone or was put back; in format 2 it cannot, and whoever asks says
 //!   whether there has to be one (`made_once`, a mark beside it).
-//! - **A write that is refused changes nothing**, here and in the vault.
+//! - **A write that is refused changes nothing**, here and in the vault: one
+//!   whose last step failed after the secret was in its place holds, and the
+//!   vault says so (`crate::secrets`, `put_listed`).
+//! - **A word that lifts something loses against a "no" said since**, also in
+//!   another window. Each secret counts the words that restricted something;
+//!   a run that finds more of them than it knew of has been overtaken, and
+//!   what was clicked before that ([`Moment`]) lifts nothing any more
+//!   (finding M1 of the review of 26 December 2026: the count of the gate
+//!   knows of its own window alone).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use mimir_proto::control::Level;
 use serde::{Deserialize, Serialize};
@@ -71,21 +79,75 @@ pub enum NotKept {
     /// The vault is locked or gone, refused the write, or holds something
     /// that does not read. Which one is not told further.
     Vault,
+    /// Something was restricted in another window since the user clicked:
+    /// they have not seen what the word would lift.
+    Overtaken,
+}
+
+/// When the user clicked something that lifts a restriction, as far as
+/// other windows go: taken from [`Register::moment`] at the click, handed
+/// to [`Register::give`] with the word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Moment(u64);
+
+/// A word of either kind, for several in one write ([`Register::say`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Word {
+    Take(Take),
+    Give(Give),
+}
+
+impl Word {
+    fn is_about_bars(&self) -> bool {
+        matches!(
+            self,
+            Word::Take(Take::Bar { .. }) | Word::Give(Give::Unbar { .. })
+        )
+    }
+
+    /// Whether it is a "no" of the user's. A pane that is let go is none:
+    /// a client can do that.
+    fn is_a_no(&self) -> bool {
+        matches!(self, Word::Take(take) if !matches!(take, Take::LetGo(_)))
+    }
+
+    fn apply(&self, limits: &mut Limits) -> Result<(), Refused> {
+        match self {
+            Word::Take(take) => limits.take(take),
+            Word::Give(give) => limits.give(give),
+        }
+    }
+}
+
+/// Which write of a secret it is: both numbers only grow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Count {
+    revision: u64,
+    /// How many of its writes restricted something.
+    takes: u64,
+}
+
+/// What this run knows of the two secrets.
+#[derive(Default)]
+struct Seen {
+    /// The latest it has read or written of each: one that is older was put
+    /// back.
+    counts: BTreeMap<&'static str, Count>,
+    /// How often it found a "no" that was not its own.
+    overtaken: u64,
 }
 
 /// The two secrets as this run knows them.
 pub struct Register {
     vault: Arc<dyn SealVault>,
-    /// The highest revision this run has read or written of each: one that
-    /// is older was put back.
-    seen: Mutex<BTreeMap<&'static str, u64>>,
+    seen: Mutex<Seen>,
 }
 
 impl Register {
     pub fn new(vault: Arc<dyn SealVault>) -> Self {
         Self {
             vault,
-            seen: Mutex::new(BTreeMap::new()),
+            seen: Mutex::default(),
         }
     }
 
@@ -104,77 +166,124 @@ impl Register {
         }
     }
 
+    /// What a click right now has seen of other windows.
+    pub fn moment(&self) -> Moment {
+        Moment(self.known().overtaken)
+    }
+
+    /// The user ended the vault: another one that comes in its place has
+    /// nothing to do with what this run knew.
+    pub fn forget(&self) {
+        self.known().counts.clear();
+    }
+
+    /// Whether there is no register yet, though its bar lists may be written
+    /// already ([`Register::make`]). `made_once` as for [`Register::read`].
+    pub fn is_not_made(&self, made_once: bool) -> bool {
+        self.part::<SessionsOnDisk>(made_once) == Some(None)
+    }
+
     /// Makes both secrets from this state, where there is no register yet.
-    /// `Vault` if there is one: what is kept is changed by words alone.
+    /// `Vault` if there is one, or `made_once` says that there was: what is
+    /// kept is changed by words alone, and a loss is no empty register.
     ///
     /// The bar lists are written first, and the levels make it a register: a
     /// run that broke off between the two leaves lists alone, which read as
     /// the strictest. The next `make` keeps them and adds its own: another
     /// window may be making the register right now, and may have been told a
     /// rule already.
-    pub fn make(&self, limits: &Limits) -> Result<(), NotKept> {
-        if self.part::<SessionsOnDisk>(false) != Some(None) {
+    pub fn make(&self, limits: &Limits, made_once: bool) -> Result<(), NotKept> {
+        if !self.is_not_made(made_once) {
             return Err(NotKept::Vault);
         }
         self.make_part::<BarsOnDisk>(limits)?;
         self.make_part::<SessionsOnDisk>(limits)
     }
 
+    /// Writes both secrets from this state over whatever is there: for a
+    /// register that does not read, after the user proved the vault and said
+    /// so (`docs/SPEC.md`, "Siegel neu anlegen"). `false` if the vault did
+    /// not take both; then it still does not read, or reads as this.
+    pub fn make_anew(&self, limits: &Limits) -> bool {
+        self.put_part::<BarsOnDisk>(limits) && self.put_part::<SessionsOnDisk>(limits)
+    }
+
     /// Applies a word that restricts to what is kept now. Where nothing was
     /// made yet nothing is kept: a word alone is no register.
     pub fn take(&self, take: &Take) -> Result<(), NotKept> {
-        match take {
-            Take::Bar { .. } => self.change::<BarsOnDisk>(|kept| kept.take(take)),
-            _ => self.change::<SessionsOnDisk>(|kept| kept.take(take)),
-        }
+        self.say(&[Word::Take(take.clone())], Moment::default())
     }
 
-    /// Applies a word that lifts something. The caller has to have the
-    /// user's click for it that no later taking has overtaken.
-    pub fn give(&self, give: &Give) -> Result<(), NotKept> {
-        match give {
-            Give::Unbar { .. } => self.change::<BarsOnDisk>(|kept| kept.give(give)),
-            _ => self.change::<SessionsOnDisk>(|kept| kept.give(give)),
+    /// Applies a word that lifts something, clicked at that moment. The
+    /// caller has to have the user's click for it that no later taking in
+    /// this window has overtaken; one of another window is seen here, in the
+    /// one turn with the write.
+    pub fn give(&self, give: &Give, clicked: Moment) -> Result<(), NotKept> {
+        self.say(&[Word::Give(give.clone())], clicked)
+    }
+
+    /// Applies these words in their order, with one write for each of the
+    /// two secrets they are about. One that is refused leaves the others in
+    /// force; the first refusal is the answer.
+    pub fn say(&self, words: &[Word], clicked: Moment) -> Result<(), NotKept> {
+        let (bars, sessions): (Vec<&Word>, Vec<&Word>) =
+            words.iter().partition(|word| word.is_about_bars());
+        let mut answer = Ok(());
+        if !bars.is_empty() {
+            answer = self.change::<BarsOnDisk>(&bars, clicked);
         }
+        if !sessions.is_empty() {
+            answer = answer.and(self.change::<SessionsOnDisk>(&sessions, clicked));
+        }
+        answer
     }
 
     /// One secret: `Some(None)` if there never was one, `None` if it does
     /// not read.
     fn part<P: Part>(&self, made_once: bool) -> Option<Option<Limits>> {
         match self.vault.get(P::NAME) {
-            Ok(None) if made_once || self.seen(P::NAME) > 0 => None,
+            Ok(None) if made_once || self.count(P::NAME).revision > 0 => None,
             Ok(None) => Some(None),
             Ok(Some(bytes)) => {
-                let (revision, limits) = P::read(&bytes)?;
-                self.see(P::NAME, revision).then_some(Some(limits))
+                let (count, limits) = P::read(&bytes)?;
+                self.see(P::NAME, count).then_some(Some(limits))
             }
             Err(_) => None,
         }
     }
 
-    fn change<P: Part>(
-        &self,
-        apply: impl Fn(&mut Limits) -> Result<(), Refused>,
-    ) -> Result<(), NotKept> {
+    fn change<P: Part>(&self, words: &[&Word], clicked: Moment) -> Result<(), NotKept> {
         let mut answer = Err(NotKept::Vault);
-        let mut wrote = 0;
+        let mut wrote = Count::default();
         let changed = self.vault.change(P::NAME, &mut |before| {
-            let (revision, mut limits) = P::read(before?)?;
-            if revision < self.seen(P::NAME) {
+            let (count, mut limits) = P::read(before?)?;
+            if !self.see(P::NAME, count) {
                 return None;
             }
+            answer = Ok(());
             let was = limits.clone();
-            if let Err(refused) = apply(&mut limits) {
-                answer = Err(NotKept::Refused(refused));
-                return None;
+            let mut noes = 0;
+            for word in words {
+                let kept = limits.clone();
+                // Asked here, in the turn of the write: a "no" of another
+                // window comes before it or after it.
+                let said = if matches!(word, Word::Give(_)) && self.moment() != clicked {
+                    Err(NotKept::Overtaken)
+                } else {
+                    word.apply(&mut limits).map_err(NotKept::Refused)
+                };
+                noes += u64::from(word.is_a_no() && limits != kept);
+                answer = answer.and(said);
             }
             // Said before, or nothing to take: it holds, and nothing is
             // written.
             if limits == was {
-                answer = Ok(());
                 return None;
             }
-            wrote = revision.checked_add(1)?;
+            wrote = Count {
+                revision: count.revision.checked_add(1)?,
+                takes: count.takes.checked_add(noes)?,
+            };
             let after = P::write(wrote, &limits);
             if after.is_none() {
                 answer = Err(NotKept::Refused(Refused::NoRoom));
@@ -183,8 +292,8 @@ impl Register {
         });
         match changed {
             Ok(true) => {
-                self.see(P::NAME, wrote);
-                Ok(())
+                self.wrote(P::NAME, wrote);
+                answer
             }
             Ok(false) => answer,
             Err(_) => Err(NotKept::Vault),
@@ -193,7 +302,10 @@ impl Register {
 
     fn make_part<P: Part>(&self, limits: &Limits) -> Result<(), NotKept> {
         let mut answer = Err(NotKept::Vault);
-        let mut wrote = 1;
+        let mut wrote = Count {
+            revision: 1,
+            takes: 0,
+        };
         let mut whole = limits.clone();
         let changed = self.vault.change(P::NAME, &mut |before| {
             if let Some(bytes) = before {
@@ -201,8 +313,14 @@ impl Register {
                 if P::MAKES_IT {
                     return None;
                 }
-                let (revision, there) = P::read(bytes)?;
-                wrote = revision.checked_add(1)?;
+                let (count, there) = P::read(bytes)?;
+                if !self.see(P::NAME, count) {
+                    return None;
+                }
+                wrote = Count {
+                    revision: count.revision.checked_add(1)?,
+                    ..count
+                };
                 if !add_bars(&mut whole, there) {
                     answer = Err(NotKept::Refused(Refused::NoRoom));
                     return None;
@@ -216,7 +334,7 @@ impl Register {
         });
         match changed {
             Ok(true) => {
-                self.see(P::NAME, wrote);
+                self.wrote(P::NAME, wrote);
                 Ok(())
             }
             Ok(false) => answer,
@@ -224,18 +342,52 @@ impl Register {
         }
     }
 
-    fn seen(&self, name: &'static str) -> u64 {
-        let seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        seen.get(name).copied().unwrap_or(0)
+    /// One secret written over whatever is under its name. It counts on
+    /// from what this run knew, so that no older one counts again.
+    fn put_part<P: Part>(&self, limits: &Limits) -> bool {
+        let known = self.count(P::NAME);
+        let count = Count {
+            revision: known.revision.saturating_add(1),
+            takes: known.takes.saturating_add(1),
+        };
+        let put =
+            P::write(count, limits).is_some_and(|bytes| self.vault.put(P::NAME, &bytes).is_ok());
+        if put {
+            self.wrote(P::NAME, count);
+        }
+        put
     }
 
-    /// Notes a revision; `false` if this run has seen a later one.
-    fn see(&self, name: &'static str, revision: u64) -> bool {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        let highest = seen.entry(name).or_insert(0);
-        let newer = revision >= *highest;
-        *highest = revision.max(*highest);
-        newer
+    fn known(&self) -> MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn count(&self, name: &str) -> Count {
+        self.known().counts.get(name).copied().unwrap_or_default()
+    }
+
+    /// Notes what was read; `false` if this run knows a later one. More
+    /// words that restrict than it knew of are those of another window.
+    fn see(&self, name: &'static str, count: Count) -> bool {
+        let mut seen = self.known();
+        let known = seen.counts.get(name).copied();
+        if known.is_some_and(|known| count.revision < known.revision) {
+            return false;
+        }
+        if known.is_some_and(|known| count.takes != known.takes) {
+            seen.overtaken += 1;
+        }
+        seen.counts.insert(name, count);
+        true
+    }
+
+    /// Notes what this run wrote itself, unless it has read a later one.
+    fn wrote(&self, name: &'static str, count: Count) {
+        let mut seen = self.known();
+        let known = seen.counts.entry(name).or_default();
+        if count.revision > known.revision {
+            *known = count;
+        }
     }
 }
 
@@ -262,10 +414,10 @@ trait Part {
     const NAME: &'static str;
     /// With this one there is a register.
     const MAKES_IT: bool;
-    /// The revision and that part; `None` for anything Mimir did not write.
-    fn read(bytes: &[u8]) -> Option<(u64, Limits)>;
+    /// The count and that part; `None` for anything Mimir did not write.
+    fn read(bytes: &[u8]) -> Option<(Count, Limits)>;
     /// `None` if it does not fit into a secret.
-    fn write(revision: u64, limits: &Limits) -> Option<Zeroizing<Vec<u8>>>;
+    fn write(count: Count, limits: &Limits) -> Option<Zeroizing<Vec<u8>>>;
 }
 
 fn bytes_of(on_disk: &impl Serialize) -> Option<Zeroizing<Vec<u8>>> {
@@ -278,6 +430,7 @@ fn bytes_of(on_disk: &impl Serialize) -> Option<Zeroizing<Vec<u8>>> {
 struct SessionsOnDisk {
     v: u32,
     revision: u64,
+    takes: u64,
     rebuilt: bool,
     /// Absent: it asks.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -311,7 +464,7 @@ impl Part for SessionsOnDisk {
     const NAME: &'static str = LIMITS_NAME;
     const MAKES_IT: bool = true;
 
-    fn read(bytes: &[u8]) -> Option<(u64, Limits)> {
+    fn read(bytes: &[u8]) -> Option<(Count, Limits)> {
         let on_disk: Self = serde_json::from_slice(bytes).ok()?;
         if on_disk.v != VERSION || on_disk.revision == 0 || on_disk.sessions.len() > MAX_SESSIONS {
             return None;
@@ -348,13 +501,18 @@ impl Part for SessionsOnDisk {
             sessions,
             bars: BTreeMap::new(),
         };
-        Some((on_disk.revision, limits))
+        let count = Count {
+            revision: on_disk.revision,
+            takes: on_disk.takes,
+        };
+        Some((count, limits))
     }
 
-    fn write(revision: u64, limits: &Limits) -> Option<Zeroizing<Vec<u8>>> {
+    fn write(count: Count, limits: &Limits) -> Option<Zeroizing<Vec<u8>>> {
         bytes_of(&Self {
             v: VERSION,
-            revision,
+            revision: count.revision,
+            takes: count.takes,
             rebuilt: limits.rebuilt,
             only_bar: match &limits.hook {
                 Hook::Asks => None,
@@ -380,6 +538,7 @@ impl Part for SessionsOnDisk {
 struct BarsOnDisk {
     v: u32,
     revision: u64,
+    takes: u64,
     lists: Vec<BarOnDisk>,
 }
 
@@ -395,7 +554,7 @@ impl Part for BarsOnDisk {
     const NAME: &'static str = BARS_NAME;
     const MAKES_IT: bool = false;
 
-    fn read(bytes: &[u8]) -> Option<(u64, Limits)> {
+    fn read(bytes: &[u8]) -> Option<(Count, Limits)> {
         let on_disk: Self = serde_json::from_slice(bytes).ok()?;
         if on_disk.v != VERSION || on_disk.revision == 0 || on_disk.lists.len() > MAX_BAR_LISTS {
             return None;
@@ -417,13 +576,18 @@ impl Part for BarsOnDisk {
             bars,
             ..Limits::default()
         };
-        Some((on_disk.revision, limits))
+        let count = Count {
+            revision: on_disk.revision,
+            takes: on_disk.takes,
+        };
+        Some((count, limits))
     }
 
-    fn write(revision: u64, limits: &Limits) -> Option<Zeroizing<Vec<u8>>> {
+    fn write(count: Count, limits: &Limits) -> Option<Zeroizing<Vec<u8>>> {
         bytes_of(&Self {
             v: VERSION,
-            revision,
+            revision: count.revision,
+            takes: count.takes,
             lists: limits
                 .bars
                 .iter()

@@ -233,6 +233,7 @@ impl Gate {
             click.failed = true;
             return;
         };
+        self.restrict_bar(id, list.name.clone(), rule);
         if list.rules.iter().any(|known| known == rule) {
             return;
         }

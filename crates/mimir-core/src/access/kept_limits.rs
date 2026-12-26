@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mimir_proto::control::Level;
 
+use super::limits::restricted;
 use super::sets::PaneSetsValue;
 use super::{called, live_value, read_levels, Clicked, Gate, LevelValue, SessionPlace};
 use crate::audit::AuditEntry;
@@ -109,6 +110,20 @@ impl Gate {
         for (place, sets) in choices(&store, &reading) {
             found.entry(place).or_default().1 = Some(sets);
         }
+        // What the register keeps of it holds beside the entries.
+        if let Some(kept) = self.kept_register() {
+            for (place, highest, sets) in restricted(&kept) {
+                let known = found.entry(place).or_default();
+                known.0 = known.0.into_iter().chain(highest).min();
+                known.1 = match (known.1.take(), sets) {
+                    (Some(chosen), Some(most)) => {
+                        Some(chosen.intersection(most).cloned().collect())
+                    }
+                    (None, Some(most)) => Some(most.clone()),
+                    (chosen, None) => chosen,
+                };
+            }
+        }
         let named = |id: String| {
             let name = live_value(&store, SET_KIND, &id)
                 .and_then(|set| Some(set.get("name")?.as_str()?.to_owned()));
@@ -155,7 +170,7 @@ impl Gate {
         }
         let place = shown.place();
         let lifted = self.gives(clicked.seen, || {
-            if !still() {
+            if !still() || !self.lift_session(&place, clicked.seen) {
                 return false;
             }
             self.free_from_other_levels(&store, &place);

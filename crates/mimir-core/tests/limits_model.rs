@@ -54,7 +54,8 @@ impl Dice {
 
     fn take(&mut self, world: &[Shown]) -> Take {
         let shown = world[self.below(world.len())].clone();
-        match self.below(6) {
+        match self.below(7) {
+            6 => Take::NoOthers(shown, self.some_sets()),
             0 => Take::AtMost(shown, self.level()),
             1 => Take::SetOff(shown, self.set()),
             2 => Take::AllSetsOff(shown.place),
@@ -70,7 +71,8 @@ impl Dice {
 
     fn give(&mut self, world: &[Shown]) -> Give {
         let shown = world[self.below(world.len())].clone();
-        match self.below(4) {
+        match self.below(5) {
+            4 => Give::Lifted(shown.place),
             0 => Give::Level(shown.place, self.level()),
             1 => Give::SetOn(shown, self.set()),
             2 => Give::HookOnlyBar((self.below(2) == 0).then(|| self.list())),
@@ -126,6 +128,17 @@ fn world(dice: &mut Dice) -> Vec<Shown> {
         shown(place(Some("host"), "work"), Some(2), false, twice),
         shown(place(Some("other"), "work"), None, false, dice.some_sets()),
     ]
+}
+
+/// A session nobody chose anything for and that Mimir did not make: what it
+/// has says whether the state was made anew after a loss.
+fn stranger() -> Shown {
+    Shown {
+        place: place(None, "stranger"),
+        made: Some(1),
+        ours: false,
+        by_profile: BTreeSet::new(),
+    }
 }
 
 /// A state as a long life with both kinds of words leaves it.
@@ -223,6 +236,12 @@ fn what_is_taken_is_gone() {
                     assert!(on.is_subset(&shown.by_profile), "round {round}: {on:?}");
                 }
             }
+            Take::NoOthers(named, these) => {
+                let of = world.iter().filter(|shown| shown.place == named.place);
+                assert!(of
+                    .into_iter()
+                    .all(|shown| sets(limits, &[], shown).is_subset(these)));
+            }
             Take::HookAsks => assert_eq!(hook(limits, &[]), Hook::Asks),
             Take::Bar { list, rules, .. } => assert!(bar(limits, &[], list).is_superset(rules)),
         }
@@ -256,6 +275,7 @@ fn a_give_changes_only_what_it_names() {
         let mut dice = Dice(round);
         let world = world(&mut dice);
         let mut limits = lived(&mut dice, &world);
+        let rebuilt = level(Some(&limits), &[], &stranger()) == Level::Read;
         let before = in_force(Some(&limits), &[], &world);
         let give = dice.give(&world);
         let given = limits.give(&give);
@@ -266,6 +286,18 @@ fn a_give_changes_only_what_it_names() {
                 for (shown, at) in world.iter().zip(&mut expected.sessions) {
                     if shown.place == *place {
                         at.0 = *highest;
+                    }
+                }
+            }
+            Give::Lifted(place) => {
+                for (shown, at) in world.iter().zip(&mut expected.sessions) {
+                    if shown.place == *place {
+                        *at = (Level::Run, shown.by_profile.clone());
+                        // After a loss a session that may be older has no
+                        // set of its profile's until the user chooses it.
+                        if rebuilt && !shown.ours {
+                            at.1.clear();
+                        }
                     }
                 }
             }
@@ -457,4 +489,25 @@ fn a_full_state_refuses_a_new_session_and_keeps_every_one_it_has() {
     assert_eq!(limits.take(&bars(1_000)), Err(Refused::NoRoom));
     assert_eq!(limits, before);
     assert_eq!(bar_name(&limits, "one"), Some("mine"));
+}
+
+/// A session whose limits were all lifted takes no place any more, so that
+/// raising levels never uses up the room. Fails without `Limits::tidy`.
+#[test]
+fn what_is_lifted_takes_no_place() {
+    let mut limits = Limits::default();
+    let at = |number: usize| place(None, &format!("pane-{number}"));
+    for number in 0..MAX_SESSIONS * 2 {
+        let shown = Shown {
+            place: at(number),
+            ..stranger()
+        };
+        limits.take(&Take::AtMost(shown, Level::Read)).unwrap();
+        let give = match number % 2 {
+            0 => Give::Level(at(number), Level::Run),
+            _ => Give::Lifted(at(number)),
+        };
+        limits.give(&give).unwrap();
+    }
+    assert_eq!(limits, Limits::default());
 }

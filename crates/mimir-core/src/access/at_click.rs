@@ -70,9 +70,10 @@ use serde_json::Value;
 
 use super::{
     gives_when_discarded, read_developer, stored_developer, stored_switches, Begun, DeveloperMode,
-    Gate, Unconfirmed, UserChange, DEVELOPER_KIND, RULE_KIND, SWITCH_KIND,
+    Gate, State, Unconfirmed, UserChange, DEVELOPER_KIND, RULE_KIND, SWITCH_KIND,
 };
 use crate::audit::is_profile_id;
+use crate::limits::register::Moment;
 use crate::seal::Reading;
 use crate::sets::SET_KIND;
 use crate::store::Store;
@@ -121,7 +122,25 @@ pub(super) struct Click {
 #[derive(Debug, Clone, Copy)]
 #[must_use = "it belongs to the change the user has just chosen"]
 pub struct Clicked {
-    pub(super) seen: u64,
+    pub(super) seen: Seen,
+}
+
+/// What the user had taken away by some moment: how often in this window,
+/// and what this window knew of the others (`crate::limits::register`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Seen {
+    pub(super) takes: u64,
+    pub(super) elsewhere: Moment,
+}
+
+impl State {
+    /// What was taken away until now.
+    pub(super) fn seen(&self) -> Seen {
+        Seen {
+            takes: self.takes,
+            elsewhere: self.seals.limits_moment(),
+        }
+    }
 }
 
 impl Gate {
@@ -145,7 +164,7 @@ impl Gate {
         let _turn = self.kept_turn();
         let mut state = self.state();
         state.took_away();
-        Clicked { seen: state.takes }
+        Clicked { seen: state.seen() }
     }
 
     /// The user took something away that is no change of the gate's: they
@@ -164,8 +183,8 @@ impl Gate {
 
     /// How many takings were begun so far, for [`Gate::clicked`] alone: what
     /// it says is handed to [`Gate::gives`] with the write.
-    fn takes_seen(&self) -> u64 {
-        self.state().takes
+    fn takes_seen(&self) -> Seen {
+        self.state().seen()
     }
 
     /// Does the one write of a change that gives a right, unless the user
@@ -179,12 +198,21 @@ impl Gate {
     /// that a click never falls between the two and has the seal made over
     /// what it has just taken away (finding E6 of the third review of 24
     /// December 2026); never the log, which may keep a writer waiting.
-    pub(super) fn gives<T>(&self, seen: u64, write: impl FnOnce() -> T) -> Option<T> {
+    ///
+    /// What was restricted in another window since then counts as well: the
+    /// register is read again for it. And what the write lifts in the
+    /// entries of before is lifted in the register with it, by nothing else
+    /// than this click (`super::limits`).
+    pub(super) fn gives<T>(&self, seen: Seen, write: impl FnOnce() -> T) -> Option<T> {
         let _turn = self.kept_turn();
-        if self.state().takes != seen {
+        self.seals().limits_look();
+        if self.state().seen() != seen {
             return None;
         }
-        Some(write())
+        let before = self.old_limits();
+        let written = write();
+        self.lift_with(before, seen.elsewhere);
+        Some(written)
     }
 
     /// What a change takes away, done on the disk: called by
@@ -246,6 +274,7 @@ impl Gate {
             | UserChange::PanePlace { .. }
             | UserChange::PaneForgotten(_) => {}
         }
+        self.restrict_as_before();
         click
     }
 

@@ -1915,6 +1915,19 @@ impl Vault {
         }
     }
 
+    /// Tests only: the last step of a write of a secret fails
+    /// ([`Vault::put_listed`]).
+    fn last_step_fails(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.fault.last_step_fails()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
     /// The directory of the vault, checked: it belongs to the user who
     /// runs Mimir, is no link, and is for its owner alone (a mode that
     /// lets others in is closed; one others could write in is refused if
@@ -3408,7 +3421,18 @@ impl Vault {
             pending: None,
             gone: false,
         });
-        self.write_index(held, key, &head, &index)
+        // From here on the write has happened: the index of the first step
+        // names this file, so every reader takes it, now and after a restart,
+        // and the next write settles the rest (`settled`). To call it failed
+        // would say that nothing changed while the new secret counts: a
+        // right given, or a restriction lifted, that the user is told was
+        // refused (finding M2 of the review of 26 December 2026).
+        let _settled = if self.last_step_fails() {
+            Err(SecretError::Io("StorageFull".to_owned()))
+        } else {
+            self.write_index(held, key, &head, &index)
+        };
+        Ok(())
     }
 
     /// The index of the open vault with what crashes and deletions while
@@ -5160,9 +5184,20 @@ mod faults {
         /// the old head cannot be put back: no crash, an error the run
         /// lives through.
         unproved: AtomicBool,
+        /// The last step of the next write of a secret fails, as on a disk
+        /// that is full by then.
+        last_step: AtomicBool,
     }
 
     impl Fault {
+        pub(super) fn fail_the_last_step(&self) {
+            self.last_step.store(true, Ordering::SeqCst);
+        }
+
+        pub(super) fn last_step_fails(&self) -> bool {
+            self.last_step.swap(false, Ordering::SeqCst)
+        }
+
         /// From now on, stop at this step of the next writes.
         pub(super) fn stop_at(&self, step: usize) {
             self.steps.store(0, Ordering::SeqCst);
