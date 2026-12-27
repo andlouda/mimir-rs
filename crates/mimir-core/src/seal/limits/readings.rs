@@ -2,13 +2,15 @@
 //! the stricter one counts, whichever it is. The level of a session is in
 //! [`super`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use mimir_judge::bar::{destructive, is_bar_words};
 
 use super::super::Seals;
 use super::{InForce, Registers};
-use crate::limits::{hook, Hook, Limits, MachineInForce, Place, Rule};
+use crate::limits::{
+    bar_name, hook, Hook, Limits, MachineInForce, MachineItem, Place, Rule,
+};
 
 impl Registers {
     /// The rules they add to what the entry and the seal of a bar list say
@@ -26,6 +28,28 @@ impl Registers {
             rules.extend(destructive());
         }
         rules
+    }
+
+    /// Every bar list one of them knows, by its id, with its name there.
+    pub(crate) fn bar_lists(&self) -> BTreeMap<String, String> {
+        self.all()
+            .flat_map(|kept| {
+                kept.lists()
+                    .filter_map(|id| Some((id.clone(), bar_name(kept, id)?.to_owned())))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// Whether the user's own word stands behind an item that is taken: the
+    /// register of the vault has it, or there is no vault. Else a file beside
+    /// it says so, and nothing vouches for that one.
+    pub(crate) fn vouch_for(&self, item: MachineItem) -> bool {
+        match &self.vault {
+            InForce::Is(kept) => MachineInForce::of(Some(kept)).is_taken(item),
+            InForce::Nothing => self.told,
+            InForce::Unreadable => false,
+        }
     }
 
     /// Whether what lies beside the vault bounds the sets of this session.

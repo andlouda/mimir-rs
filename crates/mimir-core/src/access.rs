@@ -393,6 +393,7 @@ mod open_call;
 mod openings;
 mod own_forwards;
 mod place;
+mod restrictions;
 mod sets;
 mod standing_line;
 mod taken_over;
@@ -413,6 +414,7 @@ pub use named_list::{ListInForce, NamedList};
 use open_call::{Carrying, OpenCall};
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 use openings::is_open_host;
+pub use restrictions::{KeptBars, Restrictions, TakenOnMachine};
 pub use sets::{
     ListedSet, PaneSets, SetOffered, SET_CONFIRMED, SET_IMPORTED, SET_OFF, SET_ON, SET_REMOVED,
     SET_SAVED,

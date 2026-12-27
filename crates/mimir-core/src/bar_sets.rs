@@ -126,6 +126,21 @@ pub fn read_bar(store: &Store, seals: &Seals, id: Option<&str>) -> Vec<Vec<Strin
     let Some(id) = id else {
         return bar::destructive();
     };
+    let mut rules = bar_without_registers(store, seals, id);
+    // What the user put in holds also where the entry and its seal lost it.
+    rules.extend(seals.registers().bars(id));
+    rules.sort();
+    rules.dedup();
+    // All of it, also where lists came together to more than one entry may
+    // hold: a cut would let somebody push a sealed rule out with others. What
+    // goes into a hook entry is refused there ([`bar::to_word`]).
+    rules
+}
+
+/// What the entry of a bar list and its seal say, with the rules that come with
+/// Mimir where they are not enough: [`read_bar`] without what the registers of
+/// the user's restrictions add to it.
+pub(crate) fn bar_without_registers(store: &Store, seals: &Seals, id: &str) -> Vec<Vec<String>> {
     let mut rules = Vec::new();
     let stored = store
         .get::<serde_json::Value>(BAR_KIND, id)
@@ -166,13 +181,6 @@ pub fn read_bar(store: &Store, seals: &Seals, id: Option<&str>) -> Vec<Vec<Strin
     if !told {
         rules.extend(bar::destructive());
     }
-    // What the user put in holds also where the entry and its seal lost it.
-    rules.extend(seals.registers().bars(id));
-    rules.sort();
-    rules.dedup();
-    // All of it, also where lists came together to more than one entry may
-    // hold: a cut would let somebody push a sealed rule out with others. What
-    // goes into a hook entry is refused there ([`bar::to_word`]).
     rules
 }
 
