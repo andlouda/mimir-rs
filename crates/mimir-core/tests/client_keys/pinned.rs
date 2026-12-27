@@ -23,7 +23,7 @@ impl Running {
                 .stdin(Stdio::null())
                 .spawn();
             match started {
-                Ok(child) => return Self(child),
+                Ok(child) => return Self(child).runs(program),
                 Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
@@ -31,6 +31,21 @@ impl Running {
             }
         }
         panic!("{program:?} stays busy");
+    }
+
+    /// Waits until the system names the program: it goes on here before the new
+    /// process is its own program to others, and one that cannot be read is
+    /// taken for the hardened adapter. No client connects that early.
+    fn runs(self, program: &Path) -> Self {
+        let program = program.canonicalize().unwrap();
+        let link = format!("/proc/{}/exe", self.0.id());
+        for _ in 0..500 {
+            if std::fs::read_link(&link).is_ok_and(|now| now == program) {
+                return self;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("{program:?} does not run");
     }
 
     fn peer(&self) -> Peer {
