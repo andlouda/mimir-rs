@@ -18,6 +18,7 @@ use crate::client_keys::{
     is_shell, named_in_log, remove_key_file, write_key_file, ClientKey, ClientValue, CLIENT_KIND,
     MAX_CLIENTS,
 };
+use crate::seal::beside::clients::InTurn;
 use crate::seal::Reading;
 use crate::store::Store;
 
@@ -139,28 +140,36 @@ impl Gate {
 
     /// The click that removes a client. What the vault does not take now is
     /// kept beside it, before the entry goes: a run that breaks off between
-    /// the two has removed the client.
+    /// the two has removed the client. In the turn of all windows, and they
+    /// hear of it either way ([`crate::seal::beside::clients::InTurn::took`]).
     pub(in crate::access) fn drop_client(&self, store: &Store, client: &str, click: &mut Click) {
-        let remove = || {
-            self.client_nos.say(|nos| {
-                nos.removed.insert(client.to_owned());
-                nos.highest.remove(client);
-            })
-        };
-        let withheld = matches!(self.seals().reading(), Reading::Withheld(_));
-        if withheld && !remove() {
-            click.failed = true;
-        }
-        self.drop_and_delete(store, CLIENT_KIND, client, click);
-        if !withheld && click.seal_left && !remove() {
-            click.failed = true;
-        }
+        self.client_nos.turn(|turn| {
+            let remove = || {
+                turn.say(|nos| {
+                    nos.removed.insert(client.to_owned());
+                    nos.highest.remove(client);
+                })
+            };
+            let withheld = matches!(self.seals().reading(), Reading::Withheld(_));
+            if withheld && !remove() {
+                click.failed = true;
+            }
+            self.drop_and_delete(store, CLIENT_KIND, client, click);
+            if withheld {
+                return;
+            }
+            if !click.seal_left {
+                turn.took();
+            } else if !remove() {
+                click.failed = true;
+            }
+        });
     }
 
     /// The click that takes something from a client: `change` makes the
     /// entry say less, or says that there is nothing to do. It gets its seal
     /// by the rule of the window's writes: only if what it held before
-    /// carried one ([`Gate::lower_entry`]).
+    /// carried one ([`Gate::lower_entry`]). In the turn of all windows.
     pub(in crate::access) fn lower_client(
         &self,
         store: &Arc<Store>,
@@ -168,19 +177,22 @@ impl Gate {
         click: &mut Click,
         change: impl FnOnce(&mut ClientValue) -> bool,
     ) {
-        let stored = live_value(store, CLIENT_KIND, client);
-        let read = stored
-            .as_ref()
-            .and_then(|value| serde_json::from_value::<ClientValue>(value.clone()).ok())
-            .filter(ClientValue::is_sound);
-        let Some(mut value) = read else {
-            click.failed = true;
-            return;
-        };
-        if change(&mut value) {
+        self.client_nos.turn(|turn| {
+            let stored = live_value(store, CLIENT_KIND, client);
+            let read = stored
+                .as_ref()
+                .and_then(|value| serde_json::from_value::<ClientValue>(value.clone()).ok())
+                .filter(ClientValue::is_sound);
+            let Some(mut value) = read else {
+                click.failed = true;
+                return;
+            };
+            if !change(&mut value) {
+                return;
+            }
             let highest = value.highest;
             let keep_beside = || {
-                self.client_nos.say(|nos| {
+                turn.say(|nos| {
                     let highest = nos.at_most(client, highest);
                     nos.highest.insert(client.to_owned(), highest);
                 })
@@ -208,11 +220,13 @@ impl Gate {
                     .is_ok_and(|value| opened.holds(CLIENT_KIND, client, &value)),
                 (counted, _) => !counted,
             };
-            if !followed {
+            if followed {
+                turn.took();
+            } else {
                 click.failed = true;
                 let _ = keep_beside();
             }
-        }
+        });
     }
 
     /// The log for a client that went at the click.
@@ -302,34 +316,44 @@ impl Gate {
             Ok(Some(read)) => read,
             _ => return false,
         };
-        let Some(mut value) = read
+        let Some(before) = read
             .counted_as::<ClientValue>()
             .filter(ClientValue::is_sound)
         else {
             return false;
         };
+        let mut value = before.clone();
         if !change(&mut value) {
             return false;
         }
-        let mut write = || {
+        let mut write = |turn: &InTurn<'_>| {
+            // Another window may have lowered or removed it since the click,
+            // and up to this very moment (block K1b).
+            let there = self.seals().reading().entry(&store, CLIENT_KIND, client);
+            let is_the_same = matches!(there, Ok(Some(read))
+                if read.counted_as::<ClientValue>().as_ref() == Some(&before));
+            if turn.overtaken() != seen.clients || !is_the_same {
+                return false;
+            }
             // A lower level that is still kept beside the vault is lifted by
             // this click with the rest.
             // Nothing else lifts it, not a pin (finding N5).
             let raised = value.highest;
-            let nos = self.client_nos.now();
+            let nos = turn.now();
             if action != CLIENT_LEVEL {
                 value.highest = nos.at_most(client, raised);
             }
             let lifted = action != CLIENT_LEVEL
                 || nos.at_most(client, raised) == raised
-                || self.client_nos.say(|nos| {
+                || turn.say(|nos| {
                     nos.highest.remove(client);
                 });
             lifted
                 && store.put(CLIENT_KIND, client, &value).is_ok()
                 && self.sealed_now(CLIENT_KIND, client, &value)
         };
-        let done = self.note_client(action, client, level) && self.gives(seen, write) == Some(true);
+        let done = self.note_client(action, client, level)
+            && self.gives(seen, || self.client_nos.turn(&mut write)) == Some(true);
         self.look_at_clients();
         done
     }
