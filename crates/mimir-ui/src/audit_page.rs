@@ -573,6 +573,17 @@ pub fn tool_text(entry: &LogRow) -> String {
         "approval_set_removed" => "audit.tool_approval_set_removed",
         "approval_set_imported" => "audit.tool_approval_set_imported",
         "approval_set_confirmed" => "audit.tool_approval_set_confirmed",
+        "preset_saved" => "audit.tool_preset_saved",
+        "preset_removed" => "audit.tool_preset_removed",
+        "preset_confirmed" => "audit.tool_preset_confirmed",
+        "preset_applied" => "audit.tool_preset_applied",
+        "preset_opened" => "audit.tool_preset_opened",
+        "preset_taken_back" => "audit.tool_preset_taken_back",
+        "preset_partly" => "audit.tool_preset_partly",
+        "preset_ended" => "audit.tool_preset_ended",
+        "machine_level_off" => "audit.tool_machine_level_off",
+        "standing_held" => "audit.tool_standing_held",
+        "standing_counts_confirmed" => "audit.tool_standing_counts_confirmed",
         "bar_list_saved" => "audit.tool_bar_list_saved",
         "bar_list_removed" => "audit.tool_bar_list_removed",
         "local_hook_only_bar" => "audit.tool_local_hook_only_bar",
@@ -831,7 +842,12 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                         // The name of the client, or its id where it is gone.
                         None => match by.strip_prefix("client:") {
                             Some(client) => t!("audit.about_client", client = as_data(client)),
-                            None => t!("audit.allowed_by_rule", rule = as_data(by)),
+                            None => match mimir_core::presets::PresetId::read_named(by) {
+                                Some(preset) => {
+                                    t!("audit.about_preset", preset = as_data(preset.word()))
+                                }
+                                None => t!("audit.allowed_by_rule", rule = as_data(by)),
+                            },
                         },
                     },
                 }

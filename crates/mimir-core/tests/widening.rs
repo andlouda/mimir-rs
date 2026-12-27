@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use mimir_core::access::DeveloperMode;
 use mimir_core::access::{
     AccessSettings, AnswerWay, Carried, Confirmation, DeveloperSwitch, Executor, Gate, PaneSite,
-    Refusal, Reply, Ticket, UserChange, Widening, WideningRefused, WIDENING_PATIENCE_MS,
-    WIDENING_REST_MS,
+    Refusal, Reply, StandingList, Ticket, UserChange, Widening, WideningRefused,
+    WIDENING_PATIENCE_MS, WIDENING_REST_MS,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditLog, AuditSink};
 use mimir_proto::control::{Level, Levels, PaneInfo, Tool};
@@ -454,6 +454,8 @@ fn the_log_on_disk_takes_the_entry_of_every_widening() {
         },
         Widening::DeveloperOn,
         Widening::DeveloperSshOn,
+        Widening::DeveloperStays,
+        Widening::StandingCounts(StandingList::default()),
         Widening::ClientMade {
             name: "laptop".to_owned(),
             highest: Level::Write,

@@ -311,6 +311,9 @@ pub struct AiState {
     /// question, as the gate says (`Gate::simple_commands_panes`). The
     /// window marks them; it does not decide it.
     pub simple_commands_unasked: std::collections::BTreeSet<u64>,
+    /// The settings presets and what holds on this machine, for the page
+    /// "Settings". `None` until the owner said it.
+    pub presets: Option<crate::preset_view::PresetsState>,
     /// What the user allowed for each pane alone, as the gate says
     /// (`Gate::pane_permissions`).
     pub pane_permissions: std::collections::BTreeMap<u64, Vec<PanePermission>>,
@@ -1181,7 +1184,19 @@ fn level_selector(level: Level) -> &'static str {
     }
 }
 
-fn level_name(level: Level) -> String {
+/// Why less is in force than the switches and lists of the page say: the
+/// approvals rest, by the user's word or because nothing could be read since
+/// the start. `None` where they count.
+pub fn held_back(presets: &crate::preset_view::PresetsState) -> Option<String> {
+    use mimir_core::presets::Standing;
+    match presets.posture.standing {
+        Some(Standing::Counts) => None,
+        Some(Standing::Held) => Some(t!("ai.approvals_rest").into_owned()),
+        None => Some(t!("ai.not_read_yet").into_owned()),
+    }
+}
+
+pub(crate) fn level_name(level: Level) -> String {
     match level {
         Level::Read => t!("ai.level_read").into_owned(),
         Level::Navigate => t!("ai.level_navigate").into_owned(),
@@ -2264,7 +2279,25 @@ impl AiPage {
             .flex()
             .flex_col()
             .child(div().flex().child(switch))
-            .child(help);
+            .child(help)
+            // What holds everything below it back, before anything else.
+            .children(self.state.presets.as_ref().and_then(held_back).map(|held| {
+                prose(held)
+                    .debug_selector(|| "ai-held-back".into())
+                    .text_color(rgb(TEXT))
+                    .pl(m(HANG))
+                    .pr(m(PAD))
+                    .pt(m(PAD_SMALL))
+            }))
+            // Where the owner says nothing of presets the line would lead
+            // to nothing.
+            .children(self.state.presets.is_some().then(|| {
+                prose(t!("preset.on_ai_page").into_owned())
+                    .debug_selector(|| "ai-presets".into())
+                    .pl(m(HANG))
+                    .pr(m(PAD))
+                    .pt(m(PAD_SMALL))
+            }));
         self.push(blocks, access);
     }
 
@@ -3006,6 +3039,7 @@ impl AiPage {
                 | SealedKind::PaneSwitch
                 | SealedKind::PaneSets
                 | SealedKind::LocalHookMode => t!("ai.seal_switch_off"),
+                SealedKind::Preset => t!("preset.delete"),
                 _ => t!("ai.seal_delete"),
             };
             let discard = self.button(
@@ -3585,6 +3619,7 @@ pub fn taken_over_text(entry: &Unconfirmed) -> String {
         SealedKind::ApprovalSet => t!("ai.over_set", what = what),
         SealedKind::PaneSets => t!("ai.over_pane_sets", what = what),
         SealedKind::LocalHookMode => t!("ai.over_local_hook"),
+        SealedKind::Preset => t!("ai.over_preset", what = what),
         // These hold without anybody's word and are never taken over.
         SealedKind::Pattern
         | SealedKind::PatternRemoved
@@ -3625,6 +3660,11 @@ pub fn unconfirmed_text(entry: &Unconfirmed) -> String {
         SealedKind::PaneLevel => t!("ai.seal_level", what = what, level = level()),
         SealedKind::PaneLevelRemoved => t!("ai.seal_level_removed", what = what),
         SealedKind::ApprovalSet => t!("ai.seal_set", what = what),
+        SealedKind::Preset => t!(
+            "ai.seal_preset",
+            what = what,
+            holds = crate::preset_view::values_in(entry.content())
+        ),
         SealedKind::BarList => t!("ai.seal_bar_list", what = what),
         SealedKind::BarListRemoved => t!("ai.seal_bar_list_removed", what = what),
         SealedKind::LocalHookMode if entry.what.is_empty() => t!("ai.seal_local_hook"),

@@ -5,8 +5,8 @@
 
 use super::super::beside::{NoWitness, Said};
 use super::super::{lock, Inner, Reading, SealState, Seals, LEVEL_KIND};
-use super::InForce;
-use crate::limits::register::LIMITS_NAME;
+use super::{stamp_of, InForce};
+use crate::limits::writes::count_begins;
 use crate::limits::{Limits, Take};
 
 /// What the draft of an end was made from.
@@ -27,7 +27,7 @@ impl Seals {
     }
 
     /// The vault is about to end: what its register and the seals of before
-    /// restrict in any session is written as a draft. Where this run cannot
+    /// restrict in any session, and in any bar list, is written as a draft. Where this run cannot
     /// say what that is, every session is at the lowest level without a set
     /// until the user lifts it. `false` if it could not be written, or if it
     /// cannot be told right now which write was the last.
@@ -45,7 +45,7 @@ impl Seals {
                 .map(|levels| crate::access::sealed_levels(&levels)),
         };
         // Before the look: what is written meanwhile changes it.
-        let stamp = inner.vault.stamp(LIMITS_NAME);
+        let stamp = stamp_of(inner.vault.as_ref());
         let told = self.limits_told(inner);
         if matches!(reading, Reading::Withheld(SealState::Gone)) {
             // A file that only does not open now must not become a loss.
@@ -72,11 +72,11 @@ impl Seals {
         });
         let last = held.last_write();
         let unsaid = known.is_none();
-        let limits = known.unwrap_or_else(Limits::after_a_loss);
+        let limits = known.unwrap_or_else(|| Limits::after_a_loss().counting_from(count_begins()));
         held.beside
             .alone(|alone| held.beside.bear_witness(last, alone));
         held.draft.replace(Said {
-            limits: limits.restricts_sessions().then_some(limits),
+            limits: limits.says_something().then_some(limits),
             of: Some(last.sessions),
             unsaid,
         })
@@ -89,7 +89,7 @@ impl Seals {
         self.inner
             .as_ref()
             .is_none_or(|inner| match lock(&inner.limits.drafted).as_ref() {
-                Some(Drafted::From(stamp)) => *stamp == inner.vault.stamp(LIMITS_NAME),
+                Some(Drafted::From(stamp)) => *stamp == stamp_of(inner.vault.as_ref()),
                 Some(Drafted::Lost) | None => true,
             })
     }

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::super::beside::{Beside, Now, Said};
 use super::super::{lock, SealVault};
 use super::end::Drafted;
+use super::how_kept::Own;
 use super::InForce;
 use crate::limits::register::{Register, Revisions};
 use crate::limits::writes::count_begins;
@@ -23,6 +24,8 @@ pub(in crate::seal) struct Held {
     /// The draft of this end is written ([`super::Seals::limits_draft`]).
     pub(super) drafted: Mutex<Option<Drafted>>,
     pub(super) last: Mutex<Last>,
+    /// The words of this run beside the vault.
+    pub(super) own: Own,
 }
 
 pub(super) struct Last {
@@ -36,8 +39,8 @@ pub(super) struct Last {
     pub(super) fresh: bool,
     /// The one of the secret when it was read ([`SealVault::stamp`]).
     pub(super) stamp: Option<String>,
-    /// Which write of it was read.
-    pub(super) write: u64,
+    /// Which write of each part of it was read.
+    pub(super) write: Revisions,
     /// Another window wrote since, and this run has seen that: whoever takes
     /// the note of it away does not make this copy the last word again.
     pub(super) overtaken: bool,
@@ -54,7 +57,7 @@ impl Last {
             told: false,
             fresh: false,
             stamp: None,
-            write: 0,
+            write: Revisions::default(),
             overtaken: false,
             handed: false,
         }
@@ -78,6 +81,7 @@ impl Held {
             draft: Beside::of_the_end(),
             drafted: Mutex::default(),
             last: Mutex::new(Last::never()),
+            own: Own::default(),
         }
     }
 
@@ -119,8 +123,8 @@ impl Held {
     }
 
     /// Whether the note says that the register was written after this.
-    fn was_written_after(&self, write: u64) -> bool {
-        matches!(self.beside.witness(), Ok(last) if last.sessions > write)
+    fn was_written_after(&self, write: Revisions) -> bool {
+        matches!(self.beside.witness(), Ok(last) if last.is_after(write))
     }
 
     /// The vault is locked, or its seals do not read: what this run read
@@ -158,7 +162,7 @@ impl Held {
             return (InForce::Unreadable, true);
         }
         match self.beside.witness() {
-            Ok(last) if last.sessions <= write => {}
+            Ok(last) if !last.is_after(write) => {}
             Ok(_) => {
                 // For good, unless a window is in the middle of a write that
                 // the vault does not take any more.

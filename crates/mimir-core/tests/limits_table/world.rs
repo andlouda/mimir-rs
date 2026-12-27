@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use mimir_core::access::{AccessSettings, Gate, PaneSession};
 use mimir_core::limits::register::LIMITS_NAME;
+use mimir_core::limits::MachineItem;
 use mimir_core::seal::{MemorySeals, SealState, SealVault, Seals, BESIDE_KIND, HELD_KIND};
 use mimir_core::secrets::VaultState;
 use mimir_core::store::testing::RawStore;
@@ -22,6 +23,9 @@ use crate::takings::{Log, Window as NoWindow, MADE};
 /// The panes both windows show: the user restricts the first two, and never
 /// said a word about the third.
 pub const PANES: [u64; 3] = [1, 2, 3];
+/// What the user takes away and gives back on the machine as a whole: level 4,
+/// and that what they allowed for good counts.
+pub const ON_MACHINE: [MachineItem; 2] = [MachineItem::Level(Level::Run), MachineItem::Standing];
 /// The ids of the register beside the vault and of its note.
 const FILE: &str = "11a1750be51de07e11a1750be51de07e";
 pub const NOTE: &str = "11a1750be51de07e11a1750be51de07f";
@@ -52,6 +56,10 @@ pub struct Owner {
     /// What was chosen there was really lost, and the user has not chosen
     /// since: this session may be stricter than chosen.
     pub lost: [bool; 3],
+    /// Which of [`ON_MACHINE`] the user took away last, and did not give back.
+    pub off: [bool; 2],
+    /// As `lost`, for those.
+    pub off_lost: [bool; 2],
     /// How many words of the log there have to be by now
     /// (`Seals::take_limits_lost`).
     pub words: usize,
@@ -74,6 +82,12 @@ pub struct Owner {
 }
 
 impl Owner {
+    /// Nobody knows any more what the user chose anywhere.
+    fn all_is_lost(&mut self) {
+        self.lost = [true; 3];
+        self.off_lost = [true; 2];
+    }
+
     /// A vault ended, and since then no word went into a register of another
     /// one: what lies beside the vault is all there is, for every window.
     fn all_beside(&self) -> bool {
@@ -180,6 +194,8 @@ impl World {
             owner: Owner {
                 chosen: [Level::Run; 3],
                 lost: [false; 3],
+                off: [false; 2],
+                off_lost: [false; 2],
                 words: 0,
                 current: [vault; 2],
                 damaged: false,
@@ -217,6 +233,36 @@ impl World {
 
     pub fn levels(&self, who: usize) -> [Level; 3] {
         PANES.map(|pane| self.windows[who].gate.pane_level(pane))
+    }
+
+    /// Which of [`ON_MACHINE`] are taken away, as this window sees it.
+    pub fn off(&self, who: usize) -> [bool; 2] {
+        let now = self.windows[who].gate.machine_in_force();
+        ON_MACHINE.map(|item| now.is_taken(item))
+    }
+
+    /// The user takes one of them away in this window, or gives it back.
+    pub fn switch(&mut self, who: usize, at: usize, off: bool) {
+        let (register, beside) = (self.register(), self.beside());
+        let gate = &self.windows[who].gate;
+        let item = [ON_MACHINE[at]];
+        // A "no" always holds, and a yes only if Mimir says so.
+        let done = if off {
+            gate.take_on_machine(&item);
+            true
+        } else {
+            gate.give_on_machine_unticketed(&item, gate.clicked())
+        };
+        self.story
+            .push(format!("switch {who} {item:?} off {off}: {done}"));
+        if done {
+            self.owner.off[at] = off;
+            self.owner.off_lost[at] = false;
+        }
+        self.wrote(who, &beside);
+        if register != self.register() {
+            self.written();
+        }
     }
 
     /// Both windows look, as they do before every decision, and once a
@@ -473,7 +519,7 @@ impl World {
         } else if handed {
             // Somebody changed the notes since: what this window knows holds
             // once more, also where the user raised it in the other one.
-            self.owner.lost = [true; 3];
+            self.owner.all_is_lost();
         }
         self.owner.witness = Some(self.owner.last_write(who));
         self.owner.claim = self.owner.witness;
@@ -515,14 +561,14 @@ impl World {
                 self.wrong.entry("STRICT").or_insert(what);
             }
             assert!(self.windows[who].seals.start_anew());
-            self.owner.lost = [true; 3];
+            self.owner.all_is_lost();
             self.owner.damaged = false;
             self.written();
         }
     }
 
     pub fn lose(&mut self) {
-        self.owner.lost = [true; 3];
+        self.owner.all_is_lost();
         self.owner.words += 1;
     }
 
@@ -567,7 +613,7 @@ impl World {
     fn tampered(&mut self) {
         self.owner.words += 1;
         if self.writer != Some(self.first) {
-            self.owner.lost = [true; 3];
+            self.owner.all_is_lost();
             // The strictest was written down for all sessions: that a vault
             // nobody looked into goes as well takes no more away.
             self.owner.claim = Some(self.owner.witness.unwrap_or(0));
@@ -647,7 +693,7 @@ impl World {
             self.tampered();
             if harm == Harm::RolledBack {
                 // What the older pair says as well may hold on.
-                self.owner.lost = [true; 3];
+                self.owner.all_is_lost();
             }
         }
         self.told_harm(harm, done)

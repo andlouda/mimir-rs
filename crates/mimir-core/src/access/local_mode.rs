@@ -7,8 +7,11 @@
 //! counting only with its seal. Whether it is chosen on the page "Hooks" or an
 //! entry is confirmed on the page "AI", the list it names has to carry its
 //! seal ([`super::named_list`]) and the log gets the same entry. Back to
-//! asking is what the user can always do: at the click, the seal first and then the entry
-//! ([`Gate::local_hook_asks`]). Without an entry the hook asks.
+//! asking is what the user can always do: at the click, the register first, then the
+//! seal and the entry ([`Gate::local_hook_asks`]). Without an entry the hook asks, and
+//! so it does where a register of what the user restricted does not allow the same
+//! ([`crate::bar_sets::local_mode_holds`]; `docs/SPEC.md`, "Der prüfende Hook dieses
+//! Rechners"): such an entry waits on the page "AI" like one without its seal.
 //!
 //! Only the window calls the functions that change anything here: there is
 //! no tool for one, and there must never be one.
@@ -17,8 +20,11 @@ use super::at_click::Click;
 use super::named_list::{ListInForce, NamedList};
 use super::{Clicked, Gate, SealedKind, Unconfirmed, UserChange};
 use crate::audit::AuditEntry;
-use crate::bar_sets::{named_in_log, read_bar, read_local, LocalMode, LOCAL_MODE_KIND};
-use crate::seal::Reading;
+use crate::bar_sets::{
+    local_mode_holds, named_in_log, read_bar, read_local, LocalMode, LOCAL_MODE_KIND,
+};
+use crate::limits::Take;
+use crate::seal::{HowKept, Reading, Seals};
 use crate::store::Store;
 
 /// The words of the log for this choice (`crate::audit::BAR_ACTIONS`).
@@ -36,10 +42,15 @@ pub struct LocalHookMode {
     pub bar: Vec<Vec<String>>,
 }
 
-/// The mode without its seal, for the page "AI".
-pub(super) fn unconfirmed_local_mode(store: &Store, reading: &Reading) -> Option<Unconfirmed> {
-    let (read, _) = read_local(store, reading)?;
-    if read.counts() {
+/// The mode without its seal, or one a register does not allow, for the page
+/// "AI".
+pub(super) fn unconfirmed_local_mode(
+    store: &Store,
+    reading: &Reading,
+    seals: &Seals,
+) -> Option<Unconfirmed> {
+    let (read, mode) = read_local(store, reading)?;
+    if local_mode_holds(seals, &read, &mode) {
         return None;
     }
     // The list by its name, or by its id: only the one of Mimir has none.
@@ -64,7 +75,7 @@ impl Gate {
         let Some((read, mode)) = read_local(&store, &seals.reading()) else {
             return LocalHookMode::default();
         };
-        let counts = read.counts();
+        let counts = local_mode_holds(&seals, &read, &mode);
         LocalHookMode {
             bar: if counts {
                 read_bar(&store, &seals, mode.bar_set.as_deref())
@@ -152,18 +163,29 @@ impl Gate {
     }
 
     /// Has the checking hook of this machine ask at dangers again. Done at
-    /// the click, whatever the vault says ([`Gate::begin`]). `true` if it
-    /// did not before.
-    pub fn local_hook_asks(&self) -> bool {
-        self.finish(self.begin(UserChange::LocalHookAsks))
+    /// the click, whatever the vault says ([`Gate::begin`]). It asks from then
+    /// on, also where it did before: the answer is how long that holds.
+    pub fn local_hook_asks(&self) -> HowKept {
+        let begun = self.begin(UserChange::LocalHookAsks);
+        // Without a store there is nothing that could keep it.
+        let kept = begun.click.hook_kept.unwrap_or(HowKept::ThisRunOnly);
+        self.finish(begun);
+        kept
     }
 
     /// The click of [`Gate::local_hook_asks`].
     pub(super) fn end_local_mode(&self, store: &Store, click: &mut Click) {
-        self.restrict_hook();
+        let kept = self.restrict_hook();
         for id in self.local_mode_entries(store) {
             self.drop_and_delete(store, LOCAL_MODE_KIND, &id, click);
         }
+        // An entry that cannot go would have the hook only bar again: then the
+        // register says it, also where there is no vault.
+        click.hook_kept = Some(if click.failed {
+            self.seals().limits_take(&[Take::HookAsks])
+        } else {
+            kept
+        });
     }
 
     /// The log for that click.

@@ -69,6 +69,7 @@ pub mod pane_numbers;
 mod past_sessions;
 mod patience;
 pub mod plain_file;
+pub mod presets;
 mod profiles;
 pub mod pty;
 pub mod reading;

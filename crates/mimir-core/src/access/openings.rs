@@ -87,10 +87,15 @@ impl Gate {
     /// the entries then name). Everything else asks with the whole address.
     /// Who made the address decides nothing: the host of a reference comes
     /// from the Git remote of the pane, which the program in the pane can
-    /// set to any host at all.
+    /// set to any host at all. A rule is a standing approval: it lets nothing
+    /// through while the user has those rest (`super::machine`).
     fn opening_of(&self, url: String, host: String) -> Opening {
-        let rule = self
-            .open_hosts()
+        let hosts = if self.standing_counts() {
+            self.open_hosts()
+        } else {
+            Vec::new()
+        };
+        let rule = hosts
             .into_iter()
             .find(|rule| matches!(&rule.allows, Allows::Host(known) if *known == host))
             .map(|rule| rule.id);

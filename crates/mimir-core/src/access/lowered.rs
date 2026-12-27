@@ -44,6 +44,7 @@ use super::{
 };
 use crate::bar_sets::LOCAL_MODE_KIND;
 use crate::client_keys::CLIENT_KIND;
+use crate::presets::PRESET_KIND;
 use crate::seal::Reading;
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 
@@ -51,12 +52,13 @@ use crate::sets::{PANE_SETS_KIND, SET_KIND};
 pub const SEALS_SETTLED: &str = "seals_settled";
 
 /// The kinds whose seal says nothing once the entry is gone.
-const GONE_WITH_ENTRY: [&str; 6] = [
+const GONE_WITH_ENTRY: [&str; 7] = [
     RULE_KIND,
     SET_KIND,
     SWITCH_KIND,
     DEVELOPER_KIND,
     LOCAL_MODE_KIND,
+    PRESET_KIND,
     CLIENT_KIND,
 ];
 

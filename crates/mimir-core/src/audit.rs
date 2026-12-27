@@ -143,7 +143,7 @@ pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
 /// (`crate::access::USER_ROLE`), and the only words such an entry may have
 /// as its tool.
 pub const USER: &str = "user";
-pub const USER_ACTIONS: [&str; 15] = [
+pub const USER_ACTIONS: [&str; 18] = [
     "developer_mode_on",
     "developer_mode_off",
     "developer_ssh_on",
@@ -158,6 +158,13 @@ pub const USER_ACTIONS: [&str; 15] = [
     "developer_mode_confirmed",
     "developer_ssh_confirmed",
     "developer_stays_confirmed",
+    "standing_counts_confirmed",
+    // What the user took away on this machine as a whole
+    // (`crate::access::Gate::take_on_machine`): a level, which `level` names,
+    // and whether anything allowed for good counts.
+    "machine_level_off",
+    "standing_held",
+    // And of the clients the user makes (`AI_CLIENT_ACTIONS`).
     "ai_client_make_confirmed",
     "ai_client_level_confirmed",
     "ai_client_unpin_confirmed",
@@ -212,6 +219,22 @@ pub const SET_ACTIONS: [&str; 4] = [
     "approval_set_removed",
     "approval_set_imported",
     "approval_set_confirmed",
+];
+/// The words of the entries the gate writes when the user saves or renames a
+/// settings preset of their own, deletes one or confirms one
+/// (`crate::access::Gate::save_preset` and its like), and when one is applied,
+/// has opened what the user said yes to, was taken back, or ended with a run
+/// (`crate::access::Gate::finish_preset`). They belong to the role [`USER`]
+/// alone; `allowed_by` says which, by its id (`preset:<id>`).
+pub const PRESET_ACTIONS: [&str; 8] = [
+    "preset_saved",
+    "preset_removed",
+    "preset_confirmed",
+    "preset_applied",
+    "preset_opened",
+    "preset_taken_back",
+    "preset_partly",
+    "preset_ended",
 ];
 /// The words of the entries the gate writes when the user makes, changes or
 /// removes a bar list (`crate::access::Gate::add_bar_list` and its like), or
@@ -605,8 +628,9 @@ pub struct AuditEntry {
     /// of approvals and its rule (`set:<id>:<rule>`) or the id of the rule,
     /// in the form of an id. Beside the words of [`SET_ACTIONS`] and those of
     /// a set in [`PANE_ACTIONS`] it says which set (`set:<id>`), and beside
-    /// those of [`BAR_ACTIONS`] which bar list (`bar:<id>`), and beside those
-    /// of [`AI_CLIENT_ACTIONS`] which client (`client:<id>`). Anything else
+    /// those of [`BAR_ACTIONS`] which bar list (`bar:<id>`), beside those of
+    /// [`PRESET_ACTIONS`] which preset (`preset:<id>`), and beside those of
+    /// [`AI_CLIENT_ACTIONS`] which client (`client:<id>`). Anything else
     /// and the entry is not written.
     pub allowed_by: Option<String>,
     /// The call gives the pane it opens a name (`open_pane`,
@@ -1551,6 +1575,7 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
                 // A choice of sets confirmed for a session no pane shows.
                 && (entry.pane.is_some() || tool == crate::access::SET_ON))
             || SET_ACTIONS.contains(&tool)
+            || PRESET_ACTIONS.contains(&tool)
             || BAR_ACTIONS.contains(&tool)
             || AI_CLIENT_ACTIONS.contains(&tool)
             || HOOK_ACTIONS.contains(&tool)
@@ -2066,6 +2091,7 @@ fn is_allowed_by(by: &str) -> bool {
         || is_profile_id(by)
         || crate::sets::read_allowed_by(by).is_some()
         || crate::bar_sets::read_named(by).is_some()
+        || crate::presets::PresetId::read_named(by).is_some()
         || crate::client_keys::read_named(by).is_some()
 }
 

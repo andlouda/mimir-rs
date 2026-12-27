@@ -35,10 +35,13 @@ use mimir_proto::control::Level;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use super::machine::{ItemOnDisk, Machine};
+pub(crate) use super::words::apart;
+pub use super::words::Word;
 use super::writes::{write_after, MOST_BELIEVED, MOST_WRITES};
 use super::{
     BarList, Give, Hook, Limits, Place, Refused, Rule, Session, Take, MAX_BARS, MAX_BAR_LISTS,
-    MAX_SESSIONS,
+    MAX_LISTS_TOGETHER, MAX_RULES_TOGETHER, MAX_SESSIONS,
 };
 use crate::seal::SealVault;
 use crate::secrets::MAX_SECRET;
@@ -89,43 +92,20 @@ pub enum NotKept {
 /// other windows go: taken from [`Register::moment`] at the click, handed
 /// to [`Register::give`] with the word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Moment(u64);
-
-/// A word of either kind, for several in one write ([`Register::say`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Word {
-    Take(Take),
-    Give(Give),
+pub struct Moment {
+    vault: u64,
+    beside: u64,
 }
 
-impl Word {
-    /// Whether it is about sessions: what the register beside the vault keeps.
-    pub(crate) fn is_about_sessions(&self) -> bool {
-        !self.is_about_bars()
-            && !matches!(
-                self,
-                Word::Take(Take::HookAsks) | Word::Give(Give::HookOnlyBar(_))
-            )
+impl Moment {
+    /// With what was heard of the other windows beside the vault
+    /// (`crate::seal::beside`): the register of the vault knows only its own.
+    pub(crate) fn with_beside(self, beside: u64) -> Self {
+        Self { beside, ..self }
     }
 
-    pub(crate) fn is_about_bars(&self) -> bool {
-        matches!(
-            self,
-            Word::Take(Take::Bar { .. }) | Word::Give(Give::Unbar { .. })
-        )
-    }
-
-    /// Whether it is a "no" of the user's. A pane that is let go is none:
-    /// a client can do that.
-    fn is_a_no(&self) -> bool {
-        matches!(self, Word::Take(take) if !matches!(take, Take::LetGo(_)))
-    }
-
-    pub(crate) fn apply(&self, limits: &mut Limits) -> Result<(), Refused> {
-        match self {
-            Word::Take(take) => limits.take(take),
-            Word::Give(give) => limits.give(give),
-        }
+    pub(crate) fn beside(self) -> u64 {
+        self.beside
     }
 }
 
@@ -168,6 +148,11 @@ impl Revisions {
             sessions: self.sessions.max(other.sessions),
             bars: self.bars.max(other.bars),
         }
+    }
+
+    /// Whether one of the two was written after this.
+    pub(crate) fn is_after(self, other: Self) -> bool {
+        self.sessions > other.sessions || self.bars > other.bars
     }
 
     /// After one more write of whichever these words are about. Never fails:
@@ -301,7 +286,10 @@ impl Register {
 
     /// What a click right now has seen of other windows.
     pub fn moment(&self) -> Moment {
-        Moment(self.known().overtaken)
+        Moment {
+            vault: self.known().overtaken,
+            beside: 0,
+        }
     }
 
     /// There is no vault: another one that comes in its place need not have
@@ -363,6 +351,7 @@ impl Register {
     /// two secrets they are about. One that is refused leaves the others in
     /// force; the first refusal is the answer.
     pub fn say(&self, words: &[Word], clicked: Moment) -> Result<(), NotKept> {
+        let words = apart(words);
         let (bars, sessions): (Vec<&Word>, Vec<&Word>) =
             words.iter().partition(|word| word.is_about_bars());
         let mut answer = Ok(());
@@ -404,7 +393,8 @@ impl Register {
                 let kept = limits.clone();
                 // Asked here, in the turn of the write: a "no" of another
                 // window comes before it or after it.
-                let said = if matches!(word, Word::Give(_)) && self.moment() != clicked {
+                let late = self.moment().vault != clicked.vault;
+                let said = if matches!(word, Word::Give(_)) && late {
                     Err(NotKept::Overtaken)
                 } else {
                     word.apply(&mut limits).map_err(NotKept::Refused)
@@ -538,7 +528,7 @@ impl Register {
 fn add_bars(limits: &mut Limits, there: Limits) -> bool {
     for (id, kept) in there.bars {
         match limits.bars.get_mut(&id) {
-            Some(list) => list.rules.extend(kept.rules),
+            Some(list) => list.add(&kept.rules),
             None => {
                 limits.bars.insert(id, kept);
             }
@@ -562,20 +552,32 @@ trait Part {
     fn write(count: Count, limits: &Limits) -> Option<Zeroizing<Vec<u8>>>;
 }
 
-/// The hook, the levels and the sets as they are written, where no bar lists
-/// are kept with them ([`crate::seal`], the register beside the vault). Which
-/// write it is stands elsewhere there, so the same state is the same bytes.
-pub(crate) fn sessions_as_written(limits: &Limits) -> Option<Zeroizing<Vec<u8>>> {
+/// The most bytes of a register beside the vault: both parts of it are in one
+/// file, and it is no secret of the vault ([`MAX_SECRET`]).
+const MAX_BESIDE: usize = 512 << 10;
+
+/// All of it as it is written in one file beside the vault ([`crate::seal`]).
+/// Which write it is stands elsewhere there, so the same state is the same
+/// bytes.
+pub(crate) fn beside_as_written(limits: &Limits) -> Option<Zeroizing<Vec<u8>>> {
     let count = Count {
         revision: 1,
         takes: 0,
     };
-    SessionsOnDisk::write(count, limits)
+    let on_disk = SessionsOnDisk {
+        lists: lists_as_written(limits),
+        ..SessionsOnDisk::of(count, limits)
+    };
+    let bytes = Zeroizing::new(serde_json::to_vec(&on_disk).ok()?);
+    (bytes.len() <= MAX_BESIDE).then_some(bytes)
 }
 
-/// What [`sessions_as_written`] wrote; `None` for anything else.
-pub(crate) fn sessions_read(bytes: &[u8]) -> Option<Limits> {
-    SessionsOnDisk::read(bytes).map(|(_, limits)| limits)
+/// What [`beside_as_written`] wrote; `None` for anything else.
+pub(crate) fn beside_read(bytes: &[u8]) -> Option<Limits> {
+    let mut on_disk: SessionsOnDisk = serde_json::from_slice(bytes).ok()?;
+    let bars = lists_read(std::mem::take(&mut on_disk.lists))?;
+    let (_, limits) = on_disk.says()?;
+    Some(Limits { bars, ..limits })
 }
 
 fn bytes_of(on_disk: &impl Serialize) -> Option<Zeroizing<Vec<u8>>> {
@@ -593,7 +595,16 @@ struct SessionsOnDisk {
     /// Absent: it asks.
     #[serde(skip_serializing_if = "Option::is_none")]
     only_bar: Option<OnlyBar>,
+    /// The user said that it asks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    asks: bool,
     sessions: Vec<SessionOnDisk>,
+    /// Beside the vault alone: in it they are the other secret.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    lists: Vec<BarOnDisk>,
+    /// Absent: nothing was ever taken on the whole machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    machine: Vec<ItemOnDisk>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -620,21 +631,18 @@ struct SessionOnDisk {
     known: bool,
 }
 
-impl Part for SessionsOnDisk {
-    const NAME: &'static str = LIMITS_NAME;
-    const MAKES_IT: bool = true;
-
-    fn read(bytes: &[u8]) -> Option<(Count, Limits)> {
-        let on_disk: Self = serde_json::from_slice(bytes).ok()?;
+impl SessionsOnDisk {
+    /// What it says, without the bar lists.
+    fn says(self) -> Option<(Count, Limits)> {
         let count = Count {
-            revision: on_disk.revision,
-            takes: on_disk.takes,
+            revision: self.revision,
+            takes: self.takes,
         };
-        if on_disk.v != VERSION || !count.is_sound() || on_disk.sessions.len() > MAX_SESSIONS {
+        if self.v != VERSION || !count.is_sound() || self.sessions.len() > MAX_SESSIONS {
             return None;
         }
         let mut sessions = BTreeMap::new();
-        for kept in on_disk.sessions {
+        for kept in self.sessions {
             let highest = match kept.highest {
                 Some(number) => Some(
                     Level::ALL
@@ -659,26 +667,30 @@ impl Part for SessionsOnDisk {
             }
         }
         let limits = Limits {
-            rebuilt: on_disk.rebuilt,
-            hook: on_disk
-                .only_bar
-                .map_or(Hook::Asks, |only| Hook::OnlyBar(only.list)),
+            rebuilt: self.rebuilt,
+            hook: match (self.only_bar, self.asks) {
+                (Some(_), true) => return None,
+                (Some(only), false) => Some(Hook::OnlyBar(only.list)),
+                (None, asks) => asks.then_some(Hook::Asks),
+            },
             sessions,
             bars: BTreeMap::new(),
+            machine: Machine::read(self.machine)?,
         };
         Some((count, limits))
     }
 
-    fn write(count: Count, limits: &Limits) -> Option<Zeroizing<Vec<u8>>> {
-        bytes_of(&Self {
+    fn of(count: Count, limits: &Limits) -> Self {
+        Self {
             v: VERSION,
             revision: count.revision,
             takes: count.takes,
             rebuilt: limits.rebuilt,
             only_bar: match &limits.hook {
-                Hook::Asks => None,
-                Hook::OnlyBar(list) => Some(OnlyBar { list: list.clone() }),
+                Some(Hook::OnlyBar(list)) => Some(OnlyBar { list: list.clone() }),
+                Some(Hook::Asks) | None => None,
             },
+            asks: limits.hook == Some(Hook::Asks),
             sessions: limits
                 .sessions
                 .iter()
@@ -691,7 +703,23 @@ impl Part for SessionsOnDisk {
                     known: kept.known,
                 })
                 .collect(),
-        })
+            lists: Vec::new(),
+            machine: limits.machine.as_written(),
+        }
+    }
+}
+
+impl Part for SessionsOnDisk {
+    const NAME: &'static str = LIMITS_NAME;
+    const MAKES_IT: bool = true;
+
+    fn read(bytes: &[u8]) -> Option<(Count, Limits)> {
+        let on_disk: Self = serde_json::from_slice(bytes).ok()?;
+        on_disk.lists.is_empty().then(|| on_disk.says()).flatten()
+    }
+
+    fn write(count: Count, limits: &Limits) -> Option<Zeroizing<Vec<u8>>> {
+        bytes_of(&Self::of(count, limits))
     }
 }
 
@@ -710,6 +738,43 @@ struct BarOnDisk {
     id: String,
     name: String,
     rules: BTreeSet<Rule>,
+    /// Those of Mimir that hold beside them, where the list was never said
+    /// whole.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    own: BTreeSet<Rule>,
+}
+
+fn lists_as_written(limits: &Limits) -> Vec<BarOnDisk> {
+    let lists = limits.bars.iter();
+    lists
+        .map(|(id, kept)| BarOnDisk {
+            id: id.clone(),
+            name: kept.name.clone(),
+            rules: kept.rules.clone(),
+            own: kept.own.clone(),
+        })
+        .collect()
+}
+
+fn lists_read(lists: Vec<BarOnDisk>) -> Option<BTreeMap<String, BarList>> {
+    if lists.len() > MAX_LISTS_TOGETHER {
+        return None;
+    }
+    let mut bars = BTreeMap::new();
+    for list in lists {
+        if list.rules.len() > MAX_RULES_TOGETHER || list.own.len() > MAX_RULES_TOGETHER {
+            return None;
+        }
+        let kept = BarList {
+            name: list.name,
+            rules: list.rules,
+            own: list.own,
+        };
+        if bars.insert(list.id, kept).is_some() {
+            return None;
+        }
+    }
+    Some(bars)
 }
 
 impl Part for BarsOnDisk {
@@ -722,24 +787,11 @@ impl Part for BarsOnDisk {
             revision: on_disk.revision,
             takes: on_disk.takes,
         };
-        if on_disk.v != VERSION || !count.is_sound() || on_disk.lists.len() > MAX_BAR_LISTS {
+        if on_disk.v != VERSION || !count.is_sound() {
             return None;
         }
-        let mut bars = BTreeMap::new();
-        for list in on_disk.lists {
-            if list.rules.len() > MAX_BARS {
-                return None;
-            }
-            let kept = BarList {
-                name: list.name,
-                rules: list.rules,
-            };
-            if bars.insert(list.id, kept).is_some() {
-                return None;
-            }
-        }
         let limits = Limits {
-            bars,
+            bars: lists_read(on_disk.lists)?,
             ..Limits::default()
         };
         Some((count, limits))
@@ -750,15 +802,7 @@ impl Part for BarsOnDisk {
             v: VERSION,
             revision: count.revision,
             takes: count.takes,
-            lists: limits
-                .bars
-                .iter()
-                .map(|(id, kept)| BarOnDisk {
-                    id: id.clone(),
-                    name: kept.name.clone(),
-                    rules: kept.rules.clone(),
-                })
-                .collect(),
+            lists: lists_as_written(limits),
         })
     }
 }

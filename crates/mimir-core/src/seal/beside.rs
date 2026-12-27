@@ -46,9 +46,9 @@
 //! the same rule ([`clients`]).
 
 pub(crate) mod clients;
+mod heard;
 mod note;
 
-use std::collections::BTreeSet;
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -58,9 +58,9 @@ use serde_json::Value;
 
 use super::{lock, HeldNote, HELD_KIND};
 use crate::audit::is_profile_id;
-use crate::limits::register::{sessions_as_written, sessions_read, NotKept, Revisions, Word};
+use crate::limits::register::{beside_as_written, beside_read, NotKept, Revisions, Word};
 use crate::limits::writes::{count_begins, write_after, write_read};
-use crate::limits::{Limits, Place, Take};
+use crate::limits::{Limits, Take};
 use crate::line_file;
 use crate::patience::Deadline;
 use crate::store::{Store, StoreError};
@@ -88,7 +88,7 @@ const WITNESS_ABOUT: &str = "limits_count";
 /// Whether a note among those of [`HELD_KIND`] is one of these, about no
 /// entry.
 pub(super) fn is_mark(about: &str) -> bool {
-    [MARK_ABOUT, WITNESS_ABOUT].contains(&about)
+    [MARK_ABOUT, WITNESS_ABOUT, heard::LEVEL_1_ABOUT].contains(&about)
 }
 
 /// What a register beside the vault says, and what is known of it.
@@ -109,7 +109,7 @@ impl Said {
     /// vault said up to this write (`of`), for nothing it said was stricter.
     fn lost(of: Option<u64>) -> Self {
         Self {
-            limits: Some(Limits::after_a_loss()),
+            limits: Some(Limits::after_a_loss().counting_from(count_begins())),
             of,
             unsaid: true,
         }
@@ -119,7 +119,7 @@ impl Said {
     fn as_well(&mut self, limits: &Limits) {
         let both = self.limits.get_or_insert_default();
         if both.take(&Take::AsWell(Box::new(limits.clone()))).is_err() {
-            *both = Limits::after_a_loss();
+            *both = Limits::after_a_loss().counting_from(count_begins());
             self.unsaid = true;
         }
     }
@@ -226,6 +226,8 @@ pub(super) struct Beside {
     unread_said: AtomicBool,
     /// When this last waited for the lock of the windows for nothing.
     gave_up: Mutex<Option<Instant>>,
+    /// What other windows wrote here, as far as this run has looked.
+    heard: Mutex<heard::Heard>,
 }
 
 impl Beside {
@@ -246,6 +248,7 @@ impl Beside {
             seen: AtomicU64::new(0),
             unread_said: AtomicBool::new(false),
             gave_up: Mutex::default(),
+            heard: Mutex::default(),
         }
     }
 
@@ -288,6 +291,7 @@ impl Beside {
                 disk.now = Now::Lost;
             }
         }
+        self.hear(&disk);
         disk
     }
 
@@ -331,7 +335,7 @@ impl Beside {
             return OnDisk::lost(write, digest);
         }
         if let Some(content) = content.flatten() {
-            let Some(limits) = sessions_read(&content).filter(is_sound) else {
+            let Some(limits) = beside_read(&content).filter(is_sound) else {
                 return OnDisk::lost(write, digest);
             };
             said.limits = Some(limits);
@@ -367,8 +371,36 @@ impl Beside {
     pub(super) fn now(&self) -> Now {
         match self.with(&self.on_disk()) {
             // Perhaps in the middle of a write of another window.
-            Now::Lost => self.alone(|_| self.with(&self.on_disk())),
+            Now::Lost => self.alone(|alone| {
+                let now = self.with(&self.on_disk());
+                if alone && now == Now::Lost {
+                    self.hear_loss();
+                }
+                now
+            }),
             now => now,
+        }
+    }
+
+    /// Nothing is kept here, and no vault ended that left something.
+    pub(super) fn is_nothing(&self) -> bool {
+        matches!(
+            self.now(),
+            Now::Is(Said {
+                limits: None,
+                of: None,
+                ..
+            })
+        )
+    }
+
+    /// Whether what this run wrote last is on the disk, unless somebody wrote
+    /// since.
+    pub(super) fn is_written(&self) -> bool {
+        let disk = self.on_disk();
+        match lock(&self.memory).as_ref() {
+            Some(wrote) if self.is_last(wrote, &disk) => wrote.on_disk,
+            _ => true,
         }
     }
 
@@ -381,9 +413,9 @@ impl Beside {
     /// begins anew. A window that has seen the high one finds a lower one
     /// then, which is a loss for it: the strictest, never more.
     fn write(&self, mut said: Said) -> bool {
-        // The sessions alone are kept here. What is remembered has to be what
-        // is read back, or every look finds a change.
-        said.limits = said.limits.map(|limits| limits.only(|_| true));
+        // What is remembered has to be what is read back, or every look finds a
+        // change.
+        said.limits = said.limits.map(Limits::kept_beside);
         let disk = self.on_disk();
         // The number that was there is lost. Another window may have seen it,
         // and this one must not come below it.
@@ -409,6 +441,7 @@ impl Beside {
             });
             write
         };
+        self.wrote_itself(write, said.limits.clone());
         let written = self.write_files(&disk, write, &said);
         if let Some(wrote) = lock(&self.memory).as_mut() {
             wrote.on_disk = written;
@@ -425,7 +458,7 @@ impl Beside {
         };
         let content = match &said.limits {
             Some(limits) => {
-                let value = sessions_as_written(limits)
+                let value = beside_as_written(limits)
                     .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
                 let Some(value) = value else {
                     return false;
@@ -458,30 +491,47 @@ impl Beside {
     /// (`Err`); what lifts does not. Over a loss that was found without the
     /// turn nothing is written: it could be half a write of somebody else's,
     /// and the note of the level keeps the word.
-    pub(super) fn say(&self, words: &[Word]) -> Result<(), NotKept> {
+    ///
+    /// `heard`: what this window had heard of the others at the click. If one
+    /// of them restricted something since, what lifts is not done
+    /// (`Overtaken`): asked here, in the one turn with the write.
+    pub(super) fn say(&self, words: &[Word], heard: u64) -> Result<(), NotKept> {
         self.alone(|alone| {
             let now = self.with(&self.on_disk());
             let lost = now == Now::Lost;
             if lost && !alone {
                 return Err(NotKept::Vault);
             }
+            if lost {
+                self.hear_loss();
+            }
             let Some(before) = now.written_down() else {
                 return Err(NotKept::Vault);
             };
+            let gives = |word: &Word| matches!(word, Word::Give(_));
+            let late = words.iter().any(gives) && self.overtaken() != heard;
             let apply = |only: fn(&Word) -> bool| {
                 let mut limits = before.limits.clone().unwrap_or_default();
                 let mut answer = Ok(());
                 for word in words.iter().filter(|word| only(word)) {
-                    answer = answer.and(word.apply(&mut limits).map_err(NotKept::Refused));
+                    if !word.would_bound(&limits) {
+                        answer = answer.and(word.apply(&mut limits).map_err(NotKept::Refused));
+                    }
                 }
                 let said = Said {
-                    limits: limits.restricts_sessions().then_some(limits),
+                    limits: limits.says_something().then_some(limits),
                     ..before.clone()
                 };
                 (said, answer)
             };
-            let (said, answer) = apply(|_| true);
-            if said == before && !lost {
+            let (said, answer) = if late {
+                let (said, _) = apply(|word| matches!(word, Word::Take(_)));
+                (said, Err(NotKept::Overtaken))
+            } else {
+                apply(|_| true)
+            };
+            // What is only in memory is tried again with every word.
+            if said == before && !lost && self.is_written() {
                 return answer;
             }
             if self.write(said) {
@@ -721,18 +771,11 @@ impl Beside {
     }
 }
 
-/// Whether Mimir could have written these sessions.
+/// Whether Mimir could have written these sessions, bar lists and counts.
 fn is_sound(limits: &Limits) -> bool {
-    limits.places().all(|place| {
+    let sessions = limits.places().all(|place| {
         place.profile.as_deref().is_none_or(is_profile_id)
             && crate::tmux::check_session(&place.session).is_ok()
-    })
-}
-
-/// The sessions of `limits` that `known` names, and all others.
-pub(super) fn split(limits: &Limits, known: &BTreeSet<Place>) -> (Limits, Limits) {
-    (
-        limits.only(|place| known.contains(place)),
-        limits.only(|place| !known.contains(place)),
-    )
+    });
+    sessions && limits.lists().all(|list| is_profile_id(list)) && limits.counts_are_believed()
 }

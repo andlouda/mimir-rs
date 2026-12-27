@@ -4533,6 +4533,36 @@ Gemeinsame Ursache der drei mittleren Befunde: Ein Vermerk ohne Schlüssel entsc
 
 **Offen aus dieser Prüfung:** L7 (ein Abbruch zwischen Vermerk und Datei kostet jede Sitzung ihre Stufe) und L8 (die Seite "Tresor" nennt den Grund nicht, warum ein Löschen angehalten wurde).
 
+### Register, Schritt 6: Sets und Sperrlisten neben dem Tresor (27. Dezember 2026)
+
+Geschrieben ohne Compiler auf `w-r-steps`. Was gilt, steht in der SPEC ("Sperrlisten" unter "Das Register im Tresor", und "Das Register neben dem Tresor").
+
+**Entscheidungen nach "Sicherheit und Stabilität zuerst", für den Eigentümer getroffen; er kann sie zurücknehmen:**
+
+1. **Frage:** Der Plan ließ die Sets eines Panes allein aus dem Register gelten und nahm ihre Einträge und Siegel weg. Auch hier? **Entscheidung:** Nein. Eintrag, Siegel und jedes Register gelten zusammen, das Strengste zählt. Fällt eines aus, halten die anderen. Preis: Der alte Code für die Einträge bleibt.
+2. **Frage:** Ein Set wird bei gesperrtem Tresor ausgeschaltet. Was war sonst an? **Entscheidung:** Was der Eintrag sagt, ungeprüft; ohne Eintrag nichts. Beides begrenzt nur.
+3. **Frage:** Eine Regel einer Sperrliste steht nur noch in einem Register. **Entscheidung:** Sie sperrt, steht in der Liste und lässt sich dort wegnehmen. "Behalten" nimmt sie nicht weg (so wollte es der Plan, Schritt 9).
+4. **Frage:** Was gilt für Sperrlisten nach einem Verlust? **Entscheidung:** Alles, was Eintrag, Siegel und das andere Register noch sagen. Mimirs eigene Regeln auf Dauer dazuzulegen holte keine verlorene Regel zurück und nähme nur Regeln wieder auf, die der Nutzer herausgenommen hat. Solange das Register im Tresor sich nicht lesen lässt, kommen sie trotzdem dazu.
+
+**Offen:** Schritt 7 (Sitzungen, die enden) und der Rest von Schritt 9 (die Einträge der Sperrlisten sind nicht nur noch Notizen).
+
+### Register: der ganze Rechner (27. Dezember 2026)
+
+Stufen, die aus sind, und Freigaben, die ruhen; Vorarbeit für V1 bis V3 der Einstellungsvorlagen. **Entscheidungen, für den Eigentümer getroffen:**
+
+1. **Frage:** Das Tor soll nach einem Neustart eine ausgeschaltete Stufe aus lassen. Schon hier? **Entscheidung:** Nein, nur das Register. Die eine Prüfung der Stufe ändert auch Block K1, und Tests, die mit gesperrtem Tresor Stufe 2 erwarten, ändern sich. Das ist V2. Bis dahin ruft das Programm nichts davon auf.
+2. **Frage:** Was ist das Strengste, wenn der Nutzer auch Stufe 1 ausgeschaltet hatte? **Entscheidung:** Stufe 1, wie überall im Register und wie die Hauptsitzung für den Start mit gesperrtem Tresor entschieden hat. Die Lücke steht in der SPEC. **Geändert am 27. Dezember 2026** (Befund M3, "Sicherheit zuerst"): Eine von Hand ausgeschaltete Stufe 1 bleibt aus. Ein eigener Vermerk neben dem Tresor hält das fest; er kann nur sperren.
+3. **Frage:** Womit zählt der Zähler nach einem Verlust weiter? **Entscheidung:** Mit der Uhrzeit, wie die Nummern der Schreibvorgänge (Block R5d, 4).
+
+### Register, Schritte 8, 11 und 12 (27. Dezember 2026)
+
+1. **Frage (8):** Zählt der Eintrag "nur sperren" noch, wenn das Register ihn hat? **Entscheidung:** Beide müssen es sagen. Der Plan wollte den Eintrag nur noch als Vorschlag.
+2. **Frage (8):** Was tut der Hook, wenn das Register neben dem Tresor verloren ist? **Entscheidung:** Er fragt, bis der Nutzer neu wählt.
+3. **Frage (11):** Die Reservedatei des Plans (256 KiB, vor dem zweiten Versuch freigegeben)? **Entscheidung:** Weggelassen; der Plan erlaubt es. Bei voller Platte gilt das Nein in diesem Lauf und wird jede Minute neu versucht.
+4. **Frage (12):** Einträge und Siegel von früher aufräumen? **Entscheidung:** Nein. Dafür müssten Sets, Sperrlisten und Sitzungen allein aus dem Register gelten (Schritte 6, 7 und 9 des Plans in voller Form), und es löscht Daten des Eigentümers. Bis dahin gelten beide, das Strengste zählt.
+
+**Offen:** Die Liste auf der Seite "KI" und ihre Texte; das Fenster sagt noch nicht "gilt nur in diesem Lauf"; ein Wort im Protokoll dafür (jedes Wort braucht seinen Text im Fenster); der Text zum Ort `limits_beside_vault` auf der Seite "Einstellungen" nennt Sperrlisten, Hook, Stufen des Rechners und Freigaben noch nicht.
+
 ### Zwei Fragen, für den Eigentümer entschieden (27. Dezember 2026; er kann sie zurücknehmen)
 
 Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPEC ("Das Register neben dem Tresor"); Code: `seal/beside.rs`, `seal/limits.rs`; Tests: `limits_beside.rs`.
@@ -4543,6 +4573,25 @@ Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität 
 - **Auch die Sets:** Beim Ende des Tresors kommen Stufen **und** Sets mit. Bei gesperrtem Tresor gilt das Neue nur für Stufen; Sets halten bis Schritt 6 wie bisher ihr Eintrag und ihr Siegel.
 - **Folge:** Wer einen Tresor löscht, den er in diesem Lauf nie geöffnet hat, findet jede ältere Sitzung auf Stufe 1. Die Seite "Tresor" sagt das vorher. Sitzungen, die Mimir danach selbst anlegt, sind frei.
 - **Ein geänderter Test:** `limits_moved.rs`, `what_is_confirmed_on_the_page_reaches_the_register`. Alle Erwartungen bleiben. Der Klick kommt jetzt vor der Übernahme statt danach: Der Test braucht einen Eintrag mit Siegel, und den schreibt ein Klick nach der Übernahme seit diesem Schritt nicht mehr. Die sieben anderen Tests, die vorher scheiterten, sind unverändert. Dazu zählt `kept_places.rs` jetzt 49 statt 48 Orte: Der neue Eintrag "neben dem Tresor" steht auf der Seite der Dateien.
+
+## Einstellungsvorlagen: für den Eigentümer entschieden (27. Dezember 2026; er kann sie zurücknehmen)
+
+Entschieden nach "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPEC ("Einstellungsvorlagen"), der Stand in `docs/VORLAGEN-BAUPLAN.md`.
+
+- **Frage 1:** Was gilt nach einem Start, solange der Tresor noch nicht offen war? **Entscheidung:** höchstens Stufe 1, gleich welche Vorlage. Preis: Wer einen Tresor hat, hat Stufe 2 erst, wenn er ihn öffnet. (Kommt mit V2.)
+- **Frage 2:** Bleibt eine Stufe, die du von Hand ausschaltest, nach einem Neustart aus? **Entscheidung:** ja. (Kommt mit V2.)
+- **Frage 3:** Was, wenn sich der strengere Teil einer Vorlage nicht dauerhaft schreiben lässt oder eine Öffnung scheitert? **Entscheidung:** Dann öffnet sich nichts, und was schon offen war, geht wieder zu. (Im Modell; im Tor mit V5.)
+- **Frage 4:** Darf die Seite Vorlagen zeigen, bevor man sie anwenden kann? **Entscheidung:** ja, nur zum Vergleichen, mit dem Satz, dass Anwenden noch nicht geht. Eine halb angewendete "Produktion" wäre gelogen. (Erledigt: Mit V5 geht Anwenden, der Satz ist weg.)
+- **Frage 5:** Was geschieht mit der Frage nach einer Liste, wenn du inzwischen etwas wegnimmst? **Entscheidung:** Sie ist hinfällig, gleich was es war. Die Liste sagte, was sich öffnet, und das kann sich geändert haben.
+- **Frage 6:** Gilt das Löschen einer eigenen Vorlage als Wegnehmen? **Entscheidung:** ja. Es ändert nichts an dem, was gilt, macht aber ein wartendes Ja ungültig: Es könnte dieser Vorlage gelten.
+
+**Beim Anwenden entschieden (V1 bis V3, V5, V9; geschrieben ohne Compiler auf `w-p1c`):**
+
+- **Frage 7:** Die Stufen 1 und 2 hat ein Lauf von selbst an. Kommen sie in einem Fenster zurück, wenn ein anderes sie weggenommen und wieder gegeben hat? **Entscheidung:** nein, wie jede andere Stufe. Preis: ein Klick in diesem Fenster.
+- **Frage 8:** Ein Aufruf ging ohne Frage durch, und bevor er ausgeführt ist, legst du die Freigaben still. **Entscheidung:** Er wird abgelehnt und nicht nachträglich gefragt; der nächste Versuch fragt.
+- **Frage 9:** In welcher Reihenfolge öffnet das Tor? **Entscheidung:** erst der Entwicklermodus (endet ohnehin mit dem Start), dann das Register in einem Schreiben, zuletzt die Stufen im Lauf. Der Plan hatte die Freigaben zuerst; ein Absturz danach hätte sie allein gelten lassen.
+- **Frage 10:** Zählt ein Ja noch, wenn sich seit der Frage etwas an der Liste der Freigaben geändert hat, die zurückkommen? **Entscheidung:** nein, auch wenn nur ein Wort eines Sets anders ist.
+- **Frage 11:** Das Ende von "Offene Entwicklung" soll im Protokoll stehen, aber nicht bei jedem Start neu. **Entscheidung:** Neben dem gespeicherten Namen steht ein Vermerk, dass es dort steht. Der Name selbst bleibt; eine ältere Fassung liest einen Eintrag mit dem Vermerk als "keine Vorlage gewählt".
 
 ## Schlüssel je KI-Client (Block K1, 27. Dezember 2026)
 

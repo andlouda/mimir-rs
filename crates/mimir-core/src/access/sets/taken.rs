@@ -118,7 +118,6 @@ impl Gate {
         } else {
             BTreeSet::new()
         };
-        self.restrict_set(&session, set, &on);
         let without = |sets: &BTreeSet<String>| -> BTreeSet<String> {
             match set {
                 Some(set) => sets
@@ -148,6 +147,18 @@ impl Gate {
                     .then(|| (read.id().to_owned(), value, read.shown_only().clone()))
             })
             .collect();
+        // The register first: it bounds the session by what was on. While no
+        // seal can be checked that is what the entry says, and nothing where
+        // there is none, as with the entry that is written below.
+        let bound = match mine.as_slice() {
+            _ if told => Some(on.clone()),
+            [(_, value, _)] => Some(value.sets.clone()),
+            [] if !self.may_have_sets_when_open(pane) => None,
+            _ => Some(BTreeSet::new()),
+        };
+        if let Some(bound) = bound {
+            self.restrict_set(&session, set, &bound);
+        }
         match mine.as_slice() {
             [(id, value, stored)] => {
                 let sets = without(&value.sets);

@@ -9,10 +9,10 @@
 use std::collections::BTreeSet;
 
 use mimir_core::limits::{
-    bar, bar_name, hook, level, sets, Give, Hook, Limits, Note, Place, Refused, Rule, Shown, Take,
-    MAX_SESSIONS,
+    bar, bar_name, hook, level, machine_levels, machine_taken, sets, standing, Give, Hook, Limits,
+    MachineItem, Note, Place, Refused, Rule, Shown, Standing, Take, MAX_SESSIONS,
 };
-use mimir_proto::control::Level;
+use mimir_proto::control::{Level, Levels};
 
 const ROUNDS: u64 = 3_000;
 const SETS: [&str; 4] = ["a", "b", "c", "d"];
@@ -54,7 +54,9 @@ impl Dice {
 
     fn take(&mut self, world: &[Shown]) -> Take {
         let shown = world[self.below(world.len())].clone();
-        match self.below(7) {
+        match self.below(9) {
+            8 => Take::StandingHeld,
+            7 => Take::MachineLevelOff(self.level()),
             6 => Take::NoOthers(shown, self.some_sets()),
             0 => Take::AtMost(shown, self.level()),
             1 => Take::SetOff(shown, self.set()),
@@ -71,7 +73,10 @@ impl Dice {
 
     fn give(&mut self, world: &[Shown]) -> Give {
         let shown = world[self.below(world.len())].clone();
-        match self.below(5) {
+        match self.below(8) {
+            7 => Give::StandingCounts,
+            6 => Give::MachineLevel(self.level()),
+            5 => Give::BarGone(self.list()),
             4 => Give::Lifted(shown.place),
             0 => Give::Level(shown.place, self.level()),
             1 => Give::SetOn(shown, self.set()),
@@ -163,6 +168,8 @@ struct InForce {
     sessions: Vec<(Level, BTreeSet<String>)>,
     hook: Hook,
     bars: Vec<BTreeSet<Rule>>,
+    levels: Levels,
+    standing: Standing,
 }
 
 fn in_force(limits: Option<&Limits>, notes: &[Note], world: &[Shown]) -> InForce {
@@ -171,6 +178,8 @@ fn in_force(limits: Option<&Limits>, notes: &[Note], world: &[Shown]) -> InForce
         sessions: world.iter().map(of).collect(),
         hook: hook(limits, notes),
         bars: LISTS.iter().map(|list| bar(limits, notes, list)).collect(),
+        levels: machine_levels(limits, notes),
+        standing: standing(limits, notes),
     }
 }
 
@@ -182,8 +191,27 @@ impl InForce {
             .into_iter()
             .all(|(now, then)| now.0 <= then.0 && now.1.is_subset(&then.1))
             && (self.hook == Hook::Asks || self.hook == other.hook)
+            && self.machine_allows_no_more_than(other)
             && bars.into_iter().all(|(now, then)| now.is_superset(then))
     }
+
+    fn machine_allows_no_more_than(&self, other: &Self) -> bool {
+        self.standing <= other.standing
+            && Level::ALL
+                .into_iter()
+                .all(|level| !self.levels.allows(level) || other.levels.allows(level))
+    }
+}
+
+/// The levels with this one off or on.
+fn with(mut levels: Levels, level: Level, on: bool) -> Levels {
+    match level {
+        Level::Read => levels.read = on,
+        Level::Navigate => levels.navigate = on,
+        Level::Write => levels.write = on,
+        Level::Run => levels.run = on,
+    }
+    levels
 }
 
 /// Also when the profile of the host switches on less later: what a word
@@ -228,7 +256,22 @@ fn what_another_state_restricts_is_restricted_as_well() {
         limits.take(&Take::AsWell(Box::new(other.clone()))).unwrap();
         let now = in_force(Some(&limits), &[], &shown);
         assert!(now.allows_no_more_than(&was), "round {round}");
-        assert_eq!((&now.hook, &now.bars), (&was.hook, &was.bars));
+        assert!(now.hook == was.hook || now.hook == Hook::Asks);
+        assert!(now.machine_allows_no_more_than(&theirs), "round {round}");
+        for item in MachineItem::ALL {
+            let off = |state: &InForce| match item {
+                MachineItem::Level(level) => !state.levels.allows(level),
+                MachineItem::Standing => state.standing == Standing::Held,
+            };
+            assert_eq!(off(&now), off(&was) || off(&theirs), "round {round}");
+        }
+        // What the user put into a list there; Mimir's own hold in one that is
+        // not known, and are no word of theirs.
+        let own: BTreeSet<Rule> = mimir_judge::bar::destructive().into_iter().collect();
+        for (now, theirs) in now.bars.iter().zip(&theirs.bars) {
+            let said: BTreeSet<Rule> = theirs.difference(&own).cloned().collect();
+            assert!(now.is_superset(&said), "round {round}");
+        }
         let each = shown.iter().zip(&now.sessions);
         for ((shown, now), (was, theirs)) in each.zip(was.sessions.iter().zip(&theirs.sessions)) {
             assert!(now.0 <= theirs.0, "round {round}: {shown:?}");
@@ -280,6 +323,10 @@ fn what_is_taken_is_gone() {
                     .all(|shown| sets(limits, &[], shown).is_subset(these)));
             }
             Take::HookAsks => assert_eq!(hook(limits, &[]), Hook::Asks),
+            Take::MachineLevelOff(level) => {
+                assert!(!machine_levels(limits, &[]).allows(*level), "round {round}");
+            }
+            Take::StandingHeld => assert_eq!(standing(limits, &[]), Standing::Held),
             Take::AsWell(_) => unreachable!("it has a test of its own"),
             Take::Bar { list, rules, .. } => assert!(bar(limits, &[], list).is_superset(rules)),
         }
@@ -361,15 +408,57 @@ fn a_give_changes_only_what_it_names() {
                 unreachable!("no word of the user's: it has its own test")
             }
             Give::HookOnlyBar(list) => expected.hook = Hook::OnlyBar(list.clone()),
+            Give::MachineLevel(level) => expected.levels = with(expected.levels, *level, true),
+            Give::StandingCounts => expected.standing = Standing::Counts,
             Give::Unbar { list, rules } => {
                 let at = LISTS.iter().position(|known| known == list).unwrap();
                 let left: BTreeSet<Rule> = before.bars[at].difference(rules).cloned().collect();
                 assert!(now.bars[at].is_superset(&left), "round {round}");
                 expected.bars[at].clone_from(&now.bars[at]);
             }
+            Give::BarGone(list) => {
+                let at = LISTS.iter().position(|known| known == list).unwrap();
+                expected.bars[at] = mimir_judge::bar::destructive().into_iter().collect();
+            }
         }
         assert_eq!(given, Ok(()));
         assert_eq!(now, expected, "round {round}: {give:?}");
+    }
+}
+
+/// The count says whether something was taken since a window looked, also where
+/// it was given back. Fails if a word, or a state that is taken in, leaves the
+/// count where it was although it took something, or lets one go back.
+#[test]
+fn the_count_of_an_item_never_goes_back_and_moves_with_every_taking() {
+    let taken = |limits: &Limits, item| match item {
+        MachineItem::Level(level) => !machine_levels(Some(limits), &[]).allows(level),
+        MachineItem::Standing => standing(Some(limits), &[]) == Standing::Held,
+    };
+    for round in 1..=ROUNDS {
+        let mut dice = Dice(round);
+        let world = world(&mut dice);
+        let mut limits = lived(&mut dice, &world);
+        for _ in 0..6 {
+            let before = limits.clone();
+            match dice.below(3) {
+                0 => limits.take(&dice.take(&world)).unwrap(),
+                1 => {
+                    let _ = limits.give(&dice.give(&world));
+                }
+                _ => {
+                    let other = lived(&mut dice, &world);
+                    limits.take(&Take::AsWell(Box::new(other))).unwrap();
+                }
+            }
+            for item in MachineItem::ALL {
+                let (was, is) = (machine_taken(&before, item), machine_taken(&limits, item));
+                assert!(is >= was, "round {round}: {item:?}");
+                if taken(&limits, item) && !taken(&before, item) {
+                    assert!(is > was, "round {round}: {item:?} was taken");
+                }
+            }
+        }
     }
 }
 
@@ -510,6 +599,17 @@ fn a_state_that_cannot_be_read_is_the_strictest() {
             .all(|(level, sets)| *level == Level::Read && sets.is_empty()));
         assert_eq!(lost.hook, Hook::Asks);
         assert!(lost.bars.iter().all(|rules| !rules.is_empty()));
+        let read_alone = Levels {
+            read: true,
+            navigate: false,
+            write: false,
+            run: false,
+        };
+        assert_eq!(lost.levels, read_alone);
+        assert_eq!(lost.standing, Standing::Held);
+        let after = Limits::after_a_loss();
+        assert_eq!(machine_levels(Some(&after), &[]), read_alone);
+        assert_eq!(standing(Some(&after), &[]), Standing::Held);
         // Made anew: a session that may be older is as strict, and one the
         // core made itself has what a new one has.
         let anew = Limits::after_a_loss();

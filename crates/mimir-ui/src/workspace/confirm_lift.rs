@@ -92,6 +92,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.drop_lift(cx);
+        self.drop_preset_question(cx);
         self.lifts_asked = self.lifts_asked.wrapping_add(1);
         let id = self.lifts_asked;
         cx.emit(WorkspaceEvent::WideningAsked {
@@ -120,7 +121,7 @@ impl Workspace {
 
     /// Takes the bar away without a yes, and tells the owner of the gate
     /// that its ticket is no longer asked with.
-    fn drop_lift(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn drop_lift(&mut self, cx: &mut Context<Self>) {
         if let Some(lift) = self.lifting.take() {
             cx.emit(WorkspaceEvent::WideningDropped { ticket: lift.id });
             cx.notify();
@@ -386,6 +387,10 @@ impl Workspace {
                 t!("lift.developer_stays_yes").into_owned(),
             ),
             Widening::DeveloperSshOn => (t!("lift.developer_ssh").into_owned(), on()),
+            // Asked by a preset alone, in a bar of its own (`presets`).
+            Widening::StandingCounts(list) => {
+                (crate::preset_view::comes_back(list).join(" "), on())
+            }
         }
     }
 

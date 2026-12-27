@@ -104,7 +104,14 @@ fn every_word_reads_back_after_a_restart_as_the_model_says_it() {
             list: "mine".to_owned(),
             rules: rules(&["make-all"]),
         }),
+        Word::Take(barred("other", "make-all")),
+        Word::Give(Give::BarGone("other".to_owned())),
         Word::Take(Take::HookAsks),
+        Word::Take(Take::MachineLevelOff(Level::Run)),
+        Word::Take(Take::StandingHeld),
+        Word::Give(Give::MachineLevel(Level::Run)),
+        Word::Give(Give::StandingCounts),
+        Word::Take(Take::StandingHeld),
     ] {
         let register = Register::new(place.clone());
         match &word {
@@ -183,8 +190,7 @@ fn making_the_register_never_drops_a_rule_that_is_there() {
     let word = |number: usize| format!("rule-{number}");
     let many = |from: usize| {
         let mut many = Limits::default();
-        let own = bar(Some(&many), &[], "mine").len();
-        for number in from..from + mimir_judge::bar::MAX_BARS - own {
+        for number in from..from + mimir_judge::bar::MAX_BARS {
             many.take(&barred("mine", &word(number))).unwrap();
         }
         many

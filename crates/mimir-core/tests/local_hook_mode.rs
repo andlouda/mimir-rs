@@ -7,6 +7,7 @@ mod takings;
 
 use mimir_core::access::{Gate, SealedKind, UserChange, LOCAL_ASKS, LOCAL_ONLY_BAR};
 use mimir_core::bar_sets::{BAR_KIND, LOCAL_MODE_KIND};
+use mimir_core::seal::HowKept;
 use serde_json::json;
 use takings::{Setup, Vault, EVERY_VAULT, PLANTED};
 
@@ -40,6 +41,101 @@ fn it_asks_again_at_the_click_however_the_vault_stands() {
             assert!(!only_bars(&again), "{vault:?}: the old file");
         }
     }
+}
+
+/// "Asks again" is clicked while the vault is locked, Mimir ends, and somebody
+/// puts the old entry back, whose seal still stands (step 8 of the register).
+/// Fails if the word is kept by the missing entry alone, or if the user cannot
+/// choose "only bar" again.
+#[test]
+fn asking_again_while_locked_holds_after_a_restart() {
+    for confirmed in [false, true] {
+        let mut setup = Setup::new(Vault::Locked);
+        let gate = setup.start();
+        gate.settle_seals();
+        assert!(gate.local_hook_only_bar(gate.clicked(), None));
+        let id = setup.live(LOCAL_MODE_KIND).remove(0);
+        let old = setup.on_disk(LOCAL_MODE_KIND, &id).unwrap();
+        setup.place.lock();
+        assert_eq!(gate.local_hook_asks(), HowKept::Noted);
+        drop(gate);
+        setup.plant(LOCAL_MODE_KIND, &id, &old);
+
+        let gate = setup.restart();
+        setup.place.unlock();
+        assert!(!only_bars(&gate), "opened");
+        gate.settle_seals();
+        assert!(!only_bars(&gate), "settled");
+        let gate = setup.restart();
+        assert!(!only_bars(&gate), "for good");
+        let listed = gate.unconfirmed();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].kind, SealedKind::LocalHookMode);
+        if confirmed {
+            assert!(gate.confirm(gate.clicked(), &listed[0]));
+        } else {
+            assert!(gate.local_hook_only_bar(gate.clicked(), None));
+        }
+        assert!(only_bars(&gate));
+        assert!(gate.unconfirmed().is_empty());
+        assert!(only_bars(&setup.restart()));
+    }
+}
+
+/// The register and the entry have to name the same list. Fails if a sealed
+/// entry of before is enough.
+#[test]
+fn an_old_entry_with_its_seal_does_not_change_the_list_of_the_register() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    gate.settle_seals();
+    let mine = gate.add_bar_list("Mine").expect("a list");
+    assert!(gate.local_hook_only_bar(gate.clicked(), None));
+    assert!(gate.local_hook_only_bar(gate.clicked(), Some(&mine)));
+    for id in setup.live(LOCAL_MODE_KIND) {
+        setup.store.delete(LOCAL_MODE_KIND, &id).unwrap();
+    }
+    // The one the user changed, with a seal as an older index would have it.
+    let old = json!({"hooks_mode": "only_bar"});
+    setup.plant(LOCAL_MODE_KIND, PLANTED, &old);
+    assert!(setup.seals.seal_written(LOCAL_MODE_KIND, PLANTED, &old));
+    assert!(!only_bars(&gate));
+}
+
+/// How long "asks" holds, for whoever has to know it: also where it asked
+/// already. Fails if "it did so before" and "it could not be written" are the
+/// same answer.
+#[test]
+fn the_answer_to_asking_again_says_how_long_it_holds() {
+    for (vault, wanted) in [
+        (Vault::Open, HowKept::Sealed),
+        (Vault::Locked, HowKept::Noted),
+        (Vault::Absent, HowKept::Noted),
+    ] {
+        let setup = Setup::new(vault);
+        let gate = setup.start();
+        gate.settle_seals();
+        assert!(gate.local_hook_only_bar(gate.clicked(), None));
+        setup.lock_if_locked();
+        assert_eq!(gate.local_hook_asks(), wanted, "{vault:?}");
+        assert_eq!(gate.local_hook_asks(), wanted, "{vault:?}: once more");
+    }
+
+    // Without a vault, and the entry cannot go: the register beside says it.
+    use std::os::unix::fs::PermissionsExt;
+    let mut setup = Setup::new(Vault::Absent);
+    let gate = setup.start();
+    assert!(gate.local_hook_only_bar(gate.clicked(), None));
+    let place = setup.directory.path().join(LOCAL_MODE_KIND);
+    let mode = |mode| std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    assert_eq!(gate.local_hook_asks(), HowKept::Noted);
+    assert!(!only_bars(&gate));
+    assert!(!only_bars(&setup.restart()));
+    mode(0o700).unwrap();
+    let gate = setup.restart();
+    assert!(gate.local_hook_only_bar(gate.clicked(), None));
+    assert!(only_bars(&setup.restart()));
 }
 
 /// Fails if the mode can be switched on while the vault is locked, by a list
