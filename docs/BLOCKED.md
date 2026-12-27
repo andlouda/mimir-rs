@@ -4429,6 +4429,14 @@ Entschieden nach "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPE
 - **Frage 1:** Was gilt nach einem Start, solange der Tresor noch nicht offen war? **Entscheidung:** höchstens Stufe 1, gleich welche Vorlage. Preis: Wer einen Tresor hat, hat Stufe 2 erst, wenn er ihn öffnet. (Kommt mit V2.)
 - **Frage 2:** Bleibt eine Stufe, die du von Hand ausschaltest, nach einem Neustart aus? **Entscheidung:** ja. (Kommt mit V2.)
 - **Frage 3:** Was, wenn sich der strengere Teil einer Vorlage nicht dauerhaft schreiben lässt oder eine Öffnung scheitert? **Entscheidung:** Dann öffnet sich nichts, und was schon offen war, geht wieder zu. (Im Modell; im Tor mit V5.)
-- **Frage 4:** Darf die Seite Vorlagen zeigen, bevor man sie anwenden kann? **Entscheidung:** ja, nur zum Vergleichen, mit dem Satz, dass Anwenden noch nicht geht. Eine halb angewendete "Produktion" wäre gelogen.
+- **Frage 4:** Darf die Seite Vorlagen zeigen, bevor man sie anwenden kann? **Entscheidung:** ja, nur zum Vergleichen, mit dem Satz, dass Anwenden noch nicht geht. Eine halb angewendete "Produktion" wäre gelogen. (Erledigt: Mit V5 geht Anwenden, der Satz ist weg.)
 - **Frage 5:** Was geschieht mit der Frage nach einer Liste, wenn du inzwischen etwas wegnimmst? **Entscheidung:** Sie ist hinfällig, gleich was es war. Die Liste sagte, was sich öffnet, und das kann sich geändert haben.
 - **Frage 6:** Gilt das Löschen einer eigenen Vorlage als Wegnehmen? **Entscheidung:** ja. Es ändert nichts an dem, was gilt, macht aber ein wartendes Ja ungültig: Es könnte dieser Vorlage gelten.
+
+**Beim Anwenden entschieden (V1 bis V3, V5, V9; geschrieben ohne Compiler auf `w-p1c`):**
+
+- **Frage 7:** Die Stufen 1 und 2 hat ein Lauf von selbst an. Kommen sie in einem Fenster zurück, wenn ein anderes sie weggenommen und wieder gegeben hat? **Entscheidung:** nein, wie jede andere Stufe. Preis: ein Klick in diesem Fenster.
+- **Frage 8:** Ein Aufruf ging ohne Frage durch, und bevor er ausgeführt ist, legst du die Freigaben still. **Entscheidung:** Er wird abgelehnt und nicht nachträglich gefragt; der nächste Versuch fragt.
+- **Frage 9:** In welcher Reihenfolge öffnet das Tor? **Entscheidung:** erst der Entwicklermodus (endet ohnehin mit dem Start), dann das Register in einem Schreiben, zuletzt die Stufen im Lauf. Der Plan hatte die Freigaben zuerst; ein Absturz danach hätte sie allein gelten lassen.
+- **Frage 10:** Zählt ein Ja noch, wenn sich seit der Frage etwas an der Liste der Freigaben geändert hat, die zurückkommen? **Entscheidung:** nein, auch wenn nur ein Wort eines Sets anders ist.
+- **Frage 11:** Das Ende von "Offene Entwicklung" soll im Protokoll stehen, aber nicht bei jedem Start neu. **Entscheidung:** Neben dem gespeicherten Namen steht ein Vermerk, dass es dort steht. Der Name selbst bleibt; eine ältere Fassung liest einen Eintrag mit dem Vermerk als "keine Vorlage gewählt".
