@@ -25,6 +25,8 @@ impl Gate {
 
     /// [`Gate::begin`], also for a change that gives an AI more.
     pub fn begin_unticketed(&self, change: UserChange) -> Begun {
+        // As a click hears of the other windows ([`Gate::clicked`]).
+        self.hear_of_clients();
         let turn = self.kept_turn();
         self.begin_in_turn(change, turn)
     }

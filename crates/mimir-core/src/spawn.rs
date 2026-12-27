@@ -320,7 +320,7 @@ mod tests {
             "mimir-term",
         ];
         let sources = sources(&crates, 125, 1_200_000);
-        let with_turn = |source: &&Source| source.code.contains("static TURN: Mutex<()>");
+        let with_turn = |source: &&Source| source.code.contains("static TURN: Turns");
         let with_terminal = |source: &&Source| source.code.contains("pty_process::open()");
         assert_eq!(sources.iter().filter(with_turn).count(), 1);
         assert_eq!(sources.iter().filter(with_terminal).count(), 1);

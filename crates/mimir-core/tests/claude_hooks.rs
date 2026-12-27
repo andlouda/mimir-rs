@@ -874,16 +874,26 @@ fn is_of_the_control_interface(name: &str) -> bool {
 /// `limits`: what the user restricted for clients, in the vault beside the
 /// entries of before. The gate is its one caller; no tool lifts anything in it
 /// (`crate::access::Gate::gives` alone does, by a click in the window).
-const MODULES_OF_THE_GATE: [&str; 14] = [
+///
+/// Four with the keys per AI client. `client_keys`: what is kept of the
+/// clients (a digest, never the key), and the file a new key is written to;
+/// no tool makes, changes or lists one. `lineage`, `plain_file` and
+/// `installed`: which program a client was started by, and the digest of that
+/// file, for the pin.
+const MODULES_OF_THE_GATE: [&str; 18] = [
     "access",
     "audit",
+    "client_keys",
     "command",
     "forge",
     "host_sessions",
+    "installed",
     "instance",
     "limits",
+    "lineage",
     "pace",
     "pane_name",
+    "plain_file",
     "profiles",
     "seal",
     "sets",

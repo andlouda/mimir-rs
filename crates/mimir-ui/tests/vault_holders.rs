@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What is drawn and holds nothing of the vault, and why that is so.
-const HOLDS_NOTHING: [(&str, &str); 14] = [
+const HOLDS_NOTHING: [(&str, &str); 15] = [
     (
         "AgentPanel",
         "shows the session files of agents, which the vault does not seal",
@@ -48,6 +48,11 @@ const HOLDS_NOTHING: [(&str, &str); 14] = [
     ("KnownHostsPage", "shows files of known hosts"),
     ("MarkdownView", "shows what an agent said"),
     ("OverviewPage", "shows the panes and what runs in them"),
+    (
+        "SessionsPage",
+        "shows session files of agents and which panes ran isolated; none of it is sealed with \
+         the vault",
+    ),
     ("SettingsPage", "shows settings and places"),
     ("Sidebar", "shows panes, hosts and folders"),
     (
@@ -240,8 +245,8 @@ fn every_holder_stands_in_the_one_list_and_one_place_takes_the_lock() {
         "one place takes the lock, and it goes through the list"
     );
     // Where it is defined, where the event is taken, and where the window
-    // hears that the core failed.
-    assert_eq!(count("forget_what_the_vault_gave("), 3);
+    // hears that the core failed, hangs, or has no watch.
+    assert_eq!(count("forget_what_the_vault_gave("), 5);
     let failed = the_file_with(
         &files,
         &["Event::CoreFailed {} =>", "forget_what_the_vault_gave("],

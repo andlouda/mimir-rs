@@ -67,7 +67,7 @@ struct Window {
 impl Executor for Window {
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
         let shows = self.shows.lock().unwrap().clone();
-        let pane = |pane| PaneInfo {
+        let pane = move |pane| PaneInfo {
             pane,
             title: shows.clone(),
             host: String::new(),

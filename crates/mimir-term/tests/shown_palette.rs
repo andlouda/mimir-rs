@@ -87,11 +87,11 @@ fn seen(colours: &str) -> bool {
 #[test]
 fn every_pair_of_the_sixteen_colours_is_seen_or_stands_on_the_list() {
     let mut not_seen = Vec::new();
-    for over in 0..16 {
+    for (over, name) in NAMES.iter().enumerate() {
         for under in 0..16 {
             let is_seen = seen(&format!("{}{}", text(over), behind(under)));
             if over == under {
-                assert!(!is_seen, "{} on itself", NAMES[over]);
+                assert!(!is_seen, "{} on itself", name);
             } else if !is_seen {
                 not_seen.push((over, under));
             }
@@ -125,8 +125,8 @@ fn ordinary_text_is_seen_on_every_background_but_yellow() {
 /// palette's black included (1.27).
 #[test]
 fn every_colour_is_seen_on_the_ground_of_the_pane() {
-    for over in 0..16 {
-        assert!(seen(&text(over)), "{}", NAMES[over]);
+    for (over, name) in NAMES.iter().enumerate() {
+        assert!(seen(&text(over)), "{}", name);
     }
     assert!(seen(""), "ordinary text");
 }
