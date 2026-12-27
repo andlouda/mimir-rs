@@ -362,30 +362,6 @@ run
 run --uninstall
 check "uninstall ends well" ended_well
 check "a home that was empty is empty again" is_empty "$H"
-
-# Without the licence texts of the parts nothing is installed. Fails if
-# ci/install-local.sh leaves them out instead of refusing.
-world
-release 1
-rm "$REPO/target/release/mimir-third-party-licenses.txt"
-run
-check "without the licence texts it is refused" refused
-check "and names the file" said "mimir-third-party-licenses.txt fehlt"
-check "and nothing was installed" is_empty "$H"
-stamp_build
-sed -i '/^third-party-licenses /d' "$REPO/target/release/mimir-build.txt"
-run
-check "a stamp without them is refused" refused
-check "and says so" said "nennt keine Lizenztexte"
-
-# Removing takes exactly its own documents: a file beside them stays.
-world
-release 1
-run
-echo mine >"$DOC/other"
-run --uninstall
-check "the licence is removed" gone "$DOC/LICENSE"
-check "so are the other two" [ "$(ls "$DOC")" = other ]
 run --uninstall
 check "a second uninstall has nothing to do" said "Es ist nichts installiert"
 run --verify
@@ -415,6 +391,29 @@ run
 echo changed >"$BIN/mimir-hook"
 run --uninstall --force
 check "with --force a changed file goes too" is_empty "$H"
+
+# Without the licence texts of the parts nothing is installed. Fails if
+# ci/install-local.sh leaves them out instead of refusing.
+world
+release 1
+rm "$REPO/target/release/mimir-third-party-licenses.txt"
+run
+check "without the licence texts it is refused" refused
+check "and names the file" said "mimir-third-party-licenses.txt fehlt"
+check "and nothing was installed" is_empty "$H"
+sed -i '/^third-party-licenses /d' "$REPO/target/release/mimir-build.txt"
+run
+check "a stamp without them is refused" refused
+check "and says so" said "nennt keine Lizenztexte"
+
+# Removing takes exactly its own documents: a file beside them stays.
+world
+release 1
+run
+echo mine >"$DOC/other"
+run --uninstall
+check "the licence is removed" gone "$DOC/LICENSE"
+check "so are the other two" [ "$(ls "$DOC")" = other ]
 
 # A manifest somebody changed cannot make the script remove anything else.
 world
