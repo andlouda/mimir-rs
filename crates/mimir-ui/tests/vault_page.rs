@@ -5903,6 +5903,11 @@ const NAMED: [&str; 85] = [
 /// a narrow one the notes follow it, so the end of the page is not where
 /// it stands.)
 fn click_at_the_end(page: &Entity<VaultPage>, cx: &mut VisualTestContext, selector: &str) {
+    bring_into_view(page, cx, selector);
+    click(cx, selector);
+}
+
+fn bring_into_view(page: &Entity<VaultPage>, cx: &mut VisualTestContext, selector: &str) {
     cx.focus(page);
     let main = bounds(cx, "vault-main");
     let down = bounds(cx, selector).center().y - main.center().y;
@@ -5917,7 +5922,6 @@ fn click_at_the_end(page: &Entity<VaultPage>, cx: &mut VisualTestContext, select
         now.top() >= main.top() && now.bottom() <= main.bottom(),
         "{selector} is not in view: {now:?} in {main:?}"
     );
-    click(cx, selector);
 }
 
 /// Holds that nothing with a name is painted to the left or to the right
@@ -6016,31 +6020,36 @@ fn nothing_of_the_ways_is_painted_outside_the_page_in_a_small_and_in_a_large_win
         key_answers(&page, cx, FEW);
         click(cx, "vault-add-this-key");
         seen += assert_inside_the_main_part(cx, "add");
-        click(cx, "vault-cancel");
-        click(cx, "vault-way-remove-1");
+        // The texts of the page are longer than this window is high: each is
+        // scrolled to, as the user would.
+        click_at_the_end(&page, cx, "vault-cancel");
+        click_at_the_end(&page, cx, "vault-way-remove-1");
+        bring_into_view(&page, cx, "vault-proof-master");
         type_into(cx, "vault-proof-master", MASTER);
-        click(cx, "vault-remove-yes");
+        click_at_the_end(&page, cx, "vault-remove-yes");
         refuse(&page, cx, VaultRefusal::TooFewWays);
         seen += assert_inside_the_main_part(cx, "remove");
-        click(cx, "vault-remove-no");
+        click_at_the_end(&page, cx, "vault-remove-no");
         click_at_the_end(&page, cx, "vault-delete-vault");
         seen += assert_inside_the_main_part(cx, "delete");
+        bring_into_view(&page, cx, "vault-proof-master");
         type_into(cx, "vault-proof-master", MASTER);
+        bring_into_view(&page, cx, "vault-delete-name-field");
         type_into(cx, "vault-delete-name-field", VAULT);
         assert!(shown(cx, "vault-delete-vault-yes"));
         let yes = bounds(cx, "vault-delete-vault-yes");
         let main = bounds(cx, "vault-main");
         assert!(yes.left() >= main.left() && yes.right() <= main.right());
         seen += assert_inside_the_main_part(cx, "delete, ready");
-        click(cx, "vault-delete-vault-no");
+        click_at_the_end(&page, cx, "vault-delete-vault-no");
 
         // A vault with keys only: the proof is a key that is chosen.
         set(&page, cx, VaultView::default());
         set(&page, cx, open_with(keys(), Some(READY)));
-        click(cx, "vault-way-remove-0");
+        click_at_the_end(&page, cx, "vault-way-remove-0");
         key_answers(&page, cx, FEW);
         seen += assert_inside_the_main_part(cx, "proof by a key");
-        click(cx, "vault-remove-no");
+        click_at_the_end(&page, cx, "vault-remove-no");
 
         // A run that cannot talk to hardware keys.
         set(&page, cx, open_with(ways(), Some(KeyStatus::Unavailable)));

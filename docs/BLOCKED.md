@@ -4533,6 +4533,20 @@ Gemeinsame Ursache der drei mittleren Befunde: Ein Vermerk ohne Schlüssel entsc
 
 **Offen aus dieser Prüfung:** L7 (ein Abbruch zwischen Vermerk und Datei kostet jede Sitzung ihre Stufe) und L8 (die Seite "Tresor" nennt den Grund nicht, warum ein Löschen angehalten wurde).
 
+### Block R5e: die Prüfung von `0e331409..e6c2b5b2` (27. Dezember 2026)
+
+Gemeinsame Ursache von Medium 1: Ein Fenster, dessen Stand überholt schien, zählte als eines, das nichts weiß, und glaubte dann den Dateien. Regel seitdem: Was ein Fenster je gelesen hat, geht beim Klick "der Tresor ist weg" immer mit.
+
+**Entscheidungen nach "Sicherheit und Stabilität zuerst", für den Eigentümer getroffen; er kann sie zurücknehmen:**
+
+1. **Frage (L4):** Der Nutzer löscht den Tresor in Fenster A und hebt dort eine Stufe an. Fenster B hat seit dem Löschen nicht nachgesehen und kennt noch die niedrigere. Was gilt nach "der Tresor ist weg" in B? **Entscheidung:** Die niedrigere, und das steht einmal im Protokoll (`vault_limits_lost`). B kann das Anheben nicht von einem gefälschten Ende unterscheiden; Stufe 4 wäre im zweiten Fall weiter als die letzte Wahl. Preis: Der Nutzer hebt die Stufe noch einmal an. Damit es selten vorkommt, sieht auch ein unbenutztes Fenster jede Minute nach. Hat B dabei alles, was es kannte, daneben gesehen, gelten die Klicks seither.
+2. **Frage:** Gilt diese Ausnahme ("alles schon einmal daneben gesehen") auch für einen überholten Stand? **Entscheidung:** Nein, er geht immer mit. Preis: War B gesperrt, während in A etwas angehoben wurde, ist auch dieses Anheben nach dem Klick in B zu wiederholen, mit einem Wort im Protokoll.
+3. **Frage:** Bleibt die Ausnahme für ein Fenster, das den letzten Stand kennt? **Entscheidung:** Ja. Ohne sie nähme jedes gewöhnliche Löschen mit zwei Fenstern das Anheben danach zurück. Wer sie ausnutzen will, muss zwei ganze Paare nacheinander fälschen; das ist die Grenze (1) der SPEC.
+4. **Frage:** Ein Fenster, das **nie** etwas gelesen hat, sagt "der Tresor ist weg". Das Strengste, oder was daneben steht? **Entscheidung:** Weiter was daneben steht, wenn die Nummer stimmt (Entscheidung 2 aus R5d). Das Strengste nähme jedem, der ein zweites Fenster nie entsperrt hat, bei einem gewöhnlichen Löschen alles, ohne dass etwas verloren war. Es bleibt die Grenze (3).
+5. **Frage:** Ein gesperrtes Fenster sieht eine andere Datei des Registers im Tresor, aber der Vermerk über den letzten Stand sagt nichts davon. **Entscheidung:** Sein Stand gilt als überholt; der Vermerk ist dazu nicht nötig.
+
+**Offen aus dieser Prüfung:** L5 (lässt sich der Vermerk über den letzten Stand nicht schreiben, geht der Klick trotzdem in den Tresor, und ein anderes gesperrtes Fenster kann seinen älteren Stand für den letzten halten, bis es nachsieht) und L6 (die Form der Prüfsumme nur über die Datei wird noch gelesen; sie gibt kein neues Recht, aber viele Tests schreiben sie).
+
 ### Zwei Fragen, für den Eigentümer entschieden (27. Dezember 2026; er kann sie zurücknehmen)
 
 Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPEC ("Das Register neben dem Tresor"); Code: `seal/beside.rs`, `seal/limits.rs`; Tests: `limits_beside.rs`.
