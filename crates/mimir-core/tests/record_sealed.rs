@@ -601,6 +601,10 @@ fn a_swapped_public_key_is_never_sealed_to_and_is_found_at_the_opening() {
     assert_eq!(public_key(place.path()), ours);
     assert_eq!(store.seal_state().check, Some(KeyCheck::Swapped));
     assert_eq!(store.take_key_finding(), Some(KeyCheck::Swapped));
+    // The log took nothing just then: it is not lost (review of `aff75f1c`,
+    // L5).
+    store.give_back_finding(KeyCheck::Swapped);
+    assert_eq!(store.take_key_finding(), Some(KeyCheck::Swapped));
     assert_eq!(store.take_key_finding(), None);
     // It stays said for the run, also after another opening, and is not
     // told to the log twice.
@@ -771,6 +775,37 @@ fn ending_the_vault_makes_the_record_plain_and_keeps_what_waited() {
     // The next start takes nothing for a vault.
     let next = store_with(place.path(), &keys);
     assert!(!next.is_sealed());
+}
+
+/// Review of `aff75f1c`, L4. Fails if a line that waited, and could not be
+/// written plain when the vault ended, is gone without being counted; or if a
+/// record somebody holds at that moment goes on sealing for a vault that is
+/// gone.
+#[test]
+fn what_waited_and_could_not_be_written_when_the_vault_ended_is_counted() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    drop(store);
+    keys.lock();
+    let store = store_with(place.path(), &keys);
+    store.append(&entry(3, NOW + 1, "waited"), NOW + 1).unwrap();
+    store.append(&entry(4, NOW + 2, "waited"), NOW + 2).unwrap();
+    store.seal(3, true, NOW + 3).unwrap();
+    keys.set_up.store(false, Ordering::SeqCst);
+    let held = std::fs::File::open(root(place.path())).unwrap();
+    held.lock().unwrap();
+    store.vault_ended().unwrap_err();
+    drop(held);
+    let unwritten = |store: &RecordStore| -> u64 {
+        let limited = store.limited();
+        limited.iter().map(|limited| limited.note.unwritten).sum()
+    };
+    assert_eq!(unwritten(&store), 2);
+    assert_eq!(store.seal_state().waiting, 0);
+    assert!(!store.is_sealed());
+    assert_eq!(store.sealed_through(3), u64::MAX, "the mark is there");
+    store.append(&entry(3, NOW + 4, "after"), NOW + 4).unwrap();
+    assert_eq!(read_pane(&store, 3, NOW + 5), ["after"]);
 }
 
 /// The record and the seals of a run share one latch: a vault hidden

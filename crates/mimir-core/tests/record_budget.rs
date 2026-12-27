@@ -755,3 +755,90 @@ fn a_file_of_this_run_never_gives_way_among_the_files_whose_lines_are_kept() {
     assert_eq!(kept.len(), 256);
     assert_eq!(kept[own], 2, "the first line says whose it is");
 }
+
+/// Opens or closes a directory for writing. A directory nobody can write to
+/// stands for a full disk.
+fn writable(directory: &Path, yes: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if yes { 0o700 } else { 0o500 };
+    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Review of `aff75f1c`, M2. Fails if the number of entries that could not be
+/// written goes to the file only at the first of them: 400 were lost, and the
+/// next run said 1.
+#[test]
+fn every_entry_that_could_not_be_written_is_known_to_the_next_run() {
+    let place = outer();
+    // The budget of an hour of the real store: every one of them would fit.
+    let store = RecordStore::open(&place.path().join("record"))
+        .unwrap()
+        .with_kept_notes();
+    let record = place.path().join("record");
+    writable(&record, false);
+    for at in 0..400 {
+        store
+            .append(&entry(1, NOW + at, "x"), NOW + at)
+            .unwrap_err();
+    }
+    writable(&record, true);
+    store.ends(NOW + 500);
+    let next = plain_store(place.path(), 256 << 20).with_kept_notes();
+    assert_eq!(next.earlier().unwritten, 400);
+    assert_eq!(next.earlier().unwritten_at, Some(NOW + 399));
+}
+
+/// The same review: on a full disk the file with the numbers cannot be
+/// written either. Fails if that is tried once an hour only, or not again at
+/// the end.
+#[test]
+fn numbers_that_could_not_be_kept_are_tried_again() {
+    let place = outer();
+    let store = plain_store(place.path(), 256 << 20).with_kept_notes();
+    let record = place.path().join("record");
+    let kept = || {
+        let next = plain_store(place.path(), 256 << 20).with_kept_notes();
+        next.earlier().unwritten
+    };
+    writable(&record, false);
+    writable(place.path(), false);
+    for at in 0..5 {
+        store
+            .append(&entry(1, NOW + at, "x"), NOW + at)
+            .unwrap_err();
+    }
+    writable(place.path(), true);
+    // Not with every entry: a moment lies between two tries.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    store.append(&entry(1, NOW + 9, "x"), NOW + 9).unwrap_err();
+    writable(&record, true);
+    assert_eq!(kept(), 6, "with the next entry");
+
+    writable(&record, false);
+    writable(place.path(), false);
+    store
+        .append(&entry(1, NOW + HOUR_MS, "x"), NOW + HOUR_MS)
+        .unwrap_err();
+    writable(place.path(), true);
+    writable(&record, true);
+    assert_eq!(kept(), 6);
+    store.ends(NOW + HOUR_MS + 1);
+    assert_eq!(kept(), 7, "at the end");
+}
+
+/// The same for lines beyond the budget of an hour.
+#[test]
+fn every_line_beyond_the_budget_is_known_to_the_next_run() {
+    let place = outer();
+    let store = plain_store(place.path(), 256 << 20).with_kept_notes();
+    for at in 0..300 {
+        store
+            .append(&entry(1, NOW + at, "flood"), NOW + at)
+            .unwrap();
+    }
+    let over = note(&store, Some(1)).unwrap().note.over_budget;
+    assert!(over > 1);
+    store.ends(NOW + 400);
+    let next = plain_store(place.path(), 256 << 20).with_kept_notes();
+    assert_eq!(next.earlier().over_budget, over);
+}

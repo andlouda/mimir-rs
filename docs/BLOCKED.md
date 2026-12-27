@@ -4293,6 +4293,21 @@ Quelle `target/m2/review-landed-f2123bf6.md`; der Prüfer hat nur gelesen. Jeder
 - **Gedrehte Erwartung:** `remote_hooks/mark.rs`, `only_the_form_of_this_build_is_on`, hielt einen meldenden und einen aufzeichnenden Eintrag mit einem erfundenen Programm hinter dem Skript für einen von heute. Genau das war M4. Jetzt ist keiner der nachgestellten Einträge "an", und der ganze Befehl, den dieser Bau schreibt, ist es.
 - **Offen aus derselben Prüfung:** L1 bis L8 und L10; L9 zum Teil (der Prüfer muss jetzt `perl` oder `python3` heißen). Ob ein Hook wirklich lief, zeigt nur, was ankommt; eine Zeile "zuletzt kam etwas an" je Host gibt es noch nicht. Für OpenCode wäre sie nötig, weil dort ein Plugin still ausfallen kann.
 
+## Speicherung, Block S1c (27. Dezember 2026, Befunde der Prüfung von `f9f2a55d..aff75f1c`)
+
+M1, M2, L1, L2, L4, L5 und L6 sind am Code nachgesehen und stimmten; M1 und M2 waren Fehler aus S1b. Was gilt, steht in der SPEC ("Das Ende der Protokolle", "Reihenfolge der Sperren", "Was sich nicht schreiben ließ", "Lesen und Schreiben in einem Zug").
+
+- **M1. Die Klasse:** Der Lauf wusste mehr, als er verglich. Für jede Datei der Aufzeichnung, in die er geschrieben hat, auch eine frühere dieses Laufs, zählt jetzt, was er schrieb. **Frage:** Gilt das auch für Audit-Log und Hook-Log? **Entscheidung:** nein, wie in S1b: In sie schreiben mehrere Fenster, und die Minute bleibt als genannte Grenze.
+- **M1, zweiter Weg. Frage:** Was, wenn eine Datei eines früheren Laufs fehlt? **Entscheidung:** kein Wort (sie kann wegen ihres Alters gegangen sein), aber ihre Zahl bleibt gemerkt. Dafür gibt es keine Frist; es sind höchstens 256, und was dieser Lauf selbst entfernt, wird vergessen.
+- **M2. Frage:** Bei jedem Eintrag schreiben? **Entscheidung:** nein, eine Flut soll den Datenträger nicht beschäftigen: beim ersten je Pane und Stunde, jede Minute (auch ohne Tresor) und am Ende; scheitert es, mit den nächsten Einträgen, höchstens einmal je Sekunde. Der Text sagt "mindestens".
+- **L1:** "Hält jemand fest" ist nicht mehr "ist weg", für Audit-Log und Tresor. Ein Audit-Log, das ein anderes Programm **unlesbar** macht (Rechte), gilt auch als "gerade nicht zu prüfen"; ein eigenes Wort dafür fehlt weiter (offene Hälfte von L3 der vorigen Prüfung).
+- **L2:** Die Prüfung ist nicht erweitert, sondern die Behauptung berichtigt.
+- **L4:** Endet der Tresor, während ein anderes Programm die Aufzeichnung festhält, war vorher gar nichts geschehen: Mimir versiegelte weiter für einen Tresor, den es nicht mehr gibt. Jetzt endet er im Speicher in jedem Fall; was nicht geschrieben werden konnte, ist gezählt, und die versiegelten Dateien bleiben liegen (der nächste Start fragt dann nach dem Tresor).
+- **L5:** Der Befund über den Schlüssel der Aufzeichnung kommt beim nächsten Öffnen wieder, wenn das Hook-Log ihn nicht nahm. **Offen:** das Wort über übernommene Rechte (`core.rs`, einmal beim Start); die Seite "KI" listet sie trotzdem.
+- **L6:** eine Sperre auf dem Verzeichnis der Datei. `last_ways.rs` liest und schreibt weiter ohne sie; daran hängen nur Worte.
+- **Offen:** L3 (zwei Fenster können dieselbe Lücke je einmal sagen).
+- **Tests:** Keine Erwartung gedreht. `record_kept.rs` verlangt jetzt "at least 7" statt "7".
+
 ## Speicherung, Block S1b (27. Dezember 2026, Befunde der Prüfung von `f2123bf6..f9f2a55d`)
 
 H1, M1, M2, M3 und L1 sind am Code nachgesehen und stimmten. Was gilt, steht in der SPEC ("Das Ende der Protokolle", "Reihenfolge der Sperren", "Was sich nicht schreiben ließ", "Lesen und Schreiben in einem Zug").

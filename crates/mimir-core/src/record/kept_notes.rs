@@ -23,10 +23,11 @@
 //! Deleting it loses these counts and never an entry; what was pushed out
 //! also stands in the log of hooks (`record_dropped`). It is written whole (0600, by
 //! [`crate::whole_file::write`]) when a pane goes over its budget for the
-//! first time in an hour and whenever entries are pushed out, so a flood
-//! makes it be written once an hour per pane, not once a line. The counts
-//! between two writings live in memory; after a restart the page says at
-//! least that, and when, lines of the pane were not stored. No host can
+//! first time in an hour, whenever entries are pushed out, once a minute
+//! where more was counted since, and at the end; so a flood makes it be
+//! written once a minute, not once a line. Where it cannot be written the
+//! next entries try again. The counts between two writings live in memory:
+//! after a crash some can be missing, so the page says "at least". No host can
 //! write to it or make it roll: it has one entry per pane, at most
 //! [`super::budget::MAX_PANES`].
 
