@@ -291,7 +291,9 @@ async fn a_forged_list_lifts_nothing_while_mimir_runs() {
     assert!(setup.gate.widening_of(&between).is_some());
     let gate = &setup.gate;
     let _ = gate.finish(gate.begin_unticketed(between));
-    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+    let clients = setup.gate.ai_clients();
+    let listed = clients.iter().find(|one| one.id == lowered.id).unwrap();
+    assert_eq!(listed.highest, Level::Read);
 
     setup.place.unlock();
     for step in 0..2 {
