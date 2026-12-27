@@ -159,11 +159,11 @@ impl SessionsPage {
         let line = self.line_of(row, session, held);
         // Why the pane will begin isolated, in words under the line: the
         // label of the action alone would not say it. While the records of
-        // isolated panes cannot be read, the reason is the same for every
+        // isolated panes cannot be read or carry no seal, the reason is the same for every
         // row and stands once above the list (`all_isolated_block`); the
         // row then says only that it opens isolated (finding R5-L3). The
         // sentence begins with what must be read: it is cut at the edge.
-        let unusable = self.records_unusable();
+        let said_above = self.all_isolated_why().is_some();
         let why = self.opens_isolated(row).then(|| {
             div()
                 .debug_selector(move || format!("sessions-isolated-why-{row}"))
@@ -172,7 +172,7 @@ impl SessionsPage {
                 .truncate()
                 .pl(m(WHEN_COLUMN + PANE_COLUMN + 2. * PAD))
                 .text_color(rgb(TEXT_FAINT))
-                .child(if unusable {
+                .child(if said_above {
                     t!("sessions.opens_isolated").into_owned()
                 } else {
                     t!("sessions.resume_isolated_why").into_owned()

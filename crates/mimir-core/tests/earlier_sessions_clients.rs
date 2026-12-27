@@ -139,8 +139,8 @@ async fn the_records_of_isolated_panes_are_the_users_and_say_when_they_cannot_be
         "{for_client:?}"
     );
     assert_eq!(for_client, list_for_client);
-    // The user: the read is a stub until the branch that keeps the
-    // records is in, and the answer says that they cannot be read.
+    // The user: this core has no place for its data, so nothing was kept,
+    // and the answer says that the records cannot be read.
     let own = core.request(Request::IsolatedPaneRecords {}).await;
     assert_eq!(
         own,
@@ -148,6 +148,8 @@ async fn the_records_of_isolated_panes_are_the_users_and_say_when_they_cannot_be
             records: Vec::new(),
             more: false,
             usable: false,
+            known_since_ms: None,
+            unsealed: false,
         }
     );
     core.stop().await;

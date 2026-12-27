@@ -290,6 +290,12 @@ impl Workspace {
             .into_iter()
             .map(|line| {
                 let state = agent_state_text(line.state);
+                // First, so that no edge cuts it off.
+                let state = if self.isolated.contains(&line.pane) {
+                    format!("{} · {state}", t!("overview.state_isolated"))
+                } else {
+                    state
+                };
                 Running {
                     pane: line.pane,
                     agent: format!("{} · {}", super::agent_product(line.kind), line.label),

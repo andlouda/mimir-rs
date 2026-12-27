@@ -107,7 +107,7 @@ pub enum IsolatedBy {
     /// for a session that is resumed isolated).
     User,
     /// It began isolated: it shows a session that was isolated when its
-    /// last pane went.
+    /// last pane went, or its profile is one of a server.
     Began,
 }
 

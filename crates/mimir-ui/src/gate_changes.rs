@@ -7,17 +7,20 @@
 //! carries the moment of the click along ([`GateWork::give`]): if the user
 //! took something away before its turn came, the gate does not write it.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use gpui::{App, AsyncApp, Entity, WindowHandle};
 use mimir_core::access::{BarStanding, Begun, Clicked, Gate, ListInForce, UserChange};
-use mimir_proto::PaneId;
+use mimir_core::Core;
+use mimir_proto::{ErrorCode, IsolatedHow, PaneId, Request, Response};
 use rust_i18n::t;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::access::GateWork;
 use crate::ai_page::AiPageEvent;
 use crate::hooks_page::BarChange;
+use crate::isolation_marks::{outcome, Outcome};
 use crate::workspace::Workspace;
 
 /// Makes, confirms, takes from a file or writes into one a set of approvals,
@@ -132,66 +135,90 @@ pub fn change_bars(
 }
 
 /// The user confirmed that the isolation of a pane ends
-/// (`WorkspaceEvent::LiftWanted`): the gate decides, and the window hears
-/// what came of it. Without a gate no client gets in, and there is nothing
-/// to decide. A gate that never answers has not let the pane go.
+/// (`WorkspaceEvent::LiftWanted`). First the core closes what the pane has
+/// shown until now and writes that down; only then the gate decides, and the
+/// window hears what came of it. So no client reads the pane before the mark
+/// of its isolated time is on the disk (`docs/SPEC.md`, "Isolation: was über
+/// ein Terminal hinaus gilt", I4). The moment of the yes is taken here: what
+/// the user takes away while the core writes is the later word.
+///
+/// Where the core could not write, nothing is lifted. Where the gate does
+/// not let the pane go, the core hears that it is isolated still. Without a
+/// gate no client gets in, and there is nothing to decide. A gate that never
+/// answers has not let the pane go.
 pub fn lift(
-    work: &GateWork,
+    work: &Arc<GateWork>,
     gate: Option<&Arc<Gate>>,
+    core: &Core,
     workspace: &Entity<Workspace>,
     (pane, number): (PaneId, u64),
     cx: &mut App,
 ) {
-    let Some(gate) = gate else {
-        workspace.update(cx, |workspace, cx| {
-            workspace.lift_decided(pane, number, true, cx)
-        });
-        return;
-    };
-    let (tell, told) = oneshot::channel();
-    work.lift(gate, pane.0, move |lifted| {
-        let _ = tell.send(lifted);
+    let at_gate = gate.map(|gate| (Arc::clone(gate), gate.clicked()));
+    let how = workspace.read(cx).isolation_began(pane);
+    let written = core.send(Request::SealRecord {
+        pane,
+        isolated: false,
+        how: IsolatedHow::default(),
     });
+    let (work, core) = (Arc::clone(work), core.clone());
     let workspace = workspace.downgrade();
     cx.spawn(async move |cx| {
-        let lifted = told.await.unwrap_or(false);
-        let _ = workspace.update(cx, |workspace, cx| {
-            workspace.lift_decided(pane, number, lifted, cx)
+        let came = lift_in_order(&work, at_gate, pane, written).await;
+        if came == Lifted::NotByTheGate {
+            drop(core.send(Request::SealRecord {
+                pane,
+                isolated: true,
+                how,
+            }));
+        }
+        let _ = workspace.update(cx, |workspace, cx| match came {
+            Lifted::NotWritten { code, message } => {
+                workspace.lift_not_written(pane, number, code, &message, cx)
+            }
+            Lifted::Yes => workspace.lift_decided(pane, number, true, cx),
+            Lifted::NotByTheGate => workspace.lift_decided(pane, number, false, cx),
         });
     })
     .detach();
 }
 
-/// Says at the bottom of the window whenever more lines of Mimir's own log
-/// could not be written than before (`mimir_core::security_log`): what they
-/// speak of has happened all the same. The page "Log" goes on saying how many.
-pub fn say_what_is_not_logged(
-    mut unwritten: watch::Receiver<u64>,
-    window: WindowHandle<Workspace>,
-    cx: &mut AsyncApp,
-) {
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        let mut before = 0;
-        loop {
-            // The number of now, before the next change is waited for: some
-            // may be missing since before the window opened.
-            let now = *unwritten.borrow_and_update();
-            if now > before {
-                let said = t!("notice.core_log_unwritten", count = now).into_owned();
-                let shown = cx.update(|cx| {
-                    window.update(cx, |workspace, _, cx| workspace.show_notice(said, cx))
-                });
-                if shown.is_err() {
-                    break;
-                }
-            }
-            before = now;
-            if unwritten.changed().await.is_err() {
-                break;
-            }
-        }
-    })
-    .detach();
+/// What came of a lifting the user confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lifted {
+    /// The mark is written, and the gate has let the pane go.
+    Yes,
+    /// The core could not write the mark: the gate was not asked.
+    NotWritten { code: ErrorCode, message: String },
+    /// The mark is written, and the gate has not let the pane go: the core
+    /// has to hear that the pane is isolated still.
+    NotByTheGate,
+}
+
+/// The two steps of a lifting in their order: `written` is the core's answer
+/// to the mark, and the gate, with the moment of the yes, is asked only once
+/// that says that it is written. `None` for a run without a gate.
+pub async fn lift_in_order(
+    work: &GateWork,
+    at_gate: Option<(Arc<Gate>, Clicked)>,
+    pane: PaneId,
+    written: impl Future<Output = Response>,
+) -> Lifted {
+    if let Outcome::NotLifted { code, message } = outcome(false, true, &written.await) {
+        return Lifted::NotWritten { code, message };
+    }
+    let Some((gate, clicked)) = at_gate else {
+        return Lifted::Yes;
+    };
+    let (tell, told) = oneshot::channel();
+    work.lift_clicked(&gate, pane.0, clicked, move |lifted| {
+        let _ = tell.send(lifted);
+    });
+    if told.await.unwrap_or(false) {
+        Lifted::Yes
+    } else {
+        Lifted::NotByTheGate
+    }
 }
 
 /// Says at the bottom of the window whenever the user confirmed something and

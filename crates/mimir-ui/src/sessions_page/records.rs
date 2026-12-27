@@ -55,6 +55,11 @@ pub enum Records {
         /// not, no pane that is isolated now is being recorded, and every
         /// session is resumed isolated: the section says so first.
         usable: bool,
+        /// Since when the records are whole, where the core said it.
+        known_since_ms: Option<u64>,
+        /// The records carry no seal although they could: they are listed,
+        /// and every session is resumed isolated all the same.
+        unsealed: bool,
     },
     /// The core refused, in its words.
     Refused(String),
@@ -80,7 +85,20 @@ impl SessionsPage {
         matches!(self.records, Records::Answered { usable: false, .. })
     }
 
-    /// While the records of isolated panes cannot be read: one sentence
+    /// Why every session is resumed isolated, whatever its row would say
+    /// for itself, as the key of the sentence that tells it: the records
+    /// cannot be read, or they carry no seal. `None` where the core judges
+    /// each session.
+    pub(super) fn all_isolated_why(&self) -> Option<&'static str> {
+        match self.records {
+            Records::Answered { usable: false, .. } => Some("sessions.all_isolated"),
+            Records::Answered { unsealed: true, .. } => Some("sessions.all_isolated_unsealed"),
+            _ => None,
+        }
+    }
+
+    /// While the records of isolated panes cannot be read, or cannot be
+    /// believed where they say that nothing ran isolated: one sentence
     /// above the earlier sessions, in the colour of text, that says why
     /// every one of them is resumed isolated and that the user lifts the
     /// isolation of the new pane. Said once, where it is read before the
@@ -88,10 +106,13 @@ impl SessionsPage {
     /// R5-L3 of the review of w-resume-5). Nothing where there is no
     /// session to resume.
     pub(super) fn all_isolated_block(&mut self, blocks: &mut Vec<AnyElement>) {
-        if !self.records_unusable() || self.sessions().is_empty() {
+        let Some(why) = self.all_isolated_why() else {
+            return;
+        };
+        if self.sessions().is_empty() {
             return;
         }
-        let words = page::note(t!("sessions.all_isolated").into_owned())
+        let words = page::note(t!(why).into_owned())
             .debug_selector(|| "sessions-all-isolated".into())
             .text_color(rgb(TEXT))
             .max_w(m(READING_WIDTH));
@@ -136,7 +157,7 @@ impl SessionsPage {
                     .debug_selector(move || name.into()),
             )
         };
-        let (lines, more, now_ms) = match self.records.clone() {
+        let (lines, more, now_ms, known_since_ms) = match self.records.clone() {
             Records::Asking => {
                 let asking = said(
                     "sessions-records-asking",
@@ -153,6 +174,8 @@ impl SessionsPage {
                 more,
                 now_ms,
                 usable,
+                known_since_ms,
+                unsealed,
             } => {
                 // First, and in the colour of text: nothing is being
                 // recorded, and what follows from that.
@@ -164,8 +187,14 @@ impl SessionsPage {
                             .debug_selector(|| "sessions-records-unusable".into()),
                     );
                     self.push(blocks, unusable);
+                } else if unsealed {
+                    let words = said(
+                        "sessions-records-unsealed",
+                        t!("sessions.records_unsealed").into_owned(),
+                    );
+                    self.push(blocks, words);
                 }
-                (lines, more, now_ms)
+                (lines, more, now_ms, known_since_ms)
             }
         };
         if lines.is_empty() {
@@ -185,6 +214,11 @@ impl SessionsPage {
                 t!("sessions.records_more").into_owned(),
             );
             self.push(blocks, older);
+        }
+        if let Some(since) = known_since_ms {
+            let since = changed_text(since, now_ms);
+            let whole = t!("sessions.records_since", since = since).into_owned();
+            self.push(blocks, said("sessions-records-since", whole));
         }
         let what = said(
             "sessions-records-what",

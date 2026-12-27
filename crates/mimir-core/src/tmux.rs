@@ -38,6 +38,7 @@ use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -532,6 +533,21 @@ pub struct Tmux {
     /// Carries the wish to end the session. Dropped without a word it says
     /// that the owner has left.
     end: oneshot::Sender<()>,
+    /// Set by the client once tmux has taken the line that ends the
+    /// session and has then ended the client itself: see
+    /// [`Tmux::kill_witness`].
+    killed: Arc<AtomicBool>,
+    /// What this client entered, once tmux has said it.
+    entered: watch::Receiver<Option<Entered>>,
+}
+
+/// The session a client has entered, in tmux's own words to that client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Entered {
+    /// The number in tmux's id of the session.
+    pub(crate) session: u32,
+    /// This client made the session. `false`: it was there already.
+    pub(crate) created: bool,
 }
 
 impl Tmux {
@@ -568,6 +584,8 @@ impl Tmux {
         let (input, input_receiver) = mpsc::channel(INPUT_QUEUE);
         let (size_sender, size_receiver) = watch::channel(size);
         let (end, end_receiver) = oneshot::channel();
+        let killed = Arc::new(AtomicBool::new(false));
+        let (says_entered, entered) = watch::channel(None);
         let links = Links {
             input: input_receiver,
             size: size_receiver,
@@ -575,6 +593,8 @@ impl Tmux {
             events,
             wish: None,
             turn: None,
+            killed: Arc::clone(&killed),
+            entered: says_entered,
         };
         tokio::spawn(run(command, start, size, links));
         Ok((
@@ -582,9 +602,32 @@ impl Tmux {
                 input,
                 size: size_sender,
                 end,
+                killed,
+                entered,
             },
             events_receiver,
         ))
+    }
+
+    /// The witness of [`Tmux::kill`], to be taken before it: `true` once
+    /// this client has written tmux the line that ends its session by
+    /// tmux's own id of it (never by its name, which another program can
+    /// change) and tmux has then ended the client, before the events of
+    /// this session end. `false` where the line could not be written or
+    /// tmux did not end the client in time: then nobody knows whether the
+    /// session is over (finding IK3-3 of the third review of the record of
+    /// the isolated panes).
+    pub(crate) fn kill_witness(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.killed)
+    }
+
+    /// What this client entered: `None` until tmux has said it, and for good
+    /// if the other end is gone before. The one word that tells a session
+    /// that was made for this pane from one that was there: what tmux lists
+    /// under a name before or after can be another session's (finding M6 of
+    /// the review of 27 December 2026).
+    pub(crate) fn entered(&self) -> watch::Receiver<Option<Entered>> {
+        self.entered.clone()
     }
 
     /// Sends input to the program. Waits while too much input is queued
@@ -699,6 +742,10 @@ struct Links {
     /// Held while this client signs on, until tmux has named its session:
     /// see [`ServerGate`].
     turn: Option<Turn>,
+    /// See [`Tmux::kill_witness`].
+    killed: Arc<AtomicBool>,
+    /// See [`Tmux::entered`].
+    entered: watch::Sender<Option<Entered>>,
 }
 
 /// What the clients this program has on one tmux server share, and what
@@ -1058,10 +1105,18 @@ async fn serve(
         // The wish to end waits until tmux has named the session: before
         // that there is nothing to kill, and nothing left half started.
         let identity = stream.identity;
-        if identity.is_some() {
+        if let Some(identity) = identity {
             // tmux has named the session: this client has signed on, and
             // the others may speak again.
             links.turn = None;
+            links.entered.send_if_modified(|entered| {
+                let news = entered.is_none();
+                entered.get_or_insert(Entered {
+                    session: identity.session,
+                    created: start == Start::Create,
+                });
+                news
+            });
         }
         // While another client signs on, this one writes nothing.
         let may_write = links.turn.is_some() || !*silence.borrow();
@@ -1336,9 +1391,16 @@ async fn serve(
                             }
                         }
                     }
+                    true
+                } else {
+                    false
                 }
             };
-            let _ = timeout(LEAVE_PATIENCE, farewell).await;
+            // tmux took the line and ended the client: said to whoever
+            // asked for the end, before the events end.
+            if matches!(timeout(LEAVE_PATIENCE, farewell).await, Ok(true)) {
+                links.killed.store(true, Ordering::SeqCst);
+            }
             Served::Over
         }
         End::Detach => Served::Over,

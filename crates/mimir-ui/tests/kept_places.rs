@@ -1272,7 +1272,7 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // missing.
     // And two with the settings presets: the user's own, and which one was
     // chosen last.
-    assert_eq!(PlaceKind::ALL.len(), 56);
+    assert_eq!(PlaceKind::ALL.len(), 57);
     let keys = place(PlaceKind::AiClientKeys, "/c/mimir-rs/client-keys");
     assert!(keys.holds(Path::new("/c/mimir-rs/client-keys/ab.key")));
     let clients = place(PlaceKind::AiClients, "/d/mimir-rs/ai_client");

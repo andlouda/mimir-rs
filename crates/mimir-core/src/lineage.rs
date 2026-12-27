@@ -130,6 +130,40 @@ pub(crate) fn whole_ancestry(
     ancestry(peer, look).filter(|chain| chain.last().is_some_and(|first| first.started != UNREAD))
 }
 
+/// `peer` and its ancestors below these processes, neither of which is read
+/// nor named; `None` wherever not all of that is known: whatever
+/// [`ancestry`] refuses, and a process on the way up that cannot be read.
+/// For whoever has to know that something is **not** among the ancestors.
+///
+/// The first process of the system and Mimir itself are such stops: with
+/// `/proc` mounted `hidepid` they, and what is above them, are often not
+/// readable.
+pub(crate) fn ancestry_below(
+    peer: ProcessId,
+    stops: &[u32],
+    mut look: impl FnMut(u32) -> Option<Seen>,
+) -> Option<Vec<ProcessId>> {
+    if stops.contains(&peer.number) {
+        return Some(Vec::new());
+    }
+    let mut chain = ancestry(peer, |number| {
+        if stops.contains(&number) {
+            // The top, and older than every process below it.
+            Some(Seen {
+                parent: 0,
+                started: 0,
+            })
+        } else {
+            look(number)
+        }
+    })?;
+    if chain.last().is_none_or(|top| top.started == UNREAD) {
+        return None;
+    }
+    chain.retain(|process| !stops.contains(&process.number));
+    Some(chain)
+}
+
 /// What `/proc/<pid>/stat` says of a process. `None` if it is gone or its
 /// line does not read as one.
 pub(crate) fn seen_in_proc(process: u32) -> Option<Seen> {
@@ -358,6 +392,35 @@ mod tests {
         let dark = [(700, 1, 100), (800, 700, 250)];
         assert!(ancestry(process(800, 250), machine(&dark)).is_some());
         assert_eq!(whole_ancestry(process(800, 250), machine(&dark)), None);
+    }
+
+    /// What says that a program does not run inside an isolated pane
+    /// (`crate::peer_lineage`). Fails if the way up is read beyond Mimir (700)
+    /// or beyond process 1, neither of which has to be readable (finding
+    /// IK-6), if a process on the way that cannot be read ends it quietly, or
+    /// if a number that was given again is taken for the parent.
+    #[test]
+    fn what_is_below_mimir_is_known_as_a_whole_or_not_at_all() {
+        let stops = [1, 700];
+        let below = |peer: ProcessId, seen: &[(u32, u32, u64)]| {
+            ancestry_below(peer, &stops, machine(seen))
+        };
+        // Neither 1 nor 700 can be read here.
+        let processes = [(800, 700, 200), (950, 800, 300), (990, 1, 50)];
+        assert_eq!(
+            below(process(950, 300), &processes),
+            Some(vec![process(950, 300), process(800, 200)])
+        );
+        assert_eq!(below(process(990, 50), &processes), Some(vec![process(990, 50)]));
+        assert_eq!(below(process(700, 100), &processes), Some(Vec::new()));
+        // The parent of 950 is gone, and one that is younger than its child.
+        assert_eq!(below(process(950, 300), &[(950, 800, 300)]), None);
+        let reused = [(800, 700, 900), (950, 800, 300)];
+        assert_eq!(below(process(950, 300), &reused), None);
+        // A ring, and a peer that is not there.
+        let ring = [(20, 21, 5), (21, 20, 5)];
+        assert_eq!(below(process(20, 5), &ring), None);
+        assert_eq!(below(process(4242, 5), &ring), None);
     }
 
     /// Finding M13: the number of a process that ended was given to another

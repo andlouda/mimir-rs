@@ -11,7 +11,7 @@
 //! the pane ended an open update on its own grid in a way of its own, and
 //! the copies, told with other bytes, read on differently).
 
-use mimir_proto::{Event, PaneMark};
+use mimir_proto::{ClosedWhy, Event, PaneMark};
 
 use super::Pane;
 use crate::pty::OutputPiece;
@@ -28,6 +28,17 @@ impl Pane {
             bytes,
         });
         self.apply(requests);
+        // Output that was on its way when the isolation was lifted: closed
+        // like what stood before it, the one way a pane closes, which ends an
+        // update the piece left open (finding M2 of the review of 27 December
+        // 2026: what it held back landed behind the last closing). Behind the
+        // events of the piece, so that a title it set is held back as well.
+        // The window counts the same pieces from the same place and closes
+        // its copy as it feeds each ([`super::CLOSED_TAIL`]).
+        if self.close_tail > 0 {
+            self.close_tail -= 1;
+            self.close_to_clients(ClosedWhy::Tail);
+        }
     }
 
     /// Takes what Mimir says about the output at this place of it: the

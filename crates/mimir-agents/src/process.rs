@@ -12,6 +12,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use mimir_proto::cut::part;
+
 use crate::registry::{agent_for_program, AgentKind};
 
 /// The command that lists the processes of a host: number, parent and
@@ -137,8 +139,8 @@ fn whole_rows_within(output: &str, most: usize) -> &str {
     while !output.is_char_boundary(cut) {
         cut -= 1;
     }
-    match output[..cut].rfind('\n') {
-        Some(line_break) => &output[..line_break],
+    match part(output, ..cut).rfind('\n') {
+        Some(line_break) => part(output, ..line_break),
         None => "",
     }
 }
@@ -193,14 +195,14 @@ fn without_kernel_name(command: &str) -> &str {
         .char_indices()
         .take_while(|(at, _)| *at <= MAX_KERNEL_NAME)
         .filter(|(at, character)| {
-            *character == '}' && inner[at + 1..].starts_with(char::is_whitespace)
+            *character == '}' && part(inner, at + 1..).starts_with(char::is_whitespace)
         })
         .map(|(at, _)| at)
         .last();
     let Some(end) = end.filter(|end| *end > 0) else {
         return command;
     };
-    let line = inner[end + 1..].trim_start();
+    let line = part(inner, end + 1..).trim_start();
     // A command line has to follow the blank.
     if line.is_empty() {
         command

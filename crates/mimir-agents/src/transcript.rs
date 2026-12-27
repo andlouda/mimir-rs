@@ -40,6 +40,7 @@
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
+use mimir_proto::cut::part;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -256,8 +257,8 @@ pub fn last_answer(transcript: &Transcript) -> Option<String> {
 fn without_empty_lines_around(text: &str) -> &str {
     let text = text.trim_end();
     let spaces_before = text.len() - text.trim_start().len();
-    match text[..spaces_before].rfind('\n') {
-        Some(line_break) => &text[line_break + 1..],
+    match part(text, ..spaces_before).rfind('\n') {
+        Some(line_break) => part(text, line_break + 1..),
         None => text,
     }
 }
@@ -632,7 +633,7 @@ fn typed_by_the_user(text: &str) -> String {
     }
     let text = without_paste_tags(text);
     let prompt = match text.find(REMINDER) {
-        Some(reminder) if reminder > 0 => &text[..reminder],
+        Some(reminder) if reminder > 0 => part(&text, ..reminder),
         _ => text.as_str(),
     };
     prompt.trim().to_owned()
@@ -656,7 +657,7 @@ fn without_paste_tags(text: &str) -> String {
             Some(after) => rest = after,
             None => {
                 kept.push('<');
-                rest = &from_bracket[1..];
+                rest = part(from_bracket, 1..);
             }
         }
     }

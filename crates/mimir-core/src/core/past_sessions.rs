@@ -24,7 +24,7 @@ use crate::agent;
 use crate::host::{Host, HostError};
 use crate::input_latch::{FirstLine, Stamp};
 use crate::isolation_read::{
-    self, FileTimes, Here, Interval, IsolationRecords, Machine, Unknown, MAX_SHOWN,
+    self, FileTimes, Here, IsolationRecords, Known, Machine, Told, Unknown, MAX_SHOWN,
 };
 use crate::past_sessions::{self, NoLine, Shown};
 use crate::profiles::Profiles;
@@ -110,10 +110,18 @@ impl OnMachine {
         self.machine != Machine::This
     }
 
-    /// The intervals of the machine. Reads the disk: away from the
-    /// runtime.
-    fn intervals(&self) -> Result<Vec<Interval>, Unknown> {
-        let records = self.records.entries()?;
+    /// What is known of the isolations on the machine. Records nobody
+    /// vouches for never say "not isolated": then nothing is known. Reads
+    /// the disk: away from the runtime.
+    fn known(&self) -> Result<Known, Unknown> {
+        let Told {
+            records,
+            known_since_ms,
+            vouched,
+        } = self.records.entries()?;
+        if !vouched {
+            return Err(Unknown);
+        }
         let here = Here {
             name: &self.name,
             user: self.user.as_deref(),
@@ -130,13 +138,16 @@ impl OnMachine {
                 here,
             ))
         };
-        Ok(isolation_read::intervals_on(&records, &self.machine, leads))
+        Ok(Known {
+            intervals: isolation_read::intervals_on(&records, &self.machine, leads),
+            since_ms: known_since_ms,
+        })
     }
 
     /// The same away from the runtime; a read that was cut off says
     /// nothing, and what is not known resumes isolated.
-    async fn read(self) -> Result<Vec<Interval>, Unknown> {
-        let read = tokio::task::spawn_blocking(move || self.intervals());
+    async fn read(self) -> Result<Known, Unknown> {
+        let read = tokio::task::spawn_blocking(move || self.known());
         read.await.unwrap_or(Err(Unknown))
     }
 }
@@ -166,7 +177,7 @@ async fn listed(host: &dyn Host, asking: Asking) -> Response {
         }
     };
     let on_host = asking.on.on_host();
-    let intervals = asking.on.read().await;
+    let known = asking.on.read().await;
     let now_ms = crate::hook_server::now_ms();
     let mut sessions = listed.sessions;
     for (at, session) in sessions.iter_mut().enumerate() {
@@ -175,7 +186,7 @@ async fn listed(host: &dyn Host, asking: Asking) -> Response {
             began_ms: listed.began_ms.get(at).copied().flatten(),
         };
         session.resume_isolated =
-            isolation_read::resume_isolated(&intervals, on_host, Some(file), now_ms);
+            isolation_read::resume_isolated(&known, on_host, Some(file), now_ms);
     }
     Response::AgentSessions {
         connected: true,
@@ -236,7 +247,9 @@ impl State {
         tokio::spawn(async move {
             let read = tokio::task::spawn_blocking(move || records.entries());
             let response = match read.await {
-                Ok(Ok(mut records)) => {
+                Ok(Ok(told)) => {
+                    let mut records: Vec<_> =
+                        told.records.into_iter().map(|told| told.record).collect();
                     // The one isolated last first.
                     records.sort_by_key(|record| Reverse(record.since_ms));
                     let more = records.len() > MAX_SHOWN;
@@ -245,12 +258,16 @@ impl State {
                         records,
                         more,
                         usable: true,
+                        known_since_ms: Some(told.known_since_ms),
+                        unsealed: !told.vouched,
                     }
                 }
                 _ => Response::IsolatedPaneRecords {
                     records: Vec::new(),
                     more: false,
                     usable: false,
+                    known_since_ms: None,
+                    unsealed: false,
                 },
             };
             let _ = reply.send(response);
@@ -419,10 +436,10 @@ impl State {
                 }
                 // The rule, asked by the core for this very session.
                 let on_host = on.on_host();
-                let intervals = on.read().await;
+                let known = on.read().await;
                 let now_ms = crate::hook_server::now_ms();
                 let isolated =
-                    isolation_read::resume_isolated(&intervals, on_host, resumed.times, now_ms);
+                    isolation_read::resume_isolated(&known, on_host, resumed.times, now_ms);
                 if isolated && !typed_into.is_isolated(pane) {
                     return Err(error(ErrorCode::Invalid, NOT_ISOLATED));
                 }

@@ -122,6 +122,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::access::{ClientInfo, Knock, Peer, Service};
+use crate::peer_lineage::PeerCheck;
 
 mod knocks;
 mod seats;
@@ -213,6 +214,11 @@ pub struct Limits {
     /// Where `Connected::since` comes from. `None` is the clock of the
     /// system; tests give their own.
     pub clock: Option<Clock>,
+    /// Who looks at the process at the other end of every connection
+    /// (`crate::peer_lineage`): a program that runs inside an isolated
+    /// pane is no client. `None` looks at nobody: for tests and for
+    /// embedders without panes. The program always gives one.
+    pub peers: Option<Arc<dyn PeerCheck>>,
 }
 
 impl Limits {
@@ -243,6 +249,7 @@ impl Default for Limits {
             yield_after_calls: YIELD_AFTER_CALLS,
             yield_pause: YIELD_PAUSE,
             clock: None,
+            peers: None,
         }
     }
 }
@@ -259,6 +266,7 @@ impl std::fmt::Debug for Limits {
             .field("yield_after_calls", &self.yield_after_calls)
             .field("yield_pause", &self.yield_pause)
             .field("clock", &self.clock.as_ref().map(|_| "given"))
+            .field("peers", &self.peers.as_ref().map(|_| "given"))
             .finish()
     }
 }
@@ -617,6 +625,49 @@ async fn connection(
 
 type Stream = BufReader<UnixStream>;
 
+/// The look at whether the process at the other end runs inside an isolated
+/// pane (`crate::peer_lineage`, finding T10 of the threat model): before the
+/// hello of a client goes to the gate, and again before a call once a pane was isolated since
+/// the last look. It stands beside everything the gate asks of a client (its
+/// key, its program) and takes the place of none of it.
+struct Inside<'a> {
+    check: Option<&'a dyn PeerCheck>,
+    peer: Option<Peer>,
+    /// How many isolations there were at the last look.
+    looked_at: u64,
+}
+
+impl<'a> Inside<'a> {
+    fn of(shared: &'a Shared, peer: Option<Peer>) -> Self {
+        Self {
+            check: shared.limits.peers.as_deref(),
+            peer,
+            looked_at: 0,
+        }
+    }
+
+    /// Whether the connection ends here: the process runs inside an
+    /// isolated pane, or nobody can say that it does not. `first` for the
+    /// look before the greeting; later only if a pane was isolated since.
+    async fn is_turned_away(&mut self, first: bool) -> bool {
+        let Some(check) = self.check else {
+            return false;
+        };
+        // Read before the look: an isolation during it asks again.
+        let isolations = check.isolations();
+        if !first && isolations == self.looked_at {
+            return false;
+        }
+        self.looked_at = isolations;
+        // The process that connected, not whoever has its number by now:
+        // one that has ended is one the system does not name.
+        // And one that ended while it was looked at was not looked at.
+        let process = self.peer.as_ref().and_then(Peer::number);
+        let away = check.turns_away(process).await;
+        away || self.peer.as_ref().and_then(Peer::number) != process
+    }
+}
+
 async fn serve(
     stream: UnixStream,
     peer: Option<Peer>,
@@ -624,11 +675,12 @@ async fn serve(
     shared: &Shared,
 ) {
     let mut stream = BufReader::new(stream);
-    let Some(listed) = greet(&mut stream, peer, knocking, shared).await else {
+    let mut inside = Inside::of(shared, peer);
+    let Some(listed) = greet(&mut stream, &mut inside, knocking, shared).await else {
         return;
     };
     tokio::select! {
-        () = attend(&mut stream, shared, &listed) => {}
+        () = attend(&mut stream, shared, &listed, &mut inside) => {}
         // The user removed this client. Dropping `attend` drops the call it
         // may wait in, and returning closes the socket and takes the client
         // out of the list. It is told nothing, as with `disconnect_all`.
@@ -639,7 +691,12 @@ async fn serve(
 }
 
 /// Answers the calls of an admitted client until it goes or is sent away.
-async fn attend(stream: &mut Stream, shared: &Shared, listed: &Listed<'_>) {
+async fn attend(
+    stream: &mut Stream,
+    shared: &Shared,
+    listed: &Listed<'_>,
+    inside: &mut Inside<'_>,
+) {
     // Its place among the connections, which it gives to a new client if
     // it is the one that has been silent longest when all are taken.
     let seat = shared.seats.take(listed.connection);
@@ -672,6 +729,10 @@ async fn attend(stream: &mut Stream, shared: &Shared, listed: &Listed<'_>) {
             // The client is gone, or silent for too long.
             Ok(Incoming::End) | Err(_) => return,
         };
+        // Its pane may have been isolated since the client was greeted.
+        if inside.is_turned_away(false).await {
+            return;
+        }
         if last.is_some_and(|last| id <= last) {
             let refusal = refused(Some(id), RefusalCode::Protocol, ID_ORDER);
             if !send(stream, &refusal).await {
@@ -710,7 +771,7 @@ async fn attend(stream: &mut Stream, shared: &Shared, listed: &Listed<'_>) {
 /// admitted and has its welcome; otherwise the connection is over.
 async fn greet<'a>(
     stream: &mut Stream,
-    peer: Option<Peer>,
+    inside: &mut Inside<'_>,
     knocking: knocks::Knocking,
     shared: &'a Shared,
 ) -> Option<Listed<'a>> {
@@ -733,6 +794,15 @@ async fn greet<'a>(
     if !matches!(first, Incoming::Message(ClientMessage::Hello { .. })) {
         shared.service.no_hello();
     }
+    // Before anything is answered, and before the gate hears of it: who runs
+    // in an isolated pane learns nothing here, not even that there is a gate.
+    // Behind the line and not before it: whoever has said hello stands in
+    // nobody's way in the room above, and a crowd there does not send a
+    // client away that is only being looked at (finding M5 of the review of
+    // 27 December 2026).
+    if !matches!(first, Incoming::End) && inside.is_turned_away(true).await {
+        return None;
+    }
     let (protocol, role, name, key) = match first {
         Incoming::Message(ClientMessage::Hello {
             protocol,
@@ -754,7 +824,7 @@ async fn greet<'a>(
     let connection = shared.next_connection();
     let knock = Knock {
         connection,
-        peer: peer.as_ref(),
+        peer: inside.peer.as_ref(),
         protocol,
         role: &role,
         name: &name,
