@@ -81,6 +81,32 @@ async fn the_socket_lets_nobody_in_without_a_key() {
     server.close().await;
 }
 
+/// Finding N9: a client has said its hello, and before the server looked a
+/// flood of others connects. Fails if it is sent away for one of them.
+#[tokio::test]
+async fn who_has_said_hello_is_not_sent_away_for_a_flood() {
+    use std::io::Write as _;
+    use std::os::unix::net::UnixStream as Plain;
+    let setup = setup();
+    let made = setup.makes("laptop", Level::Read);
+    let (_directory, path) = place();
+    let server = AccessServer::bind(&path, setup.gate.clone()).unwrap();
+    // Nothing here waits, so the server sees all of it at once.
+    let mut first = Plain::connect(&path).unwrap();
+    let hello = json!({
+        "type": "hello", "protocol": PROTOCOL, "role": "mcp", "name": "claude-code",
+        "key": made.key.for_hello().reveal(),
+    });
+    writeln!(first, "{hello}").unwrap();
+    let silent: Vec<Plain> = (0..30).map(|_| Plain::connect(&path).unwrap()).collect();
+    first.set_nonblocking(true).unwrap();
+    let mut client = Client(BufReader::new(UnixStream::from_std(first).unwrap()));
+    let answer = client.hears().await;
+    assert!(answer.contains(r#""type":"welcome""#), "{answer}");
+    drop(silent);
+    server.close().await;
+}
+
 /// Finding N2: the key of another client stands in a pane, in a prompt that
 /// was recorded, in a title a program set, in a name. Fails if any answer
 /// carries it to a client that may only read: with it that one would be the
