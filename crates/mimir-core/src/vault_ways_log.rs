@@ -19,13 +19,13 @@
 //!   follows from it.
 //!
 //! The entries are the window's, name nothing beside their word
-//! (`crate::audit::VAULT_ACTIONS`) and are written as far as the log can be
-//! written: none of them is a condition of the act.
+//! (`crate::audit::VAULT_ACTIONS`) and go into the core's own log, which counts
+//! what it cannot take: none of them is a condition of the act.
 
 use mimir_proto::Response;
 
-use crate::audit::{AuditLog, AuditSink};
 use crate::secrets::{Vault, WaysStand};
+use crate::security_log::SecurityLog;
 use crate::vault_lock::vault_entry;
 
 /// The ways were changed while the head said something else of them than
@@ -56,7 +56,7 @@ pub(crate) enum Act {
 /// were. Nothing for a change that was refused.
 pub(crate) fn around(
     vault: Option<&Vault>,
-    log: Option<&AuditLog>,
+    log: &SecurityLog,
     act: Act,
     change: impl FnOnce() -> Response,
 ) -> Response {
@@ -106,12 +106,9 @@ fn is_refusal(answer: &Response) -> bool {
     )
 }
 
-fn write_all(log: Option<&AuditLog>, words: impl IntoIterator<Item = &'static str>) {
-    let Some(log) = log else {
-        return;
-    };
+fn write_all(log: &SecurityLog, words: impl IntoIterator<Item = &'static str>) {
     for word in words {
-        let _ = log.record(&vault_entry(word));
+        log.after(vault_entry(word));
     }
 }
 
