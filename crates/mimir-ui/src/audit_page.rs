@@ -151,6 +151,7 @@ use crate::ai_page::{
     LogOutcome, LogRow,
 };
 use crate::page::{self, Tone};
+use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
     self, m, AgentState, INDENT, MONO_FONT, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SURFACE_RAISED,
@@ -893,6 +894,8 @@ pub struct AuditPage {
     /// so that the page is where the user left it when its owner shows it
     /// again.
     scroll: ScrollHandle,
+    /// How the page is laid out at the width it has.
+    layout: PageLayout,
     /// How far the rail is scrolled: not at all, unless the window is too
     /// low for its notes.
     rail_scroll: ScrollHandle,
@@ -904,6 +907,12 @@ pub struct AuditPage {
 }
 
 impl EventEmitter<AuditPageEvent> for AuditPage {}
+
+impl LaidOut for AuditPage {
+    fn page_layout(&mut self) -> &mut PageLayout {
+        &mut self.layout
+    }
+}
 
 impl AuditPage {
     pub fn new(state: AuditState, cx: &mut Context<Self>) -> Self {
@@ -920,6 +929,7 @@ impl AuditPage {
                     this.text_changed(cx);
                 }
             });
+        let scroll = ScrollHandle::new();
         Self {
             state,
             now: None,
@@ -932,7 +942,8 @@ impl AuditPage {
             place: HashMap::new(),
             placed: 0,
             reveal: None,
-            scroll: ScrollHandle::new(),
+            layout: PageLayout::new(&scroll),
+            scroll,
             rail_scroll: ScrollHandle::new(),
             rail_shown: false,
             focus_handle: cx.focus_handle(),
@@ -1962,7 +1973,8 @@ impl Render for AuditPage {
             None => self.entry_blocks(&mut blocks, window, cx),
         }
         let notes = self.notes();
-        self.rail_shown = page::is_wide(window);
+        let step = self.layout.step(window);
+        self.rail_shown = step.notes_beside();
         let rail = if self.rail_shown {
             Some(self.rail(notes))
         } else {
@@ -1974,20 +1986,10 @@ impl Render for AuditPage {
         // Only the main part scrolls, and its blocks are its only children:
         // the scroll handle counts them the way `place` does. Neither it nor
         // the rail sets a background: see the module documentation.
-        let main = div()
-            .id("audit-main")
-            .debug_selector(|| "audit-main".into())
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .max_w(page::main_width())
+        let main = page_layout::main_part("audit-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .py(m(PAD))
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .children(blocks);
-        let below = div().flex_1().min_h_0().flex().child(main).children(rail);
+        let below = page_layout::body(main, rail.map(IntoElement::into_any_element));
 
         div()
             .debug_selector(|| "audit-page".into())
@@ -2019,5 +2021,6 @@ impl Render for AuditPage {
             .text_color(rgb(TEXT_MUTED))
             .child(band)
             .child(below)
+            .child(self.layout.measure(step, cx))
     }
 }

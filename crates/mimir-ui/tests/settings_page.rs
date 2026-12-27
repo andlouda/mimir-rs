@@ -16,15 +16,19 @@ use gpui::{
 };
 use mimir_core::installed::{FileState, Installed, ManifestProblem, RunningProgram, WhereToLook};
 use mimir_ui::page::{self, BAND_HEIGHT, RAIL_WIDTH, WIDE_FROM};
+use mimir_ui::page_layout::CONTENT_WIDTH;
 use mimir_ui::settings_page::{
     self, file_state_key, manifest_problem_key, place_key, running_key, Place, PlaceKind,
     SettingsInfo, SettingsPage, SettingsPageEvent,
 };
 use mimir_ui::shortcuts;
 use mimir_ui::startup::{Persistence, Rendering};
-use mimir_ui::theme::{GAP, INDENT, PAD_SMALL, ROW_HEIGHT, SURFACE, TEXT_LINE};
+use mimir_ui::theme::{GAP, INDENT, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE, TEXT_LINE};
 
 type Events = Rc<RefCell<Vec<SettingsPageEvent>>>;
+
+/// The most the main part gets wide: its content and the edges beside it.
+const MEASURE: f32 = CONTENT_WIDTH + 4. * PAD;
 
 /// A window with nothing but the page in it. The keyboard is nowhere until
 /// a test gives it to the page.
@@ -373,8 +377,12 @@ fn in_a_wide_window_the_notes_stand_beside_the_content(cx: &mut TestAppContext) 
     // bottom of the page.
     assert!(near(rail.top(), band.bottom()), "{rail:?}, {band:?}");
     assert!(near(rail.bottom(), room.bottom()), "{rail:?}, {room:?}");
-    assert!(near(rail.right(), room.right()), "{rail:?}, {room:?}");
-    assert!(near(rail.left(), main.right()), "{rail:?}, {main:?}");
+    assert!(rail.right() <= room.right(), "{rail:?}, {room:?}");
+    // Between them the list of the sections; nothing stands far away at
+    // the other edge of a wide window.
+    let sections = bounds(cx, "settings-sections");
+    assert!(near(sections.left(), main.right()), "{sections:?}");
+    assert!(near(rail.left(), sections.right()), "{rail:?}");
     assert!(near(rail.size.width, px(RAIL_WIDTH)), "{rail:?}");
     assert!(
         main.size.width > rail.size.width,
@@ -411,8 +419,8 @@ fn in_a_narrow_window_the_notes_follow_the_content(cx: &mut TestAppContext) {
     let room = room(cx);
     let main = main_part(cx);
     assert!(
-        near(main.size.width, room.size.width),
-        "the main part has the whole width: {main:?} in {room:?}"
+        main.size.width <= px(MEASURE) + px(0.5) && main.right() <= room.right(),
+        "the main part keeps to its measure: {main:?} in {room:?}"
     );
 
     // Nothing is lost: both notes are the last blocks of the main part,
@@ -677,6 +685,8 @@ fn assert_no_background(cx: &mut VisualTestContext) {
     let band = band(cx);
     let count = shortcuts::all().len();
     let cells: Vec<Bounds<Pixels>> = (0..count).map(|index| keys_cell(cx, index)).collect();
+    // The keys that lead from section to section stand under their list.
+    let sections = cx.debug_bounds("settings-sections-keys");
     let quads = painted(cx);
     assert!(
         !quads.is_empty(),
@@ -698,7 +708,10 @@ fn assert_no_background(cx: &mut VisualTestContext) {
         // length, or two where it falls between device pixels.
         let longest = f32::from(place.size.width).max(f32::from(place.size.height));
         let hairline = quad.covered <= 2. * GAP * longest;
-        let cap = cells.iter().any(|cell| inside(place, *cell));
+        let cap = cells
+            .iter()
+            .chain(&sections)
+            .any(|cell| inside(place, *cell));
         assert!(
             hairline || cap,
             "under the band only hairlines and the caps of keys are painted: {quad:?}"

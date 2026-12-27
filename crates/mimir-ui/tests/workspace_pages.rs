@@ -845,7 +845,7 @@ fn copy_on_the_page_about_ai_puts_the_command_into_the_clipboard(cx: &mut TestAp
     });
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
     // The page is long; the window is made tall enough to show the command.
-    setup.cx.simulate_resize(gpui::size(px(1200.), px(9000.)));
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(14000.)));
     setup.cx.run_until_parked();
 
     press(&mut setup, "ai-copy");
@@ -1398,14 +1398,14 @@ fn the_page_about_ai_leads_to_the_log_the_way_the_key_for_the_log_does(cx: &mut 
     };
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
     // The page is long; the window is made tall enough to show its end.
-    setup.cx.simulate_resize(gpui::size(px(1200.), px(9000.)));
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(14000.)));
     setup.cx.run_until_parked();
     assert_eq!(open_page(&mut setup), Some(PageKind::Ai));
     setup.core.take();
     let events = told(&mut setup);
     let button = setup.cx.debug_bounds("ai-open-log").unwrap();
     assert!(
-        button.bottom() < px(9000.),
+        button.bottom() < px(14000.),
         "the window is tall enough: {button:?}"
     );
 
@@ -4568,7 +4568,7 @@ fn the_page_about_ai_lists_the_panes_and_its_switches_do_what_the_keys_do(cx: &m
     gate_says(&mut setup, &[2], DeveloperMode::default());
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
     // The page is long; the window is made tall enough for all of it.
-    setup.cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(14000.)));
     assert_eq!(
         pane_rows_of(&mut setup),
         [
@@ -4695,7 +4695,7 @@ fn a_level_chosen_on_the_page_is_the_gates_to_set_and_raising_one_needs_the_open
     let mut setup = open_two(cx);
     gate_says_levels(&mut setup, &[(2, Level::Navigate)], Some(SealState::Locked));
     choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
-    setup.cx.simulate_resize(gpui::size(px(1200.), px(8000.)));
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(14000.)));
     let events = told(&mut setup);
 
     // Lowering never waits for the vault.

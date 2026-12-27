@@ -153,6 +153,7 @@ use mimir_proto::{
 use rust_i18n::t;
 
 use crate::page::{self, Tone};
+use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
     m, AgentState, GAP, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE,
@@ -254,6 +255,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("left", Previous, Some(CHOICE_ONLY_CONTEXT)),
         KeyBinding::new("right", Next, Some(CHOICE_ONLY_CONTEXT)),
     ]);
+    cx.bind_keys(page_layout::keys(KEY_CONTEXT));
 }
 
 /// What the page asks of its owner.
@@ -1433,11 +1435,19 @@ pub struct SshPage {
     /// Held here and not by the element, so that the page is where the user
     /// left it when its owner shows it again.
     scroll: ScrollHandle,
+    /// How the page is laid out at the width it has.
+    layout: PageLayout,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<SshPageEvent> for SshPage {}
+
+impl LaidOut for SshPage {
+    fn page_layout(&mut self) -> &mut PageLayout {
+        &mut self.layout
+    }
+}
 
 impl HoldsVaultContent for SshPage {
     const NAME: &'static str = "ssh";
@@ -1487,6 +1497,7 @@ impl SshPage {
             ));
             fields.push(field);
         }
+        let scroll = ScrollHandle::new();
         let page = Self {
             profiles: Vec::new(),
             forwards: Vec::new(),
@@ -1513,7 +1524,8 @@ impl SshPage {
             last_stop: None,
             wanted: None,
             reveal: None,
-            scroll: ScrollHandle::new(),
+            layout: PageLayout::new(&scroll),
+            scroll,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -2359,7 +2371,16 @@ impl SshPage {
         let at = self
             .focused_stop(window, cx)
             .and_then(|stop| self.order.iter().position(|other| *other == stop));
+        let place = |stop: &Stop| self.place.get(stop).copied();
+        let landing = self.layout.take_landing().and_then(|block| {
+            page_layout::landing_stop(&self.order, place, block, forward)
+        });
         let stop = match at {
+            // After a jump to a section Tab goes on from there.
+            _ if landing.is_some() => match landing {
+                Some(stop) => stop,
+                None => return,
+            },
             Some(at) if forward => self.order[(at + 1) % count],
             Some(at) => self.order[(at + count - 1) % count],
             None => match self.home() {
@@ -3120,6 +3141,8 @@ impl SshPage {
                 stop
             }
             // On the page itself, or on something that is gone.
+            // The user went to a section: Tab leads on from there.
+            None if self.layout.has_landing() && self.focus_handle.is_focused(window) => return,
             None if owns && focused.is_none() => match self.home() {
                 Some(home) => home,
                 None => return,
@@ -4900,6 +4923,7 @@ impl SshPage {
 
     /// The start of a group of the editor: its name on a rule.
     fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String) {
+        self.layout.section(title.clone(), blocks.len());
         let section = page::section(title);
         // The first group stands right under the band, as the names of the
         // columns do in the list.
@@ -5187,7 +5211,7 @@ impl SshPage {
         notes: Vec<Div>,
         window: &Window,
     ) -> Vec<AnyElement> {
-        if !page::is_wide(window) {
+        if !self.layout.step(window).notes_beside() {
             let below = block()
                 .debug_selector(|| "ssh-notes".into())
                 .mt(m(3. * PAD))
@@ -5387,6 +5411,7 @@ impl Render for SshPage {
         self.order.clear();
         self.place.clear();
         self.placed = 0;
+        self.layout.begin();
 
         let mut blocks = Vec::new();
         let parts = match self.edit(&mut blocks, window, cx) {
@@ -5405,22 +5430,17 @@ impl Render for SshPage {
         // scroll handle counts them the way `place` does. It takes the room
         // there is, up to the width a row can be read across, and sets no
         // background: see the module documentation.
-        let main = div()
-            .id("ssh-main")
-            .debug_selector(|| "ssh-main".into())
-            .flex_1()
-            .min_w_0()
-            .max_w(page::main_width())
-            .h_full()
+        let step = self.layout.step(window);
+        let bar = self
+            .layout
+            .has_sections()
+            .then(|| page_layout::section_bar("ssh-section-bar", &self.layout, cx));
+        let main = page_layout::main_part("ssh-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .p(m(PAD))
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .children(blocks);
         // Below the band: the main part and, in a wide window, the rail.
-        let body = div().flex_1().min_h_0().flex().child(main).children(beside);
-        div()
+        let body = page_layout::body(main, beside);
+        page_layout::with_keys(div(), cx)
             .id("ssh-page")
             .debug_selector(|| "ssh-page".into())
             .size_full()
@@ -5448,6 +5468,8 @@ impl Render for SshPage {
             // The band and what is said under it stay where they are.
             .child(band)
             .children(notice)
+            .children(bar)
             .child(body)
+            .child(self.layout.measure(step, cx))
     }
 }

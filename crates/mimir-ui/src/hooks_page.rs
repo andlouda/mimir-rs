@@ -100,6 +100,7 @@ pub use host::{
 pub use record::{record_level_text, three_switches_text};
 
 use crate::page::{self, Tone};
+use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
     m, AgentState, INDENT, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT,
@@ -240,6 +241,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Press, Some(CONTROL_CONTEXT)),
         KeyBinding::new("space", Press, Some(CONTROL_CONTEXT)),
     ]);
+    cx.bind_keys(page_layout::keys(KEY_CONTEXT));
 }
 
 /// What the page works with; its owner fills it in.
@@ -452,6 +454,8 @@ struct TabStops {
     place: HashMap<Stop, (bool, usize)>,
     /// How many controls of `order` have their block already.
     placed: usize,
+    /// The names of the sections, each with the block it starts with.
+    sections: Vec<(String, usize)>,
 }
 
 impl TabStops {
@@ -460,6 +464,7 @@ impl TabStops {
         self.order.clear();
         self.place.clear();
         self.placed = 0;
+        self.sections.clear();
         self.focused = self
             .handles
             .iter()
@@ -483,6 +488,14 @@ impl TabStops {
     /// which is always in view.
     fn unplaced(&mut self) {
         self.placed = self.order.len();
+    }
+
+    /// A section of the main part starts here: its name, found under this
+    /// selector.
+    fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String, selector: String) {
+        self.sections.push((title.clone(), blocks.len()));
+        let title = page::section(title).debug_selector(move || selector);
+        self.push(blocks, false, title);
     }
 
     /// Adds a block to the main part or to the rail. The controls taken
@@ -527,6 +540,8 @@ pub struct HooksPage {
     fields: Fields,
     _field_events: Vec<Subscription>,
     scroll: ScrollHandle,
+    /// How the page is laid out at the width it has.
+    layout: PageLayout,
     rail_scroll: ScrollHandle,
     focus_handle: FocusHandle,
     stops: TabStops,
@@ -556,6 +571,12 @@ pub struct HooksPage {
 }
 
 impl EventEmitter<HooksPageEvent> for HooksPage {}
+
+impl LaidOut for HooksPage {
+    fn page_layout(&mut self) -> &mut PageLayout {
+        &mut self.layout
+    }
+}
 
 /// The files of a setup, read now.
 fn read_files(setup: &HooksSetup) -> Vec<FileView> {
@@ -639,6 +660,7 @@ impl HooksPage {
             .hook_program
             .as_deref()
             .map(claude_hooks::program_state);
+        let scroll = ScrollHandle::new();
         Self {
             setup,
             files,
@@ -652,7 +674,8 @@ impl HooksPage {
                 timeout,
             },
             _field_events: field_events,
-            scroll: ScrollHandle::new(),
+            layout: PageLayout::new(&scroll),
+            scroll,
             rail_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             stops,
@@ -1301,7 +1324,19 @@ impl HooksPage {
         if count == 0 {
             return;
         }
+        let place = |stop: &Stop| match self.stops.place.get(stop) {
+            Some((false, block)) => Some(*block),
+            // The rail is read after the main part.
+            Some((true, _)) => Some(usize::MAX),
+            None => None,
+        };
+        let landing = self.layout.take_landing().and_then(|block| {
+            let stop = page_layout::landing_stop(&self.stops.order, place, block, forward)?;
+            self.stops.order.iter().position(|other| *other == stop)
+        });
         let next = match self.stops.focused_in_order(window) {
+            // After a jump to a section Tab goes on from there.
+            _ if landing.is_some() => landing.unwrap_or_default(),
             Some((at, _)) if forward => (at + 1) % count,
             Some((at, _)) => (at + count - 1) % count,
             None if forward => 0,
@@ -1509,11 +1544,7 @@ impl HooksPage {
             Which::Mimir => t!("hooks.mimir_title").into_owned(),
             Which::User => t!("hooks.user_title").into_owned(),
         };
-        stops.push(
-            blocks,
-            false,
-            page::section(title).debug_selector(move || format!("hooks-{tag}-section")),
-        );
+        stops.section(blocks, title, format!("hooks-{tag}-section"));
         stops.push(
             blocks,
             false,
@@ -2444,7 +2475,8 @@ impl Focusable for HooksPage {
 
 impl Render for HooksPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = page::is_wide(window);
+        let step = self.layout.step(window);
+        let wide = step.notes_beside();
         // The order of building is the order of reading, and so the order
         // of Tab: the band, the main part, then the rail.
         let mut stops = std::mem::take(&mut self.stops);
@@ -2497,41 +2529,36 @@ impl Render for HooksPage {
             stops.push(&mut blocks, false, page::rule().mt(m(2. * PAD)));
             self.notes(false, &mut stops, &mut blocks, cx);
         }
+        self.layout.begin();
+        for (title, block) in stops.sections.drain(..) {
+            self.layout.section(title, block);
+        }
         self.stops = stops;
         self.settle_keyboard(window, cx);
         // Only this part scrolls; the band stays. Its blocks are its only
-        // children, so that the scroll handle counts them as `place` does;
-        // each is no wider than the main part of a page gets.
-        let width = m(page::MAIN_MAX_WIDTH - 4. * PAD);
-        let main = div()
-            .id("hooks-main")
-            .debug_selector(|| "hooks-main".into())
-            .flex_1()
-            .min_w_0()
-            .h_full()
+        // children, so that the scroll handle counts them as `place` does.
+        let bar = self
+            .layout
+            .has_sections()
+            .then(|| page_layout::section_bar("hooks-section-bar", &self.layout, cx));
+        let main = page_layout::main_part("hooks-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .px(m(2. * PAD))
             .pb(m(2. * PAD))
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .children(blocks.into_iter().map(|block| {
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .max_w(width)
-                    .child(block)
-            }));
+            .children(
+                blocks
+                    .into_iter()
+                    .map(|block| div().flex_none().w_full().flex().flex_col().child(block)),
+            );
         let rail = wide.then(|| {
             page::rail("hooks-rail")
                 .debug_selector(|| "hooks-rail".into())
                 .gap(m(2. * PAD))
                 .track_scroll(&self.rail_scroll)
                 .children(notes)
+                .into_any_element()
         });
-        let body = div().flex_1().min_h_0().flex().child(main).children(rail);
-        div()
+        let body = page_layout::body(main, rail);
+        page_layout::with_keys(div(), cx)
             .id("hooks-page")
             .debug_selector(|| "hooks-page".into())
             .size_full()
@@ -2547,6 +2574,8 @@ impl Render for HooksPage {
             .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
             .child(band)
+            .children(bar)
             .child(body)
+            .child(self.layout.measure(step, cx))
     }
 }

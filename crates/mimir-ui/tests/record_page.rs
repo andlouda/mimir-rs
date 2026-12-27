@@ -22,7 +22,7 @@ type Events = Rc<RefCell<Vec<RecordPageEvent>>>;
 
 /// 19 December 2026, 00:00:00 UTC.
 const DAY: u64 = 1_797_638_400_000;
-const WIDE: f32 = WIDE_FROM + 100.;
+const WIDE: f32 = WIDE_FROM + 286.;
 const NARROW: f32 = 640.;
 const TALL: f32 = 2400.;
 /// A command that reads like an order and holds a line break and an
@@ -291,7 +291,7 @@ fn narrow_and_wide_at_the_sizes_14_and_20(cx: &mut TestAppContext) {
     let (_page, cx, _events) = open(cx, state(session()));
     for pixels in [14, 20] {
         set_text_size(cx, pixels);
-        // The rail needs more room at a larger text size (`page::is_wide`).
+        // The rail needs more room at a larger text size (`page_layout::WidthStep`).
         let wide = WIDE_FROM * pixels as f32 / 14. + 100.;
         for (width, rail) in [(wide, true), (NARROW, false)] {
             cx.simulate_resize(size(px(width), px(TALL)));

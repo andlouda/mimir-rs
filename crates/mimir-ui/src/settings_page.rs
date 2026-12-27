@@ -19,31 +19,26 @@
 //! ```text
 //! +----------------------------------------------------------------------+
 //! | Settings      Text size [12] [14] [16] [18] [20]  [Back to the panes]  |
-//! +---------------------------------------------------+------------------+
-//! | Keyboard shortcuts ------------------------------- | Settings file    |
-//! | In the window                                      | how the file is  |
-//! | [Ctrl] [Shift] [D]    Open a pane to the right     | changed, and its |
-//! | [Ctrl] [Shift] [E]    Open a pane below            | two entries      |
-//! | In a pane                                          |                  |
-//! | [Ctrl] [Shift] [C]    Copy the selection           | What Mimir does  |
-//! | This installation -------------------------------- | not do           |
-//! | Setting               Value                        | what is in none  |
-//! | Window is drawn       in software (processor)      | of the places    |
-//! | Settings file         /home/someone/.config/...    |                  |
-//! | Installed program -------------------------------- |                  |
-//! | Running program       is the installed one         |                  |
-//! | Commit                0123456789ab...              |                  |
-//! | ✓ Checksum fits       /home/someone/.local/bin/... |                  |
-//! | What Mimir keeps on this machine ----------------- |                  |
-//! | What                          Where                |                  |
-//! | The arrangement of the        /home/someone/...    |                  |
-//! | window: which pane is where   /layout.json         |                  |
-//! | Desktop notices ---------------------------------- |                  |
-//! | When                  An agent waits or is done... |                  |
-//! | Never in them         The directory of an agent... |                  |
-//! +---------------------------------------------------+------------------+
-//!   main part, scrolls                                   rail, stays
+//! +----------------------------------+------------------+----------------+
+//! | Keyboard shortcuts ------------- | | Keyboard       | Settings file  |
+//! | In the window                    | | shortcuts      | how the file   |
+//! | [Ctrl] [Shift] [D]  Open a pane  |   This           | is changed,    |
+//! |                     to the right |   installation   | and its two    |
+//! | [Ctrl] [Shift] [E]  Open a pane  |   Installed      | entries        |
+//! |                     below        |   program        |                |
+//! |                                  |   What Mimir     | What Mimir     |
+//! | This installation -------------- |   keeps on this  | does not do    |
+//! | Window is drawn     in software  |   machine        | what is in     |
+//! | Settings file       /home/...    |   ...            | none of the    |
+//! |                                  |                  | places         |
+//! +----------------------------------+------------------+----------------+
+//!   main part, scrolls                 sections           rail, stays
 //! ```
+//!
+//! What of this stands beside the main part follows from the width of the
+//! page ([`crate::page_layout`]): on a narrower one the notes follow the
+//! content, and a bar under the band names the section in the place of the
+//! list.
 //!
 //! - **The band stays.** Only the main part scrolls; the name of the page
 //!   and the way back are there wherever the page is read.
@@ -81,6 +76,8 @@
 //! keyboard to the text size and back to the page; there the arrow keys
 //! choose the next smaller or larger step, and the frame of the chosen
 //! step is in the colour of text. The way back is for the pointer.
+//! Ctrl+Page Down and Ctrl+Page Up go to the next section and the one
+//! before, F1 shows every explanation whole ([`crate::page_layout`]).
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -97,6 +94,9 @@ use rust_i18n::t;
 
 use crate::ai_page::{utc_day, utc_time};
 use crate::page::{self, Tone};
+use crate::page_layout::{
+    self, LaidOut, PageLayout, WidthStep, CONTENT_WIDTH, ENTRY_GAP, LINE_GAP, READING_WIDTH,
+};
 use crate::shortcuts::{self, Scope, Shortcut};
 use crate::startup::{Persistence, Rendering};
 use crate::theme::{
@@ -131,10 +131,6 @@ const COPY_CONTEXT: &str = "SettingsCopyProfiles";
 /// How high the bar under the chosen text size is, and how far it stands
 /// from the lower edge of its button.
 const CHOSEN_BAR: f32 = 2.;
-/// How wide the text of a page gets at most where the page is one column:
-/// 80 cells of the terminal's type. This page has the measures of the kit;
-/// the page "AI" is set on this one.
-pub(crate) const COLUMN_WIDTH: f32 = INDENT * 40.;
 /// The first column of the shortcuts and of "This installation": 24 cells,
 /// so that both tables start their second column at one edge.
 ///
@@ -148,18 +144,16 @@ const FIRST_COLUMN: f32 = INDENT * 12.;
 /// Between two columns: two cells, so that the second column starts on the
 /// terminal's grid as well.
 const COLUMN_GAP: f32 = INDENT;
-/// The most the column of the paths gets wide: 44 cells, which is a path in
-/// the home of a user on one line. In a narrower table the paths get half.
-const WHERE_COLUMN: f32 = INDENT * 22.;
-/// How wide the notes get where they follow the content: about 80
-/// characters of prose in a line.
-const NOTES_WIDTH: f32 = INDENT * 33.;
+/// How wide the column of the paths is: 34 cells. What is kept there has
+/// the larger part of the row, because it is a sentence.
+const WHERE_COLUMN: f32 = INDENT * 17.;
 /// Above and below the text of a row, so that a row with one line of text
 /// is [`ROW_HEIGHT`] high.
 const ROW_INSET: f32 = (ROW_HEIGHT - TEXT_LINE) / 2.;
-/// Above and below the text of a place. What is kept there is a sentence of
-/// several lines, and the room tells where the next one starts.
-const PLACE_INSET: f32 = ROW_INSET + PAD_SMALL;
+/// The most a page with this text gets wide, its edges included.
+const MEASURE: f32 = CONTENT_WIDTH + 4. * PAD;
+/// The name of the button that shows the descriptions of the places whole.
+const PLACES_MORE: &str = "settings-places-more";
 /// The two entries of the settings file as they are written there. This is
 /// the syntax of the file, the same in every language.
 const RENDERING_ENTRY: &str = r#""rendering": "auto" | "software" | "gpu""#;
@@ -177,6 +171,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("left", Smaller, Some(SIZE_CONTEXT)),
         KeyBinding::new("right", Larger, Some(SIZE_CONTEXT)),
     ]);
+    cx.bind_keys(page_layout::keys(KEY_CONTEXT));
 }
 
 /// What the page shows about this installation; the owner fills it in.
@@ -692,6 +687,8 @@ pub struct SettingsPage {
     /// element, so that the page is where the user left it when its owner
     /// shows it again.
     scroll: ScrollHandle,
+    /// How the page is laid out at the width it has, and its sections.
+    layout: PageLayout,
     /// Whether the whole list of what Mimir is built from is shown in the
     /// place of the content (`crate::built_from`).
     built_from_open: bool,
@@ -703,8 +700,15 @@ pub struct SettingsPage {
 
 impl EventEmitter<SettingsPageEvent> for SettingsPage {}
 
+impl LaidOut for SettingsPage {
+    fn page_layout(&mut self) -> &mut PageLayout {
+        &mut self.layout
+    }
+}
+
 impl SettingsPage {
     pub fn new(info: SettingsInfo, cx: &mut Context<Self>) -> Self {
+        let scroll = ScrollHandle::new();
         let mut page = Self {
             info,
             text_size: TextSize::DEFAULT,
@@ -714,7 +718,8 @@ impl SettingsPage {
             installed: None,
             keyring: None,
             _looking: None,
-            scroll: ScrollHandle::new(),
+            layout: PageLayout::new(&scroll),
+            scroll,
             built_from_open: false,
             built_from_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -740,7 +745,7 @@ impl SettingsPage {
     /// The row of the system's keyring below the places: what Mimir keeps
     /// there in general, and beside it what it holds there right now, one
     /// line an entry. Nothing until the owner said it.
-    fn keyring_row(&self) -> Option<Div> {
+    fn keyring_row(&self, step: WidthStep) -> Option<Div> {
         let held = self.keyring.as_ref()?;
         let what = t!("settings.place_keyring").into_owned();
         let lines: Vec<String> = match held {
@@ -756,22 +761,11 @@ impl SettingsPage {
                 lines
             }
         };
-        Some(
-            div()
-                .debug_selector(|| "settings-keyring-held".into())
-                .py(m(PLACE_INSET))
-                .flex()
-                .items_start()
-                .gap(m(COLUMN_GAP))
-                .child(what_cell().child(what))
-                .child(
-                    where_cell()
-                        .flex()
-                        .flex_col()
-                        .text_color(rgb(TEXT))
-                        .children(lines.into_iter().map(|line| div().child(line))),
-                ),
-        )
+        let held = div()
+            .flex()
+            .flex_col()
+            .children(lines.into_iter().map(|line| div().child(line)));
+        Some(place_entry(step, what, held).debug_selector(|| "settings-keyring-held".into()))
     }
 
     /// What the page says of the installation; `None` while it is compared,
@@ -1159,33 +1153,39 @@ impl SettingsPage {
     }
 
     /// The section that lists every place where Mimir keeps something: what
-    /// is kept, and where. Nothing if no place is known.
-    fn places(&self) -> Vec<Div> {
+    /// is kept, and where. Nothing if no place is known. Of what is kept
+    /// what matters stands there; one button shows all of them whole.
+    fn places(&self, step: WidthStep, cx: &mut Context<Self>) -> Vec<Div> {
         if self.info.places.is_empty() {
             return Vec::new();
         }
+        let whole = self.layout.is_open(PLACES_MORE);
         let title = page::section(t!("settings.places").into_owned());
-        let what_name = page::column_head(t!("settings.column_what").into_owned());
-        let where_name = page::column_head(t!("settings.column_where").into_owned());
-        let names = names_row()
-            .child(what_cell().child(what_name))
-            .child(where_cell().child(where_name));
-        let mut children = vec![title, names];
-        for (index, place) in self.info.places.iter().enumerate() {
-            let what = t!(place_key(place.kind)).into_owned();
-            let path = place.path.display().to_string();
+        let more = page_layout::more_button(PLACES_MORE, whole, cx);
+        let mut children = vec![title, div().py(m(PAD)).flex().child(more)];
+        // Where the cells stand one under the other there is no column to
+        // name.
+        if step.cells_beside() {
+            let what_name = page::column_head(t!("settings.column_what").into_owned());
+            let where_name = page::column_head(t!("settings.column_where").into_owned());
             children.push(
-                div()
-                    .debug_selector(move || format!("settings-place-{index}"))
-                    .py(m(PLACE_INSET))
-                    .flex()
-                    .items_start()
-                    .gap(m(COLUMN_GAP))
-                    .child(what_cell().child(what))
-                    .child(where_cell().text_color(rgb(TEXT)).child(path)),
+                names_row()
+                    .child(what_cell().child(what_name))
+                    .child(where_cell().child(where_name)),
             );
         }
-        children.extend(self.keyring_row());
+        let mut entries = page_layout::entries();
+        for (index, place) in self.info.places.iter().enumerate() {
+            let text = t!(place_key(place.kind));
+            let short = page_layout::in_short(&text).filter(|_| !whole);
+            let what = short.unwrap_or_else(|| page_layout::whole(&text));
+            let path = div().child(place.path.display().to_string());
+            entries = entries.child(
+                place_entry(step, what, path)
+                    .debug_selector(move || format!("settings-place-{index}")),
+            );
+        }
+        children.push(entries.children(self.keyring_row(step)));
         children
     }
 
@@ -1286,6 +1286,60 @@ impl SettingsPage {
         format!("{what} {kept}")
     }
 
+    /// The sections of the page, a block each, and under them the notes
+    /// where there is no rail for them. A section with nothing to say is
+    /// left out, and so is its mark in the list.
+    fn section_blocks(
+        &mut self,
+        step: WidthStep,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
+        // The first name stands close under the band; the others are set
+        // apart from the section above them.
+        let mut shortcuts =
+            vec![page::section(t!("settings.shortcuts").into_owned()).mt(m(PAD))];
+        shortcuts.extend(shortcut_groups());
+        let mut installation = vec![page::section(t!("settings.installation").into_owned())];
+        installation.extend(self.installation());
+        installation.extend(self.instance(window, cx));
+        let sections = [
+            (t!("settings.shortcuts"), shortcuts),
+            (t!("settings.installation"), installation),
+            (t!("settings.installed"), self.installed_program()),
+            (t!("settings.places"), self.places(step, cx)),
+            (t!("settings.started_with"), self.started_with()),
+            (t!("settings.notices"), Self::desktop_notices()),
+            // What the program is built from, in a few rows; the whole
+            // list opens from there.
+            (
+                t!("settings.built_from"),
+                crate::built_from::summary(self.built_from_button(cx)),
+            ),
+        ];
+        self.layout.begin();
+        let mut blocks = Vec::new();
+        for (title, rows) in sections {
+            if rows.is_empty() {
+                continue;
+            }
+            self.layout.section(title.into_owned(), blocks.len());
+            blocks.push(page_layout::block().flex().flex_col().children(rows));
+        }
+        if !step.notes_beside() {
+            // No room for the rail: the notes are the last block, behind a
+            // rule.
+            blocks.push(
+                page_layout::block()
+                    .flex()
+                    .flex_col()
+                    .child(page::rule().mt(m(2. * PAD)))
+                    .child(self.notes().mt(m(PAD)).max_w(m(READING_WIDTH))),
+            );
+        }
+        blocks
+    }
+
     /// The rail of a wide window, with the notes in it.
     fn rail(&self) -> Stateful<Div> {
         page::rail("settings-rail")
@@ -1321,22 +1375,14 @@ fn names_row() -> Div {
 }
 
 /// A row with a name and its value. The value is what is read; where it
-/// does not fit it takes another line, and it is never cut short.
+/// does not fit it takes another line, and it is never cut short. Where the
+/// row is too narrow for both, the value goes under the name.
 fn value_row(name: String, value: String, value_colour: u32) -> Div {
-    div()
+    let value = div().text_color(rgb(value_colour)).child(value);
+    page_layout::entry(page::cell(FIRST_COLUMN).child(name), value)
+        .gap_x(m(COLUMN_GAP))
         .min_h(m(ROW_HEIGHT))
-        .py(m(ROW_INSET))
-        .flex()
-        .items_start()
-        .gap(m(COLUMN_GAP))
-        .child(page::cell(FIRST_COLUMN).child(name))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_color(rgb(value_colour))
-                .child(value),
-        )
+        .py(m(ROW_INSET + LINE_GAP / 2.))
 }
 
 /// The cell that says what is kept at a place. It takes the room the
@@ -1345,11 +1391,33 @@ fn what_cell() -> Div {
     div().flex_1().min_w_0()
 }
 
-/// The cell of the path of a place: half of the table, up to
-/// [`WHERE_COLUMN`]. It is as wide in every row, whatever stands in it, so
-/// the paths start at one edge.
+/// The cell of the path of a place. It is as wide in every row, whatever
+/// stands in it, so the paths start at one edge.
 fn where_cell() -> Div {
-    div().flex_1().min_w_0().max_w(m(WHERE_COLUMN))
+    div().w(m(WHERE_COLUMN)).flex_none().min_w_0()
+}
+
+/// A place: what is kept there in the typeface of prose, and beside it
+/// where that is. On a narrow page the path stands first, as the name of
+/// the entry, and what is kept there under it.
+fn place_entry(step: WidthStep, what: String, path: Div) -> Div {
+    let what = page::note(what);
+    if step.cells_beside() {
+        div()
+            .min_h(m(ROW_HEIGHT))
+            .flex()
+            .items_start()
+            .gap(m(COLUMN_GAP))
+            .child(what_cell().child(what))
+            .child(where_cell().text_color(rgb(TEXT)).child(path))
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .gap(m(LINE_GAP))
+            .child(div().min_w_0().text_color(rgb(TEXT)).child(path))
+            .child(what)
+    }
 }
 
 /// A row with a shortcut as the keys to press, and what they do. The row
@@ -1408,29 +1476,12 @@ fn shortcut_groups() -> Vec<Div> {
         let name = if children.is_empty() {
             name
         } else {
-            name.mt(m(PAD))
+            name.mt(m(ENTRY_GAP))
         };
         children.push(name);
         children.extend(rows);
     }
     children
-}
-
-/// The name of a section on a page that is one column, such as the page
-/// "AI". Sections are set apart by room there, not by a line. This page
-/// starts its sections with [`page::section`].
-pub(crate) fn section_title(title: String) -> Div {
-    div()
-        .mt(m(2. * PAD))
-        .h(m(ROW_HEIGHT))
-        .flex_none()
-        .flex()
-        .items_center()
-        .font_family(PROSE_FONT)
-        .text_size(m(PROSE_SIZE))
-        .line_height(m(PROSE_LINE))
-        .text_color(rgb(TEXT))
-        .child(title)
 }
 
 /// A note with its name above it.
@@ -1499,78 +1550,49 @@ impl Focusable for SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = page::is_wide(window);
+        let step = self.layout.step(window);
         let band = page::band()
             .debug_selector(|| "settings-band".into())
             .child(page::band_title(t!("settings.title").into_owned()))
             .child(self.text_size_choice(window, cx))
             .child(Self::back(cx));
-        // The content, from the first row on: the rule of the first section
-        // is the first thing under the band.
-        let mut column = div()
-            .max_w(page::main_width())
-            .px(m(2. * PAD))
-            .pb(m(2. * PAD))
-            .flex()
-            .flex_col()
-            .child(page::section(t!("settings.shortcuts").into_owned()))
-            .children(shortcut_groups())
-            .child(page::section(t!("settings.installation").into_owned()))
-            .children(self.installation())
-            .children(self.instance(window, cx))
-            .children(self.installed_program())
-            .children(self.places())
-            .children(self.started_with())
-            .children(Self::desktop_notices())
-            // What the program is built from, in a few rows; the whole
-            // list opens from there.
-            .children(crate::built_from::summary(self.built_from_button(cx)));
-        if !wide {
-            // No room for the rail: the notes are the last blocks of the
-            // main part, behind a rule.
-            column = column
-                .child(page::rule().mt(m(2. * PAD)))
-                .child(self.notes().mt(m(PAD)).max_w(m(NOTES_WIDTH)));
-        }
         // The whole list of what Mimir is built from takes the place of
         // everything else while it is open, and is built only then.
         let listing = self.built_from_open;
-        if listing {
-            column = div()
-                .max_w(page::main_width())
-                .px(m(2. * PAD))
-                .pb(m(2. * PAD))
-                .flex()
-                .flex_col()
-                .children(crate::built_from::whole(self.built_from_button(cx)));
-        }
+        let blocks = if listing {
+            self.layout.begin();
+            let whole = crate::built_from::whole(self.built_from_button(cx));
+            vec![page_layout::block().children(whole)]
+        } else {
+            self.section_blocks(step, window, cx)
+        };
         let scroll = if listing {
             &self.built_from_scroll
         } else {
             &self.scroll
         };
-        // Only this part scrolls. It sets no background: see the module
-        // documentation.
-        let main = div()
-            .id("settings-main")
-            .debug_selector(|| "settings-main".into())
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
-            .track_scroll(scroll)
-            .child(column);
-        let body = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .child(main)
-            // The notes are about the content, not about the list.
-            .children((wide && !listing).then(|| self.rail()));
+        // Only this part scrolls, and a section is a block of it: the
+        // scroll handle finds the sections by their number.
+        let main = page_layout::main_part("settings-main", scroll, MEASURE)
+            .px(m(2. * PAD))
+            .pb(m(2. * PAD))
+            .children(blocks);
+        // The sections and the notes are about the content, not about the
+        // list.
+        let mut beside = Vec::new();
+        if !listing && step.sections_beside() {
+            let list = page_layout::section_list("settings-sections", &self.layout, cx);
+            beside.push(list.into_any_element());
+        }
+        if !listing && step.notes_beside() {
+            beside.push(self.rail().into_any_element());
+        }
+        let bar = (!listing && !step.sections_beside())
+            .then(|| page_layout::section_bar("settings-section-bar", &self.layout, cx));
+        let root = page_layout::with_keys(div(), cx);
         // The page has the keyboard as a whole, so a click anywhere on it
         // brings Escape to it.
-        div()
-            .id("settings-page")
+        root.id("settings-page")
             .debug_selector(|| "settings-page".into())
             .size_full()
             .flex()
@@ -1585,6 +1607,8 @@ impl Render for SettingsPage {
             .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
             .child(band)
-            .child(body)
+            .children(bar)
+            .child(page_layout::body(main, beside))
+            .child(self.layout.measure(step, cx))
     }
 }
