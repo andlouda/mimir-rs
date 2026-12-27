@@ -282,7 +282,7 @@ Der Kern ist von Anfang an eine eigene Crate mit dieser Schnittstelle. Bis Meile
 | SSH, Standard | System-OpenSSH in einem PTY | \~/.ssh/config, ProxyJump, Agent und Hardware-Keys gelten unverändert |
 | SSH, gespeichertes Passwort | System-OpenSSH mit Mimir als Passwort-Helfer ([`SSH_ASKPASS`](https://man.openbsd.org/ssh.1#SSH_ASKPASS), `SSH_ASKPASS_REQUIRE=force`) | keine zweite SSH-Implementierung; das Geheimnis kommt aus dem Tresor und nur auf die erkannte Frage von `ssh` (entschieden am 21. Dezember 2026, statt `russh`) |
 | Agenten-Hooks | [Claude-Code-Hooks](https://code.claude.com/docs/en/hooks) | Ereignisse und Freigabeentscheidung |
-| Laufzeit und Daten | tokio, SQLite, JSON-Dateien | SQLite für Zeitleiste und Sitzungsindex, Dateien für Einstellungen |
+| Laufzeit und Daten | tokio, JSON-Dateien | Dateien für Zeitleiste, Sitzungsindex und Einstellungen; keine Datenbank (SQLite ist eine spätere Option, siehe "Sitzungs-Browser und Kosten") |
 
 Die Versionen werden in Meilenstein 0 festgelegt. GPUI ist das größte technische Risiko, weil es noch keine stabile Version hat; Tauri mit xterm.js auf demselben Kern ist nur eine Notlösung, falls GPUI in Meilenstein 0 scheitert. Tauri nutzt unter Linux dasselbe WebKitGTK wie die Go-Version und brächte deren Darstellungsfehler unter Wayland und die GPU-Einschränkungen wieder mit.
 
@@ -1343,6 +1343,8 @@ Die Zeitleiste übernimmt das Format der Go-Version: eine JSONL-Datei je Sitzung
 - (Ergänzt am 21. Dezember 2026:) Was die Zeitleiste aus den Hooks zeigen sollte (Tool-Aufrufe, Ergebnis, Freigaben, Start und Stopp, Unteragenten), liefert die "Aufzeichnung der Agenten"; die Zeitleiste im Format der Go-Version ist nicht gebaut. Prompt-Texte stehen dort nur in der Stufe "mit Prompts und Antworten", die der Nutzer selbst einschaltet.
 
 ### Sitzungs-Browser und Kosten
+
+Speicher (Entscheidung des Eigentümers vom 27. Dezember 2026): Zeitleiste und Sitzungsindex liegen in Dateien, eine Datenbank gibt es nicht. SQLite kommt erst in Frage, wenn Volltextsuche über viele Sitzungen oder Kostensummen mit Dateien zu langsam werden. Davor ist zu klären, wie die Datenbank verschlüsselt wird: Mit Tresor ist heute jede Zeile einzeln versiegelt, und eine Datenbank im Klartext wäre ein Rückschritt.
 
 - **Sitzungs-Browser:** alle Sitzungen je Host, auch beendete, mit Titel, Verzeichnis, Datum und Volltextsuche. „Fortsetzen“ öffnet ein Pane im richtigen Verzeichnis und tippt den Fortsetzen-Befehl ein, ohne ihn abzuschicken.
 - **Token und Kosten:** Summen je Agent, Host, Tag und Modell aus den Sitzungsdateien. Kosten sind eine Schätzung aus einer änderbaren Preistabelle; mit Abo zeigt Mimir nur Token.

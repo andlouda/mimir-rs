@@ -41,7 +41,7 @@ Eine Version zu heben ist eine eigene, bewusste Änderung: hier, in `Cargo.toml`
 | Verschlüsselung der Vault-Datei | `chacha20poly1305` | 0.11.0 | M2 | XChaCha20-Poly1305. |
 | Geheimnisse im Speicher | `zeroize` | 1.9.2 | M2 |  |
 | Zufallszahlen | `getrandom` | 0.4.4 | M2 | Für Salz, Nonce und Schlüssel. |
-| Datenbank | `rusqlite` | 0.44.0 | M3 | Feature `bundled` ist Pflicht: Debian 12 hat SQLite 3.40.1, ohne `bundled` verlangt die Crate 3.45.3 oder neuer. |
+| Datenbank (nicht eingebaut, spätere Option laut SPEC) | `rusqlite` | 0.44.0 | später | Feature `bundled` ist Pflicht: Debian 12 hat SQLite 3.40.1, ohne `bundled` verlangt die Crate 3.45.3 oder neuer. |
 | Zeitstempel | `jiff` | 1.1.1 | M3 | Zeitleiste und Sitzungs-Browser. |
 | Desktop-Meldung | `notify-rust` | 4.19.0 | M3 | Standard-Feature `z` (reines Rust). |
 | Prozess- und Netzbeobachtung | `procfs` | 0.18.0 | M4 | Ohne Standard-Features. |
