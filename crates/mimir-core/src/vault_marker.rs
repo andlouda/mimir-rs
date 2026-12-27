@@ -51,7 +51,7 @@
 //! "no vault" in plain words, which is what the user would notice.
 
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
