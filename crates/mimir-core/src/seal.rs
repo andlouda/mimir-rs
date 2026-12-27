@@ -84,6 +84,8 @@ use crate::secrets::{HeldCopy, Layout, Secret, SecretId, Vault, VaultState};
 use crate::store::{Store, StoreError};
 use crate::vault_seen::VaultSeen;
 
+pub(crate) mod beside;
+pub use beside::BESIDE_KIND;
 mod known;
 pub(crate) mod limits;
 mod taken_over;
@@ -1567,6 +1569,9 @@ impl Seals {
             }
             Err(_) => (BTreeMap::new(), true),
         };
+        // That there has to be a register beside the vault is about no entry.
+        notes.retain(|(about, _), _| about != beside::MARK_ABOUT);
+        inner.limits.beside.use_store(store);
         let (kind, entry) = ENDED_NOTE;
         let noted = notes.remove(&(kind.to_owned(), entry.to_owned())).is_some();
         let after_vault = noted || unread || ended;
@@ -1620,7 +1625,9 @@ impl Seals {
                 .iter()
                 .any(|kept| kept.deleted.is_none() && kept.value.as_ref() == Some(&note))
         });
-        there || Store::new_id().is_ok_and(|id| store.put(HELD_KIND, &id, &note).is_ok())
+        self.limits_place(store);
+        (there || Store::new_id().is_ok_and(|id| store.put(HELD_KIND, &id, &note).is_ok()))
+            && self.limits_leave()
     }
 
     /// The vault ends: what counted until now goes on counting in this run,
@@ -1732,6 +1739,9 @@ impl Seals {
     /// vault, and entries count as stored (as at a start without one).
     pub fn vault_ended(&self) {
         if let Some(inner) = self.inner.as_ref() {
+            // Written before the vault went ([`Seals::note_end`]); said once
+            // more, so that no way to end one leaves it out.
+            let _ = self.limits_leave();
             inner.end();
             inner.limits.ended();
             inner.seen.ended();
@@ -2073,6 +2083,11 @@ fn apply(opened: &mut Opened, item: &Pending) {
             user_edit,
         } => {
             if opened.seals_other_session(kind, id, content) {
+                return;
+            }
+            // The register keeps it, and no seal beside that: whether there
+            // is one could not be told while the vault was locked.
+            if kind == LEVEL_KIND && opened.limits_were_made() {
                 return;
             }
             let place = (kind.clone(), id.clone());

@@ -279,6 +279,7 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         PlaceKind::LocalHookMode,
         kept(mimir_core::bar_sets::LOCAL_MODE_KIND),
     );
+    place(PlaceKind::LimitsBeside, kept(mimir_core::seal::BESIDE_KIND));
     place(
         PlaceKind::AwaitsConfirmation,
         kept(mimir_core::seal::HELD_KIND),

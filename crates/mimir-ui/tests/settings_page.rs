@@ -912,6 +912,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::PaneSets,
         PlaceKind::BarLists,
         PlaceKind::LocalHookMode,
+        PlaceKind::LimitsBeside,
         PlaceKind::AwaitsConfirmation,
         PlaceKind::KnownEntries,
         PlaceKind::RightsTakenOver,

@@ -728,8 +728,9 @@ fn what_is_confirmed_on_the_page_reaches_the_register() {
     agent_host(&setup);
     let gate = setup.start_without_session();
     show_all(&gate);
-    gate.settle_seals();
+    // Before the register is made: from then on a click writes no entry.
     assert!(gate.set_pane_level_unticketed(2, Level::Read));
+    gate.settle_seals();
     let id = setup.live(PANE_LEVEL_KIND).remove(0);
     let mut raised = setup.on_disk(PANE_LEVEL_KIND, &id).unwrap();
     raised["highest"] = json!(3);

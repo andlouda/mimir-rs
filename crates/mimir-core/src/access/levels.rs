@@ -84,6 +84,15 @@ impl LevelValue {
         })
     }
 
+    /// Whether this is the very level the register says of the session.
+    pub(super) fn is_said_by(&self, register: &Limits) -> bool {
+        let place = SessionPlace {
+            profile: self.profile.clone(),
+            session: self.session.clone(),
+        };
+        register.level_at_most(&place_of(&place)) == Some(self.highest)
+    }
+
     pub(super) fn is_for(&self, place: &SessionPlace) -> bool {
         self.profile == place.profile && self.session == place.session
     }
@@ -93,7 +102,8 @@ impl LevelValue {
 pub(super) struct LevelReading {
     /// The register of the vault, where it is in force: it says the level the
     /// user chose, and an entry can only make it lower.
-    register: Option<Arc<Limits>>,
+    /// The one beside the vault holds with it, and alone since a vault ended.
+    registers: Vec<Arc<Limits>>,
     /// Every level an entry says, and while there is no register each one a
     /// seal of before keeps.
     pub(super) known: Vec<LevelValue>,
@@ -121,9 +131,9 @@ impl LevelReading {
     /// The lowest level that is known for this session.
     fn known_for(&self, place: &SessionPlace) -> Option<Level> {
         let in_register = self
-            .register
-            .as_ref()
-            .and_then(|kept| kept.level_at_most(&place_of(place)));
+            .registers
+            .iter()
+            .filter_map(|kept| kept.level_at_most(&place_of(place)));
         self.known
             .iter()
             .filter(|level| level.is_for(place))
@@ -174,19 +184,19 @@ pub(super) fn read_levels(store: &Store, seals: &Seals) -> LevelReading {
         }
         Err(_) => blind = true,
     }
-    let register = match register {
-        InForce::Is(kept) => Some(kept),
+    let mut registers: Vec<Arc<Limits>> = seals.limits_beside().into_iter().collect();
+    match register {
+        InForce::Is(kept) => registers.push(kept),
         InForce::Nothing | InForce::Unreadable => {
             known.extend(
                 sealed
                     .iter()
                     .filter_map(|(_, value)| LevelValue::read(value)),
             );
-            None
         }
-    };
+    }
     LevelReading {
-        register,
+        registers,
         known,
         unreadable,
         blind,
@@ -468,8 +478,10 @@ impl Gate {
     /// With an open vault the register keeps it, and no entry is needed.
     /// Where the vault does not take it (locked, refused, or no room for one
     /// more session) an entry does, as a note that the next opening takes in
-    /// ([`Gate::take_in_level_notes`]). Without a vault the entry is all
-    /// there is. Called with the turn at the disk ([`Gate::kept_turn`]).
+    /// ([`Gate::take_in_level_notes`]). Locked or refused, the register beside
+    /// the vault says it as well ([`crate::seal::beside`]): whoever takes one
+    /// of the two away lifts nothing. Without a vault the entry is all there
+    /// is, unless one ended here. Called with the turn at the disk ([`Gate::kept_turn`]).
     pub(super) fn level_at_most(
         &self,
         store: &Arc<Store>,
@@ -487,7 +499,13 @@ impl Gate {
                 .and_then(LevelValue::read)
                 .is_some_and(|level| level.is_for(place) && level.highest <= highest)
         });
-        if lower_already {
+        // Kept lower by something that is no entry: a seal of before whose
+        // file is gone must not get this level written over it (finding E3 of
+        // the review of 24 December 2026).
+        let lower_holds = read_levels(store, &self.seals())
+            .known_for(place)
+            .is_some_and(|known| known < highest);
+        if lower_already || lower_holds {
             return true;
         }
         let id = match ids.first().cloned().map_or_else(Store::new_id, Ok) {
@@ -503,7 +521,7 @@ impl Gate {
                 && self.sealed_now(PANE_LEVEL_KIND, &id, &value);
         }
         if self.kept_by_entries() {
-            let _ = self.sealed_now(PANE_LEVEL_KIND, &id, &value);
+            let _ = self.sealed_now_or_at_opening(store, PANE_LEVEL_KIND, &id, &value);
         }
         for other in ids.iter().filter(|other| **other != id) {
             self.end_level(store, other);
@@ -514,12 +532,13 @@ impl Gate {
     /// Whether the entries are where a level is kept: without a vault, and
     /// while an open one has no register yet, until the first settling has
     /// made it ([`Gate::settle_seals`]) or because the vault takes no write.
-    /// An entry the user's click writes then gets its seal, or the note that
+    /// So it is as well while a locked vault never said in this run whether
+    /// there is one: the opening knows, and makes the seal only if there is
+    /// none. An entry the user's click writes then gets its seal, or the note that
     /// stands for one without a vault; what the seals say is what the register
     /// is made from.
     fn kept_by_entries(&self) -> bool {
-        let seals = self.seals();
-        !matches!(seals.reading(), Reading::Withheld(_)) && seals.limits() == InForce::Nothing
+        self.seals().limits() == InForce::Nothing
     }
 
     /// Whether the register of an open vault itself says that this session

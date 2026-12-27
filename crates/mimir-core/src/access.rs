@@ -404,7 +404,7 @@ use at_click::{Click, Seen};
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use kept_limits::{KeptLimit, LIMITS_LIFTED};
 use levels::{LevelValue, SessionPlace};
-pub(crate) use limits::sealed_limits;
+pub(crate) use limits::{sealed_levels, sealed_limits};
 pub use local_mode::{LocalHookMode, LOCAL_ASKS, LOCAL_ONLY_BAR};
 pub use lowered::SEALS_SETTLED;
 pub(crate) use named_list::stands_as_named;
@@ -3002,6 +3002,7 @@ impl Gate {
     /// The developer mode is read from it as the user left it, and off if
     /// the user wants it off after every start.
     pub fn use_store(&self, store: Arc<Store>, directory: std::path::PathBuf) {
+        self.seals().limits_place(&store);
         let stored = stored_developer(&store);
         // A mode the user wants off after every start went off with the last
         // run, and the switches of panes on hosts with it.
@@ -3025,6 +3026,9 @@ impl Gate {
     /// checked and sealed ([`crate::seal`]). Without a vault in them, or
     /// without this call, entries count as stored, as before seals.
     pub fn use_seals(&self, seals: Seals) {
+        if let Some(store) = self.store() {
+            seals.limits_place(&store);
+        }
         self.state().seals = seals;
         self.ring();
     }
@@ -3497,9 +3501,13 @@ impl Gate {
         if let Reading::Open(opened) = &reading {
             found.extend(unconfirmed_patterns(&store, opened));
             let shown: BTreeSet<SessionPlace> = self.state().places.values().cloned().collect();
-            let register = self.kept_register().is_some();
+            let register = self.kept_register();
             found.extend(unconfirmed_levels(
-                &store, &reading, opened, &shown, register,
+                &store,
+                &reading,
+                opened,
+                &shown,
+                register.as_deref(),
             ));
             found.extend(bars::unconfirmed_bars(&store, &reading, opened));
         }
@@ -6460,7 +6468,7 @@ fn unconfirmed_levels(
     reading: &Reading,
     opened: &seal::Opened,
     shown: &BTreeSet<SessionPlace>,
-    register: bool,
+    register: Option<&crate::limits::Limits>,
 ) -> Vec<Unconfirmed> {
     let live: Vec<(String, serde_json::Value)> = store
         .list::<serde_json::Value>(PANE_LEVEL_KIND)
@@ -6485,9 +6493,6 @@ fn unconfirmed_levels(
             );
         }
     }
-    if register {
-        return found;
-    }
     for (id, kept) in opened.kept(PANE_LEVEL_KIND) {
         let Some(level) = LevelValue::read(&kept) else {
             continue;
@@ -6498,6 +6503,13 @@ fn unconfirmed_levels(
             .find(|(known, _)| *known == id)
             .map(|(_, value)| value);
         if !is_shown || now == Some(&kept) {
+            continue;
+        }
+        // With a register the seal of before says nothing. Its entry is a
+        // proposal all the same, as long as the two agree: lifted is then
+        // exactly what the page shows.
+        let holds = register.is_none_or(|register| level.is_said_by(register));
+        if !holds {
             continue;
         }
         // An entry that says no level is as good as gone.

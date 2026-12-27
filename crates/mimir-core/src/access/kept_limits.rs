@@ -112,7 +112,7 @@ impl Gate {
             found.entry(place).or_default().1 = Some(sets);
         }
         // What the register keeps of it holds beside the entries.
-        if let Some(kept) = self.kept_register() {
+        for kept in self.kept_registers() {
             for (place, highest, sets) in restricted(&kept) {
                 let known = found.entry(place).or_default();
                 known.0 = known.0.into_iter().chain(highest).min();
