@@ -6,6 +6,8 @@
 //! 2. The turn of the vault (`Vault`): in this run, then over all programs.
 //! 3. The lock of a log (`AuditLog`, [`crate::line_file`]).
 //!
+//! The lock on Mimir's file of known hosts comes before all three.
+//!
 //! Whoever holds one may take one further down, never one further up. The
 //! read of a sealed record holds the first and asks the vault for its key.
 //! The one place where somebody else's code runs in the turn of the vault is
@@ -14,7 +16,8 @@
 //! needs is collected before it.
 //!
 //! In a build with debug assertions, every test included, taking one there
-//! panics at once, also where nobody else happens to hold it.
+//! panics at once, also where nobody else happens to hold it. That is all
+//! that is checked: any other wrong order has to be found by reading.
 
 use std::cell::Cell;
 

@@ -377,6 +377,15 @@ crate::secrets::never_implements!(SealKey: Clone, fmt::Display, serde::Serialize
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VaultUnreadable;
 
+/// Why a look into the vault told nothing ([`SealVault::look`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoLook {
+    /// Another program holds the vault: the next look may tell.
+    Busy,
+    /// As [`VaultUnreadable`].
+    Unreadable,
+}
+
 /// Makes a value of the one there was; `None` leaves it as it is.
 pub type Changing<'a> = dyn FnMut(Option<&[u8]>) -> Option<Zeroizing<Vec<u8>>> + 'a;
 
@@ -394,6 +403,11 @@ pub trait SealVault: Send + Sync {
     /// The value of this name; `Ok(None)` if there is none, `Err` if there
     /// is one that does not read, or the vault is locked.
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable>;
+    /// The same, for whoever must not take a vault another program holds
+    /// just now for one that does not read ([`crate::log_ends`]).
+    fn look(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, NoLook> {
+        self.get(name).map_err(|_| NoLook::Unreadable)
+    }
     /// Keeps the value under this name, in the place of what was there.
     fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable>;
     /// Hands `change` the value of this name as it is now and keeps what it
@@ -431,7 +445,11 @@ impl SealVault for VaultSeals {
     }
 
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
-        let id = SecretId::new(name).ok_or(VaultUnreadable)?;
+        self.look(name).map_err(|_| VaultUnreadable)
+    }
+
+    fn look(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, NoLook> {
+        let id = SecretId::new(name).ok_or(NoLook::Unreadable)?;
         // Reading and writing the seals is never a use of the vault: the
         // window writes the index for what a client set off as well (a
         // pane opened, a session remembered), and that must not keep the
@@ -439,7 +457,8 @@ impl SealVault for VaultSeals {
         match self.vault.get_quietly(&id) {
             Ok(Some(secret)) => Ok(Some(Zeroizing::new(secret.expose().to_vec()))),
             Ok(None) => Ok(None),
-            Err(_) => Err(VaultUnreadable),
+            Err(crate::secrets::SecretError::Busy) => Err(NoLook::Busy),
+            Err(_) => Err(NoLook::Unreadable),
         }
     }
 

@@ -1128,9 +1128,12 @@ struct Turn {
     public: Option<PublicKey>,
     check: Option<KeyCheck>,
     writing: HashMap<Stream, Writing>,
-    /// When the sealed files of this run were last written to, by the
-    /// clock of the entries: what tidying goes by for them.
-    last_written: HashMap<PathBuf, u64>,
+    /// The sealed files of this run that are there, or were when this run
+    /// last had to do with them.
+    last_written: HashMap<PathBuf, room::Written>,
+    /// The names of the files this run removed: what the vault remembers of
+    /// them says nothing any more ([`crate::log_ends`]).
+    removed: HashSet<String>,
     waiting: VecDeque<Waiting>,
     waiting_bytes: usize,
     lost: u64,
@@ -1158,6 +1161,8 @@ struct Turn {
     notes_told: budget::PaneNote,
     /// As `gave_up`, for the lock on the notes.
     notes_gave_up: Option<std::time::Instant>,
+    /// When the notes last could not be written, until they are.
+    notes_failed: Option<std::time::Instant>,
     /// What was written and is not on the disk for certain yet, by its path
     /// ([`Turn::sync_written`]).
     unsynced: HashMap<PathBuf, File>,
@@ -1167,6 +1172,14 @@ struct Turn {
 }
 
 impl Turn {
+    /// A sealed file is gone at this run's hands.
+    fn is_removed(&mut self, path: &Path) {
+        self.last_written.remove(path);
+        if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+            self.removed.insert(name.to_owned());
+        }
+    }
+
     /// Brings what was written to the disk. Whoever is told that an entry is
     /// recorded, or removes what it was carried from, waits for this.
     fn sync_written(&mut self) -> Result<(), RecordError> {
@@ -1422,9 +1435,8 @@ impl RecordStore {
         let done = self.append_or_fail(entry, now_ms);
         if done.is_err() {
             let mut turn = self.turn();
-            if turn.notes.unwritten(entry.pane, now_ms) {
-                self.keep_notes(&mut turn);
-            }
+            let first = turn.notes.unwritten(entry.pane, now_ms);
+            self.keep_notes_soon(&mut turn, first);
         }
         done
     }
@@ -1615,10 +1627,11 @@ impl RecordStore {
             }
         };
         writing.next += 1;
+        let lines = writing.next;
         writing.bytes += line.len() as u64;
         turn.unsynced.insert(path.clone(), handle);
-        let last = turn.last_written.entry(path).or_insert(now_ms);
-        *last = (*last).max(now_ms);
+        let written = turn.last_written.entry(path).or_default();
+        written.wrote(now_ms, lines);
         Ok(true)
     }
 
@@ -1801,6 +1814,12 @@ impl RecordStore {
         self.turn().finding.take()
     }
 
+    /// The finding could not be written into the log: it is found again at
+    /// the next look.
+    pub fn give_back_finding(&self, finding: KeyCheck) {
+        self.turn().finding.get_or_insert(finding);
+    }
+
     /// The user ended the vault in the window (deleted it, with a proof):
     /// from now on there is none, and the record is plain, as at a start
     /// without one. The private key went with the vault, so the public key
@@ -1810,10 +1829,13 @@ impl RecordStore {
     /// seals of isolated panes first. The sealed seals stay (no key reads
     /// them now): while they are there, every pane counts as isolated for
     /// clients. The latch is lowered for the whole run (the seals too).
+    ///
+    /// The vault is gone whatever becomes of the files. An entry that could
+    /// not be written plain is counted ([`RecordStore::limited`]). Where
+    /// another program holds the record none is, and the sealed files stay:
+    /// the next start then asks after the vault.
     pub fn vault_ended(&self) -> Result<(), RecordError> {
         let mut turn = self.turn();
-        let handle = self.handle()?;
-        let _alone = self.alone(&handle, &mut turn)?;
         self.seen.ended();
         turn.public = None;
         turn.writing.clear();
@@ -1828,29 +1850,55 @@ impl RecordStore {
             .into_iter()
             .partition(|line| line.stream == Stream::Isolation);
         let mut failed = None;
-        for line in seals.iter().chain(entries.iter()) {
-            let written = match line.stream {
-                Stream::Isolation => match seal_from(&line.plain) {
-                    Some((pane, isolated, time)) => self.seal_plainly(pane, isolated, time),
-                    None => Ok(()),
-                },
-                Stream::Pane { .. } => match decode(&line.plain) {
-                    // Counted against the budget when it came.
-                    Stored::Entry(entry) => encode(&entry)
-                        .and_then(|bytes| plain::append(self, &mut turn, &entry, &bytes, line.time))
-                        .map(|_| ()),
-                    Stored::Other | Stored::Damaged => Ok(()),
-                },
-            };
-            if let Err(error) = written {
-                failed.get_or_insert(error);
+        // A file of its own for each pane: this needs no lock.
+        for line in &seals {
+            if let Some((pane, isolated, time)) = seal_from(&line.plain) {
+                if let Err(error) = self.seal_plainly(pane, isolated, time) {
+                    failed.get_or_insert(error);
+                }
             }
+        }
+        let mut or_failed = |error| {
+            failed.get_or_insert(error);
+        };
+        let handle = self.handle().map_err(&mut or_failed).ok();
+        let alone = handle
+            .as_ref()
+            .and_then(|handle| self.alone(handle, &mut turn).map_err(&mut or_failed).ok());
+        for line in &entries {
+            let Stream::Pane { pane, .. } = line.stream else {
+                continue;
+            };
+            let written = match decode(&line.plain) {
+                _ if alone.is_none() => false,
+                // Counted against the budget when it came.
+                Stored::Entry(entry) => {
+                    let written = encode(&entry).and_then(|bytes| {
+                        plain::append(self, &mut turn, &entry, &bytes, line.time)
+                    });
+                    match written {
+                        Ok(_) => true,
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                            false
+                        }
+                    }
+                }
+                Stored::Other | Stored::Damaged => false,
+            };
+            if !written {
+                turn.notes.unwritten(pane, line.time);
+            }
+        }
+        self.keep_notes(&mut turn);
+        if alone.is_none() {
+            return failed.map_or(Ok(()), Err);
         }
         for path in sealed_files(&self.directory.join(SEALED)) {
             if let Err(error) = remove(&path) {
                 failed.get_or_insert(error);
             }
-            turn.last_written.remove(&path);
+            turn.is_removed(&path);
         }
         let public = self.directory.join(PUBLIC_FILE);
         if !matches!(read_public(&self.directory), OnDisk::Missing) {
@@ -1908,8 +1956,9 @@ impl RecordStore {
         turn.notes.lost(lost, now_ms);
         if !waited.is_empty() || lost > 0 {
             turn.drop_waiting(|stream| *stream != Stream::Isolation);
-            self.keep_notes(&mut turn);
         }
+        // Whatever was counted since they were last written goes in.
+        self.keep_notes(&mut turn);
         let _ = turn.sync_written();
     }
 
@@ -1941,11 +1990,10 @@ impl RecordStore {
             let modified = turn
                 .last_written
                 .get(&path)
-                .copied()
-                .unwrap_or_else(|| modified_ms(&seen));
+                .map_or_else(|| modified_ms(&seen), |written| written.at);
             if modified < cutoff {
                 if remove(&path).is_ok() {
-                    turn.last_written.remove(&path);
+                    turn.is_removed(&path);
                 }
                 continue;
             }
@@ -1964,7 +2012,7 @@ impl RecordStore {
                 break;
             }
             if remove(&path).is_ok() {
-                turn.last_written.remove(&path);
+                turn.is_removed(&path);
                 total = total.saturating_sub(size);
             }
         }
@@ -2258,7 +2306,7 @@ impl RecordStore {
             };
             if takes {
                 remove(&path)?;
-                turn.last_written.remove(&path);
+                turn.is_removed(&path);
                 gone += 1;
             }
         }
@@ -2311,7 +2359,7 @@ impl RecordStore {
                 {
                     if !before.contains(&path) {
                         let _ = remove(&path);
-                        turn.last_written.remove(&path);
+                        turn.is_removed(&path);
                     }
                 }
                 Err(error)

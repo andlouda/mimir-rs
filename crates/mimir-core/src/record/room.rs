@@ -14,12 +14,36 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::budget::{self, DropLog, Limited};
 use super::kept_notes;
-use super::{plain, regular_file, remove, RecordStore, Stream, Turn};
+use super::{plain, regular_file, remove, RecordError, RecordStore, Stream, Turn};
 use crate::line_file;
 use crate::patience::Deadline;
+
+/// How long after the notes could not be written the next entry tries again.
+const NOTES_AGAIN: Duration = Duration::from_secs(1);
+
+/// What this run knows of a sealed file it wrote to.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Written {
+    /// When it was last written to, by the clock of the entries: what
+    /// tidying goes by.
+    pub(super) at: u64,
+    /// How many lines this run wrote into it, the first one included.
+    lines: u64,
+    /// How many of them were missing when that was told
+    /// ([`RecordStore::gap_told`]).
+    told: u64,
+}
+
+impl Written {
+    pub(super) fn wrote(&mut self, now_ms: u64, lines: u64) {
+        self.at = self.at.max(now_ms);
+        self.lines = lines;
+    }
+}
 
 /// How many lines a file of the record has: `Some(0)` for none at its
 /// place, `None` if it cannot be read (anything but a regular file of this
@@ -90,29 +114,69 @@ impl RecordStore {
         self.turn().earlier
     }
 
-    /// How many lines the sealed files this run writes to have, by their
-    /// names ([`crate::log_ends`]).
+    /// How many lines the sealed files this run wrote to have to have, by
+    /// their names ([`crate::log_ends`]): what it wrote, less the gaps that
+    /// were told already ([`RecordStore::gap_told`]).
     pub(crate) fn written_lines(&self) -> Vec<(String, u64)> {
+        let sealed = self.directory.join(super::SEALED);
         let turn = self.turn();
-        let name = |path: &Path| Some(path.file_name()?.to_str()?.to_owned());
-        turn.writing
+        turn.last_written
             .iter()
-            .filter(|(stream, _)| **stream != super::Stream::Isolation)
-            .filter_map(|(_, writing)| Some((name(&writing.path)?, writing.next)))
+            .filter(|(path, _)| path.parent() == Some(&sealed))
+            .filter_map(|(path, written)| {
+                let name = path.file_name()?.to_str()?.to_owned();
+                Some((name, written.lines.saturating_sub(written.told)))
+            })
             .collect()
     }
 
-    /// How many lines a sealed file of the record has now; `None` if there is
-    /// none of this name.
-    pub(crate) fn sealed_lines(&self, name: &str) -> Option<u64> {
+    /// The log says that `gap` more lines are missing in this file: not to
+    /// be told again.
+    pub(crate) fn gap_told(&self, name: &str, gap: u64) {
         let path = self.directory.join(super::SEALED).join(name);
-        if Path::new(name).components().count() != 1 {
-            return None;
+        if let Some(written) = self.turn().last_written.get_mut(&path) {
+            written.told = written.told.saturating_add(gap);
         }
-        super::regular_file(&path).ok().flatten()?;
-        let bytes = std::fs::read(&path).ok()?;
-        let lines = bytes.iter().filter(|byte| **byte == b'\n').count();
-        Some(lines as u64)
+    }
+
+    /// Whether this run removed the sealed file of this name.
+    pub(crate) fn has_removed(&self, name: &str) -> bool {
+        self.turn().removed.contains(name)
+    }
+
+    /// How many lines a sealed file of the record has now; `None` if there is
+    /// none of this name, an error if it cannot be told now.
+    pub(crate) fn sealed_lines(&self, name: &str) -> Result<Option<u64>, RecordError> {
+        let path = self.directory.join(super::SEALED).join(name);
+        if Path::new(name).components().count() != 1 || regular_file(&path)?.is_none() {
+            return Ok(None);
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let lines = bytes.iter().filter(|byte| **byte == b'\n').count();
+                Ok(Some(lines as u64))
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(RecordError::Io { path, source }),
+        }
+    }
+
+    /// Writes down beside the record what was counted since that was last
+    /// done: once a minute ([`crate::log_ends::each_minute`]), so that a
+    /// crash loses at most the counts of the last one.
+    pub fn keep_counts(&self) {
+        self.keep_notes(&mut self.turn());
+    }
+
+    /// The same behind something that was counted: at the `first` of its
+    /// kind, and while the notes could not be written, every so often.
+    pub(super) fn keep_notes_soon(&self, turn: &mut Turn, first: bool) {
+        let again = turn
+            .notes_failed
+            .is_some_and(|failed| failed.elapsed() >= NOTES_AGAIN);
+        if first || again {
+            self.keep_notes(turn);
+        }
     }
 
     /// Where the notes are kept, if this store keeps them.
@@ -128,9 +192,12 @@ impl RecordStore {
     /// The lock is the one on the directory the notes lie in, not the one on
     /// the record: that one may be held here already, or be what failed.
     pub(super) fn keep_notes(&self, turn: &mut Turn) {
-        if !turn.keeps_notes {
+        let own = turn.notes.sum();
+        if !turn.keeps_notes || own == turn.notes_told {
             return;
         }
+        // Until it is done.
+        turn.notes_failed = Some(Instant::now());
         let place = kept_notes::place(&self.directory);
         let Some(Ok(beside)) = place.parent().map(std::fs::File::open) else {
             return;
@@ -145,11 +212,11 @@ impl RecordStore {
             kept if kept.is_empty() => turn.notes_there,
             kept => budget::sum_of(kept.into_iter().map(|limited| limited.note)),
         };
-        let own = turn.notes.sum();
         let note = budget::sum_of([there, own.beyond(&turn.notes_told)]);
         if kept_notes::save(&self.directory, &[Limited { pane: None, note }]) {
             turn.notes_there = note;
             turn.notes_told = own;
+            turn.notes_failed = None;
         }
     }
 
@@ -178,9 +245,11 @@ impl RecordStore {
         };
         // The first line of a pane that is not stored in an hour is
         // written down beside the record, so that a restart does not
-        // forget that the hour has a gap.
-        if !fits && turn.notes.counted(pane, now_ms) {
-            self.keep_notes(turn);
+        // forget that the hour has a gap; the next ones within a minute
+        // ([`RecordStore::keep_counts`]).
+        if !fits {
+            let first = turn.notes.counted(pane, now_ms);
+            self.keep_notes_soon(turn, first);
         }
         fits
     }
@@ -270,7 +339,7 @@ impl RecordStore {
                 turn.notes.counted(*pane, now_ms);
                 return false;
             }
-            turn.last_written.remove(path);
+            turn.is_removed(path);
             if let Some(writing) = turn.writing.get_mut(stream) {
                 writing.earlier.retain(|earlier| earlier != path);
             }
