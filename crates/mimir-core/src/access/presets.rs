@@ -18,8 +18,6 @@
 
 use std::sync::Arc;
 
-use mimir_proto::{RecordLevel, VaultAutoLock};
-
 use super::at_click::Click;
 use super::{Clicked, Gate, SealedKind, Unconfirmed};
 use crate::audit::{is_profile_id, AuditEntry};
@@ -27,27 +25,16 @@ use crate::presets::plan::{Gives, HookEntry, Posture};
 use crate::presets::{
     ActiveValue, OwnPreset, Preset, PresetId, Standing, ACTIVE_KIND, MAX_OWN, PRESET_KIND,
 };
+use crate::record_level;
 use crate::seal::{Reading, SealState};
 use crate::store::Store;
+use crate::vault_lock;
 
 /// The words of the log for what the user does with their own presets
 /// (`crate::audit::PRESET_ACTIONS`). Each entry says which, by its id.
 pub const PRESET_SAVED: &str = "preset_saved";
 pub const PRESET_REMOVED: &str = "preset_removed";
 pub const PRESET_CONFIRMED: &str = "preset_confirmed";
-
-/// What of the posture of this machine is kept by others than the gate, as
-/// they say it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Beside {
-    /// The level of the record of this machine.
-    pub record: RecordLevel,
-    /// The time the user chose for the vault to lock itself; `None` without
-    /// a vault.
-    pub vault_lock: Option<VaultAutoLock>,
-    /// The entry of the checking hook in the settings of Claude Code.
-    pub hook_entry: HookEntry,
-}
 
 /// How an own preset stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,9 +109,11 @@ pub(super) fn unconfirmed_presets(store: &Store, reading: &Reading) -> Vec<Uncon
 
 impl Gate {
     /// What holds on this machine, for the comparison with a preset. Reads
-    /// the store and the seals: not for every frame.
-    pub fn posture(&self, beside: &Beside) -> Posture {
+    /// the store and the seals: not for the window's own thread. What stands
+    /// in the settings of Claude Code the caller has to say: `hook_entry`.
+    pub fn posture(&self, hook_entry: HookEntry) -> Posture {
         let state = self.seal_state();
+        let (store, seals) = (self.store(), self.seals());
         let readable = state != SealState::Unreadable && !self.data_unusable();
         let gives = match state {
             _ if !readable => Gives::Unreadable,
@@ -139,9 +128,14 @@ impl Gate {
             standing: Some(Standing::Counts),
             developer: readable.then(|| self.developer_switches()),
             hook_asks: self.hook_asks(),
-            hook_entry: beside.hook_entry,
-            record: beside.record,
-            vault_lock: beside.vault_lock,
+            hook_entry,
+            record: store.as_deref().map_or_else(Default::default, |store| {
+                record_level::standing_in(store, &seals).level
+            }),
+            // Without a vault there is nothing that could lock.
+            vault_lock: (store.as_deref())
+                .filter(|_| !state.unsealed())
+                .map(|store| vault_lock::setting_in(store, &seals).chosen),
             gives,
         }
     }
@@ -258,13 +252,13 @@ impl Gate {
         clicked: Clicked,
         name: &str,
         note: &str,
-        beside: &Beside,
+        hook_entry: HookEntry,
         shown: &Preset,
     ) -> Result<String, NotSaved> {
         if self.rights_wait_for_vault() {
             return Err(NotSaved::VaultLocked);
         }
-        let saved = self.posture(beside).as_preset();
+        let saved = self.posture(hook_entry).as_preset();
         let holds = saved.ok_or(NotSaved::NotKnown)?.preset;
         if holds != *shown {
             return Err(NotSaved::Changed);

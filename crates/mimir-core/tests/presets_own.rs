@@ -5,7 +5,7 @@
 //! label changes nothing but a name.
 
 use mimir_core::access::{
-    AccessSettings, Beside, Gate, NotSaved, OwnStanding, SealedKind, Unconfirmed,
+    AccessSettings, Gate, NotSaved, OwnStanding, SealedKind, Unconfirmed,
 };
 use mimir_core::audit::{AuditLog, PRESET_ACTIONS};
 use mimir_core::bar_sets::LOCAL_MODE_KIND;
@@ -22,14 +22,10 @@ mod takings;
 
 use takings::{Setup, Vault, DEVELOPER_ON, EVERY_VAULT, PLANTED};
 
-const BESIDE: Beside = Beside {
-    record: RecordLevel::Actions,
-    vault_lock: Some(VaultAutoLock::After30Minutes),
-    hook_entry: HookEntry::Fits,
-};
+const FITS: HookEntry = HookEntry::Fits;
 
 fn posture(gate: &Gate) -> Posture {
-    gate.posture(&BESIDE)
+    gate.posture(FITS)
 }
 
 /// What the page shows before saving.
@@ -39,7 +35,7 @@ fn now_as_preset(gate: &Gate) -> Preset {
 
 fn save(gate: &Gate, name: &str) -> Result<String, NotSaved> {
     let shown = now_as_preset(gate);
-    gate.save_preset(gate.clicked(), name, "", &BESIDE, &shown)
+    gate.save_preset(gate.clicked(), name, "", FITS, &shown)
 }
 
 fn own(id: &str) -> PresetId {
@@ -98,7 +94,7 @@ fn what_is_saved_is_what_holds_and_what_was_shown() {
             run: false,
         },
     });
-    let saved = gate.save_preset(gate.clicked(), "Old", "", &BESIDE, &shown);
+    let saved = gate.save_preset(gate.clicked(), "Old", "", FITS, &shown);
     assert_eq!(saved, Err(NotSaved::Changed));
     assert_eq!(setup.live(PRESET_KIND), Vec::<String>::new());
 }
@@ -220,7 +216,7 @@ fn no_more_than_so_many_and_none_while_the_vault_is_locked() {
     assert!(gate.remove_preset(&first));
     let shown = now_as_preset(&gate);
     setup.lock_if_locked();
-    let saved = gate.save_preset(gate.clicked(), "One more", "", &BESIDE, &shown);
+    let saved = gate.save_preset(gate.clicked(), "One more", "", FITS, &shown);
     assert_eq!(saved, Err(NotSaved::VaultLocked));
     assert_eq!(gate.own_presets().len(), MAX_OWN - 1);
 }
@@ -258,7 +254,7 @@ fn what_was_taken_away_since_the_click_keeps_a_preset_from_being_saved() {
     let shown = now_as_preset(&gate);
     let clicked = gate.clicked();
     gate.taken_away();
-    let saved = gate.save_preset(clicked, "Mine", "", &BESIDE, &shown);
+    let saved = gate.save_preset(clicked, "Mine", "", FITS, &shown);
     assert_eq!(saved, Err(NotSaved::NotKept));
     assert_eq!(setup.live(PRESET_KIND), Vec::<String>::new());
 }
@@ -328,6 +324,10 @@ fn what_holds_is_read_from_the_gate_and_opens_only_with_the_open_vault() {
         assert_eq!(now.gives, gives, "{vault:?}");
         assert_eq!(now.levels, Some(gate.settings().levels));
         assert_eq!(now.standing, Some(Standing::Counts));
+        assert_eq!(now.record, RecordLevel::Actions);
+        let is_there = matches!(vault, Vault::Open | Vault::Locked);
+        let lock = is_there.then_some(VaultAutoLock::After30Minutes);
+        assert_eq!(now.vault_lock, lock, "{vault:?}");
         // Also while the locked vault keeps the mode from counting: opened,
         // it would count again.
         assert_eq!(now.developer, Some(DEVELOPER_ON), "{vault:?}");
@@ -374,7 +374,7 @@ fn no_name_and_no_note_gets_into_the_log() {
     gate.use_store(store, directory.path().to_owned());
     let shown = now_as_preset(&gate);
     let id = gate
-        .save_preset(gate.clicked(), "Zebra", "Giraffe", &BESIDE, &shown)
+        .save_preset(gate.clicked(), "Zebra", "Giraffe", FITS, &shown)
         .expect("saved");
     assert!(gate.remove_preset(&id));
 

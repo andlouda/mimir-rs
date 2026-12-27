@@ -415,7 +415,7 @@ use open_call::{Carrying, OpenCall};
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 use openings::is_open_host;
 pub use presets::{
-    Beside, ListedPreset, NotSaved, OwnStanding, PRESET_CONFIRMED, PRESET_REMOVED, PRESET_SAVED,
+    ListedPreset, NotSaved, OwnStanding, PRESET_CONFIRMED, PRESET_REMOVED, PRESET_SAVED,
 };
 pub use sets::{
     ListedSet, PaneSets, SetOffered, SET_CONFIRMED, SET_IMPORTED, SET_OFF, SET_ON, SET_REMOVED,
