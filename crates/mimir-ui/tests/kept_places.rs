@@ -1251,8 +1251,14 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // finding C6 of the review of it: the marker of what was taken over
     // once. Two came with the user's own bar lists of the checking hook: the
     // lists, and that the hook of this machine goes by one. One came on 27
-    // December 2026: what the user restricted and the vault cannot keep.
-    assert_eq!(PlaceKind::ALL.len(), 49);
+    // December 2026: what the user restricted and the vault cannot keep. Two
+    // came with the core's own log: the log, and how much of it is missing.
+    assert_eq!(PlaceKind::ALL.len(), 51);
+    let core = place(PlaceKind::CoreLog, "/s/mimir-rs/audit/core");
+    assert!(core.holds(Path::new("/s/mimir-rs/audit/core/audit.log")));
+    assert!(!audit.holds(Path::new("/s/mimir-rs/audit/core/audit.log")));
+    let missing = place(PlaceKind::CoreUnwritten, "/s/mimir-rs/audit/core-unwritten");
+    assert!(missing.holds(Path::new("/s/mimir-rs/audit/core-unwritten")));
     let limits = place(PlaceKind::LimitsBeside, "/d/mimir-rs/limits_beside_vault");
     assert!(limits.holds(Path::new("/d/mimir-rs/limits_beside_vault/ab.json")));
     assert!(!limits.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));

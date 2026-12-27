@@ -463,6 +463,8 @@ pub struct LogRow {
     pub way: Option<mimir_core::audit::WayDetails>,
     /// The program that answered as the system's keyring: data.
     pub keyring: Option<String>,
+    /// How many of the same this entry stands for, if it says so.
+    pub count: Option<u64>,
     pub outcome: LogOutcome,
     /// The port on this machine of a port forward the call opened or
     /// ended.

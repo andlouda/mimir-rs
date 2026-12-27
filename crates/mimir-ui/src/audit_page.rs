@@ -136,8 +136,12 @@
 //! rendering every painted area costs time on each key press. The band,
 //! the buttons and the field are small.
 
+mod core_log;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+pub use core_log::unwritten_text;
 
 use gpui::{
     actions, div, point, prelude::*, px, rgb, AnyElement, App, Context, Div, Entity, EventEmitter,
@@ -290,6 +294,10 @@ pub struct AuditState {
     pub entries: Vec<LogRow>,
     /// Lines of the log that could not be read.
     pub damaged: usize,
+    /// Lines of Mimir's own log that could not be written so far, and those
+    /// of this run that are lost (`mimir_core::security_log`).
+    pub core_waiting: u64,
+    pub core_lost: u64,
 }
 
 /// What the page asks of its owner.
@@ -582,7 +590,6 @@ pub fn tool_text(entry: &LogRow) -> String {
         "vault_deletions_taken_in" => "audit.tool_vault_deletions_taken_in",
         "vault_attempts_damaged" => "audit.tool_vault_attempts_damaged",
         "vault_opened_unprotected" => "audit.tool_vault_opened_unprotected",
-        "vault_way_removed" => "audit.tool_vault_way_removed",
         "seal_confirmed" => "audit.tool_seal_confirmed",
         "seal_discarded" => "audit.tool_seal_discarded",
         "seals_started_anew" => "audit.tool_seals_started_anew",
@@ -592,7 +599,10 @@ pub fn tool_text(entry: &LogRow) -> String {
         "session_limits_lifted" => "audit.tool_session_limits_lifted",
         mimir_core::audit::KEYRING_FROM_PANE => "audit.tool_keyring_from_pane",
         mimir_core::audit::KEYRING_UNREAD => "audit.tool_keyring_unread",
-        _ => return as_data(&entry.tool),
+        word => match core_log::key_of(word) {
+            Some(key) => key,
+            None => return as_data(&entry.tool),
+        },
     };
     t!(key).into_owned()
 }
@@ -701,6 +711,11 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 Some(program) => {
                     format!("{tool} {}", t!("audit.keyring", program = as_data(program)))
                 }
+                None => tool,
+            };
+            // An entry that stands for several says how many.
+            let tool = match entry.count {
+                Some(count) => format!("{tool} {}", t!("audit.count_of", count = count)),
                 None => tool,
             };
             if entry.named {
@@ -1613,6 +1628,7 @@ impl AuditPage {
             .gap(m(PAD_SMALL))
             .child(reason)
             .children(self.damaged_line())
+            .children(self.unwritten_line())
             .child(empty);
         self.push(blocks, none);
     }
@@ -1657,6 +1673,7 @@ impl AuditPage {
                 .flex_col()
                 .gap(m(PAD_SMALL))
                 .children(self.damaged_line())
+                .children(self.unwritten_line())
                 .child(empty);
             self.push(blocks, none);
             return;
@@ -1680,6 +1697,7 @@ impl AuditPage {
             .flex_col()
             .child(count)
             .children(self.damaged_line())
+            .children(self.unwritten_line())
             .child(times);
         self.push(blocks, beside);
 

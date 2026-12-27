@@ -57,6 +57,7 @@ fn entry(
         host_key: None,
         way: None,
         keyring: None,
+        count: None,
         time,
         role: "mcp".to_owned(),
         client: client.to_owned(),

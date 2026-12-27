@@ -10,6 +10,7 @@ use mimir_core::access::{
     Carried, ClientInfo, Confirmation, Executor, Offer, Refusal, Role, Shown, Verdict,
 };
 use mimir_core::mcp::{Connection, SocketConnection};
+use mimir_core::security_log::SecurityLogState;
 use mimir_proto::control::Level;
 use mimir_proto::control::{ClientMessage, Levels, ServerMessage, PROTOCOL};
 use mimir_proto::control::{PaneInfo, RefusalCode, Tool, WaitingInfo};
@@ -525,7 +526,7 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
     // entry. The page about AI is told nothing of it: its state has no
     // place for an entry, and the page "Log" is given the log and where it
     // is.
-    let log = audit_state(Ok(&access));
+    let log = audit_state(Ok(&access), SecurityLogState::default());
     assert_eq!(log.directory.as_deref(), Some(places.log().as_path()));
     assert_eq!(log.entries.len(), 1);
     assert_eq!(log.entries[0].tool, "hello");
@@ -652,7 +653,7 @@ async fn the_log_page_is_given_the_whole_log_and_where_it_is() {
         assert!(matches!(refused, ServerMessage::Refused { .. }));
     }
 
-    let state = audit_state(Ok(&access));
+    let state = audit_state(Ok(&access), SecurityLogState::default());
 
     assert_eq!(state.unavailable, None);
     assert_eq!(state.directory.as_deref(), Some(places.log().as_path()));
@@ -665,7 +666,7 @@ async fn the_log_page_is_given_the_whole_log_and_where_it_is() {
     assert_eq!(state.damaged, 0);
 
     // A run without the log says why and shows no entries.
-    let none = audit_state(Err("no place for it"));
+    let none = audit_state(Err("no place for it"), SecurityLogState::default());
     assert_eq!(none.unavailable.as_deref(), Some("no place for it"));
     assert!(none.entries.is_empty() && none.directory.is_none());
 }

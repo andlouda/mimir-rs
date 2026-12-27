@@ -359,6 +359,10 @@ pub enum PlaceKind {
     HookLog,
     /// The log of the logins with Mimir as the password helper of `ssh`.
     LoginLog,
+    /// The core's own log: the vault, the seals, the record of the agents.
+    CoreLog,
+    /// How many lines of it could not be written, while there are any.
+    CoreUnwritten,
     /// The sockets the hooks on SSH hosts send to, forwarded over the
     /// connection: one per connected profile whose hooks are set up.
     HostHookSockets,
@@ -396,7 +400,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 49] = [
+    pub const ALL: [PlaceKind; 51] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -439,6 +443,8 @@ impl PlaceKind {
         PlaceKind::RecordLevel,
         PlaceKind::HookLog,
         PlaceKind::LoginLog,
+        PlaceKind::CoreLog,
+        PlaceKind::CoreUnwritten,
         PlaceKind::HostHookSockets,
         PlaceKind::NotTakenOver,
         PlaceKind::SshKeys,
@@ -467,7 +473,8 @@ impl PlaceKind {
             | PlaceKind::VaultMarker
             | PlaceKind::VaultEnded
             | PlaceKind::TakenOver
-            | PlaceKind::NotTakenOver => Reach::File,
+            | PlaceKind::NotTakenOver
+            | PlaceKind::CoreUnwritten => Reach::File,
             PlaceKind::Profiles
             | PlaceKind::OpenSessions
             | PlaceKind::Settings
@@ -494,6 +501,7 @@ impl PlaceKind {
             | PlaceKind::RecordLevel
             | PlaceKind::HookLog
             | PlaceKind::LoginLog
+            | PlaceKind::CoreLog
             | PlaceKind::SshKeys => Reach::Inside,
             PlaceKind::Vault
             | PlaceKind::Record
@@ -600,6 +608,8 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::RecordLevel => "settings.place_record_level",
         PlaceKind::HookLog => "settings.place_hook_log",
         PlaceKind::LoginLog => "settings.place_login_log",
+        PlaceKind::CoreLog => "settings.place_core_log",
+        PlaceKind::CoreUnwritten => "settings.place_core_unwritten",
         PlaceKind::HostHookSockets => "settings.place_host_hook_sockets",
         PlaceKind::NotTakenOver => "settings.place_not_taken_over",
         PlaceKind::Installation => "settings.place_installation",

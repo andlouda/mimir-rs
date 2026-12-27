@@ -2151,6 +2151,7 @@ fn one_entry() -> mimir_ui::audit_page::AuditState {
             host_key: None,
             way: None,
             keyring: None,
+            count: None,
             time: 1_766_160_000_000,
             role: "mcp".into(),
             client: "claude-code".into(),

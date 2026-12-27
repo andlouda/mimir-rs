@@ -19,6 +19,7 @@ use mimir_core::claude_hooks;
 use mimir_core::data_place::DataPlace;
 use mimir_core::installed::{self, Layout, WhereToLook};
 use mimir_core::instance::{self, Instance};
+use mimir_core::security_log::SecurityLog;
 use mimir_core::ssh::SshClient;
 #[cfg(feature = "hardware-key")]
 use mimir_core::usb_key::UsbKey;
@@ -29,7 +30,9 @@ use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
-use mimir_ui::gate_changes::{change_bars, change_sets, lift, say_what_came_to_nothing};
+use mimir_ui::gate_changes::{
+    change_bars, change_sets, lift, say_what_came_to_nothing, say_what_is_not_logged,
+};
 use mimir_ui::hook_watch::HookWatch;
 use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::install_files;
@@ -510,6 +513,12 @@ fn main() -> ExitCode {
         _ => None,
     };
     core_options.hooks = hook_socket;
+    // The core's own log needs no socket: every run that has a place for logs
+    // has it. Where it cannot be written, the window says how much is missing.
+    let core_log = audit_directory
+        .as_deref()
+        .map_or_else(SecurityLog::default, SecurityLog::open);
+    core_options.security_log = core_log.clone();
     let hooks_running = core_options.hooks.is_some();
     // The socket of Mimir as the password helper of `ssh`, with this very
     // program as the helper. A run that cannot offer it goes on without it:
@@ -898,6 +907,7 @@ fn main() -> ExitCode {
         access,
         gate_work,
         ai_unavailable,
+        core_log,
         quit: quit_receiver,
         fixed: options.fixed_window(),
         test_interface: options.is_driven_by_a_test(),
@@ -1023,6 +1033,8 @@ struct Start {
     gate_work: Arc<GateWork>,
     /// Why it cannot, if it cannot.
     ai_unavailable: String,
+    /// What Mimir itself logs, and how much of it could not be written.
+    core_log: SecurityLog,
     /// Gets a message when a signal asks the program to end.
     quit: Receiver<()>,
     /// What a test fixed about the window: where it opens, and how large
@@ -1202,6 +1214,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         access,
         gate_work,
         ai_unavailable,
+        core_log,
         mut quit,
         fixed,
         test_interface,
@@ -1597,12 +1610,17 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     cx.spawn({
         let access = access.clone();
         let unavailable = ai_unavailable.clone();
+        let core_log = core_log.clone();
         async move |cx: &mut AsyncApp| {
             while audit_refreshes.recv().await.is_some() {
                 let (access, unavailable) = (access.clone(), unavailable.clone());
+                let core_log = core_log.clone();
                 let state = cx
                     .background_spawn(async move {
-                        audit_state(access.as_deref().ok_or(unavailable.as_str()))
+                        audit_state(
+                            access.as_deref().ok_or(unavailable.as_str()),
+                            core_log.state(),
+                        )
                     })
                     .await;
                 let now = std::time::SystemTime::now()
@@ -1620,6 +1638,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         }
     })
     .detach();
+    say_what_is_not_logged(core_log.watch_unwritten(), window, cx);
     say_what_came_to_nothing(&gate_work, window, cx);
     // Clients come and go without the user doing anything in the window.
     if let Some(mut clients) = access.as_ref().and_then(|access| access.watch_clients()) {
