@@ -2146,7 +2146,7 @@ impl RecordStore {
         }
         for path in &unread {
             File::open(path)
-                .and_then(|mut file| file.read(&mut [0u8; 1]))
+                .and_then(|file| BufReader::new(file).fill_buf().map(|_| ()))
                 .map_err(|source| RecordError::Io {
                     path: path.clone(),
                     source,
