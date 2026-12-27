@@ -374,8 +374,8 @@ fn a_changed_file_in_the_vault_is_enough_to_doubt_a_copy() {
 }
 
 /// The same with a window nobody asks: it sees the changed file in the look of
-/// every minute, before it is the older one again. Fails if a locked window does
-/// not look there (`Seals::take_limits_lost`).
+/// every minute, before it is the older one again. Fails if a locked window
+/// reads nothing there (`Seals::take_limits_lost`, which looks twice).
 #[test]
 fn a_locked_window_nobody_asks_sees_the_changed_file_as_well() {
     let mut world = World::new(true);
