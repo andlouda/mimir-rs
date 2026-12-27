@@ -42,9 +42,9 @@ const WATCHDOG: &str = "(sleep 600; kill -HUP 0) >/dev/null 2>&1 & ";
 /// Stands for what the user typed while the pane was isolated: no real
 /// content.
 const SECRET: &str = "MARKER-0f4d-typed-while-isolated";
-/// Reads three lines, one after the other, and says each on a line of its
-/// own; then it stays.
-const SCRIPT: &str = r#"stty -echo; printf 'before\n'; read a; printf 'got:%s.\n' "$a"; read b; printf 'then:%s.\n' "$b"; read c; printf 'last:%s.\n' "$c"; sleep 600"#;
+/// Reads lines, one after the other, and says each on a line of its own, for
+/// as long as somebody types.
+const SCRIPT: &str = r#"stty -echo; printf 'before\n'; read a; printf 'got:%s.\n' "$a"; read b; printf 'then:%s.\n' "$b"; while read c; do printf 'last:%s.\n' "$c"; done"#;
 
 /// A tmux server for one test, ended when the test ends, also if it fails.
 struct Server {
@@ -110,6 +110,10 @@ async fn read(core: &Core, pane: PaneId, scope: ReadScope) -> String {
         Response::PaneContent { text, .. } => text,
         other => panic!("no content: {other:?}"),
     }
+}
+
+async fn read_all(core: &Core, pane: PaneId) -> String {
+    read(core, pane, ReadScope::All).await
 }
 
 /// Reads the pane as a client does until it shows `needle`.
@@ -543,8 +547,18 @@ async fn an_ai_client_reads_nothing_of_a_session_that_is_resumed_isolated() {
     // The user lifts it: the core first, then the gate.
     isolation(&core, again, false).await;
     gate.set_isolated_unticketed(again.0, false);
-    typed(&core, again, "open").await;
-    shows(&core, again, "last:open.").await;
+    // The first pieces of output after it are still closed: the program may
+    // have written them before (`CLOSED_TAIL`). What comes then is open.
+    let mut open = false;
+    for _ in 0..10 {
+        typed(&core, again, "open").await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        open = read_all(&core, again).await.contains("last:open.");
+        if open {
+            break;
+        }
+    }
+    assert!(open, "nothing of the pane is open again");
     let answer = format!("{:?}", gate.call(&client, 2, read()).await);
     assert!(!answer.contains(SECRET), "{answer}");
     assert!(!answer.contains("then:after."), "{answer}");

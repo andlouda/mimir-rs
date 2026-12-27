@@ -120,6 +120,8 @@ async fn no_way_lets_through(needed: Level, calls: fn() -> Vec<Tool>) {
     ] {
         for (way, setup, _data) in every_way(needed) {
             *setup.window.says.lock().unwrap() = says;
+            // What the user switched for this way is in the log as theirs.
+            let before = setup.log.outcomes().len();
             let calls = calls();
             let asked = calls.len();
             for tool in calls {
@@ -144,7 +146,7 @@ async fn no_way_lets_through(needed: Level, calls: fn() -> Vec<Tool>) {
             assert!(setup.window.questions().is_empty(), "{way} {says:?}");
             assert_eq!(setup.window.carried(), Vec::<Tool>::new(), "{way} {says:?}");
             assert_eq!(
-                setup.log.outcomes(),
+                setup.log.outcomes()[before..],
                 vec![AuditOutcome::Refused(RefusalCode::Barred); asked],
                 "{way} {says:?}"
             );
