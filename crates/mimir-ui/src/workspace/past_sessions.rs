@@ -522,10 +522,11 @@ impl Workspace {
     /// the same pane. Always as the user: no client's call leads here.
     pub(super) fn type_resume(&mut self, pane: PaneId, wanted: Wanted, cx: &mut Context<Self>) {
         // Where the core said so the session comes back isolated: the pane
-        // is isolated the way the user isolates one, before the core is
-        // asked anything for it (finding R3-M2).
+        // is isolated as the user's own isolation, before the core is asked
+        // anything for it (finding R3-M2): kept with its session, and lifted
+        // only by the user's confirmed yes.
         if wanted.isolated {
-            self.set_isolated(pane, true, cx);
+            self.decided_by_user(pane, true, cx);
         }
         self.past.tries += 1;
         let number = self.past.tries;

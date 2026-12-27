@@ -3385,7 +3385,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let name = session.clone();
-        let by_client = opened.is_some();
+        // The user's own resume of a session listens for its pane too.
+        let by_client = matches!(opened, Some((access::Opener::Client, _)));
         if by_client {
             self.client_pane_coming();
         }
