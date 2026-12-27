@@ -1532,16 +1532,8 @@ impl AiPage {
         // After a jump to a section Tab goes on from there: to the first
         // stop in it, or back to the last one before it.
         if let Some(block) = self.layout.take_landing() {
-            let after = |stop: &Stop| self.place.get(stop).is_some_and(|at| *at >= block);
-            let first = self.order.iter().position(after);
-            let stop = if forward {
-                first.map(|first| self.order[first])
-            } else {
-                first
-                    .unwrap_or(self.order.len())
-                    .checked_sub(1)
-                    .map(|before| self.order[before])
-            };
+            let place = |stop: &Stop| self.place.get(stop).copied();
+            let stop = page_layout::landing_stop(&self.order, place, block, forward);
             if let Some(stop) = stop {
                 self.focus_stop(stop, window, cx);
                 return;
@@ -1853,6 +1845,10 @@ impl AiPage {
         // The page moves the keyboard only while it has it, and only when
         // it is on the page itself or on something that is gone.
         if !self.owns_keyboard(window) || focused.is_some() {
+            return;
+        }
+        // The user went to a section: Tab leads on from there.
+        if self.layout.has_landing() && self.focus_handle.is_focused(window) {
             return;
         }
         let Some(home) = self.home() else {

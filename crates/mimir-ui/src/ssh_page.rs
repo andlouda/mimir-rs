@@ -255,6 +255,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("left", Previous, Some(CHOICE_ONLY_CONTEXT)),
         KeyBinding::new("right", Next, Some(CHOICE_ONLY_CONTEXT)),
     ]);
+    cx.bind_keys(page_layout::keys(KEY_CONTEXT));
 }
 
 /// What the page asks of its owner.
@@ -2370,7 +2371,16 @@ impl SshPage {
         let at = self
             .focused_stop(window, cx)
             .and_then(|stop| self.order.iter().position(|other| *other == stop));
+        let place = |stop: &Stop| self.place.get(stop).copied();
+        let landing = self.layout.take_landing().and_then(|block| {
+            page_layout::landing_stop(&self.order, place, block, forward)
+        });
         let stop = match at {
+            // After a jump to a section Tab goes on from there.
+            _ if landing.is_some() => match landing {
+                Some(stop) => stop,
+                None => return,
+            },
             Some(at) if forward => self.order[(at + 1) % count],
             Some(at) => self.order[(at + count - 1) % count],
             None => match self.home() {
@@ -3131,6 +3141,8 @@ impl SshPage {
                 stop
             }
             // On the page itself, or on something that is gone.
+            // The user went to a section: Tab leads on from there.
+            None if self.layout.has_landing() && self.focus_handle.is_focused(window) => return,
             None if owns && focused.is_none() => match self.home() {
                 Some(home) => home,
                 None => return,
@@ -4911,6 +4923,7 @@ impl SshPage {
 
     /// The start of a group of the editor: its name on a rule.
     fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String) {
+        self.layout.section(title.clone(), blocks.len());
         let section = page::section(title);
         // The first group stands right under the band, as the names of the
         // columns do in the list.
@@ -5398,6 +5411,7 @@ impl Render for SshPage {
         self.order.clear();
         self.place.clear();
         self.placed = 0;
+        self.layout.begin();
 
         let mut blocks = Vec::new();
         let parts = match self.edit(&mut blocks, window, cx) {
@@ -5417,12 +5431,16 @@ impl Render for SshPage {
         // there is, up to the width a row can be read across, and sets no
         // background: see the module documentation.
         let step = self.layout.step(window);
+        let bar = self
+            .layout
+            .has_sections()
+            .then(|| page_layout::section_bar("ssh-section-bar", &self.layout, cx));
         let main = page_layout::main_part("ssh-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .p(m(PAD))
             .children(blocks);
         // Below the band: the main part and, in a wide window, the rail.
         let body = page_layout::body(main, beside);
-        div()
+        page_layout::with_keys(div(), cx)
             .id("ssh-page")
             .debug_selector(|| "ssh-page".into())
             .size_full()
@@ -5450,6 +5468,7 @@ impl Render for SshPage {
             // The band and what is said under it stay where they are.
             .child(band)
             .children(notice)
+            .children(bar)
             .child(body)
             .child(self.layout.measure(step, cx))
     }

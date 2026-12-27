@@ -241,6 +241,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Press, Some(CONTROL_CONTEXT)),
         KeyBinding::new("space", Press, Some(CONTROL_CONTEXT)),
     ]);
+    cx.bind_keys(page_layout::keys(KEY_CONTEXT));
 }
 
 /// What the page works with; its owner fills it in.
@@ -453,6 +454,8 @@ struct TabStops {
     place: HashMap<Stop, (bool, usize)>,
     /// How many controls of `order` have their block already.
     placed: usize,
+    /// The names of the sections, each with the block it starts with.
+    sections: Vec<(String, usize)>,
 }
 
 impl TabStops {
@@ -461,6 +464,7 @@ impl TabStops {
         self.order.clear();
         self.place.clear();
         self.placed = 0;
+        self.sections.clear();
         self.focused = self
             .handles
             .iter()
@@ -484,6 +488,14 @@ impl TabStops {
     /// which is always in view.
     fn unplaced(&mut self) {
         self.placed = self.order.len();
+    }
+
+    /// A section of the main part starts here: its name, found under this
+    /// selector.
+    fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String, selector: String) {
+        self.sections.push((title.clone(), blocks.len()));
+        let title = page::section(title).debug_selector(move || selector);
+        self.push(blocks, false, title);
     }
 
     /// Adds a block to the main part or to the rail. The controls taken
@@ -1312,7 +1324,19 @@ impl HooksPage {
         if count == 0 {
             return;
         }
+        let place = |stop: &Stop| match self.stops.place.get(stop) {
+            Some((false, block)) => Some(*block),
+            // The rail is read after the main part.
+            Some((true, _)) => Some(usize::MAX),
+            None => None,
+        };
+        let landing = self.layout.take_landing().and_then(|block| {
+            let stop = page_layout::landing_stop(&self.stops.order, place, block, forward)?;
+            self.stops.order.iter().position(|other| *other == stop)
+        });
         let next = match self.stops.focused_in_order(window) {
+            // After a jump to a section Tab goes on from there.
+            _ if landing.is_some() => landing.unwrap_or_default(),
             Some((at, _)) if forward => (at + 1) % count,
             Some((at, _)) => (at + count - 1) % count,
             None if forward => 0,
@@ -1520,11 +1544,7 @@ impl HooksPage {
             Which::Mimir => t!("hooks.mimir_title").into_owned(),
             Which::User => t!("hooks.user_title").into_owned(),
         };
-        stops.push(
-            blocks,
-            false,
-            page::section(title).debug_selector(move || format!("hooks-{tag}-section")),
-        );
+        stops.section(blocks, title, format!("hooks-{tag}-section"));
         stops.push(
             blocks,
             false,
@@ -2509,10 +2529,18 @@ impl Render for HooksPage {
             stops.push(&mut blocks, false, page::rule().mt(m(2. * PAD)));
             self.notes(false, &mut stops, &mut blocks, cx);
         }
+        self.layout.begin();
+        for (title, block) in stops.sections.drain(..) {
+            self.layout.section(title, block);
+        }
         self.stops = stops;
         self.settle_keyboard(window, cx);
         // Only this part scrolls; the band stays. Its blocks are its only
         // children, so that the scroll handle counts them as `place` does.
+        let bar = self
+            .layout
+            .has_sections()
+            .then(|| page_layout::section_bar("hooks-section-bar", &self.layout, cx));
         let main = page_layout::main_part("hooks-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .px(m(2. * PAD))
             .pb(m(2. * PAD))
@@ -2530,7 +2558,7 @@ impl Render for HooksPage {
                 .into_any_element()
         });
         let body = page_layout::body(main, rail);
-        div()
+        page_layout::with_keys(div(), cx)
             .id("hooks-page")
             .debug_selector(|| "hooks-page".into())
             .size_full()
@@ -2546,6 +2574,7 @@ impl Render for HooksPage {
             .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
             .child(band)
+            .children(bar)
             .child(body)
             .child(self.layout.measure(step, cx))
     }

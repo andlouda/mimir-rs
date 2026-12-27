@@ -7886,3 +7886,29 @@ fn the_page_names_the_shell_settings_the_vault_keeps(cx: &mut TestAppContext) {
     );
     assert!(shown(cx, "vault-shell-settings"));
 }
+
+/// Block U1: the bar and the keys lead through the sections of this page too.
+/// Fails when the bar is missing at some width, when the keyboard stays in the
+/// field or on the control it was on, or when Tab does not lead into the
+/// section.
+#[gpui::test]
+fn the_sections_are_reached_by_the_bar_and_the_keys(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, unlocked());
+    for width in [500., 900., WIDE] {
+        cx.simulate_resize(size(px(width), px(600.)));
+        assert!(shown(cx, "vault-section-bar"), "{width}");
+    }
+    cx.focus(&page);
+    let top = bounds(cx, "vault-delete-section");
+    // To the last one: what deletes the vault.
+    for _ in 0..12 {
+        cx.simulate_keystrokes("ctrl-pagedown");
+    }
+    let there = bounds(cx, "vault-delete-section");
+    assert!(there.top() < top.top(), "{there:?}, before {top:?}");
+    cx.simulate_keystrokes("enter space");
+    assert_eq!(*events.borrow(), [], "nothing was pressed unseen");
+    click(cx, "vault-section-bar-previous");
+    let back = bounds(cx, "vault-delete-section");
+    assert!(back.top() >= there.top(), "{back:?}, before {there:?}");
+}

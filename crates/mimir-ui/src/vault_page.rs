@@ -433,6 +433,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("home", ScrollToTop, Some(KEY_CONTEXT)),
         KeyBinding::new("end", ScrollToBottom, Some(KEY_CONTEXT)),
     ]);
+    cx.bind_keys(page_layout::keys(KEY_CONTEXT));
 }
 
 /// What the page shows, as its owner knows it.
@@ -3575,7 +3576,16 @@ impl VaultPage {
         let at = self
             .focused_stop(window, cx)
             .and_then(|stop| self.order.iter().position(|other| *other == stop));
+        let place = |stop: &Stop| self.place.get(stop).copied();
+        let landing = self.layout.take_landing().and_then(|block| {
+            page_layout::landing_stop(&self.order, place, block, forward)
+        });
         let stop = match at {
+            // After a jump to a section Tab goes on from there.
+            _ if landing.is_some() => match landing {
+                Some(stop) => stop,
+                None => return,
+            },
             Some(at) if forward => self.order[(at + 1) % count],
             Some(at) => self.order[(at + count - 1) % count],
             // On the page itself: as when the keyboard arrives.
@@ -3823,6 +3833,11 @@ impl VaultPage {
         }
         // The page moves the keyboard only while it has it.
         if !self.owns_keyboard(window, cx) {
+            self.arrived_at = None;
+            return;
+        }
+        // The user went to a section: Tab leads on from there.
+        if self.layout.has_landing() && self.focus_handle.is_focused(window) {
             self.arrived_at = None;
             return;
         }
@@ -4222,7 +4237,9 @@ impl VaultPage {
         if !self.lists() || self.locking.is_none() {
             return;
         }
-        let title = page::section(t!("vault.auto_lock_title").into_owned());
+        let title = t!("vault.auto_lock_title").into_owned();
+        self.layout.section(title.clone(), blocks.len());
+        let title = page::section(title);
         let head = block()
             .debug_selector(|| "vault-auto-lock-section".into())
             .child(title);
@@ -4304,6 +4321,7 @@ impl VaultPage {
 
     /// The start of a form: its name on a rule.
     fn form_head(&mut self, blocks: &mut Vec<AnyElement>, selector: &'static str, title: String) {
+        self.layout.section(title.clone(), blocks.len());
         let head = block()
             .debug_selector(move || selector.into())
             .child(page::section(title));
@@ -5074,7 +5092,9 @@ impl VaultPage {
         } else {
             t!("vault.memory_title")
         };
-        let title = page::section(title.into_owned());
+        let title = title.into_owned();
+        self.layout.section(title.clone(), blocks.len());
+        let title = page::section(title);
         let head = block()
             .debug_selector(|| "vault-memory".into())
             .mt(m(PAD))
@@ -5170,7 +5190,9 @@ impl VaultPage {
         if lists.iter().all(|(_, _, names)| names.is_empty()) {
             return;
         }
-        let title = page::section(t!("vault.health_title").into_owned());
+        let title = t!("vault.health_title").into_owned();
+        self.layout.section(title.clone(), blocks.len());
+        let title = page::section(title);
         let head = block()
             .debug_selector(|| "vault-health".into())
             .child(title);
@@ -5214,7 +5236,9 @@ impl VaultPage {
         if keys.is_empty() || self.form.is_some() || health.layout == VaultLayout::NotSetUp {
             return;
         }
-        let title = page::section(t!("vault.new_key_title").into_owned());
+        let title = t!("vault.new_key_title").into_owned();
+        self.layout.section(title.clone(), blocks.len());
+        let title = page::section(title);
         let head = block()
             .debug_selector(|| "vault-new-key".into())
             .child(title);
@@ -5275,7 +5299,9 @@ impl VaultPage {
         if !old || matches!(self.shown_form(), Some(Form::TakeOver)) {
             return;
         }
-        let title = page::section(t!("vault.takeover_title").into_owned());
+        let title = t!("vault.takeover_title").into_owned();
+        self.layout.section(title.clone(), blocks.len());
+        let title = page::section(title);
         let head = block()
             .debug_selector(|| "vault-takeover".into())
             .child(title);
@@ -5729,7 +5755,9 @@ impl VaultPage {
         if !self.lists() || self.view.ways.is_empty() || in_the_slot {
             return;
         }
-        let title = page::section(t!("vault.transfer_title").into_owned());
+        let title = t!("vault.transfer_title").into_owned();
+        self.layout.section(title.clone(), blocks.len());
+        let title = page::section(title);
         let head = block()
             .debug_selector(|| "vault-transfer-section".into())
             .child(title);
@@ -5816,7 +5844,9 @@ impl VaultPage {
         if self.view.ways.is_empty() {
             return;
         }
-        let title = page::section(t!("vault.ways_title").into_owned());
+        let title = t!("vault.ways_title").into_owned();
+        self.layout.section(title.clone(), blocks.len());
+        let title = page::section(title);
         let head = block().debug_selector(|| "vault-ways".into()).child(title);
         self.push(blocks, head);
         self.push(blocks, way_heads());
@@ -5937,7 +5967,9 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let title = page::section(t!("vault.kept_title").into_owned());
+        let title = t!("vault.kept_title").into_owned();
+        self.layout.section(title.clone(), blocks.len());
+        let title = page::section(title);
         let head = block().debug_selector(|| "vault-kept".into()).child(title);
         self.push(blocks, head);
 
@@ -6187,7 +6219,9 @@ impl VaultPage {
         if self.view.ways.is_empty() || in_the_slot {
             return;
         }
-        let title = page::section(t!("vault.delete_vault").into_owned());
+        let title = t!("vault.delete_vault").into_owned();
+        self.layout.section(title.clone(), blocks.len());
+        let title = page::section(title);
         let head = block()
             .debug_selector(|| "vault-delete-section".into())
             .child(title);
@@ -6848,6 +6882,7 @@ impl Render for VaultPage {
         self.placed = 0;
         self.problem_placed = false;
 
+        self.layout.begin();
         // The order of building is the order of reading, and so the order
         // of Tab: the band, then the main part.
         let band = self.band(window, cx);
@@ -6938,12 +6973,16 @@ impl Render for VaultPage {
         // Only the main part scrolls, and its blocks are its only children:
         // the scroll handle counts them the way `place` does. Neither it nor
         // the rail sets a background: see the module documentation.
+        let bar = self
+            .layout
+            .has_sections()
+            .then(|| page_layout::section_bar("vault-section-bar", &self.layout, cx));
         let main = page_layout::main_part("vault-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .py(m(PAD))
             .children(blocks);
         let below = page_layout::body(main, rail.map(IntoElement::into_any_element));
 
-        div()
+        page_layout::with_keys(div(), cx)
             .debug_selector(|| "vault-page".into())
             .size_full()
             .flex()
@@ -6975,6 +7014,7 @@ impl Render for VaultPage {
             // The band and what is said under it stay where they are.
             .child(band)
             .children(under_band)
+            .children(bar)
             .child(below)
             .child(self.layout.measure(step, cx))
     }

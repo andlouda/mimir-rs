@@ -336,6 +336,17 @@ impl PageLayout {
         self.landing.take()
     }
 
+    /// Whether the user went to a section and has not pressed Tab since: the
+    /// keyboard stays on the page as a whole then.
+    pub fn has_landing(&self) -> bool {
+        self.landing.is_some()
+    }
+
+    /// Whether there is more than one section to go to.
+    pub fn has_sections(&self) -> bool {
+        self.sections.len() > 1
+    }
+
     /// Whether the explanation with this name is shown whole.
     pub fn is_open(&self, name: &str) -> bool {
         self.all_open != self.other_way.contains(name)
@@ -368,6 +379,24 @@ fn go<P: LaidOut>(
         page.focus_handle(cx).focus(window, cx);
     }
     cx.notify();
+}
+
+/// Where Tab leads after a jump to the section that starts with `block`: to
+/// the first stop in it, or back to the last one before it. `place` is the
+/// block a stop stands in, and `None` for one of the band.
+pub fn landing_stop<S: Copy>(
+    order: &[S],
+    place: impl Fn(&S) -> Option<usize>,
+    block: usize,
+    forward: bool,
+) -> Option<S> {
+    let after = |stop: &S| place(stop).is_some_and(|at| at >= block);
+    let first = order.iter().position(after);
+    if forward {
+        return first.map(|first| order[first]);
+    }
+    let before = first.unwrap_or(order.len()).checked_sub(1)?;
+    Some(order[before])
 }
 
 /// The key bindings of a page with sections, for its own key context.
@@ -742,6 +771,19 @@ mod tests {
         assert!(!layout.is_open("a") && layout.is_open("b"));
         layout.toggle_all();
         assert!(!layout.is_open("a") && !layout.is_open("b"));
+    }
+
+    #[test]
+    fn tab_after_a_jump_leads_into_the_section_and_back_out_of_it() {
+        // The band, then blocks 1, 4 and 6.
+        let order = [(0, None), (1, Some(1)), (2, Some(4)), (3, Some(6))];
+        let to = |block, forward| {
+            landing_stop(&order, |stop| stop.1, block, forward).map(|stop| stop.0)
+        };
+        assert_eq!((to(4, true), to(4, false)), (Some(2), Some(1)));
+        assert_eq!((to(5, true), to(5, false)), (Some(3), Some(2)));
+        // Nothing to press in the last section.
+        assert_eq!((to(7, true), to(7, false)), (None, Some(3)));
     }
 
     #[test]

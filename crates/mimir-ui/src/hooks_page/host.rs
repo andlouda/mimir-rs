@@ -565,12 +565,8 @@ impl HooksPage {
         }
         // The lists the hooks of hosts and of this machine go by.
         self.bar_blocks(stops, blocks, cx);
-        stops.push(
-            blocks,
-            false,
-            page::section(t!("hooks.this_machine_title").into_owned())
-                .debug_selector(|| "hooks-this-machine".into()),
-        );
+        let title = t!("hooks.this_machine_title").into_owned();
+        stops.section(blocks, title, "hooks-this-machine".to_owned());
     }
 
     fn host_section(
@@ -584,12 +580,7 @@ impl HooksPage {
         let name = move |part: &str| format!("hooks-host-{index}-{part}");
         let label = as_data(&host.label);
         let title = t!("hooks.host_title", host = label).into_owned();
-        let selector = name("section");
-        stops.push(
-            blocks,
-            false,
-            page::section(title).debug_selector(move || selector),
-        );
+        stops.section(blocks, title, name("section"));
         let hooks = &host.hooks;
         // Where the core answered about the host, what it read there is
         // the one source of this row; the file the window read once is

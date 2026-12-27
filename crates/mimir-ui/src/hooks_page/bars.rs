@@ -434,12 +434,8 @@ impl HooksPage {
         if !view.known {
             return;
         }
-        stops.push(
-            blocks,
-            false,
-            page::section(t!("hooks.bars_title").into_owned())
-                .debug_selector(|| "hooks-bars".into()),
-        );
+        let title = t!("hooks.bars_title").into_owned();
+        stops.section(blocks, title, "hooks-bars".to_owned());
         stops.push(blocks, false, prose_row(t!("hooks.bars_what").into_owned()));
         let own = list_head(t!("hooks.bar_mimir").into_owned())
             .child(rules_line(&destructive()).debug_selector(|| "hooks-bar-mimir".into()));
