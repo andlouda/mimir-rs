@@ -59,7 +59,7 @@ impl ClientNos {
     }
 
     /// What either of the two takes.
-    fn as_well(mut self, other: &Self) -> Self {
+    fn joined(mut self, other: &Self) -> Self {
         self.removed.extend(other.removed.iter().cloned());
         for (client, level) in &other.highest {
             let kept = self.highest.entry(client.clone()).or_insert(*level);
@@ -266,7 +266,7 @@ impl ClientsBeside {
         }
         match disk.now {
             Now::Is(nos) if is_last || disk.write >= seen => {
-                known.nos = nos.as_well(&known.nos);
+                known.nos = nos.joined(&known.nos);
                 Now::Is(known.nos.clone())
             }
             _ if is_last => Now::Is(known.nos.clone()),
