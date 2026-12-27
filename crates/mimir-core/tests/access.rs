@@ -1444,6 +1444,9 @@ async fn a_pane_a_seal_keeps_back_is_refused_like_a_missing_one_until_the_vault_
     );
     setup.gate.hold_pane(2, entry.clone());
     assert!(!setup.gate.is_isolated(2), "sealed and open: reachable");
+    // The register of what the user took away was read while the vault was
+    // open, as in the program: before that no level above 1 is in force.
+    assert_eq!(setup.gate.settings().levels, ALL);
     place.lock();
     let writes = place.writes();
 

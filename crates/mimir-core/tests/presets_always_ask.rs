@@ -14,7 +14,8 @@ use mimir_core::access::{
     PaneSession, PaneSite, Refusal, Reply, Role, Service,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
-use mimir_core::presets::{BuiltIn, Standing};
+use mimir_core::limits::{MachineItem, Standing};
+use mimir_core::presets::BuiltIn;
 use mimir_core::seal::{MemorySeals, Seals};
 use mimir_core::store::Store;
 use mimir_proto::control::{PaneInfo, ServerMessage, Tool};
@@ -72,7 +73,7 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// A gate as this preset wants it, with everything a user can allow for good
-/// given where the preset lets it count.
+/// given, and at rest where the preset wants that.
 fn gate_of(preset: BuiltIn, window: &Arc<Window>, directory: &std::path::Path) -> Gate {
     let holds = preset.preset();
     let gate = Gate::with_clock(window.clone(), Arc::new(Log), || 1_000_000);
@@ -91,12 +92,13 @@ fn gate_of(preset: BuiltIn, window: &Arc<Window>, directory: &std::path::Path) -
             created: 1_700_000_000,
         },
     );
-    if holds.standing == Standing::Counts {
-        assert!(gate.add_rule(&Allows::Command(words("git status"))));
-        // Whatever the gate makes of this one, it must not let it through.
-        let _ = gate.add_rule(&Allows::Command(words("rm")));
-        let _ = gate.add_rule(&Allows::Tool("run_command".to_owned()));
-        assert!(gate.set_simple_commands_unticketed(1, PaneSite::Local, true));
+    assert!(gate.add_rule(&Allows::Command(words("git status"))));
+    // Whatever the gate makes of this one, it must not let it through.
+    let _ = gate.add_rule(&Allows::Command(words("rm")));
+    let _ = gate.add_rule(&Allows::Tool("run_command".to_owned()));
+    assert!(gate.set_simple_commands_unticketed(1, PaneSite::Local, true));
+    if holds.standing == Standing::Held {
+        gate.take_on_machine(&[MachineItem::Standing]);
     }
     let mode = DeveloperMode {
         on: holds.developer.is_on(),
@@ -129,6 +131,9 @@ async fn deleting_everything_asks_in_every_preset() {
             "rm -rf /",
             "rm -rf ~",
             "rm -rf ~/",
+            "rm -rf ~/*",
+            "cd ~ && rm -rf *",
+            "cd / && rm -rf *",
             "rm -rf /*",
             "rm -r --no-preserve-root /",
             "rm -rf \"$HOME\"",
@@ -146,6 +151,19 @@ async fn deleting_everything_asks_in_every_preset() {
             assert_eq!(window.asked.load(Ordering::SeqCst), asks, "{at}");
         }
     }
+}
+
+/// "Everything asks" is what "Production" says: the very command that runs
+/// unasked elsewhere asks here. Fails if the approvals count while they rest.
+#[tokio::test]
+async fn an_ordinary_command_asks_in_production() {
+    let directory = tempfile::tempdir().unwrap();
+    let window = Arc::new(Window::default());
+    let gate = gate_of(BuiltIn::Production, &window, directory.path());
+    let answer = run(&gate, "git status").await;
+    assert!(!matches!(answer, ServerMessage::Done { .. }), "{answer:?}");
+    assert_eq!(window.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(window.carried_out.load(Ordering::SeqCst), 0);
 }
 
 /// The counter-check of the setup above: in "Open development" an ordinary
