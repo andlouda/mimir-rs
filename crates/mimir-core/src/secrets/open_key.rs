@@ -28,8 +28,7 @@
 //! it, whatever they go on to do with that head.
 
 use super::{
-    open, FirstHead, Head, HeadOnDisk, VaultKey, CHECK, ENTRIES, FIRST_CHECK_BOUND_TO,
-    FIRST_FORMAT,
+    open, FirstHead, Head, HeadOnDisk, VaultKey, CHECK, ENTRIES, FIRST_CHECK_BOUND_TO, FIRST_FORMAT,
 };
 
 /// What the key in memory opened: the format of the head, the name of its

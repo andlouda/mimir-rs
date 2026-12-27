@@ -815,7 +815,10 @@ fn after_a_new_key_of_the_vault_the_record_gets_a_new_key_and_still_reads_what_w
     assert_eq!(store.take_key_finding(), None);
     let new_public = public_key(place.path());
     assert!(new_public != old_public, "the same key pair as before");
-    assert!(keys.key.lock().unwrap().is_some(), "the vault keeps the new key");
+    assert!(
+        keys.key.lock().unwrap().is_some(),
+        "the vault keeps the new key"
+    );
 
     // What comes is sealed to the new key, in a file of its own that the
     // old private key does not open.
@@ -987,7 +990,10 @@ fn after_the_key_is_made_anew_unreadable_isolation_files_are_set_aside_and_panes
             .map(|listing| listing.flatten().map(|entry| entry.path()).collect())
             .unwrap_or_default();
         found.sort();
-        found.iter().map(|file| std::fs::read(file).unwrap()).collect()
+        found
+            .iter()
+            .map(|file| std::fs::read(file).unwrap())
+            .collect()
     };
     let sealed_isolation = files(&live);
     assert_eq!(sealed_isolation.len(), 1);
@@ -1046,7 +1052,9 @@ fn the_record_reads_the_mark_of_a_gone_key_as_orphaned_and_the_act_writes_a_key_
     vault.lock();
     std::fs::remove_file(directory.join("secrets").join("record.x25519.json")).unwrap();
     vault.unlock(&master).unwrap();
-    vault.change_master_password(&master, &new_master, &[]).unwrap();
+    vault
+        .change_master_password(&master, &new_master, &[])
+        .unwrap();
     let name = SecretId::new(record_seal::RECORD_KEY).unwrap();
     let kept = vault.get(&name).unwrap().expect("the mark");
     assert_eq!(kept.expose(), mimir_core::secrets::GONE);
@@ -1075,7 +1083,9 @@ fn the_record_reads_the_mark_of_a_gone_key_as_orphaned_and_the_act_writes_a_key_
     assert_eq!(read_pane(&store, 3, NOW + 7), ["after"]);
     // And a later new key of the vault retires it and a new one is made,
     // as for any key of the record.
-    vault.change_master_password(&new_master, &master, &[]).unwrap();
+    vault
+        .change_master_password(&new_master, &master, &[])
+        .unwrap();
     assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
     assert_eq!(RecordVault::retired_record_keys(&*vault).unwrap().len(), 1);
     assert_eq!(read_pane(&store, 3, NOW + 8), ["after"]);
@@ -1109,7 +1119,10 @@ fn the_key_is_not_made_anew_while_the_marks_do_not_read_and_a_broken_move_is_fin
     let store = store_with(place.path(), &keys);
     assert!(store.key_is_orphaned());
     let stopped = store.make_key_anew(NOW + 10);
-    assert!(matches!(stopped, Err((AnewStep::Closing, _))), "{stopped:?}");
+    assert!(
+        matches!(stopped, Err((AnewStep::Closing, _))),
+        "{stopped:?}"
+    );
     // Nothing was changed: no key, the same public key, the file in place.
     assert!(keys.key.lock().unwrap().is_none());
     assert_eq!(
@@ -1128,7 +1141,11 @@ fn the_key_is_not_made_anew_while_the_marks_do_not_read_and_a_broken_move_is_fin
     std::fs::rename(moved.path(), live.join(moved.file_name())).unwrap();
     assert!(!store.key_is_orphaned());
     assert!(store.anew_unfinished(), "the act stays offered");
-    assert_eq!(store.sealed_through(4), u64::MAX, "closed until it is finished");
+    assert_eq!(
+        store.sealed_through(4),
+        u64::MAX,
+        "closed until it is finished"
+    );
     // The next opening finishes it.
     store.finish_aside(NOW + 30);
     assert!(!store.anew_unfinished());
@@ -1218,7 +1235,9 @@ fn a_renewal_that_broke_off_before_the_public_key_is_finished_and_is_no_swap() {
 fn an_empty_missing_or_unreadable_record_directory_removes_no_retired_key() {
     let place = tempfile::tempdir().unwrap();
     let (store, keys) = sealed_store(place.path());
-    store.append(&entry(4, NOW, "under-the-first"), NOW).unwrap();
+    store
+        .append(&entry(4, NOW, "under-the-first"), NOW)
+        .unwrap();
     let numbers = |keys: &Keys| -> Vec<u64> {
         let retired = keys.retired.lock().unwrap();
         retired.iter().map(|(number, _)| *number).collect()
@@ -1306,7 +1325,9 @@ fn planted_names_of_retired_keys_do_not_crowd_out_the_real_ones() {
         .unwrap();
     store.unlocked().unwrap();
     store.append(&entry(3, NOW, "before"), NOW).unwrap();
-    vault.change_master_password(&master, &new_master, &[]).unwrap();
+    vault
+        .change_master_password(&master, &new_master, &[])
+        .unwrap();
 
     // Whoever can write the directory drops files under names of retired
     // keys with large numbers, shaped like entries.
@@ -1359,7 +1380,9 @@ fn another_master_password_renews_the_key_of_the_record_in_the_real_vault() {
     let record_key = SecretId::new(record_seal::RECORD_KEY).unwrap();
     let old_private = vault.get(&record_key).unwrap().unwrap();
 
-    vault.change_master_password(&master, &new_master, &[]).unwrap();
+    vault
+        .change_master_password(&master, &new_master, &[])
+        .unwrap();
     // The key left its name, and is kept as the first retired one.
     assert!(vault.get(&record_key).unwrap().is_none());
     let retired = RecordVault::retired_record_keys(&*vault).unwrap();
@@ -1376,7 +1399,9 @@ fn another_master_password_renews_the_key_of_the_record_in_the_real_vault() {
 
     // A second new key: two retired keys, the newest last.
     let renewed = vault.get(&record_key).unwrap().unwrap();
-    vault.change_master_password(&new_master, &master, &[]).unwrap();
+    vault
+        .change_master_password(&new_master, &master, &[])
+        .unwrap();
     let retired = RecordVault::retired_record_keys(&*vault).unwrap();
     assert_eq!(retired.len(), 2);
     assert_eq!(retired[0].1.expose(), old_private.expose());

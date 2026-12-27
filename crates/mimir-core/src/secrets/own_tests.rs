@@ -73,9 +73,15 @@ fn every_own_secret_says_what_is_given_up_with_it() {
     }
     let retired = id(&format!("{RECORD_KEY_RETIRED}3"));
     assert_eq!(given_up(&retired), Some(GivenUp::EarlierRecordKey));
-    assert_eq!(given_up(&id("ssh/0123456789abcdef0123456789abcdef/login")), None);
+    assert_eq!(
+        given_up(&id("ssh/0123456789abcdef0123456789abcdef/login")),
+        None
+    );
     for kind in GivenUp::ALL {
-        assert!(crate::audit::VAULT_ACTIONS.contains(&kind.word()), "{kind:?}");
+        assert!(
+            crate::audit::VAULT_ACTIONS.contains(&kind.word()),
+            "{kind:?}"
+        );
     }
 }
 
@@ -239,8 +245,14 @@ fn a_new_key_of_the_vault_drops_no_retired_key() {
 fn a_retired_key_never_gets_the_number_of_a_lost_one() {
     let record = crate::record_seal::RECORD_KEY;
     let lost = [id(&format!("{RECORD_KEY_RETIRED}4"))];
-    let before = vec![carried(record, 9), carried(&format!("{RECORD_KEY_RETIRED}2"), 3)];
+    let before = vec![
+        carried(record, 9),
+        carried(&format!("{RECORD_KEY_RETIRED}2"), 3),
+    ];
     let (after, _) = carried_under_a_new_key(before, 9, &lost).unwrap();
     let kept = names(&after);
-    assert!(kept.contains(&(format!("{RECORD_KEY_RETIRED}5"), 10)), "{kept:?}");
+    assert!(
+        kept.contains(&(format!("{RECORD_KEY_RETIRED}5"), 10)),
+        "{kept:?}"
+    );
 }

@@ -54,7 +54,12 @@ fn answers_for_a_new_key(vault: &Vault) -> Vec<KeyAnswer> {
 }
 
 fn pins(vault: &Vault) -> Vec<Option<PinBound>> {
-    vault.ways().unwrap().into_iter().map(|way| way.pin).collect()
+    vault
+        .ways()
+        .unwrap()
+        .into_iter()
+        .map(|way| way.pin)
+        .collect()
 }
 
 /// Whether the made-up key `seed` still opens by its way.
@@ -262,6 +267,9 @@ fn a_way_struck_from_the_head_or_a_line_added_to_it_is_told() {
     vault.remove_way(&first.id, &proofs).unwrap();
     assert_eq!(vault.ways().unwrap().len(), 2);
     assert_eq!(vault.ways_stand(), Ok(WaysStand::Same));
-    assert!(vault.kept_pins().unwrap().is_empty(), "the word of the way that went is gone");
+    assert!(
+        vault.kept_pins().unwrap().is_empty(),
+        "the word of the way that went is gone"
+    );
     assert!(vault.findings().unwrap().is_clean());
 }

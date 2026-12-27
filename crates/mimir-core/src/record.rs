@@ -3103,7 +3103,10 @@ enum WithoutKey {
     Orphaned,
     /// A key may be made: the first one, or (`renewal`) the one after a new
     /// key of the vault retired the last.
-    Make { renewal: bool, retired: Vec<Retired> },
+    Make {
+        renewal: bool,
+        retired: Vec<Retired>,
+    },
 }
 
 /// The private key of the record as the vault keeps it now, and those the
@@ -3186,12 +3189,7 @@ fn opened_header<'k>(keys: &'k ReadKeys<'_>, path: &Path) -> Option<(&'k Private
     };
     // Today's key first; the retired ones, from the newest, only for a
     // file that it does not open.
-    named(&keys.now).or_else(|| {
-        keys.retired()
-            .iter()
-            .rev()
-            .find_map(|old| named(&old.key))
-    })
+    named(&keys.now).or_else(|| keys.retired().iter().rev().find_map(|old| named(&old.key)))
 }
 
 /// Every line of a sealed file after the first, opened, each at the place

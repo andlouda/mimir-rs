@@ -378,7 +378,8 @@ impl Vault {
         if kept.lost || (kept.list.is_none() && kept.pending.is_none()) {
             return Ok(());
         }
-        kept.ways.retain(|id, _| head.ways.iter().any(|way| way.id() == id));
+        kept.ways
+            .retain(|id, _| head.ways.iter().any(|way| way.id() == id));
         kept.list = Some(listed(&head.ways));
         kept.pending = None;
         let secret = as_secret(&kept)?;
@@ -418,7 +419,10 @@ impl Vault {
             .filter(|way| {
                 let listed = listed_way(way);
                 !list.contains(&listed)
-                    && !kept.pending.as_ref().is_some_and(|pending| pending.contains(&listed))
+                    && !kept
+                        .pending
+                        .as_ref()
+                        .is_some_and(|pending| pending.contains(&listed))
             })
             .map(|way| way.id().to_owned())
             .collect())
@@ -435,7 +439,11 @@ impl Vault {
 
     /// The same for a head of a vault that has ways, under a key it was
     /// proved against: for a new key, which looks at them anyway.
-    pub(super) fn stand_under(&self, key: &VaultKey, head: &Head) -> Result<WaysStand, SecretError> {
+    pub(super) fn stand_under(
+        &self,
+        key: &VaultKey,
+        head: &Head,
+    ) -> Result<WaysStand, SecretError> {
         self.stand_of(key, &HeadOnDisk::Now(head.clone()))
     }
 

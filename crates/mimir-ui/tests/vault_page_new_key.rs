@@ -562,7 +562,11 @@ fn an_orphaned_record_offers_to_make_its_key_anew_and_says_what_is_lost(cx: &mut
     assert!(!shown(cx, "vault-form-seals-anew"));
     assert!(!shown(cx, "vault-seals-anew-does"));
     assert!(shown(cx, "vault-record-anew-does"));
-    assert_eq!(events.borrow().len(), sent_before, "nothing is sent by the action");
+    assert_eq!(
+        events.borrow().len(),
+        sent_before,
+        "nothing is sent by the action"
+    );
     assert!(page.read_with(cx, |page, _| page.record_orphaned()));
     // Third review, VH3-M4 and VH3-M3: what a new key of the vault would
     // make final is said before a form is sent, and marks of isolation
@@ -570,7 +574,10 @@ fn an_orphaned_record_offers_to_make_its_key_anew_and_says_what_is_lost(cx: &mut
     // `VaultPage::gives_up_says` or `marks_unreadable_says` says nothing
     // for `new_key_gives_up`, or something while it is empty.
     assert_eq!(page.read_with(cx, |page, _| page.gives_up_says()), None);
-    assert_eq!(page.read_with(cx, |page, _| page.marks_unreadable_says()), None);
+    assert_eq!(
+        page.read_with(cx, |page, _| page.marks_unreadable_says()),
+        None
+    );
     set_health(
         &page,
         cx,

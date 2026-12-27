@@ -38,7 +38,11 @@ fn all_but_the_head(directory: &Path) -> Vec<(String, Vec<u8>)> {
                 walk(root, &path, found);
                 continue;
             }
-            let name = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            let name = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
             if name != HEAD && name != ATTEMPTS {
                 found.push((name, fs::read(&path).unwrap()));
             }
@@ -177,7 +181,10 @@ fn every_way_that_needs_the_key_locks_the_vault_under_a_swapped_head() {
                     .is_err()
             }),
         ),
-        ("delete", Box::new(|vault| vault.delete(&id(LOGIN)).is_err())),
+        (
+            "delete",
+            Box::new(|vault| vault.delete(&id(LOGIN)).is_err()),
+        ),
         ("findings", Box::new(|vault| vault.findings().is_err())),
         (
             "purpose_key",
@@ -199,11 +206,16 @@ fn every_way_that_needs_the_key_locks_the_vault_under_a_swapped_head() {
             "remove_way",
             Box::new(|vault| vault.remove_way("0123456789abcdef", &proofs).is_err()),
         ),
-        ("take_over", Box::new(|vault| vault.take_over(&proofs).is_err())),
+        (
+            "take_over",
+            Box::new(|vault| vault.take_over(&proofs).is_err()),
+        ),
         (
             "export_to",
             Box::new(|vault| {
-                vault.export_to(&second_export, &secret(PASSPHRASE)).is_err()
+                vault
+                    .export_to(&second_export, &secret(PASSPHRASE))
+                    .is_err()
                     && !second_export.exists()
             }),
         ),

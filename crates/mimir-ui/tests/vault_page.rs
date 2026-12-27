@@ -7522,9 +7522,7 @@ fn a_new_master_password_says_that_old_copies_still_open(cx: &mut TestAppContext
 /// if `VaultPage::old_ssh_keys_says` names a key whose secret part is not
 /// in the vault (the one on a hardware key) or none at all.
 #[gpui::test]
-fn a_new_key_of_the_vault_names_what_it_renews_and_the_ssh_keys_it_cannot(
-    cx: &mut TestAppContext,
-) {
+fn a_new_key_of_the_vault_names_what_it_renews_and_the_ssh_keys_it_cannot(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
     click(cx, "vault-change-password");
     assert!(shown(cx, "vault-form-change"));
@@ -7684,12 +7682,7 @@ fn no_secret_is_asked_for_before_it_is_known_that_the_vault_may_open(cx: &mut Te
 #[gpui::test]
 fn swap_in_clear_is_said_on_the_page_and_shuts_nothing(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx, locked_with(vec![master_way()], Some(READY)));
-    let with_swap = |swap| {
-        with_memory(VaultMemory {
-            swap,
-            ..PROTECTED
-        })
-    };
+    let with_swap = |swap| with_memory(VaultMemory { swap, ..PROTECTED });
     for kept in [mimir_proto::VaultSwap::None, mimir_proto::VaultSwap::Kept] {
         tell_locking(&page, cx, with_swap(kept));
         assert_eq!(page.read_with(cx, |page, _| page.swap_says()), None);

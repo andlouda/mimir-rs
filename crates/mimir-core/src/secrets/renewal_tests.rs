@@ -72,7 +72,9 @@ fn a_crash_at_any_step_of_a_new_key_loses_nothing_mimir_keeps_for_itself() {
     register.take(&Take::HookAsks).unwrap();
     let ends = secret(r#"{"v":1,"logs":{},"record":{}}"#);
     vault.put(&id(ENDS_NAME), &ends).unwrap();
-    vault.put(&id(RECORD_KEY), &Secret::new(vec![7; 32])).unwrap();
+    vault
+        .put(&id(RECORD_KEY), &Secret::new(vec![7; 32]))
+        .unwrap();
     let before = kept_since(&vault);
     drop(register);
     drop(vault);
@@ -88,7 +90,10 @@ fn a_crash_at_any_step_of_a_new_key_loses_nothing_mimir_keeps_for_itself() {
             };
             vault.unlock(&secret(master)).unwrap();
             assert_eq!(kept_since(vault), before);
-            let key = vault.get(&id(&record)).unwrap().expect("the key of the record");
+            let key = vault
+                .get(&id(&record))
+                .unwrap()
+                .expect("the key of the record");
             assert_eq!(key.expose(), [7; 32]);
             found
         },
@@ -184,7 +189,9 @@ fn a_new_key_raises_the_format_only_with_something_older_builds_do_not_know() {
         .unwrap();
     assert_eq!(format_of(&directory), FORMAT, "nothing new in it");
 
-    vault.put(&id(RECORD_KEY), &Secret::new(vec![7; 32])).unwrap();
+    vault
+        .put(&id(RECORD_KEY), &Secret::new(vec![7; 32]))
+        .unwrap();
     assert_eq!(format_of(&directory), FORMAT);
     vault
         .change_master_password(&secret(NEW_MASTER), &secret(MASTER), &[])
@@ -234,7 +241,10 @@ fn a_hardware_key_that_is_added_raises_the_format_and_nobody_turns_it_back() {
         let turned = real.replacen("\"format\": 4", "\"format\": 3", 1);
         assert_ne!(turned, real);
         fs::write(directory.join(HEAD), turned).unwrap();
-        assert_eq!(next.unlock_with_key(&way.id, &answer), Err(SecretError::Wrong));
+        assert_eq!(
+            next.unlock_with_key(&way.id, &answer),
+            Err(SecretError::Wrong)
+        );
         assert_eq!(next.unlock(&secret(MASTER)), Err(SecretError::Wrong));
         fs::write(directory.join(HEAD), real).unwrap();
         assert_eq!(next.unlock(&secret(MASTER)), Ok(()));
@@ -268,7 +278,9 @@ fn a_planted_name_with_the_largest_number_stops_no_new_key() {
     let directory = place.path().join("vault");
     let vault = Vault::open(&directory);
     vault.set_up(&secret(MASTER)).unwrap();
-    vault.put(&id(RECORD_KEY), &Secret::new(vec![7; 32])).unwrap();
+    vault
+        .put(&id(RECORD_KEY), &Secret::new(vec![7; 32]))
+        .unwrap();
     let planted = id(&format!("{RECORD_KEY_RETIRED}{}", u64::MAX));
     fs::write(entries_of(&directory).join(planted.file_name()), "planted").unwrap();
     vault

@@ -16,7 +16,10 @@ fn a_change_while_the_ways_are_not_vouched_for_has_its_word() {
         Some(CHANGED_WHILE_DIFFERING)
     );
     for act in [Act::KeyAdded, Act::NewKey] {
-        assert_eq!(word_of(Some(WaysStand::Lost), act), Some(CHANGED_WHILE_LOST));
+        assert_eq!(
+            word_of(Some(WaysStand::Lost), act),
+            Some(CHANGED_WHILE_LOST)
+        );
         assert_eq!(word_of(Some(WaysStand::Same), act), None);
         assert_eq!(word_of(Some(WaysStand::Interrupted), act), None);
         assert_eq!(word_of(None, act), None);

@@ -362,7 +362,10 @@ mod tests {
         for (name, source) in [("secrets.rs", vault), ("open_key.rs", open_key)] {
             assert!(!source.contains(&mark), "{name} copies a key by value");
             let alias = ["type ", "VaultKey"].concat();
-            assert!(!source.contains(&alias), "{name} makes the key an array again");
+            assert!(
+                !source.contains(&alias),
+                "{name} makes the key an array again"
+            );
         }
         let deref = ["impl ", "Deref for VaultKey"].concat();
         let deref_generic = ["Deref", "Mut for VaultKey"].concat();

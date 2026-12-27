@@ -84,7 +84,14 @@ fn second_head_of(key: &VaultKey) -> Head {
 
 /// A head of format 3 whose proof opens under `key`, over `entries`.
 fn third_head_of(key: &VaultKey, entries: &str) -> Head {
-    new_head(key, FORMAT, entries, vec![some_way(key, FORMAT)], &Index::default()).unwrap()
+    new_head(
+        key,
+        FORMAT,
+        entries,
+        vec![some_way(key, FORMAT)],
+        &Index::default(),
+    )
+    .unwrap()
 }
 
 fn parsed_first(text: &str) -> HeadOnDisk {
@@ -102,7 +109,11 @@ fn all_but_the_head(directory: &Path) -> Vec<(String, Vec<u8>)> {
                 walk(root, &path, found);
                 continue;
             }
-            let name = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            let name = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
             if name != HEAD && name != ATTEMPTS {
                 found.push((name, std::fs::read(&path).unwrap()));
             }
@@ -349,10 +360,7 @@ fn a_vault_opened_in_the_first_format_keeps_to_heads_that_prove_its_key_and_neve
     // key's proof: locked.
     for forged in [FORGED.to_owned(), first_head(&some_key())] {
         write_head_text(&directory, &forged);
-        assert_eq!(
-            vault.get(&id(LOGIN)).map(|_| ()),
-            Err(SecretError::Locked)
-        );
+        assert_eq!(vault.get(&id(LOGIN)).map(|_| ()), Err(SecretError::Locked));
         assert!(!vault.is_open());
         write_head_text(&directory, &first);
         opened_in_the_first_format(&vault);
@@ -369,10 +377,7 @@ fn a_vault_opened_in_the_first_format_keeps_to_heads_that_prove_its_key_and_neve
     // From then on the first head is an older format, though it proves the
     // key: it locks the vault.
     write_head_text(&directory, &first);
-    assert_eq!(
-        vault.get(&id(LOGIN)).map(|_| ()),
-        Err(SecretError::Locked)
-    );
+    assert_eq!(vault.get(&id(LOGIN)).map(|_| ()), Err(SecretError::Locked));
     assert!(!vault.is_open());
 }
 
@@ -396,10 +401,7 @@ fn a_head_that_does_not_read_under_an_open_vault_locks_it() {
     for not_a_head in not_heads {
         let before = all_but_the_head(&directory);
         write_head_text(&directory, &not_a_head);
-        assert_eq!(
-            vault.get(&id(LOGIN)).map(|_| ()),
-            Err(SecretError::Damaged)
-        );
+        assert_eq!(vault.get(&id(LOGIN)).map(|_| ()), Err(SecretError::Damaged));
         assert!(!vault.is_open(), "the key left the memory");
         assert_eq!(all_but_the_head(&directory), before);
         write_head_text(&directory, &real_head);

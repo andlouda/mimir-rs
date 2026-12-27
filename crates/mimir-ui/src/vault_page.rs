@@ -2773,9 +2773,7 @@ impl VaultPage {
             // seals read is the core's to say: the page "AI" asks for it.
             Form::SealsAnew => open && !self.view.ways.is_empty(),
             // Only while the owner says that the record is orphaned.
-            Form::RecordKeyAnew => {
-                open && !self.view.ways.is_empty() && self.record_orphaned()
-            }
+            Form::RecordKeyAnew => open && !self.view.ways.is_empty() && self.record_orphaned(),
             Form::AddKey => open && !self.view.ways.is_empty(),
             // Only a way whose removal leaves enough ways in: the core
             // would refuse any other, always.
@@ -5390,7 +5388,10 @@ impl VaultPage {
         let going_on = if by_key {
             self.touch_going_on()
         } else {
-            going_on("vault-working", t!("vault.record_anew_working").into_owned())
+            going_on(
+                "vault-working",
+                t!("vault.record_anew_working").into_owned(),
+            )
         };
         let above = self.said_at(Place::Answers, problem);
         let marked = above.is_some();

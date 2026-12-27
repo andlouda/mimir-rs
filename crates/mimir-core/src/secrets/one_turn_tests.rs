@@ -60,9 +60,7 @@ fn under_a_forged_head_nothing_is_read_or_made_in_one_turn() {
     let ways: [Way<'_>; 2] = [
         (
             "change_quietly",
-            Box::new(|| {
-                vault.change_quietly(&name, &mut |_| panic!("asked under a forged head"))
-            }),
+            Box::new(|| vault.change_quietly(&name, &mut |_| panic!("asked under a forged head"))),
         ),
         (
             "replace_lost_quietly",
@@ -133,7 +131,9 @@ fn only_a_secret_that_is_lost_is_replaced() {
     assert!(vault.get_quietly(&name).is_err());
     assert_eq!(vault.replace_lost_quietly(&name, &other, reads), Ok(true));
     assert_eq!(kept(), other.expose());
-    vault.put_quietly(&name, &Secret::new(GONE.to_vec())).unwrap();
+    vault
+        .put_quietly(&name, &Secret::new(GONE.to_vec()))
+        .unwrap();
     assert_eq!(vault.replace_lost_quietly(&name, &first, reads), Ok(true));
     assert_eq!(kept(), first.expose());
     assert!(vault.findings().unwrap().is_clean());
@@ -192,7 +192,10 @@ fn what_the_logs_ended_with_reads_as_cut_after_a_new_key_when_it_was_gone() {
     vault
         .change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[])
         .unwrap();
-    assert!(crate::log_ends::missing(&seals, &[], None).is_empty(), "carried");
+    assert!(
+        crate::log_ends::missing(&seals, &[], None).is_empty(),
+        "carried"
+    );
 
     fs::remove_file(file_of(&directory, ENDS_NAME)).unwrap();
     assert_eq!(vault.own_given_up().unwrap(), [GivenUp::LogEnds]);

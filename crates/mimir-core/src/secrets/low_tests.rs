@@ -60,7 +60,10 @@ fn a_new_key_takes_deletions_while_locked_in_and_tells_of_it() {
     assert_eq!(told.load(Ordering::SeqCst), 1, "told once, by the new key");
 
     vault.unlock(&secret(NEW_MASTER)).unwrap();
-    assert_eq!(vault.get(&id(LOGIN)).map(|found| found.is_some()), Ok(false));
+    assert_eq!(
+        vault.get(&id(LOGIN)).map(|found| found.is_some()),
+        Ok(false)
+    );
     assert_eq!(
         vault.get(&id(JUMP)).unwrap().unwrap().expose(),
         b"made-up-jump"
@@ -108,7 +111,10 @@ fn the_first_head_is_written_whole_beside_its_place_and_never_over_one() {
         names_in(&directory),
         vec![ENTRIES.to_owned(), HEAD.to_owned()]
     );
-    assert_eq!(vault.set_up(&secret(MASTER)), Err(SecretError::AlreadySetUp));
+    assert_eq!(
+        vault.set_up(&secret(MASTER)),
+        Err(SecretError::AlreadySetUp)
+    );
 }
 
 // V-L5. Fails if `Head::is_whole` takes any number of ways of a master

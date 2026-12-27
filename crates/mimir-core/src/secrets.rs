@@ -163,14 +163,14 @@ mod open_key;
 mod own;
 mod way_pins;
 
+use key_material::WorkMemory;
 pub use key_material::{key_memory, KeyMemory, VaultKey};
-pub use way_pins::{WaysStand, WAY_PINS};
+use open_key::{proved_by, OpenKey, OpenedFrom};
 pub use own::{
     given_up, is_own, on_new_key, retired_number, when_gone, GivenUp, OnNewKey, OwnFamily,
     OwnSecret, WhenGone, GONE, MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS, RECORD_KEY_RETIRED,
 };
-use key_material::WorkMemory;
-use open_key::{proved_by, OpenKey, OpenedFrom};
+pub use way_pins::{WaysStand, WAY_PINS};
 
 /// The largest secret the vault takes, in bytes.
 pub const MAX_SECRET: usize = 64 * 1024;
@@ -3114,8 +3114,8 @@ impl Vault {
         let index = open_index(&key, &head)?;
         let mut retired = Vec::new();
         for listed in &index.listed {
-            let named = SecretId::new(&listed.id)
-                .and_then(|id| Some((retired_number(prefix, &id)?, id)));
+            let named =
+                SecretId::new(&listed.id).and_then(|id| Some((retired_number(prefix, &id)?, id)));
             let Some((number, id)) = named else {
                 continue;
             };
@@ -3133,9 +3133,7 @@ impl Vault {
     pub fn findings(&self) -> Result<Findings, SecretError> {
         let turn = self.turn()?;
         match self.key_and_head(&turn, Use::Quiet)? {
-            (key, HeadOnDisk::Now(head)) if head.has_index() => {
-                self.findings_with(&key, &head)
-            }
+            (key, HeadOnDisk::Now(head)) if head.has_index() => self.findings_with(&key, &head),
             (_, HeadOnDisk::Now(_) | HeadOnDisk::First(_)) => Ok(Findings::default()),
         }
     }
@@ -3648,9 +3646,7 @@ impl SecretSource for Vault {
         let was_open = self.is_open();
         let (key, head) = match self.key_and_head(&turn, Use::Counted) {
             Ok((key, head)) => (Some(key), Some(head)),
-            Err(SecretError::Locked | SecretError::NotSetUp) if !was_open => {
-                (None, self.head()?)
-            }
+            Err(SecretError::Locked | SecretError::NotSetUp) if !was_open => (None, self.head()?),
             Err(failure) => return Err(failure),
         };
         let entries = self.entries_of(head.as_ref())?;

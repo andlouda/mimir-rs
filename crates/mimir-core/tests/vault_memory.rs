@@ -546,7 +546,11 @@ async fn the_key_of_an_orphaned_record_is_made_anew_by_its_request_with_a_proof_
     copy_vault(&elsewhere, &places.vault);
     assert_eq!(ask(&core, unlock()).await, Response::Done);
     assert!(record_orphaned(&core).await);
-    assert_eq!(std::fs::read(&public).unwrap(), first_public, "nothing made");
+    assert_eq!(
+        std::fs::read(&public).unwrap(),
+        first_public,
+        "nothing made"
+    );
 
     // A wrong proof: nothing, though the vault is open.
     let wrong = ask(

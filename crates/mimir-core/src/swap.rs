@@ -274,7 +274,9 @@ mod tests {
     }
 
     /// The devices of the areas of a test, by their names.
-    fn devices(known: &'static [(&'static str, Device)]) -> impl Fn(&Path, AreaKind) -> Option<Device> {
+    fn devices(
+        known: &'static [(&'static str, Device)],
+    ) -> impl Fn(&Path, AreaKind) -> Option<Device> {
         move |area, _| {
             known
                 .iter()
@@ -298,8 +300,10 @@ mod tests {
         let sys = Sys::new();
         let plain = device(179, 2);
         sys.write(plain, "partition", "2\n");
-        static KNOWN: [(&str, Device); 2] =
-            [("/dev/mmcblk0p3", device(179, 3)), ("/var/swap", device(179, 2))];
+        static KNOWN: [(&str, Device); 2] = [
+            ("/dev/mmcblk0p3", device(179, 3)),
+            ("/var/swap", device(179, 2)),
+        ];
         let known = devices(&KNOWN);
         let partition = format!("{HEAD}/dev/mmcblk0p3 partition\t1048572\t0\t-2\n");
         assert_eq!(judged(&partition, sys.path(), &known), Swap::OnDisk);
@@ -320,8 +324,10 @@ mod tests {
         sys.write(zram, "backing_dev", "none\n");
         let crypt = device(253, 1);
         sys.write(crypt, "dm/uuid", "CRYPT-PLAIN-swap\n");
-        static KNOWN: [(&str, Device); 2] =
-            [("/dev/zram0", device(254, 0)), ("/dev/dm-1", device(253, 1))];
+        static KNOWN: [(&str, Device); 2] = [
+            ("/dev/zram0", device(254, 0)),
+            ("/dev/dm-1", device(253, 1)),
+        ];
         let known = devices(&KNOWN);
         let both = format!(
             "{HEAD}/dev/zram0 partition\t1048572\t0\t100\n/dev/dm-1 partition\t1048572\t0\t-2\n"

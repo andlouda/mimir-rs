@@ -88,7 +88,11 @@ async fn what_a_new_key_gave_up_is_logged_once_and_never_for_a_refused_attempt()
     assert_eq!(ask(&core, unlock).await, Response::Done);
     let wrong = ask(&core, change(NEW_MASTER, MASTER)).await;
     assert!(is_error(&wrong, ErrorCode::WrongSecret), "{wrong:?}");
-    assert_eq!(given_up(&audit), Vec::<String>::new(), "nothing is lost yet");
+    assert_eq!(
+        given_up(&audit),
+        Vec::<String>::new(),
+        "nothing is lost yet"
+    );
 
     let changed = ask(&core, change(MASTER, NEW_MASTER)).await;
     assert_eq!(changed, Response::Done);

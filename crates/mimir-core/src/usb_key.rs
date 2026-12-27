@@ -540,7 +540,10 @@ mod tests {
     fn only_a_plain_cannot_with_the_tries_read_is_tried_again_without_protection() {
         use crate::hardware_key::{protection_refused, Attempt, Held};
         let refused = |why, left| Attempt::<Made>::Refused { why, left };
-        assert!(protection_refused(&refused(KeyError::NotSupported, Some(8))));
+        assert!(protection_refused(&refused(
+            KeyError::NotSupported,
+            Some(8)
+        )));
         assert!(!protection_refused(&refused(KeyError::NotSupported, None)));
         assert!(!protection_refused(&refused(KeyError::WrongPin, Some(7))));
         assert!(!protection_refused(&refused(KeyError::NotTouched, Some(8))));

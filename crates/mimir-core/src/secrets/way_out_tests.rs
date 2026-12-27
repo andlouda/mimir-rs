@@ -139,7 +139,10 @@ fn swapped_names_are_told_and_the_user_removes_either_way_with_the_key_that_answ
     assert_eq!(left.len(), 2);
     // Of the PIN of the way that differed and stayed, nothing is known:
     // not the record's word, not the head's.
-    let stayed = left.iter().find(|way| way.id == second.id).expect("it stays");
+    let stayed = left
+        .iter()
+        .find(|way| way.id == second.id)
+        .expect("it stays");
     assert_eq!(stayed.pin, Some(PinBound::Unknown));
     assert_eq!(vault.kept_pins().unwrap().get(&second.id), None);
     // And the master password can be changed.
@@ -347,7 +350,11 @@ fn every_own_secret_spoiled(how: Spoiled) {
             // record.
             assert_eq!(vault.ways_stand(), Ok(WaysStand::Same));
             assert_eq!(vault.kept_pins().unwrap().get(&proved.id), None);
-            let way = vault.ways().unwrap().into_iter().find(|way| way.id == proved.id);
+            let way = vault
+                .ways()
+                .unwrap()
+                .into_iter()
+                .find(|way| way.id == proved.id);
             assert_eq!(way.expect("the way stays").pin, Some(PinBound::Unknown));
         } else if matches!(when_gone(&id(&name)), Some(WhenGone::MarkedGone { .. })) {
             // A key or an index: its keeper must never find "none" and
@@ -382,18 +389,28 @@ fn the_seals_read_the_mark_of_a_gone_key_as_unreadable_and_are_made_anew_over_it
     vault.lock();
     std::fs::remove_file(file_of(&directory, crate::seal::KEY_NAME)).unwrap();
     vault.unlock(&secret(MASTER)).unwrap();
-    assert_eq!(Seals::of_vault(vault.clone()).state(), SealState::Unreadable);
+    assert_eq!(
+        Seals::of_vault(vault.clone()).state(),
+        SealState::Unreadable
+    );
 
     vault
         .change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[])
         .unwrap();
-    let kept = vault.get(&id(crate::seal::KEY_NAME)).unwrap().expect("the mark");
+    let kept = vault
+        .get(&id(crate::seal::KEY_NAME))
+        .unwrap()
+        .expect("the mark");
     assert_eq!(kept.expose(), GONE);
     // A fresh look, as after a start: still unreadable, nothing made.
     let seals = Seals::of_vault(vault.clone());
     assert_eq!(seals.state(), SealState::Unreadable);
     assert_eq!(
-        vault.get(&id(crate::seal::KEY_NAME)).unwrap().unwrap().expose(),
+        vault
+            .get(&id(crate::seal::KEY_NAME))
+            .unwrap()
+            .unwrap()
+            .expose(),
         GONE
     );
     // The user's act.

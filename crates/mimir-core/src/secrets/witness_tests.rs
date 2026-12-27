@@ -49,7 +49,10 @@ fn the_entries_of_a_vault_of_format_2_moved_aside_do_not_get_new_seals() {
         rollback_checked: false,
     };
     assert_eq!(seals(&vault, &witness).state(), open, "made at first");
-    assert!(witness.join(SEALS_FILE).exists(), "and said outside the vault");
+    assert!(
+        witness.join(SEALS_FILE).exists(),
+        "and said outside the vault"
+    );
 
     // Whoever can write the directory moves the entries aside while the
     // vault is locked, and leaves an empty directory.
@@ -59,7 +62,10 @@ fn the_entries_of_a_vault_of_format_2_moved_aside_do_not_get_new_seals() {
     private_directory(&directory.join(ENTRIES)).unwrap();
     vault.unlock(&secret(MASTER)).unwrap();
     assert_eq!(seals(&vault, &witness).state(), SealState::Unreadable);
-    assert!(names_in(&directory.join(ENTRIES)).is_empty(), "nothing made");
+    assert!(
+        names_in(&directory.join(ENTRIES)).is_empty(),
+        "nothing made"
+    );
     // The vault stays open: the user makes the seals anew, or puts the
     // entries back.
     assert!(vault.is_open());
@@ -114,7 +120,10 @@ fn the_first_head_of_a_vault_put_back_over_emptied_entries_gets_no_new_seals() {
     fs::write(directory.join(HEAD), &first_head).unwrap();
     vault.unlock(&secret(MASTER)).unwrap();
     assert_eq!(seals(&vault, &witness).state(), SealState::Unreadable);
-    assert!(names_in(&directory.join(ENTRIES)).is_empty(), "nothing made");
+    assert!(
+        names_in(&directory.join(ENTRIES)).is_empty(),
+        "nothing made"
+    );
 
     // Without the witness this is a vault that never had seals, and gets
     // them: the limit the witness is there for.
