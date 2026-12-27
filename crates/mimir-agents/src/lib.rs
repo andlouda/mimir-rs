@@ -10,6 +10,9 @@
 //!   [`claude`] and [`opencode`] implement it.
 //! - [`claude`]: how Claude Code names the directory of a working directory,
 //!   and which of the files in it is the current session.
+//!   What an earlier session says of itself, for the list of sessions that
+//!   can be resumed (its id, where it ran, what was typed last), is there
+//!   too.
 //! - [`transcript`]: the turns of the user and of the agent out of a session
 //!   file, and the last answer.
 //! - [`state`]: what the agent is doing, from the end of the file, and the
@@ -75,6 +78,10 @@ pub use claude::{
     current_session, is_recent, is_session_name, names_working_directory, project_directory_name,
     sessions_newest_first, SessionFile, CANDIDATE_MAX_AGE_MS, HEAD_PROBE_BYTES, PROJECTS_DIRECTORY,
     SESSION_ENDING,
+};
+pub use claude::{
+    is_resumable_directory, resume_directory, session_file_name, session_id, summary, PastSummary,
+    MAX_RESUME_DIRECTORY_BYTES,
 };
 pub use files::{read_current_session, CurrentSession, FilesError};
 pub use process::{

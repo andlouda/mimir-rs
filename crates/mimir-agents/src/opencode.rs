@@ -34,6 +34,10 @@ impl Adapter for OpenCode {
         true
     }
 
+    fn resume(&self, _: &str) -> Option<Vec<String>> {
+        None
+    }
+
     fn answer_keys(&self, _: &[u8]) -> AnswerKeys {
         AnswerKeys::default()
     }

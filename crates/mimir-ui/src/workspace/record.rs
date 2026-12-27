@@ -57,6 +57,7 @@ impl Workspace {
         self.hooks = None;
         self.overview = None;
         self.known_hosts = None;
+        self.past.page = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         let state = RecordState::empty(of);

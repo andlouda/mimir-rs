@@ -15,8 +15,10 @@ pub mod copies;
 pub mod hidden;
 pub mod host_check;
 pub mod host_lines;
+mod host_sessions;
 pub mod host_truth;
 pub mod open_place;
+mod past;
 pub mod permission_mode;
 pub mod ssh;
 
@@ -24,11 +26,16 @@ pub use agent_event::{AgentEvent, AgentEventKind};
 pub use copies::{CopyLeftBehind, CopyToAdjust};
 pub use host_check::HostCheckEntry;
 pub use host_lines::HostLines;
+pub use host_sessions::{HostSession, SessionDirectory, SessionOnHost};
 pub use host_truth::{
     HostFileRead, HostInventory, HostStanding, HostThing, HostThingRow, KeptRules, KeptRulesWhy,
     PartStanding, StaysWhy,
 };
 pub use open_place::{OpenPart, OpenPlace, OpenWhy};
+pub use past::{
+    is_agent_session_id, IsolatedBy, IsolatedPaneRecord, IsolationEnd, PastSession,
+    MAX_PAST_PROMPT_CHARS, MAX_PAST_SESSIONS, MAX_SESSION_ID_CHARS, MIN_SESSION_ID_CHARS,
+};
 pub use permission_mode::PermissionMode;
 
 /// Names a pane for as long as the core runs. Never reused.
@@ -121,6 +128,7 @@ impl Request {
             | Request::ChangedHostKey { pane }
             | Request::RemoveHostKey { pane, .. }
             | Request::ShellWaits { pane }
+            | Request::TypeResume { pane, .. }
             | Request::TmuxOffer { pane }
             | Request::InstallTmux { pane }
             | Request::SealRecord { pane, .. }
@@ -152,6 +160,8 @@ impl Request {
             | Request::ListHostSessions {}
             | Request::ListSessionsOnHost { .. }
             | Request::DescribeSessionsOnHost { .. }
+            | Request::AgentSessions { .. }
+            | Request::IsolatedPaneRecords {}
             | Request::HostConnected { .. }
             | Request::EndHostSession { .. }
             | Request::Host {}
@@ -1221,62 +1231,6 @@ pub enum GitAt {
 /// bytes.
 pub const MAX_GIT_NAME_BYTES: usize = 200;
 
-/// A session on a host that Mimir remembers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HostSession {
-    /// The id of the SSH profile the session belongs to.
-    pub profile: String,
-    /// The name of the session on Mimir's tmux server of the host.
-    pub session: String,
-}
-
-/// A session on the host of a profile as the window lists it in the
-/// sidebar: its name, and what the host could say of it. Only the window
-/// asks for this ([`Request::DescribeSessionsOnHost`]); no tool of the
-/// control interface hands any of it to a client.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionOnHost {
-    /// The name of the session on Mimir's tmux server of the host.
-    pub session: String,
-    /// What runs in front in the session, found as the program in front
-    /// of a pane is: at most 32 characters of ASCII letters, digits, `.`,
-    /// `_`, `+` and `-`. `None` where the host could not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub program: Option<String>,
-    /// How long the session has been there, in seconds, by the clock of
-    /// the host. `None` where the host could not say, or said something
-    /// that cannot be.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub age_seconds: Option<u64>,
-    /// Where the program of the session works, in the form a header shows
-    /// a directory (see [`PaneForeground`]). `None` where the host could
-    /// not say it in that form.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub directory: Option<String>,
-    /// A tmux client is attached to the session. For a session that no
-    /// pane of the window shows, that client is elsewhere: another Mimir,
-    /// or a `tmux attach` over a plain `ssh`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub attached: bool,
-}
-
-/// Where the shell of a pane in a session on this machine works
-/// ([`Request::SessionDirectories`]): a path as the system tells it, held
-/// by the core to an absolute path in UTF-8 without control characters of
-/// at most 4096 bytes. It is a place, never what is in it; no tool of the
-/// control interface is told it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionDirectory {
-    /// The pane that shows the session.
-    pub pane: PaneId,
-    /// The name of the session on Mimir's tmux server of this machine.
-    pub session: String,
-    pub directory: String,
-}
-
 /// What a host can do. Asked, not assumed: the interface hides what a host
 /// cannot do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -2168,6 +2122,56 @@ pub enum Request {
         /// The id of the profile.
         profile: String,
     },
+    /// The earlier sessions of Claude Code on a host, the one changed last
+    /// first (`docs/SPEC.md`, "Seite Sitzungen: frühere Sitzungen
+    /// fortsetzen"): of the host of an SSH profile, or of this machine
+    /// where no profile is named. The host of a profile is asked only over
+    /// the connection that stands; nothing is written there and nobody is
+    /// asked for a password. The answer is `Response::AgentSessions`. For
+    /// the window alone: asked for a client of the control interface
+    /// (`Core::send_for_client`) the core refuses with fixed words before
+    /// it asks anything.
+    AgentSessions {
+        /// The id of the profile; left out for this machine.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
+    /// The records that panes run or ran isolated, the newest first
+    /// (`docs/SPEC.md`, "Isolierte Panes: was festgehalten wird"): single
+    /// entries of the store, readable without the vault. For the page of
+    /// sessions; the answer is `Response::IsolatedPaneRecords`. Refused for a client: no
+    /// tool of the control interface leads here.
+    IsolatedPaneRecords {},
+    /// Types the command that resumes an earlier session of Claude Code
+    /// into the pane and sends it with Enter (since 24 December 2026, the
+    /// owner's word: resuming takes up the state that was left): `cd
+    /// '<directory>' && claude --resume <session>`, and no other word. The core reads the session file on the host of
+    /// the pane itself to find the directory, and builds the line itself;
+    /// the asker names the session and nothing else. Nothing is typed, and
+    /// the answer is an error, unless the shell of the pane waits at its
+    /// prompt as its host can prove: `ErrorCode::Unavailable` where it
+    /// does not wait yet or the host cannot tell (asking again later may
+    /// succeed), `ErrorCode::Invalid` where the session is not there, names
+    /// no directory Mimir takes, or its directory is gone. The answer to a
+    /// line that was typed and sent is `Response::Done`.
+    TypeResume {
+        pane: PaneId,
+        /// The name of the directory of the session below
+        /// `~/.claude/projects` ([`PastSession::project`]).
+        project: String,
+        /// The id of the session ([`PastSession::session`]).
+        session: String,
+        /// The line the asker was shown and said yes to
+        /// ([`PastSession::resume_line`]). The core builds its own line
+        /// from the session file as it is now and sends it only if it is
+        /// exactly this one; a difference is refused with fixed words and
+        /// `ErrorCode::Invalid`, and nothing is sent. Nobody hands the
+        /// core a line to run: this one is only compared. Left out by the
+        /// window only where it showed none and asked the user about that.
+        /// (A client's request is refused whatever it carries.)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<Said>,
+    },
     /// Whether the shared connection to the host of an SSH profile stands;
     /// the answer is `Response::HostConnection`. Only the socket of the
     /// connection on this machine is asked, never the host: asking keeps
@@ -2920,6 +2924,32 @@ pub enum Response {
         /// is empty and says nothing about the host.
         connected: bool,
         sessions: Vec<SessionOnHost>,
+    },
+    /// The answer to `Request::AgentSessions`: the earlier sessions of
+    /// Claude Code on a host, the one changed last first, at most
+    /// [`MAX_PAST_SESSIONS`].
+    AgentSessions {
+        /// Whether the host could be asked: always for this machine, for
+        /// the host of a profile only while its connection stands. Without
+        /// it the list is empty and says nothing about the host.
+        connected: bool,
+        /// Whether the host lets files be read (its capability "can read
+        /// files", and the listing itself). Without it the list is empty.
+        readable: bool,
+        sessions: Vec<PastSession>,
+        /// How many older sessions there are beyond the ones listed, as
+        /// far as the listing of the host went.
+        more: u32,
+    },
+    /// The answer to `Request::IsolatedPaneRecords`: at most 500, the
+    /// newest first. `more` says that older ones exist.
+    IsolatedPaneRecords {
+        records: Vec<IsolatedPaneRecord>,
+        more: bool,
+        /// Whether the place of the records can be read and written. If
+        /// not, nothing is listed, no pane that is isolated now is being
+        /// recorded, and every session resumes isolated; the page says so.
+        usable: bool,
     },
     /// What an import of the known hosts of the Go version did, counted by
     /// lines of its file. Host names are as the file has them (`host` or

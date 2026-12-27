@@ -59,6 +59,34 @@ const VAULT: &str = "vault";
 #[derive(Default)]
 struct FakeCore {
     requests: RefCell<Vec<Request>>,
+    /// The requests that came as a client's (`send_for_client`), in their
+    /// order; each is among `requests` as well.
+    for_clients: RefCell<Vec<Request>>,
+    /// What the core says of the earlier sessions of Claude Code, whatever
+    /// the machine; without a word a machine that was asked, lets files be
+    /// read and has none.
+    past_sessions: RefCell<Option<Response>>,
+    /// What the core answers, one after the other, when it is asked to
+    /// type the command that resumes a session; with none left it has
+    /// typed.
+    resume_answers: RefCell<std::collections::VecDeque<Response>>,
+    /// What the core says of the panes that run or ran isolated; without a
+    /// word there is none, and the records can be kept.
+    isolated_records: RefCell<Option<Response>>,
+    /// The line the session file names "by now": a request to type that
+    /// was shown another one (or none) is refused for good, as the core
+    /// refuses a line that differs. Without a word every line is taken.
+    resume_expects: RefCell<Option<String>>,
+    /// Whether the answer to a pane on a host waits until the test gives
+    /// it ([`Self::open_held_host_pane`]): a login that is under way.
+    host_panes_held: Cell<bool>,
+    /// Where the answers to the panes on hosts that wait go, in the order
+    /// they were asked for.
+    held_host_panes: RefCell<Vec<tokio::sync::oneshot::Sender<Response>>>,
+    /// Whether the answer to a request to type the command that resumes a
+    /// session waits until the test gives it ([`Self::answer_held_typing`]).
+    typing_held: Cell<bool>,
+    held_typings: RefCell<Vec<tokio::sync::oneshot::Sender<Response>>>,
     panes_opened: Cell<u64>,
     paste_needs_confirmation: Cell<bool>,
     /// Whether the core takes no input for any pane.
@@ -205,6 +233,22 @@ struct FakeCore {
 }
 
 impl FakeCore {
+    /// Lets the pane on a host that was asked for as number `at` among the
+    /// ones that wait be opened now, and says which pane it became.
+    fn open_held_host_pane(&self, at: usize) -> u64 {
+        let answer = self.held_host_panes.borrow_mut().remove(at);
+        self.panes_opened.set(self.panes_opened.get() + 1);
+        let pane = self.panes_opened.get();
+        let _ = answer.send(Response::PaneOpened { pane: PaneId(pane) });
+        pane
+    }
+
+    /// Answers the oldest request to type that waits.
+    fn answer_held_typing(&self, response: Response) {
+        let answer = self.held_typings.borrow_mut().remove(0);
+        let _ = answer.send(response);
+    }
+
     /// The requests since the last call, without the resizes that every
     /// repaint may add.
     fn vault_status(&self) -> VaultStatus {
@@ -321,6 +365,18 @@ impl CoreClient for FakeCore {
         if matches!(request, Request::VaultLocking {}) && self.locking_hangs.get() {
             self.requests.borrow_mut().push(request);
             return Box::pin(std::future::pending());
+        }
+        if matches!(request, Request::OpenSshPane { .. }) && self.host_panes_held.get() {
+            let (answer, answered) = tokio::sync::oneshot::channel();
+            self.held_host_panes.borrow_mut().push(answer);
+            self.requests.borrow_mut().push(request);
+            return Box::pin(async move { answered.await.unwrap_or(Response::Done) });
+        }
+        if matches!(request, Request::TypeResume { .. }) && self.typing_held.get() {
+            let (answer, answered) = tokio::sync::oneshot::channel();
+            self.held_typings.borrow_mut().push(answer);
+            self.requests.borrow_mut().push(request);
+            return Box::pin(async move { answered.await.unwrap_or(Response::Done) });
         }
         if matches!(request, Request::AddVaultKey { .. }) && self.key_hangs.get() {
             self.requests.borrow_mut().push(request);
@@ -819,6 +875,40 @@ impl CoreClient for FakeCore {
                     message: "no connection to the host".into(),
                 },
             },
+            Request::AgentSessions { .. } => {
+                self.past_sessions
+                    .borrow()
+                    .clone()
+                    .unwrap_or(Response::AgentSessions {
+                        connected: true,
+                        readable: true,
+                        sessions: Vec::new(),
+                        more: 0,
+                    })
+            }
+            Request::TypeResume { expected, .. }
+                if self.resume_expects.borrow().as_ref().is_some_and(|now| {
+                    expected.as_ref().map(mimir_proto::Said::as_str) != Some(now.as_str())
+                }) =>
+            {
+                Response::Error {
+                    code: ErrorCode::Invalid,
+                    message: "the session names another directory than the line that was shown"
+                        .to_owned(),
+                }
+            }
+            Request::TypeResume { .. } => self
+                .resume_answers
+                .borrow_mut()
+                .pop_front()
+                .unwrap_or(Response::Done),
+            Request::IsolatedPaneRecords {} => self.isolated_records.borrow().clone().unwrap_or(
+                Response::IsolatedPaneRecords {
+                    records: Vec::new(),
+                    more: false,
+                    usable: true,
+                },
+            ),
             Request::InstallTmux { .. } => match self.install_fails.borrow().clone() {
                 Some(message) => Response::Error {
                     code: ErrorCode::Unavailable,
@@ -830,6 +920,11 @@ impl CoreClient for FakeCore {
         };
         self.requests.borrow_mut().push(request);
         Box::pin(std::future::ready(response))
+    }
+
+    fn send_for_client(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
+        self.for_clients.borrow_mut().push(request.clone());
+        self.send(request)
     }
 }
 
@@ -3695,6 +3790,9 @@ fn page_has_keyboard(setup: &mut Setup, page: mimir_proto::control::Page) -> boo
             Page::Log => workspace
                 .audit_page()
                 .map(|page| gpui::Focusable::focus_handle(page, cx)),
+            Page::Sessions => workspace
+                .sessions_page()
+                .map(|page| gpui::Focusable::focus_handle(page, cx)),
         });
     let Some(handle) = handle else {
         return false;
@@ -3711,6 +3809,9 @@ fn page_shown(setup: &mut Setup, page: mimir_proto::control::Page) -> bool {
         Page::Settings => settings_shown(setup),
         Page::Ssh => ssh_shown(setup),
         Page::Log => audit_shown(setup),
+        Page::Sessions => setup
+            .workspace
+            .read_with(setup.cx, |workspace, _| workspace.sessions_page().is_some()),
     }
 }
 

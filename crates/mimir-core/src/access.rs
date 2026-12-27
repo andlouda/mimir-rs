@@ -274,6 +274,13 @@
 //! asked. Which session belonged to an isolated pane only the window
 //! knows; it answers for such a session as for one that is not there.
 //!
+//! # Earlier sessions of an agent
+//!
+//! `list_agent_sessions` (level 1) and `resume_agent_session` (level 4)
+//! are held back: every call of either is refused with one fixed sentence
+//! after access, level and server profile, and nobody is asked anything
+//! for them. The one guard and the reason are in `past_sessions`.
+//!
 //! # Arranging the window
 //!
 //! `show_sidebar`, `hide_sidebar`, `show_page`, `fold_group`,
@@ -390,6 +397,7 @@ use crate::store::Store;
 mod answer_way;
 mod at_click;
 mod bars;
+mod carried_debug;
 mod clients;
 mod hops;
 mod kept_limits;
@@ -398,9 +406,11 @@ mod limits;
 mod local_mode;
 mod lowered;
 mod named_list;
+mod new_names;
 mod open_call;
 mod openings;
 mod own_forwards;
+mod past_sessions;
 mod place;
 mod sets;
 mod standing_line;
@@ -423,6 +433,8 @@ pub use local_mode::{LocalHookMode, LOCAL_ASKS, LOCAL_ONLY_BAR};
 pub use lowered::SEALS_SETTLED;
 pub(crate) use named_list::stands_as_named;
 pub use named_list::{ListInForce, NamedList};
+pub use new_names::names_at_creation;
+use new_names::with_clean_name;
 use open_call::{Carrying, OpenCall};
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 use openings::is_open_host;
@@ -831,7 +843,9 @@ pub fn ends_forward(tool: &Tool) -> bool {
 
 /// Whether a tool reaches another machine. The tools for sessions count
 /// so also for a session on this machine ([`THIS_MACHINE`]): opening or
-/// ending one is asked every time all the same.
+/// ending one is asked every time all the same. So does resuming an
+/// earlier session of an agent, wherever it is: it brings what was said
+/// in it into a pane clients may read.
 pub fn reaches_machine(tool: &Tool) -> bool {
     matches!(
         tool,
@@ -839,6 +853,7 @@ pub fn reaches_machine(tool: &Tool) -> bool {
             | Tool::OpenHostSession { .. }
             | Tool::EndHostSession { .. }
             | Tool::AddForward { .. }
+            | Tool::ResumeAgentSession { .. }
     )
 }
 
@@ -846,7 +861,10 @@ pub fn reaches_machine(tool: &Tool) -> bool {
 fn opens_pane(tool: &Tool) -> bool {
     matches!(
         tool,
-        Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. }
+        Tool::OpenPane { .. }
+            | Tool::ConnectProfile { .. }
+            | Tool::OpenHostSession { .. }
+            | Tool::ResumeAgentSession { .. }
     )
 }
 
@@ -944,6 +962,7 @@ fn is_ruleable(name: &str) -> bool {
                 | "rename_folder"
                 | "add_forward"
                 | "remove_forward"
+                | "resume_agent_session"
         )
 }
 
@@ -1495,84 +1514,6 @@ pub enum Carried {
     },
     /// The port forwards of the profiles that stand.
     Forwards(Vec<PortForward>),
-}
-
-impl fmt::Debug for Carried {
-    /// Says how much text there is, not what it is: terminal content does
-    /// not belong where `Debug` output ends up.
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Carried::Done => formatter.write_str("Done"),
-            // Fixed words, numbers and ids: nothing of a pane.
-            Carried::Changed(change) => formatter.debug_tuple("Changed").field(change).finish(),
-            Carried::Content {
-                pane,
-                text,
-                complete,
-                marker,
-                blanked,
-            } => formatter
-                .debug_struct("Content")
-                .field("pane", pane)
-                .field("bytes", &text.len())
-                .field("blanked", blanked)
-                .field("complete", complete)
-                .field("marker", marker)
-                .finish(),
-            Carried::Opened { pane } => formatter
-                .debug_struct("Opened")
-                .field("pane", pane)
-                .finish(),
-            // Their names are the user's words: how many, not which.
-            Carried::Profiles(profiles) => formatter
-                .debug_struct("Profiles")
-                .field("count", &profiles.len())
-                .finish(),
-            Carried::HostSessions {
-                connected,
-                sessions,
-            } => formatter
-                .debug_struct("HostSessions")
-                .field("connected", connected)
-                .field("count", &sessions.len())
-                .finish(),
-            // Whether there is an agent, not where it works.
-            Carried::Agent { pane, known, agent } => formatter
-                .debug_struct("Agent")
-                .field("pane", pane)
-                .field("known", known)
-                .field("found", &agent.is_some())
-                .finish(),
-            // How many wait, not where.
-            Carried::Inbox(waiting) => formatter
-                .debug_struct("Inbox")
-                .field("count", &waiting.len())
-                .finish(),
-            // Their names are the user's words: how many, not which.
-            Carried::Folders(folders) => formatter
-                .debug_struct("Folders")
-                .field("count", &folders.len())
-                .finish(),
-            Carried::FolderCreated { .. } => formatter.write_str("FolderCreated"),
-            // How many, not what they say.
-            Carried::Record {
-                pane,
-                entries,
-                complete,
-            } => formatter
-                .debug_struct("Record")
-                .field("pane", pane)
-                .field("count", &entries.len())
-                .field("complete", complete)
-                .finish(),
-            // Where they lead may name a host inside the user's network:
-            // how many, not which.
-            Carried::Forwards(forwards) => formatter
-                .debug_struct("Forwards")
-                .field("count", &forwards.len())
-                .finish(),
-        }
-    }
 }
 
 /// What the user is asked before a call of level `Level::Run` is carried
@@ -4016,6 +3957,7 @@ impl Gate {
         let checked = self
             .check_call(connection, &tool)
             .await
+            .and_then(|()| past_sessions::held_back(&tool))
             .and_then(|()| valid(&tool));
         if let Err(refusal) = checked {
             self.note(&record, AuditOutcome::Refused(refusal.code))
@@ -4320,7 +4262,9 @@ impl Gate {
             | Tool::OpenHostSession { profile, .. }
             | Tool::EndHostSession { profile, .. }
             | Tool::AddForward { profile, .. }
-            | Tool::RemoveForward { profile, .. } => profile,
+            | Tool::RemoveForward { profile, .. }
+            | Tool::ListAgentSessions { profile }
+            | Tool::ResumeAgentSession { profile, .. } => profile,
             _ => return Ok(()),
         };
         match self.standing(&self.seals().reading(), profile) {
@@ -4568,6 +4512,7 @@ impl Gate {
         // switched them off, isolated the pane or closed it while a
         // question stood or the remotes were looked up. So is the client.
         self.check_call(record.connection, &tool).await?;
+        past_sessions::held_back(&tool)?;
         if let Some((verdict, words, sets, isolations, clicked)) = answered {
             // Only now is a permission kept: one for a pane that was
             // isolated while the question stood would outlast the isolation.
@@ -4611,6 +4556,11 @@ impl Gate {
             Tool::ListFolders {} => Expected::Folders,
             Tool::CreateFolder { .. } => Expected::FolderCreated,
             Tool::ListForwards {} => Expected::Forwards,
+            // Held back: these two have no answer, and nothing leads from
+            // a call of either to the window (`past_sessions`).
+            Tool::ListAgentSessions { .. } | Tool::ResumeAgentSession { .. } => {
+                return Err(fixed(RefusalCode::Barred, past_sessions::HELD_BACK));
+            }
             Tool::EndHostSession { .. } | Tool::AddForward { .. } | Tool::RemoveForward { .. } => {
                 Expected::Done
             }
@@ -6799,6 +6749,8 @@ impl Record {
                 | Tool::EndHostSession { profile, .. }
                 | Tool::AddForward { profile, .. }
                 | Tool::RemoveForward { profile, .. }
+                | Tool::ListAgentSessions { profile }
+                | Tool::ResumeAgentSession { profile, .. }
                     if is_profile_id(profile) =>
                 {
                     Some(profile.clone())
@@ -7163,62 +7115,6 @@ fn folder_named(tool: &Tool) -> Result<(), Refusal> {
 /// an id of the store's form and a name as the field for names leaves it.
 fn folder_fits(info: &FolderInfo) -> bool {
     is_profile_id(&info.folder) && pane_name::cleaned(&info.name) == Ok(Some(info.name.clone()))
-}
-
-/// The call with the name it gives as it will stand: without what a name
-/// may not hold and without space at its edges. Empty for `NamePane` takes
-/// the name away; for `OpenPane`, `ConnectProfile` and `OpenHostSession`
-/// it is no name. Called after `valid`.
-fn with_clean_name(tool: Tool) -> Tool {
-    match tool {
-        Tool::CreateFolder { name } => Tool::CreateFolder {
-            name: pane_name::cleaned(&name).ok().flatten().unwrap_or_default(),
-        },
-        Tool::RenameFolder { folder, name } => Tool::RenameFolder {
-            folder,
-            name: pane_name::cleaned(&name).ok().flatten().unwrap_or_default(),
-        },
-        Tool::NamePane { pane, name } => Tool::NamePane {
-            pane,
-            name: pane_name::cleaned(&name).ok().flatten().unwrap_or_default(),
-        },
-        Tool::OpenPane { beside, side, name } => Tool::OpenPane {
-            beside,
-            side,
-            name: clean_new_name(name),
-        },
-        Tool::ConnectProfile { profile, name } => Tool::ConnectProfile {
-            profile,
-            name: clean_new_name(name),
-        },
-        Tool::OpenHostSession {
-            profile,
-            session,
-            name,
-        } => Tool::OpenHostSession {
-            profile,
-            session,
-            name: clean_new_name(name),
-        },
-        other => other,
-    }
-}
-
-/// The name a new pane gets: cleaned, and none if nothing is left of it.
-fn clean_new_name(name: Option<String>) -> Option<String> {
-    name.and_then(|name| pane_name::cleaned(&name).ok().flatten())
-}
-
-/// Whether a call, as it will be carried out, gives the pane it opens a
-/// name. The one place that says which tools may do so: the audit log
-/// takes the mark from these three and no other.
-pub fn names_at_creation(tool: &Tool) -> bool {
-    matches!(
-        tool,
-        Tool::OpenPane { name: Some(_), .. }
-            | Tool::ConnectProfile { name: Some(_), .. }
-            | Tool::OpenHostSession { name: Some(_), .. }
-    )
 }
 
 /// Whether what the executor says of an agent is what a client may get:

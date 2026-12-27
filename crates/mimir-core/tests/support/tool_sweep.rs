@@ -247,6 +247,13 @@ pub fn calls_of(name: &str, names: &Names) -> Vec<Tool> {
             side: PaneSide::Left,
         }],
         "list_pane_rights" => vec![Tool::ListPaneRights {}],
+        "list_agent_sessions" => vec![Tool::ListAgentSessions { profile: profile() }],
+        "resume_agent_session" => vec![Tool::ResumeAgentSession {
+            profile: profile(),
+            project: "-home-u-proj".to_owned(),
+            session: "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e".to_owned(),
+            name: Some("agent".to_owned()),
+        }],
         other => panic!(
             "the tool {other} has no realistic call in tests/support/tool_sweep.rs: add one, \
              and with it the tool is in every sweep that proves what no tool reaches"

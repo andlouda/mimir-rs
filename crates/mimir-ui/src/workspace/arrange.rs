@@ -122,6 +122,7 @@ impl Workspace {
             Page::Settings => self.settings.is_some(),
             Page::Ssh => self.ssh_shown,
             Page::Log => self.audit_shown,
+            Page::Sessions => self.past.page.is_some(),
         }
     }
 
@@ -166,6 +167,7 @@ impl Workspace {
             Page::Settings => self.show_settings(window, cx),
             Page::Ssh => self.show_ssh(window, cx),
             Page::Log => self.show_audit(window, cx),
+            Page::Sessions => self.show_sessions(window, cx),
         }
         match before {
             Some(handle) if !in_a_pane => handle.focus(window, cx),
@@ -179,7 +181,10 @@ impl Workspace {
     /// `show_page`: the Escape of the user then takes them back.
     pub(super) fn client_page_without_keyboard(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
-            && (self.settings.is_some() || self.ssh_shown || self.audit_shown)
+            && (self.settings.is_some()
+                || self.ssh_shown
+                || self.audit_shown
+                || self.past.page.is_some())
     }
 
     /// Whether a client may fold the group of this host in the sidebar:

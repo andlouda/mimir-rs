@@ -126,6 +126,6 @@ Listen sind `entries()` aus `entry(Name, Beschreibung)`. Lange Erklärungen gehe
 | --- | --- | --- |
 | KI, Einstellungen | ja | ja |
 | Übersicht, Protokoll, Aufzeichnung, bekannte Hosts | ja | keine: jede ist eine Tabelle |
-| Tresor, Hooks, SSH | ja | die Leiste mit dem Abschnitt, bei jeder Breite: Ihre Hauptteile sind Tabellen von 132 Zellen, neben denen erst weit über 1314 Pixel Platz für eine Liste wäre |
+| Tresor, Hooks, SSH, Sitzungen | ja | die Leiste mit dem Abschnitt, bei jeder Breite: Ihre Hauptteile sind Tabellen von 132 Zellen, neben denen erst weit über 1314 Pixel Platz für eine Liste wäre |
 
-Einen eigenen Sitzungs-Browser gibt es noch nicht; er nimmt diesen Baustein, wenn er gebaut wird. Was Mimir an Dateien ablegt, ist ein Abschnitt der Seite "Einstellungen". Die Inbox und das Agent-Panel sind Leisten und keine Seiten.
+Was Mimir an Dateien ablegt, ist ein Abschnitt der Seite "Einstellungen". Die Inbox und das Agent-Panel sind Leisten und keine Seiten.

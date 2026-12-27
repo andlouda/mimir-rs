@@ -976,7 +976,9 @@ fn id_of(message: &ServerMessage) -> Option<u64> {
         | ServerMessage::Record { id, .. }
         | ServerMessage::Access { id, .. }
         | ServerMessage::PaneRights { id, .. }
-        | ServerMessage::Forwards { id, .. } => Some(*id),
+        | ServerMessage::Forwards { id, .. }
+        | ServerMessage::AgentSessions { id, .. }
+        | ServerMessage::Resumed { id, .. } => Some(*id),
         ServerMessage::Refused { id, .. } => *id,
     }
 }

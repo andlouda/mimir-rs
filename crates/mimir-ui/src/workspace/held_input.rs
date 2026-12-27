@@ -19,6 +19,7 @@ impl Workspace {
     /// Sends what the user typed or dropped into a pane to the core, and
     /// takes note of whether the pane took it.
     pub(super) fn send_input(&mut self, pane: PaneId, request: Request, cx: &mut Context<Self>) {
+        self.user_typed_into(pane, cx);
         let number = self.next_input_number();
         let response = self.client.send(request);
         cx.spawn(async move |this, cx| {

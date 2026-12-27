@@ -1059,6 +1059,8 @@ impl Core {
             host_sessions: HostSessions::of(place.clone()),
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
+            typed_into: typed_into::TypedInto::default(),
+            isolation: Arc::new(crate::isolation_read::NotConnected),
             vault,
             lock_teller,
             vault_seen,
@@ -1679,6 +1681,10 @@ struct State {
     /// (`pane::start`). Set around the one call that opens it and nowhere
     /// else.
     begins_isolated: bool,
+    /// The panes that have taken text (`core/typed_into.rs`).
+    typed_into: typed_into::TypedInto,
+    /// The record of the isolated panes, read only (`isolation_read.rs`).
+    isolation: Arc<dyn crate::isolation_read::IsolationRecords>,
     /// The sources of secrets of this run: the vault and, if the run
     /// reaches it, the system's keyring. A profile names its own.
     sources: Sources,
@@ -2245,6 +2251,10 @@ impl State {
     /// Answers a request, or hands it to the pane that answers it. Never
     /// waits, so that one pane cannot hold up the others.
     fn handle(&mut self, request: Request, stamp: Stamp, reply: oneshot::Sender<Response>) {
+        if let Some(refused) = self.typed_into.takes(&request, stamp, &self.panes) {
+            let _ = reply.send(refused);
+            return;
+        }
         let (pane, command) = match request {
             Request::OpenPane {
                 command,
@@ -2595,6 +2605,23 @@ impl State {
                     };
                     let _ = reply.send(described);
                 });
+                return;
+            }
+            Request::AgentSessions { profile } => {
+                self.agent_sessions(profile, stamp, reply);
+                return;
+            }
+            Request::IsolatedPaneRecords {} => {
+                self.isolated_pane_records(stamp, reply);
+                return;
+            }
+            Request::TypeResume {
+                pane,
+                project,
+                session,
+                expected,
+            } => {
+                self.type_resume(pane, (project, session), expected, stamp, reply);
                 return;
             }
             Request::HostConnected { profile } => {
@@ -4155,6 +4182,7 @@ impl State {
     /// Takes a pane out of everything the core knows of it and gives back
     /// its handle, to be closed; `None` for a pane that is not there.
     fn forget_pane(&mut self, pane: PaneId) -> Option<PaneHandle> {
+        self.typed_into.forget(pane);
         self.sessions.remove(&pane);
         self.remote_sessions.remove(&pane);
         self.way_questions.remove(&pane);
@@ -4170,44 +4198,6 @@ impl State {
         self.last_agents.remove(&pane);
         self.pane_gone(pane);
         self.panes.remove(&pane)
-    }
-
-    /// Where the first process of a pane on this machine is found: the
-    /// session of the pane, or the program the core started for it, while
-    /// it runs.
-    fn root_here(&self, pane: PaneId) -> Option<agent::Root> {
-        let session = self.sessions.get(&pane).cloned();
-        session.map(agent::Root::Session).or_else(|| {
-            let process = self.processes.get(&pane)?.now()?;
-            Some(agent::Root::Process(process))
-        })
-    }
-
-    /// The host of a pane and where on it the first process of the pane is
-    /// found: the one answer to that for every question about what runs
-    /// in a pane (the agents of all panes, the agent panel, the remote,
-    /// whether the shell waits, the branches, the foregrounds, the offer of
-    /// tmux).
-    ///
-    /// On this machine [`State::root_here`]. On a host the session of the
-    /// pane if the host keeps it, else the shell that carries the mark of
-    /// the pane: always, not only once hooks have spoken, so that a pane
-    /// without tmux is asked like one in tmux. `None` for a pane on a host
-    /// without either, and for a pane on this machine whose program has
-    /// ended: Mimir cannot say what runs in it.
-    fn agent_root(&self, pane: PaneId) -> Option<(Arc<dyn Host>, agent::Root)> {
-        let Some(host) = self.pane_hosts.get(&pane) else {
-            return Some((Arc::clone(&self.host), self.root_here(pane)?));
-        };
-        let session = self.remote_sessions.get(&pane).cloned();
-        let root = match self.pane_marks.get(&pane) {
-            Some(mark) => agent::Root::Marked {
-                session,
-                mark: mark.clone(),
-            },
-            None => agent::Root::Session(session?),
-        };
-        Some((Arc::clone(host) as Arc<dyn Host>, root))
     }
 
     /// Answers which panes have an agent and what each agent does, with
@@ -4641,11 +4631,16 @@ impl State {
             self.local_marks.insert(pane, mark);
         }
         match reopened {
-            Some((anew, at_home)) => Response::PaneReopened {
-                pane,
-                anew,
-                at_home,
-            },
+            Some((anew, at_home)) => {
+                // A session that ran already may hold half a typed line:
+                // known before anybody hears of the pane.
+                self.typed_into.existed_before(pane, !anew);
+                Response::PaneReopened {
+                    pane,
+                    anew,
+                    at_home,
+                }
+            }
             None => Response::PaneOpened { pane },
         }
     }
@@ -6185,6 +6180,7 @@ impl State {
             // A session that is only named, not remembered, has to be on
             // the host: naming it makes none.
             let must_be_there = matches!(taken_up, Some((_, false)));
+            let taken = taken_up.is_some();
             // A new name is the session's for good.
             let session = match taken_up {
                 Some((name, _)) => name,
@@ -6197,6 +6193,7 @@ impl State {
             let (to_pane, from_stages) = mpsc::channel(STAGE_QUEUE);
             let opened = Session::new(Backend::Staged(staged), from_stages);
             let pane = self.adopt(opened, size.columns, size.rows, clipboard_write);
+            self.typed_into.existed_before(pane, taken);
             self.pane_hosts.insert(pane, Arc::clone(&host));
             self.remote_sessions.insert(pane, session.clone());
             if let Some(mark) = &mark {
@@ -8729,7 +8726,10 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
 }
 
 mod agent_state;
+mod pane_root;
+mod past_sessions;
 mod start;
+mod typed_into;
 
 #[cfg(test)]
 mod failed_tests;

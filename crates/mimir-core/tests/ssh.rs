@@ -15,7 +15,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use mimir_core::host::{
-    Capabilities, FileInfo, HomePath, Host, HostError, Session, SessionSpec, MAX_LISTING_BYTES,
+    Capabilities, FileBelow, FileInfo, HomePath, Host, HostError, Session, SessionSpec,
+    MAX_LISTING_BYTES,
 };
 use mimir_core::pty::{PtyEvent, PtySize};
 use mimir_core::ssh::{SshClient, SshHost};
@@ -3853,6 +3854,84 @@ async fn the_regular_files_of_a_directory_on_the_host_are_listed_with_size_and_t
             file("two.jsonl", 1_700_000_060, 0),
         ]
     );
+    assert_eq!(server.logins(), 1);
+}
+
+// Fails if `LIST_ONE_BELOW` in `src/ssh/one_below.rs` loses `-mindepth 2`
+// or `-maxdepth 2` (files beside or below the projects appear), `-type f`
+// (the link, the pipe and the directory appear), the check `[ -L "./$name" ]`
+// (the place behind a link is listed), or if `listed_file_below` takes a
+// name that is not plain.
+#[tokio::test]
+async fn the_files_one_directory_below_are_listed_on_the_host_and_no_link_is_followed() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let host = server.host();
+    connect(&host).await;
+    let (directory, _) = project_on(&server);
+    let projects = directory.parent().expect("the projects").to_owned();
+    write_at(&directory.join("one.jsonl"), b"12345", 1_700_000_000);
+    let other = projects.join("-home-u-proj");
+    std::fs::create_dir(&other).unwrap();
+    write_at(&other.join("two.jsonl"), b"", 1_700_000_060);
+    // Not one directory below: a file beside the projects, one a level
+    // deeper.
+    std::fs::write(projects.join("top.jsonl"), b"x").unwrap();
+    std::fs::create_dir(directory.join("deeper")).unwrap();
+    std::fs::write(directory.join("deeper/deep.jsonl"), b"x").unwrap();
+    // No regular file: a directory, a link to a file that is listed, a
+    // pipe. And a project that is a link to a place outside the home.
+    std::fs::create_dir(directory.join("directory.jsonl")).unwrap();
+    symlink(directory.join("one.jsonl"), directory.join("link.jsonl")).unwrap();
+    make_pipe(&directory.join("pipe.jsonl"));
+    let outside = server.path("outside");
+    std::fs::create_dir_all(outside.join("project")).unwrap();
+    std::fs::write(outside.join("project/secret.jsonl"), b"not for a list").unwrap();
+    symlink(outside.join("project"), projects.join("linked")).unwrap();
+    assert!(projects.join("linked/secret.jsonl").is_file());
+    // Names that are not plain, of a file and of a project.
+    for name in ["not plain.jsonl", "line\nbreak.jsonl", "$HOME", "a;b.jsonl"] {
+        std::fs::write(directory.join(name), b"x").unwrap();
+    }
+    for name in ["with blank", "a;reboot", "line\nbreak"] {
+        std::fs::create_dir(projects.join(name)).unwrap();
+        std::fs::write(projects.join(name).join("inside.jsonl"), b"x").unwrap();
+    }
+    let at = |names: &[&str]| HomePath::new(names.iter().copied()).expect("plain names");
+
+    // As the host hands them over: the file changed last first (finding
+    // RS-7; fails if `LIST_ONE_BELOW` loses `sort -rn`).
+    let files = host
+        .list_files_one_below(&at(&[".claude", "projects"]))
+        .await
+        .unwrap();
+
+    // The host tells the time in whole seconds.
+    let file = |directory: &str, name: &str, modified_s: u64, size: u64| FileBelow {
+        directory: directory.to_owned(),
+        file: FileInfo {
+            name: name.to_owned(),
+            modified_ms: modified_s * 1000,
+            size,
+        },
+    };
+    assert_eq!(
+        files,
+        [
+            file("-home-u-proj", "two.jsonl", 1_700_000_060, 0),
+            file("-srv-work", "one.jsonl", 1_700_000_000, 5),
+        ]
+    );
+
+    // A place that is a link, a file, or not there lists nothing.
+    symlink(&projects, server.path("home/again")).unwrap();
+    std::fs::write(server.path("home/file"), b"x").unwrap();
+    let nowhere: [&[&str]; 4] = [&["again"], &["file"], &["missing"], &[".claude", "missing"]];
+    for names in nowhere {
+        let listed = host.list_files_one_below(&at(names)).await.unwrap();
+        assert!(listed.is_empty(), "{names:?}: {listed:?}");
+    }
     assert_eq!(server.logins(), 1);
 }
 
