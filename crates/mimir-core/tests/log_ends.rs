@@ -608,3 +608,30 @@ fn keeping_the_ends_and_reading_the_record_never_wait_for_each_other() {
     ended.sort_unstable();
     assert_eq!(ended, ["kept", "read"]);
 }
+
+/// The core has a log of its own beside the one of the hooks. Fails if one of
+/// the two is not looked after, or if a cut is not said in the core's own.
+#[test]
+fn the_ends_of_the_cores_own_log_and_of_the_hooks_are_both_kept() {
+    let place = outer();
+    let hooks = log(place.path(), 3);
+    let core = AuditLog::open(&place.path().join("core")).unwrap();
+    write(&core, 3);
+    let vault = MemorySeals::open();
+    let words = || -> usize {
+        let read = core.recent(50).unwrap();
+        let tools = read.entries.iter().filter(|entry| entry.tool == LOG_CUT);
+        tools.count()
+    };
+    look(vault.as_ref(), None, Some(&core));
+    assert_eq!(words(), 0);
+    cut(&current(place.path()), 1);
+    look(vault.as_ref(), None, Some(&core));
+    assert_eq!(words(), 1, "the log of the hooks was cut");
+    // Its own: the end it had is gone, the word of before with it.
+    look(vault.as_ref(), None, Some(&core));
+    cut(&place.path().join("core").join("audit.log"), 1);
+    look(vault.as_ref(), None, Some(&core));
+    assert_eq!(words(), 1, "said again: the line that said it was cut");
+    drop(hooks);
+}

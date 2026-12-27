@@ -19,7 +19,7 @@ pub(crate) struct CoreGuard {
     host: Arc<dyn Host>,
     /// The runtime of the core: the keyring asks from a thread of its own.
     runtime: Handle,
-    /// The log of hooks, if this run has one.
+    /// The core's own log, if this run has one.
     log: Option<Arc<AuditLog>>,
     /// The owner written down last: pages ask every few seconds, and one
     /// owner is one entry.

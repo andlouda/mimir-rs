@@ -278,7 +278,9 @@ Zum Testen: Claude Code in einem Pane, das **nicht** isoliert ist, auf diesem Re
 | 11.3 | 1. Nach den Fällen 8.x ansehen, wie ein Ja kam. | "dein Ja, mit der Tastenkombination" bzw. "… mit einem Klick". | SPEC "Wie ein Ja kam" | |
 | 11.4 | 1. Im Protokoll nach einem getippten Passwort oder Terminal-Ausgabe suchen (`grep -r <Wort> ~/.local/state/mimir-rs-test ~/.local/share/mimir-rs-test*`). | Nichts gefunden. | SPEC "Terminal-Inhalt steht in keinem Log" | |
 | 11.5 | 1. Seite Protokoll / Hooks nach "gezählt", "nicht gespeichert", "verloren" ansehen, nachdem ein Agent sehr viele Aufrufe gemacht hat. | Verlorene oder verdrängte Einträge werden mit Zahl genannt, am Pane "N Hook-Zeilen verloren". | SPEC "Verlorene Zeilen stehen am Pane", "Aufbewahrung" | |
-| 11.6 | **kommt noch**: Protokoll wird bei Größe weitergedreht und lässt sich seitenweise lesen; Befehle von KI-Clients stehen versiegelt in der Aufzeichnung; Tresor-Änderungen (Schlüssel dazu/weg, neues Passwort) stehen im Protokoll. | Wie beschrieben. | Zweig w-audit-log; Auftrag O1 a | |
+| 11.6 | **kommt noch**: Protokoll lässt sich seitenweise lesen; Befehle von KI-Clients stehen versiegelt in der Aufzeichnung. | Wie beschrieben. | Zweig w-audit-log | |
+| 11.7 | 1. Tresor anlegen, sperren, mit falschem und richtigem Master-Passwort öffnen, Hardware-Schlüssel dazu und wieder weg, neues Master-Passwort, Tresor löschen. 2. Seite "Protokoll" ansehen. | Zu jedem Schritt genau eine Zeile in Worten; kein Name und keine Kennung eines Zugangs, nichts Getipptes. | SPEC "Jede Handlung am Tresor steht im Protokoll" | |
+| 11.8 | 1. Mimir beenden, im Zustandsverzeichnis `audit/core` umbenennen und eine leere Datei dieses Namens anlegen. 2. Starten, Tresor öffnen. 3. Datei entfernen, Tresor sperren, Protokoll neu lesen. | Der Tresor öffnet; das Fenster meldet, dass das Protokoll nicht geschrieben werden kann; die Seite nennt die Zahl. Danach stehen beide Zeilen da und die Zahl ist fort. | SPEC "Das Protokoll des Kerns" | |
 
 ### 2.12 Was Mimir auf dem Rechner ablegt
 

@@ -44,8 +44,13 @@ pulldown-cmark = { version = "=0.13.6", default-features = false }
 tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "io-util", "net", "process", "signal", "sync", "time", "fs"] }
 pty-process = { version = "=0.5.4", features = ["async"] }
 # Safe system calls; the same version pty-process brings along.
-rustix = { version = "=1.1.6", features = ["fs", "process", "termios"] }
+rustix = { version = "=1.1.6", features = ["fs", "process", "rand", "termios"] }
 thiserror = "=2.0.21"
+# Memory for key material that is locked into RAM and kept out of dumps
+# (anonymous mapping, mlock, MADV_DONTDUMP) without unsafe code in Mimir.
+# The version the window's libraries already build into the program
+# (fontdb, xkbcommon); nothing new enters the build.
+memmap2 = "=0.9.12"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 tempfile = "=3.27.0"

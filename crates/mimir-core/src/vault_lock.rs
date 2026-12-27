@@ -73,9 +73,10 @@ use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
-use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, USER};
+use crate::audit::{AuditEntry, AuditOutcome, USER};
 use crate::seal::{Reading, Seals};
 use crate::secrets::{HeldCopy, LockSeen, OwnLock, Vault};
+use crate::security_log::SecurityLog;
 use crate::store::{Store, StoreError};
 
 /// The kind of the entries of the settings.
@@ -518,7 +519,7 @@ pub fn parse_uptime(text: &str) -> Option<Duration> {
     Some(Duration::new(seconds, nanos))
 }
 
-/// The entry of the log of hooks about the vault: one of
+/// The entry of the core's own log about the vault: one of
 /// `crate::audit::VAULT_ACTIONS`, by the window's role, with nothing beside
 /// it.
 pub(crate) fn vault_entry(tool: &'static str) -> AuditEntry {
@@ -542,7 +543,7 @@ pub(crate) fn vault_entry(tool: &'static str) -> AuditEntry {
     }
 }
 
-/// Tells the window of every lock of the vault, and the log of hooks of
+/// Tells the window of every lock of the vault, and the core's own log of
 /// every one the user did not ask for.
 ///
 /// It listens to the vault itself ([`Vault::tell_on_lock`]) and not to
@@ -552,7 +553,7 @@ pub(crate) fn vault_entry(tool: &'static str) -> AuditEntry {
 /// only (the class of finding M9 of the third review).
 pub(crate) struct LockTeller {
     events: mpsc::Sender<Event>,
-    log: Option<Arc<AuditLog>>,
+    log: SecurityLog,
     runtime: Handle,
     /// Why the threads that are locking right now do so. The vault calls
     /// its listeners on the thread that locks.
@@ -565,7 +566,7 @@ impl LockTeller {
     pub(crate) fn listen(
         vault: &Vault,
         events: mpsc::Sender<Event>,
-        log: Option<Arc<AuditLog>>,
+        log: SecurityLog,
     ) -> Arc<Self> {
         let teller = Arc::new(Self {
             events,
@@ -631,6 +632,8 @@ impl HeldCopy for LockTeller {
             });
         }
         let tool = match why {
+            // The request for it writes its own line; so does the deletion
+            // of the vault, and the end of the program has none.
             VaultLockReason::Asked => return,
             VaultLockReason::Idle => "vault_locked_idle",
             VaultLockReason::Suspend => "vault_locked_suspend",
@@ -640,11 +643,9 @@ impl HeldCopy for LockTeller {
             VaultLockReason::CoreEnded => "vault_locked_core_ended",
             VaultLockReason::Unnamed => "vault_locked_unnamed",
         };
-        if let Some(log) = self.log.clone() {
-            self.runtime.spawn_blocking(move || {
-                let _ = log.record(&vault_entry(tool));
-            });
-        }
+        let log = self.log.clone();
+        self.runtime
+            .spawn_blocking(move || log.after(vault_entry(tool)));
     }
 }
 
@@ -719,6 +720,7 @@ pub fn limit_of(choice: VaultAutoLock) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit::{AuditLog, AuditSink};
 
     const SECOND: Duration = Duration::from_secs(1);
 
@@ -1153,7 +1155,7 @@ mod tests {
         let secret = crate::secrets::Secret::new(b"not-a-real-master-password".to_vec());
         vault.set_up(&secret).unwrap();
         let (events, mut told) = mpsc::channel(8);
-        let teller = LockTeller::listen(&vault, events, None);
+        let teller = LockTeller::listen(&vault, events, SecurityLog::default());
 
         vault.lock();
         let unnamed = Event::VaultLocked {
@@ -1202,7 +1204,12 @@ mod tests {
             "vault_way_removed",
             "seals_started_anew",
         ];
-        for tool in tools {
+        let changes = crate::vault_changes::VaultChange::ALL;
+        let tools: Vec<&str> = tools
+            .into_iter()
+            .chain(changes.map(crate::vault_changes::VaultChange::word))
+            .collect();
+        for &tool in &tools {
             log.record(&vault_entry(tool)).unwrap();
         }
         let read = log.recent(tools.len()).unwrap();

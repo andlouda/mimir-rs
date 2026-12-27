@@ -6,11 +6,11 @@
 use std::collections::VecDeque;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use mimir_core::access::{ClientInfo, Reply, Role, Service};
+use mimir_core::access::{ClientInfo, Knock, Reply, Role, Service};
 use mimir_core::access_server::{AccessError, AccessServer, Connected, Limits};
 use mimir_core::mcp::{socket_path, Connection, SocketConnection};
 use mimir_proto::control::{
@@ -98,6 +98,8 @@ struct Gate {
     held: mpsc::UnboundedSender<Held>,
     /// The connections the server said gave their place, in order.
     gave_way: Mutex<Vec<u64>>,
+    /// How many connections it was told of that said no hello.
+    no_hellos: AtomicUsize,
 }
 
 impl Gate {
@@ -110,6 +112,7 @@ impl Gate {
             greeting: Mutex::new(None),
             held,
             gave_way: Mutex::new(Vec::new()),
+            no_hellos: AtomicUsize::new(0),
         };
         (Arc::new(gate), events)
     }
@@ -190,6 +193,30 @@ impl Service for Gate {
         }
         let greeting = self.greeting.lock().unwrap().clone();
         Ok((admitted(role, name), greeting.unwrap_or_else(welcome)))
+    }
+
+    fn hello_from<'a>(
+        &'a self,
+        knock: &'a Knock<'a>,
+    ) -> Reply<'a, Result<(ClientInfo, ServerMessage), ServerMessage>> {
+        Box::pin(async move { self.hello(knock.protocol, knock.role, knock.name) })
+    }
+
+    fn no_place(&self, _connection: u64, _client: &ClientInfo) -> ServerMessage {
+        ServerMessage::Refused {
+            id: None,
+            code: RefusalCode::Busy,
+            message: "no place".into(),
+            level: None,
+        }
+    }
+
+    fn ended(&self, _connection: u64) -> Reply<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+
+    fn no_hello(&self) {
+        self.no_hellos.fetch_add(1, Ordering::SeqCst);
     }
 
     fn gave_way(&self, connection: u64, _client: &ClientInfo) {
@@ -752,6 +779,8 @@ async fn a_client_without_a_hello_in_time_is_disconnected() {
 
     assert!(started.elapsed() >= Duration::from_millis(300));
     assert!(setup.gate.asked().is_empty());
+    // The gate heard of each, for the log.
+    assert_eq!(setup.gate.no_hellos.load(Ordering::SeqCst), 2);
     // The server is still there for a client that says hello.
     Client::admitted(&setup.path).await;
 }
@@ -1269,11 +1298,12 @@ async fn a_client_beyond_the_limit_is_told_and_turned_away() {
         ..Limits::default()
     });
     let mut first = Client::admitted(&setup.path).await;
-    // The second one has not said hello. It has its place all the same.
-    let second = Client::connect(&setup.path).await;
+    // One that has not said hello has no place, and takes nobody's.
+    let _silent = Client::connect(&setup.path).await;
+    let second = Client::admitted(&setup.path).await;
 
     let mut third = Client::connect(&setup.path).await;
-    let answer = third.answer().await;
+    let answer = third.ask(HELLO).await;
 
     assert_refused(&answer, None, "busy");
     assert!(third.is_closed().await);
@@ -1285,6 +1315,36 @@ async fn a_client_beyond_the_limit_is_told_and_turned_away() {
     let mut fourth = admitted_in_time(&setup.path).await;
     assert_eq!(fourth.ask(&call(1, LIST)).await, done(1));
     assert_eq!(setup.gate.calls(), [1, 1]);
+}
+
+/// Finding M2 of the review of 27 December 2026: four connections that said
+/// nothing kept every client out, and each newcomer without a key could send
+/// one away. Fails if a place is taken before the hello, if a silent
+/// connection asks a client to leave, or if a full room turns the newcomer
+/// away in the place of the oldest.
+#[tokio::test]
+async fn connections_that_say_nothing_keep_nobody_out_and_send_nobody_away() {
+    let setup = serve_with(Limits {
+        connections: 1,
+        knocking: 3,
+        // Long: what goes here goes for a newcomer.
+        hello_patience: PATIENCE,
+        ..yielding_at_once()
+    });
+    let mut silent = Vec::new();
+    for _ in 0..3 {
+        silent.push(Client::connect(&setup.path).await);
+    }
+    let mut inside = Client::admitted(&setup.path).await;
+    // The one that stood there longest went for it.
+    assert!(silent.remove(0).is_closed().await);
+    for _ in 0..10 {
+        silent.push(Client::connect(&setup.path).await);
+    }
+    // Although it has never called and is silent, it was asked by nobody.
+    assert_eq!(inside.ask(&call(1, LIST)).await, done(1));
+    assert_eq!(setup.gate.gave_way(), Vec::<u64>::new());
+    assert!(setup.gate.no_hellos.load(Ordering::SeqCst) >= 1);
 }
 
 /// Limits under which a client that never called gives way at once and one
@@ -1328,7 +1388,7 @@ async fn a_client_that_never_called_gives_its_place_and_one_that_has_called_keep
 
     // Both that are left have called: nobody gives way for a fourth.
     let mut fourth = Client::connect(&setup.path).await;
-    assert_refused(&fourth.answer().await, None, "busy");
+    assert_refused(&fourth.ask(HELLO).await, None, "busy");
     assert!(fourth.is_closed().await);
     assert_eq!(setup.gate.gave_way(), [1]);
     assert_eq!(working.ask(&call(3, LIST)).await, done(3));
@@ -1352,8 +1412,8 @@ async fn only_one_client_gives_way_within_the_pause() {
 
     // The first gave way for the third; the second keeps its place although
     // it never called, and the fourth is turned away.
+    assert_refused(&fourth.ask(HELLO).await, None, "busy");
     assert!(first.is_closed().await);
-    assert_refused(&fourth.answer().await, None, "busy");
     assert_eq!(setup.gate.gave_way(), [1]);
     assert_eq!(second.ask(&call(1, LIST)).await, done(1));
 }
@@ -1373,7 +1433,7 @@ async fn a_client_inside_a_call_keeps_its_place() {
     assert_eq!(next_held(&mut setup.held).await, Held::Waiting(1));
 
     let mut late = Client::connect(&setup.path).await;
-    assert_refused(&late.answer().await, None, "busy");
+    assert_refused(&late.ask(HELLO).await, None, "busy");
 
     release
         .send(ServerMessage::Done {
@@ -1402,6 +1462,7 @@ async fn the_adapter_sees_that_its_connection_was_closed_before_it_sends() {
             protocol: PROTOCOL,
             role: "mcp".to_owned(),
             name: "claude-code".to_owned(),
+            key: None,
         };
         connection.send(&hello).expect("welcome");
         connection
@@ -1630,11 +1691,6 @@ async fn a_client_that_was_not_admitted_is_never_listed() {
     let mut wrong = Client::connect(&setup.path).await;
     assert_refused(&wrong.ask("not json").await, None, "protocol");
     assert!(wrong.is_closed().await);
-    // No place.
-    let _inside = Client::connect(&setup.path).await;
-    let mut outside = Client::connect(&setup.path).await;
-    assert_refused(&outside.answer().await, None, "busy");
-    assert!(outside.is_closed().await);
 
     assert!(setup.server.clients().is_empty());
     assert!(!watch.has_changed().unwrap());
@@ -1725,6 +1781,7 @@ async fn the_adapter_of_an_agent_reaches_the_gate() {
         protocol: PROTOCOL,
         role: "mcp".into(),
         name: "claude-code".into(),
+        key: None,
     };
     let tool = Tool::OpenPane {
         beside: Some(3),
@@ -1789,6 +1846,26 @@ impl Service for Numbers {
         name: &str,
     ) -> Result<(ClientInfo, ServerMessage), ServerMessage> {
         Ok((admitted(role, name), welcome()))
+    }
+
+    fn hello_from<'a>(
+        &'a self,
+        knock: &'a Knock<'a>,
+    ) -> Reply<'a, Result<(ClientInfo, ServerMessage), ServerMessage>> {
+        Box::pin(async move { self.hello(knock.protocol, knock.role, knock.name) })
+    }
+
+    fn no_place(&self, _connection: u64, _client: &ClientInfo) -> ServerMessage {
+        ServerMessage::Refused {
+            id: None,
+            code: RefusalCode::Busy,
+            message: "no place".into(),
+            level: None,
+        }
+    }
+
+    fn ended(&self, _connection: u64) -> Reply<'_, ()> {
+        Box::pin(std::future::pending())
     }
 
     fn call<'a>(&'a self, client: &'a ClientInfo, id: u64, tool: Tool) -> Reply<'a, ServerMessage> {
