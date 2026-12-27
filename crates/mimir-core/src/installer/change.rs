@@ -54,6 +54,9 @@ pub(super) struct Change {
     /// worth keeping as the version before.
     whole: bool,
     rollback: bool,
+    /// Whether the installation of before had fewer files: then no version
+    /// before stays, because there is no way back to one.
+    fewer: bool,
 }
 
 /// Looks at every target.
@@ -87,9 +90,10 @@ pub(super) fn require_own(
         if *sum == new.files[index].sha256 {
             continue;
         }
-        match old {
+        // Also a file that an older installation did not have is foreign.
+        match old.and_then(|old| old.files.get(index)) {
             None => return Err(Message::about(Code::ForeignFile, &target.path)),
-            Some(old) if *sum != old.files[index].sha256 && !force => {
+            Some(file) if *sum != file.sha256 && !force => {
                 return Err(Message::about(Code::ChangedSince, &target.path))
             }
             Some(_) => {}
@@ -119,11 +123,13 @@ impl Change {
         manifest: Manifest,
         source: &Source,
     ) -> Said<Self> {
-        let whole = old.is_some_and(|old| {
-            was.iter()
-                .zip(&old.files)
-                .all(|(was, file)| was.as_ref().is_some_and(|(sum, _)| *sum == file.sha256))
-        });
+        let fewer = old.is_some_and(|old| old.files.len() != was.len());
+        let whole = !fewer
+            && old.is_some_and(|old| {
+                was.iter()
+                    .zip(&old.files)
+                    .all(|(was, file)| was.as_ref().is_some_and(|(sum, _)| *sum == file.sha256))
+            });
         let mut change = Self {
             targets: site.layout.targets().into(),
             was,
@@ -133,6 +139,7 @@ impl Change {
             had: old.is_some(),
             whole,
             rollback: matches!(source, Source::Previous),
+            fewer,
         };
         for target in &change.targets {
             change.ways.push(site.way_to(target)?);
@@ -274,7 +281,7 @@ impl Change {
             if self.had {
                 site.notes.push(Message::of(Code::PreviousNotKept));
             }
-            if self.rollback {
+            if self.rollback || self.fewer {
                 // The copy is the version that is installed now. Where it
                 // does not go, it is a whole version all the same.
                 let _ = site.install.remove_tree(PREVIOUS);

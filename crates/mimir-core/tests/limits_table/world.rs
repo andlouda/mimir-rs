@@ -324,6 +324,12 @@ impl World {
             self.owner.chosen[pane as usize - 1] = highest;
             // It is what holds from now on, whatever was lost before.
             self.owner.lost[pane as usize - 1] = false;
+        } else {
+            // A locked window that knows nothing shows level 1, and does not
+            // raise it: `false`. Where that click is less than what was chosen
+            // before, it is a "no" to the rest all the same, and has to hold.
+            let chosen = &mut self.owner.chosen[pane as usize - 1];
+            *chosen = (*chosen).min(highest);
         }
         self.wrote(who, &beside);
         if register != self.register() {

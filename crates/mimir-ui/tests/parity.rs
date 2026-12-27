@@ -636,6 +636,16 @@ fn nothing_at_the_vault_reaches_a_tool() {
         Parity::Exception(Reason::ClientRights)
     ));
     assert!(matches!(
+        parity(triggers::vault_page_event(
+            &VaultPageEvent::RecordKeyAnewRequested {
+                proof: mimir_proto::VaultProof::Master {
+                    master: mimir_proto::SecretText::new(String::new()),
+                },
+            }
+        )),
+        Parity::Exception(Reason::Vault)
+    ));
+    assert!(matches!(
         parity(triggers::ai_page_event(&AiPageEvent::SealsAnewRequested)),
         Parity::Exception(Reason::ClientRights)
     ));

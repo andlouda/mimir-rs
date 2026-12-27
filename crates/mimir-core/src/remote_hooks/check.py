@@ -1240,17 +1240,20 @@ def op(p, a):
         else:
             P.append(i - 1)
     return [j for j in G + P[k:] if j < n], l and len(P) <= k
-def gt(x, D):
+def al(t):
+    return re.sub(r"(\A|/)[][*?.\x21^]*[*][][*?.\x21^]*\Z", r"\1.", t)
+def gt(x, D, a=False):
     r = []
     for t in br(eg(th(x.replace("$(pwd)", "$PWD").replace("`pwd`", "$PWD")))) or []:
+        t = al(t) if a else t
         q = rp(t)
         r += [t] if q is None else [b + "/" + q for b in D]
     return [nz(t) for t in r]
-def hr(w, D):
+def hr(w, D, a):
     x, r = w
     if x[:1] == "~" and not r[:1] == "~":
         return False
-    return any(map(ho, gt(x, D) + gt(x.split("=")[-1], D)))
+    return any(map(ho, gt(x, D, a) + gt(x.split("=")[-1], D, a)))
 def dj(a, b):
     r = list(dict.fromkeys(a + b))
     return r if len(r) <= 8 else ([x for x in r if ho(x)] + [x for x in r if not ho(x)])[:8]
@@ -1276,9 +1279,9 @@ def wt(w, P, D, pi):
         f = set()
         for x in T[j + 1:]:
             fs(x, f)
-        if rq(p, f):
+        if p == "rm" or rq(p, f):
             I, k = op(p, T[j + 1:])
-            if any(hr(w[j + 1 + i], E) for i in I) or (k and not m and not (pi and p in ("rg", "ag", "ack")) and any(map(ho, E))):
+            if any(hr(w[j + 1 + i], E, p == "rm") for i in I) or (k and not m and not (pi and p in ("rg", "ag", "ack")) and any(map(ho, E))):
                 return True
         m = m or p in ("xargs", "parallel")
     return False

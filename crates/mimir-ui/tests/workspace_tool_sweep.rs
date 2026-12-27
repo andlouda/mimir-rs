@@ -85,7 +85,7 @@ const MAY_BE_ASKED: [&str; 51] = [
 ];
 
 /// The requests no tool may cause, each with what it would reach.
-const NEVER_ASKED: [(&str, &str); 42] = [
+const NEVER_ASKED: [(&str, &str); 43] = [
     ("SetUpVault", "the vault"),
     ("UnlockVault", "the vault"),
     ("LockVault", "the vault"),
@@ -102,6 +102,7 @@ const NEVER_ASKED: [(&str, &str); 42] = [
     ("ConfirmVaultGone", "the vault"),
     ("OpenVaultUnprotected", "the vault"),
     ("StartSealsAnew", "the seals"),
+    ("MakeRecordKeyAnew", "the record of the agents"),
     ("ExportVault", "the vault"),
     ("ReadVaultExport", "the vault"),
     ("ImportVault", "the vault"),

@@ -7,8 +7,14 @@
 //! a restriction that ends without a click. Here the turn is held, and with
 //! it the lock on the directory of the vault, from the read to the end of the
 //! write.
+//!
+//! The key and the head come from the one place that hands them out
+//! ([`Vault::key_and_head`]), once for both: the write goes under the very
+//! head the read was made under, and a head that does not prove the key ends
+//! the change before anything is read (finding V-H1 of the audit of 25
+//! December 2026).
 
-use super::{Secret, SecretError, SecretId, Vault};
+use super::{Secret, SecretError, SecretId, Use, Vault};
 
 impl Vault {
     /// Hands `change` the secret of this name as it is now (`None` if there
@@ -27,8 +33,8 @@ impl Vault {
         change: &mut dyn FnMut(Option<&Secret>) -> Option<Secret>,
     ) -> Result<bool, SecretError> {
         let turn = self.turn()?;
-        let key = self.opened_quietly()?;
-        let before = self.get_with(key.clone(), id)?;
+        let (key, head) = self.key_and_head(&turn, Use::Quiet)?;
+        let before = self.secret_under(&key, &head, id)?;
         let after = {
             let _changing = crate::turns::changing();
             change(before.as_ref())
@@ -36,7 +42,33 @@ impl Vault {
         let Some(after) = after else {
             return Ok(false);
         };
-        self.put_in_turn(&turn, key, id, &after)?;
+        self.put_under(&turn, &key, head, id, &after)?;
+        Ok(true)
+    }
+
+    /// Keeps `secret` under this name unless one that `reads` is there: for
+    /// the user's own act that makes a secret of Mimir's anew after it was
+    /// lost. `Ok(false)` if one that reads is there, and then nothing is
+    /// written. The look and the write are one turn: a window that made it
+    /// anew a moment before is not written over.
+    ///
+    /// The one difference to [`Vault::change_quietly`]: a secret that is
+    /// listed and gone, or that does not open, is no error here but what is
+    /// to be replaced. Every other failure ends it, and nothing is written.
+    pub(crate) fn replace_lost_quietly(
+        &self,
+        id: &SecretId,
+        secret: &Secret,
+        reads: fn(&Secret) -> bool,
+    ) -> Result<bool, SecretError> {
+        let turn = self.turn()?;
+        let (key, head) = self.key_and_head(&turn, Use::Quiet)?;
+        match self.secret_under(&key, &head, id) {
+            Ok(Some(there)) if reads(&there) => return Ok(false),
+            Ok(_) | Err(SecretError::Damaged) => {}
+            Err(failure) => return Err(failure),
+        }
+        self.put_under(&turn, &key, head, id, secret)?;
         Ok(true)
     }
 }

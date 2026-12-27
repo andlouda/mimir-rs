@@ -17,7 +17,8 @@ use mimir_proto::control::Level;
 use mimir_ui::ai_page::{self, level_tools, AiPage, AiPageEvent, AiState};
 use mimir_ui::page::WIDE_FROM;
 use mimir_ui::page_layout::{
-    WidthStep, CONTENT_WIDTH, ENTRY_GAP, MEDIUM_FROM, READING_WIDTH, SECTIONS_FROM, SECTION_GAP,
+    in_short, WidthStep, CONTENT_WIDTH, ENTRY_GAP, MEDIUM_FROM, READING_WIDTH, SECTIONS_FROM,
+    SECTION_GAP,
 };
 use mimir_ui::settings_page::{self, Place, PlaceKind, SettingsInfo, SettingsPage};
 use mimir_ui::theme::{self, TextSize, PAD};
@@ -339,6 +340,96 @@ fn enter_after_a_jump_presses_nothing_that_was_left_behind(cx: &mut TestAppConte
     }
 }
 
+/// Every part "More" puts away, word for word as the English file has it: a
+/// text's key and its hidden parts. A line stands here because somebody
+/// read the part and found that it states no limit, no risk, no
+/// consequence, nothing an AI client can or cannot do, nothing that is
+/// lost and no file or kind of data the shown part does not name
+/// (`docs/UI-SEITEN.md`). Do not add one to make the test pass: read it.
+const READ_AND_ACCEPTED: [(&str, &str); 3] = [
+    (
+        "settings.place_layout",
+        "Where the window stands is kept only if the window system tells: X11 does, Wayland does \
+         not. The name of a session there is its id in the list of sessions.",
+    ),
+    (
+        "settings.place_vault",
+        "The directory is there once you set the vault up on the page “Vault”. attempts.json is \
+         there only while the last master passwords typed were wrong, so that the wait before the \
+         next try survives a restart; nothing of what was typed is in it.",
+    ),
+    (
+        "settings.place_settings",
+        "The text size is written by the page; the others you change by hand in their file, and \
+         that takes effect at the next start.",
+    ),
+];
+
+/// The texts of a locale file with a mark in them: the key, and what stands
+/// between the marks (every second part, as `page_layout::in_short` has it).
+fn put_away(file: &str) -> Vec<(String, Vec<String>)> {
+    file.lines()
+        .filter(|line| line.contains('‖'))
+        .map(|line| {
+            let (key, text) = line.split_once(": ").expect("a text");
+            let text = text.trim().trim_matches('"');
+            let hidden = text.split('‖').skip(1).step_by(2);
+            let hidden = hidden.map(|part| part.trim().to_owned()).collect();
+            (key.to_owned(), hidden)
+        })
+        .collect()
+}
+
+/// Fails when a part is put away that nobody accepted, when an accepted one
+/// was changed, and when one stands in the list that is not put away any
+/// more.
+#[test]
+fn more_hides_only_what_was_read_and_accepted() {
+    let mut hidden: Vec<(String, String)> = put_away(include_str!("../locales/en.yml"))
+        .into_iter()
+        .map(|(key, parts)| (key, parts.join(" ")))
+        .collect();
+    let mut accepted: Vec<(String, String)> = READ_AND_ACCEPTED
+        .into_iter()
+        .map(|(key, part)| (key.to_owned(), part.to_owned()))
+        .collect();
+    hidden.sort();
+    accepted.sort();
+    assert_eq!(hidden, accepted);
+}
+
+/// What says whose word counts, what a set does and what becomes of a file
+/// that was not taken over stands there without a click (block U1b).
+#[test]
+fn a_limit_or_a_consequence_is_never_behind_more() {
+    for key in [
+        "ai.panes_what",
+        "ai.seals_what",
+        "ai.sets_what",
+        "settings.place_claude",
+        "settings.place_developer_mode",
+        "settings.place_host_sessions",
+        "settings.place_not_taken_over",
+        "settings.place_pane_names",
+    ] {
+        for locale in ["de", "en"] {
+            let text = mimir_ui::text(key, locale);
+            assert_ne!(text, key, "{locale}: the text is missing");
+            assert_eq!(in_short(&text), None, "{locale}: {key}");
+        }
+    }
+    // What stays shown of the vault names every file and what is readable.
+    for (locale, words) in [
+        ("en", ["attempts.json", "head", "names of the files"]),
+        ("de", ["attempts.json", "Kopf", "Namen der Dateien"]),
+    ] {
+        let shown = in_short(&mimir_ui::text("settings.place_vault", locale)).expect("it folds");
+        for word in words {
+            assert!(shown.contains(word), "{locale}, {word}: {shown}");
+        }
+    }
+}
+
 /// What "More" puts away is marked in the texts. Fails when a text is marked
 /// that no page folds (the mark would be shown), when a mark is missing its
 /// partner, or when the two languages put away different parts.
@@ -360,6 +451,28 @@ fn both_languages_put_away_the_same_parts_and_only_where_a_page_folds() {
         let folds = ["ai.seals_what", "ai.sets_what"].contains(&key.as_str())
             || key.starts_with("settings.place_");
         assert!(folds, "{key}");
+    }
+}
+
+/// What Mimir cannot protect is the last section of the settings page, with
+/// every limit in sight and none behind "More" ("Bedrohungsmodell und
+/// Grenzen").
+#[gpui::test]
+fn the_settings_end_with_what_mimir_cannot_protect(cx: &mut TestAppContext) {
+    let (_page, cx) = open_settings(cx);
+    resize(cx, WIDE_FROM + 100., TALL);
+    let mut above = bounds(cx, "settings-notices");
+    for row in [
+        "settings-limits",
+        "settings-limits-intro",
+        "settings-limits-same-user",
+        "settings-limits-input",
+        "settings-limits-text",
+        "settings-limits-vault",
+    ] {
+        let here = bounds(cx, row);
+        assert!(here.top() >= above.bottom(), "{row}: {here:?}, {above:?}");
+        above = here;
     }
 }
 

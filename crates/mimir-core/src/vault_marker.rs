@@ -61,6 +61,9 @@ pub const MARKER_FILE: &str = "vault-existed";
 /// The name of what is left in each place once a vault ended here by the
 /// user's word ([`VaultMarkers::leave_ended`]).
 pub const ENDED_FILE: &str = "vault-ended";
+/// The name of the witness that the seals over rights entries were made
+/// for the vault of this device ([`note_seals_made`]).
+pub const SEALS_FILE: &str = "seals-made";
 /// The version of the marker as it is written.
 const VERSION: u32 = 1;
 /// More than any marker this program writes.
@@ -106,6 +109,37 @@ pub fn read_in(directory: &Path) -> Option<Marker> {
     let bytes = crate::plain_file::read(&path, MAX_MARKER, false).ok()?;
     let marker: Marker = serde_json::from_slice(&bytes).ok()?;
     marker.is_whole().then_some(marker)
+}
+
+/// Whether the seals over rights entries were ever made for the vault of
+/// this device: anything stands under the name of [`SEALS_FILE`] in one of
+/// `places` (the places of the markers).
+///
+/// The key and the index of the seals are secrets of the vault. Whoever can
+/// write the directory of the vault can take both away (in a vault of
+/// format 2, which has no sealed index; in format 3 together with the head
+/// as it stood before the seals were made), and "neither is there" then
+/// read as "never made": Mimir made them anew and lost every seal (review
+/// of 25 December 2026, VH-M3). This witness lies outside the directory of
+/// the vault, beside the marker, and says that they were made. It has the
+/// marker's limit: whoever removes it as well, in every place, leaves
+/// nothing to tell.
+pub fn seals_made_in(places: &[PathBuf]) -> bool {
+    places
+        .iter()
+        .any(|place| fs::symlink_metadata(place.join(SEALS_FILE)).is_ok())
+}
+
+/// Leaves the witness of [`seals_made_in`] in every place that has none. A
+/// place that cannot be written is passed over: the other one still says
+/// it, and the next reading of the seals tries again.
+pub fn note_seals_made(places: &[PathBuf]) {
+    for place in places {
+        let path = place.join(SEALS_FILE);
+        if fs::symlink_metadata(&path).is_err() {
+            let _ = crate::whole_file::write(&path, b"{\"v\":1}");
+        }
+    }
 }
 
 /// The markers of a run: one place each for the data and the record. Cheap
@@ -193,9 +227,13 @@ impl VaultMarkers {
     /// the window, or said that it is gone. What stands under the name is
     /// removed whatever it is, a link as a link; an empty directory too.
     /// The first failure is answered, after every place was tried.
+    ///
+    /// The witness that seals were made ([`SEALS_FILE`]) goes with it: a
+    /// vault that is set up here afterwards has none yet.
     pub fn remove(&self) -> io::Result<()> {
         let mut failed = None;
         for place in &self.places {
+            let _ = remove_witness(&place.join(SEALS_FILE));
             let path = place.join(MARKER_FILE);
             let removed = match fs::symlink_metadata(&path) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -219,10 +257,19 @@ impl VaultMarkers {
     }
 }
 
+/// Removes a witness, if it is there.
+fn remove_witness(path: &Path) -> io::Result<()> {
+    crate::writing::file(|| match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    })
+}
+
 /// A new id of a vault: 16 random bytes in hex.
 fn new_id() -> io::Result<String> {
     let mut bytes = [0u8; 16];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    // The one source of random bytes of the vault (`getrandom(2)`).
+    crate::secrets::fill_random(&mut bytes).map_err(|_| io::Error::other("no random bytes"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 

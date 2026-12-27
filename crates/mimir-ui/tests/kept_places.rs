@@ -1265,11 +1265,16 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // December 2026: what the user restricted and the vault cannot keep. And
     // two with the keys per AI client: the clients the user made, and the
     // files with their keys.
-    assert_eq!(PlaceKind::ALL.len(), 51);
+    // One came with the port of the audit of the vault: the note that seals
+    // were made for it.
+    assert_eq!(PlaceKind::ALL.len(), 52);
     let keys = place(PlaceKind::AiClientKeys, "/c/mimir-rs/client-keys");
     assert!(keys.holds(Path::new("/c/mimir-rs/client-keys/ab.key")));
     let clients = place(PlaceKind::AiClients, "/d/mimir-rs/ai_client");
     assert!(clients.holds(Path::new("/d/mimir-rs/ai_client/ab.json")));
+    let sealed = place(PlaceKind::SealsMade, "/d/mimir-rs/seals-made");
+    assert!(sealed.holds(Path::new("/d/mimir-rs/seals-made")));
+    assert!(!sealed.holds(Path::new("/d/mimir-rs/vault-ended")));
     let limits = place(PlaceKind::LimitsBeside, "/d/mimir-rs/limits_beside_vault");
     assert!(limits.holds(Path::new("/d/mimir-rs/limits_beside_vault/ab.json")));
     assert!(!limits.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));
