@@ -4607,3 +4607,10 @@ V-H1 war auf `main` (0e331409) weiter offen: `secrets.rs:3148` und `:3225` gaben
 4. **Frage:** Gilt eine Isolationsdatei, die sich gerade nicht lesen lässt, als "kein Schlüssel öffnet sie"? **Entscheidung:** nein; die Handlung hält an, nichts ist geändert (Befund VH3-L1).
 5. **Entfallen:** `vault_events.rs` mit seinen elf Wörtern. Dieselben Wörter bringt `w-audit-2` (`vault_changes`), das sie auch schreibt. Wo oben in den früheren Runden von `vault_events` die Rede ist, gilt das nicht mehr.
 6. **Offen:** der Versuch am echten Hardware-Schlüssel (VH-M1); die Kleinigkeiten VH3-L2, VH3-L3, VH3-L5 und der Rest von VH3-L7; ein Eintrag im Protokoll für einen Schlüssel der Aufzeichnung, der fehlt statt nie da gewesen zu sein.
+
+### Nach der Prüfung des Zweigs (27. Dezember 2026)
+
+1. **M1, Entscheidung:** Ein neues Master-Passwort bei gesperrtem Tresor wird abgelehnt, wenn ein eigenes Geheimnis fehlt oder nicht liest (wie auf `main`). Öffnen, lesen, was verloren geht, dann ändern.
+2. **M2, Entscheidung der Hauptsitzung:** Format 4, sobald etwas geschrieben wird, das ältere Fassungen nicht kennen; sonst bleibt es bei 3. Beim Schreiben entschieden: Format 2 bekommt keine der neuen Strukturen (dort gäbe es keinen Index, der sie hält); Schlüssel, die dort hinzukommen, lesen als "unbekannt".
+3. **L5:** `vault_given_up_*` wird nach dem neuen Schlüssel geschrieben, nicht vorher. Preis: Endet Mimir genau dazwischen, fehlt der Eintrag; das Formular hat es vorher gesagt.
+4. **Bleibt offen:** L3 (ein Beweis wird gegen den Kopf auf der Platte geprüft; wie auf `main`), L4 (zwei neue Tresorschlüssel, während `record.pub` nicht schreibbar ist, enden als "verwaist"; der Ausweg ist da), L7 (die Einträge einer verwaisten Aufzeichnung warten nur im Speicher), L8 (die Übernahme aus Format 2 kann nicht nennen, was fehlt), L9; ein älterer Kopf desselben Schlüssels; ein eigenes Wort für "von einem neueren Mimir geschrieben" statt "beschädigt".
