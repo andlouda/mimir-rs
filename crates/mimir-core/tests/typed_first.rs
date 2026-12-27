@@ -66,7 +66,10 @@ async fn text_that_comes_while_the_host_is_asked_keeps_the_line_out() {
 
     let asked = core.send(resuming(pane, PROJECT, ID, Some(&line_of(ID))));
     // The request waits for the host; the user starts to type.
-    timeout(PATIENCE, reading).await.expect("the host is asked").unwrap();
+    timeout(PATIENCE, reading)
+        .await
+        .expect("the host is asked")
+        .unwrap();
     let typed_meanwhile = Request::Input {
         pane,
         bytes: b"rm -rf ".to_vec(),

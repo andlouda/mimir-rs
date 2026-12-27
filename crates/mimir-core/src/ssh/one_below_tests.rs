@@ -61,7 +61,11 @@ fn a_line_that_is_not_of_the_form_of_the_script_is_left_out() {
     ];
     for line in hostile {
         let read = listed_below(line);
-        assert!(read.is_empty(), "{:?}: {read:?}", String::from_utf8_lossy(line));
+        assert!(
+            read.is_empty(),
+            "{:?}: {read:?}",
+            String::from_utf8_lossy(line)
+        );
     }
 }
 

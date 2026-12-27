@@ -21,6 +21,7 @@ use mimir_core::access::{
 use mimir_core::access_server::{AccessServer, Connected, Limits};
 use mimir_core::audit::AuditLog;
 use mimir_core::audit::ReadOutcome;
+use mimir_core::security_log::SecurityLogState;
 use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, Tool};
 use rust_i18n::t;
 use tokio::sync::{mpsc, oneshot};
@@ -738,6 +739,9 @@ pub fn ai_state(
         socket: Some(access.socket.clone()),
         command,
         clients,
+        ai_clients: access.gate.ai_clients(),
+        client_commands: Default::default(),
+        clients_in_doubt: access.gate.clients_in_doubt(),
         isolated,
         test_interface,
         rules: access.gate.rules_as_left(),
@@ -786,46 +790,114 @@ pub fn with_level(levels: Levels, level: Level, on: bool) -> Levels {
 }
 
 /// The command line that adds this Mimir to Claude Code, with the path of
-/// the program as one word for a shell.
-pub fn mcp_command(program: &Path) -> String {
-    let path = program.to_string_lossy();
+/// the program and that of the file with the key each as one word for a
+/// shell. The key itself never stands there: a command line is read by every
+/// program on the machine and kept by the shell.
+pub fn mcp_command(program: &Path, key_file: Option<&Path>) -> String {
+    let command = format!("claude mcp add mimir -- {} mcp", one_word(program));
+    match key_file {
+        Some(file) => format!("{command} {} {}", crate::startup::KEY_FILE, one_word(file)),
+        None => command,
+    }
+}
+
+/// Where Mimir writes the key files of this instance: beside its settings.
+pub fn key_directory(settings: Option<&Path>) -> Option<PathBuf> {
+    Some(
+        settings?
+            .parent()?
+            .join(mimir_core::client_keys::KEY_DIRECTORY),
+    )
+}
+
+/// The state with the command lines of this program in it: one for each
+/// client whose key file is there, and as the one of the page that of the
+/// client made last. Without a client there is none: an agent without a key
+/// gets nowhere.
+pub fn with_commands(state: AiState, program: Option<&Path>) -> AiState {
+    let Some(program) = program else {
+        return state;
+    };
+    let made = |client: &&mimir_core::access::ListedClient| client.made;
+    let with_file = state
+        .ai_clients
+        .iter()
+        .filter(|client| client.key_file.is_some());
+    let last = with_file.clone().max_by_key(made);
+    let command = last.map(|client| mcp_command(program, client.key_file.as_deref()));
+    let client_commands = with_file
+        .map(|client| {
+            let command = mcp_command(program, client.key_file.as_deref());
+            (client.id.clone(), command)
+        })
+        .collect();
+    AiState {
+        command,
+        client_commands,
+        ..state
+    }
+}
+
+/// A path as one word for a shell.
+fn one_word(path: &Path) -> String {
+    let path = path.to_string_lossy();
     let plain = |character: char| character.is_ascii_alphanumeric() || "/._-+".contains(character);
-    let word = if !path.is_empty() && path.chars().all(plain) {
+    if !path.is_empty() && path.chars().all(plain) {
         path.into_owned()
     } else {
         format!("'{}'", path.replace('\'', r"'\''"))
-    };
-    format!("claude mcp add mimir -- {word} mcp")
+    }
 }
 
-/// The newest entries of the log as rows for the page "Log", the newest
-/// last, and how many lines could not be read. A log that cannot be read
-/// at all is said as one line that could not be read: a page shows no
-/// entries it does not have.
-fn read_log(access: &Access, count: usize) -> (Vec<LogRow>, usize) {
-    let (mut rows, mut damaged) = rows_of(access.log.recent(count));
+/// How many entries of the core's own log the page "Log" always has room
+/// for: they are few, and the events of the hooks are many.
+pub const CORE_LOG_SHARE: usize = 250;
+
+/// The newest entries of all logs in `directory` as rows for the page "Log",
+/// the newest last, and how many lines could not be read. `clients` is the log
+/// of AI clients where this run has it open. A log that cannot be read at all
+/// is said as one line that could not be read: a page shows no entries it does
+/// not have.
+fn read_logs(directory: &Path, clients: Option<&AuditLog>, count: usize) -> (Vec<LogRow>, usize) {
+    // A log that was never made is no damage, and reading makes none.
+    let beside = |name: &str, count: usize| {
+        let place = directory.join(name);
+        if place.is_dir() {
+            rows_of(AuditLog::open(&place).and_then(|log| log.recent(count)))
+        } else {
+            (Vec::new(), 0)
+        }
+    };
+    let (mut rows, mut damaged) = match clients {
+        Some(log) => rows_of(log.recent(count)),
+        None => beside("", count),
+    };
     // The events of hooks stand in a log of their own beside it
     // (`mimir_core::hook_server::LOG_DIRECTORY`), and so do the stored
     // secrets the password helper gave `ssh` or withheld
-    // (`mimir_core::askpass::LOG_DIRECTORY`). Each is there once a run
-    // wrote into it; a log that was never made is no damage.
-    for beside in [
+    // (`mimir_core::askpass::LOG_DIRECTORY`), and what the core says about the
+    // vault, the seals and the record
+    // (`mimir_core::security_log::LOG_DIRECTORY`).
+    let (core, broken) = beside(
+        mimir_core::security_log::LOG_DIRECTORY,
+        CORE_LOG_SHARE.min(count),
+    );
+    damaged += broken;
+    for name in [
         mimir_core::hook_server::LOG_DIRECTORY,
         mimir_core::askpass::LOG_DIRECTORY,
     ] {
-        let other = access.log.directory().join(beside);
-        if !other.is_dir() {
-            continue;
-        }
-        let (more, broken) =
-            rows_of(mimir_core::audit::AuditLog::open(&other).and_then(|log| log.recent(count)));
+        let (more, broken) = beside(name, count);
         rows.extend(more);
         damaged += broken;
-        // The newest last, and no more than one log would give.
-        rows.sort_by_key(|row| row.time);
-        let over = rows.len().saturating_sub(count);
-        rows.drain(..over);
     }
+    // The newest last, and no more than one log would give. What the core
+    // says is never pushed out by the others.
+    rows.sort_by_key(|row| row.time);
+    let over = (rows.len() + core.len()).saturating_sub(count);
+    rows.drain(..over.min(rows.len()));
+    rows.extend(core);
+    rows.sort_by_key(|row| row.time);
     // An entry "allowed" before a question the user did not confirm
     // reads "asked": it did not go through.
     crate::audit_page::mark_asked(&mut rows);
@@ -867,6 +939,7 @@ fn rows_of(
                     host_key: entry.host_key,
                     way: entry.way,
                     keyring: entry.keyring,
+                    count: entry.count,
                     outcome: match entry.outcome {
                         ReadOutcome::Allowed => LogOutcome::Allowed,
                         ReadOutcome::Done => LogOutcome::Done,
@@ -882,24 +955,36 @@ fn rows_of(
     }
 }
 
-/// What the page "Log" shows: the log as far as it is read at once, and
-/// where it is. Without access there is no log in this run, and the reason
-/// says why. It reads the disk, so it is not for a thread that must not
+/// What the page "Log" shows: the logs as far as they are read at once, and
+/// where they are. It reads the disk, so it is not for a thread that must not
 /// wait.
-pub fn audit_state(access: Result<&Access, &str>) -> AuditState {
-    match access {
-        Ok(access) => {
-            let (entries, damaged) = read_log(access, mimir_core::audit::MAX_READ);
+///
+/// `access` is the access of AI clients, or why this run has none; `core` is
+/// how the core's own log stands. The logs are read either way where their
+/// place is known. Only a run without a place for them has none, and says why.
+pub fn audit_state(access: Result<&Access, &str>, core: SecurityLogState) -> AuditState {
+    let (clients, place) = match access {
+        Ok(access) => (Some(&*access.log), Some(access.log.directory().to_owned())),
+        Err(_) => (None, core.audit),
+    };
+    let state = AuditState {
+        core_waiting: core.waiting,
+        core_lost: core.lost,
+        ..AuditState::default()
+    };
+    match (place, access) {
+        (Some(directory), _) => {
+            let (entries, damaged) = read_logs(&directory, clients, mimir_core::audit::MAX_READ);
             AuditState {
-                unavailable: None,
-                directory: Some(access.log.directory().to_owned()),
+                directory: Some(directory),
                 entries,
                 damaged,
+                ..state
             }
         }
-        Err(reason) => AuditState {
-            unavailable: Some(reason.to_owned()),
-            ..AuditState::default()
+        (None, access) => AuditState {
+            unavailable: Some(access.err().unwrap_or_default().to_owned()),
+            ..state
         },
     }
 }

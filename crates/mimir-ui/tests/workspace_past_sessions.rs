@@ -37,7 +37,9 @@ fn past(id: &str, pane: Option<u64>) -> PastSession {
         last_prompt: Some(Said::new(TYPED.to_owned())),
         pane: pane.map(PaneId),
         // The row shows the line, so the click is the yes.
-        resume_line: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {id}"))),
+        resume_line: Some(Said::new(format!(
+            "cd '/home/u/proj' && claude --resume {id}"
+        ))),
         resume_isolated: false,
     }
 }
@@ -84,7 +86,9 @@ fn typing_of(pane: u64, id: &str) -> Request {
         session: id.to_owned(),
         // The line the row showed, as the core gave it: the core holds its
         // own against it.
-        expected: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {id}"))),
+        expected: Some(Said::new(format!(
+            "cd '/home/u/proj' && claude --resume {id}"
+        ))),
     }
 }
 
@@ -139,7 +143,9 @@ fn short_patience(setup: &mut Setup) {
 /// Nothing of a command and nothing out of a session file is in a text the
 /// window shows.
 fn names_no_command(text: &str) {
-    for part in ["claude", "--resume", "cd ", DIRECTORY, TYPED, NEWEST, PROJECT] {
+    for part in [
+        "claude", "--resume", "cd ", DIRECTORY, TYPED, NEWEST, PROJECT,
+    ] {
         assert!(!text.contains(part), "{part:?} in {text:?}");
     }
 }
@@ -154,7 +160,10 @@ fn its_key_opens_the_page_which_asks_for_the_sessions_of_this_machine(cx: &mut T
     core_lists(&mut setup, vec![past(NEWEST, None)]);
 
     open_sessions_page(&mut setup);
-    assert_eq!(asked(&mut setup), [Request::AgentSessions { profile: None }]);
+    assert_eq!(
+        asked(&mut setup),
+        [Request::AgentSessions { profile: None }]
+    );
     // The user asked: not as a client, so the core answers with the
     // directory and what was typed.
     assert!(setup.core.for_clients.borrow().is_empty());
@@ -177,7 +186,10 @@ fn its_key_opens_the_page_which_asks_for_the_sessions_of_this_machine(cx: &mut T
     // "Read again" asks; Escape leads back to the pane that had the
     // keyboard.
     press(&mut setup, "sessions-again");
-    assert_eq!(asked(&mut setup), [Request::AgentSessions { profile: None }]);
+    assert_eq!(
+        asked(&mut setup),
+        [Request::AgentSessions { profile: None }]
+    );
     setup.cx.simulate_keystrokes("escape");
     assert!(!sessions_shown(&mut setup));
     assert_eq!(setup.active(), Some(PaneId(2)));
@@ -398,9 +410,7 @@ fn a_pane_that_was_closed_meanwhile_ends_the_asking_without_a_word(cx: &mut Test
 // no longer hands the pane it opened to `type_resume`, or if the session
 // that waits for a pane outlives the answer of the core.
 #[gpui::test]
-fn on_a_host_resume_connects_as_the_profile_does_and_types_into_that_pane(
-    cx: &mut TestAppContext,
-) {
+fn on_a_host_resume_connects_as_the_profile_does_and_types_into_that_pane(cx: &mut TestAppContext) {
     let mut setup = with_two_profiles(cx);
     let id = build_box().id;
     // A pane on the host: its machine can be chosen on the page.

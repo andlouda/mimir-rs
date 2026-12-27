@@ -101,7 +101,10 @@ fn no_link_is_followed_out_of_the_directory() {
     )
     .unwrap();
 
-    assert_eq!(listed(home.path(), &["projects"]), set(&["real/mine.jsonl"]));
+    assert_eq!(
+        listed(home.path(), &["projects"]),
+        set(&["real/mine.jsonl"])
+    );
 
     // The directory itself is a link, or lies below one: it leads nowhere.
     symlink(outside.path(), home.path().join("elsewhere")).unwrap();
@@ -135,7 +138,10 @@ fn a_name_that_is_not_plain_is_not_listed() {
         std::fs::write(projects.join(hostile).join("inside.jsonl"), b"x").unwrap();
     }
 
-    assert_eq!(listed(home.path(), &["projects"]), set(&["plain/good.jsonl"]));
+    assert_eq!(
+        listed(home.path(), &["projects"]),
+        set(&["plain/good.jsonl"])
+    );
 }
 
 // Fails if `below(home, names)?` is replaced by joining the names, or if
@@ -181,7 +187,10 @@ fn the_newest_files_are_the_ones_listed_however_many_there_are() {
     let found = list_one_below(home.path(), &names(&["projects"])).unwrap();
 
     assert_eq!(found.len(), MAX_LISTED_FILES);
-    let first: BTreeSet<&str> = found[..2].iter().map(|found| found.directory.as_str()).collect();
+    let first: BTreeSet<&str> = found[..2]
+        .iter()
+        .map(|found| found.directory.as_str())
+        .collect();
     assert_eq!(first, ["0-newest", "z-newest"].into_iter().collect());
     assert!(found
         .windows(2)

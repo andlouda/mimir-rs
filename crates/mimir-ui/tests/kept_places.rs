@@ -41,7 +41,7 @@ use mimir_core::ssh::SshClient;
 use mimir_core::store::Store;
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 use mimir_proto::control::{
-    ClientMessage, Levels, PaneInfo, ReadWhat, ServerMessage, Tool, PROTOCOL,
+    ClientMessage, HelloKey, Level, Levels, PaneInfo, ReadWhat, ServerMessage, Tool, PROTOCOL,
 };
 use mimir_proto::ssh::{SshAuth, SshProfile, SshPurpose};
 use mimir_proto::{
@@ -556,6 +556,7 @@ fn window(core: Core, local: PaneId, mut asks: mpsc::Receiver<Ask>) {
                                     text,
                                     complete,
                                     marker,
+                                    blanked: 0,
                                 },
                                 other => panic!("the core did not read: {other:?}"),
                             }
@@ -619,7 +620,12 @@ fn window(core: Core, local: PaneId, mut asks: mpsc::Receiver<Ask>) {
 /// An AI client, as the adapter behind `mimir mcp`: says hello, lists the
 /// panes, reads the local pane and writes the typed mark into it. What it
 /// is told, with the name of what it called.
-async fn client(socket: PathBuf, pane: PaneId, typed: String) -> Vec<(String, String)> {
+async fn client(
+    socket: PathBuf,
+    key: HelloKey,
+    pane: PaneId,
+    typed: String,
+) -> Vec<(String, String)> {
     tokio::task::spawn_blocking(move || {
         let mut connection = SocketConnection::connect(&socket).expect("the socket is there");
         let mut told = Vec::new();
@@ -628,6 +634,7 @@ async fn client(socket: PathBuf, pane: PaneId, typed: String) -> Vec<(String, St
                 protocol: PROTOCOL,
                 role: "mcp".into(),
                 name: "claude-code".into(),
+                key: Some(key),
             })
             .expect("a welcome");
         assert!(
@@ -820,8 +827,13 @@ async fn run_everything() -> Run {
             run: true,
         },
     });
+    let made = access
+        .gate
+        .make_client_unticketed("claude-code", Level::Run)
+        .expect("a client");
     let to_the_client = client(
         paths.control_socket.clone().unwrap(),
+        made.key.for_hello(),
         local,
         marks.typed.clone(),
     )
@@ -1251,8 +1263,26 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // finding C6 of the review of it: the marker of what was taken over
     // once. Two came with the user's own bar lists of the checking hook: the
     // lists, and that the hook of this machine goes by one. One came on 27
-    // December 2026: what the user restricted and the vault cannot keep.
-    assert_eq!(PlaceKind::ALL.len(), 49);
+    // December 2026: what the user restricted and the vault cannot keep. And
+    // two with the keys per AI client: the clients the user made, and the
+    // files with their keys.
+    // One came with the port of the audit of the vault: the note that seals
+    // were made for it.
+    // Two came with the core's own log: the log, and how much of it is
+    // missing.
+    assert_eq!(PlaceKind::ALL.len(), 54);
+    let keys = place(PlaceKind::AiClientKeys, "/c/mimir-rs/client-keys");
+    assert!(keys.holds(Path::new("/c/mimir-rs/client-keys/ab.key")));
+    let clients = place(PlaceKind::AiClients, "/d/mimir-rs/ai_client");
+    assert!(clients.holds(Path::new("/d/mimir-rs/ai_client/ab.json")));
+    let sealed = place(PlaceKind::SealsMade, "/d/mimir-rs/seals-made");
+    assert!(sealed.holds(Path::new("/d/mimir-rs/seals-made")));
+    assert!(!sealed.holds(Path::new("/d/mimir-rs/vault-ended")));
+    let core = place(PlaceKind::CoreLog, "/s/mimir-rs/audit/core");
+    assert!(core.holds(Path::new("/s/mimir-rs/audit/core/audit.log")));
+    assert!(!audit.holds(Path::new("/s/mimir-rs/audit/core/audit.log")));
+    let missing = place(PlaceKind::CoreUnwritten, "/s/mimir-rs/audit/core-unwritten");
+    assert!(missing.holds(Path::new("/s/mimir-rs/audit/core-unwritten")));
     let limits = place(PlaceKind::LimitsBeside, "/d/mimir-rs/limits_beside_vault");
     assert!(limits.holds(Path::new("/d/mimir-rs/limits_beside_vault/ab.json")));
     assert!(!limits.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));

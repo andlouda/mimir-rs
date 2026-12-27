@@ -67,9 +67,10 @@ impl SessionsPage {
             .child(page::cell(WHEN_COLUMN).child(page::column_head(
                 t!("sessions.column_changed").into_owned(),
             )))
-            .child(page::cell(PANE_COLUMN).child(page::column_head(
-                t!("sessions.column_pane").into_owned(),
-            )))
+            .child(
+                page::cell(PANE_COLUMN)
+                    .child(page::column_head(t!("sessions.column_pane").into_owned())),
+            )
             .child(page::column_head(
                 t!("sessions.column_directory").into_owned(),
             ))

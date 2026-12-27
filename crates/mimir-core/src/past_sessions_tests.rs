@@ -151,7 +151,10 @@ impl Host for Files {
             let [claude, projects, project, name] = file.names() else {
                 return Ok(None);
             };
-            assert_eq!((claude.as_str(), projects.as_str()), (".claude", "projects"));
+            assert_eq!(
+                (claude.as_str(), projects.as_str()),
+                (".claude", "projects")
+            );
             let found = self
                 .files
                 .iter()
@@ -190,9 +193,24 @@ fn id(number: usize) -> String {
 #[tokio::test]
 async fn the_sessions_are_listed_newest_first_with_where_they_ran_and_what_was_typed() {
     let host = Files::new()
-        .with(PROJECT, &file_name(&id(1)), 1_000, &session_in("/home/u/proj", "the old one"))
-        .with("-srv-work", &file_name(&id(2)), 3_000, &session_in("/srv/work", "the new one"))
-        .with(PROJECT, &file_name(&id(3)), 2_000, &session_in("/home/u/proj", "between"));
+        .with(
+            PROJECT,
+            &file_name(&id(1)),
+            1_000,
+            &session_in("/home/u/proj", "the old one"),
+        )
+        .with(
+            "-srv-work",
+            &file_name(&id(2)),
+            3_000,
+            &session_in("/srv/work", "the new one"),
+        )
+        .with(
+            PROJECT,
+            &file_name(&id(3)),
+            2_000,
+            &session_in("/home/u/proj", "between"),
+        );
 
     let listed = list(&host, &[], true).await.unwrap();
 
@@ -214,9 +232,21 @@ async fn the_sessions_are_listed_newest_first_with_where_they_ran_and_what_was_t
     assert_eq!(
         told,
         [
-            (id(2), "-srv-work", 3_000, Some("/srv/work"), Some("the new one")),
+            (
+                id(2),
+                "-srv-work",
+                3_000,
+                Some("/srv/work"),
+                Some("the new one")
+            ),
             (id(3), PROJECT, 2_000, Some("/home/u/proj"), Some("between")),
-            (id(1), PROJECT, 1_000, Some("/home/u/proj"), Some("the old one")),
+            (
+                id(1),
+                PROJECT,
+                1_000,
+                Some("/home/u/proj"),
+                Some("the old one")
+            ),
         ]
     );
     assert_eq!(host.listings.load(Ordering::SeqCst), 1);
@@ -378,11 +408,21 @@ async fn a_host_that_lets_no_files_be_read_says_so_and_is_no_failure() {
 #[tokio::test]
 async fn a_file_that_is_broken_or_lies_costs_only_its_own_line() {
     let host = Files::new()
-        .with(PROJECT, &file_name(&id(4)), 4_000, "not json\n\u{0}\u{1b}[2J{{{\n")
+        .with(
+            PROJECT,
+            &file_name(&id(4)),
+            4_000,
+            "not json\n\u{0}\u{1b}[2J{{{\n",
+        )
         // It lies in the project of `/home/u/proj` and names another place.
         .with(PROJECT, &file_name(&id(3)), 3_000, &session_in("/etc", "x"))
         .with(PROJECT, &file_name(&id(2)), 2_000, "")
-        .with(PROJECT, &file_name(&id(1)), 1_000, &session_in("/home/u/proj", "good"));
+        .with(
+            PROJECT,
+            &file_name(&id(1)),
+            1_000,
+            &session_in("/home/u/proj", "good"),
+        );
 
     let listed = list(&host, &[], true).await.unwrap();
 
@@ -458,8 +498,12 @@ async fn a_session_that_a_pane_shows_is_listed_with_that_pane() {
 // RS-9: what is typed is what the row showed).
 #[tokio::test]
 async fn the_line_changes_into_the_directory_of_the_session_and_resumes_it() {
-    let host =
-        Files::new().with(PROJECT, &file_name(ID), 5, &session_in("/home/u/proj", "hello"));
+    let host = Files::new().with(
+        PROJECT,
+        &file_name(ID),
+        5,
+        &session_in("/home/u/proj", "hello"),
+    );
 
     let line = resume_line(&host, PROJECT, ID).await;
 
@@ -498,8 +542,7 @@ async fn a_directory_is_one_word_of_the_line_whatever_stands_in_it() {
         "/home/u/~",
     ] {
         let project = mimir_agents::project_directory_name(directory);
-        let host =
-            Files::new().with(&project, &file_name(ID), 5, &session_in(directory, "hello"));
+        let host = Files::new().with(&project, &file_name(ID), 5, &session_in(directory, "hello"));
 
         let line = resume_line(&host, &project, ID).await.unwrap();
 
@@ -527,8 +570,12 @@ async fn a_directory_is_one_word_of_the_line_whatever_stands_in_it() {
 // hostile id or project would be asked of the host, and the id typed.
 #[tokio::test]
 async fn a_hostile_id_or_project_gives_no_line_and_is_asked_of_no_host() {
-    let host =
-        Files::new().with(PROJECT, &file_name(ID), 5, &session_in("/home/u/proj", "hello"));
+    let host = Files::new().with(
+        PROJECT,
+        &file_name(ID),
+        5,
+        &session_in("/home/u/proj", "hello"),
+    );
     let long = "a".repeat(65);
     for session in [
         "",
@@ -548,11 +595,17 @@ async fn a_hostile_id_or_project_gives_no_line_and_is_asked_of_no_host() {
         long.as_str(),
     ] {
         let line = resume_line(&host, PROJECT, session).await;
-        assert!(matches!(line, Err(NoLine::Never(_))), "{session:?}: {line:?}");
+        assert!(
+            matches!(line, Err(NoLine::Never(_))),
+            "{session:?}: {line:?}"
+        );
     }
     for project in ["", ".", "..", "../x", "a/b", "a b", "a;b", "$(id)", "a\nb"] {
         let line = resume_line(&host, project, ID).await;
-        assert!(matches!(line, Err(NoLine::Never(_))), "{project:?}: {line:?}");
+        assert!(
+            matches!(line, Err(NoLine::Never(_))),
+            "{project:?}: {line:?}"
+        );
     }
     assert!(host.reads().is_empty(), "{:?}", host.reads());
 }
@@ -582,8 +635,7 @@ async fn no_line_for_a_session_that_is_gone_names_no_fitting_directory_or_lost_i
     }
 
     // The directory is not there any more.
-    let mut host =
-        Files::new().with(PROJECT, &file_name(ID), 5, &session_in("/home/u/proj", "x"));
+    let mut host = Files::new().with(PROJECT, &file_name(ID), 5, &session_in("/home/u/proj", "x"));
     host.gone.push("/home/u/proj".to_owned());
     assert!(never(resume_line(&host, PROJECT, ID).await));
 }
@@ -624,10 +676,16 @@ async fn more_of_a_file_is_read_only_where_the_end_the_list_read_names_no_direct
 
     let line = resume_line(&host, PROJECT, ID).await;
 
-    assert_eq!(line, Ok(format!("cd '/home/u/proj' && claude --resume {ID}")));
+    assert_eq!(
+        line,
+        Ok(format!("cd '/home/u/proj' && claude --resume {ID}"))
+    );
     assert_eq!(
         host.reads(),
-        [(place.clone(), SUMMARY_END_BYTES), (place.clone(), RESUME_END_BYTES)]
+        [
+            (place.clone(), SUMMARY_END_BYTES),
+            (place.clone(), RESUME_END_BYTES)
+        ]
     );
 
     // The end names one directory of the project and the start another
@@ -636,7 +694,10 @@ async fn more_of_a_file_is_read_only_where_the_end_the_list_read_names_no_direct
     let two = session_in("/home/u.proj", "old") + &filler + &session_in("/home/u/proj", "new");
     let host = Files::new().with(PROJECT, &file_name(ID), 5, &two);
     let line = resume_line(&host, PROJECT, ID).await;
-    assert_eq!(line, Ok(format!("cd '/home/u/proj' && claude --resume {ID}")));
+    assert_eq!(
+        line,
+        Ok(format!("cd '/home/u/proj' && claude --resume {ID}"))
+    );
     assert_eq!(host.reads(), [(place, SUMMARY_END_BYTES)]);
 }
 
@@ -645,15 +706,17 @@ async fn more_of_a_file_is_read_only_where_the_end_the_list_read_names_no_direct
 // answer would hold the line up, try after try (finding RS-11).
 #[tokio::test(start_paused = true)]
 async fn a_host_that_is_slow_to_say_whether_the_directory_is_there_holds_nothing_up() {
-    let mut host =
-        Files::new().with(PROJECT, &file_name(ID), 5, &session_in("/home/u/proj", "x"));
+    let mut host = Files::new().with(PROJECT, &file_name(ID), 5, &session_in("/home/u/proj", "x"));
     host.directory_slow = Duration::from_secs(3600);
     let began = Instant::now();
 
     let line = resume_line(&host, PROJECT, ID).await;
 
     // It could not tell in time: the line is typed, and the shell says it.
-    assert_eq!(line, Ok(format!("cd '/home/u/proj' && claude --resume {ID}")));
+    assert_eq!(
+        line,
+        Ok(format!("cd '/home/u/proj' && claude --resume {ID}"))
+    );
     assert!(began.elapsed() <= DIRECTORY_PATIENCE + Duration::from_secs(1));
 }
 
@@ -680,12 +743,18 @@ async fn nothing_a_session_file_says_becomes_a_switch_of_the_line() {
 
     let line = resume_line(&host, PROJECT, ID).await;
 
-    assert_eq!(line, Ok(format!("cd '/home/u/proj' && claude --resume {ID}")));
+    assert_eq!(
+        line,
+        Ok(format!("cd '/home/u/proj' && claude --resume {ID}"))
+    );
     // And the line the page shows before is the very same one.
     let listed = list(&host, &[], true).await.unwrap();
     let shown = listed.sessions[0].resume_line.as_ref().map(Said::as_str);
     assert_eq!(shown, line.as_deref().ok());
-    assert_eq!(line_for("/home/u/proj", "--dangerously-skip-permissions"), None);
+    assert_eq!(
+        line_for("/home/u/proj", "--dangerously-skip-permissions"),
+        None
+    );
     assert_eq!(line_for("/home/u/proj\nreboot", ID), None);
 }
 
@@ -696,7 +765,9 @@ async fn nothing_a_session_file_says_becomes_a_switch_of_the_line() {
 #[tokio::test]
 async fn when_a_session_began_is_told_only_where_its_whole_file_was_read() {
     let stamped = |time: &str| {
-        format!("{{\"type\":\"user\",\"timestamp\":\"{time}\",\"message\":{{\"content\":\"x\"}}}}\n")
+        format!(
+            "{{\"type\":\"user\",\"timestamp\":\"{time}\",\"message\":{{\"content\":\"x\"}}}}\n"
+        )
     };
     let short = stamped("2026-09-15T10:00:09Z") + &stamped("2026-09-15T10:00:00Z");
     // Lines Claude Code notes for itself: they name no time and hide none.
@@ -715,7 +786,10 @@ async fn when_a_session_began_is_told_only_where_its_whole_file_was_read() {
     assert_eq!(listed.began_ms, [Some(1_789_466_400_000), None, None]);
     // Nothing is decided here: every row says "isolated" until the core
     // has looked at the records.
-    assert!(listed.sessions.iter().all(|session| session.resume_isolated));
+    assert!(listed
+        .sessions
+        .iter()
+        .all(|session| session.resume_isolated));
     // Without content no file is read, and no beginning is told.
     assert!(list(&host, &[], false).await.unwrap().began_ms.is_empty());
 }

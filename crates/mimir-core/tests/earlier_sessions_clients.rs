@@ -17,7 +17,13 @@ const UNKNOWN_PROFILE: &str = "0123456789abcdef0123456789abcdef";
 fn sessions(home: &Path) {
     let said = typed("/home/u/proj", "a secret prompt");
     write_session(home, PROJECT, &format!("{ID}.jsonl"), said.as_bytes(), 200);
-    write_session(home, PROJECT, &format!("{OLDER}.jsonl"), said.as_bytes(), 100);
+    write_session(
+        home,
+        PROJECT,
+        &format!("{OLDER}.jsonl"),
+        said.as_bytes(),
+        100,
+    );
 }
 
 fn words_of(response: &Response) -> &str {
@@ -85,7 +91,12 @@ async fn nothing_is_typed_for_a_client_and_no_host_is_asked() {
     let asked = [
         resuming(pane, PROJECT, ID, Some(&line)),
         resuming(pane, PROJECT, ID, None),
-        resuming(pane, PROJECT, "99999999-2222-4333-8444-555555555555", Some(&line)),
+        resuming(
+            pane,
+            PROJECT,
+            "99999999-2222-4333-8444-555555555555",
+            Some(&line),
+        ),
         resuming(pane, "../../etc", "x;reboot", None),
         resuming(PaneId(9999), PROJECT, ID, Some(&line)),
     ];
@@ -116,15 +127,17 @@ async fn the_records_of_isolated_panes_are_the_users_and_say_when_they_cannot_be
     let host = Scripted::at(home.path());
     let core = core_on(&host);
 
-    let for_client = core
-        .send_for_client(Request::IsolatedPaneRecords {})
-        .await;
+    let for_client = core.send_for_client(Request::IsolatedPaneRecords {}).await;
     let list_for_client = core
         .send_for_client(Request::AgentSessions { profile: None })
         .await;
 
     // The same refusal as for the list.
-    assert_eq!(code_of(&for_client), Some(ErrorCode::Invalid), "{for_client:?}");
+    assert_eq!(
+        code_of(&for_client),
+        Some(ErrorCode::Invalid),
+        "{for_client:?}"
+    );
     assert_eq!(for_client, list_for_client);
     // The user: this core has no place for its data, so nothing was kept,
     // and the answer says that the records cannot be read.

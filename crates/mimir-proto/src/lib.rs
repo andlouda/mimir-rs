@@ -67,6 +67,26 @@ pub enum Exit {
     Lost,
 }
 
+/// What Mimir itself says about the output of a pane, at a place among
+/// that output (`Event::Mark`). A mark is never bytes of the pane: a
+/// program on a host cannot send one (docs/SPEC.md, "Was Ausgabe kosten
+/// darf": "Mimirs Namen gehören Mimir"). Every grid that is fed the output
+/// of the pane is given the marks at the same places and does the same
+/// with them (`mimir_term::Terminal::mark`), the core's own grid included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneMark {
+    /// What follows rebuilds the picture of the pane from the history of
+    /// tmux: it is not new output, and what was closed to clients stays
+    /// closed.
+    PictureBegins,
+    /// The picture is rebuilt.
+    PictureEnds,
+    /// The owner of the pane ended a synchronized update that the program
+    /// had left open (`CSI ? 2026 h` without its end).
+    UpdateEnds,
+}
+
 /// Which part of a pane `Request::ReadPane` returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -220,6 +240,7 @@ impl Request {
             | Request::ConfirmVaultGone {}
             | Request::OpenVaultUnprotected {}
             | Request::StartSealsAnew { .. }
+            | Request::MakeRecordKeyAnew { .. }
             | Request::ExportVault { .. }
             | Request::ReadVaultExport { .. }
             | Request::ImportVault { .. }
@@ -658,6 +679,87 @@ pub struct VaultHealth {
     pub keys_to_ask: Vec<VaultWay>,
     /// The ways whose hardware keys have answered for a new key.
     pub keys_answered: Vec<String>,
+    /// The hardware keys whose PIN is not known to be part of what opens
+    /// the vault: added before Mimir recorded that, or the key granted
+    /// neither `credProtect` level 3 nor speaks CTAP 2.1. Whoever has the
+    /// files of the vault and such a key may need a touch and no PIN. Known
+    /// without the key of the vault (audit of 25 December 2026, V-M2).
+    pub keys_without_pin: Vec<VaultWay>,
+    /// The hardware keys whose way says in the head of the vault something
+    /// else about the PIN than the vault keeps under its key: the head was
+    /// changed by somebody else. Known only while the vault is open. Such a
+    /// key does not open the vault until the vault gets a new key, which
+    /// wraps the way with what the vault keeps.
+    pub keys_pin_changed: Vec<VaultWay>,
+    /// The hardware keys whose PIN is bound only as far as the key says of
+    /// itself: when they were added, asking the key without the PIN could
+    /// not be tried (nobody touched it a third time), so it is a claim.
+    pub keys_pin_claimed: Vec<VaultWay>,
+    /// The record of the agents has a public key beside it and the open
+    /// vault has no key for it: nothing is recorded to disk and nothing is
+    /// read until the vault it belongs to is back, or the user makes the
+    /// key anew on the page "Vault" (`Request::MakeRecordKeyAnew`). Said
+    /// only in the answer to `Request::VaultHealth`.
+    pub record_orphaned: bool,
+    /// The head of the vault says of its ways something else than the vault
+    /// keeps under its key (for each: id, kind, name, credential and salt,
+    /// as a digest): somebody else changed the file, struck a way, added a
+    /// line or changed a name. No way that was added so opens the vault.
+    /// Known only while the vault is open, and only for a vault that has
+    /// or had a hardware key.
+    pub ways_changed: bool,
+    /// A change of the ways broke off between what the vault keeps and its
+    /// head (a crash, a full disk). Nothing was changed from outside: the
+    /// head has the ways of before, and the change is done again.
+    pub ways_interrupted: bool,
+    /// What the vault keeps of its ways is gone or does not read: the ways
+    /// in the head cannot be vouched for. Managing the ways still works
+    /// after its proofs; the next change writes the record anew from the
+    /// head, every PIN as a claim.
+    pub ways_unvouched: bool,
+    /// The ways of which the head says something else than the vault
+    /// keeps: a new key of the vault stops while one of them stays. The
+    /// user removes it (that goes through) or puts the file right.
+    pub ways_differing: Vec<VaultWay>,
+    /// How many sealed files of the isolation of panes were set aside when
+    /// the key of the record was made anew: no key of this vault reads
+    /// them. They are kept beside the record and read as nothing; the
+    /// record of every pane up to that moment stays closed to clients.
+    pub record_set_aside: u32,
+    /// What a new key of the vault (another master password, a way
+    /// removed, the take-over) would make final now, because a secret of
+    /// Mimir's own in the vault is missing or does not open. Each kind
+    /// once. The forms that make a new key say it before they are sent,
+    /// and the core writes it into the log. Known only while the vault is
+    /// open.
+    pub new_key_gives_up: Vec<VaultGivenUp>,
+}
+
+/// What a new key of the vault makes final when a secret of Mimir's own is
+/// missing or does not open (`VaultHealth::new_key_gives_up`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultGivenUp {
+    /// The seals over rights entries: they have to be made anew, and every
+    /// entry that grants rights confirmed again.
+    Seals,
+    /// What was recorded sealed before: it does not open any more (the key
+    /// of the record, or one it had before, is gone).
+    EarlierRecord,
+    /// The marks of isolation: the record of every pane up to then stays
+    /// closed to clients. Until then no client reads the record of any
+    /// pane, and a new key of the vault is the way out.
+    IsolationMarks,
+    /// What the vault keeps of its ways: nothing is known of the PIN of
+    /// any hardware key until it is added again.
+    WayRecord,
+    /// What the user restricted (levels, sets, bar lists): it is not known
+    /// any more, so the strictest holds everywhere until the user makes the
+    /// seals, and with them the register, anew.
+    Restrictions,
+    /// What the logs ended with: whether lines were cut off their ends
+    /// before now cannot be told any more.
+    LogEnds,
 }
 
 /// After how long without use the open vault locks itself (`docs/SPEC.md`,
@@ -864,6 +966,45 @@ pub struct VaultMemory {
     /// not.
     #[serde(default)]
     pub shut_by_start: bool,
+    /// How the swap of the machine stood at the start of the run: Mimir
+    /// does not lock its memory, so what the system swaps out can end up
+    /// there. Told on the page; no part of [`VaultMemory::is_protected`].
+    pub swap: VaultSwap,
+    /// Whether the key of the vault is kept in memory that is locked into
+    /// RAM and out of dumps, in this run. Told on the page beside the swap;
+    /// no part of [`VaultMemory::is_protected`].
+    pub key_memory: VaultKeyMemory,
+}
+
+/// Whether the key of the vault is in locked memory (`docs/SPEC.md`, "Nach
+/// der Prüfung des Tresors", gesperrter Speicher).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultKeyMemory {
+    /// Locked into memory and out of dumps.
+    Locked,
+    /// Not locked: the limit of this process for locked memory is used up
+    /// or zero. The key is wiped as before, and can reach the swap.
+    NotLockedLimit,
+    /// Not locked: the system refused for another reason.
+    NotLocked,
+}
+
+/// Where memory that the system swaps out ends up on this machine
+/// (`docs/SPEC.md`, "Nach der Prüfung des Tresors", V-M1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultSwap {
+    /// No swap is in use.
+    None,
+    /// Every swap area is compressed memory or on an encrypted device.
+    Kept,
+    /// At least one swap area is on a disk in clear, or cannot be told to
+    /// be encrypted: the key of an open vault can reach that disk, and a
+    /// hibernation writes it there.
+    OnDisk,
+    /// The swap areas could not be read.
+    Unknown,
 }
 
 impl VaultMemory {
@@ -873,6 +1014,8 @@ impl VaultMemory {
         no_core_file: true,
         open_anyway: false,
         shut_by_start: false,
+        swap: VaultSwap::None,
+        key_memory: VaultKeyMemory::Locked,
     };
     /// The start shut the vault for this run: known before the core says
     /// anything, and nothing it says lifts it.
@@ -1831,9 +1974,10 @@ pub enum RecordKeyCheck {
     /// Another public key lay there: what was sealed to it does not open,
     /// and whoever put it there may read it. It was set right.
     Swapped,
-    /// A public key lay there and the vault has no key for the record (a
-    /// vault set up anew): a new one was made, the older record does not
-    /// open.
+    /// A public key lies there and the vault has no key for the record:
+    /// none is made (it would orphan what was sealed so far). Lines wait
+    /// and nothing is read until the vault of the record is back or the
+    /// user ends the vault (audit of the vault, 25 December 2026, V-H1).
     Orphaned,
 }
 
@@ -2271,6 +2415,16 @@ pub enum Request {
     /// again. Refused (`ErrorCode::Invalid`) while the seals read. No tool
     /// of the control interface sends this. Answered `Response::Done`.
     StartSealsAnew { proof: VaultProof },
+    /// Makes the key of the record of the agents anew, while the record is
+    /// orphaned (`VaultHealth::record_orphaned`: the open vault has no key
+    /// for it, or the key does not read). Only with the vault open and a
+    /// fresh proof; written into the log of hooks first
+    /// (`vault_record_key_anew`). What was recorded sealed before stays on
+    /// disk and does not open with this vault any more. Does nothing else:
+    /// the seals have their own request. Refused (`ErrorCode::Invalid`)
+    /// while the record is not orphaned. No tool of the control interface
+    /// sends this. Answered `Response::Done`.
+    MakeRecordKeyAnew { proof: VaultProof },
     /// Writes every secret of the open vault into a new file, sealed under
     /// `passphrase` (`docs/SPEC.md`, "Export und Import"). Only with a
     /// proof; `file` is an absolute path where nothing is yet. There is no
@@ -2655,6 +2809,12 @@ pub enum Response {
         complete: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         marker: Option<u64>,
+        /// How many cells of what was read hold something that is not in
+        /// `text`, because the screen does not show it: concealed text,
+        /// text in the colour of what is behind it, characters that do
+        /// not show. Only the number.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        blanked: u32,
     },
     /// The panes in the order they were opened.
     Panes {
@@ -3062,6 +3222,13 @@ pub enum Event {
     Bell {
         pane: PaneId,
     },
+    /// Something Mimir says about the output of the pane, here in the
+    /// stream of `Output`: the client applies it to its copy of the grid
+    /// at this place, as the core did to its own.
+    Mark {
+        pane: PaneId,
+        mark: PaneMark,
+    },
     /// The program in a pane on a host put text into the clipboard or,
     /// with `primary`, into the primary selection (OSC 52). Only for a
     /// pane whose SSH profile allows it, and only text that keeps the
@@ -3115,6 +3282,22 @@ pub enum Event {
     /// over. Nothing is started anew; the window says so and keeps what it
     /// shows. It carries nothing. Goes to the window only.
     CoreFailed {},
+    /// The core's task has taken no turn for so long that it counts as
+    /// hanging (`docs/SPEC.md`, "Ein Kern, der hängt"): said by the watch
+    /// over the vault, from a thread of its own, after it locked the vault.
+    /// The panes are still there. It carries nothing. Goes to the window
+    /// only.
+    CoreStalled {},
+    /// The core's task turns again after `CoreStalled`. The vault stays
+    /// locked until the user opens it. It carries nothing. Goes to the
+    /// window only.
+    CoreRecovered {},
+    /// The watch over the vault cannot run (its thread could not be
+    /// started, or failed): nothing would lock the vault by time, at a
+    /// suspend or at a screen lock, so it is locked for the rest of the
+    /// run. Said after that lock. It carries nothing. Goes to the window
+    /// only.
+    VaultWatchFailed {},
     /// A PIN goes to the hardware key right now, for the request that is
     /// at the key: the key blinks and waits to be touched. Said once for
     /// every time, so a request that asks the key twice says it twice. It

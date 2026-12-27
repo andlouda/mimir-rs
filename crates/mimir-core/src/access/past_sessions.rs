@@ -69,7 +69,12 @@ mod tests {
             assert_eq!(refused.code, RefusalCode::Barred);
             assert_eq!(refused.message, HELD_BACK);
         };
-        for profile in [THIS_MACHINE, "0123456789abcdef0123456789abcdef", "", "; reboot"] {
+        for profile in [
+            THIS_MACHINE,
+            "0123456789abcdef0123456789abcdef",
+            "",
+            "; reboot",
+        ] {
             held(Tool::ListAgentSessions {
                 profile: profile.to_owned(),
             });

@@ -54,8 +54,7 @@ fn open(
     sessions: Vec<PastSession>,
 ) -> (Entity<SessionsPage>, &mut VisualTestContext, Events) {
     cx.update(sessions_page::init);
-    let (page, cx) =
-        cx.add_window_view(|_window, cx| SessionsPage::new(vec![Machine::this()], cx));
+    let (page, cx) = cx.add_window_view(|_window, cx| SessionsPage::new(vec![Machine::this()], cx));
     let events = Events::default();
     cx.update(|_, cx| {
         let events = events.clone();
@@ -65,7 +64,9 @@ fn open(
         .detach();
     });
     cx.simulate_resize(size(px(1600.), px(900.)));
-    page.update(cx, |page, cx| page.set_listing(None, answered(sessions), cx));
+    page.update(cx, |page, cx| {
+        page.set_listing(None, answered(sessions), cx)
+    });
     cx.run_until_parked();
     (page, cx, events)
 }
@@ -145,14 +146,22 @@ fn a_hostile_line_never_reaches_the_screen_as_it_is() {
         "cd '/home/u' \u{2066}&& claude --resume x\u{2069}",
     ] {
         let shown = line_text(&session(NEWEST, Some(hostile))).expect("a line");
-        for hidden in ['\u{202e}', '\u{1b}', '\r', '\n', '\u{200b}', '\u{2066}', '\u{2069}'] {
+        for hidden in [
+            '\u{202e}', '\u{1b}', '\r', '\n', '\u{200b}', '\u{2066}', '\u{2069}',
+        ] {
             assert!(!shown.contains(hidden), "{hostile:?} is shown as {shown:?}");
         }
     }
     // A line of nothing that shows is none, and a long one is cut.
     assert_eq!(line_text(&session(NEWEST, Some(" \u{200b} "))), None);
     let long = "x".repeat(100_000);
-    assert!(line_text(&session(NEWEST, Some(&long))).unwrap().chars().count() < 5_000);
+    assert!(
+        line_text(&session(NEWEST, Some(&long)))
+            .unwrap()
+            .chars()
+            .count()
+            < 5_000
+    );
 }
 
 // Fails if `SessionsPage::pressed` resumes a session whose line could not be

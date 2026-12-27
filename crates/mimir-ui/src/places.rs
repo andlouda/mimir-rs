@@ -285,6 +285,14 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         PlaceKind::LocalHookMode,
         kept(mimir_core::bar_sets::LOCAL_MODE_KIND),
     );
+    place(
+        PlaceKind::AiClients,
+        kept(mimir_core::client_keys::CLIENT_KIND),
+    );
+    place(
+        PlaceKind::AiClientKeys,
+        crate::access::key_directory(paths.settings.as_deref()),
+    );
     place(PlaceKind::LimitsBeside, kept(mimir_core::seal::BESIDE_KIND));
     place(
         PlaceKind::AwaitsConfirmation,
@@ -311,6 +319,10 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         PlaceKind::VaultEnded,
         kept(mimir_core::vault_marker::ENDED_FILE),
     );
+    place(
+        PlaceKind::SealsMade,
+        kept(mimir_core::vault_marker::SEALS_FILE),
+    );
     place(PlaceKind::Vault, paths.vault.clone());
     place(PlaceKind::Record, paths.record.clone());
     place(
@@ -327,6 +339,21 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         place(PlaceKind::ControlSocket, paths.control_socket.clone());
         place(PlaceKind::AuditLog, paths.audit.clone());
     }
+    // The core's own log needs no socket.
+    place(
+        PlaceKind::CoreLog,
+        paths
+            .audit
+            .as_ref()
+            .map(|audit| audit.join(mimir_core::security_log::LOG_DIRECTORY)),
+    );
+    place(
+        PlaceKind::CoreUnwritten,
+        paths
+            .audit
+            .as_ref()
+            .map(|audit| audit.join(mimir_core::security_log::UNWRITTEN_FILE)),
+    );
     if running.hooks {
         place(PlaceKind::HookSocket, paths.hook_socket.clone());
         place(

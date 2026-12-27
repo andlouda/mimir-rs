@@ -185,6 +185,40 @@ fn a_changed_locale_file_makes_cargo_build_the_strings_again() {
     );
 }
 
+/// The key has one name in the German texts, the one the page with the
+/// shortcuts and every keycap has ("Umschalt"); eight texts said "Shift".
+#[test]
+fn the_german_texts_call_the_shift_key_umschalt() {
+    let english_name: Vec<String> = entries("de")
+        .into_iter()
+        .filter(|(_, text)| text.contains("Shift"))
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(english_name, Vec::<String>::new());
+}
+
+/// Every tool the checking hook is asked about is named where the page says
+/// what it checks: MultiEdit and NotebookEdit were missing.
+#[test]
+fn the_texts_name_every_tool_the_checking_hook_checks() {
+    for key in [
+        "ssh.hooks_check_help",
+        "hooks.checking_on",
+        "hooks.checking_on_not_compared",
+        "hooks.host_plan_checking",
+    ] {
+        for locale in ["de", "en"] {
+            let text = mimir_ui::text(key, locale);
+            for tool in mimir_core::guard::MATCHER.split('|') {
+                let named = text
+                    .split(|letter: char| !letter.is_alphanumeric())
+                    .any(|word| word == tool);
+                assert!(named, "{locale}, {key}: {tool}");
+            }
+        }
+    }
+}
+
 // Fails if the line of `list_agent_sessions` or of `resume_agent_session`
 // on the page AI (`ai.tool_*` in `locales/{de,en}.yml`) promises again that
 // the tool lists or resumes anything: both are held back, and every call is
@@ -204,18 +238,61 @@ fn the_page_ai_says_that_both_tools_for_earlier_sessions_are_held_back() {
             "de",
             "zurückgehalten",
             "abgelehnt",
-            ["getippt und abgeschickt", "jedes Mal gefragt", "listet die früheren"],
+            [
+                "getippt und abgeschickt",
+                "jedes Mal gefragt",
+                "listet die früheren",
+            ],
         ),
     ] {
         let texts = entries(locale);
-        for key in ["ai.tool_list_agent_sessions", "ai.tool_resume_agent_session"] {
+        for key in [
+            "ai.tool_list_agent_sessions",
+            "ai.tool_resume_agent_session",
+        ] {
             let line = &texts[key];
-            for said in [held_back, refused, "list_panes", "read_agent", "read_inbox", "wait_for"] {
+            for said in [
+                held_back,
+                refused,
+                "list_panes",
+                "read_agent",
+                "read_inbox",
+                "wait_for",
+            ] {
                 assert!(line.contains(said), "{locale} {key} {said}: {line}");
             }
             for gone in not_said {
                 assert!(!line.contains(gone), "{locale} {key} {gone}: {line}");
             }
+        }
+    }
+}
+
+/// Level 4 does not wait for a yes every time: a permission lets a call
+/// through (finding T1). The text names what always asks and what does not.
+#[test]
+fn the_text_of_level_4_says_that_a_permission_lets_calls_through() {
+    for (locale, wrong, words) in [
+        (
+            "en",
+            "Every single action",
+            ["rm", "Enter", "none of your permissions", "developer mode"],
+        ),
+        (
+            "de",
+            "Jede einzelne Aktion",
+            [
+                "rm",
+                "Eingabetaste",
+                "keine deiner Freigaben",
+                "Entwicklermodus",
+            ],
+        ),
+    ] {
+        let text = mimir_ui::text("ai.level_run_means", locale);
+        assert!(!text.contains(wrong), "{locale}: {text}");
+        for word in words {
+            assert!(text.contains(word), "{locale}, {word}: {text}");
         }
     }
 }

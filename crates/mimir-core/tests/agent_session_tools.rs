@@ -69,10 +69,17 @@ fn every_way(needed: Level) -> Vec<(&'static str, Setup, Option<tempfile::TempDi
 /// A call of `list_agent_sessions` in every form a call has: this
 /// machine, a profile, a profile nobody stored, and what is no profile.
 fn every_list() -> Vec<Tool> {
-    [THIS_MACHINE, PROFILE, NO_PROFILE, "", "somewhere", "local; reboot"]
-        .into_iter()
-        .map(list)
-        .collect()
+    [
+        THIS_MACHINE,
+        PROFILE,
+        NO_PROFILE,
+        "",
+        "somewhere",
+        "local; reboot",
+    ]
+    .into_iter()
+    .map(list)
+    .collect()
 }
 
 /// A call of `resume_agent_session` in every form a call has: on this
@@ -105,7 +112,12 @@ fn every_resume() -> Vec<Tool> {
 /// was told to carry out nothing and to ask nothing, and that the log
 /// holds a refusal for every call and nothing else.
 async fn no_way_lets_through(needed: Level, calls: fn() -> Vec<Tool>) {
-    for says in [Verdict::Once, Verdict::ForPane, Verdict::Always, Verdict::Refuse] {
+    for says in [
+        Verdict::Once,
+        Verdict::ForPane,
+        Verdict::Always,
+        Verdict::Refuse,
+    ] {
         for (way, setup, _data) in every_way(needed) {
             *setup.window.says.lock().unwrap() = says;
             let calls = calls();
@@ -118,7 +130,14 @@ async fn no_way_lets_through(needed: Level, calls: fn() -> Vec<Tool>) {
                 // The answer names the call it answers and nothing else
                 // of it.
                 assert!(
-                    matches!(answer, ServerMessage::Refused { id: Some(7), level: None, .. }),
+                    matches!(
+                        answer,
+                        ServerMessage::Refused {
+                            id: Some(7),
+                            level: None,
+                            ..
+                        }
+                    ),
                     "{way} {says:?} {tool:?}: {answer:?}"
                 );
             }
@@ -183,7 +202,11 @@ async fn each_of_the_two_still_needs_access_and_its_level() {
     let without_run = Levels { run: false, ..ALL };
     for (levels, tool, level) in [
         (without_read, list(THIS_MACHINE), Level::Read),
-        (without_run, resume(THIS_MACHINE, PROJECT, SESSION), Level::Run),
+        (
+            without_run,
+            resume(THIS_MACHINE, PROJECT, SESSION),
+            Level::Run,
+        ),
     ] {
         let setup = setup(levels);
         let answer = call(&setup, tool.clone()).await;
@@ -264,7 +287,14 @@ async fn the_log_holds_the_refusal_with_the_profile_and_nothing_of_the_session()
     let entries = setup.log.entries();
     let told: Vec<_> = entries
         .iter()
-        .map(|entry| (entry.tool, entry.level, entry.profile.as_deref(), entry.outcome))
+        .map(|entry| {
+            (
+                entry.tool,
+                entry.level,
+                entry.profile.as_deref(),
+                entry.outcome,
+            )
+        })
         .collect();
     let refused = AuditOutcome::Refused(RefusalCode::Barred);
     assert_eq!(

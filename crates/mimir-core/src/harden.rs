@@ -17,10 +17,22 @@
 //!   right after they start, so that the user's own programs dump as they
 //!   always did; `ssh` and Mimir's helpers keep 0, since they hold the
 //!   secrets of a login.
+//!
+//! One thing they do not keep there, and Mimir can only say so
+//! ([`Hardened::swap`], `crate::swap`): the system may write pages of this
+//! process to its swap when memory is short, and all of memory when the
+//! machine hibernates. The key of the vault lives in a page that is locked
+//! into memory and kept out of dumps where the system allows it
+//! ([`Hardened::key_memory`]); the memory Argon2id works in is wiped and not
+//! locked. Mimir looks at the swap of the machine once at its start, and the
+//! page "Vault" says what it found and whether the key is locked.
 
 use std::sync::OnceLock;
 
 use rustix::process::{DumpableBehavior, Pid, Resource, Rlimit};
+
+pub use crate::secrets::KeyMemory;
+pub use crate::swap::Swap;
 
 /// The limit for core files this process had when it started.
 static STARTED_WITH: OnceLock<Rlimit> = OnceLock::new();
@@ -30,6 +42,17 @@ static STARTED_WITH: OnceLock<Rlimit> = OnceLock::new();
 pub struct Hardened {
     pub not_dumpable: bool,
     pub no_core_file: bool,
+    /// How the swap of the machine stood at the start: where pages of this
+    /// process can end up that the system swaps out. Told on the page
+    /// "Vault"; it is no part of [`Hardened::is_whole`], because nothing
+    /// Mimir did or failed to do decides it.
+    pub swap: Swap,
+    /// Whether the key of the vault can be kept in memory that is locked
+    /// and out of dumps (`crate::secrets::key_memory`), as tried at the
+    /// start. Not being able to is no failure of the hardening and no part
+    /// of [`Hardened::is_whole`]: the key is then wiped as before, and the
+    /// page "Vault" says that it can reach the swap.
+    pub key_memory: KeyMemory,
 }
 
 impl Hardened {
@@ -40,12 +63,20 @@ impl Hardened {
     pub const WHOLE: Self = Self {
         not_dumpable: true,
         no_core_file: true,
+        swap: Swap::None,
+        key_memory: KeyMemory::Locked,
     };
 
     /// Whether both held. The limit alone is not enough: a system that
     /// hands core dumps to a program (`core_pattern` starting with `|`,
     /// such as `systemd-coredump`) ignores it, and only the mark keeps the
     /// kernel from making a dump at all.
+    ///
+    /// The swap is not asked here: swap in clear is the state of most
+    /// machines, and a vault that refused to open on all of them would
+    /// teach its users to click the refusal away. It is said on the page
+    /// "Vault" instead, with what to do about it (`docs/SPEC.md`, "Nach der
+    /// Prüfung des Tresors", V-M1; the question is in `docs/BLOCKED.md`).
     pub fn is_whole(self) -> bool {
         self.not_dumpable && self.no_core_file
     }
@@ -70,6 +101,8 @@ pub fn harden() -> Hardened {
     Hardened {
         not_dumpable,
         no_core_file,
+        swap: crate::swap::state(),
+        key_memory: crate::secrets::key_memory(),
     }
 }
 

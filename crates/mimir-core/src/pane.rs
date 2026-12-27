@@ -640,10 +640,7 @@ impl Pane {
                 {
                     self.pty_event(event, &mut pty_events);
                 }
-                () = sync_timeout => {
-                    let requests = self.terminal.end_sync_update();
-                    self.apply(requests);
-                }
+                () = sync_timeout => self.mark(mimir_proto::PaneMark::UpdateEnds),
             }
         };
         self.close(reply, pty_events, events).await;
@@ -654,6 +651,7 @@ impl Pane {
     fn pty_event(&mut self, event: Option<PtyEvent>, pty_events: &mut mpsc::Receiver<PtyEvent>) {
         match event {
             Some(PtyEvent::Output(bytes)) => self.output(bytes, pty_events),
+            Some(PtyEvent::Marked(pieces)) => self.marked(pieces),
             Some(PtyEvent::Exited(exit)) => self.exited(exit),
             Some(PtyEvent::Kept(kept)) => self.kept(kept),
             Some(PtyEvent::Unreached(failure)) => self.unreached(failure),
@@ -695,7 +693,13 @@ impl Pane {
     /// bytes in the output, which a host could send as well (finding
     /// IK2-3 of the second review). The window closes its copy when it
     /// takes the event, in the order of the stream.
+    ///
+    /// Output an open synchronized update holds back is of before this place
+    /// too: the update ends first, in every grid, or it would land behind it.
     fn close_to_clients(&mut self, why: ClosedWhy) {
+        if self.terminal.sync_deadline().is_some() {
+            self.mark(mimir_proto::PaneMark::UpdateEnds);
+        }
         self.terminal.close_to_clients();
         self.outbox
             .push_back(Event::PaneClosedToClients { pane: self.id, why });
@@ -707,9 +711,15 @@ impl Pane {
         let mut kept = None;
         let mut unreached = None;
         let mut logged_in = None;
+        let mut marked = None;
         while bytes.len() < COALESCE_LIMIT {
             match pty_events.try_recv() {
                 Ok(PtyEvent::Output(more)) => bytes.extend_from_slice(&more),
+                // In its order: after the output before it.
+                Ok(PtyEvent::Marked(pieces)) => {
+                    marked = Some(pieces);
+                    break;
+                }
                 Ok(PtyEvent::Exited(status)) => {
                     exit = Some(status);
                     break;
@@ -732,28 +742,9 @@ impl Pane {
                 Err(_) => break,
             }
         }
-        let requests = self.terminal.feed(&bytes);
-        // Output that was on its way when the isolation was lifted: closed
-        // like what stood before it. The window counts the same pieces
-        // from the same place and closes its copy as it feeds each
-        // ([`CLOSED_TAIL`]); the event behind the piece says it once more.
-        let tail = self.close_tail > 0;
-        if tail {
-            self.close_tail -= 1;
-            self.terminal.close_to_clients();
-        }
-        self.outbox.push_back(Event::Output {
-            pane: self.id,
-            bytes,
-        });
-        self.apply(requests);
-        // Behind the events of the piece, so that a title it set is held
-        // back as well.
-        if tail {
-            self.outbox.push_back(Event::PaneClosedToClients {
-                pane: self.id,
-                why: ClosedWhy::Tail,
-            });
+        self.fed(bytes);
+        if let Some(pieces) = marked {
+            self.marked(pieces);
         }
         if let Some(kept) = kept {
             self.kept(kept);
@@ -779,7 +770,7 @@ impl Pane {
         };
         // Said before the first byte of the session: what the pane showed
         // of its login is closed, and the picture tmux rebuilds next is
-        // closed with its end (`mimir_term::PICTURE_ENDS`). Whether the
+        // closed with its end (`PaneMark::PictureEnds`). Whether the
         // host said the session was there before is not asked: that answer
         // is empty when the host could not be asked (finding IK-2 of the
         // review), and a session that is new loses an empty picture.
@@ -962,6 +953,7 @@ impl Pane {
                     rows: self.terminal.screen_lines() as u16,
                     complete: piece.complete,
                     marker: piece.marker,
+                    blanked: u32::try_from(piece.blanked).unwrap_or(u32::MAX),
                 });
             }
         }
@@ -1124,6 +1116,7 @@ impl Pane {
                     Some(PtyEvent::Exited(exit)) => break exit,
                     Some(
                         PtyEvent::Output(_)
+                        | PtyEvent::Marked(_)
                         | PtyEvent::Kept(_)
                         | PtyEvent::Unreached(_)
                         | PtyEvent::LoggedIn(_),
@@ -1156,6 +1149,8 @@ impl Pane {
         .await;
     }
 }
+
+mod marks;
 
 #[cfg(test)]
 mod tests {
@@ -1392,6 +1387,7 @@ mod tests {
         assert!(!pane.backend.as_ref().unwrap().input_drained());
     }
 
+    mod clipboard_tests;
     mod owed_tests;
 
     fn is_busy(response: &Response) -> bool {

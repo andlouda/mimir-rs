@@ -55,10 +55,9 @@ use std::ops::Range;
 
 use mimir_proto::cut::part;
 
-use crate::palette::{default_color, Rgb, BACKGROUND};
 use crate::search::RowChar;
 use crate::selection::GridPoint;
-use crate::terminal::{HyperlinkSpan, Run, Terminal};
+use crate::terminal::{HyperlinkSpan, Terminal};
 
 /// The most bytes an address may have. A longer one could not be read by
 /// the user before it is opened, and a longer run of characters in a grid
@@ -69,13 +68,6 @@ pub const MAX_ADDRESS_BYTES: usize = 2048;
 /// character that must not be shown as it is, and what a terminal shows for
 /// bytes that are no text. It is never part of an address.
 pub const REPLACEMENT: char = '\u{fffd}';
-
-/// How far the colour of a character has to be from the colour behind it,
-/// in red, green or blue, to count as shown. Below that the two can hardly
-/// be told apart: the darkest of the sixteen colours on the black of a
-/// pane, for one. The measure is coarse on purpose. It only has to tell
-/// text that is meant to be read from text that is meant not to be seen.
-const LEAST_CONTRAST: u8 = 0x30;
 
 /// Whether a character does not show or changes the direction or the lines
 /// of the text around it, by the one list of the program. No address holds
@@ -438,54 +430,12 @@ pub(crate) fn rows_of_bytes(columns: usize, bytes: usize) -> i32 {
     (bytes / bytes_of_a_row + 2) as i32
 }
 
-/// The characters of a grid row as they are shown: `Terminal::row_chars`,
-/// with a blank in every cell whose character does not show. Those are the
-/// cells the program conceals, which `Terminal::row_runs` paints as blanks,
-/// and the cells whose character has the colour of what is behind it.
+/// The characters of a grid row as they are shown: with a blank in every
+/// cell whose character does not show. The terminal says which they are,
+/// by the one rule for painting, copying, searching and this
+/// (`terminal/cells.rs`).
 pub(crate) fn shown_characters(terminal: &Terminal, line: i32) -> Vec<RowChar> {
-    let mut characters = terminal.row_chars(line);
-    // What is behind a cell without a background of its own: the ground of
-    // a pane, or the colour the program set in its place. Which of the two
-    // is painted is the pane's business, so text has to show on both.
-    let grounds = [default_color(BACKGROUND), terminal.color(BACKGROUND)];
-    // The columns in which something is painted that can be seen.
-    let mut shown = vec![false; terminal.columns()];
-    for run in terminal.row_runs(line) {
-        if !grounds.iter().all(|ground| stands_out(&run, *ground)) {
-            continue;
-        }
-        if run.text.len() == run.width {
-            // Characters of one cell each (`Terminal::row_runs`).
-            let painted = run.text.bytes().enumerate();
-            for (offset, _) in painted.filter(|(_, byte)| *byte != b' ') {
-                if let Some(cell) = shown.get_mut(run.column + offset) {
-                    *cell = true;
-                }
-            }
-        } else if !run.text.starts_with(' ') {
-            // One character, with its marks, that has the run to itself.
-            if let Some(cell) = shown.get_mut(run.column) {
-                *cell = true;
-            }
-        }
-    }
-    for character in &mut characters {
-        let is_shown = shown.get(character.column).copied().unwrap_or(false);
-        if !is_shown {
-            character.character = ' ';
-        }
-    }
-    characters
-}
-
-/// Whether the text of a run can be told from what is behind it; `ground`
-/// is what is behind a cell that has no background of its own.
-fn stands_out(run: &Run, ground: Rgb) -> bool {
-    let behind = run.background.unwrap_or(ground);
-    let apart = |text: u8, behind: u8| text.abs_diff(behind) >= LEAST_CONTRAST;
-    apart(run.foreground.r, behind.r)
-        || apart(run.foreground.g, behind.g)
-        || apart(run.foreground.b, behind.b)
+    terminal.row_chars(line)
 }
 
 /// Where a character of a [`Reading`] stands.

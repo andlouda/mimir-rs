@@ -1,33 +1,34 @@
 //! Terminal state: grid, scrollback and the text extraction behind copying.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::event::{Event, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::cell::{Cell, Flags, Hyperlink};
+use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term, TermMode};
-use alacritty_terminal::vte::ansi::{self, Color, NamedColor, Processor};
+use alacritty_terminal::vte::ansi::{self, Processor};
 
-use crate::links::MAX_ADDRESS_BYTES;
+use crate::guard::{Guard, Titles};
+use crate::limits::{MAX_MARKS, MAX_UPDATE_WORK};
 use crate::mouse::{MouseModes, MouseReporting};
-use crate::palette::{default_color, Rgb, BACKGROUND, COLOR_COUNT};
-use crate::search::RowChar;
+use crate::palette::{default_color, Rgb, COLOR_COUNT};
+use crate::requests::{is_known_answer, Requests};
 use crate::selection::GridPoint;
+use crate::sieve::{len_without_partial_character, Limits, Part, Sieve, Sign};
+use crate::Mark;
 
-/// Longest control string (OSC) that reaches the parser; the rest of a
-/// longer one is dropped. The parser (vte 0.15.0) keeps such a string in
-/// memory without any limit until it ends.
-const MAX_CONTROL_STRING: usize = 1 << 20;
-/// Longest title that is passed on, in bytes.
-const MAX_TITLE: usize = 1024;
+mod cells;
+
+pub use cells::Copied;
+
 /// Rows the grid may hold beyond the scrollback the owner asked for, until
 /// the next look at it.
 const HISTORY_SLACK: usize = 4096;
 /// Output goes to the parser in pieces of this size. A piece of ordinary
-/// output cannot scroll more rows than the slack above.
+/// output cannot scroll more rows than the slack above; where one full of
+/// repeats does, the rows count as lost (`settle_history`).
 const PARSE_PIECE: usize = 2048;
 /// How many commands are remembered.
 const MAX_COMMANDS: usize = 32;
@@ -39,165 +40,6 @@ const TAB_WIDTH: usize = 8;
 pub const MAX_COLUMNS: usize = 1_000;
 /// Highest grid a terminal can have.
 pub const MAX_SCREEN_LINES: usize = 500;
-
-/// Collects what the terminal library reports while it parses.
-#[derive(Clone, Default)]
-struct Requests(Arc<Mutex<Vec<Event>>>);
-
-impl Requests {
-    fn take(&self) -> Vec<Event> {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-}
-
-impl EventListener for Requests {
-    fn send_event(&self, event: Event) {
-        match event {
-            Event::PtyWrite(_)
-            | Event::Title(_)
-            | Event::ResetTitle
-            | Event::Bell
-            | Event::ClipboardStore(..)
-            | Event::ColorRequest(..)
-            | Event::TextAreaSizeRequest(_) => self
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(event),
-            // Reading the clipboard is never allowed; the rest is about
-            // redrawing, which the owner decides by itself.
-            _ => {}
-        }
-    }
-}
-
-/// Follows the byte stream the way the parser does, as far as it takes to
-/// know what the parser does not tell: how long a control string is
-/// already, and that the screen or the scrollback has just been erased.
-#[derive(Default)]
-enum Scan {
-    #[default]
-    Text,
-    /// After an escape.
-    Escape,
-    /// Inside a control sequence (`ESC [`), with the parameter so far.
-    Sequence(Parameter),
-    /// Inside a control string (`ESC ]`) of this length.
-    String(usize, Picture),
-}
-
-/// The parameter of a control sequence, as far as it matters here.
-#[derive(Clone, Copy, PartialEq)]
-enum Parameter {
-    None,
-    Two,
-    Three,
-    Other,
-}
-
-/// Stands in the output of a pane right before and right after what
-/// rebuilds its picture from the history of tmux: that output is not new,
-/// and what was closed to clients stays closed ([`Terminal::close_to_clients`]).
-/// A control string no program sends and every terminal ignores; a program
-/// that sends one can only close more of its pane.
-pub const PICTURE_BEGINS: &[u8] = b"\x1b]mimir;picture;begins\x07";
-pub const PICTURE_ENDS: &[u8] = b"\x1b]mimir;picture;ends\x07";
-
-/// How far a control string agrees with [`PICTURE_BEGINS`] or
-/// [`PICTURE_ENDS`] so far.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Picture {
-    begins: bool,
-    ends: bool,
-}
-
-impl Picture {
-    /// Behind `ESC ]` everything is possible.
-    const OPEN: Self = Self {
-        begins: true,
-        ends: true,
-    };
-
-    /// With this byte at this place behind `ESC ]`.
-    fn with(self, at: usize, byte: u8) -> Self {
-        Self {
-            begins: self.begins && PICTURE_BEGINS.get(at + 2) == Some(&byte),
-            ends: self.ends && PICTURE_ENDS.get(at + 2) == Some(&byte),
-        }
-    }
-}
-
-/// What a byte means for the terminal beyond what the parser does with it.
-enum Step {
-    Nothing,
-    /// The byte is beyond the limit of a control string and is left out.
-    Drop,
-    /// With this byte the screen is erased (`CSI 2 J`).
-    ScreenErased,
-    /// With this byte the scrollback is gone (`CSI 3 J` or a full reset).
-    ScrollbackErased,
-    /// This byte ends [`PICTURE_BEGINS`].
-    PictureBegins,
-    /// This byte ends [`PICTURE_ENDS`].
-    PictureEnds,
-}
-
-impl Scan {
-    fn step(&mut self, byte: u8) -> Step {
-        match (&mut *self, byte) {
-            // The bytes that end a control string in the parser.
-            (Scan::String(length, picture), 0x07) => {
-                let picture = picture.with(*length, byte);
-                *self = Scan::Text;
-                if picture.begins {
-                    return Step::PictureBegins;
-                }
-                if picture.ends {
-                    return Step::PictureEnds;
-                }
-            }
-            (Scan::String(..), 0x18 | 0x1A) => *self = Scan::Text,
-            // An escape starts over from anywhere.
-            (_, 0x1B) => *self = Scan::Escape,
-            (Scan::String(length, picture), _) => {
-                if *length >= MAX_CONTROL_STRING {
-                    return Step::Drop;
-                }
-                *picture = picture.with(*length, byte);
-                *length += 1;
-            }
-            (Scan::Escape, b']') => *self = Scan::String(0, Picture::OPEN),
-            (Scan::Escape, b'[') => *self = Scan::Sequence(Parameter::None),
-            (Scan::Escape, b'c') => {
-                *self = Scan::Text;
-                return Step::ScrollbackErased;
-            }
-            (Scan::Escape, _) => *self = Scan::Text,
-            (Scan::Sequence(parameter), b'0'..=b'?') => {
-                *parameter = match (*parameter, byte) {
-                    (Parameter::None, b'2') => Parameter::Two,
-                    (Parameter::None, b'3') => Parameter::Three,
-                    _ => Parameter::Other,
-                };
-            }
-            // A byte between parameter and final byte makes it another sequence.
-            (Scan::Sequence(parameter), 0x20..=0x2F) => *parameter = Parameter::Other,
-            (Scan::Sequence(parameter), 0x40..=0x7E) => {
-                let parameter = *parameter;
-                *self = Scan::Text;
-                match (parameter, byte) {
-                    (Parameter::Two, b'J') => return Step::ScreenErased,
-                    (Parameter::Three, b'J') => return Step::ScrollbackErased,
-                    _ => {}
-                }
-            }
-            (Scan::Sequence(_), 0x18 | 0x1A) => *self = Scan::Text,
-            // Other control characters act without ending the sequence.
-            (Scan::Sequence(_) | Scan::Text, _) => {}
-        }
-        Step::Nothing
-    }
-}
 
 /// A place from which the output of a command can be found again.
 #[derive(Clone, Copy, PartialEq)]
@@ -304,7 +146,7 @@ pub struct HyperlinkSpan {
     pub first: usize,
     pub last: usize,
     /// The target as the program wrote it. `None` for a target longer than
-    /// [`MAX_ADDRESS_BYTES`]: it can be no address, and it is not copied
+    /// [`crate::links::MAX_ADDRESS_BYTES`]: it can be no address, and it is not copied
     /// out of the grid. Its cells are a span all the same, so that the
     /// text around them stays apart from them.
     pub target: Option<String>,
@@ -316,6 +158,9 @@ pub struct CommandOutput {
     pub text: String,
     /// False if the first rows have left the scrollback already.
     pub complete: bool,
+    /// How many cells of it hold something that is not in `text`, because
+    /// it is not to be seen ([`Copied::blanked`]).
+    pub blanked: usize,
 }
 
 /// One line of text as it is copied (rows that wrap only because of the
@@ -327,6 +172,9 @@ pub struct NumberedLine {
     /// How many rows it takes.
     pub rows: u64,
     pub text: String,
+    /// How many of its cells hold something that is not in `text`,
+    /// because it is not to be seen ([`Copied::blanked`]).
+    pub blanked: usize,
 }
 
 /// Settings of a terminal.
@@ -355,7 +203,13 @@ pub struct Terminal {
     parser: Processor,
     /// Start of a multi-byte character whose remaining bytes are still to come.
     partial: Vec<u8>,
-    scan: Scan,
+    /// Looks at the output before the parser gets it.
+    sieve: Sieve,
+    /// What is known of the titles the library keeps.
+    titles: Titles,
+    /// What an open synchronized update holds back costs the grid beyond
+    /// its bytes, in cells.
+    sync_work: usize,
     /// Width and height of a cell in pixels.
     cell_size: (u16, u16),
     /// Rows of history the owner asked for. The grid itself is allowed
@@ -374,7 +228,7 @@ pub struct Terminal {
     commands: VecDeque<Command>,
     /// What is kept from clients; `None` for a terminal that never was.
     closed: Option<Closed>,
-    /// The picture of the pane is being rebuilt ([`PICTURE_BEGINS`]).
+    /// The picture of the pane is being rebuilt ([`Mark::PictureBegins`]).
     picture: bool,
 }
 
@@ -415,6 +269,13 @@ impl LineRoom {
     /// Whether this row still fits; notes it if not. Counted is what the row
     /// adds to the line, blanks and combining characters as well.
     fn takes(&mut self, terminal: &Terminal, row: i32) -> bool {
+        // The guard keeps no more than so many combining characters in a cell
+        // and drops the rest: a cell that is full may stand for more than it
+        // holds, and Enter runs all of it.
+        if terminal.may_lack_marks(row) {
+            self.cut = true;
+            return false;
+        }
         let size = terminal.row_bytes(row) + 1;
         match (self.rows.checked_sub(1), self.bytes.checked_sub(size)) {
             (Some(rows), Some(bytes)) => {
@@ -458,7 +319,9 @@ impl Terminal {
             requests,
             parser: Processor::new(),
             partial: Vec::new(),
-            scan: Scan::default(),
+            sieve: Sieve::default(),
+            titles: Titles::default(),
+            sync_work: 0,
             cell_size: (0, 0),
             scrollback: options.scrollback,
             evicted: 0,
@@ -488,7 +351,8 @@ impl Terminal {
         // something stands there.
         let bottom = self.screen_lines() as i32 - 1;
         let top = -(self.history_size() as i32);
-        let empty = |line: i32| self.row_text(line).trim().is_empty();
+        // Also a row that holds nothing but what is not to be seen.
+        let empty = |line: i32| self.row_holds_nothing(line);
         let last = (top..=bottom).rev().find(|line| !empty(*line));
         let cursor = self.term.grid().cursor.point.line.0;
         let first = last.map_or(top, |line| line + 1).max(cursor);
@@ -560,112 +424,6 @@ impl Terminal {
         }
     }
 
-    /// What to paint for a grid row, from left to right.
-    ///
-    /// A run holds cells with the same style. A wide character, a character
-    /// with combining marks and any character outside ASCII is a run of its
-    /// own: the font may take such a glyph from elsewhere or join it with
-    /// its neighbours, and alone it cannot shift the cells after it. Blank
-    /// cells without background or line at the ends of a run are left out.
-    pub fn row_runs(&self, line: i32) -> Vec<Run> {
-        let top = self.term.topmost_line().0;
-        let bottom = self.term.bottommost_line().0;
-        let row = &self.term.grid()[Line(line.clamp(top, bottom))];
-        let mut runs: Vec<Run> = Vec::new();
-        let mut open: Option<Run> = None;
-        for column in 0..self.columns() {
-            let cell = &row[Column(column)];
-            if cell
-                .flags
-                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-            {
-                continue;
-            }
-            let hidden = cell.flags.contains(Flags::HIDDEN);
-            // A tab is kept as such in its first cell.
-            let character = if hidden || cell.c == '\t' {
-                ' '
-            } else {
-                cell.c
-            };
-            let marks = cell.zerowidth().filter(|_| !hidden).unwrap_or_default();
-            let wide = cell.flags.contains(Flags::WIDE_CHAR);
-            let mut run = self.styled_run(cell, column);
-            run.text.push(character);
-            run.text.extend(marks);
-            run.width = if wide { 2 } else { 1 };
-
-            let alone = wide || !marks.is_empty() || !character.is_ascii();
-            match &mut open {
-                Some(before)
-                    if !alone
-                        && before.column + before.width == column
-                        && same_style(before, &run) =>
-                {
-                    before.text.push(character);
-                    before.width += 1;
-                }
-                _ => {
-                    runs.extend(open.take().and_then(without_blank_edges));
-                    if alone {
-                        runs.push(run);
-                    } else {
-                        open = Some(run);
-                    }
-                }
-            }
-        }
-        runs.extend(open.and_then(without_blank_edges));
-        runs
-    }
-
-    /// An empty run with the style of `cell`.
-    fn styled_run(&self, cell: &Cell, column: usize) -> Run {
-        let flags = cell.flags;
-        let mut foreground = self.resolve(cell.fg, flags.contains(Flags::DIM));
-        let mut background = match cell.bg {
-            Color::Named(NamedColor::Background) => None,
-            color => Some(self.resolve(color, false)),
-        };
-        if flags.contains(Flags::INVERSE) {
-            let text = background.unwrap_or_else(|| self.color(BACKGROUND));
-            background = Some(foreground);
-            foreground = text;
-        }
-        Run {
-            column,
-            width: 0,
-            text: String::new(),
-            foreground,
-            background,
-            bold: flags.contains(Flags::BOLD),
-            italic: flags.contains(Flags::ITALIC),
-            underline: flags.intersects(Flags::ALL_UNDERLINES),
-            strikethrough: flags.contains(Flags::STRIKEOUT),
-        }
-    }
-
-    fn resolve(&self, color: Color, dim: bool) -> Rgb {
-        match color {
-            Color::Named(name) if dim => self.color(name.to_dim() as usize),
-            Color::Named(name) => self.color(name as usize),
-            Color::Indexed(index) if dim => self.color(index.into()).dimmed(),
-            Color::Indexed(index) => self.color(index.into()),
-            Color::Spec(color) => {
-                let color = Rgb {
-                    r: color.r,
-                    g: color.g,
-                    b: color.b,
-                };
-                if dim {
-                    color.dimmed()
-                } else {
-                    color
-                }
-            }
-        }
-    }
-
     /// Whether the program wants the cursor to be shown.
     pub fn cursor_visible(&self) -> bool {
         self.term.mode().contains(TermMode::SHOW_CURSOR)
@@ -681,16 +439,74 @@ impl Terminal {
         self.term.mode().contains(TermMode::BRACKETED_PASTE)
     }
 
-    /// When an open synchronized update is to be ended with
-    /// `end_sync_update`, because the program did not end it.
+    /// When an open synchronized update is to be ended, because the
+    /// program did not end it. Only the owner of the pane goes by this
+    /// clock: it ends the update with [`Mark::UpdateEnds`] and hands every
+    /// other grid of the same output the same mark at the same place.
     pub fn sync_deadline(&self) -> Option<Instant> {
         self.parser.sync_timeout().sync_timeout()
     }
 
-    /// Shows what an open synchronized update held back.
+    /// Shows what an open synchronized update held back: the same as
+    /// [`Mark::UpdateEnds`].
     pub fn end_sync_update(&mut self) -> Vec<TerminalEvent> {
-        self.parser.stop_sync(&mut self.term);
+        self.mark(Mark::UpdateEnds)
+    }
+
+    /// Takes what Mimir says about the output at this place of it. There
+    /// is one way to apply a mark, for the grid of the pane's owner and
+    /// for every copy: the same marks at the same places between the same
+    /// output leave the same grid. Returns what the program asked for in
+    /// output that the mark let through.
+    ///
+    /// A mark is no output and reaches no parser: a sequence the program
+    /// has begun stays begun, in every grid alike (finding TB-1 of the
+    /// review of this branch: as bytes, the mark ended such a sequence in
+    /// the copy and not in the owner's grid).
+    pub fn mark(&mut self, mark: Mark) -> Vec<TerminalEvent> {
+        match mark {
+            Mark::PictureBegins => self.picture = true,
+            Mark::PictureEnds => {
+                self.picture = false;
+                if self.closed.is_some() {
+                    self.close_to_clients();
+                }
+            }
+            Mark::UpdateEnds => {
+                if self.sync_update_pending() {
+                    self.stop_sync();
+                }
+            }
+        }
         self.take_events()
+    }
+
+    /// Lets the parser read what an open synchronized update held back.
+    fn stop_sync(&mut self) {
+        let mut guard = Guard::new(&mut self.term, &mut self.titles);
+        self.parser.stop_sync(&mut guard);
+        self.sync_work = 0;
+        self.settle_history();
+    }
+
+    /// How much an open synchronized update holds back: the bytes the
+    /// library keeps for it, and what they cost beyond that.
+    fn held_back(&self) -> usize {
+        self.parser
+            .sync_bytes_count()
+            .saturating_add(self.sync_work)
+    }
+
+    /// Ends a synchronized update that holds back more than
+    /// [`MAX_UPDATE_WORK`]. The library would let it hold 2 MiB and then carry all of it
+    /// out in one go, past every slice (finding TB-5 of the review of this
+    /// branch: about 300 000 screens in one call). Where that is depends
+    /// on the output alone, to the byte (`parse` sees to that), so every
+    /// grid that is fed the same output ends the update at the same place.
+    fn end_overdue_update(&mut self) {
+        if self.sync_update_pending() && self.held_back() > MAX_UPDATE_WORK {
+            self.stop_sync();
+        }
     }
 
     /// Feeds program output (bytes read from the PTY) into the grid. A chunk
@@ -714,49 +530,54 @@ impl Terminal {
         self.take_events()
     }
 
-    /// Hands bytes to the parser, without the part of a control string that
-    /// goes beyond `MAX_CONTROL_STRING`, and notes where the program erases
-    /// the screen or the scrollback.
+    /// Hands output to the parser by way of the sieve, which leaves out what
+    /// goes beyond the limits of `crate::limits` and says where the program
+    /// erases the screen or the scrollback.
     fn advance(&mut self, bytes: &[u8]) {
-        // Start of the bytes that are not handed to the parser yet.
-        let mut start = 0;
-        for (index, &byte) in bytes.iter().enumerate() {
-            match self.scan.step(byte) {
-                Step::Nothing => {}
-                Step::Drop => {
-                    self.parse(start, index, bytes);
-                    start = index + 1;
+        // By the size of the grid alone: every grid of a pane sieves alike.
+        let limits = Limits::of_grid(self.columns(), self.screen_lines());
+        // Out of the terminal for as long as it hands parts back to it.
+        let mut sieve = std::mem::take(&mut self.sieve);
+        sieve.feed(bytes, limits, &mut |part| self.take_part(part));
+        self.sieve = sieve;
+    }
+
+    /// Takes a part of the output from the sieve.
+    fn take_part(&mut self, part: Part<'_>) {
+        let (sign, last) = match part {
+            Part::Bytes(bytes) => return self.parse(bytes),
+            // It stands right behind the sequence that costs it, so
+            // whether that sequence is held back is known here.
+            Part::Cost(cells) => {
+                if self.sync_update_pending() {
+                    self.sync_work = self.sync_work.saturating_add(cells);
+                    self.end_overdue_update();
                 }
-                // The grid has to be in the state right after the erasing.
-                Step::ScreenErased => {
-                    self.parse(start, index + 1, bytes);
-                    start = index + 1;
-                    self.screen_erased();
-                }
-                Step::ScrollbackErased => {
-                    // Asked before the parser acts: the look at the
-                    // scrollback after it forgets the commands already.
-                    let was_running = !self.commands.is_empty();
-                    self.parse(start, index + 1, bytes);
-                    start = index + 1;
-                    self.scrollback_erased(was_running);
-                }
-                Step::PictureBegins => {
-                    self.parse(start, index + 1, bytes);
-                    start = index + 1;
-                    self.picture = true;
-                }
-                Step::PictureEnds => {
-                    self.parse(start, index + 1, bytes);
-                    start = index + 1;
-                    self.picture = false;
-                    if self.closed.is_some() {
-                        self.close_to_clients();
-                    }
-                }
+                return;
             }
+            Part::Ends(Sign::UpdateBegins, last) => {
+                // What an update holds back is counted from where it
+                // begins; one that is begun again goes on counting.
+                let begins = !self.sync_update_pending();
+                self.parse(&[last]);
+                if begins {
+                    self.sync_work = 0;
+                }
+                return;
+            }
+            Part::Ends(sign, last) => (sign, [last]),
+        };
+        // Asked before the parser acts: the look at the scrollback after
+        // it forgets the commands already.
+        let was_running = !self.commands.is_empty();
+        // The grid has to be in the state right after the sequence.
+        self.parse(&last);
+        match sign {
+            Sign::ScreenErased => self.screen_erased(),
+            Sign::ScrollbackErased => self.scrollback_erased(was_running),
+            // Taken above.
+            Sign::UpdateBegins => {}
         }
-        self.parse(start, bytes.len(), bytes);
     }
 
     /// The program erased the screen. The grid library moves the rows of
@@ -795,22 +616,34 @@ impl Terminal {
         }
     }
 
-    /// Hands `bytes[from..to]` to the parser in pieces, with a look at the
-    /// scrollback after each. A piece never ends inside a character: the
-    /// parser would lose one there (tests/split_feed.rs).
-    fn parse(&mut self, from: usize, to: usize, bytes: &[u8]) {
-        let mut rest = &bytes[from..to];
+    /// Hands `bytes` to the parser in pieces, with a look at the scrollback
+    /// after each. A piece never ends inside a character: the parser would
+    /// lose one there (tests/split_feed.rs). Between the parser and the grid
+    /// stands the guard with its limits.
+    fn parse(&mut self, bytes: &[u8]) {
+        let mut rest = bytes;
         while !rest.is_empty() {
             let mut length = rest.len().min(PARSE_PIECE);
-            if length < rest.len() {
+            if self.sync_update_pending() {
+                // No more than brings what the update holds back just
+                // over its limit, and on to the end of a character: so the
+                // update is ended at a place the output alone decides.
+                let room = MAX_UPDATE_WORK.saturating_sub(self.held_back());
+                length = length.min(room + 1);
+                while length < rest.len() && (0x80..=0xBF).contains(&rest[length]) {
+                    length += 1;
+                }
+            } else if length < rest.len() {
                 match len_without_partial_character(&rest[..length]) {
                     // Nothing but the start of a character: not text at all.
                     0 => {}
                     whole => length = whole,
                 }
             }
-            self.parser.advance(&mut self.term, &rest[..length]);
+            let mut guard = Guard::new(&mut self.term, &mut self.titles);
+            self.parser.advance(&mut guard, &rest[..length]);
             self.settle_history();
+            self.end_overdue_update();
             rest = &rest[length..];
         }
     }
@@ -914,12 +747,13 @@ impl Terminal {
             while end < bottom && self.row_wraps(end) {
                 end += 1;
             }
-            let text =
-                self.text_between(GridPoint::new(start, 0), GridPoint::new(end, last_column));
+            let copied =
+                self.copy_between(GridPoint::new(start, 0), GridPoint::new(end, last_column));
             lines.push(NumberedLine {
                 row: self.row_number(start),
                 rows: (end - start + 1) as u64,
-                text,
+                text: copied.text,
+                blanked: copied.blanked,
             });
             start = end + 1;
         }
@@ -1009,15 +843,16 @@ impl Terminal {
                 start += 1;
             }
             if start < end {
-                let text = self.text_between(
+                let copied = self.copy_between(
                     GridPoint::new(self.line_of(start) as i32, 0),
                     GridPoint::new(self.line_of(end - 1) as i32, last_column),
                 );
-                let text = text.trim_end_matches('\n');
+                let text = copied.text.trim_end_matches('\n');
                 if !text.trim().is_empty() {
                     return Some(CommandOutput {
                         text: text.to_owned(),
                         complete,
+                        blanked: copied.blanked,
                     });
                 }
             }
@@ -1037,15 +872,9 @@ impl Terminal {
         requests
             .into_iter()
             .filter_map(|request| match request {
-                Event::PtyWrite(text) => Some(TerminalEvent::Reply(text.into_bytes())),
-                Event::Title(mut title) => {
-                    let mut end = title.len().min(MAX_TITLE);
-                    while !title.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    title.truncate(end);
-                    Some(TerminalEvent::Title(Some(title)))
-                }
+                Event::PtyWrite(text) => answer(text),
+                // Cut where it was set and where it was reported.
+                Event::Title(title) => Some(TerminalEvent::Title(Some(title))),
                 Event::ResetTitle => Some(TerminalEvent::Title(None)),
                 Event::Bell => Some(TerminalEvent::Bell),
                 Event::ClipboardStore(kind, text) => Some(TerminalEvent::ClipboardWrite {
@@ -1059,7 +888,7 @@ impl Terminal {
                         g: color.g,
                         b: color.b,
                     };
-                    Some(TerminalEvent::Reply(format(color).into_bytes()))
+                    answer(format(color))
                 }
                 Event::TextAreaSizeRequest(format) => {
                     let size = WindowSize {
@@ -1068,7 +897,7 @@ impl Terminal {
                         cell_width: self.cell_size.0,
                         cell_height: self.cell_size.1,
                     };
-                    Some(TerminalEvent::Reply(format(size).into_bytes()))
+                    answer(format(size))
                 }
                 _ => None,
             })
@@ -1255,13 +1084,19 @@ impl Terminal {
         self.text_between(GridPoint::new(line, 0), GridPoint::new(line, end))
     }
 
+    /// The same with everything the cells hold, seen or not.
+    fn raw_row_text(&self, line: i32) -> String {
+        let end = self.columns() - 1;
+        self.raw_text_between(GridPoint::new(line, 0), GridPoint::new(line, end))
+    }
+
     /// The most bytes a row adds to a line of several rows. A row that goes on
     /// in the next one keeps the blanks at its end there, so all of its cells
     /// count (finding M8.1 of the review of the fixes of 25 December 2026: rows
     /// of one letter and 999 blanks counted two bytes each).
     fn row_bytes(&self, line: i32) -> usize {
         if !self.row_wraps(line) {
-            return self.row_text(line).len();
+            return self.raw_row_text(line).len();
         }
         let row = &self.term.grid()[Line(line)];
         (0..self.columns())
@@ -1273,9 +1108,23 @@ impl Terminal {
             .sum()
     }
 
+    /// Whether a cell of this row holds as many combining characters as a cell
+    /// may ([`MAX_MARKS`]).
+    fn may_lack_marks(&self, line: i32) -> bool {
+        let row = &self.term.grid()[Line(line)];
+        (0..self.columns()).any(|column| {
+            let marks = row[Column(column)].zerowidth().unwrap_or_default();
+            marks.len() >= MAX_MARKS
+        })
+    }
+
     /// The line the cursor stands in, as the screen shows it: the rows the
     /// pane width broke it into joined again, without trailing blanks. What
     /// a program in the pane would run on Enter, prompt included.
+    ///
+    /// With everything the cells hold, also what a program conceals there: the
+    /// core judges a command by this line, and the user is asked about it, and
+    /// neither must overlook a part of it.
     ///
     /// Rather more than less (finding G15, measured on 24 December 2026,
     /// `docs/PROBE-RESULTS.md`): who draws a line says whether its rows are
@@ -1420,18 +1269,23 @@ impl Terminal {
     /// `None` for a blank.
     fn drawn_at(&self, row: i32, column: usize) -> Option<char> {
         let cell = GridPoint::new(row, column);
-        let text = self.text_between(cell, cell);
+        let text = self.raw_text_between(cell, cell);
         text.chars().next().filter(|drawn| !drawn.is_whitespace())
     }
 
     /// The column of the first character of a row, if that is a box-drawing
-    /// one. `None` for a row outside the grid.
+    /// one that is to be seen: a concealed one frames nothing, and neither does
+    /// one with something concealed before it. `None` for a row outside the
+    /// grid.
     fn frame_begins(&self, row: i32) -> Option<usize> {
-        let first = self
-            .row_chars(row)
-            .into_iter()
-            .find(|cell| !cell.character.is_whitespace())?;
-        draws_boxes(first.character).then_some(first.column)
+        let column = self.row_chars(row).into_iter().find_map(|cell| {
+            let drawn = cell.character;
+            (!drawn.is_whitespace()).then_some((cell.column, drawn))
+        });
+        let (column, first) = column?;
+        let cells = &self.term.grid()[Line(row)];
+        let nothing_before = (0..column).all(|before| cells[Column(before)].c.is_whitespace());
+        (nothing_before && draws_boxes(first)).then_some(column)
     }
 
     /// These rows as one text: where they carry the mark as they are copied,
@@ -1444,7 +1298,7 @@ impl Terminal {
         for row in first..=last {
             if row == last || !self.row_wraps(row) {
                 let part = (GridPoint::new(from, 0), GridPoint::new(row, end));
-                line.push_str(&self.text_between(part.0, part.1));
+                line.push_str(&self.raw_text_between(part.0, part.1));
                 if row < last {
                     line.push('\n');
                 }
@@ -1460,170 +1314,6 @@ impl Terminal {
         let end = GridPoint::new(self.screen_lines() as i32 - 1, self.columns() - 1);
         let text = self.text_between(start, end);
         text.trim_end_matches('\n').to_owned()
-    }
-
-    /// Text between two cells (both inclusive, any order) as it is copied:
-    ///
-    /// - a row that wraps only because of the pane width continues without a
-    ///   line break,
-    /// - spaces at the end of every line are removed,
-    /// - line breaks written by the program are kept,
-    /// - a wide character counts if either of its cells is in the range,
-    /// - the cell that pads a row before a wide character on the next row
-    ///   holds nothing,
-    /// - a tab is one character again, not the blanks it moved over.
-    ///
-    /// The grid library has a function for this (`Term::bounds_to_string`),
-    /// but in version 0.26.0 it reads the row above instead of the row below
-    /// when the range ends in such a padding cell, and stops the program
-    /// when that is the first row (tests/copy_rules.rs).
-    pub fn text_between(&self, a: GridPoint, b: GridPoint) -> String {
-        let (start, end) = if a <= b { (a, b) } else { (b, a) };
-        let (start, end) = (self.clamp(start), self.clamp(end));
-        let grid = self.term.grid();
-        let last_column = self.columns() - 1;
-        let spacer = Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER;
-        let push = |text: &mut String, cell: &Cell| {
-            text.push(cell.c);
-            text.extend(cell.zerowidth().unwrap_or_default());
-        };
-
-        let mut text = String::new();
-        for line in start.line.0..=end.line.0 {
-            let row = &grid[Line(line)];
-            let is_last = line == end.line.0;
-            let mut from = if line == start.line.0 {
-                start.column.0
-            } else {
-                0
-            };
-            let to = if is_last { end.column.0 } else { last_column };
-            // The second cell of a wide character stands for the character.
-            if from > 0 && row[Column(from)].flags.contains(Flags::WIDE_CHAR_SPACER) {
-                from -= 1;
-            }
-
-            let line_start = text.len();
-            let mut after_tab = false;
-            for column in from..=to {
-                let cell = &row[Column(column)];
-                // The blanks up to the next tab stop are the tab itself.
-                if after_tab && column % TAB_WIDTH != 0 && cell.c == ' ' {
-                    continue;
-                }
-                after_tab = cell.c == '\t';
-                if !cell.flags.intersects(spacer) {
-                    push(&mut text, cell);
-                }
-            }
-
-            let wraps = row[Column(last_column)].flags.contains(Flags::WRAPLINE);
-            if !is_last && !wraps {
-                let kept = mimir_proto::cut::part(&text, line_start..)
-                    .trim_end_matches(' ')
-                    .len();
-                text.truncate(line_start + kept);
-                text.push('\n');
-            }
-        }
-        let kept = text.trim_end_matches(' ').len();
-        text.truncate(kept);
-        text
-    }
-
-    fn clamp(&self, point: GridPoint) -> Point {
-        let top = self.term.topmost_line().0;
-        let bottom = self.term.bottommost_line().0;
-        Point::new(
-            Line(point.line.clamp(top, bottom)),
-            Column(point.column.min(self.columns() - 1)),
-        )
-    }
-
-    /// The characters of a grid row from left to right, each with the cells
-    /// it takes. The search finds the cells of a place in the text with it.
-    ///
-    /// Every cell is listed, blank ones too, with these exceptions: a wide
-    /// character takes two cells and is listed once, and the cell that only
-    /// fills the row before a wide character on the next row holds nothing.
-    /// A tab is the blank it is shown as. A combining mark follows its
-    /// letter and has the same cells. A line outside the grid has no
-    /// characters.
-    pub fn row_chars(&self, line: i32) -> Vec<RowChar> {
-        let top = self.term.topmost_line().0;
-        let bottom = self.term.bottommost_line().0;
-        if !(top..=bottom).contains(&line) {
-            return Vec::new();
-        }
-        let columns = self.columns();
-        let row = &self.term.grid()[Line(line)];
-        let mut characters = Vec::with_capacity(columns);
-        for column in 0..columns {
-            let cell = &row[Column(column)];
-            if cell
-                .flags
-                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-            {
-                continue;
-            }
-            // A program can shift a wide character into the last column,
-            // where its second cell is cut off: no width leaves the row.
-            let wide = cell.flags.contains(Flags::WIDE_CHAR) && column + 1 < columns;
-            let width = if wide { 2 } else { 1 };
-            let character = if cell.c == '\t' { ' ' } else { cell.c };
-            characters.push(RowChar {
-                column,
-                width,
-                character,
-            });
-            for &character in cell.zerowidth().unwrap_or_default() {
-                characters.push(RowChar {
-                    column,
-                    width,
-                    character,
-                });
-            }
-        }
-        characters
-    }
-
-    /// The cells of a grid row that the program linked to a target (OSC 8),
-    /// from left to right: each run of cells next to each other with the
-    /// same target is one span. Cells with another target, or with none,
-    /// end a span. A line outside the grid has none.
-    pub fn row_hyperlinks(&self, line: i32) -> Vec<HyperlinkSpan> {
-        let top = self.term.topmost_line().0;
-        let bottom = self.term.bottommost_line().0;
-        if !(top..=bottom).contains(&line) {
-            return Vec::new();
-        }
-        let row = &self.term.grid()[Line(line)];
-        let mut spans: Vec<HyperlinkSpan> = Vec::new();
-        // The hyperlink of the last span while it is still open.
-        let mut open: Option<Hyperlink> = None;
-        for column in 0..self.columns() {
-            let link = row[Column(column)].hyperlink();
-            let goes_on = match (&open, &link) {
-                (Some(before), Some(link)) => before.uri() == link.uri(),
-                _ => false,
-            };
-            if goes_on {
-                if let Some(span) = spans.last_mut() {
-                    span.last = column;
-                }
-                continue;
-            }
-            if let Some(link) = &link {
-                let uri = link.uri();
-                spans.push(HyperlinkSpan {
-                    first: column,
-                    last: column,
-                    target: (uri.len() <= MAX_ADDRESS_BYTES).then(|| uri.to_owned()),
-                });
-            }
-            open = link;
-        }
-        spans
     }
 
     /// Which mouse events the program asked for and in which encoding;
@@ -1670,44 +1360,10 @@ fn draws_boxes(character: char) -> bool {
     ('\u{2500}'..='\u{259f}').contains(&character)
 }
 
-fn same_style(a: &Run, b: &Run) -> bool {
-    a.foreground == b.foreground
-        && a.background == b.background
-        && a.bold == b.bold
-        && a.italic == b.italic
-        && a.underline == b.underline
-        && a.strikethrough == b.strikethrough
-}
-
-/// Removes blanks at both ends of a run that paint nothing; `None` if
-/// nothing is left.
-fn without_blank_edges(mut run: Run) -> Option<Run> {
-    if run.background.is_none() && !run.underline && !run.strikethrough {
-        let kept = run.text.trim_end_matches(' ').len();
-        run.width -= run.text.len() - kept;
-        run.text.truncate(kept);
-        let blanks = run.text.len() - run.text.trim_start_matches(' ').len();
-        run.text.drain(..blanks);
-        run.column += blanks;
-        run.width -= blanks;
-    }
-    (!run.text.is_empty()).then_some(run)
-}
-
-/// Length of `bytes` without an incomplete UTF-8 character at the end.
-fn len_without_partial_character(bytes: &[u8]) -> usize {
-    let len = bytes.len();
-    for back in 1..=len.min(3) {
-        let needed = match bytes[len - back] {
-            0x80..=0xBF => continue,
-            0xC0..=0xDF => 2,
-            0xE0..=0xEF => 3,
-            0xF0..=0xF7 => 4,
-            _ => 1,
-        };
-        return if needed > back { len - back } else { len };
-    }
-    len
+/// An answer to a query of the program, if it is one a terminal gives
+/// (`is_known_answer`); anything else is not sent.
+fn answer(text: String) -> Option<TerminalEvent> {
+    is_known_answer(text.as_bytes()).then(|| TerminalEvent::Reply(text.into_bytes()))
 }
 
 #[cfg(test)]

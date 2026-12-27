@@ -59,14 +59,21 @@ fn a_line_that_may_only_be_first_is_refused_after_any_text() {
     assert_eq!(took(&fresh, &input(1), line()), None);
 
     // What the user, a client or the core itself typed before.
-    for before in [InputSource::User, InputSource::Client, InputSource::OnBehalf] {
+    for before in [
+        InputSource::User,
+        InputSource::Client,
+        InputSource::OnBehalf,
+    ] {
         let typed = TypedInto::default();
         assert_eq!(took(&typed, &input(2), Stamp::now(before)), None);
         assert!(typed.holds(PaneId(2)));
         let refused = took(&typed, &input(2), line());
         assert_eq!(code(refused), Some(ErrorCode::Invalid), "{before:?}");
         // Other input of the core passes as it always did.
-        assert_eq!(took(&typed, &input(2), Stamp::now(InputSource::OnBehalf)), None);
+        assert_eq!(
+            took(&typed, &input(2), Stamp::now(InputSource::OnBehalf)),
+            None
+        );
     }
     // Pasted text and a dropped file count like typed text.
     let pasted = TypedInto::default();
@@ -76,7 +83,10 @@ fn a_line_that_may_only_be_first_is_refused_after_any_text() {
         confirmed: false,
     };
     assert_eq!(took(&pasted, &paste, Stamp::now(InputSource::User)), None);
-    assert_eq!(code(took(&pasted, &input(3), line())), Some(ErrorCode::Invalid));
+    assert_eq!(
+        code(took(&pasted, &input(3), line())),
+        Some(ErrorCode::Invalid)
+    );
 }
 
 // Fails if the word "first only" is kept beside the input again instead of
@@ -89,15 +99,27 @@ fn every_line_is_judged_by_its_own_stamp_and_no_other_input_is_taken_for_it() {
     // Two lines for one pane: the first is sent, the second is not.
     let twice = TypedInto::default();
     assert_eq!(took(&twice, &input(1), line()), None);
-    assert_eq!(code(took(&twice, &input(1), line())), Some(ErrorCode::Invalid));
-    assert_eq!(code(took(&twice, &input(1), line())), Some(ErrorCode::Invalid));
+    assert_eq!(
+        code(took(&twice, &input(1), line())),
+        Some(ErrorCode::Invalid)
+    );
+    assert_eq!(
+        code(took(&twice, &input(1), line())),
+        Some(ErrorCode::Invalid)
+    );
 
     // The command that installs tmux, or the path of an upload, typed by
     // the core just before the line: it is not refused in the line's
     // place, and the line does not follow it.
     let between = TypedInto::default();
-    assert_eq!(took(&between, &input(2), Stamp::now(InputSource::OnBehalf)), None);
-    assert_eq!(code(took(&between, &input(2), line())), Some(ErrorCode::Invalid));
+    assert_eq!(
+        took(&between, &input(2), Stamp::now(InputSource::OnBehalf)),
+        None
+    );
+    assert_eq!(
+        code(took(&between, &input(2), line())),
+        Some(ErrorCode::Invalid)
+    );
 }
 
 // Fails if `TypedInto::existed_before` notes nothing: a session that was
@@ -108,7 +130,10 @@ fn a_pane_whose_session_was_there_before_it_takes_no_line() {
     panes.existed_before(PaneId(1), true);
     panes.existed_before(PaneId(2), false);
 
-    assert_eq!(code(took(&panes, &input(1), line())), Some(ErrorCode::Invalid));
+    assert_eq!(
+        code(took(&panes, &input(1), line())),
+        Some(ErrorCode::Invalid)
+    );
     assert_eq!(took(&panes, &input(2), line()), None);
 }
 
@@ -133,7 +158,10 @@ fn a_line_of_a_session_that_resumes_isolated_goes_only_into_an_isolated_pane() {
 
     // Told so before the line is taken up: sent.
     let isolated = TypedInto::default();
-    assert_eq!(took(&isolated, &isolate(2, true), Stamp::now(InputSource::User)), None);
+    assert_eq!(
+        took(&isolated, &isolate(2, true), Stamp::now(InputSource::User)),
+        None
+    );
     assert!(isolated.is_isolated(PaneId(2)) && !isolated.is_isolated(PaneId(3)));
     assert_eq!(took(&isolated, &input(2), isolated_line()), None);
     // `KeepIsolation` says the same.
@@ -144,7 +172,10 @@ fn a_line_of_a_session_that_resumes_isolated_goes_only_into_an_isolated_pane() {
     assert_eq!(took(&isolated, &kept, Stamp::now(InputSource::User)), None);
     assert_eq!(took(&isolated, &input(3), isolated_line()), None);
     // Another pane's isolation is not this pane's.
-    assert_eq!(code(took(&isolated, &input(4), isolated_line())), Some(ErrorCode::Invalid));
+    assert_eq!(
+        code(took(&isolated, &input(4), isolated_line())),
+        Some(ErrorCode::Invalid)
+    );
 
     // A session that resumes plainly is held to nothing of this.
     assert_eq!(took(&isolated, &input(5), line()), None);
@@ -157,16 +188,28 @@ fn a_line_of_a_session_that_resumes_isolated_goes_only_into_an_isolated_pane() {
 #[test]
 fn an_isolation_lifted_before_the_line_is_taken_up_keeps_the_line_out() {
     let panes = TypedInto::default();
-    assert_eq!(took(&panes, &isolate(1, true), Stamp::now(InputSource::User)), None);
+    assert_eq!(
+        took(&panes, &isolate(1, true), Stamp::now(InputSource::User)),
+        None
+    );
     // The request for the line came in here, and the pane was isolated.
     assert!(panes.is_isolated(PaneId(1)));
     // Then the user lifted it; then the core takes the line up.
-    assert_eq!(took(&panes, &isolate(1, false), Stamp::now(InputSource::User)), None);
-    assert_eq!(code(took(&panes, &input(1), isolated_line())), Some(ErrorCode::Invalid));
+    assert_eq!(
+        took(&panes, &isolate(1, false), Stamp::now(InputSource::User)),
+        None
+    );
+    assert_eq!(
+        code(took(&panes, &input(1), isolated_line())),
+        Some(ErrorCode::Invalid)
+    );
 
     // A pane that is gone is forgotten, and a number given anew (it never
     // is) would not be isolated.
-    assert_eq!(took(&panes, &isolate(2, true), Stamp::now(InputSource::User)), None);
+    assert_eq!(
+        took(&panes, &isolate(2, true), Stamp::now(InputSource::User)),
+        None
+    );
     panes.forget(PaneId(2));
     assert!(!panes.is_isolated(PaneId(2)));
 }
@@ -177,8 +220,14 @@ fn an_isolation_lifted_before_the_line_is_taken_up_keeps_the_line_out() {
 #[test]
 fn nothing_is_noted_for_a_pane_that_is_not_there() {
     let panes = TypedInto::default();
-    assert_eq!(took(&panes, &input(99), Stamp::now(InputSource::User)), None);
-    assert_eq!(took(&panes, &isolate(99, true), Stamp::now(InputSource::User)), None);
+    assert_eq!(
+        took(&panes, &input(99), Stamp::now(InputSource::User)),
+        None
+    );
+    assert_eq!(
+        took(&panes, &isolate(99, true), Stamp::now(InputSource::User)),
+        None
+    );
     assert!(!panes.holds(PaneId(99)) && !panes.is_isolated(PaneId(99)));
     // Not even a line is judged there: whoever answers the request says
     // that the pane is not there.

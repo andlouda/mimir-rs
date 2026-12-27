@@ -310,9 +310,9 @@ pub fn resume_isolated(
     }
     let earliest_since = intervals.iter().map(|interval| interval.since_ms).min();
     // `None` as soon as one still runs, or its end is not known.
-    let latest_until = intervals
-        .iter()
-        .try_fold(0, |latest: u64, interval| Some(latest.max(interval.until_ms?)));
+    let latest_until = intervals.iter().try_fold(0, |latest: u64, interval| {
+        Some(latest.max(interval.until_ms?))
+    });
     // 4. Last changed before the first isolation began.
     if earliest_since.is_some_and(|since| file.modified_ms.saturating_add(MARGIN_MS) < since) {
         return false;

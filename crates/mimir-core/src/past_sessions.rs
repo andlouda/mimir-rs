@@ -30,9 +30,7 @@
 use std::cmp::Reverse;
 use std::time::Duration;
 
-use mimir_agents::{
-    resume_directory, session_file_name, session_id, summary, PROJECTS_DIRECTORY,
-};
+use mimir_agents::{resume_directory, session_file_name, session_id, summary, PROJECTS_DIRECTORY};
 use mimir_proto::{PaneId, PastSession, Said, MAX_PAST_SESSIONS};
 use tokio::time::{timeout, timeout_at, Instant};
 
@@ -276,7 +274,9 @@ pub(crate) async fn resume_line(
     project: &str,
     session: &str,
 ) -> Result<String, NoLine> {
-    resume(host, project, session).await.map(|resumed| resumed.line)
+    resume(host, project, session)
+        .await
+        .map(|resumed| resumed.line)
 }
 
 /// What is known of the times of a session file: its time of change from
@@ -350,8 +350,16 @@ pub(crate) async fn resume(
         Ok(Err(HostError::NotSupported(_))) => {
             return Err(NoLine::Never("this host lets no files be read"))
         }
-        Ok(Err(_)) => return Err(NoLine::NotYet("the host could not be asked for the session")),
-        Err(_) => return Err(NoLine::NotYet("the host did not hand over the session in time")),
+        Ok(Err(_)) => {
+            return Err(NoLine::NotYet(
+                "the host could not be asked for the session",
+            ))
+        }
+        Err(_) => {
+            return Err(NoLine::NotYet(
+                "the host did not hand over the session in time",
+            ))
+        }
     };
     // A host that cannot tell, or does not in time, is not asked twice:
     // the shell will say.

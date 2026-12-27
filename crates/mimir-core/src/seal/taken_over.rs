@@ -155,6 +155,13 @@ impl Seals {
             let Ok(listing) = store.list::<Value>(kind) else {
                 return 0;
             };
+            // A client of the control interface is only ever let in by the
+            // user's own click: there were none before notes began, so one
+            // that is here already is nobody's word (`docs/SPEC.md`,
+            // "Schlüssel je KI-Client").
+            if *kind == crate::client_keys::CLIENT_KIND {
+                continue;
+            }
             for entry in listing.live() {
                 let Some(value) = entry.value.as_ref() else {
                     continue;

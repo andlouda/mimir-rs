@@ -131,7 +131,12 @@ impl OnMachine {
         let leads = |profile: &str| {
             let read = self.profiles.get(profile).ok()?;
             let login = read.profile();
-            Some(Machine::of_login(&login.host, &login.user, login.port, here))
+            Some(Machine::of_login(
+                &login.host,
+                &login.user,
+                login.port,
+                here,
+            ))
         };
         Ok(Known {
             intervals: isolation_read::intervals_on(&records, &self.machine, leads),
@@ -521,7 +526,13 @@ mod tests {
         let asked = asked_in_time(slow).await;
 
         assert!(
-            matches!(&asked, Err(Response::Error { code: ErrorCode::Unavailable, .. })),
+            matches!(
+                &asked,
+                Err(Response::Error {
+                    code: ErrorCode::Unavailable,
+                    ..
+                })
+            ),
             "{asked:?}"
         );
         let took = began.elapsed();
@@ -529,6 +540,9 @@ mod tests {
         // What comes in time is handed on as it is.
         assert_eq!(asked_in_time(async { Ok(7) }).await, Ok(7));
         let refused = error(ErrorCode::Invalid, "no");
-        assert_eq!(asked_in_time(async { Err::<u8, _>(refused.clone()) }).await, Err(refused));
+        assert_eq!(
+            asked_in_time(async { Err::<u8, _>(refused.clone()) }).await,
+            Err(refused)
+        );
     }
 }

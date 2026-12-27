@@ -47,7 +47,9 @@ async fn a_session_file_that_changed_since_its_line_was_shown_starts_nothing() {
     // that Claude Code keeps under the same project name: by the rules for
     // a directory alone it would be taken.
     a_session_in(home.path(), "/home/u.proj");
-    let answer = core.request(resuming(pane, PROJECT, ID, Some(&shown))).await;
+    let answer = core
+        .request(resuming(pane, PROJECT, ID, Some(&shown)))
+        .await;
 
     assert_eq!(code_of(&answer), Some(ErrorCode::Invalid), "{answer:?}");
     // The words are fixed: neither line, no directory, no id.
@@ -85,11 +87,17 @@ async fn the_line_that_was_shown_is_the_line_that_is_sent() {
         String::new(),
     ] {
         let answer = core.request(resuming(pane, PROJECT, ID, Some(&near))).await;
-        assert_eq!(code_of(&answer), Some(ErrorCode::Invalid), "{near:?}: {answer:?}");
+        assert_eq!(
+            code_of(&answer),
+            Some(ErrorCode::Invalid),
+            "{near:?}: {answer:?}"
+        );
     }
     assert_eq!(screen_of(&core, pane).await.trim_end(), "");
 
-    let answer = core.request(resuming(pane, PROJECT, ID, Some(&shown))).await;
+    let answer = core
+        .request(resuming(pane, PROJECT, ID, Some(&shown)))
+        .await;
     assert_eq!(answer, Response::Done);
     // Once as the terminal shows what was typed, once from the program
     // that got the line when Enter came.

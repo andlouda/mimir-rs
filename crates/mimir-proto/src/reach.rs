@@ -137,6 +137,7 @@ impl Request {
             | Request::ConfirmVaultGone {}
             | Request::OpenVaultUnprotected {}
             | Request::StartSealsAnew { .. }
+            | Request::MakeRecordKeyAnew { .. }
             | Request::ExportVault { .. }
             | Request::ReadVaultExport { .. }
             | Request::ImportVault { .. }

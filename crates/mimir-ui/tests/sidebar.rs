@@ -6212,8 +6212,14 @@ fn the_entry_of_the_sessions_says_how_many_run_and_asks_for_its_page(cx: &mut Te
         let number = count(cx).unwrap_or_else(|| panic!("no number for {running}"));
         assert!(inside(number, own), "{number:?} in {own:?}");
         let name = entry_part(cx, "name", "sidebar-sessions").expect("the word");
-        assert!(name.right() <= number.left() + px(1.), "{name:?} {number:?}");
-        assert_eq!(sidebar.read_with(cx, |sidebar, _| sidebar.running_sessions()), running);
+        assert!(
+            name.right() <= number.left() + px(1.),
+            "{name:?} {number:?}"
+        );
+        assert_eq!(
+            sidebar.read_with(cx, |sidebar, _| sidebar.running_sessions()),
+            running
+        );
     }
     set_running(&sidebar, cx, 0);
     assert_eq!(count(cx), None);
@@ -6242,7 +6248,11 @@ fn the_entry_of_the_sessions_has_its_word_and_shows_no_keys() {
     for locale in ["de", "en"] {
         let texts = FootTexts::in_language(locale);
         assert_eq!(texts.key(PageKind::Sessions), None, "{locale}");
-        let word = if locale == "de" { "Sitzungen" } else { "Sessions" };
+        let word = if locale == "de" {
+            "Sitzungen"
+        } else {
+            "Sessions"
+        };
         assert_eq!(texts.name(PageKind::Sessions), word);
     }
 }

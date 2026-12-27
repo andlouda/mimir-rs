@@ -9,8 +9,8 @@ use std::fmt::Debug;
 
 use mimir_proto::control::{AgentSessionInfo, Level, Page, ServerMessage, Tool, THIS_MACHINE};
 use mimir_proto::{
-    is_agent_session_id, IsolatedBy, IsolatedPaneRecord, IsolationEnd, PaneId, PastSession, Request,
-    Response, Said, MAX_SESSION_ID_CHARS, MIN_SESSION_ID_CHARS,
+    is_agent_session_id, IsolatedBy, IsolatedPaneRecord, IsolationEnd, PaneId, PastSession,
+    Request, Response, Said, MAX_SESSION_ID_CHARS, MIN_SESSION_ID_CHARS,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -95,14 +95,18 @@ fn the_two_requests_on_the_wire() {
             session: SESSION.to_owned(),
             expected: None,
         },
-        &format!(r#"{{"type":"type_resume","pane":7,"project":"{PROJECT}","session":"{SESSION}"}}"#),
+        &format!(
+            r#"{{"type":"type_resume","pane":7,"project":"{PROJECT}","session":"{SESSION}"}}"#
+        ),
     );
     // With the line the asker was shown: it is compared, never run.
     let shown = Request::TypeResume {
         pane: PaneId(7),
         project: PROJECT.to_owned(),
         session: SESSION.to_owned(),
-        expected: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {SESSION}"))),
+        expected: Some(Said::new(format!(
+            "cd '/home/u/proj' && claude --resume {SESSION}"
+        ))),
     };
     pinned(
         &shown,
@@ -239,7 +243,11 @@ fn the_two_tools_on_the_wire() {
     assert_eq!(resume.pane(), None);
     assert!(resume.may_ask());
     // A client names the session, never where it runs or what is typed.
-    for more in [r#""directory":"/tmp""#, r#""command":"reboot""#, r#""enter":true"#] {
+    for more in [
+        r#""directory":"/tmp""#,
+        r#""command":"reboot""#,
+        r#""enter":true"#,
+    ] {
         refused::<Tool>(&format!(
             r#"{{"type":"resume_agent_session","profile":"{PROFILE}","project":"{PROJECT}","session":"{SESSION}",{more}}}"#
         ));

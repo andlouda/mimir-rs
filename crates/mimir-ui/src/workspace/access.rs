@@ -1994,7 +1994,10 @@ impl Workspace {
             // "Werkzeuge für frühere Sitzungen"). Asked all the same, the
             // window carries neither out.
             Tool::ListAgentSessions { .. } | Tool::ResumeAgentSession { .. } => {
-                let _ = reply.send(Err(refusal(RefusalCode::Barred, super::past_sessions::HELD_BACK)));
+                let _ = reply.send(Err(refusal(
+                    RefusalCode::Barred,
+                    super::past_sessions::HELD_BACK,
+                )));
             }
             Tool::ListForwards {} => self.forwards_for_client(reply, window, cx),
             Tool::AddForward {

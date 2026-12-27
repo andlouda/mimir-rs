@@ -131,7 +131,10 @@ impl SessionsPage {
             .iter()
             .find(|listed| listed.project == project && listed.session == session)
             .map_or((None, true), |listed| {
-                let line = listed.resume_line.as_ref().map(|line| line.as_str().to_owned());
+                let line = listed
+                    .resume_line
+                    .as_ref()
+                    .map(|line| line.as_str().to_owned());
                 (line, listed.resume_isolated)
             })
     }
@@ -156,7 +159,10 @@ impl SessionsPage {
         };
         let (lines, more, now_ms, known_since_ms) = match self.records.clone() {
             Records::Asking => {
-                let asking = said("sessions-records-asking", t!("sessions.records_asking").into_owned());
+                let asking = said(
+                    "sessions-records-asking",
+                    t!("sessions.records_asking").into_owned(),
+                );
                 return self.push(blocks, asking);
             }
             Records::Refused(reason) => {
@@ -192,7 +198,10 @@ impl SessionsPage {
             }
         };
         if lines.is_empty() {
-            let none = said("sessions-records-none", t!("sessions.records_none").into_owned());
+            let none = said(
+                "sessions-records-none",
+                t!("sessions.records_none").into_owned(),
+            );
             self.push(blocks, none);
         }
         for (place, line) in lines.iter().enumerate() {
@@ -200,7 +209,10 @@ impl SessionsPage {
             self.push(blocks, entry);
         }
         if more {
-            let older = said("sessions-records-more", t!("sessions.records_more").into_owned());
+            let older = said(
+                "sessions-records-more",
+                t!("sessions.records_more").into_owned(),
+            );
             self.push(blocks, older);
         }
         if let Some(since) = known_since_ms {
@@ -208,7 +220,10 @@ impl SessionsPage {
             let whole = t!("sessions.records_since", since = since).into_owned();
             self.push(blocks, said("sessions-records-since", whole));
         }
-        let what = said("sessions-records-what", t!("sessions.records_what").into_owned());
+        let what = said(
+            "sessions-records-what",
+            t!("sessions.records_what").into_owned(),
+        );
         self.push(blocks, what);
     }
 
@@ -234,18 +249,13 @@ impl SessionsPage {
             // No end was written down, and the pane is not there any more.
             None => t!("sessions.record_end_unknown", since = since),
         };
-        let first = div()
-            .w_full()
-            .flex()
-            .gap(m(PAD))
-            .child(pane)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(format!("{machine}  {when}")),
-            );
+        let first = div().w_full().flex().gap(m(PAD)).child(pane).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(format!("{machine}  {when}")),
+        );
         let how = how_text(line.by, line.ended);
         block()
             .debug_selector(move || format!("sessions-record-{place}"))

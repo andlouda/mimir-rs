@@ -127,7 +127,10 @@ pub fn directory_text(session: &PastSession) -> Option<String> {
     if !directory.starts_with('/') {
         return None;
     }
-    let parts: Vec<&str> = directory.split('/').filter(|part| !part.is_empty()).collect();
+    let parts: Vec<&str> = directory
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
     let shown = if parts.len() > DIRECTORY_PARTS {
         format!("…/{}", parts[parts.len() - DIRECTORY_PARTS..].join("/"))
     } else {
@@ -192,7 +195,10 @@ const MAX_LINE_CHARS: usize = 4400;
 /// builds one. `None` where the core gave none, or nothing of it shows.
 pub fn line_text(session: &PastSession) -> Option<String> {
     let line = session.resume_line.as_ref()?.as_str();
-    if !line.chars().any(|character| !character.is_whitespace() && !is_hidden(character)) {
+    if !line
+        .chars()
+        .any(|character| !character.is_whitespace() && !is_hidden(character))
+    {
         return None;
     }
     let head: String = line.chars().take(MAX_LINE_CHARS).collect();

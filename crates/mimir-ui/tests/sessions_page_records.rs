@@ -45,8 +45,7 @@ fn answered(sessions: Vec<PastSession>) -> Listing {
 
 fn open(cx: &mut TestAppContext) -> (Entity<SessionsPage>, &mut VisualTestContext) {
     cx.update(sessions_page::init);
-    let (page, cx) =
-        cx.add_window_view(|_window, cx| SessionsPage::new(vec![Machine::this()], cx));
+    let (page, cx) = cx.add_window_view(|_window, cx| SessionsPage::new(vec![Machine::this()], cx));
     cx.simulate_resize(size(px(1600.), px(900.)));
     cx.run_until_parked();
     (page, cx)
@@ -95,7 +94,9 @@ fn the_panes_that_run_or_ran_isolated_are_listed_whatever_else_is_known(cx: &mut
     assert!(shown(cx, "sessions-records"));
     assert!(shown(cx, "sessions-records-asking"));
 
-    page.update(cx, |page, cx| page.set_records(records(Vec::new(), false, true), cx));
+    page.update(cx, |page, cx| {
+        page.set_records(records(Vec::new(), false, true), cx)
+    });
     cx.run_until_parked();
     assert!(shown(cx, "sessions-records-none"));
     assert!(!shown(cx, "sessions-records-asking"));
@@ -147,7 +148,9 @@ fn the_section_says_when_the_records_cannot_be_kept_and_only_then(cx: &mut TestA
     assert!(!unusable(&page, cx));
     assert!(!shown(cx, "sessions-records-unusable"));
 
-    page.update(cx, |page, cx| page.set_records(records(Vec::new(), false, false), cx));
+    page.update(cx, |page, cx| {
+        page.set_records(records(Vec::new(), false, false), cx)
+    });
     cx.run_until_parked();
     assert!(unusable(&page, cx));
     let said = bounds_if_any(cx, "sessions-records-unusable").expect("the words that say so");
@@ -206,7 +209,10 @@ fn how_an_isolation_began_and_ended_has_its_own_words() {
         let distinct: std::collections::BTreeSet<&String> = words.iter().collect();
         assert_eq!(distinct.len(), words.len(), "{locale}: {words:?}");
         // A key that is missing reads as itself.
-        assert!(words.iter().all(|text| !text.starts_with("sessions.")), "{words:?}");
+        assert!(
+            words.iter().all(|text| !text.starts_with("sessions.")),
+            "{words:?}"
+        );
     }
 }
 
@@ -226,7 +232,10 @@ fn no_text_of_the_page_asks_for_a_vault() {
             seen += 1;
             assert!(!line.to_lowercase().contains(word), "{locale}: {line}");
         }
-        assert!(seen > 40, "{locale}: only {seen} texts of the page were found");
+        assert!(
+            seen > 40,
+            "{locale}: only {seen} texts of the page were found"
+        );
     }
 }
 
@@ -263,7 +272,8 @@ fn what_a_resume_carries_is_the_line_as_the_core_gave_it_and_the_cores_word_on_i
 
     // Not on the page: no line, and isolated.
     assert_eq!(
-        page.read_with(cx, |page, _| page.resume_terms(PROJECT, "another-session-id")),
+        page.read_with(cx, |page, _| page
+            .resume_terms(PROJECT, "another-session-id")),
         (None, true)
     );
 }
@@ -307,7 +317,9 @@ fn a_row_whose_pane_opens_isolated_says_so_before_the_click(cx: &mut TestAppCont
     // not, and says nothing of it.
     let mut running = session(Some(LINE), true);
     running.pane = Some(PaneId(7));
-    page.update(cx, |page, cx| page.set_listing(None, answered(vec![running]), cx));
+    page.update(cx, |page, cx| {
+        page.set_listing(None, answered(vec![running]), cx)
+    });
     cx.run_until_parked();
     assert!(!shown(cx, "sessions-isolated-why-0"));
 }
@@ -333,7 +345,9 @@ fn while_the_records_cannot_be_read_one_sentence_above_the_rows_says_why(cx: &mu
         .size
         .width;
 
-    page.update(cx, |page, cx| page.set_records(records(Vec::new(), false, false), cx));
+    page.update(cx, |page, cx| {
+        page.set_records(records(Vec::new(), false, false), cx)
+    });
     cx.run_until_parked();
     let above = bounds_if_any(cx, "sessions-all-isolated").expect("the sentence above the rows");
     let row = bounds_if_any(cx, "sessions-row-0").expect("the row");
@@ -349,8 +363,17 @@ fn while_the_records_cannot_be_read_one_sentence_above_the_rows_says_why(cx: &mu
         // True for a host as for this machine, and nothing about a
         // confirmation this branch does not have (finding R5-L4).
         let above = mimir_ui::text("sessions.all_isolated", locale);
-        for text in [&long, &above, &mimir_ui::text("sessions.note_isolated", locale)] {
-            for wrong in ["this machine", "diesem Rechner", "confirmation", "Bestätigung"] {
+        for text in [
+            &long,
+            &above,
+            &mimir_ui::text("sessions.note_isolated", locale),
+        ] {
+            for wrong in [
+                "this machine",
+                "diesem Rechner",
+                "confirmation",
+                "Bestätigung",
+            ] {
                 assert!(!text.contains(wrong), "{locale}: {wrong:?} in {text}");
             }
         }
@@ -358,7 +381,9 @@ fn while_the_records_cannot_be_read_one_sentence_above_the_rows_says_why(cx: &mu
     let _ = own_reason;
 
     // No session to resume: nothing to say about resuming.
-    page.update(cx, |page, cx| page.set_listing(None, answered(Vec::new()), cx));
+    page.update(cx, |page, cx| {
+        page.set_listing(None, answered(Vec::new()), cx)
+    });
     cx.run_until_parked();
     assert!(!shown(cx, "sessions-all-isolated"));
 }

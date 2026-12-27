@@ -637,6 +637,16 @@ fn nothing_at_the_vault_reaches_a_tool() {
         Parity::Exception(Reason::ClientRights)
     ));
     assert!(matches!(
+        parity(triggers::vault_page_event(
+            &VaultPageEvent::RecordKeyAnewRequested {
+                proof: mimir_proto::VaultProof::Master {
+                    master: mimir_proto::SecretText::new(String::new()),
+                },
+            }
+        )),
+        Parity::Exception(Reason::Vault)
+    ));
+    assert!(matches!(
         parity(triggers::ai_page_event(&AiPageEvent::SealsAnewRequested)),
         Parity::Exception(Reason::ClientRights)
     ));
@@ -759,6 +769,19 @@ fn the_switches_at_a_pane_on_the_page_ai_are_the_users_alone() {
         },
         AiPageEvent::SetAdded("MR review".to_owned()),
         AiPageEvent::SetRemoved("0123456789abcdef0123456789abcdef".to_owned()),
+        // The clients the user made (docs/SPEC.md, "Schlüssel je KI-Client").
+        AiPageEvent::ClientAdded("laptop".to_owned(), mimir_proto::control::Level::Read),
+        AiPageEvent::ClientLevelChosen(
+            "0123456789abcdef0123456789abcdef".to_owned(),
+            mimir_proto::control::Level::Read,
+        ),
+        AiPageEvent::ClientPinned(
+            "0123456789abcdef0123456789abcdef".to_owned(),
+            "/usr/bin/node".to_owned(),
+        ),
+        AiPageEvent::ClientUnpinned("0123456789abcdef0123456789abcdef".to_owned()),
+        AiPageEvent::ClientsChecked,
+        AiPageEvent::ClientRemoved("0123456789abcdef0123456789abcdef".to_owned()),
     ] {
         assert!(matches!(
             parity(triggers::ai_page_event(&event)),
@@ -951,12 +974,16 @@ fn the_page_of_earlier_sessions_has_its_tools() {
     }
     let key = triggers::by_id("workspace::OpenSessions").expect("on the list");
     assert_eq!(key.shortcuts, ["keys.open_sessions"]);
-    assert!(shortcuts::all().iter().any(
-        |shortcut| shortcut.keys == "ctrl-shift-g" && shortcut.label == "keys.open_sessions"
-    ));
+    assert!(shortcuts::all()
+        .iter()
+        .any(|shortcut| shortcut.keys == "ctrl-shift-g" && shortcut.label == "keys.open_sessions"));
     // Both tools exist, and neither matches a trigger, because it refuses
     // every call; each says so.
-    let alone = |name: &str| triggers::client_only().iter().find(|only| only.tool == name);
+    let alone = |name: &str| {
+        triggers::client_only()
+            .iter()
+            .find(|only| only.tool == name)
+    };
     for name in ["list_agent_sessions", "resume_agent_session"] {
         assert!(Tool::NAMES.contains(&name), "{name}");
         let held_back = alone(name).expect("listed for clients alone");

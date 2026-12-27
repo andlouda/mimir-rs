@@ -138,6 +138,7 @@ fn kind_of(request: &Request) -> Kind {
         | Request::ConfirmVaultGone { .. }
         | Request::OpenVaultUnprotected { .. }
         | Request::StartSealsAnew { .. }
+        | Request::MakeRecordKeyAnew { .. }
         | Request::ExportVault { .. }
         | Request::ReadVaultExport { .. }
         | Request::ImportVault { .. }

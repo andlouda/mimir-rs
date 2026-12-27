@@ -100,7 +100,12 @@ fn without_a_record_a_session_of_this_machine_resumes_plainly_if_its_time_is_kno
     // host that says nothing.
     let over = known(vec![ran(10 * DAY, Some(11 * DAY))]);
     assert!(resume_isolated(&over, true, changed(DAY), NOW));
-    assert!(resume_isolated(&over, true, whole(500 * DAY, 501 * DAY), NOW));
+    assert!(resume_isolated(
+        &over,
+        true,
+        whole(500 * DAY, 501 * DAY),
+        NOW
+    ));
     // On this machine, with nothing known of the file's times.
     assert!(resume_isolated(&over, false, None, NOW));
 }
@@ -175,8 +180,18 @@ fn a_file_last_changed_before_the_first_isolation_began_resumes_plainly() {
     // it.
     assert!(resume_isolated(&two, false, changed(15 * DAY), NOW));
     // Within the margin of the first beginning: not clearly before.
-    assert!(resume_isolated(&two, false, changed(10 * DAY - MARGIN_MS), NOW));
-    assert!(!resume_isolated(&two, false, changed(10 * DAY - MARGIN_MS - 1), NOW));
+    assert!(resume_isolated(
+        &two,
+        false,
+        changed(10 * DAY - MARGIN_MS),
+        NOW
+    ));
+    assert!(!resume_isolated(
+        &two,
+        false,
+        changed(10 * DAY - MARGIN_MS - 1),
+        NOW
+    ));
 }
 
 // Fails if step 5 takes a file whose start was not read (`began_ms`
@@ -187,10 +202,30 @@ fn a_file_begun_after_the_last_isolation_ended_resumes_plainly_if_all_of_it_was_
     let over = known(vec![ran(10 * DAY, Some(11 * DAY)), ran(20 * DAY, Some(21 * DAY))]);
     assert!(!resume_isolated(&over, false, whole(22 * DAY, 23 * DAY), NOW));
     // It began between the two, or inside the last one.
-    assert!(resume_isolated(&over, false, whole(15 * DAY, 23 * DAY), NOW));
-    assert!(resume_isolated(&over, false, whole(21 * DAY, 23 * DAY), NOW));
-    assert!(resume_isolated(&over, false, whole(21 * DAY + MARGIN_MS, 23 * DAY), NOW));
-    assert!(!resume_isolated(&over, false, whole(21 * DAY + MARGIN_MS + 1, 23 * DAY), NOW));
+    assert!(resume_isolated(
+        &over,
+        false,
+        whole(15 * DAY, 23 * DAY),
+        NOW
+    ));
+    assert!(resume_isolated(
+        &over,
+        false,
+        whole(21 * DAY, 23 * DAY),
+        NOW
+    ));
+    assert!(resume_isolated(
+        &over,
+        false,
+        whole(21 * DAY + MARGIN_MS, 23 * DAY),
+        NOW
+    ));
+    assert!(!resume_isolated(
+        &over,
+        false,
+        whole(21 * DAY + MARGIN_MS + 1, 23 * DAY),
+        NOW
+    ));
     // The same file, its start not read: a long session.
     assert!(resume_isolated(&over, false, changed(23 * DAY), NOW));
 
@@ -209,7 +244,12 @@ fn a_file_begun_after_the_last_isolation_ended_resumes_plainly_if_all_of_it_was_
 fn times_at_the_edges_do_not_overflow_into_plainly() {
     let late = known(vec![ran(u64::MAX - 1, Some(u64::MAX))]);
     assert!(resume_isolated(&late, false, changed(u64::MAX), u64::MAX));
-    assert!(resume_isolated(&late, false, whole(u64::MAX, u64::MAX), u64::MAX));
+    assert!(resume_isolated(
+        &late,
+        false,
+        whole(u64::MAX, u64::MAX),
+        u64::MAX
+    ));
 }
 
 // Fails if `resume_isolated` drops the look at records that begin after
@@ -222,7 +262,12 @@ fn a_record_from_after_now_means_the_clock_was_set_back_and_nothing_is_plain() {
     // says day 5, and the file written in the isolation says day 4.
     let ahead = known(vec![ran(10 * DAY, Some(11 * DAY))]);
     assert!(resume_isolated(&ahead, false, changed(4 * DAY), 5 * DAY));
-    assert!(resume_isolated(&ahead, false, whole(3 * DAY, 4 * DAY), 5 * DAY));
+    assert!(resume_isolated(
+        &ahead,
+        false,
+        whole(3 * DAY, 4 * DAY),
+        5 * DAY
+    ));
     // With the clock past the record, the same file is plainly before it.
     let file = whole(3 * DAY, 4 * DAY);
     assert!(!resume_isolated(&ahead, false, file, 12 * DAY));
@@ -241,27 +286,59 @@ fn a_machine_is_where_a_login_leads() {
         Machine::of_login("Build.Example.org.", "u", 22, HERE),
         Machine::of_login("build.example.org", "u", 0, HERE)
     );
-    assert_eq!(Machine::of_login("build.example.org", "u", 22, HERE), host("build.example.org", "u", 22));
+    assert_eq!(
+        Machine::of_login("build.example.org", "u", 22, HERE),
+        host("build.example.org", "u", 22)
+    );
     // Another user, another port, another host: another machine.
     let base = Machine::of_login("build.example.org", "u", 22, HERE);
     assert_ne!(Machine::of_login("build.example.org", "v", 22, HERE), base);
-    assert_ne!(Machine::of_login("build.example.org", "u", 2222, HERE), base);
+    assert_ne!(
+        Machine::of_login("build.example.org", "u", 2222, HERE),
+        base
+    );
     assert_ne!(Machine::of_login("other.example.org", "u", 22, HERE), base);
 
     // This machine through a profile.
-    for name in ["localhost", "LOCALHOST", "127.0.0.1", "::1", "[::1]", "pi5", "Pi5."] {
-        assert_eq!(Machine::of_login(name, "", 22, HERE), Machine::This, "{name}");
-        assert_eq!(Machine::of_login(name, "t3", 2222, HERE), Machine::This, "{name}");
+    for name in [
+        "localhost",
+        "LOCALHOST",
+        "127.0.0.1",
+        "::1",
+        "[::1]",
+        "pi5",
+        "Pi5.",
+    ] {
+        assert_eq!(
+            Machine::of_login(name, "", 22, HERE),
+            Machine::This,
+            "{name}"
+        );
+        assert_eq!(
+            Machine::of_login(name, "t3", 2222, HERE),
+            Machine::This,
+            "{name}"
+        );
         // Another account of this machine has another home.
-        assert_ne!(Machine::of_login(name, "root", 22, HERE), Machine::This, "{name}");
+        assert_ne!(
+            Machine::of_login(name, "root", 22, HERE),
+            Machine::This,
+            "{name}"
+        );
     }
     // Without knowing who runs Mimir, only a login that names no user.
     let unnamed = Here {
         name: "",
         user: None,
     };
-    assert_eq!(Machine::of_login("localhost", "", 22, unnamed), Machine::This);
-    assert_ne!(Machine::of_login("localhost", "t3", 22, unnamed), Machine::This);
+    assert_eq!(
+        Machine::of_login("localhost", "", 22, unnamed),
+        Machine::This
+    );
+    assert_ne!(
+        Machine::of_login("localhost", "t3", 22, unnamed),
+        Machine::This
+    );
     // An empty own name matches no host.
     assert_ne!(Machine::of_login("", "", 22, unnamed), Machine::This);
 }

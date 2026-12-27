@@ -31,7 +31,9 @@ fn past(id: &str) -> PastSession {
         last_prompt: Some(Said::new(TYPED.to_owned())),
         pane: None,
         // The row shows the line, so the click is the yes.
-        resume_line: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {id}"))),
+        resume_line: Some(Said::new(format!(
+            "cd '/home/u/proj' && claude --resume {id}"
+        ))),
         resume_isolated: false,
     }
 }
@@ -60,7 +62,9 @@ fn typing_of(pane: u64, id: &str) -> Request {
         session: id.to_owned(),
         // The line the row showed, as the core gave it: the core holds its
         // own against it.
-        expected: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {id}"))),
+        expected: Some(Said::new(format!(
+            "cd '/home/u/proj' && claude --resume {id}"
+        ))),
     }
 }
 
@@ -92,7 +96,9 @@ fn short_patience(setup: &mut Setup) {
 }
 
 fn names_no_command(text: &str) {
-    for part in ["claude", "--resume", "cd ", DIRECTORY, TYPED, NEWEST, PROJECT] {
+    for part in [
+        "claude", "--resume", "cd ", DIRECTORY, TYPED, NEWEST, PROJECT,
+    ] {
         assert!(!text.contains(part), "{part:?} in {text:?}");
     }
 }
@@ -225,9 +231,7 @@ fn nor_in_a_pane_that_another_connect_of_the_user_opens(cx: &mut TestAppContext)
 // `None`), or if `connect_answered` no longer gives the pane it opened to
 // `type_resume`.
 #[gpui::test]
-fn the_pane_of_its_own_connect_gets_the_line_however_long_the_login_takes(
-    cx: &mut TestAppContext,
-) {
+fn the_pane_of_its_own_connect_gets_the_line_however_long_the_login_takes(cx: &mut TestAppContext) {
     let (mut setup, _) = with_a_pane_on_the_build_box(cx);
     setup.core.host_panes_held.set(true);
 
@@ -527,9 +531,13 @@ fn the_first_input_of_the_user_ends_the_wish_and_the_window_says_so(cx: &mut Tes
 
     let requests = setup.core.take();
     assert!(
-        requests
-            .iter()
-            .any(|request| matches!(request, Request::Input { pane: PaneId(3), .. })),
+        requests.iter().any(|request| matches!(
+            request,
+            Request::Input {
+                pane: PaneId(3),
+                ..
+            }
+        )),
         "the input goes its way: {requests:?}"
     );
     let notice = notice_of(&mut setup).expect("the window says that nothing was typed");
@@ -569,9 +577,13 @@ fn pasted_text_ends_the_wish_like_typed_text(cx: &mut TestAppContext) {
 
     let requests = setup.core.take();
     assert!(
-        requests
-            .iter()
-            .any(|request| matches!(request, Request::Paste { pane: PaneId(3), .. })),
+        requests.iter().any(|request| matches!(
+            request,
+            Request::Paste {
+                pane: PaneId(3),
+                ..
+            }
+        )),
         "{requests:?}"
     );
     pass(&mut setup, Duration::from_secs(300));

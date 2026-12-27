@@ -83,7 +83,13 @@ async fn a_hostile_session_directory_lists_only_what_is_a_session() {
     let home = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let good = typed("/home/u/proj", "hello");
-    write_session(home.path(), PROJECT, &format!("{ID}.jsonl"), good.as_bytes(), 100);
+    write_session(
+        home.path(),
+        PROJECT,
+        &format!("{ID}.jsonl"),
+        good.as_bytes(),
+        100,
+    );
     let project = home.path().join(".claude/projects").join(PROJECT);
     // Names that would be more than a word on a command line.
     for name in [
@@ -121,7 +127,13 @@ async fn a_hostile_session_directory_lists_only_what_is_a_session() {
     std::fs::create_dir(project.join("22222222-2222-4333-8444-555555555555.jsonl")).unwrap();
     // A project whose name is not plain.
     for hostile in ["a b", "a;reboot", "$(id)"] {
-        write_session(home.path(), hostile, &format!("{ID}.jsonl"), good.as_bytes(), 100);
+        write_session(
+            home.path(),
+            hostile,
+            &format!("{ID}.jsonl"),
+            good.as_bytes(),
+            100,
+        );
     }
     let core = core_on(&Scripted::at(home.path()));
 
@@ -155,7 +167,13 @@ async fn an_oversized_or_broken_file_costs_only_what_it_would_have_said() {
     let mut broken = b"{\"type\":\"user\",\"cwd\":\n\xff\xfe\n[1,2,3]\n".to_vec();
     broken.extend_from_slice(typed("/etc", &"word ".repeat(20_000)).as_bytes());
     broken.extend_from_slice(b"{\"cwd\":\"/home/u/proj\"");
-    write_session(home.path(), PROJECT, &format!("{OLDER}.jsonl"), &broken, 200);
+    write_session(
+        home.path(),
+        PROJECT,
+        &format!("{OLDER}.jsonl"),
+        &broken,
+        200,
+    );
     write_session(
         home.path(),
         PROJECT,
@@ -251,8 +269,20 @@ async fn a_profile_without_a_connection_and_a_machine_without_a_home_say_so() {
 async fn a_session_that_a_pane_shows_names_that_pane() {
     let home = tempfile::tempdir().unwrap();
     let content = typed("/home/u/proj", "hello");
-    write_session(home.path(), PROJECT, &format!("{OLDER}.jsonl"), content.as_bytes(), 100);
-    write_session(home.path(), PROJECT, &format!("{ID}.jsonl"), content.as_bytes(), 200);
+    write_session(
+        home.path(),
+        PROJECT,
+        &format!("{OLDER}.jsonl"),
+        content.as_bytes(),
+        100,
+    );
+    write_session(
+        home.path(),
+        PROJECT,
+        &format!("{ID}.jsonl"),
+        content.as_bytes(),
+        200,
+    );
     let host = Scripted::at(home.path());
     // Claude Code (41) runs below the shell of the pane, in `/home/u/proj`.
     *host.processes.lock().unwrap() = "40 1 -bash\n41 40 claude\n".to_owned();
@@ -332,7 +362,11 @@ async fn nothing_is_typed_into_a_pane_whose_shell_does_not_wait() {
     for said in [Ok(Some(false)), Ok(None), Err(())] {
         host.shell_says(said);
         let answer = type_resume(&core, pane, PROJECT, ID).await;
-        assert_eq!(code_of(&answer), Some(ErrorCode::Unavailable), "{said:?}: {answer:?}");
+        assert_eq!(
+            code_of(&answer),
+            Some(ErrorCode::Unavailable),
+            "{said:?}: {answer:?}"
+        );
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!screen_of(&core, pane).await.contains("claude"));
@@ -405,7 +439,10 @@ async fn a_session_that_cannot_be_resumed_is_refused_and_nothing_is_typed() {
 
     tokio::time::sleep(Duration::from_millis(300)).await;
     let screen = screen_of(&core, pane).await;
-    assert!(!screen.contains("claude") && !screen.contains("reboot"), "{screen}");
+    assert!(
+        !screen.contains("claude") && !screen.contains("reboot"),
+        "{screen}"
+    );
     core.stop().await;
 }
 

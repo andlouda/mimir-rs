@@ -74,9 +74,8 @@ fn open_at(
     width: f32,
 ) -> (Entity<SessionsPage>, &mut VisualTestContext, Events) {
     cx.update(sessions_page::init);
-    let (page, cx) = cx.add_window_view(|_window, cx| {
-        SessionsPage::new(vec![Machine::this(), build_box()], cx)
-    });
+    let (page, cx) =
+        cx.add_window_view(|_window, cx| SessionsPage::new(vec![Machine::this(), build_box()], cx));
     let events = Events::default();
     cx.update(|_, cx| {
         let events = events.clone();
@@ -296,14 +295,21 @@ fn an_empty_page_says_which_of_three_things_is_missing(cx: &mut TestAppContext) 
         let way = mimir_ui::text("sessions.none_way", locale);
         assert!(way.contains("~/.claude/projects"), "{way}");
         let connect = mimir_ui::text("sessions.not_connected_way", locale);
-        assert!(connect.contains("Pane") || connect.contains("pane"), "{connect}");
+        assert!(
+            connect.contains("Pane") || connect.contains("pane"),
+            "{connect}"
+        );
         for key in ["sessions.not_readable_host", "sessions.not_readable_here"] {
             assert!(!mimir_ui::text(key, locale).is_empty(), "{key}");
         }
     }
 
     // A refusal of the core is shown in its place.
-    list(&page, cx, Listing::Refused("the core has stopped".to_owned()));
+    list(
+        &page,
+        cx,
+        Listing::Refused("the core has stopped".to_owned()),
+    );
     assert!(shown(cx, "sessions-refused"));
     assert!(!shown(cx, "sessions-none"));
 }
@@ -312,9 +318,7 @@ fn an_empty_page_says_which_of_three_things_is_missing(cx: &mut TestAppContext) 
 // sessions an answer carried all the same (`SessionsPage::sessions` taking
 // every `Listing::Answered`).
 #[gpui::test]
-fn a_host_that_was_not_asked_shows_no_session_whatever_the_answer_carries(
-    cx: &mut TestAppContext,
-) {
+fn a_host_that_was_not_asked_shows_no_session_whatever_the_answer_carries(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx);
     list(
         &page,
@@ -433,7 +437,10 @@ fn a_machine_that_goes_takes_its_sessions_with_it(cx: &mut TestAppContext) {
     let gone = page.update(cx, |page, cx| page.set_machines(vec![Machine::this()], cx));
     cx.run_until_parked();
     assert!(gone);
-    assert_eq!(page.read_with(cx, |page, _| page.machine().clone()), Machine::this());
+    assert_eq!(
+        page.read_with(cx, |page, _| page.machine().clone()),
+        Machine::this()
+    );
     assert!(!shown(cx, "sessions-row-0"));
     assert!(shown(cx, "sessions-asking"));
 }
@@ -562,7 +569,10 @@ fn a_directory_is_shown_as_data_whatever_a_file_says() {
             !shown.chars().any(mimir_proto::hidden::is_hidden),
             "{shown:?}"
         );
-        assert!(!shown.contains('\n') && !shown.contains('\u{1b}'), "{shown:?}");
+        assert!(
+            !shown.contains('\n') && !shown.contains('\u{1b}'),
+            "{shown:?}"
+        );
     }
     // A very long one is cut.
     let long = with(&format!("/{}", "x".repeat(5000))).expect("an absolute path");

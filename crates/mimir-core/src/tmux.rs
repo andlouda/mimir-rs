@@ -42,13 +42,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 
-use mimir_term::{PICTURE_BEGINS, PICTURE_ENDS};
+use mimir_proto::PaneMark;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot, watch, OwnedMutexGuard};
 use tokio::time::{sleep_until, timeout, Instant};
 
-use crate::pty::{Exit, PtyError, PtyEvent, PtySize};
+use crate::pty::{Exit, OutputPiece, PtyError, PtyEvent, PtySize};
 
 /// Output chunks waiting for the consumer. Reading from tmux stops while the
 /// queue is full, so a program that floods the terminal cannot fill memory
@@ -1244,7 +1244,7 @@ async fn serve(
                 }
             }
             permit = links.events.reserve(), if !outgoing.is_empty() => match permit {
-                Ok(permit) => permit.send(PtyEvent::Output(std::mem::take(&mut outgoing))),
+                Ok(permit) => permit.send(stream.event(std::mem::take(&mut outgoing))),
                 Err(_) => break End::Unheard,
             },
             // A paused pane stays paused while the consumer does not read.
@@ -1301,7 +1301,7 @@ async fn serve(
             let mut heard = true;
             loop {
                 if !outgoing.is_empty() {
-                    let event = PtyEvent::Output(std::mem::take(&mut outgoing));
+                    let event = stream.event(std::mem::take(&mut outgoing));
                     if links.wish.is_none() && links.events.send(event).await.is_err() {
                         heard = false;
                         break;
@@ -1834,6 +1834,11 @@ struct Block {
 struct Stream {
     /// The name of the session the client is meant to be in.
     session: String,
+    /// What Mimir says about the output it has made since the last
+    /// event, each with the number of bytes that stand before it. Said
+    /// beside the output and never in it: the output holds what a program
+    /// on the host wrote, and that must not be able to say the same.
+    marks: Vec<(usize, PaneMark)>,
     line: Line,
     /// The start of the current line while it is `Line::Head`.
     head: Vec<u8>,
@@ -1874,11 +1879,35 @@ struct Stream {
 }
 
 impl Stream {
+    /// The output made since the last event (`feed` wrote it into
+    /// `bytes`) as the event that carries it to the pane, with what Mimir
+    /// says about it at its places.
+    fn event(&mut self, bytes: Vec<u8>) -> PtyEvent {
+        if self.marks.is_empty() {
+            return PtyEvent::Output(bytes);
+        }
+        let mut pieces = Vec::new();
+        let mut from = 0;
+        for (at, mark) in self.marks.drain(..) {
+            let at = at.clamp(from, bytes.len());
+            if at > from {
+                pieces.push(OutputPiece::Bytes(bytes[from..at].to_vec()));
+                from = at;
+            }
+            pieces.push(OutputPiece::Mark(mark));
+        }
+        if from < bytes.len() {
+            pieces.push(OutputPiece::Bytes(bytes[from..].to_vec()));
+        }
+        PtyEvent::Marked(pieces)
+    }
+
     /// `live`: whether output goes to the consumer from the start, as in a
     /// new session, or only once the pane has been shown.
     fn new(session: &str, live: bool, start_commands: usize) -> Self {
         Self {
             session: session.to_owned(),
+            marks: Vec::new(),
             line: Line::Head,
             head: Vec::new(),
             escape: Vec::new(),
@@ -2260,7 +2289,7 @@ impl Stream {
                 if self.pane_state.is_none() {
                     self.failure = Some("tmux did not tell the state of the pane".to_owned());
                 }
-                out.extend_from_slice(PICTURE_BEGINS);
+                self.marks.push((out.len(), PaneMark::PictureBegins));
             }
             (Some(Reply::Everything | Reply::AlternateScreen), true) => {}
             (Some(Reply::History), true) => {
@@ -2282,7 +2311,7 @@ impl Stream {
                     if done {
                         restore_modes(&block.text, out);
                     }
-                    out.extend_from_slice(PICTURE_ENDS);
+                    self.marks.push((out.len(), PaneMark::PictureEnds));
                     // The pane gives output from here on, unless tmux
                     // paused it before these commands and nothing in them
                     // continued it.
@@ -2368,10 +2397,35 @@ mod tests {
         TmuxCommand::new(session, ServerGate::with_patience(START_PATIENCE))
     }
 
+    /// What stands in these tests where a mark stands among the output.
+    /// In the output of a pane there is no such thing any more: a mark is
+    /// an item beside the bytes (`PtyEvent::Marked`).
+    const PICTURE_BEGINS: &[u8] = b"<the picture begins>";
+    const PICTURE_ENDS: &[u8] = b"<the picture ends>";
+
     fn fed_with_marks(stream: &mut Stream, transcript: &[u8], step: usize) -> Vec<u8> {
         let mut out = Vec::new();
         for piece in transcript.chunks(step) {
-            stream.feed(piece, &mut out);
+            let mut made = Vec::new();
+            stream.feed(piece, &mut made);
+            match stream.event(made) {
+                PtyEvent::Output(bytes) => out.extend_from_slice(&bytes),
+                PtyEvent::Marked(pieces) => {
+                    for piece in pieces {
+                        match piece {
+                            OutputPiece::Bytes(bytes) => out.extend_from_slice(&bytes),
+                            OutputPiece::Mark(PaneMark::PictureBegins) => {
+                                out.extend_from_slice(PICTURE_BEGINS)
+                            }
+                            OutputPiece::Mark(PaneMark::PictureEnds) => {
+                                out.extend_from_slice(PICTURE_ENDS)
+                            }
+                            OutputPiece::Mark(other) => panic!("no mark of tmux: {other:?}"),
+                        }
+                    }
+                }
+                other => panic!("no output: {other:?}"),
+            }
         }
         out
     }

@@ -61,6 +61,15 @@ pub(super) struct MarkedOpen {
     reply: oneshot::Sender<Response>,
 }
 
+/// How a pane of this machine that is being started will begin
+/// ([`State::enters_here`]).
+pub(super) struct Entering {
+    closed: Option<mimir_proto::ClosedWhy>,
+    isolated: bool,
+    /// tmux itself said that its session is not there yet.
+    new: bool,
+}
+
 /// What the core noted of an isolation, to be written away from it.
 pub(super) struct Noted {
     panes: IsolatedPanes,
@@ -567,9 +576,10 @@ impl State {
             reply,
         } = marked;
         self.enters_here(&session, seen);
-        let opened = self.open_pane(command, directory, Some(session), columns, rows, false);
-        self.not_entering();
-        let _ = reply.send(opened);
+        let session = Some(session);
+        self.open_pane(
+            command, directory, session, columns, rows, false, None, reply,
+        );
     }
 
     /// The pane that is opened next enters this session of this machine:
@@ -601,6 +611,40 @@ impl State {
         }
         self.enters_new = seen.shown == Shown::NoSuch;
         self.say_unread_entries();
+    }
+
+    /// What [`State::enters_here`] has set, for a pane whose program is
+    /// started away from the core (`core/start.rs`).
+    pub(super) fn taken_entering(&mut self) -> Entering {
+        let entering = Entering {
+            closed: self.begins_closed,
+            isolated: self.begins_isolated,
+            new: self.enters_new,
+        };
+        self.not_entering();
+        entering
+    }
+
+    /// The program of the pane has started: it begins as was said when it
+    /// was asked for. What the marks of its session say by now is asked once
+    /// more, from memory, and can only close and isolate more: a session may
+    /// have been isolated while the start was on its way.
+    pub(super) fn enters_after_start(&mut self, session: Option<&str>, entering: Entering) {
+        self.begins_closed = entering.closed;
+        self.begins_isolated = entering.isolated;
+        self.enters_new = entering.new;
+        let Some(session) = session else {
+            return;
+        };
+        let now = self.isolated_panes.begins_closed(None, session);
+        let marked_since = entering.closed.is_none() && now.is_some();
+        self.begins_closed = entering.closed.or(now);
+        // Where tmux said that the session is new, only a mark that came
+        // since says otherwise.
+        if !entering.new || marked_since {
+            self.begins_isolated |= self.isolated_panes.begins_isolated(None, session);
+            self.enters_new = false;
+        }
     }
 
     /// After the call that opens a pane: what was set for it is not the

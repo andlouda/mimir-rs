@@ -13,10 +13,12 @@ use std::path::Path;
 
 /// The files that cut what a pane showed or an agent wrote, each with the
 /// names of the byte slices (`&[u8]`, never `str`) it may index by a range.
-const FILES: [(&str, &[&str]); 3] = [
+const FILES: [(&str, &[&str]); 4] = [
     ("links.rs", &[]),
     ("references.rs", &[]),
     ("terminal.rs", &["bytes", "joined", "rest"]),
+    // `marks` are characters, and the one without a name is an empty list.
+    ("terminal/cells.rs", &["marks", ""]),
 ];
 
 /// The indexes with a range in one line: for each the name in front of the

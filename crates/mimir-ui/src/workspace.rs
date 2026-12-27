@@ -76,18 +76,20 @@ mod arrange;
 mod bars;
 mod branch;
 mod client_forwards;
+mod client_key;
 mod closed;
 mod confirm_lift;
 mod connection_test;
+mod copy_notice;
 mod forwards;
 mod held_input;
 mod host_clipboard;
 mod host_hooks;
 mod hosts_without_pane;
 mod known_hosts;
-mod past_sessions;
 mod overview;
 mod pane_rights;
+mod past_sessions;
 mod reads;
 mod record;
 mod restarted;
@@ -1107,6 +1109,10 @@ pub struct Workspace {
     /// ([`Event::CoreFailed`]): for good, and its panes keep what they
     /// showed.
     core_failed: Option<String>,
+    /// What the window says while the core takes no turn and the watch over
+    /// the vault has locked it ([`Event::CoreStalled`]), or once that watch
+    /// cannot run ([`Event::VaultWatchFailed`]): not to be clicked away.
+    core_stalled: Option<String>,
     /// The panes that did not take what was typed, with the number of the
     /// last input the core refused for them (`held_input`).
     input_held: HashMap<PaneId, u64>,
@@ -1373,6 +1379,7 @@ impl Workspace {
             core_failed: None,
             standing: None,
             vault_shut_by_start: false,
+            core_stalled: None,
             input_held: HashMap::new(),
             inputs_sent: 0,
             names: HashMap::new(),
@@ -1690,6 +1697,20 @@ impl Workspace {
             });
             if name.is_some() {
                 row.profile = name;
+            }
+            // The same for a client the user made or changed.
+            let client = row
+                .allowed_by
+                .as_deref()
+                .and_then(mimir_core::client_keys::read_named)
+                .and_then(|id| {
+                    self.ai_state
+                        .ai_clients
+                        .iter()
+                        .find(|client| client.id == id)
+                });
+            if let Some(client) = client {
+                row.allowed_by = Some(mimir_core::client_keys::named_in_log(&client.name));
             }
         }
     }
@@ -2915,6 +2936,7 @@ impl Workspace {
     pub fn notice(&self) -> Option<&str> {
         self.core_failed
             .as_deref()
+            .or(self.core_stalled.as_deref())
             .or(self.notice.as_deref())
             .or(self.note.as_deref())
             .or(self.standing.as_deref())
@@ -2925,6 +2947,7 @@ impl Workspace {
     /// is what the window says.
     pub fn notice_is_failure(&self) -> bool {
         self.core_failed.is_some()
+            || self.core_stalled.is_some()
             || self.notice.is_some()
             || (self.note.is_none() && self.standing.is_some())
     }
@@ -2976,6 +2999,34 @@ impl Workspace {
                 cx.emit(WorkspaceEvent::VaultChanged);
                 cx.notify();
             }
+            // The core hangs, and the vault is locked until the user opens
+            // it again (`docs/SPEC.md`, "Ein Kern, der hängt"). The lock itself
+            // came as its own event before this one; should that word be
+            // missing, the window lets go all the same.
+            Event::CoreStalled {} => {
+                self.core_stalled = Some(t!("notice.core_stalled").into_owned());
+                self.forget_what_the_vault_gave(cx);
+                cx.emit(WorkspaceEvent::VaultChanged);
+                cx.notify();
+            }
+            // The core turns again: the standing notice goes, and what it
+            // said of the vault stays true (locked until the user opens
+            // it), said once as an ordinary notice.
+            Event::CoreRecovered {} => {
+                if self.core_stalled.take().is_some() {
+                    self.notice = Some(t!("notice.core_recovered").into_owned());
+                    cx.emit(WorkspaceEvent::VaultChanged);
+                    cx.notify();
+                }
+            }
+            // Nothing watches the vault any more: it is locked for the rest
+            // of the run, and that stands until Mimir is ended.
+            Event::VaultWatchFailed {} => {
+                self.core_stalled = Some(t!("notice.vault_watch_failed").into_owned());
+                self.forget_what_the_vault_gave(cx);
+                cx.emit(WorkspaceEvent::VaultChanged);
+                cx.notify();
+            }
             Event::PaneOpened {
                 pane,
                 columns,
@@ -3000,6 +3051,19 @@ impl Workspace {
                     if mouse_changed {
                         cx.notify();
                     }
+                }
+            }
+            Event::Mark { pane, mark } => {
+                // A mark can let output land that was held back: of a time
+                // that is closed to clients it is closed in the same turn.
+                let closes = self.closes_as_fed.contains_key(&pane);
+                if let Some(pane) = self.panes.get(&pane) {
+                    pane.view.update(cx, |view, cx| {
+                        view.mark(mark, cx);
+                        if closes {
+                            view.close_to_clients();
+                        }
+                    });
                 }
             }
             Event::Resized {
@@ -3653,8 +3717,10 @@ impl Workspace {
             self.was_isolated.insert(id);
             self.set_isolated(id, true, cx);
         }
-        // The same settings as the grid in the core, so that both hold the
-        // same rows.
+        // The same rows as the grid in the core: the same scrollback (the
+        // core's is this default too), and nothing else of the options
+        // has a say in what a grid holds. Whether the host may write to
+        // the clipboard is the core's to know; this grid answers nothing.
         let terminal =
             Terminal::with_options(columns.into(), rows.into(), TerminalOptions::default());
         let view = cx.new(|cx| {
@@ -4050,6 +4116,12 @@ impl Workspace {
                         AiPageEvent::VaultGoneConfirmed => this.confirm_vault_gone(window, cx),
                         AiPageEvent::CommandCopied => {
                             if let Some(command) = this.ai_state.command.clone() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(command));
+                            }
+                        }
+                        AiPageEvent::ClientCommandCopied(client) => {
+                            let command = this.ai_state.client_commands.get(client).cloned();
+                            if let Some(command) = command {
                                 cx.write_to_clipboard(ClipboardItem::new_string(command));
                             }
                         }
@@ -4476,6 +4548,9 @@ impl Workspace {
             // choice: the page shows it from there.
             VaultPageEvent::OpenUnprotectedRequested => Request::OpenVaultUnprotected {},
             VaultPageEvent::SealsAnewRequested { proof } => Request::StartSealsAnew {
+                proof: proof.clone(),
+            },
+            VaultPageEvent::RecordKeyAnewRequested { proof } => Request::MakeRecordKeyAnew {
                 proof: proof.clone(),
             },
         };
@@ -5170,7 +5245,9 @@ impl Workspace {
         }
         let by_client = asked.is_some();
         // An earlier session the user wants resumed with this connect.
-        let resume = self.past.wish_for_connect(answered.map(|(pane, _)| pane), by_client);
+        let resume = self
+            .past
+            .wish_for_connect(answered.map(|(pane, _)| pane), by_client);
         let placement = asked
             .as_ref()
             .and_then(|_| self.beside_for_client())
@@ -6777,7 +6854,13 @@ impl Workspace {
         // The user sees that a client did this.
         self.note =
             Some(t!("notice.ai_opened_local_session", session = session.as_str()).into_owned());
-        self.request_pane(None, Some(session), Some((access::Opener::Client, asked)), window, cx);
+        self.request_pane(
+            None,
+            Some(session),
+            Some((access::Opener::Client, asked)),
+            window,
+            cx,
+        );
         self.update_sidebar(cx);
     }
 
@@ -6894,6 +6977,10 @@ impl Workspace {
                     cell_width: *cell_width,
                     cell_height: *cell_height,
                 }));
+            }
+            TerminalViewEvent::CopyLeftOut { blanked, frame } => {
+                self.notice = Some(copy_notice::copy_left_out(*blanked, *frame));
+                cx.notify();
             }
             TerminalViewEvent::OutputIncomplete => {
                 self.notice = Some(t!("notice.output_incomplete").into_owned());
@@ -7106,7 +7193,7 @@ impl Workspace {
                     }));
                 }
                 None => {
-                    self.notice = Some(t!("notice.detach_failed", reason = reason).into_owned());
+                    self.notice = Some(t!("notice.detach_not_held").into_owned());
                     cx.notify();
                 }
             }
@@ -7925,11 +8012,12 @@ impl Workspace {
             .truncate()
             .child(self.pane_heading(id).unwrap_or_default())
             .into_any_element();
+        // As the caption shows a title: it comes from a program and is data.
         let title = pane
             .title
             .as_deref()
-            .map(str::trim)
-            .filter(|title| !title.is_empty() && self.names.contains_key(&id));
+            .and_then(shown_title)
+            .filter(|_| self.names.contains_key(&id));
         let mut shown = vec![heading];
         if let Some(title) = title {
             shown.push(
@@ -7941,7 +8029,7 @@ impl Workspace {
                     .truncate()
                     .ml(theme::m(theme::PAD))
                     .text_color(rgb(theme::TEXT_FAINT))
-                    .child(title.to_owned())
+                    .child(title)
                     .into_any_element(),
             );
         }

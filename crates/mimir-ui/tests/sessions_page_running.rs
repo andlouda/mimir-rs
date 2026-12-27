@@ -14,9 +14,7 @@ use gpui::{
     px, size, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualContext, VisualTestContext,
 };
 use mimir_proto::{PaneId, PastSession, Said};
-use mimir_ui::sessions_page::{
-    self, Listing, Machine, Running, SessionsPage, SessionsPageEvent,
-};
+use mimir_ui::sessions_page::{self, Listing, Machine, Running, SessionsPage, SessionsPageEvent};
 
 type Events = Rc<RefCell<Vec<SessionsPageEvent>>>;
 
@@ -33,7 +31,9 @@ fn session(id: &str, pane: Option<u64>) -> PastSession {
         directory: Some("/home/u/proj".to_owned()),
         last_prompt: None,
         pane: pane.map(PaneId),
-        resume_line: Some(Said::new(format!("cd '/home/u/proj' && claude --resume {id}"))),
+        resume_line: Some(Said::new(format!(
+            "cd '/home/u/proj' && claude --resume {id}"
+        ))),
         resume_isolated: false,
     }
 }
@@ -49,8 +49,7 @@ fn running(pane: u64, state: &str) -> Running {
 
 fn open(cx: &mut TestAppContext) -> (Entity<SessionsPage>, &mut VisualTestContext, Events) {
     cx.update(sessions_page::init);
-    let (page, cx) =
-        cx.add_window_view(|_window, cx| SessionsPage::new(vec![Machine::this()], cx));
+    let (page, cx) = cx.add_window_view(|_window, cx| SessionsPage::new(vec![Machine::this()], cx));
     let events = Events::default();
     cx.update(|_, cx| {
         let events = events.clone();
@@ -110,7 +109,11 @@ fn the_sessions_that_run_stand_first_and_the_earlier_ones_under_them(cx: &mut Te
     assert!(head.top() < none.top() && none.bottom() <= earlier.top());
     assert!(earlier.bottom() <= row.top());
 
-    run(&page, cx, vec![running(2, "waits for you"), running(5, "working")]);
+    run(
+        &page,
+        cx,
+        vec![running(2, "waits for you"), running(5, "working")],
+    );
     assert_eq!(at(cx, "sessions-running-none"), None);
     let first = at(cx, "sessions-running-row-0").expect("the first that runs");
     let second = at(cx, "sessions-running-row-1").expect("the second that runs");
@@ -151,15 +154,25 @@ fn a_session_that_runs_is_listed_once(cx: &mut TestAppContext) {
 fn a_running_session_leads_to_its_pane_by_click_and_by_enter(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx);
     list(&page, cx, Vec::new());
-    run(&page, cx, vec![running(2, "working"), running(5, "waits for you")]);
+    run(
+        &page,
+        cx,
+        vec![running(2, "working"), running(5, "waits for you")],
+    );
 
     click(cx, "sessions-running-go-1");
-    assert_eq!(*events.borrow(), [SessionsPageEvent::PaneRequested(PaneId(5))]);
+    assert_eq!(
+        *events.borrow(),
+        [SessionsPageEvent::PaneRequested(PaneId(5))]
+    );
     events.borrow_mut().clear();
 
     // The line itself, beside its action.
     click(cx, "sessions-running-state-0");
-    assert_eq!(*events.borrow(), [SessionsPageEvent::PaneRequested(PaneId(2))]);
+    assert_eq!(
+        *events.borrow(),
+        [SessionsPageEvent::PaneRequested(PaneId(2))]
+    );
     events.borrow_mut().clear();
 
     // With no earlier session the keyboard begins on the first that runs.
@@ -168,7 +181,10 @@ fn a_running_session_leads_to_its_pane_by_click_and_by_enter(cx: &mut TestAppCon
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
-    assert_eq!(*events.borrow(), [SessionsPageEvent::PaneRequested(PaneId(2))]);
+    assert_eq!(
+        *events.borrow(),
+        [SessionsPageEvent::PaneRequested(PaneId(2))]
+    );
 }
 
 // Fails if `SessionsPage::step_row` steps onto an earlier session that is

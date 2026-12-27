@@ -19,10 +19,12 @@ impl fmt::Debug for Carried {
                 text,
                 complete,
                 marker,
+                blanked,
             } => formatter
                 .debug_struct("Content")
                 .field("pane", pane)
                 .field("bytes", &text.len())
+                .field("blanked", blanked)
                 .field("complete", complete)
                 .field("marker", marker)
                 .finish(),

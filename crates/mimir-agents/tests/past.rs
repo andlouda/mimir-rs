@@ -81,7 +81,14 @@ fn only_a_name_in_the_form_of_a_session_gives_an_id() {
     ] {
         assert_eq!(session_id(name), None, "{name:?}");
     }
-    for id in ["", "abc", "-0b7d1c9e", "0b7d1c9e;x", "0b7d1c9e.jsonl", "a/b/c/d/e"] {
+    for id in [
+        "",
+        "abc",
+        "-0b7d1c9e",
+        "0b7d1c9e;x",
+        "0b7d1c9e.jsonl",
+        "a/b/c/d/e",
+    ] {
         assert_eq!(session_file_name(id), None, "{id:?}");
     }
     let long = "a".repeat(65);
@@ -121,8 +128,12 @@ fn a_directory_is_resumable_only_as_an_absolute_path_of_clean_text() {
     // another order than it is typed.
     assert!(!is_resumable_directory("/home/u/my\u{a0}proj"));
     assert!(!is_resumable_directory("/home/u/my\u{3000}proj"));
-    assert!(!is_resumable_directory("/home/u/\u{5e9}\u{5dc}\u{5d5}\u{5dd}"));
-    assert!(!is_resumable_directory("/home/u/\u{645}\u{634}\u{631}\u{648}\u{639}"));
+    assert!(!is_resumable_directory(
+        "/home/u/\u{5e9}\u{5dc}\u{5d5}\u{5dd}"
+    ));
+    assert!(!is_resumable_directory(
+        "/home/u/\u{645}\u{634}\u{631}\u{648}\u{639}"
+    ));
 
     let longest = format!("/{}", "a".repeat(MAX_RESUME_DIRECTORY_BYTES - 1));
     assert!(is_resumable_directory(&longest));
@@ -143,8 +154,7 @@ fn a_file_names_no_directory_that_does_not_fit_its_place() {
 
     // The agent went into a directory below and never came back: the last
     // line that names the directory of the project counts.
-    let moved =
-        user_line("/home/u/proj", "one") + &user_line("/home/u/proj/sub", "two");
+    let moved = user_line("/home/u/proj", "one") + &user_line("/home/u/proj/sub", "two");
     assert_eq!(
         resume_directory(moved.as_bytes(), PROJECT),
         Some("/home/u/proj".to_owned())
@@ -231,7 +241,11 @@ fn a_line_longer_than_a_line_may_be_is_passed_over() {
 
     // The end of a file that starts in the middle of such a line: what is
     // left of the line is no object, and the lines after it are read.
-    let cut = format!("{}\n{}", &huge[huge.len() / 2..], user_line("/home/u/proj", "after"));
+    let cut = format!(
+        "{}\n{}",
+        &huge[huge.len() / 2..],
+        user_line("/home/u/proj", "after")
+    );
     assert_eq!(
         summary(cut.as_bytes(), PROJECT),
         PastSummary {
@@ -257,7 +271,11 @@ fn the_prompt_is_one_clean_line_of_limited_length() {
     let long = "word ".repeat(10_000);
     let told = summary(user_line("/home/u/proj", &long).as_bytes(), PROJECT);
     let prompt = told.last_prompt.unwrap();
-    assert!(prompt.chars().count() <= MAX_PAST_PROMPT_CHARS, "{}", prompt.len());
+    assert!(
+        prompt.chars().count() <= MAX_PAST_PROMPT_CHARS,
+        "{}",
+        prompt.len()
+    );
     assert!(prompt.ends_with('…'));
 
     // What Claude Code wrote in the name of the user is no prompt.
@@ -281,10 +299,7 @@ fn the_earliest_time_any_line_names_is_told_whatever_the_order() {
         Some(1_789_466_400_000)
     );
     assert_eq!(summary(b"", PROJECT).earliest_ms, None);
-    assert_eq!(
-        summary(b"{\"type\":\"mode\"}\n", PROJECT).earliest_ms,
-        None
-    );
+    assert_eq!(summary(b"{\"type\":\"mode\"}\n", PROJECT).earliest_ms, None);
 }
 
 // Fails if `earliest_in` in `src/past.rs` passes over a line that could
@@ -296,7 +311,10 @@ fn the_earliest_time_any_line_names_is_told_whatever_the_order() {
 #[test]
 fn no_earliest_time_is_told_where_a_line_could_hide_an_earlier_one() {
     let timed = "{\"type\":\"user\",\"timestamp\":\"2026-09-15T10:00:09Z\"}\n";
-    let long = format!("{{\"type\":\"user\",\"pad\":\"{}\"}}\n", "x".repeat(MAX_LINE_BYTES));
+    let long = format!(
+        "{{\"type\":\"user\",\"pad\":\"{}\"}}\n",
+        "x".repeat(MAX_LINE_BYTES)
+    );
     let hiding = [
         // No JSON object, in several forms.
         "[\"2020-01-01T00:00:00Z\"]\n",
@@ -314,7 +332,11 @@ fn no_earliest_time_is_told_where_a_line_could_hide_an_earlier_one() {
     for line in hiding {
         for file in [format!("{line}{timed}"), format!("{timed}{line}")] {
             let shown: String = file.chars().take(60).collect();
-            assert_eq!(summary(file.as_bytes(), PROJECT).earliest_ms, None, "{shown}");
+            assert_eq!(
+                summary(file.as_bytes(), PROJECT).earliest_ms,
+                None,
+                "{shown}"
+            );
         }
     }
     // A last line that is still being written hides nothing less.

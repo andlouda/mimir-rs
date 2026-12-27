@@ -35,14 +35,19 @@ async fn a_session_that_resumes_isolated_is_not_started_in_a_pane_that_is_not() 
     // Nobody told the core that this pane is isolated.
     let pane = open_plain_pane_with(&core, "cat").await;
 
-    let answer = core.request(resuming(pane, PROJECT, ID, Some(&line_of(ID)))).await;
+    let answer = core
+        .request(resuming(pane, PROJECT, ID, Some(&line_of(ID))))
+        .await;
 
     assert_eq!(code_of(&answer), Some(ErrorCode::Invalid), "{answer:?}");
     // Fixed words: nothing of the session in them.
     let Response::Error { message, .. } = &answer else {
         panic!("{answer:?}");
     };
-    assert!(!message.contains(ID) && !message.contains("/home/u/proj"), "{message}");
+    assert!(
+        !message.contains(ID) && !message.contains("/home/u/proj"),
+        "{message}"
+    );
     // Nothing was typed. (The screen is asked after the answer; nothing is
     // on its way that could still arrive.)
     assert_eq!(screen_of(&core, pane).await.trim(), "");
@@ -66,7 +71,9 @@ async fn told_that_the_pane_is_isolated_the_core_sends_the_line() {
     let pane = open_plain_pane_with(&core, "cat").await;
     isolate(&core, pane, true).await;
 
-    let answer = core.request(resuming(pane, PROJECT, ID, Some(&line_of(ID)))).await;
+    let answer = core
+        .request(resuming(pane, PROJECT, ID, Some(&line_of(ID))))
+        .await;
 
     assert_eq!(answer, Response::Done);
     screen_shows(&core, pane, &line_of(ID)).await;
@@ -90,7 +97,10 @@ async fn an_isolation_lifted_while_the_host_is_asked_keeps_the_line_out() {
     let (reading, go_on) = host.hold_next_read();
 
     let asked = core.send(resuming(pane, PROJECT, ID, Some(&line_of(ID))));
-    timeout(PATIENCE, reading).await.expect("the host is asked").unwrap();
+    timeout(PATIENCE, reading)
+        .await
+        .expect("the host is asked")
+        .unwrap();
     isolate(&core, pane, false).await;
     go_on.send(()).unwrap();
     let answer = timeout(PATIENCE, asked).await.expect("an answer");

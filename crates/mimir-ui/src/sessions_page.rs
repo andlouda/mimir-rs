@@ -246,12 +246,7 @@ impl SessionsPage {
 
     /// What the core said of the sessions of `profile`. An answer for
     /// another machine than the chosen one came too late and is dropped.
-    pub fn set_listing(
-        &mut self,
-        profile: Option<&str>,
-        listing: Listing,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_listing(&mut self, profile: Option<&str>, listing: Listing, cx: &mut Context<Self>) {
         if self.machine().profile.as_deref() != profile {
             return;
         }
@@ -557,7 +552,11 @@ impl SessionsPage {
         // Where the keyboard arrives it goes to the newest session. Where
         // what it was on is gone it goes to the way back and nowhere else: a
         // stray Enter then leaves the page and resumes no other session.
-        let stop = if arrives { self.first_stop() } else { Stop::Back };
+        let stop = if arrives {
+            self.first_stop()
+        } else {
+            Stop::Back
+        };
         let handle = self.handle(stop, cx);
         window.defer(cx, move |window, cx| handle.focus(window, cx));
     }

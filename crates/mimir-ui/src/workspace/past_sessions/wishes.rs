@@ -46,7 +46,10 @@ impl Patience {
     /// How long to rest before the next try, this long after the wish
     /// began; `None` once the time is over. Never beyond the end of it.
     pub(super) fn rest_after(&self, passed: Duration) -> Option<Duration> {
-        let left = self.all.checked_sub(passed).filter(|left| !left.is_zero())?;
+        let left = self
+            .all
+            .checked_sub(passed)
+            .filter(|left| !left.is_zero())?;
         let rest = if passed < self.fast_for {
             self.fast_every
         } else {

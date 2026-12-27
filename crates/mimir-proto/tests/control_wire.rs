@@ -5,10 +5,10 @@
 use std::fmt::Debug;
 
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, Page,
-    PaneInfo, PaneRights, PaneSide, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, SetInfo,
-    Side, Tool, ToolAccess, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_LINE,
-    MAX_PART_WIDTH, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
+    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, HelloKey, Level, Levels, NamedKey,
+    Page, PaneInfo, PaneRights, PaneSide, ReadWhat, ReferenceKind, RefusalCode, ServerMessage,
+    SetInfo, Side, Tool, ToolAccess, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY,
+    MAX_LINE, MAX_PART_WIDTH, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde::de::DeserializeOwned;
@@ -1012,9 +1012,22 @@ fn what_a_client_says() {
             protocol: PROTOCOL,
             role: "mcp".into(),
             name: "claude-code".into(),
+            key: None,
         },
         r#"{"type":"hello","protocol":1,"role":"mcp","name":"claude-code"}"#,
     );
+    let with_key = ClientMessage::Hello {
+        protocol: PROTOCOL,
+        role: "mcp".into(),
+        name: "claude-code".into(),
+        key: Some(HelloKey::new("mimir_00".into())),
+    };
+    pinned(
+        &with_key,
+        r#"{"type":"hello","protocol":1,"role":"mcp","name":"claude-code","key":"mimir_00"}"#,
+    );
+    // The key is a secret: no message that is printed says it.
+    assert!(!format!("{with_key:?}").contains("mimir_00"));
     pinned(
         &ClientMessage::Call {
             id: 7,
@@ -1120,6 +1133,7 @@ fn what_mimir_answers() {
             text: "$ ls\nCargo.toml".into(),
             complete: true,
             marker: None,
+            blanked: 0,
         },
         r#"{"type":"content","id":7,"pane":3,"text":"$ ls\nCargo.toml","complete":true}"#,
     );
@@ -1130,6 +1144,7 @@ fn what_mimir_answers() {
             text: String::new(),
             complete: false,
             marker: None,
+            blanked: 0,
         },
         r#"{"type":"content","id":9,"pane":3,"text":"","complete":false}"#,
     );
@@ -1141,6 +1156,7 @@ fn what_mimir_answers() {
             text: "b".into(),
             complete: false,
             marker: Some(17),
+            blanked: 0,
         },
         r#"{"type":"content","id":9,"pane":3,"text":"b","complete":false,"marker":17}"#,
     );
@@ -1204,6 +1220,7 @@ fn the_words_of_the_small_types() {
     pinned(&RefusalCode::Protocol, r#""protocol""#);
     pinned(&RefusalCode::Barred, r#""barred""#);
     pinned(&RefusalCode::Locked, r#""locked""#);
+    pinned(&RefusalCode::Key, r#""key""#);
     pinned(&RefusalCode::RateLimited, r#""rate_limited""#);
     pinned(&Side::Right, r#""right""#);
     pinned(&Side::Below, r#""below""#);
@@ -1453,6 +1470,7 @@ fn a_message_is_one_line_whatever_its_text() {
         id: 1,
         pane: 2,
         text: "a\nb\r\nc\u{2028}d\u{85}e\u{0}f".into(),
+        blanked: 0,
         complete: true,
         marker: None,
     };

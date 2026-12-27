@@ -181,7 +181,9 @@ impl Past {
 
     /// Whether the wish with this number is still the one of the pane.
     fn is_current(&self, pane: PaneId, number: u64) -> bool {
-        self.typing.get(&pane).is_some_and(|wish| wish.number == number)
+        self.typing
+            .get(&pane)
+            .is_some_and(|wish| wish.number == number)
     }
 
     /// The user typed into a pane. On this machine the wish that stands at
@@ -211,7 +213,9 @@ impl Past {
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 /// The answer of the core about the sessions of a machine, as the page
@@ -558,7 +562,10 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let outcome = loop {
                 // Looked at before each request and after each answer.
-                if patience.rest_after(clock.now().duration_since(began)).is_none() {
+                if patience
+                    .rest_after(clock.now().duration_since(began))
+                    .is_none()
+                {
                     break Typing::GivenUp;
                 }
                 let asked = this.update(cx, |this, cx| {

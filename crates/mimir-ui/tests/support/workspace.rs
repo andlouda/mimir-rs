@@ -771,6 +771,7 @@ impl CoreClient for FakeCore {
                 rows: 24,
                 complete: true,
                 marker: None,
+                blanked: 0,
             },
             Request::Agents {} => {
                 self.states_asked.set(self.states_asked.get() + 1);
@@ -2248,6 +2249,7 @@ fn one_entry() -> mimir_ui::audit_page::AuditState {
             host_key: None,
             way: None,
             keyring: None,
+            count: None,
             time: 1_766_160_000_000,
             role: "mcp".into(),
             client: "claude-code".into(),
@@ -2701,6 +2703,8 @@ impl Connection for ToTheGate {
                 protocol,
                 role,
                 name,
+                // The hello of no connection: nobody is asked for a key.
+                key: _,
             } => match self.gate.hello(*protocol, role, name) {
                 Ok((client, welcome)) => {
                     self.client = Some(client);

@@ -61,11 +61,13 @@ fn is_continued(line: &str) -> bool {
     backslashes % 2 == 1
 }
 
-/// Copied text without the frame of an agent's box.
+/// Copied text without the frame of an agent's box, where the text holds a
+/// whole box.
 ///
-/// Agents draw boxes around their prompt and their questions. Two kinds of
-/// lines belong to such a frame, and each line is judged by itself, so that
-/// a selection of some lines of a box loses the frame as well:
+/// Agents draw boxes around their prompt and their questions. A whole box
+/// is a border at the top and a border at the bottom, and between them
+/// nothing but lines that stand between the two sides of a box and
+/// borders that divide it:
 ///
 /// - A border: a corner or joint at both ends and between them nothing but
 ///   the line it is drawn with, or that line and a title (`╭────╮`,
@@ -76,39 +78,65 @@ fn is_continued(line: &str) -> bool {
 ///   indentation of the content.
 ///
 /// Everything else stays byte for byte, because the same characters occur
-/// in ordinary output. In doubt a frame stays:
+/// in ordinary output, and a copy never loses a line of its source
+/// (docs/SPEC.md, "Umbrüche"; decided on 25 December 2026: "byte-gleich"
+/// of acceptance test 2 goes first). Before, every line was judged by
+/// itself: a line of some output that looked like a border was dropped
+/// from a selection, and a line between two bars lost them. So:
 ///
+/// - Lines selected from inside a box, without its top and its bottom,
+///   keep their sides: without the borders nothing says that this is a
+///   box and not a table or a drawing.
+/// - A border alone stays.
+/// - A box with a line in it that does not stand between two sides (the
+///   row of a table with a third bar, text beside the box) is no whole
+///   box, and stays as it is.
 /// - A side at one end only is none: the output of `tree` begins with
-///   bars, and some agents mark a message with a bar on the left. This is
-///   also what is left of the first and the last line when a selection
-///   starts or ends in the middle of them.
-/// - A line with a third bar between the sides is the row of a table, and
-///   a border with a joint or a corner between its ends belongs to a table
-///   or a drawing.
-/// - A border without one of its ends, or a rule without corners, is a
-///   line that someone drew.
+///   bars, and some agents mark a message with a bar on the left.
+/// - A border with a joint or a corner between its ends belongs to a
+///   table or a drawing; a border without one of its ends, or a rule
+///   without corners, is a line that someone drew.
 pub fn without_box_frame(text: &str) -> String {
-    let mut result = String::with_capacity(text.len());
-    let mut first = true;
-    for line in text.split('\n') {
-        if is_border(line) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut kept: Vec<String> = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    while at < lines.len() {
+        let Some(length) = whole_box(&lines[at..]) else {
+            kept.push(lines[at].to_owned());
+            at += 1;
             continue;
-        }
-        if !first {
-            result.push('\n');
-        }
-        first = false;
-        match between_sides(line) {
-            // An empty line of a box is an empty line and not indentation.
-            Some((_, "")) => {}
-            Some((indentation, content)) => {
-                result.push_str(indentation);
-                result.push_str(content);
+        };
+        for line in &lines[at..at + length] {
+            match between_sides(line) {
+                // An empty line of a box is an empty line and not
+                // indentation.
+                Some((_, "")) => kept.push(String::new()),
+                Some((indentation, content)) => kept.push(format!("{indentation}{content}")),
+                // A border.
+                None => {}
             }
-            None => result.push_str(line),
+        }
+        at += length;
+    }
+    kept.join("\n")
+}
+
+/// How many of `lines` are a whole box that begins with the first of
+/// them: from a border to the last border that only lines between two
+/// sides and other borders stand before.
+fn whole_box(lines: &[&str]) -> Option<usize> {
+    if !is_border(lines.first()?) {
+        return None;
+    }
+    let mut length = None;
+    for (index, line) in lines.iter().enumerate().skip(1) {
+        if is_border(line) {
+            length = Some(index + 1);
+        } else if between_sides(line).is_none() {
+            break;
         }
     }
-    result
+    length
 }
 
 /// Whether the line is the top or the bottom of a box or divides one.

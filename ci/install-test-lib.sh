@@ -95,6 +95,7 @@ places() {
   BIN="$H/.local/bin"
   DATA="$H/.local/share"
   INSTALL="$DATA/mimir-rs-install"
+  DOC="$DATA/doc/mimir"
   ENTRY="$DATA/applications/io.github.andlouda.Mimir.desktop"
   ICON="$DATA/icons/hicolor/scalable/apps/io.github.andlouda.Mimir.svg"
   INFO="$DATA/metainfo/io.github.andlouda.Mimir.metainfo.xml"
@@ -111,6 +112,8 @@ world() {
     "$HERE/test-programs.sh" "$HERE/test-programs.txt" \
     "$HERE/keep-test-program.sh" "$REPO/ci/"
   cp -r "$HERE/install" "$REPO/ci/"
+  echo 'made-up licence' >"$REPO/LICENSE"
+  echo 'made-up notice' >"$REPO/NOTICE"
   echo 'target/' >"$REPO/.gitignore"
   g init -q
   TEST_PATH=''
@@ -154,12 +157,16 @@ build() { # <version>
   program "$1" >"$REPO/target/release/mimir"
   chmod 0700 "$REPO/target/release/mimir"
   echo "hook $1" >"$REPO/target/release/mimir-hook"
+  echo "licence texts $1" >"$REPO/target/release/mimir-third-party-licenses.txt"
   stamp_build
 }
 stamp_build() {
   printf 'commit %s\nbuilt_at 1\nmimir %s\nmimir-hook %s\n' "$COMMIT" \
     "$(sum "$REPO/target/release/mimir")" "$(sum "$REPO/target/release/mimir-hook")" \
     >"$REPO/target/release/mimir-build.txt"
+  printf 'third-party-licenses %s\n' \
+    "$(sum "$REPO/target/release/mimir-third-party-licenses.txt")" \
+    >>"$REPO/target/release/mimir-build.txt"
 }
 # The same, and its check was green.
 release() { # <version>

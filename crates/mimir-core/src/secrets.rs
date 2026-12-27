@@ -148,14 +148,29 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::hardware_key::PinBound;
 use crate::keyring::{Keyring, KEYRING};
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
+
+mod key_material;
+mod open_key;
+mod own;
+mod way_pins;
+
+use key_material::WorkMemory;
+pub use key_material::{key_memory, KeyMemory, VaultKey};
+use open_key::{proved_by, OpenKey, OpenedFrom};
+pub use own::{
+    given_up, is_own, on_new_key, retired_number, when_gone, GivenUp, OnNewKey, OwnFamily,
+    OwnSecret, WhenGone, GONE, MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS, RECORD_KEY_RETIRED,
+};
+pub use way_pins::{WaysStand, WAY_PINS};
 
 /// The largest secret the vault takes, in bytes.
 pub const MAX_SECRET: usize = 64 * 1024;
@@ -167,9 +182,22 @@ pub const MAX_ID: usize = 200;
 /// The work Argon2id does for a new vault: 64 MiB of memory, three passes,
 /// one lane. An opened head may ask for more, up to the limits below, and
 /// never for less.
-const MEMORY_KIB: u32 = 64 * 1024;
-const PASSES: u32 = 3;
-const LANES: u32 = 1;
+const MEMORY_KIB: u32 = WORK[0];
+const PASSES: u32 = WORK[1];
+const LANES: u32 = WORK[2];
+/// The one place the work is set: memory in KiB, passes, lanes.
+#[cfg(not(test))]
+const WORK: [u32; 3] = [64 * 1024, 3, 1];
+/// In the unit tests of this crate only: the smallest work Argon2id takes
+/// (8 KiB, one pass, one lane), so that the many vaults the tests set up
+/// and open cost milliseconds and no memory to speak of on the Pi. Never
+/// in a program: the tests in `tests/` build the crate as a program does
+/// and keep the real work, and so does every release.
+#[cfg(test)]
+const WORK: [u32; 3] = [8, 1, 1];
+// What a program is built with never asks for less than this.
+#[cfg(not(test))]
+const _: () = assert!(WORK[0] >= 64 * 1024 && WORK[1] >= 3 && WORK[2] >= 1);
 /// More than this a head does not get: a file must not be able to make the
 /// program fill the machine's memory.
 const MOST_MEMORY_KIB: u32 = 1024 * 1024;
@@ -190,9 +218,18 @@ const SECOND_FORMAT: u32 = 2;
 /// The format of a new vault: a sealed index in the head, and a new key
 /// of the vault whenever a way in changes.
 const FORMAT: u32 = 3;
-/// What the proof in a head of format 3, the wrapped key of a way, a
+/// The same, for a vault that holds something a build before 27 December 2026
+/// does not know: what a hardware key granted for its PIN (in a way, and in
+/// [`WAY_PINS`]), a retired secret of Mimir's own, or the mark [`GONE`]. Such a
+/// build refuses the number; without it, it would open the vault and take
+/// the retired keys for secrets of the user's. Written only where one of them is
+/// ([`needs_fourth_format`]); a vault never goes back.
+const FOURTH_FORMAT: u32 = 4;
+/// What the proof in a head of format 3, the wrapped key of a way (in format
+/// 4 as well: nobody has its key while a head is raised), a
 /// sealed secret and the index are bound to.
 const CHECK_BOUND_TO_3: &str = "mimir vault head 3";
+const CHECK_BOUND_TO_4: &str = "mimir vault head 4";
 const WAY_BOUND_TO_3: &str = "mimir vault way 3";
 const ENTRY_BOUND_TO_3: &str = "mimir vault secret 3";
 const INDEX_BOUND_TO: &str = "mimir vault index 3";
@@ -229,33 +266,6 @@ const LOCK_WAIT: Duration = Duration::from_secs(120);
 /// seconds of one Argon2id: five in a row is a vault being changed without
 /// a pause, and an error says so instead of working on without end.
 const DERIVE_ROUNDS: usize = 5;
-/// The secrets Mimir keeps in the vault for itself and relies on: the key
-/// and the index of the seals over rights entries and what it keeps that
-/// only makes Mimir stricter (`crate::seal`), and the
-/// private key of the record of the agents (`crate::record_seal`) and the
-/// marks of isolation of that record (`crate::record::ISOLATION_MARKS`,
-/// the third review of 22 December 2026, M6). Mimir
-/// never deletes one of them while the vault is locked, and whoever finds
-/// one gone would make it anew and lose what it protected without a word.
-/// So in a vault of format 3 a note of a deletion counts for nothing for
-/// them, and one that the sealed index lists and whose file is gone is
-/// damaged, never absent (`handed_out`).
-pub const OWN_SECRETS: [&str; 8] = [
-    crate::seal::KEY_NAME,
-    crate::seal::INDEX_NAME,
-    crate::seal::STRICT_NAME,
-    crate::record_seal::RECORD_KEY,
-    crate::record::ISOLATION_MARKS,
-    crate::limits::register::LIMITS_NAME,
-    crate::limits::register::BARS_NAME,
-    crate::log_ends::ENDS_NAME,
-];
-
-/// Whether this is one of [`OWN_SECRETS`].
-pub fn is_own(id: &SecretId) -> bool {
-    OWN_SECRETS.contains(&id.as_str())
-}
-
 /// The directory of entries of a vault that got a new key: this, and 16
 /// hex digits. A vault that was set up has [`ENTRIES`].
 const ENTRIES_PREFIX: &str = "secrets-";
@@ -771,6 +781,11 @@ pub struct Way {
     pub kind: WayKind,
     /// The user's name for a hardware key; empty for the master password.
     pub name: String,
+    /// For a hardware key: what makes its PIN a part of what opens the
+    /// vault, as the key said when the way was made ([`PinBound`]; unknown
+    /// for a way from before 25 December 2026). `None` for the master
+    /// password.
+    pub pin: Option<PinBound>,
 }
 
 /// What a hardware key has to be asked so that its answer opens the vault.
@@ -912,10 +927,26 @@ impl Head {
     fn is_whole(&self) -> bool {
         let shape = match self.format {
             SECOND_FORMAT => self.entries.is_none() && self.index.is_none(),
-            FORMAT => self.index.is_some() && self.entries.as_deref().is_some_and(is_entries_name),
+            FORMAT | FOURTH_FORMAT => {
+                self.index.is_some() && self.entries.as_deref().is_some_and(is_entries_name)
+            }
             _ => false,
         };
-        shape && !self.ways.is_empty() && self.ways.len() <= MAX_WAYS
+        // Mimir never writes more than one way of a master password. A
+        // head with more was written by somebody else, and each of them
+        // would cost an unlock the work of one Argon2id, up to the limits a
+        // head may ask for (finding V-L5 of the audit of 25 December 2026).
+        let passwords = self
+            .ways
+            .iter()
+            .filter(|way| way.kind() == WayKind::MasterPassword)
+            .count();
+        shape && !self.ways.is_empty() && self.ways.len() <= MAX_WAYS && passwords <= 1
+    }
+
+    /// Whether this is a head of a format with a sealed index (3 or 4).
+    fn has_index(&self) -> bool {
+        matches!(self.format, FORMAT | FOURTH_FORMAT)
     }
 
     /// The name of the directory of the entries.
@@ -929,13 +960,13 @@ impl Head {
     }
 }
 
-/// What the proof of a head is bound to: in format 3 with the directory of
+/// What the proof of a head is bound to: in format 3 and 4 with the directory of
 /// its entries, so that a head cannot be pointed at another one.
 fn check_bound_to(format: u32, entries: &str) -> Vec<u8> {
-    if format == FORMAT {
-        format!("{CHECK_BOUND_TO_3}\0{entries}").into_bytes()
-    } else {
-        CHECK_BOUND_TO.to_vec()
+    match format {
+        FORMAT => format!("{CHECK_BOUND_TO_3}\0{entries}").into_bytes(),
+        FOURTH_FORMAT => format!("{CHECK_BOUND_TO_4}\0{entries}").into_bytes(),
+        _ => CHECK_BOUND_TO.to_vec(),
     }
 }
 
@@ -1061,7 +1092,62 @@ enum WayOnDisk {
         credential: String,
         salt: String,
         wrapped: Sealed,
+        /// What binds the PIN of the key into its credential, as the key
+        /// said when the way was made (finding V-M2 of the audit of 25
+        /// December 2026). Not written for a way that does not know: a way
+        /// from before, which reads as it always did.
+        ///
+        /// What stands here is part of what the wrapped key is bound to
+        /// ([`WayOnDisk::bound_to`]), so a changed word makes the way open
+        /// nothing. It is still only a hint, read without a key: what the
+        /// key granted is kept under the key of the vault (`way_pins`), and
+        /// a new key of the vault wraps the way with that, never with this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pin: Option<PinOnDisk>,
     },
+}
+
+/// [`PinBound`] as a way keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PinOnDisk {
+    Proved,
+    Required,
+    ByVersion,
+    No,
+}
+
+impl PinOnDisk {
+    /// What a way keeps of this; nothing where it is not known.
+    fn of(pin: PinBound) -> Option<Self> {
+        match pin {
+            PinBound::Proved => Some(Self::Proved),
+            PinBound::Required => Some(Self::Required),
+            PinBound::ByVersion => Some(Self::ByVersion),
+            PinBound::No => Some(Self::No),
+            PinBound::Unknown => None,
+        }
+    }
+
+    fn told(kept: Option<Self>) -> PinBound {
+        match kept {
+            Some(Self::Proved) => PinBound::Proved,
+            Some(Self::Required) => PinBound::Required,
+            Some(Self::ByVersion) => PinBound::ByVersion,
+            Some(Self::No) => PinBound::No,
+            None => PinBound::Unknown,
+        }
+    }
+
+    /// The word the wrapped key of the way is bound to.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Proved => "proved",
+            Self::Required => "required",
+            Self::ByVersion => "by_version",
+            Self::No => "no",
+        }
+    }
 }
 
 impl WayOnDisk {
@@ -1095,7 +1181,36 @@ impl WayOnDisk {
                 // is data, and is told as one plain line whatever it is.
                 Self::HardwareKey { name, .. } => way_name(name),
             },
+            pin: match self {
+                Self::MasterPassword { .. } => None,
+                Self::HardwareKey { pin, .. } => Some(PinOnDisk::told(*pin)),
+            },
         }
+    }
+
+    /// Whether the way holds what its key granted for its PIN.
+    fn says_of_its_pin(&self) -> bool {
+        matches!(self, Self::HardwareKey { pin: Some(_), .. })
+    }
+
+    /// What the wrapped key of this way is bound to, in a head of this
+    /// format: its id and kind, and for a hardware key that records what
+    /// binds its PIN, that as well.
+    fn bound_to(&self, format: u32) -> String {
+        match self {
+            Self::MasterPassword { id, .. } => way_bound_to(id, WayKind::MasterPassword, format),
+            Self::HardwareKey { id, pin, .. } => key_way_bound_to(id, *pin, format),
+        }
+    }
+}
+
+/// What the wrapped key of the way of a hardware key is bound to. A way
+/// that records nothing of its PIN is bound as before that was recorded.
+fn key_way_bound_to(id: &str, pin: Option<PinOnDisk>, format: u32) -> String {
+    let bound = way_bound_to(id, WayKind::HardwareKey, format);
+    match pin {
+        Some(pin) => format!("{bound}\0pin\0{}", pin.word()),
+        None => bound,
     }
 }
 
@@ -1105,7 +1220,7 @@ fn way_bound_to(id: &str, kind: WayKind, format: u32) -> String {
         WayKind::MasterPassword => "master_password",
         WayKind::HardwareKey => "hardware_key",
     };
-    let bound = if format == FORMAT {
+    let bound = if matches!(format, FORMAT | FOURTH_FORMAT) {
         WAY_BOUND_TO_3
     } else {
         WAY_BOUND_TO
@@ -1173,8 +1288,6 @@ struct Entry {
 fn entry_bound_to(id: &SecretId, version: u64) -> String {
     format!("{ENTRY_BOUND_TO_3}\0{version}\0{}", id.as_str())
 }
-
-pub(crate) type VaultKey = Zeroizing<[u8; KEY_LENGTH]>;
 
 /// The lock on the directory of the vault that keeps every other run of
 /// Mimir out (findings M4 of the second review): `flock` on the directory
@@ -1541,7 +1654,7 @@ impl<'a> Derivations<'a> {
                 && made.from.expose() == from.expose()
         });
         if let Some(found) = found {
-            return Ok(found.key.clone());
+            return Ok(found.key.share());
         }
         if self.looking_up {
             self.missed = true;
@@ -1554,7 +1667,7 @@ impl<'a> Derivations<'a> {
             salt: salt.to_vec(),
             work,
             fresh: false,
-            key: key.clone(),
+            key: key.share(),
         });
         Ok(key)
     }
@@ -1578,7 +1691,7 @@ impl<'a> Derivations<'a> {
                 .as_slice()
                 .try_into()
                 .map_err(|_| SecretError::Damaged)?;
-            return Ok((salt, found.key.clone()));
+            return Ok((salt, found.key.share()));
         }
         let salt = self.noted(random::<SALT_LENGTH>())?;
         self.while_making();
@@ -1588,7 +1701,7 @@ impl<'a> Derivations<'a> {
             salt: salt.to_vec(),
             work: [MEMORY_KIB, PASSES, LANES],
             fresh: true,
-            key: key.clone(),
+            key: key.share(),
         });
         Ok((salt, key))
     }
@@ -1618,7 +1731,10 @@ impl<'a> Derivations<'a> {
 /// for each secret.
 pub struct Vault {
     directory: PathBuf,
-    key: Mutex<Option<VaultKey>>,
+    /// The key of the open vault with what it opened; `None` while it is
+    /// locked. It leaves this place through [`Vault::key_and_head`] and
+    /// through nothing else.
+    key: Mutex<Option<OpenKey>>,
     /// Held by whoever makes a key from a master password, reads or
     /// changes the head or puts the key into memory, for as long as that
     /// takes: one at a time in this run. The lock on the directory
@@ -1632,6 +1748,9 @@ pub struct Vault {
     /// made or the vault is locked ([`Vault::keep_answer`]). Its lock is
     /// never held while another lock of the vault is taken.
     answers: Mutex<Vec<KeyAnswer>>,
+    /// What the last new key of the vault gave up, until somebody writes it
+    /// into the log ([`Vault::take_new_key_note`]).
+    new_key_note: Mutex<Option<NewKeyNote>>,
     /// When the open vault was last used, by the clock that only runs
     /// while the machine does; `None` while it is locked.
     used: Mutex<Option<Instant>>,
@@ -1663,6 +1782,15 @@ pub struct Vault {
     /// Seconds since the Unix epoch: the clock of the count of wrong
     /// master passwords, which has to go on over a restart.
     wall: Box<dyn Fn() -> u64 + Send + Sync>,
+    /// The last wrong master password of this run and how many there were
+    /// by then, by the clock that cannot be set: beside the count on disk,
+    /// so that a system clock set ahead does not end the wait for what this
+    /// run saw (finding R5 of the audit of robustness). Over a restart only
+    /// the clock of the day can count.
+    last_wrong: Mutex<Option<(Instant, u32)>>,
+    /// Whether [`Vault::last_wrong`] counts: not where the caller brought
+    /// the only clock ([`Vault::open_with_clock`]).
+    steady_counts: bool,
     /// Tests only: the step of [`Vault::rewrite`] at which the run stops
     /// as if the machine had gone off, without cleaning anything up.
     #[cfg(test)]
@@ -1673,20 +1801,42 @@ impl Vault {
     /// The vault in this directory. Nothing is read or made yet: a vault
     /// that nobody sets up leaves no trace.
     pub fn open(directory: &Path) -> Self {
-        Self::open_with_clock(directory, system_seconds)
+        Self::open_as(directory, Box::new(system_seconds), true)
     }
 
     /// The same with a clock of the caller's for the count of wrong master
     /// passwords, for tests: seconds since the Unix epoch.
+    ///
+    /// That clock is then the only one: the wait is not held beside it by
+    /// the clock that cannot be set.
     pub fn open_with_clock(
         directory: &Path,
         clock: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> Self {
+        Self::open_as(directory, Box::new(clock), false)
+    }
+
+    /// For a test of the wait: the caller's clock of the day, and the clock
+    /// that cannot be set beside it as in the program.
+    #[cfg(test)]
+    pub(crate) fn open_with_clock_beside_the_steady_one(
+        directory: &Path,
+        clock: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> Self {
+        Self::open_as(directory, Box::new(clock), true)
+    }
+
+    fn open_as(
+        directory: &Path,
+        clock: Box<dyn Fn() -> u64 + Send + Sync>,
+        steady_counts: bool,
     ) -> Self {
         Self {
             directory: directory.to_owned(),
             key: Mutex::new(None),
             turn: Mutex::new(()),
             answers: Mutex::new(Vec::new()),
+            new_key_note: Mutex::new(None),
             used: Mutex::new(None),
             closed_for_good: std::sync::atomic::AtomicBool::new(false),
             copies: Mutex::new(Vec::new()),
@@ -1695,7 +1845,9 @@ impl Vault {
             on_wrong_master: OnceLock::new(),
             on_taken_in: OnceLock::new(),
             on_damaged_attempts: OnceLock::new(),
-            wall: Box::new(clock),
+            wall: clock,
+            last_wrong: Mutex::new(None),
+            steady_counts,
             #[cfg(test)]
             fault: faults::Fault::default(),
         }
@@ -1706,7 +1858,11 @@ impl Vault {
     /// asked with the lock of the key in hand: a lock for good says so before
     /// it takes the key away, so an opening under way is either wiped by it
     /// or sees it here.
-    fn keep_key(&self, key: VaultKey) -> Result<(), SecretError> {
+    ///
+    /// `from` is the head the key opened, as it stands on disk now (read or
+    /// written under the lock that is still held): what every later access
+    /// measures the head against ([`Vault::key_and_head`]).
+    fn keep_key(&self, key: VaultKey, from: OpenedFrom) -> Result<(), SecretError> {
         let mut open = self.key();
         if self
             .closed_for_good
@@ -1714,7 +1870,7 @@ impl Vault {
         {
             return Err(SecretError::Locked);
         }
-        *open = Some(key);
+        *open = Some(OpenKey { key, from });
         drop(open);
         self.touch();
         Ok(())
@@ -1722,6 +1878,19 @@ impl Vault {
 
     fn answers(&self) -> MutexGuard<'_, Vec<KeyAnswer>> {
         self.answers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn new_key_note(&self) -> MutexGuard<'_, Option<NewKeyNote>> {
+        self.new_key_note
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the last new key of the vault gave up, and how its ways stood:
+    /// said once, by the new key itself, also where the vault was locked
+    /// and nobody could look before. `None` if none was made since.
+    pub(crate) fn take_new_key_note(&self) -> Option<NewKeyNote> {
+        self.new_key_note().take()
     }
 
     fn used(&self) -> MutexGuard<'_, Option<Instant>> {
@@ -1946,8 +2115,8 @@ impl Vault {
     pub fn layout(&self) -> Result<Layout, SecretError> {
         Ok(match self.head()? {
             None => Layout::NotSetUp,
-            Some(HeadOnDisk::Now(head)) if head.format == FORMAT => Layout::Current,
-            Some(_) => Layout::Old,
+            Some(HeadOnDisk::Now(head)) if head.has_index() => Layout::Current,
+            Some(HeadOnDisk::Now(_) | HeadOnDisk::First(_)) => Layout::Old,
         })
     }
 
@@ -1964,13 +2133,23 @@ impl Vault {
     /// Asking for it is no use of the vault: Mimir checks with it what it
     /// keeps, and that must not keep the vault open.
     pub fn purpose_key(&self, purpose: &str) -> Result<VaultKey, SecretError> {
-        let key = self.opened_quietly()?;
+        let turn = self.turn()?;
+        let (key, _head) = self.key_and_head(&turn, Use::Quiet)?;
         let info = format!("{SUB_KEY_BOUND_TO}\0{purpose}\u{1}");
-        Ok(hmac_sha256(key.as_slice(), info.as_bytes()))
+        VaultKey::filled(|made| {
+            hmac_sha256_into(key.as_slice(), info.as_bytes(), made);
+            Ok(())
+        })
     }
 
-    fn key(&self) -> MutexGuard<'_, Option<VaultKey>> {
+    fn key(&self) -> MutexGuard<'_, Option<OpenKey>> {
         self.key.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Tests only: the key in memory, without a look at the head.
+    #[cfg(test)]
+    fn key_in_memory(&self) -> Option<VaultKey> {
+        self.key().as_ref().map(|open| open.key.share())
     }
 
     /// Waits for the one before: in this run, and, while the directory of
@@ -2089,24 +2268,100 @@ impl Vault {
     }
 
     /// Writes the first head of a vault, never over one that is there.
+    ///
+    /// Whole or not at all (finding V-L3 of the audit of 25 December 2026):
+    /// a head that was begun and not finished would be a damaged vault
+    /// that can neither be opened nor set up again.
     fn write_new_head(&self, held: &VaultLock, head: &Head) -> Result<(), SecretError> {
         debug_assert!(held.is_for(&self.directory));
-        write_new(&self.head_file(), &as_text(head)?)
+        write_new_whole(&self.head_file(), &as_text(head)?)
     }
 
-    /// The key of the open vault, if it is still the key of `head`. Another
-    /// Mimir on the same vault may have given it a new key since this run
-    /// opened it (another master password, a way less, the takeover): then
-    /// the key in memory opens nothing of the vault any more. It is locked
-    /// here, as by any lock, instead of calling what it reads damaged; it
-    /// opens again with the ways of the new head.
-    fn still_open(&self, key: VaultKey, head: &Head) -> Result<VaultKey, SecretError> {
-        if open(&key, &head.check, &head.check_bound_to()).is_some() {
-            return Ok(key);
+    /// The key of the open vault, together with the head that is on disk
+    /// now and that the key was proved against: the one way the key leaves
+    /// the memory of the vault. Whatever reads, writes, deletes, looks at
+    /// the index or changes the ways gets both from here, so nobody holds
+    /// the key beside a head it was not proved with (finding V-H1 of the
+    /// audit of 25 December 2026; the rule is `open_key::proved_by`).
+    ///
+    /// The vault locks itself, as by any lock, unless the head proves the
+    /// key and is of the format it was opened in or a newer one. Otherwise
+    /// another Mimir gave the vault a new key (another master password, a
+    /// way less, the takeover), or somebody put another file in the place
+    /// of the head, or took the head away. Nothing is called damaged for
+    /// that; the vault opens again with the ways of the head that is there
+    /// then.
+    ///
+    /// Only with this run's turn in hand (`_turn`): a new key that this run
+    /// is writing has its head on disk a moment before its key is in
+    /// memory, and nobody may look in between.
+    ///
+    /// `counted` says whether this is a use of the vault ([`Vault::touch`]).
+    fn key_and_head(
+        &self,
+        _turn: &Turn<'_>,
+        counted: Use,
+    ) -> Result<(VaultKey, HeadOnDisk), SecretError> {
+        // Said first, as it always was: a vault that is not open is locked
+        // or not set up, whatever its head is like.
+        if self.key().is_none() {
+            return Err(match self.state() {
+                VaultState::NotSetUp => SecretError::NotSetUp,
+                VaultState::Locked | VaultState::Unlocked => SecretError::Locked,
+            });
         }
-        drop(key);
-        self.lock_as(Some(OwnLock::KeyReplaced));
-        Err(SecretError::Locked)
+        let head = match self.head() {
+            Ok(head) => head,
+            // Mimir writes a head whole or not at all: one that does not
+            // read under an open vault was put there by somebody else. As
+            // every head the key cannot be proved against, it locks the
+            // vault (review of 25 December 2026, VH-L2); the answer still
+            // says what was found.
+            Err(SecretError::Damaged) => {
+                self.lock_as(Some(OwnLock::KeyReplaced));
+                return Err(SecretError::Damaged);
+            }
+            Err(failure) => return Err(failure),
+        };
+        let mut open = self.key();
+        let Some(held) = open.as_mut() else {
+            return Err(SecretError::Locked);
+        };
+        let stands = head
+            .as_ref()
+            .and_then(|head| proved_by(&held.key, &held.from, head));
+        match (head, stands) {
+            (Some(head), Some(now)) => {
+                held.from = now;
+                let key = held.key.share();
+                drop(open);
+                if counted == Use::Counted {
+                    self.touch();
+                }
+                Ok((key, head))
+            }
+            (head, _) => {
+                drop(open);
+                self.lock_as(Some(OwnLock::KeyReplaced));
+                Err(match head {
+                    None => SecretError::NotSetUp,
+                    Some(HeadOnDisk::First(_) | HeadOnDisk::Now(_)) => SecretError::Locked,
+                })
+            }
+        }
+    }
+
+    /// Whether the vault is open, as a use of it. No key is handed out:
+    /// for what only has to know before it asks for a secret.
+    fn used_open(&self) -> Result<(), SecretError> {
+        match (self.state(), self.is_open()) {
+            (VaultState::NotSetUp, _) => Err(SecretError::NotSetUp),
+            (VaultState::Locked | VaultState::Unlocked, true) => {
+                self.touch();
+                Ok(())
+            }
+            (VaultState::Locked | VaultState::Unlocked, false) => Err(SecretError::Locked),
+        }
     }
 
     /// The name of the vault: that of its directory. It is what the user
@@ -2166,7 +2421,7 @@ impl Vault {
     fn entries_of(&self, head: Option<&HeadOnDisk>) -> Result<PathBuf, SecretError> {
         match head {
             Some(HeadOnDisk::Now(head)) => self.entries_named(head.entries_name()),
-            _ => self.entries_named(ENTRIES),
+            Some(HeadOnDisk::First(_)) | None => self.entries_named(ENTRIES),
         }
     }
 
@@ -2195,7 +2450,7 @@ impl Vault {
             FIRST_FORMAT => {
                 HeadOnDisk::First(serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?)
             }
-            SECOND_FORMAT | FORMAT => {
+            SECOND_FORMAT | FORMAT | FOURTH_FORMAT => {
                 let head: Head = serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?;
                 if head.format != format.format || !head.is_whole() {
                     return Err(SecretError::Damaged);
@@ -2207,23 +2462,33 @@ impl Vault {
         Ok(Some(head))
     }
 
-    /// The head of format 3, or `None` for a vault of an older format.
+    /// Tests only: the head of format 3, or `None` for a vault of an older
+    /// format.
+    #[cfg(test)]
     fn current_head(&self) -> Result<Option<Head>, SecretError> {
         match self.head()?.ok_or(SecretError::NotSetUp)? {
-            HeadOnDisk::Now(head) if head.format == FORMAT => Ok(Some(head)),
-            _ => Ok(None),
+            HeadOnDisk::Now(head) if head.has_index() => Ok(Some(head)),
+            HeadOnDisk::Now(_) | HeadOnDisk::First(_) => Ok(None),
         }
     }
 
-    /// The head of an open vault in the form that has ways.
-    fn ways_to_change(&self) -> Result<(VaultKey, Head), SecretError> {
-        let key = self.opened()?;
-        match self.head()? {
-            Some(HeadOnDisk::Now(head)) => Ok((self.still_open(key, &head)?, head)),
+    /// The head in the form that has ways (format 2 or 3), as it is on
+    /// disk; `None` for a vault of the first format and where there is no
+    /// vault. For what needs no key of the vault to know.
+    fn head_with_ways(&self) -> Result<Option<Head>, SecretError> {
+        Ok(match self.head()? {
+            Some(HeadOnDisk::Now(head)) => Some(head),
+            Some(HeadOnDisk::First(_)) | None => None,
+        })
+    }
+
+    /// The key and the head of an open vault in the form that has ways.
+    fn ways_to_change(&self, turn: &Turn<'_>) -> Result<(VaultKey, Head), SecretError> {
+        match self.key_and_head(turn, Use::Counted)? {
+            (key, HeadOnDisk::Now(head)) => Ok((key, head)),
             // An open vault was moved over when it was opened; if that
             // could not be written, nothing can be added to it either.
-            Some(HeadOnDisk::First(_)) => Err(SecretError::Io("ReadOnlyFilesystem".to_owned())),
-            None => Err(SecretError::NotSetUp),
+            (_, HeadOnDisk::First(_)) => Err(SecretError::Io("ReadOnlyFilesystem".to_owned())),
         }
     }
 
@@ -2235,6 +2500,7 @@ impl Vault {
                 id: FIRST_WAY.to_owned(),
                 kind: WayKind::MasterPassword,
                 name: String::new(),
+                pin: None,
             }]),
             Some(HeadOnDisk::Now(head)) => Ok(head.ways.iter().map(WayOnDisk::told).collect()),
         }
@@ -2251,9 +2517,9 @@ impl Vault {
         }
         // The key from the master password is made before the lock is
         // taken: nothing of it depends on what is on disk.
-        let key: VaultKey = Zeroizing::new(random::<KEY_LENGTH>()?);
+        let key = VaultKey::random()?;
         let (way, _) = password_way(master, &key, FORMAT, &mut self.derivations())?;
-        let head = new_head(&key, ENTRIES, vec![way], &Index::default())?;
+        let head = new_head(&key, FORMAT, ENTRIES, vec![way], &Index::default())?;
         let mut turn = self.turn()?;
         if self.head_file().exists() {
             return Err(SecretError::AlreadySetUp);
@@ -2267,14 +2533,14 @@ impl Vault {
         // by another run that set one up before this one had the lock.
         self.write_new_head(held, &head)?;
         let _ = sync_directory(&self.directory);
-        self.keep_key(key)
+        self.keep_key(key, OpenedFrom::of(&head))
     }
 
     /// Tests only: a vault as this program set one up before format 3,
     /// with today's code of format 2 for everything after.
     #[cfg(test)]
     pub(crate) fn set_up_second_format(&self, master: &Secret) -> Result<(), SecretError> {
-        let key: VaultKey = Zeroizing::new(random::<KEY_LENGTH>()?);
+        let key = VaultKey::random()?;
         let (way, _) = password_way(master, &key, SECOND_FORMAT, &mut self.derivations())?;
         let mut turn = self.turn()?;
         let head = Head {
@@ -2288,7 +2554,7 @@ impl Vault {
         let held = turn.hold(&self.directory)?;
         private_directory(&self.entries())?;
         self.write_new_head(held, &head)?;
-        self.keep_key(key)
+        self.keep_key(key, OpenedFrom::of(&head))
     }
 
     /// Opens the vault with its master password. A vault in the first
@@ -2326,15 +2592,19 @@ impl Vault {
                         let head = second_head(&key, master, made)?;
                         // A vault that cannot be written is opened all the
                         // same, as it is: it is moved over the next time.
-                        let _ = self.write_head(held, &head);
-                        self.keep_key(key)
+                        // What the key opened is the head that stands now.
+                        let from = match self.write_head(held, &head) {
+                            Ok(()) => OpenedFrom::of(&head),
+                            Err(_) => OpenedFrom::of_first(&first),
+                        };
+                        self.keep_key(key, from)
                     }
                     HeadOnDisk::Now(head) => {
                         let (key, _) = self.master_attempt(held, has_master_way(&head), || {
                             key_by_master(&head, master, made)
                         })?;
                         self.tidy_after_opening(held, &key, &head);
-                        self.keep_key(key)
+                        self.keep_key(key, OpenedFrom::of(&head))
                     }
                 }
             },
@@ -2449,14 +2719,22 @@ impl Vault {
         keys: &'a [KeyAnswer],
         made: &mut Derivations<'a>,
     ) -> Result<(), SecretError> {
-        let found = found.ok_or(SecretError::NotSetUp)?;
+        // An open vault is changed under the head its key proves, never under
+        // one that only opens with the same master password: that may be an
+        // older state of this vault, put there while the key was made (review
+        // of the branch, L2). It locks then, as for any other access.
+        let found = if self.is_open() {
+            self.key_and_head(turn, Use::Quiet)?.1
+        } else {
+            found.ok_or(SecretError::NotSetUp)?
+        };
         let held = turn.held()?;
         let head = match found {
             HeadOnDisk::First(first) => {
                 let key = self.master_attempt(held, true, || first_key(&first, old, made))?;
                 second_head(&key, new, made)?
             }
-            HeadOnDisk::Now(head) if head.format == FORMAT => {
+            HeadOnDisk::Now(head) if head.has_index() => {
                 let has_one = head
                     .ways
                     .iter()
@@ -2474,13 +2752,8 @@ impl Vault {
                     master: Some(new),
                     keys,
                 };
-                let new_key = self.rekey(held, &key, &head, None, &proofs, NewMaster::Yes, made)?;
-                let mut open = self.key();
-                if open.is_some() {
-                    *open = Some(new_key);
-                    drop(open);
-                    self.touch();
-                }
+                let renewed = self.rekey(held, &key, &head, None, &proofs, NewMaster::Yes, made)?;
+                self.open_again_unless_locked(renewed);
                 return Ok(());
             }
             HeadOnDisk::Now(mut head) => {
@@ -2496,7 +2769,8 @@ impl Vault {
                 })?;
                 let id = head.ways[at].id().to_owned();
                 head.ways[at] = password_way_as(id, new, &key, head.format, made)?.0;
-                head
+                self.write_head(held, &head)?;
+                return Ok(());
             }
         };
         // Whole or not at all: until the new head stands in the place of
@@ -2507,7 +2781,7 @@ impl Vault {
     /// What the hardware key of this way has to be asked. No key of the
     /// vault is needed to know.
     pub fn key_question(&self, way: &str) -> Result<KeyQuestion, SecretError> {
-        let Some(HeadOnDisk::Now(head)) = self.head()? else {
+        let Some(head) = self.head_with_ways()? else {
             return Err(SecretError::NoSuchWay);
         };
         for known in &head.ways {
@@ -2548,7 +2822,7 @@ impl Vault {
     /// Opens the vault with what the hardware key of this way answered.
     pub fn unlock_with_key(&self, way: &str, answer: &Secret) -> Result<(), SecretError> {
         let turn = self.turn()?;
-        let Some(HeadOnDisk::Now(head)) = self.head()? else {
+        let Some(head) = self.head_with_ways()? else {
             return Err(SecretError::NoSuchWay);
         };
         let held = turn.held()?;
@@ -2557,7 +2831,7 @@ impl Vault {
         // it opened it: in a vault on hardware keys alone that is the old
         // vault, kept until then ([`Vault::rewrite`]).
         self.tidy_after_opening(held, &key, &head);
-        self.keep_key(key)?;
+        self.keep_key(key, OpenedFrom::of(&head))?;
         // The owner is here, with a key that is a way in: what wrong
         // master passwords were typed before is over.
         if self.master_wait().failed > 0 {
@@ -2583,7 +2857,8 @@ impl Vault {
     /// one. Asked before the key is, so that nobody touches a key twice to
     /// hear that it was for nothing.
     pub fn room_for_key(&self, name: &str) -> Result<(), SecretError> {
-        let (_key, head) = self.ways_to_change()?;
+        let turn = self.turn()?;
+        let (_key, head) = self.ways_to_change(&turn)?;
         if head.ways.len() >= MAX_WAYS {
             return Err(SecretError::TooManyWays);
         }
@@ -2593,9 +2868,9 @@ impl Vault {
         Ok(())
     }
 
-    /// Adds a hardware key as a way into the open vault. `credential` is
-    /// what the key made for the vault, `salt` what it was asked with,
-    /// and `answer` what it answered: its key material, 32 bytes.
+    /// Adds a hardware key as a way into the open vault, without a word of
+    /// the key on what binds its PIN ([`PinBound::Unknown`], which the page
+    /// tells as "not bound"). See [`Vault::add_protected_hardware_key`].
     pub fn add_hardware_key(
         &self,
         name: &str,
@@ -2603,9 +2878,25 @@ impl Vault {
         salt: [u8; KEY_LENGTH],
         answer: &Secret,
     ) -> Result<Way, SecretError> {
+        self.add_protected_hardware_key(name, credential, salt, answer, PinBound::Unknown)
+    }
+
+    /// Adds a hardware key as a way into the open vault. `credential` is
+    /// what the key made for the vault, `salt` what it was asked with,
+    /// and `answer` what it answered: its key material, 32 bytes. `pin` is
+    /// what the key said binds its PIN into the credential; it is kept with
+    /// the way, and the page warns of a way whose PIN is not bound
+    /// (finding V-M2 of the audit of 25 December 2026).
+    pub fn add_protected_hardware_key(
+        &self,
+        name: &str,
+        credential: &[u8],
+        salt: [u8; KEY_LENGTH],
+        answer: &Secret,
+        pin: PinBound,
+    ) -> Result<Way, SecretError> {
         let turn = self.turn()?;
-        let (key, mut head) = self.ways_to_change()?;
-        let held = turn.held()?;
+        let (key, head) = self.ways_to_change(&turn)?;
         if head.ways.len() >= MAX_WAYS {
             return Err(SecretError::TooManyWays);
         }
@@ -2618,21 +2909,54 @@ impl Vault {
             return Err(SecretError::Damaged);
         }
         let id = hex(&random::<8>()?);
+        // A vault of format 2 has no index that could keep the record of the
+        // ways, and older builds read it: it gets nothing they do not know,
+        // and the key is told as "not bound or unknown".
+        let pin = PinOnDisk::of(pin).filter(|_| head.has_index());
         let way = WayOnDisk::HardwareKey {
             wrapped: seal(
                 &own,
                 key.as_slice(),
-                way_bound_to(&id, WayKind::HardwareKey, head.format).as_bytes(),
+                key_way_bound_to(&id, pin, head.format).as_bytes(),
             )?,
             id,
             name,
             relying_party: RELYING_PARTY.to_owned(),
             credential: hex(credential),
             salt: hex(&salt),
+            pin,
         };
         let told = way.told();
+        // Which ways there are from now on, and what this key granted, are
+        // kept under the key of the vault first: the head is read without a
+        // key and is only a hint (`way_pins`). If the way is not written
+        // after this, the page says that the head and the vault disagree.
+        if head.ways.len() >= MAX_WAYS {
+            return Err(SecretError::TooManyWays);
+        }
+        let mut ways = head.ways.clone();
+        ways.push(way.clone());
+        let granted = pin.map(|pin| (told.id.as_str(), pin));
+        self.begin_ways(&turn, &key, HeadOnDisk::Now(head), &ways, granted)?;
+        // The head as it stands now: keeping the record wrote its index.
+        let (key, mut head) = self.ways_to_change(&turn)?;
+        let held = turn.held()?;
+        if head.ways.len() >= MAX_WAYS {
+            return Err(SecretError::TooManyWays);
+        }
+        // The record of the ways has made it a head of format 4 already;
+        // whatever holds this way is one in any case.
+        if head.format == FORMAT {
+            head = raised(&key, &head)?;
+        }
         head.ways.push(way);
         self.write_head(held, &head)?;
+        // The way is in. That the record says so as well is finished here;
+        // if this does not get written, the note of before names exactly
+        // these ways, and nothing reads as changed.
+        if let Ok((key, head)) = self.ways_to_change(&turn) {
+            let _ = self.finish_ways(&turn, &key, head);
+        }
         Ok(told)
     }
 
@@ -2652,15 +2976,16 @@ impl Vault {
     /// format 3, and `proofs` is not looked at.
     pub fn remove_way(&self, way: &str, proofs: &Proofs) -> Result<(), SecretError> {
         self.after_deriving(
-            |found, made| {
-                if let HeadOnDisk::Now(head) = found {
-                    if head.format == FORMAT {
+            |found, made| match found {
+                HeadOnDisk::Now(head) => {
+                    if head.has_index() {
                         self.prepare_rekey(head, Some(way), proofs, NewMaster::No, made);
                     }
                 }
+                HeadOnDisk::First(_) => {}
             },
             |turn, _found, made| {
-                let (key, mut head) = self.ways_to_change()?;
+                let (key, mut head) = self.ways_to_change(turn)?;
                 let held = turn.held()?;
                 let Some(at) = head.ways.iter().position(|known| known.id() == way) else {
                     return Err(SecretError::NoSuchWay);
@@ -2669,13 +2994,14 @@ impl Vault {
                 if !enough(&head.ways) {
                     return Err(SecretError::TooFewWays);
                 }
-                if head.format == FORMAT {
+                if head.has_index() {
                     head.ways.insert(at, gone);
-                    let new_key =
+                    let renewed =
                         self.rekey(held, &key, &head, Some(way), proofs, NewMaster::No, made)?;
-                    self.open_again_unless_locked(new_key);
+                    self.open_again_unless_locked(renewed);
                     return Ok(());
                 }
+                // Format 2 keeps no record of the ways (`way_pins`).
                 self.write_head(held, &head)?;
                 let _ = sync_directory(&self.directory);
                 Ok(())
@@ -2731,7 +3057,7 @@ impl Vault {
         &self,
         leaving: Option<&str>,
     ) -> Result<Vec<(Way, KeyQuestion)>, SecretError> {
-        let Some(HeadOnDisk::Now(head)) = self.head()? else {
+        let Some(head) = self.head_with_ways()? else {
             return Ok(Vec::new());
         };
         let mut questions = Vec::new();
@@ -2760,23 +3086,24 @@ impl Vault {
     /// point leaves the old vault or the new one, whole.
     pub fn take_over(&self, proofs: &Proofs) -> Result<(), SecretError> {
         self.after_deriving(
-            |found, made| {
-                if let HeadOnDisk::Now(head) = found {
+            |found, made| match found {
+                HeadOnDisk::Now(head) => {
                     if head.format == SECOND_FORMAT {
                         self.prepare_rekey(head, None, proofs, NewMaster::No, made);
                     }
                 }
+                HeadOnDisk::First(_) => {}
             },
-            |turn, found, made| {
-                let key = self.opened()?;
-                let head = match found.ok_or(SecretError::NotSetUp)? {
-                    HeadOnDisk::Now(head) if head.format == SECOND_FORMAT => head,
-                    _ => return Err(SecretError::NothingToTakeOver),
+            |turn, _found, made| {
+                let (key, head) = match self.key_and_head(turn, Use::Counted)? {
+                    (key, HeadOnDisk::Now(head)) if head.format == SECOND_FORMAT => (key, head),
+                    (_, HeadOnDisk::Now(_) | HeadOnDisk::First(_)) => {
+                        return Err(SecretError::NothingToTakeOver);
+                    }
                 };
-                let key = self.still_open(key, &head)?;
                 let held = turn.held()?;
-                let new_key = self.rekey(held, &key, &head, None, proofs, NewMaster::No, made)?;
-                self.open_again_unless_locked(new_key);
+                let renewed = self.rekey(held, &key, &head, None, proofs, NewMaster::No, made)?;
+                self.open_again_unless_locked(renewed);
                 Ok(())
             },
         )
@@ -2786,24 +3113,60 @@ impl Vault {
     /// the vault was locked while the new key was made (by the user, by the
     /// time without use, by a suspend): a lock is never undone by work
     /// that was under way. The vault on disk has the new key either way.
-    fn open_again_unless_locked(&self, new_key: VaultKey) {
+    /// `renewed` is the new key with the head it was written and read back
+    /// with ([`Vault::rewrite`]).
+    fn open_again_unless_locked(&self, renewed: OpenKey) {
         let mut open = self.key();
         if open.is_some() {
-            *open = Some(new_key);
+            *open = Some(renewed);
             drop(open);
             self.touch();
         }
+    }
+
+    /// The retired secrets of Mimir's own under `prefix` (the keys the
+    /// record had before the vault got a new key, `own::OWN`), each with
+    /// its number, the oldest first. Never a use of the vault.
+    ///
+    /// They are named by the sealed index of the vault and by nothing else
+    /// (finding VH-M4 of the review of 25 December 2026): a file somebody
+    /// put among the entries under such a name is not asked, so planted
+    /// names cannot stand in the place of the real ones. One whose file is
+    /// gone or does not open is left out; [`Vault::findings`] names it. A
+    /// vault of format 1 or 2 has none: only a new key retires a secret,
+    /// and a new key always writes format 3.
+    pub fn retired_under(&self, prefix: &str) -> Result<Vec<(u64, Secret)>, SecretError> {
+        let turn = self.turn()?;
+        let (key, head) = self.key_and_head(&turn, Use::Quiet)?;
+        let head = match head {
+            HeadOnDisk::Now(head) if head.has_index() => head,
+            HeadOnDisk::Now(_) | HeadOnDisk::First(_) => return Ok(Vec::new()),
+        };
+        let entries = self.entries_named(head.entries_name())?;
+        let index = open_index(&key, &head)?;
+        let mut retired = Vec::new();
+        for listed in &index.listed {
+            let named =
+                SecretId::new(&listed.id).and_then(|id| Some((retired_number(prefix, &id)?, id)));
+            let Some((number, id)) = named else {
+                continue;
+            };
+            if let Judged::Fine { secret, .. } = judge(&key, &entries, &index, &id)? {
+                retired.push((number, secret));
+            }
+        }
+        retired.sort_by_key(|(number, _)| *number);
+        Ok(retired)
     }
 
     /// What the index of the open vault and its files say together
     /// ([`Findings`]). A vault of format 2 has no index, and nothing is
     /// found in it. Looking is no use of the vault.
     pub fn findings(&self) -> Result<Findings, SecretError> {
-        let _turn = self.turn()?;
-        let key = self.opened_quietly()?;
-        match self.current_head()? {
-            Some(head) => self.findings_with(&self.still_open(key, &head)?, &head),
-            None => Ok(Findings::default()),
+        let turn = self.turn()?;
+        match self.key_and_head(&turn, Use::Quiet)? {
+            (key, HeadOnDisk::Now(head)) if head.has_index() => self.findings_with(&key, &head),
+            (_, HeadOnDisk::Now(_) | HeadOnDisk::First(_)) => Ok(Findings::default()),
         }
     }
 
@@ -2913,8 +3276,10 @@ impl Vault {
     /// read or written until the vault is opened again.
     ///
     /// Every way to lock goes through here: the user's, the time without
-    /// use, a suspend, the end of the vault, a key in memory that another
-    /// run replaced (`still_open`), and a new key that neither proved
+    /// use, a suspend, the end of the vault, a key in memory that the head
+    /// on disk does not prove any more (`key_and_head`: another run gave the
+    /// vault a new key, or the head was replaced), and a new key that
+    /// neither proved
     /// itself nor could be undone ([`SecretError::NewKeyUnproved`]).
     pub fn lock(&self) {
         self.lock_as(None);
@@ -2955,24 +3320,6 @@ impl Vault {
         self.closed_for_good
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.lock();
-    }
-
-    /// The key, or why there is none. Getting it is a use of the vault
-    /// ([`Vault::touch`]).
-    fn opened(&self) -> Result<VaultKey, SecretError> {
-        let key = self.opened_quietly()?;
-        self.touch();
-        Ok(key)
-    }
-
-    /// The key without counting as a use: for what only looks (the
-    /// findings of the index) or serves Mimir itself ([`Vault::purpose_key`]).
-    fn opened_quietly(&self) -> Result<VaultKey, SecretError> {
-        match (self.state(), self.key().as_ref()) {
-            (VaultState::NotSetUp, _) => Err(SecretError::NotSetUp),
-            (_, Some(key)) => Ok(key.clone()),
-            (_, None) => Err(SecretError::Locked),
-        }
     }
 
     // The wrong master passwords.
@@ -3057,9 +3404,32 @@ impl Vault {
     /// key opened the vault.
     fn clear_attempts(&self) {
         *self.attempts.lock().unwrap_or_else(PoisonError::into_inner) = Attempts::default();
+        *self
+            .last_wrong
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         if self.check_directory(false).is_ok() && fs::remove_file(self.attempts_file()).is_ok() {
             let _ = sync_directory(&self.directory);
         }
+    }
+
+    /// Whole seconds until the next try by the clock that cannot be set,
+    /// for the wrong master passwords this run saw; 0 where it does not
+    /// count. Never more than the wait itself: that clock only runs
+    /// forward.
+    fn steady_wait(&self) -> u64 {
+        if !self.steady_counts {
+            return 0;
+        }
+        let last = *self
+            .last_wrong
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some((at, failed)) = last else {
+            return 0;
+        };
+        let left = Duration::from_secs(wait_after(failed)).saturating_sub(at.elapsed());
+        left.as_secs() + u64::from(left.subsec_nanos() > 0)
     }
 
     /// How the way of the master password stands now.
@@ -3068,7 +3438,7 @@ impl Vault {
         let attempts = self.attempts(now);
         MasterWait {
             failed: attempts.failed,
-            seconds: attempts.wait(now),
+            seconds: attempts.wait(now).max(self.steady_wait()),
             closed: attempts.failed >= CLOSED_AT,
         }
     }
@@ -3097,14 +3467,21 @@ impl Vault {
         }
         let now = (self.wall)();
         let before = self.attempts(now);
-        let seconds = before.wait(now);
+        // By both clocks: the one of the day, which goes on over a restart,
+        // and for what this run saw the one that cannot be set.
+        let seconds = before.wait(now).max(self.steady_wait());
         if seconds > 0 {
             return Err(SecretError::TryLater { seconds });
         }
         let tried = attempt();
         match &tried {
             Ok(_) => {
-                if before != Attempts::default() {
+                let seen = self
+                    .last_wrong
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some();
+                if before != Attempts::default() || seen {
                     self.clear_attempts();
                 }
             }
@@ -3116,6 +3493,11 @@ impl Vault {
                     last: (self.wall)().max(now),
                 };
                 self.keep_attempts(counted);
+                *self
+                    .last_wrong
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) =
+                    Some((Instant::now(), counted.failed));
                 if let Some(told) = self.on_wrong_master.get() {
                     told();
                 }
@@ -3133,42 +3515,64 @@ impl Vault {
     /// so (`crate::record`): a client that reads the record now and then
     /// would otherwise keep the vault from locking itself.
     pub fn get_quietly(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
-        let _turn = self.turn()?;
-        let key = self.opened_quietly()?;
-        self.get_with(key, id)
+        self.get_as(id, Use::Quiet)
     }
 
-    /// The secret of this name under the open key; the caller holds the
-    /// turn.
-    fn get_with(&self, key: VaultKey, id: &SecretId) -> Result<Option<Secret>, SecretError> {
-        let head = self.head()?;
-        let entries = self.entries_of(head.as_ref())?;
-        let key = match &head {
-            Some(HeadOnDisk::Now(now)) => self.still_open(key, now)?,
-            _ => key,
-        };
-        let key = &key;
-        if let Some(HeadOnDisk::Now(head)) = &head {
-            if head.format == FORMAT {
-                let index = open_index(key, head)?;
-                return handed_out(id, judge(key, &entries, &index, id)?);
-            }
-        }
-        let Some(text) = read_small(&entries.join(id.file_name()), MAX_FILE)? else {
-            return Ok(None);
-        };
-        let entry: Entry = serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?;
-        if entry.id != id.as_str() {
-            return Err(SecretError::Damaged);
-        }
-        let sealed = Sealed {
-            nonce: entry.nonce,
-            sealed: entry.sealed,
-        };
-        open(key, &sealed, bound_to(id).as_bytes())
-            .map(Some)
-            .ok_or(SecretError::Damaged)
+    /// The secret of this name out of the open vault, under the key and
+    /// the head that [`Vault::key_and_head`] hands out together.
+    fn get_as(&self, id: &SecretId, counted: Use) -> Result<Option<Secret>, SecretError> {
+        let turn = self.turn()?;
+        let (key, head) = self.key_and_head(&turn, counted)?;
+        self.secret_under(&key, &head, id)
     }
+
+    /// The secret of this name under a key and the head it was proved
+    /// against ([`Vault::key_and_head`], or a head a way just opened).
+    fn secret_under(
+        &self,
+        key: &VaultKey,
+        head: &HeadOnDisk,
+        id: &SecretId,
+    ) -> Result<Option<Secret>, SecretError> {
+        let head = match head {
+            HeadOnDisk::Now(head) => head,
+            // A vault that was opened in the first format and could not be
+            // moved over: its entries are those of format 2.
+            HeadOnDisk::First(_) => {
+                return unlisted_secret(key, &self.entries_named(ENTRIES)?, id);
+            }
+        };
+        let entries = self.entries_named(head.entries_name())?;
+        if head.has_index() {
+            let index = open_index(key, head)?;
+            return handed_out(id, judge(key, &entries, &index, id)?);
+        }
+        unlisted_secret(key, &entries, id)
+    }
+}
+
+/// A secret of a vault of format 1 or 2, which has no index: its file as
+/// it is, `None` if there is none. Such a vault cannot tell a secret that
+/// was deleted from one that never was (`docs/SPEC.md`).
+fn unlisted_secret(
+    key: &VaultKey,
+    entries: &Path,
+    id: &SecretId,
+) -> Result<Option<Secret>, SecretError> {
+    let Some(text) = read_small(&entries.join(id.file_name()), MAX_FILE)? else {
+        return Ok(None);
+    };
+    let entry: Entry = serde_json::from_str(&text).map_err(|_| SecretError::Damaged)?;
+    if entry.id != id.as_str() {
+        return Err(SecretError::Damaged);
+    }
+    let sealed = Sealed {
+        nonce: entry.nonce,
+        sealed: entry.sealed,
+    };
+    open(key, &sealed, bound_to(id).as_bytes())
+        .map(Some)
+        .ok_or(SecretError::Damaged)
 }
 
 /// Whether an access counts as a use of the vault, which keeps it from
@@ -3200,44 +3604,40 @@ impl Vault {
     /// [`SecretSource::put`].
     fn put_as(&self, id: &SecretId, secret: &Secret, counted: Use) -> Result<(), SecretError> {
         let turn = self.turn()?;
-        let key = match counted {
-            Use::Counted => self.opened()?,
-            Use::Quiet => self.opened_quietly()?,
-        };
-        self.put_in_turn(&turn, key, id, secret)
+        let (key, head) = self.key_and_head(&turn, counted)?;
+        self.put_under(&turn, &key, head, id, secret)
     }
 
-    /// The write itself, for a caller that has the turn at the vault.
-    fn put_in_turn(
+    /// Keeps a secret under a key and the head it was proved against, with
+    /// the turn in hand.
+    fn put_under(
         &self,
         turn: &Turn<'_>,
-        key: VaultKey,
+        key: &VaultKey,
+        head: HeadOnDisk,
         id: &SecretId,
         secret: &Secret,
     ) -> Result<(), SecretError> {
         if secret.expose().len() > MAX_SECRET {
             return Err(SecretError::TooLarge);
         }
-        let head = self.head()?;
-        let entries = self.entries_of(head.as_ref())?;
-        let key = match &head {
-            Some(HeadOnDisk::Now(now)) => self.still_open(key, now)?,
-            _ => key,
-        };
-        if let Some(HeadOnDisk::Now(head)) = head {
-            if head.format == FORMAT {
-                return self.put_listed(turn.held()?, &key, head, &entries, id, secret);
+        let entries = self.entries_of(Some(&head))?;
+        match head {
+            HeadOnDisk::Now(head) if head.has_index() => {
+                self.put_listed(turn.held()?, key, head, &entries, id, secret)
+            }
+            HeadOnDisk::Now(_) | HeadOnDisk::First(_) => {
+                let sealed = seal(key, secret.expose(), bound_to(id).as_bytes())?;
+                let entry = Entry {
+                    id: id.as_str().to_owned(),
+                    version: None,
+                    nonce: sealed.nonce,
+                    sealed: sealed.sealed,
+                };
+                private_directory(&entries)?;
+                write_whole(&entries.join(id.file_name()), &as_text(&entry)?)
             }
         }
-        let Sealed { nonce, sealed } = seal(&key, secret.expose(), bound_to(id).as_bytes())?;
-        let entry = Entry {
-            id: id.as_str().to_owned(),
-            version: None,
-            nonce,
-            sealed,
-        };
-        private_directory(&entries)?;
-        write_whole(&entries.join(id.file_name()), &as_text(&entry)?)
     }
 }
 
@@ -3284,9 +3684,7 @@ impl SecretSource for Vault {
     /// except one of [`OWN_SECRETS`], which is damaged then
     /// (`handed_out`). [`Vault::findings`] names each of them.
     fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
-        let _turn = self.turn()?;
-        let key = self.opened()?;
-        self.get_with(key, id)
+        self.get_as(id, Use::Counted)
     }
 
     /// In format 3 in three steps, each written whole: the index says a
@@ -3306,27 +3704,30 @@ impl SecretSource for Vault {
     /// ([`SecretError::Locked`]): a note counts for nothing for them.
     fn delete(&self, id: &SecretId) -> Result<bool, SecretError> {
         let turn = self.turn()?;
-        let head = self.head()?;
+        // Deleting a secret of the open vault is a use of it. A vault that
+        // is locked deletes without a key, over the head as it is. A vault
+        // that was open and locks itself in this very call (the head does
+        // not prove its key any more) deletes nothing: the head that is
+        // there is not one this run knows, and what it names is not removed
+        // on its word (review of 25 December 2026, VH-L3).
+        let was_open = self.is_open();
+        let (key, head) = match self.key_and_head(&turn, Use::Counted) {
+            Ok((key, head)) => (Some(key), Some(head)),
+            Err(SecretError::Locked | SecretError::NotSetUp) if !was_open => (None, self.head()?),
+            Err(failure) => return Err(failure),
+        };
         let entries = self.entries_of(head.as_ref())?;
         let file = entries.join(id.file_name());
-        let current = match head {
-            Some(HeadOnDisk::Now(head)) if head.format == FORMAT => Some(head),
-            _ => None,
-        };
-        let Some(head) = current else {
-            return remove_entry_file(&file, &entries);
+        let head = match head {
+            Some(HeadOnDisk::Now(head)) if head.has_index() => head,
+            Some(HeadOnDisk::Now(_) | HeadOnDisk::First(_)) | None => {
+                return remove_entry_file(&file, &entries);
+            }
         };
         let held = turn.held()?;
-        // A key that is not that of the head any more (another run gave the
-        // vault a new one) locks the vault, and the deletion is one while
-        // locked.
-        let key = self.key().clone();
-        let key = key.and_then(|key| self.still_open(key, &head).ok());
         if key.is_none() && is_own(id) {
             return Err(SecretError::Locked);
         }
-        // Deleting a secret of the open vault is a use of it.
-        self.touch();
         let Some(key) = key else {
             // Locked: a note first, then the file, so that a crash between
             // the two leaves a file that the note says is gone.
@@ -3387,6 +3788,15 @@ impl SecretSource for Vault {
     }
 }
 
+/// What a new key of the vault was made over ([`Vault::take_new_key_note`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NewKeyNote {
+    /// The secrets of Mimir's own that were gone or did not open.
+    pub(crate) given_up: Vec<GivenUp>,
+    /// How the ways in the head stood to what the vault kept of them.
+    pub(crate) stand: WaysStand,
+}
+
 /// How [`Vault::rekey`] takes the master password of [`Proofs`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NewMaster {
@@ -3423,6 +3833,14 @@ impl Vault {
         secret: &Secret,
     ) -> Result<(), SecretError> {
         let mut index = self.settled(held, key, &head, entries)?;
+        // The first thing in this vault that an older build does not know:
+        // the head that names it is one such a build refuses. Written with
+        // the first step below, so there is no moment between the two.
+        let head = if head.format == FORMAT && needs_fourth_format(id, secret) {
+            raised(key, &head)?
+        } else {
+            head
+        };
         no_note_stands(entries, id)?;
         let version = match index.find(id) {
             Some(listed) => listed.version,
@@ -3558,7 +3976,7 @@ impl Vault {
     /// is still held (`held`): no other run can have put a new key in its
     /// place in between, whose secrets this would take for left over.
     fn tidy_after_opening(&self, held: &VaultLock, key: &VaultKey, head: &Head) {
-        let whole = head.format != FORMAT
+        let whole = !head.has_index()
             || self
                 .findings_with(key, head)
                 .is_ok_and(|findings| findings.is_clean());
@@ -3597,7 +4015,8 @@ impl Vault {
 
     /// A new key for the vault: every secret read under the old key, the
     /// ways that stay proved and wrapped anew, all of it written by
-    /// [`Vault::rewrite`]. Returns the new key; nothing is in memory yet.
+    /// [`Vault::rewrite`]. Returns the new key with the head it opens;
+    /// nothing is in memory yet.
     ///
     /// `head` is the head as it is, `leaving` a way that is to go. In
     /// format 3 the index and the files have to agree first
@@ -3621,7 +4040,7 @@ impl Vault {
         proofs: &Proofs<'a>,
         master: NewMaster,
         made: &mut Derivations<'a>,
-    ) -> Result<VaultKey, SecretError> {
+    ) -> Result<OpenKey, SecretError> {
         // What is needed is there, before anything costs work.
         let staying: Vec<&WayOnDisk> = head
             .ways
@@ -3639,30 +4058,130 @@ impl Vault {
                 key_by_master(head, given, made)
             })?;
         }
+        // The last key from a master password comes before the first write
+        // (a miss writes nothing, [`Vault::after_deriving`]): the ways that
+        // stay, wrapping the new key.
+        let new_key = VaultKey::random()?;
+        // What each hardware key granted for its PIN, as the vault keeps it
+        // under its key: the word in the head is never taken for it.
+        // Of a way that stays and of which the head says something else
+        // than the vault keeps, nothing is known (`way_pins`).
+        let for_new_key = self.ways_for_new_key(key, head, &staying)?;
+        let stand = self.stand_under(key, head)?;
+        let pins = &for_new_key.pins;
+        let ways = wrapped_anew(&staying, proofs, &new_key, made, pins)?;
         let entries = self.entries_named(head.entries_name())?;
-        let (carried, next) = if head.format == FORMAT {
-            if !self.findings_with(key, head)?.is_clean() {
-                return Err(SecretError::Inconsistent);
+        // Deletions while the vault was locked are taken in first, by the
+        // one place that takes them in and tells of it (`settled`): a new
+        // key carries only what the index names, and a secret with a note
+        // beside it went without the entry in the log otherwise (finding
+        // V-L2 of the audit of 25 December 2026). The head is the one on
+        // disk with the index as it stands after that.
+        let settled;
+        let head = if head.has_index() {
+            let index = self.settled(held, key, head, &entries)?;
+            let mut now = head.clone();
+            now.index = Some(seal_index(key, &now, &index)?);
+            settled = now;
+            &settled
+        } else {
+            head
+        };
+        let mut gone: Vec<SecretId> = Vec::new();
+        // Those of them that the index lists, not only a file by that name.
+        let mut lost: Vec<SecretId> = Vec::new();
+        let (carried, next) = if head.has_index() {
+            // What is carried is what the index names and whose file is
+            // the one it names. An old copy put back or a file the index
+            // does not know stops the new key, and so does a secret of the
+            // user's that is gone (the user sees it named and deletes it).
+            // One of Mimir's own that is gone does not: nothing could ever
+            // write it again, and the vault could then never get a new key
+            // (no way removed, no master password changed). What stands in
+            // its place under the new key is what `own::WhenGone` says for
+            // it: a mark that reads as "gone" to its keeper (never "none",
+            // which a keeper answers by making a new one), its strictest
+            // reading where "none" would open something (the marks of
+            // isolation), or nothing where "none" does no harm. The page
+            // names it as missing before (second review of 25 December
+            // 2026, VH2-M2).
+            //
+            // One of Mimir's own that is there and does not open (a disk
+            // fault, an old copy put back, a file put in its place) is
+            // treated as one that is gone: the mark or the strictest
+            // reading is as strict as "damaged", and whoever can spoil the
+            // file can delete it, so nothing is given away; while stopping
+            // here froze the ways for good (third review, VH3-M3). An old
+            // copy or a foreign file under a name of the user's still stops
+            // the new key.
+            let found = self.findings_with(key, head)?;
+            gone = found.missing.clone();
+            for id in found.rolled_back.iter().chain(&found.foreign) {
+                if !is_own(id) {
+                    return Err(SecretError::Inconsistent);
+                }
+                if !gone.contains(id) {
+                    gone.push(id.clone());
+                }
             }
             let index = open_index(key, head)?;
+            lost.extend(gone.iter().filter(|id| index.find(id).is_some()).cloned());
             let mut carried = Vec::new();
             for listed in &index.listed {
                 let id = SecretId::new(&listed.id).ok_or(SecretError::Damaged)?;
-                if let Judged::Fine { secret, version } = judge(key, &entries, &index, &id)? {
-                    carried.push((id, secret, version));
+                match judge(key, &entries, &index, &id)? {
+                    Judged::Fine { secret, version } => carried.push((id, secret, version)),
+                    // Nothing is kept under it any more.
+                    Judged::Absent => {}
+                    // Found above, and named by what stands in its place.
+                    Judged::Missing
+                    | Judged::RolledBack
+                    | Judged::Foreign
+                    | Judged::DeletedWhileLocked
+                        if gone.contains(&id) => {}
+                    // It read a moment ago and does not now: nothing is left
+                    // behind without a word.
+                    Judged::Missing
+                    | Judged::RolledBack
+                    | Judged::Foreign
+                    | Judged::DeletedWhileLocked => return Err(SecretError::Inconsistent),
                 }
             }
-            (carried, index.next)
+            // Left out, or its strictest reading in its place (`own`).
+            let now_ms = system_seconds().saturating_mul(1000);
+            own::carried_for_the_gone(carried, index.next, &gone, now_ms)?
+                .ok_or(SecretError::Inconsistent)?
         } else {
             second_format_secrets(key, &entries)?
         };
+        // What this new key gives up, for whoever writes it into the log
+        // once the key stands ([`Vault::take_new_key_note`]).
+        let given_up: Vec<GivenUp> = gone.iter().filter_map(given_up).collect();
+        // Nobody can have been told of it while the vault was locked: the
+        // index opens with its key alone. Refused, as it was before Mimir's
+        // own secrets had a way out (review of the branch, M1).
+        if !given_up.is_empty() && !self.is_open() {
+            return Err(SecretError::Inconsistent);
+        }
+        // What a new key does with each of Mimir's own secrets: the key of
+        // the record is retired, so that a new one is made (`own::OWN`;
+        // finding V-M3 of the audit of 25 December 2026).
+        let (carried, next) = own::carried_under_a_new_key(carried, next, &lost)?;
+        // And the list of the ways that stay, with what each key granted.
+        let staying_ways: Vec<WayOnDisk> = ways.iter().map(|(way, _)| way.clone()).collect();
+        let (carried, next) = way_pins::carried_with_ways(
+            carried,
+            next,
+            &staying_ways,
+            pins,
+            for_new_key.kept_before,
+        )?;
         if carried.len() > MAX_LISTED {
             return Err(SecretError::TooLarge);
         }
-        let new_key: VaultKey = Zeroizing::new(random::<KEY_LENGTH>()?);
-        // The last key from a master password comes before the first write.
-        let ways = wrapped_anew(&staying, proofs, &new_key, made)?;
-        self.rewrite(held, head, &carried, next, &ways, new_key)
+        let renewed = self.rewrite(held, head, &carried, next, &ways, new_key)?;
+        *self.new_key_note() = Some(NewKeyNote { given_up, stand });
+        Ok(renewed)
     }
 
     /// Writes a vault with a new key beside the old one and makes it the
@@ -3713,7 +4232,7 @@ impl Vault {
         next: u64,
         ways: &[(WayOnDisk, VaultKey)],
         new_key: VaultKey,
-    ) -> Result<VaultKey, SecretError> {
+    ) -> Result<OpenKey, SecretError> {
         let name = format!("{ENTRIES_PREFIX}{}", hex(&random::<8>()?));
         let keep_old = !ways
             .iter()
@@ -3723,13 +4242,13 @@ impl Vault {
             held, old, carried, next, ways, &new_key, &name, keep_old, &mut made,
         );
         match written {
-            Ok(()) => {
+            Ok(from) => {
                 // What earlier new keys that broke off left behind; with
                 // the old vault, if it is kept, after the next opening.
                 if !keep_old {
                     self.tidy(held, &name);
                 }
-                Ok(new_key)
+                Ok(OpenKey { key: new_key, from })
             }
             Err(error) if self.crashed() => Err(error),
             Err(error) => {
@@ -3757,7 +4276,7 @@ impl Vault {
         name: &str,
         keep_old: bool,
         made: &mut Made,
-    ) -> Result<(), SecretError> {
+    ) -> Result<OpenedFrom, SecretError> {
         debug_assert!(held.is_for(&self.directory));
         // 1.
         let entries = self.directory.join(name);
@@ -3794,7 +4313,17 @@ impl Vault {
         sync_directory(&entries)?;
         // 3.
         let all = ways.iter().map(|(way, _)| way.clone()).collect();
-        let head = new_head(new_key, name, all, &index)?;
+        // Format 4 only with something an older build does not know, and
+        // never back from it.
+        let fourth = old.format == FOURTH_FORMAT
+            || ways.iter().any(|(way, _)| way.says_of_its_pin())
+            || carried
+                .iter()
+                .any(|(id, secret, _)| needs_fourth_format(id, secret));
+        let format = if fourth { FOURTH_FORMAT } else { FORMAT };
+        let head = new_head(new_key, format, name, all, &index)?;
+        // What the new key opens, for whoever keeps it in memory.
+        let from = OpenedFrom::of(&head);
         let beside = self
             .head_file()
             .with_extension(format!("{}.new", hex(&random::<8>()?)));
@@ -3823,7 +4352,7 @@ impl Vault {
         // A vault on hardware keys alone keeps the old one until a way of
         // the new one has opened it ([`Vault::rewrite`]).
         if keep_old {
-            return Ok(());
+            return Ok(from);
         }
         if old.entries_name() != name {
             remove_entries_directory(&self.directory.join(old.entries_name()));
@@ -3832,7 +4361,7 @@ impl Vault {
         let _ = fs::remove_file(&backup);
         made.backup = None;
         let _ = sync_directory(&self.directory);
-        Ok(())
+        Ok(from)
     }
 
     /// Step 6 of [`Vault::rewrite`]: the vault on disk is the new one.
@@ -3845,10 +4374,10 @@ impl Vault {
         if self.proof_fails() {
             return Err(SecretError::Damaged);
         }
-        let Some(HeadOnDisk::Now(head)) = self.head()? else {
+        let Some(head) = self.head_with_ways()? else {
             return Err(SecretError::Damaged);
         };
-        if head.format != FORMAT || head.ways.len() != ways.len() {
+        if !head.has_index() || head.ways.len() != ways.len() {
             return Err(SecretError::Damaged);
         }
         for (way, own) in ways {
@@ -3864,7 +4393,7 @@ impl Vault {
             if as_text(on_disk)? != as_text(way)? {
                 return Err(SecretError::Damaged);
             }
-            let bound_to = way_bound_to(on_disk.id(), on_disk.kind(), FORMAT);
+            let bound_to = on_disk.bound_to(FORMAT);
             let key =
                 unwrapped(own, on_disk.wrapped(), &bound_to, &head).ok_or(SecretError::Damaged)?;
             if key.as_slice() != new_key.as_slice() {
@@ -3977,6 +4506,7 @@ fn wrapped_anew<'a>(
     proofs: &Proofs<'a>,
     new_key: &VaultKey,
     made: &mut Derivations<'a>,
+    pins: &std::collections::BTreeMap<String, PinOnDisk>,
 ) -> Result<Vec<(WayOnDisk, VaultKey)>, SecretError> {
     let mut ways = Vec::with_capacity(staying.len());
     for way in staying {
@@ -3997,10 +4527,16 @@ fn wrapped_anew<'a>(
                     .find(|answer| answer.way == *id)
                     .ok_or(SecretError::KeysNeeded)?;
                 let own = key_of_answer(&answer.answer).ok_or(SecretError::Wrong)?;
+                // The credential stays the one the key made, and with it
+                // what the key granted for its PIN then, as the vault keeps
+                // it under its key (`way_pins`). The word in the head is not
+                // asked: whoever wrote "bound" there does not get it made
+                // genuine by a new key (review of 25 December 2026, VH-M2).
+                let pin = pins.get(id).copied();
                 let wrapped = seal(
                     &own,
                     new_key.as_slice(),
-                    way_bound_to(id, WayKind::HardwareKey, FORMAT).as_bytes(),
+                    key_way_bound_to(id, pin, FORMAT).as_bytes(),
                 )?;
                 ways.push((
                     WayOnDisk::HardwareKey {
@@ -4010,6 +4546,7 @@ fn wrapped_anew<'a>(
                         credential: credential.clone(),
                         salt: hex(&answer.salt),
                         wrapped,
+                        pin,
                     },
                     own,
                 ));
@@ -4063,19 +4600,41 @@ fn second_format_secrets(
 /// A head of format 3 for this key, directory of entries, ways and index.
 fn new_head(
     key: &VaultKey,
+    format: u32,
     entries: &str,
     ways: Vec<WayOnDisk>,
     index: &Index,
 ) -> Result<Head, SecretError> {
     let mut head = Head {
-        format: FORMAT,
+        format,
         entries: Some(entries.to_owned()),
-        check: seal(key, CHECK, &check_bound_to(FORMAT, entries))?,
+        check: seal(key, CHECK, &check_bound_to(format, entries))?,
         ways,
         index: None,
     };
     head.index = Some(seal_index(key, &head, index)?);
     Ok(head)
+}
+
+/// The same head in format 4, under the same key: its proof and its index
+/// sealed anew. The ways stay as they are wrapped.
+fn raised(key: &VaultKey, head: &Head) -> Result<Head, SecretError> {
+    let index = open_index(key, head)?;
+    let mut raised = head.clone();
+    raised.format = FOURTH_FORMAT;
+    raised.check = seal(
+        key,
+        CHECK,
+        &check_bound_to(FOURTH_FORMAT, head.entries_name()),
+    )?;
+    raised.index = Some(seal_index(key, &raised, &index)?);
+    Ok(raised)
+}
+
+/// Whether a build that knows format 3 and not format 4 would take this
+/// secret for something else ([`FOURTH_FORMAT`]).
+fn needs_fourth_format(id: &SecretId, secret: &Secret) -> bool {
+    id.as_str() == WAY_PINS || own::is_of_a_family(id) || (is_own(id) && secret.expose() == GONE)
 }
 
 /// A head of format 2 with one way, of this master password: what a vault
@@ -4369,7 +4928,15 @@ fn remove_notes(entries: &Path, notes: &[String]) {
 /// the 64 bytes of a block of SHA-256. Also the HKDF of the sealed record
 /// (`crate::record_seal`), so that there is one HMAC in Mimir, tested
 /// against RFC 4231.
-pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> VaultKey {
+pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> Zeroizing<[u8; KEY_LENGTH]> {
+    let mut made = Zeroizing::new([0u8; KEY_LENGTH]);
+    hmac_sha256_into(key, message, &mut made);
+    made
+}
+
+/// [`hmac_sha256`], written into the place where it stays: for a key that
+/// is made by it ([`Vault::purpose_key`]).
+fn hmac_sha256_into(key: &[u8], message: &[u8], made: &mut [u8; KEY_LENGTH]) {
     const BLOCK: usize = 64;
     let mut block = Zeroizing::new([0u8; BLOCK]);
     if key.len() > BLOCK {
@@ -4386,9 +4953,7 @@ pub(crate) fn hmac_sha256(key: &[u8], message: &[u8]) -> VaultKey {
     let mut outer = Sha256::new();
     outer.update(outer_pad.as_slice());
     outer.update(inner.as_slice());
-    let mut made = Zeroizing::new([0u8; KEY_LENGTH]);
     made.copy_from_slice(outer.finalize().as_slice());
-    made
 }
 
 /// An export file as it is written. Everything but `sealed` is in clear,
@@ -4549,7 +5114,7 @@ impl Vault {
     /// writing anything: the vault is open, the passphrase long enough,
     /// the place one for an export and nothing there yet.
     pub fn may_export_to(&self, file: &Path, passphrase: &Secret) -> Result<(), SecretError> {
-        self.opened()?;
+        self.used_open()?;
         if characters(passphrase) < MIN_MASTER {
             return Err(SecretError::WeakPassphrase);
         }
@@ -4584,7 +5149,7 @@ impl Vault {
     /// What an import of `exported` would do to the open vault. Changes
     /// nothing.
     pub fn plan_import(&self, exported: &Exported) -> Result<ImportPlan, SecretError> {
-        self.opened()?;
+        self.used_open()?;
         let mut plan = ImportPlan::default();
         // [`read_export`] has left out what may not come in already; the
         // rule is kept here as well, where an import decides.
@@ -4840,15 +5405,14 @@ fn password_way_as<'a>(
 /// The key a way wraps with, from what a hardware key answered: exactly
 /// as many bytes as a key has, or it is no answer.
 fn key_of_answer(answer: &Secret) -> Option<VaultKey> {
-    let bytes: [u8; KEY_LENGTH] = answer.expose().try_into().ok()?;
-    Some(Zeroizing::new(bytes))
+    VaultKey::from_slice(answer.expose())
 }
 
 /// The key of the vault out of a way's wrapping, if `own` is the key of
 /// that way and what comes out is the key the head was made with.
 fn unwrapped(own: &VaultKey, wrapped: &Sealed, bound_to: &str, head: &Head) -> Option<VaultKey> {
     let inner = open(own, wrapped, bound_to.as_bytes())?;
-    let key: VaultKey = Zeroizing::new(inner.expose().try_into().ok()?);
+    let key = VaultKey::from_slice(inner.expose())?;
     let proof = open(&key, &head.check, &head.check_bound_to())?;
     (proof.expose() == CHECK).then_some(key)
 }
@@ -4953,11 +5517,15 @@ fn key_by_answer(head: &Head, way: &str, answer: &Secret) -> Result<VaultKey, Se
     let Some(own) = key_of_answer(answer) else {
         return Err(SecretError::Wrong);
     };
-    let bound_to = way_bound_to(way, WayKind::HardwareKey, head.format);
+    let bound_to = known.bound_to(head.format);
     unwrapped(&own, known.wrapped(), &bound_to, head).ok_or(SecretError::Wrong)
 }
 
 /// The key of the vault from the master password.
+///
+/// Argon2id works in memory of Mimir's own ([`WorkMemory`]), which is wiped
+/// before it is freed, and writes the key into the place where it stays
+/// (finding V-M1 of the audit of 25 December 2026).
 fn key_from(
     master: &Secret,
     salt: &[u8],
@@ -4967,17 +5535,21 @@ fn key_from(
 ) -> Result<VaultKey, SecretError> {
     let params = Params::new(memory_kib, passes, lanes, Some(KEY_LENGTH))
         .map_err(|_| SecretError::Damaged)?;
-    let mut key = Zeroizing::new([0u8; KEY_LENGTH]);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(master.expose(), salt, key.as_mut_slice())
-        .map_err(|_| SecretError::Io("OutOfMemory".to_owned()))?;
-    Ok(key)
+    let mut work = WorkMemory::new(params.block_count())?;
+    let argon2id = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    VaultKey::filled(|key| {
+        argon2id
+            .hash_password_into_with_memory(master.expose(), salt, key, work.blocks())
+            .map_err(|_| SecretError::Io("OutOfMemory".to_owned()))
+    })
 }
 
 /// Seals `plain` under a new random nonce, bound to `bound_to`.
 fn seal(key: &VaultKey, plain: &[u8], bound_to: &[u8]) -> Result<Sealed, SecretError> {
     let nonce = random::<NONCE_LENGTH>()?;
-    let cipher = XChaCha20Poly1305::new(&Key::from(**key));
+    // The cipher takes the key by reference and wipes its own state.
+    let cipher =
+        XChaCha20Poly1305::new_from_slice(key.as_slice()).map_err(|_| SecretError::Damaged)?;
     let payload = Payload {
         msg: plain,
         aad: bound_to,
@@ -4996,7 +5568,7 @@ fn seal(key: &VaultKey, plain: &[u8], bound_to: &[u8]) -> Result<Sealed, SecretE
 fn open(key: &VaultKey, sealed: &Sealed, bound_to: &[u8]) -> Option<Secret> {
     let nonce: [u8; NONCE_LENGTH] = unhex(&sealed.nonce)?.try_into().ok()?;
     let bytes = unhex(&sealed.sealed)?;
-    let cipher = XChaCha20Poly1305::new(&Key::from(**key));
+    let cipher = XChaCha20Poly1305::new_from_slice(key.as_slice()).ok()?;
     let payload = Payload {
         msg: &bytes,
         aad: bound_to,
@@ -5007,11 +5579,32 @@ fn open(key: &VaultKey, sealed: &Sealed, bound_to: &[u8]) -> Option<Secret> {
         .map(Secret::new)
 }
 
-/// Random bytes from the system.
+/// Random bytes from the system: for salts, nonces and names, which are
+/// no secrets. A key is filled where it stays ([`VaultKey::random`]).
 pub(crate) fn random<const N: usize>() -> Result<[u8; N], SecretError> {
     let mut bytes = [0u8; N];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    fill_random(&mut bytes)?;
     Ok(bytes)
+}
+
+/// Fills `bytes` with random bytes from the system: `getrandom(2)`, which
+/// needs no file (it cannot run out of descriptors, and nothing can stand
+/// in the place of a device) and waits until the system's source has been
+/// seeded once (finding V-L6 of the audit of 25 December 2026). The one
+/// place the vault, its seals and its markers take random bytes from.
+pub(crate) fn fill_random(bytes: &mut [u8]) -> Result<(), SecretError> {
+    use rustix::rand::{getrandom, GetRandomFlags};
+    let mut filled = 0;
+    while filled < bytes.len() {
+        match getrandom(&mut bytes[filled..], GetRandomFlags::empty()) {
+            // Nothing came and nothing failed: not a state to wait in.
+            Ok(0) => return Err(SecretError::Io("UnexpectedEof".to_owned())),
+            Ok(count) => filled += count,
+            Err(failure) if failure == rustix::io::Errno::INTR => {}
+            Err(failure) => return Err(io::Error::from(failure).into()),
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -5161,6 +5754,47 @@ fn write_new_uncounted(file: &Path, text: &str) -> Result<(), SecretError> {
     Ok(())
 }
 
+/// Writes a file that must not be there yet, whole or not at all: beside
+/// its place first, then given its name with a hard link, which the system
+/// makes in one step and never over a file that is there (a rename would
+/// replace one). What was written beside it goes either way.
+///
+/// On a file system that makes no hard links the file is written in its
+/// place as before ([`write_new`]): a crash in that moment can leave a
+/// file that was begun.
+fn write_new_whole(file: &Path, text: &str) -> Result<(), SecretError> {
+    crate::writing::file(|| write_new_whole_uncounted(file, text))
+}
+
+fn write_new_whole_uncounted(file: &Path, text: &str) -> Result<(), SecretError> {
+    let beside = file.with_extension(format!("{}.new", hex(&random::<8>()?)));
+    let written = (|| {
+        let mut made = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&beside)?;
+        made.write_all(text.as_bytes())?;
+        made.sync_all()
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&beside);
+        return Err(error.into());
+    }
+    let linked = fs::hard_link(&beside, file);
+    let _ = fs::remove_file(&beside);
+    match linked {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            Err(SecretError::AlreadySetUp)
+        }
+        Err(error) => match hard_link_refusal(error) {
+            SecretError::NoHardLinks => write_new(file, text),
+            other => Err(other),
+        },
+    }
+}
+
 /// Writes a file whole or not at all: beside its place first, then over
 /// it.
 fn write_whole(file: &Path, text: &str) -> Result<(), SecretError> {
@@ -5301,3 +5935,35 @@ mod change;
 #[cfg(test)]
 #[path = "secrets_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "secrets/head_swap_tests.rs"]
+mod head_swap_tests;
+
+#[cfg(test)]
+#[path = "secrets/pin_bound_tests.rs"]
+mod pin_bound_tests;
+
+#[cfg(test)]
+#[path = "secrets/low_tests.rs"]
+mod low_tests;
+
+#[cfg(test)]
+#[path = "secrets/witness_tests.rs"]
+mod witness_tests;
+
+#[cfg(test)]
+#[path = "secrets/only_way_tests.rs"]
+mod only_way_tests;
+
+#[cfg(test)]
+#[path = "secrets/way_out_tests.rs"]
+mod way_out_tests;
+
+#[cfg(test)]
+#[path = "secrets/one_turn_tests.rs"]
+mod one_turn_tests;
+
+#[cfg(test)]
+#[path = "secrets/renewal_tests.rs"]
+mod renewal_tests;

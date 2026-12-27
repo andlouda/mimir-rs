@@ -33,6 +33,7 @@ fn pane() -> Pane {
         exit_reported: false,
         clipboard_write: false,
         to_close: Arc::new(AtomicBool::new(false)),
+        session_killed: Arc::new(AtomicBool::new(false)),
         close_tail: 0,
         closes_on_entering: None,
         input: InputLatch::default(),
@@ -60,14 +61,17 @@ fn events(pane: &Pane) -> String {
 }
 
 /// What a second copy of the terminal (the window's) may read after it
-/// took everything the pane sent on, in its order: output is fed, and the
-/// core's word that the pane is closed closes. The same as the pane's own.
+/// took everything the pane sent on, in its order: output is fed, a mark is
+/// applied, and the core's word that the pane is closed closes. The same as the pane's own.
 fn open_in_a_copy(pane: &Pane) -> Option<u64> {
     let mut copy = terminal();
     for event in &pane.outbox {
         match event {
             Event::Output { bytes, .. } => {
                 let _ = copy.feed(bytes);
+            }
+            Event::Mark { mark, .. } => {
+                let _ = copy.mark(*mark);
             }
             Event::PaneClosedToClients { .. } => copy.close_to_clients(),
             _ => {}
@@ -135,6 +139,25 @@ async fn output_on_its_way_when_an_isolation_is_lifted_is_closed_with_the_rest()
         })
         .collect();
     assert_eq!(whys, [ClosedWhy::Lifted, ClosedWhy::Tail, ClosedWhy::Tail]);
+}
+
+/// Output a program held back in an open synchronized update is of the
+/// isolated time too, and landed behind the mark when the update ended.
+/// Fails if `Pane::close_to_clients` does not end the update first.
+#[tokio::test]
+async fn an_update_left_open_at_the_lifting_is_closed_with_the_rest() {
+    let mut pane = pane();
+    let (_program, mut waiting) = mpsc::channel(8);
+    pane.output(b"\x1b[?2026hheld back\r\n".to_vec(), &mut waiting);
+    assert!(pane.terminal.sync_deadline().is_some());
+
+    pane.to_close.store(true, Ordering::SeqCst);
+    let (reply, _) = oneshot::channel();
+    pane.command(Command::CloseToClients { reply }, &mut waiting);
+
+    assert!(pane.terminal.sync_deadline().is_none());
+    assert_eq!(read_by_a_client(&pane).trim(), "");
+    assert_eq!(open_in_a_copy(&pane), pane.terminal.open_to_clients());
 }
 
 /// Finding I1: a pane whose terminal begins closed (it enters a session in

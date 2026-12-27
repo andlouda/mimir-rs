@@ -341,7 +341,11 @@ fn the_one_further_pane_is_the_last(cx: &mut TestAppContext) {
 fn a_wish_that_waits_at_a_question_ends_with_its_time(cx: &mut TestAppContext) {
     use mimir_proto::ssh::{KnownHostsCheck, UnconfirmedWay, WayHop};
     let mut setup = with_a_pane_on_the_build_box(cx);
-    setup.core.resume_answers.borrow_mut().extend([not_yet(), not_yet()]);
+    setup
+        .core
+        .resume_answers
+        .borrow_mut()
+        .extend([not_yet(), not_yet()]);
     resume_on(&mut setup, 1);
     setup.announce(4);
     // Pane 4 asks about its way and will never have a shell.
