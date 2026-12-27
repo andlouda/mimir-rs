@@ -687,7 +687,8 @@ fn window_without_the_vault(setup: &Setup) -> Run {
 #[test]
 fn a_later_no_kept_beside_the_vault_voids_every_yes_from_before() {
     const LEVEL_4: MachineItem = MachineItem::Level(Level::Run);
-    let waits: [(&str, fn(&Run, Clicked, Ticket) -> bool); 2] = [
+    type CarryOut = fn(&Run, Clicked, Ticket) -> bool;
+    let waits: [(&str, CarryOut); 2] = [
         ("a level", |run, clicked, _| {
             let mut settings = run.gate.settings();
             settings.levels.run = true;

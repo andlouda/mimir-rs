@@ -95,14 +95,14 @@ fn the_yes_is_a_click_after_the_rest_and_never_a_key(cx: &mut TestAppContext) {
     setup.cx.simulate_keystrokes("ctrl-shift-y enter space");
     setup.cx.run_until_parked();
     assert!(stands(&mut setup), "no key answers it");
-    assert_eq!(tickets(&events)[1], []);
+    assert_eq!(tickets(&events)[1], Vec::<u64>::new());
 
     press(&mut setup, "preset-confirm");
     assert!(!stands(&mut setup));
     let [asked, confirmed, dropped] = tickets(&events);
     assert_eq!(asked.len(), 1);
     assert_eq!(confirmed, asked);
-    assert_eq!(dropped, []);
+    assert_eq!(dropped, Vec::<u64>::new());
 }
 
 /// Fails if "leave it so" waits, or if the time passes for a yes.
@@ -122,7 +122,7 @@ fn a_no_and_the_time_end_it_without_a_yes(cx: &mut TestAppContext) {
     assert!(!stands(&mut setup));
     let [asked, confirmed, dropped] = tickets(&events);
     assert_eq!(asked.len(), 2);
-    assert_eq!(confirmed, []);
+    assert_eq!(confirmed, Vec::<u64>::new());
     assert_eq!(dropped, asked);
 }
 
