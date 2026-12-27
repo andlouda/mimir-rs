@@ -702,6 +702,8 @@ pub fn ai_state(
         released_sessions: access.gate.released_sessions(),
         own_patterns: access.gate.own_patterns(),
         patterns_place: access.gate.patterns_place(),
+        // Said by the owner, who knows the settings of Claude Code.
+        presets: None,
         simple_commands_unasked: access.gate.simple_commands_panes(),
         pane_permissions: access.gate.pane_permissions(),
         pane_levels: access.gate.pane_levels(),

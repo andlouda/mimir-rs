@@ -1252,7 +1252,7 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // once. Two came with the user's own bar lists of the checking hook: the
     // lists, and that the hook of this machine goes by one. One came on 27
     // December 2026: what the user restricted and the vault cannot keep.
-    assert_eq!(PlaceKind::ALL.len(), 49);
+    assert_eq!(PlaceKind::ALL.len(), 51);
     let limits = place(PlaceKind::LimitsBeside, "/d/mimir-rs/limits_beside_vault");
     assert!(limits.holds(Path::new("/d/mimir-rs/limits_beside_vault/ab.json")));
     assert!(!limits.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));

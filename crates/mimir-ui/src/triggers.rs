@@ -822,6 +822,13 @@ const ALL: &[Trigger] = &[
         tools(&["set_text_size"]),
     ),
     entry("settings_page::Press", HAND),
+    // What holds, compared with a settings preset: it changes what the page
+    // shows and nothing else. No tool, all the same: the page names the
+    // chosen preset and says whether the developer mode is on, and no client
+    // is told either (docs/SPEC.md, "Einstellungsvorlagen").
+    entry("settings_page::PreviousPreset", RIGHTS),
+    entry("settings_page::NextPreset", RIGHTS),
+    entry("click:settings.preset", RIGHTS),
     entry("event:SettingsPageEvent.CopyProfilesRequested", PROFILES),
     // The button that shows the whole list of what Mimir is built from in
     // the place of the page's content, and closes it: it changes what the

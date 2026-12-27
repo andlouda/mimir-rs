@@ -25,7 +25,7 @@ use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::{Event, PaneId, Request, Response};
 use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access, GateWork};
-use mimir_ui::ai_page::AiPageEvent;
+use mimir_ui::ai_page::{AiPageEvent, AiState};
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
@@ -38,6 +38,7 @@ use mimir_ui::link_opener::SystemLinkOpener;
 use mimir_ui::only_run::OnlyRun;
 use mimir_ui::pane_folders::PaneFolders;
 use mimir_ui::pane_names::{PaneNames, SessionKey};
+use mimir_ui::preset_view::PresetsState;
 use mimir_ui::places::{listen_for_hooks, listen_for_logins, KeptIn, Paths, Running};
 use mimir_ui::run_mark::{self, RunMark};
 use mimir_ui::session_list::{self, Hosts, KeepAt, TakeOver};
@@ -1538,6 +1539,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     let command = std::env::current_exe()
         .ok()
         .map(|program| mcp_command(&program));
+    let preset_setup = watched_setup.clone();
     cx.spawn({
         let access = access.clone();
         let unavailable = ai_unavailable.clone();
@@ -1550,10 +1552,17 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 };
                 let (access, unavailable, command) =
                     (access.clone(), unavailable.clone(), command.clone());
+                let setup = preset_setup.clone();
                 let state = cx
                     .background_spawn(async move {
+                        let presets = access
+                            .as_deref()
+                            .map(|access| PresetsState::read(&access.gate, &setup));
                         let access = access.as_deref().ok_or(unavailable.as_str());
-                        ai_state(access, isolated, test_interface, command)
+                        AiState {
+                            presets,
+                            ..ai_state(access, isolated, test_interface, command)
+                        }
                     })
                     .await;
                 let now = std::time::SystemTime::now()
