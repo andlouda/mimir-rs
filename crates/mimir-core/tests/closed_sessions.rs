@@ -457,6 +457,7 @@ impl Executor for Window {
                     text,
                     complete: true,
                     marker: None,
+                    blanked: 0,
                 }),
                 other => panic!("no content: {other:?}"),
             }

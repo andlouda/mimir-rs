@@ -808,6 +808,7 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         command: Some(COMMAND.to_owned()),
         client_commands: Default::default(),
         clients_in_doubt: false,
+        presets: None,
         // Clients the user made, with name, level and program: no entry of
         // the log and no key.
         ai_clients: Vec::new(),

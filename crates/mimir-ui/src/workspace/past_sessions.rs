@@ -298,7 +298,7 @@ impl Workspace {
                 };
                 Running {
                     pane: line.pane,
-                    agent: format!("{} · {}", super::agent_product(line.kind), line.label),
+                    agent: format!("{} · {}", line.kind.name(), line.label),
                     state: match waits_text(line.manager) {
                         Some(waits) => format!("{state} · {waits}"),
                         None => state,

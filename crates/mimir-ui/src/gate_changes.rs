@@ -246,3 +246,35 @@ pub fn say_what_came_to_nothing(
     })
     .detach();
 }
+
+/// Says at the bottom of the window whenever more lines of Mimir's own log
+/// could not be written than before (`mimir_core::security_log`): what they
+/// speak of has happened all the same. The page "Log" goes on saying how many.
+pub fn say_what_is_not_logged(
+    mut unwritten: watch::Receiver<u64>,
+    window: WindowHandle<Workspace>,
+    cx: &mut AsyncApp,
+) {
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let mut before = 0;
+        loop {
+            // The number of now, before the next change is waited for: some
+            // may be missing since before the window opened.
+            let now = *unwritten.borrow_and_update();
+            if now > before {
+                let said = t!("notice.core_log_unwritten", count = now).into_owned();
+                let shown = cx.update(|cx| {
+                    window.update(cx, |workspace, _, cx| workspace.show_notice(said, cx))
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+            before = now;
+            if unwritten.changed().await.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}

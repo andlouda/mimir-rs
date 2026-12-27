@@ -9,7 +9,7 @@
 //! machine that part says so and does nothing). In each a child runs
 //! inside the pane, and one beside it.
 //!
-//! Fails if `State::from_isolated_pane` answers "not inside" for a child
+//! Fails if `State::is_process_of_isolated_pane` answers "not inside" for a child
 //! of the pane's shell, turns a program beside the pane away, or says
 //! nothing to the window and the log.
 
@@ -239,7 +239,7 @@ async fn a_crowd_that_is_turned_away_is_two_lines_with_its_number() {
 /// detached, or Mimir is started again and nobody opens it. The agent in it
 /// goes on, and connected with its own key it read every other pane. Fails
 /// if only panes that are there count (`left` taken out of
-/// `State::from_isolated_pane`), or if the core is not asked in a run in
+/// `State::is_process_of_isolated_pane`), or if the core is not asked in a run in
 /// which no pane was isolated.
 #[tokio::test]
 async fn the_agent_of_an_isolated_session_without_a_pane_is_no_client() {

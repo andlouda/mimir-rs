@@ -107,10 +107,11 @@ impl Gate {
         }
         let registers = self.seals().registers();
         let holds = |kept: &Limits| standing(Some(kept), &[]) == Standing::Held;
+        let held_by_word = registers.all().any(|kept| holds(kept));
         Look {
             machine: registers.machine(),
             told: registers.told && !registers.unreadable(),
-            held_by_word: registers.all().any(|kept| holds(kept)),
+            held_by_word,
         }
     }
 

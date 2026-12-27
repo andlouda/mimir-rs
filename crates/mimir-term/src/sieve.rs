@@ -259,7 +259,7 @@ impl Perform for Watch {
         self.costs(cost_of_sequence(params, intermediates, action));
         // As the library reads it: any of the switches may be the one.
         let begins = |parameter: &[u16]| parameter.first() == Some(&2026);
-        if intermediates == [b'?'] && action == 'h' && params.iter().any(begins) {
+        if intermediates == *b"?" && action == 'h' && params.iter().any(begins) {
             self.found = Some(Found::Sign(Sign::UpdateBegins));
         }
         // The next three have no byte between parameter and final byte.

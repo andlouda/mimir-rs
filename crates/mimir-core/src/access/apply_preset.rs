@@ -521,6 +521,11 @@ impl Switches for Narrower<'_> {
             }
         }
     }
+
+    /// The stricter part opens nothing.
+    fn give(&mut self, _what: Opening) -> bool {
+        false
+    }
 }
 
 /// The switches for what the user said yes to. Lives inside one turn at the

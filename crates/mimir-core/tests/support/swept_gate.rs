@@ -85,6 +85,7 @@ impl Executor for YesWindow {
                 text: "shown-in-the-pane".to_owned(),
                 complete: true,
                 marker: None,
+                blanked: 0,
             },
             Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
                 Carried::Opened { pane: 9 }

@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::pty::PtyCommand;
+use mimir_proto::PaneMark;
 
 const SIZE: PtySize = PtySize {
     columns: 80,
@@ -236,11 +237,11 @@ async fn a_terminal_that_begins_closed_closes_the_picture_tmux_hands_back() {
     let mut pane = pane();
     pane.terminal.close_to_clients();
     let (_program, mut waiting) = mpsc::channel(8);
-    let mut picture = mimir_term::PICTURE_BEGINS.to_vec();
-    picture.extend_from_slice(b"typed while isolated\r\nand its answer\r\n$ ");
-    picture.extend_from_slice(mimir_term::PICTURE_ENDS);
 
+    pane.mark(PaneMark::PictureBegins);
+    let picture = b"typed while isolated\r\nand its answer\r\n$ ".to_vec();
     pane.output(picture, &mut waiting);
+    pane.mark(PaneMark::PictureEnds);
     assert_eq!(read_by_a_client(&pane).trim(), "");
 
     pane.output(b"ls\r\nnew output\r\n".to_vec(), &mut waiting);
@@ -269,10 +270,9 @@ async fn a_pane_on_a_host_closes_when_it_is_in_its_session_whatever_the_host_sai
         session: "mimir-01234567-0123456789ab".to_owned(),
         resumed: false,
     }));
-    let mut picture = mimir_term::PICTURE_BEGINS.to_vec();
-    picture.extend_from_slice(b"typed while isolated\r\n$ ");
-    picture.extend_from_slice(mimir_term::PICTURE_ENDS);
-    pane.output(picture, &mut waiting);
+    pane.mark(PaneMark::PictureBegins);
+    pane.output(b"typed while isolated\r\n$ ".to_vec(), &mut waiting);
+    pane.mark(PaneMark::PictureEnds);
     pane.output(b"ls\r\nnew output\r\n".to_vec(), &mut waiting);
 
     let read = read_by_a_client(&pane);

@@ -91,6 +91,7 @@ impl Executor for Window {
                 text: shows,
                 complete: true,
                 marker: None,
+                blanked: 0,
             },
             Tool::ReadRecord { pane, .. } => Carried::Record {
                 pane: *pane,

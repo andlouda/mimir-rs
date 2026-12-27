@@ -260,8 +260,8 @@ pub(super) fn judged(marks: &[Marked], sessions: &[ListedSession], session: &str
             (None, _) => false,
             // tmux gave no time for the session under this name: it
             // could be any marked one tmux does not list as itself.
-            (Some(marked), None) => !is_itself(*mark, marked),
-            (Some(marked), Some(now)) => marked.could_be(now) && !is_itself(*mark, marked),
+            (Some(marked), None) => !is_itself(mark, marked),
+            (Some(marked), Some(now)) => marked.could_be(now) && !is_itself(mark, marked),
         })
         .collect();
     Seen {
@@ -458,7 +458,7 @@ impl State {
     }
 
     /// The host of a pane as the one to ask about its session.
-    fn host_of(&self, pane: PaneId) -> Arc<dyn Host> {
+    fn host_of_pane(&self, pane: PaneId) -> Arc<dyn Host> {
         match self.pane_hosts.get(&pane) {
             Some(host) => Arc::clone(host) as Arc<dyn Host>,
             None => Arc::clone(&self.host),
@@ -472,7 +472,7 @@ impl State {
     /// whatever the window knew of it when it said so.
     pub(super) fn note_isolation(&self, pane: PaneId, isolated: Option<IsolatedHow>) -> Noted {
         let panes = self.isolated_panes.clone();
-        let host = self.host_of(pane);
+        let host = self.host_of_pane(pane);
         if isolated.is_some() && !self.panes.contains_key(&pane) {
             return Noted {
                 panes,
@@ -526,7 +526,7 @@ impl State {
             (Some(session), profile) => (session, profile),
             (None, _) => return None,
         };
-        let (panes, host) = (self.isolated_panes.clone(), self.host_of(pane));
+        let (panes, host) = (self.isolated_panes.clone(), self.host_of_pane(pane));
         Some(Ended::new(panes, host, profile, session))
     }
 

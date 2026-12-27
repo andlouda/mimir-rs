@@ -4296,7 +4296,7 @@ impl State {
                     ));
                     return;
                 }
-                self.from_isolated_pane(pid, reply);
+                self.is_process_of_isolated_pane(pid, reply);
                 return;
             }
             Request::KeepIsolation { pane, isolated } => {

@@ -25,7 +25,7 @@ impl State {
     /// does not read, an isolated pane whose first process tmux did not
     /// name. The window is told of every program that is turned away. Away
     /// from the core: `/proc` and tmux are asked.
-    pub(super) fn from_isolated_pane(&self, pid: u32, reply: oneshot::Sender<Response>) {
+    pub(super) fn is_process_of_isolated_pane(&self, pid: u32, reply: oneshot::Sender<Response>) {
         // The panes of this machine that are isolated now, each with where
         // its first process is found. One whose program has ended has none.
         let roots: Vec<Root> = self
