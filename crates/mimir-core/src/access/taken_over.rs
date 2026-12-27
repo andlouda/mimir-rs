@@ -33,6 +33,7 @@ fn gives_as_it_is(kind: SealedKind) -> bool {
             | SealedKind::Session
             | SealedKind::ApprovalSet
             | SealedKind::PaneSets
+            | SealedKind::Preset
             | SealedKind::LocalHookMode
     )
 }

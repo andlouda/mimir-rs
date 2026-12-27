@@ -373,6 +373,7 @@ use crate::forge;
 use crate::host_sessions;
 use crate::pace::{Limit, Pace};
 use crate::pane_name;
+use crate::presets::PRESET_KIND;
 use crate::profiles::ForClients;
 use crate::seal::{self, Reading, SealState, Seals, Verified};
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
@@ -392,6 +393,7 @@ mod open_call;
 mod openings;
 mod own_forwards;
 mod place;
+mod presets;
 mod sets;
 mod standing_line;
 mod taken_over;
@@ -412,6 +414,9 @@ pub use named_list::{ListInForce, NamedList};
 use open_call::{Carrying, OpenCall};
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 use openings::is_open_host;
+pub use presets::{
+    Beside, ListedPreset, NotSaved, OwnStanding, PRESET_CONFIRMED, PRESET_REMOVED, PRESET_SAVED,
+};
 pub use sets::{
     ListedSet, PaneSets, SetOffered, SET_CONFIRMED, SET_IMPORTED, SET_OFF, SET_ON, SET_REMOVED,
     SET_SAVED,
@@ -1698,6 +1703,9 @@ struct State {
     /// The developer mode as the user left it. Where there is a vault it
     /// holds only while its entry carries its seal ([`Gate::developer`]).
     developer: DeveloperMode,
+    /// The settings preset that was chosen last, as this run has it
+    /// ([`Gate::chosen_preset`]).
+    chosen_preset: Option<crate::presets::PresetId>,
     /// Where the seals of what grants rights are checked and made. Without
     /// a vault entries count as stored.
     seals: Seals,
@@ -2053,6 +2061,7 @@ impl Gate {
                 pane_allowed: BTreeSet::new(),
                 isolations: BTreeMap::new(),
                 developer: DeveloperMode::default(),
+                chosen_preset: None,
                 seals: Seals::none(),
                 held: BTreeMap::new(),
                 pane_profiles: BTreeMap::new(),
@@ -3004,6 +3013,7 @@ impl Gate {
     pub fn use_store(&self, store: Arc<Store>, directory: std::path::PathBuf) {
         self.seals().limits_place(&store);
         let stored = stored_developer(&store);
+        let chosen_preset = presets::chosen_at_start(&store);
         // A mode the user wants off after every start went off with the last
         // run, and the switches of panes on hosts with it.
         let went_off = stored
@@ -3011,6 +3021,7 @@ impl Gate {
             .is_some_and(|(_, mode)| mode.on && mode.off_at_start);
         let mut state = self.state();
         state.hosts = Some((store, directory));
+        state.chosen_preset = chosen_preset;
         state.developer = match stored {
             Some((_, mode)) if mode.off_at_start => DeveloperMode { on: false, ..mode },
             Some((_, mode)) => mode,
@@ -3488,6 +3499,7 @@ impl Gate {
                 }),
         );
         found.extend(sets::unconfirmed_sets(&store, &reading));
+        found.extend(presets::unconfirmed_presets(&store, &reading));
         found.extend(local_mode::unconfirmed_local_mode(&store, &reading));
         found.extend(unconfirmed_profiles(&store, &reading));
         let removed = removed_sessions(&store, &reading);
@@ -3599,6 +3611,9 @@ impl Gate {
         if now.kind == SealedKind::LocalHookMode && !self.note_local_mode_confirmed(&now.content) {
             return false;
         }
+        if now.kind == SealedKind::Preset && !self.note_preset(PRESET_CONFIRMED, &now.id) {
+            return false;
+        }
         let seals = self.seals();
         let id = now.id.as_str();
         let seal = || match now.kind {
@@ -3633,6 +3648,8 @@ impl Gate {
             }
             SealedKind::PaneLevel => self.confirm_level_note(&store, id, &now.content),
             SealedKind::ApprovalSet => seals.seal_written(SET_KIND, id, &now.content),
+            // It applies nothing: the comparison and the yes come after.
+            SealedKind::Preset => seals.seal_written(PRESET_KIND, id, &now.content),
             SealedKind::PaneSets => {
                 self.keep_choice_of_other_session(&store, id, &now.content)
                     && seals.seal_written(PANE_SETS_KIND, id, &now.content)
@@ -3800,6 +3817,7 @@ impl Gate {
             SealedKind::PatternRemoved => put_back(DANGER_KIND),
             SealedKind::PaneLevel => given(&|| self.delete_with_seal(&store, PANE_LEVEL_KIND, id)),
             SealedKind::ApprovalSet => self.delete_with_seal(&store, SET_KIND, id),
+            SealedKind::Preset => self.remove_preset(id),
             SealedKind::PaneSets => self.discard_pane_sets(&store, shown, clicked),
             // The entry alone: a seal under its id says whose choice it
             // keeps, and that one holds on.
@@ -5773,6 +5791,9 @@ pub enum SealedKind {
     /// The checking hook of this machine is to decide nothing but a bar
     /// list, without its seal: it asks at dangers.
     LocalHookMode,
+    /// A settings preset of the user's without its seal: it cannot be
+    /// applied.
+    Preset,
 }
 
 impl SealedKind {
@@ -5792,6 +5813,7 @@ impl SealedKind {
             SealedKind::PaneSets | SealedKind::PaneSetsUnread => PANE_SETS_KIND,
             SealedKind::BarList | SealedKind::BarListRemoved => BAR_KIND,
             SealedKind::LocalHookMode => LOCAL_MODE_KIND,
+            SealedKind::Preset => PRESET_KIND,
         }
     }
 }
@@ -5819,6 +5841,7 @@ fn gives_when_discarded(kind: SealedKind) -> bool {
         | SealedKind::SessionRemoved
         | SealedKind::ApprovalSet
         | SealedKind::PaneSets
+        | SealedKind::Preset
         | SealedKind::LocalHookMode => false,
     }
 }

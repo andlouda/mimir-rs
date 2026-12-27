@@ -1395,6 +1395,7 @@ pub(crate) const GRANTING_KINDS: &[&str] = &[
     crate::sets::SET_KIND,
     crate::sets::PANE_SETS_KIND,
     crate::bar_sets::LOCAL_MODE_KIND,
+    crate::presets::PRESET_KIND,
 ];
 
 impl HeldCopy for Inner {
