@@ -1250,8 +1250,12 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // entries the user wrote or confirmed without a vault. One came with
     // finding C6 of the review of it: the marker of what was taken over
     // once. Two came with the user's own bar lists of the checking hook: the
-    // lists, and that the hook of this machine goes by one.
-    assert_eq!(PlaceKind::ALL.len(), 48);
+    // lists, and that the hook of this machine goes by one. One came on 27
+    // December 2026: what the user restricted and the vault cannot keep.
+    assert_eq!(PlaceKind::ALL.len(), 49);
+    let limits = place(PlaceKind::LimitsBeside, "/d/mimir-rs/limits_beside_vault");
+    assert!(limits.holds(Path::new("/d/mimir-rs/limits_beside_vault/ab.json")));
+    assert!(!limits.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));
     let marks = place(PlaceKind::RunMarks, "/s/mimir-rs/runs");
     assert!(marks.holds(Path::new("/s/mimir-rs/runs/ab.json")));
     let mode = place(PlaceKind::LocalHookMode, "/d/mimir-rs/local_hook_mode");
