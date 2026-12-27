@@ -71,7 +71,7 @@ impl World {
         Order {
             commit: commit.to_owned(),
             at: 1_766_448_000,
-            sources: ["mimir", "hook", "entry", "icon", "about"].map(source),
+            sources: ["mimir", "hook", "entry", "icon", "about", "l", "n", "t"].map(source),
             force: false,
         }
     }
@@ -143,15 +143,15 @@ impl World {
     }
 }
 
-/// The steps after the preparation: writing down, five files, the manifest.
-const STEPS: usize = 7;
+/// The steps after the preparation: writing down, eight files, the manifest.
+const STEPS: usize = 10;
 
 /// Does the first `count` steps of a change.
 fn do_steps(site: &Site, change: &Change, count: usize) {
     for step in 0..count {
         match step {
             0 => change.write_down(site).unwrap(),
-            1..=5 => change.put_in_place(step - 1).unwrap(),
+            1..=8 => change.put_in_place(step - 1).unwrap(),
             _ => change.write_manifest(site).unwrap(),
         }
     }
@@ -284,20 +284,20 @@ fn nothing_is_copied_to_come_back() {
     let world = World::new();
     world.installed(ONE);
     let inode = |index: usize| std::fs::metadata(world.target(index)).unwrap().ino();
-    let before: Vec<u64> = (0..5).map(inode).collect();
+    let before: Vec<u64> = (0..8).map(inode).collect();
     {
         let (site, change) = world.prepared(TWO);
         do_steps(&site, &change, STEPS);
     }
     tidy(&world.layout).result.unwrap();
-    assert_eq!((0..5).map(inode).collect::<Vec<_>>(), before);
+    assert_eq!((0..8).map(inode).collect::<Vec<_>>(), before);
 
     world.installed(TWO);
-    let second: Vec<u64> = (0..5).map(inode).collect();
+    let second: Vec<u64> = (0..8).map(inode).collect();
     roll_back(&world.layout, 5, false).result.unwrap();
-    assert_eq!((0..5).map(inode).collect::<Vec<_>>(), before);
+    assert_eq!((0..8).map(inode).collect::<Vec<_>>(), before);
     roll_back(&world.layout, 6, false).result.unwrap();
-    assert_eq!((0..5).map(inode).collect::<Vec<_>>(), second);
+    assert_eq!((0..8).map(inode).collect::<Vec<_>>(), second);
 }
 
 /// Two files with the same content must not become one file with two names:
@@ -331,7 +331,7 @@ fn a_directory_that_is_swapped_for_a_link_gets_no_file_where_the_link_leads() {
         do_steps(&site, &change, after);
         std::fs::rename(&applications, &aside).unwrap();
         symlink(&autostart, &applications).unwrap();
-        for index in after.saturating_sub(1)..5 {
+        for index in after.saturating_sub(1)..8 {
             if after == 0 && index == 0 {
                 change.write_down(&site).unwrap();
             }
@@ -358,7 +358,7 @@ fn a_directory_that_is_swapped_for_another_is_noticed() {
     let world = World::new();
     world.installed(ONE);
     let (site, change) = world.prepared(TWO);
-    do_steps(&site, &change, 6);
+    do_steps(&site, &change, STEPS - 1);
     let applications = world.layout.data.join("applications");
     std::fs::rename(&applications, world.layout.data.join("aside")).unwrap();
     make_directory(&applications);

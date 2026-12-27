@@ -19,7 +19,7 @@ use rust_i18n::t;
 
 /// The number of the words below. The script asks for it first: a program
 /// from before this module does not know the word and says so.
-pub const FORM: u32 = 1;
+pub const FORM: u32 = 2;
 
 /// What the script asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,13 +49,14 @@ type Source = (PathBuf, Option<String>);
 /// form | verify | tidy | rollback [--force] | uninstall [--force] [--with-data]
 /// install [--force] --commit C --mimir FILE SHA256 --hook FILE SHA256
 ///         --entry FILE --icon FILE --about FILE
+///         --license FILE --notice FILE --third-party FILE SHA256
 /// ```
 pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Task, String> {
     let mut words = words.into_iter();
     let verb = words.next().unwrap_or_default();
     let (mut force, mut with_data) = (false, false);
     let mut commit = None;
-    let mut sources: [Option<Source>; 5] = Default::default();
+    let mut sources: [Option<Source>; 8] = Default::default();
     while let Some(word) = words.next() {
         let mut value = || words.next().ok_or_else(|| word.clone());
         match (verb.as_str(), word.as_str()) {
@@ -67,6 +68,11 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Task, String> {
             ("install", "--entry") => sources[2] = Some((value()?.into(), None)),
             ("install", "--icon") => sources[3] = Some((value()?.into(), None)),
             ("install", "--about") => sources[4] = Some((value()?.into(), None)),
+            ("install", "--license") => sources[5] = Some((value()?.into(), None)),
+            ("install", "--notice") => sources[6] = Some((value()?.into(), None)),
+            ("install", "--third-party") => {
+                sources[7] = Some((value()?.into(), Some(value()?)));
+            }
             _ => return Err(word),
         }
     }
@@ -77,13 +83,14 @@ pub fn parse(words: impl IntoIterator<Item = String>) -> Result<Task, String> {
         "rollback" => Ok(Task::RollBack { force }),
         "uninstall" => Ok(Task::Uninstall { force, with_data }),
         "install" => {
-            let [Some(mimir), Some(hook), Some(entry), Some(icon), Some(about)] = sources else {
+            let all: Option<Vec<Source>> = sources.into_iter().collect();
+            let Some(sources) = all.and_then(|all| <[Source; 8]>::try_from(all).ok()) else {
                 return Err(verb);
             };
             Ok(Task::Install(Box::new(Order {
                 commit: commit.ok_or_else(|| verb.clone())?,
                 at: now(),
-                sources: [mimir, hook, entry, icon, about],
+                sources,
                 force,
             })))
         }

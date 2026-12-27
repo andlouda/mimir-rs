@@ -736,14 +736,17 @@ async fn a_helper_whose_memory_is_not_shielded_asks_nobody_and_gives_nothing() {
         Hardened {
             not_dumpable: false,
             no_core_file: true,
+            ..Hardened::WHOLE
         },
         Hardened {
             not_dumpable: true,
             no_core_file: false,
+            ..Hardened::WHOLE
         },
         Hardened {
             not_dumpable: false,
             no_core_file: false,
+            ..Hardened::WHOLE
         },
     ] {
         for hint in [

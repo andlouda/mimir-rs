@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Barrier, Mutex, Weak};
 
 use mimir_core::open_sessions;
-use mimir_core::record::{ChangeSecret, RecordError, RecordLimits, RecordStore, RecordVault};
+use mimir_core::record::{
+    AnewStep, ChangeSecret, RecordError, RecordLimits, RecordStore, RecordVault,
+};
 use mimir_core::seal::{
     Changing, MemorySeals, Reading, SealVault, Seals, VaultUnreadable, MAX_SEALS, PATTERN_KIND,
     SESSION_KIND, STRICT_NAME,
@@ -248,6 +250,8 @@ fn meanwhile(what: &Meanwhile) {
 struct Shared {
     key: Mutex<Option<Vec<u8>>>,
     marks: Mutex<Option<Vec<u8>>>,
+    /// What a new key of the vault made of the keys before.
+    retired: Mutex<Vec<Vec<u8>>>,
     after_key: Meanwhile,
     after_marks: Meanwhile,
 }
@@ -273,6 +277,10 @@ impl RecordVault for Shared {
     }
     fn change_record_key(&self, change: &mut ChangeSecret<'_>) -> Result<bool, SecretError> {
         Ok(changed(&self.key, change))
+    }
+    fn retired_record_keys(&self) -> Result<Vec<(u64, Secret)>, SecretError> {
+        let retired = self.retired.lock().unwrap().clone();
+        Ok((1..).zip(retired.into_iter().map(Secret::new)).collect())
     }
     fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
         let marks = self.marks.lock().unwrap().clone();
@@ -416,4 +424,53 @@ fn the_notes_of_two_windows_add_up() {
     assert_eq!(told[0].note.over_budget, 0, "another reason");
     let next = window().earlier();
     assert_eq!((next.unwritten, next.unwritten_at), (3, Some(NOW + DAY)));
+}
+
+/// One window is locked while another gives the vault a new key, twice. The
+/// key it sealed to before is one the vault retired, and not the newest.
+///
+/// Fails if `RecordStore::key_kept` takes the key of this run for a swapped
+/// one unless it is the newest retired key: the log would say that somebody
+/// changed `record.pub`.
+#[test]
+fn a_window_that_missed_two_new_keys_of_the_vault_reads_no_swap() {
+    let place = outer();
+    let vault = Arc::new(Shared::default());
+    let windows = [0, 1].map(|_| sealed_window(place.path(), &vault));
+    windows[0].unlocked().unwrap();
+    windows[1].unlocked().unwrap();
+    windows[1].append(&entry("own", NOW), NOW).unwrap();
+    for _ in 0..2 {
+        let old = vault.key.lock().unwrap().take().expect("a key to retire");
+        vault.retired.lock().unwrap().push(old);
+        windows[0].unlocked().unwrap();
+    }
+    windows[1].unlocked().unwrap();
+    assert_eq!(windows[1].take_key_finding(), None);
+    let scope = RecordScope::Pane { pane: PaneId(1) };
+    let read = windows[1].read(&scope, NOW, 10).unwrap();
+    assert_eq!((read.entries.len(), read.unopened, read.damaged), (1, 0, 0));
+}
+
+/// Two windows make the key of an orphaned record anew at the same moment.
+///
+/// Fails if `RecordStore::make_key_anew` writes over a key that another
+/// window made since this one looked: what was sealed to it would never open
+/// again.
+#[test]
+fn a_key_another_window_made_anew_is_not_written_over() {
+    let place = outer();
+    let vault = Arc::new(Shared::default());
+    sealed_window(place.path(), &vault).unlocked().unwrap();
+    *vault.key.lock().unwrap() = None;
+    let windows = [0, 1].map(|_| sealed_window(place.path(), &vault));
+    let other = windows[1].clone();
+    *vault.after_key.lock().unwrap() = Some(Box::new(move || {
+        other.make_key_anew(NOW).unwrap();
+    }));
+    let refused = windows[0].make_key_anew(NOW);
+    assert!(matches!(refused, Err((AnewStep::NotNeeded, _))));
+    let made = vault.key.lock().unwrap().clone();
+    windows[0].unlocked().unwrap();
+    assert_eq!(*vault.key.lock().unwrap(), made);
 }

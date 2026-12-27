@@ -945,6 +945,10 @@ const ALL: &[Trigger] = &[
     entry("page_layout::NextSection", HAND),
     entry("page_layout::PreviousSection", HAND),
     entry("page_layout::ToggleExplanations", HAND),
+    // Making the key of an orphaned record anew abandons what was recorded
+    // sealed before, and its fresh proof never goes through a client
+    // (docs/SPEC.md, "Schlüssel der Aufzeichnung neu anlegen").
+    entry("event:VaultPageEvent.RecordKeyAnewRequested", VAULT),
     // The page AI.
     entry("ai_page::Close", LEAVE_PAGE),
     entry("ai_page::FocusNext", HAND),
@@ -1436,6 +1440,9 @@ pub fn vault_page_event(event: &VaultPageEvent) -> &'static str {
         }
         VaultPageEvent::SealsAnewRequested { .. } => {
             on_list!("event:VaultPageEvent.SealsAnewRequested")
+        }
+        VaultPageEvent::RecordKeyAnewRequested { .. } => {
+            on_list!("event:VaultPageEvent.RecordKeyAnewRequested")
         }
     }
 }

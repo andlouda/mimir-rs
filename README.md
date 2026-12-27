@@ -52,7 +52,7 @@ ci/install-local.sh   # Installation für den eigenen Nutzer, ohne root
 
 **Mimir steht unter der Apache-Lizenz, Version 2.0** (`Apache-2.0`): Der Text steht in [`LICENSE`](LICENSE), der Urhebervermerk in [`NOTICE`](NOTICE).
 
-Woraus das Programm gebaut ist, mit Version und Lizenz jedes Pakets, steht in [`THIRD-PARTY.md`](THIRD-PARTY.md) und im Programm auf der Seite Einstellungen; `mimir --third-party` gibt dieselbe Liste aus. Die Lizenztexte dieser Pakete schreibt `ci/build-release.sh` neben die Programme (`target/release/mimir-third-party-licenses.txt`).
+Woraus das Programm gebaut ist, mit Version und Lizenz jedes Pakets, steht in [`THIRD-PARTY.md`](THIRD-PARTY.md) und im Programm auf der Seite Einstellungen; `mimir --third-party` gibt dieselbe Liste aus. Die Lizenztexte dieser Pakete schreibt `ci/build-release.sh` neben die Programme (`target/release/mimir-third-party-licenses.txt`). `ci/install-local.sh` legt sie mit `LICENSE` und `NOTICE` nach `~/.local/share/doc/mimir/`.
 
 ---
 
@@ -90,4 +90,4 @@ ci/install-local.sh   # installs for the current user, without root
 
 **Mimir is under the Apache License, Version 2.0** (`Apache-2.0`): the text is in [`LICENSE`](LICENSE), the notice in [`NOTICE`](NOTICE).
 
-What the program is built from, with the version and licence of every package, is in [`THIRD-PARTY.md`](THIRD-PARTY.md) and in the program on the settings page; `mimir --third-party` prints the same list. `ci/build-release.sh` writes the licence texts of these packages beside the programs (`target/release/mimir-third-party-licenses.txt`).
+What the program is built from, with the version and licence of every package, is in [`THIRD-PARTY.md`](THIRD-PARTY.md) and in the program on the settings page; `mimir --third-party` prints the same list. `ci/build-release.sh` writes the licence texts of these packages beside the programs (`target/release/mimir-third-party-licenses.txt`). `ci/install-local.sh` puts them, with `LICENSE` and `NOTICE`, into `~/.local/share/doc/mimir/`.

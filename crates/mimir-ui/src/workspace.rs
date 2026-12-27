@@ -4400,6 +4400,9 @@ impl Workspace {
             VaultPageEvent::SealsAnewRequested { proof } => Request::StartSealsAnew {
                 proof: proof.clone(),
             },
+            VaultPageEvent::RecordKeyAnewRequested { proof } => Request::MakeRecordKeyAnew {
+                proof: proof.clone(),
+            },
         };
         // Made anew, the seals let through what the user confirms from now
         // on: the page "AI" reads them anew.
@@ -7021,7 +7024,7 @@ impl Workspace {
                     }));
                 }
                 None => {
-                    self.notice = Some(t!("notice.detach_failed", reason = reason).into_owned());
+                    self.notice = Some(t!("notice.detach_not_held").into_owned());
                     cx.notify();
                 }
             }

@@ -2741,7 +2741,7 @@ Grundlage: `target/m2/OWNER-DECISIONS-24dec.md`.
 
 **Geänderte Tests (Punkt 1):** Wo Tests `Response::ProfilesImported` bauen, stehen die zwei neuen Felder leer dabei; `mimir-ui/tests/instances.rs` erwartet für "Build box" jetzt die Auskunft, dass Hooks und die Quelle der Geheimnisse zurückblieben.
 
-**Punkt 4 (Unterschied in der Frage nach den Shell-Einstellungen).** Frage: Wo liegt der zuletzt bestätigte Text, "versiegelt wie die Prüfsumme"? Der Index der Siegel ist selbst ein Eintrag des Tresors mit höchstens 64 KiB und kann keine 64 KiB je Profil tragen. **Entscheidung:** ein gewöhnlicher Eintrag des Tresors je Profil (`shell-settings/<Profil>`, verschlüsselt wie jedes Geheimnis, höchstens `MAX_SECRET` = 64 KiB = `MAX_SHELL_SETTINGS`), der nur zählt, wenn seine Prüfsumme die versiegelte ist. So bürgt das vorhandene Siegel für den Text, ohne dass der Index wächst. Der Unterschied wird im Kern gebildet (`mimir_proto::ssh::ShellDiff::between`, begrenzt auf 40 Zeilen zu je 160 Zeichen; gemeinsamer Anfang und gemeinsames Ende fallen weg, der Rest wird bis 400 Zeilen je Seite Zeile für Zeile verglichen, darüber als "alles weg, alles neu" gezeigt) und reist als Daten in `UnconfirmedWay::shell_diff`. **Offen für andere Themen:** (a) Die Seite "Tresor" zeigt nur Einträge, die sie als Geheimnis eines Profils erkennt; die neuen Einträge erscheinen dort nicht. Nach der Leitlinie "Transparent" müssen sie dort stehen (Name des Profils, "Text der Shell-Einstellungen vom letzten Ja", vergessen möglich). (b) Export und Wiederherstellung des Tresors nehmen sie wie jeden Eintrag mit; ob das gewollt ist, wurde nicht gefragt. (c) Ein Ja bei einem Tresor, der den Text nicht nimmt, versiegelt die Prüfsumme trotzdem; die nächste Frage sagt dann, dass sie nichts zeigen kann.
+**Punkt 4 (Unterschied in der Frage nach den Shell-Einstellungen).** Frage: Wo liegt der zuletzt bestätigte Text, "versiegelt wie die Prüfsumme"? Der Index der Siegel ist selbst ein Eintrag des Tresors mit höchstens 64 KiB und kann keine 64 KiB je Profil tragen. **Entscheidung:** ein gewöhnlicher Eintrag des Tresors je Profil (`shell-settings/<Profil>`, verschlüsselt wie jedes Geheimnis, höchstens `MAX_SECRET` = 64 KiB = `MAX_SHELL_SETTINGS`), der nur zählt, wenn seine Prüfsumme die versiegelte ist. So bürgt das vorhandene Siegel für den Text, ohne dass der Index wächst. Der Unterschied wird im Kern gebildet (`mimir_proto::ssh::ShellDiff::between`, begrenzt auf 40 Zeilen zu je 160 Zeichen; gemeinsamer Anfang und gemeinsames Ende fallen weg, der Rest wird bis 400 Zeilen je Seite Zeile für Zeile verglichen, darüber als "alles weg, alles neu" gezeigt) und reist als Daten in `UnconfirmedWay::shell_diff`. **Offen für andere Themen:** (a) (Erledigt, berichtigt am 27. Dezember 2026: Die Seite nennt die Profile mit behaltenem Text, `vault.shell_settings_kept`.) Die Seite "Tresor" zeigte nur Einträge, die sie als Geheimnis eines Profils erkennt; die neuen Einträge erscheinen dort nicht. Nach der Leitlinie "Transparent" müssen sie dort stehen (Name des Profils, "Text der Shell-Einstellungen vom letzten Ja", vergessen möglich). (b) Export und Wiederherstellung des Tresors nehmen sie wie jeden Eintrag mit; ob das gewollt ist, wurde nicht gefragt. (c) Ein Ja bei einem Tresor, der den Text nicht nimmt, versiegelt die Prüfsumme trotzdem; die nächste Frage sagt dann, dass sie nichts zeigen kann.
 
 **Geänderte Tests (Punkt 4):** Wo Tests `UnconfirmedWay` bauen, steht `shell_diff: None` dabei (nur die Form). `own_shell::after_save` ist nur noch die Form für Tests ohne Ort für den Text; der Kern ruft `after_save_keeping`.
 ## System-Schlüsselbund: eigener Client über zbus (24. Dezember 2026; gebaut und getestet am 24. Dezember 2026, ohne Lauf gegen einen echten Schlüsselbund)
@@ -4405,3 +4405,254 @@ Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität 
 - **Auch die Sets:** Beim Ende des Tresors kommen Stufen **und** Sets mit. Bei gesperrtem Tresor gilt das Neue nur für Stufen; Sets halten bis Schritt 6 wie bisher ihr Eintrag und ihr Siegel.
 - **Folge:** Wer einen Tresor löscht, den er in diesem Lauf nie geöffnet hat, findet jede ältere Sitzung auf Stufe 1. Die Seite "Tresor" sagt das vorher. Sitzungen, die Mimir danach selbst anlegt, sind frei.
 - **Ein geänderter Test:** `limits_moved.rs`, `what_is_confirmed_on_the_page_reaches_the_register`. Alle Erwartungen bleiben. Der Klick kommt jetzt vor der Übernahme statt danach: Der Test braucht einen Eintrag mit Siegel, und den schreibt ein Klick nach der Übernahme seit diesem Schritt nicht mehr. Die sieben anderen Tests, die vorher scheiterten, sind unverändert. Dazu zählt `kept_places.rs` jetzt 49 statt 48 Orte: Der neue Eintrag "neben dem Tresor" steht auf der Seite der Dateien.
+
+## Texte, die nichts verschweigen (Zweig `w-texts-2`, 27. Dezember 2026; ungebaut und ungetestet geschrieben)
+
+Entschieden nach "Sicherheit und Stabilität zuerst"; der Eigentümer kann jeden Punkt zurücknehmen.
+
+1. **Frage:** Wie verhindert man, dass später wieder ein wichtiger Satz hinter "Mehr" gerät? **Entscheidung:** Der Test hält nicht nur die Schlüssel fest, sondern den weggelegten Text selbst (`READ_AND_ACCEPTED` in `tests/page_layout.rs`). Wer ihn ändert, muss ihn dort noch einmal eintragen. Weggelegt sind noch drei Texte: `settings.place_layout`, `settings.place_vault`, `settings.place_settings`.
+2. **Frage:** Was gilt für einen Eintrag des Entwicklermodus, der nicht sagt, ob er einen Start übersteht? **Entscheidung:** bei jedem Start aus (Befund T6). Einträge, die Mimir selbst schreibt, sagen es immer. Dass ein neu eingeschalteter Modus ohne den Schalter über den Start an bleibt, ist unverändert; das regeln die Vorlagen (P1).
+3. **Frage:** Fragt `rm` auf `/` oder `~` wirklich immer? **Befund:** ja, für alles, was ein KI-Client über Mimir gibt; der Code tat es schon, jetzt steht ein Test dafür. **Nachgeprüft beim Bau (Block RM1):** Der Hook fragte auch bei "Nur sperren" mit einer eigenen Sperrliste ohne `rm` schon nach `rm -rf /` und `rm -rf ~`, weil die Regel für das ganze Heimatverzeichnis `rm -r` kennt; ohne Entscheidung blieben `rm -rf ~/*`, `cd ~ && rm -rf *` und `rm -f ~/*`. Sie werden jetzt gelesen wie das Verzeichnis selbst: gefragt, auf einem autonomen Host abgelehnt.
+4. **Vorgabe der Stufen 1 und 2** (an, sobald der Zugang an ist): unverändert. `w-texts-truth` wollte alle vier aus; das wird mit den Vorlagen (P1) entschieden.
+5. **Lizenz:** überall `Apache-2.0`; nur ein alter Satz der Spezifikation nannte noch MIT. Pakete anderer dürfen weiter unter MIT stehen.
+
+### Installation: Lizenztexte, für den Eigentümer entschieden (27. Dezember 2026; er kann es zurücknehmen)
+
+- **Frage:** Was gilt für eine Installation mit fünf Dateien (ohne Lizenztexte), wenn die neue Version acht installiert?
+- **Entscheidung:** Sie wird weiter erkannt, geprüft, aktualisiert und entfernt. Beim Aktualisieren bleibt keine vorige Version: `--rollback` kann Dateien ersetzen, aber keine wegnehmen. Eine fremde Datei an einer der neuen Stellen wird nicht überschrieben.
+
+## Prüfung des Tresors (25. Dezember 2026, V-H1 bis V-L6; geschrieben, nicht gebaut, nicht getestet)
+
+Zweig `w-vault-head`, auf `main` (3b42ac2). Befunde in `target/m2/audit/vault.md`. Nichts davon wurde übersetzt oder ausgeführt: Der Schreiber durfte weder `cargo` noch Tests starten. Die Spezifikation steht in `docs/SPEC.md` unter "Secrets, Protokolle, Update", Punkt "Nach der Prüfung des Tresors vom 25. Dezember 2026".
+
+### Entscheidungen beim Schreiben
+
+1. **V-H1, ein unlesbarer Kopf unter dem offenen Tresor sperrt nicht.** Frage: Soll ein Kopf, der sich nicht lesen lässt (kein JSON, unbekanntes Format), den offenen Tresor sperren wie ein fremder Kopf? Entscheidung: nein, wie bisher "beschädigt" und nichts wird herausgegeben; der Schlüssel verlässt den Speicher des Tresors auch dann nicht. Grund: Es ändert kein bestehendes Verhalten, und der Schlüssel wird in keinem Fall neben einem ungeprüften Kopf benutzt. Ein fehlender Kopf sperrt dagegen (neu): Vorher las der offene Tresor dann ungeprüft aus `secrets/`.
+2. **V-H1, im selben Format muss es derselbe Kopf sein.** Der offene Tresor vergleicht bei gleichem Format auch das Verzeichnis der Einträge und die Nonce des Beweises. Das ist strenger als "beweist den Schlüssel" und kostet nichts: Unter einem Schlüssel schreibt Mimir den Beweis genau einmal je Format.
+3. **V-H1, zweite Linie nur für die Aufzeichnung neu.** Für die Siegel bleibt, was gebaut war (Index mit Siegeln ohne Schlüssel ist "nicht lesbar"; im Format 3 belegt der Index des Tresors das Fehlen). Fehlen in einem Tresor im Format 1 oder 2 Siegelschlüssel und Siegelindex beide, legt Mimir sie weiter an: Ein Tresor einer älteren Fassung ohne Siegel muss welche bekommen können, und ein Zeuge, der das von "gelöscht" unterscheidet, fehlt dort. Die Tresor-Marke taugt nicht dazu: Sie sagt, dass es einen Tresor gab, nicht, dass er Siegel hatte.
+4. **V-H1, die Aufzeichnung sperrt den Tresor nicht.** Fehlt der Schlüssel der Aufzeichnung bei vorhandenem `record.pub`, wird nichts angelegt, und die Seite "Verlauf" und das Log sagen es. Der Tresor bleibt offen: Sonst sperrte sich ein Tresor, der zu einer fremden Aufzeichnung geraten ist (zurückgespielte Sicherung, kopiertes Verzeichnis), bei jedem Öffnen sofort wieder, und der Nutzer käme nicht mehr an seine Passwörter.
+5. **V-H1, `KeyCheck::Orphaned` hat eine neue Bedeutung.** Vorher: "ein neuer Schlüssel wurde angelegt". Jetzt: "keiner wurde angelegt, die Aufzeichnung wartet". Das Wort im Log (`vault_record_key_orphaned`) bleibt, die vier Texte in `locales/` sagen das Neue.
+6. **V-M1, kein `mlock`.** `rustix::mm::mlock` und `madvise` sind `unsafe fn`; der Kern hat keinen `unsafe`-Code. `mlockall` wäre sicher aufzurufen, sperrte aber den ganzen Prozess samt Oberfläche und scheiterte an der Grenze von 8 MiB (Debian 12). Also: löschen, was sich löschen lässt, den Swap ansehen und es sagen.
+7. **V-M1, Swap im Klartext sperrt den Tresor nicht.** Siehe Frage 1 unten.
+8. **V-M1, eine Swap-Datei zählt als "im Klartext", wenn sich ihr Gerät nicht bestimmen lässt** (btrfs, overlay): falsch nur in Richtung der Warnung.
+9. **V-M2, ein Schlüssel ohne Schutz wird trotzdem angelernt**, mit Hinweis auf der Seite. Ablehnen hieße, dass ältere FIDO2-Schlüssel gar nicht mehr als Zugang taugen; die Vorgabe des Auftrags war festhalten und warnen.
+10. **V-M2, `FIDO_2_1_PRE` zählt nicht als 2.1.** Nur ein Schlüssel, der `FIDO_2_1` nennt, gilt als "PIN gebunden durch die Version".
+11. **V-M2, `credProtect` wird nur verlangt, wenn der Schlüssel die Erweiterung in `getInfo` nennt.** Ein Schlüssel muss eine unbekannte Erweiterung übergehen; täte er es nicht, bräuchte es einen zweiten Aufruf mit der PIN, und den gibt es in Mimir nie.
+12. **V-M2, `Vault::add_hardware_key` bleibt** und hält "unbekannt" fest; der Kern ruft `add_protected_hardware_key`. Grund: Sieben Tests rufen die alte Funktion, und "unbekannt" warnt.
+13. **V-M3, auch die Übernahme ins Format 3 erneuert den Schlüssel der Aufzeichnung** (sie ist ein neuer Tresorschlüssel).
+14. **V-M3, ein zurückgelegter Schlüssel, der fehlt oder nicht öffnet, wird übergangen.** Dann zählen ältere Dateien der Aufzeichnung als "nicht geöffnet" (die Seite zählt sie); nichts wird dafür neu angelegt.
+15. **V-M3, `KeyCheck::Renewed` geht als `made` über die Leitung.** Kein neuer Wert im Protokoll: Für die Seite ist es ein Schlüssel, der angelegt wurde, ohne Verlust.
+16. **V-M4, `StoreSecret` und `ForgetSecret` sind in `vault_events::named` "still".** Der Befund nennt Öffnen, Zugänge, Master-Passwort, Übernahme und Löschen. Ob das Speichern eines einzelnen Passworts ins Log gehört, entscheidet, wer die Einträge schreibt (`w-audit-chain`).
+17. **V-L5, die Obergrenze der Arbeit von Argon2id bleibt** (1 GiB, 16 Durchgänge). Sie zu senken gehört zur Entscheidung über das Kalibrieren (V-L1).
+18. **Niedrige Befunde in einem Commit.** V-L2 bis V-L6 stehen zusammen in einem Commit; jeder ist wenige Zeilen in derselben Datei.
+
+### Geänderte Tests, mit Grund
+
+- `crates/mimir-core/src/secrets_tests.rs`: vier Stellen lesen den Schlüssel im Speicher über `key_in_memory()` statt `key().clone()`, und der Vergleich abgeleiteter Schlüssel geht über `as_slice()`: Der Schlüssel ist kein Feld mehr, das sich kopieren lässt (V-H1, V-M1). Erwartungen unverändert.
+- `crates/mimir-core/tests/vault_memory.rs`, `tests/askpass.rs`: vier Literale von `Hardened` nennen das neue Feld über `..Hardened::WHOLE`. Erwartungen unverändert.
+- `crates/mimir-ui/tests/vault_page.rs`: drei Literale von `VaultMemory` nennen `swap`; die Liste `NAMED` hat vier Namen mehr. `tests/vault_page_new_key.rs`: `keys_without_pin` im Literal. Erwartungen unverändert.
+- `crates/mimir-core/tests/record_sealed.rs`: der Test-Tresor `Keys` kennt zurückgelegte Schlüssel. Erwartungen unverändert.
+- Kein Test wurde gelöscht, abgeschwächt oder übersprungen.
+
+### Offen, je eine Zeile
+
+- V-L1: Argon2id wird nicht auf den Rechner kalibriert, und die Arbeit eines bestehenden Tresors lässt sich nicht erhöhen (Frage 2).
+- V-L1: Das Master-Passwort wird nicht nach Unicode normalisiert (NFKC) und nicht gegen bekannte schlechte Passwörter geprüft; beides braucht eine neue Abhängigkeit oder eine Liste (Frage 3).
+- V-L6: `ssh.rs`, `ssh_keys.rs` (der Seed eines SSH-Schlüssels), `store.rs`, `whole_file.rs` und `installer/way.rs` lesen noch `/dev/urandom`; die eine Funktion ist `secrets::fill_random`.
+- V-M1: Der Siegelschlüssel (`SealKey`), der private Schlüssel der Aufzeichnung (`PrivateKey`) und der Seed eines SSH-Schlüssels sind weiter `Zeroizing<[u8; 32]>` in ihren eigenen Typen; sie werden gelöscht, aber beim Erzeugen als Wert bewegt. `VaultKey` ist dafür gebaut, umgestellt ist nur der Tresor.
+- V-M1: Die Chiffren und Argon2 halten während eines Aufrufs eigene Kopien; `argon2` löscht nicht alles davon (der letzte Block vor dem Hash).
+- V-M1: Getippte Geheimnisse in den Feldern der Oberfläche (GPUI) sind nicht geprüft worden.
+- V-M2: Kein Lauf gegen einen echten Schlüssel. Ob ein bestimmter Schlüssel `credProtect` für ein nicht residentes Credential gewährt, zeigt erst der Versuch; die Seite sagt dann, was er gewährt hat.
+- V-M2: Die Bibliothek `ctap-hid-fido2` schreibt bei einer unbekannten Erweiterung in der Antwort eine Zeile auf die Standardausgabe ("Anything Extension!"); das war schon so.
+- V-M3: Wird der Tresorschlüssel gewechselt, während der Tresor gesperrt ist, gehen neue Zeilen der Aufzeichnung bis zum nächsten Öffnen an den alten öffentlichen Schlüssel.
+- V-M3: Fehlt dem Tresor der Schlüssel der Aufzeichnung dauerhaft (fremder Tresor), gibt es keinen Knopf "Schlüssel der Aufzeichnung neu anlegen" (Frage 4).
+- V-M4: Die sieben neuen Wörter aus `vault_events::NEW_WORDS` stehen noch nicht in `audit::VAULT_ACTIONS`, haben keinen Text in `locales/` und werden nirgends geschrieben: Das ist Sache von `w-audit-chain`.
+- Ganzer alter Stand desselben Schlüssels (Kopf und Dateien zurückgelegt): weiter unerkannt, wie dokumentiert.
+
+### Fragen an den Eigentümer
+
+1. **Soll Swap im Klartext den Tresor sperren, bis der Nutzer für diesen Lauf "trotzdem öffnen" wählt** (wie ein nicht geschützter Speicher), oder genügt der Hinweis auf der Seite? Entschieden bis zur Antwort: Hinweis. Auf diesem Pi und auf den meisten Rechnern ist Swap im Klartext der Normalfall; eine Sperre, die fast jeder bei jedem Start wegklickt, schützt nicht und stumpft ab.
+2. **Soll Mimir Argon2id beim Einrichten und bei jedem neuen Tresorschlüssel kalibrieren** (Ziel etwa eine Sekunde, nie unter 64 MiB und 3 Durchgängen)? Entschieden bis zur Antwort: nein, feste Werte wie bisher.
+3. **Darf für die Normalisierung des Master-Passworts (NFKC) eine Abhängigkeit dazukommen** (`unicode-normalization`)? Ohne sie öffnet dasselbe Passwort aus einer anderen Eingabemethode womöglich nicht. Entschieden bis zur Antwort: keine neue Abhängigkeit, Bytes wie getippt.
+4. **Soll es eine Handlung "Schlüssel der Aufzeichnung neu anlegen" geben** (mit Beweis, Eintrag im Log zuerst, Ausnahme von der Werkzeugregel wie der ganze Tresor)? Bis dahin führt aus "verwaist" nur: den richtigen Tresor zurücklegen oder den Tresor löschen.
+5. **Die Eigenschaft `rand` von `rustix`** ist in `Cargo.toml` dazugekommen (keine neue Abhängigkeit, kein neues Paket). Wenn das nicht gewollt ist: `secrets::fill_random` ist die eine Stelle, die zurück auf `/dev/urandom` zu stellen wäre.
+
+## Prüfung des Tresors, nach der Prüfung des Patches (25. Dezember 2026, VH-M1 bis VH-M6; geschrieben, nicht gebaut, nicht getestet)
+
+Zweig `w-vault-head`, acht weitere Commits auf den sieben von vorher. Prüfung in `target/m2/patch-review-vault-head.md`. Wieder ohne `cargo`, ohne Tests, ohne echten Schlüssel. Leitsatz der Hauptsitzung für diese Runde: Nichts darf einen Nutzer aussperren oder still Daten verlieren; wo eine Regel das könnte, sagt das Programm es vorher und nennt einen Weg.
+
+### Die fünf Fragen von oben, vorerst entschieden von der Hauptsitzung
+
+1. Swap im Klartext bleibt ein Hinweis und sperrt nicht.
+2. Keine Kalibrierung von Argon2id jetzt.
+3. NFKC für das Master-Passwort wartet (neue Abhängigkeit: Eigentümer). Wenn es kommt, dann mit einem Merkmal je Zugang, das an den verpackten Schlüssel gebunden ist; sonst sperrt es jeden aus, dessen Passwort heute nicht schon NFKC ist.
+4. Die Handlung "Schlüssel der Aufzeichnung neu anlegen" ist gebaut (siehe unten, Entscheidung 6).
+5. Die Eigenschaft `rand` von `rustix` bleibt.
+
+### Entscheidungen beim Schreiben
+
+1. **VH-M1, die dritte Berührung zählt das Fenster nicht mit.** Die Seite zählt "Berührung 1 von 2 / 2 von 2", und ein Test hält fest, dass ein drittes Wort des Kerns keine dritte Berührung ist. Der Kern meldet die Frage ohne PIN deshalb nicht als wartende Berührung; das Formular sagt vorher in einem eigenen Satz, dass der Schlüssel ein drittes Mal blinkt und wozu. Wer dann nicht berührt, verliert nichts: Der Zugang hält fest, was der Schlüssel behauptet, und die Seite nennt ihn als "nur behauptet". Besser wäre "1 von 3"; das ändert Erwartungen in Tests der Seite, die ich nicht laufen lassen kann.
+2. **VH-M1, was als Ablehnung zählt.** Nur eine Antwort des Schlüssels mit einem Status. Keine Berührung, kein Schlüssel und ein Fehler der Bibliothek vor der Antwort heißen "nicht feststellbar". Eine Antwort ohne `hmac-secret` zählt als Ablehnung.
+3. **VH-M2, die Liste hält nur die PIN-Bindung fest**, nicht auch Kennung, Art und Credential jedes Zugangs (der Vorschlag zu VH-L1). Eine geänderte Zugangsliste im Kopf bleibt also unsichtbar, solange das Feld `pin` stimmt; öffnen kann ein so eingefügter Zugang nichts.
+4. **VH-M2, ein Zugang, den die Liste nicht kennt, sagt nach einem neuen Tresorschlüssel "unbekannt"**, auch wenn im Kopf etwas stand. Tresore, deren Kopf ein `pin` ohne Liste trägt, gibt es nur aus dem Stand dieses Zweigs vor dieser Runde (nie ausgeliefert).
+5. **VH-M3, die Siegel: "nicht lesbar" statt gesperrtem Tresor.** Der Auftrag sagte, beiseitegelegte Einträge müssten in einem gesperrten Tresor mit Grund enden. Entschieden gegen die Sperre, nach dem Leitsatz oben: Ein gesperrter Tresor kann die Siegel nicht neu anlegen (das braucht ihn offen), und er sperrte sich bei jedem Öffnen sofort wieder; der Nutzer käme weder an seine Passwörter noch aus dem Zustand heraus. Was gilt: Nichts wird neu angelegt, keine Regel zählt, es steht im Log und auf der Seite "KI", und "Siegel neu anlegen" (mit Beweis) ist der Weg. Wenn die Hauptsitzung die Sperre will, ist es eine Zeile im Kern (nach `seals_after_opening` sperren) und ein Weg, die Siegel bei gesperrtem Tresor neu anzulegen.
+6. **VH-M3, der Zeuge der Siegel liegt neben der Tresor-Marke** (`seals-made`), nicht im Tresor: Alles im Tresorverzeichnis kann derselbe Schreiber mit entfernen. Er hat die Grenze der Marke (wer beide Orte kennt und leert, hinterlässt nichts).
+7. **VH-M3, die versiegelten Dateien der Isolation sind kein Zeuge für den Schlüssel der Aufzeichnung.** Sie bleiben, wenn der Nutzer den Tresor im Fenster beendet; mit ihnen als Zeuge bekäme ein danach eingerichteter Tresor nie einen Schlüssel der Aufzeichnung.
+8. **Schlüssel der Aufzeichnung neu anlegen: dieselbe Anfrage wie "Siegel neu anlegen"** (`StartSealsAnew`), kein neues Wort im Protokoll. Der Kern legt neu an, was von Mimirs Eigenem fehlt, jedes nur wo nötig, jedes mit eigenem Eintrag im Log. Grund: Eine neue Anfrage hätte Listen in sechs Dateien berührt (Protokoll, Tests des Drahtformats, Auslöser, Parität), die ich ohne Lauf nicht prüfen kann. Preis: Der Name der Anfrage sagt weniger, als sie tut; das Formular sagt es genau.
+9. **Zurückgelegte Schlüssel räumt die Aufzeichnung ab, nicht der Tresor**, und nur, wenn keine versiegelte Datei mehr mit ihnen öffnet. Öffnet eine Datei mit keinem Schlüssel, wird nichts abgeräumt.
+10. **VH-M5, der Schlüssel der Log-Kette wird übernommen, nicht erneuert**, unter der Bedingung, die in `secrets/own.rs` steht (die Köpfe im Tresor legen jede Zeile fest). Ob sie hält, muss beim Zusammenführen in `w-audit-chain` nachgesehen werden; ich habe von dem Zweig nur die Wörter gelesen.
+11. **VH-M5, `StoreSecret`, `ForgetSecret` und `LockVault` sind in `vault_events` jetzt Ereignisse** (ersetzt Entscheidung 16 von oben): Der Zweig, der die Einträge schreibt, führt sie so.
+12. **VH-L2, ein unlesbarer Kopf sperrt jetzt** (ersetzt Entscheidung 1 von oben), mit dem Grund `key_replaced`. Ein eigener Grund wäre ein neues Wort in fünf Dateien.
+13. **VH-L3 ändert ein dokumentiertes Verhalten**: Vorher ging ein Löschen, bei dem sich der Tresor selbst sperrte, als "Löschen bei gesperrtem Tresor" weiter. Ein bestehender Test, der genau das erwartet, müsste jetzt "gesperrt" erwarten (ich habe keinen gefunden, konnte aber nicht alle laufen lassen).
+14. **VH-M6, die kleinste Arbeit von Argon2id gilt nur für die Tests im Kern selbst** (`cfg(test)`), über eine Konstante. Die Tests unter `tests/` bauen den Kern wie ein Programm und rechnen weiter mit 64 MiB.
+
+### Geänderte Tests, mit Grund
+
+- `crates/mimir-core/tests/record_sealed.rs`: der Test-Tresor `Keys` gibt zurückgelegte Schlüssel mit ihrer Nummer und kann einen entfernen (die Schnittstelle hat sich geändert). Erwartungen unverändert.
+- `crates/mimir-core/src/secrets/own.rs`: der Test "nur die acht neuesten bleiben" ist ersetzt durch "keiner wird fallen gelassen": Die alte Erwartung war der Befund (stiller Verlust).
+- `crates/mimir-core/src/vault_events.rs`: die Tests erwarten die Wörter von `w-audit-chain`; die sieben eigenen Wörter gibt es nicht mehr.
+- `crates/mimir-ui/tests/vault_page.rs`: die Liste `NAMED` hat sechs Namen mehr; `tests/vault_page_new_key.rs`: vier neue Felder im Literal von `VaultHealth`.
+
+### Offen, je eine Zeile
+
+- VH-M1: kein Versuch an einem echten Schlüssel. Die Schritte stehen in `target/m2/patches/w-vault-head.NOTES.txt`. Bis dahin ist V-M2 geschrieben, nicht bewiesen.
+- VH-M1: Ein Schlüssel, der `credProtect` nennt und es für ein nicht residentes Credential trotzdem ablehnt, scheitert beim Hinzufügen mit "kann nicht, was der Tresor braucht" ohne Hinweis auf den Grund.
+- VH-L1: Eine von außen geänderte Zugangsliste im Kopf (bei gleichem Beweis) ist nicht sichtbar; siehe Entscheidung 3.
+- VH-L4: `SealKey`, der private Schlüssel der Aufzeichnung, Seeds von SSH-Schlüsseln und aufbewahrte Antworten der Schlüssel werden weiter als Wert bewegt; `hmac_sha256_into` lässt das Ergebnis von `finalize()` ungelöscht auf dem Stapel; der Satz "diese Kopien enden mit dem Aufruf" in `key_material.rs` ist stärker, als gilt.
+- VH-L5: `mlock` (Frage 6).
+- VH-L6: Swap, der nach dem Start eingeschaltet wird, sieht Mimir nicht.
+- VH-L8: Ein Zugang "Master-Passwort" darf weiter bis zu 1 GiB und 16 Durchgänge verlangen.
+- VH-L9: Wird der Tresorschlüssel bei gesperrtem Tresor gewechselt, entsteht der neue Schlüssel der Aufzeichnung erst beim nächsten Öffnen.
+- Der Kern hat keinen eigenen Test für "Schlüssel der Aufzeichnung neu anlegen" über die Anfrage (Beweis, Eintrag im Log zuerst); getestet ist die Aufzeichnung selbst und die Seite.
+- Ein Zurück auf eine ältere Fassung von Mimir geht nicht mehr, sobald mit dieser ein Hardware-Schlüssel hinzugefügt wurde (Feld `pin` im Kopf, Geheimnis `mimir-way-pins`) oder der Tresor einen neuen Schlüssel bekam (zurückgelegter Schlüssel der Aufzeichnung): Die ältere Fassung nennt den Kopf beschädigt bzw. kennt die Namen nicht. Das gehört in die Hinweise zur Vorschau.
+- Nach dem Hinzufügen eines Schlüssels fragt die Seite den Schlüssel dreimal; die Zählung im Fenster sagt "von 2" (Entscheidung 1).
+- Die neuen Sätze der Seite (jetzt neun) hat niemand im gebauten Programm angesehen.
+
+### Fragen an den Eigentümer
+
+6. **Darf eine Abhängigkeit für gesperrten Speicher dazukommen** (`mlock` und `MADV_DONTDUMP` für die Seite mit dem Schlüssel des Tresors)? Was auf diesem Rechner in der Registry liegt: `memmap2` 0.9.12 (steht schon in `Cargo.lock`, kommt über andere Pakete mit, hängt nur an `libc`; bietet ohne `unsafe` beim Aufrufer `MmapOptions::map_anon()`, `lock()` und `advise(Advice::DontDump)`: damit bräuchte Mimir selbst keinen `unsafe`-Code, nur eine neue direkte Abhängigkeit); `nix` 0.31.4 und 0.32.0 (`mlock` ist dort `unsafe`); `libc` 0.2.x (alles `unsafe`); `secrecy` 0.10.3 (sperrt nichts, nur ein Wrapper). Nicht in der Registry: `memsec`, `region`, `secmem`. Empfehlung: `memmap2` für die eine Seite von `VaultKey`; die 64 MiB von Argon2id und der Ruhezustand bleiben "löschen und sagen". Der Vorschlag der Prüfung (ein eigenes kleines Modul mit etwa zwanzig Zeilen `unsafe`) bräuchte eine Ausnahme von `unsafe_code = "forbid"`.
+7. **Soll ein Tresor, dessen Siegel weggenommen wurden, sich sperren** (Entscheidung 5)? Dann braucht es einen Weg, die Siegel bei gesperrtem Tresor neu anzulegen.
+8. **Soll die Seite beim Hinzufügen eines Schlüssels "Berührung 1 von 3" zählen** (Entscheidung 1)?
+
+## Prüfung des Tresors, dritte Runde (25. Dezember 2026: Entscheidungen der Hauptsitzung zu den Fragen 6 bis 8; geschrieben, nicht gebaut, nicht getestet)
+
+Zweig `w-vault-head`, sieben weitere Commits (23 insgesamt). Wieder ohne `cargo`, ohne Tests, ohne echten Schlüssel.
+
+### Entschieden von der Hauptsitzung, gebaut
+
+6. **Gesperrter Speicher: ja, mit `memmap2` 0.9.12.** Geprüft vorher: Das Paket steht in `Cargo.lock` (über `fontdb`, `xkbcommon` und `perf-event2`, also über die Bibliotheken des Fensters im Programm), hat keine Features, und `MmapOptions::map_anon`, `MmapMut::lock` und `MmapMut::advise(Advice::DontDump)` sind in genau dieser Fassung ohne `unsafe` beim Aufrufer (gelesen in `~/.cargo/registry`, `src/lib.rs:787, 1598, 1655`, `src/advice.rs:137`). Direkte Abhängigkeit von `mimir-core`, gepinnt mit `=`. `Cargo.lock` hat dafür eine Zeile mehr (in der Liste von `mimir-core`), von Hand eingetragen: Die Menge der Pakete ändert sich nicht.
+7. **Weggenommene Siegel: keine Sperre, alles streng** (ersetzt Frage 7 oben). Es ist dieselbe strenge Lesart wie bei gesperrtem Tresor; ein Test hält es fest.
+8. **Drei Berührungen: Die Seite zählt, was der Schlüssel tut** (ersetzt Entscheidung 1 der zweiten Runde und Frage 8).
+
+### Entscheidungen beim Schreiben
+
+1. **Der Arbeitsspeicher von Argon2id wird nicht festgehalten.** Zwei Gründe, jeder genügt: 64 MiB sind das Achtfache der Grenze ab Werk (und bis zu 1 GiB, wenn ein Kopf mehr verlangt), und die Blöcke von `argon2` lassen sich ohne `unsafe` nicht in eine Abbildung legen (aus `&mut [u8]` wird ohne `unsafe` kein `&mut [Block]`). Die Grenze zur Laufzeit zu lesen hätte daran nichts geändert; ich lese sie deshalb nicht, sondern probiere das Festhalten einer Seite und sage, was das System geantwortet hat. Er wird wie bisher gelöscht.
+2. **Eine Seite je Schlüssel.** Jeder `VaultKey` hat seine eigene Abbildung (ein `mmap`, ein `mlock`, beim Loslassen löschen und `munmap`). Bei 8 MiB Grenze sind das 2048 Schlüssel zugleich (512 bei 16-KiB-Seiten wie auf dem Pi 5); ein Lauf hält eine Handvoll.
+3. **Kann nicht festgehalten werden, liegt der Schlüssel auf dem Heap wie vorher**, und der Lauf sagt es von da an, auch wenn es später wieder geht.
+4. **`credProtect` abgelehnt: zweiter Versuch ohne Schutz im Kern, nicht im Modul des Schlüssels.** Jeder der beiden Versuche geht für sich durch den Wächter. Erkannt wird es an "kann ich nicht" mit lesbarer Zahl der Versuche danach; das trifft auch einen Schlüssel, der `hmac-secret` gar nicht kann: Dann scheitert auch der zweite Versuch, und die Antwort sagt es wie bisher.
+5. **Die Liste der Zugänge wird beim Einrichten nicht geschrieben**, erst mit dem ersten Hardware-Schlüssel oder wenn ein neuer Tresorschlüssel einen Tresor mit Hardware-Schlüssel trifft. Grund: Ein frisch eingerichteter Tresor soll weiter nichts enthalten (Tests zählen, was er hält), und mit nur einem Zugang gibt es nichts zu vergleichen.
+6. **Die Zählung der Berührungen ist in einem Fall um eins daneben**: wenn der Schlüssel `credProtect` ablehnt und Mimir ein zweites Mal anlegt. Der Kern meldet dann vier Versuche; die Seite bleibt bei "3 von 3".
+
+### Geänderte Tests, mit Grund
+
+- `crates/mimir-ui/tests/vault_page.rs` (`while_a_key_is_added_…`) und `tests/workspace_clients_vault.rs` (`the_page_vault_says_which_touch_…`): erwarten "Touch 1 of 3", "2 of 3" (und "3 of 3") statt "1 of 2", "2 of 2". Grund: Entscheidung 8; der Schlüssel wird wirklich dreimal gefragt. Der Name des ersten Tests nennt noch "two touches".
+- `crates/mimir-ui/tests/vault_page.rs`: drei Literale von `VaultMemory` nennen `key_memory`; `NAMED` hat zwei Namen mehr. `tests/vault_page_new_key.rs`: `ways_changed` im Literal von `VaultHealth`.
+
+### Offen, je eine Zeile
+
+- Nichts davon ist gebaut; `memmap2` als direkte Abhängigkeit hat noch kein `cargo` gesehen (die Zeile in `Cargo.lock` ist von Hand).
+- V-M2 bleibt bis zum Versuch am echten Schlüssel "geschrieben, nicht bewiesen" (Schritte in den Notizen).
+- Der Kern hat keinen Test für den zweiten Versuch ohne `credProtect` über die Anfrage (getestet ist die Entscheidung, wann er gemacht wird).
+- Nicht festgehalten: Argon2id, `Secret`, `SealKey`, der Schlüssel der Aufzeichnung, Seeds, Antworten der Schlüssel (VH-L4 bleibt).
+- VH-L8, VH-L9, V-L1 wie oben.
+- Die Sätze der Seite (jetzt elf neue) hat niemand im gebauten Programm angesehen.
+
+## Prüfung des Tresors, vierte Runde (25. Dezember 2026: zweite Prüfung des Patches, VH2-H1, VH2-M1 bis VH2-M6, Lows; geschrieben, nicht gebaut, nicht getestet)
+
+Grundlage: `target/m2/patch-review-vault-head-2.md` und der Auftrag der Hauptsitzung dazu. Leitlinie bei jeder Wahl: lieber einen riskanten Mechanismus entfernen als ihn reparieren.
+
+### Entschieden
+
+1. **VH2-H1 (Hauptsitzung): Frühere Schlüssel der Aufzeichnung werden nie von selbst entfernt.** `forget_unused_retired` und `drop_retired_record_key` sind weg. Grenze genannt: 256 (`MANY_RETIRED`). `sealed_there` listet streng (ein Fehler ist kein "leer").
+2. **VH2-M1:** Nur CTAP 0x2E und 0x36 gelten in der Probe ohne PIN als Ablehnung; alles andere lässt die Behauptung eine Behauptung.
+3. **VH2-M4:** zwei Anfragen. `StartSealsAnew` nur Siegel, `MakeRecordKeyAnew` nur der Schlüssel der Aufzeichnung.
+4. **VH2-M2, eigene Entscheidung (Sicherheit zuerst): "fehlt" wird unter einem neuen Tresorschlüssel nie zu "keines".** Der erste Entwurf ließ ein fehlendes eigenes Geheimnis aus dem neuen Index weg; der Halter hätte danach "keines" gefunden, und gegen stilles Neuanlegen hätten nur gewöhnliche Dateien außerhalb des Tresors gesprochen (`seals-made`, `record.pub`), die derselbe Angreifer löschen kann. Deshalb: Schlüssel und Index der Siegel und der Schlüssel der Aufzeichnung bekommen eine Marke, die kein Schlüssel ist (`own::GONE`); die Marken der Isolation bekommen ihre strengste endliche Lesart (alles bis jetzt verschlossen); weggelassen wird nur, wo "keines" nichts öffnet und nichts anlegt (frühere Schlüssel der Aufzeichnung, `mimir-seal-strict`, die Aufzeichnung der Zugänge, die im selben Schritt neu entsteht). Jedes eigene Geheimnis muss `when_gone` nennen, sonst baut die Tabelle nicht.
+5. **VH2-M2: Ein neuer Tresorschlüssel hält weiter an** bei einem fehlenden Geheimnis des Nutzers, einer zurückgelegten alten Kopie und einer fremden Datei, auch wenn sie den Namen eines eigenen Geheimnisses trägt. Ausweg dort wie bisher: benennen, löschen oder neu schreiben.
+6. **VH2-M3:** Versiegelte Isolationsdateien, die kein Schlüssel öffnet, kommen bei "Schlüssel der Aufzeichnung neu anlegen" nach `isolation-unread`; vorher hält der Tresor fest, dass die Aufzeichnung jedes Panes bis zu diesem Moment für Clients verschlossen bleibt. Mimir löscht die Dateien nicht.
+7. **VH2-M5:** Fingerabdruck je Zugang; ein neuer Tresorschlüssel hält an einem abweichenden Zugang an, der bleiben soll; "der Nutzer entscheidet je Zugang" heißt hier: den abweichenden Zugang entfernen (geht durch) oder die Datei richtigstellen. Ein gestrichener Zugang hält nichts an: Er steht nicht mehr im Kopf, und der neue Schlüssel schreibt die Liste ohne ihn. Vermerk "steht bevor" um den Kopf herum; drei Zustände plus "kann nicht gebürgt werden".
+8. **VH2-M6:** Die Tabelle folgt dem Zweig der Kette: `mimir-log-key` `Rotated` (alte unter `mimir-log-key-retired/<Nummer>`), Köpfe `Carried`. `mimir-log-keys-retired` gibt es nicht.
+9. **VH2-L5:** Die Seite zählt für "Schlüssel hinzufügen" genau eine Berührung über drei hinaus ("4 von 4"), sonst bleibt sie bei der erwarteten Zahl.
+
+### Drei Befunde in einem Commit
+
+VH2-M2, VH2-M3 und VH2-M5 stehen in einem Commit (`0dd03dde`): Sie treffen sich in `secrets/way_pins.rs` und in `VaultHealth` und ließen sich nicht nach Dateien trennen. Die Nachricht nennt je Befund, was dazugehört. Der Nachtrag zu VH2-M2 (Marke "fehlt") und die Lows L2, L4, L5 stehen im Commit danach.
+
+### Geänderte Tests, mit Grund
+
+- `crates/mimir-core/tests/record_sealed.rs`: Der Test, der prüfte, dass ein unbenutzter früherer Schlüssel entfernt wird, prüft jetzt, dass keiner entfernt wird (VH2-H1, Entscheidung der Hauptsitzung). `make_key_anew` bekommt die Zeit (VH2-M3).
+- `crates/mimir-core/src/usb_key.rs` (Probe ohne PIN): Andere Status als 0x2E/0x36 und eine Zusage ohne `hmac-secret` ergeben "nicht zu sagen" statt "abgelehnt" (VH2-M1).
+- `crates/mimir-core/tests/vault_memory.rs`: Der Test des Kerns schickt `MakeRecordKeyAnew` statt `StartSealsAnew` und prüft zusätzlich, dass nichts an den Siegeln geschah (VH2-M4).
+- `crates/mimir-ui/tests/vault_page_new_key.rs`: Die Handlung öffnet ihr eigenes Formular (`vault-form-record-key-anew`), nicht mehr das der Siegel (VH2-M4).
+- `crates/mimir-ui/tests/vault_page.rs`: "A word too many is not a fourth touch" erwartete "3 of 3" beim vierten Wort; jetzt "4 of 4" beim vierten und "3 of 3" beim fünften (VH2-L5: Die vierte Berührung gibt es wirklich). Der Test heißt jetzt `…_which_of_its_touches_…`. `NAMED` hat drei Namen mehr.
+- `crates/mimir-core/src/secrets/pin_bound_tests.rs`: `ways_changed()` heißt `ways_stand()`, gleiche Erwartungen; die erfundene ID im Test wird aus Bytes gemacht.
+
+### Offen, je eine Zeile
+
+- Nichts davon ist gebaut oder gelaufen; alles in dieser Runde ist ohne Compiler geschrieben.
+- **Handlung des Nutzers, um frühere Schlüssel der Aufzeichnung jenseits von 256 zu entfernen**: nicht gebaut (braucht Formular, Beweis, Log-Wort und den Satz, ab wann Aufzeichnungen unlesbar werden). Bis dahin bleiben alle; die Seite sagt die Zahl noch nicht.
+- **Ein eigenes Geheimnis, dessen Datei nicht fehlt, sondern ersetzt wurde** (fremd oder alte Kopie), hält einen neuen Tresorschlüssel weiter an; für eigene Namen gibt es dafür keine Handlung auf der Seite. Frage an den Eigentümer: Soll "eigenes Geheimnis verwerfen" (mit Beweis und Log) gebaut werden?
+- **Beiseitegelegte Isolationsdateien** (`isolation-unread`) räumt nichts weg, auch "Aufzeichnung löschen" nicht. Der Nutzer kann den Ordner von Hand löschen.
+- **Ein stehengebliebener Vermerk "steht bevor"** (unterbrochene Änderung) bleibt, bis die Zugänge das nächste Mal geändert werden; die Seite sagt bis dahin "unterbrochen".
+- **VH2-L1**: Löschen von `seals-made` bleibt in einem Tresor im Format 2 unbemerkt (gewöhnliche Datei). Der vorgeschlagene Log-Eintrag "Siegel frisch angelegt, obwohl der Tresor schon eigene Geheimnisse hält" ist nicht gebaut: Bei jedem neuen Tresor entsteht der Schlüssel der Aufzeichnung vor den Siegeln, der Eintrag wäre ein Fehlalarm. Im Format 3 ist der Fall durch "nicht lesbar" und die Marke abgedeckt.
+- **VH2-L6** (kleine Punkte zum gesperrten Speicher: `key_memory()` bildet je Abfrage eine Seite ab; `EPERM` bei `ulimit -l 0` heißt auf der Seite "System verweigert"; scheitert nur `MADV_DONTDUMP`, liegt der Schlüssel auf dem Heap): nicht geändert. Scheitert `MADV_DONTFORK`, gilt dasselbe.
+- **VH2-L10** (`VaultHealth` nimmt je Abfrage mehrere Züge am Tresor; mit dieser Runde zwei mehr): nicht geändert.
+- **VH2-L8**: geprüft und in Ordnung laut Prüfung, nichts zu tun.
+- **Zweig `w-isolation-keep`**: Auf diesem Zweig liest nur `RecordStore::sealed_through` die versiegelten Dateien `record/isolation/*` und das Geheimnis `record/isolation` (bis wann die Aufzeichnung eines Panes Clients verschlossen bleibt). Das ist nicht der Zustand "Pane isoliert" jenes Zweigs. Nach dessen Übernahme prüfen, ob beides noch gebraucht wird.
+- Der Versuch am echten Schlüssel (Schritte 0 bis 10 in den Notizen zum Patch) steht aus.
+
+## Prüfung des Tresors, fünfte und letzte Runde (25. Dezember 2026: dritte Prüfung des Patches, VH3-M1 bis VH3-M5; geschrieben, nicht gebaut, nicht getestet)
+
+Grundlage: `target/m2/patch-review-vault-head-3.md` und der Auftrag der Hauptsitzung: genau diese Änderungen, so klein wie möglich, nichts Neues.
+
+### Entschieden
+
+1. **VH3-M1:** Der Halt eines neuen Tresorschlüssels an einem abweichenden Zugang ist entfernt (ersetzt Entscheidung 7 der vierten Runde). Es bleibt das Sagen; die PIN-Bindung eines abweichenden Zugangs gilt danach als unbekannt. Änderungen der Zugänge im Zustand "geändert" oder "kann nicht gebürgt werden" stehen im Protokoll. "Bestätigung der Liste" beim Hinzufügen eines Schlüssels ist das Absenden des Formulars, das die Liste zeigt; eine eigene Schaltfläche oder ein Feld in der Anfrage gibt es nicht (kein neuer Mechanismus). Der Kern schreibt den Eintrag, wenn der Schlüssel in diesem Zustand hinzugefügt wurde.
+2. **VH3-M2:** Reihenfolge Untergrenze, Schlüssel, Verschieben. Ein abgebrochenes Verschieben holt das nächste Öffnen nach und hebt dabei die Untergrenze erneut auf "jetzt" (streng: Zwischen Handlung und Nachholen Aufgezeichnetes bleibt Clients ebenfalls verschlossen).
+3. **VH3-M3:** Ein eigenes Geheimnis, das fremd oder eine alte Kopie ist, behandelt der neue Tresorschlüssel wie ein fehlendes (ersetzt Entscheidung 5 der vierten Runde für eigene Namen).
+4. **VH3-M4:** Die Einträge "aufgegeben" schreibt der Kern vor der Handlung, also auch, wenn sie danach an einem falschen Beweis scheitert. Der Text des Eintrags sagt deshalb "neuer Tresorschlüssel verlangt, während … fehlte". Die Einträge sind keine Bedingung der Handlung (kann das Protokoll nicht schreiben, geschieht sie trotzdem): Sonst könnte ein volles Protokoll das Entfernen eines Zugangs verhindern.
+5. **VH3-M5:** Ist die Aufzeichnung der Zugänge verloren, ist über keine PIN-Bindung etwas bekannt.
+6. **VH3-M3 und VH3-M4 stehen in einem Commit**: dieselben Zeilen in `rekey` und dieselbe Liste für die Seite.
+7. **Die Kette ist zurückgestellt:** Die Kommentar-Einträge in `secrets/own.rs` und die drei Namen im Test sind entfernt. `OWN` hat 6 Zeilen, `OWN_FAMILIES` eine.
+
+### Geänderte Tests, mit Grund
+
+- `secrets/way_out_tests.rs`: Der Test der vertauschten Namen erwartet kein `Inconsistent` mehr, sondern den Ausweg des Nutzers (`KeysNeeded` ohne Antwort des Schlüssels; Entfernen mit dem Schlüssel, der antwortet; danach PIN-Bindung unbekannt). Grund: VH3-M1. Im Test über jedes eigene Geheimnis: `kept_pins` des vorher geprüften Schlüssels ist `None` statt `Required`. Grund: VH3-M5.
+- `tests/record_sealed.rs`: `make_key_anew` gibt `(AnewStep, RecordError)` als Fehler; zwei Erwartungen nennen jetzt `AnewStep::NotNeeded`. Grund: VH3-M2.
+- `crates/mimir-ui/tests/vault_page.rs`: `NAMED` hat drei Namen mehr (85).
+
+### Offen, je eine Zeile
+
+- Nichts aus fünf Runden ist gebaut oder gelaufen.
+- Nicht gemacht aus den Lows der dritten Prüfung: VH3-L1 (Lesefehler von "kein Schlüssel öffnet" unterscheiden), VH3-L2 (isolierte Panes nach dem Beiseitelegen neu versiegeln), VH3-L3 (stehengebliebenen Vermerk beim Öffnen räumen), VH3-L5 (Marke oder beschädigter Schlüssel der Aufzeichnung wird nicht als "verwaist" protokolliert), aus VH3-L7 die Wanduhr und `MANY_RETIRED` (unbenutzt). Keines war eine Zeile.
+- Kein Test im Kern für die neuen Protokolleinträge über die Anfragen (getestet sind die Wörter, ihre Zuordnung und die Liste des Protokolls).
+- Die elf Wörter aus `vault_events` schreibt weiter niemand, bis `vault_changes` (erwartet mit `w-audit-log`) da ist; siehe Notizen zum Patch.
+- Handlung, um frühere Schlüssel der Aufzeichnung jenseits von 256 zu entfernen: nicht gebaut. Beiseitegelegte Isolationsdateien räumt nichts weg.
+- Versuch am echten Schlüssel (Schritte in den Notizen) steht aus.
+
+## `w-vault-head` auf dem Stand vom 27. Dezember 2026 (Zweig `p-vault-head`; geschrieben, nicht gebaut, nicht getestet)
+
+V-H1 war auf `main` (0e331409) weiter offen: `secrets.rs:3148` und `:3225` gaben den Schlüssel neben einem Kopf des ersten Formats ohne Beweis heraus. Der alte Zweig ist zusammengeführt, die Stellen, die `main` seitdem geändert hat, sind von Hand gelöst.
+
+1. **Frage:** Was tut ein neuer Tresorschlüssel mit dem Register der Einschränkungen und den Enden der Protokolle, wenn ihre Datei fehlt oder nicht liest? **Entscheidung:** Er hält nicht an, sondern setzt die Marke "fehlt" (nie "keines"). **Grund:** "Keines" hieße beim Register "nichts eingeschränkt" und bei den Enden "noch nie nachgesehen"; beides öffnete etwas. Anhalten fröre die Zugänge ein, obwohl die Marke genauso streng liest wie die beschädigte Datei. Vorher sagen es Formular und Protokoll.
+2. **Frage:** Was, wenn ein Geheimnis des Nutzers genau während des neuen Schlüssels unlesbar wird? **Entscheidung:** anhalten, bevor etwas geschrieben ist (auf `main` und im alten Zweig blieb es still zurück).
+3. **Frage:** Darf die Handlung "Schlüssel der Aufzeichnung neu anlegen" einen Schlüssel überschreiben, den ein anderes Fenster eben angelegt hat? **Entscheidung:** nein; sie antwortet "nicht nötig".
+4. **Frage:** Gilt eine Isolationsdatei, die sich gerade nicht lesen lässt, als "kein Schlüssel öffnet sie"? **Entscheidung:** nein; die Handlung hält an, nichts ist geändert (Befund VH3-L1).
+5. **Entfallen:** `vault_events.rs` mit seinen elf Wörtern. Dieselben Wörter bringt `w-audit-2` (`vault_changes`), das sie auch schreibt. Wo oben in den früheren Runden von `vault_events` die Rede ist, gilt das nicht mehr.
+6. **Offen:** der Versuch am echten Hardware-Schlüssel (VH-M1); die Kleinigkeiten VH3-L2, VH3-L3, VH3-L5 und der Rest von VH3-L7; ein Eintrag im Protokoll für einen Schlüssel der Aufzeichnung, der fehlt statt nie da gewesen zu sein.
+
+### Nach der Prüfung des Zweigs (27. Dezember 2026)
+
+1. **M1, Entscheidung:** Ein neues Master-Passwort bei gesperrtem Tresor wird abgelehnt, wenn ein eigenes Geheimnis fehlt oder nicht liest (wie auf `main`). Öffnen, lesen, was verloren geht, dann ändern.
+2. **M2, Entscheidung der Hauptsitzung:** Format 4, sobald etwas geschrieben wird, das ältere Fassungen nicht kennen; sonst bleibt es bei 3. Beim Schreiben entschieden: Format 2 bekommt keine der neuen Strukturen (dort gäbe es keinen Index, der sie hält); Schlüssel, die dort hinzukommen, lesen als "unbekannt".
+3. **L5:** `vault_given_up_*` wird nach dem neuen Schlüssel geschrieben, nicht vorher. Preis: Endet Mimir genau dazwischen, fehlt der Eintrag; das Formular hat es vorher gesagt.
+4. **Bleibt offen:** L3 (ein Beweis wird gegen den Kopf auf der Platte geprüft; wie auf `main`), L4 (zwei neue Tresorschlüssel, während `record.pub` nicht schreibbar ist, enden als "verwaist"; der Ausweg ist da), L7 (die Einträge einer verwaisten Aufzeichnung warten nur im Speicher), L8 (die Übernahme aus Format 2 kann nicht nennen, was fehlt), L9; ein älterer Kopf desselben Schlüssels; ein eigenes Wort für "von einem neueren Mimir geschrieben" statt "beschädigt".

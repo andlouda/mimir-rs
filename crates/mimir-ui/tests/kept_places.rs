@@ -1251,8 +1251,13 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // finding C6 of the review of it: the marker of what was taken over
     // once. Two came with the user's own bar lists of the checking hook: the
     // lists, and that the hook of this machine goes by one. One came on 27
-    // December 2026: what the user restricted and the vault cannot keep.
-    assert_eq!(PlaceKind::ALL.len(), 49);
+    // December 2026: what the user restricted and the vault cannot keep. One
+    // came with the port of the audit of the vault: the note that seals were
+    // made for it.
+    assert_eq!(PlaceKind::ALL.len(), 50);
+    let sealed = place(PlaceKind::SealsMade, "/d/mimir-rs/seals-made");
+    assert!(sealed.holds(Path::new("/d/mimir-rs/seals-made")));
+    assert!(!sealed.holds(Path::new("/d/mimir-rs/vault-ended")));
     let limits = place(PlaceKind::LimitsBeside, "/d/mimir-rs/limits_beside_vault");
     assert!(limits.holds(Path::new("/d/mimir-rs/limits_beside_vault/ab.json")));
     assert!(!limits.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));

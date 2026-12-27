@@ -305,6 +305,10 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         PlaceKind::VaultEnded,
         kept(mimir_core::vault_marker::ENDED_FILE),
     );
+    place(
+        PlaceKind::SealsMade,
+        kept(mimir_core::vault_marker::SEALS_FILE),
+    );
     place(PlaceKind::Vault, paths.vault.clone());
     place(PlaceKind::Record, paths.record.clone());
     place(

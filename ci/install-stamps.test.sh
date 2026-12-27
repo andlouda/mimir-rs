@@ -358,7 +358,8 @@ check "and is not taken for none" not_said none
 world
 release 1
 mkdir "$WORK/elsewhere"
-cp "$REPO/target/release/mimir" "$REPO/target/release/mimir-hook" "$WORK/elsewhere/"
+cp "$REPO/target/release/mimir" "$REPO/target/release/mimir-hook" \
+  "$REPO/target/release/mimir-third-party-licenses.txt" "$WORK/elsewhere/"
 run --from "$WORK/elsewhere"
 check "copies of the built programs are installed from another directory" ended_well
 check "as the version that was built" runs_version "$BIN/mimir" 1
@@ -402,7 +403,8 @@ printf '#!/bin/sh\necho planted >>%s\n' "'$WORK/planted-ran'" >"$WORK/planted"
 chmod 0700 "$WORK/planted" "$REPO/target/release/mimir"
 stamp_build
 checked whole
-cp -p "$REPO/target/release/mimir" "$REPO/target/release/mimir-hook" "$WORK/elsewhere/"
+cp -p "$REPO/target/release/mimir" "$REPO/target/release/mimir-hook" \
+  "$REPO/target/release/mimir-third-party-licenses.txt" "$WORK/elsewhere/"
 run --from "$WORK/elsewhere"
 check "a program that is exchanged after it was compared is not run" gone "$WORK/planted-ran"
 check "the one that was compared is installed" ended_well
