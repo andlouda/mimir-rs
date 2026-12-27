@@ -1689,6 +1689,9 @@ fn the_way_to_the_overview_stands_first_across_the_foot_and_asks_for_its_page(
     let ssh = cx.debug_bounds("sidebar-ssh").expect("the entry for SSH");
     // First in the foot, a row of its own across it; under it, since 24
     // December 2026, the sessions, then SSH.
+    let sessions = cx
+        .debug_bounds("sidebar-sessions")
+        .expect("the entry for the sessions");
     assert!(near(entry_bounds.top(), whole.top()));
     assert!(near(entry_bounds.left(), whole.left()));
     assert!(near(entry_bounds.right(), whole.right()));

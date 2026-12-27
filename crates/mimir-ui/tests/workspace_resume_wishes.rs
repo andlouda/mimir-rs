@@ -413,6 +413,8 @@ fn the_wish_goes_with_the_users_yes_to_the_pane_that_answer_opens(cx: &mut TestA
 #[gpui::test]
 fn the_wish_goes_on_through_two_questions_in_a_row(cx: &mut TestAppContext) {
     let mut setup = resumed_in_a_pane_that_will_ask(cx);
+    // In a small pane the longer question scrolls: room for all its answers.
+    setup.cx.simulate_resize(size(px(1800.), px(1400.)));
     asks_about_its_way(&mut setup, 4);
     pass(&mut setup, Duration::from_secs(5));
     answer(&mut setup, "way-answer-connect");
