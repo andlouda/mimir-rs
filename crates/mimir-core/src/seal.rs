@@ -2673,6 +2673,9 @@ fn read_or_make(vault: &dyn SealVault) -> Option<(Opened, bool)> {
     if back.as_slice() != made.0.as_slice() {
         return None;
     }
+    // Made now: said outside the vault in the same step, as for those that
+    // were read ([`read_kept`]).
+    vault.witness_seals();
     let opened = Opened {
         key: Arc::new(made),
         index: Index::default(),
