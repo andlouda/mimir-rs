@@ -1633,7 +1633,7 @@ fn requests_that_manage_the_vault() -> Vec<(Request, Value)> {
 #[test]
 fn the_requests_that_manage_the_vault_survive_writing_and_reading() {
     let requests = requests_that_manage_the_vault();
-    assert_eq!(requests.len(), 10);
+    assert_eq!(requests.len(), 11);
     for (request, wire) in requests {
         assert_eq!(as_json(&request), wire, "{request:?}");
         // Read back from the value and from a line of text, as on a socket.
