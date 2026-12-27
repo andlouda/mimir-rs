@@ -10,13 +10,13 @@
 //!   [`claude`] and [`opencode`] implement it.
 //! - [`claude`]: how Claude Code names the directory of a working directory,
 //!   and which of the files in it is the current session.
+//!   What an earlier session says of itself, for the list of sessions that
+//!   can be resumed (its id, where it ran, what was typed last), is there
+//!   too.
 //! - [`transcript`]: the turns of the user and of the agent out of a session
 //!   file, and the last answer.
 //! - [`state`]: what the agent is doing, from the end of the file, and the
 //!   tool call that runs.
-//! - [`past`]: what an earlier session says of itself, for the list of
-//!   sessions that can be resumed: its id, where it ran, what was typed
-//!   last.
 //! - [`registry`]: which agent a program name stands for.
 //! - [`files`]: the one function that reads from a directory on the local
 //!   disk.
@@ -65,7 +65,6 @@ pub mod adapter;
 pub mod claude;
 pub mod files;
 pub mod opencode;
-pub mod past;
 pub mod process;
 pub mod registry;
 pub mod state;
@@ -80,11 +79,11 @@ pub use claude::{
     sessions_newest_first, SessionFile, CANDIDATE_MAX_AGE_MS, HEAD_PROBE_BYTES, PROJECTS_DIRECTORY,
     SESSION_ENDING,
 };
-pub use files::{read_current_session, CurrentSession, FilesError};
-pub use past::{
+pub use claude::{
     is_resumable_directory, resume_directory, session_file_name, session_id, summary, PastSummary,
     MAX_RESUME_DIRECTORY_BYTES,
 };
+pub use files::{read_current_session, CurrentSession, FilesError};
 pub use process::{
     agent_for_command, find_agent, foreground, parse_ps, program_name, FoundAgent, Process,
     MAX_PROCESSES, MAX_PROGRAM_CHARS, MAX_PS_BYTES, PS_COMMAND,

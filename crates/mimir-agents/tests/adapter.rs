@@ -37,6 +37,23 @@ fn nothing_is_claimed_of_opencode() {
     let stop = fields(json!({"hook_event_name": "Stop"}));
     assert_eq!(opencode.event(stop), None);
     assert_eq!(opencode.answer_keys(b"\r"), AnswerKeys::default());
+    assert_eq!(opencode.resume("0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e"), None);
+}
+
+// Fails if the adapter of Claude Code takes an id that a shell or `claude`
+// would read as something else, or says more words than the three.
+#[test]
+fn a_session_of_claude_code_is_resumed_by_its_id_and_nothing_else() {
+    let claude = adapter(AgentKind::ClaudeCode);
+    assert!(claude.abilities().resumes);
+    let id = "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e";
+    assert_eq!(
+        claude.resume(id).expect("an id"),
+        ["claude", "--resume", id]
+    );
+    for wrong in ["", "short", "-0b7d1c9e", "0b7d1c9e; reboot", "0b7d1c9e\n", "../0b7d1c9e"] {
+        assert_eq!(claude.resume(wrong), None, "{wrong:?}");
+    }
 }
 
 // Fails if an event of Claude Code is told as another one, or a notice as

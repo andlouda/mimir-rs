@@ -41,6 +41,9 @@ use crate::host::{plain_name, FileBelow, HomePath, Host, HostError};
 use crate::isolation_read::FileTimes;
 use crate::ssh::quoted;
 
+/// The agent whose sessions this module lists (`docs/SPEC.md`, "Agenten über
+/// Adapter"): where its files lie and how they are read is its own way.
+const AGENT: mimir_agents::AgentKind = mimir_agents::AgentKind::ClaudeCode;
 /// How much of the end of a session file is read for its line in the list.
 /// Where it ran and what was typed last stand at the very end; over SSH
 /// every byte of it travels, for every session listed.
@@ -376,9 +379,20 @@ pub(crate) async fn resume(
 /// character in it, which would be a key: Enter, or what steers a
 /// terminal.
 pub(crate) fn line_for(directory: &str, session: &str) -> Option<String> {
-    session_file_name(session)?;
+    let command = mimir_agents::adapter(AGENT).resume(session)?;
+    // The words of the adapter stand in the line as they are: a word that a
+    // shell could read as more than a word gives no line.
+    let plain = |word: &String| {
+        !word.is_empty()
+            && word
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    };
+    if !command.iter().all(plain) {
+        return None;
+    }
     let word = quoted(directory).ok()?;
-    let line = format!("cd {word} && claude --resume {session}");
+    let line = format!("cd {word} && {}", command.join(" "));
     (!line.chars().any(char::is_control)).then_some(line)
 }
 

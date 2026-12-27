@@ -1,4 +1,4 @@
-//! What an earlier session says of itself (`src/past.rs`): its id, the
+//! What an earlier session says of itself (`src/claude/past.rs`): its id, the
 //! directory it ran in, and what the user typed last. Two of the three
 //! become part of a command line, and all of it comes from a file an agent
 //! wrote on a host that may be hostile.
