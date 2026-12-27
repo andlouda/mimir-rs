@@ -66,7 +66,7 @@ impl Old {
         sessions.sort_by_key(|(_, kept)| kept.highest.unwrap_or(Level::Run));
         Limits {
             rebuilt: false,
-            hook: self.only_bar.clone().map_or(Hook::Asks, Hook::OnlyBar),
+            hook: self.only_bar.clone().map(Hook::OnlyBar),
             sessions: sessions
                 .into_iter()
                 .take(MAX_SESSIONS)
@@ -86,6 +86,8 @@ impl Old {
                     (id.clone(), list)
                 })
                 .collect(),
+            // No entry ever said anything of it.
+            machine: super::machine::Machine::default(),
         }
     }
 

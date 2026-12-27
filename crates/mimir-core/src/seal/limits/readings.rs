@@ -6,8 +6,9 @@ use std::collections::BTreeSet;
 
 use mimir_judge::bar::{destructive, is_bar_words};
 
-use super::Registers;
-use crate::limits::{Place, Rule};
+use super::super::Seals;
+use super::{InForce, Registers};
+use crate::limits::{Limits, MachineInForce, Place, Rule};
 
 impl Registers {
     /// The rules they add to what the entry and the seal of a bar list say
@@ -32,5 +33,26 @@ impl Registers {
         self.beside
             .iter()
             .any(|kept| kept.sets_at_most(place).is_some())
+    }
+
+    /// What is taken on this machine as a whole. Where there is a register in
+    /// the vault that this run never read, or that does not read, the strictest,
+    /// and what lies beside can only add to it.
+    pub(crate) fn machine(&self) -> MachineInForce {
+        let untold = self.vault == InForce::Nothing && !self.told;
+        let nothing = Limits::default();
+        let begins = (!untold && !self.unreadable()).then_some(&nothing);
+        self.all().fold(MachineInForce::of(begins), |now, kept| {
+            now.narrowed(kept)
+        })
+    }
+}
+
+impl Seals {
+    /// What the user took away on this machine as a whole, by every register,
+    /// at this moment. Nobody who has no word of theirs is asked: the levels
+    /// that are switched on in a run are the gate's.
+    pub fn machine(&self) -> MachineInForce {
+        self.registers().machine()
     }
 }

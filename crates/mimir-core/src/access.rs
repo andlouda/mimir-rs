@@ -387,6 +387,7 @@ mod levels;
 mod limits;
 mod local_mode;
 mod lowered;
+mod machine;
 mod named_list;
 mod open_call;
 mod openings;

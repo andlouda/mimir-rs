@@ -6,6 +6,7 @@
 use super::super::beside::{NoWitness, Said};
 use super::super::{lock, Inner, Reading, SealState, Seals, LEVEL_KIND};
 use super::{stamp_of, InForce};
+use crate::limits::writes::count_begins;
 use crate::limits::{Limits, Take};
 
 /// What the draft of an end was made from.
@@ -71,7 +72,8 @@ impl Seals {
         });
         let last = held.last_write();
         let unsaid = known.is_none();
-        let limits = known.unwrap_or_else(Limits::after_a_loss);
+        let limits =
+            known.unwrap_or_else(|| Limits::after_a_loss().counting_from(count_begins()));
         held.beside
             .alone(|alone| held.beside.bear_witness(last, alone));
         held.draft.replace(Said {

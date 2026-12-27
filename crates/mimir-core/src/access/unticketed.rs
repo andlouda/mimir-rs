@@ -10,9 +10,16 @@
 
 use mimir_proto::control::Level;
 
-use super::{AccessSettings, Begun, DeveloperMode, Gate, PaneSite, UserChange};
+use super::{AccessSettings, Begun, Clicked, DeveloperMode, Gate, PaneSite, UserChange};
+use crate::limits::MachineItem;
 
 impl Gate {
+    /// Gives back what was taken on this machine as a whole
+    /// (`super::machine`), clicked at that moment.
+    pub fn give_on_machine_unticketed(&self, items: &[MachineItem], clicked: Clicked) -> bool {
+        self.give_on_machine(items, clicked)
+    }
+
     /// [`Gate::begin`], also for a change that gives an AI more.
     pub fn begin_unticketed(&self, change: UserChange) -> Begun {
         let turn = self.kept_turn();

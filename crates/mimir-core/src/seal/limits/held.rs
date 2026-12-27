@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::super::beside::{Beside, Now, Said};
 use super::super::{lock, SealVault};
 use super::end::Drafted;
+use super::how_kept::Own;
 use super::InForce;
 use crate::limits::register::{Register, Revisions};
 use crate::limits::writes::count_begins;
@@ -23,6 +24,8 @@ pub(in crate::seal) struct Held {
     /// The draft of this end is written ([`super::Seals::limits_draft`]).
     pub(super) drafted: Mutex<Option<Drafted>>,
     pub(super) last: Mutex<Last>,
+    /// The words of this run beside the vault.
+    pub(super) own: Own,
 }
 
 pub(super) struct Last {
@@ -78,6 +81,7 @@ impl Held {
             draft: Beside::of_the_end(),
             drafted: Mutex::default(),
             last: Mutex::new(Last::never()),
+            own: Own::default(),
         }
     }
 

@@ -104,7 +104,7 @@ impl Said {
     /// vault said up to this write (`of`), for nothing it said was stricter.
     fn lost(of: Option<u64>) -> Self {
         Self {
-            limits: Some(Limits::after_a_loss()),
+            limits: Some(Limits::after_a_loss().counting_from(count_begins())),
             of,
             unsaid: true,
         }
@@ -114,7 +114,7 @@ impl Said {
     fn as_well(&mut self, limits: &Limits) {
         let both = self.limits.get_or_insert_default();
         if both.take(&Take::AsWell(Box::new(limits.clone()))).is_err() {
-            *both = Limits::after_a_loss();
+            *both = Limits::after_a_loss().counting_from(count_begins());
             self.unsaid = true;
         }
     }
@@ -367,6 +367,28 @@ impl Beside {
         }
     }
 
+    /// Nothing is kept here, and no vault ended that left something.
+    pub(super) fn is_nothing(&self) -> bool {
+        matches!(
+            self.now(),
+            Now::Is(Said {
+                limits: None,
+                of: None,
+                ..
+            })
+        )
+    }
+
+    /// Whether what this run wrote last is on the disk, unless somebody wrote
+    /// since.
+    pub(super) fn is_written(&self) -> bool {
+        let disk = self.on_disk();
+        match lock(&self.memory).as_ref() {
+            Some(wrote) if self.is_last(wrote, &disk) => wrote.on_disk,
+            _ => true,
+        }
+    }
+
     /// Writes this, with a number above every one before: the numbers go on
     /// for good, and the note stays also where there is no file any more, so
     /// that no older copy is ever the latest. Called with the turn. `false` if
@@ -378,7 +400,7 @@ impl Beside {
     fn write(&self, mut said: Said) -> bool {
         // What is remembered has to be what is read back, or every look finds a
         // change.
-        said.limits = said.limits.map(Limits::as_kept_beside);
+        said.limits = said.limits.map(Limits::kept_beside);
         let disk = self.on_disk();
         // The number that was there is lost. Another window may have seen it,
         // and this one must not come below it.
@@ -467,7 +489,9 @@ impl Beside {
                 let mut limits = before.limits.clone().unwrap_or_default();
                 let mut answer = Ok(());
                 for word in words.iter().filter(|word| only(word)) {
-                    answer = answer.and(word.apply(&mut limits).map_err(NotKept::Refused));
+                    if !word.would_bound(&limits) {
+                        answer = answer.and(word.apply(&mut limits).map_err(NotKept::Refused));
+                    }
                 }
                 let said = Said {
                     limits: limits.says_something().then_some(limits),
@@ -476,7 +500,8 @@ impl Beside {
                 (said, answer)
             };
             let (said, answer) = apply(|_| true);
-            if said == before && !lost {
+            // What is only in memory is tried again with every word.
+            if said == before && !lost && self.is_written() {
                 return answer;
             }
             if self.write(said) {
@@ -716,11 +741,11 @@ impl Beside {
     }
 }
 
-/// Whether Mimir could have written these sessions and bar lists.
+/// Whether Mimir could have written these sessions, bar lists and counts.
 fn is_sound(limits: &Limits) -> bool {
     let sessions = limits.places().all(|place| {
         place.profile.as_deref().is_none_or(is_profile_id)
             && crate::tmux::check_session(&place.session).is_ok()
     });
-    sessions && limits.lists().all(|list| is_profile_id(list))
+    sessions && limits.lists().all(|list| is_profile_id(list)) && limits.counts_are_believed()
 }

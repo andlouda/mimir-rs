@@ -25,6 +25,14 @@ impl Word {
         matches!(self, Word::Take(take) if !matches!(take, Take::LetGo(_)))
     }
 
+    /// Whether it switches a set on in a session this state says nothing of: the
+    /// state would bound the session to that one set by it. Beside the vault,
+    /// where a state is no whole register, it is left out.
+    pub(crate) fn would_bound(&self, limits: &Limits) -> bool {
+        matches!(self, Word::Give(Give::SetOn(shown, _))
+            if limits.sets_at_most(&shown.place).is_none())
+    }
+
     pub(crate) fn apply(&self, limits: &mut Limits) -> Result<(), Refused> {
         match self {
             Word::Take(take) => limits.take(take),

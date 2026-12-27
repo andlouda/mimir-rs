@@ -35,6 +35,7 @@ use mimir_proto::control::Level;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use super::machine::{ItemOnDisk, Machine};
 pub(crate) use super::words::apart;
 pub use super::words::Word;
 use super::writes::{write_after, MOST_BELIEVED, MOST_WRITES};
@@ -561,10 +562,16 @@ struct SessionsOnDisk {
     /// Absent: it asks.
     #[serde(skip_serializing_if = "Option::is_none")]
     only_bar: Option<OnlyBar>,
+    /// The user said that it asks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    asks: bool,
     sessions: Vec<SessionOnDisk>,
     /// Beside the vault alone: in it they are the other secret.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lists: Vec<BarOnDisk>,
+    /// Absent: nothing was ever taken on the whole machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    machine: Vec<ItemOnDisk>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -628,11 +635,14 @@ impl SessionsOnDisk {
         }
         let limits = Limits {
             rebuilt: self.rebuilt,
-            hook: self
-                .only_bar
-                .map_or(Hook::Asks, |only| Hook::OnlyBar(only.list)),
+            hook: match (self.only_bar, self.asks) {
+                (Some(_), true) => return None,
+                (Some(only), false) => Some(Hook::OnlyBar(only.list)),
+                (None, asks) => asks.then_some(Hook::Asks),
+            },
             sessions,
             bars: BTreeMap::new(),
+            machine: Machine::read(self.machine)?,
         };
         Some((count, limits))
     }
@@ -644,9 +654,10 @@ impl SessionsOnDisk {
             takes: count.takes,
             rebuilt: limits.rebuilt,
             only_bar: match &limits.hook {
-                Hook::Asks => None,
-                Hook::OnlyBar(list) => Some(OnlyBar { list: list.clone() }),
+                Some(Hook::OnlyBar(list)) => Some(OnlyBar { list: list.clone() }),
+                Some(Hook::Asks) | None => None,
             },
+            asks: limits.hook == Some(Hook::Asks),
             sessions: limits
                 .sessions
                 .iter()
@@ -660,6 +671,7 @@ impl SessionsOnDisk {
                 })
                 .collect(),
             lists: Vec::new(),
+            machine: limits.machine.as_written(),
         }
     }
 }

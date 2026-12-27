@@ -41,6 +41,7 @@
 
 mod end;
 mod held;
+mod how_kept;
 mod readings;
 #[cfg(test)]
 mod tests;
@@ -58,11 +59,14 @@ use crate::limits::moved;
 use crate::limits::register::{
     apart, Kept, Moment, NotKept, Revisions, Word, BARS_NAME, LIMITS_NAME,
 };
-use crate::limits::{Give, Known, Limits, Place, Take};
+use crate::limits::writes::count_begins;
+use crate::limits::{Known, Limits, Place, Take};
 use crate::store::Store;
 use mimir_proto::control::Level;
 
 pub(super) use held::Held;
+use how_kept::Answer;
+pub use how_kept::HowKept;
 
 /// The kind and the id of the seal that says that the register was made. No
 /// entry of the store belongs to it.
@@ -246,7 +250,7 @@ impl Seals {
     /// since a word that lifts was clicked; without a register there is
     /// nothing to refuse, and what was there before has them.
     pub(crate) fn limits_say(&self, words: &[Word], clicked: Moment) -> bool {
-        self.limits_say_where(words, clicked, true)
+        self.limits_say_where(words, clicked, true).done
     }
 
     /// Says to the register what an entry or a seal says already: where the
@@ -278,50 +282,57 @@ impl Seals {
     /// Where a word goes: into the register of an open vault that has one,
     /// and otherwise beside the vault, if anything is kept there or `beside`
     /// says that this word has to be.
-    fn limits_say_where(&self, words: &[Word], clicked: Moment, beside: bool) -> bool {
+    fn limits_say_where(&self, words: &[Word], clicked: Moment, beside: bool) -> Answer {
+        let answer = |done, kept| Answer { done, kept };
         let Some(inner) = self.inner.as_ref() else {
-            return true;
+            // No vault and no place beside it.
+            return answer(true, HowKept::ThisRunOnly);
         };
         if words.is_empty() {
-            return true;
+            return answer(true, HowKept::Sealed);
         }
+        let held = &inner.limits;
+        // Where it is not to be, the entry or the seal it came from has it.
+        let say_beside = || {
+            if beside {
+                held.say_beside(words)
+            } else {
+                HowKept::Noted
+            }
+        };
         let reading = self.reading();
         let vault = match reading {
             Reading::Open(_) => self.limits(),
-            Reading::Withheld(_) => {
-                if beside {
-                    limits_say_beside(inner, words);
-                }
-                return true;
-            }
+            // What lifts has no effect here: nothing can be given.
+            Reading::Withheld(_) => return answer(true, say_beside()),
             Reading::Unsealed | Reading::Held(_) => InForce::Nothing,
         };
-        match vault {
+        let said = match vault {
             InForce::Nothing => {
                 self.limits_from_draft(inner);
-                limits_beside_says(inner, words)
+                held.beside_says(words, true)
             }
-            InForce::Unreadable => {
-                if beside {
-                    limits_say_beside(inner, words);
-                }
-                false
-            }
+            InForce::Unreadable => answer(false, say_beside()),
             InForce::Is(_) => {
                 let said = self.write_register(inner, words, clicked);
-                if matches!(said, Err(NotKept::Vault | NotKept::Refused(_))) && beside {
-                    limits_say_beside(inner, words);
-                }
+                let kept = match said {
+                    Err(NotKept::Vault | NotKept::Refused(_)) => say_beside(),
+                    Ok(()) | Err(NotKept::Overtaken) => HowKept::Sealed,
+                };
                 if matches!(said, Err(NotKept::Overtaken | NotKept::Vault)) {
-                    return false;
+                    return answer(false, kept);
                 }
                 // Where there is no room for a session the register bounds
                 // nothing in it, and its entries hold alone. What still waits
                 // beside the vault is lifted with it.
                 let lifts = words.iter().any(|word| matches!(word, Word::Give(_)));
-                !lifts || limits_beside_says(inner, words)
+                answer(!lifts || held.beside_says(words, false).done, kept)
             }
+        };
+        if said.done {
+            held.own.lifted(words);
         }
+        said
     }
 
     /// The one way a word gets into the register of the vault. That there is
@@ -391,7 +402,8 @@ impl Seals {
     fn limits_beside(&self, inner: &Inner) -> Vec<Limits> {
         let draft = self.limits_in_draft(inner);
         let beside = inner.limits.beside.now().limits();
-        draft.into_iter().chain(beside).collect()
+        let waits = inner.limits.own.waiting();
+        draft.into_iter().chain(beside).chain(waits).collect()
     }
 
     /// What the draft restricts, where the vault it was written for is not
@@ -442,6 +454,7 @@ impl Seals {
             }
             Reading::Withheld(_) => {}
         }
+        self.limits_try_again(inner);
         inner.limits.beside.take_found()
     }
 
@@ -490,7 +503,7 @@ impl Seals {
     /// there before takes only sessions that are `shown` or that it knows, as
     /// with the notes, and bar lists it knows: a planted file must not fill it,
     /// nor set it to "lost" for good (finding M2 of the review of 27 December
-    /// 2026).
+    /// 2026). Of what is about the whole machine it takes what this run took.
     ///
     /// The bar lists by themselves: they go into a secret of their own, and one
     /// that has no room there must not keep the sessions out of the other.
@@ -513,11 +526,11 @@ impl Seals {
         } else if limits.is_rebuilt() {
             return;
         } else {
-            let mut known = Known {
-                places: shown.clone(),
+            let known = Known {
+                places: shown.iter().chain(kept.places()).cloned().collect(),
                 lists: kept.lists().cloned().collect(),
+                ..inner.limits.own.clicked()
             };
-            known.places.extend(kept.places().cloned());
             limits.parted(&known)
         };
         let takes = |limits: Limits| {
@@ -531,6 +544,7 @@ impl Seals {
             if !takes(mine) {
                 return;
             }
+            inner.limits.own.clicked_is_in_the_vault();
             taken = true;
         }
         if bars.says_something() {
@@ -634,7 +648,7 @@ impl Seals {
         let bars = bars
             .unwrap_or_else(|| crate::access::sealed_limits(&opened).bars_with(known.as_deref()));
         let limits = sessions
-            .unwrap_or_else(Limits::after_a_loss)
+            .unwrap_or_else(|| Limits::after_a_loss().counting_from(count_begins()))
             .with_bars_of(bars);
         let made = held.beside.alone(|alone| {
             let begins = held.begins_after();
@@ -653,49 +667,6 @@ impl Seals {
         held.stale();
         made && self.limits() != InForce::Unreadable
     }
-}
-
-/// Whether the register beside the vault keeps this word: all but those about
-/// the hook, and a pane that goes is no "no".
-fn is_kept_beside(word: &Word) -> bool {
-    !matches!(
-        word,
-        Word::Take(Take::HookAsks) | Word::Give(Give::HookOnlyBar(_))
-    )
-}
-
-/// What restricts and the vault does not take now is kept beside it.
-fn limits_say_beside(inner: &Inner, words: &[Word]) {
-    let noes: Vec<Word> = words
-        .iter()
-        .filter(|word| word.is_a_no() && is_kept_beside(word))
-        .cloned()
-        .collect();
-    if !noes.is_empty() {
-        let _ = inner.limits.beside.say(&noes);
-    }
-}
-
-/// Says the words to what is kept beside the vault, if anything is or was since
-/// one ended. `false` if something could not be written.
-fn limits_beside_says(inner: &Inner, words: &[Word]) -> bool {
-    let beside = &inner.limits.beside;
-    let words: Vec<Word> = words
-        .iter()
-        .filter(|word| is_kept_beside(word))
-        .cloned()
-        .collect();
-    let nothing = |now| {
-        matches!(
-            now,
-            Now::Is(Said {
-                limits: None,
-                of: None,
-                ..
-            })
-        )
-    };
-    words.is_empty() || nothing(beside.now()) || beside.say(&words) != Err(NotKept::Vault)
 }
 
 /// Reads the register of an open vault and keeps what it says. What does not

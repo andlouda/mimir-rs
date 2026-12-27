@@ -30,10 +30,15 @@ use mimir_proto::control::Level;
 use crate::audit::is_profile_id;
 use crate::bar_sets::MAX_BAR_LISTS;
 
+mod machine;
 pub(crate) mod moved;
 pub mod register;
 mod words;
 pub(crate) mod writes;
+
+pub use machine::{
+    machine_levels, machine_taken, standing, MachineInForce, MachineItem, Standing,
+};
 
 /// The most sessions with a restriction of their own.
 pub const MAX_SESSIONS: usize = 120;
@@ -151,9 +156,14 @@ pub struct Limits {
     /// that may be older than that has no right of its own until the user
     /// gives it one.
     rebuilt: bool,
-    hook: Hook,
+    /// `None`: the user never said a word about it, and it asks. That they said
+    /// it asks is kept apart: beside the vault, where a state is no whole
+    /// register, only that holds back what the one in the vault allows.
+    hook: Option<Hook>,
     sessions: BTreeMap<Place, Session>,
     bars: BTreeMap<String, BarList>,
+    /// What is about no session, but this machine.
+    machine: machine::Machine,
 }
 
 /// A word of the user's that restricts.
@@ -174,9 +184,13 @@ pub enum Take {
     /// what was switched off stays.
     LetGo(Place),
     /// Whatever another state restricts is restricted here as well: the one
-    /// kept beside the vault ([`crate::seal`]). Its sessions and its bar
-    /// lists; the hook stays as it is.
+    /// kept beside the vault ([`crate::seal`]). Where that one was lost, the
+    /// strictest.
     AsWell(Box<Limits>),
+    /// This level is off on the whole machine, also after a restart.
+    MachineLevelOff(Level),
+    /// What the user allowed for good rests: it is kept and allows nothing.
+    StandingHeld,
     /// The hook of this machine asks.
     HookAsks,
     /// These rules are in the list as well. A list that is not kept yet gets
@@ -214,6 +228,11 @@ pub enum Give {
     Unbar { list: String, rules: BTreeSet<Rule> },
     /// The user deleted the list: nothing is kept for it.
     BarGone(String),
+    /// This level is not held back on the machine any more. It is not switched
+    /// on by it.
+    MachineLevel(Level),
+    /// What the user allowed for good counts again.
+    StandingCounts,
 }
 
 /// What an entry outside the vault says. It can only restrict.
@@ -243,6 +262,10 @@ pub(crate) struct Known {
     pub(crate) places: BTreeSet<Place>,
     /// The bar lists the register knows.
     pub(crate) lists: BTreeSet<String>,
+    /// What this run took itself on the machine.
+    pub(crate) machine: BTreeSet<MachineItem>,
+    /// This run itself had the hook ask again.
+    pub(crate) hook: bool,
 }
 
 /// Why a word was not applied. Nothing changed then.
@@ -264,6 +287,18 @@ impl Limits {
             rebuilt: true,
             ..Self::default()
         }
+    }
+
+    /// The same, with counts of takings nobody remembers: they go on from here
+    /// ([`writes::count_begins`]), above every one a window may have noted.
+    pub(crate) fn counting_from(mut self, begins: u64) -> Self {
+        self.machine = self.machine.counting_from(begins);
+        self
+    }
+
+    /// Whether its counts are such that a file without a key is believed.
+    pub(crate) fn counts_are_believed(&self) -> bool {
+        self.machine.is_believed()
     }
 
     /// Applies a word that restricts. For every session, list and the hook
@@ -297,7 +332,9 @@ impl Limits {
                 }
             }
             Take::AsWell(other) => self.restrict_as_well(other)?,
-            Take::HookAsks => self.hook = Hook::Asks,
+            Take::MachineLevelOff(level) => self.machine.take(MachineItem::Level(*level)),
+            Take::StandingHeld => self.machine.take(MachineItem::Standing),
+            Take::HookAsks => self.hook = Some(Hook::Asks),
             Take::Bar { list, name, rules } => {
                 let mut kept = match self.bars.get(list) {
                     Some(kept) => kept.clone(),
@@ -356,6 +393,12 @@ impl Limits {
         let bars = self.bars_as_well(other)?;
         self.sessions = sessions;
         self.bars = bars;
+        self.machine = self
+            .machine
+            .as_well(&other.machine, (self.rebuilt, other.rebuilt));
+        if other.says_hook_asks() {
+            self.hook = Some(Hook::Asks);
+        }
         self.rebuilt |= other.rebuilt;
         Ok(())
     }
@@ -375,10 +418,35 @@ impl Limits {
         fits.then_some(bars).ok_or(Refused::NoRoom)
     }
 
+    /// Whether the user said that the hook asks and nothing else since, or
+    /// nobody knows.
+    fn says_hook_asks(&self) -> bool {
+        match &self.hook {
+            Some(hook) => *hook == Hook::Asks,
+            None => self.rebuilt,
+        }
+    }
+
+    /// Whether this state, which is no whole register, lets the hook decide
+    /// nothing but this list.
+    pub(crate) fn lets_hook_only_bar(&self, list: Option<&str>) -> bool {
+        match &self.hook {
+            Some(Hook::OnlyBar(said)) => said.as_deref() == list,
+            Some(Hook::Asks) | None => !self.says_hook_asks(),
+        }
+    }
+
     /// Whether it says anything a state in which nothing was ever restricted
-    /// does not.
+    /// does not: a count of takings has to be kept as well.
     pub(crate) fn says_something(&self) -> bool {
+        self.restricts() || self.machine.has_counted()
+    }
+
+    /// Whether anything is held back by it now.
+    pub(crate) fn restricts(&self) -> bool {
         self.rebuilt
+            || self.says_hook_asks()
+            || self.machine.takes_something()
             || self.bars.values().any(|list| !list.rules.is_empty())
             || self.sessions.values().any(|kept| !kept.says_nothing())
     }
@@ -419,7 +487,7 @@ impl Limits {
                     self.session(place)?.known = true;
                 }
             }
-            Give::HookOnlyBar(list) => self.hook = Hook::OnlyBar(list.clone()),
+            Give::HookOnlyBar(list) => self.hook = Some(Hook::OnlyBar(list.clone())),
             Give::Unbar { list, rules } => {
                 if let Some(kept) = self.bars.get_mut(list) {
                     kept.rules.retain(|rule| !rules.contains(rule));
@@ -432,6 +500,11 @@ impl Limits {
             Give::BarGone(list) => {
                 self.bars.remove(list);
             }
+            Give::MachineLevel(level) => {
+                self.machine
+                    .give(MachineItem::Level(*level), self.rebuilt);
+            }
+            Give::StandingCounts => self.machine.give(MachineItem::Standing, self.rebuilt),
         }
         Ok(())
     }
@@ -490,6 +563,10 @@ impl Limits {
     pub(crate) fn restricts_no_less_than(&self, other: &Self) -> bool {
         let level = |limits: &Self, place: &Place| limits.level_at_most(place).unwrap_or(Level::Run);
         (self.rebuilt || !other.rebuilt)
+            && self
+                .machine
+                .takes_no_less_than(&other.machine, (self.rebuilt, other.rebuilt))
+            && (self.says_hook_asks() || !other.says_hook_asks())
             && other
                 .bars
                 .iter()
@@ -504,12 +581,15 @@ impl Limits {
             })
     }
 
-    /// This in two: what is about the sessions and bar lists `known` names, and
-    /// the rest.
+    /// This in two: what is about the sessions, bar lists and items `known`
+    /// names, and the rest.
     pub(crate) fn parted(&self, known: &Known) -> (Self, Self) {
+        let machine = self.machine.parted(&known.machine);
         let part = |mine: bool| Self {
+            machine: if mine { machine.0 } else { machine.1 },
             rebuilt: self.rebuilt,
-            hook: Hook::Asks,
+            // What lifts it is no restriction, and is in neither.
+            hook: (self.says_hook_asks() && known.hook == mine).then_some(Hook::Asks),
             sessions: self
                 .sessions
                 .iter()
@@ -539,8 +619,8 @@ impl Limits {
     /// As it is kept beside the vault, and reads back from there
     /// ([`crate::seal::beside`]): no list the user put no rule in, and none
     /// under an id Mimir gives no list.
-    pub(crate) fn as_kept_beside(mut self) -> Self {
-        self.hook = Hook::Asks;
+    pub(crate) fn kept_beside(mut self) -> Self {
+        self.machine = self.machine.believed();
         self.bars
             .retain(|id, list| is_profile_id(id) && !list.rules.is_empty());
         self
@@ -640,7 +720,9 @@ pub fn sets(limits: Option<&Limits>, notes: &[Note], shown: &Shown) -> BTreeSet<
 /// What the checking hook of this machine does.
 pub fn hook(limits: Option<&Limits>, notes: &[Note]) -> Hook {
     match limits {
-        Some(limits) if !notes.contains(&Note::HookAsks) => limits.hook.clone(),
+        Some(limits) if !notes.contains(&Note::HookAsks) => {
+            limits.hook.clone().unwrap_or_default()
+        }
         _ => Hook::Asks,
     }
 }

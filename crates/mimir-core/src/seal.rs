@@ -86,7 +86,7 @@ use crate::vault_seen::VaultSeen;
 
 pub(crate) mod beside;
 pub use beside::BESIDE_KIND;
-pub use limits::LIMITS_LOST;
+pub use limits::{HowKept, LIMITS_LOST};
 mod known;
 pub(crate) mod limits;
 mod taken_over;
