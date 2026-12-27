@@ -7,7 +7,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualContext, VisualTestContext};
+use gpui::{
+    Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualContext, VisualTestContext,
+};
 use mimir_term::Terminal;
 use mimir_ui::terminal::{self, Geometry, TerminalView, TerminalViewEvent};
 
