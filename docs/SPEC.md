@@ -130,7 +130,7 @@ Aus der Go-Version kommt etwa ein Drittel der Funktionen mit; neu sind Einmal-Fr
 | SSH | OpenSSH, für gespeicherte Passwörter mit Mimirs Passwort-Helfer, Jump Hosts, Port-Weiterleitung, gespeicherte Passwörter, Shell-Einstellungen ohne Dateien | SFTP-Dateibrowser, RC-Upload-Modi |  |
 | Persistenz | tmux als Standard, Installationsangebot, nackter Modus |  | eigener Helfer auf dem Host |
 | Oberfläche | Splits, Ordner, Minimieren, Verlaufssuche, Hintergrundbilder, Deutsch und Englisch |  |  |
-| KI | Eingebaute KI per API-Aufruf, Steuerschnittstelle mit Rechte-Stufen, maskierte Brücke | Vorlagen, Workflows, Playbooks | Sprachsteuerung |
+| KI | Eingebaute KI per API-Aufruf, Steuerschnittstelle mit Rechte-Stufen, maskierte Brücke | Befehlsvorlagen, Workflows, Playbooks | Sprachsteuerung |
 | Sonstiges | Notizen, Terminal-Mitschnitt, Audit-Log, Secrets-Vault, Selbst-Update | Befehlshistorie, .env-Betrachter | Aufnahme und GIF, Sync-Server |
 
 ## Fenster und Bedienung
@@ -430,6 +430,17 @@ Festgelegt am 23. Dezember 2026 nach den Befunden S1 bis S9, M11, M13 und V8 des
       - **Ende des Tresors:** Löschen des Tresors und "der fehlende Tresor ist weg" heben keine Einschränkung auf. Bevor der Tresor geht, schreibt Mimir Stufen und Sets aller Sitzungen in einen Entwurf an derselben Stelle; lässt sich das nicht schreiben, geschieht nichts. **Schränkt ein anderes Fenster etwas ein, während der Beweis geprüft wird, bleibt der Tresor stehen**, und das Fenster bittet, es noch einmal zu tun: Verglichen wird unmittelbar vor dem Löschen, unter der Sperre des Tresors. Der Entwurf zählt nur, wenn es keinen Tresor gibt oder der neue noch kein Register hat: Endet der Tresor doch nicht (falscher Beweis, Absturz dazwischen), ändert er nichts, auch nicht für ein zweites Fenster. Ein liegen gebliebener Entwurf, nach dem noch etwas geändert wurde, gilt nicht als letzter Stand. Weiß der Lauf nicht sicher, was im Register stand (der Tresor war in ihm nie offen, das Register liest sich nicht, oder es wurde seit dem Sperren geändert), gilt das Strengste. Ab dann ändern deine Klicks dieses Register; ein neuer Tresor übernimmt es beim ersten Öffnen ganz. Solange es nicht auf dem Datenträger steht, bekommt der neue Tresor kein Register: Es gilt weiter, was daneben steht.
       - **Nach einem Verlust** steht auf der Seite "KI", dass jede Sitzung bis zum Anheben auf Stufe 1 ist. Sitzungen, die Mimir danach selbst anlegt, sind frei, auch nach mehr als 120: Wird der Platz knapp, gehen zuerst die, in denen nichts eingeschränkt ist (läuft so eine noch, fällt sie auf Stufe 1 zurück).
       - **Grenze:** Ohne Schlüssel kann nichts für eine Datei bürgen. Die Prüfsumme findet, wer eine der beiden Dateien ändert. Wer die Datei **und** den Vermerk passend ändert, beide zusammen zurücklegt oder Notiz, Datei und Vermerk zugleich entfernt, während kein Mimir läuft, das sie noch kennt, fällt nicht auf. Nimmt jemand den Vermerk weg, bevor ein zweites Fenster die letzte Änderung gesehen hat (es sieht vor jeder Entscheidung nach, sonst jede Minute), kann dieses Fenster seinen älteren Stand für den letzten halten. Ohne Tresor schützen nur die Dateirechte.
+    - **Die Grundhaltung dieses Rechners im Register** (beschlossen am 27. Dezember 2026 für die "Einstellungsvorlagen", noch nicht gebaut; Schritte in `docs/VORLAGEN-BAUPLAN.md`). Zu den Sitzungen, den Sperrlisten und dem Modus des Hooks kommt ein Eintrag für den ganzen Rechner mit zwei Angaben: welche der vier Stufen aus sind, und ob deine Freigaben ruhen. Er folgt denselben Regeln wie alles im Register, und dazu genau diesen:
+      - **Eine ausgeschaltete Stufe übersteht den Start.** Bisher lebten die Schalter der vier Stufen nur im Lauf; "Stufe 2 aus" war nach dem Neustart vergessen. Jedes Ausschalten einer Stufe, von Hand oder durch eine Vorlage, steht jetzt hier. In Kraft ist eine Stufe nur, wenn sie in diesem Lauf an ist **und** hier nicht aus. Das Register schaltet nie eine Stufe ein: Stufe 3 und 4 sind nach jedem Start aus wie bisher.
+      - **Freigaben ruhen lassen löscht nichts.** Solange sie ruhen, erlauben deine Regeln (Werkzeug, Befehlsanfang, Host eines Links), die Freigabe-Sets (deine Wahl im Pane und die des Profils), "einfache Befehle ohne Frage" und "für dieses Pane" nichts. Sie bleiben gespeichert und stehen auf der Seite "KI" mit dem Vermerk, dass sie ruhen. Eine Frage bietet dann nur "einmal" und "ablehnen"; eine andere Antwort gilt einmal und legt nichts an. Geprüft wird an der einen Stelle im Tor, die sagt, was einen Aufruf ohne Frage durchlässt, und noch einmal direkt vor dem Ausführen. Nicht gemeint sind der Entwicklermodus (eigener Schalter) und Text am bewiesenen Prompt (Stufe 3).
+      - **Wegnehmen** geht immer und mit dem Klick, auch bei gesperrtem Tresor: dann neben dem Tresor und im Gedächtnis des Laufs, wie eine gesenkte Stufe. Wo es nie einen Tresor gab, ist `limits_beside_vault` der Ort des Eintrags. Beim nächsten Öffnen kommt ins Register, was dieser Lauf selbst geklickt hat. Was eine Datei darüber hinaus nennt, gilt daneben und steht auf der Seite "KI" mit "Übernehmen" und "Wegnehmen".
+      - **Geben** ist je Stufe und für die Freigaben ein eigenes Wort und ändert genau das eine. Es braucht dein Ja mit Ticket, den offenen Tresor (wenn es einen gibt), den Eintrag im Protokoll und dass seit dem Klick nichts weggenommen wurde, auch in keinem anderen Fenster.
+      - **Das Ja zu den Freigaben nennt, was zurückkommt:** Zahl und Liste der Regeln, Sets und Panes. Es gilt nur für genau diese Liste. Kam seither etwas dazu oder hat sich eine davon geändert, geschieht nichts, und die Liste steht neu da. Sonst käme eine Regel von vor Monaten ungesehen zurück.
+      - **Geben in einem Fenster öffnet kein anderes.** Zu jeder der fünf Angaben zählt das Register, wie oft sie weggenommen wurde, und zählt nie zurück. Ein Lauf merkt sich zu jeder Stufe, die er einschaltet, und zu jedem "für dieses Pane" den Stand. Ist der Stand im Register höher, ist das Eingeschaltete in diesem Lauf vorbei, auch wenn das Register die Stufe inzwischen wieder zulässt. Ausgenommen sind nur die Erlaubnisse "für dieses Pane" in dem Fenster, in dem du Ja sagst: Dort standen sie in der Liste.
+      - **Unlesbar, verloren oder noch nicht gelesen heißt das Strengste:** nur Stufe 1, und die Freigaben ruhen. Das gilt für den ganzen Rechner, also auch für Werkzeuge, die kein Pane nennen. War der Tresor seit dem Start nie offen, ist das Register noch nicht gelesen: Auch dann gilt höchstens Stufe 1, bis du ihn öffnest. (Preis, bewusst: Wer einen Tresor hat, hat nach dem Start Stufe 2 erst mit offenem Tresor.) Gab es nie einen Tresor und steht nichts daneben, ist nichts weggenommen.
+      - **Fehlt der Eintrag in einem Register, das sich lesen lässt,** stammt es von vor dieser Änderung, und nichts ist weggenommen. Wurde es nach einem Verlust neu begonnen, gilt das Strengste, bis du jede Angabe einzeln anhebst.
+      - **Ende des Tresors:** Der Eintrag kommt mit in den Entwurf neben dem Tresor. Ein neuer Tresor übernimmt ihn beim ersten Öffnen.
+      - **Grenze:** Ein älteres Mimir kennt das neue Feld nicht, liest das Register deshalb als unlesbar und hält alles auf dem Strengsten.
   - **Grenze bis zu den nächsten Schritten des Registers** (`docs/BLOCKED.md`, "Einschränkungen"): Stufen und Wahlen beendeter Sitzungen auf Hosts bleiben im Speicher, im Siegelverzeichnis und im Register liegen, bis du sie aufhebst. Konnte eine Einschränkung nirgends geschrieben werden oder ist die Sitzung des Panes nicht bekannt, endet sie weiter mit dem Pane.
 - **Ein Set mit einer Regel weniger**, bei gesperrtem Tresor geändert und vor dem nächsten Öffnen von einem Neustart getroffen, gibt nichts, bis du es einmal auf der Seite "KI" bestätigst: Sein Siegel hält keinen Inhalt fest, mit dem sich vergleichen ließe. Dasselbe gilt für zwei Regeln, die du bei gesperrtem Tresor nacheinander aus einem Set nimmst.
 - **Die Schalter des Entwicklermodus sind nur dein Wort, wenn sein Eintrag zählt** (Befund D8). Zählt er nicht (kein gültiges Siegel, ohne Tresor keine Prüfsumme), zeigt die Seite "KI" keinen seiner Schalter als Zustand, sondern alles aus und "geht nach jedem Start aus"; der Eintrag steht unter "Bestätigen". Die Seite schickt deshalb nie einen Schalter mit, den sie aus so einem Eintrag gelesen hat, und "Wegnehmen" dort schreibt genau das. Dasselbe gilt für einen Eintrag, der fort ist: Was dieser Lauf beim Start aus einer Datei gelesen hat, die es nicht mehr gibt, zeigt niemand mehr (Befund E1 der dritten Nachprüfung vom 24. Dezember 2026). Die Seite schickt nur den einen Schalter, den du drückst; die anderen nimmt der Kern in diesem Moment aus dem Eintrag, der zählt. Wurde bei gesperrtem Tresor gedrückt, nimmt die Änderung nur weg, auch wenn der Tresor aufgeht, bevor sie zu Ende geschrieben ist. Bei gesperrtem Tresor lässt sich nichts prüfen: Die Seite zeigt die Schalter, wie die Datei sie nennt, und sagt, dass sie nicht gelten; Ausschalten schreibt dann das Wenigste (aus, kein SSH, geht nach jedem Start aus) und nimmt die Schalter mit. Du wählst sie neu, wenn du den Modus wieder einschaltest, und jeder steht dann im Protokoll. "Geht nach jedem Start aus" einzuschalten ist auch ein Wegnehmen (Befund E2): Es steht mit dem Klick im Eintrag, und bei gesperrtem Tresor schreibt es wie jedes Ausschalten das Wenigste; die Seite sagt das neben den Schaltern.
@@ -1615,7 +1626,7 @@ Das Audit-Log nennt Werkzeug, Stufe und das erste Pane, nie einen Host, einen Or
 - **Aufzeichnung der Agenten** (`Reason::Record`): Ein Client liest sie nur mit `read_record`, für ein Pane, das er sehen darf. Kein Werkzeug schaltet sie oder ihre Stufe, liest ihre Einstellungen oder löscht sie, und keines liest die eines ganzen Hosts: Die hält auch die Panes, die der Nutzer isoliert hat (siehe "Aufzeichnung der Agenten"). (Seit 22. Dezember 2026, Entscheidung D3:) Auch das Verschlüsseln und das Entfernen der unverschlüsselten Aufzeichnung neben dem Vault hat kein Werkzeug: Entfernen nähme weg, was eine KI getan hat, und eine KI darf ihre eigenen Spuren nicht löschen; Verschlüsseln braucht den offenen Vault und ändert, wie die Aufzeichnung liegt. "Vault einrichten" auf der Seite "Verlauf" führt zur Seite Tresor und fällt unter den ganzen Tresor (oben).
 - **Isolation** (`Reason::Isolation`): Nur der Nutzer isoliert ein Pane oder hebt die Isolation auf, im Fenster (siehe "Isolierte Panes").
 - **Antworten auf die Frage eines Clients** (`Reason::ClientQuestion`): Nur der Nutzer antwortet, per Klick oder mit Strg+Shift+Y und Strg+Shift+N; ein Client, der antworten könnte, bestätigte seinen eigenen Aufruf.
-- **Rechte der Clients** (`Reason::ClientRights`): Zugang, Stufen, die höchste Stufe eines Panes, Regeln, Sperrlisten des prüfenden Hooks und sein Modus auf diesem Rechner, bekannte Hosts, Entwicklermodus und die verbundenen Clients entscheiden, was ein Client darf. Nur der Nutzer ändert sie, und kein Werkzeug liest die Regeln: Ein Client erweitert nie seine eigenen Rechte. Dazu gehört das Bestätigen und Wegnehmen von Einträgen ohne gültiges Siegel auf der Seite "KI" (siehe "Siegel über Einträge, die Rechte geben oder etwas verbergen"): Bestätigen gibt ein Recht, also nie durch eine KI. Ebenso "Siegel neu anlegen" (seit 23. Dezember 2026, `seals_started_anew`): Es nähme den Alarm weg, und sein frischer Beweis läuft nie durch einen KI-Client. Es braucht den offenen Tresor, ist aber keine Verwaltung des Tresors; jedes Bestätigen und Wegnehmen steht im Audit-Log (`seal_confirmed`, `seal_discarded`, Rolle `user`).
+- **Rechte der Clients** (`Reason::ClientRights`): Zugang, Stufen, die höchste Stufe eines Panes, Regeln, Sperrlisten des prüfenden Hooks und sein Modus auf diesem Rechner, bekannte Hosts, Entwicklermodus und die verbundenen Clients entscheiden, was ein Client darf. Nur der Nutzer ändert sie, und kein Werkzeug liest die Regeln: Ein Client erweitert nie seine eigenen Rechte. Dazu gehören die Einstellungsvorlagen (seit 27. Dezember 2026): Kein Werkzeug wendet eine an, legt eine an, ändert, benennt, bestätigt oder löscht sie, und keines nennt die gewählte oder dass Freigaben ruhen. Der Name "Offene Entwicklung" sagte einem Client, dass der Entwicklermodus an ist, und das verschweigt `current_access` mit Absicht. Dazu gehört das Bestätigen und Wegnehmen von Einträgen ohne gültiges Siegel auf der Seite "KI" (siehe "Siegel über Einträge, die Rechte geben oder etwas verbergen"): Bestätigen gibt ein Recht, also nie durch eine KI. Ebenso "Siegel neu anlegen" (seit 23. Dezember 2026, `seals_started_anew`): Es nähme den Alarm weg, und sein frischer Beweis läuft nie durch einen KI-Client. Es braucht den offenen Tresor, ist aber keine Verwaltung des Tresors; jedes Bestätigen und Wegnehmen steht im Audit-Log (`seal_confirmed`, `seal_discarded`, Rolle `user`).
 - **SSH-Profile anlegen, ändern, löschen und übernehmen** (`Reason::Profiles`): Ein Client, der das könnte, könnte ein Ziel seiner Wahl setzen und sich dorthin verbinden lassen.
 - **Bekannte Hosts und geänderte Host-Schlüssel** (`Reason::HostKeys`; Entscheidung D12 vom 22. Dezember 2026): Kein Werkzeug liest die bekannten Hosts, entfernt einen Eintrag oder nimmt einen Host-Schlüssel an. Der Vergleich des Fingerabdrucks ist der einzige Schutz davor, dass sich jemand als der Host ausgibt; ein Client, der den alten Eintrag entfernen könnte, räumte diesen Schutz weg, und in den Dateien steht, welche Rechner du kennst (siehe "Seite 'Bekannte Hosts' und ein geänderter Host-Schlüssel").
 - **Schlüssel wählen** (`Reason::SshFiles`): Die Auswahl listet die SSH-Dateien des Nutzers; kein Client darf sie erreichen (siehe "Kein Zugriff auf SSH-Dateien").
@@ -1728,6 +1739,134 @@ Die maskierte Brücke schützt nur, was Mimir selbst sendet. Was Claude Code ode
 Was dabei fest bleibt: Ohne eine Antwort des Nutzers gibt es keine Erlaubnis; der Auslieferungszustand fragt jedes Mal. Isolierte Panes erreicht keine Regel. Werkzeuge, die einen anderen Rechner erreichen (`connect_profile`, `open_host_session`, `end_host_session`), kennen nur "einmal" und "ablehnen". Ebenso `name_pane` (siehe "Werkzeug für Pane-Namen"). Jeder Aufruf, den eine Regel oder eine Erlaubnis für ein Pane durchlässt, steht im Audit-Log mit dem Vermerk, wodurch er erlaubt war. `send_enter` und `write_text` mit Tasten darin kennen nur "einmal" und "ablehnen": Eine Erlaubnis für Enter wäre eine Erlaubnis für jeden Befehl, auch für `rm` und `ssh`, die grundsätzlich fragen sollen. Mehr gibt es nur für `run_command`, dessen Befehl der Kern prüft (siehe "Befehle prüfen statt Enter erlauben"). Für ein Pane oder für immer erlauben lässt sich `close_pane`. Die Tasten Escape, Strg+C und Strg+D von `send_key` lassen sich nur für ein Pane erlauben, jede für sich, nie für immer (geändert am 23. Dezember 2026, Befund C6: Eine Erlaubnis für Escape deckte auch Strg+C und Strg+D, in jedem Pane). Eine früher gespeicherte Regel für `send_key` erlaubt nichts mehr. Regeln legt nur der Nutzer an und entfernt nur der Nutzer, im Fenster oder in der Datei: Kein Werkzeug liest oder ändert sie. Für `open_link` heißt "immer": immer für diesen Host (siehe unten); dieselbe Liste, dieselbe Seite.
 
 **Notizen** bleiben als Markdown-Panel mit „An Agent senden“.
+
+### Einstellungsvorlagen
+
+(Wunsch des Eigentümers vom 27. Dezember 2026: "so best practise halt mehrere Stufen. Einstellungsvorlagen. Das man eben fuer high-production alles auf anfragen stellt zb und bei offener entwicklung alles offen"; Entscheidungen vom selben Tag, unten eingearbeitet. Beschlossen, noch nicht gebaut; Reihenfolge und Tests in `docs/VORLAGEN-BAUPLAN.md`.)
+
+Eine Einstellungsvorlage stellt die Haltung dieses Rechners gegenüber KI-Clients in einem Schritt ein. Mimir bringt vier mit; eigene lassen sich aus dem aktuellen Stand speichern. Sie ist keine Befehlsvorlage: Sie enthält keinen Befehl, und Mimir führt nichts daraus aus ("Umfang" schließt Befehlsvorlagen, Workflows und Playbooks weiter aus). Es gilt eine Vorlage für den ganzen Rechner. Wer daneben einen Host oder ein Pane strenger braucht, hat dafür die Art "Server", die Isolation und die höchste Stufe je Pane; keine Vorlage fasst sie an.
+
+**Was eine Vorlage stellt:** sechs Dinge und nichts sonst.
+
+1. welche der vier Stufen an sind;
+2. ob deine Freigaben gelten oder ruhen (siehe "Die Grundhaltung dieses Rechners im Register");
+3. den Entwicklermodus mit seinem Schalter SSH. Jede Vorlage stellt dazu "nach jedem Start aus" ein;
+4. dass der prüfende Hook dieses Rechners bei Gefahren fragt;
+5. dass die Aufzeichnung dieses Rechners mindestens "was getan wurde" festhält;
+6. nach welcher Zeit ohne Benutzung sich der Tresor spätestens sperrt.
+
+4 bis 6 sind Grenzen, keine Werte. Eine Vorlage hat kein Wort für die andere Richtung: Keine schaltet die Aufzeichnung aus oder die Prompts dazu, keine stellt den Hook auf "nur sperren", keine hält den Tresor länger offen. Hast du es strenger gewählt, bleibt es so und zählt nicht als Abweichung.
+
+#### Die vier mitgelieferten Vorlagen
+
+| | Nur zusehen (`observe`) | Produktion (`production`) | Alltag (`everyday`) | Offene Entwicklung (`open_development`) |
+| --- | --- | --- | --- | --- |
+| Wofür | Eine KI liest, was nicht isoliert ist, und kann nichts tun. | Ein Fehler tut weh: Jede Handlung einer KI fragt, gleich was du früher erlaubt hast. | Eine KI arbeitet mit. Befehle fragen, außer denen, die du erlaubt hast. | Eigene Entwicklungsrechner: so wenige Fragen, wie Mimir zulässt, bis zum nächsten Start. |
+| Stufe 1 Lesen | an | an | an | an |
+| Stufe 2 Navigieren | aus | aus | an | an |
+| Stufe 3 Schreiben | aus | aus | an | an |
+| Stufe 4 Ausführen | aus | an | an | an |
+| Freigaben | ruhen | ruhen | gelten | gelten |
+| Entwicklermodus / SSH ohne Frage | aus / aus | aus / aus | aus / aus | an / an |
+| Entwicklermodus nach jedem Start aus | ja | ja | ja | ja |
+| Prüfender Hook dieses Rechners | fragt | fragt | fragt | bleibt, wie er ist |
+| Aufzeichnung dieses Rechners, mindestens | was getan wurde | was getan wurde | was getan wurde | was getan wurde |
+| Tresor sperrt sich spätestens nach | 15 Minuten | 15 Minuten | 30 Minuten | 30 Minuten |
+
+- **Jede öffnet mindestens, was die davor öffnet.** Ein Test hält das fest.
+- **Der Auslieferungszustand ist keine Vorlage** und ändert sich nicht: Stufe 1 und 2 an, 3 und 4 aus, Freigaben gelten, Entwicklermodus aus, Tresor nach 30 Minuten. Die Seite nennt ihn "Mimirs Vorgaben, keine Vorlage gewählt" und empfiehlt "Alltag" dem, der eine KI in Panes arbeiten lassen will.
+- **Warum Produktion Stufe 4 hat und nicht 2 und 3.** Die Stufen sind unabhängige Schalter. In Stufe 4 fragt jeder Aufruf, den keine Freigabe und kein Entwicklermodus deckt; beides ist hier aus. Die meisten Werkzeuge der Stufe 2 fragen nie (Panes öffnen, trennen, anordnen), und in Stufe 3 geht Text an einem bewiesenen Prompt ohne Frage hinein. Mit 1 und 4 läuft deshalb **kein Werkzeug ohne Frage, das etwas ändert**. Lesen fragt in keiner Vorlage; wer das nicht will, isoliert das Pane oder macht das Profil zum Server.
+- **Was "Alltag" ohne Frage lässt,** sagt die Seite dazu: Panes öffnen und anordnen (Stufe 2) und Text ohne Enter in eine wartende Shell (Stufe 3).
+- **Warum 15 Minuten und nicht 5.** Bei gesperrtem Tresor zählt keine Freigabe, und jedes Profil gilt für KI-Clients als Server. Fünf Minuten machten "Produktion" unbrauchbar statt vorsichtig. Deine eigene Wahl von 5 Minuten bleibt.
+- **Für wen das gilt:** für KI-Clients, die über Mimirs Steuerschnittstelle kommen. Ein Claude Code, das du selbst in einem Pane startest, hält keine Vorlage an; dort wirken nur seine eigenen Regeln und der prüfende Hook (Punkt 4). Die Seite sagt das.
+
+**Nie Teil einer Vorlage:**
+
+| Nicht enthalten | Warum |
+| --- | --- |
+| der Schalter "KI-Zugang" | aus nach jedem Start; ein eigener Schalter, der immer neben der Vorlage steht |
+| Isolation, höchste Stufe, Sets und "einfache Befehle ohne Frage" eines Panes | gehören zur Sitzung; der Eigentümer wollte sie "PRO pane" |
+| Art, Hooks, Anmeldung und alles andere eines SSH-Profils | Daten des Hosts; Hooks dort brauchen ein Schreiben auf dem Host mit eigenem Plan |
+| Schreiben in eine Einstellungsdatei von Claude Code | eigener Plan und eigene Bestätigung auf der Seite "Hooks" |
+| "Nur sperren" für den prüfenden Hook | braucht eine versiegelte Liste und überlebte den Start, anders als der Rest von "Offene Entwicklung" |
+| Inhalt von Regeln, Sets, Mustern und Sperrlisten | eine Vorlage bringt nie ein Recht mit und nimmt nie eine Einschränkung weg |
+| Aufzeichnung mit Prompts und Antworten | nur nach ihrer eigenen Warnung |
+| Tresor, Geheimnisse, Schlüssel, bekannte Hosts, Schlüssel der KI-Clients | Geheimnis oder Vertrauen in jemanden |
+| Schriftgröße, Zeichnen, Persistenz, Namen, Anordnung | keine Sicherheit |
+
+**Was in jeder Vorlage zu bleibt, auch in "Offene Entwicklung".** Die Seite sagt es dort, wo man sie wählt:
+
+- der Tresor und der Schlüsselbund: kein Werkzeug erreicht sie;
+- isolierte Panes und jedes Pane eines Server-Profils;
+- SSH-Dateien, geheime Schlüssel, Schlüsselprogramme und Mimirs eigene Verzeichnisse: abgelehnt, in jedem Modus;
+- `rm`, `sudo` und alle gefährlichen Muster, die festen und deine, verkettete Befehle und Befehle, die ein anderes Terminal erreichen: fragen jedes Mal;
+- `send_enter`, ein Pane oder einen Ordner benennen, eine Sitzung beenden, eine Port-Weiterleitung öffnen: fragen jedes Mal;
+- SSH ohne Frage heißt: ein schlichtes `ssh` zum Host eines Profils, das KI-Clients erreichen dürfen, `connect_profile` und `open_host_session` auf Hosts. `scp`, `rsync`, `-A`, `-R` und `-o` fragen weiter;
+- ein KI-Client ändert nie seine eigenen Rechte, und alles, was er tut, steht im Protokoll.
+
+Zwei Schritte weiter bietet die Seite nach dem Anwenden an, ohne sie mitzunehmen: "einfache Befehle ohne Frage" je offenem Pane, jedes mit eigener Bestätigung, und "nur sperren" auf der Seite "Hooks".
+
+#### Anwenden
+
+1. **Vergleich zuerst.** Du wählst eine Vorlage, und der Kern sagt für jedes der sechs Dinge, was gilt, was die Vorlage sagt und ob es gleich bleibt, strenger wird, öffnet oder von Hand zu tun ist (der prüfende Hook ist nicht eingerichtet, sein Eintrag nennt noch eine Sperrliste, oder es gibt keinen Tresor). Geschrieben ist noch nichts. Endet mit dem Entwicklermodus "einfache Befehle ohne Frage" in Panes auf Hosts, nennt der Vergleich ihre Zahl: Diese Einträge werden gelöscht wie immer und kommen nicht zurück.
+2. **"Anwenden": Was strenger macht, gilt mit dem Klick,** auch bei gesperrtem Tresor, auf denselben Wegen wie der einzelne Schalter. Gerechnet wird dabei mit dem Stand in diesem Moment, nicht mit dem gezeigten. Alle Stufen, die die Vorlage aus haben will, kommen als "aus" ins Register, auch wenn sie hier schon aus sind: In einem anderen Fenster können sie an sein. Was sich nicht schreiben ließ, nennt die Seite in seiner Zeile.
+3. **Was öffnet, fragt danach, einmal für die ganze Liste** (Entscheidung des Eigentümers). Die Leiste aus "Aufheben braucht eine Bestätigung" zeigt jede Öffnung in einer eigenen Zeile. "So lassen" steht zuerst. Das Ja ist nur ein Klick, zählt erst nach der Ruhezeit und erst, wenn die letzte Zeile zu sehen war, und die Leiste geht nach 60 Sekunden als Nein.
+4. **Das Tor hält die Liste.** Das Ticket nennt alle Öffnungen zusammen. Mit dem Ja schreibt der Kern für jede eine Zeile ins Protokoll und gewährt dann alle oder keine. Scheitert eine Zeile, öffnet sich nichts.
+5. **Alles oder nichts, auch beim Ausführen.** Lässt sich eine der Öffnungen nicht schreiben, nimmt Mimir die schon geöffneten sofort wieder weg und sagt es. Die Stufen kommen zuletzt, weil sie nur im Lauf leben.
+
+- **Erst nehmen, dann fragen.** Ein Wegnehmen macht jedes frühere Ja ungültig; das Ja muss also der spätere Klick sein.
+- **Das Ja gilt dem, was du gesehen hast.** Hat sich seit dem Vergleich oder seit der Frage geändert, was sich öffnen würde, oder wurde etwas weggenommen, auch in einem anderen Fenster, öffnet sich nichts, und der Vergleich steht neu da.
+- **Neben etwas, das nicht hält, öffnet sich nichts.** Lässt sich ein Teil des Strengeren nicht dauerhaft schreiben, wird nicht gefragt. Sonst bliebe bei "Offene Entwicklung" der Entwicklermodus über den Start hinaus an, weil "nach jedem Start aus" nicht geschrieben wurde.
+- **Nein heißt: Das Strengere bleibt.** Die Seite sagt dann "Offene Entwicklung, nicht ganz in Kraft: 4 Dinge warten auf dein Ja".
+- **Zurück ist ein Klick.** Von "Offene Entwicklung" zu "Nur zusehen" oder "Produktion" (hier bleibt Stufe 4 an, wenn sie an war) wartet nichts, zu keiner Zeit.
+
+**Nach einem Start** öffnet Mimir nie etwas von selbst. Der KI-Zugang ist aus, Stufe 1 und 2 sind an, soweit das Register sie zulässt, 3 und 4 sind aus.
+
+- "Nur zusehen" gilt sofort ganz. "Produktion" ist sofort mindestens so streng, wie sie sagt; Stufe 4 wartet auf dein Ja. Bei "Alltag" warten die Stufen 3 und 4. Die Seite zeigt, was wartet, mit einem Knopf, der zu Schritt 3 führt.
+- **"Offene Entwicklung" endet mit dem Lauf** (Entscheidung des Eigentümers). Der nächste Start führt "Alltag" als gewählte Vorlage: Der Entwicklermodus ist aus, und auch die Stufen 3 und 4 warten. Mimir schreibt dafür nichts um, denn ein zweites Fenster kann noch mit "Offene Entwicklung" laufen; jeder Lauf liest den gespeicherten Namen so.
+- Enthält eine eigene Vorlage den Entwicklermodus, bleibt sie gewählt, und der Modus wartet wie eine Stufe.
+
+**Geändert oder nicht.** Gespeichert wird nur, welche Vorlage du zuletzt angewendet hast (Eintrag `active_preset`, nur die Kennung). Die Seite glaubt diesem Namen nicht, sondern vergleicht jedes Mal mit dem, was gilt: "Produktion", oder "Produktion, 2 Dinge anders" mit den Zeilen und "Zurück zur Vorlage". Offener als die Vorlage und strenger als sie stehen getrennt. Was nur von Hand geht, steht daneben und macht die Vorlage nicht zu einer geänderten. Wer eine andere Kennung unterschiebt, erreicht nur einen falschen Namen mit allen Unterschieden daneben.
+
+#### Eigene Vorlagen
+
+"Aktuellen Stand speichern als …" gehört zum MVP (Entscheidung des Eigentümers).
+
+- **Inhalt:** Name (höchstens 48 Zeichen), Notiz (höchstens 200) und die sechs Dinge, wie der Kern sie gerade liest. Kein Geheimnis, kein Host, kein Pane, keine Regel. Höchstens 16.
+- **Vor dem Speichern** zeigt die Seite die Werte und sagt, was nicht mitkommt: dass der Entwicklermodus über den Start an bleibt, "nur sperren", eine ausgeschaltete Aufzeichnung und Prompts. Lässt sich ein Teil gerade nicht lesen, wird nicht gespeichert.
+- **Speicher:** je Vorlage ein Eintrag (Art `settings_preset`) mit zufälliger, bleibender ID, Änderungszeit, Gerät und Löschvermerk wie alle Einträge. Mit Tresor zählt er nur mit Siegel, ohne Tresor mit seiner Prüfsumme (`known_entry`), wie jeder Eintrag, der ein Recht gibt. Speichern, Ändern und Bestätigen braucht deshalb den offenen Tresor, wenn es einen gibt.
+- **Aus einer Datei oder von einem anderen Gerät,** ohne Siegel oder verändert: Sie steht unter "Bestätigen" mit allen Werten und lässt sich vorher nicht anwenden, auch nicht ihr strengerer Teil. Bestätigen wendet nichts an; Vergleich und Ja kommen danach wie sonst.
+- **Beschädigt** (ein Feld fehlt, eines ist unbekannt, der Name zeigt nichts): Sie steht als beschädigt da, mit "Löschen", und wird nie halb angewendet.
+- **Löschen** geht immer. Es ändert nichts an dem, was gilt; war sie gewählt, sagt die Seite "keine Vorlage gewählt".
+- Die mitgelieferten sind Teil des Programms und lassen sich nicht ändern oder löschen. Eigene tragen auf der Seite "deine", damit keine sich unter ihrem Namen für eine von Mimir ausgibt.
+
+#### Wenn etwas nicht ist wie sonst
+
+| Lage | Was geschieht |
+| --- | --- |
+| Tresor gesperrt | Der strengere Teil einer mitgelieferten Vorlage gilt mit dem Klick. Was öffnet und jede eigene Vorlage brauchen den offenen Tresor; die Seite bietet das Öffnen an. |
+| Tresor seit dem Start nie offen | Das Register ist nicht gelesen: höchstens Stufe 1, Freigaben ruhen. |
+| Kein Tresor | Alles geht. Einschränkungen und eigene Vorlagen schützen nur die Dateirechte; die Seite sagt es. |
+| Register unlesbar oder verloren | Das Strengste: Stufe 1, Freigaben ruhen. Keine Vorlage öffnet etwas, bis "Siegel neu anlegen" es neu begonnen hat. Strengeres wird trotzdem gemerkt. |
+| Protokoll nimmt nichts an | Strengeres gilt, nichts öffnet sich. |
+| Zwei Fenster | Was im Register oder in einem Eintrag steht (Stufen aus, Freigaben, Entwicklermodus, Hook, Aufzeichnung, Zeit des Tresors), gilt für beide. KI-Zugang und eingeschaltete Stufen gehören dem Fenster, in dem du geklickt hast; ein Ja in einem Fenster öffnet kein anderes. Kann ein Fenster eine Änderung bei gesperrtem Tresor nicht lesen, steht es auf dem Strengsten. |
+| Die Frage eines KI-Clients steht | Die Leiste bietet ihr Ja erst an, wenn sie beantwortet ist (wie bei jeder Leiste). |
+
+**Protokoll.** Alles mit der Rolle `user` und dem Client `window`. Neue Wörter:
+
+| Wort | Wann | Dazu |
+| --- | --- | --- |
+| `preset_applied` | Klick auf "Anwenden", vor den Zeilen zu dem, was sich ändert | `allowed_by` = `preset:<Kennung>`, nie der Name |
+| `preset_saved`, `preset_removed`, `preset_confirmed` | eigene Vorlage gespeichert oder geändert, gelöscht, bestätigt | ebenso |
+| `machine_level_off` | eine Stufe ausgeschaltet, auch von Hand; bisher stand das nirgends | die Stufe |
+| `standing_held` | Freigaben ruhen | |
+| `standing_counts_confirmed` | dein Ja, dass sie wieder gelten | der Weg des Ja |
+
+Jede einzelne Änderung hat dazu ihre eigene Zeile mit den Wörtern, die es schon gibt: `level_confirmed`, `developer_mode_confirmed`, `developer_ssh_confirmed`, `developer_mode_off`, `developer_ssh_off`, `developer_off_at_start_on`, `local_hook_asks`, `record_local_actions`, `vault_auto_lock_changed`. Fehlt der Eintrag für ein Wegnehmen, gilt es trotzdem; fehlt einer für ein Geben, öffnet sich nichts.
+
+**Kein Werkzeug** (`Reason::ClientRights`, siehe "Ausnahmen von der Werkzeugregel"): weder zum Anwenden, Anlegen, Ändern, Benennen, Bestätigen oder Löschen noch zum Lesen.
+
+**Später, nicht im MVP:** ein Feld im SSH-Profil "auf diesem Host höchstens wie Produktion", das nur einschränkt; Vorlagen in eine Datei schreiben und daraus lesen.
 
 ## Secrets, Protokolle, Update
 
@@ -2002,6 +2141,7 @@ Entscheidung des Eigentümers vom 22. Dezember 2026 zu "MAC über die Einträge,
 - Die höchste Stufe eines Panes (`pane_level`, seit 23. Dezember 2026, D7): der ganze Inhalt, und das Siegel hält ihn wie bei den Mustern im Klartext. Sie gehört nicht zu den Einträgen, die ein Recht geben: Sie zählt auch ohne Siegel, und eine versiegelte zählt auch ohne ihren Eintrag (siehe "Höchste Stufe je Pane"). Eine ohne Siegel und eine, deren Eintrag außerhalb entfernt oder geändert wurde, stehen auf der Seite "KI" zur Bestätigung ("Entfernung bestätigen" oder "Stufe behalten").
 - Freigabe-Sets (`approval_set`) und die Wahl der Sets für ein Pane (`pane_sets`), seit 23. Dezember 2026: der ganze Inhalt; beide geben ein Recht und zählen nur mit Siegel. Das Siegel einer Wahl hält ihren Inhalt, damit eine entfernte Wahl die Sets des Profils nicht zurückbringt. Ein Eintrag zählt erst, dann spricht er für sein Siegel: Nennt er inzwischen eine andere Sitzung, ist in **beiden** Sitzungen nichts an, in der des Siegels und in der genannten. Was für die andere Sitzung geschieht (umschalten, isolieren, beenden, zurücknehmen), nimmt dieses Siegel nie weg, auch nicht nachträglich beim Öffnen des Tresors; bestätigt der Nutzer die geänderte Wahl, bleibt die versiegelte in einem eigenen Eintrag. Dasselbe gilt für die Stufe eines Panes (`pane_level`; Befund H1 der Prüfung vom 25. Dezember 2026).
 - Der Modus des prüfenden Hooks dieses Rechners (`local_hook_mode`), seit 24. Dezember 2026: der ganze Inhalt; er gibt ein Recht und zählt nur mit Siegel.
+- Eigene Einstellungsvorlagen (`settings_preset`; beschlossen am 27. Dezember 2026, noch nicht gebaut): der ganze Inhalt. Eine Vorlage gibt selbst nichts, aber dein Ja gilt ihrem Namen und ihren Werten; ohne gültiges Siegel lässt sie sich nicht anwenden. Welche Vorlage gewählt ist (`active_preset`), trägt kein Siegel: Es ist ein Etikett und gibt nichts.
 - Sperrlisten von Hosts (`bar_set`): Sie nehmen nur weg und werden wie die Muster gelesen. Ein Eintrag gilt mit und ohne Siegel, was sein Siegel hält, gilt weiter, wenn der Eintrag fehlt oder kürzer ist, und wo sich die Liste nicht sagen lässt, gilt die mitgelieferte und alles Bekannte. Dazu gehört eine Liste, die niemand versiegelt hat: Sie gilt neben der mitgelieferten.
 - SSH-Profile, Felder `approval_sets`, `hooks_mode` und `bar_set`: Das Siegel deckt sie, wo sie gesetzt sind. Ein Profil ohne sie behält sein Siegel von vorher; eines, in das jemand sie hineinschreibt, hat keines mehr, auch keines der früheren Formen.
 
