@@ -30,6 +30,7 @@ pub mod only_run;
 pub mod open_place;
 pub mod overview_page;
 pub mod page;
+pub mod page_layout;
 pub mod pane_folders;
 pub mod pane_names;
 pub mod places;
