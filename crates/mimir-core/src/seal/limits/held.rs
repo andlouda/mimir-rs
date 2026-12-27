@@ -22,6 +22,9 @@ pub(in crate::seal) struct Held {
     pub(super) draft: Beside,
     /// The draft of this end is written ([`super::Seals::limits_draft`]).
     pub(super) drafted: Mutex<Option<Drafted>>,
+    /// The draft of an end that broke off, which this one was written over: it
+    /// is put back if this end does not happen either.
+    pub(super) broke_off: Mutex<Option<Said>>,
     pub(super) last: Mutex<Last>,
 }
 
@@ -77,6 +80,7 @@ impl Held {
             beside: Beside::new(),
             draft: Beside::of_the_end(),
             drafted: Mutex::default(),
+            broke_off: Mutex::default(),
             last: Mutex::new(Last::never()),
         }
     }
@@ -90,6 +94,7 @@ impl Held {
     /// The user ended the vault, and the register with it.
     pub(in crate::seal) fn ended(&self) {
         self.register.forget();
+        *lock(&self.broke_off) = None;
         *lock(&self.last) = Last::never();
     }
 
@@ -124,22 +129,14 @@ impl Held {
     }
 
     /// The vault is locked, or its seals do not read: what this run read
-    /// holds, if the secret is the one it was read from.
+    /// holds, if the secret is the one it was read from. Another one overtook
+    /// it, whatever the note says of that: somebody may have taken it away.
     pub(super) fn when_withheld(&self, stamp: Option<String>) -> (InForce, bool) {
-        let (holds, current, write) = {
-            let mut last = lock(&self.last);
-            let current = last.stamp == stamp;
-            last.handed = false;
-            if current {
-                // The very file: nothing overtook it.
-                last.overtaken = false;
-            }
-            (last.holds_on(current), current, last.write)
-        };
-        if !current && self.was_written_after(write) {
-            lock(&self.last).overtaken = true;
-        }
-        holds
+        let mut last = lock(&self.last);
+        let current = last.stamp == stamp;
+        last.handed = false;
+        last.overtaken = !current;
+        last.holds_on(current)
     }
 
     /// The vault is gone, and nobody said so in this window: what this run read
@@ -186,23 +183,32 @@ impl Held {
         (said, true)
     }
 
-    /// The user says that the vault is gone: whether what lies beside is all
-    /// there is. `told`: what this window knows ([`super::Seals::limits_told`]).
+    /// The user says that the vault is gone: whether this window knew the last
+    /// word and has seen all of it beside the vault, so that only what the user
+    /// said since can be different there. `told`: what this window knows
+    /// ([`super::Seals::limits_told`]).
     pub(super) fn goes_by_beside(&self, told: &(InForce, bool)) -> bool {
         let knows = told.1 && told.0 != InForce::Unreadable;
-        if knows {
-            let handed = lock(&self.last).handed;
-            handed && self.end_in(&self.beside).is_some()
-        } else {
-            [&self.draft, &self.beside]
-                .into_iter()
-                .any(|kept| self.end_in(kept).is_some())
+        let handed = lock(&self.last).handed;
+        knows && handed && self.end_in(&self.beside).is_some()
+    }
+
+    /// What this window read last, however old it is; the strictest where that
+    /// did not read, and nothing where it never looked.
+    pub(super) fn ever_read(&self) -> Limits {
+        let last = lock(&self.last);
+        match &last.said {
+            InForce::Is(kept) => (**kept).clone(),
+            InForce::Nothing => Limits::default(),
+            InForce::Unreadable => Limits::after_a_loss(),
         }
     }
 
     /// What one of these says if it says that it is all a vault that ended
-    /// left, with nothing written into the register since.
-    fn end_in(&self, kept: &Beside) -> Option<Said> {
+    /// left, with nothing written into the register since. Nothing vouches for
+    /// that: it never takes anything back that this window read
+    /// ([`Held::ever_read`]).
+    pub(super) fn end_in(&self, kept: &Beside) -> Option<Said> {
         match kept.now() {
             Now::Is(said) if said.of.is_some_and(|of| self.beside.was_the_end(of)) => Some(said),
             _ => None,
