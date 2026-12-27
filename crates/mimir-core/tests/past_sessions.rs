@@ -476,3 +476,48 @@ async fn the_shell_is_asked_once_more_right_before_the_line_is_typed() {
     assert!(host.shell_next.lock().unwrap().is_empty());
     core.stop().await;
 }
+
+// A session that ran already may hold half a line somebody typed there before
+// this run: no line is sent into it. Fails if `State::pane_started` in `src/core.rs`
+// no longer notes that the session of a pane that is taken up again was there
+// (drop the call of `existed_before`).
+#[tokio::test]
+async fn no_line_is_typed_into_a_session_that_ran_before_this_run() {
+    let home = tempfile::tempdir().unwrap();
+    write_session(
+        home.path(),
+        PROJECT,
+        &format!("{ID}.jsonl"),
+        typed("/home/u/proj", "hello").as_bytes(),
+        100,
+    );
+    for ran in [true, false] {
+        let host = Scripted::at(home.path());
+        if ran {
+            host.running.lock().unwrap().push("pane-1".to_owned());
+        }
+        let core = core_on(&host);
+        let reopened = core
+            .request(Request::ReopenPane {
+                session: "pane-1".to_owned(),
+                directory: None,
+                columns: 200,
+                rows: 24,
+                isolated: true,
+            })
+            .await;
+        let Response::PaneReopened { pane, anew, .. } = reopened else {
+            panic!("no pane: {reopened:?}");
+        };
+        assert_eq!(anew, !ran);
+        isolate(&core, pane, true).await;
+        let answer = type_resume(&core, pane, PROJECT, ID).await;
+        if ran {
+            assert_eq!(code_of(&answer), Some(ErrorCode::Invalid), "{answer:?}");
+            assert!(!screen_of(&core, pane).await.contains("claude"));
+        } else {
+            assert_eq!(answer, Response::Done);
+        }
+        core.stop().await;
+    }
+}

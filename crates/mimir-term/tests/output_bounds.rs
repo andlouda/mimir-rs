@@ -88,7 +88,9 @@ fn most_in_a_cell(term: &Terminal) -> usize {
 /// Finding T-1: the grid library keeps the characters without width of a
 /// cell in a list without an end.
 ///
-/// Fails without the cut in `Guard::input` (guard.rs): 40 marks stay.
+/// Fails without the cut in `Guard::input` (guard.rs) and the bound of the
+/// readers (`cells.rs`) together: 40 marks stay. The cut alone is held by
+/// [`a_terminal_keeps_no_more_than_a_multiple_of_what_it_was_fed`].
 #[test]
 fn a_cell_keeps_a_few_characters_without_width_and_drops_the_rest() {
     let mut term = Terminal::new(20, 4, 10);
@@ -111,7 +113,8 @@ fn a_cell_keeps_a_few_characters_without_width_and_drops_the_rest() {
 /// gigabytes (the audit counts 262 KiB a sequence); three of them are
 /// enough to see whether the limit holds.
 ///
-/// Fails without the cut in `Guard::input`: the cell holds 196 606 marks.
+/// Fails without the cut in `Guard::input` and the bound of the readers
+/// together: the cell holds 196 606 marks.
 #[test]
 fn repeating_a_character_without_width_fills_no_cell_either() {
     let mut term = Terminal::new(20, 4, 10);
@@ -391,7 +394,8 @@ fn a_terminal_keeps_no_more_than_a_multiple_of_what_it_was_fed() {
     // aside again and again.
     let mut term = Terminal::new(20, 4, 6);
     let mut fed = term_fed(&mut term, "a\u{301}".as_bytes());
-    for _ in 0..50 {
+    // Often enough that the marks weigh more than what is granted for titles.
+    for _ in 0..500 {
         fed += term_fed(&mut term, b"\x1b[65535b");
     }
     kept_within(&term, fed, "a mark repeated");
@@ -399,7 +403,9 @@ fn a_terminal_keeps_no_more_than_a_multiple_of_what_it_was_fed() {
     let mut term = Terminal::new(20, 4, 6);
     let title = format!("\x1b]0;{}\x07", "t".repeat(20_000));
     let mut fed = term_fed(&mut term, title.as_bytes());
-    for _ in 0..5000 {
+    // Few enough that eight times the output is less than what the titles would
+    // be without the cut.
+    for _ in 0..1000 {
         fed += term_fed(&mut term, b"\x1b[22t");
     }
     kept_within(&term, fed, "a title put aside");

@@ -189,6 +189,12 @@ fn a_head_holds_only_if_it_proves_the_key_and_its_format_is_not_older() {
     let from = opened_from(&of_key[1]);
     let again = HeadOnDisk::Now(second_head_of(&key));
     assert!(proved_by(&key, &from, &again).is_none());
+    // The first head as it was opened, but for what is proved in it. Fails if
+    // the head of a first format is known by the public part of its proof.
+    let mut forged: FirstHead = serde_json::from_str(&first_head(&key)).unwrap();
+    let from = OpenedFrom::of_first(&forged);
+    forged.check.sealed = seal(&other, CHECK, FIRST_CHECK_BOUND_TO).unwrap().sealed;
+    assert!(proved_by(&key, &from, &HeadOnDisk::First(forged)).is_none());
 }
 
 // The scenario of the audit, on the real vault with its seals.
