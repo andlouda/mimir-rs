@@ -3181,7 +3181,8 @@ impl Vault {
                 *self
                     .last_wrong
                     .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), counted.failed));
+                    .unwrap_or_else(PoisonError::into_inner) =
+                    Some((Instant::now(), counted.failed));
                 if let Some(told) = self.on_wrong_master.get() {
                     told();
                 }

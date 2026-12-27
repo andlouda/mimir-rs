@@ -3027,18 +3027,19 @@ impl Element for TerminalElement {
 
         // Hands the geometry to the view without `cx.notify()`: this records
         // where the grid is, it does not change what is shown.
-        let (frame, focused, preedit, input_cell, focus_handle) = self.view.update(cx, |view, cx| {
-            view.painted(geometry, cx);
-            view.hitbox = Some(hitbox.clone());
-            let focused = view.focus_handle.is_focused(window);
-            (
-                view.frame(),
-                focused,
-                view.preedit_for_frame(focused),
-                view.input_cell(),
-                view.focus_handle.clone(),
-            )
-        });
+        let (frame, focused, preedit, input_cell, focus_handle) =
+            self.view.update(cx, |view, cx| {
+                view.painted(geometry, cx);
+                view.hitbox = Some(hitbox.clone());
+                let focused = view.focus_handle.is_focused(window);
+                (
+                    view.frame(),
+                    focused,
+                    view.preedit_for_frame(focused),
+                    view.input_cell(),
+                    view.focus_handle.clone(),
+                )
+            });
         // Text of an input method reaches the pane through this; it only
         // counts while the pane has the keyboard (`ime`).
         window.handle_input(

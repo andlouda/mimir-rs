@@ -2197,7 +2197,9 @@ impl State {
                 columns,
                 rows,
             } => {
-                self.open_pane(command, directory, session, columns, rows, false, None, reply);
+                self.open_pane(
+                    command, directory, session, columns, rows, false, None, reply,
+                );
                 return;
             }
             Request::ReopenPane {
@@ -4422,10 +4424,11 @@ impl State {
             }
             None => Box::new(move || host.open(spec)),
         };
-        let after: start::After =
-            Box::new(move |state: &mut State, opened: Result<Session, HostError>| {
+        let after: start::After = Box::new(
+            move |state: &mut State, opened: Result<Session, HostError>| {
                 state.pane_started(opened, session, mark, columns, rows, reopened)
-            });
+            },
+        );
         self.starter.start(named, open, after, reply);
     }
 
@@ -5544,8 +5547,8 @@ impl State {
         };
         let host = Arc::clone(&self.host);
         let open: start::Open = Box::new(move || host.open(spec));
-        let after: start::After =
-            Box::new(move |state: &mut State, opened: Result<Session, HostError>| {
+        let after: start::After = Box::new(
+            move |state: &mut State, opened: Result<Session, HostError>| {
                 let opened = match opened {
                     Ok(opened) => opened,
                     Err(HostError::Spawn(message)) => return error(ErrorCode::Spawn, message),
@@ -5566,7 +5569,8 @@ impl State {
                 };
                 tokio::spawn(watch_keygen(watched, from_keygen, to_pane));
                 Response::PaneOpened { pane }
-            });
+            },
+        );
         Ok((open, after))
     }
 }

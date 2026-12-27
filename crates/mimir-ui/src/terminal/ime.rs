@@ -62,9 +62,7 @@ impl TerminalView {
     /// Whether text of an input method would reach the program now: not
     /// while a question of the pane waits for its answer.
     pub fn takes_text(&self) -> bool {
-        !self.asks_before_login()
-            && self.close_question.is_none()
-            && self.held_back_paste.is_none()
+        !self.asks_before_login() && self.close_question.is_none() && self.held_back_paste.is_none()
     }
 
     /// Takes text an input method committed. It is typed input, by the

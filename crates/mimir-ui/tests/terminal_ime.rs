@@ -313,19 +313,17 @@ fn committed_text_with_a_control_character_is_a_paste(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_input_method_is_told_the_cell_of_the_cursor(cx: &mut TestAppContext) {
     let (view, cx, _events) = open(cx);
-    let cell = |view: &Entity<TerminalView>,
-                cx: &mut VisualTestContext,
-                row: usize,
-                column: usize| {
-        let geometry = view.read_with(cx, |view, _| view.geometry()).unwrap();
-        Bounds::new(
-            point(
-                geometry.bounds.origin.x + geometry.cell_width * column,
-                geometry.bounds.origin.y + geometry.line_height * row,
-            ),
-            size(geometry.cell_width, geometry.line_height),
-        )
-    };
+    let cell =
+        |view: &Entity<TerminalView>, cx: &mut VisualTestContext, row: usize, column: usize| {
+            let geometry = view.read_with(cx, |view, _| view.geometry()).unwrap();
+            Bounds::new(
+                point(
+                    geometry.bounds.origin.x + geometry.cell_width * column,
+                    geometry.bounds.origin.y + geometry.line_height * row,
+                ),
+                size(geometry.cell_width, geometry.line_height),
+            )
+        };
     let area = |view: &Entity<TerminalView>, cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| view.input_method_area())
     };

@@ -1165,7 +1165,10 @@ fn a_clock_set_ahead_does_not_end_the_wait_for_wrong_master_passwords_of_this_ru
         failed: CLOSED_AT - 1,
         last: 0,
     });
-    assert_eq!(vault.unlock(&secret(NOT_THE_MASTER)), Err(SecretError::Wrong));
+    assert_eq!(
+        vault.unlock(&secret(NOT_THE_MASTER)),
+        Err(SecretError::Wrong)
+    );
     assert_eq!(vault.master_wait().seconds, CLOSED_SECONDS);
 
     // The clock of the day is set two hours ahead.

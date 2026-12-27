@@ -524,9 +524,8 @@ mod tests {
     /// without the look at `ON_CORE_TASK` in `turn`.
     #[test]
     fn a_start_on_the_cores_own_task_is_refused() {
-        let refused = on_core_task(|| {
-            start_blocking(&mut std::process::Command::new("/bin/true")).map(drop)
-        });
+        let refused =
+            on_core_task(|| start_blocking(&mut std::process::Command::new("/bin/true")).map(drop));
         assert!(refused.is_err(), "started on the core's task");
         // Nested and over: the thread is itself again.
         on_core_task(|| on_core_task(|| ()));
