@@ -219,9 +219,12 @@ fn a_file_that_cannot_be_opened_is_not_written_over() {
 }
 
 /// Another window ended the vault, and this one was locked before the last
-/// word went into the register. Fails if what lies beside it, which is all
-/// there was, is not believed at once: everything was at the lowest level here
-/// until the user said once more that the vault is gone.
+/// word went into the register. What lies beside it is all there was, but no
+/// window can tell that from a forged note: the strictest holds here until the
+/// user says here as well that the vault is gone (turned round on 27 December
+/// 2026, finding M1 of the review of `9ffe440b..b6881973`; before, it was
+/// believed at once). Fails if it is believed without that, or if that click
+/// makes a loss of an ordinary end.
 #[test]
 fn a_vault_that_ended_in_the_other_window_ended_here_too() {
     let mut world = World::new(true);
@@ -233,14 +236,22 @@ fn a_vault_that_ended_in_the_other_window_ended_here_too() {
     world.click(A, 1, Level::Navigate);
     world.look();
     assert_eq!(world.levels(B), [Level::Read; 3], "locked, and it changed");
-    world.end(A);
-    assert_eq!([A, B].map(|who| world.levels(who)), [world.owner.chosen; 2]);
+    let ends = |mut world: World| {
+        world.end(A);
+        assert_eq!(world.levels(A), world.owner.chosen);
+        assert_eq!(world.levels(B), [Level::Read; 3], "nobody said so here");
+        world.look();
+        world.say_gone(B);
+        world.look();
+        assert_eq!([A, B].map(|who| world.levels(who)), [world.owner.chosen; 2]);
+        assert_eq!(world.said, 0, "nothing was lost");
+    };
+    ends(world);
     // The same where nothing was restricted.
     let mut world = World::new(true);
     world.settle(A);
     world.restart(B);
-    world.end(A);
-    assert_eq!([A, B].map(|who| world.levels(who)), [world.owner.chosen; 2]);
+    ends(world);
 }
 
 /// What lay beside the end of one vault says nothing about the next one. Fails
