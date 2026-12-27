@@ -50,7 +50,7 @@ fn every_way(needed: Level) -> Vec<(&'static str, Setup, Option<tempfile::TempDi
         store.put(RULE_KIND, id, &by_hand).unwrap();
     }
     ruled.gate.use_store(store, data.path().to_owned());
-    ruled.gate.set_developer(DeveloperMode {
+    ruled.gate.set_developer_unticketed(DeveloperMode {
         on: true,
         ssh: true,
         off_at_start: false,
@@ -201,7 +201,7 @@ async fn each_of_the_two_still_needs_access_and_its_level() {
         let setup = setup(ALL);
         let mut settings = setup.gate.settings();
         settings.enabled = false;
-        setup.gate.set_settings(settings);
+        setup.gate.set_settings_unticketed(settings);
         let answer = call(&setup, tool.clone()).await;
         assert_eq!(refusal_of(&answer).0, RefusalCode::Disabled, "{tool:?}");
     }

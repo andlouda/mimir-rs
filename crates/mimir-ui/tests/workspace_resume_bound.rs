@@ -161,7 +161,7 @@ fn a_line_that_is_another_by_now_starts_nothing_and_the_notice_says_so(cx: &mut 
 }
 
 // R3-M2. Fails if `Workspace::type_resume` no longer isolates the pane of a
-// wish that is to begin isolated (drop `self.set_isolated(pane, true, cx)`),
+// wish that is to begin isolated (drop `self.decided_by_user(pane, true, cx)`),
 // or does so only after the core was asked.
 #[gpui::test]
 fn a_session_the_core_wants_isolated_comes_back_in_an_isolated_pane(cx: &mut TestAppContext) {
@@ -459,7 +459,7 @@ fn answer(setup: &mut Setup, name: &str) {
 
 // R5-L10, this machine. Fails if `Workspace::type_resume` in
 // `src/workspace/past_sessions.rs` isolates the pane only after it has
-// asked the core (move `self.set_isolated(pane, true, cx)` behind the
+// asked the core (move `self.decided_by_user(pane, true, cx)` behind the
 // first `this.client.send(request)`), or not at all.
 #[gpui::test]
 fn on_this_machine_the_pane_is_isolated_before_the_core_is_asked_to_type(cx: &mut TestAppContext) {

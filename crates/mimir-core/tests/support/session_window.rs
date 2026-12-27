@@ -151,7 +151,7 @@ pub fn setup(levels: Levels) -> Setup {
     let log = Arc::new(Log::default());
     let window = Arc::new(Window::new());
     let gate = Arc::new(Gate::new(window.clone(), log.clone()));
-    gate.set_settings(AccessSettings {
+    gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels,
     });

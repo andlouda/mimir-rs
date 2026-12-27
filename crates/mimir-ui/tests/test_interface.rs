@@ -582,4 +582,3 @@ fn the_requests_about_earlier_sessions_are_not_asked_as_the_users() {
         assert!(!asked_as_a_client(&request), "{request:?}");
     }
 }
-

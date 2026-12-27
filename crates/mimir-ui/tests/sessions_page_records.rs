@@ -360,4 +360,3 @@ fn while_the_records_cannot_be_read_one_sentence_above_the_rows_says_why(cx: &mu
     cx.run_until_parked();
     assert!(!shown(cx, "sessions-all-isolated"));
 }
-

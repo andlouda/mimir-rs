@@ -246,4 +246,3 @@ fn the_texts_of_what_left_the_window_are_gone_from_both_files() {
         assert_eq!(marks, 0, "{locale}");
     }
 }
-
