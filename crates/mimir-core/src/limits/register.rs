@@ -224,6 +224,10 @@ struct Seen {
     /// Writes there were, whether or not this run knows of a register now:
     /// nothing older counts, and what is made begins above.
     floor: Revisions,
+    /// What is made begins above these as well. They say nothing of what is
+    /// there: one of the two secrets may be written already, by a run that
+    /// broke off before the other ([`Register::make`]).
+    begins: Revisions,
     /// The latest it has read or written of each: one that is older was put
     /// back.
     counts: BTreeMap<&'static str, Count>,
@@ -286,7 +290,13 @@ impl Register {
     /// There were these writes already: what is made begins above them.
     pub(crate) fn goes_on_after(&self, revisions: Revisions) {
         let mut seen = self.known();
-        seen.floor = seen.floor.or_later(revisions);
+        seen.begins = seen.begins.or_later(revisions);
+    }
+
+    /// The number below which nothing begins that is made now.
+    fn begins(&self, name: &str) -> u64 {
+        let seen = self.known();
+        seen.floor.or_later(seen.begins).of(name)
     }
 
     /// What a click right now has seen of other windows.
@@ -432,7 +442,7 @@ impl Register {
     fn make_part<P: Part>(&self, limits: &Limits) -> Result<(), NotKept> {
         let mut answer = Err(NotKept::Vault);
         let mut wrote = Count {
-            revision: self.known().floor.of(P::NAME).saturating_add(1),
+            revision: self.begins(P::NAME).saturating_add(1),
             takes: 0,
         };
         let mut whole = limits.clone();
@@ -446,7 +456,11 @@ impl Register {
                 if !self.see(P::NAME, count) {
                     return None;
                 }
-                wrote = count.after(0)?;
+                let next = count.after(0)?;
+                wrote = Count {
+                    revision: next.revision.max(wrote.revision),
+                    ..next
+                };
                 if !add_bars(&mut whole, there) {
                     answer = Err(NotKept::Refused(Refused::NoRoom));
                     return None;
@@ -472,7 +486,7 @@ impl Register {
     /// from what this run knew, so that no older one counts again.
     fn put_part<P: Part>(&self, limits: &Limits) -> bool {
         let known = self.count(P::NAME);
-        let floor = self.known().floor.of(P::NAME);
+        let floor = self.begins(P::NAME);
         let count = Count {
             revision: known.revision.max(floor).saturating_add(1),
             takes: known.takes.saturating_add(1),
