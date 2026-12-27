@@ -4702,3 +4702,14 @@ Neu: der Abschnitt sagt, wenn die Einträge nicht gelesen werden können, und nu
 - Neu: `crates/mimir-core/tests/resume_isolated.rs` (vier Tests), ein Test in `crates/mimir-core/src/mcp/past_sessions.rs`.
 
 **w-resume-5, Prüfung R5, Zusammenführen (25. Dezember 2026; geschrieben, nicht gebaut):** Beide Sprachdateien sind nach dem Zusammenführen mit einem echten YAML-Leser gelesen worden (PyYAML mit einem Lader, der doppelte Schlüssel ablehnt): je 2207 Schlüssel, dieselben in beiden, kein Fehler. Die Spezifikation sagt unter "Isolierte Panes: was festgehalten wird" nicht mehr "mit der gewöhnlichen Bestätigung" (R5-L4): Auf diesem Zweig hebt der Nutzer eine Isolation sofort auf. Nicht ein Commit je Befund: R5-M2, M5, M6, M7, L6, L7 des Kerns bauen dieselbe Naht und dieselben zwei Funktionen um und stehen in einem; R5-M3 und R5-L9 sowie die drei Text-Befunde des Fensters teilen je einen.
+
+## Seite Sitzungen und Fortsetzen: auf den Stand von `main` gebracht (27. Dezember 2026; geschrieben, nicht gebaut, nicht geprüft)
+
+Grundlage: `w-resume-5` (f44e27d7) auf `main` 0e331409, Zweig `p-resume-5`. Wo der alte Zweig und `main` sich widersprachen, gilt die strengere Fassung.
+
+- **Frage 1:** Als was gilt die Isolation eines Panes, das isoliert fortsetzt: als die des Fensters (die es später selbst wieder aufheben darf) oder als die des Nutzers? **Entscheidung:** als die des Nutzers. Sie wird mit der Sitzung gemerkt, und nur sein bestätigtes Ja hebt sie auf.
+- **Frage 2:** Wohin geht die Tastatur, wenn die Zeile, auf der sie stand, aus der Liste verschwindet? Der alte Zweig gab sie der neuesten Sitzung. **Entscheidung:** zu "Zurück zu den Panes", wie auf den anderen Seiten. Ein Enter, das der alten Zeile galt, startet sonst eine andere Sitzung.
+- **Frage 3:** Wo steht `claude --resume`? **Entscheidung:** im Adapter von Claude Code (`Adapter::resume`, einzelne Worte, wie es die SPEC verlangt); der Kern setzt nur Worte in die Zeile, die für keine Shell etwas bedeuten. `Abilities::resumes` ist für Claude Code jetzt "ja", für OpenCode "nein".
+- **Offen:** Der Vermerk der isolierten Panes ist noch nicht angeschlossen (`isolation_read::NotConnected`): Bis dahin setzt **jede** Sitzung isoliert fort. Das ist gewollt streng; anschließen erst, wenn `w-isolation-keep` auf `main` ist.
+
+**Geänderte Tests:** Die Durchläufe über alle Werkzeuge (`support/swept_gate.rs`, `workspace_tool_sweep.rs`, `workspace_users_place.rs`) kennen die zwei zurückgehaltenen Werkzeuge und verlangen für sie das Gegenteil: abgelehnt mit `barred`, das Fenster nie gefragt. Für alle anderen gilt, was galt.
