@@ -4399,7 +4399,7 @@ Geschrieben ohne Compiler auf `w-r-steps`. Was gilt, steht in der SPEC ("Sperrli
 Stufen, die aus sind, und Freigaben, die ruhen; Vorarbeit für V1 bis V3 der Einstellungsvorlagen. **Entscheidungen, für den Eigentümer getroffen:**
 
 1. **Frage:** Das Tor soll nach einem Neustart eine ausgeschaltete Stufe aus lassen. Schon hier? **Entscheidung:** Nein, nur das Register. Die eine Prüfung der Stufe ändert auch Block K1, und Tests, die mit gesperrtem Tresor Stufe 2 erwarten, ändern sich. Das ist V2. Bis dahin ruft das Programm nichts davon auf.
-2. **Frage:** Was ist das Strengste, wenn der Nutzer auch Stufe 1 ausgeschaltet hatte? **Entscheidung:** Stufe 1, wie überall im Register und wie die Hauptsitzung für den Start mit gesperrtem Tresor entschieden hat. Die Lücke steht in der SPEC.
+2. **Frage:** Was ist das Strengste, wenn der Nutzer auch Stufe 1 ausgeschaltet hatte? **Entscheidung:** Stufe 1, wie überall im Register und wie die Hauptsitzung für den Start mit gesperrtem Tresor entschieden hat. Die Lücke steht in der SPEC. **Geändert am 27. Dezember 2026** (Befund M3, "Sicherheit zuerst"): Eine von Hand ausgeschaltete Stufe 1 bleibt aus. Ein eigener Vermerk neben dem Tresor hält das fest; er kann nur sperren.
 3. **Frage:** Womit zählt der Zähler nach einem Verlust weiter? **Entscheidung:** Mit der Uhrzeit, wie die Nummern der Schreibvorgänge (Block R5d, 4).
 
 ### Register, Schritte 8, 11 und 12 (27. Dezember 2026)
