@@ -273,6 +273,11 @@ pub const HOST_HOOK_EVENTS: [&str; 2] = ["hooks_host_left", "hooks_host_cleared"
 pub const CORE: &str = "core";
 pub const CORE_CLIENT: &str = "mimir";
 pub const HOST_SEEN_EVENTS: [&str; 2] = ["hooks_host_changed", "hooks_host_unreadable"];
+/// The word of the entry the core's own log begins a run with where an
+/// earlier run could not write all of its lines (`crate::security_log`). It
+/// belongs to the role [`CORE`], with their number (`count`) and nothing else
+/// ([`AuditLog::core_lines_lost`]).
+pub const CORE_LINES_LOST: &str = "core_lines_lost";
 /// The word of the entries the core writes when the user removes an old
 /// host key from Mimir's own file of known hosts (`crate::known_hosts`;
 /// `docs/SPEC.md`, "Seite 'Bekannte Hosts'"): one before the write
@@ -356,10 +361,13 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// choice on the page "Vault" to open the vault in this run although the
 /// protection of Mimir's memory did not hold (`vault_opened_unprotected`,
 /// `docs/SPEC.md`, "Tresor ohne Schutz des Speichers"); and that the user
-/// removed a way into the vault (`vault_way_removed`). They belong to the
-/// role [`USER`] alone and name nothing: no path, no secret, no name of
-/// one, nothing that was typed.
-pub const VAULT_ACTIONS: [&str; 22] = [
+/// removed a way into the vault (`vault_way_removed`); and every other action
+/// on the vault, from setting it up to deleting it
+/// ([`crate::vault_changes::VaultChange`]). They belong to the role [`USER`]
+/// alone and name nothing: no path, no secret, no name of one, no way in,
+/// nothing that was typed. Only a secret kept for a profile or forgotten
+/// names that profile, by its id.
+pub const VAULT_ACTIONS: [&str; 33] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
@@ -382,6 +390,17 @@ pub const VAULT_ACTIONS: [&str; 22] = [
     "vault_attempts_damaged",
     "vault_opened_unprotected",
     "vault_way_removed",
+    "vault_set_up",
+    "vault_opened_master",
+    "vault_opened_key",
+    "vault_key_wrong",
+    "vault_locked_asked",
+    "vault_key_added",
+    "vault_master_changed",
+    "vault_taken_over",
+    "vault_deleted",
+    "vault_secret_stored",
+    "vault_secret_forgotten",
 ];
 /// The words of the entries the window writes when the user confirmed an
 /// entry without its seal on the page "AI", or took it away there
@@ -869,6 +888,24 @@ impl AuditLog {
         let line = encode_dropped(time, pane, count).ok_or(AuditError)?;
         self.write_line(&line)
     }
+
+    /// Writes the entry that says that an earlier run did not write `count`
+    /// lines of the core's own log ([`CORE_LINES_LOST`]). Fails, and writes
+    /// nothing, for none.
+    pub(crate) fn core_lines_lost(&self, time: u64, count: u64) -> Result<(), AuditError> {
+        let line = encode_core_lines_lost(time, count).ok_or(AuditError)?;
+        self.write_line(&line)
+    }
+}
+
+/// The line of a number of lines of the core's own log that an earlier run
+/// did not write, or nothing for none.
+fn encode_core_lines_lost(time: u64, count: u64) -> Option<String> {
+    (count > 0).then(|| {
+        format!(
+            "{{\"time\":{time},\"role\":\"{CORE}\",\"client\":\"{CORE_CLIENT}\",\"tool\":\"{CORE_LINES_LOST}\",\"count\":{count},\"outcome\":\"done\"}}\n"
+        )
+    })
 }
 
 /// The line of entries pushed out of the record, or nothing for none.
@@ -1771,7 +1808,9 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
     // host, the number of entries pushed out of the record beside its word
     // (with the pane where it could be told, and no profile), and a number
     // stands nowhere else.
-    let is_dropped = role == HOOK && tool == crate::record::DROPPED_WORD;
+    // The same for lines of the core's own log that were never written.
+    let is_dropped = (role == HOOK && tool == crate::record::DROPPED_WORD)
+        || (role == CORE && tool == CORE_LINES_LOST && pane.is_none());
     let count = match fields.remove("count") {
         Some(count) if is_dropped && profile.is_none() => {
             Some(count.as_u64().filter(|count| *count > 0)?)

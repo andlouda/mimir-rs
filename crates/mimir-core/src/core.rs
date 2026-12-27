@@ -42,10 +42,12 @@ use crate::secrets::{
     read_export, Exported, KeyAnswer, KeyQuestion, Layout, Proofs, Secret, SecretError, SecretId,
     SecretSource, Sources, Vault, VaultState, WayKind, RELYING_PARTY,
 };
+use crate::security_log::SecurityLog;
 use crate::sessions_on_host;
 use crate::ssh::{quoted, upload_directory, SshClient, SshHost, MAX_UPLOAD};
 use crate::ssh_keys::{HardwareKeygen, KeyError as SshKeyError, KeyStore, RuntimeDir};
 use crate::tmux_offer;
+use crate::vault_changes::{self, VaultChange};
 use crate::vault_lock::LockTeller;
 use mimir_proto::ssh::SshProfile;
 use mimir_proto::{forward_problem, ForwardProblem};
@@ -148,6 +150,11 @@ pub struct CoreOptions {
     /// pane on this machine. Without it no hook reaches the core, and what
     /// agents do is read from their session files alone.
     pub hooks: Option<HookListener>,
+    /// The core's own log (`crate::security_log`): what it records about the
+    /// vault, the seals, the record and the keyring, opened without any
+    /// socket. The program names one. Options that name none have these lines
+    /// go where the hook events go.
+    pub security_log: SecurityLog,
     /// The directory of the record of what the agents did ("Aufzeichnung
     /// der Agenten", [`crate::record`]), beside the data and never in it.
     /// Without it nothing is recorded, and the window is told so.
@@ -223,6 +230,7 @@ impl fmt::Debug for CoreOptions {
             .field("agent_patience", &self.agent_patience)
             .field("hardware_key", &self.hardware_key.is_some())
             .field("hooks", &self.hooks.as_ref().map(HookListener::path))
+            .field("security_log", &self.security_log)
             .field("record", &self.record)
             .field("askpass", &self.askpass.as_ref().map(AskpassListener::path))
             .field("ssh_keys", &self.ssh_keys)
@@ -282,6 +290,7 @@ impl Default for CoreOptions {
             agent_patience: AGENT_PATIENCE,
             hardware_key: None,
             hooks: None,
+            security_log: SecurityLog::default(),
             record: None,
             askpass: None,
             ssh_keys: None,
@@ -803,7 +812,10 @@ impl Core {
                 modes: Arc::default(),
             })
         });
-        let hook_log = hook_listener.as_ref().map(HookListener::log);
+        // What the core itself records has a log of its own, which needs no
+        // socket; the events of the hooks are written by what serves them.
+        let events_log = hook_listener.as_ref().map(HookListener::log);
+        let core_log = options.security_log.or_beside(events_log.clone());
         let hook_task = hook_listener.map(|listener| {
             let link = CoreLink(envelopes.downgrade());
             let checker = crate::hook_server::Checker::of(&place);
@@ -880,7 +892,7 @@ impl Core {
             })
             // What a size pushes out of the record is written into the log
             // of hooks before it goes; without a log nothing is pushed out.
-            .map(|store| store.with_drop_log(record::AuditDrops::into_log(hook_log.clone())))
+            .map(|store| store.with_drop_log(record::AuditDrops::into_log(events_log)))
             // What the limits did in earlier runs is kept beside the record.
             .map(record::RecordStore::with_kept_notes)
             .map(Arc::new);
@@ -889,39 +901,33 @@ impl Core {
             tokio::task::spawn_blocking(move || record_store.tidy(crate::hook_server::now_ms()));
         }
         // Every wrong master password, by whatever way it was typed, is an
-        // entry of the log of hooks (`docs/SPEC.md`, "Selbstsperre des
-        // Tresors"). Written on the thread that tried it, never the core's.
+        // entry of the log (`docs/SPEC.md`, "Selbstsperre des Tresors").
+        // Written on the thread that tried it, never the core's.
         if let Some(vault) = &vault {
-            let log = hook_log.clone();
+            let log = core_log.clone();
             vault.when_master_is_wrong(Box::new(move || {
-                if let Some(log) = &log {
-                    let _ = log.record(&crate::vault_lock::vault_entry("vault_master_wrong"));
-                }
+                log.after(crate::vault_lock::vault_entry("vault_master_wrong"));
             }));
             // Every taking in of deletions made while the vault was
             // locked: their files are gone then, and somebody who can
             // write the files could have left the notes (finding L1 of the
             // second review of the vault).
-            let log = hook_log.clone();
+            let log = core_log.clone();
             vault.when_deletions_are_taken_in(Box::new(move || {
-                if let Some(log) = &log {
-                    let _ = log.record(&crate::vault_lock::vault_entry(DELETIONS_TAKEN_IN));
-                }
+                log.after(crate::vault_lock::vault_entry(DELETIONS_TAKEN_IN));
             }));
             // A file of the count of wrong master passwords that is no
             // count closes the way of the master password for a while:
             // never without a trace (finding L4 of the third review).
-            let log = hook_log.clone();
+            let log = core_log.clone();
             vault.when_attempts_are_damaged(Box::new(move || {
-                if let Some(log) = &log {
-                    let _ = log.record(&crate::vault_lock::vault_entry(ATTEMPTS_DAMAGED));
-                }
+                log.after(crate::vault_lock::vault_entry(ATTEMPTS_DAMAGED));
             }));
         }
         // Every lock of the vault, whoever locks it, is told to the window.
         let lock_teller = vault
             .as_deref()
-            .map(|vault| LockTeller::listen(vault, events.clone(), hook_log.clone()));
+            .map(|vault| LockTeller::listen(vault, events.clone(), core_log.clone()));
         let suspend_watched = crate::vault_lock::boot_time().is_some();
         // What logind says of a screen lock and a suspend, heard by a task
         // of its own; the core decides what follows. A core started without
@@ -937,7 +943,7 @@ impl Core {
         let keyring = options.keyring.take().map(|backend| {
             backend.guard_with(Arc::new(crate::keyring_guard::CoreGuard::new(
                 Arc::clone(&host),
-                hook_log.clone(),
+                core_log.log(),
             )));
             Arc::new(Keyring::new(backend))
         });
@@ -959,9 +965,7 @@ impl Core {
                 // Said in the log, so that a take-over nobody expected can
                 // be noticed (finding D10).
                 if seals.take_over_once(store, marker) > 0 {
-                    if let Some(log) = &hook_log {
-                        let _ = log.record(&crate::vault_lock::vault_entry(RIGHTS_TAKEN_OVER));
-                    }
+                    core_log.after(crate::vault_lock::vault_entry(RIGHTS_TAKEN_OVER));
                 }
             }
         }
@@ -1065,7 +1069,7 @@ impl Core {
             record_dropped: 0,
             data_store: store,
             data_place: place.clone(),
-            hook_log,
+            core_log,
             ends_kept: None,
             auto_lock: Arc::new(Mutex::new(auto_lock)),
             sleep_watch: crate::vault_lock::SleepWatch::default(),
@@ -1714,9 +1718,9 @@ struct State {
     /// to tell a place that cannot be used from no place
     /// (`crate::data_place`).
     data_place: crate::data_place::DataPlace,
-    /// The log of hooks: what the user did with the record is written
-    /// there first.
-    hook_log: Option<Arc<AuditLog>>,
+    /// The core's own log (`crate::security_log`): what the user did with
+    /// the vault and the record is written there.
+    core_log: SecurityLog,
     /// When the ends of the logs were last kept in the vault
     /// ([`crate::log_ends`]).
     ends_kept: Option<std::time::Instant>,
@@ -1891,7 +1895,7 @@ async fn run(
             None
         }
     };
-    let (record, log) = (state.record_store.clone(), state.hook_log.clone());
+    let (record, core_log) = (state.record_store.clone(), state.core_log.clone());
     let kept_in = state.vault.clone();
     finish(state).await;
     // After the panes, whose last lines may still have come.
@@ -1899,6 +1903,9 @@ async fn run(
         if let Some(record) = &record {
             record.ends(crate::hook_server::now_ms());
         }
+        // What could not be written so far: the last try of this run.
+        core_log.catch_up();
+        let log = core_log.log();
         if let Some(vault) = kept_in.filter(|vault| vault.is_open()) {
             keep_ends(Some(&vault), record.as_deref(), log.as_deref());
         }
@@ -2948,7 +2955,7 @@ impl State {
             }
             Request::SetUpVault { master } => {
                 let (vault, record) = (self.vault.clone(), self.record_store.clone());
-                let log = self.hook_log.clone();
+                let core_log = self.core_log.clone();
                 let (seen, markers) = (self.vault_seen.clone(), self.vault_markers.clone());
                 let (seals, store) = (self.profiles.seals().clone(), self.data_store.clone());
                 let auto_lock = Arc::clone(&self.auto_lock);
@@ -2971,6 +2978,8 @@ impl State {
                             vault.as_deref(),
                             |vault| Ok(vault.set_up(&secret(&master))?),
                         );
+                    let answer = vault_changes::told(&core_log, VaultChange::SetUp, answer);
+                    let log = core_log.log();
                     markers_after_opening(&markers, vault.as_deref());
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
                     auto_lock_after_opening(store.as_deref(), &seals, &auto_lock);
@@ -2981,7 +2990,7 @@ impl State {
             }
             Request::UnlockVault { master } => {
                 let (vault, record) = (self.vault.clone(), self.record_store.clone());
-                let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
+                let (seals, core_log) = (self.profiles.seals().clone(), self.core_log.clone());
                 let markers = self.vault_markers.clone();
                 let (store, auto_lock) = (self.data_store.clone(), Arc::clone(&self.auto_lock));
                 let record_local = Arc::clone(&self.record_local);
@@ -2991,11 +3000,12 @@ impl State {
                     if let Err(refused) = memory.lets_open() {
                         return refused;
                     }
-                    let answer =
-                        with_vault(
-                            vault.as_deref(),
-                            |vault| Ok(vault.unlock(&secret(&master))?),
-                        );
+                    let unlock = || {
+                        with_vault(vault.as_deref(), |vault| Ok(vault.unlock(&secret(&master))?))
+                    };
+                    let change = VaultChange::OpenedByMaster;
+                    let answer = vault_changes::opened(&core_log, vault.as_deref(), change, unlock);
+                    let log = core_log.log();
                     markers_after_opening(&markers, vault.as_deref());
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
                     seals_after_opening(&seals, log.as_deref());
@@ -3010,11 +3020,19 @@ impl State {
                 // At once, on the core's own task: nothing is handed out of
                 // the vault after this request came, whatever waits behind
                 // it.
+                let mut was_open = false;
                 if let Some(vault) = self.vault.clone() {
+                    was_open = vault.is_open();
                     self.lock_vault(&vault, VaultLockReason::Asked);
                 }
-                let vault = self.vault.clone();
-                answer_later(reply, move || with_vault(vault.as_deref(), |_| Ok(())));
+                let (vault, core_log) = (self.vault.clone(), self.core_log.clone());
+                answer_later(reply, move || {
+                    // After the lock, which waits for no log.
+                    if was_open {
+                        vault_changes::happened(&core_log, VaultChange::LockedAsked);
+                    }
+                    with_vault(vault.as_deref(), |_| Ok(()))
+                });
                 return;
             }
             Request::VaultLocking {} => {
@@ -3031,7 +3049,7 @@ impl State {
             Request::OpenVaultUnprotected {} => {
                 let (vault, auto_lock) = (self.vault.clone(), Arc::clone(&self.auto_lock));
                 let (watch, memory) = (self.watch(), self.memory.clone());
-                let log = self.hook_log.clone();
+                let log = self.core_log.log();
                 answer_later(reply, move || {
                     if let Err(refused) = memory.open_anyway(log.as_deref()) {
                         return refused;
@@ -3045,18 +3063,20 @@ impl State {
             }
             Request::StartSealsAnew { proof } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
-                let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
+                let (seals, core_log) = (self.profiles.seals().clone(), self.core_log.clone());
                 let memory = self.memory.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
+                    let log = core_log.log();
                     let log = log.as_deref();
-                    either(start_seals_anew(&memory, vault, key, &seals, log, &proof))
+                    let done = start_seals_anew(&memory, vault, key, &seals, log, &proof);
+                    vault_changes::key_tried(&core_log, is_key_proof(&proof), either(done))
                 });
                 return;
             }
             Request::SetVaultAutoLock { auto_lock: choice } => {
                 let (vault, auto_lock) = (self.vault.clone(), Arc::clone(&self.auto_lock));
-                let (store, log) = (self.data_store.clone(), self.hook_log.clone());
+                let (store, log) = (self.data_store.clone(), self.core_log.log());
                 let seals = self.profiles.seals().clone();
                 let (watch, memory) = (self.watch(), self.memory.clone());
                 answer_later(reply, move || {
@@ -3097,8 +3117,11 @@ impl State {
             } => {
                 let profiles = self.profiles.clone();
                 let (vault, sources) = (self.vault.clone(), self.sources.clone());
+                let core_log = self.core_log.clone();
                 answer_later(reply, move || {
-                    with_vault(vault.as_deref(), |_| {
+                    // What goes into the keyring is no change of the vault.
+                    let mut stored = false;
+                    let answer = with_vault(vault.as_deref(), |_| {
                         // A secret belongs to a profile that is there, and
                         // goes to the source it names and to no other.
                         let found = profiles.get(&profile).map_err(|_| NoSuchProfile)?;
@@ -3107,16 +3130,27 @@ impl State {
                         // What it is for, in a few words, for a source
                         // that shows its entries elsewhere (the keyring).
                         let described = described_secret(&found.profile().name, slot);
-                        Ok(source.put_described(&name, &secret(&typed), &described)?)
-                    })
+                        source.put_described(&name, &secret(&typed), &described)?;
+                        stored = source.name() == crate::secrets::VAULT;
+                        Ok(())
+                    });
+                    if stored {
+                        let change = VaultChange::SecretStored;
+                        vault_changes::happened_to_secret(&core_log, change, &profile);
+                    }
+                    answer
                 });
                 return;
             }
             Request::ForgetSecret { profile, slot } => {
                 let profiles = self.profiles.clone();
                 let (vault, sources) = (self.vault.clone(), self.sources.clone());
+                let core_log = self.core_log.clone();
                 answer_later(reply, move || {
-                    with_vault(vault.as_deref(), |_| {
+                    // Whether one went out of the vault, also where another
+                    // source failed.
+                    let mut forgotten = false;
+                    let answer = with_vault(vault.as_deref(), |_| {
                         let name = secret_of(&profile, slot).ok_or(NoSuchProfile)?;
                         // The source the profile names; that of a profile
                         // that is gone is the local one.
@@ -3124,15 +3158,27 @@ impl State {
                         // cleared, and any that fails is said.
                         let mut failed = None;
                         for source in sources_to_clear(&profiles, &sources, &profile) {
-                            if let Err(failure) = source.and_then(|source| source.delete(&name)) {
-                                failed.get_or_insert(failure);
+                            let gone = source
+                                .and_then(|source| Ok((source.name(), source.delete(&name)?)));
+                            match gone {
+                                Ok((from, was_there)) => {
+                                    forgotten |= was_there && from == crate::secrets::VAULT;
+                                }
+                                Err(failure) => {
+                                    failed.get_or_insert(failure);
+                                }
                             }
                         }
                         match failed {
                             Some(failure) => Err(failure.into()),
                             None => Ok(()),
                         }
-                    })
+                    });
+                    if forgotten {
+                        let change = VaultChange::SecretForgotten;
+                        vault_changes::happened_to_secret(&core_log, change, &profile);
+                    }
+                    answer
                 });
                 return;
             }
@@ -3175,7 +3221,7 @@ impl State {
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let record = self.record_store.clone();
-                let (seals, log) = (self.profiles.seals().clone(), self.hook_log.clone());
+                let (seals, core_log) = (self.profiles.seals().clone(), self.core_log.clone());
                 let markers = self.vault_markers.clone();
                 let (store, auto_lock) = (self.data_store.clone(), Arc::clone(&self.auto_lock));
                 let record_local = Arc::clone(&self.record_local);
@@ -3188,7 +3234,11 @@ impl State {
                     }
                     let of_the_run = vault.clone();
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    let answer = either(unlock_with_key(vault, key, &way, &pin, confirmed));
+                    let unlock = || either(unlock_with_key(vault, key, &way, &pin, confirmed));
+                    let change = VaultChange::OpenedByKey;
+                    let answer = vault_changes::opened(&core_log, vault, change, unlock);
+                    let answer = vault_changes::key_tried(&core_log, true, answer);
+                    let log = core_log.log();
                     markers_after_opening(&markers, vault);
                     record_after_opening(record.as_deref(), vault, log.as_deref());
                     seals_after_opening(&seals, log.as_deref());
@@ -3206,33 +3256,31 @@ impl State {
                 confirmed,
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
-                let memory = self.memory.clone();
+                let (memory, core_log) = (self.memory.clone(), self.core_log.clone());
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(add_key(&memory, vault, key, &proof, &name, &pin, confirmed))
+                    let added = add_key(&memory, vault, key, &proof, &name, &pin, confirmed);
+                    let change = VaultChange::KeyAdded;
+                    let answer = vault_changes::told(&core_log, change, either(added));
+                    vault_changes::key_tried(&core_log, is_key_proof(&proof), answer)
                 });
                 return;
             }
             Request::RemoveVaultWay { proof, way } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
-                let memory = self.memory.clone();
-                let log = self.hook_log.clone();
+                let (memory, core_log) = (self.memory.clone(), self.core_log.clone());
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(remove_way(
-                        &memory,
-                        vault,
-                        key,
-                        &proof,
-                        &way,
-                        log.as_deref(),
-                    ))
+                    let removed = remove_way(&memory, vault, key, &proof, &way);
+                    let change = VaultChange::WayRemoved;
+                    let answer = vault_changes::told(&core_log, change, either(removed));
+                    vault_changes::key_tried(&core_log, is_key_proof(&proof), answer)
                 });
                 return;
             }
             Request::ChangeMasterPassword { old, new } => {
                 let vault = self.vault.clone();
-                let memory = self.memory.clone();
+                let (memory, core_log) = (self.memory.clone(), self.core_log.clone());
                 answer_later(reply, move || {
                     // A new key of the vault reads every secret into this
                     // memory to seal it again.
@@ -3241,7 +3289,7 @@ impl State {
                     }
                     // The old master password is the proof here, and the
                     // vault checks it before it looks at the new one.
-                    with_vault(vault.as_deref(), |vault| {
+                    let answer = with_vault(vault.as_deref(), |vault| {
                         // What the hardware keys answered for the new key
                         // of a vault of format 3; given back if no new key
                         // is made.
@@ -3252,7 +3300,8 @@ impl State {
                             vault.give_back_answers(answers);
                         }
                         Ok(changed?)
-                    })
+                    });
+                    vault_changes::told(&core_log, VaultChange::MasterChanged, answer)
                 });
                 return;
             }
@@ -3267,21 +3316,23 @@ impl State {
                 confirmed,
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
-                let memory = self.memory.clone();
+                let (memory, core_log) = (self.memory.clone(), self.core_log.clone());
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(answer_for_new_key(
-                        &memory, vault, key, &way, &pin, confirmed,
-                    ))
+                    let answered = answer_for_new_key(&memory, vault, key, &way, &pin, confirmed);
+                    vault_changes::key_tried(&core_log, true, either(answered))
                 });
                 return;
             }
             Request::TakeOverVault { proof } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
-                let memory = self.memory.clone();
+                let (memory, core_log) = (self.memory.clone(), self.core_log.clone());
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(take_over_vault(&memory, vault, key, &proof))
+                    let taken = take_over_vault(&memory, vault, key, &proof);
+                    let change = VaultChange::TakenOver;
+                    let answer = vault_changes::told(&core_log, change, either(taken));
+                    vault_changes::key_tried(&core_log, is_key_proof(&proof), answer)
                 });
                 return;
             }
@@ -3296,7 +3347,7 @@ impl State {
                 let markers = self.vault_markers.clone();
                 let store = self.data_store.clone();
                 let lock_teller = self.lock_teller.clone();
-                let memory = self.memory.clone();
+                let (memory, core_log) = (self.memory.clone(), self.core_log.clone());
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     // Asked before anything is noted or changed: in a run
@@ -3359,7 +3410,8 @@ impl State {
                     } else {
                         seals.end_not_done();
                     }
-                    either(done)
+                    let answer = vault_changes::told(&core_log, VaultChange::Deleted, either(done));
+                    vault_changes::key_tried(&core_log, is_key_proof(&proof), answer)
                 });
                 return;
             }
@@ -3371,7 +3423,7 @@ impl State {
                 let vault = self.vault.clone();
                 let (seen, markers) = (self.vault_seen.clone(), self.vault_markers.clone());
                 let (seals, record) = (self.profiles.seals().clone(), self.record_store.clone());
-                let log = self.hook_log.clone();
+                let log = self.core_log.log();
                 let store = self.data_store.clone();
                 answer_later(reply, move || {
                     confirm_vault_gone(
@@ -3392,11 +3444,11 @@ impl State {
                 passphrase,
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
-                let log = self.hook_log.clone();
-                let memory = self.memory.clone();
+                let (memory, core_log) = (self.memory.clone(), self.core_log.clone());
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(export_vault(
+                    let log = core_log.log();
+                    let exported = either(export_vault(
                         &memory,
                         vault,
                         key,
@@ -3404,7 +3456,8 @@ impl State {
                         &proof,
                         &file,
                         &passphrase,
-                    ))
+                    ));
+                    vault_changes::key_tried(&core_log, is_key_proof(&proof), exported)
                 });
                 return;
             }
@@ -3421,7 +3474,7 @@ impl State {
                 replace,
             } => {
                 let vault = self.vault.clone();
-                let log = self.hook_log.clone();
+                let log = self.core_log.log();
                 answer_later(reply, move || {
                     let (vault, log) = (vault.as_deref(), log.as_deref());
                     either(import_vault(vault, log, &file, &passphrase, &replace))
@@ -4495,7 +4548,7 @@ impl State {
         store: Option<Arc<RecordStore>>,
         reply: oneshot::Sender<Response>,
     ) {
-        let (Some(store), Some(log)) = (store, self.hook_log.clone()) else {
+        let (Some(store), Some(log)) = (store, self.core_log.log()) else {
             let _ = reply.send(error(
                 ErrorCode::Unavailable,
                 "there is no record, or the log cannot be written: nothing was changed",
@@ -4623,7 +4676,7 @@ impl State {
                 });
             }
             Request::DeleteRecord { scope } => {
-                let (Some(store), Some(log)) = (store, self.hook_log.clone()) else {
+                let (Some(store), Some(log)) = (store, self.core_log.log()) else {
                     let _ = reply.send(error(
                         ErrorCode::Unavailable,
                         "there is no record, or the log cannot be written: nothing was deleted",
@@ -4738,8 +4791,7 @@ impl State {
                 // A rare action of the user's: two small writes, the log
                 // first, then the entry; the level counts only once both
                 // are on disk.
-                let (Some(data), Some(log)) = (self.data_store.clone(), self.hook_log.clone())
-                else {
+                let (Some(data), Some(log)) = (self.data_store.clone(), self.core_log.log()) else {
                     let _ = reply.send(error(
                         ErrorCode::Unavailable,
                         "there is no place for the setting, or the log cannot be written",
@@ -5350,7 +5402,7 @@ impl State {
     /// helper (its memory is not protected). `None` where neither can be
     /// written: then no yes holds.
     fn way_log(&self) -> Option<Arc<AuditLog>> {
-        self.key_log().or_else(|| self.hook_log.clone())
+        self.key_log().or_else(|| self.core_log.log())
     }
 
     /// Makes a key on the hardware key: OpenSSH's `ssh-keygen` runs in a
@@ -6725,8 +6777,11 @@ impl State {
         self.ends_kept = Some(now);
         let vault = self.vault.clone().map(crate::seal::VaultSeals::new);
         let seals = self.profiles.seals().clone();
-        let (record, log) = (self.record_store.clone(), self.hook_log.clone());
+        let (record, core_log) = (self.record_store.clone(), self.core_log.clone());
         tokio::task::spawn_blocking(move || {
+            // A log that could not be written may be by now.
+            core_log.catch_up();
+            let log = core_log.log();
             let vault = vault
                 .as_ref()
                 .map(|vault| vault as &dyn crate::seal::SealVault);
@@ -7107,20 +7162,18 @@ fn add_key(
     Ok(vault_ways(vault))
 }
 
-/// The word of the entry [`remove_way`] writes; one of
-/// `crate::audit::VAULT_ACTIONS`.
-const WAY_REMOVED: &str = "vault_way_removed";
+/// Whether a proof is the answer of a hardware key.
+fn is_key_proof(proof: &VaultProof) -> bool {
+    matches!(proof, VaultProof::Key { .. })
+}
 
-/// Removes a way into the open vault, unless too few would be left. The
-/// log of hooks is told once the way is gone: a removal that is refused is
-/// not in it as one that happened.
+/// Removes a way into the open vault, unless too few would be left.
 fn remove_way(
     memory: &MemoryGuard,
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
     proof: &VaultProof,
     way: &str,
-    log: Option<&AuditLog>,
 ) -> Result<Response, Response> {
     let vault = proved(memory, vault, key, proof)?;
     // In format 3 the vault gets a new key: the master password of the
@@ -7136,11 +7189,6 @@ fn remove_way(
         vault.give_back_answers(answers);
     }
     removed.map_err(vault_refusal)?;
-    // The way is gone, and nothing brings it back: an entry that cannot be
-    // written does not make this a refusal.
-    if let Some(log) = log {
-        let _ = log.record(&crate::vault_lock::vault_entry(WAY_REMOVED));
-    }
     Ok(vault_ways(vault))
 }
 

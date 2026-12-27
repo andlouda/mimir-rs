@@ -5,10 +5,10 @@
 //! A log is a file of the user's: any program of theirs can cut the last
 //! lines off, or delete it, and what is left reads as a whole log. With a
 //! vault Mimir keeps there, at every opening, once a minute while it is open
-//! and at the end, what stood last in the audit log and the log of hooks, and
-//! how many lines the sealed files of the record had. Each time it looks first
-//! whether what it kept before is still there, and if not, the log says so
-//! itself (`vault_log_cut`, `vault_record_cut`), before anything new is kept.
+//! and at the end, what stood last in the audit log, the log of hooks and the
+//! core's own log, and how many lines the sealed files of the record had. Each
+//! time it looks first whether what it kept before is still there, and if not,
+//! the log says so itself (`vault_log_cut`, `vault_record_cut`), before anything new is kept.
 //!
 //! A file of the record this run wrote to is held against what it wrote and
 //! not only against the last look, so new lines behind a gap do not hide it
@@ -293,28 +293,37 @@ fn keep_but(
     }
 }
 
-/// The same for the logs of a run: the log of hooks, which is told what is
-/// gone, and the audit log it lies in.
-pub fn look(vault: &dyn SealVault, record: Option<&RecordStore>, hooks: Option<&AuditLog>) {
-    let Some(hooks) = hooks else {
+/// The same for the logs of a run: the one the core writes its own lines into
+/// (`told`: its own log, or that of the hooks for a core that has none),
+/// which is told what is gone, the audit log it lies in, and the other one
+/// beside it.
+pub fn look(vault: &dyn SealVault, record: Option<&RecordStore>, told: Option<&AuditLog>) {
+    let Some(told) = told else {
         return;
     };
+    let own = told
+        .directory()
+        .file_name()
+        .is_some_and(|name| name == crate::security_log::LOG_DIRECTORY);
+    let (name, beside) = if own { (CORE, HOOKS) } else { (HOOKS, CORE) };
     let mut unasked = Vec::new();
-    // One that is gone, or something else in its place, is missing below, and
-    // the vault knows that there was one ([`look_at`]). One nobody can look
-    // into now is neither.
-    let audit = match hooks.directory().parent().map(AuditLog::open_there) {
-        Some(Err(AuditOpenError::Io { .. })) => {
-            unasked.push(AUDIT);
-            None
+    let mut others = Vec::new();
+    if let Some(audit) = told.directory().parent() {
+        for (name, directory) in [(AUDIT, audit.to_owned()), (beside, audit.join(beside))] {
+            // One that is gone, or something else in its place, is missing
+            // below, and the vault knows that there was one ([`look_at`]).
+            // One nobody can look into now is neither.
+            match AuditLog::open_there(&directory) {
+                Ok(Some(log)) => others.push((name, log)),
+                Err(AuditOpenError::Io { .. }) => unasked.push(name),
+                Ok(None) | Err(AuditOpenError::Refused { .. }) => {}
+            }
         }
-        Some(Err(AuditOpenError::Refused { .. })) | None => None,
-        Some(Ok(audit)) => audit,
-    };
-    let mut logs = vec![(HOOKS, hooks)];
-    logs.extend(audit.as_ref().map(|audit| (AUDIT, audit)));
+    }
+    let mut logs = vec![(name, told)];
+    logs.extend(others.iter().map(|(name, log)| (*name, log)));
     keep_but(vault, &logs, &unasked, record, &mut |word| {
-        hooks.record(&crate::vault_lock::vault_entry(word)).is_ok()
+        told.record(&crate::vault_lock::vault_entry(word)).is_ok()
     });
 }
 
@@ -324,15 +333,17 @@ pub fn look(vault: &dyn SealVault, record: Option<&RecordStore>, hooks: Option<&
 pub fn each_minute(
     vault: Option<&dyn SealVault>,
     record: Option<&RecordStore>,
-    hooks: Option<&AuditLog>,
+    told: Option<&AuditLog>,
 ) {
     if let Some(record) = record {
         record.keep_counts();
     }
     if let Some(vault) = vault.filter(|vault| vault.is_open()) {
-        look(vault, record, hooks);
+        look(vault, record, told);
     }
 }
 
-const HOOKS: &str = "hooks";
+/// The names of the logs, which are those of their directories.
+const HOOKS: &str = crate::hook_server::LOG_DIRECTORY;
+const CORE: &str = crate::security_log::LOG_DIRECTORY;
 const AUDIT: &str = "audit";

@@ -85,16 +85,19 @@ async fn the_core_exports_only_an_open_vault_with_a_proof_and_logs_it_first() {
     let short = ask(&core, export(by_master(MASTER), &file, "short")).await;
     assert!(is_error(&short, ErrorCode::Invalid), "{short:?}");
     assert!(!file.exists() && !nowhere.exists());
-    // Nothing was exported; the wrong master password alone is logged
-    // (`docs/SPEC.md`, "Selbstsperre des Tresors").
-    assert_eq!(logged_by_user(&places), ["vault_master_wrong"]);
+    // Nothing was exported; the opening and the wrong master password are
+    // logged (`docs/SPEC.md`, "Jede Handlung am Tresor steht im Protokoll").
+    assert_eq!(
+        logged_by_user(&places),
+        ["vault_opened_master", "vault_master_wrong"]
+    );
 
     let done = ask(&core, export(by_master(MASTER), &file, PASSPHRASE)).await;
     assert_eq!(done, Response::VaultExported { secrets: 1 });
     assert_eq!(mode(&file), 0o600);
     assert_eq!(
         logged_by_user(&places),
-        ["vault_master_wrong", "vault_exported"]
+        ["vault_opened_master", "vault_master_wrong", "vault_exported"]
     );
 
     // Never over a file, its own export either.
@@ -104,7 +107,7 @@ async fn the_core_exports_only_an_open_vault_with_a_proof_and_logs_it_first() {
     assert_eq!(std::fs::read(&file).unwrap(), before);
     assert_eq!(
         logged_by_user(&places),
-        ["vault_master_wrong", "vault_exported"]
+        ["vault_opened_master", "vault_master_wrong", "vault_exported"]
     );
     core.stop().await;
 }
@@ -154,7 +157,7 @@ async fn the_core_shows_what_an_import_would_do_and_replaces_only_what_was_chose
     );
     // Looking wrote nothing, and nothing into the log.
     assert_eq!(vault_files(&places.vault), before);
-    assert!(logged_by_user(&places).is_empty());
+    assert_eq!(logged_by_user(&places), ["vault_set_up"]);
 
     assert_eq!(
         ask(&core, import(&[])).await,
@@ -179,7 +182,7 @@ async fn the_core_shows_what_an_import_would_do_and_replaces_only_what_was_chose
     assert_eq!(value(&vault, CHARLIE).as_deref(), Some(THIRD));
     assert_eq!(
         logged_by_user(&places),
-        ["vault_imported", "vault_imported"]
+        ["vault_set_up", "vault_imported", "vault_imported"]
     );
 
     // Into a locked vault nothing is read or imported.
@@ -191,7 +194,12 @@ async fn the_core_shows_what_an_import_would_do_and_replaces_only_what_was_chose
     assert!(is_error(&locked, ErrorCode::Locked), "{locked:?}");
     assert_eq!(
         logged_by_user(&places),
-        ["vault_imported", "vault_imported"]
+        [
+            "vault_set_up",
+            "vault_imported",
+            "vault_imported",
+            "vault_locked_asked"
+        ]
     );
     core.stop().await;
 }

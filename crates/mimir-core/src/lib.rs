@@ -78,6 +78,7 @@ pub mod run_lock;
 pub mod screen_lock;
 pub mod seal;
 pub mod secrets;
+pub mod security_log;
 mod sessions_on_host;
 pub mod sets;
 mod spawn;
@@ -98,6 +99,7 @@ mod turns;
 // knows the trait `hardware_key::Authenticator` alone.
 #[cfg(feature = "hardware-key")]
 pub mod usb_key;
+pub mod vault_changes;
 pub mod vault_lock;
 pub mod vault_marker;
 pub mod vault_seen;
