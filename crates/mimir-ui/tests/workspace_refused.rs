@@ -328,3 +328,51 @@ fn the_bar_says_that_ssh_comes_with_the_mode_and_that_it_outlives_the_start(
         .read_with(setup.cx, |workspace, _| workspace.lift_asked());
     assert_eq!(asked, Some(Widening::DeveloperStays));
 }
+
+/// Lines the core's own log could not take are told as their number, in the
+/// fixed words of the window and nothing else: also those of before the
+/// window was there, and again whenever more are missing. Fails if
+/// `say_what_is_not_logged` waits for a change before it looks, tells
+/// nothing, or puts anything but the number into its words.
+#[gpui::test]
+fn lines_the_cores_log_could_not_take_are_told_as_their_number(cx: &mut TestAppContext) {
+    let mut setup = undecided(cx);
+    let window = setup
+        .cx
+        .update(|window, _| window.window_handle())
+        .downcast::<Workspace>()
+        .expect("the window of a workspace");
+    let (unwritten, heard) = tokio::sync::watch::channel(2_u64);
+    let mut app = setup.cx.to_async();
+    mimir_ui::gate_changes::say_what_is_not_logged(heard, window, &mut app);
+    let words = mimir_ui::text("notice.core_log_unwritten", "en");
+    assert!(words.contains("%{count}"), "{words}");
+    let said = |count: u64| Some(words.replace("%{count}", &count.to_string()));
+
+    setup.cx.run_until_parked();
+    assert_eq!(notice_of(&mut setup), said(2), "missing since before");
+    unwritten.send(5).expect("it listens");
+    setup.cx.run_until_parked();
+    assert_eq!(notice_of(&mut setup), said(5));
+    // Written after all: no news. The next one that is missing is.
+    unwritten.send(0).expect("it listens");
+    setup.cx.run_until_parked();
+    unwritten.send(1).expect("it listens");
+    setup.cx.run_until_parked();
+    assert_eq!(notice_of(&mut setup), said(1));
+}
+
+/// The program calls it, once, with the core's own log: a merge can drop the
+/// line, and nothing else would notice. Fails if `main.rs` does not.
+#[test]
+fn the_program_says_what_the_cores_log_could_not_take() {
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs");
+    let source = std::fs::read_to_string(source).expect("the source is there");
+    let calls = source
+        .lines()
+        .filter(|line| {
+            line.trim() == "say_what_is_not_logged(core_log.watch_unwritten(), window, cx);"
+        })
+        .count();
+    assert_eq!(calls, 1);
+}
