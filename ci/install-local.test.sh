@@ -35,7 +35,11 @@ check "the icon is the one of the repository" cmp -s "$ICON" "$HERE/install/io.g
 check "so is the description" cmp -s "$INFO" "$HERE/install/io.github.andlouda.Mimir.metainfo.xml"
 check "the manifest lies in a directory for the user alone" has_mode "$INSTALL" 700
 check "the manifest names the commit" grep -qF "\"commit\": \"$COMMIT\"" "$INSTALL/manifest.json"
-check "the manifest names five files" [ "$(grep -c '"path"' "$INSTALL/manifest.json")" = 5 ]
+check "the manifest names eight files" [ "$(grep -c '"path"' "$INSTALL/manifest.json")" = 8 ]
+check "the licence is in the documentation" cmp -s "$DOC/LICENSE" "$REPO/LICENSE"
+check "so is the notice" cmp -s "$DOC/NOTICE" "$REPO/NOTICE"
+check "and the licence texts of the parts" holds "$DOC/THIRD-PARTY-LICENSES" "licence texts 1"
+check "they may be read" has_mode "$DOC/LICENSE" 644
 check "there is no version before" gone "$INSTALL/previous"
 check "nothing is left over" no_leftovers
 check "nothing outside the home was written" [ "$before" = "$(outside)" ]
@@ -358,6 +362,30 @@ run
 run --uninstall
 check "uninstall ends well" ended_well
 check "a home that was empty is empty again" is_empty "$H"
+
+# Without the licence texts of the parts nothing is installed. Fails if
+# ci/install-local.sh leaves them out instead of refusing.
+world
+release 1
+rm "$REPO/target/release/mimir-third-party-licenses.txt"
+run
+check "without the licence texts it is refused" refused
+check "and names the file" said "mimir-third-party-licenses.txt fehlt"
+check "and nothing was installed" is_empty "$H"
+stamp_build
+sed -i '/^third-party-licenses /d' "$REPO/target/release/mimir-build.txt"
+run
+check "a stamp without them is refused" refused
+check "and says so" said "nennt keine Lizenztexte"
+
+# Removing takes exactly its own documents: a file beside them stays.
+world
+release 1
+run
+echo mine >"$DOC/other"
+run --uninstall
+check "the licence is removed" gone "$DOC/LICENSE"
+check "so are the other two" [ "$(ls "$DOC")" = other ]
 run --uninstall
 check "a second uninstall has nothing to do" said "Es ist nichts installiert"
 run --verify

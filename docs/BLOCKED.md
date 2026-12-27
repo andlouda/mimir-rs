@@ -4378,3 +4378,8 @@ Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität 
 - **Auch die Sets:** Beim Ende des Tresors kommen Stufen **und** Sets mit. Bei gesperrtem Tresor gilt das Neue nur für Stufen; Sets halten bis Schritt 6 wie bisher ihr Eintrag und ihr Siegel.
 - **Folge:** Wer einen Tresor löscht, den er in diesem Lauf nie geöffnet hat, findet jede ältere Sitzung auf Stufe 1. Die Seite "Tresor" sagt das vorher. Sitzungen, die Mimir danach selbst anlegt, sind frei.
 - **Ein geänderter Test:** `limits_moved.rs`, `what_is_confirmed_on_the_page_reaches_the_register`. Alle Erwartungen bleiben. Der Klick kommt jetzt vor der Übernahme statt danach: Der Test braucht einen Eintrag mit Siegel, und den schreibt ein Klick nach der Übernahme seit diesem Schritt nicht mehr. Die sieben anderen Tests, die vorher scheiterten, sind unverändert. Dazu zählt `kept_places.rs` jetzt 49 statt 48 Orte: Der neue Eintrag "neben dem Tresor" steht auf der Seite der Dateien.
+
+### Installation: Lizenztexte, für den Eigentümer entschieden (27. Dezember 2026; er kann es zurücknehmen)
+
+- **Frage:** Was gilt für eine Installation mit fünf Dateien (ohne Lizenztexte), wenn die neue Version acht installiert?
+- **Entscheidung:** Sie wird weiter erkannt, geprüft, aktualisiert und entfernt. Beim Aktualisieren bleibt keine vorige Version: `--rollback` kann Dateien ersetzen, aber keine wegnehmen. Eine fremde Datei an einer der neuen Stellen wird nicht überschrieben.
