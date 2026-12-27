@@ -235,6 +235,49 @@ async fn a_crowd_that_is_turned_away_is_two_lines_with_its_number() {
     core.stop().await;
 }
 
+/// Finding N7 of the second review of that day: no program is turned away in
+/// silence, also while the log takes nothing. Fails if a line that could not
+/// be written is not counted (`Lines::turned_away`), or if the number is
+/// gone with the attempt to write it (`Lines::tells_the_number`).
+#[tokio::test]
+async fn those_the_log_could_not_take_are_in_the_number_it_takes_later() {
+    let (core, events) = Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        ..CoreOptions::default()
+    });
+    let _seen = kept(events);
+    let place = tempfile::tempdir().unwrap();
+    let log = Arc::new(AuditLog::open(place.path()).expect("a log"));
+    let every = Duration::from_millis(500);
+    let check = LineageCheck::pausing(core.clone(), Arc::default(), log, every);
+    let (pane, inside) = pane_with_a_child(&core, None).await;
+    isolation(&core, pane, true).await;
+
+    // A directory in the place of the log: nothing is written there.
+    let file = place.path().join("audit.log");
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir(&file).unwrap();
+    for _ in 0..3 {
+        assert!(check.turns_away(Some(inside)).await);
+    }
+    // At least one attempt to write the number fails as well.
+    tokio::time::sleep(every * 3).await;
+    std::fs::remove_dir(&file).unwrap();
+    let mut said = String::new();
+    for _ in 0..200 {
+        said = logged(place.path());
+        if said.contains("peer_in_isolated_pane") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        said.contains(r#""tool":"peer_in_isolated_pane","count":3"#),
+        "{said}"
+    );
+    core.stop().await;
+}
+
 /// Finding M3 of the same review: the pane of an isolated session is
 /// detached, or Mimir is started again and nobody opens it. The agent in it
 /// goes on, and connected with its own key it read every other pane. Fails
