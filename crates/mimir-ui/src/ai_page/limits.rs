@@ -11,7 +11,8 @@ use mimir_core::access::KeptLimit;
 use rust_i18n::t;
 
 use super::{as_asked, block, prose, Act, AiPage, AiPageEvent, Button, Stop, Tone};
-use crate::theme::{m, PAD, PAD_SMALL, TEXT};
+use crate::page_layout::ENTRY_GAP;
+use crate::theme::{m, PAD, TEXT};
 
 /// What is kept for a session, in plain words. Its names came from files:
 /// data.
@@ -84,7 +85,7 @@ impl AiPage {
                 cx,
             );
             let line = block()
-                .mt(m(PAD_SMALL))
+                .mt(m(ENTRY_GAP))
                 .debug_selector(|| "ai-limit".into())
                 .child(
                     div()

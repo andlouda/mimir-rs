@@ -58,11 +58,8 @@ pub(crate) fn write_key_file(
             .mode(0o700)
             .create(directory)?;
         let handle = open_directory(directory)?;
-        let flags = OFlags::WRONLY
-            | OFlags::CREATE
-            | OFlags::EXCL
-            | OFlags::NOFOLLOW
-            | OFlags::CLOEXEC;
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mode = Mode::RUSR | Mode::WUSR;
         let mut file = File::from(rustix::fs::openat(&handle, name.as_str(), flags, mode)?);
         let written = file

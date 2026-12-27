@@ -35,8 +35,8 @@ use crate::secrets;
 
 mod file;
 
-pub(crate) use file::{remove_key_file, write_key_file};
 pub use file::{key_file_of, KEY_DIRECTORY};
+pub(crate) use file::{remove_key_file, write_key_file};
 
 /// The kind of the entries of clients in the store.
 pub const CLIENT_KIND: &str = "ai_client";
@@ -122,7 +122,7 @@ impl Digest {
             return None;
         }
         let mut digest = [0_u8; 32];
-        for (byte, pair) in digest.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
+        for (byte, pair) in digest.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
             let pair = std::str::from_utf8(pair).ok()?;
             *byte = u8::from_str_radix(pair, 16).ok()?;
         }

@@ -88,12 +88,6 @@ impl Old {
         }
     }
 
-    /// The same without a word on any level.
-    pub(crate) fn without_levels(mut self) -> Self {
-        self.levels.clear();
-        self
-    }
-
     /// Leaves the longest bar list out; `false` if there is none.
     pub(crate) fn drop_longest_bar(&mut self) -> bool {
         let longest = self
@@ -186,21 +180,12 @@ impl Old {
         words.into_iter().map(Word::Give).collect()
     }
 
-    /// The register from this, and no less strict than `known`.
-    pub(crate) fn tightened_by(&self, known: Option<&Limits>) -> Limits {
+    /// The bar lists of this, and every rule of those that are `known`.
+    pub(crate) fn bars_with(&self, known: Option<&Limits>) -> Limits {
         let mut limits = self.as_limits();
         let Some(known) = known else {
             return limits;
         };
-        for (place, session) in &known.sessions {
-            // One there is no room for stays with its entries.
-            if let Some(highest) = session.highest {
-                let _ = limits.take(&Take::AtMost(shown(place, None), highest));
-            }
-            if let Some(sets) = &session.sets {
-                let _ = limits.take(&no_others(place, sets));
-            }
-        }
         for (id, list) in &known.bars {
             let _ = limits.take(&Take::Bar {
                 list: id.clone(),

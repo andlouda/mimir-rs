@@ -49,9 +49,7 @@ use super::{
     HELLO_NOT_RECORDED, TOO_MANY_HELLOS, UNKNOWN_ROLE, UNNAMED, WRONG_PROTOCOL, WRONG_ROLE,
 };
 use crate::audit::{AuditEntry, AuditOutcome, HELLO_WRONG_PROGRAM, NO_HELLO};
-use crate::client_keys::{
-    key_file_of, named_in_log, ClientKey, ClientValue, Digest, CLIENT_KIND,
-};
+use crate::client_keys::{key_file_of, named_in_log, ClientKey, ClientValue, Digest, CLIENT_KIND};
 use crate::lineage::ProgramFile;
 use crate::pace::{Limit, Pace};
 use crate::seal::Reading;
@@ -93,7 +91,8 @@ pub const CLIENT_HELLOS: Limit = Limit {
     every_ms: 1_000,
 };
 
-const NO_KEY: &str = "This needs the key of a client the user made on Mimir's page \"AI\", said by \
+const NO_KEY: &str =
+    "This needs the key of a client the user made on Mimir's page \"AI\", said by \
     the program the client is for.";
 const LIST_LOCKED: &str = "Mimir's vault is not open, so Mimir cannot check who may connect. Only \
     the user opens it, in Mimir's window.";
@@ -656,9 +655,7 @@ impl Gate {
                 let id = read.id().to_owned();
                 let spoke = state.clients.spoke.get(&id);
                 let spoke = spoke.and_then(|program| program.path.to_str().map(str::to_owned));
-                let value = read
-                    .shown_as::<ClientValue>()
-                    .filter(ClientValue::is_sound);
+                let value = read.shown_as::<ClientValue>().filter(ClientValue::is_sound);
                 match value {
                     Some(value) => ListedClient {
                         counts: read.counts()
@@ -695,10 +692,7 @@ impl Gate {
     /// `super::unticketed` alone.
     pub(super) fn admit_unkeyed(&self, connection: u64) {
         let mut state = self.state();
-        state
-            .clients
-            .admitted
-            .insert(connection, Admitted::Unkeyed);
+        state.clients.admitted.insert(connection, Admitted::Unkeyed);
     }
 }
 
@@ -713,7 +707,15 @@ mod tests {
             Some("Claude laptop".to_owned())
         );
         for none in [
-            "", "  ", "two\nlines", "a\"b", "window", "Mimir", "unnamed", "Unnamed", "core",
+            "",
+            "  ",
+            "two\nlines",
+            "a\"b",
+            "window",
+            "Mimir",
+            "unnamed",
+            "Unnamed",
+            "core",
         ] {
             assert_eq!(usable_client_name(none), None, "{none:?}");
         }

@@ -2084,3 +2084,30 @@ fn a_file_that_switches_its_hooks_off_checks_nothing(cx: &mut TestAppContext) {
         assert_eq!(shown(cx, "hooks-user-switched-off"), !checks, "{off}");
     }
 }
+
+/// Block U1: the bar and the keys lead through the sections of this page too.
+/// Fails when the bar is missing, or when Tab after a jump does not lead into
+/// the section but goes on from the band.
+#[gpui::test]
+fn the_sections_are_reached_by_the_bar_and_the_keys(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let (page, cx, events) = open(cx, home.setup());
+    cx.simulate_resize(size(px(1000.), px(400.)));
+    assert!(bounds_if_any(cx, "hooks-section-bar").is_some());
+    cx.focus(&page);
+    let before = bounds_if_any(cx, "hooks-user-section").unwrap();
+    for _ in 0..6 {
+        cx.simulate_keystrokes("ctrl-pagedown");
+    }
+    let there = bounds_if_any(cx, "hooks-user-section").unwrap();
+    assert!(there.top() < before.top(), "{there:?}, before {before:?}");
+    cx.simulate_keystrokes("tab");
+    let after = bounds_if_any(cx, "hooks-user-section").unwrap();
+    assert!(after.top() < before.top(), "{after:?}: back at the top");
+    // One back from a jump is the last control before the section, which is
+    // brought into view; without the jump it was the last one of the page.
+    cx.simulate_keystrokes("ctrl-pageup ctrl-pagedown shift-tab");
+    let back = bounds_if_any(cx, "hooks-user-section").unwrap();
+    assert!(back.top() > there.top(), "{back:?}, after {there:?}");
+    assert!(events.borrow().is_empty());
+}

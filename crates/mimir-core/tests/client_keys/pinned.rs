@@ -68,7 +68,10 @@ async fn a_pinned_client_is_let_in_from_its_program_alone() {
     let place = tempfile::tempdir().unwrap();
     let running = Running::of(&agent(&place));
     let gate = &setup.gate;
-    assert!(!gate.pin_client(gate.clicked(), &made.id), "nobody spoke yet");
+    assert!(
+        !gate.pin_client(gate.clicked(), &made.id),
+        "nobody spoke yet"
+    );
     let spoke = running.peer();
     let first = setup.hello_of(1, Some(&key), Some(&spoke), "x").await;
     first.expect("not pinned yet");

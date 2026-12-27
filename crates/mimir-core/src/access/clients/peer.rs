@@ -57,7 +57,10 @@ impl Peer {
     /// told.
     pub(super) fn program(&self) -> Option<ProgramFile> {
         let now = Self::speaks_now(self.process);
-        let (_, program) = self.speaks.as_ref().filter(|then| now.as_ref() == Some(*then))?;
+        let (_, program) = self
+            .speaks
+            .as_ref()
+            .filter(|then| now.as_ref() == Some(*then))?;
         Some(program.clone())
     }
 }
@@ -136,8 +139,8 @@ impl Gate {
         let Some(file) = lineage::open_program_of(*speaker) else {
             return false;
         };
-        let known = Version::of(&file)
-            .and_then(|version| self.state().clients.digests.known(&version));
+        let known =
+            Version::of(&file).and_then(|version| self.state().clients.digests.known(&version));
         let digest = match known {
             Some(digest) => Some(digest),
             None => {

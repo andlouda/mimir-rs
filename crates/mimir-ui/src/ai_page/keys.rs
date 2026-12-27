@@ -67,7 +67,11 @@ impl AiPage {
     /// Whether an AI may be given more now: not while the vault has to be
     /// opened first, and not before the owner said how it stands.
     fn clients_grow(&self) -> bool {
-        self.switchable() && self.state.seals.is_some_and(|seals| !seals.waits_for_vault())
+        self.switchable()
+            && self
+                .state
+                .seals
+                .is_some_and(|seals| !seals.waits_for_vault())
     }
 
     /// Shows a client that was just made, with the file of its key.
@@ -149,7 +153,10 @@ impl AiPage {
         cx: &mut Context<Self>,
     ) {
         self.section(blocks, t!("ai.keys_title").into_owned());
-        self.push(blocks, block().child(prose(t!("ai.keys_what").into_owned())));
+        self.push(
+            blocks,
+            block().child(prose(t!("ai.keys_what").into_owned())),
+        );
         // What is on and what is missing comes first.
         if self.state.lets_nobody_in() {
             let none = prose(t!("ai.keys_none").into_owned())
@@ -180,8 +187,8 @@ impl AiPage {
         if self.clients_grow() && self.state.ai_clients.len() < MAX_CLIENTS {
             self.new_client_block(blocks, window, cx);
         }
-        let limits = prose(t!("ai.keys_limits").into_owned())
-            .debug_selector(|| "ai-keys-limits".into());
+        let limits =
+            prose(t!("ai.keys_limits").into_owned()).debug_selector(|| "ai-keys-limits".into());
         self.push(blocks, block().mt(m(PAD)).child(limits));
     }
 
@@ -414,7 +421,10 @@ impl AiPage {
             offered.push((ClientControl::Unpin, "unpin", t!("ai.key_unpin")));
         } else if readable
             && client.program.is_none()
-            && client.spoke.as_deref().is_some_and(|spoke| !is_shell(spoke))
+            && client
+                .spoke
+                .as_deref()
+                .is_some_and(|spoke| !is_shell(spoke))
             && self.clients_grow()
         {
             offered.push((ClientControl::Pin, "pin", t!("ai.key_pin")));
@@ -445,9 +455,8 @@ impl AiPage {
                     .child(action)
             })
             .collect();
-        let made = (client.made > 0).then(|| {
-            div().child(t!("ai.key_made", day = utc_day(client.made)).into_owned())
-        });
+        let made = (client.made > 0)
+            .then(|| div().child(t!("ai.key_made", day = utc_day(client.made)).into_owned()));
         let listed = block()
             .mt(m(PAD))
             .debug_selector(move || format!("ai-key-client-{row}"))

@@ -698,10 +698,7 @@ fn the_command_for_claude_code_names_this_program_as_one_word() {
     );
     // A path a shell would take apart is quoted.
     assert_eq!(
-        mcp_command(
-            std::path::Path::new("/home/dev/my tools/it's/mimir"),
-            None
-        ),
+        mcp_command(std::path::Path::new("/home/dev/my tools/it's/mimir"), None),
         r"claude mcp add mimir -- '/home/dev/my tools/it'\''s/mimir' mcp"
     );
 }

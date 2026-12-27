@@ -13,12 +13,12 @@ use super::{
 };
 use crate::access::at_click::{Click, Seen};
 use crate::access::{live_value, Clicked, Gate, UserChange, Widening};
-use crate::seal::Reading;
 use crate::audit::AuditEntry;
 use crate::client_keys::{
     is_shell, named_in_log, remove_key_file, write_key_file, ClientKey, ClientValue, CLIENT_KIND,
     MAX_CLIENTS,
 };
+use crate::seal::Reading;
 use crate::store::Store;
 
 impl Gate {
@@ -137,12 +137,7 @@ impl Gate {
     /// The click that removes a client. What the vault does not take now is
     /// kept beside it, before the entry goes: a run that breaks off between
     /// the two has removed the client.
-    pub(in crate::access) fn drop_client(
-        &self,
-        store: &Store,
-        client: &str,
-        click: &mut Click,
-    ) {
+    pub(in crate::access) fn drop_client(&self, store: &Store, client: &str, click: &mut Click) {
         let remove = || {
             self.client_nos.say(|nos| {
                 nos.removed.insert(client.to_owned());

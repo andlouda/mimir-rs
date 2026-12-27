@@ -107,7 +107,7 @@ impl Word {
             )
     }
 
-    fn is_about_bars(&self) -> bool {
+    pub(crate) fn is_about_bars(&self) -> bool {
         matches!(
             self,
             Word::Take(Take::Bar { .. }) | Word::Give(Give::Unbar { .. })
@@ -120,7 +120,7 @@ impl Word {
         matches!(self, Word::Take(take) if !matches!(take, Take::LetGo(_)))
     }
 
-    fn apply(&self, limits: &mut Limits) -> Result<(), Refused> {
+    pub(crate) fn apply(&self, limits: &mut Limits) -> Result<(), Refused> {
         match self {
             Word::Take(take) => limits.take(take),
             Word::Give(give) => limits.give(give),
@@ -136,9 +136,47 @@ struct Count {
     takes: u64,
 }
 
+/// Which write of the register is the last: of the levels and sets, and of
+/// the bar lists. They go on over the end of a vault: a register of a new one
+/// begins above them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Revisions {
+    pub(crate) sessions: u64,
+    pub(crate) bars: u64,
+}
+
+impl Revisions {
+    /// The higher one of each.
+    pub(crate) fn or_later(self, other: Self) -> Self {
+        Self {
+            sessions: self.sessions.max(other.sessions),
+            bars: self.bars.max(other.bars),
+        }
+    }
+
+    /// After one more write of whichever these words are about.
+    pub(crate) fn after(self, words: &[Word]) -> Self {
+        Self {
+            sessions: self.sessions + u64::from(words.iter().any(|word| !word.is_about_bars())),
+            bars: self.bars + u64::from(words.iter().any(Word::is_about_bars)),
+        }
+    }
+
+    fn of(self, name: &str) -> u64 {
+        if name == BARS_NAME {
+            self.bars
+        } else {
+            self.sessions
+        }
+    }
+}
+
 /// What this run knows of the two secrets.
 #[derive(Default)]
 struct Seen {
+    /// Writes there were, whether or not this run knows of a register now:
+    /// nothing older counts, and what is made begins above.
+    floor: Revisions,
     /// The latest it has read or written of each: one that is older was put
     /// back.
     counts: BTreeMap<&'static str, Count>,
@@ -184,19 +222,24 @@ impl Register {
         )
     }
 
-    /// The hook, the levels and the sets alone, where no bar lists are kept
-    /// with them ([`crate::seal`], the register beside the vault).
-    pub(crate) fn sessions(&self) -> Kept {
-        match self.part::<SessionsOnDisk>(false) {
-            Some(None) => Kept::Never,
-            Some(Some(limits)) => Kept::Is(limits),
-            None => Kept::Unreadable,
+    /// The last writes this run knows of.
+    pub(crate) fn revisions(&self) -> Revisions {
+        let seen = self.known();
+        let of = |name| {
+            seen.counts
+                .get(name)
+                .map_or(0, |count: &Count| count.revision)
+        };
+        Revisions {
+            sessions: of(LIMITS_NAME),
+            bars: of(BARS_NAME),
         }
     }
 
-    /// Writes them over whatever is there.
-    pub(crate) fn put_sessions(&self, limits: &Limits) -> bool {
-        self.put_part::<SessionsOnDisk>(limits)
+    /// There were these writes already: what is made begins above them.
+    pub(crate) fn goes_on_after(&self, revisions: Revisions) {
+        let mut seen = self.known();
+        seen.floor = seen.floor.or_later(revisions);
     }
 
     /// What a click right now has seen of other windows.
@@ -204,10 +247,14 @@ impl Register {
         Moment(self.known().overtaken)
     }
 
-    /// The user ended the vault: another one that comes in its place has
-    /// nothing to do with what this run knew.
+    /// There is no vault: another one that comes in its place need not have
+    /// a register. What is older than what this run knew does not count
+    /// there either.
     pub fn forget(&self) {
-        self.known().counts.clear();
+        let known = self.revisions();
+        let mut seen = self.known();
+        seen.floor = seen.floor.or_later(known);
+        seen.counts.clear();
     }
 
     /// Whether there is no register yet, though its bar lists may be written
@@ -336,7 +383,7 @@ impl Register {
     fn make_part<P: Part>(&self, limits: &Limits) -> Result<(), NotKept> {
         let mut answer = Err(NotKept::Vault);
         let mut wrote = Count {
-            revision: 1,
+            revision: self.known().floor.of(P::NAME).saturating_add(1),
             takes: 0,
         };
         let mut whole = limits.clone();
@@ -379,8 +426,9 @@ impl Register {
     /// from what this run knew, so that no older one counts again.
     fn put_part<P: Part>(&self, limits: &Limits) -> bool {
         let known = self.count(P::NAME);
+        let floor = self.known().floor.of(P::NAME);
         let count = Count {
-            revision: known.revision.saturating_add(1),
+            revision: known.revision.max(floor).saturating_add(1),
             takes: known.takes.saturating_add(1),
         };
         let put =
@@ -404,7 +452,8 @@ impl Register {
     fn see(&self, name: &'static str, count: Count) -> bool {
         let mut seen = self.known();
         let known = seen.counts.get(name).copied();
-        if known.is_some_and(|known| count.revision < known.revision) {
+        let older = known.is_some_and(|known| count.revision < known.revision);
+        if older || count.revision < seen.floor.of(name) {
             return false;
         }
         if known.is_some_and(|known| count.takes != known.takes) {
@@ -451,6 +500,22 @@ trait Part {
     fn read(bytes: &[u8]) -> Option<(Count, Limits)>;
     /// `None` if it does not fit into a secret.
     fn write(count: Count, limits: &Limits) -> Option<Zeroizing<Vec<u8>>>;
+}
+
+/// The hook, the levels and the sets as they are written, where no bar lists
+/// are kept with them ([`crate::seal`], the register beside the vault). Which
+/// write it is stands elsewhere there, so the same state is the same bytes.
+pub(crate) fn sessions_as_written(limits: &Limits) -> Option<Zeroizing<Vec<u8>>> {
+    let count = Count {
+        revision: 1,
+        takes: 0,
+    };
+    SessionsOnDisk::write(count, limits)
+}
+
+/// What [`sessions_as_written`] wrote; `None` for anything else.
+pub(crate) fn sessions_read(bytes: &[u8]) -> Option<Limits> {
+    SessionsOnDisk::read(bytes).map(|(_, limits)| limits)
 }
 
 fn bytes_of(on_disk: &impl Serialize) -> Option<Zeroizing<Vec<u8>>> {

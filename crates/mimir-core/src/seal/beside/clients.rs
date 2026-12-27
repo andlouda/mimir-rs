@@ -11,15 +11,24 @@
 //!
 //! Where the file is not what its note says, nobody can tell who was
 //! removed: nobody connects until the user has looked at the list
-//! ([`ClientNos::doubt`]).
+//! ([`ClientNos::doubt`]). Nothing vouches for the note either, so its number
+//! only takes: one below what this run has seen is a loss, and one no run
+//! could have reached is no note of Mimir's.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::fs::File;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use mimir_proto::control::Level;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use super::{lock, Ids, Plain, SealVault as _, Store};
+use super::{digest_of, lock, HeldNote, Ids, Store, StoreError};
+use super::{BESIDE_KIND, HELD_KIND, MARK_ABOUT};
+use crate::line_file;
+use crate::patience::Deadline;
 
 /// The ids of the entry and of its note, as those of the other two.
 const CLIENTS: Ids = (
@@ -52,54 +61,218 @@ impl ClientNos {
     }
 }
 
+/// The highest number a note is believed. No run gets there by writing, and
+/// what is added to it cannot run over.
+const HIGHEST_WRITE: u64 = 1 << 62;
+
+/// What the file and its note say together.
+struct OnDisk {
+    /// The number the note gives; 0 where it gives none.
+    write: u64,
+    now: Now,
+}
+
+enum Now {
+    Is(ClientNos),
+    /// There has to be a file, and what is there is not it.
+    Lost,
+    /// The files cannot be opened right now: nothing is written on that word.
+    Unread,
+}
+
+/// What this run wrote last, and which write that was.
+struct Wrote {
+    write: u64,
+    nos: ClientNos,
+}
+
 /// The file with it, and what this run knows of it.
-pub(crate) struct ClientsBeside(Plain);
+pub(crate) struct ClientsBeside {
+    store: Mutex<Option<Arc<Store>>>,
+    /// It holds, whatever becomes of the file, until another window writes.
+    memory: Mutex<Option<Wrote>>,
+    /// The highest number a note had when this run looked.
+    seen: AtomicU64,
+    /// When this last waited for the lock of the windows for nothing.
+    gave_up: Mutex<Option<Instant>>,
+}
 
 impl ClientsBeside {
     pub(crate) fn new() -> Self {
-        Self(Plain::new(CLIENTS))
+        Self {
+            store: Mutex::default(),
+            memory: Mutex::default(),
+            seen: AtomicU64::new(0),
+            gave_up: Mutex::default(),
+        }
     }
 
     pub(crate) fn use_store(&self, store: &Arc<Store>) {
-        *lock(&self.0.store) = Some(Arc::clone(store));
+        *lock(&self.store) = Some(Arc::clone(store));
     }
 
-    /// What holds now.
-    pub(crate) fn now(&self) -> ClientNos {
-        let lost = || ClientNos {
-            doubt: true,
-            ..ClientNos::default()
+    fn store(&self) -> Option<Arc<Store>> {
+        lock(&self.store).clone()
+    }
+
+    /// The turn of all windows at the file. Never taken twice by one thread.
+    /// One that does not get it in time goes on without: a "no" is never
+    /// dropped for a program that stands still.
+    fn alone<T>(&self, step: impl FnOnce() -> T) -> T {
+        let directory = self
+            .store()
+            .and_then(|store| File::open(store.directory()).ok());
+        let deadline = Deadline::after(crate::audit::RECORD_PATIENCE);
+        let mut gave_up = *lock(&self.gave_up);
+        let alone = directory
+            .as_ref()
+            .and_then(|directory| line_file::alone(directory, deadline, &mut gave_up).ok());
+        *lock(&self.gave_up) = gave_up;
+        let done = step();
+        drop(alone);
+        done
+    }
+
+    fn on_disk(&self) -> OnDisk {
+        let is = |write, now| OnDisk { write, now };
+        let Some(store) = self.store() else {
+            return is(0, Now::Is(ClientNos::default()));
         };
-        match self.0.now() {
-            Ok(None) => ClientNos::default(),
-            Ok(Some(content)) => serde_json::from_slice(&content).unwrap_or_else(|_| lost()),
-            Err(()) => lost(),
+        let content = match store.get::<Value>(BESIDE_KIND, CLIENTS.0) {
+            Ok(entry) => Some(entry.and_then(|entry| entry.value)),
+            Err(StoreError::Damaged { .. }) => None,
+            Err(_) => return is(0, Now::Unread),
+        };
+        let note = match store.get::<HeldNote>(HELD_KIND, CLIENTS.1) {
+            Ok(entry) => entry.and_then(|entry| entry.value),
+            Err(StoreError::Damaged { .. }) => return is(0, Now::Lost),
+            Err(_) => return is(0, Now::Unread),
+        };
+        let Some(note) = note else {
+            // Without a note there has to be no file.
+            return match content {
+                Some(None) => is(0, Now::Is(ClientNos::default())),
+                _ => is(0, Now::Lost),
+            };
+        };
+        let read = note.entry.split_once(' ').and_then(|(write, digest)| {
+            let write = write.parse::<u64>().ok()?;
+            (write < HIGHEST_WRITE).then_some((write, digest))
+        });
+        let Some((write, noted)) = read else {
+            return is(0, Now::Lost);
+        };
+        let Some(content) = content else {
+            return is(write, Now::Lost);
+        };
+        let bytes = content.as_ref().map(|value| value.to_string().into_bytes());
+        if digest_of(bytes.as_deref()) != noted {
+            return is(write, Now::Lost);
+        }
+        let nos = content.map_or(Ok(ClientNos::default()), serde_json::from_value);
+        is(write, nos.map_or(Now::Lost, Now::Is))
+    }
+
+    /// What holds, with the files as they are read just now: what this run
+    /// wrote is the last word until a later write is seen, and a file older
+    /// than one that was seen is a loss.
+    fn look(&self) -> Now {
+        let disk = self.on_disk();
+        let seen = self
+            .seen
+            .fetch_max(disk.write, Ordering::SeqCst)
+            .max(disk.write);
+        match lock(&self.memory).as_ref() {
+            Some(wrote) if wrote.write >= seen => Now::Is(wrote.nos.clone()),
+            _ if disk.write < seen && !matches!(disk.now, Now::Unread) => Now::Lost,
+            _ => disk.now,
+        }
+    }
+
+    /// What holds now. A loss is written down where it is found, so that no
+    /// older pair put back afterwards takes it away again.
+    pub(crate) fn now(&self) -> ClientNos {
+        match self.look() {
+            Now::Is(nos) => nos,
+            Now::Unread => in_doubt(),
+            // Perhaps in the middle of a write of another window.
+            Now::Lost => self.alone(|| match self.look() {
+                Now::Is(nos) => nos,
+                Now::Unread => in_doubt(),
+                Now::Lost => {
+                    let _ = self.write(in_doubt());
+                    in_doubt()
+                }
+            }),
         }
     }
 
     /// Changes it. What is taken holds for this run also where it could not
     /// be written (`false`).
     pub(crate) fn say(&self, change: impl FnOnce(&mut ClientNos)) -> bool {
-        self.0.alone(|| {
-            let mut nos = self.now();
+        self.alone(|| {
+            let mut nos = match self.look() {
+                Now::Is(nos) => nos,
+                Now::Lost | Now::Unread => in_doubt(),
+            };
             change(&mut nos);
-            serde_json::to_vec(&nos).is_ok_and(|content| self.0.put("", &content).is_ok())
+            self.write(nos)
         })
     }
 
     /// Nothing is taken beside the entries any more. The note stays, so that
     /// no older file is ever the latest.
     pub(crate) fn clear(&self) -> bool {
-        self.0.alone(|| self.0.write(None)).is_ok()
+        self.alone(|| self.write(ClientNos::default()))
+    }
+
+    /// Writes this with a number above every one before; the note first, so
+    /// that a run that breaks off between the two leaves a loss and never the
+    /// state before a "no". Called with the turn.
+    fn write(&self, nos: ClientNos) -> bool {
+        let content = (!nos.is_empty()).then(|| serde_json::to_value(&nos));
+        let write = {
+            let mut memory = lock(&self.memory);
+            let last = memory.as_ref().map_or(0, |wrote| wrote.write);
+            let seen = self.seen.load(Ordering::SeqCst).max(self.on_disk().write);
+            let write = last.max(seen) + 1;
+            *memory = Some(Wrote { write, nos });
+            write
+        };
+        let Some(store) = self.store() else {
+            // Without a place there is nothing to take away.
+            return content.is_none();
+        };
+        let Ok(content) = content.transpose() else {
+            return false;
+        };
+        // In the form the store gives it back in, whose digest is noted.
+        let bytes = content.as_ref().map(|value| value.to_string().into_bytes());
+        let note = HeldNote {
+            kind: MARK_ABOUT.to_owned(),
+            entry: format!("{write} {}", digest_of(bytes.as_deref())),
+        };
+        if store.put(HELD_KIND, CLIENTS.1, &note).is_err() {
+            return false;
+        }
+        match content {
+            Some(content) => store.put(BESIDE_KIND, CLIENTS.0, &content).is_ok(),
+            None => store.delete(BESIDE_KIND, CLIENTS.0).is_ok(),
+        }
+    }
+}
+
+/// Something was lost: what stood there is not known.
+fn in_doubt() -> ClientNos {
+    ClientNos {
+        doubt: true,
+        ..ClientNos::default()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
-
     use super::*;
-    use crate::seal::{BESIDE_KIND, HELD_KIND};
 
     const ID: &str = "aa11aa11aa11aa11aa11aa11aa11aa11";
 
@@ -144,5 +317,68 @@ mod tests {
 
         assert!(start(&store).clear());
         assert!(start(&store).now().is_empty());
+    }
+
+    /// Fails if a window that saw a removal believes an older pair, or no
+    /// files at all, or if a number somebody planted lets one write win for
+    /// good.
+    #[test]
+    fn what_a_window_has_seen_is_not_taken_back_by_changing_file_and_note() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(directory.path()).unwrap());
+        let writer = start(&store);
+        assert!(writer.say(|nos| {
+            nos.highest.insert("b".to_owned(), Level::Read);
+        }));
+        let pair = || {
+            (
+                store.get::<Value>(BESIDE_KIND, CLIENTS.0).unwrap().unwrap(),
+                store
+                    .get::<HeldNote>(HELD_KIND, CLIENTS.1)
+                    .unwrap()
+                    .unwrap(),
+            )
+        };
+        let (file, note) = pair();
+        assert!(writer.say(|nos| {
+            nos.removed.insert(ID.to_owned());
+        }));
+
+        // The older pair, put back: it fits, and it is not believed.
+        let reader = start(&store);
+        assert!(reader.now().removed.contains(ID));
+        store
+            .put(BESIDE_KIND, CLIENTS.0, &file.value.unwrap())
+            .unwrap();
+        store
+            .put(HELD_KIND, CLIENTS.1, &note.value.unwrap())
+            .unwrap();
+        assert!(reader.now().doubt);
+        // It is written down: a run that never saw it knows it too.
+        assert!(start(&store).now().doubt);
+        assert!(writer.now().doubt);
+
+        // Both gone.
+        let reader = start(&store);
+        assert!(reader.now().doubt);
+        store.delete(BESIDE_KIND, CLIENTS.0).unwrap();
+        store.delete(HELD_KIND, CLIENTS.1).unwrap();
+        assert!(reader.now().doubt);
+
+        // A number that no run reaches is no note, and nothing runs over.
+        assert!(start(&store).clear());
+        for number in [u64::MAX, HIGHEST_WRITE] {
+            let planted = HeldNote {
+                kind: MARK_ABOUT.to_owned(),
+                entry: format!("{number} -"),
+            };
+            store.put(HELD_KIND, CLIENTS.1, &planted).unwrap();
+            let late = start(&store);
+            assert!(late.now().doubt);
+            assert!(late.say(|nos| {
+                nos.removed.insert(ID.to_owned());
+            }));
+            assert!(start(&store).now().removed.contains(ID));
+        }
     }
 }

@@ -941,6 +941,10 @@ const ALL: &[Trigger] = &[
     // Making the seals anew takes the alarm away, and its fresh proof
     // never goes through a client (docs/SPEC.md, "Siegel neu anlegen").
     entry("event:VaultPageEvent.SealsAnewRequested", RIGHTS),
+    // The sections and the explanations of every page that has them.
+    entry("page_layout::NextSection", HAND),
+    entry("page_layout::PreviousSection", HAND),
+    entry("page_layout::ToggleExplanations", HAND),
     // The page AI.
     entry("ai_page::Close", LEAVE_PAGE),
     entry("ai_page::FocusNext", HAND),

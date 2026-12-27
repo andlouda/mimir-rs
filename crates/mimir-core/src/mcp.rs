@@ -89,10 +89,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use mimir_proto::control::{
-    AgentInfo, Change, ClientMessage, HelloKey, Level, NamedKey, Page, PaneSide, ReadWhat, ReferenceKind,
-    RefusalCode, ServerMessage, Side, Tool, WaitUntil, WindowPart, MAX_LINE, MAX_PART_WIDTH,
-    MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
-    THIS_MACHINE,
+    AgentInfo, Change, ClientMessage, HelloKey, Level, NamedKey, Page, PaneSide, ReadWhat,
+    ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitUntil, WindowPart, MAX_LINE,
+    MAX_PART_WIDTH, MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL,
+    TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor, FORWARD_LOWEST_LOCAL_PORT, MAX_FORWARD_HOST};
 use serde_json::{json, Map, Value};
@@ -1152,8 +1152,9 @@ where
     }
 
     fn connect_now(&mut self) -> Result<Open<C>, String> {
-        let key = (self.key)()
-            .map_err(|problem| format!("This MCP server has no key for Mimir: {problem}. {NO_KEY}"))?;
+        let key = (self.key)().map_err(|problem| {
+            format!("This MCP server has no key for Mimir: {problem}. {NO_KEY}")
+        })?;
         let mut connection = (self.connect)().map_err(|_| UNREACHABLE.to_owned())?;
         let hello = ClientMessage::Hello {
             protocol: PROTOCOL,
@@ -1175,9 +1176,7 @@ where
                         "Mimir was asked too often in a short time, by this agent or by \
                          programs without a valid key. Try again later."
                     }
-                    RefusalCode::Busy => {
-                        "Mimir serves as many agents as it takes at the moment."
-                    }
+                    RefusalCode::Busy => "Mimir serves as many agents as it takes at the moment.",
                     _ => "Mimir does not admit this agent.",
                 };
                 Err(with_message(sentence, &message))

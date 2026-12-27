@@ -15,9 +15,9 @@ use std::time::Duration;
 use mimir_core::client_keys::{ClientKey, KeyProblem};
 use mimir_core::mcp::{serve, serve_with_key, socket_path, Connection, SocketConnection};
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, HelloKey, Level, Levels, NamedKey, PaneInfo,
-    PaneRights, ReadWhat, RefusalCode, ServerMessage, SetInfo, Side, Tool, ToolAccess, WaitUntil,
-    WaitingInfo, MAX_LINE, MAX_READ_LINES, PROTOCOL,
+    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, HelloKey, Level, Levels, NamedKey,
+    PaneInfo, PaneRights, ReadWhat, RefusalCode, ServerMessage, SetInfo, Side, Tool, ToolAccess,
+    WaitUntil, WaitingInfo, MAX_LINE, MAX_READ_LINES, PROTOCOL,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde_json::{json, Map, Value};
@@ -5024,7 +5024,11 @@ fn run_with_key(
     let input = format!(
         "{}\n{}\n",
         initialize("2025-06-18"),
-        request(1, "tools/call", json!({"name": "show_inbox", "arguments": {}}))
+        request(
+            1,
+            "tools/call",
+            json!({"name": "show_inbox", "arguments": {}})
+        )
     );
     let mut output = Vec::new();
     let connect = || {
@@ -5070,10 +5074,7 @@ fn the_key_goes_into_the_hello_and_into_no_answer() {
 /// asked then, and the agent is told why.
 #[test]
 fn a_key_that_cannot_be_used_is_said_and_no_hello_goes_out() {
-    let (heard, answers) = run_with_key(
-        || Err(KeyProblem::OpenToOthers),
-        || welcome().unwrap(),
-    );
+    let (heard, answers) = run_with_key(|| Err(KeyProblem::OpenToOthers), || welcome().unwrap());
     assert!(heard.is_empty(), "{heard:?}");
     assert!(answers.contains("chmod 600"), "{answers}");
 }

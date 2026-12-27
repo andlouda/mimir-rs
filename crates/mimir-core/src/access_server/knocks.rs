@@ -67,6 +67,8 @@ impl Knocking {
 impl Drop for Knocking {
     fn drop(&mut self) {
         let mut standing = self.knocks.standing();
-        standing.waiting.retain(|(number, _)| *number != self.number);
+        standing
+            .waiting
+            .retain(|(number, _)| *number != self.number);
     }
 }

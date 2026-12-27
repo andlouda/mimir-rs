@@ -748,7 +748,11 @@ pub fn mcp_command(program: &Path, key_file: Option<&Path>) -> String {
 
 /// Where Mimir writes the key files of this instance: beside its settings.
 pub fn key_directory(settings: Option<&Path>) -> Option<PathBuf> {
-    Some(settings?.parent()?.join(mimir_core::client_keys::KEY_DIRECTORY))
+    Some(
+        settings?
+            .parent()?
+            .join(mimir_core::client_keys::KEY_DIRECTORY),
+    )
 }
 
 /// The state with the command lines of this program in it: one for each

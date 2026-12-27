@@ -1,0 +1,384 @@
+//! The layout all full pages share, looked at on the page "AI" (a list of
+//! tools) and on the settings page (rows and a list of places): at each
+//! step of width nothing runs past the edge or over something else, the
+//! text keeps to its measure, two entries of a list stand apart, and the
+//! list of the sections leads where it says.
+//!
+//! Where things are comes from where the pages say their parts are, never
+//! from fixed pixel values.
+
+use std::path::PathBuf;
+
+use gpui::{
+    div, prelude::*, px, size, Bounds, Context, Entity, Modifiers, Pixels, TestAppContext,
+    VisualContext, VisualTestContext, Window,
+};
+use mimir_proto::control::Level;
+use mimir_ui::ai_page::{self, level_tools, AiPage, AiPageEvent, AiState};
+use mimir_ui::page::WIDE_FROM;
+use mimir_ui::page_layout::{
+    WidthStep, CONTENT_WIDTH, ENTRY_GAP, MEDIUM_FROM, READING_WIDTH, SECTIONS_FROM, SECTION_GAP,
+};
+use mimir_ui::settings_page::{self, Place, PlaceKind, SettingsInfo, SettingsPage};
+use mimir_ui::theme::{self, TextSize, PAD};
+
+/// Tall enough for either page at any width.
+const TALL: f32 = 40000.;
+/// A window that shows a part of a page.
+const LOW: f32 = 500.;
+
+/// The narrowest page of each step at this scale, and one far wider than
+/// everything on it.
+fn widths(scale: f32) -> [(f32, WidthStep); 5] {
+    [
+        (320. * scale, WidthStep::Narrow),
+        (MEDIUM_FROM * scale + 1., WidthStep::Medium),
+        (SECTIONS_FROM * scale + 1., WidthStep::Wide),
+        (WIDE_FROM * scale + 1., WidthStep::VeryWide),
+        (3. * WIDE_FROM, WidthStep::VeryWide),
+    ]
+}
+
+fn if_any(cx: &mut VisualTestContext, name: &str) -> Option<Bounds<Pixels>> {
+    // `debug_bounds` wants a name that lives as long as the program.
+    let name: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    cx.debug_bounds(name)
+}
+
+fn bounds(cx: &mut VisualTestContext, name: &str) -> Bounds<Pixels> {
+    if_any(cx, name).unwrap_or_else(|| panic!("{name} is not painted"))
+}
+
+fn resize(cx: &mut VisualTestContext, width: f32, height: f32) {
+    cx.simulate_resize(size(px(width), px(height)));
+    cx.run_until_parked();
+}
+
+fn set_text_size(cx: &mut VisualTestContext, pixels: u32) -> f32 {
+    let text_size = TextSize::from_pixels(pixels).expect("a step");
+    cx.update(|window, _| theme::apply_text_size(text_size, window));
+    cx.run_until_parked();
+    cx.update(|window, _| theme::scale(window))
+}
+
+fn open_ai(cx: &mut TestAppContext) -> (Entity<AiPage>, &mut VisualTestContext) {
+    cx.update(ai_page::init);
+    cx.add_window_view(|_window, cx| AiPage::new(AiState::default(), cx))
+}
+
+fn open_settings(cx: &mut TestAppContext) -> (Entity<SettingsPage>, &mut VisualTestContext) {
+    let place = |kind, path: &str| Place {
+        kind,
+        path: PathBuf::from(path),
+    };
+    let info = SettingsInfo {
+        file: Some(PathBuf::from("/home/user/.config/mimir-rs/settings")),
+        places: vec![
+            place(PlaceKind::Vault, "/home/user/.local/share/mimir-rs/vault"),
+            place(PlaceKind::Record, "/home/user/.local/share/mimir-rs/record"),
+            place(PlaceKind::TmuxSocket, "/tmp/tmux-1000/mimir"),
+        ],
+        ..SettingsInfo::default()
+    };
+    cx.update(settings_page::init);
+    cx.add_window_view(|_window, cx| SettingsPage::new(info, cx))
+}
+
+/// What the owner saw: the description of `list_panes` ran straight into
+/// `read_pane`. Fails without the gap between the entries of a list.
+#[gpui::test]
+fn two_tools_stand_apart_at_every_width(cx: &mut TestAppContext) {
+    let (_page, cx) = open_ai(cx);
+    for pixels in [14, 20] {
+        let scale = set_text_size(cx, pixels);
+        for (width, step) in widths(scale) {
+            resize(cx, width, TALL);
+            let at = format!("{step:?}, {width} wide, size {pixels}");
+            let main = bounds(cx, "ai-main");
+            for level in Level::ALL {
+                let of = format!("ai-level-{}-tool", level.number());
+                let entries: Vec<Bounds<Pixels>> = (0..level_tools(level).len())
+                    .map(|index| bounds(cx, &format!("{of}-{index}-entry")))
+                    .collect();
+                for (index, entry) in entries.iter().enumerate() {
+                    let name = bounds(cx, &format!("{of}-{index}"));
+                    let words = bounds(cx, &format!("{of}-{index}-words"));
+                    let apart = words.left() >= name.right() || words.top() >= name.bottom();
+                    assert!(apart, "{at}: {name:?} over {words:?}");
+                    // Everything of an entry is inside it, and it in the page.
+                    let last = name.bottom().max(words.bottom());
+                    assert!(last <= entry.bottom() + px(0.5), "{at}: {entry:?}");
+                    assert!(
+                        entry.left() >= main.left() && entry.right() <= main.right() + px(0.5),
+                        "{at}: {entry:?} in {main:?}"
+                    );
+                }
+                for pair in entries.windows(2) {
+                    let gap = f32::from(pair[1].top() - pair[0].bottom());
+                    assert!(
+                        (gap - ENTRY_GAP * scale).abs() < 1.5,
+                        "{at}: a gap of {gap}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Fails when the text grows with the window again, or when a step puts
+/// something beside the content that has no room there.
+#[gpui::test]
+fn the_text_keeps_to_its_measure_and_nothing_stands_over_it(cx: &mut TestAppContext) {
+    let (_page, cx) = open_settings(cx);
+    for pixels in [14, 20] {
+        let scale = set_text_size(cx, pixels);
+        for (width, step) in widths(scale) {
+            resize(cx, width, TALL);
+            let at = format!("{step:?}, {width} wide, size {pixels}");
+            let main = bounds(cx, "settings-main");
+            assert!(
+                f32::from(main.size.width) <= (CONTENT_WIDTH + 4. * PAD) * scale + 1.,
+                "{at}: {main:?}"
+            );
+            let mut edge = main.right();
+            for (name, there) in [
+                ("settings-sections", step.sections_beside()),
+                ("settings-rail", step.notes_beside()),
+            ] {
+                let part = if_any(cx, name);
+                assert_eq!(part.is_some(), there, "{at}: {name}");
+                if let Some(part) = part {
+                    assert!(part.left() >= edge - px(0.5), "{at}: {name} {part:?}");
+                    assert!(part.right() <= px(width) + px(0.5), "{at}: {name} {part:?}");
+                    edge = part.right();
+                }
+            }
+            let bar = if_any(cx, "settings-section-bar");
+            assert_eq!(bar.is_some(), !step.sections_beside(), "{at}");
+            if let Some(bar) = bar {
+                assert!(bar.bottom() <= main.top() + px(0.5), "{at}: {bar:?}");
+            }
+
+            let places: Vec<Bounds<Pixels>> = (0..3)
+                .map(|index| bounds(cx, &format!("settings-place-{index}")))
+                .collect();
+            for place in &places {
+                assert!(
+                    place.left() >= main.left() && place.right() <= main.right() + px(0.5),
+                    "{at}: {place:?} in {main:?}"
+                );
+            }
+            for pair in places.windows(2) {
+                let gap = f32::from(pair[1].top() - pair[0].bottom());
+                assert!(
+                    (gap - ENTRY_GAP * scale).abs() < 1.5,
+                    "{at}: a gap of {gap}"
+                );
+            }
+            if !step.notes_beside() {
+                let notes = bounds(cx, "settings-notes");
+                assert!(
+                    f32::from(notes.size.width) <= READING_WIDTH * scale + 1.,
+                    "{at}: {notes:?}"
+                );
+                assert!(notes.top() >= places[2].bottom(), "{at}");
+            }
+            // More room above a section than between two entries.
+            let notices = bounds(cx, "settings-notices");
+            let started = bounds(cx, "settings-started-with");
+            assert!(started.top() - places[2].bottom() >= px(SECTION_GAP * scale - 1.));
+            assert!(notices.top() > started.bottom(), "{at}");
+        }
+    }
+}
+
+/// Holds a page with something else beside it, as the window does.
+struct Beside {
+    page: Entity<SettingsPage>,
+    taken: f32,
+}
+
+impl Render for Beside {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .child(div().w(px(self.taken)).flex_none().h_full())
+            .child(div().flex_1().min_w_0().h_full().child(self.page.clone()))
+    }
+}
+
+/// Fails when a page goes by the width of the window: beside a sidebar or a
+/// panel it has less.
+#[gpui::test]
+fn the_step_is_that_of_the_page_and_not_of_the_window(cx: &mut TestAppContext) {
+    cx.update(settings_page::init);
+    let (beside, cx) = cx.add_window_view(|_window, cx| Beside {
+        page: cx.new(|cx| SettingsPage::new(SettingsInfo::default(), cx)),
+        taken: 0.,
+    });
+    let window = WIDE_FROM + 100.;
+    resize(cx, window, LOW);
+    assert!(if_any(cx, "settings-rail").is_some());
+
+    // The sidebar opens: the page is drawn once more for what is left.
+    let set = |cx: &mut VisualTestContext, taken: f32| {
+        beside.update(cx, |beside, cx| {
+            beside.taken = taken;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    set(cx, 200.);
+    assert!(if_any(cx, "settings-rail").is_none());
+    assert!(if_any(cx, "settings-sections").is_some());
+    set(cx, window - MEDIUM_FROM);
+    assert!(if_any(cx, "settings-sections").is_none());
+    assert!(if_any(cx, "settings-section-bar").is_some());
+
+    // The window grows by what the page needs, and the sidebar stays.
+    set(cx, 200.);
+    resize(cx, WIDE_FROM + 200., LOW);
+    assert!(if_any(cx, "settings-rail").is_some());
+    set(cx, 0.);
+    assert!(if_any(cx, "settings-rail").is_some());
+}
+
+/// A click in the list and the keys lead to a section, and the page says
+/// which one is read.
+#[gpui::test]
+fn the_sections_are_reached_by_the_list_and_by_the_keys(cx: &mut TestAppContext) {
+    let (page, cx) = open_settings(cx);
+    resize(cx, WIDE_FROM + 100., LOW);
+    let main = bounds(cx, "settings-main");
+    let before = bounds(cx, "settings-started-with");
+    assert!(before.top() >= main.bottom(), "far down: {before:?}");
+
+    // Shortcuts, this installation, places, what it was started with.
+    let mark = bounds(cx, "settings-sections-3");
+    cx.simulate_click(mark.center(), Modifiers::none());
+    let there = bounds(cx, "settings-started-with");
+    assert!(
+        there.top() >= main.top() && there.bottom() <= main.bottom(),
+        "{there:?} in {main:?}"
+    );
+
+    cx.focus(&page);
+    cx.simulate_keystrokes("ctrl-pagedown");
+    let notices = bounds(cx, "settings-notices");
+    assert!(
+        notices.top() >= main.top() && notices.bottom() <= main.bottom(),
+        "{notices:?} in {main:?}"
+    );
+    cx.simulate_keystrokes("ctrl-pageup");
+    assert_eq!(bounds(cx, "settings-started-with"), there);
+    // Before the first there is none: the page is at its top.
+    cx.simulate_keystrokes("ctrl-pageup ctrl-pageup ctrl-pageup ctrl-pageup");
+    assert_eq!(bounds(cx, "settings-started-with"), before);
+}
+
+/// After a jump Tab goes on from there, not from where the keyboard was.
+#[gpui::test]
+fn tab_goes_on_in_the_section_the_user_went_to(cx: &mut TestAppContext) {
+    let (page, cx) = open_ai(cx);
+    resize(cx, SECTIONS_FROM + 100., LOW);
+    cx.focus(&page);
+    let top = bounds(cx, "ai-access");
+    // The second section: what a client may do.
+    cx.simulate_keystrokes("ctrl-pagedown");
+    let jumped = bounds(cx, "ai-access");
+    assert!(jumped.top() < top.top(), "{jumped:?}, before {top:?}");
+    cx.simulate_keystrokes("tab");
+    let main = bounds(cx, "ai-main");
+    let level = bounds(cx, "ai-level-1");
+    assert!(
+        level.top() >= main.top() && level.bottom() <= main.bottom(),
+        "{level:?} in {main:?}"
+    );
+    let access = bounds(cx, "ai-access");
+    assert!(
+        access.top() < main.top(),
+        "{access:?}: Tab went to the start"
+    );
+    // One back is the main switch, at the top of the page.
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(bounds(cx, "ai-access"), top);
+}
+
+/// Block U1. Fails when the keyboard stays on a switch that a jump scrolled
+/// out of sight: Enter pressed it unseen.
+#[gpui::test]
+fn enter_after_a_jump_presses_nothing_that_was_left_behind(cx: &mut TestAppContext) {
+    let (page, cx) = open_ai(cx);
+    resize(cx, SECTIONS_FROM + 100., LOW);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let seen = seen.clone();
+        cx.subscribe(&page, move |_, event: &AiPageEvent, _| {
+            seen.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+    let mut pressed = 0;
+    for way in ["key", "list"] {
+        // On the main switch: Enter presses it.
+        cx.focus(&page);
+        resize(cx, SECTIONS_FROM + 100., LOW);
+        cx.simulate_keystrokes("ctrl-pageup ctrl-pageup ctrl-pageup ctrl-pageup ctrl-pageup");
+        cx.simulate_keystrokes("tab tab enter");
+        pressed += 1;
+        assert_eq!(seen.borrow().len(), pressed, "{way}: {:?}", seen.borrow());
+        if way == "key" {
+            cx.simulate_keystrokes("ctrl-pagedown ctrl-pagedown");
+        } else {
+            let mark = bounds(cx, "ai-sections-2");
+            cx.simulate_click(mark.center(), Modifiers::none());
+        }
+        cx.simulate_keystrokes("enter space");
+        assert_eq!(seen.borrow().len(), pressed, "{way}: {:?}", seen.borrow());
+    }
+}
+
+/// What "More" puts away is marked in the texts. Fails when a text is marked
+/// that no page folds (the mark would be shown), when a mark is missing its
+/// partner, or when the two languages put away different parts.
+#[test]
+fn both_languages_put_away_the_same_parts_and_only_where_a_page_folds() {
+    let marked = |file: &str| -> Vec<(String, usize)> {
+        file.lines()
+            .filter(|line| line.contains('‖'))
+            .map(|line| {
+                let (key, text) = line.split_once(": ").expect("a text");
+                (key.to_owned(), text.matches('‖').count())
+            })
+            .collect()
+    };
+    let german = marked(include_str!("../locales/de.yml"));
+    assert_eq!(german, marked(include_str!("../locales/en.yml")));
+    assert!(!german.is_empty());
+    for (key, _) in german {
+        let folds = ["ai.seals_what", "ai.sets_what"].contains(&key.as_str())
+            || key.starts_with("settings.place_");
+        assert!(folds, "{key}");
+    }
+}
+
+/// The descriptions of the places are long: what matters stands there, the
+/// button and the key show the rest and put it away again.
+#[gpui::test]
+fn more_shows_the_whole_text_and_less_puts_it_away(cx: &mut TestAppContext) {
+    let (page, cx) = open_settings(cx);
+    resize(cx, WIDE_FROM + 100., TALL);
+    let short = bounds(cx, "settings-place-0").size.height;
+    let button = bounds(cx, "settings-places-more");
+    cx.simulate_click(button.center(), Modifiers::none());
+    let whole = bounds(cx, "settings-place-0").size.height;
+    assert!(whole > short, "{whole:?}, before {short:?}");
+
+    cx.focus(&page);
+    // All were short but this one: the key shows all, then none.
+    cx.simulate_keystrokes("f1");
+    assert_eq!(bounds(cx, "settings-place-0").size.height, whole);
+    cx.simulate_keystrokes("f1");
+    assert_eq!(bounds(cx, "settings-place-0").size.height, short);
+}

@@ -208,7 +208,7 @@ fn the_page_says_what_went_only_when_something_went(cx: &mut TestAppContext) {
     cx.update(record_page::init);
     let (page, cx) =
         cx.add_window_view(|_window, cx| RecordPage::new(RecordState::empty(pane(3)), cx));
-    cx.simulate_resize(size(px(WIDE_FROM + 100.), px(2400.)));
+    cx.simulate_resize(size(px(WIDE_FROM + 286.), px(2400.)));
     cx.run_until_parked();
     // The note is always there; nothing happened, so no sentence.
     assert!(shown(cx, "record-kept"));

@@ -437,9 +437,9 @@ fn a_client_is_made_only_after_the_bar_and_removed_at_once(cx: &mut TestAppConte
     setup.workspace.update(setup.cx, |workspace, cx| {
         workspace.set_ai_state(state, 1_766_160_000_000, cx)
     });
-    setup
-        .workspace
-        .update(setup.cx, |workspace, cx| workspace.show_made_client(Ok(made), cx));
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.show_made_client(Ok(made), cx)
+    });
     let copy = AiPageEvent::ClientCommandCopied("aa11aa11aa11aa11aa11aa11aa11aa11".to_owned());
     page.update(setup.cx, |_, cx| cx.emit(copy));
     setup.cx.run_until_parked();

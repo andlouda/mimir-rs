@@ -260,9 +260,7 @@ impl Setup {
     fn confirmed(&self, ticket: u64, what: Widening) {
         assert!(self.gate.ask_to_widen(Ticket(ticket), what.clone()));
         self.now.fetch_add(WIDENING_REST_MS, Ordering::SeqCst);
-        let yes = self
-            .gate
-            .confirm_widening(Ticket(ticket), AnswerWay::Click);
+        let yes = self.gate.confirm_widening(Ticket(ticket), AnswerWay::Click);
         assert_eq!(yes, Ok(what));
     }
 
@@ -403,7 +401,9 @@ async fn tries_have_a_limit_and_never_lock_a_client_out() {
     assert_eq!(setup.entries().len(), before + 1, "one entry a minute");
     setup.enters(2, &made).await;
     // Time gives one more.
-    setup.now.fetch_add(REFUSED_HELLOS.every_ms, Ordering::SeqCst);
+    setup
+        .now
+        .fetch_add(REFUSED_HELLOS.every_ms, Ordering::SeqCst);
     let answer = setup.hello(3, Some(&wrong)).await;
     assert_eq!(refused(&answer), Some(RefusalCode::Key));
 }
@@ -582,16 +582,16 @@ async fn a_level_is_lowered_at_the_click_and_raised_with_a_ticket() {
     assert_eq!(setup.last().level, Some(1));
     let named = format!("client:{}", made.id);
     assert_eq!(setup.last().allowed_by.as_deref(), Some(named.as_str()));
-    assert_eq!(
-        setup.code_of(1, minimize()).await,
-        Some(RefusalCode::Level)
-    );
+    assert_eq!(setup.code_of(1, minimize()).await, Some(RefusalCode::Level));
 
     let raised = Widening::ClientLevelRaised {
         client: made.id.clone(),
         highest: Level::Write,
     };
-    assert_eq!(setup.gate.widening_of(&to(Level::Write)), Some(raised.clone()));
+    assert_eq!(
+        setup.gate.widening_of(&to(Level::Write)),
+        Some(raised.clone())
+    );
     setup.confirmed(1, raised);
     let begun = setup
         .gate
@@ -691,10 +691,7 @@ async fn removing_one_client_leaves_the_other() {
     assert_eq!(setup.enters(1, &one).await.name, "one");
     assert_eq!(setup.enters(2, &two).await.name, "two");
     let minimize = || Tool::MinimizePane { pane: 1 };
-    assert_eq!(
-        setup.code_of(1, minimize()).await,
-        Some(RefusalCode::Level)
-    );
+    assert_eq!(setup.code_of(1, minimize()).await, Some(RefusalCode::Level));
     assert_eq!(setup.code_of(2, minimize()).await, None);
     let old = setup.on_disk(&one.id);
 
@@ -733,9 +730,7 @@ async fn the_server_hears_at_once_that_a_client_is_gone() {
     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     assert!(!first.is_finished() && !second.is_finished());
 
-    let _begun = setup
-        .gate
-        .begin(UserChange::ClientRemoved(one.id.clone()));
+    let _begun = setup.gate.begin(UserChange::ClientRemoved(one.id.clone()));
 
     // At the click: before the log was written.
     tokio::time::timeout(std::time::Duration::from_secs(1), first)

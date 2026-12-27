@@ -1912,7 +1912,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                     let after = shows_it();
                                     let (tell, told) = oneshot::channel();
                                     gate_work.give(&access.gate, move |gate, clicked| {
-                                        let _ = tell.send(gate.make_client(clicked, &name, highest));
+                                        let _ =
+                                            tell.send(gate.make_client(clicked, &name, highest));
                                         after();
                                     });
                                     let workspace = emitter.downgrade();

@@ -413,8 +413,8 @@ pub use at_click::Clicked;
 use at_click::{Click, Seen};
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use clients::{
-    usable_client_name, ClientNotMade, Knock, ListedClient, MadeClient, Peer, CLIENT_LEVEL,
-    CLIENT_HELLOS, CLIENT_MADE, CLIENT_PINNED, CLIENT_REMOVED, CLIENT_UNPINNED, REFUSED_HELLOS,
+    usable_client_name, ClientNotMade, Knock, ListedClient, MadeClient, Peer, CLIENT_HELLOS,
+    CLIENT_LEVEL, CLIENT_MADE, CLIENT_PINNED, CLIENT_REMOVED, CLIENT_UNPINNED, REFUSED_HELLOS,
 };
 pub use kept_limits::{KeptLimit, LIMITS_LIFTED};
 use levels::{LevelValue, SessionPlace};
@@ -2442,9 +2442,7 @@ impl Gate {
             UserChange::ClientLevel { client, highest } => {
                 self.finish_client_level(client, *highest, begun.seen, click)
             }
-            UserChange::ClientUnpinned(client) => {
-                self.finish_client_unpinned(client, begun.seen)
-            }
+            UserChange::ClientUnpinned(client) => self.finish_client_unpinned(client, begun.seen),
             UserChange::PaneForgotten(pane) => {
                 if begun.dropped {
                     self.note_simple(*pane, false);

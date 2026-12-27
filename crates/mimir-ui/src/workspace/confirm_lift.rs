@@ -48,9 +48,7 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use gpui::{div, prelude::*, rgb, Context, Div, MouseButton, Window};
-use mimir_core::access::{
-    usable_client_name, AnswerWay, DeveloperSwitch, ListedClient, Widening,
-};
+use mimir_core::access::{usable_client_name, AnswerWay, DeveloperSwitch, ListedClient, Widening};
 use mimir_proto::control::Level;
 use mimir_proto::PaneId;
 use rust_i18n::t;

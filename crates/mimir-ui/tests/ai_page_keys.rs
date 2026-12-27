@@ -82,7 +82,11 @@ fn each_client_can_be_changed_and_removed_in_its_row(cx: &mut TestAppContext) {
         let mut client = listed("laptop");
         client.spoke = Some("/usr/bin/claude".to_owned());
         let (_page, cx, events) = open(cx, state(OPEN, vec![client]), width);
-        for part in ["ai-key-client-0", "ai-keys-limits", "ai-key-client-0-level-4"] {
+        for part in [
+            "ai-key-client-0",
+            "ai-keys-limits",
+            "ai-key-client-0-level-4",
+        ] {
             let painted = cx.debug_bounds(part).expect("it is shown");
             assert!(f32::from(painted.right()) <= width, "{part} at {width}");
         }
@@ -193,7 +197,9 @@ fn a_key_is_shown_only_when_asked_for_and_once(cx: &mut TestAppContext) {
         *events.borrow(),
         [AiPageEvent::ClientCommandCopied(ID.to_owned())]
     );
-    let printed = page.read_with(cx, |page, _| format!("{:?} {:?}", page.state(), page.made()));
+    let printed = page.read_with(cx, |page, _| {
+        format!("{:?} {:?}", page.state(), page.made())
+    });
     assert!(!printed.contains(key.reveal()));
 
     click(cx, "ai-key-hide");

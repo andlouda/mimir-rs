@@ -60,7 +60,10 @@ async fn while_the_vault_is_locked_nobody_new_is_let_in() {
         refused(&setup.hello(3, Some(&key)).await),
         Some(RefusalCode::Locked)
     );
-    assert_eq!(refused(&setup.hello(3, None).await), Some(RefusalCode::Locked));
+    assert_eq!(
+        refused(&setup.hello(3, None).await),
+        Some(RefusalCode::Locked)
+    );
     assert!(setup
         .gate
         .make_client_unticketed("new", Level::Read)
@@ -79,25 +82,19 @@ async fn while_the_vault_is_locked_nobody_new_is_let_in() {
         client: other.id.clone(),
         highest: Level::Read,
     }));
-    assert_eq!(
-        setup.code_of(2, minimize()).await,
-        Some(RefusalCode::Level)
-    );
+    assert_eq!(setup.code_of(2, minimize()).await, Some(RefusalCode::Level));
     setup.gate.remove_client(&made.id);
-    assert_eq!(
-        setup.code_of(1, minimize()).await,
-        Some(RefusalCode::Key)
-    );
+    assert_eq!(setup.code_of(1, minimize()).await, Some(RefusalCode::Key));
 
     setup.place.unlock();
     setup.gate.settle_seals();
-    assert_eq!(refused(&setup.hello(4, Some(&key)).await), Some(RefusalCode::Key));
+    assert_eq!(
+        refused(&setup.hello(4, Some(&key)).await),
+        Some(RefusalCode::Key)
+    );
     // The lowered one got its seal at the opening and counts.
     setup.enters(5, &other).await;
-    assert_eq!(
-        setup.code_of(5, minimize()).await,
-        Some(RefusalCode::Level)
-    );
+    assert_eq!(setup.code_of(5, minimize()).await, Some(RefusalCode::Level));
 }
 
 /// A client outlives the run, a removal as well, and so does the lock: after
@@ -160,7 +157,10 @@ fn a_client_is_never_taken_over_from_before() {
     let seals = Seals::new(MemorySeals::not_set_up());
     seals.load_held(&store, false);
     let elsewhere = tempfile::tempdir().unwrap();
-    assert_eq!(seals.take_over_once(&store, &elsewhere.path().join("marker")), 0);
+    assert_eq!(
+        seals.take_over_once(&store, &elsewhere.path().join("marker")),
+        0
+    );
     let read = seals.reading().entry(&store, CLIENT_KIND, PLANTED);
     assert!(!read.unwrap().unwrap().counts());
 }
@@ -173,7 +173,10 @@ async fn the_key_is_kept_nowhere() {
     let made = setup.makes("laptop", Level::Read);
     setup.enters(1, &made).await;
     let secret = made.key.reveal().trim_start_matches("mimir_").to_owned();
-    let digest = setup.on_disk(&made.id)["digest"].as_str().unwrap().to_owned();
+    let digest = setup.on_disk(&made.id)["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_ne!(digest, secret);
     let kept = setup.on_disk(&made.id).to_string();
     let logged = format!("{:?}", setup.entries());
@@ -267,7 +270,10 @@ async fn where_the_list_of_what_was_taken_is_lost_nobody_connects() {
     }
     // The user looks at the list, sees the one they had removed, and says so.
     let gate = setup.gate.clone();
-    assert!(!gate.clients_are_checked(gate.clicked()), "without its ticket");
+    assert!(
+        !gate.clients_are_checked(gate.clicked()),
+        "without its ticket"
+    );
     assert!(gate.remove_client(&gone.id));
     setup.confirmed(1, Widening::ClientsChecked);
     assert!(gate.clients_are_checked(gate.clicked()));

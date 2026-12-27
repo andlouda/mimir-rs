@@ -21,8 +21,11 @@
 //!   the state while the frame is built.
 //! - **Nothing that matters is behind a click.** The levels with the tools
 //!   they cover, the fixed rules and the connected clients stand on the
-//!   page, one under the other. The log is the one thing that is elsewhere,
-//!   and the page says where.
+//!   page, one under the other. Of long explanations what
+//!   matters stands there and the rest behind "More"
+//!   ([`page_layout::explained`]); what holds right now, and what a choice
+//!   does not give, always stands whole. The log is the one thing that is
+//!   elsewhere, and the page says where.
 //! - **What a client says is data.** Its role, and its name although the
 //!   user gave it that, are set in the
 //!   terminal's typeface, and every character that does not show is written
@@ -35,7 +38,8 @@
 //! of the moment. Everything else is quiet: switches stand at the left edge
 //! and what a switch means hangs under its words; the one action of a
 //! section stands at the right end of its title, the way the way back
-//! stands in the head row.
+//! stands in the band. Which section stands where on the page, and how far
+//! things are apart, comes from [`crate::page_layout`].
 //!
 //! The way to the log is the exception to that, because it has no list
 //! under it that would say what it belongs to. It stands under its
@@ -108,7 +112,10 @@ use mimir_proto::control::{Level, Levels, NamedKey, ReadWhat, ReferenceKind, Too
 use rust_i18n::t;
 
 use crate::page;
-use crate::settings_page::{section_title, COLUMN_WIDTH};
+use crate::page_layout::{
+    self, explained, LaidOut, PageLayout, CONTENT_WIDTH, ENTRY_GAP, LINE_GAP, PARAGRAPH_GAP,
+    READING_WIDTH, SECTION_GAP,
+};
 use crate::shortcuts;
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
@@ -162,8 +169,9 @@ const CONTROL_CONTEXT: &str = "AiControl";
 const OUTLINE: f32 = 1.;
 /// Above and below one line of text, so that it is [`ROW_HEIGHT`] high.
 const ROW_INSET: f32 = (ROW_HEIGHT - TEXT_LINE) / 2.;
-/// How wide a sentence that explains gets at most: about 75 characters.
-const PROSE_WIDTH: f32 = INDENT * 32.;
+/// The most the part of the page that scrolls gets wide: a block with the
+/// room of the frames at its edges, and the edges of the page.
+const MEASURE: f32 = CONTENT_WIDTH + 4. * PAD;
 /// The track of a switch and the knob in it.
 const SWITCH_WIDTH: f32 = 26.;
 const SWITCH_HEIGHT: f32 = 12.;
@@ -206,6 +214,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("home", ScrollToTop, Some(KEY_CONTEXT)),
         KeyBinding::new("end", ScrollToBottom, Some(KEY_CONTEXT)),
     ]);
+    cx.bind_keys(page_layout::keys(KEY_CONTEXT));
 }
 
 /// Everything the page shows; the owner fills it in and replaces it
@@ -1396,10 +1405,18 @@ pub struct AiPage {
     /// Held here and not by the element, so that the page is where the user
     /// left it when its owner shows it again.
     scroll: ScrollHandle,
+    /// How the page is laid out at the width it has, and its sections.
+    layout: PageLayout,
     focus_handle: FocusHandle,
 }
 
 impl EventEmitter<AiPageEvent> for AiPage {}
+
+impl LaidOut for AiPage {
+    fn page_layout(&mut self) -> &mut PageLayout {
+        &mut self.layout
+    }
+}
 
 impl AiPage {
     pub fn new(state: AiState, cx: &mut Context<Self>) -> Self {
@@ -1433,6 +1450,7 @@ impl AiPage {
             (Stop::SetName, set_name.focus_handle(cx)),
             (Stop::SetPath, set_path.focus_handle(cx)),
         ]);
+        let scroll = ScrollHandle::new();
         Self {
             state,
             panes: Vec::new(),
@@ -1457,7 +1475,8 @@ impl AiPage {
             placed: 0,
             last_stop: None,
             reveal: None,
-            scroll: ScrollHandle::new(),
+            layout: PageLayout::new(&scroll),
+            scroll,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -1586,6 +1605,8 @@ impl AiPage {
     fn focus_stop(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.handle(stop, cx);
         handle.focus(window, cx);
+        // The keyboard is somewhere of its own again.
+        self.layout.take_landing();
         self.reveal = Some(stop);
         cx.notify();
     }
@@ -1602,6 +1623,16 @@ impl AiPage {
     /// Tab and Shift+Tab: to the next stop or the one before, round the
     /// ends.
     fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // After a jump to a section Tab goes on from there: to the first
+        // stop in it, or back to the last one before it.
+        if let Some(block) = self.layout.take_landing() {
+            let place = |stop: &Stop| self.place.get(stop).copied();
+            let stop = page_layout::landing_stop(&self.order, place, block, forward);
+            if let Some(stop) = stop {
+                self.focus_stop(stop, window, cx);
+                return;
+            }
+        }
         let count = self.order.len();
         let at = self
             .focused_stop(window)
@@ -1925,6 +1956,10 @@ impl AiPage {
         if !self.owns_keyboard(window) || focused.is_some() {
             return;
         }
+        // The user went to a section: Tab leads on from there.
+        if self.layout.has_landing() && self.focus_handle.is_focused(window) {
+            return;
+        }
         let Some(home) = self.home() else {
             return;
         };
@@ -1938,9 +1973,10 @@ impl AiPage {
     /// in. The scroll handle does that while the frame is laid out.
     fn bring_into_view(&self, stop: Stop) {
         match self.place.get(&stop) {
-            // The first block is the head of the page: with it the page is
-            // at its very top, the room above the head included.
-            Some(0) => self.scroll.set_offset(point(px(0.), px(0.))),
+            // The first block says what is true right now, and the first
+            // switch is in the one after it: with either the page is at its
+            // very top.
+            Some(0 | 1) => self.scroll.set_offset(point(px(0.), px(0.))),
             Some(block) => self.scroll.scroll_to_item(*block),
             None => {}
         }
@@ -2101,41 +2137,40 @@ impl AiPage {
             .child(no)
     }
 
-    /// The name of a section.
+    /// The name of a section, and its place in the list of the sections.
     fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String) {
-        self.push(blocks, block().child(section_title(title)));
+        self.layout.section(title.clone(), blocks.len());
+        self.push(blocks, block().child(page::section(title)));
     }
 
-    /// The head row: the name of the page, and at its right end the way
-    /// back to the panes.
-    fn head(&mut self, blocks: &mut Vec<AnyElement>, window: &Window, cx: &mut Context<Self>) {
-        let title = div()
-            .min_w_0()
-            .truncate()
-            .font_family(PROSE_FONT)
-            .text_size(m(PROSE_HEADING))
-            .line_height(m(ROW_HEIGHT))
+    /// What holds in a section right now, the first thing under its name.
+    fn standing(&mut self, blocks: &mut Vec<AnyElement>, text: String, selector: &'static str) {
+        let standing = prose(text)
             .text_color(rgb(TEXT))
-            .child(t!("ai.title").into_owned());
+            .debug_selector(move || selector.into());
+        self.push(blocks, block().mt(m(LINE_GAP)).child(standing));
+    }
+
+    /// The band every page has: its name, and at its right end the way back
+    /// to the panes. It is no block of the part that scrolls.
+    fn band(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let back = self.button(
             Button {
                 stop: Stop::Back,
                 act: Act::Close,
                 selector: "ai-back",
                 label: t!("ai.back").into_owned(),
-                tone: Tone::Quiet,
+                tone: Tone::Framed,
             },
             window,
             cx,
         );
-        let head = block()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(m(PAD))
-            .child(title)
-            .child(back);
-        self.push(blocks, head);
+        // Always in view: nothing is scrolled for it.
+        self.placed = self.order.len();
+        page::band()
+            .debug_selector(|| "ai-band".into())
+            .child(page::band_title(t!("ai.title").into_owned()))
+            .child(back)
     }
 
     /// The truth of the moment in one sentence, the one loud thing on the
@@ -2169,6 +2204,8 @@ impl AiPage {
                 .text_size(m(TEXT_SMALL))
                 .child(t!("ai.as_of", day = day, time = time).into_owned())
         });
+        self.layout
+            .section(t!("ai.access").into_owned(), blocks.len());
         let summary = block()
             .mt(m(PAD))
             .flex()
@@ -2224,35 +2261,43 @@ impl AiPage {
         cx: &mut Context<Self>,
     ) {
         self.section(blocks, t!("ai.levels_title").into_owned());
+        let named = |on: bool| -> Vec<String> {
+            Level::ALL
+                .into_iter()
+                .filter(|level| self.state.levels.allows(*level) == on)
+                .map(level_name)
+                .collect()
+        };
+        let standing = page_layout::standing(&named(true), &named(false));
+        self.standing(blocks, standing, "ai-levels-standing");
         let intro = prose(t!("ai.levels_intro").into_owned());
-        self.push(blocks, block().child(intro));
+        self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(intro));
 
         for level in Level::ALL {
             let on = self.state.levels.allows(level);
             let number = level.number();
             let name = level_name(level);
+            let label = t!("ai.level_label", number = number, name = name).into_owned();
             let selector = level_selector(level);
             let switch = self.switch(
                 Switch {
                     stop: Stop::Level(level),
                     act: Act::ToggleLevel(level),
                     selector,
-                    label: t!("ai.level_label", number = number, name = name).into_owned(),
+                    label: label.clone(),
                     on,
                 },
                 window,
                 cx,
             );
             let lines = level_tools(level);
-            let tools = div()
+            let tools = page_layout::entries()
                 .debug_selector(move || format!("{selector}-tools"))
-                .flex()
-                .flex_col()
                 .children(
                     lines
                         .iter()
                         .enumerate()
-                        .map(|(index, tool)| tool_row(selector, index, tool)),
+                        .map(|(index, tool)| tool_row(selector, index, tool, &label)),
                 );
             // What the level covers and means hangs under its name.
             let detail = div()
@@ -2260,11 +2305,13 @@ impl AiPage {
                 .pr(m(PAD))
                 .flex()
                 .flex_col()
-                .gap(m(PAD_SMALL))
-                .child(tools)
-                .child(prose(level_meaning(level)));
+                .gap(m(ENTRY_GAP))
+                // What it means is read before the list of its tools: it is
+                // what the switch is decided by.
+                .child(prose(level_meaning(level)))
+                .child(tools);
             let level_block = bare_block()
-                .mt(m(PAD))
+                .mt(m(SECTION_GAP))
                 .flex()
                 .flex_col()
                 .child(div().flex().child(switch))
@@ -2310,10 +2357,8 @@ impl AiPage {
             return;
         }
         self.section(blocks, t!("ai.panes_title").into_owned());
-        self.push(
-            blocks,
-            block().child(prose(t!("ai.panes_what").into_owned())),
-        );
+        let what = explained("ai-panes-more", &t!("ai.panes_what"), &self.layout, cx);
+        self.push(blocks, block().child(what));
         for row in self.panes.clone() {
             let pane = row.pane;
             // The number is Mimir's own word; the name and the host are
@@ -2403,10 +2448,11 @@ impl AiPage {
                     .child(pane_control(pane, "take").child(take))
             });
             let listed = block()
-                .mt(m(PAD))
+                .mt(m(ENTRY_GAP))
                 .debug_selector(move || format!("ai-pane-{pane}"))
                 .flex()
                 .flex_col()
+                .gap(m(LINE_GAP))
                 .child(title)
                 .child(now)
                 .children(levels)
@@ -2498,7 +2544,7 @@ impl AiPage {
             .map(|danger| danger_name(&danger))
             .collect();
         let fixed = prose(names.join("; ")).debug_selector(|| "ai-dangers".into());
-        self.push(blocks, block().mt(m(PAD_SMALL)).child(fixed));
+        self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(fixed));
         let own = if self.state.own_patterns.is_empty() {
             prose(t!("ai.dangers_own_none").into_owned())
         } else {
@@ -2513,7 +2559,7 @@ impl AiPage {
         self.push(
             blocks,
             block()
-                .mt(m(PAD_SMALL))
+                .mt(m(PARAGRAPH_GAP))
                 .child(own.debug_selector(|| "ai-dangers-own".into())),
         );
         if let Some(place) = &self.state.patterns_place {
@@ -2522,12 +2568,12 @@ impl AiPage {
                 place = as_data(&place.to_string_lossy())
             )
             .into_owned();
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(prose(place)));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(prose(place)));
         }
         self.push(
             blocks,
             block()
-                .mt(m(PAD_SMALL))
+                .mt(m(PARAGRAPH_GAP))
                 .child(prose(t!("ai.dangers_net").into_owned())),
         );
     }
@@ -2545,6 +2591,7 @@ impl AiPage {
             blocks,
             block().child(prose(t!("ai.developer_what").into_owned())),
         );
+        // Its first switch says whether it is on.
         let mode = self.state.developer;
         let mut rows = vec![(
             DeveloperSwitch::Mode,
@@ -2588,7 +2635,7 @@ impl AiPage {
             let note = prose(t!("ai.developer_not_holding").into_owned())
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-developer-not-holding".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(note));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(note));
         }
         // While the vault is locked, or its seals cannot be checked for
         // another reason, a switch changes nothing: said, not hidden, and
@@ -2603,12 +2650,12 @@ impl AiPage {
                 )
             };
             let note = prose(said.into_owned()).debug_selector(move || selector.into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(note));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(note));
         }
         self.push(
             blocks,
             block()
-                .mt(m(PAD_SMALL))
+                .mt(m(PARAGRAPH_GAP))
                 .child(prose(t!("ai.developer_bounds").into_owned())),
         );
     }
@@ -2629,15 +2676,20 @@ impl AiPage {
             .map(|rule| rule.id.clone())
             .collect();
         self.section(blocks, t!("ai.permissions_title").into_owned());
+        if self.state.rules.is_empty() {
+            let none = t!("ai.permissions_none").into_owned();
+            self.standing(blocks, none, "ai-permissions-none");
+        } else {
+            let count = self.state.rules.len();
+            let some = t!("ai.permissions_count", count = count).into_owned();
+            self.standing(blocks, some, "ai-permissions-count");
+        }
         self.push(
             blocks,
-            block().child(prose(t!("ai.permissions_what").into_owned())),
+            block()
+                .mt(m(PARAGRAPH_GAP))
+                .child(prose(t!("ai.permissions_what").into_owned())),
         );
-        if self.state.rules.is_empty() {
-            let none = prose(t!("ai.permissions_none").into_owned())
-                .debug_selector(|| "ai-permissions-none".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(none));
-        }
         let rules = self.state.rules.clone();
         for (row, rule) in rules.iter().enumerate() {
             // A tool is a name from the list of tools; a host is data.
@@ -2660,7 +2712,7 @@ impl AiPage {
                 cx,
             );
             let line = block()
-                .mt(m(PAD_SMALL))
+                .mt(m(ENTRY_GAP))
                 .flex()
                 .items_start()
                 .justify_between()
@@ -2681,7 +2733,7 @@ impl AiPage {
         self.push(
             blocks,
             block()
-                .mt(m(PAD_SMALL))
+                .mt(m(PARAGRAPH_GAP))
                 .child(prose(place).debug_selector(|| "ai-permissions-place".into())),
         );
     }
@@ -2715,7 +2767,7 @@ impl AiPage {
             let line = prose(taken_over_text(entry))
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-taken-over-row".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(line));
         }
     }
 
@@ -2750,10 +2802,6 @@ impl AiPage {
             .collect();
         self.shown_noted = noted.clone();
         self.section(blocks, t!("ai.seals_title").into_owned());
-        self.push(
-            blocks,
-            block().child(prose(t!("ai.seals_what").into_owned())),
-        );
         // What holds now, as a fact of the moment: as bright as text that
         // is read.
         let (now, way) = match seals {
@@ -2772,22 +2820,21 @@ impl AiPage {
                 rollback_checked: false,
             } => (t!("ai.seals_open_old_vault"), None),
         };
-        let now = prose(now.into_owned())
-            .text_color(rgb(TEXT))
-            .debug_selector(|| "ai-seals-now".into());
-        self.push(blocks, block().mt(m(PAD_SMALL)).child(now));
+        self.standing(blocks, now.into_owned(), "ai-seals-now");
+        let what = explained("ai-seals-more", &t!("ai.seals_what"), &self.layout, cx);
+        self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(what));
         let withheld = self.state.withheld_panes.len();
         if withheld > 0 {
             let panes = prose(t!("ai.seals_panes_withheld", count = withheld).into_owned())
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-seals-panes".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(panes));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(panes));
         }
         if self.state.limits_lost {
             let lost = prose(t!("ai.limits_lost").into_owned())
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-limits-lost".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(lost));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(lost));
         }
         // Seals that could not go with their entries: said, with what that
         // means until they are gone.
@@ -2795,13 +2842,13 @@ impl AiPage {
             let left = prose(t!("ai.seals_left", count = self.state.seals_left).into_owned())
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-seals-left".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(left));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(left));
         }
         if self.state.seals_full {
             let full = prose(t!("ai.seals_full").into_owned())
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-seals-full".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(full));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(full));
         }
         if let Some(way) = way {
             let open = self.button(
@@ -2848,7 +2895,7 @@ impl AiPage {
             let anew = prose(t!("ai.seals_anew_what").into_owned())
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-seals-anew-what".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(anew));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(anew));
             let action = self.button(
                 Button {
                     stop: Stop::SealsAnew,
@@ -2873,14 +2920,14 @@ impl AiPage {
             let waiting = prose(waiting.into_owned())
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-seals-held".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(waiting));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(waiting));
         } else if !matches!(seals, SealState::Open { .. }) {
             return;
         }
         if listed.is_empty() {
             let none =
                 prose(t!("ai.seals_none").into_owned()).debug_selector(|| "ai-seals-none".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(none));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(none));
             return;
         }
         // After a vault was set up: what counted before it, to be sealed
@@ -2890,7 +2937,7 @@ impl AiPage {
             let what = prose(t!("ai.seals_noted", count = noted.len()).into_owned())
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-seals-noted".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(what));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(what));
             let all = self.button(
                 Button {
                     stop: Stop::SealNoted,
@@ -2975,7 +3022,7 @@ impl AiPage {
                     .child(changes)
             });
             let line = block()
-                .mt(m(PAD_SMALL))
+                .mt(m(ENTRY_GAP))
                 .debug_selector(|| "ai-seal".into())
                 .child(
                     div()
@@ -3045,7 +3092,7 @@ impl AiPage {
                     .text_color(rgb(TEXT))
                     .child(command);
                 let row = bare_block()
-                    .mt(m(PAD_SMALL))
+                    .mt(m(PARAGRAPH_GAP))
                     .flex()
                     .items_start()
                     .gap(m(PAD_SMALL))
@@ -3069,7 +3116,7 @@ impl AiPage {
         let socket = pair(t!("ai.socket").into_owned(), socket, colour)
             .debug_selector(|| "ai-socket".into());
         let place = block()
-            .mt(m(PAD_SMALL))
+            .mt(m(PARAGRAPH_GAP))
             .flex()
             .flex_col()
             .child(socket)
@@ -3106,12 +3153,23 @@ impl AiPage {
             Some(disconnect.into_any_element())
         };
         // The action of a section stands at the right end of its title.
+        // Where the row is too narrow for both it goes under the title.
+        let title = t!("ai.clients_title").into_owned();
+        self.layout.section(title.clone(), blocks.len());
         let head = block()
             .flex()
+            .flex_wrap()
             .items_end()
             .justify_between()
-            .gap(m(PAD))
-            .child(section_title(t!("ai.clients_title").into_owned()))
+            .gap_x(m(PAD))
+            .gap_y(m(LINE_GAP))
+            .child(
+                page::section(title)
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .flex_basis(m(page::FORM_VALUE_MIN))
+                    .min_w_0(),
+            )
             .children(action);
         self.push(blocks, head);
 
@@ -3122,10 +3180,11 @@ impl AiPage {
             return;
         }
         for (index, line) in lines.iter().enumerate() {
-            self.push(blocks, client_row(index, line));
+            let above = if index == 0 { PARAGRAPH_GAP } else { ENTRY_GAP };
+            self.push(blocks, client_row(index, line).mt(m(above)));
         }
         let note = prose(t!("ai.clients_note").into_owned());
-        self.push(blocks, block().mt(m(PAD_SMALL)).child(note));
+        self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(note));
     }
 
     /// The way to the page "Hooks": one sentence that says what is found
@@ -3254,7 +3313,10 @@ fn outline(on: bool) -> Hsla {
 /// the page, and never squeezed when the page is taller than the window.
 /// The page scrolls to such parts.
 fn bare_block() -> Div {
-    div().flex_none().w_full().max_w(m(COLUMN_WIDTH + 2. * PAD))
+    div()
+        .flex_none()
+        .w_full()
+        .max_w(m(CONTENT_WIDTH + 2. * PAD))
 }
 
 /// A block whose content keeps away from the edges of the column.
@@ -3265,7 +3327,7 @@ fn block() -> Div {
 /// A sentence that explains, in the typeface of prose.
 fn prose(text: String) -> Div {
     div()
-        .max_w(m(PROSE_WIDTH))
+        .max_w(m(READING_WIDTH))
         .font_family(PROSE_FONT)
         .text_size(m(PROSE_SIZE))
         .line_height(m(PROSE_LINE))
@@ -3296,22 +3358,30 @@ fn pair(name: String, value: String, value_colour: u32) -> Div {
         )
 }
 
-/// A tool under its level: its name as a client calls it, and beside it
-/// what it does. The name is one word a client types and is never broken:
-/// its column is as wide as the longest name, a longer one takes more room,
-/// and where the row has too little room beside it ([`page::form_row`]) the
-/// words go under the name.
-fn tool_row(level: &'static str, index: usize, tool: &ToolLine) -> Div {
+/// A tool under its level, an entry of its own: its name as a client calls
+/// it and the level it belongs to, and beside them what it does. The name is
+/// one word a client types and is never broken: its column is as wide as the
+/// longest name, a longer one takes more room, and where the row has too
+/// little room beside it ([`page_layout::entry`]) the words go under it.
+fn tool_row(level: &'static str, index: usize, tool: &ToolLine, label: &str) -> Div {
     let name = div()
         .debug_selector(move || format!("{level}-tool-{index}"))
-        .min_w(m(TOOL_COLUMN))
         .whitespace_nowrap()
         .text_color(rgb(TEXT))
         .child(tool.name);
-    let words = div()
-        .debug_selector(move || format!("{level}-tool-{index}-words"))
-        .child(tool.words.clone());
-    page::form_row(name, words)
+    let belongs = div()
+        .text_size(m(TEXT_SMALL))
+        .text_color(rgb(TEXT_FAINT))
+        .child(label.to_owned());
+    let words = page::note(tool.words.clone())
+        .debug_selector(move || format!("{level}-tool-{index}-words"));
+    let names = div()
+        .min_w(m(TOOL_COLUMN))
+        .flex()
+        .flex_col()
+        .child(name)
+        .child(belongs);
+    page_layout::entry(names, words).debug_selector(move || format!("{level}-tool-{index}-entry"))
 }
 
 /// The row of a connected client: what it says it is and what it calls
@@ -3345,9 +3415,9 @@ fn client_row(index: usize, line: &ClientLine) -> Div {
         );
     block()
         .debug_selector(move || format!("ai-client-{index}"))
-        .py(m(ROW_INSET))
         .flex()
         .flex_col()
+        .gap(m(LINE_GAP))
         .child(who)
         .child(when)
 }
@@ -3403,8 +3473,11 @@ impl Render for AiPage {
         self.shown_sets = self.state.sets.clone();
         self.shown_clients = self.state.ai_clients.clone();
 
+        self.layout.begin();
+        let step = self.layout.step(window);
+
+        let band = self.band(window, cx);
         let mut blocks = Vec::new();
-        self.head(&mut blocks, window, cx);
         self.summary_block(&mut blocks);
         self.access_block(&mut blocks, window, cx);
         // Who gets in stands right under the switch that lets anybody in.
@@ -3433,18 +3506,23 @@ impl Render for AiPage {
         self.test_block(&mut blocks);
         self.settle_keyboard(window, cx);
 
-        // The page scrolls as one, and its blocks are its only children:
-        // the scroll handle counts them the way `place` does. It sets no
-        // background: see the module documentation.
-        div()
+        // Only the main part scrolls, and its blocks are its only children:
+        // the scroll handle counts them the way `place` and the list of the
+        // sections do. It sets no background: see the module documentation.
+        let main = page_layout::main_part("ai-main", &self.scroll, MEASURE)
+            .p(m(PAD))
+            .children(blocks);
+        let list = step
+            .sections_beside()
+            .then(|| page_layout::section_list("ai-sections", &self.layout, cx).into_any_element());
+        let bar = (!step.sections_beside())
+            .then(|| page_layout::section_bar("ai-section-bar", &self.layout, cx));
+        page_layout::with_keys(div(), cx)
             .id("ai-page")
             .debug_selector(|| "ai-page".into())
             .size_full()
-            .p(m(PAD))
             .flex()
             .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .capture_action(cx.listener(Self::field_cancelled))
@@ -3468,7 +3546,10 @@ impl Render for AiPage {
             .text_size(m(TEXT_SIZE))
             .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
-            .children(blocks)
+            .child(band)
+            .children(bar)
+            .child(page_layout::body(main, list))
+            .child(self.layout.measure(step, cx))
     }
 }
 

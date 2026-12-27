@@ -503,63 +503,97 @@ impl SealVault for VaultSeals {
 /// vault it knows which names it ever kept: in format 3 one of them that is
 /// taken away ([`MemorySeals::take_away`]) does not read, as the vault
 /// refuses one of its own secrets whose file is gone.
+///
+/// It is the vault as one window has it. Another window over the same files
+/// ([`MemorySeals::another_window`]) opens and locks for itself.
 pub struct MemorySeals {
-    state: Mutex<VaultState>,
+    files: Arc<MemoryFiles>,
+    /// Which vault this window has open, as [`MemoryFiles::vault`] numbers
+    /// them.
+    open: Mutex<Option<usize>>,
+    listeners: Mutex<Vec<Weak<dyn HeldCopy>>>,
+    /// Every write of this window is refused, as by a full disk.
+    refuse_writes: AtomicBool,
+    /// What is done once a value is written under a name.
+    after_put: Mutex<Option<(String, AfterPut)>>,
+    /// What is done once a value was read, or its stamp.
+    after_look: Mutex<Option<(String, AfterPut)>>,
+}
+
+/// What the windows of [`MemorySeals`] share: the files of the vault.
+#[derive(Default)]
+struct MemoryFiles {
+    /// The number of the vault that is set up; every new one has another.
+    vault: Mutex<Option<usize>>,
+    /// The vault that was moved away ([`MemorySeals::move_away`]).
+    away: Mutex<Option<usize>>,
     /// Every change of a value has a number of its own ([`SealVault::stamp`]).
     changes: AtomicUsize,
     stamps: Mutex<BTreeMap<String, usize>>,
-    rollback_checked: AtomicBool,
+    not_rollback_checked: AtomicBool,
     values: Mutex<BTreeMap<String, Vec<u8>>>,
     /// Every name a value was ever kept under: what the sealed index of a
     /// vault of format 3 lists.
     listed: Mutex<BTreeSet<String>>,
-    listeners: Mutex<Vec<Weak<dyn HeldCopy>>>,
     writes: AtomicUsize,
-    /// Every write is refused, as by a full disk.
-    refuse_writes: AtomicBool,
     /// One write or change at a time, as with the vault.
     turn: Mutex<()>,
-    /// What is done once a value is written under a name.
-    after_put: Mutex<Option<(String, AfterPut)>>,
 }
 
 type AfterPut = Box<dyn FnOnce() + Send>;
 
+/// Does what waits for this name, once and with nothing locked.
+fn do_waiting(place: &Mutex<Option<(String, AfterPut)>>, name: &str) {
+    let step = {
+        let mut waiting = lock(place);
+        let now = waiting.as_ref().is_some_and(|(of, _)| of == name);
+        now.then(|| waiting.take()).flatten()
+    };
+    if let Some((_, step)) = step {
+        step();
+    }
+}
+
 impl MemorySeals {
-    fn with(state: VaultState) -> Arc<Self> {
+    fn over(files: Arc<MemoryFiles>) -> Arc<Self> {
         Arc::new(Self {
-            state: Mutex::new(state),
-            changes: AtomicUsize::new(0),
-            stamps: Mutex::default(),
-            rollback_checked: AtomicBool::new(true),
-            values: Mutex::new(BTreeMap::new()),
-            listed: Mutex::new(BTreeSet::new()),
-            listeners: Mutex::new(Vec::new()),
-            writes: AtomicUsize::new(0),
+            files,
+            open: Mutex::default(),
+            listeners: Mutex::default(),
             refuse_writes: AtomicBool::new(false),
-            turn: Mutex::new(()),
-            after_put: Mutex::new(None),
+            after_put: Mutex::default(),
+            after_look: Mutex::default(),
         })
     }
 
     /// An open vault of format 3 with nothing in it.
     pub fn open() -> Arc<Self> {
-        Self::with(VaultState::Unlocked)
+        let place = Self::not_set_up();
+        place.unlock();
+        place
     }
 
     /// A vault that is there and locked.
     pub fn locked() -> Arc<Self> {
-        Self::with(VaultState::Locked)
+        let place = Self::open();
+        place.lock();
+        place
     }
 
     /// No vault yet.
     pub fn not_set_up() -> Arc<Self> {
-        Self::with(VaultState::NotSetUp)
+        Self::over(Arc::default())
     }
 
-    /// Locks it, and tells whoever listens, as [`Vault::lock`] does.
+    /// The same vault in another window, which has not opened it.
+    pub fn another_window(&self) -> Arc<Self> {
+        Self::over(self.files.clone())
+    }
+
+    /// Locks it in this window, and tells whoever listens, as [`Vault::lock`]
+    /// does.
     pub fn lock(&self) {
-        *lock(&self.state) = VaultState::Locked;
+        *lock(&self.open) = None;
         let listeners: Vec<Arc<dyn HeldCopy>> = lock(&self.listeners)
             .iter()
             .filter_map(Weak::upgrade)
@@ -569,29 +603,49 @@ impl MemorySeals {
         }
     }
 
-    /// Opens it (or sets it up open).
+    /// Opens it in this window (or sets it up open).
     pub fn unlock(&self) {
-        *lock(&self.state) = VaultState::Unlocked;
+        let vault = *lock(&self.files.vault).get_or_insert_with(|| self.files.number());
+        *lock(&self.open) = Some(vault);
     }
 
-    /// Takes it away, as if its files were deleted.
+    /// Takes it away, as if its files were deleted. Another window finds
+    /// that out by itself.
     pub fn remove(&self) {
         self.lock();
-        *lock(&self.state) = VaultState::NotSetUp;
-        lock(&self.values).clear();
-        lock(&self.listed).clear();
+        *lock(&self.files.vault) = None;
+        lock(&self.files.values).clear();
+        lock(&self.files.listed).clear();
+    }
+
+    /// Its files are gone for every window, as if somebody moved them away or
+    /// a disk is missing, until [`MemorySeals::move_back`].
+    pub fn move_away(&self) {
+        self.lock();
+        if let Some(vault) = lock(&self.files.vault).take() {
+            *lock(&self.files.away) = Some(vault);
+        }
+    }
+
+    /// They are there again, as they were.
+    pub fn move_back(&self) {
+        if let Some(vault) = lock(&self.files.away).take() {
+            *lock(&self.files.vault) = Some(vault);
+        }
     }
 
     /// Takes the value under a name away, as whoever can write the files
     /// of the vault deletes its file (or leaves a note of a deletion
     /// beside it): the vault still lists it.
     pub fn take_away(&self, name: &str) {
-        lock(&self.values).remove(name);
+        lock(&self.files.values).remove(name);
     }
 
     /// A vault of format 2: an older index can be put back.
     pub fn set_rollback_checked(&self, checked: bool) {
-        self.rollback_checked.store(checked, Ordering::SeqCst);
+        self.files
+            .not_rollback_checked
+            .store(!checked, Ordering::SeqCst);
     }
 
     /// Refuses every write from now on (or no longer), as a vault on a
@@ -607,15 +661,10 @@ impl MemorySeals {
         *lock(&self.after_put) = Some((name.to_owned(), Box::new(step)));
     }
 
-    fn written(&self, name: &str) {
-        let step = {
-            let mut waiting = lock(&self.after_put);
-            let now = waiting.as_ref().is_some_and(|(of, _)| of == name);
-            now.then(|| waiting.take()).flatten()
-        };
-        if let Some((_, step)) = step {
-            step();
-        }
+    /// The same right after this window next asked for the value under this
+    /// name or for its stamp: the gap between two looks.
+    pub fn after_look(&self, name: &str, step: impl FnOnce() + Send + 'static) {
+        *lock(&self.after_look) = Some((name.to_owned(), Box::new(step)));
     }
 
     /// The write itself, for a caller that has the turn.
@@ -623,36 +672,62 @@ impl MemorySeals {
         if !self.is_open() || self.refuse_writes.load(Ordering::SeqCst) {
             return Err(VaultUnreadable);
         }
-        self.writes.fetch_add(1, Ordering::SeqCst);
+        self.files.writes.fetch_add(1, Ordering::SeqCst);
         self.put_raw(name, value);
         Ok(())
     }
 
     /// How many values were written into it so far.
     pub fn writes(&self) -> usize {
-        self.writes.load(Ordering::SeqCst)
+        self.files.writes.load(Ordering::SeqCst)
     }
 
     /// What is kept under a name, as somebody with the key of the vault
     /// could read it: for tests that copy an index and put it back.
     pub fn get_raw(&self, name: &str) -> Option<Vec<u8>> {
-        lock(&self.values).get(name).cloned()
+        lock(&self.files.values).get(name).cloned()
     }
 
     /// Puts a value in, as somebody with the key of the vault could (or a
     /// vault of format 2 lets anybody put an older copy back).
     pub fn put_raw(&self, name: &str, value: &[u8]) {
-        lock(&self.values).insert(name.to_owned(), value.to_vec());
-        self.changes.fetch_add(1, Ordering::SeqCst);
-        let change = self.changes.load(Ordering::SeqCst);
-        lock(&self.stamps).insert(name.to_owned(), change);
-        lock(&self.listed).insert(name.to_owned());
+        lock(&self.files.values).insert(name.to_owned(), value.to_vec());
+        lock(&self.files.stamps).insert(name.to_owned(), self.files.number());
+        lock(&self.files.listed).insert(name.to_owned());
+    }
+
+    fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
+        crate::turns::taking("the turn of the vault");
+        if !self.is_open() {
+            return Err(VaultUnreadable);
+        }
+        match self.get_raw(name) {
+            Some(value) => Ok(Some(Zeroizing::new(value))),
+            // Listed and gone: what the vault of format 3 says of one of
+            // Mimir's own secrets (`crate::secrets::OWN_SECRETS`). Format 2
+            // cannot tell it from one never kept.
+            None if self.rollback_checked() && lock(&self.files.listed).contains(name) => {
+                Err(VaultUnreadable)
+            }
+            None => Ok(None),
+        }
+    }
+}
+
+impl MemoryFiles {
+    fn number(&self) -> usize {
+        self.changes.fetch_add(1, Ordering::SeqCst) + 1
     }
 }
 
 impl SealVault for MemorySeals {
     fn state(&self) -> VaultState {
-        *lock(&self.state)
+        let vault = *lock(&self.files.vault);
+        match (vault, *lock(&self.open)) {
+            (None, _) => VaultState::NotSetUp,
+            (Some(vault), Some(open)) if vault == open => VaultState::Unlocked,
+            (Some(_), _) => VaultState::Locked,
+        }
     }
 
     fn is_open(&self) -> bool {
@@ -660,40 +735,29 @@ impl SealVault for MemorySeals {
     }
 
     fn rollback_checked(&self) -> bool {
-        self.rollback_checked.load(Ordering::SeqCst)
+        !self.files.not_rollback_checked.load(Ordering::SeqCst)
     }
 
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
-        crate::turns::taking("the turn of the vault");
-        if !self.is_open() {
-            return Err(VaultUnreadable);
-        }
-        match lock(&self.values).get(name).cloned() {
-            Some(value) => Ok(Some(Zeroizing::new(value))),
-            // Listed and gone: what the vault of format 3 says of one of
-            // Mimir's own secrets (`crate::secrets::OWN_SECRETS`). Format 2
-            // cannot tell it from one never kept.
-            None if self.rollback_checked() && lock(&self.listed).contains(name) => {
-                Err(VaultUnreadable)
-            }
-            None => Ok(None),
-        }
+        let read = self.read(name);
+        do_waiting(&self.after_look, name);
+        read
     }
 
     fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
         crate::turns::taking("the turn of the vault");
         {
-            let _turn = lock(&self.turn);
+            let _turn = lock(&self.files.turn);
             self.write(name, value)?;
         }
-        self.written(name);
+        do_waiting(&self.after_put, name);
         Ok(())
     }
 
     fn change(&self, name: &str, change: &mut Changing<'_>) -> Result<bool, VaultUnreadable> {
         {
-            let _turn = lock(&self.turn);
-            let before = self.get(name)?;
+            let _turn = lock(&self.files.turn);
+            let before = self.read(name)?;
             let after = {
                 let _changing = crate::turns::changing();
                 change(before.as_ref().map(|value| value.as_slice()))
@@ -703,13 +767,16 @@ impl SealVault for MemorySeals {
             };
             self.write(name, &after)?;
         }
-        self.written(name);
+        do_waiting(&self.after_put, name);
         Ok(true)
     }
 
     fn stamp(&self, name: &str) -> Option<String> {
-        let there = lock(&self.values).contains_key(name);
-        there.then(|| lock(&self.stamps).get(name).map(usize::to_string))?
+        let there =
+            lock(&self.files.vault).is_some() && lock(&self.files.values).contains_key(name);
+        let stamp = there.then(|| lock(&self.files.stamps).get(name).map(usize::to_string));
+        do_waiting(&self.after_look, name);
+        stamp.flatten()
     }
 
     fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>) {
@@ -1222,6 +1289,9 @@ struct Inner {
     at_set_up: Mutex<Vec<known::Known>>,
     /// What the user restricted, as the vault keeps it.
     limits: limits::Held,
+    /// The log heard that the seals or the register do not read, and they
+    /// still do not.
+    unreadable_said: AtomicBool,
 }
 
 /// The rights entries that wait for the user's confirmation without a vault
@@ -1368,6 +1438,7 @@ impl Seals {
             held: Mutex::default(),
             without_vault: AtomicBool::new(false),
             at_set_up: Mutex::default(),
+            unreadable_said: AtomicBool::new(false),
         });
         let listener: Arc<dyn HeldCopy> = inner.clone();
         inner.vault.tell_on_lock(Arc::downgrade(&listener));
@@ -1447,6 +1518,15 @@ impl Seals {
         }
     }
 
+    /// The same from the vault, whatever is in memory: for what is written on
+    /// the word of the seals.
+    pub(crate) fn read_again(&self) -> Reading {
+        if let Some(inner) = self.inner.as_ref() {
+            *lock(&inner.cache) = None;
+        }
+        self.reading()
+    }
+
     /// The key and the index, from memory or read now (and what waited
     /// for the opening done to them). `None` if they do not read, or the
     /// vault locked meanwhile.
@@ -1499,6 +1579,19 @@ impl Seals {
                 || Self::limits_unreadable(inner))
     }
 
+    /// Whether the log heard that they do not read ([`Seals::unreadable_now`]).
+    pub(crate) fn unreadable_said(&self, said: bool) {
+        if let Some(inner) = self.inner.as_ref() {
+            inner.unreadable_said.store(said, Ordering::SeqCst);
+        }
+    }
+
+    pub(crate) fn is_unreadable_said(&self) -> bool {
+        self.inner
+            .as_ref()
+            .is_some_and(|inner| inner.unreadable_said.load(Ordering::SeqCst))
+    }
+
     /// Makes the key and the index of the seals anew while they do not read
     /// or are gone although the vault lists them ([`SealState::Unreadable`];
     /// `docs/SPEC.md`, "Siegel neu anlegen"): what is there is replaced,
@@ -1535,9 +1628,8 @@ impl Seals {
     /// take a write.
     ///
     /// What the user restricted is kept beside the seals, in its register
-    /// (`limits`). Where that does not read it is written anew after them, from
-    /// what the seals keep of it and what this run read last. Where the seals
-    /// read, only that is done.
+    /// (`limits`). Where that does not read it is written anew after them, and
+    /// begins with nothing allowed. Where the seals read, only that is done.
     pub fn start_anew(&self) -> bool {
         let Some(inner) = self.inner.as_ref() else {
             return false;
@@ -1615,7 +1707,7 @@ impl Seals {
             Err(_) => (BTreeMap::new(), true),
         };
         // That there has to be a register beside the vault is about no entry.
-        notes.retain(|(about, _), _| about != beside::MARK_ABOUT);
+        notes.retain(|(about, _), _| !beside::is_mark(about));
         inner.limits.use_store(store);
         let (kind, entry) = ENDED_NOTE;
         let noted = notes.remove(&(kind.to_owned(), entry.to_owned())).is_some();
@@ -1629,8 +1721,9 @@ impl Seals {
             taken_over_at: None,
         });
         // A run that broke off right after a vault ended left only the draft.
-        if self.has_no_vault() {
-            self.limits_from_draft(inner);
+        // Where a vault is missing nobody said yet that it is gone.
+        if matches!(self.reading(), Reading::Unsealed | Reading::Held(_)) {
+            let _ = self.limits_from_draft(inner);
         }
     }
 
@@ -3042,7 +3135,16 @@ mod tests {
         // Confirmed in the window: it counts, and its own note is gone.
         assert!(next.seal_written(crate::access::RULE_KIND, planted, &rule));
         assert!(counts(&next, planted));
-        assert_eq!(store.list::<Value>(HELD_KIND).unwrap().live().count(), 1);
+        // That the vault ended is left, and what is about no entry: the marks
+        // of the register beside the vault.
+        let notes = store.list::<HeldNote>(HELD_KIND).unwrap();
+        let about: Vec<&str> = notes
+            .live()
+            .filter_map(|note| note.value.as_ref())
+            .map(|note| note.kind.as_str())
+            .filter(|about| !beside::is_mark(about))
+            .collect();
+        assert_eq!(about, [ENDED_NOTE.0]);
         // Only as it was confirmed: changed by hand, it waits again.
         let wider = serde_json::json!({"tool": "write_text"});
         store

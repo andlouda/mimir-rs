@@ -4356,6 +4356,18 @@ H1, H2 und M1 bis M4 sind am Code nachgesehen und stimmten; H1, H2 und M1 waren 
 - **M4:** wie vorgeschlagen; Sitzungen dieses Rechners, die tmux nicht mehr nennt, verlassen das Register ganz.
 - **Lows:** L1 und L2 durch den eigenen Entwurf, L3 durch die Zähler, L4 (ein Anheben, das nicht geschrieben wurde, gilt nicht), L5 (Text), L6 und L7 (Block S1c). **Offen:** L8 (in der SPEC genannt) und von L9 die Antwort "fertig", obwohl versiegelte Dateien der Aufzeichnung liegen blieben.
 
+### Block R5c: die Prüfung von `0ff8ebee..cbf46a5f` (27. Dezember 2026)
+
+Dritte Runde, in der eine Korrektur einen neuen Fehler brachte. Deshalb zuerst eine Tabelle über alle Zustände und Schritte mit zwei Fenstern, jedes mit eigener Sperre (`tests/limits_table.rs`), dann die Korrekturen. Ein neuer Zustand oder Schritt gehört in diese Tabelle.
+
+**Entscheidungen nach "Sicherheit und Stabilität zuerst", für den Eigentümer getroffen; er kann sie zurücknehmen:**
+
+1. **"Siegel neu anlegen" bei verlorenen Stufen und Sets beginnt immer mit dem Strengsten**, auch wenn dieser Lauf das alte Verzeichnis gelesen hatte. Preis: ein Klick je Sitzung, auch wer nur ein Fenster hat. Die Alternative (ein Zähler, der bezeugt, dass die Kopie aktuell ist) müsste im Tresor stehen und mit jedem Nein geschrieben werden; ein Vermerk daneben genügt nicht, denn wer das Register beschädigt, kann auch ihn ändern.
+2. **Ein verschwundener Tresor hebt nichts auf und sperrt nichts, wenn dieser Lauf den letzten Stand kennt.** Bezeugt durch einen Vermerk ohne Schlüssel. Er hat dasselbe Gewicht wie das Register neben dem Tresor, das daraus entsteht.
+3. **Wer einen Tresor löscht, dessen letzten Stand sein Fenster nicht kennt** (nie geöffnet, oder seit dem Sperren geändert), verliert das Register, auch wenn ein anderes Fenster es noch weiß. Das Wort steht im Protokoll.
+4. **Ein Nein in einem anderen Fenster während des Beweises hält das Löschen auf.** Lieber einmal wiederholen als eine Stufe verlieren.
+5. **Ein Verlust wird festgeschrieben** (das Strengste als neuer Stand), damit er genau einmal gemeldet wird. Damit gilt die Entscheidung aus R5b, M2 ("eine untergeschobene Datei legt nichts auf Dauer fest") nicht mehr; sie stimmte schon vorher nicht (L7).
+
 ### Zwei Fragen, für den Eigentümer entschieden (27. Dezember 2026; er kann sie zurücknehmen)
 
 Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPEC ("Das Register neben dem Tresor"); Code: `seal/beside.rs`, `seal/limits.rs`; Tests: `limits_beside.rs`.

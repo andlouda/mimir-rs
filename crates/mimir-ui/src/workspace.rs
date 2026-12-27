@@ -1674,7 +1674,12 @@ impl Workspace {
                 .allowed_by
                 .as_deref()
                 .and_then(mimir_core::client_keys::read_named)
-                .and_then(|id| self.ai_state.ai_clients.iter().find(|client| client.id == id));
+                .and_then(|id| {
+                    self.ai_state
+                        .ai_clients
+                        .iter()
+                        .find(|client| client.id == id)
+                });
             if let Some(client) = client {
                 row.allowed_by = Some(mimir_core::client_keys::named_in_log(&client.name));
             }
