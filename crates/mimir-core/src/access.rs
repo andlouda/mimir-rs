@@ -944,9 +944,16 @@ pub struct DeveloperMode {
     /// Commands that only reach another machine, `connect_profile` and
     /// `open_host_session` run without a question.
     pub ssh: bool,
-    /// The mode is off after every start of Mimir.
-    #[serde(default)]
+    /// The mode is off after every start of Mimir. An entry that does not
+    /// say reads as the safe value, as [`DeveloperMode::LEAST`] has it.
+    #[serde(default = "off_at_start_unsaid")]
     pub off_at_start: bool,
+}
+
+/// What an entry of the developer mode without the field `off_at_start`
+/// says: the mode goes off with every start.
+fn off_at_start_unsaid() -> bool {
+    DeveloperMode::LEAST.off_at_start
 }
 
 impl DeveloperMode {
