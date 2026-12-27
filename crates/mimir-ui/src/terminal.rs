@@ -51,6 +51,9 @@ use std::time::{Duration, Instant};
 
 use std::path::PathBuf;
 
+mod ime;
+pub use ime::MAX_TYPED;
+
 use gpui::{
     actions, div, fill, outline, point, prelude::*, px, relative, rgb, rgba, size, App,
     BorderStyle, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
@@ -552,6 +555,10 @@ pub struct TerminalView {
     /// The cell of the view, row and column, of the last report that named
     /// one: movement is reported once for every cell the pointer enters.
     reported_cell: Option<(usize, usize)>,
+    /// An input method is composing text, of this length in UTF-16 units.
+    /// The text itself is not kept: the pane shows a mark at the cursor and
+    /// nothing of what is composed (`ime`).
+    composing: Option<usize>,
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -587,6 +594,7 @@ impl TerminalView {
             hitbox: None,
             reported_button: None,
             reported_cell: None,
+            composing: None,
         }
     }
 
@@ -1369,6 +1377,9 @@ impl TerminalView {
             self.terminal.application_cursor(),
         );
         if let Some(bytes) = bytes {
+            // A key that types ends what a dead key or a compose sequence
+            // had begun: the window system says so by the key alone.
+            self.clear_preedit(cx);
             // A key press changes nothing that is shown, unless the pane was
             // scrolled back. A picture drawn for the key alone would only
             // delay the one that shows the program's answer.
@@ -2967,11 +2978,27 @@ impl Element for TerminalElement {
 
         // Hands the geometry to the view without `cx.notify()`: this records
         // where the grid is, it does not change what is shown.
-        let (frame, focused) = self.view.update(cx, |view, cx| {
+        let (frame, focused, preedit, input_cell, focus_handle) = self.view.update(cx, |view, cx| {
             view.painted(geometry, cx);
             view.hitbox = Some(hitbox.clone());
-            (view.frame(), view.focus_handle.is_focused(window))
+            let focused = view.focus_handle.is_focused(window);
+            (
+                view.frame(),
+                focused,
+                view.preedit_for_frame(focused),
+                view.input_cell(),
+                view.focus_handle.clone(),
+            )
         });
+        // Text of an input method reaches the pane through this; it only
+        // counts while the pane has the keyboard (`ime`).
+        window.handle_input(
+            &focus_handle,
+            ime::PaneInput {
+                view: self.view.clone(),
+            },
+            cx,
+        );
         let link_shown = !frame.link.is_empty();
         let cell = |row: usize, from: usize, to: usize| {
             Bounds::new(
@@ -3090,6 +3117,11 @@ impl Element for TerminalElement {
                         cx,
                     );
                 }
+            }
+            // Over everything of the grid: what an input method composes.
+            if preedit {
+                let (row, column) = input_cell;
+                ime::paint_preedit(cell(row, column, column + 1), window);
             }
         });
 

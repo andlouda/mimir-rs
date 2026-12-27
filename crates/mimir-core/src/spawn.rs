@@ -16,23 +16,133 @@
 //! program runs. A test below reads the sources and fails on a start
 //! anywhere else.
 
+use std::cell::Cell;
 use std::future::Future;
 use std::io;
 use std::process::{ExitStatus, Output};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-static TURN: Mutex<()> = Mutex::new(());
+/// How long a start waits for its turn. The turn is held for the moment
+/// of a start only; a start that does not come back (a directory or a
+/// program on a filesystem that has stopped answering) holds it for as
+/// long as that lasts, and whoever waits behind it is refused after this
+/// time instead of waiting with it (finding R2 of the audit of
+/// robustness).
+pub(crate) const TURN_PATIENCE: Duration = Duration::from_secs(10);
+
+/// The turn itself: taken or not, and the word that it was given back. A
+/// lock of the standard library cannot be waited for with a deadline.
+struct Turns {
+    taken: Mutex<bool>,
+    freed: Condvar,
+}
+
+static TURN: Turns = Turns {
+    taken: Mutex::new(false),
+    freed: Condvar::new(),
+};
+
+impl Turns {
+    /// The turn if nobody has it.
+    fn take_now(&'static self) -> Option<Turn> {
+        let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        if *taken {
+            return None;
+        }
+        *taken = true;
+        Some(Turn(self))
+    }
+
+    /// The turn, waited for at most `patience`.
+    fn take_within(&'static self, patience: Duration) -> io::Result<Turn> {
+        let until = Instant::now() + patience;
+        let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        while *taken {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "another program of Mimir's has not finished starting; this one was not started",
+                ));
+            }
+            taken = self
+                .freed
+                .wait_timeout(taken, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        *taken = true;
+        Ok(Turn(self))
+    }
+}
+
+/// The turn at starting a process, given back when this is dropped.
+pub(crate) struct Turn(&'static Turns);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // Nothing is kept under the lock that a panic could leave half
+        // done.
+        *self.0.taken.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        self.0.freed.notify_one();
+    }
+}
+
+thread_local! {
+    /// Whether this thread is polling the core's own task right now.
+    static ON_CORE_TASK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Does `work` as the core's own task: no program is started in it. The
+/// core polls its loop through this, so that a start that was put on the
+/// core's task by mistake is refused with a reason instead of being able
+/// to hold the core for as long as the start hangs (finding R2 of the
+/// audit of robustness).
+pub(crate) fn on_core_task<T>(work: impl FnOnce() -> T) -> T {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            ON_CORE_TASK.with(|on| on.set(self.0));
+        }
+    }
+    let _back = Back(ON_CORE_TASK.with(|on| on.replace(true)));
+    work()
+}
 
 /// The turn at starting a process. Only for [`crate::pty::Pty::spawn`],
 /// which opens a terminal under it, and for the functions of this module.
-pub(crate) fn turn() -> MutexGuard<'static, ()> {
-    // Nothing is kept under the lock that a panic could leave half done.
-    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+///
+/// Refused on the core's own task ([`on_core_task`]), and after
+/// [`TURN_PATIENCE`] of waiting. Whoever has to wait on a worker of the
+/// runtime hands the worker's other tasks on first, so that they do not
+/// wait with it.
+pub(crate) fn turn() -> io::Result<Turn> {
+    if ON_CORE_TASK.with(Cell::get) {
+        return Err(io::Error::other(
+            "no program is started on the core's own task; nothing was started",
+        ));
+    }
+    if let Some(turn) = TURN.take_now() {
+        return Ok(turn);
+    }
+    let wait = || TURN.take_within(TURN_PATIENCE);
+    let on_workers = tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
+        matches!(
+            runtime.runtime_flavor(),
+            tokio::runtime::RuntimeFlavor::MultiThread
+        )
+    });
+    if on_workers {
+        tokio::task::block_in_place(wait)
+    } else {
+        wait()
+    }
 }
 
 /// Starts a program.
 pub(crate) fn start(command: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
-    let _turn = turn();
+    let _turn = turn()?;
     command.spawn()
 }
 
@@ -41,8 +151,8 @@ pub(crate) fn status(
     command: &mut tokio::process::Command,
 ) -> impl Future<Output = io::Result<ExitStatus>> {
     // `status` starts the program at once; what it gives back only waits.
-    let _turn = turn();
-    command.status()
+    let started = turn().map(|_turn| command.status());
+    async move { started?.await }
 }
 
 /// Starts a program, waits for its end and gives what it printed.
@@ -50,16 +160,122 @@ pub(crate) fn output(
     command: &mut tokio::process::Command,
 ) -> impl Future<Output = io::Result<Output>> {
     // As for `status`.
-    let _turn = turn();
-    command.output()
+    let started = turn().map(|_turn| command.output());
+    async move { started?.await }
 }
 
 /// Starts a program from a thread that may block.
 pub(crate) fn start_blocking(
     command: &mut std::process::Command,
 ) -> io::Result<std::process::Child> {
-    let _turn = turn();
+    let _turn = turn()?;
     command.spawn()
+}
+
+/// For tests: a start that does not come back, as one whose program or
+/// directory lies on a filesystem that has stopped answering. The standard
+/// library's `spawn` waits in the parent until the child has called
+/// `exec`, so a child held before that is, seen from Mimir, a call that
+/// does not return; and Mimir has no `unsafe`, so no test can hold a real
+/// child there. The hold stands at the head of
+/// [`crate::pty::Pty::spawn`], before the turn is taken: seen from the
+/// caller it is the same call that does not return, and no other test waits
+/// for a turn a test holds.
+#[cfg(test)]
+pub(crate) mod held {
+    use std::ffi::{OsStr, OsString};
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    #[derive(Default)]
+    struct Gate {
+        /// A start of the program has reached the hold; the hold is over.
+        state: Mutex<(bool, bool)>,
+        changed: Condvar,
+    }
+
+    static HELD: Mutex<Vec<(OsString, Arc<Gate>)>> = Mutex::new(Vec::new());
+
+    /// Holds every start of exactly this program until it is dropped.
+    pub(crate) struct Hold {
+        program: OsString,
+        gate: Arc<Gate>,
+    }
+
+    /// Holds the starts of `program`: a name no other test starts.
+    pub(crate) fn hold(program: &OsStr) -> Hold {
+        let gate = Arc::new(Gate::default());
+        HELD.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((program.to_owned(), Arc::clone(&gate)));
+        Hold {
+            program: program.to_owned(),
+            gate,
+        }
+    }
+
+    impl Hold {
+        /// Waits until a start has reached the hold; false if none has
+        /// within `patience`.
+        pub(crate) fn reached(&self, patience: Duration) -> bool {
+            let until = Instant::now() + patience;
+            let mut state = self
+                .gate
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            while !state.0 {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return false;
+                }
+                state = self
+                    .gate
+                    .changed
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+            true
+        }
+    }
+
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            HELD.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|(program, _)| *program != self.program);
+            self.gate
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .1 = true;
+            self.gate.changed.notify_all();
+        }
+    }
+
+    /// Called where a program is started: stands still while a test holds
+    /// this program.
+    pub(crate) fn wait(program: &OsStr) {
+        let gate = HELD
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(held, _)| held == program)
+            .map(|(_, gate)| Arc::clone(gate));
+        let Some(gate) = gate else {
+            return;
+        };
+        let mut state = gate.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0 = true;
+        gate.changed.notify_all();
+        while !state.1 {
+            state = gate
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -235,7 +451,7 @@ mod tests {
     #[test]
     fn a_program_is_not_started_while_a_terminal_is_opened() {
         let patience = Duration::from_secs(60);
-        let held = turn();
+        let held = turn().unwrap();
         let (says, hears) = mpsc::channel();
         let other = std::thread::spawn(move || {
             let me = std::fs::read_link("/proc/thread-self").unwrap();
@@ -279,5 +495,42 @@ mod tests {
         .unwrap();
         assert!(ended.status.success());
         drop(waiting);
+    }
+
+    /// Finding R2 of the audit of robustness: the turn had no deadline, so
+    /// one start that did not come back kept every other start waiting for
+    /// good. Fails if `take_within` waits without its deadline.
+    #[test]
+    fn a_turn_that_is_not_given_back_refuses_whoever_waits_behind_it() {
+        // A turn of the test's own, so that it holds up no other test.
+        static OWN: Turns = Turns {
+            taken: Mutex::new(false),
+            freed: Condvar::new(),
+        };
+        let held = OWN.take_now().expect("free at first");
+        assert!(OWN.take_now().is_none());
+        let refused = OWN.take_within(Duration::from_millis(1));
+        assert!(
+            matches!(&refused, Err(failure) if failure.kind() == io::ErrorKind::TimedOut),
+            "waited without an end"
+        );
+        // Given back, it is to be had again.
+        drop(held);
+        assert!(OWN.take_within(Duration::ZERO).is_ok());
+    }
+
+    /// No program is started on the core's own task: the start is refused
+    /// there, on this thread and only while the task is polled. Fails
+    /// without the look at `ON_CORE_TASK` in `turn`.
+    #[test]
+    fn a_start_on_the_cores_own_task_is_refused() {
+        let refused = on_core_task(|| {
+            start_blocking(&mut std::process::Command::new("/bin/true")).map(drop)
+        });
+        assert!(refused.is_err(), "started on the core's task");
+        // Nested and over: the thread is itself again.
+        on_core_task(|| on_core_task(|| ()));
+        let mut child = start_blocking(&mut std::process::Command::new("/bin/true")).unwrap();
+        assert!(child.wait().unwrap().success());
     }
 }
