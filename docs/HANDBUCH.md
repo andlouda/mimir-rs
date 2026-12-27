@@ -1,0 +1,311 @@
+# Mimir: Handbuch
+
+Stand: MVP, Version 0.1.0.
+
+Mimir ist ein Terminal für Linux, gebaut für die Arbeit mit Coding-Agenten (Claude Code, OpenCode) auf SSH-Hosts und auf dem eigenen Rechner. Dieses Handbuch erklärt die Bedienung nach Aufgaben. Was Mimir schützt und was nicht, steht in [`SICHERHEIT.md`](SICHERHEIT.md).
+
+Die Oberfläche gibt es auf Deutsch und Englisch. Hier stehen die deutschen Namen.
+
+## Installieren
+
+Mimir wird aus dem Quelltext gebaut und für einen Nutzer in dessen Home-Verzeichnis installiert, ohne root. Fertige Pakete gibt es nicht.
+
+Du brauchst Debian 12, Rust über rustup und die Pakete aus `ci/debian12-packages.txt`. Entwickelt und getestet ist Mimir auf aarch64 (Raspberry Pi 5). Auf x86-64 wurde es noch nie gebaut.
+
+```sh
+sudo apt install $(cat ci/debian12-packages.txt)
+cargo fetch --locked     # braucht einmal das Netz
+ci/check.sh              # prüft: Format, clippy, alle Tests
+ci/build-release.sh      # baut die Programme aus genau diesem Commit
+ci/install-local.sh      # installiert nach ~/.local/bin
+```
+
+Installiert wird nur ein Stand ohne offene Änderungen, dessen Prüfung vollständig grün war. Aktualisieren, prüfen, zurücksetzen und entfernen erklärt [`INSTALL.md`](INSTALL.md).
+
+## Erster Start
+
+Starte Mimir aus dem Menü deines Desktops oder aus einem Terminal darin. Ohne grafische Sitzung läuft Mimir nicht.
+
+Du musst nichts einrichten. Es gibt noch keinen Tresor, keine SSH-Profile, und KI-Clients haben keinen Zugang.
+
+Das Fenster hat links die **Sidebar** und in der Mitte die **Panes**. Unten in der Sidebar stehen die Seiten: Übersicht, SSH, Tresor, KI, Hooks, Protokoll, Einstellungen. Eine Seite nimmt den Platz der Panes ein. Die Programme laufen dahinter weiter. Esc oder ein Klick auf ein Pane führt zurück.
+
+Auf der Seite **Einstellungen** wählst du die Schriftgröße (12 bis 20). Dort stehen auch alle Tastenkürzel.
+
+Zum Start gibt es diese Schalter:
+
+```sh
+mimir --instance NAME        # ein zweites Mimir mit eigenen Daten
+mimir --render software      # Zeichnen ohne Grafikeinheit (auch: gpu, auto)
+mimir --help
+```
+
+## Panes und Sitzungen
+
+Ein Pane ist ein Terminal.
+
+| Aufgabe | Taste |
+| --- | --- |
+| Pane rechts daneben öffnen | Strg+Umschalt+D |
+| Pane darunter öffnen | Strg+Umschalt+E |
+| Pane schließen (sein Programm endet) | Strg+Umschalt+W |
+| Pane minimieren (sein Programm läuft weiter) | Strg+Umschalt+M |
+| Zuletzt minimiertes Pane zurückholen | Strg+Umschalt+O |
+| Pane auf das ganze Fenster und zurück | Strg+Umschalt+Z |
+| Pane benennen | Strg+Umschalt+R |
+| Zwischen Panes wechseln | Strg+Umschalt+Pfeiltasten |
+| Pane mit dieser Ziffer in der Sidebar | Strg+Umschalt+1 bis 9 |
+| Sidebar zeigen oder verbergen | Strg+Umschalt+B |
+| Agent-Panel zeigen oder verbergen | Strg+Umschalt+P |
+| Im Verlauf suchen | Strg+Umschalt+F |
+
+Läuft in einem Pane noch ein Programm, fragt Mimir vor dem Schließen: **Schließen**, **Trennen** oder **Abbrechen**. Trennen beendet nichts. Die Sitzung steht danach in der Sidebar als "ohne Pane". Du kannst sie wieder öffnen oder beenden.
+
+In der Sidebar kannst du **Ordner** anlegen und Panes hineinziehen. Ein Ordner sortiert nur. Entfernst du ihn, bleiben seine Panes offen.
+
+### Die Agenten im Blick
+
+- Die Sidebar sagt oben, wie viele Agenten auf dich warten. Ein Klick darauf öffnet die **Inbox**.
+- Die Seite **Übersicht** zeigt alle Terminals oder alle Agenten als Tabelle.
+- Das **Agent-Panel** zeigt die Antworten des Agenten im aktiven Pane. Links zeigen vor dem Öffnen, wohin sie führen. Code und die letzte Antwort lassen sich kopieren.
+- Wartet ein Agent oder ist er fertig und sein Pane liegt nicht vorne, schickt Mimir eine Desktop-Meldung. Sie nennt den Agenten, den Host und die Nummer des Panes, sonst nichts.
+
+Den Zustand eines Agenten liest Mimir aus seiner Sitzungsdatei oder, besser, aus Hooks (siehe unten). Die Übersicht nennt die Quelle.
+
+## SSH-Profile
+
+Die Seite **SSH** öffnest du mit Strg+Umschalt+S. **Neues Profil** legt eines an. **Verbinden** öffnet ein Pane auf dem Host, **Verbindung testen** prüft den Weg.
+
+Mimir benutzt das `ssh` deines Systems. Deine `~/.ssh/config` gilt. Du brauchst OpenSSH 8.5 oder neuer.
+
+### Wofür das Profil ist
+
+- **Agent-Host:** ein Rechner, auf dem Coding-Agenten laufen. Mimir sucht dort nach ihnen und bietet Hooks an.
+- **Server:** ein Rechner zur Wartung. Seine Panes beginnen isoliert, Mimir sucht dort nicht nach Agenten, und kein KI-Client erreicht den Host.
+
+### Anmeldung
+
+Unter **Anmeldung** wählst du einen von vier Wegen:
+
+- **OpenSSH wie eingestellt:** `ssh` meldet sich an, wie deine Einstellungen es sagen. Darunter wählst du **SSH-Agent**, **Schlüsseldatei** oder **Passwort**. Was `ssh` fragt, fragt es im Pane.
+- **Gespeichertes Passwort oder Passphrase:** Mimir gibt es an `ssh`, wenn `ssh` genau danach fragt.
+- **Hardware-Schlüssel** (empfohlen): ein SSH-Schlüssel auf deinem Stick. Du berührst ihn und gibst, wenn verlangt, die PIN ein.
+- **Schlüssel im Tresor:** ein SSH-Schlüssel für alle ohne Hardware-Schlüssel.
+
+Bei den Schlüsseln von Mimir gibt das Programm nur den öffentlichen Teil heraus. Du trägst ihn auf dem Host in `authorized_keys` ein.
+
+Gespeichert wird ein Passwort oder eine Passphrase im **Tresor**. Er muss dafür offen sein. Ist er zu oder nicht eingerichtet, speichert Mimir das Profil, verwirft das Getippte und sagt es dir. Alternativ wählst du im Profil **Passwörter im Schlüsselbund des Systems aufbewahren**. Der Schlüsselbund ist meist mit der Anmeldung offen; jedes deiner Programme kann ihn dann fragen.
+
+Ein gespeichertes Geheimnis gibt Mimir nur heraus, wenn deine SSH-Einstellungen den Host-Schlüssel wirklich prüfen. Sonst sagt das Pane, welche Einstellung stört. Alles, was `ssh` sonst fragt (Host-Schlüssel, PIN), beantwortest du im Pane.
+
+### Sprunghosts, Ports, Host-Schlüssel
+
+- Unter **Sprunghosts** verbindest du über einen oder mehrere Zwischenhosts.
+- Unter **Port-Weiterleitungen** leitest du Ports über eine stehende Verbindung weiter.
+- **Bekannte Hosts** zeigt die bekannten Schlüssel. Meldet ein Host einen anderen Schlüssel, verbindet `ssh` nicht. Vergleiche den Fingerabdruck auf einem zweiten Weg (Konsole des Hosts oder Verwalter). Erst wenn er stimmt, entfernst du den alten Eintrag.
+
+Profile aus der Go-Version von Mimir holst du mit **Aus dem alten Mimir übernehmen**. Passwörter kommen nicht mit.
+
+## tmux und Wiederaufnehmen
+
+Mit tmux läuft ein Programm weiter, wenn Mimir endet oder die Verbindung abbricht. Mimir braucht tmux 3.2 oder neuer. Es benutzt einen eigenen tmux-Server, getrennt von deinen Sitzungen.
+
+- Lokale Panes laufen in tmux, wenn es installiert ist. Ohne tmux enden ihre Programme mit Mimir.
+- Auf einem Host schaltet das Profil **Sitzungen in tmux auf dem Host halten** ein. Fehlt tmux dort, bietet Mimir **Installieren**, **Ohne tmux weiter** oder **Befehl kopieren** an. Ohne dein Ja installiert es nichts.
+- Ohne tmux läuft auf dem Host nur deine Shell. Mimir legt für das Pane nichts an.
+
+Beim nächsten Start öffnet Mimir die gemerkten Sitzungen wieder. Heißt ein Pane "nicht erreichbar", drücke Enter darin, um die Sitzung wieder aufzunehmen. Nach einem Neustart des Rechners können lokale Programme nicht weiterlaufen. Mimir öffnet dann eine neue Shell im alten Verzeichnis und sagt "neu gestartet".
+
+## Kopieren und Einfügen
+
+Die Regeln sind fest.
+
+**Kopieren**
+
+- Markieren kopiert sofort. Strg+Umschalt+C und das Kontextmenü tun es auch.
+- Ein Mittelklick fügt das Markierte ein.
+- Eine Zeile, die nur wegen der Breite umbricht, wird als eine Zeile kopiert. Leerzeichen am Zeilenende und Rahmenzeichen von Agenten-Boxen fallen weg.
+- Hat ein Programm den Text selbst umgebrochen, hilft **Als eine Zeile kopieren**.
+- **Ausgabe des letzten Befehls kopieren** steht im Kontextmenü.
+- Ziehst du über den Rand, läuft die Auswahl in den Verlauf weiter.
+- Benutzt ein Programm die Maus, markierst du mit Umschalt+Ziehen. Die Kopfzeile des Panes sagt das.
+
+**Einfügen**
+
+- Strg+Umschalt+V, Rechtsklick und Mittelklick fügen ein. Nichts wird dabei abgeschickt.
+- Steuerzeichen, die aus dem Einfügen ausbrechen könnten, werden entfernt.
+- Kann ein Programm Eingefügtes nicht erkennen und hat der Text mehrere Zeilen, fragt Mimir zuerst.
+- Ein Bild aus der Zwischenablage oder eine Datei, die du auf ein SSH-Pane ziehst, wird nach `~/.cache/mimir/paste/` auf den Host geladen. Der Pfad steht dann in der Eingabezeile. Bei lokalen Panes wird nur der Pfad eingefügt.
+
+**Links**
+
+- Strg+Klick öffnet eine Adresse. Bei verstecktem Ziel zeigt Mimir unten im Pane, wohin der Link wirklich führt.
+- Verweise wie `!243` oder `#17` öffnet Mimir über das Git-Remote des Verzeichnisses, soweit es den Anbieter kennt.
+
+Ein Host darf in deine Zwischenablage nur schreiben, wenn du es im Profil einschaltest (**Der Host darf in meine Zwischenablage schreiben**, ab Werk aus). Lesen darf er sie nie.
+
+## Tresor
+
+Der Tresor verschlüsselt Passwörter, Passphrasen und Schlüssel. Du öffnest die Seite mit Strg+Umschalt+K. Mimir funktioniert auch ohne Tresor.
+
+### Anlegen
+
+Tippe das Master-Passwort zweimal (mindestens zwölf Zeichen) und wähle **Tresor einrichten**. Das Master-Passwort wird nirgends gespeichert und lässt sich nicht wiederherstellen.
+
+### Zugänge
+
+- **Master-Passwort.**
+- **Hardware-Schlüssel:** ein FIDO2-Schlüssel am USB-Anschluss (auch "Passkey auf einem USB-Schlüssel"), mit PIN und Berührung. Passkeys im Browser oder auf dem Handy gehen im MVP nicht.
+
+Jeder Zugang öffnet den Tresor für sich. Mit **Hardware-Schlüssel hinzufügen** legst du einen an.
+
+**Empfehlung:** Richte zwei Hardware-Schlüssel ein, zwei verschiedene Geräte, an verschiedenen Orten.
+
+Das Master-Passwort lässt sich entfernen, sobald zwei andere Zugänge bestehen. Mimir empfiehlt das zurzeit nicht: Es zählt Einträge, nicht Geräte. Derselbe Schlüssel, zweimal hinzugefügt, zählt als zwei. Entfernst du das Master-Passwort trotzdem, gilt: **Schlüssel weg = Daten weg.**
+
+**Es gibt im MVP keine Sicherung des ganzen Tresors.** **Tresor exportieren** schreibt nur die Passwörter und Passphrasen der SSH-Profile in eine verschlüsselte Datei. Schlüssel, Zugänge und Profile sind nicht darin. **Export importieren** liest so eine Datei und zeigt vorher, was sich ändert.
+
+### Sperren
+
+**Tresor verschließen** sperrt sofort. Von selbst sperrt er sich nach 30 Minuten ohne Benutzung (wählbar: 5, 15, 30, 60 Minuten oder nur bei Bildschirmsperre und Ruhezustand). Er sperrt auch bei Bildschirmsperre und Ruhezustand. Manche Sperrprogramme melden sich nicht; die Seite sagt, was in diesem Lauf bemerkt wird. Nach falschen Master-Passwörtern musst du immer länger warten.
+
+### Löschen
+
+**Tresor löschen** verlangt noch einmal einen Zugang und den Namen des Tresors. Alles darin ist dann weg.
+
+### Was der Tresor noch ändert
+
+Mit einem Tresor gelten Regeln und andere Einträge, die Rechte geben, nur mit seinem Siegel. Ist er zu, gilt das Strenge: Regeln gelten nicht, Profile zählen als Server, manche Panes sind für KI-Clients verborgen. Nach dem Einrichten bestätigst du auf der Seite **KI**, was schon da war.
+
+## KI-Zugriff
+
+Ein Agent wie Claude Code kann das laufende Mimir benutzen, über den MCP-Server `mimir mcp`. Eine in Mimir eingebaute KI gibt es im MVP nicht.
+
+### Einrichten
+
+1. Öffne die Seite **KI**.
+2. Schalte **KI-Clients dürfen sich mit Mimir verbinden** ein und bestätige in der Leiste.
+3. Unter **Einen Agenten verbinden** kopierst du den Befehl und führst ihn einmal in einem Terminal aus. Er sieht so aus:
+
+```sh
+claude mcp add mimir -- /home/du/.local/bin/mimir mcp
+```
+
+Der Zugang und die Stufen werden nicht gespeichert. Nach jedem Start ist der Zugang aus. Dort siehst du auch, wer verbunden ist, und kannst alle trennen.
+
+### Stufen
+
+| Stufe | Die KI darf | Ab Werk |
+| --- | --- | --- |
+| 1 Lesen | Panes auflisten und lesen, sehen, wer wartet | an |
+| 2 Navigieren | Panes öffnen, anordnen, nach vorn holen | an |
+| 3 Schreiben | Text in ein Pane setzen, ohne Enter | aus |
+| 4 Ausführen | Befehle und Enter senden, Panes schließen, verbinden | aus |
+
+Die Stufen 1 und 2 gelten, sobald der Zugang an ist. Auf der Seite KI steht jedes Werkzeug unter seiner Stufe. Du kannst für ein einzelnes Pane eine niedrigere höchste Stufe setzen.
+
+### Bestätigungen
+
+Bei Aufrufen der Stufe 4 fragt Mimir unten im Fenster: wer, was, in welchem Pane. Auch manche Aufrufe darunter fragen, zum Beispiel Text in ein Pane, dessen Shell nicht nachweislich wartet.
+
+- **Einmal erlauben** (Strg+Umschalt+Y) oder ablehnen (Strg+Umschalt+N).
+- Je nach Werkzeug auch für dieses Pane oder immer erlauben.
+- Ohne Antwort gilt nach 120 Sekunden Nein.
+- Das Ja geht erst, wenn du den ganzen Text gesehen hast.
+- Was "der Client" heißt, sagt er selbst. Mimir kann den Namen nicht prüfen.
+
+Für Befehle (`run_command`) gilt:
+
+- Gefährliches wird immer gefragt, auch `rm` und `ssh`.
+- Befehle mit Verkettung oder Umleitung werden gefragt.
+- Ein einfacher Befehl, den eine Regel deckt, läuft ohne Frage.
+- Zugriff auf SSH-Dateien und private Schlüssel wird immer abgelehnt.
+
+### Listen und Schalter
+
+Auf der Seite KI stehen die gefährlichen Muster, die dauerhaften Erlaubnisse (mit **Entfernen**) und die **Freigabe-Sets**. Ein Set ist eine benannte Liste erlaubter Befehle, zum Beispiel "Review, nur lesen". Du schaltest es je Pane ein oder nennst es im SSH-Profil.
+
+Der **Entwicklermodus** gibt ganze Arten von Handlungen frei, zurzeit SSH. Er ist ab Werk aus. Ist er an, sagt das Fenster es dauerhaft.
+
+Je Pane kannst du **einfache Befehle ohne Frage** laufen lassen (Strg+Umschalt+X). Das musst du mit einem Klick bestätigen. Auf SSH-Hosts geht es nur, solange der Entwicklermodus mit dem Schalter SSH an ist.
+
+### Isolierte Panes
+
+Ein isoliertes Pane sieht und erreicht kein KI-Client über Mimir. Er erfährt nur, wie viele es gibt.
+
+- Isolieren: Strg+Umschalt+I oder im Kontextmenü. Das wirkt sofort.
+- Aufheben: Du bestätigst mit einem Klick in der Leiste.
+- Panes eines Server-Profils beginnen isoliert.
+
+Ein Agent, den du selbst in einem isolierten Pane startest, liest dort weiter, was er liest. Die Isolation betrifft nur den Weg über Mimir.
+
+## Hooks
+
+Hooks sind Befehle, die Claude Code bei Ereignissen aufruft. Mit Mimirs Hooks siehst du zuverlässiger, was ein Agent tut und wann er wartet. Hooks gibt es nur für Claude Code. Du richtest sie je Rechner und je SSH-Profil ein, nicht je Pane. Mimir ordnet jedes Ereignis dann selbst seinem Pane zu.
+
+Drei Dinge lassen sich getrennt schalten:
+
+- **Melden:** was der Agent tut. Ohne Texte aus der Sitzung.
+- **Prüfen:** vor einem Werkzeugaufruf. Zugriff auf SSH-Schlüssel und Mimirs Verzeichnisse wird abgelehnt, Gefährliches wird gefragt. Der Hook erlaubt nie etwas.
+- **Aufzeichnen:** was der Agent getan hat.
+
+**Wichtig:** Ob ein Ablehnen oder Fragen des prüfenden Hooks in einem echten Claude Code so wirkt wie beschrieben, ist noch nicht erprobt. Verlass dich nur so weit darauf, wie du es selbst gesehen hast.
+
+### Auf diesem Rechner
+
+Die Seite **Hooks** zeigt zwei Dateien: deine `~/.claude/settings.json` und Mimirs eigene. **Empfohlene Hooks einrichten** schreibt in die gewählte Datei, **Empfohlene Hooks entfernen** nimmt genau diese Einträge wieder heraus. Mit Mimirs Datei startest du Claude Code über den gezeigten Befehl (`claude --settings …`); deine eigene Datei bleibt dann unberührt. Du kannst die Einträge auch einzeln ändern. Geschrieben wird nur, wenn du es auslöst.
+
+### Über SSH
+
+1. Schalte im Profil **Hooks dieses Hosts an Mimir melden** ein. Für das Prüfen zusätzlich **Hooks prüfen auch**.
+2. Verbinde. Wähle **Auf dem Host einrichten**, oder **Einrichten** im Angebot, das im Pane erscheint.
+3. Mimir zeigt, was es wohin schreibt. Erst **Ja, genau so schreiben** ändert etwas.
+
+Auf dem Host braucht es `perl` oder `python3`. Mimir legt dort `~/.mimir-rs` an und ändert `~/.claude/settings.json`; die vorige Fassung bleibt als `settings.json.mimir-backup`. **Entfernen** auf der Seite Hooks nimmt Mimirs Einträge wieder heraus.
+
+Im Profil sagst du auch, ob die Agenten dort **selbständig (autonom)** arbeiten. Ist Mimir nicht erreichbar, fragt Claude Code auf einem persönlichen Host nach. Auf einem autonomen Host entscheiden die Regeln von Claude Code; nur SSH-Dateien, Mimirs Verzeichnisse und die Sperrliste bleiben gesperrt. Eigene **Sperrlisten** legst du auf der Seite Hooks an.
+
+### Aufzeichnung der Agenten
+
+Es gibt drei Stufen, je Profil und für diesen Rechner: **Aus**, **Was getan wurde** (Vorgabe bei der Einrichtung) und **Mit Prompts und Antworten**. Die dritte schaltest du selbst ein; solche Texte können Geheimnisse enthalten.
+
+Den **Verlauf** öffnest du mit Strg+Umschalt+H. Ohne Tresor liegt er unverschlüsselt auf deinem Rechner. Mit Tresor ist er verschlüsselt und nur bei offenem Tresor lesbar. Auch isolierte Panes werden aufgezeichnet; keine KI liest das. Einträge von einem Host sind nicht bewiesen. Was du selbst tippst, wird nicht aufgezeichnet, ebenso wenig die Ausgabe der Werkzeuge.
+
+## Protokoll
+
+Die Seite **Protokoll** (Strg+Umschalt+L) zeigt, was KI-Clients getan haben: Zeit, Client, Werkzeug, Pane, Stufe und Ergebnis. Dazu, was du an ihrem Zugang und an den Hooks geschaltet hast. Du kannst filtern und suchen.
+
+Nie darin stehen der Text eines Aufrufs oder etwas, das ein Pane zeigt. Mimir schreibt keine Terminal-Ausgabe und keine Eingaben auf die Platte.
+
+## Einstellungen und was Mimir wo speichert
+
+Die Seite **Einstellungen** nennt jede Datei und jedes Verzeichnis mit seinem Zweck. Sie zeigt auch die installierte Version, die verwendeten Pakete und womit dieser Lauf gestartet wurde.
+
+| Was | Wo (Vorgabe) |
+| --- | --- |
+| Programme `mimir`, `mimir-hook` | `~/.local/bin/` |
+| Profile, Regeln, Namen, Ordner, Sitzungsliste | `~/.local/share/mimir-rs/` |
+| Tresor | `~/.local/share/mimir-rs-vault/` |
+| Aufzeichnung der Agenten | `~/.local/share/mimir-rs-record/` |
+| Protokoll, Aufteilung des Fensters | `~/.local/state/mimir-rs/` |
+| Sockets, solange Mimir läuft | `$XDG_RUNTIME_DIR/mimir-rs/` |
+
+Einstellungen wie `rendering` (Zeichnen) und `persistence` (tmux) ändert man zurzeit in ihren Dateien von Hand; sie gelten ab dem nächsten Start.
+
+## Fehlersuche
+
+| Meldung oder Bild | Was tun |
+| --- | --- |
+| Mimir startet nicht, "Keine Anzeige" | Aus der Desktop-Sitzung starten. |
+| Flackern oder stehende Zeilen beim Scrollen | `mimir --render software`; Paket `mesa-vulkan-drivers` installieren. |
+| Spalten stehen nicht untereinander | Paket `fonts-dejavu-core` installieren. |
+| Programme enden mit Mimir | tmux 3.2 oder neuer installieren. |
+| Pane "nicht erreichbar" | Enter drücken. |
+| `ssh` fragt trotz gespeichertem Passwort im Pane | Ist der Tresor offen? Ist OpenSSH mindestens 8.5? Die Zeile über dem Pane nennt eine störende SSH-Einstellung. |
+| Der Tresor bleibt in diesem Lauf zu | Mimir wurde mit `LD_PRELOAD`, `LD_AUDIT` oder `LD_LIBRARY_PATH` gestartet. Ohne diese Variable starten. |
+| Mimir kann sein Datenverzeichnis nicht benutzen | Der Hinweis im Fenster nennt den Befehl, der es behebt. Bis dahin gilt überall das Strengste, und vieles wird nicht gespeichert. |
+| "Ein anderes Mimir läuft schon" | Das zweite Fenster merkt sich keine Sitzungen. Für ein eigenes zweites Mimir `--instance` benutzen. |
+| Hooks an, aber keine Ereignisse | Seite Hooks ansehen; sie nennt den Grund. Oft verbietet der Server die Weiterleitung von Sockets. |
+| Die Installation wird abgelehnt | Siehe [`INSTALL.md`](INSTALL.md), "Wenn etwas schiefgeht". |
+
+Ein Sicherheitsproblem meldest du über das Issue-System des Projekts; Adresse folgt mit der Veröffentlichung. Siehe [`SICHERHEIT.md`](SICHERHEIT.md).
