@@ -4381,6 +4381,19 @@ Gemeinsame Ursache der drei mittleren Befunde: Ein Vermerk ohne Schlüssel entsc
 
 **Offen aus dieser Prüfung:** L7 (ein Abbruch zwischen Vermerk und Datei kostet jede Sitzung ihre Stufe) und L8 (die Seite "Tresor" nennt den Grund nicht, warum ein Löschen angehalten wurde).
 
+### Register, Schritt 6: Sets und Sperrlisten neben dem Tresor (27. Dezember 2026)
+
+Geschrieben ohne Compiler auf `w-r-steps`. Was gilt, steht in der SPEC ("Sperrlisten" unter "Das Register im Tresor", und "Das Register neben dem Tresor").
+
+**Entscheidungen nach "Sicherheit und Stabilität zuerst", für den Eigentümer getroffen; er kann sie zurücknehmen:**
+
+1. **Frage:** Der Plan ließ die Sets eines Panes allein aus dem Register gelten und nahm ihre Einträge und Siegel weg. Auch hier? **Entscheidung:** Nein. Eintrag, Siegel und jedes Register gelten zusammen, das Strengste zählt. Fällt eines aus, halten die anderen. Preis: Der alte Code für die Einträge bleibt.
+2. **Frage:** Ein Set wird bei gesperrtem Tresor ausgeschaltet. Was war sonst an? **Entscheidung:** Was der Eintrag sagt, ungeprüft; ohne Eintrag nichts. Beides begrenzt nur.
+3. **Frage:** Eine Regel einer Sperrliste steht nur noch in einem Register. **Entscheidung:** Sie sperrt, steht in der Liste und lässt sich dort wegnehmen. "Behalten" nimmt sie nicht weg (so wollte es der Plan, Schritt 9).
+4. **Frage:** Was gilt für Sperrlisten nach einem Verlust? **Entscheidung:** Alles Bekannte und dazu Mimirs eigene Regeln, bis der Nutzer sie einzeln wegnimmt.
+
+**Offen:** Schritt 7 (Sitzungen, die enden) und der Rest von Schritt 9 (die Einträge der Sperrlisten sind nicht nur noch Notizen).
+
 ### Zwei Fragen, für den Eigentümer entschieden (27. Dezember 2026; er kann sie zurücknehmen)
 
 Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPEC ("Das Register neben dem Tresor"); Code: `seal/beside.rs`, `seal/limits.rs`; Tests: `limits_beside.rs`.
