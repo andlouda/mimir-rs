@@ -15,7 +15,7 @@
 //! only takes: a number below what this run has seen is a loss, one no run
 //! could have reached is no note of Mimir's, and a higher one lifts nothing
 //! this run knows of. **The stricter of memory and disk holds** until this run
-//! has settled it with the open vault ([`ClientsBeside::clear_settled`];
+//! has settled it with the open vault ([`InTurn::clear_settled`];
 //! finding N1 of the review of 27 December 2026).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,6 +99,59 @@ struct Known {
     nos: ClientNos,
     /// The number of its last write; 0 for a run that wrote nothing.
     write: u64,
+    /// The highest number it has read; `None` before the first look.
+    read: Option<u64>,
+    /// How often a look found a write of another window. A yes from before it
+    /// gives nothing (`crate::access`, `Seen`).
+    overtaken: u64,
+}
+
+/// The turn of all windows at the clients: their entries, their seals and
+/// this list are looked at and changed in it, so that a yes of one window
+/// never writes over a "no" of another (block K1b).
+pub(crate) struct InTurn<'a> {
+    beside: &'a ClientsBeside,
+    alone: bool,
+}
+
+impl InTurn<'_> {
+    /// What holds now.
+    pub(crate) fn now(&self) -> ClientNos {
+        self.beside.now_with(self.alone)
+    }
+
+    /// How often another window wrote since this run looked first.
+    pub(crate) fn overtaken(&self) -> u64 {
+        let _ = self.now();
+        lock(&self.beside.known).overtaken
+    }
+
+    /// Changes it. What is taken holds for this run also where it could not
+    /// be written (`false`).
+    pub(crate) fn say(&self, change: impl FnOnce(&mut ClientNos)) -> bool {
+        let mut nos = match self.beside.look() {
+            Now::Is(nos) => nos,
+            Now::Lost | Now::Unread => self.beside.in_doubt(),
+        };
+        change(&mut nos);
+        self.beside.write(nos)
+    }
+
+    /// Something was taken where the entry and the seal say it themselves: the
+    /// number goes on, and the other windows hear of it.
+    pub(crate) fn took(&self) {
+        let _ = self.say(|_| {});
+    }
+
+    /// What was `settled` with the open vault is not taken beside the entries
+    /// any more. Nothing if another window said a word since: the next look
+    /// settles that. The note stays, so that no older file is ever the latest.
+    pub(crate) fn clear_settled(&self, settled: &ClientNos) -> bool {
+        match self.beside.look() {
+            Now::Is(nos) if nos == *settled => self.beside.write(ClientNos::default()),
+            _ => false,
+        }
+    }
 }
 
 /// The file with it, and what this run knows of it.
@@ -133,7 +186,8 @@ impl ClientsBeside {
     /// One that does not get it in time goes on without (`false`): a "no" is
     /// never dropped for a program that stands still. Nothing may be called a
     /// loss for good then.
-    fn alone<T>(&self, step: impl FnOnce(bool) -> T) -> T {
+    /// Nothing that takes it again may be called in it ([`Self::now`]).
+    pub(crate) fn turn<T>(&self, step: impl FnOnce(&InTurn<'_>) -> T) -> T {
         let directory = self
             .store()
             .and_then(|store| File::open(store.directory()).ok());
@@ -143,7 +197,10 @@ impl ClientsBeside {
             .as_ref()
             .and_then(|directory| line_file::alone(directory, deadline, &mut gave_up).ok());
         *lock(&self.gave_up) = gave_up;
-        let done = step(alone.is_some());
+        let done = step(&InTurn {
+            beside: self,
+            alone: alone.is_some(),
+        });
         drop(alone);
         done
     }
@@ -200,6 +257,13 @@ impl ClientsBeside {
             .max(disk.write);
         let mut known = lock(&self.known);
         let is_last = known.write > 0 && known.write >= seen;
+        if !matches!(disk.now, Now::Unread) {
+            let last = known.read.map(|read| read.max(known.write));
+            if last.is_some_and(|last| disk.write > last) {
+                known.overtaken += 1;
+            }
+            known.read = Some(last.unwrap_or(0).max(disk.write));
+        }
         match disk.now {
             Now::Is(nos) if is_last || disk.write >= seen => {
                 known.nos = nos.as_well(&known.nos);
@@ -226,42 +290,41 @@ impl ClientsBeside {
             Now::Is(nos) => nos,
             Now::Unread => self.in_doubt(),
             // Perhaps in the middle of a write of another window.
-            Now::Lost => self.alone(|alone| match self.look() {
-                Now::Is(nos) => nos,
-                Now::Unread => self.in_doubt(),
-                Now::Lost => {
-                    // Without the turn it can be half a write of another
-                    // window's: strict now, and written down by nobody.
-                    if alone {
-                        let _ = self.write(self.in_doubt());
-                    }
-                    self.in_doubt()
-                }
-            }),
+            Now::Lost => self.turn(InTurn::now),
         }
     }
 
-    /// Changes it. What is taken holds for this run also where it could not
-    /// be written (`false`).
-    pub(crate) fn say(&self, change: impl FnOnce(&mut ClientNos)) -> bool {
-        self.alone(|_| {
-            let mut nos = match self.look() {
-                Now::Is(nos) => nos,
-                Now::Lost | Now::Unread => self.in_doubt(),
-            };
-            change(&mut nos);
-            self.write(nos)
-        })
+    fn now_with(&self, alone: bool) -> ClientNos {
+        match self.look() {
+            Now::Is(nos) => nos,
+            Now::Unread => self.in_doubt(),
+            Now::Lost => {
+                // Without the turn it can be half a write of another
+                // window's: strict now, and written down by nobody.
+                if alone {
+                    let _ = self.write(self.in_doubt());
+                }
+                self.in_doubt()
+            }
+        }
     }
 
-    /// What was `settled` with the open vault is not taken beside the entries
-    /// any more. Nothing if another window said a word since: the next look
-    /// settles that. The note stays, so that no older file is ever the latest.
-    pub(crate) fn clear_settled(&self, settled: &ClientNos) -> bool {
-        self.alone(|_| match self.look() {
-            Now::Is(nos) if nos == *settled => self.write(ClientNos::default()),
-            _ => false,
-        })
+    /// Looks, and says how often another window wrote.
+    pub(crate) fn overtaken(&self) -> u64 {
+        let _ = self.now();
+        lock(&self.known).overtaken
+    }
+
+    /// [`InTurn::say`], in a turn of its own.
+    #[cfg(test)]
+    fn say(&self, change: impl FnOnce(&mut ClientNos)) -> bool {
+        self.turn(|turn| turn.say(change))
+    }
+
+    /// [`InTurn::clear_settled`], in a turn of its own.
+    #[cfg(test)]
+    fn clear_settled(&self, settled: &ClientNos) -> bool {
+        self.turn(|turn| turn.clear_settled(settled))
     }
 
     /// Writes this with a number above every one before; the note first, so
@@ -286,7 +349,11 @@ impl ClientsBeside {
             if write < seen {
                 self.seen.store(write, Ordering::SeqCst);
             }
-            *known = Known { nos, write };
+            known.nos = nos;
+            known.write = write;
+            // Only what another window writes after it overtakes it; the
+            // count may have begun anew below what was read before.
+            known.read = Some(write);
             write
         };
         let Some(store) = self.store() else {
