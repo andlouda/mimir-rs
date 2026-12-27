@@ -4,13 +4,15 @@
 //! away, making a new one, and its key, which is shown this once.
 //!
 //! The page decides nothing: it asks, and shows what the gate says
-//! afterwards. The key is the one thing it keeps for itself: it is not part
-//! of [`AiState`](super::AiState), goes when the user puts it away or leaves
-//! the page, and is nowhere else.
+//! afterwards. The key itself is in the file Mimir wrote, and the page shows
+//! which that is. It has the key of a client that was just made as well, for
+//! a user who wants to see it: only when they ask, once, with a warning. It
+//! is not part of [`AiState`](super::AiState), goes when the user puts it
+//! away or leaves the page, and has no way into the clipboard.
 
 use gpui::{div, prelude::*, rgb, AnyElement, Context, Div, SharedString, Window};
 use mimir_core::access::{usable_client_name, ListedClient, MadeClient};
-use mimir_core::client_keys::MAX_CLIENTS;
+use mimir_core::client_keys::{is_shell, MAX_CLIENTS};
 use mimir_core::seal::SealState;
 use mimir_proto::control::Level;
 use rust_i18n::t;
@@ -32,6 +34,8 @@ pub(super) enum ClientControl {
     /// To the program that used its key last.
     Pin,
     Unpin,
+    /// The command line that names its key file, into the clipboard.
+    Copy,
     Remove,
 }
 
@@ -52,6 +56,7 @@ pub fn client_says(client: &ListedClient, withheld: bool) -> Option<String> {
 pub fn client_program_text(client: &ListedClient) -> String {
     match (&client.program, &client.spoke) {
         (Some(program), _) => t!("ai.key_pinned", program = as_asked(program)),
+        (None, Some(spoke)) if is_shell(spoke) => t!("ai.key_not_pinned_shell"),
         (None, Some(spoke)) => t!("ai.key_not_pinned_seen", program = as_asked(spoke)),
         (None, None) => t!("ai.key_not_pinned"),
     }
@@ -65,18 +70,18 @@ impl AiPage {
         self.switchable() && self.state.seals.is_some_and(|seals| !seals.waits_for_vault())
     }
 
-    /// Shows the key of a client that was just made. Once: it goes with the
-    /// page, or when the user puts it away.
+    /// Shows a client that was just made, with the file of its key.
     pub fn show_made(&mut self, made: MadeClient, cx: &mut Context<Self>) {
         self.made = Some(made);
         self.new_client_level = Level::Read;
         self.client_name
             .update(cx, |field, cx| field.set_text("", cx));
-        self.reveal = Some(Stop::CopyKey);
+        self.made_shown = false;
+        self.reveal = Some(Stop::HideKey);
         cx.notify();
     }
 
-    /// The client whose key the page shows, if it shows one.
+    /// The client that was just made, until the user puts it away.
     pub fn made(&self) -> Option<&MadeClient> {
         self.made.as_ref()
     }
@@ -84,11 +89,19 @@ impl AiPage {
     /// Does what an action of this part asks for.
     pub(super) fn act_on_clients(&mut self, act: Act, cx: &mut Context<Self>) {
         match act {
-            Act::CopyKey if self.made.is_some() => cx.emit(AiPageEvent::ClientKeyCopied),
-            Act::CopyKeyCommand if self.state.key_command.is_some() => {
-                cx.emit(AiPageEvent::KeyCommandCopied);
+            Act::ShowKey => self.made_shown = self.made.is_some(),
+            Act::CopyMadeCommand => {
+                if let Some(made) = &self.made {
+                    cx.emit(AiPageEvent::ClientCommandCopied(made.id.clone()));
+                }
             }
-            Act::HideKey => self.made = None,
+            Act::HideKey => {
+                self.made = None;
+                self.made_shown = false;
+            }
+            Act::ClientsChecked if self.clients_grow() && self.state.clients_in_doubt => {
+                cx.emit(AiPageEvent::ClientsChecked);
+            }
             Act::NewClientLevel(level) => self.new_client_level = level,
             Act::AddClient if self.clients_grow() => {
                 let typed = self.client_name.read(cx).text().trim().to_owned();
@@ -105,7 +118,8 @@ impl AiPage {
                 let grows = match control {
                     ClientControl::Level(level) => level > shown.highest,
                     ClientControl::Unpin => true,
-                    ClientControl::Pin | ClientControl::Remove => false,
+                    ClientControl::Pin => true,
+                    ClientControl::Copy | ClientControl::Remove => false,
                 };
                 if grows && !self.clients_grow() {
                     return;
@@ -115,12 +129,11 @@ impl AiPage {
                         cx.emit(AiPageEvent::ClientLevelChosen(shown.id, level));
                     }
                     ClientControl::Level(_) => {}
-                    ClientControl::Pin => {
-                        if let Some(program) = shown.spoke {
-                            cx.emit(AiPageEvent::ClientPinned(shown.id, Some(program)));
-                        }
+                    ClientControl::Pin => cx.emit(AiPageEvent::ClientPinned(shown.id)),
+                    ClientControl::Unpin => cx.emit(AiPageEvent::ClientUnpinned(shown.id)),
+                    ClientControl::Copy => {
+                        cx.emit(AiPageEvent::ClientCommandCopied(shown.id));
                     }
-                    ClientControl::Unpin => cx.emit(AiPageEvent::ClientPinned(shown.id, None)),
                     ClientControl::Remove => cx.emit(AiPageEvent::ClientRemoved(shown.id)),
                 }
             }
@@ -159,6 +172,7 @@ impl AiPage {
             }
             _ => {}
         }
+        self.doubt_block(blocks, window, cx);
         self.made_blocks(blocks, window, cx);
         for (row, client) in self.shown_clients.clone().iter().enumerate() {
             self.key_client_block(blocks, row, client, window, cx);
@@ -201,7 +215,39 @@ impl AiPage {
             .child(copy)
     }
 
-    /// The key of the client that was just made, and what to do with it.
+    /// What the user removed cannot be told, so nobody connects: the way out
+    /// is to look at the list and say so.
+    fn doubt_block(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.state.clients_in_doubt {
+            return;
+        }
+        let says = prose(t!("ai.keys_doubt").into_owned())
+            .text_color(rgb(TEXT))
+            .debug_selector(|| "ai-keys-doubt".into());
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(says));
+        if self.clients_grow() {
+            let checked = self.button(
+                Button {
+                    stop: Stop::ClientsChecked,
+                    act: Act::ClientsChecked,
+                    selector: "ai-keys-checked",
+                    label: t!("ai.keys_checked").into_owned(),
+                    tone: Tone::Framed,
+                },
+                window,
+                cx,
+            );
+            self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(checked));
+        }
+    }
+
+    /// The client that was just made: where its key is, the command that
+    /// names that file, and the key itself only if the user asks for it.
     fn made_blocks(
         &mut self,
         blocks: &mut Vec<AnyElement>,
@@ -211,33 +257,25 @@ impl AiPage {
         let Some(made) = self.made.clone() else {
             return;
         };
-        let once = prose(t!("ai.key_once", name = as_asked(&made.name)).into_owned())
+        let name = as_asked(&made.name);
+        let says = match &made.file {
+            Some(file) => {
+                let file = as_asked(&file.to_string_lossy());
+                t!("ai.key_written", name = name, file = file)
+            }
+            None => t!("ai.key_not_written", name = name),
+        };
+        let says = prose(says.into_owned())
             .text_color(rgb(TEXT))
-            .debug_selector(|| "ai-key-once".into());
-        self.push(blocks, block().mt(m(PAD)).child(once));
-        let row = self.literal_row(
-            made.key.reveal().to_owned(),
-            "ai-key",
-            Button {
-                stop: Stop::CopyKey,
-                act: Act::CopyKey,
-                selector: "ai-key-copy",
-                label: t!("ai.key_copy").into_owned(),
-                tone: Tone::Framed,
-            },
-            window,
-            cx,
-        );
-        self.push(blocks, row);
-        if let Some(command) = self.state.key_command.clone() {
-            let how = prose(t!("ai.key_into_file").into_owned());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(how));
+            .debug_selector(|| "ai-key-made".into());
+        self.push(blocks, block().mt(m(PAD)).child(says));
+        if let Some(command) = self.state.client_commands.get(&made.id).cloned() {
             let row = self.literal_row(
                 command,
                 "ai-key-command",
                 Button {
-                    stop: Stop::CopyKeyCommand,
-                    act: Act::CopyKeyCommand,
+                    stop: Stop::CopyMadeCommand,
+                    act: Act::CopyMadeCommand,
                     selector: "ai-key-command-copy",
                     label: t!("ai.copy").into_owned(),
                     tone: Tone::Framed,
@@ -247,6 +285,28 @@ impl AiPage {
             );
             self.push(blocks, row);
         }
+        if self.made_shown {
+            let once = prose(t!("ai.key_once").into_owned()).text_color(rgb(TEXT));
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(once));
+            let key = div()
+                .debug_selector(|| "ai-key".into())
+                .text_color(rgb(TEXT))
+                .child(made.key.reveal().to_owned());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(key));
+        }
+        let show = (!self.made_shown).then(|| {
+            self.button(
+                Button {
+                    stop: Stop::ShowKey,
+                    act: Act::ShowKey,
+                    selector: "ai-key-show",
+                    label: t!("ai.key_show").into_owned(),
+                    tone: Tone::Quiet,
+                },
+                window,
+                cx,
+            )
+        });
         let hide = self.button(
             Button {
                 stop: Stop::HideKey,
@@ -258,7 +318,14 @@ impl AiPage {
             window,
             cx,
         );
-        self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(hide));
+        let actions = block()
+            .mt(m(PAD_SMALL))
+            .flex()
+            .flex_wrap()
+            .gap(m(PAD_SMALL))
+            .children(show)
+            .child(hide);
+        self.push(blocks, actions);
     }
 
     /// The four levels as a choice, the one that holds with a filled mark
@@ -345,8 +412,15 @@ impl AiPage {
         let mut offered = Vec::new();
         if readable && client.program.is_some() && self.clients_grow() {
             offered.push((ClientControl::Unpin, "unpin", t!("ai.key_unpin")));
-        } else if readable && client.program.is_none() && client.spoke.is_some() {
+        } else if readable
+            && client.program.is_none()
+            && client.spoke.as_deref().is_some_and(|spoke| !is_shell(spoke))
+            && self.clients_grow()
+        {
             offered.push((ClientControl::Pin, "pin", t!("ai.key_pin")));
+        }
+        if self.state.client_commands.contains_key(&client.id) {
+            offered.push((ClientControl::Copy, "copy", t!("ai.key_copy_command")));
         }
         offered.push((ClientControl::Remove, "remove", t!("ai.key_remove")));
         let actions: Vec<_> = offered
@@ -395,6 +469,10 @@ impl AiPage {
             .children(says)
             .children(levels)
             .children(program)
+            .children(client.key_file.as_ref().map(|file| {
+                let file = as_asked(&file.to_string_lossy());
+                prose(t!("ai.key_file", file = file).into_owned())
+            }))
             // The labels stand at the edge of the text.
             .child(
                 div()

@@ -685,7 +685,8 @@ pub fn ai_state(
         command,
         clients,
         ai_clients: access.gate.ai_clients(),
-        key_command: None,
+        client_commands: Default::default(),
+        clients_in_doubt: access.gate.clients_in_doubt(),
         isolated,
         test_interface,
         rules: access.gate.rules_as_left(),
@@ -745,22 +746,37 @@ pub fn mcp_command(program: &Path, key_file: Option<&Path>) -> String {
     }
 }
 
-/// The command line that makes the file with the key, closed to everybody
-/// else before anything is in it, and takes the key as what is typed or
-/// pasted after it. An old file goes first: it could be open to others, and
-/// its mode would stay.
-pub fn key_file_command(key_file: &Path) -> Option<String> {
-    let directory = one_word(key_file.parent()?);
-    let file = one_word(key_file);
-    Some(format!(
-        "(umask 077; mkdir -p {directory} && rm -f {file} && cat > {file})"
-    ))
+/// Where Mimir writes the key files of this instance: beside its settings.
+pub fn key_directory(settings: Option<&Path>) -> Option<PathBuf> {
+    Some(settings?.parent()?.join(mimir_core::client_keys::KEY_DIRECTORY))
 }
 
-/// Where the page suggests to keep the key of an agent: beside the settings
-/// of this instance.
-pub fn suggested_key_file(settings: Option<&Path>) -> Option<PathBuf> {
-    Some(settings?.parent()?.join("mcp-client.key"))
+/// The state with the command lines of this program in it: one for each
+/// client whose key file is there, and as the one of the page that of the
+/// client made last. Without a client there is none: an agent without a key
+/// gets nowhere.
+pub fn with_commands(state: AiState, program: Option<&Path>) -> AiState {
+    let Some(program) = program else {
+        return state;
+    };
+    let made = |client: &&mimir_core::access::ListedClient| client.made;
+    let with_file = state
+        .ai_clients
+        .iter()
+        .filter(|client| client.key_file.is_some());
+    let last = with_file.clone().max_by_key(made);
+    let command = last.map(|client| mcp_command(program, client.key_file.as_deref()));
+    let client_commands = with_file
+        .map(|client| {
+            let command = mcp_command(program, client.key_file.as_deref());
+            (client.id.clone(), command)
+        })
+        .collect();
+    AiState {
+        command,
+        client_commands,
+        ..state
+    }
 }
 
 /// A path as one word for a shell.

@@ -283,6 +283,10 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         PlaceKind::AiClients,
         kept(mimir_core::client_keys::CLIENT_KIND),
     );
+    place(
+        PlaceKind::AiClientKeys,
+        crate::access::key_directory(paths.settings.as_deref()),
+    );
     place(PlaceKind::LimitsBeside, kept(mimir_core::seal::BESIDE_KIND));
     place(
         PlaceKind::AwaitsConfirmation,

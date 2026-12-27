@@ -346,6 +346,9 @@ pub enum PlaceKind {
     /// The clients of the control interface the user made, one entry each,
     /// with a digest of the key and never the key.
     AiClients,
+    /// The files with the keys of those clients, one each, for the agents to
+    /// read.
+    AiClientKeys,
     /// What the user restricted in sessions while the vault could not keep
     /// it, and since one ended, as one entry.
     LimitsBeside,
@@ -440,6 +443,7 @@ impl PlaceKind {
         PlaceKind::BarLists,
         PlaceKind::LocalHookMode,
         PlaceKind::AiClients,
+        PlaceKind::AiClientKeys,
         PlaceKind::LimitsBeside,
         PlaceKind::AwaitsConfirmation,
         PlaceKind::KnownEntries,
@@ -497,6 +501,7 @@ impl PlaceKind {
             | PlaceKind::BarLists
             | PlaceKind::LocalHookMode
             | PlaceKind::AiClients
+            | PlaceKind::AiClientKeys
             | PlaceKind::LimitsBeside
             | PlaceKind::AwaitsConfirmation
             | PlaceKind::KnownEntries
@@ -603,6 +608,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::BarLists => "settings.place_bar_lists",
         PlaceKind::LocalHookMode => "settings.place_local_hook_mode",
         PlaceKind::AiClients => "settings.place_ai_clients",
+        PlaceKind::AiClientKeys => "settings.place_ai_client_keys",
         PlaceKind::LimitsBeside => "settings.place_limits_beside",
         PlaceKind::AwaitsConfirmation => "settings.place_awaits_confirmation",
         PlaceKind::KnownEntries => "settings.place_known_entries",

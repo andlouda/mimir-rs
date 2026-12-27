@@ -25,10 +25,9 @@ use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::{Event, PaneId, Request, Response};
 use mimir_ui::access::{
-    ai_state, audit_state, key_file_command, mcp_command, suggested_key_file, with_level, Access,
-    GateWork,
+    ai_state, audit_state, key_directory, with_commands, with_level, Access, GateWork,
 };
-use mimir_ui::ai_page::{AiPageEvent, AiState};
+use mimir_ui::ai_page::AiPageEvent;
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
@@ -237,6 +236,9 @@ fn main() -> ExitCode {
     let (own, for_programs) = start_checks::changes_for_runtime(&runtime_place, as_it_is);
     start_plan.own.extend(own);
     start_plan.for_programs.extend(for_programs);
+    // The key of an AI client belongs to `mimir mcp` alone: nothing this
+    // window starts, the tmux server neither, inherits one.
+    std::env::remove_var(mimir_core::client_keys::KEY_VARIABLE);
     for (name, value) in &start_plan.own {
         match value {
             Some(value) => std::env::set_var(name, value),
@@ -646,6 +648,9 @@ fn main() -> ExitCode {
     // puts everything strict in doubt (`Gate::use_place`).
     if let Some(access) = &access {
         access.gate.use_place(&place);
+        if let Some(directory) = key_directory(paths.settings.as_deref()) {
+            access.gate.use_key_files(directory);
+        }
     }
 
     // What the user changes about that access is written on a thread of its
@@ -892,7 +897,6 @@ fn main() -> ExitCode {
             Arc::new(HookWatch::new(program, record))
         });
     let start = Start {
-        key_file: suggested_key_file(paths.settings.as_deref()),
         core: core.clone(),
         events,
         notices,
@@ -1043,9 +1047,6 @@ struct Start {
     software: bool,
     /// What the settings page says about this installation.
     settings_info: SettingsInfo,
-    /// Where the page "AI" suggests to keep the key of an agent. Mimir
-    /// itself never reads or writes there.
-    key_file: Option<PathBuf>,
     /// How large the text is, as the settings file says.
     text_size: TextSize,
     /// Whether the settings file was refused at the start. Then a text size
@@ -1224,7 +1225,6 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         beside,
         software,
         settings_info,
-        key_file,
         text_size,
         settings_refused,
         keep_at,
@@ -1551,10 +1551,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     // (the gate and the server are asked, away from the interface) and
     // handed to the window. The log is no part of it: its page asks for it.
     let (refresh, mut refreshes) = mpsc::channel::<()>(1);
-    let command = std::env::current_exe()
-        .ok()
-        .map(|program| mcp_command(&program, key_file.as_deref()));
-    let key_command = key_file.as_deref().and_then(key_file_command);
+    let program = std::env::current_exe().ok();
     cx.spawn({
         let access = access.clone();
         let unavailable = ai_unavailable.clone();
@@ -1565,16 +1562,13 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 }) else {
                     break;
                 };
-                let (access, unavailable, command) =
-                    (access.clone(), unavailable.clone(), command.clone());
-                let key_command = key_command.clone();
+                let (access, unavailable, program) =
+                    (access.clone(), unavailable.clone(), program.clone());
                 let state = cx
                     .background_spawn(async move {
                         let access = access.as_deref().ok_or(unavailable.as_str());
-                        AiState {
-                            key_command,
-                            ..ai_state(access, isolated, test_interface, command)
-                        }
+                        let state = ai_state(access, isolated, test_interface, None);
+                        with_commands(state, program.as_deref())
                     })
                     .await;
                 let now = std::time::SystemTime::now()
@@ -1877,15 +1871,42 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                     };
                                     gate_work.change(&access.gate, change, shows_it());
                                 }
-                                AiPageEvent::ClientPinned(id, program) => {
-                                    let change = UserChange::ClientPinned {
-                                        client: id.clone(),
-                                        program: program.clone(),
-                                    };
+                                AiPageEvent::ClientUnpinned(id) => {
+                                    let change = UserChange::ClientUnpinned(id.clone());
                                     gate_work.change(&access.gate, change, shows_it());
                                 }
-                                // Its key comes back once, for the page to
-                                // show it, and is in no log and no state.
+                                // Reads the whole program for its digest:
+                                // on the thread, and the window says where
+                                // nothing came of it.
+                                AiPageEvent::ClientPinned(id) => {
+                                    let id = id.clone();
+                                    let after = shows_it();
+                                    let (tell, told) = oneshot::channel();
+                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                        let _ = tell.send(gate.pin_client(clicked, &id));
+                                        after();
+                                    });
+                                    let workspace = emitter.downgrade();
+                                    cx.spawn(async move |cx: &mut AsyncApp| {
+                                        if let Ok(false) = told.await {
+                                            let _ = workspace.update(cx, |workspace, cx| {
+                                                let said = t!("notice.client_not_pinned");
+                                                workspace.show_notice(said.into_owned(), cx);
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                }
+                                AiPageEvent::ClientsChecked => {
+                                    let after = shows_it();
+                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                        gate.clients_are_checked(clicked);
+                                        after();
+                                    });
+                                }
+                                // The gate writes its key file. The key comes
+                                // back once, for a user who asks the page for
+                                // it, and is in no log and no state.
                                 AiPageEvent::ClientAdded(name, highest) => {
                                     let (name, highest) = (name.clone(), *highest);
                                     let after = shows_it();
@@ -2042,8 +2063,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 | AiPageEvent::VaultGoneConfirmed
                                 | AiPageEvent::SealsAnewRequested
                                 | AiPageEvent::Closed
-                                | AiPageEvent::KeyCommandCopied
-                                | AiPageEvent::ClientKeyCopied
+                                | AiPageEvent::ClientCommandCopied(_)
                                 | AiPageEvent::CommandCopied => {}
                             }
                         }

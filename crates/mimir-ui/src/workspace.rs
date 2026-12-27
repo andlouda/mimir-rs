@@ -3995,12 +3995,12 @@ impl Workspace {
                                 cx.write_to_clipboard(ClipboardItem::new_string(command));
                             }
                         }
-                        AiPageEvent::KeyCommandCopied => {
-                            if let Some(command) = this.ai_state.key_command.clone() {
+                        AiPageEvent::ClientCommandCopied(client) => {
+                            let command = this.ai_state.client_commands.get(client).cloned();
+                            if let Some(command) = command {
                                 cx.write_to_clipboard(ClipboardItem::new_string(command));
                             }
                         }
-                        AiPageEvent::ClientKeyCopied => this.copy_client_key(cx),
                         // What the keys and the menu of a pane do as well.
                         pane if this.pane_switched_on_page(pane, cx) => {}
                         // The switches decide nothing here: whoever owns

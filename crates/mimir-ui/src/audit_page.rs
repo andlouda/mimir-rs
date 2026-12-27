@@ -497,6 +497,7 @@ pub fn tool_text(entry: &LogRow) -> String {
     match entry.tool.as_str() {
         mimir_core::audit::GAVE_WAY => return t!("audit.tool_gave_way").into_owned(),
         mimir_core::audit::GAVE_WAY_LOSING => return t!("audit.tool_gave_way_losing").into_owned(),
+        mimir_core::audit::NO_HELLO => return t!("audit.tool_no_hello").into_owned(),
         mimir_core::audit::HELLO_WRONG_PROGRAM => {
             return t!("audit.tool_hello_wrong_program").into_owned()
         }
@@ -549,6 +550,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "ai_client_level" => "audit.tool_ai_client_level",
         "ai_client_pinned" => "audit.tool_ai_client_pinned",
         "ai_client_unpinned" => "audit.tool_ai_client_unpinned",
+        "ai_clients_checked" => "audit.tool_ai_clients_checked",
+        "ai_clients_checked_confirmed" => "audit.tool_ai_clients_checked_confirmed",
         "pane_level_confirmed" => "audit.tool_pane_level_confirmed",
         "pane_set_confirmed" => "audit.tool_pane_set_confirmed",
         "pane_level_read" => "audit.tool_pane_level_read",

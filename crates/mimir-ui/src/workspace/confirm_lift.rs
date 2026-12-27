@@ -208,7 +208,8 @@ impl Workspace {
                     highest: *highest,
                 })
             }
-            AiPageEvent::ClientPinned(client, None) => Some(Widening::ClientUnpinned {
+            AiPageEvent::ClientsChecked => Some(Widening::ClientsChecked),
+            AiPageEvent::ClientUnpinned(client) => Some(Widening::ClientUnpinned {
                 client: client.clone(),
             }),
             _ => None,
@@ -362,6 +363,10 @@ impl Workspace {
             Widening::ClientUnpinned { client } => (
                 t!("lift.client_unpin", name = named(client)).into_owned(),
                 t!("lift.client_unpin_yes").into_owned(),
+            ),
+            Widening::ClientsChecked => (
+                t!("lift.clients_checked").into_owned(),
+                t!("lift.clients_checked_yes").into_owned(),
             ),
             Widening::LevelOn(level) => {
                 (t!("lift.level", level = level.number()).into_owned(), on())

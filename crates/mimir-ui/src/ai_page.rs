@@ -228,9 +228,11 @@ pub struct AiState {
     /// copied, e.g. `claude mcp add mimir -- /path/to/mimir mcp --key-file
     /// /path/to/the/key`. It names the file with the key and never the key.
     pub command: Option<String>,
-    /// The command line that puts a key, typed in after it, into that file,
-    /// which only the user can read then.
-    pub key_command: Option<String>,
+    /// The same for each client whose key file is there, by its id.
+    pub client_commands: std::collections::BTreeMap<String, String>,
+    /// Which clients the user removed cannot be told, and nobody connects
+    /// until they have looked at the list (`Gate::clients_in_doubt`).
+    pub clients_in_doubt: bool,
     /// The clients the user made (`Gate::ai_clients`). Nobody else can
     /// connect. Never a key.
     pub ai_clients: Vec<ListedClient>,
@@ -527,20 +529,22 @@ pub enum AiPageEvent {
     StateRequested,
     /// The user wants the command line in the clipboard.
     CommandCopied,
-    /// The user wants the command line for the key file in the clipboard.
-    KeyCommandCopied,
-    /// The user wants the key the page shows in the clipboard. The page
-    /// has it ([`AiPage::made`]), and the event does not carry it.
-    ClientKeyCopied,
+    /// The user wants the command line that names the key file of the client
+    /// with this id in the clipboard. Never the key.
+    ClientCommandCopied(String),
     /// The user makes a client of this name that may use this level at
-    /// most. The window asks first, the gate makes it, and the page shows
-    /// its key once ([`AiPage::show_made`]).
+    /// most. The window asks first, the gate makes it and writes its key
+    /// file, and the page shows which ([`AiPage::show_made`]).
     ClientAdded(String, Level),
     /// The user gives the client with this id this highest level.
     ClientLevelChosen(String, Level),
-    /// The user pins the client with this id to this program, or lets go of
-    /// that.
-    ClientPinned(String, Option<String>),
+    /// The user pins the client with this id to the program that used its
+    /// key last. The gate knows which.
+    ClientPinned(String),
+    /// The user lets go of the program this client is pinned to.
+    ClientUnpinned(String),
+    /// The user has looked at the list of clients ([`AiState::clients_in_doubt`]).
+    ClientsChecked,
     /// The user removed the client with this id: its connections end now.
     ClientRemoved(String),
     /// The user removed an approval rule, named by the id of its entry.
@@ -1230,10 +1234,12 @@ enum Stop {
     ClientAdd,
     /// A choice or an action at the client in this row.
     Client(usize, ClientControl),
-    /// The actions at the key that is shown once.
-    CopyKey,
-    CopyKeyCommand,
+    /// The actions at a client that was just made.
+    CopyMadeCommand,
+    ShowKey,
     HideKey,
+    /// The action that says the user has looked at the list.
+    ClientsChecked,
 }
 
 /// What a switch or an action does. A click comes from a listener as old
@@ -1271,9 +1277,10 @@ enum Act {
     AddClient,
     NewClientLevel(Level),
     Client(usize, ClientControl),
-    CopyKey,
-    CopyKeyCommand,
+    CopyMadeCommand,
+    ShowKey,
     HideKey,
+    ClientsChecked,
 }
 
 /// What the page offers at a pane.
@@ -1372,6 +1379,8 @@ pub struct AiPage {
     client_name_refused: bool,
     /// The client that was just made, with its key: in this place alone.
     made: Option<MadeClient>,
+    /// The user asked to see that key.
+    made_shown: bool,
     /// The focus handles of the stops.
     handles: HashMap<Stop, FocusHandle>,
     /// The stops of the frame that is shown, in the order of reading.
@@ -1441,6 +1450,7 @@ impl AiPage {
             new_client_level: Level::Read,
             client_name_refused: false,
             made: None,
+            made_shown: false,
             handles,
             order: Vec::new(),
             place: HashMap::new(),
@@ -1744,9 +1754,10 @@ impl AiPage {
             Act::AddClient
             | Act::NewClientLevel(_)
             | Act::Client(..)
-            | Act::CopyKey
-            | Act::CopyKeyCommand
-            | Act::HideKey => self.act_on_clients(act, cx),
+            | Act::CopyMadeCommand
+            | Act::ShowKey
+            | Act::HideKey
+            | Act::ClientsChecked => self.act_on_clients(act, cx),
             Act::Pane(pane, control) => {
                 if self.switchable() && self.panes.iter().any(|row| row.pane == pane) {
                     cx.emit(match control {
@@ -1900,9 +1911,10 @@ impl AiPage {
                     | Stop::NewClientLevel(_)
                     | Stop::ClientAdd
                     | Stop::Client(..)
-                    | Stop::CopyKey
-                    | Stop::CopyKeyCommand
+                    | Stop::CopyMadeCommand
+                    | Stop::ShowKey
                     | Stop::HideKey
+                    | Stop::ClientsChecked
             )
         });
         if let Some(stop) = lasting {
@@ -3042,7 +3054,7 @@ impl AiPage {
                 self.push(blocks, row);
             }
             None => {
-                let unknown = prose(t!("ai.command_unknown").into_owned())
+                let unknown = prose(t!("ai.command_none").into_owned())
                     .debug_selector(|| "ai-no-command".into());
                 self.push(blocks, block().child(unknown));
             }
