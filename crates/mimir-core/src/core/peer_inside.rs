@@ -96,11 +96,7 @@ impl State {
 /// `left` are the sessions that were left isolated: every listed session
 /// that could be one of them counts, whatever it is called. Where tmux says
 /// that it has no server, none of them runs any more.
-async fn first_processes(
-    host: &dyn Host,
-    roots: Vec<Root>,
-    left: &[Marked],
-) -> (Vec<u32>, bool) {
+async fn first_processes(host: &dyn Host, roots: Vec<Root>, left: &[Marked]) -> (Vec<u32>, bool) {
     let mut processes = Vec::new();
     let mut all_known = true;
     let mut sessions = Vec::new();

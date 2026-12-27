@@ -499,7 +499,14 @@ fn an_entry_that_does_not_read_isolates_what_it_could_concern_and_is_told() {
     assert!(again.asks_first(None, "pane-5"), "is the session new?");
     assert_eq!(again.unread_to_say(), Some(2));
     // What the user lifts in this run is known without the disk.
-    told(&again, 11, "pane-5", None, Some(IsolatedHow::Carried), 9_000);
+    told(
+        &again,
+        11,
+        "pane-5",
+        None,
+        Some(IsolatedHow::Carried),
+        9_000,
+    );
     assert!(again.begins_isolated(None, "pane-5"));
     told(&again, 11, "pane-5", None, None, 9_500);
     assert!(!again.begins_isolated(None, "pane-5"));
@@ -696,7 +703,10 @@ fn the_record_says_since_when_it_is_whole_and_begins_anew_when_it_was_emptied() 
 
     std::thread::sleep(std::time::Duration::from_millis(5));
     std::fs::remove_dir_all(place.path().join(KIND)).unwrap();
-    assert!(since(&opened(place.path())) > first, "emptied, and still whole");
+    assert!(
+        since(&opened(place.path())) > first,
+        "emptied, and still whole"
+    );
 }
 
 /// Two writes of one entry: the later state stays on the disk. Fails if
@@ -757,7 +767,9 @@ fn an_entry_that_is_missing_or_was_put_there_makes_the_record_begin_anew() {
         "pane": 9, "held_in": "pane-3", "since_ms": 5, "until_ms": 6,
         "ended": "lifted", "lifted_ms": 6, "how": "user",
     });
-    store.put(KIND, &Store::new_id().unwrap(), &planted).unwrap();
+    store
+        .put(KIND, &Store::new_id().unwrap(), &planted)
+        .unwrap();
     let after = opened(place.path());
     assert!(after.begun_anew_to_say());
     assert!(after.speaks_since() > Some(anew));

@@ -214,7 +214,12 @@ async fn a_crowd_that_is_turned_away_is_two_lines_with_its_number() {
     for _ in 0..40 {
         assert!(check.turns_away(Some(inside)).await);
     }
-    assert_eq!(logged(place.path()).matches("peer_in_isolated_pane").count(), 1);
+    assert_eq!(
+        logged(place.path())
+            .matches("peer_in_isolated_pane")
+            .count(),
+        1
+    );
     let mut said = String::new();
     for _ in 0..200 {
         said = logged(place.path());
@@ -223,7 +228,10 @@ async fn a_crowd_that_is_turned_away_is_two_lines_with_its_number() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(said.contains(r#""tool":"peer_in_isolated_pane","count":39"#), "{said}");
+    assert!(
+        said.contains(r#""tool":"peer_in_isolated_pane","count":39"#),
+        "{said}"
+    );
     core.stop().await;
 }
 

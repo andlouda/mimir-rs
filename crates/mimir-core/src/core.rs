@@ -1058,10 +1058,9 @@ impl Core {
             .and_then(|path| RuntimeDir::for_run(path).ok());
         // Which pane ran isolated, in the store the core has opened: none
         // is opened for these entries.
-        let isolated_panes = crate::isolated_panes::IsolatedPanes::of(
-            crate::isolated_panes::Place::of_run(&place),
-        )
-        .beside(seals.clone());
+        let isolated_panes =
+            crate::isolated_panes::IsolatedPanes::of(crate::isolated_panes::Place::of_run(&place))
+                .beside(seals.clone());
         let isolation = crate::isolation_read::RunRecords::new(isolated_panes.clone());
         let state = State {
             key,
@@ -4723,10 +4722,11 @@ impl State {
             None => Box::new(move || host.open(spec)),
         };
         let after: start::After = Box::new(
-            move |state: &mut State, opened: Result<Session, HostError>, arrived: Option<entered::Arrived>| {
+            move |state: &mut State,
+                  opened: Result<Session, HostError>,
+                  arrived: Option<entered::Arrived>| {
                 state.enters_after_start(session.as_deref(), entering, arrived);
-                let started =
-                    state.pane_started(opened, session, mark, columns, rows, reopened);
+                let started = state.pane_started(opened, session, mark, columns, rows, reopened);
                 state.not_entering();
                 if let (
                     Response::PaneOpened { pane } | Response::PaneReopened { pane, .. },
@@ -5941,7 +5941,9 @@ impl State {
         let host = Arc::clone(&self.host);
         let open: start::Open = Box::new(move || host.open(spec));
         let after: start::After = Box::new(
-            move |state: &mut State, opened: Result<Session, HostError>, _: Option<entered::Arrived>| {
+            move |state: &mut State,
+                  opened: Result<Session, HostError>,
+                  _: Option<entered::Arrived>| {
                 let opened = match opened {
                     Ok(opened) => opened,
                     Err(HostError::Spawn(message)) => return error(ErrorCode::Spawn, message),

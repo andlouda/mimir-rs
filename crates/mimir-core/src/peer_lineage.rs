@@ -106,7 +106,9 @@ pub(crate) fn lineage(pid: u32) -> Option<Vec<ProcessId>> {
 
 /// Whether a line of parents passes through one of these processes.
 pub(crate) fn comes_from(lineage: &[ProcessId], roots: &[u32]) -> bool {
-    lineage.iter().any(|process| roots.contains(&process.number))
+    lineage
+        .iter()
+        .any(|process| roots.contains(&process.number))
 }
 
 /// The look at a peer as the program gives it to the server of the control
@@ -168,7 +170,9 @@ impl Lines {
         let lines = Arc::clone(self);
         let Some(later) = later else {
             let _ = tokio::task::spawn_blocking(move || {
-                let _ = lines.log.record(&crate::vault_lock::vault_entry(word(placed)));
+                let _ = lines
+                    .log
+                    .record(&crate::vault_lock::vault_entry(word(placed)));
             })
             .await;
             return;

@@ -26,7 +26,13 @@ fn write_dated_session(home: &Path, changed_s: u64) {
         "message": {"role": "user", "content": "go on"},
     });
     let content = format!("{line}\n");
-    write_session(home, PROJECT, &format!("{ID}.jsonl"), content.as_bytes(), changed_s);
+    write_session(
+        home,
+        PROJECT,
+        &format!("{ID}.jsonl"),
+        content.as_bytes(),
+        changed_s,
+    );
 }
 
 /// A data directory whose record of the isolated panes began long before
@@ -79,7 +85,9 @@ async fn a_session_that_did_not_run_isolated_comes_back_as_it_was_left() {
 
     assert!(!resumes_isolated(&core).await);
     let pane = open_plain_pane_with(&core, "sleep 600").await;
-    let typed = core.request(resuming(pane, PROJECT, ID, Some(&line_of(ID)))).await;
+    let typed = core
+        .request(resuming(pane, PROJECT, ID, Some(&line_of(ID))))
+        .await;
     assert_eq!(typed, Response::Done);
     core.stop().await;
 }
@@ -104,7 +112,9 @@ async fn a_session_that_may_have_run_isolated_comes_back_isolated() {
     // Lifted: what was written before that stays what it was.
     isolate(&core, pane, false).await;
     assert!(resumes_isolated(&core).await);
-    let refused = core.request(resuming(pane, PROJECT, ID, Some(&line_of(ID)))).await;
+    let refused = core
+        .request(resuming(pane, PROJECT, ID, Some(&line_of(ID))))
+        .await;
     assert_eq!(code_of(&refused), Some(ErrorCode::Invalid), "{refused:?}");
     core.stop().await;
 
@@ -129,7 +139,9 @@ async fn a_session_that_was_idle_while_it_was_isolated_comes_back_isolated() {
     assert_eq!(closed.expect("closes in time"), Response::Done);
     assert!(resumes_isolated(&core).await);
     let open = open_plain_pane_with(&core, "sleep 600").await;
-    let refused = core.request(resuming(open, PROJECT, ID, Some(&line_of(ID)))).await;
+    let refused = core
+        .request(resuming(open, PROJECT, ID, Some(&line_of(ID))))
+        .await;
     assert_eq!(code_of(&refused), Some(ErrorCode::Invalid), "{refused:?}");
     core.stop().await;
 
@@ -151,20 +163,38 @@ async fn a_record_that_is_damaged_gone_or_new_resumes_everything_isolated() {
     let odd = with_an_old_record();
     let file = odd.path().join(KIND).join(format!("{ID_OF_ENTRY}.json"));
     std::fs::write(file, b"{\"not\": \"an entry").unwrap();
-    assert!(after_a_start(&host, odd.path()).await, "an entry that does not read");
+    assert!(
+        after_a_start(&host, odd.path()).await,
+        "an entry that does not read"
+    );
 
     let removed = with_an_old_record();
     let store = Store::open(removed.path()).unwrap();
-    store.put(KIND, ID_OF_ENTRY, &serde_json::json!({"pane": 3, "since_ms": 5})).unwrap();
+    store
+        .put(
+            KIND,
+            ID_OF_ENTRY,
+            &serde_json::json!({"pane": 3, "since_ms": 5}),
+        )
+        .unwrap();
     store.delete(KIND, ID_OF_ENTRY).unwrap();
-    assert!(after_a_start(&host, removed.path()).await, "an entry somebody removed");
+    assert!(
+        after_a_start(&host, removed.path()).await,
+        "an entry somebody removed"
+    );
 
     let emptied = with_an_old_record();
     std::fs::remove_dir_all(emptied.path().join(KIND)).unwrap();
-    assert!(after_a_start(&host, emptied.path()).await, "the folder is gone");
+    assert!(
+        after_a_start(&host, emptied.path()).await,
+        "the folder is gone"
+    );
 
     let new = tempfile::tempdir().unwrap();
-    assert!(after_a_start(&host, new.path()).await, "the record begins now");
+    assert!(
+        after_a_start(&host, new.path()).await,
+        "the record begins now"
+    );
 
     let unusable = whole.path().join("a-file");
     std::fs::write(&unusable, b"").unwrap();

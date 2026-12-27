@@ -244,7 +244,11 @@ impl IsolatedPanes {
         let Some(entries) = self.on_disk() else {
             return;
         };
-        if entries.kept.iter().all(|kept| kept.entry.until_ms.is_some()) {
+        if entries
+            .kept
+            .iter()
+            .all(|kept| kept.entry.until_ms.is_some())
+        {
             return;
         }
         // Not earlier than any time an entry names: also where the clock
@@ -283,9 +287,8 @@ impl IsolatedPanes {
         }
         // An empty folder may be that of the first start; anything else is
         // a record that is not as Mimir left it.
-        self.known().begun_anew = entries.known_since_ms.is_some()
-            || entries.removed_ms.is_some()
-            || entries.files() > 0;
+        self.known().begun_anew =
+            entries.known_since_ms.is_some() || entries.removed_ms.is_some() || entries.files() > 0;
         let now_ms = crate::record_clock::now_ms();
         let mut horizon = Horizon {
             known_since_ms: now_ms.max(entries.known_since_ms.unwrap_or(0)),

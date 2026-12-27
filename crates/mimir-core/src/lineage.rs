@@ -402,16 +402,18 @@ mod tests {
     #[test]
     fn what_is_below_mimir_is_known_as_a_whole_or_not_at_all() {
         let stops = [1, 700];
-        let below = |peer: ProcessId, seen: &[(u32, u32, u64)]| {
-            ancestry_below(peer, &stops, machine(seen))
-        };
+        let below =
+            |peer: ProcessId, seen: &[(u32, u32, u64)]| ancestry_below(peer, &stops, machine(seen));
         // Neither 1 nor 700 can be read here.
         let processes = [(800, 700, 200), (950, 800, 300), (990, 1, 50)];
         assert_eq!(
             below(process(950, 300), &processes),
             Some(vec![process(950, 300), process(800, 200)])
         );
-        assert_eq!(below(process(990, 50), &processes), Some(vec![process(990, 50)]));
+        assert_eq!(
+            below(process(990, 50), &processes),
+            Some(vec![process(990, 50)])
+        );
         assert_eq!(below(process(700, 100), &processes), Some(Vec::new()));
         // The parent of 950 is gone, and one that is younger than its child.
         assert_eq!(below(process(950, 300), &[(950, 800, 300)]), None);

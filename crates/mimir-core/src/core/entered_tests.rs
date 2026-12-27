@@ -77,7 +77,10 @@ fn a_session_of_before_is_open_only_where_the_record_is_whole_since_before_it() 
     let before = (Some(ClosedWhy::BeforeTheRecord), false);
     let session = Some(made(900, 4));
     assert_eq!(begins(entering(false), there(session, None)), before);
-    assert_eq!(begins(entering(false), there(session, Some(900_001))), before);
+    assert_eq!(
+        begins(entering(false), there(session, Some(900_001))),
+        before
+    );
     assert_eq!(begins(entering(false), there(None, Some(0))), before);
     let whole = there(session, Some(900_000));
     assert_eq!(begins(entering(false), whole), (None, false));
@@ -105,13 +108,31 @@ fn a_session_that_could_be_a_marked_one_is_that_one() {
     };
     let whole = Some(0);
     for (session, stood, wanted) in [
-        (Some(made(900, 4)), true, (Some(ClosedWhy::SessionUnjudged), true)),
-        (Some(made(900, 4)), false, (Some(ClosedWhy::SessionUnjudged), false)),
+        (
+            Some(made(900, 4)),
+            true,
+            (Some(ClosedWhy::SessionUnjudged), true),
+        ),
+        (
+            Some(made(900, 4)),
+            false,
+            (Some(ClosedWhy::SessionUnjudged), false),
+        ),
         (None, true, (Some(ClosedWhy::SessionUnjudged), true)),
         (Some(made(900, 5)), true, (None, false)),
     ] {
-        let judged = judged(entering(false), there(session, whole), &[mark(stood)], &[], true);
-        assert_eq!((judged.closed, judged.isolated), wanted, "{session:?} {stood}");
+        let judged = judged(
+            entering(false),
+            there(session, whole),
+            &[mark(stood)],
+            &[],
+            true,
+        );
+        assert_eq!(
+            (judged.closed, judged.isolated),
+            wanted,
+            "{session:?} {stood}"
+        );
     }
     // The reason that was known before the start stays.
     let mut known = entering(false);

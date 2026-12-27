@@ -278,9 +278,8 @@ pub fn resume_isolated(
         // began: a clock was set back, or a time was made up. Nothing says
         // "after" any more (finding R5-L6).
         let late = now_ms.saturating_add(MARGIN_MS);
-        let sound = over <= late
-            && began <= late
-            && file.modified_ms.saturating_add(MARGIN_MS) >= began;
+        let sound =
+            over <= late && began <= late && file.modified_ms.saturating_add(MARGIN_MS) >= began;
         Some(sound && began > over.saturating_add(MARGIN_MS))
     };
     ran_after_all_of_it() != Some(true)

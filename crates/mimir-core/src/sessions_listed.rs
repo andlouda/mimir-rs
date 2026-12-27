@@ -196,7 +196,11 @@ mod tests {
         // A value that is no number leaves only that value out.
         let sessions = whole("pane-1|soon|none|3\n");
         assert_eq!(
-            (sessions[0].created, sessions[0].processes.clone(), sessions[0].id),
+            (
+                sessions[0].created,
+                sessions[0].processes.clone(),
+                sessions[0].id
+            ),
             (None, None, None)
         );
     }

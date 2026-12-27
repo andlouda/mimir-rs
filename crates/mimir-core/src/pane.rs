@@ -349,9 +349,7 @@ impl Backend {
 
     /// Which session of tmux the program is in, once its client has heard it
     /// (`Tmux::entered`); `None` for a program that is on its way into none.
-    pub(crate) fn entered(
-        &self,
-    ) -> Option<watch::Receiver<Option<crate::tmux::Entered>>> {
+    pub(crate) fn entered(&self) -> Option<watch::Receiver<Option<crate::tmux::Entered>>> {
         match self {
             Backend::Tmux(tmux) => Some(tmux.entered()),
             Backend::Pty(_) | Backend::Staged(_) => None,

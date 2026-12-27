@@ -584,6 +584,11 @@ async fn a_session_of_before_the_record_is_entered_closed_and_the_user_is_told_o
         assert!(!read.contains(SECRET) && !read.contains("before"), "{read}");
     }
     let told = Event::IsolatedRecordIncomplete { begun_anew: false };
-    let times = seen.lock().unwrap().iter().filter(|event| **event == told).count();
+    let times = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| **event == told)
+        .count();
     assert_eq!(times, 1);
 }

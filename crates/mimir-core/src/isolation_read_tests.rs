@@ -127,7 +127,11 @@ fn a_session_from_before_the_records_are_whole_resumes_isolated() {
         (5 * DAY + MARGIN_MS + 1, false),
     ] {
         let file = whole(began, 9 * DAY);
-        assert_eq!(resume_isolated(&since_day_5, false, file, NOW), isolated, "{began}");
+        assert_eq!(
+            resume_isolated(&since_day_5, false, file, NOW),
+            isolated,
+            "{began}"
+        );
     }
 }
 
@@ -202,7 +206,12 @@ fn whatever_is_missing_of_the_evidence_resumes_isolated() {
     assert!(resume_isolated(&over(), false, None, NOW));
     assert!(resume_isolated(&over(), false, changed(13 * DAY), NOW));
     // Changed before it began: one of the two was made up.
-    assert!(resume_isolated(&over(), false, whole(12 * DAY, 5 * DAY), NOW));
+    assert!(resume_isolated(
+        &over(),
+        false,
+        whole(12 * DAY, 5 * DAY),
+        NOW
+    ));
     // Begun in the future of the clock.
     assert!(resume_isolated(&over(), false, after, 11 * DAY + 1));
 }
@@ -212,8 +221,16 @@ fn whatever_is_missing_of_the_evidence_resumes_isolated() {
 // end, or counts an isolation without an end as over.
 #[test]
 fn a_file_begun_after_the_last_isolation_ended_resumes_plainly_if_all_of_it_was_read() {
-    let over = known(vec![ran(10 * DAY, Some(11 * DAY)), ran(20 * DAY, Some(21 * DAY))]);
-    assert!(!resume_isolated(&over, false, whole(22 * DAY, 23 * DAY), NOW));
+    let over = known(vec![
+        ran(10 * DAY, Some(11 * DAY)),
+        ran(20 * DAY, Some(21 * DAY)),
+    ]);
+    assert!(!resume_isolated(
+        &over,
+        false,
+        whole(22 * DAY, 23 * DAY),
+        NOW
+    ));
     // It began between the two, or inside the last one.
     assert!(resume_isolated(
         &over,
@@ -245,8 +262,18 @@ fn a_file_begun_after_the_last_isolation_ended_resumes_plainly_if_all_of_it_was_
     // One isolation still runs, or its end is not known: nothing begins
     // "after the last one".
     let runs = known(vec![ran(10 * DAY, Some(11 * DAY)), ran(20 * DAY, None)]);
-    assert!(resume_isolated(&runs, false, whole(22 * DAY, 23 * DAY), NOW));
-    assert!(resume_isolated(&runs, false, whole(500 * DAY, 501 * DAY), NOW));
+    assert!(resume_isolated(
+        &runs,
+        false,
+        whole(22 * DAY, 23 * DAY),
+        NOW
+    ));
+    assert!(resume_isolated(
+        &runs,
+        false,
+        whole(500 * DAY, 501 * DAY),
+        NOW
+    ));
 }
 
 // Fails if the rule ever answers "plainly" for times at the edges of what

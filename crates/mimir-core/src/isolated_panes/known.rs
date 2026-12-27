@@ -125,9 +125,7 @@ impl Known {
         self.on_disk = disk.kept.iter().map(|kept| kept.id.clone()).collect();
         self.horizon = disk.horizon();
         let reads = disk.unjudged == 0 && disk.half_read.is_empty();
-        self.speaks_since = disk
-            .known_since_ms
-            .filter(|_| reads && disk.is_whole());
+        self.speaks_since = disk.known_since_ms.filter(|_| reads && disk.is_whole());
     }
 
     /// A time for an entry: the wall clock as the caller read it, or, if

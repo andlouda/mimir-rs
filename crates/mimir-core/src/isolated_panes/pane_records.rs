@@ -346,7 +346,11 @@ pub fn read(store: &Store) -> Result<Entries, StoreError> {
     let mut entries = Entries {
         unjudged: u32::try_from(listing.damaged.len()).unwrap_or(u32::MAX),
         // An entry that went left its note.
-        removed_ms: listing.entries.iter().filter_map(|found| found.deleted).max(),
+        removed_ms: listing
+            .entries
+            .iter()
+            .filter_map(|found| found.deleted)
+            .max(),
         ..Entries::default()
     };
     for found in listing.live() {
