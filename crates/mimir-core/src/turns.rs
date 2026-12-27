@@ -6,7 +6,8 @@
 //! 2. The turn of the vault (`Vault`): in this run, then over all programs.
 //! 3. The lock of a log (`AuditLog`, [`crate::line_file`]).
 //!
-//! The lock on Mimir's file of known hosts comes before all three.
+//! The lock on Mimir's file of known hosts and the one on the directory of
+//! the entries (`crate::seal::beside`) come before all three.
 //!
 //! Whoever holds one may take one further down, never one further up. The
 //! read of a sealed record holds the first and asks the vault for its key.

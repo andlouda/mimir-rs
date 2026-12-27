@@ -1334,7 +1334,21 @@ fn seals_after_opening(seals: &crate::seal::Seals, log: Option<&AuditLog>) {
         return;
     }
     if let Some(log) = log {
-        let _ = log.record(&crate::vault_lock::vault_entry(SEALS_UNREADABLE));
+        let word = crate::vault_lock::vault_entry(SEALS_UNREADABLE);
+        seals.unreadable_said(log.record(&word).is_ok());
+    }
+}
+
+/// The same for seals or a register that became unreadable while the vault is
+/// open: once until they read again, where no opening said it.
+fn seals_each_minute(seals: &crate::seal::Seals, log: Option<&AuditLog>) {
+    if !seals.unreadable_now() {
+        // A vault that is locked says nothing about it.
+        if matches!(seals.state(), crate::seal::SealState::Open { .. }) {
+            seals.unreadable_said(false);
+        }
+    } else if !seals.is_unreadable_said() {
+        seals_after_opening(seals, log);
     }
 }
 
@@ -3318,7 +3332,7 @@ impl State {
                         );
                     }
                     // Deleting locks the vault first, at the user's word.
-                    let delete = || delete_vault(&memory, vault, key, &proof, &name);
+                    let delete = || delete_vault(&memory, vault, key, &seals, &proof, &name);
                     let done = match &lock_teller {
                         Some(teller) => teller.because(VaultLockReason::Asked, delete),
                         None => delete(),
@@ -6717,6 +6731,7 @@ impl State {
                 .as_ref()
                 .map(|vault| vault as &dyn crate::seal::SealVault);
             crate::log_ends::each_minute(vault, record.as_deref(), log.as_deref());
+            seals_each_minute(&seals, log.as_deref());
             limits_lost(&seals, log.as_deref());
         });
     }
@@ -7311,6 +7326,7 @@ fn delete_vault(
     memory: &MemoryGuard,
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
+    seals: &crate::seal::Seals,
     proof: &VaultProof,
     name: &str,
 ) -> Result<Response, Response> {
@@ -7327,7 +7343,21 @@ fn delete_vault(
     // What the vault did not write stays in its directory, and the answer
     // has no word for that: it says what the vault is now and what is
     // still kept, as it is found on disk.
-    vault.destroy().map_err(vault_refusal)?;
+    // What the user restricted was put aside before the proof. If another
+    // window said a word since, that would be lost with the vault.
+    let mut overtaken = false;
+    let holds = || {
+        overtaken = !seals.limits_end_holds();
+        !overtaken
+    };
+    let destroyed = vault.destroy_while(holds);
+    if overtaken {
+        return Err(error(
+            ErrorCode::Unavailable,
+            "a restriction was changed meanwhile, so the vault was not deleted: do it again",
+        ));
+    }
+    destroyed.map_err(vault_refusal)?;
     // Deleted by the user: the latch is lowered right after this, so the
     // vault is "not set up" now, never "missing".
     Ok(vault_state(
@@ -8273,6 +8303,86 @@ mod tests {
         let words = log.recent(10).unwrap().entries;
         let words: Vec<&str> = words.iter().map(|entry| entry.tool.as_str()).collect();
         assert_eq!(words, [crate::seal::LIMITS_LOST]);
+    }
+
+    /// Finding L1 of the review of `0ff8ebee..cbf46a5f`. Another window lowers
+    /// a level while the proof for the end of the vault is checked. Fails if
+    /// the vault is deleted all the same: the level would come back higher.
+    #[test]
+    fn a_vault_stays_when_another_window_restricted_something_during_the_proof() {
+        use crate::limits::register::{Kept, Register};
+        use crate::limits::Limits;
+        use crate::seal::{Seals, VaultSeals};
+        use crate::secrets::Secret;
+
+        const MASTER: &[u8] = b"correct horse battery";
+        let place = tempfile::tempdir().unwrap();
+        let at = place.path().join("vault");
+        let store = Arc::new(crate::store::Store::open(&place.path().join("data")).unwrap());
+        let ours = Arc::new(Vault::open(&at));
+        ours.set_up(&Secret::new(MASTER.to_vec())).unwrap();
+        let theirs = Arc::new(Vault::open(&at));
+        theirs.unlock(&Secret::new(MASTER.to_vec())).unwrap();
+        let other = Register::new(Arc::new(VaultSeals::new(theirs)));
+        other.make(&Limits::default(), false).unwrap();
+        let seals = Seals::of_vault(ours.clone());
+        let memory = MemoryGuard::new(Hardened::WHOLE, None);
+        let delete = || {
+            let proof = VaultProof::Master {
+                master: mimir_proto::SecretText::new(String::from_utf8(MASTER.to_vec()).unwrap()),
+            };
+            delete_vault(&memory, Some(&ours), None, &seals, &proof, &ours.name())
+        };
+        assert!(seals.note_end(&store));
+        let shown = crate::limits::Shown {
+            place: crate::limits::Place {
+                profile: None,
+                session: "work".to_owned(),
+            },
+            made: None,
+            ours: false,
+            by_profile: std::collections::BTreeSet::new(),
+        };
+        let lowered = crate::limits::Take::AtMost(shown, mimir_proto::control::Level::Read);
+        other.take(&lowered).unwrap();
+        assert!(matches!(delete(), Err(Response::Error { .. })));
+        assert_ne!(ours.state(), VaultState::NotSetUp);
+        assert!(
+            matches!(other.read(true), Kept::Is(_)),
+            "nothing of it went"
+        );
+        // Asked again, it goes.
+        seals.end_not_done();
+        assert!(seals.note_end(&store));
+        assert!(delete().is_ok());
+        assert_eq!(ours.state(), VaultState::NotSetUp);
+    }
+
+    /// Block R5c. Fails if a register that is damaged while the vault is open
+    /// is said nowhere before the next opening, or again and again.
+    #[test]
+    fn a_register_damaged_in_an_open_vault_is_written_into_the_log_once() {
+        let place = tempfile::tempdir().unwrap();
+        let log = AuditLog::open(&place.path().join("hooks")).unwrap();
+        let vault = crate::seal::MemorySeals::open();
+        let seals = crate::seal::Seals::new(vault.clone());
+        let _ = seals.reading();
+        let index = vault.get_raw(crate::seal::INDEX_NAME).unwrap();
+        let said = || {
+            seals_each_minute(&seals, Some(&log));
+            log.recent(10).unwrap().entries.len()
+        };
+        assert_eq!(said(), 0);
+        for times in 1..3 {
+            vault.put_raw(crate::seal::INDEX_NAME, b"nonsense");
+            assert_eq!(said(), times);
+            vault.lock();
+            assert_eq!(said(), times);
+            vault.unlock();
+            assert_eq!(said(), times, "the same one");
+            vault.put_raw(crate::seal::INDEX_NAME, &index);
+            assert_eq!(said(), times);
+        }
     }
 
     /// Review of `aff75f1c`, L5. Fails if a finding the log did not take is

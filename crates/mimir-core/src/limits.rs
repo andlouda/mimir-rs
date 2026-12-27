@@ -416,12 +416,6 @@ impl Limits {
         self.rebuilt
     }
 
-    /// This state, as one that begins where nobody remembers the one before.
-    pub(crate) fn rebuilt(mut self) -> Self {
-        self.rebuilt = true;
-        self
-    }
-
     /// These sessions alone, and nothing of the hook and the bar lists.
     pub(crate) fn only(&self, wanted: impl Fn(&Place) -> bool) -> Self {
         let sessions = self.sessions.iter().filter(|(place, _)| wanted(place));

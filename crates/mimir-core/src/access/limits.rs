@@ -17,7 +17,7 @@
 //! allowed where nobody knows what stood there, and a session Mimir makes
 //! itself after that ([`Gate::session_begun`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use mimir_proto::control::Level;
@@ -94,8 +94,10 @@ pub(crate) fn sealed_levels(kept: &[(String, Value)]) -> Old {
 
 impl Gate {
     /// What the seals keep right now; `None` while the vault is not open.
+    /// Read from the vault: another window may have lifted since what is in
+    /// memory here, and it would be restricted again for good.
     pub(super) fn old_limits(&self) -> Option<Old> {
-        match self.seals().reading() {
+        match self.seals().read_again() {
             Reading::Open(opened) => Some(sealed_limits(&opened)),
             _ => None,
         }
@@ -119,12 +121,15 @@ impl Gate {
         // It does nothing where the register is made and marked.
         let seals = self.seals();
         let made_before = seals.limits_marked();
-        let _ = seals.make_limits(&old);
-        self.take_in(&old);
+        if !seals.limits_may_be_made() {
+            return;
+        }
+        let made_now = seals.make_limits(&old);
+        self.take_in(&old, !made_before);
         // What waited beside the vault: a level lowered while it was locked,
         // and all of a vault that ended before this one.
         let shown: BTreeSet<Place> = self.state().places.values().map(place_of).collect();
-        seals.limits_absorb(!made_before, &shown);
+        seals.limits_absorb(made_now, &shown);
         // The opening that makes it leaves every file from before as it
         // stands; the notes that are in the register go at a later one.
         if let Some(store) = self.store() {
@@ -136,14 +141,14 @@ impl Gate {
     /// with the turn at the disk.
     pub(super) fn restrict_as_before(&self) {
         if let Some(old) = self.old_limits() {
-            self.take_in(&old);
+            self.take_in(&old, false);
         }
     }
 
-    fn take_in(&self, old: &Old) {
+    fn take_in(&self, old: &Old, stays: bool) {
         let seals = self.seals();
         if let InForce::Is(kept) = seals.limits() {
-            seals.limits_take_in(&old.missing_in(&kept));
+            seals.limits_take_in(&old.missing_in(&kept), stays);
         }
     }
 
@@ -174,10 +179,10 @@ impl Gate {
 
     /// A note says this of the level of a session: into the register, if it
     /// takes it now.
-    pub(super) fn take_in_level(&self, place: &SessionPlace, highest: Level) {
+    pub(super) fn take_in_level(&self, place: &SessionPlace, highest: Level, stays: bool) {
         if highest < Level::Run {
             let take = Take::AtMost(shown(&place_of(place), None), highest);
-            self.seals().limits_take_in(&[Word::Take(take)]);
+            self.seals().limits_take_in(&[Word::Take(take)], stays);
         }
     }
 
@@ -340,27 +345,6 @@ impl Gate {
         self.seals().limits_say(&[Word::Give(give)], seen.elsewhere)
     }
 
-    /// Narrows the levels as they are written to what the register allows.
-    pub(super) fn narrow_levels(
-        &self,
-        levels: &mut BTreeMap<u64, Level>,
-        places: &BTreeMap<u64, SessionPlace>,
-    ) {
-        let lost = self.limits_unreadable();
-        let kept = self.kept_registers();
-        for (pane, place) in places {
-            let place = place_of(place);
-            let said = kept.iter().filter_map(|kept| kept.level_at_most(&place));
-            let most = if lost {
-                Level::Read
-            } else {
-                said.min().unwrap_or(Level::Run)
-            };
-            let level = levels.entry(*pane).or_insert(most);
-            *level = (*level).min(most);
-        }
-    }
-
     /// Whether what the user restricted in sessions was lost: then every
     /// session they did not raise since is at the lowest level, and the page
     /// "AI" says why.
@@ -387,10 +371,7 @@ impl Gate {
     /// the one beside it ([`crate::seal::beside`]). A session has what all of
     /// them allow.
     pub(super) fn kept_registers(&self) -> Vec<Arc<Limits>> {
-        self.kept_register()
-            .into_iter()
-            .chain(self.seals().limits_beside())
-            .collect()
+        self.seals().registers().all().cloned().collect()
     }
 }
 

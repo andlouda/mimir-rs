@@ -574,11 +574,13 @@ fn a_planted_level_never_stands_for_the_click() {
     assert_eq!(restart(&mut setup).pane_level(2), Level::Navigate);
 }
 
-/// Made anew after a loss in the run that had read it: what only the
-/// register knew is in the new one. Fails if `Seals::limits_anew` goes by the
-/// seals of before alone.
+/// Made anew after a loss in the run that had read it: nothing of what this
+/// run remembers is believed, for another window may have lowered something
+/// since (turned round on 27 December 2026, finding M1 of the review of
+/// `0ff8ebee..cbf46a5f`: a level came back higher than the user chose it, for
+/// good). Fails if `Seals::limits_anew` goes by its memory or by the seals.
 #[test]
-fn a_register_made_anew_keeps_what_only_it_had() {
+fn a_register_made_anew_believes_nothing_this_run_remembers() {
     let mut setup = Setup::new(Vault::Open);
     agent_host(&setup);
     let gate = setup.start_without_session();
@@ -596,9 +598,14 @@ fn a_register_made_anew_keeps_what_only_it_had() {
     assert_eq!(gate.seal_state(), SealState::Unreadable);
     assert!(setup.seals.start_anew());
     let gate = restart(&mut setup);
-    assert_eq!(gate.pane_level(3), Level::Read);
+    for pane in 1..=3 {
+        assert_eq!(gate.pane_level(pane), Level::Read);
+    }
+    // One click gives one of them back, for good.
+    assert!(gate.set_pane_level_unticketed(1, Level::Write));
+    let gate = restart(&mut setup);
     assert_eq!(gate.pane_level(1), Level::Write);
-    assert_eq!(gate.pane_level(2), Level::Run);
+    assert_eq!(gate.pane_level(2), Level::Read);
 }
 
 /// The same for a yes the register has no word in before it is written: the
