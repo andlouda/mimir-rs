@@ -2530,12 +2530,23 @@ impl RecordStore {
         let text = if isolated {
             SEALED_NOW.to_owned()
         } else {
-            // Lifted: up to now. Never earlier than a seal there is.
+            // Lifted: up to now. Never earlier than a seal there is, and
+            // never earlier than the newest entry of the pane, whatever
+            // the clock says now: an entry of the isolated time is never
+            // later than the mark that closes it (finding I3 of the audit
+            // of the isolation). The age limit does not count here.
+            let newest = self
+                .gather_plain(&Want::Pane(pane), 0)?
+                .entries
+                .iter()
+                .map(|entry| entry.time)
+                .max()
+                .unwrap_or(0);
             let through = match self.read_seal(pane) {
                 Some(u64::MAX) | None => now_ms,
                 Some(earlier) => earlier.max(now_ms),
             };
-            through.to_string()
+            through.max(newest).to_string()
         };
         write_whole(&path, text.as_bytes())
     }

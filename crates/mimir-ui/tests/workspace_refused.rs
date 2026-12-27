@@ -194,6 +194,48 @@ fn a_lift_the_gate_refuses_leaves_the_pane_isolated_and_saved_so(cx: &mut TestAp
     assert_eq!(let_go(&events), 1);
 }
 
+/// The core could not write the mark of the isolated time: the gate was not
+/// asked, the pane is isolated still, everybody hears that word once more,
+/// and the user is told why. An answer to an older yes changes nothing.
+/// Fails if `lift_not_written` lets the pane go, keeps the word to itself,
+/// says nothing, or does not look at the number of the yes.
+#[gpui::test]
+fn a_lift_the_core_cannot_write_down_leaves_the_pane_isolated(cx: &mut TestAppContext) {
+    let mut setup = undecided(cx);
+    let events = told(&mut setup);
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    confirm_lift(&mut setup);
+    let number = wanted(&events);
+    let refuse = |setup: &mut Setup, number: u64| {
+        setup.workspace.update(setup.cx, |workspace, cx| {
+            let code = mimir_proto::ErrorCode::Unavailable;
+            workspace.lift_not_written(PaneId(1), number, code, "the disk is full", cx)
+        });
+        setup.cx.run_until_parked();
+    };
+    let kept = WorkspaceEvent::Isolated {
+        pane: PaneId(1),
+        isolated: true,
+    };
+
+    refuse(&mut setup, number.wrapping_sub(1));
+    assert_ne!(events.borrow().last(), Some(&kept), "an older yes");
+
+    refuse(&mut setup, number);
+    assert_eq!(isolated(&mut setup), [1]);
+    assert_eq!(layout_of(&mut setup).isolated, ["pane-1"]);
+    assert_eq!(let_go(&events), 0);
+    assert_eq!(events.borrow().last(), Some(&kept));
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("was not lifted"), "{notice}");
+
+    // The gate's answer to that yes comes too late to let it go.
+    decide(&mut setup, number, true);
+    assert_eq!(isolated(&mut setup), [1]);
+}
+
 /// Isolated once more while the yes waits: the owner hears it, although the
 /// window shows no change, and the yes comes to nothing. Fails if
 /// `isolate_by_user` keeps the later word to itself.

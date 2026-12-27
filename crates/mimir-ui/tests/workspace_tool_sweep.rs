@@ -87,7 +87,7 @@ const MAY_BE_ASKED: [&str; 53] = [
 ];
 
 /// The requests no tool may cause, each with what it would reach.
-const NEVER_ASKED: [(&str, &str); 43] = [
+const NEVER_ASKED: [(&str, &str); 44] = [
     ("SetUpVault", "the vault"),
     ("UnlockVault", "the vault"),
     ("LockVault", "the vault"),
@@ -118,6 +118,7 @@ const NEVER_ASKED: [(&str, &str); 43] = [
     ("RemovePlainRecord", "the record of the agents"),
     ("SetLocalRecordLevel", "the record of the agents"),
     ("KeepIsolation", "the isolation of a pane"),
+    ("FromIsolatedPane", "which panes are isolated"),
     ("SaveProfile", "the profiles"),
     ("DeleteProfile", "the profiles"),
     ("ImportGoProfiles", "the profiles"),
@@ -432,8 +433,9 @@ fn a_request_is_allowed_or_barred_and_never_both() {
     all.dedup();
     assert_eq!(all.len(), listed, "a request stands twice");
     // Every request there was when this was written (24 December 2026),
-    // and the three for the earlier sessions of an agent.
-    assert_eq!(listed, 96);
+    // the three for the earlier sessions of an agent, and the question
+    // whether a process runs in an isolated pane.
+    assert_eq!(listed, 97);
     // What only a page may read is among what may be asked at all.
     for name in STATUS_READS {
         assert!(MAY_BE_ASKED.contains(&name), "{name}");

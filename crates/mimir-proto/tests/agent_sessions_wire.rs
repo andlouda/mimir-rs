@@ -367,10 +367,24 @@ fn what_is_not_said_resumes_isolated_and_a_record_holds_nothing_from_its_pane() 
             records: vec![record],
             more: false,
             usable: true,
+            known_since_ms: None,
+            unsealed: false,
         },
         &format!(
             r#"{{"type":"isolated_pane_records","records":[{{"id":"{PROFILE}","pane":7,"held_in":"pane-7","since_ms":1800000000000,"until_ms":1800000060000,"by":"user","ended":"lifted"}}],"more":false,"usable":true}}"#
         ),
+    );
+    // Since when the records are whole, and that they carry no seal, are
+    // said only where they are so.
+    pinned(
+        &Response::IsolatedPaneRecords {
+            records: Vec::new(),
+            more: false,
+            usable: true,
+            known_since_ms: Some(1_800_000_000_000),
+            unsealed: true,
+        },
+        r#"{"type":"isolated_pane_records","records":[],"more":false,"usable":true,"known_since_ms":1800000000000,"unsealed":true}"#,
     );
     for from_the_pane in [
         r#""session":"x""#,

@@ -38,6 +38,7 @@ use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -532,6 +533,10 @@ pub struct Tmux {
     /// Carries the wish to end the session. Dropped without a word it says
     /// that the owner has left.
     end: oneshot::Sender<()>,
+    /// Set by the client once tmux has taken the line that ends the
+    /// session and has then ended the client itself: see
+    /// [`Tmux::kill_witness`].
+    killed: Arc<AtomicBool>,
 }
 
 impl Tmux {
@@ -568,6 +573,7 @@ impl Tmux {
         let (input, input_receiver) = mpsc::channel(INPUT_QUEUE);
         let (size_sender, size_receiver) = watch::channel(size);
         let (end, end_receiver) = oneshot::channel();
+        let killed = Arc::new(AtomicBool::new(false));
         let links = Links {
             input: input_receiver,
             size: size_receiver,
@@ -575,6 +581,7 @@ impl Tmux {
             events,
             wish: None,
             turn: None,
+            killed: Arc::clone(&killed),
         };
         tokio::spawn(run(command, start, size, links));
         Ok((
@@ -582,9 +589,22 @@ impl Tmux {
                 input,
                 size: size_sender,
                 end,
+                killed,
             },
             events_receiver,
         ))
+    }
+
+    /// The witness of [`Tmux::kill`], to be taken before it: `true` once
+    /// this client has written tmux the line that ends its session by
+    /// tmux's own id of it (never by its name, which another program can
+    /// change) and tmux has then ended the client, before the events of
+    /// this session end. `false` where the line could not be written or
+    /// tmux did not end the client in time: then nobody knows whether the
+    /// session is over (finding IK3-3 of the third review of the record of
+    /// the isolated panes).
+    pub(crate) fn kill_witness(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.killed)
     }
 
     /// Sends input to the program. Waits while too much input is queued
@@ -699,6 +719,8 @@ struct Links {
     /// Held while this client signs on, until tmux has named its session:
     /// see [`ServerGate`].
     turn: Option<Turn>,
+    /// See [`Tmux::kill_witness`].
+    killed: Arc<AtomicBool>,
 }
 
 /// What the clients this program has on one tmux server share, and what
@@ -1336,9 +1358,16 @@ async fn serve(
                             }
                         }
                     }
+                    true
+                } else {
+                    false
                 }
             };
-            let _ = timeout(LEAVE_PATIENCE, farewell).await;
+            // tmux took the line and ended the client: said to whoever
+            // asked for the end, before the events end.
+            if matches!(timeout(LEAVE_PATIENCE, farewell).await, Ok(true)) {
+                links.killed.store(true, Ordering::SeqCst);
+            }
             Served::Over
         }
         End::Detach => Served::Over,

@@ -428,6 +428,10 @@ enum Envelope {
         /// The entry of the session says that its pane was isolated
         /// (`Event::PaneWasIsolated`).
         was_isolated: bool,
+        /// The session is, or cannot be told from, one a pane ran isolated
+        /// in under another name (`closed::entered_on_host`): the pane
+        /// begins closed as that one.
+        as_marked: bool,
         /// The user's answer to the question about other keys, for this
         /// one login (`Request::AnswerOtherKeys`).
         once: Option<mimir_proto::ssh::OtherKeysAnswer>,
@@ -456,11 +460,17 @@ enum Envelope {
         anew: bool,
         /// Whether the directory that was asked for is not there.
         at_home: bool,
+        /// What tmux shows of the session, where it was asked
+        /// (`closed::seen`).
+        shown: closed::Seen,
         columns: u16,
         rows: u16,
         isolated: bool,
         reply: oneshot::Sender<Response>,
     },
+    /// tmux was asked about a session of this machine that a pane is to
+    /// be opened in (`closed`).
+    OpenMarked(Box<closed::MarkedOpen>),
     /// A round over the agents of all panes is done, and this is what it
     /// found; `None` if it did not come to an end. The core answers who
     /// waits for it and keeps what is to be remembered.
@@ -1014,6 +1024,11 @@ impl Core {
             .ssh_keys
             .as_deref()
             .and_then(|path| RuntimeDir::for_run(path).ok());
+        // Which pane ran isolated, in the store the core has opened: none
+        // is opened for these entries.
+        let isolated_panes = crate::isolated_panes::IsolatedPanes::of(
+            crate::isolated_panes::Place::of_run(&place),
+        );
         let state = State {
             key,
             back: envelopes.downgrade(),
@@ -1026,15 +1041,21 @@ impl Core {
             pane_hosts: HashMap::new(),
             profiles: Profiles::of(&place).sealed_by(seals.clone()),
             host_sessions: HostSessions::of(place.clone()),
+            isolated_panes,
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
             typed_into: typed_into::TypedInto::default(),
-            isolation: Arc::new(crate::isolation_read::NotConnected),
+            isolation: Arc::new(crate::isolation_read::RunRecords::new(
+                isolated_panes.clone(),
+                seals.clone(),
+            )),
             vault,
             lock_teller,
             vault_seen,
             vault_markers,
             begins_isolated: false,
+            begins_closed: None,
+            enters_new: false,
             sources,
             askpass,
             ssh_key_runtime,
@@ -1076,6 +1097,10 @@ impl Core {
             screen_lock_asked,
             memory: MemoryGuard::new(memory, shut_by_start),
         };
+        // Entries of the panes that ran isolated that do not read close
+        // what they could concern: the window hears it with its first
+        // events, not when a pane happens to enter a session.
+        state.say_unread_entries();
         tokio::spawn(run(state, receiver, screen_lock));
         let core = Self {
             envelopes,
@@ -1597,6 +1622,9 @@ struct State {
     profiles: Profiles,
     /// The sessions on hosts that the next run opens again.
     host_sessions: HostSessions,
+    /// The panes that ran isolated and the marks of their sessions, and
+    /// the panes that are isolated now (`crate::isolated_panes`).
+    isolated_panes: crate::isolated_panes::IsolatedPanes,
     ssh_directory: Option<PathBuf>,
     /// Where the profiles of the Go version would be.
     go_profiles: Option<PathBuf>,
@@ -1620,6 +1648,14 @@ struct State {
     typed_into: typed_into::TypedInto,
     /// The record of the isolated panes, read only (`isolation_read.rs`).
     isolation: Arc<dyn crate::isolation_read::IsolationRecords>,
+    /// The pane that is opened right now enters a session a pane ran
+    /// isolated in, or one nobody can say that of: everything up to that
+    /// moment is closed to clients ([`State::adopt`]). Set around the one
+    /// call that opens it, like `begins_isolated`.
+    begins_closed: Option<mimir_proto::ClosedWhy>,
+    /// The pane that is opened right now gets a session tmux itself said
+    /// is not there yet: a pane of this run, not one that came back.
+    enters_new: bool,
     /// The sources of secrets of this run: the vault and, if the run
     /// reaches it, the system's keyring. A profile names its own.
     sources: Sources,
@@ -1917,7 +1953,8 @@ async fn run(
     }
 }
 
-/// Something panicked; the panic itself has said what, on standard error.
+/// Something panicked. In the program the panic has said where, and never
+/// what (`crate::panic_words`).
 struct Panicked;
 
 /// Runs `work` to its end, or until it panics.
@@ -1969,6 +2006,7 @@ async fn serve(
                 test,
                 isolated,
                 was_isolated,
+                as_marked,
                 once,
                 seen,
                 reply,
@@ -1982,8 +2020,9 @@ async fn serve(
                 // client for that moment (finding C10 of the review of 24
                 // December 2026).
                 state.begins_isolated = was_isolated;
+                state.begins_closed = as_marked.then_some(mimir_proto::ClosedWhy::SessionUnjudged);
                 let opened = state.open_on_host(*profile, session, size, test, isolated, said);
-                state.begins_isolated = false;
+                state.not_entering();
                 let _ = reply.send(opened);
             }
             Some(Envelope::WayConfirmed {
@@ -2009,13 +2048,17 @@ async fn serve(
                 directory,
                 anew,
                 at_home,
+                shown,
                 columns,
                 rows,
                 isolated,
                 reply,
             }) => {
+                // The pane begins as the marks of the session's name say.
+                state.enters_here(&session, shown);
                 let opened =
                     state.open_pane(None, directory, Some(session), columns, rows, isolated);
+                state.not_entering();
                 let response = match opened {
                     Response::PaneOpened { pane } => {
                         state.typed_into.existed_before(pane, !anew);
@@ -2029,6 +2072,7 @@ async fn serve(
                 };
                 let _ = reply.send(response);
             }
+            Some(Envelope::OpenMarked(marked)) => state.opened_marked(*marked),
             Some(Envelope::AgentsFound(found)) => state.agents_found(found),
             Some(Envelope::HookCandidates { mark, reply }) => {
                 let _ = reply.send(state.hook_candidates(&mark));
@@ -2070,6 +2114,8 @@ async fn serve(
             }) => {
                 // The record hears of a mode when it begins, once.
                 if let Some(mode) = state.checked(pane, verdict, mode) {
+                    // No time of the record goes back.
+                    let at_ms = crate::record_clock::not_before(at_ms);
                     let level = state.record_level(&site);
                     let entry = record::mode_entry(mode, level, pane.0, &site, at_ms);
                     if entry.is_some() {
@@ -2083,6 +2129,8 @@ async fn serve(
                 record,
                 at_ms,
             }) => {
+                // No time of the record goes back (`crate::record_clock`).
+                let at_ms = crate::record_clock::not_before(at_ms);
                 let level = state.record_level(&site);
                 let entry = record.entry(level, pane.0, &site, at_ms);
                 state.keep_record(pane, entry, at_ms);
@@ -2094,6 +2142,7 @@ async fn serve(
                 verdict,
                 at_ms,
             }) => {
+                let at_ms = crate::record_clock::not_before(at_ms);
                 let level = state.record_level(&site);
                 let entry = record::check_entry(&call, &verdict, level, pane.0, &site, at_ms);
                 // A verdict without a decision is no entry, and no drop.
@@ -2128,6 +2177,11 @@ async fn finish(mut state: State) {
         task.abort();
         let _ = task.await;
     }
+    // Every isolation that stands ends as one whose pane went: a quit in
+    // order leaves no entry without an end (`crate::isolated_panes`).
+    let isolated = state.isolated_panes.clone();
+    let _ =
+        tokio::task::spawn_blocking(move || State::isolations_end_with_the_core(&isolated)).await;
     let closing: Vec<_> = state
         .panes
         .into_values()
@@ -2176,7 +2230,21 @@ impl State {
                 columns,
                 rows,
             } => {
+                // A session whose isolation stood, or any session while one
+                // of this machine is marked with what tells it from every
+                // other: tmux is asked first what it shows under the name.
+                if self.asks_tmux_first(session.as_deref()) {
+                    if let Some(session) = session {
+                        self.open_marked(command, directory, session, (columns, rows), reply);
+                    }
+                    return;
+                }
+                // Closed by the name alone, with no question to anybody.
+                if let Some(session) = &session {
+                    self.enters_here(session, closed::Seen::unasked());
+                }
                 let opened = self.open_pane(command, directory, session, columns, rows, false);
+                self.not_entering();
                 let _ = reply.send(opened);
                 return;
             }
@@ -2195,8 +2263,33 @@ impl State {
                 return;
             }
             Request::ClosePane { pane } => {
+                // The session of the pane ends with it. Its marks retire
+                // once the pane has closed and tmux itself says that the
+                // session is over: to the pane's own client, which ends it
+                // by tmux's id of it, or in its list (`closed::Ended`).
+                let retiring = self.session_to_retire(pane);
+                self.pane_goes(pane);
                 match self.forget_pane(pane) {
-                    Some(handle) => handle.close(Closing::End, reply),
+                    Some(handle) => match retiring {
+                        None => handle.close(Closing::End, reply),
+                        Some(retiring) => {
+                            let killed = handle.session_killed();
+                            let (done, closed) = oneshot::channel();
+                            handle.close(Closing::End, done);
+                            tokio::spawn(async move {
+                                // Who asked hears as before; a pane that
+                                // answers nothing leaves them without an
+                                // answer, as before.
+                                if let Ok(response) = closed.await {
+                                    let _ = reply.send(response);
+                                }
+                                // Only on tmux's own word to the pane.
+                                if killed.load(std::sync::atomic::Ordering::SeqCst) {
+                                    retiring.over().await;
+                                }
+                            });
+                        }
+                    },
                     None => {
                         let _ = reply.send(unknown(pane));
                     }
@@ -2222,7 +2315,8 @@ impl State {
                     return;
                 }
                 // As when the core stops: the tmux client detaches, and the
-                // session stays remembered.
+                // session stays remembered, with the marks of its panes.
+                self.pane_goes(pane);
                 if let Some(handle) = self.forget_pane(pane) {
                     handle.close(Closing::Leave, reply);
                 }
@@ -2418,9 +2512,21 @@ impl State {
                     return;
                 }
                 let host = Arc::clone(&self.host);
+                // Asked now: what a pane notes of the name after this
+                // moment is none of the session that ends.
+                let isolated = self.isolated_panes.clone();
+                let ending = closed::Ended::new(isolated, Arc::clone(&host), None, session.clone());
                 tokio::spawn(async move {
-                    let ended = match host.end_session(&session).await {
-                        Ok(()) => Response::Done,
+                    let ended = match host.end_session_heard(&session).await {
+                        Ok(heard) => {
+                            // Only where tmux itself said that it ended a
+                            // session of that name can its marks retire: a
+                            // kill that found none ended nothing.
+                            if heard {
+                                ending.over().await;
+                            }
+                            Response::Done
+                        }
                         Err(failure) => error(ErrorCode::Unavailable, failure.to_string()),
                     };
                     let _ = reply.send(ended);
@@ -2563,6 +2669,7 @@ impl State {
                     .get(&profile)
                     .map(|(_, host)| Arc::clone(host));
                 let remembered = self.host_sessions.clone();
+                let isolated = self.isolated_panes.clone();
                 let for_client = stamp.is_client();
                 tokio::spawn(async move {
                     if for_client {
@@ -2578,9 +2685,19 @@ impl State {
                     }
                     let ended = match host {
                         Some(host) if host.connected().await => {
-                            match host.end_session(&session).await {
-                                Ok(()) => {
+                            // Asked now, before the end is carried out.
+                            let asked = Arc::clone(&host) as Arc<dyn Host>;
+                            let (gone, of) = (session.clone(), Some(profile));
+                            let ending = closed::Ended::new(isolated, asked, of, gone);
+                            match host.end_session_heard(&session).await {
+                                Ok(heard) => {
                                     on_disk(move || remembered.forget(&session)).await;
+                                    // Only where tmux there said that it
+                                    // ended a session of that name can its
+                                    // marks retire.
+                                    if heard {
+                                        ending.over().await;
+                                    }
                                     Response::Done
                                 }
                                 Err(failure) => error(ErrorCode::Unavailable, failure.to_string()),
@@ -3969,6 +4086,20 @@ impl State {
                 self.record_request(request, reply);
                 return;
             }
+            Request::FromIsolatedPane { pid } => {
+                // Mimir's own look at who connects asks this, and nobody
+                // else: refused by who asks, whatever let the request
+                // through (finding IK3-9 of the third review).
+                if stamp.is_client() {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "whether a process runs in an isolated pane is asked by Mimir alone",
+                    ));
+                    return;
+                }
+                self.from_isolated_pane(pid, reply);
+                return;
+            }
             Request::KeepIsolation { pane, isolated } => {
                 self.pane_isolated(pane, isolated);
                 let Some(session) = self.remote_sessions.get(&pane).cloned() else {
@@ -4287,10 +4418,19 @@ impl State {
         }
         let host = Arc::clone(&self.host);
         let back = self.back.clone();
+        // Where a mark could concern the session, tmux is asked as well
+        // what it shows under the name (`State::asks_tmux_first`).
+        let asks = self.asks_tmux_first(Some(session.as_str()));
+        let marks = self.isolated_panes.clone();
         tokio::spawn(async move {
             // tmux says "none" also when it does not answer: a session that
             // is there after all is shown as it is, and is not new.
             let anew = !host.sessions().await.contains(&session);
+            let shown = if asks {
+                closed::seen(&*host, &marks, &session).await
+            } else {
+                closed::Seen::unasked()
+            };
             let (directory, at_home) = match directory {
                 Some(directory) => match host.is_directory(&directory).await {
                     Some(false) => (None, true),
@@ -4309,6 +4449,7 @@ impl State {
                         directory,
                         anew,
                         at_home,
+                        shown,
                         columns,
                         rows,
                         isolated,
@@ -4687,7 +4828,22 @@ impl State {
                     let _ = reply.send(response);
                 });
             }
-            Request::SealRecord { pane, isolated } => {
+            Request::SealRecord {
+                pane,
+                isolated,
+                how,
+            } => {
+                // In a run whose place for the entries cannot be used, a
+                // pane that came back from before stays isolated: nothing
+                // of before can be read (`IsolatedPanes::may_lift`).
+                if !isolated && !self.isolated_panes.may_lift(pane.0) {
+                    let _ = reply.send(error(
+                        ErrorCode::Unavailable,
+                        "the data directory cannot be used: a pane that came back from before \
+                         this run stays isolated until it can",
+                    ));
+                    return;
+                }
                 self.pane_isolated(pane, isolated);
                 // As the record, so the scrollback: nothing up to the
                 // moment the isolation is lifted is a client's to read.
@@ -4696,17 +4852,53 @@ impl State {
                         handle.close_to_clients();
                     }
                 }
+                // Which pane runs isolated is written down, for the
+                // session it is held in (`crate::isolated_panes`): from
+                // this moment on in memory, and on the disk before the
+                // window hears "done".
+                let noted = self.note_isolation(pane, isolated.then_some(how));
+                let not_written = || {
+                    error(
+                        ErrorCode::Unavailable,
+                        "the entry of the isolated pane could not be written",
+                    )
+                };
                 let Some(store) = store else {
-                    let _ = reply.send(Response::Done);
+                    tokio::spawn(async move {
+                        let written = noted.written().await;
+                        let _ = reply.send(if written {
+                            Response::Done
+                        } else {
+                            not_written()
+                        });
+                    });
                     return;
                 };
                 // In the order the user changed it, behind the entries from
-                // before: of two changes the later mark is the last one.
-                let now = crate::hook_server::now_ms();
+                // before: of two changes the later mark is the last one. The
+                // time is taken here, and never earlier than an entry that
+                // was taken before.
+                let now = crate::record_clock::now_ms();
+                let (after, done) = oneshot::channel();
                 self.record_line.push(move || {
-                    let response = match store.seal(pane.0, isolated, now) {
-                        Ok(()) => Response::Done,
-                        Err(failure) => error(ErrorCode::Unavailable, failure.to_string()),
+                    let written = noted.write();
+                    let sealed = store.seal(pane.0, isolated, now);
+                    let _ = after.send((noted, written, sealed));
+                });
+                tokio::spawn(async move {
+                    let response = match done.await {
+                        Ok((noted, true, Ok(()))) => {
+                            if noted.session_written().await {
+                                Response::Done
+                            } else {
+                                not_written()
+                            }
+                        }
+                        Ok((_, false, Ok(()))) => not_written(),
+                        Ok((_, _, Err(failure))) => {
+                            error(ErrorCode::Unavailable, failure.to_string())
+                        }
+                        Err(_) => error(ErrorCode::Unavailable, "the seal could not be written"),
                     };
                     let _ = reply.send(response);
                 });
@@ -4982,7 +5174,20 @@ impl State {
             scrollback: self.options.scrollback,
             clipboard_write,
         };
-        let terminal = Terminal::with_options(columns.into(), rows.into(), options);
+        let mut terminal = Terminal::with_options(columns.into(), rows.into(), options);
+        // The pane enters a session a pane ran isolated in
+        // (`crate::isolated_panes`). On this machine it is in the session
+        // from its first byte: its terminal begins closed, and the picture
+        // tmux rebuilds in it is closed with its end. On a host the pane
+        // logs in first: it closes when it hears that it is in its session
+        // (`PtyEvent::Kept`), whether or not the host said that the
+        // session was there before.
+        let marked = self.begins_closed.take();
+        let in_session = backend.in_tmux();
+        if marked.is_some() && in_session {
+            terminal.close_to_clients();
+        }
+        let begins_isolated = std::mem::take(&mut self.begins_isolated);
         let pane = PaneId(self.numbers.give());
         let handle = pane::start(
             pane,
@@ -4991,8 +5196,20 @@ impl State {
             backend_events,
             self.events.clone(),
             clipboard_write,
-            std::mem::take(&mut self.begins_isolated),
+            pane::Begins {
+                isolated: begins_isolated,
+                closed: marked,
+            },
         );
+        // The core itself began it isolated: whatever the window knows of
+        // the pane when it says so, this is no isolation "until the pane
+        // is placed".
+        if begins_isolated {
+            self.isolated_panes.carried(pane.0);
+        }
+        if marked.is_some() && !std::mem::take(&mut self.enters_new) {
+            self.isolated_panes.entered(pane.0);
+        }
         self.panes.insert(pane, handle);
         if let Some(process) = process {
             self.processes.insert(pane, process);
@@ -5484,6 +5701,14 @@ impl State {
         }
         let profiles = self.profiles.clone();
         let remembered = self.host_sessions.clone();
+        let closed = self.isolated_panes.clone();
+        let marks = closed.clone();
+        // The connection of the profile, if one stands: tmux there can be
+        // asked what it shows under the name of a session to take up.
+        let live = self
+            .ssh_hosts
+            .get(&profile)
+            .map(|(_, host)| Arc::clone(host));
         let back = self.back.clone();
         let client = self.options.ssh.clone();
         let asked_client = client.clone();
@@ -5545,14 +5770,19 @@ impl State {
                     }
                     Some(name) => {
                         let known = remembered.knows(&id, name);
-                        // Also where the entries cannot be read.
-                        let was_isolated = remembered.was_isolated(name);
+                        // Also where the entries cannot be read. And
+                        // where the entry of the pane that showed the
+                        // session last says that its isolation stood
+                        // (`crate::isolated_panes`), read now.
+                        closed.refresh();
+                        let was_isolated = remembered.was_isolated(name)
+                            || closed.begins_isolated(Some(id.as_str()), name);
                         Ok((profile, known, was_isolated, seen))
                     }
                     None => Ok((profile, false, false, seen)),
                 }
             });
-            let (profile, known, was_isolated, mut seen) = match read.await {
+            let (profile, known, mut was_isolated, mut seen) = match read.await {
                 Ok(Ok((profile, known, was, seen))) => (Box::new(profile), known, was, seen),
                 Ok(Err(response)) => {
                     let _ = reply.send(response);
@@ -5571,6 +5801,23 @@ impl State {
             if profile.unverified().is_some() {
                 seen.settings = settings_of_way(asked_client, profile.profile()).await;
             }
+            // A session that is taken up while one of this profile is
+            // marked with what tells it from every other: is it that one
+            // under another name (finding IK3-1)? Asked of tmux there
+            // where a connection stands.
+            let mut as_marked = false;
+            if let (Some(name), false) = (&session, way == Way::Test) {
+                let id = profile.profile().id.clone();
+                if marks.asks_first(Some(id.as_str()), name) {
+                    let asked = match &live {
+                        Some(host) if host.connected().await => Some(closed::list(&**host).await),
+                        _ => None,
+                    };
+                    let other = closed::entered_on_host(&marks, &id, name, known, asked);
+                    as_marked = other.is_some();
+                    was_isolated |= other == Some(true);
+                }
+            }
             let size = PtySize { columns, rows };
             // A core that has stopped answers nothing: the reply goes with
             // the message, and the client hears that.
@@ -5583,6 +5830,7 @@ impl State {
                         test: way == Way::Test,
                         isolated: way == Way::IsolatedPane,
                         was_isolated,
+                        as_marked,
                         once,
                         seen: Box::new(seen),
                         reply,
@@ -5865,6 +6113,18 @@ impl State {
             let (staged, stages) = Staged::new(size);
             let (to_pane, from_stages) = mpsc::channel(STAGE_QUEUE);
             let opened = Session::new(Backend::Staged(staged), from_stages);
+            // A session that is taken up and that a pane ran isolated in:
+            // once the pane hears that it has entered it, everything up to
+            // that moment is closed to clients.
+            // The same where it is, or cannot be told from, a session
+            // marked under another name (said with the request).
+            let as_marked = self.begins_closed.take();
+            self.begins_closed = self
+                .isolated_panes
+                .begins_closed(Some(host.profile_id()), &session)
+                .or(as_marked)
+                .filter(|_| taken);
+            self.say_unread_entries();
             let pane = self.adopt(opened, size.columns, size.rows, clipboard_write);
             self.typed_into.existed_before(pane, taken);
             self.pane_hosts.insert(pane, Arc::clone(&host));
@@ -8259,6 +8519,7 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
 }
 
 mod agent_state;
+mod closed;
 mod pane_root;
 mod typed_into;
 mod past_sessions;

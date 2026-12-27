@@ -11,13 +11,15 @@ use std::sync::Arc;
 
 use gpui::{App, AsyncApp, Entity, WindowHandle};
 use mimir_core::access::{BarStanding, Begun, Clicked, Gate, ListInForce, UserChange};
-use mimir_proto::PaneId;
+use mimir_core::Core;
+use mimir_proto::{IsolatedHow, PaneId, Request};
 use rust_i18n::t;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::access::GateWork;
 use crate::ai_page::AiPageEvent;
 use crate::hooks_page::BarChange;
+use crate::isolation_marks::{outcome, Outcome};
 use crate::workspace::Workspace;
 
 /// Makes, confirms, takes from a file or writes into one a set of approvals,
@@ -132,29 +134,59 @@ pub fn change_bars(
 }
 
 /// The user confirmed that the isolation of a pane ends
-/// (`WorkspaceEvent::LiftWanted`): the gate decides, and the window hears
-/// what came of it. Without a gate no client gets in, and there is nothing
-/// to decide. A gate that never answers has not let the pane go.
+/// (`WorkspaceEvent::LiftWanted`). First the core closes what the pane has
+/// shown until now and writes that down; only then the gate decides, and the
+/// window hears what came of it. So no client reads the pane before the mark
+/// of its isolated time is on the disk (`docs/SPEC.md`, "Isolation: was über
+/// ein Terminal hinaus gilt", I4). The moment of the yes is taken here: what
+/// the user takes away while the core writes is the later word.
+///
+/// Where the core could not write, nothing is lifted. Where the gate does
+/// not let the pane go, the core hears that it is isolated still. Without a
+/// gate no client gets in, and there is nothing to decide. A gate that never
+/// answers has not let the pane go.
 pub fn lift(
-    work: &GateWork,
+    work: &Arc<GateWork>,
     gate: Option<&Arc<Gate>>,
+    core: &Core,
     workspace: &Entity<Workspace>,
     (pane, number): (PaneId, u64),
     cx: &mut App,
 ) {
-    let Some(gate) = gate else {
-        workspace.update(cx, |workspace, cx| {
-            workspace.lift_decided(pane, number, true, cx)
-        });
-        return;
-    };
-    let (tell, told) = oneshot::channel();
-    work.lift(gate, pane.0, move |lifted| {
-        let _ = tell.send(lifted);
+    let at_gate = gate.map(|gate| (Arc::clone(gate), gate.clicked()));
+    let how = workspace.read(cx).isolation_began(pane);
+    let written = core.send(Request::SealRecord {
+        pane,
+        isolated: false,
+        how: IsolatedHow::default(),
     });
+    let (work, core) = (Arc::clone(work), core.clone());
     let workspace = workspace.downgrade();
     cx.spawn(async move |cx| {
-        let lifted = told.await.unwrap_or(false);
+        let response = written.await;
+        if let Outcome::NotLifted { code, message } = outcome(false, true, &response) {
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.lift_not_written(pane, number, code, &message, cx)
+            });
+            return;
+        }
+        let lifted = match at_gate {
+            None => true,
+            Some((gate, clicked)) => {
+                let (tell, told) = oneshot::channel();
+                work.lift_clicked(&gate, pane.0, clicked, move |lifted| {
+                    let _ = tell.send(lifted);
+                });
+                told.await.unwrap_or(false)
+            }
+        };
+        if !lifted {
+            drop(core.send(Request::SealRecord {
+                pane,
+                isolated: true,
+                how,
+            }));
+        }
         let _ = workspace.update(cx, |workspace, cx| {
             workspace.lift_decided(pane, number, lifted, cx)
         });

@@ -37,6 +37,7 @@ pub mod installed;
 pub mod isolation_read;
 pub mod installer;
 pub mod instance;
+pub mod isolated_panes;
 mod key_login;
 mod key_vouch;
 pub mod keyring;
@@ -66,12 +67,15 @@ pub mod pane_mark;
 mod past_sessions;
 pub mod pane_name;
 pub mod pane_numbers;
+pub mod panic_words;
 mod patience;
+pub mod peer_lineage;
 pub mod plain_file;
 mod profiles;
 pub mod pty;
 pub mod reading;
 pub mod record;
+mod record_clock;
 pub mod record_level;
 pub mod record_seal;
 pub mod remote_hooks;
@@ -80,6 +84,7 @@ pub mod run_lock;
 pub mod screen_lock;
 pub mod seal;
 pub mod secrets;
+pub mod sessions_listed;
 mod sessions_on_host;
 pub mod sets;
 mod spawn;
@@ -122,6 +127,7 @@ pub fn own_user() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 pub use crate::host_sessions::KIND as HOST_SESSION_KIND;
+pub use crate::pane::CLOSED_TAIL;
 
 /// The sessions on SSH hosts that the core remembers in the place of its
 /// entries, as `ListHostSessions` answers: only entries the core itself

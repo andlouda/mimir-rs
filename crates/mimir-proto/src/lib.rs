@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub mod agent_event;
 pub mod control;
 pub mod copies;
+pub mod cut;
 pub mod hidden;
 pub mod host_check;
 pub mod host_lines;
@@ -20,6 +21,7 @@ pub mod host_truth;
 pub mod open_place;
 mod past;
 pub mod permission_mode;
+pub mod reach;
 pub mod ssh;
 
 pub use agent_event::{AgentEvent, AgentEventKind};
@@ -85,6 +87,49 @@ pub enum UploadSource {
     /// A picture from the clipboard. `extension` says its kind: `png`,
     /// `jpg`, `jpeg`, `gif`, `webp` or `bmp`.
     Image { bytes: Vec<u8>, extension: String },
+}
+
+/// How the isolation of a pane came (`Request::SealRecord`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IsolatedHow {
+    /// The user isolated the pane.
+    #[default]
+    User,
+    /// The pane is one of a server profile: isolated because of what its
+    /// profile is for.
+    Profile,
+    /// Its session was isolated when a pane showed it last.
+    Carried,
+    /// Only until the window knows whose pane it is: a pane of a server
+    /// was on its way when it came. Not an isolation to write down.
+    Provisional,
+    /// Because the place of Mimir's data cannot be used in this run and
+    /// nothing of before can be read: every pane begins isolated then. A
+    /// word of its own, so that it is not written down as carried over
+    /// from a pane before.
+    PlaceUnusable,
+}
+
+/// Why everything a pane holds was closed to clients
+/// (`Event::PaneClosedToClients`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClosedWhy {
+    /// The user lifted its isolation.
+    Lifted,
+    /// Output that was on its way when the isolation was lifted arrived.
+    Tail,
+    /// The pane entered a session in which a pane ran isolated.
+    Entered,
+    /// The pane entered a session of which nobody can say that: entries
+    /// do not read.
+    Unjudged,
+    /// The pane entered a session a pane ran isolated in, and tmux could
+    /// not say whether it is that session: it did not answer, or shows a
+    /// session that was made at another time than the entry says. The
+    /// pane begins isolated as well.
+    SessionUnjudged,
 }
 
 impl Request {
@@ -194,6 +239,7 @@ impl Request {
             | Request::MakeVaultSshKey { .. }
             | Request::MakeHardwareSshKey { .. }
             | Request::DeleteSshKey { .. }
+            | Request::FromIsolatedPane { .. }
             | Request::ListPanes {} => None,
         }
     }
@@ -2391,13 +2437,29 @@ pub enum Request {
     DeleteRecord { scope: RecordScope },
     /// The window isolated a pane (`isolated`) or lifted its isolation: the
     /// core marks up to when the record of the pane is kept from clients.
-    /// Answer: `Response::Done`.
-    SealRecord { pane: PaneId, isolated: bool },
+    /// With `isolated`, `how` says how the isolation came: the core writes
+    /// down which pane runs isolated, and one that only stands until the
+    /// window knows whose pane it is, is none to write down
+    /// ([`IsolatedHow::Provisional`]). Answer: `Response::Done`.
+    SealRecord {
+        pane: PaneId,
+        isolated: bool,
+        #[serde(default)]
+        how: IsolatedHow,
+    },
     /// The user isolated a pane or lifted its isolation: the core keeps
     /// that with the session on a host the pane shows, so that every later
     /// run knows it, also after one that keeps no list of sessions of its
     /// own. Nothing for a pane that shows none. Answer: `Response::Done`.
     KeepIsolation { pane: PaneId, isolated: bool },
+    /// Whether the process with this number on this machine runs inside a
+    /// pane that is isolated right now: it descends from the first process
+    /// of such a pane. Asked for every program that connects to the socket
+    /// of the control interface (`docs/SPEC.md`, "Isolation: was über ein
+    /// Terminal hinaus gilt", T10). Where the core cannot tell, it says
+    /// that it does; 0 stands for a process the system did not name, of
+    /// which nothing can be told. Answer: `Response::FromIsolatedPane`.
+    FromIsolatedPane { pid: u32 },
     /// Where the record is and how it stands. Answer:
     /// `Response::RecordStatus`.
     RecordStatus {},
@@ -2790,6 +2852,15 @@ pub enum Response {
         /// not, nothing is listed, no pane that is isolated now is being
         /// recorded, and every session resumes isolated; the page says so.
         usable: bool,
+        /// Since when the records are whole, in milliseconds since the Unix
+        /// epoch by the clock of this machine: a session that began before
+        /// is resumed isolated. Left out where the records are not usable.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        known_since_ms: Option<u64>,
+        /// The records carry no seal although there is a vault: they are
+        /// listed, and every session resumes isolated all the same.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unsealed: bool,
     },
     /// What an import of the known hosts of the Go version did, counted by
     /// lines of its file. Host names are as the file has them (`host` or
@@ -2861,6 +2932,14 @@ pub enum Response {
     /// Whether the shared connection to a host stands.
     HostConnection {
         connected: bool,
+    },
+    /// The answer to `Request::FromIsolatedPane`: the process runs inside
+    /// an isolated pane, or the core cannot tell that it does not
+    /// (`isolated`); `placed` says that it is known to run inside one.
+    FromIsolatedPane {
+        isolated: bool,
+        #[serde(default)]
+        placed: bool,
     },
     Host {
         name: String,
@@ -3077,6 +3156,34 @@ pub enum Event {
     /// window isolates it. Can come before the pane itself.
     PaneWasIsolated {
         pane: PaneId,
+    },
+    /// Everything the terminal of this pane holds at this place of its
+    /// stream is closed to clients (`docs/SPEC.md`, "Isolation: was über
+    /// ein Terminal hinaus gilt"): its isolation was lifted, output that
+    /// was on its way then arrived, or it entered a session in which a
+    /// pane ran isolated. It comes right behind the output before it, in
+    /// the same stream: the window closes its own copy of the terminal
+    /// when it takes it, holds the title of before back and tells the
+    /// user why. A word of the core's own, never bytes in the output,
+    /// which a host could send as well. It only ever closes more; nothing
+    /// opens by it.
+    PaneClosedToClients {
+        pane: PaneId,
+        why: ClosedWhy,
+    },
+    /// Entries of the panes that ran isolated do not read (`files` of
+    /// them), or their place cannot be used at all (`files` is 0): what
+    /// they could concern is closed to clients, and the user is told
+    /// which. Goes to the window only.
+    IsolatedEntriesUnread {
+        files: u32,
+    },
+    /// A program that connected to the socket of the control interface
+    /// was turned away before it was greeted: it runs inside an isolated
+    /// pane (`placed`), or nobody could say where it runs. Nothing of the
+    /// program is in here. Goes to the window only.
+    ClientTurnedAway {
+        placed: bool,
     },
     /// The vault was locked: on request, after the time without use,
     /// because the machine was suspended, or because the screen was

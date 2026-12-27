@@ -383,6 +383,13 @@ pub const VAULT_ACTIONS: [&str; 22] = [
     "vault_opened_unprotected",
     "vault_way_removed",
 ];
+/// The words of the entries Mimir writes when it turns a program away
+/// that connected to the socket of the control interface, before it is
+/// greeted (`crate::peer_lineage`; `docs/SPEC.md`, "Isolation: was über ein
+/// Terminal hinaus gilt", T10): it runs inside an isolated pane, or nobody
+/// could say where it runs. They belong to the role [`USER`] alone and
+/// name nothing: no program, no pane.
+pub const PEER_ACTIONS: [&str; 2] = ["peer_in_isolated_pane", "peer_not_placed"];
 /// The words of the entries the window writes when the user confirmed an
 /// entry without its seal on the page "AI", or took it away there
 /// (`crate::access::Gate::confirm`, `crate::access::Gate::discard`;
@@ -1476,6 +1483,7 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
             || HOOK_PROGRAM_EVENTS.contains(&tool)
             || RECORD_ACTIONS.contains(&tool)
             || VAULT_ACTIONS.contains(&tool)
+            || PEER_ACTIONS.contains(&tool)
             || SEAL_ACTIONS.contains(&tool)
             || KEYRING_ACTIONS.contains(&tool)
     } else if by_hook {

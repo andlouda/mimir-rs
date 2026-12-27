@@ -33,6 +33,7 @@ use mimir_ui::gate_changes::{change_bars, change_sets, lift, say_what_came_to_no
 use mimir_ui::hook_watch::HookWatch;
 use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::install_files;
+use mimir_ui::isolation_marks::{self, Outcome};
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
 use mimir_ui::link_opener::SystemLinkOpener;
 use mimir_ui::only_run::OnlyRun;
@@ -89,6 +90,10 @@ fn not_started(mark: Option<RunMark>) {
 }
 
 fn main() -> ExitCode {
+    // First of all, in every mode of the program: a panic prints where it
+    // happened and a fixed sentence, never its message, which may quote
+    // what a pane showed (`mimir_core::panic_words`).
+    mimir_core::panic_words::install();
     // What this process was started with, as the kernel keeps it
     // (`docs/SPEC.md`, "Womit dieser Lauf gestartet wurde"). Read before
     // the next line: a process that is not dumpable cannot read its own
@@ -611,7 +616,7 @@ fn main() -> ExitCode {
     let access = match (paths.control_socket.clone(), audit_directory) {
         (Some(socket), Some(log)) => {
             let _inside = runtime.enter();
-            Access::start(asks, &log, &socket).map(Arc::new)
+            Access::start_with_core(asks, &log, &socket, core.clone()).map(Arc::new)
         }
         _ => Err(t!("notice.ai_no_place").into_owned()),
     };
@@ -1658,43 +1663,85 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     }
                 }
             };
+            // What the user said about the isolation of each pane, so that
+            // an answer of the core counts only for the latest word.
+            let isolation_turns = Rc::new(RefCell::new(isolation_marks::Turns::default()));
             cx.subscribe(&workspace, move |emitter, event: &WorkspaceEvent, cx| {
                 match event {
                     WorkspaceEvent::Empty => cx.quit(),
                     WorkspaceEvent::LiftWanted { pane, number } => {
                         let gate = access.as_ref().map(|access| &access.gate);
-                        lift(&gate_work, gate, &emitter, (*pane, *number), cx);
+                        lift(&gate_work, gate, &sealer, &emitter, (*pane, *number), cx);
                     }
                     // The gate knows of an isolation before the next call.
+                    // That one was lifted it hears once the core has
+                    // written the mark that closes what the pane showed
+                    // and what its agents did until then
+                    // (`mimir_ui::isolation_marks`).
                     WorkspaceEvent::Isolated { pane, isolated } => {
-                        if let Some(access) = &access {
+                        let (pane, isolated) = (*pane, *isolated);
+                        let gate_change = UserChange::Isolated {
+                            pane: pane.0,
+                            isolated,
+                        };
+                        if let (Some(access), true) = (&access, isolated) {
                             // An isolation the window made itself, before
                             // it knew whose pane it is, is let go without
                             // the user's yes; the user's own is not.
-                            if *isolated {
-                                let kept = emitter.read(cx).is_isolation_kept(*pane, true);
-                                access.gate.isolation_is_the_windows_own(pane.0, !kept);
-                            }
-                            let change = UserChange::Isolated {
-                                pane: pane.0,
-                                isolated: *isolated,
-                            };
-                            gate_work.change(&access.gate, change, shows_it());
+                            let kept = emitter.read(cx).is_isolation_kept(pane, true);
+                            access.gate.isolation_is_the_windows_own(pane.0, !kept);
+                            gate_work.change(&access.gate, gate_change.clone(), shows_it());
                         }
-                        // `send` queues the request at once; nobody needs
-                        // its answer.
-                        drop(sealer.send(Request::SealRecord {
-                            pane: *pane,
-                            isolated: *isolated,
-                        }));
+                        let turn = isolation_turns.borrow_mut().next(pane);
+                        // How the isolation came, as the window knows it
+                        // now: one that only stands until a pane is placed
+                        // is none the core writes down.
+                        let how = emitter.read(cx).isolation_began(pane);
+                        // `send` queues the request at once.
+                        let written = sealer.send(Request::SealRecord {
+                            pane,
+                            isolated,
+                            how,
+                        });
+                        // After the core was told: whoever looks at a
+                        // client again because of this count finds the
+                        // pane isolated there (`mimir_core::peer_lineage`).
+                        if let (Some(access), true) = (&access, isolated) {
+                            access.isolation_seen.isolated();
+                        }
                         // Kept with the session on its host, also by a run
                         // that keeps no list of sessions.
-                        if emitter.read(cx).is_isolation_kept(*pane, *isolated) {
-                            drop(sealer.send(Request::KeepIsolation {
-                                pane: *pane,
-                                isolated: *isolated,
-                            }));
+                        if emitter.read(cx).is_isolation_kept(pane, isolated) {
+                            drop(sealer.send(Request::KeepIsolation { pane, isolated }));
                         }
+                        let turns = isolation_turns.clone();
+                        let (access, work, after) = (access.clone(), gate_work.clone(), shows_it());
+                        let window = emitter.downgrade();
+                        cx.spawn(async move |cx: &mut AsyncApp| {
+                            let response = written.await;
+                            let latest = turns.borrow().is_latest(pane, turn);
+                            match isolation_marks::outcome(isolated, latest, &response) {
+                                Outcome::Open => {
+                                    if let Some(access) = &access {
+                                        work.change(&access.gate, gate_change, after);
+                                    }
+                                }
+                                Outcome::Overtaken => {}
+                                // The pane stays isolated at the gate; the
+                                // window isolates it again and says why.
+                                Outcome::NotLifted { code, message } => {
+                                    let _ = window.update(cx, |workspace, cx| {
+                                        workspace.isolation_not_lifted(pane, code, &message, cx);
+                                    });
+                                }
+                                Outcome::NotWritten { code, message } => {
+                                    let _ = window.update(cx, |workspace, cx| {
+                                        workspace.isolation_not_written(pane, code, &message, cx);
+                                    });
+                                }
+                            }
+                        })
+                        .detach();
                     }
                     // The user confirmed in the window that an isolation
                     // is lifted or simple commands run unasked: the log

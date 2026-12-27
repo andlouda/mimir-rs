@@ -373,6 +373,10 @@ pub enum PlaceKind {
     /// for the question about a way no seal vouches for
     /// (`mimir_core::last_ways`).
     LastWays,
+    /// Which pane ran isolated, in which session, on which machine, since
+    /// when and until when: one entry for each time, and nothing out of
+    /// the pane (`mimir_core::isolated_panes`).
+    IsolatedPanes,
 }
 
 /// What of the disk a place stands for. The settings page shows the path;
@@ -396,7 +400,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 49] = [
+    pub const ALL: [PlaceKind; 50] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -446,6 +450,7 @@ impl PlaceKind {
         PlaceKind::Installation,
         PlaceKind::RunLock,
         PlaceKind::LastWays,
+        PlaceKind::IsolatedPanes,
     ];
 
     /// What of the disk a place of this kind stands for.
@@ -494,7 +499,8 @@ impl PlaceKind {
             | PlaceKind::RecordLevel
             | PlaceKind::HookLog
             | PlaceKind::LoginLog
-            | PlaceKind::SshKeys => Reach::Inside,
+            | PlaceKind::SshKeys
+            | PlaceKind::IsolatedPanes => Reach::Inside,
             PlaceKind::Vault
             | PlaceKind::Record
             | PlaceKind::SshKeyLogins
@@ -581,6 +587,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::Device => "settings.place_device",
         PlaceKind::RunLock => "settings.place_run_lock",
         PlaceKind::LastWays => "settings.place_last_ways",
+        PlaceKind::IsolatedPanes => "settings.place_isolated_panes",
         PlaceKind::VaultMarker => "settings.place_vault_marker",
         PlaceKind::VaultEnded => "settings.place_vault_ended",
         PlaceKind::ApprovalRules => "settings.place_approval_rules",

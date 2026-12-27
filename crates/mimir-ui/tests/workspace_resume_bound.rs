@@ -226,6 +226,8 @@ fn a_resume_while_the_records_cannot_be_kept_says_so(cx: &mut TestAppContext) {
         records: Vec::new(),
         more: false,
         usable: false,
+        known_since_ms: None,
+        unsealed: false,
     });
     resume_on(&mut setup, 0);
     setup.announce(4);

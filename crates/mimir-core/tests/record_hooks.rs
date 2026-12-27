@@ -295,6 +295,7 @@ async fn an_isolated_pane_is_recorded_but_no_client_ever_reads_it() {
         .request(Request::SealRecord {
             pane,
             isolated: true,
+            how: mimir_proto::IsolatedHow::User,
         })
         .await;
     assert_eq!(sealed, Response::Done);
@@ -307,6 +308,7 @@ async fn an_isolated_pane_is_recorded_but_no_client_ever_reads_it() {
     core.request(Request::SealRecord {
         pane,
         isolated: false,
+        how: mimir_proto::IsolatedHow::User,
     })
     .await;
     tokio::time::sleep(Duration::from_millis(5)).await;
@@ -521,7 +523,11 @@ async fn the_last_change_of_an_isolation_is_the_last_mark() {
     for round in 1..=12 {
         let changes = (0..41).map(|number| {
             let isolated = number % 2 == 0;
-            core.request(Request::SealRecord { pane, isolated })
+            core.request(Request::SealRecord {
+                pane,
+                isolated,
+                how: mimir_proto::IsolatedHow::User,
+            })
         });
         // All of them are asked, in this order, before any is waited for.
         let mut asked: Vec<_> = changes.map(Box::pin).collect();

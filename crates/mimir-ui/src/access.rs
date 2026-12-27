@@ -18,7 +18,7 @@ use mimir_core::access::{
     Carried, Clicked, Confirmation, Executor, Gate, Offer, Refusal, Reply, Shown, Unconfirmed,
     UserChange, Verdict,
 };
-use mimir_core::access_server::{AccessServer, Connected};
+use mimir_core::access_server::{AccessServer, Connected, Limits};
 use mimir_core::audit::AuditLog;
 use mimir_core::audit::ReadOutcome;
 use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, Tool};
@@ -340,6 +340,11 @@ pub struct Access {
     /// The server, until the program ends it.
     server: Mutex<Option<AccessServer>>,
     pub socket: PathBuf,
+    /// Counts the isolations of this run, as the window hears them
+    /// (`mimir_core::peer_lineage`): the server looks at its clients again
+    /// when it changes, and the test interface is narrowed once it is not
+    /// zero (`crate::test_gate`).
+    pub isolation_seen: Arc<mimir_core::peer_lineage::IsolationSeen>,
 }
 
 impl Access {
@@ -353,6 +358,29 @@ impl Access {
         asks: mpsc::Sender<Ask>,
         log_directory: &Path,
         socket: &Path,
+    ) -> Result<Self, String> {
+        Self::start_inner(asks, log_directory, socket, None)
+    }
+
+    /// [`Access::start`] as the program calls it: with the core, which is
+    /// asked for every client whether its process runs inside an isolated
+    /// pane (`mimir_core::peer_lineage`; `docs/SPEC.md`, "Isolation: was über ein
+    /// Terminal hinaus gilt", T10). `start` itself looks at no peer: it is
+    /// for tests, which have no panes.
+    pub fn start_with_core(
+        asks: mpsc::Sender<Ask>,
+        log_directory: &Path,
+        socket: &Path,
+        core: mimir_core::Core,
+    ) -> Result<Self, String> {
+        Self::start_inner(asks, log_directory, socket, Some(core))
+    }
+
+    fn start_inner(
+        asks: mpsc::Sender<Ask>,
+        log_directory: &Path,
+        socket: &Path,
+        core: Option<mimir_core::Core>,
     ) -> Result<Self, String> {
         // The socket lives in a directory of the user's alone.
         if let Some(directory) = socket.parent() {
@@ -374,12 +402,26 @@ impl Access {
         let log = Arc::new(AuditLog::open(log_directory).map_err(start_failed)?);
         let executor = Arc::new(WindowExecutor::new(asks, WINDOW_PATIENCE));
         let gate = Arc::new(Gate::new(executor, log.clone()));
-        let server = AccessServer::bind(socket, gate.clone()).map_err(start_failed)?;
+        let isolation_seen = Arc::new(mimir_core::peer_lineage::IsolationSeen::default());
+        let peers = core.map(|core| {
+            let check = mimir_core::peer_lineage::LineageCheck::new(
+                core,
+                isolation_seen.clone(),
+                log.clone(),
+            );
+            Arc::new(check) as Arc<dyn mimir_core::peer_lineage::PeerCheck>
+        });
+        let limits = Limits {
+            peers,
+            ..Limits::default()
+        };
+        let server = AccessServer::bind_with(socket, gate.clone(), limits).map_err(start_failed)?;
         Ok(Self {
             gate,
             log,
             server: Mutex::new(Some(server)),
             socket: socket.to_owned(),
+            isolation_seen,
         })
     }
 
@@ -518,8 +560,20 @@ impl GateWork {
     /// window took it for when it made it: they were asked, so the gate
     /// wants the ticket as well (finding L1).
     pub fn lift(&self, gate: &Arc<Gate>, pane: u64, after: impl FnOnce(bool) + Send + 'static) {
+        self.lift_clicked(gate, pane, gate.clicked(), after);
+    }
+
+    /// The same where the yes came a moment ago and something had to be
+    /// done first (`crate::gate_changes::lift`): `clicked` is the moment
+    /// of the yes, and what the user took away since is the later word.
+    pub fn lift_clicked(
+        &self,
+        gate: &Arc<Gate>,
+        pane: u64,
+        clicked: Clicked,
+        after: impl FnOnce(bool) + Send + 'static,
+    ) {
         gate.isolation_is_the_windows_own(pane, false);
-        let clicked = gate.clicked();
         let gate = Arc::clone(gate);
         let change = UserChange::Isolated {
             pane,

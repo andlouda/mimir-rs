@@ -235,7 +235,13 @@ async fn open_pane_with(core: &Core, program: &str) -> PaneId {
 /// Tells the core that the pane is isolated, or not any more, as the
 /// window does.
 async fn isolate(core: &Core, pane: PaneId, isolated: bool) {
-    let told = core.request(Request::SealRecord { pane, isolated }).await;
+    let how = mimir_proto::IsolatedHow::User;
+    let request = Request::SealRecord {
+        pane,
+        isolated,
+        how,
+    };
+    let told = core.request(request).await;
     assert_eq!(told, Response::Done);
 }
 

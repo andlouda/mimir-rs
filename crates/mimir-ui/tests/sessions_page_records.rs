@@ -80,6 +80,8 @@ fn records(lines: Vec<RecordLine>, more: bool, usable: bool) -> Records {
         more,
         now_ms: NOW,
         usable,
+        known_since_ms: None,
+        unsealed: false,
     }
 }
 
@@ -359,4 +361,44 @@ fn while_the_records_cannot_be_read_one_sentence_above_the_rows_says_why(cx: &mu
     page.update(cx, |page, cx| page.set_listing(None, answered(Vec::new()), cx));
     cx.run_until_parked();
     assert!(!shown(cx, "sessions-all-isolated"));
+}
+
+// Fails if the page passes over that the records carry no seal
+// (`all_isolated_why` in `src/sessions_page/records.rs` answering `None` for
+// `unsealed`), hides the records for it, calls them unreadable, or does not
+// say since when they are whole.
+#[gpui::test]
+fn records_without_a_seal_are_listed_and_the_page_says_why_everything_opens_isolated(
+    cx: &mut TestAppContext,
+) {
+    let (page, cx) = open(cx);
+    page.update(cx, |page, cx| {
+        page.set_listing(None, answered(vec![session(Some(LINE), true)]), cx);
+        let told = Records::Answered {
+            lines: vec![record(4, None, Some(NOW - HOUR))],
+            more: false,
+            now_ms: NOW,
+            usable: true,
+            known_since_ms: Some(NOW - 4 * HOUR),
+            unsealed: true,
+        };
+        page.set_records(told, cx);
+    });
+    cx.run_until_parked();
+
+    assert!(shown(cx, "sessions-record-0"));
+    assert!(shown(cx, "sessions-records-unsealed"));
+    assert!(shown(cx, "sessions-records-since"));
+    assert!(!shown(cx, "sessions-records-unusable"));
+    assert!(!page.read_with(cx, |page, _| page.records_unusable()));
+    // Once above the rows, before the user chooses one.
+    let above = bounds_if_any(cx, "sessions-all-isolated").expect("the sentence above the rows");
+    let row = bounds_if_any(cx, "sessions-row-0").expect("the row");
+    assert!(above.origin.y < row.origin.y, "{above:?} above {row:?}");
+    for locale in ["en", "de"] {
+        assert_ne!(
+            mimir_ui::text("sessions.all_isolated", locale),
+            mimir_ui::text("sessions.all_isolated_unsealed", locale)
+        );
+    }
 }

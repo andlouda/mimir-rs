@@ -1,7 +1,7 @@
-//! The pure parts of the seam to the record of isolated panes: what counts
-//! as the end of an isolation, which records are of one machine, and the
-//! rule for "resumes isolated". All with made-up records, so that the
-//! record itself can be connected later without opening any of them.
+//! What the earlier sessions read of the record of isolated panes: when it
+//! may speak for "not isolated", which records are of one machine, and the
+//! rule for "resumes isolated". When an isolation has an end is tested where
+//! that rule stands (`isolated_panes/read_side_tests.rs`).
 //! Above each test stands the line of `isolation_read.rs` to revert to see
 //! it fail.
 
@@ -19,6 +19,15 @@ fn ran(since_ms: u64, until_ms: Option<u64>) -> Interval {
     Interval { since_ms, until_ms }
 }
 
+/// What is known of a machine whose record began long before every time of
+/// these tests.
+fn known(intervals: Vec<Interval>) -> Result<Known, Unknown> {
+    Ok(Known {
+        intervals,
+        since_ms: 0,
+    })
+}
+
 fn changed(modified_ms: u64) -> Option<FileTimes> {
     Some(FileTimes {
         modified_ms,
@@ -33,21 +42,21 @@ fn whole(began_ms: u64, modified_ms: u64) -> Option<FileTimes> {
     })
 }
 
-/// A record of a pane isolated from day 10 to day 11.
-fn record(
-    profile: Option<&str>,
-    held_in: Option<&str>,
-    ended: Option<IsolationEnd>,
-) -> IsolatedPaneRecord {
-    IsolatedPaneRecord {
-        id: A.to_owned(),
-        pane: PaneId(7),
-        held_in: held_in.map(str::to_owned),
-        profile: profile.map(str::to_owned),
-        since_ms: 10 * DAY,
-        until_ms: ended.map(|_| 11 * DAY),
-        by: IsolatedBy::User,
-        ended,
+/// A record of a pane isolated from day 10 until the user lifted that on
+/// day 11.
+fn record(profile: Option<&str>) -> ToldRecord {
+    ToldRecord {
+        record: IsolatedPaneRecord {
+            id: A.to_owned(),
+            pane: PaneId(7),
+            held_in: None,
+            profile: profile.map(str::to_owned),
+            since_ms: 10 * DAY,
+            until_ms: Some(11 * DAY),
+            by: IsolatedBy::User,
+            ended: Some(IsolationEnd::Lifted),
+        },
+        counts_until_ms: Some(11 * DAY),
     }
 }
 
@@ -64,44 +73,103 @@ fn host(host: &str, user: &str, port: u16) -> Machine {
     }
 }
 
-// Fails if `NotConnected::entries` answers anything but `Unknown` (an
-// empty list would say "no pane ever ran isolated"), or if step 1 of
-// `resume_isolated` reads `Unknown` as "none".
+// Fails if step 1 of `resume_isolated` reads `Unknown` as "none".
 #[test]
 fn while_the_records_cannot_be_read_everything_resumes_isolated() {
-    assert_eq!(NotConnected.entries(), Err(Unknown));
-
     for file in [None, changed(0), changed(u64::MAX), whole(5 * DAY, 6 * DAY)] {
         assert!(resume_isolated(&Err(Unknown), false, file, NOW), "{file:?}");
         assert!(resume_isolated(&Err(Unknown), true, file, NOW), "{file:?}");
     }
 }
 
-// Fails if step 2 of `resume_isolated` is dropped (a machine without any
-// record would resume everything isolated), or if step 3 is: a host's file
-// times would be compared with this machine's clock, and times nobody
-// read with anything.
+// Fails if a host's file times are compared with this machine's clock, or
+// times nobody read with anything (step 2 of `resume_isolated` dropped), or
+// if a machine without any record resumes a session isolated whose whole
+// time is known.
 #[test]
-fn no_record_resumes_plainly_and_a_host_with_one_resumes_everything_isolated() {
-    let none = Ok(Vec::new());
-    assert!(!resume_isolated(&none, false, changed(3 * DAY), NOW));
-    assert!(!resume_isolated(&none, true, changed(3 * DAY), NOW));
-    assert!(!resume_isolated(&none, false, None, NOW));
+fn without_a_record_a_session_of_this_machine_resumes_plainly_if_its_time_is_known() {
+    let none = known(Vec::new());
+    assert!(!resume_isolated(&none, false, whole(2 * DAY, 3 * DAY), NOW));
+    // When it began was not read: it may be older than the record.
+    assert!(resume_isolated(&none, false, changed(3 * DAY), NOW));
+    assert!(resume_isolated(&none, false, None, NOW));
+    // A host's clock is not this machine's.
+    assert!(resume_isolated(&none, true, whole(2 * DAY, 3 * DAY), NOW));
 
     // Long over, and the file is from another year by its own clock: on a
     // host that says nothing.
-    let over = Ok(vec![ran(10 * DAY, Some(11 * DAY))]);
+    let over = known(vec![ran(10 * DAY, Some(11 * DAY))]);
     assert!(resume_isolated(&over, true, changed(DAY), NOW));
     assert!(resume_isolated(&over, true, whole(500 * DAY, 501 * DAY), NOW));
     // On this machine, with nothing known of the file's times.
     assert!(resume_isolated(&over, false, None, NOW));
 }
 
+// Fails if step 3 of `resume_isolated` is dropped: a session from before the
+// record began, or from the time entries were let go of, would read as "no
+// pane ran isolated then".
+#[test]
+fn a_session_from_before_the_records_are_whole_resumes_isolated() {
+    let since_day_5 = Ok(Known {
+        intervals: Vec::new(),
+        since_ms: 5 * DAY,
+    });
+    for (began, isolated) in [
+        (4 * DAY, true),
+        (5 * DAY, true),
+        (5 * DAY + MARGIN_MS, true),
+        (5 * DAY + MARGIN_MS + 1, false),
+    ] {
+        let file = whole(began, 9 * DAY);
+        assert_eq!(resume_isolated(&since_day_5, false, file, NOW), isolated, "{began}");
+    }
+}
+
+// The owner's rule: data without a seal never opens anything where there is
+// a vault. Fails if `vouched` takes any state but "no vault, and none was
+// seen" for one in which a plain file may say "not isolated", or if
+// `RunRecords` tells less than every entry for it.
+#[test]
+fn with_a_vault_records_without_a_seal_never_say_not_isolated() {
+    use crate::isolated_panes::Place;
+    use crate::seal::MemorySeals;
+    use crate::store::Store;
+    use std::sync::Arc;
+
+    let place = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(place.path()).unwrap());
+    let panes = IsolatedPanes::of(Place::Open(store));
+    let noted = panes.note(7, None, None, Some(IsolatedHow::Profile), 1_000);
+    assert!(panes.write(&noted));
+    for (vault, may_say_so) in [
+        (MemorySeals::not_set_up(), true),
+        (MemorySeals::open(), false),
+        (MemorySeals::locked(), false),
+    ] {
+        let records = RunRecords::new(panes.clone(), Seals::new(vault));
+        let told = records.entries().expect("known");
+        assert_eq!(told.vouched, may_say_so);
+        // The user reads them all the same.
+        assert_eq!(told.records.len(), 1);
+        assert_eq!(told.records[0].record.pane, PaneId(7));
+        assert_eq!(told.records[0].record.by, IsolatedBy::Began);
+        assert_eq!(told.records[0].counts_until_ms, None);
+    }
+    for state in [
+        SealState::AfterVault,
+        SealState::Gone,
+        SealState::Unreadable,
+    ] {
+        assert!(!vouched(state), "{state:?}");
+    }
+}
+
 // Fails if step 4 compares with anything but the earliest beginning
 // (`.min()` replaced by `.max()`), or drops the margin.
 #[test]
 fn a_file_last_changed_before_the_first_isolation_began_resumes_plainly() {
-    let two = Ok(vec![ran(20 * DAY, Some(21 * DAY)), ran(10 * DAY, None)]);
+    let two = known(vec![ran(20 * DAY, Some(21 * DAY)), ran(10 * DAY, None)]);
+    let changed = |modified_ms| whole(DAY, modified_ms);
     assert!(!resume_isolated(&two, false, changed(9 * DAY), NOW));
     // Between the two beginnings: the earlier isolation may have touched
     // it.
@@ -116,7 +184,7 @@ fn a_file_last_changed_before_the_first_isolation_began_resumes_plainly() {
 // end, or counts an isolation without an end as over.
 #[test]
 fn a_file_begun_after_the_last_isolation_ended_resumes_plainly_if_all_of_it_was_read() {
-    let over = Ok(vec![ran(10 * DAY, Some(11 * DAY)), ran(20 * DAY, Some(21 * DAY))]);
+    let over = known(vec![ran(10 * DAY, Some(11 * DAY)), ran(20 * DAY, Some(21 * DAY))]);
     assert!(!resume_isolated(&over, false, whole(22 * DAY, 23 * DAY), NOW));
     // It began between the two, or inside the last one.
     assert!(resume_isolated(&over, false, whole(15 * DAY, 23 * DAY), NOW));
@@ -128,7 +196,7 @@ fn a_file_begun_after_the_last_isolation_ended_resumes_plainly_if_all_of_it_was_
 
     // One isolation still runs, or its end is not known: nothing begins
     // "after the last one".
-    let runs = Ok(vec![ran(10 * DAY, Some(11 * DAY)), ran(20 * DAY, None)]);
+    let runs = known(vec![ran(10 * DAY, Some(11 * DAY)), ran(20 * DAY, None)]);
     assert!(resume_isolated(&runs, false, whole(22 * DAY, 23 * DAY), NOW));
     assert!(resume_isolated(&runs, false, whole(500 * DAY, 501 * DAY), NOW));
     // What was last changed before any of them is still plainly so.
@@ -139,7 +207,7 @@ fn a_file_begun_after_the_last_isolation_ended_resumes_plainly_if_all_of_it_was_
 // a number holds.
 #[test]
 fn times_at_the_edges_do_not_overflow_into_plainly() {
-    let late = Ok(vec![ran(u64::MAX - 1, Some(u64::MAX))]);
+    let late = known(vec![ran(u64::MAX - 1, Some(u64::MAX))]);
     assert!(resume_isolated(&late, false, changed(u64::MAX), u64::MAX));
     assert!(resume_isolated(&late, false, whole(u64::MAX, u64::MAX), u64::MAX));
 }
@@ -152,55 +220,15 @@ fn times_at_the_edges_do_not_overflow_into_plainly() {
 fn a_record_from_after_now_means_the_clock_was_set_back_and_nothing_is_plain() {
     // The isolation began on day 10 by the clock of then; the clock now
     // says day 5, and the file written in the isolation says day 4.
-    let ahead = Ok(vec![ran(10 * DAY, Some(11 * DAY))]);
+    let ahead = known(vec![ran(10 * DAY, Some(11 * DAY))]);
     assert!(resume_isolated(&ahead, false, changed(4 * DAY), 5 * DAY));
     assert!(resume_isolated(&ahead, false, whole(3 * DAY, 4 * DAY), 5 * DAY));
     // With the clock past the record, the same file is plainly before it.
-    assert!(!resume_isolated(&ahead, false, changed(4 * DAY), 12 * DAY));
+    let file = whole(3 * DAY, 4 * DAY);
+    assert!(!resume_isolated(&ahead, false, file, 12 * DAY));
     // Within the margin of now is not "after now".
-    assert!(!resume_isolated(&ahead, false, changed(4 * DAY), 10 * DAY - MARGIN_MS));
-    assert!(resume_isolated(&ahead, false, changed(4 * DAY), 10 * DAY - MARGIN_MS - 1));
-}
-
-// Fails if `interval_of` gives a pane that went an end although it was
-// held in a session (drop `record.held_in.is_none()`), or on a host (drop
-// `record.profile.is_none()`): the session runs on isolated, and a file
-// begun after the pane went would resume plainly (finding R5-M6).
-#[test]
-fn only_a_lift_ends_an_isolation_and_a_pane_that_went_ends_none_if_a_session_held_it() {
-    let lifted = Some(IsolationEnd::Lifted);
-    let gone = Some(IsolationEnd::PaneGone);
-    let over = ran(10 * DAY, Some(11 * DAY));
-    let open = ran(10 * DAY, None);
-
-    // A lift is an end, wherever the pane was.
-    assert_eq!(interval_of(&record(None, None, lifted)), over);
-    assert_eq!(interval_of(&record(None, Some("pane-7"), lifted)), over);
-    assert_eq!(interval_of(&record(Some(A), Some("mimir-x"), lifted)), over);
-    // A pane that went: an end only on this machine and only without a
-    // session, where its program ended with it.
-    assert_eq!(interval_of(&record(None, None, gone)), over);
-    assert_eq!(interval_of(&record(None, Some("pane-7"), gone)), open);
-    assert_eq!(interval_of(&record(Some(A), Some("mimir-x"), gone)), open);
-    assert_eq!(interval_of(&record(Some(A), None, gone)), open);
-    // No end told, and an end without a time.
-    assert_eq!(interval_of(&record(None, Some("pane-7"), None)), open);
-    let mut timeless = record(None, None, lifted);
-    timeless.until_ms = None;
-    assert_eq!(interval_of(&timeless), open);
-    // A time without the word that it ended is no end either.
-    let mut wordless = record(None, None, None);
-    wordless.until_ms = Some(11 * DAY);
-    assert_eq!(interval_of(&wordless), open);
-
-    // What that means for the rule: the reviewer's case. Pane 7, held in a
-    // session on this machine, went on day 11; a short session begins on
-    // day 12 inside that isolated session and is read whole.
-    let after_it_went = whole(12 * DAY, 13 * DAY);
-    let held = Ok(vec![interval_of(&record(None, Some("pane-7"), gone))]);
-    assert!(resume_isolated(&held, false, after_it_went, NOW));
-    let plain = Ok(vec![interval_of(&record(None, None, gone))]);
-    assert!(!resume_isolated(&plain, false, after_it_went, NOW));
+    assert!(!resume_isolated(&ahead, false, file, 10 * DAY - MARGIN_MS));
+    assert!(resume_isolated(&ahead, false, file, 10 * DAY - MARGIN_MS - 1));
 }
 
 // Fails if `Machine::of_login` compares anything but where the login
@@ -252,8 +280,7 @@ fn the_intervals_of_a_machine_are_those_of_every_profile_that_leads_to_it() {
         "local" => Some(Machine::This),
         _ => None,
     };
-    let lifted = Some(IsolationEnd::Lifted);
-    let under_a = vec![record(Some(A), None, lifted)];
+    let under_a = vec![record(Some(A))];
     // Isolated under A, asked for through B: one machine.
     assert_eq!(intervals_on(&under_a, &build, leads).len(), 1);
     assert!(intervals_on(&under_a, &other, leads).is_empty());
@@ -261,19 +288,24 @@ fn the_intervals_of_a_machine_are_those_of_every_profile_that_leads_to_it() {
 
     // A pane of this machine, and one opened through a profile that
     // points back here, are of this machine both.
-    let here = vec![record(None, None, lifted), record(Some("local"), None, lifted)];
+    let here = vec![record(None), record(Some("local"))];
     assert_eq!(intervals_on(&here, &Machine::This, leads).len(), 2);
     assert!(intervals_on(&here, &build, leads).is_empty());
 
     // A profile that is gone: its record counts for every machine.
-    let gone = vec![record(Some("deleted"), None, lifted)];
+    let gone = vec![record(Some("deleted"))];
     assert_eq!(intervals_on(&gone, &build, leads).len(), 1);
     assert_eq!(intervals_on(&gone, &Machine::This, leads).len(), 1);
 
-    // And so the rule: a session of profile B on a host where a pane ran
-    // isolated under profile A resumes isolated; on another host plainly.
-    let on_build = Ok(intervals_on(&under_a, &build, leads));
-    assert!(resume_isolated(&on_build, true, changed(DAY), NOW));
-    let on_other = Ok(intervals_on(&under_a, &other, leads));
-    assert!(!resume_isolated(&on_other, true, changed(DAY), NOW));
+    // The end is the one that counts, not the entry's own `until_ms`: a
+    // pane that went while its session runs on has ended nothing.
+    let mut went = record(None);
+    went.record.ended = Some(IsolationEnd::PaneGone);
+    went.counts_until_ms = None;
+    let stands = intervals_on(&[went], &Machine::This, leads);
+    assert_eq!(stands, [ran(10 * DAY, None)]);
+    let after_it_went = whole(12 * DAY, 13 * DAY);
+    assert!(resume_isolated(&known(stands), false, after_it_went, NOW));
+    let over = intervals_on(&[record(None)], &Machine::This, leads);
+    assert!(!resume_isolated(&known(over), false, after_it_went, NOW));
 }

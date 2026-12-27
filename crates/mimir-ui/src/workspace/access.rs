@@ -1538,8 +1538,11 @@ impl Workspace {
     /// from the user: data. The agent and its state follow the one rule of
     /// the core ([`Workspace::told_agents`]); whether the pane is held in
     /// tmux is what the tag "tx" says; the folder is named by its id. An
-    /// isolated pane is handed on with none of these: the gate leaves it
-    /// out and only counts it.
+    /// isolated pane is handed on with its number alone
+    /// ([`Workspace::kept_from_the_gate`]): the gate leaves it out and only
+    /// counts it, and should it ever not, there is nothing to tell (finding
+    /// I6 of the audit of the isolation). The title is the one a client may
+    /// be told ([`Workspace::told_title`]).
     fn pane_infos(&self) -> Vec<PaneInfo> {
         let told = self.told_agents();
         self.panes_by_host()
@@ -1547,9 +1550,12 @@ impl Workspace {
             .flat_map(|(host, panes)| panes.into_iter().map(move |pane| (host.clone(), pane)))
             .map(|(host, pane)| {
                 let open = !self.isolated.contains(&pane);
+                if !open {
+                    return Self::kept_from_the_gate(pane);
+                }
                 PaneInfo {
                     pane: pane.0,
-                    title: self.pane_label(pane).unwrap_or_default(),
+                    title: self.told_title(pane).unwrap_or_default(),
                     host,
                     active: self.active == Some(pane),
                     minimized: self.is_minimized(pane),

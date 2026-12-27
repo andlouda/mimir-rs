@@ -31,6 +31,8 @@
 
 use std::ops::Range;
 
+use mimir_proto::cut::part;
+
 use crate::links::{links_in_rows, rows_of_bytes, shown_characters, REPLACEMENT};
 use crate::selection::GridPoint;
 use crate::terminal::Terminal;
@@ -87,24 +89,27 @@ pub fn references(text: &str) -> Vec<(Range<usize>, Reference)> {
             '#' => ReferenceSign::Hash,
             _ => continue,
         };
-        let before = text[..start].chars().next_back();
+        let before = part(text, ..start).chars().next_back();
         if before.is_some_and(|before| !opens(before)) {
             continue;
         }
         let first = start + 1;
-        let digits = text[first..].bytes().take_while(u8::is_ascii_digit).count();
+        let digits = part(text, first..)
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
         if digits == 0 || digits > MAX_REFERENCE_DIGITS || text.as_bytes()[first] == b'0' {
             continue;
         }
         let end = first + digits;
-        let ends_well = text[end..]
+        let ends_well = part(text, end..)
             .chars()
             .take_while(|character| !character.is_whitespace())
             .all(closes);
         if !ends_well {
             continue;
         }
-        let Ok(number) = text[first..end].parse::<u64>() else {
+        let Ok(number) = part(text, first..end).parse::<u64>() else {
             continue;
         };
         found.push((start..end, Reference { sign, number }));

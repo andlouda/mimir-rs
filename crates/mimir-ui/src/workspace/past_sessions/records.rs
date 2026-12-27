@@ -51,6 +51,8 @@ impl Workspace {
                         records,
                         more,
                         usable,
+                        known_since_ms,
+                        unsealed,
                     } => Records::Answered {
                         lines: records
                             .into_iter()
@@ -59,6 +61,8 @@ impl Workspace {
                         more,
                         now_ms: now_ms(),
                         usable,
+                        known_since_ms,
+                        unsealed,
                     },
                     Response::Error { code, message } => {
                         Records::Refused(crate::refusal::reason(code, &message))

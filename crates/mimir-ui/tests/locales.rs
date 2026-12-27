@@ -222,10 +222,7 @@ fn the_page_ai_says_that_both_tools_for_earlier_sessions_are_held_back() {
 
 // Fails if one of these keys comes back into a locale file: nothing in the
 // window names them since the tools for earlier sessions were held back
-// and the record of isolated panes became another branch's (finding R5-M4).
-// `settings.place_isolated_panes` in particular is the key of a place this
-// branch does not have; a second text under that name would stand beside
-// the one the owner of that place brings.
+// (finding R5-M4).
 #[test]
 fn the_texts_of_what_left_the_window_are_gone_from_both_files() {
     for locale in ["de", "en"] {
@@ -234,7 +231,6 @@ fn the_texts_of_what_left_the_window_are_gone_from_both_files() {
             "notice.ai_resumed",
             "question.resume",
             "question.resume_local",
-            "settings.place_isolated_panes",
         ] {
             assert!(!texts.contains_key(retired), "{locale}: {retired}");
         }

@@ -36,6 +36,7 @@ fn isolate(pane: u64, isolated: bool) -> Request {
     Request::SealRecord {
         pane: PaneId(pane),
         isolated,
+        how: mimir_proto::IsolatedHow::User,
     }
 }
 

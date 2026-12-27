@@ -76,6 +76,7 @@ mod arrange;
 mod bars;
 mod branch;
 mod client_forwards;
+mod closed;
 mod confirm_lift;
 mod connection_test;
 mod forwards;
@@ -1044,6 +1045,15 @@ pub struct Workspace {
     /// The panes whose isolation the user confirmed to end and the gate has
     /// not decided on yet, with the number of the last yes.
     lifts_waiting: HashMap<PaneId, u64>,
+    /// The panes whose title is not told to a client: it is of a time that
+    /// is closed to clients (`closed`). With each how many more places the
+    /// core will say it closes; at none, the next title is told again.
+    titles_held: HashMap<PaneId, u8>,
+    /// The panes whose output is closed to clients as the window feeds it
+    /// into its own copy of the terminal (`closed`): from the user's
+    /// lifting until the core has said where it closed (`None`), and for
+    /// the pieces it closes behind that (their number).
+    closes_as_fed: HashMap<PaneId, Option<u8>>,
     /// The panes whose request the core has answered: the window knows
     /// what they are.
     answered: HashSet<PaneId>,
@@ -1341,6 +1351,8 @@ impl Workspace {
             was_isolated: HashSet::new(),
             lifted_by_user: HashSet::new(),
             lifts_waiting: HashMap::new(),
+            titles_held: HashMap::new(),
+            closes_as_fed: HashMap::new(),
             answered: HashSet::new(),
             uploads: HashMap::new(),
             questions: VecDeque::new(),
@@ -2540,6 +2552,8 @@ impl Workspace {
                 if let Some(held) = self.panes.get(&pane) {
                     held.view.update(cx, |view, _| view.close_to_clients());
                 }
+                // Nor the title it has from that time.
+                self.hold_title(pane);
             }
             // An isolated pane's entry in the inbox shows no more than
             // that its agent waits.
@@ -2582,8 +2596,13 @@ impl Workspace {
             return;
         }
         // Isolated again while a yes waits: the pane is isolated still, and
-        // the gate has to hear the later word all the same.
-        if isolated && self.lifts_waiting.remove(&pane).is_some() {
+        // the gate and the core have to hear the later word all the same.
+        // And isolated already, but only until the window knew whose pane
+        // it is: the core wrote nothing down for that, and hears that the
+        // user means it (`Workspace::isolation_began`).
+        let was_provisional = self.unclaimed.remove(&pane) && self.isolated.contains(&pane);
+        let was_lifting = isolated && self.lifts_waiting.remove(&pane).is_some();
+        if was_lifting || (isolated && was_provisional) {
             cx.emit(WorkspaceEvent::Isolated { pane, isolated });
         }
         let was = self.isolated.contains(&pane);
@@ -2641,6 +2660,23 @@ impl Workspace {
             self.notice = Some(t!("notice.lift_void", pane = pane.0).into_owned());
         }
         cx.notify();
+    }
+
+    /// The core could not write the mark of an isolation the user confirmed
+    /// to end ([`WorkspaceEvent::LiftWanted`]): the gate was not asked, the
+    /// pane stays isolated, and the user is told why. An answer to a yes
+    /// that is not the last one changes nothing.
+    pub fn lift_not_written(
+        &mut self,
+        pane: PaneId,
+        number: u64,
+        code: ErrorCode,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lifts_waiting.get(&pane) == Some(&number) {
+            self.isolation_not_lifted(pane, code, message, cx);
+        }
     }
 
     /// Whether the isolation of a pane, or its end, is to be kept with its
@@ -2946,10 +2982,17 @@ impl Workspace {
                 rows,
             } => self.add_pane(pane, columns, rows, window, cx),
             Event::Output { pane, bytes } => {
+                // Output of a time that is closed to clients is closed in
+                // the same turn it is fed: no client reads the window's
+                // copy in between.
+                let closes = self.closes_fed_piece(pane);
                 if let Some(pane) = self.panes.get(&pane) {
                     let mouse_changed = pane.view.update(cx, |view, cx| {
                         let before = view.program_has_mouse();
                         view.feed(&bytes, cx);
+                        if closes {
+                            view.close_to_clients();
+                        }
                         view.program_has_mouse() != before
                     });
                     // The header says whether the program has the mouse;
@@ -2970,6 +3013,7 @@ impl Workspace {
                 }
             }
             Event::Title { pane, title } => {
+                self.title_was_set(pane);
                 if let Some(pane) = self.panes.get_mut(&pane) {
                     pane.title = title;
                     self.update_sidebar(cx);
@@ -3195,6 +3239,13 @@ impl Workspace {
                 self.was_isolated.insert(pane);
                 self.set_isolated(pane, true, cx);
             }
+            // The core closed what the pane holds at this place of its
+            // stream. The window's copy closed with the mark in the output;
+            // the title of before is held back, and the user is told why
+            // a pane begins closed.
+            Event::PaneClosedToClients { pane, why } => self.closed_to_clients(pane, why, cx),
+            Event::IsolatedEntriesUnread { files } => self.isolated_entries_unread(files, cx),
+            Event::ClientTurnedAway { placed } => self.client_turned_away(placed, cx),
             // `ssh-keygen` for a key on the hardware key has ended.
             Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),
             // The vault was locked (`docs/SPEC.md`, "Selbstsperre des
@@ -3671,6 +3722,8 @@ impl Workspace {
         self.was_isolated.remove(&id);
         self.lifted_by_user.remove(&id);
         self.lifts_waiting.remove(&id);
+        self.titles_held.remove(&id);
+        self.closes_as_fed.remove(&id);
         self.answered.remove(&id);
         self.asking_to_close.remove(&id);
         self.lift_gone_with(id, cx);

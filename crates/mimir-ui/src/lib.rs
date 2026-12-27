@@ -21,6 +21,7 @@ pub mod hooks_page;
 pub mod import_words;
 pub mod inbox;
 pub mod install_files;
+pub mod isolation_marks;
 pub mod keyring_words;
 pub mod known_hosts_page;
 pub mod layout;
@@ -53,7 +54,9 @@ pub mod startup;
 pub mod tags;
 pub mod terminal;
 // The test mode: only in a program built with it (docs/SPEC.md,
-// "Testmodus"). A release program has none of these two.
+// "Testmodus"). A release program has none of these three.
+#[cfg(feature = "test-mode")]
+pub mod test_gate;
 #[cfg(feature = "test-mode")]
 pub mod test_interface;
 #[cfg(feature = "test-mode")]
