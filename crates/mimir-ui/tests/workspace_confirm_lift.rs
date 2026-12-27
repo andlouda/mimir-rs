@@ -388,3 +388,57 @@ fn a_level_is_switched_on_only_after_the_bar_and_off_at_once(cx: &mut TestAppCon
         )))
     );
 }
+
+/// Making a client gives an AI more: the bar asks first, for exactly this
+/// name and level. Removing one is passed on at once. The key that comes
+/// back is shown by the page, and copied only when the user asks for it.
+/// Fails if `widening_of_page` does not know the clients.
+#[gpui::test]
+fn a_client_is_made_only_after_the_bar_and_removed_at_once(cx: &mut TestAppContext) {
+    use mimir_core::access::MadeClient;
+    use mimir_core::client_keys::ClientKey;
+    use mimir_proto::control::Level;
+    use mimir_ui::ai_page::AiPageEvent;
+    let mut setup = open_two(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    let events = told(&mut setup);
+    let page = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.ai_page().cloned())
+        .expect("the page is shown");
+
+    let add = AiPageEvent::ClientAdded("laptop".to_owned(), Level::Read);
+    page.update(setup.cx, |_, cx| cx.emit(add.clone()));
+    setup.cx.run_until_parked();
+    let what = Widening::ClientMade {
+        name: "laptop".to_owned(),
+        highest: Level::Read,
+    };
+    assert_eq!(decided(&events), []);
+    assert_eq!(lift_asked(&mut setup), Some(what.clone()));
+    confirm_lift(&mut setup);
+    assert_eq!(
+        decided(&events),
+        [confirmed_by_click(what), WorkspaceEvent::Ai(add)]
+    );
+
+    let key = ClientKey::make().unwrap();
+    let made = MadeClient {
+        id: "aa11aa11aa11aa11aa11aa11aa11aa11".to_owned(),
+        name: "laptop".to_owned(),
+        key: key.clone(),
+    };
+    setup
+        .workspace
+        .update(setup.cx, |workspace, cx| workspace.show_made_client(Ok(made), cx));
+    page.update(setup.cx, |_, cx| cx.emit(AiPageEvent::ClientKeyCopied));
+    setup.cx.run_until_parked();
+    let copied = setup.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(key.reveal()));
+
+    let remove = AiPageEvent::ClientRemoved("aa11aa11aa11aa11aa11aa11aa11aa11".to_owned());
+    page.update(setup.cx, |_, cx| cx.emit(remove.clone()));
+    setup.cx.run_until_parked();
+    assert_eq!(lift_asked(&mut setup), None);
+    assert_eq!(decided(&events).last(), Some(&WorkspaceEvent::Ai(remove)));
+}

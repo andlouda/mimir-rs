@@ -1,0 +1,215 @@
+//! The same through the server, with the log on the disk: a client that is
+//! removed while its question stands, and a key that is nowhere afterwards.
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use mimir_core::access_server::AccessServer;
+use mimir_core::audit::{AuditLog, ReadOutcome};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::UnixStream;
+use tokio::time::timeout;
+
+use super::*;
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+struct Client(BufReader<UnixStream>);
+
+impl Client {
+    /// Connects and says hello as `mimir mcp` does.
+    async fn knocks(path: &Path, key: Option<&HelloKey>) -> (Self, String) {
+        let stream = UnixStream::connect(path).await.unwrap();
+        let mut client = Self(BufReader::new(stream));
+        let mut hello = json!({
+            "type": "hello", "protocol": PROTOCOL, "role": "mcp", "name": "claude-code",
+        });
+        if let Some(key) = key {
+            hello["key"] = json!(key.reveal());
+        }
+        client.says(&hello.to_string()).await;
+        let answer = client.hears().await;
+        (client, answer)
+    }
+
+    async fn says(&mut self, line: &str) {
+        let line = format!("{line}\n");
+        let stream = self.0.get_mut();
+        stream.write_all(line.as_bytes()).await.unwrap();
+    }
+
+    /// The next line; empty once Mimir closed the connection.
+    async fn hears(&mut self) -> String {
+        let mut line = String::new();
+        timeout(PATIENCE, self.0.read_line(&mut line))
+            .await
+            .expect("in time")
+            .unwrap();
+        line
+    }
+}
+
+/// A directory only this user can enter, and the socket in it.
+fn place() -> (tempfile::TempDir, PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    let private = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(directory.path(), private).unwrap();
+    let path = directory.path().join("control.sock");
+    (directory, path)
+}
+
+/// Fails if the server asks `hello` in the place of `hello_from`, which asks
+/// nobody for a key.
+#[tokio::test]
+async fn the_socket_lets_nobody_in_without_a_key() {
+    let setup = setup();
+    let made = setup.makes("laptop", Level::Read);
+    let (_directory, path) = place();
+    let server = AccessServer::bind(&path, setup.gate.clone()).unwrap();
+    for key in [None, Some(other_key())] {
+        let (mut client, answer) = Client::knocks(&path, key.as_ref()).await;
+        assert!(answer.contains(r#""code":"key""#), "{answer}");
+        assert_eq!(client.hears().await, "", "the connection is over");
+    }
+    assert!(server.clients().is_empty());
+
+    let (_client, answer) = Client::knocks(&path, Some(&made.key.for_hello())).await;
+    assert!(answer.contains(r#""type":"welcome""#), "{answer}");
+    assert_eq!(server.clients()[0].client.name, "laptop");
+    // This process speaks for whoever started it, as `mimir mcp` does.
+    assert!(setup.gate.ai_clients()[0].spoke.is_some());
+    server.close().await;
+}
+
+/// Fails if removing a client leaves its connection open, leaves its
+/// question standing, or touches another client.
+#[tokio::test]
+async fn a_client_removed_in_the_middle_of_a_call_is_cut_off() {
+    let setup = setup();
+    *setup.window.silent.lock().unwrap() = true;
+    let (one, two) = (
+        setup.makes("one", Level::Run),
+        setup.makes("two", Level::Read),
+    );
+    let (_directory, path) = place();
+    let server = AccessServer::bind(&path, setup.gate.clone()).unwrap();
+    let (mut first, _) = Client::knocks(&path, Some(&one.key.for_hello())).await;
+    let (mut second, _) = Client::knocks(&path, Some(&two.key.for_hello())).await;
+    first
+        .says(r#"{"type":"call","id":1,"tool":{"type":"close_pane","pane":1}}"#)
+        .await;
+    let is_asked = || {
+        let entries = setup.entries();
+        entries.iter().any(|entry| entry.tool == "close_pane")
+    };
+    timeout(PATIENCE, async {
+        while !is_asked() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the call reaches the gate");
+
+    assert!(setup.gate.remove_client(&one.id));
+
+    assert_eq!(first.hears().await, "", "closed, and nothing was said");
+    let mut clients = server.watch_clients();
+    let left = timeout(PATIENCE, clients.wait_for(|list| list.len() == 1))
+        .await
+        .expect("in time")
+        .expect("the server runs")
+        .clone();
+    assert_eq!(left[0].client.name, "two");
+    assert!(setup.window.carried.lock().unwrap().is_empty());
+    // The entry of what became of the call is written aside.
+    let outcome = AuditOutcome::Refused(RefusalCode::NotConfirmed);
+    timeout(PATIENCE, async {
+        let said = |entry: &AuditEntry| {
+            entry.tool == "close_pane" && entry.outcome == outcome && entry.client == "one"
+        };
+        while !setup.entries().iter().any(said) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the log says what became of the call");
+    second
+        .says(r#"{"type":"call","id":1,"tool":{"type":"list_panes"}}"#)
+        .await;
+    assert!(second.hears().await.contains("panes"));
+    let (_, answer) = Client::knocks(&path, Some(&one.key.for_hello())).await;
+    assert!(answer.contains(r#""code":"key""#), "{answer}");
+    server.close().await;
+}
+
+/// Every file below a directory, whole.
+fn contents(directory: &Path, found: &mut Vec<u8>) {
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            contents(&path, found);
+        } else if path.is_file() {
+            found.extend(std::fs::read(&path).unwrap());
+        }
+    }
+}
+
+/// Fails if a key, right or wrong, stands in the log on the disk or beside
+/// the entries, or if the log takes one of the new entries for damaged.
+#[tokio::test]
+async fn no_key_is_ever_on_the_disk_and_every_line_names_the_client() {
+    let setup = setup();
+    let logs = tempfile::tempdir().unwrap();
+    let log = Arc::new(AuditLog::open(&logs.path().join("audit")).unwrap());
+    let gate = Arc::new(Gate::new(setup.window.clone(), log.clone()));
+    gate.use_seals(Seals::new(setup.place.clone()));
+    gate.use_store(setup.store.clone(), setup.directory.path().to_owned());
+    gate.set_settings_unticketed(AccessSettings {
+        enabled: true,
+        levels: ALL,
+    });
+    let made = gate.make_client_unticketed("laptop", Level::Read).unwrap();
+    let (_directory, path) = place();
+    let server = AccessServer::bind(&path, gate.clone()).unwrap();
+    let wrong = other_key();
+    let _ = Client::knocks(&path, Some(&wrong)).await;
+    let (mut client, _) = Client::knocks(&path, Some(&made.key.for_hello())).await;
+    client
+        .says(r#"{"type":"call","id":1,"tool":{"type":"list_panes"}}"#)
+        .await;
+    assert!(client.hears().await.contains("panes"));
+    assert!(gate.remove_client(&made.id));
+    server.close().await;
+
+    let read = log.recent(100).unwrap();
+    assert_eq!(read.damaged, 0);
+    let said: Vec<(&str, &str)> = read
+        .entries
+        .iter()
+        .map(|entry| (entry.client.as_str(), entry.tool.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("window", "ai_client_made"),
+            ("claude-code", "hello"),
+            ("laptop", "hello"),
+            ("laptop", "list_panes"),
+            ("laptop", "list_panes"),
+            ("window", "ai_client_removed"),
+        ]
+    );
+    assert_eq!(
+        read.entries[1].outcome,
+        ReadOutcome::Refused("key".to_owned())
+    );
+    let mut all = Vec::new();
+    contents(logs.path(), &mut all);
+    contents(setup.directory.path(), &mut all);
+    let all = String::from_utf8_lossy(&all);
+    for key in [made.key.reveal(), wrong.reveal()] {
+        assert!(!all.contains(key.trim_start_matches("mimir_")));
+    }
+}

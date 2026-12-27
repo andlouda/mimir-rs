@@ -1399,6 +1399,7 @@ async fn the_adapter_sees_that_its_connection_was_closed_before_it_sends() {
             protocol: PROTOCOL,
             role: "mcp".to_owned(),
             name: "claude-code".to_owned(),
+            key: None,
         };
         connection.send(&hello).expect("welcome");
         connection
@@ -1721,6 +1722,7 @@ async fn the_adapter_of_an_agent_reaches_the_gate() {
         protocol: PROTOCOL,
         role: "mcp".into(),
         name: "claude-code".into(),
+        key: None,
     };
     let tool = Tool::OpenPane {
         beside: Some(3),

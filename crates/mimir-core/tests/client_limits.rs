@@ -186,6 +186,8 @@ impl Setup {
             role: Role::Mcp,
             name: name.to_owned(),
         };
+        // Who is let in is not what these tests are about.
+        self.gate.let_in_unticketed(connection);
         let call = self.gate.call_from(connection, &client, ID, tool);
         tokio::time::timeout(Duration::from_secs(20), call)
             .await

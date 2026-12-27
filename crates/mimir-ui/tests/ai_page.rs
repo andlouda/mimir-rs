@@ -271,6 +271,7 @@ fn refusal_words(refusal: RefusalCode) -> &'static str {
         RefusalCode::Barred => "refused: never allowed (SSH files)",
         RefusalCode::RateLimited => "refused: too many calls of this kind",
         RefusalCode::Locked => "refused: the vault is locked",
+        RefusalCode::Key => "refused: no valid key",
     }
 }
 
@@ -537,6 +538,7 @@ fn every_refusal_has_its_words_and_an_unknown_code_is_shown_as_itself() {
         RefusalCode::Barred,
         RefusalCode::RateLimited,
         RefusalCode::Locked,
+        RefusalCode::Key,
     ];
     let mut said = BTreeSet::new();
     for refusal in refusals {
@@ -799,6 +801,10 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         levels: Levels::default(),
         socket: Some(PathBuf::from(SOCKET)),
         command: Some(COMMAND.to_owned()),
+        key_command: None,
+        // Clients the user made, with name, level and program: no entry of
+        // the log and no key.
+        ai_clients: Vec::new(),
         clients: two_clients(),
         isolated: 0,
         test_interface: false,

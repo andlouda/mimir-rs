@@ -758,6 +758,14 @@ fn the_switches_at_a_pane_on_the_page_ai_are_the_users_alone() {
         },
         AiPageEvent::SetAdded("MR review".to_owned()),
         AiPageEvent::SetRemoved("0123456789abcdef0123456789abcdef".to_owned()),
+        // The clients the user made (docs/SPEC.md, "Schlüssel je KI-Client").
+        AiPageEvent::ClientAdded("laptop".to_owned(), mimir_proto::control::Level::Read),
+        AiPageEvent::ClientLevelChosen(
+            "0123456789abcdef0123456789abcdef".to_owned(),
+            mimir_proto::control::Level::Read,
+        ),
+        AiPageEvent::ClientPinned("0123456789abcdef0123456789abcdef".to_owned(), None),
+        AiPageEvent::ClientRemoved("0123456789abcdef0123456789abcdef".to_owned()),
     ] {
         assert!(matches!(
             parity(triggers::ai_page_event(&event)),

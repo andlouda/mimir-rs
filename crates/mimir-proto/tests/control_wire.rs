@@ -5,7 +5,7 @@
 use std::fmt::Debug;
 
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, Page,
+    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, HelloKey, Level, Levels, NamedKey, Page,
     PaneInfo, PaneRights, PaneSide, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, SetInfo,
     Side, Tool, ToolAccess, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_LINE,
     MAX_PART_WIDTH, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
@@ -974,9 +974,22 @@ fn what_a_client_says() {
             protocol: PROTOCOL,
             role: "mcp".into(),
             name: "claude-code".into(),
+            key: None,
         },
         r#"{"type":"hello","protocol":1,"role":"mcp","name":"claude-code"}"#,
     );
+    let with_key = ClientMessage::Hello {
+        protocol: PROTOCOL,
+        role: "mcp".into(),
+        name: "claude-code".into(),
+        key: Some(HelloKey::new("mimir_00".into())),
+    };
+    pinned(
+        &with_key,
+        r#"{"type":"hello","protocol":1,"role":"mcp","name":"claude-code","key":"mimir_00"}"#,
+    );
+    // The key is a secret: no message that is printed says it.
+    assert!(!format!("{with_key:?}").contains("mimir_00"));
     pinned(
         &ClientMessage::Call {
             id: 7,
@@ -1166,6 +1179,7 @@ fn the_words_of_the_small_types() {
     pinned(&RefusalCode::Protocol, r#""protocol""#);
     pinned(&RefusalCode::Barred, r#""barred""#);
     pinned(&RefusalCode::Locked, r#""locked""#);
+    pinned(&RefusalCode::Key, r#""key""#);
     pinned(&RefusalCode::RateLimited, r#""rate_limited""#);
     pinned(&Side::Right, r#""right""#);
     pinned(&Side::Below, r#""below""#);

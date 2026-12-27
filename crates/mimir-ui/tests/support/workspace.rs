@@ -2604,6 +2604,8 @@ impl Connection for ToTheGate {
                 protocol,
                 role,
                 name,
+                // The hello of no connection: nobody is asked for a key.
+                key: _,
             } => match self.gate.hello(*protocol, role, name) {
                 Ok((client, welcome)) => {
                     self.client = Some(client);
