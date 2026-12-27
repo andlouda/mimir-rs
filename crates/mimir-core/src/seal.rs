@@ -66,6 +66,7 @@
 //! removes a seal, and there must never be one: a client could grant itself
 //! rights with it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
@@ -622,6 +623,7 @@ impl SealVault for MemorySeals {
     }
 
     fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
+        crate::turns::taking("the turn of the vault");
         if !self.is_open() {
             return Err(VaultUnreadable);
         }
@@ -638,6 +640,7 @@ impl SealVault for MemorySeals {
     }
 
     fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
+        crate::turns::taking("the turn of the vault");
         {
             let _turn = lock(&self.turn);
             self.write(name, value)?;
@@ -650,7 +653,11 @@ impl SealVault for MemorySeals {
         {
             let _turn = lock(&self.turn);
             let before = self.get(name)?;
-            let Some(after) = change(before.as_ref().map(|value| value.as_slice())) else {
+            let after = {
+                let _changing = crate::turns::changing();
+                change(before.as_ref().map(|value| value.as_slice()))
+            };
+            let Some(after) = after else {
                 return Ok(false);
             };
             self.write(name, &after)?;
@@ -2281,9 +2288,33 @@ struct Strict {
     bars: Vec<(String, Value)>,
 }
 
-/// Writes [`STRICT_NAME`] where it says something else than the index, or
-/// is not there and there is something to keep.
+/// Brings [`STRICT_NAME`] to what the index says, which is written already.
+///
+/// The two are two turns at the vault. Another window can change the index in
+/// between, and an older list written after its newer one would win: so the
+/// index is looked at again after the list, until it is the one the list was
+/// made of. Whoever writes last looks last.
 fn write_strict(vault: &dyn SealVault, index: &Index) {
+    let mut of = Cow::Borrowed(index);
+    for _ in 0..STRICT_TRIES {
+        write_strict_of(vault, &of);
+        let now = match vault.get(INDEX_NAME) {
+            Ok(Some(bytes)) => Index::read(&bytes),
+            _ => None,
+        };
+        match now {
+            Some(now) if now.seals != of.seals => of = Cow::Owned(now),
+            _ => return,
+        }
+    }
+}
+
+/// How often the list is written anew while other windows change the index.
+const STRICT_TRIES: usize = 8;
+
+/// Writes [`STRICT_NAME`] where it says something else than this index, or
+/// is not there and there is something to keep.
+fn write_strict_of(vault: &dyn SealVault, index: &Index) {
     let of = |wanted: &str| -> Vec<(String, Value)> {
         index
             .seals

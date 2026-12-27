@@ -4293,6 +4293,17 @@ Quelle `target/m2/review-landed-f2123bf6.md`; der Prüfer hat nur gelesen. Jeder
 - **Gedrehte Erwartung:** `remote_hooks/mark.rs`, `only_the_form_of_this_build_is_on`, hielt einen meldenden und einen aufzeichnenden Eintrag mit einem erfundenen Programm hinter dem Skript für einen von heute. Genau das war M4. Jetzt ist keiner der nachgestellten Einträge "an", und der ganze Befehl, den dieser Bau schreibt, ist es.
 - **Offen aus derselben Prüfung:** L1 bis L8 und L10; L9 zum Teil (der Prüfer muss jetzt `perl` oder `python3` heißen). Ob ein Hook wirklich lief, zeigt nur, was ankommt; eine Zeile "zuletzt kam etwas an" je Host gibt es noch nicht. Für OpenCode wäre sie nötig, weil dort ein Plugin still ausfallen kann.
 
+## Speicherung, Block S1b (27. Dezember 2026, Befunde der Prüfung von `f2123bf6..f9f2a55d`)
+
+H1, M1, M2, M3 und L1 sind am Code nachgesehen und stimmten. Was gilt, steht in der SPEC ("Das Ende der Protokolle", "Reihenfolge der Sperren", "Was sich nicht schreiben ließ", "Lesen und Schreiben in einem Zug").
+
+- **H1. Frage:** Reicht es, die eine Stelle zu ändern? **Entscheidung:** nein. Die Reihenfolge steht fest, und ein Verstoß bricht in jedem Test sofort ab, auch ohne dass zwei Threads sich treffen. Im fertigen Programm tut die Prüfung nichts: Ein Abbruch dort wäre schlimmer als der Verstoß.
+- **M2. Frage:** Auch die letzte Zeile prüfen, die dieser Lauf selbst geschrieben hat? **Entscheidung:** nein, die Minute bleibt als genannte Grenze (SPEC und Text der Meldung). Dafür müsste jede Zeile in den Tresor.
+- **M3. Frage:** Den Aufruf des Agenten anhalten, wenn seine Aufzeichnung scheitert? **Entscheidung:** nein, zählen und als Erstes sagen. Wo ein Protokolleintrag eine Bedingung ist, galt schon: ohne ihn nichts.
+- **Mit erledigt:** L3 zur Hälfte (das alte Ende bleibt, bis die Meldung geschrieben ist; ein eigenes Wort für "nicht prüfbar" fehlt), L4 (Dateien dieses Laufs weichen nie), L5 (auch was im Speicher keinen Platz fand, zählt für den nächsten Lauf), L6 und L8 (Texte).
+- **Offen:** L2 (versiegelte Dateien, die ein anderes Fenster entfernt, während hier angehängt wird) und L7 (schmaler Rest von M1 der vorigen Prüfung).
+- **Tests:** Keine Erwartung gedreht. Die Tresor-Attrappen der Tests ändern Schlüssel und Marken jetzt in einem Zug, weil die Schnittstelle es verlangt.
+
 ## Speicherung, Block S1 (26. Dezember 2026, Auftrag des Eigentümers: "schoen alle fehler fixen bitte")
 
 Jeder Punkt der Durchsicht ist am Code nachgesehen; alle stimmten. Was gilt, steht in der SPEC ("Zeilen, die zwei Fenster schreiben", "Das Ende der Protokolle", "Zwei Fenster, ein Siegelverzeichnis").

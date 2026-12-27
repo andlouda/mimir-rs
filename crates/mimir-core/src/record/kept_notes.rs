@@ -13,7 +13,7 @@
 //! deletes the record ever meets it), holds what the limits did, of all
 //! panes and all runs together ([`super::budget::sum_of`]): how many
 //! lines were counted and not stored, how many entries a size pushed out,
-//! and when last. Numbers only; nothing a pane or a host said. Not by
+//! how many could not be written, and when last. Numbers only; nothing a pane or a host said. Not by
 //! pane: the number of a pane starts anew with every run, and a gap of
 //! the old pane 1 must not stand at the new pane 1 (review finding
 //! AS2-5). The record page shows it as "earlier runs" and names the file.
@@ -61,6 +61,8 @@ pub fn encode(notes: &[Limited]) -> Vec<u8> {
                 "over_budget_at": limited.note.over_budget_at,
                 "pushed_out": limited.note.pushed_out,
                 "pushed_out_at": limited.note.pushed_out_at,
+                "unwritten": limited.note.unwritten,
+                "unwritten_at": limited.note.unwritten_at,
             })
         })
         .collect();
@@ -98,6 +100,9 @@ pub fn decode(text: &[u8]) -> Vec<Limited> {
                     over_budget_at: number("over_budget_at"),
                     pushed_out: number("pushed_out").unwrap_or(0),
                     pushed_out_at: number("pushed_out_at"),
+                    // Not there in the notes of an earlier version.
+                    unwritten: number("unwritten").unwrap_or(0),
+                    unwritten_at: number("unwritten_at"),
                 },
             })
         })
@@ -145,6 +150,8 @@ mod tests {
                     over_budget_at: None,
                     pushed_out: 12,
                     pushed_out_at: Some(1_800_000_000_000),
+                    unwritten: 4,
+                    unwritten_at: Some(1_800_000_000_500),
                 },
             },
             Limited {
@@ -154,6 +161,8 @@ mod tests {
                     over_budget_at: Some(1_800_000_001_000),
                     pushed_out: 0,
                     pushed_out_at: None,
+                    unwritten: 0,
+                    unwritten_at: None,
                 },
             },
         ];

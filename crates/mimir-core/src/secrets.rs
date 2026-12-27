@@ -1982,6 +1982,7 @@ impl Vault {
     /// An error if the directory is no place for a vault (a link, another
     /// user's), or if another run holds it for longer than [`LOCK_WAIT`].
     fn turn(&self) -> Result<Turn<'_>, SecretError> {
+        crate::turns::taking("the turn of the vault");
         let this_run = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
         let held = VaultLock::take(&self.directory)?;
         Ok(Turn {

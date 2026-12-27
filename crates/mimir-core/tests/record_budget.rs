@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 use mimir_core::audit::{AuditLog, ReadEntry, ReadOutcome, HOOK, HOOK_CLIENT};
 use mimir_core::record::budget::{hour_bytes, kept_at_rotation, HOUR_MS};
 use mimir_core::record::{
-    read_record_line, AuditDrops, DropLog, Limited, RecordLimits, RecordLine, RecordSite,
-    RecordStore, RecordVault, DROPPED_WORD, MAX_WAITING_BYTES,
+    read_record_line, AuditDrops, ChangeSecret, DropLog, Limited, RecordLimits, RecordLine,
+    RecordSite, RecordStore, RecordVault, DROPPED_WORD, MAX_WAITING_BYTES,
 };
 use mimir_core::secrets::{Secret, SecretError};
 use mimir_proto::{PaneId, RecordEntry, RecordLevel, RecordScope};
@@ -412,10 +412,15 @@ impl RecordVault for Keys {
         Ok(self.key.lock().unwrap().clone().map(Secret::new))
     }
 
-    fn keep_record_key(&self, key: &Secret) -> Result<(), SecretError> {
+    fn change_record_key(&self, change: &mut ChangeSecret<'_>) -> Result<bool, SecretError> {
         self.opened()?;
-        *self.key.lock().unwrap() = Some(key.expose().to_vec());
-        Ok(())
+        let mut there = self.key.lock().unwrap();
+        let after = change(there.clone().map(Secret::new).as_ref());
+        let changed = after.is_some();
+        if let Some(after) = after {
+            *there = Some(after.expose().to_vec());
+        }
+        Ok(changed)
     }
 
     fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
@@ -423,10 +428,15 @@ impl RecordVault for Keys {
         Ok(self.marks.lock().unwrap().clone().map(Secret::new))
     }
 
-    fn keep_isolation_marks(&self, marks: &Secret) -> Result<(), SecretError> {
+    fn change_isolation_marks(&self, change: &mut ChangeSecret<'_>) -> Result<bool, SecretError> {
         self.opened()?;
-        *self.marks.lock().unwrap() = Some(marks.expose().to_vec());
-        Ok(())
+        let mut there = self.marks.lock().unwrap();
+        let after = change(there.clone().map(Secret::new).as_ref());
+        let changed = after.is_some();
+        if let Some(after) = after {
+            *there = Some(after.expose().to_vec());
+        }
+        Ok(changed)
     }
 }
 
@@ -676,7 +686,9 @@ fn a_sealed_file_that_lost_its_last_lines_is_named() {
         store.append(&entry(1, at, "x"), at).unwrap();
     }
     let vault = mimir_core::seal::MemorySeals::open();
-    keep(vault.as_ref(), &[], Some(&store));
+    keep(vault.as_ref(), &[], Some(&store), &mut |_| {
+        panic!("nothing is gone")
+    });
     let later = NOW + 4 * HOUR_MS;
     store.append(&entry(1, later, "x"), later).unwrap();
     assert!(missing(vault.as_ref(), &[], Some(&store)).is_empty());
@@ -688,4 +700,58 @@ fn a_sealed_file_that_lost_its_last_lines_is_named() {
     // One that is gone altogether may have gone for its age.
     std::fs::remove_file(&file).unwrap();
     assert!(missing(vault.as_ref(), &[], Some(&store)).is_empty());
+}
+
+/// Review of 27 December 2026, L5. Fails if the lines there was no room for in
+/// memory while the vault was locked are missing from what the next run says.
+#[test]
+fn lines_there_was_no_room_for_in_memory_are_counted_at_the_end_too() {
+    let place = outer();
+    let keys = Keys::new(false);
+    let store = sealed_store(place.path(), &keys, RecordLimits::default()).with_kept_notes();
+    let long = "x".repeat(1500);
+    let mut line = 0;
+    while store.seal_state().lost < 2 {
+        // One line a pane and hour: no budget counts it, and none is old.
+        let at = NOW + line / 200 * HOUR_MS;
+        store.append(&entry(line % 200, at, &long), at).unwrap();
+        line += 1;
+        assert!(line < 20_000, "memory never fills");
+    }
+    let limited: u64 = store.limited().iter().map(|l| l.note.over_budget).sum();
+    assert_eq!(limited, 0);
+    store.ends(NOW + line / 200 * HOUR_MS);
+    let next = sealed_store(place.path(), &keys, RecordLimits::default()).with_kept_notes();
+    assert_eq!(next.earlier().over_budget, line);
+}
+
+/// The same, L4. The lines of 256 files are kept at most. Fails if the file
+/// this run writes to gives way to one of an earlier run.
+#[test]
+fn a_file_of_this_run_never_gives_way_among_the_files_whose_lines_are_kept() {
+    use mimir_core::log_ends::{keep, ENDS_NAME};
+
+    let place = outer();
+    let store = sealed_store(place.path(), &Keys::new(true), limits(256 << 20));
+    store.unlocked().unwrap();
+    store.append(&entry(1, NOW, "x"), NOW).unwrap();
+    let own = sealed_files(place.path()).remove(0);
+    let own = own.file_name().unwrap().to_str().unwrap();
+    let mut files = serde_json::Map::new();
+    for number in 0..300 {
+        let name = format!("zz{number}.sealed");
+        std::fs::write(place.path().join("record/sealed").join(&name), "a\n").unwrap();
+        files.insert(name, 1.into());
+    }
+    let vault = mimir_core::seal::MemorySeals::open();
+    let kept = serde_json::json!({"v": 1, "logs": {}, "record": files});
+    vault.put_raw(ENDS_NAME, kept.to_string().as_bytes());
+    keep(vault.as_ref(), &[], Some(&store), &mut |word| {
+        panic!("{word}")
+    });
+    let kept: serde_json::Value =
+        serde_json::from_slice(&vault.get_raw(ENDS_NAME).unwrap()).unwrap();
+    let kept = kept["record"].as_object().unwrap();
+    assert_eq!(kept.len(), 256);
+    assert_eq!(kept[own], 2, "the first line says whose it is");
 }

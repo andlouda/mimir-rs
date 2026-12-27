@@ -62,7 +62,9 @@ fn what_mimir_does_by_itself_with_the_vault_is_no_use_of_it() {
     assert_eq!(left(&vault, at), before, "the seals used the vault");
 
     // The record keeps its key.
-    vault.keep_record_key(&Secret::new(vec![7; 32])).unwrap();
+    assert!(vault
+        .change_record_key(&mut |_| Some(Secret::new(vec![7; 32])))
+        .unwrap());
     assert_eq!(left(&vault, at), before, "the record used the vault");
 
     // A login takes the password, as the password helper and a login with
