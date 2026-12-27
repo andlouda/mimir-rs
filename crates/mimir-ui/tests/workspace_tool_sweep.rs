@@ -415,7 +415,7 @@ fn a_request_is_allowed_or_barred_and_never_both() {
     all.dedup();
     assert_eq!(all.len(), listed, "a request stands twice");
     // Every request there was when this was written (24 December 2026).
-    assert_eq!(listed, 93);
+    assert_eq!(listed, 94);
     // What only a page may read is among what may be asked at all.
     for name in STATUS_READS {
         assert!(MAY_BE_ASKED.contains(&name), "{name}");
