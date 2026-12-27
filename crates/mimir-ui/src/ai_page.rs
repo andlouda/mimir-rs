@@ -1124,6 +1124,18 @@ fn level_selector(level: Level) -> &'static str {
     }
 }
 
+/// Why less is in force than the switches and lists of the page say: the
+/// approvals rest, by the user's word or because nothing could be read since
+/// the start. `None` where they count.
+pub fn held_back(presets: &crate::preset_view::PresetsState) -> Option<String> {
+    use mimir_core::presets::Standing;
+    match presets.posture.standing {
+        Some(Standing::Counts) => None,
+        Some(Standing::Held) => Some(t!("ai.approvals_rest").into_owned()),
+        None => Some(t!("ai.not_read_yet").into_owned()),
+    }
+}
+
 pub(crate) fn level_name(level: Level) -> String {
     match level {
         Level::Read => t!("ai.level_read").into_owned(),
@@ -2143,6 +2155,15 @@ impl AiPage {
             .flex_col()
             .child(div().flex().child(switch))
             .child(help)
+            // What holds everything below it back, before anything else.
+            .children(self.state.presets.as_ref().and_then(held_back).map(|held| {
+                prose(held)
+                    .debug_selector(|| "ai-held-back".into())
+                    .text_color(rgb(TEXT))
+                    .pl(m(HANG))
+                    .pr(m(PAD))
+                    .pt(m(PAD_SMALL))
+            }))
             // Where the owner says nothing of presets the line would lead
             // to nothing.
             .children(self.state.presets.is_some().then(|| {

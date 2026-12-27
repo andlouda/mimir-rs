@@ -21,6 +21,7 @@ use mimir_core::access::{
 use mimir_core::access_server::{AccessServer, Connected};
 use mimir_core::audit::AuditLog;
 use mimir_core::audit::ReadOutcome;
+use mimir_core::limits::MachineItem;
 use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, Tool};
 use rust_i18n::t;
 use tokio::sync::{mpsc, oneshot};
@@ -593,6 +594,22 @@ impl GateWork {
             if !gate.set_settings_ticketed(settings(gate.settings()), clicked) {
                 came_to_nothing(&void);
             }
+            after();
+        });
+    }
+
+    /// The user switched a level off: off for this machine from this moment
+    /// on (`Gate::take_on_machine`), and in the log once the thread gets to it.
+    pub fn level_off(
+        &self,
+        gate: &Arc<Gate>,
+        level: Level,
+        after: impl FnOnce() + Send + 'static,
+    ) {
+        gate.take_on_machine(&[MachineItem::Level(level)]);
+        let gate = Arc::clone(gate);
+        self.push(move || {
+            gate.log_machine_takings();
             after();
         });
     }

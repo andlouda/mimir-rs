@@ -8,7 +8,7 @@
 //! (`mimir_core::access::Gate::posture`) and compares
 //! (`mimir_core::presets::plan`); this module only says it.
 
-use mimir_core::access::{Gate, ListedPreset, OwnStanding};
+use mimir_core::access::{Gate, ListedPreset, OwnStanding, StandingList};
 use mimir_core::claude_hooks::{self, FileState};
 use mimir_core::presets::plan::{Change, HookEntry, Item, Plan, Posture, Row, Says};
 use mimir_core::presets::{BuiltIn, Developer, OwnPreset, Preset, PresetId, Standing};
@@ -21,6 +21,13 @@ use crate::ai_page::{as_asked, level_name};
 use crate::hooks_page::HooksSetup;
 use crate::page_layout;
 
+mod applying;
+
+pub use applying::{
+    apply_label, comes_back, consequences, left_out_text, narrowed_text, not_saved_text,
+    opened_text, question_lines,
+};
+
 /// The presets and what holds, as the core said it at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresetsState {
@@ -29,6 +36,11 @@ pub struct PresetsState {
     pub chosen: Option<PresetId>,
     pub own: Vec<ListedPreset>,
     pub posture: Posture,
+    /// What the user allowed for good: what counts again where a preset has
+    /// the approvals count.
+    pub comes_back: StandingList,
+    /// In how many panes on hosts simple commands run without a question.
+    pub unasked_on_hosts: usize,
 }
 
 impl PresetsState {
@@ -39,6 +51,8 @@ impl PresetsState {
             chosen: gate.chosen_preset(),
             own: gate.own_presets(),
             posture: gate.posture(hook_entry(setup)),
+            comes_back: gate.standing_list(),
+            unasked_on_hosts: gate.unasked_on_hosts(),
         }
     }
 

@@ -223,18 +223,18 @@ impl Question {
 /// true: what the user has seen stays seen, and the label in the place of
 /// the yes keeps its room, so that no button moves under the pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct Reach {
+pub(super) struct Reach {
     /// The text was longer than its room.
     long: bool,
     /// Its last character was in view: the text fits, or it was scrolled to
     /// its end.
-    end_seen: bool,
+    pub(super) end_seen: bool,
 }
 
 impl Reach {
     /// After a frame in which the text could be scrolled by `most` and
     /// stood `down` from its beginning.
-    fn after(self, most: Pixels, down: Pixels) -> Self {
+    pub(super) fn after(self, most: Pixels, down: Pixels) -> Self {
         // Less than a pixel is rounding and hides no line.
         let end = down + px(1.) >= most;
         Self {
@@ -654,6 +654,7 @@ impl Workspace {
         // The questions changed: the bar that asks before an isolation is
         // lifted rests anew (`confirm_lift`).
         self.lift_rests_anew();
+        self.preset_rests_anew();
         if self.questions.is_empty() {
             self.question_clock = None;
             return;
@@ -1170,8 +1171,9 @@ impl Workspace {
     pub(super) fn allow_ai(&mut self, _: &AllowAi, window: &mut Window, cx: &mut Context<Self>) {
         // While the bar stands that asks before an isolation is lifted,
         // the keys answer nothing: a yes meant for one bar must not land
-        // on the other (`confirm_lift`; finding GF-M1).
-        if self.lift_asked().is_some() {
+        // on the other (`confirm_lift`; finding GF-M1). The same for the bar
+        // of a settings preset (`presets`).
+        if self.lift_asked().is_some() || self.preset_question().is_some() {
             return;
         }
         if let Some(id) = self.question_drawn.get() {
@@ -1222,7 +1224,7 @@ impl Workspace {
     }
 
     pub(super) fn refuse_ai(&mut self, _: &RefuseAi, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lift_asked().is_some() {
+        if self.lift_asked().is_some() || self.preset_question().is_some() {
             return;
         }
         if let Some(id) = self.question_drawn.get() {

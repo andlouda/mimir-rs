@@ -86,6 +86,7 @@ mod hosts_without_pane;
 mod known_hosts;
 mod overview;
 mod pane_rights;
+mod presets;
 mod reads;
 mod record;
 mod restarted;
@@ -438,6 +439,22 @@ pub enum WorkspaceEvent {
     },
     /// The bar with that ticket went without a yes.
     WideningDropped { ticket: u64 },
+    /// The user asks something about settings presets on the page "Settings":
+    /// the owner answers with [`Workspace::preset_narrowed`] or
+    /// [`Workspace::say_of_presets`].
+    Preset(settings_page::PresetRequest),
+    /// The window asks the user before a preset opens these, all of them with
+    /// one yes: the gate holds the ticket (`presets`).
+    PresetAsked {
+        ticket: u64,
+        what: Vec<mimir_core::access::Widening>,
+    },
+    /// The user said yes to all of it, by this way. The owner answers with
+    /// [`Workspace::preset_opened`].
+    PresetConfirmed {
+        ticket: u64,
+        way: mimir_core::access::AnswerWay,
+    },
     /// The user wants simple AI commands to run unasked in a pane (`on`),
     /// or asked again. Only the gate of the core decides, and says so in
     /// the next state of AI access; `site` is where the pane runs.
@@ -911,6 +928,9 @@ pub struct Workspace {
     /// What the window asks the user to confirm before it widens what AI
     /// clients reach in a pane; see `confirm_lift`.
     lifting: Option<confirm_lift::Lift>,
+    /// The same before a settings preset opens something; see `presets`.
+    /// Never both.
+    preset_asked: Option<presets::PresetQuestion>,
     /// How many such bars there were: each has its own number.
     lifts_asked: u64,
     /// What the user has just confirmed there, for the moment in which the
@@ -1288,6 +1308,7 @@ impl Workspace {
             clients_hand: users_place::ClientsHand::default(),
             client_forwards: HashSet::new(),
             lifting: None,
+            preset_asked: None,
             lifts_asked: 0,
             lift_confirmed: None,
             hooks_setup: HooksSetup::default(),
@@ -3900,6 +3921,11 @@ impl Workspace {
                     }
                 },
             );
+            // Ends with the page.
+            cx.subscribe(&page, |this, _, request: &settings_page::PresetRequest, cx| {
+                this.ask_preset(request, cx)
+            })
+            .detach();
             self.settings = Some((page, closed));
             self.tell_open_page(cx);
             // What Mimir holds in the system's keyring, read anew for the
@@ -8345,6 +8371,7 @@ impl Render for Workspace {
             .child(beside)
             .children(self.question_bar(window, cx))
             .children(self.lift_bar(window, cx))
+            .children(self.preset_bar(window, cx))
             .children(self.tmux_offer_bar(window, cx))
             .children(self.ssh_key_bar(cx))
             .children(self.connection_test_bar(cx))

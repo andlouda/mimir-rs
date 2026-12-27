@@ -38,6 +38,7 @@ use mimir_ui::link_opener::SystemLinkOpener;
 use mimir_ui::only_run::OnlyRun;
 use mimir_ui::pane_folders::PaneFolders;
 use mimir_ui::pane_names::{PaneNames, SessionKey};
+use mimir_ui::preset_changes::{change_presets, open_preset, Owners};
 use mimir_ui::preset_view::PresetsState;
 use mimir_ui::places::{listen_for_hooks, listen_for_logins, KeptIn, Paths, Running};
 use mimir_ui::run_mark::{self, RunMark};
@@ -666,6 +667,9 @@ fn main() -> ExitCode {
     // open. One run does this, the one that keeps the window.
     if let (true, Some(access)) = (only_run.keeps_the_window(), &access) {
         gate_work.settle(&access.gate, || {});
+        // And the log hears that a preset of the last run ended with it.
+        let gate = Arc::clone(&access.gate);
+        gate_work.push(move || gate.log_ended_preset());
     }
 
     let access_at_the_end = access.clone();
@@ -1540,6 +1544,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         .ok()
         .map(|program| mcp_command(&program));
     let preset_setup = watched_setup.clone();
+    let request_setup = watched_setup.clone();
     cx.spawn({
         let access = access.clone();
         let unavailable = ai_unavailable.clone();
@@ -1730,6 +1735,31 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 .withdraw_widening(mimir_core::access::Ticket(*ticket));
                         }
                     }
+                    // Settings presets: what gets stricter holds at once, the
+                    // rest once the gate has logged and kept it.
+                    WorkspaceEvent::Preset(request) => {
+                        if let Some(access) = &access {
+                            let owners = Owners {
+                                work: &gate_work,
+                                gate: &access.gate,
+                                core: &sealer,
+                                setup: &request_setup,
+                            };
+                            change_presets(owners, request, &emitter, shows_it(), cx);
+                        }
+                    }
+                    WorkspaceEvent::PresetAsked { ticket, what } => {
+                        if let Some(access) = &access {
+                            let ticket = mimir_core::access::Ticket(*ticket);
+                            access.gate.ask_to_widen_all(ticket, what.clone());
+                        }
+                    }
+                    WorkspaceEvent::PresetConfirmed { ticket, way } => {
+                        if let Some(access) = &access {
+                            let yes = (*ticket, *way);
+                            open_preset(&gate_work, &access.gate, yes, &emitter, shows_it(), cx);
+                        }
+                    }
                     // The user switched simple AI commands of a pane: the
                     // gate decides and logs it; the refresh below shows
                     // what it decided.
@@ -1793,6 +1823,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                     if !enabled {
                                         access.disconnect_all();
                                     }
+                                }
+                                // Off holds for the machine, whatever the
+                                // page showed: also after a restart, and in
+                                // every other window.
+                                AiPageEvent::LevelToggled(level, false) => {
+                                    gate_work.level_off(&access.gate, *level, shows_it());
                                 }
                                 AiPageEvent::LevelToggled(level, on) => {
                                     let (level, on) = (*level, *on);

@@ -83,7 +83,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    actions, div, prelude::*, rgb, App, Context, Div, EventEmitter, FocusHandle, Focusable,
+    actions, div, prelude::*, rgb, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     HighlightStyle, KeyBinding, MouseButton, ScrollHandle, SharedString, Stateful, StyledText,
     Task, Window,
 };
@@ -99,12 +99,15 @@ use crate::page_layout::{
 };
 use crate::shortcuts::{self, Scope, Shortcut};
 use crate::startup::{Persistence, Rendering};
+use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
     m, TextSize, INDENT, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, ROW_HEIGHT,
     SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
 };
 
 mod presets;
+
+pub use presets::PresetRequest;
 
 actions!(
     settings_page,
@@ -125,6 +128,9 @@ actions!(
         PreviousPreset,
         /// Compares what holds with the next preset.
         NextPreset,
+        /// Applies the preset that is compared: what gets stricter. What it
+        /// opens asks in a bar of its own, which takes no key.
+        ApplyPreset,
     ]
 );
 
@@ -171,6 +177,7 @@ const PERSISTENCE_ENTRY: &str = r#""persistence": "tmux" | "none""#;
 /// Registers the key binding of the page. It only applies while the page
 /// has the keyboard, so Escape in a pane stays input for its program.
 pub fn init(cx: &mut App) {
+    text_field::init(cx);
     cx.bind_keys([
         KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
         KeyBinding::new("tab", FocusNext, Some(KEY_CONTEXT)),
@@ -183,6 +190,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("up", PreviousPreset, Some(PRESETS_CONTEXT)),
         KeyBinding::new("right", NextPreset, Some(PRESETS_CONTEXT)),
         KeyBinding::new("down", NextPreset, Some(PRESETS_CONTEXT)),
+        KeyBinding::new("enter", ApplyPreset, Some(PRESETS_CONTEXT)),
     ]);
     cx.bind_keys(page_layout::keys(KEY_CONTEXT));
 }
@@ -709,6 +717,11 @@ pub struct SettingsPage {
     presets: Option<presets::Shown>,
     /// The keyboard on the presets to compare with.
     presets_focus: FocusHandle,
+    /// What came of the last thing the user did there, as the owner said.
+    presets_said: Vec<String>,
+    /// The name and the note a preset of the user's is saved under.
+    preset_name: Entity<TextField>,
+    preset_note: Entity<TextField>,
     /// The comparison, while it runs. It ends with the page.
     _looking: Option<Task<()>>,
     /// Where the main part is scrolled to. Held here and not by the
@@ -737,6 +750,16 @@ impl LaidOut for SettingsPage {
 impl SettingsPage {
     pub fn new(info: SettingsInfo, cx: &mut Context<Self>) -> Self {
         let scroll = ScrollHandle::new();
+        let preset_name = cx.new(TextField::new);
+        let preset_note = cx.new(TextField::new);
+        for field in [&preset_name, &preset_note] {
+            cx.subscribe(field, |page: &mut Self, _, event: &TextFieldEvent, cx| {
+                if *event == TextFieldEvent::Submitted {
+                    page.save_preset(cx);
+                }
+            })
+            .detach();
+        }
         let mut page = Self {
             info,
             text_size: TextSize::DEFAULT,
@@ -747,6 +770,9 @@ impl SettingsPage {
             keyring: None,
             presets: None,
             presets_focus: cx.focus_handle(),
+            presets_said: Vec::new(),
+            preset_name,
+            preset_note,
             _looking: None,
             layout: PageLayout::new(&scroll),
             scroll,
@@ -887,9 +913,11 @@ impl SettingsPage {
     }
 
     fn move_focus(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let fields = [&self.preset_name, &self.preset_note].map(|field| field.focus_handle(cx));
         let mut stops = vec![&self.focus_handle, &self.size_focus];
         if self.presets.is_some() {
             stops.push(&self.presets_focus);
+            stops.extend(&fields);
         }
         if self.info.production.is_some() {
             stops.push(&self.copy_focus);
