@@ -119,7 +119,7 @@ fn open(
         .detach();
     });
     // Tall enough for the whole page, which grows with its list of tools.
-    cx.simulate_resize(size(px(USUAL), px(9000.)));
+    cx.simulate_resize(size(px(USUAL), px(14000.)));
     (page, cx, events)
 }
 
@@ -1253,11 +1253,20 @@ fn disconnect_all_asks_in_place_and_only_the_second_click_disconnects(cx: &mut T
 
     assert!(events.borrow().is_empty(), "the first click only asks");
     assert!(asks(&page, cx));
-    // The question stands where the action was, and the action makes room
-    // for it.
+    // The question stands where the action was, or in the row right under it
+    // where the measure of the page has no room for both beside the title;
+    // and never so that a second click at the same place says yes.
     for answer in ["ai-disconnect-yes", "ai-disconnect-no"] {
         let answer = bounds(cx, answer);
-        assert!(within(answer, action), "{answer:?} in {action:?}");
+        assert!(answer.top() >= action.top(), "{answer:?} at {action:?}");
+        assert!(
+            f32::from(answer.top() - action.bottom()) <= ROW_HEIGHT,
+            "{answer:?} at {action:?}"
+        );
+        assert!(
+            !answer.contains(&action.center()),
+            "{answer:?} at {action:?}"
+        );
     }
     assert!(shown(cx, "ai-disconnect-question"));
     assert!(!shown(cx, "ai-disconnect"));
@@ -2152,7 +2161,7 @@ fn the_name_of_every_tool_stands_whole_in_one_line(cx: &mut TestAppContext) {
         let text_size = TextSize::from_pixels(pixels).expect("a step");
         cx.update(|window, _| theme::apply_text_size(text_size, window));
         for width in [USUAL, 640.] {
-            cx.simulate_resize(size(px(width), px(8000.)));
+            cx.simulate_resize(size(px(width), px(14000.)));
             cx.run_until_parked();
             let scale = cx.update(|window, _| theme::scale(window));
             for level in Level::ALL {
@@ -2522,7 +2531,7 @@ fn a_pane_offers_its_highest_level_and_a_click_says_which(cx: &mut TestAppContex
         assert!(!shown(cx, "ai-pane-2-simple"));
     }
 
-    cx.simulate_resize(size(px(USUAL), px(10000.)));
+    cx.simulate_resize(size(px(USUAL), px(14000.)));
     click(cx, "ai-pane-1-level-1");
     click(cx, "ai-pane-2-level-4");
     assert_eq!(
@@ -2773,7 +2782,7 @@ fn every_pane_says_what_an_ai_may_do_there_and_offers_its_switches(cx: &mut Test
     }
 
     // A click says what the user wants at which pane; nothing moves here.
-    cx.simulate_resize(size(px(USUAL), px(10000.)));
+    cx.simulate_resize(size(px(USUAL), px(14000.)));
     click(cx, "ai-pane-1-simple");
     click(cx, "ai-pane-2-isolated");
     click(cx, "ai-pane-1-take");
@@ -2923,7 +2932,7 @@ fn a_profile_to_confirm_shows_where_it_leads(cx: &mut TestAppContext) {
         let shown_at = bounds(cx, "ai-seal-shown");
         assert!(inside(shown_at, room), "{width}: {shown_at:?} in {room:?}");
     }
-    cx.simulate_resize(size(px(USUAL), px(9000.)));
+    cx.simulate_resize(size(px(USUAL), px(14000.)));
     click(cx, "ai-seal-confirm");
     assert_eq!(
         *events.borrow(),
@@ -2991,7 +3000,7 @@ fn the_developer_switch_calls_the_vault_locked_only_when_it_is(cx: &mut TestAppC
     use mimir_core::seal::SealState;
     let (page, cx, _events) = open(cx, with_seals(SealState::Locked));
     cx.focus(&page);
-    cx.simulate_resize(size(px(USUAL), px(9000.)));
+    cx.simulate_resize(size(px(USUAL), px(14000.)));
     assert!(shown(cx, "ai-developer-waits"));
     assert!(!shown(cx, "ai-developer-waits-seals"));
     for seals in [SealState::Unreadable, SealState::Gone] {

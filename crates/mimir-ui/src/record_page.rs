@@ -57,6 +57,7 @@ pub use kept::{KeptLine, RecordKept};
 
 use crate::ai_page::{as_data, span_text, utc_day, utc_time};
 use crate::page::{self, Tone};
+use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
     self, m, AgentState, INDENT, MONO_FONT, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SURFACE_RAISED,
@@ -558,6 +559,8 @@ pub struct RecordPage {
     placed: usize,
     reveal: Option<Stop>,
     scroll: ScrollHandle,
+    /// How the page is laid out at the width it has.
+    layout: PageLayout,
     rail_scroll: ScrollHandle,
     rail_shown: bool,
     focus_handle: FocusHandle,
@@ -565,6 +568,12 @@ pub struct RecordPage {
 }
 
 impl EventEmitter<RecordPageEvent> for RecordPage {}
+
+impl LaidOut for RecordPage {
+    fn page_layout(&mut self) -> &mut PageLayout {
+        &mut self.layout
+    }
+}
 
 impl HoldsVaultContent for RecordPage {
     const NAME: &'static str = "record";
@@ -608,6 +617,7 @@ impl RecordPage {
                     this.text_changed(cx);
                 }
             });
+        let scroll = ScrollHandle::new();
         Self {
             state,
             now: None,
@@ -622,7 +632,8 @@ impl RecordPage {
             place: HashMap::new(),
             placed: 0,
             reveal: None,
-            scroll: ScrollHandle::new(),
+            layout: PageLayout::new(&scroll),
+            scroll,
             rail_scroll: ScrollHandle::new(),
             rail_shown: false,
             focus_handle: cx.focus_handle(),
@@ -1726,7 +1737,8 @@ impl Render for RecordPage {
             None => self.entry_blocks(&mut blocks, window, cx),
         }
         let notes = self.notes();
-        self.rail_shown = page::is_wide(window);
+        let step = self.layout.step(window);
+        self.rail_shown = step.notes_beside();
         let rail = if self.rail_shown {
             Some(self.rail(notes))
         } else {
@@ -1735,20 +1747,10 @@ impl Render for RecordPage {
         };
         self.settle_keyboard(window, cx);
 
-        let main = div()
-            .id("record-main")
-            .debug_selector(|| "record-main".into())
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .max_w(page::main_width())
+        let main = page_layout::main_part("record-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .py(m(PAD))
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .children(blocks);
-        let below = div().flex_1().min_h_0().flex().child(main).children(rail);
+        let below = page_layout::body(main, rail.map(IntoElement::into_any_element));
 
         div()
             .debug_selector(|| "record-page".into())
@@ -1776,5 +1778,6 @@ impl Render for RecordPage {
             .text_color(rgb(TEXT_MUTED))
             .child(band)
             .child(below)
+            .child(self.layout.measure(step, cx))
     }
 }

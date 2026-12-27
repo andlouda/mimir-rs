@@ -32,7 +32,7 @@ fn open(
 ) -> (Entity<OverviewPage>, &mut VisualTestContext, Events) {
     cx.update(overview_page::init);
     let (page, cx) = cx.add_window_view(|_window, cx| OverviewPage::new(view, rows, cx));
-    cx.simulate_resize(size(px(WIDE_FROM + 300.), px(900.)));
+    cx.simulate_resize(size(px(WIDE_FROM + 486.), px(900.)));
     let events = Events::default();
     cx.update(|_, cx| {
         let events = events.clone();

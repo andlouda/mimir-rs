@@ -46,6 +46,7 @@ use rust_i18n::t;
 
 use crate::ai_page::as_data;
 use crate::page::{self, Tone};
+use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
     self, m, INDENT, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_LINE,
@@ -242,11 +243,19 @@ pub struct KnownHostsPage {
     placed: usize,
     reveal: Option<Stop>,
     scroll: ScrollHandle,
+    /// How the page is laid out at the width it has.
+    layout: PageLayout,
     focus_handle: FocusHandle,
     _subscription: Subscription,
 }
 
 impl EventEmitter<KnownHostsEvent> for KnownHostsPage {}
+
+impl LaidOut for KnownHostsPage {
+    fn page_layout(&mut self) -> &mut PageLayout {
+        &mut self.layout
+    }
+}
 
 impl KnownHostsPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -259,6 +268,7 @@ impl KnownHostsPage {
                     cx.notify();
                 }
             });
+        let scroll = ScrollHandle::new();
         Self {
             known: None,
             changed: None,
@@ -270,7 +280,8 @@ impl KnownHostsPage {
             place: HashMap::new(),
             placed: 0,
             reveal: None,
-            scroll: ScrollHandle::new(),
+            layout: PageLayout::new(&scroll),
+            scroll,
             focus_handle: cx.focus_handle(),
             _subscription: subscription,
         }
@@ -601,18 +612,9 @@ impl Render for KnownHostsPage {
         self.push(&mut blocks, block().mt(m(2. * PAD)).child(note));
         self.settle_keyboard(window, cx);
 
-        let main = div()
-            .id("known-hosts-main")
-            .debug_selector(|| "known-hosts-main".into())
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .max_w(page::main_width())
+        let step = self.layout.step(window);
+        let main = page_layout::main_part("known-hosts-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .py(m(PAD))
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .children(blocks);
 
         div()
@@ -640,6 +642,7 @@ impl Render for KnownHostsPage {
             .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
             .child(band)
-            .child(main)
+            .child(page_layout::body(main, None))
+            .child(self.layout.measure(step, cx))
     }
 }
