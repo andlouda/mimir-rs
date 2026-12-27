@@ -194,6 +194,34 @@ async fn for_mimirs_own_adapter_the_program_that_started_it_counts() {
     assert_ne!(spoke.as_deref(), own.to_str());
 }
 
+/// Finding N5: a lower level waits beside the vault because its seal could not
+/// be made, and somebody put the old entry back. Fails if pinning the client,
+/// which asks for no ticket, lifts that level.
+#[tokio::test]
+async fn a_pin_lifts_no_level() {
+    let setup = setup();
+    let made = setup.makes("laptop", Level::Run);
+    let place = tempfile::tempdir().unwrap();
+    let running = Running::of(&agent(&place));
+    let peer = running.peer();
+    let key = made.key.for_hello();
+    let answer = setup.hello_of(1, Some(&key), Some(&peer), "x").await;
+    answer.unwrap();
+    let old = setup.on_disk(&made.id);
+    setup.place.set_refuse_writes(true);
+    assert!(!setup.does(UserChange::ClientLevel {
+        client: made.id.clone(),
+        highest: Level::Read,
+    }));
+    setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
+    setup.place.set_refuse_writes(false);
+    let clicked = setup.gate.clicked();
+    assert!(setup.gate.pin_client(clicked, &made.id, &running.program()));
+    let call = Tool::MinimizePane { pane: 1 };
+    assert_eq!(setup.code_of(1, call).await, Some(RefusalCode::Level));
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+}
+
 /// A shell says nothing about the agent it started. Fails if a client can be
 /// pinned to one.
 #[tokio::test]
