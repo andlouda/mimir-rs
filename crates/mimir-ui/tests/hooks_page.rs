@@ -2104,5 +2104,10 @@ fn the_sections_are_reached_by_the_bar_and_the_keys(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab");
     let after = bounds_if_any(cx, "hooks-user-section").unwrap();
     assert!(after.top() < before.top(), "{after:?}: back at the top");
+    // One back from a jump is the last control before the section, which is
+    // brought into view; without the jump it was the last one of the page.
+    cx.simulate_keystrokes("ctrl-pageup ctrl-pagedown shift-tab");
+    let back = bounds_if_any(cx, "hooks-user-section").unwrap();
+    assert!(back.top() > there.top(), "{back:?}, after {there:?}");
     assert!(events.borrow().is_empty());
 }

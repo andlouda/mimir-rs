@@ -295,6 +295,11 @@ fn tab_goes_on_in_the_section_the_user_went_to(cx: &mut TestAppContext) {
         level.top() >= main.top() && level.bottom() <= main.bottom(),
         "{level:?} in {main:?}"
     );
+    let access = bounds(cx, "ai-access");
+    assert!(
+        access.top() < main.top(),
+        "{access:?}: Tab went to the start"
+    );
     // One back is the main switch, at the top of the page.
     cx.simulate_keystrokes("shift-tab");
     assert_eq!(bounds(cx, "ai-access"), top);
