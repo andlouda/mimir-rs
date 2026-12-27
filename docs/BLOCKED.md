@@ -4394,6 +4394,14 @@ Geschrieben ohne Compiler auf `w-r-steps`. Was gilt, steht in der SPEC ("Sperrli
 
 **Offen:** Schritt 7 (Sitzungen, die enden) und der Rest von Schritt 9 (die Einträge der Sperrlisten sind nicht nur noch Notizen).
 
+### Register: der ganze Rechner (27. Dezember 2026)
+
+Stufen, die aus sind, und Freigaben, die ruhen; Vorarbeit für V1 bis V3 der Einstellungsvorlagen. **Entscheidungen, für den Eigentümer getroffen:**
+
+1. **Frage:** Das Tor soll nach einem Neustart eine ausgeschaltete Stufe aus lassen. Schon hier? **Entscheidung:** Nein, nur das Register. Die eine Prüfung der Stufe ändert auch Block K1, und Tests, die mit gesperrtem Tresor Stufe 2 erwarten, ändern sich. Das ist V2. Bis dahin ruft das Programm nichts davon auf.
+2. **Frage:** Was ist das Strengste, wenn der Nutzer auch Stufe 1 ausgeschaltet hatte? **Entscheidung:** Stufe 1, wie überall im Register und wie die Hauptsitzung für den Start mit gesperrtem Tresor entschieden hat. Die Lücke steht in der SPEC.
+3. **Frage:** Womit zählt der Zähler nach einem Verlust weiter? **Entscheidung:** Mit der Uhrzeit, wie die Nummern der Schreibvorgänge (Block R5d, 4).
+
 ### Zwei Fragen, für den Eigentümer entschieden (27. Dezember 2026; er kann sie zurücknehmen)
 
 Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPEC ("Das Register neben dem Tresor"); Code: `seal/beside.rs`, `seal/limits.rs`; Tests: `limits_beside.rs`.
