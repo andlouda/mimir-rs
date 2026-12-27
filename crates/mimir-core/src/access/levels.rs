@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use super::at_click::Seen;
 use super::limits::place_of;
-use super::{live_value, Begun, Gate, PaneSite, Taken, UserChange, PANE_LEVEL_KIND};
+use super::{live_value, Begun, Gate, Taken, UserChange, PANE_LEVEL_KIND};
 use crate::audit::is_profile_id;
 use crate::limits::Limits;
 use crate::seal::limits::InForce;
