@@ -494,7 +494,11 @@ impl TabStops {
     /// selector.
     fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String, selector: String) {
         self.sections.push((title.clone(), blocks.len()));
-        let title = page::section(title).debug_selector(move || selector);
+        // The first one stands right under the band.
+        let first = blocks.is_empty();
+        let title = page::section(title)
+            .when(first, |title| title.mt(m(PAD)))
+            .debug_selector(move || selector);
         self.push(blocks, false, title);
     }
 

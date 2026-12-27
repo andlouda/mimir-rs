@@ -36,9 +36,9 @@ const JUMP_PASSWORD: &str = "not-a-real-jump-password";
 
 /// The window of the tests: wide enough for the rail, tall enough for the
 /// whole editor.
-const WIDE: (f32, f32) = (mimir_ui::page::WIDE_FROM + 286., 2600.);
+const WIDE: (f32, f32) = (mimir_ui::page::WIDE_FROM + 286., 2800.);
 /// As tall, and too narrow for the rail: the notes follow the content.
-const NARROW: (f32, f32) = (mimir_ui::page::WIDE_FROM - 414., 2600.);
+const NARROW: (f32, f32) = (mimir_ui::page::WIDE_FROM - 414., 2800.);
 /// How wide a hairline is, in logical pixels.
 const HAIRLINE: f32 = 1.;
 
@@ -1845,7 +1845,10 @@ fn a_refusal_that_no_field_shows_is_said_beside_save(cx: &mut TestAppContext) {
     let band = bounds(cx, "ssh-band");
     assert!(inside(bounds(cx, "ssh-save"), band));
     assert_eq!(note.top(), band.bottom());
-    assert_eq!(bounds(cx, "ssh-main").top(), note.bottom());
+    // The bar with the section is part of what does not scroll.
+    let bar = bounds(cx, "ssh-section-bar");
+    assert_eq!(bar.top(), note.bottom());
+    assert_eq!(bounds(cx, "ssh-main").top(), bar.bottom());
     assert!(above(note, bounds(cx, "ssh-field-name")));
 
     // A refusal without a reason is said as well.

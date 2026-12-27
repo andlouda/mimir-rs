@@ -7893,7 +7893,8 @@ fn the_page_names_the_shell_settings_the_vault_keeps(cx: &mut TestAppContext) {
 /// section.
 #[gpui::test]
 fn the_sections_are_reached_by_the_bar_and_the_keys(cx: &mut TestAppContext) {
-    let (page, cx, events) = open(cx, unlocked());
+    let ways = vec![master_way(), desk_key()];
+    let (page, cx, events) = open(cx, open_with(ways, Some(READY)));
     for width in [500., 900., WIDE] {
         cx.simulate_resize(size(px(width), px(600.)));
         assert!(shown(cx, "vault-section-bar"), "{width}");

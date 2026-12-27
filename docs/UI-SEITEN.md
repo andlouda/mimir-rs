@@ -43,7 +43,7 @@ Schmal (unter 560):
 ```text
 +--------------------------------+
 | KI        [Zurück zu den Panes] |
-| Was ein Client…  2 von 12 [Zurück] [Weiter]
+| Was ein Client…  2 von 12 [Voriger] [Nächster]
 +--------------------------------+
 | Was ein Client darf ---------- |
 | An: Lesen. Aus: Schreiben, …   |
@@ -63,7 +63,7 @@ Mittel (ab 560):
 ```text
 +------------------------------------------------------+
 | KI                              [Zurück zu den Panes] |
-| Was ein Client darf      2 von 12  [Zurück] [Weiter]  |
+| Was ein Client darf      2 von 12  [Voriger] [Nächster]  |
 +------------------------------------------------------+
 | Was ein Client darf --------------------------------- |
 | list_panes       Nennt die offenen Panes mit Name,    |

@@ -1253,11 +1253,20 @@ fn disconnect_all_asks_in_place_and_only_the_second_click_disconnects(cx: &mut T
 
     assert!(events.borrow().is_empty(), "the first click only asks");
     assert!(asks(&page, cx));
-    // The question stands where the action was, and the action makes room
-    // for it.
+    // The question stands where the action was, or in the row right under it
+    // where the measure of the page has no room for both beside the title;
+    // and never so that a second click at the same place says yes.
     for answer in ["ai-disconnect-yes", "ai-disconnect-no"] {
         let answer = bounds(cx, answer);
-        assert!(within(answer, action), "{answer:?} in {action:?}");
+        assert!(answer.top() >= action.top(), "{answer:?} at {action:?}");
+        assert!(
+            f32::from(answer.top() - action.bottom()) <= ROW_HEIGHT,
+            "{answer:?} at {action:?}"
+        );
+        assert!(
+            !answer.contains(&action.center()),
+            "{answer:?} at {action:?}"
+        );
     }
     assert!(shown(cx, "ai-disconnect-question"));
     assert!(!shown(cx, "ai-disconnect"));
