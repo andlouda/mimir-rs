@@ -248,7 +248,7 @@ async fn the_agent_of_an_isolated_session_without_a_pane_is_no_client() {
     }
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("tmux.socket");
-    let _tmux = mimir_testkit::tmux::Guard::at(&socket);
+    let tmux = mimir_testkit::tmux::Guard::at(&socket);
     let data = tempfile::tempdir().unwrap();
     let start = || {
         Core::start(CoreOptions {
@@ -281,5 +281,22 @@ async fn the_agent_of_an_isolated_session_without_a_pane_is_no_client() {
     let check = LineageCheck::new(core.clone(), Arc::default(), log);
     assert!(check.turns_away(Some(inside)).await, "after a restart");
     assert!(!check.turns_away(Some(beside)).await);
+
+    // Finding N3 of the next review: the file of the socket is gone, tmux
+    // says no, and the agent goes on. Fails if every "no" of tmux counts as
+    // "no server runs" (`sessions_listed::refusal`, `LocalHost::sessions_listed`).
+    let aside = directory.path().join("aside");
+    std::fs::rename(&socket, &aside).unwrap();
+    assert!(check.turns_away(Some(inside)).await, "without the socket");
+    std::fs::rename(&aside, &socket).unwrap();
+    assert!(!check.turns_away(Some(beside)).await, "and there again");
+
+    // The server has ended, as with the machine, and its socket is still
+    // there: tmux says so itself, and nobody is turned away for a session
+    // that is over. This process is in no pane. Fails if tmux says it in
+    // other words than `sessions_listed::refusal` knows.
+    tmux.end();
+    let own = Some(std::process::id());
+    assert!(!check.turns_away(own).await, "no server runs any more");
     core.stop().await;
 }

@@ -1067,8 +1067,9 @@ impl Host for LocalHost {
 
     /// Asked of Mimir's own tmux server with a fixed command and read all
     /// or nothing (`crate::sessions_listed::parse`). tmux that could not be
-    /// started and tmux that did not answer are errors; tmux that ran and
-    /// said no is [`Listed::Refused`].
+    /// started and tmux that did not answer are errors; what it means that
+    /// tmux ran and said no is read from its own words
+    /// (`crate::sessions_listed::refusal`).
     fn sessions_listed(&self) -> Answer<'_, Result<Listed, HostError>> {
         Box::pin(async move {
             let mut tmux = self.tmux(&[
@@ -1077,13 +1078,14 @@ impl Host for LocalHost {
                 "-F",
                 crate::sessions_listed::LINE_FORMAT,
             ]);
+            tmux.stderr(Stdio::piped());
             let output = match timeout(TMUX_PATIENCE, spawn::output(&mut tmux)).await {
                 Ok(Ok(output)) => output,
                 Ok(Err(_)) => return Err(HostError::NotSupported("list its sessions")),
                 Err(_) => return Err(HostError::Spawn("tmux did not answer in time".to_owned())),
             };
             if !output.status.success() {
-                return Ok(Listed::Refused);
+                return Ok(crate::sessions_listed::refusal(&output.stderr));
             }
             crate::sessions_listed::parse(&output.stdout).ok_or_else(|| {
                 HostError::Invalid("tmux listed its sessions in no form Mimir reads".to_owned())

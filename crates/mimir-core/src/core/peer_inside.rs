@@ -95,7 +95,10 @@ impl State {
 ///
 /// `left` are the sessions that were left isolated: every listed session
 /// that could be one of them counts, whatever it is called. Where tmux says
-/// that it has no server, none of them runs any more.
+/// in its own words that no server runs, none of them runs any more; every
+/// other "no" says nothing of them (finding N3 of the review of 27 December
+/// 2026: a server of another version, or one whose socket was removed, goes
+/// on with the agent in it).
 async fn first_processes(host: &dyn Host, roots: Vec<Root>, left: &[Marked]) -> (Vec<u32>, bool) {
     let mut processes = Vec::new();
     let mut all_known = true;
@@ -114,8 +117,10 @@ async fn first_processes(host: &dyn Host, roots: Vec<Root>, left: &[Marked]) -> 
     // Only a list read whole says of a session that it is over.
     let listed = match list(host).await {
         Some(Listed::Whole(listed)) => listed,
-        Some(Listed::Refused) if sessions.is_empty() => return (processes, all_known),
-        _ => return (processes, false),
+        Some(Listed::NoServer) if sessions.is_empty() => return (processes, all_known),
+        Some(Listed::NoServer | Listed::NoSocket | Listed::Refused | Listed::Partial) | None => {
+            return (processes, false)
+        }
     };
     let was_left = |one: &ListedSession| {
         left.iter().any(|mark| match (mark.made, made_of(one)) {
