@@ -41,10 +41,14 @@ pub struct RecordKept {
     /// Entries pushed out of sealed files whose pane cannot be told.
     pub pushed_out_unknown: u64,
     pub pushed_out_unknown_at: Option<u64>,
+    /// Entries that could not be written, and when the last one came.
+    pub unwritten: u64,
+    pub unwritten_at: Option<u64>,
     /// What the limits did in earlier runs of Mimir, of all panes
     /// together: lines not stored, entries pushed out, and when last.
     pub earlier_over: u64,
     pub earlier_pushed: u64,
+    pub earlier_unwritten: u64,
     pub earlier_at: Option<u64>,
     /// The file beside the record that keeps those numbers, if any.
     pub limits_file: Option<String>,
@@ -63,8 +67,11 @@ impl Default for RecordKept {
             pushed_out_at: None,
             pushed_out_unknown: 0,
             pushed_out_unknown_at: None,
+            unwritten: 0,
+            unwritten_at: None,
             earlier_over: 0,
             earlier_pushed: 0,
+            earlier_unwritten: 0,
             earlier_at: None,
             limits_file: None,
         }
@@ -95,7 +102,9 @@ impl RecordKept {
         if let Some(earlier) = &status.earlier {
             kept.earlier_over = earlier.over_budget;
             kept.earlier_pushed = earlier.pushed_out;
-            kept.earlier_at = later(earlier.over_budget_at_ms, earlier.pushed_out_at_ms);
+            kept.earlier_unwritten = earlier.unwritten;
+            let stored = later(earlier.over_budget_at_ms, earlier.pushed_out_at_ms);
+            kept.earlier_at = later(stored, earlier.unwritten_at_ms);
         }
         kept.limits_file.clone_from(&status.limits_file);
         for limited in &status.limited {
@@ -104,6 +113,10 @@ impl RecordKept {
                 kept.pushed_out_unknown = unknown;
                 kept.pushed_out_unknown_at =
                     later(kept.pushed_out_unknown_at, limited.pushed_out_at_ms);
+                // Of a pane beyond those that are counted one by one: said
+                // on every page rather than on none.
+                kept.unwritten = kept.unwritten.saturating_add(limited.unwritten);
+                kept.unwritten_at = later(kept.unwritten_at, limited.unwritten_at_ms);
                 continue;
             };
             let shown = match of {
@@ -115,6 +128,8 @@ impl RecordKept {
                 kept.over_budget_at = later(kept.over_budget_at, limited.over_budget_at_ms);
                 kept.pushed_out = kept.pushed_out.saturating_add(limited.pushed_out);
                 kept.pushed_out_at = later(kept.pushed_out_at, limited.pushed_out_at_ms);
+                kept.unwritten = kept.unwritten.saturating_add(limited.unwritten);
+                kept.unwritten_at = later(kept.unwritten_at, limited.unwritten_at_ms);
             }
         }
         kept
@@ -146,6 +161,26 @@ impl RecordKept {
             (utc_day(at), utc_time(at))
         };
         let mut lines = Vec::new();
+        if self.unwritten > 0 {
+            let (day, time) = when(self.unwritten_at);
+            let count = self.unwritten;
+            let text = if self.all_panes {
+                t!(
+                    "record.kept_unwritten_all",
+                    count = count,
+                    day = day,
+                    time = time
+                )
+            } else {
+                t!(
+                    "record.kept_unwritten",
+                    count = count,
+                    day = day,
+                    time = time
+                )
+            };
+            lines.push((KeptLine::Unwritten, text.into_owned()));
+        }
         if self.pushed_out > 0 {
             let (day, time) = when(self.pushed_out_at);
             let count = self.pushed_out;
@@ -187,12 +222,13 @@ impl RecordKept {
             };
             lines.push((KeptLine::OverBudget, text.into_owned()));
         }
-        if self.earlier_over > 0 || self.earlier_pushed > 0 {
+        if self.earlier_over > 0 || self.earlier_pushed > 0 || self.earlier_unwritten > 0 {
             let (day, time) = when(self.earlier_at);
             let text = t!(
                 "record.kept_earlier",
                 over = self.earlier_over,
                 pushed = self.earlier_pushed,
+                unwritten = self.earlier_unwritten,
                 day = day,
                 time = time
             );
@@ -205,6 +241,8 @@ impl RecordKept {
 /// A sentence of [`RecordKept::happened`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeptLine {
+    /// Entries could not be written.
+    Unwritten,
     /// Entries of the panes of the page were pushed out.
     PushedOut,
     /// Entries were pushed out of files whose pane cannot be told.
@@ -218,12 +256,16 @@ pub enum KeptLine {
 impl KeptLine {
     /// Whether entries went (said in bold), not only lines uncounted.
     fn is_a_warning(self) -> bool {
-        matches!(self, KeptLine::PushedOut | KeptLine::PushedOutUnknown)
+        matches!(
+            self,
+            KeptLine::Unwritten | KeptLine::PushedOut | KeptLine::PushedOutUnknown
+        )
     }
 
     /// The name the page gives the sentence.
     pub fn selector(self) -> &'static str {
         match self {
+            KeptLine::Unwritten => "record-kept-unwritten",
             KeptLine::PushedOut => "record-kept-pushed",
             KeptLine::PushedOutUnknown => "record-kept-pushed-unknown",
             KeptLine::OverBudget => "record-kept-over",

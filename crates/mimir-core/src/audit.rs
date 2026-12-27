@@ -1294,6 +1294,7 @@ impl AuditLog {
     /// leaves nothing behind that is trusted: whether the open file is still
     /// the log is looked up before every entry.
     fn state(&self, deadline: Deadline) -> Result<MutexGuard<'_, State>, AuditOpenError> {
+        crate::turns::taking("the lock of a log");
         deadline
             .mutex(&self.state)
             .map_err(|source| self.at_directory(source))

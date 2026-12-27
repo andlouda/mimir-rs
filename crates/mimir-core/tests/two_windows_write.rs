@@ -7,15 +7,20 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex, Weak};
 
 use mimir_core::open_sessions;
-use mimir_core::record::{RecordError, RecordLimits, RecordStore};
-use mimir_core::seal::{MemorySeals, Reading, Seals, MAX_SEALS, SESSION_KIND};
+use mimir_core::record::{ChangeSecret, RecordError, RecordLimits, RecordStore, RecordVault};
+use mimir_core::seal::{
+    Changing, MemorySeals, Reading, SealVault, Seals, VaultUnreadable, MAX_SEALS, PATTERN_KIND,
+    SESSION_KIND, STRICT_NAME,
+};
+use mimir_core::secrets::{HeldCopy, Secret, SecretError, VaultState};
 use mimir_core::sets::SET_KIND;
 use mimir_core::store::Store;
 use mimir_proto::{PaneId, RecordEntry, RecordScope};
 use serde_json::json;
+use zeroize::Zeroizing;
 
 const NOW: u64 = 1_800_000_000_000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
@@ -226,4 +231,189 @@ fn a_remembered_session_that_does_not_read_is_named() {
     assert_eq!(files[0], broken);
     assert!(files[1].ends_with(format!("{id}.json")));
     assert_eq!(open_sessions::of_this_device(&store).unwrap().len(), 1);
+}
+
+/// What another window does right after this one has read.
+type Meanwhile = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+fn meanwhile(what: &Meanwhile) {
+    let other = what.lock().unwrap().take();
+    if let Some(other) = other {
+        other();
+    }
+}
+
+/// The part of an open vault that the record uses, for two windows.
+#[derive(Default)]
+struct Shared {
+    key: Mutex<Option<Vec<u8>>>,
+    marks: Mutex<Option<Vec<u8>>>,
+    after_key: Meanwhile,
+    after_marks: Meanwhile,
+}
+
+fn changed(there: &Mutex<Option<Vec<u8>>>, change: &mut ChangeSecret<'_>) -> bool {
+    let mut there = there.lock().unwrap();
+    let after = change(there.clone().map(Secret::new).as_ref());
+    let is_new = after.is_some();
+    if let Some(after) = after {
+        *there = Some(after.expose().to_vec());
+    }
+    is_new
+}
+
+impl RecordVault for Shared {
+    fn is_set_up(&self) -> bool {
+        true
+    }
+    fn record_key(&self) -> Result<Option<Secret>, SecretError> {
+        let key = self.key.lock().unwrap().clone();
+        meanwhile(&self.after_key);
+        Ok(key.map(Secret::new))
+    }
+    fn change_record_key(&self, change: &mut ChangeSecret<'_>) -> Result<bool, SecretError> {
+        Ok(changed(&self.key, change))
+    }
+    fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
+        let marks = self.marks.lock().unwrap().clone();
+        meanwhile(&self.after_marks);
+        Ok(marks.map(Secret::new))
+    }
+    fn change_isolation_marks(&self, change: &mut ChangeSecret<'_>) -> Result<bool, SecretError> {
+        Ok(changed(&self.marks, change))
+    }
+}
+
+fn sealed_window(place: &Path, vault: &Arc<Shared>) -> Arc<RecordStore> {
+    let vault: Arc<dyn RecordVault> = vault.clone();
+    let place = place.join("record");
+    Arc::new(RecordStore::with_vault(&place, RecordLimits::default(), Some(vault)).unwrap())
+}
+
+/// Review of 27 December 2026, L1. Two windows open a vault that has no key
+/// for the record yet. Fails if each keeps the one it made: what the loser
+/// sealed never opens again.
+#[test]
+fn two_windows_make_one_key_for_the_record() {
+    let place = outer();
+    let vault = Arc::new(Shared::default());
+    let windows = [0, 1].map(|_| sealed_window(place.path(), &vault));
+    let other = windows[1].clone();
+    *vault.after_key.lock().unwrap() = Some(Box::new(move || {
+        other.unlocked().unwrap();
+        other.append(&entry("other", NOW), NOW).unwrap();
+    }));
+    windows[0].unlocked().unwrap();
+    windows[0].append(&entry("own", NOW), NOW).unwrap();
+    let scope = RecordScope::Pane { pane: PaneId(1) };
+    let read = windows[0].read(&scope, NOW, 10).unwrap();
+    assert_eq!((read.entries.len(), read.unopened, read.damaged), (2, 0, 0));
+}
+
+/// The same for the marks of isolation: fails if the mark of the other window
+/// is written over in the vault.
+#[test]
+fn the_marks_of_two_windows_are_both_kept_in_the_vault() {
+    let place = outer();
+    let vault = Arc::new(Shared::default());
+    let windows = [0, 1].map(|_| sealed_window(place.path(), &vault));
+    for window in &windows {
+        window.unlocked().unwrap();
+    }
+    let other = windows[1].clone();
+    *vault.after_marks.lock().unwrap() = Some(Box::new(move || {
+        other.seal(2, true, NOW).unwrap();
+    }));
+    windows[0].seal(1, true, NOW).unwrap();
+    let kept = vault.marks.lock().unwrap().clone().unwrap();
+    let kept: serde_json::Value = serde_json::from_slice(&kept).unwrap();
+    let panes: Vec<&String> = kept["panes"].as_object().unwrap().keys().collect();
+    assert_eq!(panes, ["1", "2"]);
+}
+
+/// The seals of two windows, one of which seals something right after the
+/// other has looked at the list beside the index.
+struct Beside {
+    place: Arc<MemorySeals>,
+    after_strict: Meanwhile,
+}
+
+impl SealVault for Beside {
+    fn state(&self) -> VaultState {
+        self.place.state()
+    }
+    fn is_open(&self) -> bool {
+        self.place.is_open()
+    }
+    fn rollback_checked(&self) -> bool {
+        self.place.rollback_checked()
+    }
+    fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
+        let value = self.place.get(name);
+        if name == STRICT_NAME {
+            meanwhile(&self.after_strict);
+        }
+        value
+    }
+    fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
+        self.place.put(name, value)
+    }
+    fn change(&self, name: &str, change: &mut Changing<'_>) -> Result<bool, VaultUnreadable> {
+        self.place.change(name, change)
+    }
+    fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>) {
+        self.place.tell_on_lock(listener);
+    }
+}
+
+/// The same for the list of what restricts, which the seals begin anew from.
+/// Fails if an older list written last stays.
+#[test]
+fn the_list_beside_the_index_ends_as_the_index_does() {
+    let place = MemorySeals::open();
+    let beside = Arc::new(Beside {
+        place: place.clone(),
+        after_strict: Mutex::new(None),
+    });
+    let one = Seals::new(beside.clone());
+    let two = Arc::new(Seals::new(place.clone()));
+    let pattern = |name: &str| json!({"pattern": name});
+    assert!(one.seal_written(PATTERN_KIND, "first", &pattern("first")));
+    let other = two.clone();
+    let of_other = pattern("other");
+    *beside.after_strict.lock().unwrap() = Some(Box::new(move || {
+        assert!(other.seal_written(PATTERN_KIND, "other", &of_other));
+    }));
+    assert!(one.seal_written(PATTERN_KIND, "own", &pattern("own")));
+    let list = String::from_utf8(place.get_raw(STRICT_NAME).unwrap()).unwrap();
+    for id in ["first", "own", "other"] {
+        assert!(list.contains(&format!("\"{id}\"")), "{id}: {list}");
+    }
+}
+
+/// The same for the numbers beside the record: each window wrote what it had
+/// read at its start and its own. And what is counted is counted once.
+#[test]
+fn the_notes_of_two_windows_add_up() {
+    let place = outer();
+    let window = || store(place.path(), 1 << 20).with_kept_notes();
+    let windows = [window(), window()];
+    let record = std::fs::File::open(place.path().join("record")).unwrap();
+    record.lock().unwrap();
+    for (count, window) in windows.iter().enumerate() {
+        for line in 0..=count as u64 {
+            // Each in an hour of its own: written beside the record at once.
+            let at = NOW + line * DAY;
+            assert!(window.append(&entry("held", at), at).is_err());
+        }
+    }
+    drop(record);
+    // M3 of the review: an entry that was not written is counted and said.
+    let told = windows[1].limited();
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].pane, told[0].note.unwritten), (Some(1), 2));
+    assert_eq!(told[0].note.unwritten_at, Some(NOW + DAY));
+    assert_eq!(told[0].note.over_budget, 0, "another reason");
+    let next = window().earlier();
+    assert_eq!((next.unwritten, next.unwritten_at), (3, Some(NOW + DAY)));
 }

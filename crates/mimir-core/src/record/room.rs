@@ -18,6 +18,8 @@ use std::sync::Arc;
 use super::budget::{self, DropLog, Limited};
 use super::kept_notes;
 use super::{plain, regular_file, remove, RecordStore, Stream, Turn};
+use crate::line_file;
+use crate::patience::Deadline;
 
 /// How many lines a file of the record has: `Some(0)` for none at its
 /// place, `None` if it cannot be read (anything but a regular file of this
@@ -75,6 +77,7 @@ impl RecordStore {
         {
             let mut turn = self.turn();
             turn.earlier = earlier;
+            turn.notes_there = earlier;
             turn.keeps_notes = true;
         }
         self
@@ -118,17 +121,36 @@ impl RecordStore {
         keeps.then(|| kept_notes::place(&self.directory))
     }
 
-    /// Writes what the limits did, in the earlier runs and in this one
-    /// together, beside the record. A failure keeps it in memory.
-    pub(super) fn keep_notes(&self, turn: &Turn) {
+    /// Adds what the limits did in this run to the notes beside the record:
+    /// what is not in them yet, to what stands there now, for another window
+    /// adds its own. A failure keeps it in memory for the next time.
+    ///
+    /// The lock is the one on the directory the notes lie in, not the one on
+    /// the record: that one may be held here already, or be what failed.
+    pub(super) fn keep_notes(&self, turn: &mut Turn) {
         if !turn.keeps_notes {
             return;
         }
-        let all = Limited {
-            pane: None,
-            note: budget::sum_of([turn.earlier, turn.notes.sum()]),
+        let place = kept_notes::place(&self.directory);
+        let Some(Ok(beside)) = place.parent().map(std::fs::File::open) else {
+            return;
         };
-        let _ = kept_notes::save(&self.directory, &[all]);
+        let deadline = Deadline::after(crate::audit::RECORD_PATIENCE);
+        let Ok(_alone) = line_file::alone(&beside, deadline, &mut turn.notes_gave_up) else {
+            return;
+        };
+        // Notes that are gone or do not read are written again from what
+        // this run knows of them.
+        let there = match kept_notes::load(&self.directory) {
+            kept if kept.is_empty() => turn.notes_there,
+            kept => budget::sum_of(kept.into_iter().map(|limited| limited.note)),
+        };
+        let own = turn.notes.sum();
+        let note = budget::sum_of([there, own.beyond(&turn.notes_told)]);
+        if kept_notes::save(&self.directory, &[Limited { pane: None, note }]) {
+            turn.notes_there = note;
+            turn.notes_told = own;
+        }
     }
 
     /// Whether `bytes` more on disk fit into the hour of this pane. A line

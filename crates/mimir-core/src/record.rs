@@ -755,15 +755,21 @@ pub trait RecordVault: Send + Sync {
     /// Never counts as a use of the vault: a client that reads the record
     /// now and then must not keep it from locking itself.
     fn record_key(&self) -> Result<Option<Secret>, SecretError>;
-    /// Keeps a new private key of the record in the vault.
-    fn keep_record_key(&self, key: &Secret) -> Result<(), SecretError>;
+    /// Hands `change` the private key of the record as the vault has it now
+    /// and keeps what it makes of it, in one turn: no other window writes in
+    /// between. `Ok(false)` if it made nothing. `change` takes no turn
+    /// itself ([`crate::turns`]).
+    fn change_record_key(&self, change: &mut ChangeSecret<'_>) -> Result<bool, SecretError>;
     /// The marks of isolation the vault keeps ([`ISOLATION_MARKS`]),
     /// `None` if it keeps none yet. Never counts as a use of the vault.
     fn isolation_marks(&self) -> Result<Option<Secret>, SecretError>;
-    /// Keeps the marks of isolation in the vault, in the place of those
-    /// there.
-    fn keep_isolation_marks(&self, marks: &Secret) -> Result<(), SecretError>;
+    /// The same as [`RecordVault::change_record_key`] for the marks.
+    fn change_isolation_marks(&self, change: &mut ChangeSecret<'_>) -> Result<bool, SecretError>;
 }
+
+/// Makes the next value of a secret of the vault from the one there; `None`
+/// to leave it.
+pub type ChangeSecret<'a> = dyn FnMut(Option<&Secret>) -> Option<Secret> + 'a;
 
 /// The name of the marks of isolation in the vault: one of Mimir's own
 /// secrets (`crate::secrets::OWN_SECRETS`), so that one deleted is
@@ -892,20 +898,20 @@ impl RecordVault for Vault {
         self.get_quietly(&record_key_id()?)
     }
 
-    fn keep_record_key(&self, key: &Secret) -> Result<(), SecretError> {
+    fn change_record_key(&self, change: &mut ChangeSecret<'_>) -> Result<bool, SecretError> {
         // Never a use of the vault: the key is made when the record is
         // first written, which an agent sets off.
-        self.put_quietly(&record_key_id()?, key)
+        self.change_quietly(&record_key_id()?, change)
     }
 
     fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
         self.get_quietly(&isolation_marks_id()?)
     }
 
-    fn keep_isolation_marks(&self, marks: &Secret) -> Result<(), SecretError> {
+    fn change_isolation_marks(&self, change: &mut ChangeSecret<'_>) -> Result<bool, SecretError> {
         // Never a use of the vault: a pane isolated or lifted (which a
         // client can set off) writes them (finding M8 of the third review).
-        self.put_quietly(&isolation_marks_id()?, marks)
+        self.change_quietly(&isolation_marks_id()?, change)
     }
 }
 
@@ -1145,6 +1151,13 @@ struct Turn {
     /// ([`kept_notes`]).
     earlier: budget::PaneNote,
     keeps_notes: bool,
+    /// What stood in the notes beside the record when they were last read or
+    /// written, and how much of this run's own was in them
+    /// ([`RecordStore::keep_notes`]).
+    notes_there: budget::PaneNote,
+    notes_told: budget::PaneNote,
+    /// As `gave_up`, for the lock on the notes.
+    notes_gave_up: Option<std::time::Instant>,
     /// What was written and is not on the disk for certain yet, by its path
     /// ([`Turn::sync_written`]).
     unsynced: HashMap<PathBuf, File>,
@@ -1352,7 +1365,10 @@ impl RecordStore {
             .map_err(|source| self.at_directory(source))
     }
 
+    /// The first of the turns ([`crate::turns`]): the vault may be asked
+    /// with it, and it is never taken while the vault is.
     fn turn(&self) -> MutexGuard<'_, Turn> {
+        crate::turns::taking("the turn of the record");
         self.turn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -1398,10 +1414,22 @@ impl RecordStore {
     /// a key) while there is a vault, plain without one. An entry beyond
     /// the budget of the hour of its pane, and one there is no room for,
     /// is counted and not written ([`RecordStore::limited`]); that is no
-    /// error. Private keys were
-    /// taken out of its texts by whoever made it ([`AgentRecord::entry`],
+    /// error. One that could not be written is an error and is counted as
+    /// well, apart from those: nobody has to be told for the page to say it.
+    /// Private keys were taken out of its texts by whoever made it ([`AgentRecord::entry`],
     /// [`check_entry`]); they are taken out once more here.
     pub fn append(&self, entry: &RecordEntry, now_ms: u64) -> Result<(), RecordError> {
+        let done = self.append_or_fail(entry, now_ms);
+        if done.is_err() {
+            let mut turn = self.turn();
+            if turn.notes.unwritten(entry.pane, now_ms) {
+                self.keep_notes(&mut turn);
+            }
+        }
+        done
+    }
+
+    fn append_or_fail(&self, entry: &RecordEntry, now_ms: u64) -> Result<(), RecordError> {
         let mut entry = entry.clone();
         redact(&mut entry);
         if entry
@@ -1645,28 +1673,31 @@ impl RecordStore {
         let Some(vault) = self.sealed_vault() else {
             return;
         };
-        let (mut marks, first) = match vault.isolation_marks() {
-            Ok(Some(secret)) => match Marks::read(secret.expose()) {
-                Some(marks) => (marks, false),
-                None => return,
-            },
+        // Read before the turn of the vault: these are files.
+        let of_files = match vault.isolation_marks() {
+            Ok(Some(_)) if turn.marks_waiting.is_empty() => return,
+            Ok(Some(_)) => None,
             Ok(None) => match private.and_then(|private| self.marks_of_files(private)) {
-                Some(marks) => (marks, true),
+                Some(marks) => Some(marks),
                 None => return,
             },
             Err(_) => return,
         };
-        if turn.marks_waiting.is_empty() && !first {
-            return;
-        }
-        for (pane, isolated, time) in &turn.marks_waiting {
-            marks.note(*pane, *isolated, *time);
-        }
-        marks.bound();
-        let Ok(bytes) = serde_json::to_vec(&marks) else {
-            return;
-        };
-        if vault.keep_isolation_marks(&Secret::new(bytes)).is_ok() {
+        let waiting = &turn.marks_waiting;
+        // Added to what the vault has in the turn of the write: the marks of
+        // another window stay.
+        let kept = vault.change_isolation_marks(&mut |before| {
+            let mut marks = match before {
+                Some(before) => Marks::read(before.expose())?,
+                None => of_files.clone()?,
+            };
+            for (pane, isolated, time) in waiting {
+                marks.note(*pane, *isolated, *time);
+            }
+            marks.bound();
+            serde_json::to_vec(&marks).ok().map(Secret::new)
+        });
+        if kept == Ok(true) {
             turn.marks_waiting.clear();
         }
     }
@@ -1698,7 +1729,37 @@ impl RecordStore {
     ) -> Result<(PrivateKey, KeyCheck), RecordError> {
         let on_disk = read_public(&self.directory);
         let path = self.directory.join(PUBLIC_FILE);
-        match vault.record_key().map_err(vault_error)? {
+        let mut kept = vault.record_key().map_err(vault_error)?;
+        // A vault that is gone (seen in the run, its head away now) never
+        // gets a new key: that would orphan the record for good.
+        if kept.is_none() && !vault.is_set_up() {
+            return Err(RecordError::NoVault);
+        }
+        if kept.is_none() {
+            let private = PrivateKey::generate().map_err(RecordError::Seal)?;
+            // Only where there is still none in the turn of the write:
+            // another window may have made one, and lines sealed to a key
+            // that is not kept never open again.
+            let made = vault
+                .change_record_key(&mut |before| {
+                    before
+                        .is_none()
+                        .then(|| Secret::new(private.expose().to_vec()))
+                })
+                .map_err(vault_error)?;
+            if made {
+                let public = private.public();
+                write_whole(&path, format!("{}\n", public.to_text()).as_bytes())?;
+                let check = if matches!(on_disk, OnDisk::Missing) && turn.public.is_none() {
+                    KeyCheck::Made
+                } else {
+                    KeyCheck::Orphaned
+                };
+                return Ok((private, check));
+            }
+            kept = vault.record_key().map_err(vault_error)?;
+        }
+        match kept {
             Some(secret) => {
                 let private = PrivateKey::from_bytes(secret.expose())
                     .ok_or(RecordError::Vault(SecretError::Damaged))?;
@@ -1719,23 +1780,8 @@ impl RecordStore {
                 };
                 Ok((private, check))
             }
-            // A vault that is gone (seen in the run, its head away now)
-            // never gets a new key: that would orphan the record for good.
-            None if !vault.is_set_up() => Err(RecordError::NoVault),
-            None => {
-                let private = PrivateKey::generate().map_err(RecordError::Seal)?;
-                vault
-                    .keep_record_key(&Secret::new(private.expose().to_vec()))
-                    .map_err(vault_error)?;
-                let public = private.public();
-                write_whole(&path, format!("{}\n", public.to_text()).as_bytes())?;
-                let check = if matches!(on_disk, OnDisk::Missing) && turn.public.is_none() {
-                    KeyCheck::Made
-                } else {
-                    KeyCheck::Orphaned
-                };
-                Ok((private, check))
-            }
+            // Made by another window and gone again.
+            None => Err(RecordError::Vault(SecretError::Damaged)),
         }
     }
 
@@ -1857,9 +1903,12 @@ impl RecordStore {
         for pane in &waited {
             turn.notes.counted(*pane, now_ms);
         }
-        if !waited.is_empty() {
+        // And those there was no room for in memory, which wait nowhere.
+        let lost = std::mem::take(&mut turn.lost);
+        turn.notes.lost(lost, now_ms);
+        if !waited.is_empty() || lost > 0 {
             turn.drop_waiting(|stream| *stream != Stream::Isolation);
-            self.keep_notes(&turn);
+            self.keep_notes(&mut turn);
         }
         let _ = turn.sync_written();
     }

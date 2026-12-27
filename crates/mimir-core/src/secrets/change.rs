@@ -18,7 +18,9 @@ impl Vault {
     /// and does not read, or that the vault lists and is gone.
     ///
     /// Never counts as a use of the vault ([`Vault::put_quietly`]).
-    /// `change` must not ask the vault for anything: its turn is taken.
+    /// `change` must not ask the vault for anything: its turn is taken. Nor
+    /// may it take a turn that somebody holds while they ask the vault
+    /// ([`crate::turns`]).
     pub fn change_quietly(
         &self,
         id: &SecretId,
@@ -27,7 +29,11 @@ impl Vault {
         let turn = self.turn()?;
         let key = self.opened_quietly()?;
         let before = self.get_with(key.clone(), id)?;
-        let Some(after) = change(before.as_ref()) else {
+        let after = {
+            let _changing = crate::turns::changing();
+            change(before.as_ref())
+        };
+        let Some(after) = after else {
             return Ok(false);
         };
         self.put_in_turn(&turn, key, id, &after)?;

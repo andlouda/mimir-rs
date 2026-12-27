@@ -1804,6 +1804,11 @@ pub struct RecordLimited {
     pub pushed_out: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pushed_out_at_ms: Option<u64>,
+    /// Entries that could not be written, and when the last one came.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unwritten: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unwritten_at_ms: Option<u64>,
 }
 
 fn is_zero_u32(number: &u32) -> bool {
