@@ -14,7 +14,7 @@ use gpui::{
     VisualContext, VisualTestContext, Window,
 };
 use mimir_proto::control::Level;
-use mimir_ui::ai_page::{self, level_tools, AiPage, AiState};
+use mimir_ui::ai_page::{self, level_tools, AiPage, AiPageEvent, AiState};
 use mimir_ui::page::WIDE_FROM;
 use mimir_ui::page_layout::{
     WidthStep, CONTENT_WIDTH, ENTRY_GAP, MEDIUM_FROM, READING_WIDTH, SECTIONS_FROM, SECTION_GAP,
@@ -294,7 +294,65 @@ fn tab_goes_on_in_the_section_the_user_went_to(cx: &mut TestAppContext) {
     assert_eq!(bounds(cx, "ai-access"), top);
 }
 
-/// The descriptions of the places are long: one sentence stands there, the
+/// Block U1. Fails when the keyboard stays on a switch that a jump scrolled
+/// out of sight: Enter pressed it unseen.
+#[gpui::test]
+fn enter_after_a_jump_presses_nothing_that_was_left_behind(cx: &mut TestAppContext) {
+    let (page, cx) = open_ai(cx);
+    resize(cx, SECTIONS_FROM + 100., LOW);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let seen = seen.clone();
+        cx.subscribe(&page, move |_, event: &AiPageEvent, _| {
+            seen.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+    let mut pressed = 0;
+    for way in ["key", "list"] {
+        // On the main switch: Enter presses it.
+        cx.focus(&page);
+        resize(cx, SECTIONS_FROM + 100., LOW);
+        cx.simulate_keystrokes("ctrl-pageup ctrl-pageup ctrl-pageup ctrl-pageup ctrl-pageup");
+        cx.simulate_keystrokes("tab tab enter");
+        pressed += 1;
+        assert_eq!(seen.borrow().len(), pressed, "{way}: {:?}", seen.borrow());
+        if way == "key" {
+            cx.simulate_keystrokes("ctrl-pagedown ctrl-pagedown");
+        } else {
+            let mark = bounds(cx, "ai-sections-2");
+            cx.simulate_click(mark.center(), Modifiers::none());
+        }
+        cx.simulate_keystrokes("enter space");
+        assert_eq!(seen.borrow().len(), pressed, "{way}: {:?}", seen.borrow());
+    }
+}
+
+/// What "More" puts away is marked in the texts. Fails when a text is marked
+/// that no page folds (the mark would be shown), when a mark is missing its
+/// partner, or when the two languages put away different parts.
+#[test]
+fn both_languages_put_away_the_same_parts_and_only_where_a_page_folds() {
+    let marked = |file: &str| -> Vec<(String, usize)> {
+        file.lines()
+            .filter(|line| line.contains('‖'))
+            .map(|line| {
+                let (key, text) = line.split_once(": ").expect("a text");
+                (key.to_owned(), text.matches('‖').count())
+            })
+            .collect()
+    };
+    let german = marked(include_str!("../locales/de.yml"));
+    assert_eq!(german, marked(include_str!("../locales/en.yml")));
+    assert!(!german.is_empty());
+    for (key, _) in german {
+        let folds = ["ai.seals_what", "ai.sets_what"].contains(&key.as_str())
+            || key.starts_with("settings.place_");
+        assert!(folds, "{key}");
+    }
+}
+
+/// The descriptions of the places are long: what matters stands there, the
 /// button and the key show the rest and put it away again.
 #[gpui::test]
 fn more_shows_the_whole_text_and_less_puts_it_away(cx: &mut TestAppContext) {

@@ -33,7 +33,7 @@ use std::rc::Rc;
 
 use gpui::{
     actions, canvas, div, point, prelude::*, px, rgb, AnyElement, Canvas, Context, Div,
-    KeyBinding, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Stateful, Window,
+    Focusable, KeyBinding, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Stateful, Window,
 };
 use rust_i18n::t;
 
@@ -159,27 +159,25 @@ pub fn scrolled_to(start: f32, most: f32) -> f32 {
     start.min(most).max(0.)
 }
 
-/// The first sentence of an explanation and the rest of it; nothing where
-/// the text is one sentence, or the rest too short to be put away. "z. B."
-/// ends no sentence: a single letter before the dot is an abbreviation.
-pub fn first_sentence(text: &str) -> Option<(&str, &str)> {
-    let mut before = [' ', ' '];
-    for (at, character) in text.char_indices() {
-        if matches!(character, '.' | '!' | '?') && before.iter().all(|c| !c.is_whitespace()) {
-            let mut after = text[at + character.len_utf8()..].chars();
-            let gap = after.next() == Some(' ');
-            let starts = after
-                .next()
-                .is_some_and(|next| !next.is_lowercase() && !next.is_ascii_digit());
-            if gap && starts {
-                let end = at + character.len_utf8();
-                let (first, rest) = (&text[..end], text[end..].trim_start());
-                return (rest.chars().count() >= REST_MIN).then_some((first, rest));
-            }
-        }
-        before = [before[1], character];
-    }
-    None
+/// What stands between the parts of an explanation in the locales: every
+/// second part is one that can be put away. Which part that is, whoever
+/// writes the text decides and no rule about sentences: a part that says what
+/// a choice does not give, what stays readable or what a program could change
+/// is never one of them.
+const FOLD: char = '‖';
+
+/// An explanation as it is written, without the marks in it.
+pub fn whole(text: &str) -> String {
+    text.replace(FOLD, "")
+}
+
+/// The same without the parts that can be put away; `None` where there are
+/// none.
+pub fn in_short(text: &str) -> Option<String> {
+    text.contains(FOLD).then(|| {
+        let shown: String = text.split(FOLD).step_by(2).collect();
+        shown.trim_end().to_owned()
+    })
 }
 
 /// A section of the page as the frame that is shown has it.
@@ -213,7 +211,7 @@ pub struct PageLayout {
 }
 
 /// A page that is laid out here.
-pub trait LaidOut: Sized + 'static {
+pub trait LaidOut: Focusable + Sized + 'static {
     fn page_layout(&mut self) -> &mut PageLayout;
 }
 
@@ -355,6 +353,23 @@ impl PageLayout {
     }
 }
 
+/// Goes to a section of a page as the user asked. The keyboard goes with it,
+/// to the page as a whole: Enter does not press what the keyboard was on
+/// before, which may be out of sight now, and Tab leads to the first control
+/// of the section ([`PageLayout::take_landing`]).
+fn go<P: LaidOut>(
+    page: &mut P,
+    to: impl FnOnce(&mut PageLayout),
+    window: &mut Window,
+    cx: &mut Context<P>,
+) {
+    to(page.page_layout());
+    if page.page_layout().landing.is_some() {
+        page.focus_handle(cx).focus(window, cx);
+    }
+    cx.notify();
+}
+
 /// The key bindings of a page with sections, for its own key context.
 pub fn keys(context: &'static str) -> [KeyBinding; 3] {
     [
@@ -366,13 +381,11 @@ pub fn keys(context: &'static str) -> [KeyBinding; 3] {
 
 /// Has the root of a page answer the keys of [`keys`].
 pub fn with_keys<P: LaidOut, E: InteractiveElement>(root: E, cx: &mut Context<P>) -> E {
-    root.on_action(cx.listener(|page: &mut P, _: &NextSection, _, cx| {
-        page.page_layout().step_section(true);
-        cx.notify();
+    root.on_action(cx.listener(|page: &mut P, _: &NextSection, window, cx| {
+        go(page, |layout| layout.step_section(true), window, cx);
     }))
-    .on_action(cx.listener(|page: &mut P, _: &PreviousSection, _, cx| {
-        page.page_layout().step_section(false);
-        cx.notify();
+    .on_action(cx.listener(|page: &mut P, _: &PreviousSection, window, cx| {
+        go(page, |layout| layout.step_section(false), window, cx);
     }))
     .on_action(cx.listener(|page: &mut P, _: &ToggleExplanations, _, cx| {
         page.page_layout().toggle_all();
@@ -467,9 +480,10 @@ pub fn section_list<P: LaidOut>(
                 .hover(|style| style.text_color(rgb(TEXT)))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |page: &mut P, _: &MouseDownEvent, _, cx| {
-                        page.page_layout().jump_to(index);
-                        cx.notify();
+                    cx.listener(move |page: &mut P, _: &MouseDownEvent, window, cx| {
+                        // Else the click itself gives the keyboard away after.
+                        window.prevent_default();
+                        go(page, |layout| layout.jump_to(index), window, cx);
                     }),
                 )
                 .child(section.title.clone())
@@ -525,10 +539,11 @@ pub fn section_bar<P: LaidOut>(
             .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |page: &mut P, _: &MouseDownEvent, _, cx| {
-                    page.page_layout().step_section(forward);
-                    cx.notify();
-                }),
+                cx.listener(move |page: &mut P, _: &MouseDownEvent, window, cx| {
+                        // Else the click itself gives the keyboard away after.
+                        window.prevent_default();
+                        go(page, |layout| layout.step_section(forward), window, cx);
+                    }),
             )
             .child(words);
         page::button_look(button, Tone::Plain, false)
@@ -575,27 +590,25 @@ pub fn section_bar<P: LaidOut>(
         )
 }
 
-/// An explanation: its first sentence, and the rest behind a button. What
-/// the text says is never lost, only put away; a sentence that limits what
-/// a choice gives belongs beside the choice and not in here.
+/// An explanation: what always stands there, and the rest behind a button
+/// ([`in_short`]). What the text says is never lost, only put away.
 pub fn explained<P: LaidOut>(
     name: &'static str,
-    text: String,
+    text: &str,
     layout: &PageLayout,
     cx: &mut Context<P>,
 ) -> Div {
     let words = |text: String| page::note(text).max_w(m(READING_WIDTH));
-    let Some((first, _)) = first_sentence(&text) else {
-        return div().flex_none().child(words(text.clone()));
+    let Some(short) = in_short(text) else {
+        return div().flex_none().child(words(text.to_owned()));
     };
     let open = layout.is_open(name);
-    let shown = if open { text.clone() } else { first.to_owned() };
     div()
         .flex_none()
         .flex()
         .flex_col()
         .gap(m(LINE_GAP))
-        .child(words(shown))
+        .child(words(if open { whole(text) } else { short }))
         .child(div().flex().child(more_button(name, open, cx)))
 }
 
@@ -707,21 +720,12 @@ mod tests {
     }
 
     #[test]
-    fn an_explanation_is_cut_after_its_first_sentence_and_nowhere_else() {
-        let rest = "Nichts davon verlässt den Rechner. ".repeat(4);
-        let rest = rest.trim_end();
-        for first in [
-            "Mimir fragt vorher.",
-            "Das gilt für Dateien, z. B. Schlüssel, in ~/.ssh immer.",
-            "Es sind Version 1.2 und 3. geprüft.",
-        ] {
-            let text = format!("{first} {rest}");
-            assert_eq!(first_sentence(&text), Some((first, rest)));
-        }
-        // Short rests and single sentences stand whole.
-        assert_eq!(first_sentence("One. And two."), None);
-        assert_eq!(first_sentence("One sentence only."), None);
-        assert_eq!(first_sentence(""), None);
+    fn an_explanation_puts_away_only_what_its_text_marks() {
+        let text = "What it is. ‖How it is made. ‖What it never gives.";
+        assert_eq!(in_short(text).unwrap(), "What it is. What it never gives.");
+        assert_eq!(whole(text), "What it is. How it is made. What it never gives.");
+        assert_eq!(in_short("One. ‖Two."), Some("One.".to_owned()));
+        assert_eq!(in_short("One. Two."), None);
     }
 
     // Fails when a name opens another explanation than its own, or the key

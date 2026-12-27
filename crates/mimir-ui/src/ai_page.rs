@@ -21,8 +21,8 @@
 //!   the state while the frame is built.
 //! - **Nothing that matters is behind a click.** The levels with the tools
 //!   they cover, the fixed rules and the connected clients stand on the
-//!   page, one under the other. Of three long explanations the first
-//!   sentence stands there and the rest behind "More"
+//!   page, one under the other. Of long explanations what
+//!   matters stands there and the rest behind "More"
 //!   ([`page_layout::explained`]); what holds right now, and what a choice
 //!   does not give, always stands whole. The log is the one thing that is
 //!   elsewhere, and the page says where.
@@ -2254,7 +2254,7 @@ impl AiPage {
         self.section(blocks, t!("ai.panes_title").into_owned());
         let what = explained(
             "ai-panes-more",
-            t!("ai.panes_what").into_owned(),
+            &t!("ai.panes_what"),
             &self.layout,
             cx,
         );
@@ -2723,7 +2723,7 @@ impl AiPage {
         self.standing(blocks, now.into_owned(), "ai-seals-now");
         let what = explained(
             "ai-seals-more",
-            t!("ai.seals_what").into_owned(),
+            &t!("ai.seals_what"),
             &self.layout,
             cx,
         );

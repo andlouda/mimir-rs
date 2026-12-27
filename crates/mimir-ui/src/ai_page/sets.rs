@@ -226,7 +226,7 @@ impl AiPage {
         self.section(blocks, t!("ai.sets_title").into_owned());
         let what = explained(
             "ai-sets-more",
-            t!("ai.sets_what").into_owned(),
+            &t!("ai.sets_what"),
             &self.layout,
             cx,
         );

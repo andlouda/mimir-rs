@@ -1154,7 +1154,7 @@ impl SettingsPage {
 
     /// The section that lists every place where Mimir keeps something: what
     /// is kept, and where. Nothing if no place is known. Of what is kept
-    /// the first sentence stands there; one button shows all of them whole.
+    /// what matters stands there; one button shows all of them whole.
     fn places(&self, step: WidthStep, cx: &mut Context<Self>) -> Vec<Div> {
         if self.info.places.is_empty() {
             return Vec::new();
@@ -1176,13 +1176,9 @@ impl SettingsPage {
         }
         let mut entries = page_layout::entries();
         for (index, place) in self.info.places.iter().enumerate() {
-            let text = t!(place_key(place.kind)).into_owned();
-            let short = if whole {
-                None
-            } else {
-                page_layout::first_sentence(&text).map(|(first, _)| first.to_owned())
-            };
-            let what = short.unwrap_or(text);
+            let text = t!(place_key(place.kind));
+            let short = page_layout::in_short(&text).filter(|_| !whole);
+            let what = short.unwrap_or_else(|| page_layout::whole(&text));
             let path = div().child(place.path.display().to_string());
             entries = entries.child(
                 place_entry(step, what, path)
