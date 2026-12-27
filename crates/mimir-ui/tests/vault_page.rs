@@ -3776,7 +3776,7 @@ fn send_a_new_key(page: &Entity<VaultPage>, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn while_a_key_is_added_the_page_says_which_of_its_two_touches_the_key_waits_for(
+fn while_a_key_is_added_the_page_says_which_of_its_touches_the_key_waits_for(
     cx: &mut TestAppContext,
 ) {
     let (page, cx, events) = open(cx, open_with(vec![master_way()], Some(READY)));
@@ -3799,12 +3799,15 @@ fn while_a_key_is_added_the_page_says_which_of_its_two_touches_the_key_waits_for
     assert!(shown(cx, "vault-touch") && shown(cx, "vault-touch-steps"));
     assert!(!shown(cx, "vault-touch-count"));
 
-    // The PIN goes to the key: the first of two touches.
+    // The PIN goes to the key: the first of three touches. (Three since 25
+    // December 2026: the key is asked once more without the PIN, to try
+    // whether it needs it, and the page counts what the key really does.
+    // Before, this test expected "of 2".)
     key_waits(&page, cx);
     assert_eq!(
         touch_says(&page, cx),
         Some((
-            Some("Touch 1 of 2".to_owned()),
+            Some("Touch 1 of 3".to_owned()),
             "Touch the key now.".to_owned()
         ))
     );
@@ -3814,18 +3817,39 @@ fn while_a_key_is_added_the_page_says_which_of_its_two_touches_the_key_waits_for
     assert_eq!(
         touch_says(&page, cx),
         Some((
-            Some("Touch 2 of 2".to_owned()),
+            Some("Touch 2 of 3".to_owned()),
             "Touch the key once more: it blinks again.".to_owned()
         ))
     );
     assert!(near(bounds(cx, "vault-touch-count").left(), first.left()));
-    // A word too many is not a third touch.
+    // And a third time, without the PIN.
+    key_waits(&page, cx);
+    assert_eq!(
+        touch_says(&page, cx),
+        Some((
+            Some("Touch 3 of 3".to_owned()),
+            "Touch the key once more: it blinks again.".to_owned()
+        ))
+    );
+    // One word more is a fourth touch here: a key that refuses the
+    // protection of its PIN is asked once more without it (second review
+    // of 25 December 2026, VH2-L5; before, the page stayed at "3 of 3"
+    // while the key blinked a fourth time). Fails if `VaultPage::touch_of`
+    // caps the count for a key that becomes a way in.
     key_waits(&page, cx);
     assert_eq!(
         touch_says(&page, cx)
             .and_then(|(count, _)| count)
             .as_deref(),
-        Some("Touch 2 of 2")
+        Some("Touch 4 of 4")
+    );
+    // A word beyond that is not a fifth touch.
+    key_waits(&page, cx);
+    assert_eq!(
+        touch_says(&page, cx)
+            .and_then(|(count, _)| count)
+            .as_deref(),
+        Some("Touch 3 of 3")
     );
     // Still nothing to press, and nothing typed.
     assert!(!shown(cx, "vault-add-this-key"));
@@ -5784,7 +5808,7 @@ fn the_keys_do_not_scroll_while_a_field_of_a_form_has_the_keyboard(cx: &mut Test
 // What the forms paint.
 
 /// Everything the page can show that has a name, in every state and form.
-const NAMED: [&str; 67] = [
+const NAMED: [&str; 85] = [
     "vault-state",
     "vault-done",
     "vault-intro",
@@ -5847,6 +5871,25 @@ const NAMED: [&str; 67] = [
     "vault-proof-pin-kept-nowhere",
     "vault-remove-question",
     "vault-old-copies",
+    // After the audit of the vault of 25 December 2026.
+    "vault-new-key-renews",
+    "vault-new-key-ssh-keys",
+    "vault-swap",
+    "vault-key-memory",
+    "vault-keys-without-pin",
+    "vault-keys-pin-changed",
+    "vault-ways-changed",
+    "vault-keys-pin-claimed",
+    "vault-third-touch",
+    "vault-record-orphaned",
+    "vault-record-key-anew",
+    "vault-record-anew-does",
+    "vault-form-record-key-anew",
+    "vault-record-set-aside",
+    "vault-ways-stand",
+    "vault-ways-confirm",
+    "vault-new-key-gives-up",
+    "vault-marks-unreadable",
     "vault-delete-loses",
     "vault-delete-name",
     "vault-delete-name-field",
@@ -6987,6 +7030,8 @@ const PROTECTED: VaultMemory = VaultMemory {
     no_core_file: true,
     open_anyway: false,
     shut_by_start: false,
+    swap: mimir_proto::VaultSwap::None,
+    key_memory: mimir_proto::VaultKeyMemory::Locked,
 };
 
 /// How the vault locks itself as the core says it: this choice, this time
@@ -7471,6 +7516,43 @@ fn a_new_master_password_says_that_old_copies_still_open(cx: &mut TestAppContext
     }
 }
 
+/// Finding V-M3 of the audit of the vault (25 December 2026): the form
+/// that makes a new key of the vault says what that renews by itself (the
+/// key of the record) and what it cannot, and names Mimir's SSH keys in the
+/// vault, which go on logging in for whoever read their seeds before.
+///
+/// Fails if `old_copies_block` stops at the sentence about old copies, or
+/// if `VaultPage::old_ssh_keys_says` names a key whose secret part is not
+/// in the vault (the one on a hardware key) or none at all.
+#[gpui::test]
+fn a_new_key_of_the_vault_names_what_it_renews_and_the_ssh_keys_it_cannot(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, locked_with(vec![master_way(), desk_key()], Some(READY)));
+    click(cx, "vault-change-password");
+    assert!(shown(cx, "vault-form-change"));
+    assert!(shown(cx, "vault-new-key-renews"));
+    // No SSH key in the vault: none is named.
+    assert_eq!(page.read_with(cx, |page, _| page.old_ssh_keys_says()), None);
+    assert!(!shown(cx, "vault-new-key-ssh-keys"));
+
+    page.update(cx, |page, cx| page.set_ssh_keys(kept_keys(), cx));
+    let says = page
+        .read_with(cx, |page, _| page.old_ssh_keys_says())
+        .expect("the key in the vault is named");
+    assert!(says.contains("Laptop"), "{says}");
+    assert!(!says.contains("Stick"), "a key on a hardware key: {says}");
+    assert!(shown(cx, "vault-new-key-ssh-keys"));
+    for locale in ["en", "de"] {
+        let renews = mimir_ui::text("vault.new_key_renews", locale);
+        assert!(
+            renews.contains("record") || renews.contains("Aufzeichnung"),
+            "{locale}: {renews}"
+        );
+        let keys = mimir_ui::text("vault.new_key_ssh_keys", locale);
+        assert!(keys.contains("authorized_keys"), "{locale}: {keys}");
+        assert!(keys.contains("%{names}"), "{locale}: {keys}");
+    }
+}
+
 // Mimir's memory not protected (`docs/SPEC.md`, "Tresor ohne Schutz des
 // Speichers").
 
@@ -7481,6 +7563,8 @@ const DUMPABLE: VaultMemory = VaultMemory {
     no_core_file: true,
     open_anyway: false,
     shut_by_start: false,
+    swap: mimir_proto::VaultSwap::None,
+    key_memory: mimir_proto::VaultKeyMemory::Locked,
 };
 
 /// How the vault locks itself, with Mimir's memory as `memory` says.
@@ -7587,6 +7671,85 @@ fn no_secret_is_asked_for_before_it_is_known_that_the_vault_may_open(cx: &mut Te
         tell_locking(&page, cx, with_memory(PROTECTED));
         assert!(shown(cx, "vault-master"));
         assert!(!shown(cx, "vault-memory-asking"));
+    }
+}
+
+/// Finding V-M1 of the audit of the vault (25 December 2026): Mimir does
+/// not lock its memory, so the page says where swap can carry the key of an
+/// open vault to a disk, and what to do about it. It shuts nothing: the
+/// vault opens as always. Nothing is said where there is no swap or all of
+/// it is kept.
+///
+/// Fails if `VaultPage::swap_says` says nothing for `OnDisk` or `Unknown`,
+/// or if `swap_blocks` is not part of the page of a locked vault.
+#[gpui::test]
+fn swap_in_clear_is_said_on_the_page_and_shuts_nothing(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, locked_with(vec![master_way()], Some(READY)));
+    let with_swap = |swap| with_memory(VaultMemory { swap, ..PROTECTED });
+    for kept in [mimir_proto::VaultSwap::None, mimir_proto::VaultSwap::Kept] {
+        tell_locking(&page, cx, with_swap(kept));
+        assert_eq!(page.read_with(cx, |page, _| page.swap_says()), None);
+        assert!(!shown(cx, "vault-swap"), "{kept:?}");
+    }
+    for (swap, key) in [
+        (mimir_proto::VaultSwap::OnDisk, "vault.swap_on_disk"),
+        (mimir_proto::VaultSwap::Unknown, "vault.swap_unknown"),
+    ] {
+        tell_locking(&page, cx, with_swap(swap));
+        assert_eq!(
+            page.read_with(cx, |page, _| page.swap_says()),
+            Some(mimir_ui::text(key, "en")),
+            "{swap:?}"
+        );
+        for width in [NARROW, WIDE] {
+            cx.simulate_resize(size(px(width), px(TALL)));
+            assert!(shown(cx, "vault-swap"), "{swap:?} at {width}");
+            let line = bounds(cx, "vault-swap");
+            assert!(f32::from(line.right()) <= width, "fits at {width}");
+            // Nothing is shut by it.
+            assert!(shown(cx, "vault-master"), "{swap:?} at {width}");
+        }
+        assert!(!page.read_with(cx, |page, _| page.memory_shut()));
+    }
+    // Whether the key is in locked memory stands beside it (decision of 25
+    // December 2026 on locked memory). Fails if `VaultPage::key_memory_says`
+    // says nothing where the key could not be locked.
+    assert_eq!(page.read_with(cx, |page, _| page.key_memory_says()), None);
+    for (state, key) in [
+        (
+            mimir_proto::VaultKeyMemory::NotLockedLimit,
+            "vault.key_memory_limit",
+        ),
+        (
+            mimir_proto::VaultKeyMemory::NotLocked,
+            "vault.key_memory_not_locked",
+        ),
+    ] {
+        tell_locking(
+            &page,
+            cx,
+            with_memory(VaultMemory {
+                key_memory: state,
+                ..PROTECTED
+            }),
+        );
+        assert_eq!(
+            page.read_with(cx, |page, _| page.key_memory_says()),
+            Some(mimir_ui::text(key, "en")),
+            "{state:?}"
+        );
+        assert!(shown(cx, "vault-key-memory"), "{state:?}");
+        assert!(shown(cx, "vault-master"), "nothing is shut by it");
+    }
+    // What to do stands in the sentence, in both languages.
+    for locale in ["de", "en"] {
+        let says = mimir_ui::text("vault.swap_on_disk", locale);
+        for part in ["dm-crypt", "crypttab", "zram", "hibernat"] {
+            assert!(
+                says.to_lowercase().contains(&part.to_lowercase()),
+                "{part} in {locale}: {says}"
+            );
+        }
     }
 }
 
@@ -7704,6 +7867,8 @@ fn an_unprotected_memory_sets_no_vault_up(cx: &mut TestAppContext) {
             no_core_file: false,
             open_anyway: false,
             shut_by_start: false,
+            swap: mimir_proto::VaultSwap::None,
+            key_memory: mimir_proto::VaultKeyMemory::Locked,
         }),
     );
     assert!(!shown(cx, "vault-set-up"));

@@ -23,15 +23,26 @@
 //!
 //! What does not fit under that lock either is a loss: every session is at
 //! the lowest level and has no set until the user lifts it
-//! ([`Limits::after_a_loss`]). Whoever changes both files to fit each other, or
-//! takes both away with no Mimir running that remembers them, is not seen;
-//! nothing that is written without the key of the vault could change that.
+//! ([`Limits::after_a_loss`]). The numbers only grow and a note is never taken
+//! away, so for a run that has seen a number a lower one is a loss as well, or
+//! none at all (finding M2 of the review of `9ffe440b..b6881973`). Without the
+//! lock nobody writes a loss down: it could be half a write of somebody who
+//! has it.
+//!
+//! **Nothing here has a key, so nothing here may make a session wider** than a
+//! run knows it, and no number that is read is counted on from before it is
+//! held against a bound ([`write_read`], [`write_after`]). Whoever writes both
+//! files anew to fit each other, with a higher number, is not seen: that is
+//! what another window does. Nor is who takes both away with no Mimir running
+//! that has read them.
 //!
 //! **What this run wrote last it remembers**, and that holds, on the disk or
 //! not, until another window writes. [`Beside::repair`] puts it back where
-//! somebody changed it, and writes a loss down as what holds from now on, with
-//! the word the log still has to hear of it: so it is said once, whoever finds
-//! it.
+//! somebody changed it, together with whatever an older pair in its place
+//! restricts, and writes a loss down as what holds from now on, with the word
+//! the log still has to hear of it: so it is said once, whoever finds it.
+
+mod note;
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -40,15 +51,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::{lock, HeldNote, HELD_KIND};
 use crate::audit::is_profile_id;
 use crate::limits::register::{sessions_as_written, sessions_read, NotKept, Revisions, Word};
+use crate::limits::writes::{count_begins, write_after, write_read};
 use crate::limits::{Limits, Place, Take};
 use crate::line_file;
 use crate::patience::Deadline;
 use crate::store::{Store, StoreError};
+use note::{digest_of, is_digest, note_of, read_note, NONE};
 
 /// The kind of the register beside the vault, one entry.
 pub const BESIDE_KIND: &str = "limits_beside_vault";
@@ -68,11 +80,6 @@ const WITNESS: &str = "11a1750be51de07e11a1750be51de082";
 /// What the notes are about, in the place of the kind of an entry.
 const MARK_ABOUT: &str = "limits";
 const WITNESS_ABOUT: &str = "limits_count";
-/// What a note says in the place of a digest where there has to be no file.
-const NONE: &str = "-";
-/// The words of a note after the digest.
-const UNSAID: &str = "unsaid";
-const OF: &str = "of=";
 
 /// Whether a note among those of [`HELD_KIND`] is one of these, about no
 /// entry.
@@ -91,6 +98,36 @@ pub(super) struct Said {
     pub(super) of: Option<u64>,
     /// Something was lost and the log has not heard it.
     pub(super) unsaid: bool,
+}
+
+impl Said {
+    /// Everything was lost: the strictest stands for all the register of the
+    /// vault said up to this write (`of`), for nothing it said was stricter.
+    fn lost(of: Option<u64>) -> Self {
+        Self {
+            limits: Some(Limits::after_a_loss()),
+            of,
+            unsaid: true,
+        }
+    }
+
+    /// What this restricts holds as well.
+    fn as_well(&mut self, limits: &Limits) {
+        let both = self.limits.get_or_insert_default();
+        if both.take(&Take::AsWell(Box::new(limits.clone()))).is_err() {
+            *both = Limits::after_a_loss();
+            self.unsaid = true;
+        }
+    }
+}
+
+/// Why the note of the last write says nothing ([`Beside::witness`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoWitness {
+    /// What it says is nothing Mimir writes.
+    Damaged,
+    /// It cannot be opened right now.
+    Unread,
 }
 
 /// What it says.
@@ -119,11 +156,7 @@ impl Now {
     fn written_down(self) -> Option<Said> {
         match self {
             Now::Is(said) => Some(said),
-            Now::Lost => Some(Said {
-                limits: Some(Limits::after_a_loss()),
-                of: None,
-                unsaid: true,
-            }),
+            Now::Lost => Some(Said::lost(None)),
             Now::Unread => None,
         }
     }
@@ -144,6 +177,8 @@ struct OnDisk {
     write: u64,
     /// The digest of the file, if it could be read as one.
     digest: Option<String>,
+    /// What the two say where they fit, whatever this run has seen before.
+    fits: Option<Said>,
     now: Now,
 }
 
@@ -151,45 +186,27 @@ impl OnDisk {
     const UNREAD: Self = Self {
         write: 0,
         digest: None,
+        fits: None,
         now: Now::Unread,
     };
-}
 
-fn digest_of(content: Option<&[u8]>) -> String {
-    content.map_or_else(
-        || NONE.to_owned(),
-        |content| super::hex(Sha256::digest(content).as_slice()),
-    )
-}
-
-/// The note as it is written.
-fn note_of(write: u64, digest: &str, said: &Said) -> String {
-    let mut note = format!("{write} {digest}");
-    if said.unsaid {
-        note.push(' ');
-        note.push_str(UNSAID);
-    }
-    if let Some(of) = said.of {
-        note.push_str(&format!(" {OF}{of}"));
-    }
-    note
-}
-
-/// The write, the digest, and what else is known; `None` for a note Mimir
-/// did not write.
-fn read_note(text: &str) -> Option<(u64, &str, Said)> {
-    let mut words = text.split(' ');
-    let write = words.next()?.parse().ok()?;
-    let digest = words.next()?;
-    let mut said = Said::default();
-    for word in words {
-        if word == UNSAID {
-            said.unsaid = true;
-        } else {
-            said.of = Some(word.strip_prefix(OF)?.parse().ok()?);
+    fn fitting(write: u64, digest: Option<String>, said: Said) -> Self {
+        Self {
+            write,
+            digest,
+            fits: Some(said.clone()),
+            now: Now::Is(said),
         }
     }
-    Some((write, digest, said))
+
+    fn lost(write: u64, digest: Option<String>) -> Self {
+        Self {
+            write,
+            digest,
+            fits: None,
+            now: Now::Lost,
+        }
+    }
 }
 
 /// A register beside the vault, and what this run knows of it.
@@ -198,7 +215,8 @@ pub(super) struct Beside {
     store: Mutex<Option<Arc<Store>>>,
     memory: Mutex<Option<Wrote>>,
     /// The highest number a note had when this run looked. Whoever takes the
-    /// note away does not make an older memory the latest by it.
+    /// note away does not make an older memory the latest by it, nor an older
+    /// pair, nor none.
     seen: AtomicU64,
     /// It was said that the files cannot be opened, and they still cannot.
     unread_said: AtomicBool,
@@ -238,10 +256,14 @@ impl Beside {
     /// The turn of all windows at the files beside the vault. Never taken
     /// twice by one thread. One that does not get it in time goes on without
     /// (`false`): a "no" is never dropped for a program that stands still.
+    /// Nothing may be called a loss then.
     pub(super) fn alone<T>(&self, step: impl FnOnce(bool) -> T) -> T {
-        let directory = self
-            .store()
-            .and_then(|store| File::open(store.directory()).ok());
+        crate::turns::taking("the turn at the files beside the vault");
+        let Some(store) = self.store() else {
+            // There are no files, and nobody to wait for.
+            return step(true);
+        };
+        let directory = File::open(store.directory()).ok();
         let deadline = Deadline::after(crate::audit::RECORD_PATIENCE);
         let mut gave_up = *lock(&self.gave_up);
         let alone = directory
@@ -251,12 +273,22 @@ impl Beside {
         step(alone.is_some())
     }
 
+    /// The files as they are now. A pair with a lower number than this run has
+    /// seen, or none where it has seen one, is a loss, whatever it says: the
+    /// numbers never go down, and a note always stays.
     fn on_disk(&self) -> OnDisk {
-        let nothing = OnDisk {
-            write: 0,
-            digest: Some(NONE.to_owned()),
-            now: Now::Is(Said::default()),
-        };
+        let mut disk = self.read_files();
+        if disk.now != Now::Unread {
+            let seen = self.seen.fetch_max(disk.write, Ordering::SeqCst);
+            if disk.write < seen {
+                disk.now = Now::Lost;
+            }
+        }
+        disk
+    }
+
+    fn read_files(&self) -> OnDisk {
+        let nothing = OnDisk::fitting(0, Some(NONE.to_owned()), Said::default());
         let Some(store) = self.store() else {
             return nothing;
         };
@@ -281,41 +313,44 @@ impl Beside {
             // Without a note there has to be no file.
             return match content {
                 Some(None) => nothing,
-                _ => OnDisk {
-                    write: 0,
-                    digest,
-                    now: Now::Lost,
-                },
+                _ => OnDisk::lost(0, digest),
             };
         };
         let Some((write, noted, mut said)) = read_note(&note) else {
-            return OnDisk {
-                write: 0,
-                digest,
-                now: Now::Lost,
+            return OnDisk::lost(0, digest);
+        };
+        let fits = content.as_ref().is_some_and(|content| {
+            let content = content.as_deref();
+            is_digest(noted, write, &said, content)
+        });
+        if !fits {
+            return OnDisk::lost(write, digest);
+        }
+        if let Some(content) = content.flatten() {
+            let Some(limits) = sessions_read(&content).filter(is_sound) else {
+                return OnDisk::lost(write, digest);
             };
-        };
-        self.seen.fetch_max(write, Ordering::SeqCst);
-        let fits = digest.as_deref() == Some(noted);
-        let now = match content.flatten() {
-            None if fits => Now::Is(said),
-            Some(content) if fits => match sessions_read(&content).filter(is_sound) {
-                Some(limits) => {
-                    said.limits = Some(limits);
-                    Now::Is(said)
-                }
-                None => Now::Lost,
-            },
-            _ => Now::Lost,
-        };
-        OnDisk { write, digest, now }
+            said.limits = Some(limits);
+        }
+        OnDisk::fitting(write, digest, said)
     }
 
     /// What it says, with the files as they were read just now: what this run
-    /// wrote is the last word, on the disk or not.
+    /// wrote is the last word, on the disk or not. A pair that fits and stands
+    /// in its place restricts as well: it is an older one somebody put back,
+    /// or a "no" of a run that found a loss and had to count anew.
     fn with(&self, disk: &OnDisk) -> Now {
         match lock(&self.memory).as_ref() {
-            Some(wrote) if self.is_last(wrote, disk) => Now::Is(wrote.said.clone()),
+            Some(wrote) if self.is_last(wrote, disk) => {
+                let mut said = wrote.said.clone();
+                let there = disk.fits.as_ref().filter(|_| wrote.on_disk);
+                if let Some(limits) = there.and_then(|there| there.limits.as_ref()) {
+                    if said.limits.as_ref() != Some(limits) {
+                        said.as_well(limits);
+                    }
+                }
+                Now::Is(said)
+            }
             _ => disk.now.clone(),
         }
     }
@@ -337,13 +372,32 @@ impl Beside {
     /// for good, and the note stays also where there is no file any more, so
     /// that no older copy is ever the latest. Called with the turn. `false` if
     /// it is only in memory.
-    fn write(&self, said: Said) -> bool {
+    ///
+    /// Where somebody forged a note with the last number there is, the count
+    /// begins anew. A window that has seen the high one finds a lower one
+    /// then, which is a loss for it: the strictest, never more.
+    fn write(&self, mut said: Said) -> bool {
+        // The sessions alone are kept here. What is remembered has to be what
+        // is read back, or every look finds a change.
+        said.limits = said.limits.map(|limits| limits.only(|_| true));
         let disk = self.on_disk();
+        // The number that was there is lost. Another window may have seen it,
+        // and this one must not come below it.
+        let begins = if disk.write == 0 && disk.fits.is_none() {
+            count_begins()
+        } else {
+            disk.write
+        };
         let write = {
             let mut memory = lock(&self.memory);
             let last = memory.as_ref().map_or(0, |wrote| wrote.write);
             let seen = self.seen.load(Ordering::SeqCst);
-            let write = last.max(disk.write).max(seen) + 1;
+            let write = write_after(last.max(begins).max(seen))
+                .or_else(|| write_after(disk.write))
+                .unwrap_or(1);
+            if write < seen {
+                self.seen.store(write, Ordering::SeqCst);
+            }
             *memory = Some(Wrote {
                 write,
                 said: said.clone(),
@@ -381,7 +435,7 @@ impl Beside {
         let digest = digest_of(bytes.as_deref());
         let note = HeldNote {
             kind: MARK_ABOUT.to_owned(),
-            entry: note_of(write, &digest, said),
+            entry: note_of(write, said, bytes.as_deref()),
         };
         if store.put(HELD_KIND, self.ids.1, &note).is_err() {
             return false;
@@ -397,11 +451,16 @@ impl Beside {
 
     /// Says these words to it, and makes it where there is none. What
     /// restricts holds for this run also where it could not be written
-    /// (`Err`); what lifts does not.
+    /// (`Err`); what lifts does not. Over a loss that was found without the
+    /// turn nothing is written: it could be half a write of somebody else's,
+    /// and the note of the level keeps the word.
     pub(super) fn say(&self, words: &[Word]) -> Result<(), NotKept> {
-        self.alone(|_| {
+        self.alone(|alone| {
             let now = self.with(&self.on_disk());
             let lost = now == Now::Lost;
+            if lost && !alone {
+                return Err(NotKept::Vault);
+            }
             let Some(before) = now.written_down() else {
                 return Err(NotKept::Vault);
             };
@@ -434,23 +493,44 @@ impl Beside {
         })
     }
 
-    /// The vault is gone, and this is what it restricted: it holds from now
-    /// on, with what is here already. `false` if it is only in memory.
-    pub(super) fn take_over(&self, mut of_vault: Said) -> bool {
-        self.alone(|_| {
+    /// The vault is gone, and the draft is what it restricted: it holds from
+    /// now on, with what is here already, and the draft goes. A draft that does
+    /// not read, or after which the register was written again, is a loss. All
+    /// in one turn: another window may be in the middle of such a write that
+    /// the vault does not take any more, or take the same draft. `false` if the
+    /// draft goes on counting as one.
+    pub(super) fn take_draft(&self, draft: &Self) -> bool {
+        let nothing = |now: &Now| *now == Now::Is(Said::default());
+        if nothing(&draft.with(&draft.on_disk())) {
+            return true;
+        }
+        self.alone(|alone| {
+            let now = draft.with(&draft.on_disk());
+            if nothing(&now) {
+                return true;
+            }
+            let mut left = match now {
+                Now::Is(said) if said.of.is_some_and(|of| self.was_the_end(of)) => said,
+                Now::Unread => return false,
+                Now::Is(_) | Now::Lost => {
+                    if !alone || self.witness() == Err(NoWitness::Unread) {
+                        return false;
+                    }
+                    Said::lost(Some(self.noted()))
+                }
+            };
             let now = self.with(&self.on_disk());
+            if now == Now::Lost && !alone {
+                return false;
+            }
             let Some(before) = now.written_down() else {
                 return false;
             };
-            if let Some(limits) = before.limits {
-                let both = of_vault.limits.get_or_insert_default();
-                if both.take(&Take::AsWell(Box::new(limits))).is_err() {
-                    *both = Limits::after_a_loss();
-                    of_vault.unsaid = true;
-                }
+            if let Some(limits) = &before.limits {
+                left.as_well(limits);
             }
-            of_vault.unsaid |= before.unsaid;
-            self.write(of_vault)
+            left.unsaid |= before.unsaid;
+            self.write(left) && draft.write(Said::default())
         })
     }
 
@@ -460,10 +540,11 @@ impl Beside {
     }
 
     /// What was `seen` here is in the vault now, but for the `rest`. Nothing
-    /// if another window said a word since: the next opening asks again.
+    /// if another window said a word since, or without the turn, where one could
+    /// say it right now: the next opening asks again.
     pub(super) fn only_rest(&self, seen: &Said, rest: Option<Limits>) {
-        self.alone(|_| {
-            if self.with(&self.on_disk()) == Now::Is(seen.clone()) {
+        self.alone(|alone| {
+            if alone && self.with(&self.on_disk()) == Now::Is(seen.clone()) {
                 let _ = self.write(Said {
                     limits: rest,
                     of: None,
@@ -488,20 +569,30 @@ impl Beside {
     /// Makes the files say what holds: what this run could not write is tried
     /// again, what somebody changed since is put back from memory, and where
     /// nobody remembers it the loss is written down. `true` if it is on the
-    /// disk as it holds. `last`: the last write of the register of the vault
-    /// anybody knows of. A loss stands for all of it ([`Said::of`]): nothing it
-    /// said was stricter.
-    pub(super) fn repair(&self, last: u64) -> bool {
-        let as_it_holds = |disk: &OnDisk| {
-            let written = lock(&self.memory)
+    /// disk as it holds. A loss stands for everything the register of the vault
+    /// said up to the last write that is noted. Nothing without the turn.
+    pub(super) fn repair(&self) -> bool {
+        if self.store().is_none() {
+            // There are no files that could say anything else.
+            return lock(&self.memory)
                 .as_ref()
-                .is_none_or(|wrote| wrote.on_disk || !self.is_last(wrote, disk));
-            written && disk.now == self.with(disk) && matches!(disk.now, Now::Is(_))
+                .is_none_or(|wrote| wrote.on_disk);
+        }
+        let as_it_holds = |disk: &OnDisk| match lock(&self.memory).as_ref() {
+            Some(wrote) if self.is_last(wrote, disk) => {
+                wrote.on_disk
+                    && disk.write == wrote.write
+                    && disk.now == Now::Is(wrote.said.clone())
+            }
+            _ => matches!(disk.now, Now::Is(_)),
         };
         if as_it_holds(&self.on_disk()) {
             return true;
         }
-        self.alone(|_| {
+        self.alone(|alone| {
+            if !alone {
+                return false;
+            }
             let disk = self.on_disk();
             if as_it_holds(&disk) {
                 return true;
@@ -519,7 +610,7 @@ impl Beside {
             };
             said.unsaid |= changed;
             if lost {
-                said.of = Some(last);
+                said.of = Some(self.noted());
             }
             self.write(said)
         })
@@ -527,9 +618,10 @@ impl Beside {
 
     /// Whether there is a loss the log has not heard of: from now on it
     /// counts as said, in every window. [`Beside::give_back_found`] if it was
-    /// not.
-    pub(super) fn take_found(&self, last: u64) -> bool {
-        let _ = self.repair(last);
+    /// not. Without the turn it is found again at the next look: two windows
+    /// would say it otherwise.
+    pub(super) fn take_found(&self) -> bool {
+        let _ = self.repair();
         let unsaid = |now: &Now| matches!(now, Now::Is(said) if said.unsaid);
         match self.now() {
             Now::Unread => return !self.unread_said.swap(true, Ordering::SeqCst),
@@ -540,7 +632,10 @@ impl Beside {
                 }
             }
         }
-        self.alone(|_| {
+        self.alone(|alone| {
+            if !alone {
+                return false;
+            }
             let now = self.with(&self.on_disk());
             let found = unsaid(&now);
             if let (true, Now::Is(said)) = (found, now) {
@@ -566,20 +661,39 @@ impl Beside {
     }
 
     /// Which writes of the register of the vault were the last, as the note
-    /// beside it says. An error if it does not read.
-    pub(super) fn witness(&self) -> Result<Revisions, ()> {
+    /// beside it says; none where there is no note.
+    ///
+    /// It has no key. So it may say that a copy is not the last word, and never
+    /// that something is not restricted.
+    pub(super) fn witness(&self) -> Result<Revisions, NoWitness> {
         let Some(store) = self.store() else {
             return Ok(Revisions::default());
         };
-        let entry = store.get::<HeldNote>(HELD_KIND, WITNESS).map_err(|_| ())?;
+        let entry = match store.get::<HeldNote>(HELD_KIND, WITNESS) {
+            Ok(entry) => entry,
+            Err(StoreError::Damaged { .. }) => return Err(NoWitness::Damaged),
+            Err(_) => return Err(NoWitness::Unread),
+        };
         let Some(note) = entry.and_then(|entry| entry.value) else {
             return Ok(Revisions::default());
         };
-        let (sessions, bars) = note.entry.split_once(' ').ok_or(())?;
+        let (sessions, bars) = note.entry.split_once(' ').ok_or(NoWitness::Damaged)?;
         Ok(Revisions {
-            sessions: sessions.parse().map_err(|_| ())?,
-            bars: bars.parse().map_err(|_| ())?,
+            sessions: write_read(sessions).ok_or(NoWitness::Damaged)?,
+            bars: write_read(bars).ok_or(NoWitness::Damaged)?,
         })
+    }
+
+    /// The last write of the levels and sets it says; 0 where it says none.
+    fn noted(&self) -> u64 {
+        self.witness().map_or(0, |last| last.sessions)
+    }
+
+    /// Whether a vault that ended with this write left all there was. The very
+    /// number: a higher one is none Mimir wrote, and would go on fitting
+    /// whatever is written later.
+    pub(super) fn was_the_end(&self, of: u64) -> bool {
+        self.witness().is_ok_and(|last| last.sessions == of)
     }
 
     /// Notes that these writes are the last. Called with the turn; without it

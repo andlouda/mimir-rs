@@ -18,12 +18,15 @@
 //! word:
 //!
 //! - **Vault open:** the file is the one it was read from
-//!   ([`SealVault::stamp`]), or it is read again.
+//!   ([`super::SealVault::stamp`]), or it is read again.
 //! - **Locked:** the same. A file another window wrote since cannot be read,
 //!   and the strictest holds.
-//! - **Gone:** there is no file to compare. If the vault ended in another
-//!   window, what lies beside says so and is all there was. If not, a note
-//!   bears witness which write was the last ([`Seals::write_register`]).
+//! - **Gone:** there is no file to compare. A note bears witness which write
+//!   was the last ([`Seals::write_register`]). It has no key, so it can only
+//!   end a copy, and what lies beside, a vault that ended in another window or
+//!   a forged end, can only add to one ([`Held::when_gone`]). By the user's
+//!   word that the vault is gone, what lies beside is all there is for a window
+//!   that knows no better (finding M1 of the review of `9ffe440b..b6881973`).
 //! - **"Siegel neu anlegen":** never. Nothing in the vault bears witness, and
 //!   what is sealed there is for good.
 //!
@@ -37,25 +40,24 @@
 //! was a register: nothing of them goes when it is made.
 
 mod end;
+mod held;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde_json::json;
 
-use super::beside::{split, Beside, Now, Said};
-use super::{
-    lock, read_kept, Inner, Kept as KeptSeals, Opened, Reading, SealState, SealVault, Seals,
-};
+use super::beside::{split, Now, Said};
+use super::{lock, read_kept, Inner, Kept as KeptSeals, Opened, Reading, SealState, Seals};
 use crate::limits::moved;
-use crate::limits::register::{Kept, Moment, NotKept, Register, Revisions, Word, LIMITS_NAME};
+use crate::limits::register::{Kept, Moment, NotKept, Revisions, Word, LIMITS_NAME};
 use crate::limits::{Limits, Place, Take};
 use crate::store::Store;
 use mimir_proto::control::Level;
 
-use end::Drafted;
+pub(super) use held::Held;
 
 /// The kind and the id of the seal that says that the register was made. No
 /// entry of the store belongs to it.
@@ -127,107 +129,6 @@ impl Registers {
     }
 }
 
-/// The register of a run and what it said last.
-pub(super) struct Held {
-    register: Register,
-    /// Where the vault cannot keep it ([`super::beside`]).
-    beside: Beside,
-    /// What a vault that is about to end restricts.
-    draft: Beside,
-    /// The draft of this end is written ([`Seals::limits_draft`]).
-    drafted: Mutex<Option<Drafted>>,
-    last: Mutex<Last>,
-}
-
-struct Last {
-    said: InForce,
-    /// The bar lists of the last one that read, for a register made anew: what
-    /// is older there only bars more.
-    bars: Option<Arc<Limits>>,
-    /// Whether this run looked at all: without it "nothing" is not believed.
-    told: bool,
-    /// Nothing was written and the vault was not locked since.
-    fresh: bool,
-    /// The one of the secret when it was read ([`SealVault::stamp`]).
-    stamp: Option<String>,
-    /// Which write of it was read.
-    write: u64,
-}
-
-impl Last {
-    fn never() -> Self {
-        Self {
-            said: InForce::Nothing,
-            bars: None,
-            told: false,
-            fresh: false,
-            stamp: None,
-            write: 0,
-        }
-    }
-
-    /// While the vault is not open: what was read, if it is `current`.
-    fn holds_on(&self, current: bool) -> (InForce, bool) {
-        if self.told && !current {
-            (InForce::Unreadable, true)
-        } else {
-            (self.said.clone(), self.told)
-        }
-    }
-}
-
-impl Held {
-    pub(super) fn new(vault: Arc<dyn SealVault>) -> Self {
-        Self {
-            register: Register::new(vault),
-            beside: Beside::new(),
-            draft: Beside::of_the_end(),
-            drafted: Mutex::default(),
-            last: Mutex::new(Last::never()),
-        }
-    }
-
-    /// The vault locked: what was read holds on, and is read again when it
-    /// opens.
-    pub(super) fn stale(&self) {
-        lock(&self.last).fresh = false;
-    }
-
-    /// The user ended the vault, and the register with it.
-    pub(super) fn ended(&self) {
-        self.register.forget();
-        *lock(&self.last) = Last::never();
-    }
-
-    pub(super) fn use_store(&self, store: &Arc<Store>) {
-        self.beside.use_store(store);
-        self.draft.use_store(store);
-    }
-
-    /// Whether this write of the register was the last one, as far as
-    /// anybody said. A note that does not read says no.
-    fn was_the_last(&self, write: u64) -> bool {
-        self.beside
-            .witness()
-            .is_ok_and(|last| write >= last.sessions)
-    }
-
-    /// The last write anybody knows of.
-    fn last_write(&self) -> Revisions {
-        let noted = self.beside.witness().unwrap_or_default();
-        self.register.revisions().or_later(noted)
-    }
-
-    /// A register of a vault that ended lies beside, whole, and nothing was
-    /// written into the register since.
-    fn ended_elsewhere(&self) -> bool {
-        [&self.draft, &self.beside].into_iter().any(|kept| {
-            matches!(kept.now(), Now::Is(Said { of: Some(write), .. })
-                if self.was_the_last(write))
-        })
-    }
-}
-
 impl Inner {
     /// Whether there is something of the register that does not read, where
     /// nothing says whether it was made: the index does not read either.
@@ -289,16 +190,11 @@ impl Seals {
             Reading::Unsealed | Reading::Held(_) => (InForce::Nothing, true),
             Reading::Withheld(SealState::Gone) => {
                 inner.limits.register.forget();
-                if inner.limits.ended_elsewhere() {
-                    return (InForce::Nothing, true);
-                }
-                let last = lock(&inner.limits.last);
-                last.holds_on(inner.limits.was_the_last(last.write))
+                inner.limits.when_gone()
             }
             Reading::Withheld(_) => {
                 let stamp = inner.vault.stamp(LIMITS_NAME);
-                let last = lock(&inner.limits.last);
-                last.holds_on(last.stamp == stamp)
+                inner.limits.when_withheld(stamp)
             }
             Reading::Open(opened) => {
                 let stamp = inner.vault.stamp(LIMITS_NAME);
@@ -414,9 +310,12 @@ impl Seals {
     }
 
     /// The one way a word gets into the register of the vault. That there is
-    /// a later write is noted before it is made ([`Beside::bear_witness`]): a
-    /// run that breaks off in between leaves copies that do not count, never
-    /// an old one that does.
+    /// a later write is noted before it is made
+    /// ([`super::beside::Beside::bear_witness`]): a run that breaks off in
+    /// between leaves copies that do not count, never an old one that does.
+    ///
+    /// Nothing here may break off by itself: it stands between the user's
+    /// click and what keeps it.
     fn write_register(
         &self,
         inner: &Inner,
@@ -424,6 +323,7 @@ impl Seals {
         clicked: Moment,
     ) -> Result<(), NotKept> {
         let held = &inner.limits;
+        let beside = &held.beside;
         let changes = match self.limits() {
             InForce::Is(kept) => {
                 let mut after = (*kept).clone();
@@ -431,16 +331,31 @@ impl Seals {
             }
             _ => true,
         };
-        let said = held.beside.alone(|alone| {
-            if changes {
-                let next = held.register.revisions().after(words);
-                held.beside.bear_witness(next, alone);
+        let said = beside.alone(|alone| {
+            if !changes {
+                return held.register.say(words, clicked);
+            }
+            let witness = beside.witness();
+            let noted = witness.unwrap_or_default();
+            let next = held.register.revisions().after(words).or_later(noted);
+            // One that does not read ends every copy as it is.
+            if witness.is_ok() {
+                beside.bear_witness(next, alone);
             }
             let said = held.register.say(words, clicked);
-            // What was written, or was not.
-            if changes {
-                held.beside.bear_witness(held.register.revisions(), alone);
-            }
+            // What was written, as the vault said it just now. Where the vault
+            // did not answer, never below what was noted before: another window
+            // may have written it (finding L3 of the review of
+            // `9ffe440b..b6881973`).
+            let now = held.register.revisions();
+            let last = match said {
+                Err(NotKept::Vault) if witness.is_err() => return said,
+                Err(NotKept::Vault) => now.or_later(noted),
+                // Forgotten meanwhile: the vault went.
+                _ if now == Revisions::default() => next,
+                _ => now.about(words, now.or_later(noted)),
+            };
+            beside.bear_witness(last, alone);
             said
         });
         self.limits_look();
@@ -457,21 +372,34 @@ impl Seals {
     /// What holds beside the register of the vault: it can only make a session
     /// stricter. The draft first: it moves into the other one.
     fn limits_beside(&self, inner: &Inner) -> Vec<Limits> {
-        let draft = self
-            .draft_counts()
-            .then(|| inner.limits.draft.now().limits())
-            .flatten();
+        let draft = self.limits_in_draft(inner);
         let beside = inner.limits.beside.now().limits();
         draft.into_iter().chain(beside).collect()
     }
 
-    /// Whether the vault the draft was written for is not there any more: there
-    /// is none, or a new one that has no register yet.
-    fn draft_counts(&self) -> bool {
-        match self.reading() {
-            Reading::Unsealed | Reading::Held(_) | Reading::Withheld(SealState::Gone) => true,
-            Reading::Withheld(_) => false,
-            Reading::Open(opened) => !opened.limits_were_made(),
+    /// What the draft restricts, where the vault it was written for is not
+    /// there any more: there is none, or a new one that has no register yet.
+    /// Nobody took it over yet ([`Seals::limits_from_draft`]), so one after
+    /// which the register was written again says nothing that is known.
+    fn limits_in_draft(&self, inner: &Inner) -> Option<Limits> {
+        let gone = match self.reading() {
+            Reading::Unsealed | Reading::Held(_) => false,
+            // Whoever knows better has its own copy beside it.
+            Reading::Withheld(SealState::Gone) => true,
+            Reading::Open(opened) if !opened.limits_were_made() => false,
+            Reading::Withheld(_) | Reading::Open(_) => return None,
+        };
+        let held = &inner.limits;
+        let now = held.draft.now();
+        let overtaken = match &now {
+            Now::Is(said) if *said == Said::default() => false,
+            Now::Is(said) => !said.of.is_some_and(|of| held.beside.was_the_end(of)),
+            Now::Lost | Now::Unread => false,
+        };
+        if overtaken && !gone {
+            Some(Limits::after_a_loss())
+        } else {
+            now.limits()
         }
     }
 
@@ -482,12 +410,41 @@ impl Seals {
     }
 
     /// Whether there is a loss, since this was last asked in any window, that
-    /// the log has not heard of ([`Beside::take_found`]).
+    /// the log has not heard of ([`super::beside::Beside::take_found`]). Asked once a minute:
+    /// what lies beside is put in order with it.
     pub fn take_limits_lost(&self) -> bool {
-        self.inner.as_ref().is_some_and(|inner| {
-            let last = inner.limits.last_write().sessions;
-            inner.limits.beside.take_found(last)
-        })
+        let Some(inner) = self.inner.as_ref() else {
+            return false;
+        };
+        match self.reading() {
+            Reading::Open(_) => self.limits_bear_witness(inner),
+            // A draft that does not read any more holds everything back, and
+            // is a loss the log has to hear of.
+            Reading::Unsealed | Reading::Held(_) => {
+                let _ = self.limits_from_draft(inner);
+            }
+            Reading::Withheld(_) => {}
+        }
+        inner.limits.beside.take_found()
+    }
+
+    /// A window that reads the register notes which write is the last, where
+    /// the note says something else: one is written without it where no file
+    /// may be touched ([`Seals::make_limits`], [`Seals::limits_take_in`]), and
+    /// somebody may have changed or taken away the note.
+    fn limits_bear_witness(&self, inner: &Inner) {
+        let held = &inner.limits;
+        if !matches!(self.limits(), InForce::Is(_))
+            || held.beside.witness() == Ok(held.register.revisions())
+        {
+            return;
+        }
+        held.beside.alone(|alone| {
+            // Read in the turn: nobody is in the middle of a word.
+            if alone && matches!(held.register.read(true), Kept::Is(_)) {
+                held.beside.bear_witness(held.register.revisions(), alone);
+            }
+        });
     }
 
     /// The log did not take it: it is found again at the next look.
@@ -504,8 +461,7 @@ impl Seals {
         let Some(inner) = self.inner.as_ref() else {
             return false;
         };
-        let last = inner.limits.last_write().sessions;
-        self.limits_marked() || (self.limits_from_draft(inner) && inner.limits.beside.repair(last))
+        self.limits_marked() || (self.limits_from_draft(inner) && inner.limits.beside.repair())
     }
 
     /// Takes what is kept beside the vault into its register. Nothing while the
@@ -581,7 +537,7 @@ impl Seals {
         if makes {
             // A window that knew the vault before this one takes no older
             // number for the latest.
-            register.goes_on_after(inner.limits.last_write());
+            register.goes_on_after(inner.limits.begins_after());
             let mut first = first.clone();
             loop {
                 match register.make(&first.as_limits(), false) {
@@ -645,14 +601,18 @@ impl Seals {
             .unwrap_or_else(Limits::after_a_loss)
             .with_bars_of(bars);
         let made = held.beside.alone(|alone| {
-            let last = held.last_write();
-            held.register.goes_on_after(last);
+            let begins = held.begins_after();
+            held.register.goes_on_after(begins);
             let next = Revisions {
-                sessions: last.sessions + 1,
-                bars: last.bars + 1,
+                sessions: begins.sessions.saturating_add(1),
+                bars: begins.bars.saturating_add(1),
             };
             held.beside.bear_witness(next, alone);
-            held.register.make_anew(&limits)
+            let made = held.register.make_anew(&limits);
+            if made {
+                held.beside.bear_witness(held.register.revisions(), alone);
+            }
+            made
         });
         held.stale();
         made && self.limits() != InForce::Unreadable
@@ -724,6 +684,8 @@ fn read(inner: &Inner, opened: &Opened) -> (InForce, bool) {
         last.told = true;
         last.stamp = stamp;
         last.write = register.revisions().sessions;
+        last.overtaken = false;
+        last.handed = false;
     }
     // Asked after it is kept, and never with the lock on it: a lock of the
     // vault tells this copy, and takes that lock (`keep_while_open`).
