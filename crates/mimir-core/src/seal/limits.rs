@@ -37,6 +37,8 @@
 //! was a register: nothing of them goes when it is made.
 
 mod end;
+#[cfg(test)]
+mod tests;
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};

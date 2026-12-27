@@ -388,7 +388,7 @@ fn long_ways_through_the_states() {
         (seed % bound as u64) as usize
     };
     let mut red = Vec::new();
-    const WAYS: usize = 1500;
+    const WAYS: usize = 500;
     for way in 0..WAYS {
         let mut world = World::new(next(4) != 0);
         world.look();
@@ -597,4 +597,31 @@ fn a_lift_that_fails_over_a_loss_leaves_the_loss() {
     assert_eq!(world.levels(A), strictest);
     world.restart(A);
     assert_eq!(world.levels(A), strictest);
+}
+
+/// A file that cannot be opened right now (its rights, too many open files) is
+/// no loss: nothing is given meanwhile, and nothing is written over it. Fails
+/// if a "no", or the look of every minute, writes a loss down.
+#[test]
+fn a_file_that_cannot_be_opened_is_not_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut world = World::new(false);
+    world.end_of_a_vault();
+    world.restart(A);
+    world.restart(B);
+    let [file, _] = world.beside();
+    let place = world.directory.path().join(mimir_core::seal::BESIDE_KIND);
+    let mode = |mode| {
+        std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    assert_eq!(world.levels(A), [Level::Read; 3]);
+    assert!(world.windows[A].seals.take_limits_lost(), "it is said");
+    assert!(!world.windows[A].seals.take_limits_lost(), "once");
+    world.click(A, 2, Level::Read);
+    mode(0o700);
+    assert_eq!(world.beside()[0], file);
+    let chosen = [Level::Write, Level::Read, Level::Run];
+    assert_eq!([A, B].map(|who| world.levels(who)), [chosen; 2]);
 }

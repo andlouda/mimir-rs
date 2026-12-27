@@ -116,7 +116,7 @@ impl Now {
 
     /// The same as what is to be written from here on: a loss is written down
     /// as one. `None` where nothing may be written.
-    fn to_write(self) -> Option<Said> {
+    fn written_down(self) -> Option<Said> {
         match self {
             Now::Is(said) => Some(said),
             Now::Lost => Some(Said {
@@ -402,7 +402,7 @@ impl Beside {
         self.alone(|_| {
             let now = self.with(&self.on_disk());
             let lost = now == Now::Lost;
-            let Some(before) = now.to_write() else {
+            let Some(before) = now.written_down() else {
                 return Err(NotKept::Vault);
             };
             let apply = |only: fn(&Word) -> bool| {
@@ -439,7 +439,7 @@ impl Beside {
     pub(super) fn take_over(&self, mut of_vault: Said) -> bool {
         self.alone(|_| {
             let now = self.with(&self.on_disk());
-            let Some(before) = now.to_write() else {
+            let Some(before) = now.written_down() else {
                 return false;
             };
             if let Some(limits) = before.limits {
@@ -514,7 +514,7 @@ impl Beside {
                 .is_some_and(|wrote| wrote.on_disk && self.is_last(wrote, &disk));
             let now = self.with(&disk);
             let lost = now == Now::Lost;
-            let Some(mut said) = now.to_write() else {
+            let Some(mut said) = now.written_down() else {
                 return false;
             };
             said.unsaid |= changed;
