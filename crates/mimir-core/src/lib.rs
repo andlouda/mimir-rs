@@ -96,6 +96,7 @@ pub mod tmux_offer;
 // The one module that names the library for FIDO2 keys; everything else
 // knows the trait `hardware_key::Authenticator` alone.
 #[cfg(feature = "hardware-key")]
+mod turns;
 pub mod usb_key;
 pub mod vault_lock;
 pub mod vault_marker;

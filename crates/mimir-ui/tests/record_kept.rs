@@ -37,6 +37,8 @@ fn limited(pane: Option<u64>, over_budget: u64, pushed_out: u64, at: u64) -> Rec
         over_budget_at_ms: (over_budget > 0).then_some(at),
         pushed_out,
         pushed_out_at_ms: (pushed_out > 0).then_some(at + 1000),
+        unwritten: 0,
+        unwritten_at_ms: None,
     }
 }
 
@@ -255,4 +257,34 @@ fn what_earlier_runs_counted_is_told_as_theirs_and_the_file_is_named() {
     let plain = RecordKept::of(&status(Vec::new()), &pane(3));
     assert!(!plain.note_text().contains("limits.json"));
     assert!(plain.happened().is_empty());
+}
+
+// Review of 27 December 2026, M3. Fails if entries that could not be written
+// are shown nowhere, or on the page of another pane.
+#[test]
+fn entries_that_could_not_be_written_are_said_first() {
+    rust_i18n::set_locale("en");
+    let mut one = limited(Some(3), 5, 0, NOW);
+    one.unwritten = 7;
+    one.unwritten_at_ms = Some(NOW + 2_000);
+    let mut told = status(vec![one]);
+    let kept = RecordKept::of(&told, &pane(3));
+    assert_eq!((kept.unwritten, kept.unwritten_at), (7, Some(NOW + 2_000)));
+    let lines = kept.happened();
+    assert_eq!(lines[0].0, KeptLine::Unwritten);
+    assert!(
+        lines[0]
+            .1
+            .starts_with("7 entries of this pane could not be written"),
+        "{}",
+        lines[0].1
+    );
+    assert_eq!(RecordKept::of(&told, &pane(4)).unwritten, 0);
+    let of_host = RecordKept::of(&told, &host()).happened();
+    assert!(of_host[0].1.starts_with("7 entries of all panes"));
+
+    told.earlier = Some(told.limited.remove(0));
+    let earlier = RecordKept::of(&told, &pane(4)).happened();
+    assert_eq!(earlier.len(), 1);
+    assert!(earlier[0].1.contains("7 could not be written"));
 }

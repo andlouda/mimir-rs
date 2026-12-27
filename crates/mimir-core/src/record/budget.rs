@@ -222,6 +222,23 @@ pub struct PaneNote {
     pub pushed_out: u64,
     /// When the last of them went.
     pub pushed_out_at: Option<u64>,
+    /// Entries that could not be written: the disk was full, another program
+    /// held the record, or something else failed.
+    pub unwritten: u64,
+    /// When the last of them came.
+    pub unwritten_at: Option<u64>,
+}
+
+impl PaneNote {
+    /// What this counts beyond an earlier state of the same note.
+    pub(super) fn beyond(&self, before: &PaneNote) -> PaneNote {
+        PaneNote {
+            over_budget: self.over_budget.saturating_sub(before.over_budget),
+            pushed_out: self.pushed_out.saturating_sub(before.pushed_out),
+            unwritten: self.unwritten.saturating_sub(before.unwritten),
+            ..*self
+        }
+    }
 }
 
 /// Several notes as one: the counts added, the times the latest.
@@ -232,6 +249,8 @@ pub fn sum_of(notes: impl IntoIterator<Item = PaneNote>) -> PaneNote {
         all.over_budget_at = all.over_budget_at.max(note.over_budget_at);
         all.pushed_out = all.pushed_out.saturating_add(note.pushed_out);
         all.pushed_out_at = all.pushed_out_at.max(note.pushed_out_at);
+        all.unwritten = all.unwritten.saturating_add(note.unwritten);
+        all.unwritten_at = all.unwritten_at.max(note.unwritten_at);
     }
     all
 }
@@ -272,6 +291,27 @@ impl Notes {
         note.over_budget = note.over_budget.saturating_add(1);
         note.over_budget_at = Some(now_ms);
         first
+    }
+
+    /// An entry of this pane could not be written. True as for
+    /// [`Notes::counted`].
+    pub fn unwritten(&mut self, pane: u64, now_ms: u64) -> bool {
+        let note = self.of(Some(pane));
+        let first = note
+            .unwritten_at
+            .is_none_or(|last| last / HOUR_MS != now_ms / HOUR_MS);
+        note.unwritten = note.unwritten.saturating_add(1);
+        note.unwritten_at = Some(now_ms);
+        first
+    }
+
+    /// `lines` lines of panes nobody can tell any more were not stored.
+    pub fn lost(&mut self, lines: u64, now_ms: u64) {
+        if lines > 0 {
+            let note = self.of(None);
+            note.over_budget = note.over_budget.saturating_add(lines);
+            note.over_budget_at = Some(now_ms);
+        }
     }
 
     /// Everything these notes hold as one: what the limits did to all
@@ -459,6 +499,7 @@ mod tests {
                     over_budget_at: Some(NOON + 5),
                     pushed_out: 42,
                     pushed_out_at: Some(NOON + 11),
+                    ..PaneNote::default()
                 },
             }
         );
@@ -481,6 +522,7 @@ mod tests {
                     over_budget_at: Some(NOON + 1),
                     pushed_out: 3,
                     pushed_out_at: Some(NOON + 2),
+                    ..PaneNote::default()
                 },
             }
         );

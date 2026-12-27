@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex};
 
 use mimir_core::guard::{Call, Verdict};
 use mimir_core::record::{
-    self, check_entry, read_record_line, AgentRecord, KeyCheck, RecordError, RecordLimits,
-    RecordLine, RecordSite, RecordStore, RecordVault, PUBLIC_FILE,
+    self, check_entry, read_record_line, AgentRecord, ChangeSecret, KeyCheck, RecordError,
+    RecordLimits, RecordLine, RecordSite, RecordStore, RecordVault, PUBLIC_FILE,
 };
 use mimir_core::record_seal::{self, LinePlace, PrivateKey, PublicKey};
 use mimir_core::seal::{MemorySeals, SealState, Seals};
@@ -81,10 +81,15 @@ impl RecordVault for Keys {
         Ok(self.key.lock().unwrap().clone().map(Secret::new))
     }
 
-    fn keep_record_key(&self, key: &Secret) -> Result<(), SecretError> {
+    fn change_record_key(&self, change: &mut ChangeSecret<'_>) -> Result<bool, SecretError> {
         self.opened()?;
-        *self.key.lock().unwrap() = Some(key.expose().to_vec());
-        Ok(())
+        let mut there = self.key.lock().unwrap();
+        let after = change(there.clone().map(Secret::new).as_ref());
+        let changed = after.is_some();
+        if let Some(after) = after {
+            *there = Some(after.expose().to_vec());
+        }
+        Ok(changed)
     }
 
     fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
@@ -92,10 +97,15 @@ impl RecordVault for Keys {
         Ok(self.marks.lock().unwrap().clone().map(Secret::new))
     }
 
-    fn keep_isolation_marks(&self, marks: &Secret) -> Result<(), SecretError> {
+    fn change_isolation_marks(&self, change: &mut ChangeSecret<'_>) -> Result<bool, SecretError> {
         self.opened()?;
-        *self.marks.lock().unwrap() = Some(marks.expose().to_vec());
-        Ok(())
+        let mut there = self.marks.lock().unwrap();
+        let after = change(there.clone().map(Secret::new).as_ref());
+        let changed = after.is_some();
+        if let Some(after) = after {
+            *there = Some(after.expose().to_vec());
+        }
+        Ok(changed)
     }
 }
 
