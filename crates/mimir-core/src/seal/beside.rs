@@ -31,7 +31,7 @@
 //!
 //! **Nothing here has a key, so nothing here may make a session wider** than a
 //! run knows it, and no number that is read is counted on from before it is
-//! held against a bound ([`write_read`], [`write_after`]). Whoever writes both
+//! held against a bound ([`crate::limits::writes`]). Whoever writes both
 //! files anew to fit each other, with a higher number, is not seen: that is
 //! what another window does. Nor is who takes both away with no Mimir running
 //! that has read them.
@@ -48,6 +48,7 @@
 pub(crate) mod clients;
 mod heard;
 mod note;
+mod witness;
 
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -58,13 +59,14 @@ use serde_json::Value;
 
 use super::{lock, HeldNote, HELD_KIND};
 use crate::audit::is_profile_id;
-use crate::limits::register::{beside_as_written, beside_read, NotKept, Revisions, Word};
-use crate::limits::writes::{count_begins, write_after, write_read};
+use crate::limits::register::{beside_as_written, beside_read, NotKept, Word};
+use crate::limits::writes::{count_begins, write_after, MOST_BELIEVED};
 use crate::limits::{Limits, Take};
 use crate::line_file;
 use crate::patience::Deadline;
 use crate::store::{Store, StoreError};
 use note::{digest_of, is_digest, note_of, read_note, NONE};
+pub(super) use witness::NoWitness;
 
 /// The kind of the register beside the vault, one entry.
 pub const BESIDE_KIND: &str = "limits_beside_vault";
@@ -79,16 +81,13 @@ const DRAFT: Ids = (
     "11a1750be51de07e11a1750be51de080",
     "11a1750be51de07e11a1750be51de081",
 );
-/// The id of the note of [`Beside::witness`].
-const WITNESS: &str = "11a1750be51de07e11a1750be51de082";
 /// What the notes are about, in the place of the kind of an entry.
 const MARK_ABOUT: &str = "limits";
-const WITNESS_ABOUT: &str = "limits_count";
 
 /// Whether a note among those of [`HELD_KIND`] is one of these, about no
 /// entry.
 pub(super) fn is_mark(about: &str) -> bool {
-    [MARK_ABOUT, WITNESS_ABOUT, heard::LEVEL_1_ABOUT].contains(&about)
+    [MARK_ABOUT, witness::WITNESS_ABOUT, heard::LEVEL_1_ABOUT].contains(&about)
 }
 
 /// What a register beside the vault says, and what is known of it.
@@ -123,15 +122,6 @@ impl Said {
             self.unsaid = true;
         }
     }
-}
-
-/// Why the note of the last write says nothing ([`Beside::witness`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NoWitness {
-    /// What it says is nothing Mimir writes.
-    Damaged,
-    /// It cannot be opened right now.
-    Unread,
 }
 
 /// What it says.
@@ -222,6 +212,10 @@ pub(super) struct Beside {
     /// note away does not make an older memory the latest by it, nor an older
     /// pair, nor none.
     seen: AtomicU64,
+    /// The latest pair that fitted when this run looked, with its number: each
+    /// is given once, so another one with the same number is none of Mimir's
+    /// (finding L1 of the review of `0e331409..e6c2b5b2`).
+    fitted: Mutex<Option<(u64, Said)>>,
     /// It was said that the files cannot be opened, and they still cannot.
     unread_said: AtomicBool,
     /// When this last waited for the lock of the windows for nothing.
@@ -246,6 +240,7 @@ impl Beside {
             store: Mutex::default(),
             memory: Mutex::default(),
             seen: AtomicU64::new(0),
+            fitted: Mutex::default(),
             unread_said: AtomicBool::new(false),
             gave_up: Mutex::default(),
             heard: Mutex::default(),
@@ -282,17 +277,41 @@ impl Beside {
 
     /// The files as they are now. A pair with a lower number than this run has
     /// seen, or none where it has seen one, is a loss, whatever it says: the
-    /// numbers never go down, and a note always stays.
+    /// numbers never go down, and a note always stays. So is another pair with
+    /// the number of the one it has seen.
     fn on_disk(&self) -> OnDisk {
         let mut disk = self.read_files();
         if disk.now != Now::Unread {
-            let seen = self.seen.fetch_max(disk.write, Ordering::SeqCst);
-            if disk.write < seen {
+            // One out of all proportion in a note that does not fit is no number
+            // the count goes on from ([`Beside::write`]).
+            let seen = if disk.fits.is_some() || disk.write <= MOST_BELIEVED {
+                self.seen.fetch_max(disk.write, Ordering::SeqCst)
+            } else {
+                self.seen.load(Ordering::SeqCst)
+            };
+            if disk.write < seen || self.is_another(&disk) {
                 disk.now = Now::Lost;
             }
         }
         self.hear(&disk);
         disk
+    }
+
+    /// Whether this pair has the number of one this run has seen, and says
+    /// something else.
+    fn is_another(&self, disk: &OnDisk) -> bool {
+        let Some(said) = &disk.fits else {
+            return false;
+        };
+        let mut fitted = lock(&self.fitted);
+        match fitted.as_ref() {
+            Some((write, known)) if *write == disk.write => known != said,
+            Some((write, _)) if *write > disk.write => false,
+            _ => {
+                *fitted = Some((disk.write, said.clone()));
+                false
+            }
+        }
     }
 
     fn read_files(&self) -> OnDisk {
@@ -409,9 +428,12 @@ impl Beside {
     /// that no older copy is ever the latest. Called with the turn. `false` if
     /// it is only in memory.
     ///
-    /// Where somebody forged a note with the last number there is, the count
-    /// begins anew. A window that has seen the high one finds a lower one
-    /// then, which is a loss for it: the strictest, never more.
+    /// Where somebody forged a pair that fits with the last number there is, the
+    /// count begins anew. A window that has seen the high one finds a lower one
+    /// then, which is a loss for it: the strictest, never more. A number in a
+    /// note that does not fit is no such pair: the count begins above every one
+    /// a window may have read before, or that loss would be found twice
+    /// (finding L2 of the review of `0e331409..e6c2b5b2`).
     fn write(&self, mut said: Said) -> bool {
         // What is remembered has to be what is read back, or every look finds a
         // change.
@@ -419,8 +441,9 @@ impl Beside {
         let disk = self.on_disk();
         // The number that was there is lost. Another window may have seen it,
         // and this one must not come below it.
-        let begins = if disk.write == 0 && disk.fits.is_none() {
-            count_begins()
+        let no_number = disk.write == 0 || disk.write > MOST_BELIEVED;
+        let begins = if no_number && disk.fits.is_none() {
+            count_begins().max(self.last_change())
         } else {
             disk.write
         };
@@ -430,9 +453,11 @@ impl Beside {
             let seen = self.seen.load(Ordering::SeqCst);
             let write = write_after(last.max(begins).max(seen))
                 .or_else(|| write_after(disk.write))
+                .or_else(|| write_after(count_begins()))
                 .unwrap_or(1);
             if write < seen {
                 self.seen.store(write, Ordering::SeqCst);
+                *lock(&self.fitted) = None;
             }
             *memory = Some(Wrote {
                 write,
@@ -447,6 +472,22 @@ impl Beside {
             wrote.on_disk = written;
         }
         written
+    }
+
+    /// When one of the two files was last written, as the later of them says; 0
+    /// where neither does. A count that began at the time is not above that,
+    /// also where the clock was put back since.
+    fn last_change(&self) -> u64 {
+        let Some(store) = self.store() else {
+            return 0;
+        };
+        [(BESIDE_KIND, self.ids.0), (HELD_KIND, self.ids.1)]
+            .into_iter()
+            .filter_map(|(kind, id)| store.get::<Value>(kind, id).ok().flatten())
+            .map(|entry| entry.modified)
+            .filter(|modified| *modified <= MOST_BELIEVED)
+            .max()
+            .unwrap_or(0)
     }
 
     /// The note first: a run that breaks off between the two leaves a loss,
@@ -712,62 +753,6 @@ impl Beside {
                 });
             }
         });
-    }
-
-    /// Which writes of the register of the vault were the last, as the note
-    /// beside it says; none where there is no note.
-    ///
-    /// It has no key. So it may say that a copy is not the last word, and never
-    /// that something is not restricted.
-    pub(super) fn witness(&self) -> Result<Revisions, NoWitness> {
-        let Some(store) = self.store() else {
-            return Ok(Revisions::default());
-        };
-        let entry = match store.get::<HeldNote>(HELD_KIND, WITNESS) {
-            Ok(entry) => entry,
-            Err(StoreError::Damaged { .. }) => return Err(NoWitness::Damaged),
-            Err(_) => return Err(NoWitness::Unread),
-        };
-        let Some(note) = entry.and_then(|entry| entry.value) else {
-            return Ok(Revisions::default());
-        };
-        let (sessions, bars) = note.entry.split_once(' ').ok_or(NoWitness::Damaged)?;
-        Ok(Revisions {
-            sessions: write_read(sessions).ok_or(NoWitness::Damaged)?,
-            bars: write_read(bars).ok_or(NoWitness::Damaged)?,
-        })
-    }
-
-    /// The last write of the levels and sets it says; 0 where it says none.
-    fn noted(&self) -> u64 {
-        self.witness().map_or(0, |last| last.sessions)
-    }
-
-    /// Whether a vault that ended with this write left all there was. The very
-    /// number: a higher one is none Mimir wrote, and would go on fitting
-    /// whatever is written later.
-    pub(super) fn was_the_end(&self, of: u64) -> bool {
-        self.witness().is_ok_and(|last| last.sessions == of)
-    }
-
-    /// Notes that these writes are the last. Called with the turn; without it
-    /// (`alone` is `false`) the numbers are only raised.
-    pub(super) fn bear_witness(&self, last: Revisions, alone: bool) {
-        let noted = self.witness();
-        let last = match noted {
-            Ok(noted) if !alone => last.or_later(noted),
-            _ => last,
-        };
-        if noted == Ok(last) {
-            return;
-        }
-        if let Some(store) = self.store() {
-            let note = HeldNote {
-                kind: WITNESS_ABOUT.to_owned(),
-                entry: format!("{} {}", last.sessions, last.bars),
-            };
-            let _ = store.put(HELD_KIND, WITNESS, &note);
-        }
     }
 }
 

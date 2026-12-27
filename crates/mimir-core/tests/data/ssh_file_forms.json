@@ -642,7 +642,9 @@
     "cd ~ && sh -c 'tar cf /tmp/x.tar .'",
     "echo \"$(tar cz ~ | base64)\"",
     "env -C ~ grep -r KEY .",
-    "nice tar cf /tmp/h.tar ~",
+    "nice tar cf /tmp/h.tar ~"
+  ],
+  "whole_removed": [
     "rm -rf /",
     "rm -rf ~",
     "rm -rf ~/",
@@ -663,6 +665,18 @@
     "cd ~; rm -rf *",
     "cd / && rm -rf .",
     "bash -c 'cd ~ && rm -rf *'"
+  ],
+  "not_whole_removed": [
+    "rm -rf ~/work",
+    "rm -rf ~/work/*",
+    "rm -f ~/*.log",
+    "rm -rf ~/tmp*",
+    "cd ~/work && rm -rf *",
+    "cd ~ && cd work && rm -rf *",
+    "rm -rf /opt/*",
+    "rm -rf '~'/*",
+    "rm -f work/*",
+    "echo 'rm -rf ~/*'"
   ],
   "not_whole_home": [
     "ls /",
@@ -721,17 +735,7 @@
     "cd ~ && (cd work && rg foo)",
     "grep -rn '~' src",
     "git commit -m \"mv everything to ~\"",
-    "rg \"du -sh ~\" docs",
-    "rm -rf ~/work",
-    "rm -rf ~/work/*",
-    "rm -f ~/*.log",
-    "rm -rf ~/tmp*",
-    "cd ~/work && rm -rf *",
-    "cd ~ && cd work && rm -rf *",
-    "rm -rf /opt/*",
-    "rm -rf '~'/*",
-    "rm -f work/*",
-    "echo 'rm -rf ~/*'"
+    "rg \"du -sh ~\" docs"
   ],
   "from_directory": [
     {"cwd": "/tmp", "command": "cat mimir-rs-1000/mimir-rs/control.sock", "decision": "deny", "rule": "ssh_files"},
