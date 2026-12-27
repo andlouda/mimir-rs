@@ -117,8 +117,8 @@ pub(crate) struct Marked {
     /// What tells it from every other session, if tmux said so when the
     /// pane was isolated.
     pub(crate) made: Option<Made>,
-    /// Whether the isolation of that name stood when a pane showed it
-    /// last.
+    /// Whether the isolation of that name, or of that session under any
+    /// name, stood when a pane showed it last.
     pub(crate) stood: bool,
 }
 
@@ -428,7 +428,7 @@ impl IsolatedPanes {
     /// The sessions of one profile (`None`: this machine) that a pane ran
     /// isolated in, one for each entry that marks: under which name, what
     /// tells the session from every other, and whether the isolation of
-    /// that name stood. From memory.
+    /// that name, or of that session, stood. From memory.
     pub(crate) fn marked(&self, profile: Option<&str>) -> Vec<Marked> {
         let known = self.known();
         known
@@ -436,7 +436,7 @@ impl IsolatedPanes {
             .filter(|(_, entry)| entry.profile.as_deref() == profile)
             .filter_map(|(_, entry)| {
                 let held_in = entry.held_in.clone()?;
-                let stood = known.stood(profile, &held_in);
+                let stood = known.stood_of(entry);
                 Some(Marked {
                     held_in,
                     made: entry.made(),

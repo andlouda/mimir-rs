@@ -272,12 +272,41 @@ impl Known {
         if self.half_reads(profile, held_in) {
             return true;
         }
-        if let Some(entry) = self.noted_here(profile, held_in) {
+        self.stands_in(&self.of(profile, held_in))
+    }
+
+    /// Whether the isolation of the session of this entry stands: of its
+    /// name ([`Known::stood`]), or of the session itself, by the entries
+    /// that could be of it. A name can be another session's by now: one that
+    /// was left isolated and renamed must not count as lifted because the
+    /// user lifted the isolation of a new session under its old name (finding
+    /// N5 of the review of 27 December 2026).
+    pub(super) fn stood_of(&self, entry: &PaneEntry) -> bool {
+        let Some(held_in) = entry.held_in.as_deref() else {
+            return entry.stood();
+        };
+        let profile = entry.profile.as_deref();
+        let could_be_it = |other: &PaneEntry| match (entry.made(), other.made()) {
+            (Some(one), Some(another)) => one.could_be(another),
+            _ => true,
+        };
+        let mut its = self.of(profile, held_in);
+        its.retain(|(_, other)| could_be_it(other));
+        self.stood(profile, held_in) || self.stands_in(&its)
+    }
+
+    /// What these entries, of one session, say of its isolation: what this
+    /// run noted last; or, from the disk alone, one that stood, unless a
+    /// lifting began after it had ended. One without an end has none to
+    /// begin after.
+    fn stands_in(&self, its: &[(&String, &PaneEntry)]) -> bool {
+        let noted = its
+            .iter()
+            .filter_map(|(id, entry)| Some((*self.written.get(*id)?, *entry)))
+            .max_by_key(|(turn, _)| *turn);
+        if let Some((_, entry)) = noted {
             return entry.stood();
         }
-        let its = self.of(profile, held_in);
-        // The disk alone: one that stood, unless a lifting began after it
-        // had ended. One without an end has none to begin after.
         its.iter().any(|(_, stood)| {
             stood.stood()
                 && !its.iter().any(|(_, lifted)| {
