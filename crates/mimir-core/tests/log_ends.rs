@@ -287,6 +287,9 @@ fn a_gap_in_a_file_of_this_run_is_said_when_as_many_lines_follow() {
     cut(&file, 1);
     write(4);
     assert_eq!(said(&vault, &store), [RECORD_CUT]);
+    cut(&file, 2);
+    write(2);
+    assert_eq!(said(&vault, &store), [RECORD_CUT], "each gap by itself");
     assert!(said(&vault, &store).is_empty());
 }
 

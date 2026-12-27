@@ -60,26 +60,27 @@ pub(super) const MARK_ABOUT: &str = "limits";
 const NONE: &str = "-";
 
 /// What the note says: which write was the last, and the digest of what the
-/// file says since. Two while it is being written, so that a run that breaks
-/// off there is no loss.
+/// file says since. It is written before the file: a run that breaks off
+/// between the two leaves a loss, and never the state before a "no".
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Mark {
     write: u64,
-    fits: Vec<String>,
+    digest: String,
 }
 
 impl Mark {
     fn read(text: &str) -> Option<Self> {
-        let mut words = text.split(' ');
-        let write = words.next()?.parse().ok()?;
-        let fits: Vec<String> = words.map(str::to_owned).collect();
-        (!fits.is_empty()).then_some(Self { write, fits })
+        let (write, digest) = text.split_once(' ')?;
+        Some(Self {
+            write: write.parse().ok()?,
+            digest: digest.to_owned(),
+        })
     }
 
     fn note(&self) -> HeldNote {
         HeldNote {
             kind: MARK_ABOUT.to_owned(),
-            entry: format!("{} {}", self.write, self.fits.join(" ")),
+            entry: format!("{} {}", self.write, self.digest),
         }
     }
 }
@@ -122,7 +123,7 @@ impl OnDisk {
             return false;
         };
         match &self.mark {
-            Ok(Some(mark)) => mark.fits.contains(digest),
+            Ok(Some(mark)) => mark.digest == *digest,
             Ok(None) => digest == NONE,
             Err(()) => false,
         }
@@ -200,8 +201,7 @@ impl Plain {
         let memory = lock(&self.memory).clone();
         match memory {
             // What this run wrote is the last word, on the disk or not.
-            Some(wrote) if wrote.write > disk.write() => Ok(wrote.content),
-            Some(wrote) if wrote.write == disk.write() && !fits => Ok(wrote.content),
+            Some(wrote) if wrote.write >= disk.write() => Ok(wrote.content),
             _ if fits => Ok(disk.content),
             _ => Err(()),
         }
@@ -227,33 +227,51 @@ impl Plain {
             // Without a place there is nothing to take away.
             return content.map_or(Ok(()), |_| Err(VaultUnreadable));
         };
-        let after = digest_of(content);
-        let mut mark = Mark {
-            write,
-            fits: vec![after.clone()],
-        };
-        // What was there is still right until the file has its new content,
-        // but only if it was right before.
-        let before = disk.digest.clone().filter(|_| disk.fits());
-        mark.fits.extend(before.filter(|before| *before != after));
-        let put = |mark: &Mark| store.put(HELD_KIND, self.ids.1, &mark.note());
-        put(&mark).map_err(|_| VaultUnreadable)?;
+        self.note(&store, write, content)?;
         match content {
             Some(content) => {
                 let content: Value =
                     serde_json::from_slice(content).map_err(|_| VaultUnreadable)?;
                 store
                     .put(BESIDE_KIND, self.ids.0, &content)
-                    .map_err(|_| VaultUnreadable)?;
+                    .map(|_| ())
+                    .map_err(|_| VaultUnreadable)
             }
-            None => {
-                store
-                    .delete(BESIDE_KIND, self.ids.0)
-                    .map_err(|_| VaultUnreadable)?;
-            }
+            None => store
+                .delete(BESIDE_KIND, self.ids.0)
+                .map(|_| ())
+                .map_err(|_| VaultUnreadable),
         }
-        mark.fits.truncate(1);
-        put(&mark).map(|_| ()).map_err(|_| VaultUnreadable)
+    }
+
+    fn note(
+        &self,
+        store: &Store,
+        write: u64,
+        content: Option<&[u8]>,
+    ) -> Result<(), VaultUnreadable> {
+        let mark = Mark {
+            write,
+            digest: digest_of(content),
+        };
+        store
+            .put(HELD_KIND, self.ids.1, &mark.note())
+            .map(|_| ())
+            .map_err(|_| VaultUnreadable)
+    }
+
+    /// The last write did not reach the file, and it would have lifted
+    /// something: what was there holds on, and the note says so again.
+    fn undo(&self, before: Option<Vec<u8>>) {
+        let mut memory = lock(&self.memory);
+        let write = memory.as_ref().map_or(0, |wrote| wrote.write);
+        if let Some(store) = self.store() {
+            let _ = self.note(&store, write, before.as_deref());
+        }
+        *memory = Some(Wrote {
+            write,
+            content: before,
+        });
     }
 
     /// The turn of all windows. One that does not get it in time goes on
@@ -369,23 +387,21 @@ impl Beside {
     /// restricts holds for this run also where it could not be written
     /// (`Err`); what lifts does not.
     pub(super) fn say(&self, words: &[Word]) -> Result<(), NotKept> {
-        let memory = lock(&self.plain.memory).clone();
-        let there = self.now();
-        let was_lost = there == Now::Lost;
-        let first = match there {
+        let first = match self.now() {
             Now::Is(_) => None,
             now => Some(now.limits().unwrap_or_default()),
         };
         if let Some(first) = first {
             let _ = self.register.put_sessions(&first);
         }
+        let before = self.plain.now().ok().flatten();
         // Read in this very call: there is no older look a "no" of another
         // window could have overtaken.
         let moment: Moment = self.register.moment();
         let said = self.register.say(words, moment);
         let lifts = words.iter().any(|word| matches!(word, Word::Give(_)));
-        if lifts && said == Err(NotKept::Vault) && !was_lost {
-            *lock(&self.plain.memory) = memory;
+        if lifts && said == Err(NotKept::Vault) {
+            self.plain.undo(before);
         }
         said
     }

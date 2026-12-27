@@ -110,7 +110,8 @@ fn a_level_lowered_while_locked_survives_a_restart_without_its_file() {
 #[test]
 fn a_register_beside_the_vault_that_is_missing_or_replaced_is_the_strictest() {
     type Harm = fn(&Setup);
-    let harms: [(&str, Harm); 4] = [
+    let harms: [(&str, Harm); 5] = [
+        ("without its note", |setup| wipe(setup, HELD_KIND)),
         ("missing", |setup| wipe(setup, BESIDE_KIND)),
         ("no register", |setup| {
             let (id, _) = beside(setup, BESIDE_KIND);
@@ -564,7 +565,12 @@ fn a_planted_register_never_gets_into_the_one_of_the_vault() {
         .map(|number| json!({"session": format!("full-{number}"), "highest": 1}))
         .collect();
     let register = |rebuilt: bool, sessions: Value| json!({"v": 1, "revision": 9, "takes": 9, "rebuilt": rebuilt, "sessions": sessions});
-    for planted in [register(false, json!(sessions)), register(true, json!([]))] {
+    let one = json!([{"session": "one-more", "highest": 1}]);
+    for planted in [
+        register(false, json!(sessions)),
+        register(false, one),
+        register(true, json!([])),
+    ] {
         let (mut setup, gate) = at_write(true);
         let before = in_vault(&setup);
         // With a true note as well: the worst that can be done.
@@ -655,6 +661,12 @@ fn a_draft_for_the_end_says_nothing_while_there_is_a_vault() {
     setup.vault = Vault::Ended;
     let gate = restart(&mut setup);
     assert_eq!(gate.pane_level(1), Level::Write);
+    // Also between the set-up of the next vault and its first settling.
+    setup.place.unlock();
+    assert_eq!(gate.pane_level(1), Level::Write);
+    setup.place.remove();
+    setup.seals.vault_ended();
+    let gate = restart(&mut setup);
     assert!(gate.set_pane_level_unticketed(1, Level::Run));
     assert_eq!(restart(&mut setup).pane_level(1), Level::Run);
 }
@@ -668,12 +680,22 @@ fn a_raise_that_cannot_be_written_beside_the_vault_is_none() {
     let (setup, gate) = at_write(true);
     assert!(gate.set_pane_level_unticketed(1, Level::Navigate));
     end_vault(&setup);
-    let place = setup.directory.path().join(BESIDE_KIND);
-    let mode = |mode| std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode));
-    mode(0o500).unwrap();
-    assert!(!gate.set_pane_level_unticketed(1, Level::Run));
-    assert_eq!(gate.pane_level(1), Level::Navigate);
-    mode(0o700).unwrap();
+    let raised = |closed: &[&str]| {
+        let mode = |mode| {
+            for kind in closed {
+                let place = setup.directory.path().join(kind);
+                std::fs::set_permissions(place, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        mode(0o500);
+        let raised = gate.set_pane_level_unticketed(1, Level::Run);
+        let now = gate.pane_level(1);
+        mode(0o700);
+        (raised, now, gate.pane_level(1))
+    };
+    let held = (false, Level::Navigate, Level::Navigate);
+    assert_eq!(raised(&[BESIDE_KIND]), held);
+    assert_eq!(raised(&[BESIDE_KIND, HELD_KIND]), held);
     assert!(gate.set_pane_level_unticketed(1, Level::Run));
 }
 
@@ -724,4 +746,56 @@ fn a_real_vault_tells_that_another_window_wrote_a_secret() {
     there.put(LIMITS_NAME, b"two").unwrap();
     let second = here.stamp(LIMITS_NAME);
     assert!(second.is_some() && second != first);
+}
+
+/// A "no" the disk does not take, with the note of it there and the file not.
+/// Fails if the older file is believed, in this run or in the next one.
+#[test]
+fn a_no_that_did_not_reach_the_file_is_not_forgotten() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (mut setup, gate) = at_write(true);
+    end_vault(&setup);
+    setup.vault = Vault::Ended;
+    let place = setup.directory.path().join(BESIDE_KIND);
+    let mode = |mode| std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let _ = gate.set_pane_level_unticketed(1, Level::Read);
+    mode(0o700).unwrap();
+    wipe(&setup, PANE_LEVEL_KIND);
+    assert_eq!(gate.pane_level(1), Level::Read);
+    assert_eq!(restart(&mut setup).pane_level(1), Level::Read);
+}
+
+/// Review of `0ff8ebee`, L3. Two windows without a vault; the older one wrote
+/// more often. Fails if the numbers of the writes start anew with a run: the
+/// older window took its own memory for the latest.
+#[test]
+fn the_latest_write_beside_the_vault_counts_whoever_made_it() {
+    let (mut setup, gate) = at_write(true);
+    end_vault(&setup);
+    setup.vault = Vault::Ended;
+    for highest in [Level::Navigate, Level::Write, Level::Navigate, Level::Write] {
+        assert!(gate.set_pane_level_unticketed(1, highest));
+    }
+    let next = restart(&mut setup);
+    assert!(next.set_pane_level_unticketed(1, Level::Read));
+    wipe(&setup, PANE_LEVEL_KIND);
+    assert_eq!(gate.pane_level(1), Level::Read);
+}
+
+/// The seals were read in this run and the register never was: that is not
+/// "there is none" (finding H1). Fails if it is taken for that.
+#[test]
+fn a_register_nobody_asked_for_is_not_one_that_does_not_exist() {
+    let (mut setup, gate) = at_write(true);
+    drop(gate);
+    let gate = restart(&mut setup);
+    let _ = setup.seals.reading();
+    setup.place.lock();
+    assert_eq!(gate.pane_level(1), Level::Read);
+    end_vault(&setup);
+    setup.vault = Vault::Ended;
+    assert_eq!(gate.pane_level(1), Level::Read);
+    assert_eq!(restart(&mut setup).pane_level(1), Level::Read);
 }
