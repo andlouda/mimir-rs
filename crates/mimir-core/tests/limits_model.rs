@@ -357,7 +357,9 @@ fn a_give_changes_only_what_it_names() {
                     }
                 }
             }
-            Give::Began(_) => unreachable!("no word of the user's: it has its own test"),
+            Give::Began(_) | Give::Gone(_) => {
+                unreachable!("no word of the user's: it has its own test")
+            }
             Give::HookOnlyBar(list) => expected.hook = Hook::OnlyBar(list.clone()),
             Give::Unbar { list, rules } => {
                 let at = LISTS.iter().position(|known| known == list).unwrap();
@@ -407,6 +409,33 @@ fn a_session_mimir_began_is_free_only_after_a_loss_and_where_nothing_is_kept() {
         .unwrap();
     limits.give(&Give::Began(known.place.clone())).unwrap();
     assert_eq!(level(Some(&limits), &[], known), Level::Read);
+}
+
+/// Review of `0ff8ebee`, M4. Fails if the sessions Mimir made and that came
+/// and went keep the next one from being known: it started at level 1.
+#[test]
+fn after_a_loss_there_is_always_room_for_a_session_mimir_makes() {
+    let mut limits = Limits::after_a_loss();
+    let session = |number: usize| place(None, &format!("pane-{number}"));
+    let restricted = Shown {
+        place: place(None, "restricted"),
+        ..stranger()
+    };
+    let raised = Give::Level(restricted.place.clone(), Level::Navigate);
+    limits.give(&raised).unwrap();
+    for number in 0..3 * MAX_SESSIONS {
+        limits.give(&Give::Began(session(number))).unwrap();
+        let shown = Shown {
+            place: session(number),
+            ..stranger()
+        };
+        assert_eq!(level(Some(&limits), &[], &shown), Level::Run, "{number}");
+    }
+    assert_eq!(level(Some(&limits), &[], &restricted), Level::Navigate);
+    // One that is gone leaves nothing, and its name stands for nothing.
+    limits.give(&Give::Gone(session(1))).unwrap();
+    limits.give(&Give::Gone(restricted.place.clone())).unwrap();
+    assert_eq!(level(Some(&limits), &[], &restricted), Level::Read);
 }
 
 #[test]

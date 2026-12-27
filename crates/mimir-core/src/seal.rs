@@ -86,6 +86,7 @@ use crate::vault_seen::VaultSeen;
 
 pub(crate) mod beside;
 pub use beside::BESIDE_KIND;
+pub use limits::LIMITS_LOST;
 mod known;
 pub(crate) mod limits;
 mod taken_over;
@@ -418,6 +419,13 @@ pub trait SealVault: Send + Sync {
     /// error, so is this, and `change` is not asked. It must not ask this
     /// place for anything.
     fn change(&self, name: &str, change: &mut Changing<'_>) -> Result<bool, VaultUnreadable>;
+    /// Something that changes whenever any window writes the value of this
+    /// name, or takes it away; also while the vault is locked. `None` where
+    /// there is no such value, or it cannot be told. Quick: for a look before
+    /// every decision.
+    fn stamp(&self, _name: &str) -> Option<String> {
+        None
+    }
     /// Calls `listener` at every lock from now on.
     fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>);
 }
@@ -480,6 +488,10 @@ impl SealVault for VaultSeals {
             .map_err(|_| VaultUnreadable)
     }
 
+    fn stamp(&self, name: &str) -> Option<String> {
+        self.vault.stamp(&SecretId::new(name)?)
+    }
+
     fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>) {
         self.vault.tell_on_lock(listener);
     }
@@ -493,6 +505,9 @@ impl SealVault for VaultSeals {
 /// refuses one of its own secrets whose file is gone.
 pub struct MemorySeals {
     state: Mutex<VaultState>,
+    /// Every change of a value has a number of its own ([`SealVault::stamp`]).
+    changes: AtomicUsize,
+    stamps: Mutex<BTreeMap<String, usize>>,
     rollback_checked: AtomicBool,
     values: Mutex<BTreeMap<String, Vec<u8>>>,
     /// Every name a value was ever kept under: what the sealed index of a
@@ -514,6 +529,8 @@ impl MemorySeals {
     fn with(state: VaultState) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(state),
+            changes: AtomicUsize::new(0),
+            stamps: Mutex::default(),
             rollback_checked: AtomicBool::new(true),
             values: Mutex::new(BTreeMap::new()),
             listed: Mutex::new(BTreeSet::new()),
@@ -626,6 +643,9 @@ impl MemorySeals {
     /// vault of format 2 lets anybody put an older copy back).
     pub fn put_raw(&self, name: &str, value: &[u8]) {
         lock(&self.values).insert(name.to_owned(), value.to_vec());
+        self.changes.fetch_add(1, Ordering::SeqCst);
+        let change = self.changes.load(Ordering::SeqCst);
+        lock(&self.stamps).insert(name.to_owned(), change);
         lock(&self.listed).insert(name.to_owned());
     }
 }
@@ -685,6 +705,11 @@ impl SealVault for MemorySeals {
         }
         self.written(name);
         Ok(true)
+    }
+
+    fn stamp(&self, name: &str) -> Option<String> {
+        let there = lock(&self.values).contains_key(name);
+        there.then(|| lock(&self.stamps).get(name).map(usize::to_string))?
     }
 
     fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>) {
@@ -1590,7 +1615,7 @@ impl Seals {
         };
         // That there has to be a register beside the vault is about no entry.
         notes.retain(|(about, _), _| about != beside::MARK_ABOUT);
-        inner.limits.beside.use_store(store);
+        inner.limits.use_store(store);
         let (kind, entry) = ENDED_NOTE;
         let noted = notes.remove(&(kind.to_owned(), entry.to_owned())).is_some();
         let after_vault = noted || unread || ended;
@@ -1602,6 +1627,10 @@ impl Seals {
             taken_over: Vec::new(),
             taken_over_at: None,
         });
+        // A run that broke off right after a vault ended left only the draft.
+        if self.has_no_vault() {
+            self.limits_from_draft(inner);
+        }
     }
 
     /// What counts of the entries that give a right, and what does not,
@@ -1646,7 +1675,7 @@ impl Seals {
         });
         self.limits_place(store);
         (there || Store::new_id().is_ok_and(|id| store.put(HELD_KIND, &id, &note).is_ok()))
-            && self.limits_leave()
+            && self.limits_draft()
     }
 
     /// The vault ends: what counted until now goes on counting in this run,
@@ -1758,9 +1787,7 @@ impl Seals {
     /// vault, and entries count as stored (as at a start without one).
     pub fn vault_ended(&self) {
         if let Some(inner) = self.inner.as_ref() {
-            // Written before the vault went ([`Seals::note_end`]); said once
-            // more, so that no way to end one leaves it out.
-            let _ = self.limits_leave();
+            self.limits_leave();
             inner.end();
             inner.limits.ended();
             inner.seen.ended();

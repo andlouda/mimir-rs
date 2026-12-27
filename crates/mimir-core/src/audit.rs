@@ -359,7 +359,7 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// removed a way into the vault (`vault_way_removed`). They belong to the
 /// role [`USER`] alone and name nothing: no path, no secret, no name of
 /// one, nothing that was typed.
-pub const VAULT_ACTIONS: [&str; 21] = [
+pub const VAULT_ACTIONS: [&str; 22] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
@@ -374,6 +374,7 @@ pub const VAULT_ACTIONS: [&str; 21] = [
     "vault_record_key_swapped",
     "vault_record_key_orphaned",
     "vault_seals_unreadable",
+    crate::seal::LIMITS_LOST,
     crate::log_ends::LOG_CUT,
     crate::log_ends::RECORD_CUT,
     "vault_gone_confirmed",

@@ -7,7 +7,8 @@ mod takings;
 
 use mimir_core::access::{Gate, PaneSession, SealedKind, PANE_LEVEL_KIND};
 use mimir_core::limits::register::{Kept, Register, LIMITS_NAME};
-use mimir_core::seal::{BESIDE_KIND, HELD_KIND, PROFILE_KIND};
+use mimir_core::limits::{Place, Shown, Take};
+use mimir_core::seal::{Seals, BESIDE_KIND, HELD_KIND, PROFILE_KIND};
 use mimir_core::sets::{PANE_SETS_KIND, REVIEW};
 use mimir_proto::control::Level;
 use mimir_proto::ssh::{SshProfile, SshPurpose};
@@ -449,4 +450,278 @@ fn a_raise_that_fails_leaves_the_lower_of_the_two() {
     assert!(!gate.set_pane_level_unticketed(1, Level::Run));
     mode(0o700).unwrap();
     assert_eq!(gate.pane_level(1), Level::Navigate);
+}
+
+/// Another window over the same vault and the same files, with pane 1 in the
+/// same session.
+fn window(setup: &Setup) -> (Seals, Gate) {
+    let seals = Seals::new(setup.place.clone());
+    let gate = setup.start_without_session();
+    gate.use_seals(seals.clone());
+    show(&gate, 1, takings::SESSION);
+    show(&gate, 2, "pane-2");
+    (seals, gate)
+}
+
+/// Review of `0ff8ebee`, H1. Fails if a register that does not read holds
+/// only until the vault locks: "nothing was read" is not "there is nothing".
+#[test]
+fn a_register_that_does_not_read_holds_on_when_the_vault_locks_and_when_it_ends() {
+    for ends in [false, true] {
+        let (mut setup, gate) = at_write(true);
+        drop(gate);
+        setup.place.put_raw(LIMITS_NAME, b"nonsense");
+        let gate = restart(&mut setup);
+        gate.settle_seals();
+        let levels = |gate: &Gate| (gate.pane_level(1), gate.pane_level(2));
+        let strictest = (Level::Read, Level::Read);
+        assert_eq!(levels(&gate), strictest);
+        setup.place.lock();
+        assert_eq!(levels(&gate), strictest, "locked");
+        if ends {
+            end_vault(&setup);
+            setup.vault = Vault::Ended;
+            assert_eq!(levels(&gate), strictest, "ended");
+        }
+        let gate = restart(&mut setup);
+        assert_eq!(levels(&gate), strictest, "restarted, ended: {ends}");
+    }
+}
+
+/// The same review, H2. Fails if a window goes by the copy it read before
+/// another one lowered a level, open or locked.
+#[test]
+fn a_level_lowered_in_another_window_holds_in_this_one_at_once() {
+    let (setup, gate) = at_write(true);
+    let (_, other) = window(&setup);
+    assert_eq!(gate.pane_level(1), Level::Write);
+    assert!(other.set_pane_level_unticketed(1, Level::Read));
+    assert_eq!(gate.pane_level(1), Level::Read);
+    // Locked here, it cannot read what changed: the strictest.
+    show(&gate, 2, "pane-2");
+    assert_eq!(gate.pane_level(2), Level::Run);
+    setup.place.lock();
+    assert_eq!(gate.pane_level(2), Level::Run, "nothing changed");
+    setup.place.unlock();
+    assert!(other.set_pane_level_unticketed(1, Level::Navigate));
+    setup.place.lock();
+    assert_eq!(gate.pane_level(2), Level::Read);
+    setup.place.unlock();
+    assert_eq!(gate.pane_level(2), Level::Run);
+    assert_eq!(gate.pane_level(1), Level::Navigate);
+}
+
+/// The same, for good: the window with the older copy ends the vault.
+#[test]
+fn the_end_of_the_vault_leaves_what_another_window_lowered() {
+    for locked in [false, true] {
+        let (mut setup, gate) = at_write(true);
+        assert_eq!(gate.pane_level(1), Level::Write);
+        let (_, other) = window(&setup);
+        assert!(other.set_pane_level_unticketed(1, Level::Read));
+        if locked {
+            setup.place.lock();
+        }
+        end_vault(&setup);
+        setup.vault = Vault::Ended;
+        assert_eq!(gate.pane_level(1), Level::Read, "locked: {locked}");
+        let gate = restart(&mut setup);
+        assert_eq!(gate.pane_level(1), Level::Read, "locked: {locked}");
+    }
+}
+
+/// The same review, M1. Somebody edits the one file and leaves its number.
+/// Fails if a file is believed that the note beside it does not vouch for.
+#[test]
+fn an_edited_register_beside_the_vault_lifts_nothing() {
+    let (mut setup, gate) = at_write(true);
+    assert!(gate.set_pane_level_unticketed(1, Level::Navigate));
+    let first = gate;
+    end_vault(&setup);
+    setup.vault = Vault::Ended;
+    let (id, mut value) = beside(&setup, BESIDE_KIND);
+    value["sessions"] = json!([]);
+    setup.plant(BESIDE_KIND, &id, &value);
+    wipe(&setup, PANE_LEVEL_KIND);
+    assert_eq!(first.pane_level(1), Level::Navigate, "this run knows it");
+    let gate = restart(&mut setup);
+    assert_eq!(gate.pane_level(1), Level::Read);
+    assert!(gate.limits_lost());
+    // A new vault takes over no more than that.
+    setup.place.unlock();
+    setup.vault = Vault::Open;
+    gate.settle_seals();
+    assert_eq!(gate.pane_level(1), Level::Read);
+    assert_eq!(restart(&mut setup).pane_level(1), Level::Read);
+}
+
+/// The same review, M2. Fails if a file nobody of Mimir's wrote gets into the
+/// register of the vault: it could fill it, or set everything to "lost" for
+/// good.
+#[test]
+fn a_planted_register_never_gets_into_the_one_of_the_vault() {
+    let sessions: Vec<Value> = (0..mimir_core::limits::MAX_SESSIONS)
+        .map(|number| json!({"session": format!("full-{number}"), "highest": 1}))
+        .collect();
+    let register = |rebuilt: bool, sessions: Value| json!({"v": 1, "revision": 9, "takes": 9, "rebuilt": rebuilt, "sessions": sessions});
+    for planted in [register(false, json!(sessions)), register(true, json!([]))] {
+        let (mut setup, gate) = at_write(true);
+        let before = in_vault(&setup);
+        // With a true note as well: the worst that can be done.
+        setup.place.lock();
+        assert!(gate.set_pane_level_unticketed(1, Level::Navigate));
+        setup.place.unlock();
+        let (id, _) = beside(&setup, BESIDE_KIND);
+        let (note, mut said) = beside(&setup, HELD_KIND);
+        setup.plant(BESIDE_KIND, &id, &planted);
+        said["entry"] = json!(format!("9 {}", digest_of(&planted)));
+        setup.plant(HELD_KIND, &note, &said);
+        wipe(&setup, PANE_LEVEL_KIND);
+        let gate = restart(&mut setup);
+        gate.settle_seals();
+        assert_eq!(in_vault(&setup), before, "{planted}");
+        // It restricts, beside.
+        let strict = if planted["rebuilt"] == true {
+            Level::Read
+        } else {
+            Level::Run
+        };
+        assert_eq!(gate.pane_level(2), strict);
+    }
+}
+
+fn digest_of(value: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(value.to_string().as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn in_vault(setup: &Setup) -> mimir_core::limits::Limits {
+    match Register::new(setup.place.clone()).read(true) {
+        Kept::Is(limits) => limits,
+        other => panic!("a register that reads: {other:?}"),
+    }
+}
+
+/// The same review, M2: a level there is no room for in the vault. Fails if
+/// its note is all that keeps it.
+#[test]
+fn a_level_a_full_register_does_not_take_is_kept_beside_it() {
+    let (mut setup, gate) = at_write(true);
+    let other = Register::new(setup.place.clone());
+    for number in 0..mimir_core::limits::MAX_SESSIONS - 1 {
+        let shown = Shown {
+            place: Place {
+                profile: None,
+                session: format!("full-{number}"),
+            },
+            made: None,
+            ours: false,
+            by_profile: std::collections::BTreeSet::new(),
+        };
+        other.take(&Take::AtMost(shown, Level::Read)).unwrap();
+    }
+    show(&gate, 2, "pane-2");
+    assert!(gate.set_pane_level_unticketed(2, Level::Navigate));
+    wipe(&setup, PANE_LEVEL_KIND);
+    let gate = restart(&mut setup);
+    gate.settle_seals();
+    assert_eq!(gate.pane_level(2), Level::Navigate);
+    // And it can be raised again.
+    assert!(gate.set_pane_level_unticketed(2, Level::Run));
+    assert_eq!(restart(&mut setup).pane_level(2), Level::Run);
+}
+
+/// The same review, L1. The draft for the end of a vault that did not end is
+/// there for a moment. Fails if another window goes by it, or takes it in.
+#[test]
+fn a_draft_for_the_end_says_nothing_while_there_is_a_vault() {
+    let (mut setup, gate) = at_write(true);
+    drop(gate);
+    setup.place.lock();
+    let gate = restart(&mut setup);
+    // Never open in this run: the draft is the strictest.
+    assert!(setup.seals.note_end(&setup.store));
+    setup.place.unlock();
+    let (_, other) = window(&setup);
+    other.settle_seals();
+    assert_eq!(other.pane_level(1), Level::Write);
+    assert_eq!(other.pane_level(2), Level::Run);
+    setup.seals.end_not_done();
+    assert_eq!(gate.pane_level(2), Level::Run);
+    // One that stays because Mimir broke off counts once the vault is gone.
+    assert!(setup.seals.note_end(&setup.store));
+    setup.place.remove();
+    setup.vault = Vault::Ended;
+    let gate = restart(&mut setup);
+    assert_eq!(gate.pane_level(1), Level::Write);
+    assert!(gate.set_pane_level_unticketed(1, Level::Run));
+    assert_eq!(restart(&mut setup).pane_level(1), Level::Run);
+}
+
+/// The same review, L4: the vault is gone, and the disk takes nothing. Fails
+/// if a level is raised for this run although that could not be written.
+#[test]
+fn a_raise_that_cannot_be_written_beside_the_vault_is_none() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (setup, gate) = at_write(true);
+    assert!(gate.set_pane_level_unticketed(1, Level::Navigate));
+    end_vault(&setup);
+    let place = setup.directory.path().join(BESIDE_KIND);
+    let mode = |mode| std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    assert!(!gate.set_pane_level_unticketed(1, Level::Run));
+    assert_eq!(gate.pane_level(1), Level::Navigate);
+    mode(0o700).unwrap();
+    assert!(gate.set_pane_level_unticketed(1, Level::Run));
+}
+
+/// The same review, M3. Fails if a loss is said nowhere, or at every look.
+#[test]
+fn a_loss_is_found_once_and_shown_until_it_is_over() {
+    let (mut setup, gate) = at_write(true);
+    setup.place.lock();
+    assert!(gate.set_pane_level_unticketed(1, Level::Read));
+    assert!(!setup.seals.take_limits_lost());
+    assert!(!gate.limits_lost());
+    wipe(&setup, BESIDE_KIND);
+    let gate = restart(&mut setup);
+    assert!(gate.limits_lost());
+    assert!(setup.seals.take_limits_lost());
+    assert!(!setup.seals.take_limits_lost(), "once");
+    setup.seals.give_back_limits_lost();
+    assert!(setup.seals.take_limits_lost(), "the log took nothing");
+    setup.place.unlock();
+    gate.settle_seals();
+    assert!(gate.limits_lost(), "until the user raised what they want");
+}
+
+/// What tells a window that another one wrote the register, over two real
+/// vaults on one directory. Fails if a write of the other one, or a file that
+/// is taken away, cannot be told, also while this one is locked.
+#[test]
+fn a_real_vault_tells_that_another_window_wrote_a_secret() {
+    use mimir_core::seal::{SealVault, VaultSeals};
+    use mimir_core::secrets::{Secret, Vault};
+    use std::sync::Arc;
+
+    let place = tempfile::tempdir().unwrap();
+    let master = Secret::new(b"correct horse battery".to_vec());
+    let ours = Arc::new(Vault::open(&place.path().join("vault")));
+    ours.set_up(&master).unwrap();
+    let theirs = Arc::new(Vault::open(&place.path().join("vault")));
+    theirs.unlock(&master).unwrap();
+    let (here, there) = (VaultSeals::new(ours.clone()), VaultSeals::new(theirs));
+    assert_eq!(here.stamp(LIMITS_NAME), None);
+    here.put(LIMITS_NAME, b"one").unwrap();
+    let first = here.stamp(LIMITS_NAME);
+    assert!(first.is_some());
+    there.put("mimir-log-ends", b"another secret").unwrap();
+    assert_eq!(here.stamp(LIMITS_NAME), first, "not this one");
+    ours.lock();
+    assert_eq!(here.stamp(LIMITS_NAME), first, "locked");
+    there.put(LIMITS_NAME, b"two").unwrap();
+    let second = here.stamp(LIMITS_NAME);
+    assert!(second.is_some() && second != first);
 }

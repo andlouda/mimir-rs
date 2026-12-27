@@ -693,6 +693,7 @@ pub fn ai_state(
         seals: Some(access.gate.seal_state()),
         unconfirmed: access.gate.unconfirmed(),
         kept_limits: access.gate.kept_limits(),
+        limits_lost: access.gate.limits_lost(),
         taken_over: taken_over.entries,
         taken_over_at: taken_over.at,
         noted: access.gate.noted_unconfirmed(),
