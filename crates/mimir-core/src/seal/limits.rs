@@ -25,8 +25,9 @@
 //!   was the last ([`Seals::write_register`]). It has no key, so it can only
 //!   end a copy, and what lies beside, a vault that ended in another window or
 //!   a forged end, can only add to one ([`Held::when_gone`]). By the user's
-//!   word that the vault is gone, what lies beside is all there is for a window
-//!   that knows no better (finding M1 of the review of `9ffe440b..b6881973`).
+//!   word that the vault is gone, that is all there is for a window that never
+//!   read anything; any other one adds what it read, however old
+//!   ([`Seals::limits_draft`]).
 //! - **"Siegel neu anlegen":** never. Nothing in the vault bears witness, and
 //!   what is sealed there is for good.
 //!
@@ -423,7 +424,9 @@ impl Seals {
             Reading::Unsealed | Reading::Held(_) => {
                 let _ = self.limits_from_draft(inner);
             }
-            Reading::Withheld(_) => {}
+            // A window nobody asks sees here what the others wrote, and what a
+            // vault left that ended there ([`Held::when_gone`]).
+            Reading::Withheld(_) => drop(self.limits()),
         }
         inner.limits.beside.take_found()
     }

@@ -11,9 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// No count of writes gets here, so one above it is none Mimir wrote.
 pub(super) const MOST_WRITES: u64 = 1 << 62;
 /// Up to here a number nothing vouches for decides where a new register
-/// begins to count. Far above every time in milliseconds, and far enough below
-/// [`MOST_WRITES`] that whoever forges it uses nothing up.
-pub(super) const MOST_BELIEVED: u64 = 1 << 52;
+/// begins to count, and one beside the vault goes on. Far above every time in
+/// milliseconds, and far enough below [`MOST_WRITES`] that whoever forges it
+/// uses nothing up.
+pub(crate) const MOST_BELIEVED: u64 = 1 << 52;
 
 /// A number of a write as a note gives it.
 pub(crate) fn write_read(text: &str) -> Option<u64> {
