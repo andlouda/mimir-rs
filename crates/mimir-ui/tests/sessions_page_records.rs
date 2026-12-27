@@ -9,7 +9,7 @@
 //! English. Above each test stands the line of the program to revert to
 //! see it fail.
 
-use gpui::{px, size, Bounds, Entity, Pixels, TestAppContext, VisualContext, VisualTestContext};
+use gpui::{px, size, Bounds, Entity, Pixels, TestAppContext, VisualTestContext};
 use mimir_proto::{IsolatedBy, IsolationEnd, PaneId, PastSession, Said};
 use mimir_ui::sessions_page::{self, Listing, Machine, RecordLine, Records, SessionsPage};
 

@@ -290,7 +290,7 @@ impl ClientsBeside {
             Now::Is(nos) => nos,
             Now::Unread => self.in_doubt(),
             // Perhaps in the middle of a write of another window.
-            Now::Lost => self.turn(InTurn::now),
+            Now::Lost => self.turn(|turn| turn.now()),
         }
     }
 

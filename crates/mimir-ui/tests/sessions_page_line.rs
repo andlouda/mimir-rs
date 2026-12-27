@@ -9,9 +9,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{
-    px, size, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualContext, VisualTestContext,
-};
+use gpui::{px, size, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
 use mimir_proto::{PaneId, PastSession, Said};
 use mimir_ui::sessions_page::{
     self, line_text, Asked, Listing, Machine, SessionsPage, SessionsPageEvent,

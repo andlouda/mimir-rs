@@ -7,6 +7,7 @@
 //!
 //! The core is a double that holds its answers back where a test says so.
 //! Above each test stands the line of the program to revert to see it fail.
+#![allow(dead_code, unused_imports)]
 
 include!("support/workspace.rs");
 

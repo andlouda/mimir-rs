@@ -5269,7 +5269,7 @@ fn no_answer_of_the_two_tools_is_handed_on_whatever_mimir_says() {
     });
     let result = result_of(served.only());
     assert_eq!(result["isError"], true);
-    assert!(result.get("structuredContent").map_or(true, Value::is_null));
+    assert!(result.get("structuredContent").is_none_or(Value::is_null));
 
     // Mimir's own refusal comes back as it was said.
     for (name, arguments) in [
