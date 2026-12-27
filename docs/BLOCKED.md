@@ -4328,3 +4328,14 @@ Was gilt, steht in der SPEC ("Das Register im Tresor", "Die höchste Stufe steht
 5. **Nach einem Verlust zählt kein altes Siegel über eine Stufe:** Es kann älter sein als der Klick, der sie senkte.
 
 **Folge für den Nutzer:** Ein älteres Mimir sieht Stufen nicht, die mit diesem gesenkt wurden.
+
+### Zwei Fragen, für den Eigentümer entschieden (27. Dezember 2026; er kann sie zurücknehmen)
+
+Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPEC ("Das Register neben dem Tresor"); Code: `seal/beside.rs`, `seal/limits.rs`; Tests: `limits_beside.rs`.
+
+- **Frage 1:** Was gilt für eine Stufe, die gesenkt wurde, solange der Tresor gesperrt war oder es noch kein Register gab? **Entscheidung:** Sie gilt auch nach einem Neustart und kommt nie höher zurück, als der Nutzer sie gewählt hat. Lässt sie sich noch nicht versiegeln, wird sie so gehalten, dass eine fehlende oder ausgetauschte Datei das Strengste bedeutet, nicht Stufe 4.
+- **Frage 2:** Was gilt, wenn der Nutzer den Tresor beendet oder löscht? **Entscheidung:** Das hebt nie eine Stufe. Einschränkungen überleben es; lassen sie sich nicht nachprüfbar mitnehmen, ist alles auf dem Strengsten, bis der Nutzer es mit einem eigenen Klick neu setzt.
+- **Was das nicht kann:** Sind alle Spuren zugleich weg (Notiz, Datei, Vermerk) und läuft kein Mimir, das sie kennt, merkt es niemand. Ohne Schlüssel gibt es dagegen kein Mittel; die SPEC sagt es.
+- **Auch die Sets:** Beim Ende des Tresors kommen Stufen **und** Sets mit. Bei gesperrtem Tresor gilt das Neue nur für Stufen; Sets halten bis Schritt 6 wie bisher ihr Eintrag und ihr Siegel.
+- **Folge:** Wer einen Tresor löscht, den er in diesem Lauf nie geöffnet hat, findet jede ältere Sitzung auf Stufe 1. Die Seite "Tresor" sagt das vorher. Sitzungen, die Mimir danach selbst anlegt, sind frei.
+- **Ein geänderter Test:** `limits_moved.rs`, `what_is_confirmed_on_the_page_reaches_the_register`. Alle Erwartungen bleiben. Der Klick kommt jetzt vor der Übernahme statt danach: Der Test braucht einen Eintrag mit Siegel, und den schreibt ein Klick nach der Übernahme seit diesem Schritt nicht mehr. Die sieben anderen Tests, die vorher scheiterten, sind unverändert.
