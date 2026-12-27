@@ -65,10 +65,15 @@ use rust_i18n::t;
 
 use mimir_term::{
     as_one_line, encode_key, encode_mouse, link_at, reference_at, search, search_rows,
-    without_box_frame, GridPoint, KeyModifiers, Link, MouseAction, MouseButton as ReportedButton,
-    MouseReporting, Reference, Run, SearchMatch, Selection, Terminal, MAX_COLUMNS,
-    MAX_SCREEN_LINES,
+    without_box_frame, GridPoint, KeyModifiers, Link, Mark, MouseAction,
+    MouseButton as ReportedButton, MouseReporting, Reference, Run, SearchMatch, Selection,
+    Terminal, MAX_COLUMNS, MAX_SCREEN_LINES,
 };
+
+mod copying;
+mod link_stood;
+
+pub use link_stood::LINK_REST;
 
 actions!(
     terminal,
@@ -100,6 +105,11 @@ actions!(
 pub enum TerminalViewEvent {
     /// Typed input for the program.
     Input(Vec<u8>),
+    /// A copy left something out: what `blanked` cells hold, because the
+    /// screen does not show it, or the frame of a box. The owner tells
+    /// the user, who can have it all the same ("Copy raw" in the menu of
+    /// the pane).
+    CopyLeftOut { blanked: usize, frame: bool },
     /// Text the user wants to paste; the owner applies the paste rules.
     /// `confirmed` is the user's yes to a question from `ask_to_paste`.
     Paste { text: String, confirmed: bool },
@@ -542,6 +552,9 @@ pub struct TerminalView {
     /// (`chooses_links`). The address under it is underlined. `None`
     /// otherwise, which is nearly always: then no address is looked for.
     link_pointer: Option<(Point<Pixels>, Modifiers)>,
+    /// The link under the resting pointer as it was found last, and when
+    /// output changed it (`link_stood.rs`).
+    rested: link_stood::Rested,
     /// Where the pane takes the pointer, as of the last frame: it tells
     /// whether the pointer is over the pane when only a key changes.
     hitbox: Option<Hitbox>,
@@ -584,6 +597,7 @@ impl TerminalView {
             remote_overtaken: false,
             search: None,
             link_pointer: None,
+            rested: link_stood::Rested::default(),
             hitbox: None,
             reported_button: None,
             reported_cell: None,
@@ -616,6 +630,8 @@ impl TerminalView {
         self.remote_told = (!overtaken).then(Instant::now);
         if self.remote != remote {
             self.remote = remote;
+            // A reference under the pointer may be a link from now on.
+            self.look_at_link_anew();
             cx.notify();
         }
     }
@@ -950,8 +966,15 @@ impl TerminalView {
     /// Feeds program output into the grid. This grid is a copy for painting
     /// and selecting; what the program asks of the terminal is answered by
     /// the owner of the program.
+    ///
+    /// All of it at once, in the order it comes: the grid of the window
+    /// is never behind what the window was told, so it shows what the
+    /// grid of the core showed after the same output (docs/SPEC.md,
+    /// "Derselbe Stand").
     pub fn feed(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.terminal.feed(bytes);
+        // Output may have changed the link under the resting pointer.
+        self.note_pointed_link(cx);
         if let Some(search) = &mut self.search {
             // Searching all of the scrollback for every piece of output
             // would be work without end during a flood.
@@ -1173,6 +1196,15 @@ impl TerminalView {
     pub fn resize_grid(&mut self, columns: u16, rows: u16, cx: &mut Context<Self>) {
         self.terminal.resize(columns.into(), rows.into());
         self.selection = None;
+        cx.notify();
+    }
+
+    /// Takes what the core says about the output at this place of it
+    /// (`Event::Mark`): the same mark, applied the same way, at the same
+    /// place among the output as in the grid of the core.
+    pub fn mark(&mut self, mark: Mark, cx: &mut Context<Self>) {
+        self.terminal.mark(mark);
+        self.note_pointed_link(cx);
         cx.notify();
     }
 
@@ -2173,7 +2205,7 @@ impl TerminalView {
             return;
         }
         self.autoscroll = None;
-        if let Some(text) = self.selected_text().filter(|text| !text.is_empty()) {
+        if let Some(text) = self.selected_text_told(cx).filter(|text| !text.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             cx.write_to_primary(ClipboardItem::new_string(text));
         }
@@ -2250,7 +2282,7 @@ impl TerminalView {
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.selected_text().filter(|text| !text.is_empty()) {
+        if let Some(text) = self.selected_text_told(cx).filter(|text| !text.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -2267,7 +2299,7 @@ impl TerminalView {
     /// Copies the selection as one line: for an address or a command that
     /// the program itself broke into lines.
     fn copy_as_one_line(&mut self, cx: &mut Context<Self>) {
-        let line = self.selected_text().map(|text| as_one_line(&text));
+        let line = self.selected_text_told(cx).map(|text| as_one_line(&text));
         if let Some(line) = line.filter(|line| !line.is_empty()) {
             cx.write_to_clipboard(ClipboardItem::new_string(line));
         }
@@ -2288,6 +2320,7 @@ impl TerminalView {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(output.text));
+        self.tell_left_out(output.blanked, false, cx);
         if !output.complete {
             cx.emit(TerminalViewEvent::OutputIncomplete);
         }
@@ -2460,6 +2493,7 @@ impl TerminalView {
         }
         let before = self.pointed_link();
         self.link_pointer = pointer;
+        self.look_at_link_anew();
         if self.pointed_link() != before {
             cx.notify();
         }
@@ -2534,7 +2568,12 @@ impl TerminalView {
                     .then(|| self.link_under(position))
                     .flatten();
                 match chosen {
-                    Some(link) => cx.emit(TerminalViewEvent::LinkChosen(link.address)),
+                    Some(link) if self.link_stood(cx) => {
+                        cx.emit(TerminalViewEvent::LinkChosen(link.address));
+                    }
+                    // Output has just changed the link under the pointer:
+                    // the click opens nothing, and is nothing else.
+                    Some(_) => cx.notify(),
                     None => {
                         // A reference that is no link yet: an occasion to
                         // ask for the remote, for a window without the
@@ -2596,6 +2635,16 @@ impl TerminalView {
                 keys: None,
                 enabled: true,
                 action: Self::copy_menu_address,
+            });
+        }
+        // Only where a copy of the selection would leave something out.
+        if self.copy_leaves_out() {
+            entries.push(MenuEntry {
+                selector: "menu-copy-raw",
+                label: t!("menu.copy_raw").into_owned(),
+                keys: None,
+                enabled: true,
+                action: Self::copy_raw,
             });
         }
         entries.extend([

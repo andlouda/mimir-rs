@@ -4393,3 +4393,123 @@ Entschieden nach "Sicherheit und Stabilität zuerst"; der Eigentümer kann jeden
 
 - **Frage:** Was gilt für eine Installation mit fünf Dateien (ohne Lizenztexte), wenn die neue Version acht installiert?
 - **Entscheidung:** Sie wird weiter erkannt, geprüft, aktualisiert und entfernt. Beim Aktualisieren bleibt keine vorige Version: `--rollback` kann Dateien ersetzen, aber keine wegnehmen. Eine fremde Datei an einer der neuen Stellen wird nicht überschrieben.
+
+## Terminal: was Ausgabe kosten darf (24. Dezember 2026, T-1 bis T-10 und R1, R3; geschrieben ohne Bauen, weder übersetzt noch getestet noch formatiert)
+
+Befunde aus `target/m2/audit/terminal.md` und `target/m2/audit/robustness.md` (R1, R3), ein Commit je Befund auf `w-term-bounds`. Die Regeln stehen in `docs/SPEC.md`, "Was Ausgabe kosten darf".
+
+Entscheidungen beim Bau:
+
+1. **Wer sagt, wo eine Steuerzeichenkette ist (T-3)?** Zur Wahl standen eine getreue Nachbildung des Parsers mit Vergleichstest, ein eigener `Handler` zwischen Parser und Gitter, und beides. Gewählt: Derselbe Parser (`vte::Parser`) läuft ein zweites Mal mit, einen Schritt voraus (`mimir-term/src/sieve.rs`). Eine Nachbildung kann immer abweichen, auch mit Test; der zweite Parser ist der Code selbst. Der `Handler` allein genügt nicht: Die Länge einer Kette sieht er erst, wenn der Parser sie schon ganz im Speicher hat, und die Wiederholung führt der Parser selbst aus. Preis: Jedes Byte wird zweimal gelesen (ohne Gitterarbeit).
+2. **Wo stehen die Grenzen der Verstärker (R1)?** In Mimirs eigenem `Handler` (`guard.rs`), für beide Gitter: Zeichen ohne Breite je Zelle, Titel, beiseitegelegte Titel, Ziel und Kennung eines Links. Der `Handler` der Bibliothek hat für jede Methode einen leeren Rumpf; fehlt bei einem Update eine neue Methode in `guard.rs`, tut der Befehl des Programms still nichts. Das steht am Kopf der Datei und gehört zu jedem Update von `alacritty_terminal`.
+3. **Wie die Grenze je Zelle greift (T-1).** Ob ein Zeichen Breite hat, entscheidet die Bibliothek; Mimir bildet das nicht nach, sondern sieht die Zelle vor und nach dem Schreiben an und kürzt sie sofort auf 8. Für einen Augenblick hält eine Zelle also 9, nie mehr. Abgeschrieben ist nur die Wahl der Zelle (drei Fälle), mit einem Test je Fall.
+4. **Wiederholung (T-4, R3):** höchstens ein Bildschirm. Die Zahl wird vor der Bibliothek verkleinert, indem die Sequenz für ihre wenigen Bytes zurückgehalten und neu geschrieben wird; eine über 32 Bytes aufgefüllte wird gar nicht ausgeführt (ein Abbruchzeichen statt ihres letzten Bytes). Folge: Der Anfang einer Sequenz erreicht die Bibliothek erst mit ihrem Ende; sichtbar ist das nicht.
+5. **Scheiben für das Fenster (T-4):** nach Arbeit gemessen (Bytes plus wiederholte Zeichen), nicht nach Zeit, damit Tests und Rechner dieselben Schnitte sehen; kein eigener Thread für das Gitter des Fensters. Grenzen: Ein einzelnes Stück von 512 Bytes voller Wiederholungen sind bis zu 57 Bildschirme Arbeit am Stück (bei 1000 mal 500 Zellen spürbar). Ein Tastendruck Enter während eines Rückstands merkt sich die Stelle des Befehls nach dem Gitter, wie es gerade ist. Die Zeile "Programm hat die Maus" im Kopf folgt wartender Ausgabe erst mit der nächsten Ausgabe.
+6. **Ein Gitter entscheidet (T-5):** der Kern, mit einer eigenen Marke in der Ausgabe des Panes. Die Marke steht damit in jedem Mitschnitt der Ausgabe und bei jedem Client, der sie roh bekommt; sie ist eine Kette, die jedes Terminal übergeht. Ein Programm, das sie selbst schreibt, beendet nur seine eigene Aktualisierung.
+7. **Was ein Client an verborgenen Stellen liest (T-6):** Leerzeichen, wie der Mensch. Kein Hinweis "hier ist etwas verborgen" (ließe sich fälschen und verschöbe den Text) und nicht den Text selbst. Ein Zähler verborgener Zellen in der Antwort von `read_pane` wäre eine spätere Ergänzung.
+8. **Schwelle für "nicht zu sehen" (T-6):** dieselbe wie bisher bei Links (Abstand unter 0x30). Folge: Sehr dunkles Grau auf dem Schwarz des Panes (die Graustufen 232 bis 235, abgedunkeltes Schwarz) wird nicht kopiert. Für Kopieren, Lesen und Suche zählt der Grund, den Mimir wirklich zeichnet; für Links und Verweise wie bisher auch die Farbe, die ein Programm nennt (OSC 11).
+9. **Die Zeile am Cursor und die Grenze für Clients** lesen weiter alles, auch Verborgenes: Der Kern soll einen Befehl nicht milder beurteilen, weil ein Teil verborgen ist, und eine Zeile nur aus Verborgenem ist keine leere Zeile.
+10. **Antworten (T-10):** eine Liste erlaubter Formen statt "was die Bibliothek schickt". Die Form `u` (Tastaturmodus) ist erlaubt, obwohl die Tastatur von kitty aus ist: Sie besteht nur aus Ziffern.
+
+Geänderte bestehende Tests: keine. Verhalten, das sich ändert und das ein bestehender Test anders erwarten könnte (ungeprüft, ohne Bauen): Eine Steuerzeichenkette zählt ab dem Escape (früher ab dem Byte danach) und hat außer bei OSC 52 nur noch 4096 Bytes; `Terminal::row_chars` und die Suche sehen verborgenen Text nicht mehr; `Event::Output` eines Panes kann die Marke `ESC ] mimir;update;ends BEL` enthalten; mehrere Titel und Glocken in einem Stück Ausgabe ergeben je ein Ereignis, der Titel an der Stelle des ersten.
+
+Nicht gebaut, je eine Zeile:
+
+- **Vorschlag aus R1, nicht gebaut:** Mimir setzt sich beim Start selbst eine Grenze für den Adressraum (`setrlimit(RLIMIT_AS)`), damit ein übersehener Verstärker Mimir mit einer Meldung beendet und nicht den Rechner. Offen: welcher Wert (GPUI, Schriften und Software-Rendering belegen viel Adressraum, ohne ihn zu benutzen), ob er für Kern und Fenster verschieden sein muss und was aus Panes ohne tmux wird. Braucht eine Messung auf dem Pi und die Entscheidung des Eigentümers.
+- **T-7** (ein Klick öffnet das Ziel unter dem Zeiger in diesem Moment, nicht das, das die Zeile am Fuß gezeigt hat): nicht billig, weil es die Zeigerlogik in `mimir-ui/src/terminal.rs` ändert (über der Größengrenze). Vorschlag des Audits: das gezeichnete Ziel und seine Zeit merken, nur dieses öffnen und nur, wenn es einige hundert Millisekunden unverändert stand.
+- **T-8, Rest:** `pane.title` ist weiter ein offenes Feld; richtig wäre ein Typ, dessen einziger Leser die gezeigte Form gibt.
+- **T-9** (unsichtbare Zeichen in einem Schreiben über OSC 52; nichts bremst einen Host): nicht gebaut. Frage an den Eigentümer: Soll ein Schreiben mit einem Zeichen der Liste "Unsichtbare Zeichen" ganz verworfen werden? Das träfe auch Emoji mit Variantenwähler (ein in vim kopiertes "❤️" käme nicht mehr an). Die Meldezeile bleibt flüchtig; eine Liste der Schreiben auf der Seite "Log" fehlt.
+- **Ohne Test geblieben** (aus der Liste des Audits): dass der Text eines Schreibens in keinem Log und keinem Audit-Eintrag steht (nur die `Debug`-Form ist geprüft); die Abnahmetests 3, 4 und 6 unter einem Desktop (`e2e/acceptance.py`, von `ci/check.sh` nicht aufgerufen); ein Link, der sich zwischen Zeichnen und Klick ändert (T-7).
+- **Frage zur SPEC:** "Rahmenzeichen von Agenten-Boxen werden entfernt" gilt auch für Abnahmetest 2 ("byte-gleich"): Eine Zeile der Quelle, die wie ein Rahmen aussieht, fällt beim Kopieren weg. Welche Regel geht vor?
+- **Antworten an das Programm** sind in der Zahl nicht begrenzt (65 000 Anfragen in einem Stück Ausgabe ergeben 65 000 kleine Ereignisse); der Kern behält davon 1024 Bytes. Im Rahmen des Grundsatzes (ein Vielfaches der Bytes), aber unschön.
+- **Einfügen:** Ein Tabulator übersteht das Säubern, und einzeiliger Text geht ohne Klammern an ein Programm ohne Modus 2004: Dort ist Tab eine Taste (bekannt aus der fünften Prüfung).
+
+## Terminal: nach der Prüfung von `w-term-bounds` (25. Dezember 2026, TB-1 bis TB-15; geschrieben ohne Bauen, weder übersetzt noch getestet noch formatiert)
+
+Befunde aus `target/m2/patch-review-term-bounds.md`, auf demselben Zweig, ein Commit je Befund. Die Regel, die entscheidet (Hauptsitzung): Was der Kern beurteilt, was ein Client liest und was der Nutzer sieht, ist derselbe Stand des Gitters, oder Mimir sagt, dass es nicht so ist. Dieser Abschnitt ersetzt im Abschnitt davor die Entscheidungen 6 und 8 und die Zeilen zu T-7, T-9 und zur SPEC-Frage.
+
+Entscheidungen der Hauptsitzung (nach den Empfehlungen der Prüfung), gebaut:
+
+1. **Marken sind Ereignisse, nie Bytes (TB-1, TB-7).** `mimir_proto::PaneMark` geht als `PtyEvent::Marked` vom tmux-Strom zum Pane, als `Event::Mark` vom Pane an die Clients und als Eintrag in den Rückstand des Fensters. `Terminal::mark` ist der eine Weg, sie anzuwenden; der Kern ruft für sein Gitter nichts anderes auf. Was in der Ausgabe hinter `ESC ] mimir;` steht, wird verworfen.
+2. **Kontrast nach Helligkeit, Schwelle 1,3 (TB-6).** Verborgener Text (SGR 8) ist immer verborgen. Was ausgelassen wird, wird gezählt und gesagt: Meldezeile und "Roh kopieren" für den Nutzer, das Feld `blanked` für einen Client.
+3. **Verbinder und Variantenwähler bleiben in Kopien (TB-9)**; Richtungszeichen und die übrigen unsichtbaren Zeichen nicht.
+4. **OSC 52 (T-9):** verworfen wird ein Schreiben nur mit Richtungszeichen, Tags oder anderen Steuerzeichen.
+5. **"Byte-gleich" geht vor dem Entfernen von Rahmen:** Ein Rahmen fällt nur mit einer ganzen Box.
+6. **T-7 ist gebaut**, in einem eigenen Modul.
+7. **Adressraum-Grenze: nicht gebaut.** Erst messen; dann `RLIMIT_DATA` oder ein systemd-Scope mit `MemoryMax`, nicht `RLIMIT_AS`.
+
+Entscheidungen beim Bau:
+
+1. **Wie tmux-Marken zum Pane kommen.** Der tmux-Strom schreibt weiter in einen Puffer und merkt sich daneben, vor welchem Byte eine Marke steht; das Ereignis an das Pane trägt dann Stücke (Bytes oder Marke). So blieb die Schleife des tmux-Clients, wie sie war. Eine Marke mit einer geheimen Zufallszahl in den Bytes wäre kleiner gewesen und ist verworfen: Sie stünde in jedem Mitschnitt.
+2. **Welche Entscheidungen alles Wartende füttern (TB-2).** Die fünf Stellen, an denen das Fenster für den Kern oder einen Client aus seinem Gitter liest (`Ask::CursorLine`, `BracketedPaste`, `AlternateScreen`, die Form einer Taste, die ein Client schickt, die letzte Ausgabe für einen Client), und das Schließen für Clients. Nicht: was der Nutzer selbst mit der Hand tut (Tasten, Markieren, Klick auf einen Link, Enter). Das richtet sich nach dem Bild, das er sieht, und der Kopf des Panes sagt, dass es zurück ist. Das Einfügen entscheidet ohnehin der Kern an seinem Gitter. Grund: Ein Tastendruck, der erst Megabytes füttert, käme zu spät; Strg+C muss durchgehen.
+3. **Aus dem Gitter des Kerns statt des Fensters** (die andere Möglichkeit der Anweisung) ist nicht gebaut: Es bräuchte eine neue Anfrage je Entscheidung durch die Zugangsprüfung. Das Füttern vor der Entscheidung ist begrenzt, weil das Fenster die Ausgabe des Panes über 1 MiB beim Kern anhalten lässt; was dann noch unterwegs ist (bis zu acht Ereignisse von je 256 KiB), kommt dazu. Im schlimmsten Fall sind das einige Sekunden auf dem Pi, in denen das Fenster steht, bevor die Frage vor Enter erscheint. Offen, ob das reicht.
+4. **Anhalten je Pane (TB-8):** `Request::HoldOutput`. Ein Halt endet nach zwei Sekunden von selbst und wird mit jedem Stück Ausgabe, das noch kommt, neu erbeten, damit ein Client, der fort ist, kein Pane für immer anhält. Die Anfrage hat keine eigene Stufe: Sie kommt vom Fenster; ob ein Client von außen sie schicken kann, habe ich nicht geprüft (er könnte ein Pane damit bremsen, nicht mehr).
+5. **Was als Arbeit zählt (TB-4):** Nur Bekanntes ist billig; jede unbekannte Sequenz zählt als ein Bildschirm, Löschen und Einfügen in der Zeile als eine Zeile. Folge: Ein Programm, das viele unbekannte Sequenzen schreibt, sieht sein eigenes Pane im Fenster langsamer.
+6. **Wo Mimir eine Aktualisierung selbst beendet (TB-5):** nach den Bytes, die die Bibliothek für sie hält (`Processor::sync_bytes_count`), plus der gezählten Arbeit, auf das Byte genau; während eine Aktualisierung offen ist, bekommt die Bibliothek nie mehr, als sie knapp über die Grenze bringt.
+7. **T-7, enger als im Audit:** Ein Klick tut nur dann nichts, wenn Ausgabe den Link unter dem ruhenden Zeiger in den letzten 300 ms geändert hat. Eine Wartezeit nach jeder Bewegung des Zeigers (der Vorschlag des Audits) hätte 30 bestehende Tests geändert und jeden Klick verzögert; der Angriff braucht den Wechsel durch Ausgabe.
+8. **"Roh kopieren"** steht nur im Menü, wo eine Kopie der Auswahl etwas ausließe: Das Menü hat an jeder Breite Platz für seine Einträge, und ein neuer fester Eintrag hätte das verschoben.
+9. **Zwei gleich helle Farben verschiedenen Tons** gelten als nicht zu sehen (Kontrast der Helligkeit allein). Selten; gezählt und roh angeboten.
+
+Geänderte bestehende Tests, mit Grund (keiner gelockert, um zu bestehen):
+
+- `mimir-term/tests/closed_to_clients.rs::a_picture_rebuilt_from_the_history_of_tmux_is_closed_as_a_whole`: nimmt die Marken als `Terminal::mark` statt als Bytes (es gibt sie als Bytes nicht mehr); dass eine Marke in Stücken ankommen kann, entfällt damit.
+- `mimir-core/src/tmux.rs`, Tests: Die Konstanten für die Marken sind dort eigene Platzhalter, die der Helfer an die Stellen der Marken setzt; die Erwartungen sind dieselben.
+- `mimir-core/tests/{tmux,ssh,ssh_chain,host}.rs`: Die Helfer lesen über `pty::recv_plain`, weil Ausgabe mit Marken ein eigenes Ereignis ist.
+- `mimir-term/tests/copy_transforms.rs`: sieben Tests nach der neuen Regel für Rahmen (ein Rand allein bleibt; Zeilen aus einer Box ohne deren Ränder bleiben; zwei Tests füttern die Box jetzt ganz; eine Box mit einer Tabellenzeile behält ihren Rahmen).
+- `mimir-term/tests/command_output.rs`, `mimir-core/tests/reading.rs` und alle Tests, die `Carried::Content`, `ServerMessage::Content` oder `Response::PaneContent` bauen: das neue Feld `blanked: 0`.
+- Meine eigenen Tests des ersten Durchgangs in `sync_update.rs`, `backlog.rs`, `terminal_slices.rs`, `sync_mark.rs`, `shown.rs` sind an die neuen Schnittstellen angepasst.
+
+Offen:
+
+- **TB-12:** Eine Wiederholung, deren Zahl verkleinert wird, verliert ein Steuerzeichen, das mitten in ihr stand (`ESC [ 9 LF 9 b`).
+- **TB-15:** `kept_beside_the_grid` zählt nur den Bildschirm, der gerade gezeigt wird.
+- **TB-14:** Der Spielraum von 4096 Zeilen je Gitter ist nicht angefasst.
+- **Dass ein Rahmen entfernt wurde, sagt die Meldezeile nicht** (Teil der Empfehlung zu "byte-gleich").
+- **Die Seite "Log" führt Schreiben eines Hosts in die Zwischenablage nicht auf** (Teil der Empfehlung zu T-9).
+- **Die Antwort auf das Lesen einer Ressource über MCP** (ohne strukturierte Antwort) nennt `blanked` nicht; die Antwort des Werkzeugs `read_pane` tut es.
+- **`Request::HoldOutput` und `Event::Mark`** haben keinen Test des Drahtformats in `mimir-proto/tests`.
+- **Enter des Nutzers während eines Rückstands** merkt sich die Stelle des Befehls nach dem Bild, das er sieht.
+
+## Terminal: nach der zweiten Prüfung von `w-term-bounds` (25. Dezember 2026, TB2-1 bis TB2-14; geschrieben ohne Bauen, weder übersetzt noch getestet noch formatiert)
+
+Befunde aus `target/m2/patch-review-term-bounds-2.md`. Dieser Abschnitt geht dem Abschnitt davor vor, wo sie sich widersprechen (dort: Entscheidungen 2 bis 4 beim Bau und alles über Scheiben, Rückstand und Anhalten).
+
+Entscheidungen der Hauptsitzung:
+
+1. **Die Maschinerie, die das Gitter des Fensters zurückbleiben lässt, ist aus diesem Zweig genommen** (`Backlog`, Füttern in Scheiben, `TerminalView::settled`, `Request::HoldOutput`, der Kopf "Ausgabe wartet"). Zwei Prüfungen fanden im selben Teil je einen hohen Befund, und jede Reparatur schob den veralteten Stand eine Stufe weiter. Das Fenster füttert wieder sofort und in Reihenfolge, wie auf `main`; Kern und Fenster sind damit von der Bauart her im selben Stand. Die Grenzen für Speicher und Verstärker bleiben. Geparkt auf `w-term-slices`.
+2. **Kontrast 1,1 gegen den Grund, den das Pane zeichnet (TB2-5).** Verborgen ist nur, was wirklich niemand sieht; eine Regel für Kopieren, Lesen, Suche und Links.
+3. **Eine Grenze für alle Gitter (TB2-1).** Der Schalter für die Zwischenablage entscheidet nur hinter dem Parser.
+
+Entscheidungen beim Bau:
+
+1. **Die Optionen des Panes wandern nicht ins Fenster** (die Anweisung ließ beides zu: in `PaneOpened` mitgeben oder beide aus einer Funktion bauen). `Limits::of_grid` macht die Grenzen des Siebs allein aus der Größe des Gitters; der Schalter der Zwischenablage hat nur noch hinter dem Parser Wirkung, und dort hört das Fenster nicht hin. Der Verlauf ist für beide eine Zahl (`CoreOptions` nimmt den Vorgabewert von `TerminalOptions`). `PaneOpened` zu erweitern hätte 147 Stellen geändert und nichts hinzugefügt, was ein Gitter anders macht. Bekommt `TerminalOptions` je ein Feld, das den Inhalt eines Gitters ändert, muss es in `PaneOpened`.
+2. **Mimir beendet eine überfällige Aktualisierung weiter selbst (TB-5 bleibt).** Es braucht nichts von dem, was entfernt wurde: nur, was das Sieb über die Kosten einer Sequenz sagt, und die Bytes, die die Bibliothek hält. Die Stelle hängt von Ausgabe und Gittergröße ab und ist nach TB2-1 in jedem Gitter dieselbe. Ohne es gäbe die Bibliothek bis zu 2 MiB in einem Aufruf frei.
+3. **Die neue Größe wird wieder angewandt, wo sie ankommt** (wie auf `main`); ein Eintrag in einer Schlange ist auch für die Marken nicht nötig, weil nichts wartet.
+4. **`TerminalView::terminal()` behält seinen Namen.** Nach dem Entfernen gibt es kein unfertiges Gitter mehr, vor dem der Name warnen müsste.
+5. **Was mit der Palette nicht zu sehen ist (TB2-5):** zwölf der 120 Farbpaare (gleich hell), darunter Blau auf Magenta, und gewöhnlicher Text auf Gelb (1,08). Die Regel der Hauptsitzung ist ein Verhältnis der Helligkeit; sie sieht den Farbton nicht. Die Paare stehen in `tests/shown_palette.rs`. Frage an den Eigentümer: das Magenta der Palette verschieben (Vorschlag der Prüfung) oder die Regel um den Farbton ergänzen?
+6. **Damit sind wieder zu sehen**, was bei 1,3 verborgen war: das Schwarz der Palette auf dem Schwarz des Panes (1,27), die Graustufen 233 und 234, `38;2;48;0;0` auf Schwarz (1,13). Verborgen bleibt `38;2;0;0;48` (1,04).
+7. **Links gehen nach derselben Regel wie Kopien:** Es zählt der Grund, den das Pane zeichnet, nicht mehr zusätzlich die Farbe, die ein Programm nennt (OSC 11).
+
+Für die Zweige, die hierauf treffen:
+
+- **`w-isolation-keep` (und `-v3`)** legt eine Marke `ESC ] mimir;closed;here BEL` als Bytes in die Ausgabe und erkennt sie in einem `Scan`, den es hier nicht mehr gibt; das Sieb verwirft die Kette, das Gitter des Fensters würde nie schließen. Er muss stattdessen: eine Variante `PaneMark::ClosedHere` in `mimir-proto`; einen Arm in `Terminal::mark`, der `close_to_clients()` ruft; an seinen drei Stellen in `pane.rs` `self.mark(PaneMark::ClosedHere)` rufen, und wo die Marke hinter Ausgabe steht, erst `self.fed(bytes)`, dann die Marke (nie an die Bytes hängen); keine Konstante, kein Zustand im Sieb; im Testhelfer von `tmux.rs` deckt `OutputPiece::Mark(other) => panic!` die neue Variante schon ab. Das Fenster bekommt die Marke als `Event::Mark` und wendet sie über `TerminalView::mark` an; ein eigenes `close_to_clients` des Fensters für diesen Fall entfällt dann.
+- **`w-gate-focus`** verschiebt `read_for` aus `workspace/access.rs`. Der Körper braucht das Feld `blanked`: `Carried::Content { .., blanked }` aus `Response::PaneContent { blanked, .. }` für Bildschirm und Verlauf, und `u32::try_from(output.blanked).unwrap_or(u32::MAX)` aus `CommandOutput` für die letzte Ausgabe. Das Lesen selbst ist wie auf `main` (`held.view.read(cx).terminal()`), das ist nach dem Entfernen richtig.
+- **`w-texts-truth`, `w-agent-state`:** neue Varianten von `TerminalViewEvent` (`CopyLeftOut`), `Event` (`Mark`) und `PtyEvent` (`Marked`) brauchen Arme in ihren vollständigen `match`; `triggers.rs` hat zwei neue Einträge (`event:TerminalViewEvent.CopyLeftOut`, `menu:terminal.copy-raw`).
+
+Geänderte bestehende Tests, mit Grund: `mimir-term/tests/links.rs::a_program_that_names_another_background_hides_nothing_behind_that`, zweite Hälfte: Grauer Text auf dem Schwarz des Panes ist zu sehen, die Adresse ist ganz (eine Regel für alle). Meine eigenen Tests sind an die Schwelle 1,1 und an das Entfernen angepasst.
+
+Offen (alles zu Scheiben, Rückstand und Anhalten steht auf `w-term-slices`):
+
+- **T-4 ist nur zum Teil beantwortet.** Die Wiederholung ist begrenzt; Sequenzen, die für wenige Bytes den ganzen Bildschirm bearbeiten (`ESC # 8`, `ESC c`, `CSI 2 J`, Schieben), kosten im Kern und im Fenster weiter einen Bildschirm je Sequenz, am Stück je Ereignis (bis 256 KiB). Das Fenster kann dabei stehen, wie auf `main`.
+- **TB2-9:** Zeilenvorschübe, die schieben, zählen nicht als Arbeit; das betrifft jetzt nur noch die Grenze einer offenen Aktualisierung.
+- **TB2-14:** `SendEnter` ohne Antwort in der Zeit fällt weiter auf die Frage ohne Zeile.
+- **TB-12, TB-14, TB-15** wie im Abschnitt davor.
+- Kein Test mit echtem tmux prüft, dass ein Wiederaufnehmen `Marked` mit "beginnt" vor und "endet" nach dem Bild liefert und dass `Event::Mark` in dieser Reihenfolge bei einem Client ankommt; kein Test des Drahtformats für `Event::Mark`.
+- Die Seite "Log" führt Schreiben eines Hosts in die Zwischenablage nicht auf; das Lesen einer Ressource über MCP nennt `blanked` nicht.
+
+**Auf den Stand von `main` gebracht (27. Dezember 2026, Zweig `p-term-bounds`; geschrieben, nicht gebaut, nicht geprüft):**
+
+- **Frage 1:** `main` liest die Zeile am Cursor seit dem 24. Dezember über mehrere Zeilen und mit einer Obergrenze (G15, M7, M8), `w-term-bounds` liest sie mit allem Verborgenen. Welche gilt? **Entscheidung:** beides. Verbinden, Obergrenze und Zeichen für "gekürzt" sind die von `main`; gelesen wird überall der rohe Inhalt der Zellen.
+- **Frage 2:** Eine Zelle behält nur noch acht kombinierende Zeichen. Damit verschwand das Zeichen für "gekürzt", das `main` bei einer überlangen Zelle setzt. **Entscheidung:** Es bleibt: Eine volle Zelle gilt als nicht ganz gelesen. Der Test von `main` gilt unverändert.
+- **Frage 3:** Zählt ein verborgener Rahmen als Rahmen einer Box und beendet die Zeile? **Entscheidung:** nein, nur ein sichtbarer, vor dem nichts Verborgenes steht. Im Zweifel steht mehr in der Frage.
+- **Offen aus der zweiten Prüfung:** TB2-6 (der Kern verarbeitet bis zu 256 KiB in einem Stück, bevor er wieder Befehle annimmt) und TB2-9 (Steuerzeichen, die schieben, zählen nicht als Arbeit).

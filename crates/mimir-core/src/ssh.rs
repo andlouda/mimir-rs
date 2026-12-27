@@ -3859,6 +3859,9 @@ async fn hand_over_settings(
                         return Err(invalid("the host says too much before the shell starts"));
                     }
                 }
+                // Also output with marks among it (`PtyEvent::Marked`)
+                // would end the wait here. Only a session in tmux says
+                // such, and those do not come this way.
                 other => {
                     ended = other;
                     return Ok(false);
