@@ -175,10 +175,7 @@ impl Held {
         if !handed {
             let left = self.end_in(&self.beside);
             let all_there = left.is_some_and(|left| match &said {
-                InForce::Is(copy) => left
-                    .limits
-                    .unwrap_or_default()
-                    .restricts_no_less_than(copy),
+                InForce::Is(copy) => left.limits.unwrap_or_default().restricts_no_less_than(copy),
                 InForce::Nothing => true,
                 InForce::Unreadable => false,
             });
