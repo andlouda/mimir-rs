@@ -71,7 +71,8 @@ impl Dice {
 
     fn give(&mut self, world: &[Shown]) -> Give {
         let shown = world[self.below(world.len())].clone();
-        match self.below(5) {
+        match self.below(6) {
+            5 => Give::BarGone(self.list()),
             4 => Give::Lifted(shown.place),
             0 => Give::Level(shown.place, self.level()),
             1 => Give::SetOn(shown, self.set()),
@@ -228,7 +229,14 @@ fn what_another_state_restricts_is_restricted_as_well() {
         limits.take(&Take::AsWell(Box::new(other.clone()))).unwrap();
         let now = in_force(Some(&limits), &[], &shown);
         assert!(now.allows_no_more_than(&was), "round {round}");
-        assert_eq!((&now.hook, &now.bars), (&was.hook, &was.bars));
+        assert_eq!(now.hook, was.hook);
+        // What the user put into a list there; Mimir's own hold in one that is
+        // not known, and are no word of theirs.
+        let own: BTreeSet<Rule> = mimir_judge::bar::destructive().into_iter().collect();
+        for (now, theirs) in now.bars.iter().zip(&theirs.bars) {
+            let said: BTreeSet<Rule> = theirs.difference(&own).cloned().collect();
+            assert!(now.is_superset(&said), "round {round}");
+        }
         let each = shown.iter().zip(&now.sessions);
         for ((shown, now), (was, theirs)) in each.zip(was.sessions.iter().zip(&theirs.sessions)) {
             assert!(now.0 <= theirs.0, "round {round}: {shown:?}");
@@ -366,6 +374,10 @@ fn a_give_changes_only_what_it_names() {
                 let left: BTreeSet<Rule> = before.bars[at].difference(rules).cloned().collect();
                 assert!(now.bars[at].is_superset(&left), "round {round}");
                 expected.bars[at].clone_from(&now.bars[at]);
+            }
+            Give::BarGone(list) => {
+                let at = LISTS.iter().position(|known| known == list).unwrap();
+                expected.bars[at] = mimir_judge::bar::destructive().into_iter().collect();
             }
         }
         assert_eq!(given, Ok(()));
