@@ -948,7 +948,13 @@ impl Core {
         let seals = vault
             .clone()
             .map_or_else(crate::seal::Seals::none, |vault| {
-                crate::seal::Seals::of_vault_seen(vault, vault_seen.clone())
+                // With the places of the markers: there the witness that
+                // seals were made is kept (review of 25 December 2026, VH-M3).
+                crate::seal::Seals::of_vault_witnessed(
+                    vault,
+                    vault_seen.clone(),
+                    vault_markers.places().to_vec(),
+                )
             });
         if let Some(store) = &store {
             seals.load_held(store, vault_markers.ended());
@@ -1247,6 +1253,9 @@ async fn record_status(
         key_check: seal.check.map(|check| match check {
             record::KeyCheck::Fine => mimir_proto::RecordKeyCheck::Fine,
             record::KeyCheck::Made => mimir_proto::RecordKeyCheck::Made,
+            // A new key pair after a new key of the vault: for the page a
+            // key that was made, with nothing lost.
+            record::KeyCheck::Renewed => mimir_proto::RecordKeyCheck::Made,
             record::KeyCheck::Swapped => mimir_proto::RecordKeyCheck::Swapped,
             record::KeyCheck::Orphaned => mimir_proto::RecordKeyCheck::Orphaned,
         }),
@@ -1307,6 +1316,8 @@ fn record_after_opening(
     };
     if vault.state() == VaultState::Unlocked {
         let _ = store.unlocked();
+        // A move of "make the key of the record anew" that broke off.
+        store.finish_aside(crate::hook_server::now_ms());
     }
     let Some(log) = log else {
         return;
@@ -1321,6 +1332,23 @@ fn record_after_opening(
     if let (Err(_), Some(finding)) = (log.record(&crate::vault_lock::vault_entry(word)), finding) {
         store.give_back_finding(finding);
     }
+}
+
+/// Runs an act that gives the vault a new key (a way removed, another master
+/// password, the take-over). What it makes final and in which state the ways
+/// were is written into the log (`crate::vault_ways_log`); and since a new
+/// key of the vault retires the key of the record, the new one is made right
+/// after it (finding V-M3 of the audit of the vault).
+fn with_new_key(
+    vault: Option<&Vault>,
+    record: Option<&RecordStore>,
+    log: Option<&AuditLog>,
+    act: impl FnOnce() -> Response,
+) -> Response {
+    let kind = crate::vault_ways_log::Act::NewKey;
+    let answer = crate::vault_ways_log::around(vault, log, kind, act);
+    record_after_opening(record, vault, log);
+    answer
 }
 
 /// After the vault was opened: the seals over rights entries are looked
@@ -1772,6 +1800,27 @@ impl MemoryGuard {
             no_core_file: self.hardened.no_core_file,
             open_anyway: self.open_anyway.load(std::sync::atomic::Ordering::SeqCst),
             shut_by_start: self.shut_by_start.is_some(),
+            swap: match self.hardened.swap {
+                crate::swap::Swap::None => mimir_proto::VaultSwap::None,
+                crate::swap::Swap::Kept => mimir_proto::VaultSwap::Kept,
+                crate::swap::Swap::OnDisk => mimir_proto::VaultSwap::OnDisk,
+                crate::swap::Swap::Unknown => mimir_proto::VaultSwap::Unknown,
+            },
+            // As tried at the start, and as this run had to keep its keys
+            // since: asked anew each time the page asks.
+            key_memory: match (self.hardened.key_memory, crate::secrets::key_memory()) {
+                (crate::secrets::KeyMemory::Locked, crate::secrets::KeyMemory::Locked) => {
+                    mimir_proto::VaultKeyMemory::Locked
+                }
+                (crate::secrets::KeyMemory::NotLocked, _)
+                | (_, crate::secrets::KeyMemory::NotLocked) => {
+                    mimir_proto::VaultKeyMemory::NotLocked
+                }
+                (crate::secrets::KeyMemory::NotLockedLimit, _)
+                | (_, crate::secrets::KeyMemory::NotLockedLimit) => {
+                    mimir_proto::VaultKeyMemory::NotLockedLimit
+                }
+            },
         }
     }
 
@@ -3054,6 +3103,19 @@ impl State {
                 });
                 return;
             }
+            Request::MakeRecordKeyAnew { proof } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                let (record, log) = (self.record_store.clone(), self.hook_log.clone());
+                let memory = self.memory.clone();
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    let (record, log) = (record.as_deref(), log.as_deref());
+                    either(make_record_key_anew(
+                        &memory, vault, key, record, log, &proof,
+                    ))
+                });
+                return;
+            }
             Request::SetVaultAutoLock { auto_lock: choice } => {
                 let (vault, auto_lock) = (self.vault.clone(), Arc::clone(&self.auto_lock));
                 let (store, log) = (self.data_store.clone(), self.hook_log.clone());
@@ -3207,41 +3269,46 @@ impl State {
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let memory = self.memory.clone();
+                let log = self.hook_log.clone();
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(add_key(&memory, vault, key, &proof, &name, &pin, confirmed))
+                    // Adding a key writes the record of the ways anew from
+                    // the head: made while they read "changed" or "lost",
+                    // that is logged (`vault_ways_log`).
+                    let act = crate::vault_ways_log::Act::KeyAdded;
+                    crate::vault_ways_log::around(vault, log.as_deref(), act, || {
+                        either(add_key(&memory, vault, key, &proof, &name, &pin, confirmed))
+                    })
                 });
                 return;
             }
             Request::RemoveVaultWay { proof, way } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let memory = self.memory.clone();
-                let log = self.hook_log.clone();
+                let (record, log) = (self.record_store.clone(), self.hook_log.clone());
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(remove_way(
-                        &memory,
-                        vault,
-                        key,
-                        &proof,
-                        &way,
-                        log.as_deref(),
-                    ))
+                    let (record, log) = (record.as_deref(), log.as_deref());
+                    with_new_key(vault, record, log, || {
+                        either(remove_way(&memory, vault, key, &proof, &way, log))
+                    })
                 });
                 return;
             }
             Request::ChangeMasterPassword { old, new } => {
                 let vault = self.vault.clone();
                 let memory = self.memory.clone();
+                let (record, log) = (self.record_store.clone(), self.hook_log.clone());
                 answer_later(reply, move || {
                     // A new key of the vault reads every secret into this
                     // memory to seal it again.
                     if let Err(refused) = memory.lets_open() {
                         return refused;
                     }
+                    let (record, log) = (record.as_deref(), log.as_deref());
                     // The old master password is the proof here, and the
                     // vault checks it before it looks at the new one.
-                    with_vault(vault.as_deref(), |vault| {
+                    let change = |vault: &Vault| -> Result<(), VaultFailure> {
                         // What the hardware keys answered for the new key
                         // of a vault of format 3; given back if no new key
                         // is made.
@@ -3252,13 +3319,30 @@ impl State {
                             vault.give_back_answers(answers);
                         }
                         Ok(changed?)
+                    };
+                    with_new_key(vault.as_deref(), record, log, || {
+                        with_vault(vault.as_deref(), change)
                     })
                 });
                 return;
             }
             Request::VaultHealth {} => {
-                let vault = self.vault.clone();
-                answer_later(reply, move || vault_health(vault.as_deref()));
+                let (vault, record) = (self.vault.clone(), self.record_store.clone());
+                answer_later(reply, move || {
+                    let mut answer = vault_health(vault.as_deref());
+                    // Whether the record waits for the user to make its key
+                    // anew: said here, where the page asks how the vault
+                    // stands.
+                    if let Response::VaultHealth { health } = &mut answer {
+                        health.record_orphaned = record.as_deref().is_some_and(|record| {
+                            record.key_is_orphaned() || record.anew_unfinished()
+                        });
+                        health.record_set_aside = record
+                            .as_deref()
+                            .map_or(0, RecordStore::isolation_set_aside);
+                    }
+                    answer
+                });
                 return;
             }
             Request::AnswerForNewVaultKey {
@@ -3279,9 +3363,13 @@ impl State {
             Request::TakeOverVault { proof } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let memory = self.memory.clone();
+                let (record, log) = (self.record_store.clone(), self.hook_log.clone());
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
-                    either(take_over_vault(&memory, vault, key, &proof))
+                    let (record, log) = (record.as_deref(), log.as_deref());
+                    with_new_key(vault, record, log, || {
+                        either(take_over_vault(&memory, vault, key, &proof))
+                    })
                 });
                 return;
             }
@@ -7056,12 +7144,19 @@ fn unlock_with_key(
 
 /// Makes the hardware key that is plugged in a way into the open vault.
 ///
-/// Two calls go to the key, each through the guard and with the PIN the
-/// user typed for this request: the key makes a credential, then it
-/// answers a salt nobody has used before. The second call is made only if
-/// the first was done. The PIN is then known to be right, so this is not a
-/// second try of a PIN in doubt. If the second call is held or refused, no
-/// way is added and the answer says what the key said.
+/// Three calls go to the key, and the user touches it for each: with the
+/// PIN the user typed for this request, each through the guard, the key
+/// makes a credential (asked to bind its PIN into it), then it answers a
+/// salt nobody has used before; then it is asked the same without any PIN,
+/// which tells whether the PIN is really needed. The second call is made
+/// only if the first was done. The PIN is then known to be right, so this
+/// is not a second try of a PIN in doubt. If the second call is held or
+/// refused, no way is added and the answer says what the key said.
+///
+/// A fourth call, and touch, only for a key that refuses the protection
+/// of its PIN without taking a try (`Guard::protection_refused`): its
+/// credential is made once more without the protection, and the way is
+/// recorded as "not bound".
 fn add_key(
     memory: &MemoryGuard,
     vault: Option<&Vault>,
@@ -7090,9 +7185,26 @@ fn add_key(
     let pin = secret(pin);
     // The key is told the name of the vault it becomes a way into; what
     // the user calls the key stays in the vault.
-    let made = turn.make_credential(&pin, confirmed, RELYING_PARTY, &vault.name());
-    let credential = key_said(made)?;
-    let question = KeyQuestion::for_new_key(credential).map_err(vault_refusal)?;
+    // The key is asked to bind its PIN into the credential, and says what
+    // it granted; that is kept with the way, and the page warns of a way
+    // whose PIN is not bound (audit of the vault, 25 December 2026, V-M2).
+    let made = turn.make_protected_credential(&pin, confirmed, RELYING_PARTY, &vault.name());
+    let made = if turn.protection_refused(&made) {
+        // The key cannot make this credential with the protection of its
+        // PIN (some list it and refuse it for a credential they do not
+        // keep). It becomes a way in without it, through the guard once
+        // more with every safeguard, and is recorded as "not bound": the
+        // page names it with the warning. If the key cannot do this either,
+        // the answer says what it said.
+        let plain = turn.make_credential(&pin, confirmed, RELYING_PARTY, &vault.name());
+        crate::hardware_key::Made {
+            credential: key_said(plain)?,
+            pin: crate::hardware_key::PinBound::No,
+        }
+    } else {
+        key_said(made)?
+    };
+    let question = KeyQuestion::for_new_key(made.credential).map_err(vault_refusal)?;
     let answer = key_said(turn.answer(
         &pin,
         confirmed,
@@ -7100,9 +7212,26 @@ fn add_key(
         &question.credential,
         &question.salt,
     ))?;
+    // Asked once more, without the PIN: whether the key gives the same
+    // answer then is what decides, not what the key says of itself. No PIN
+    // goes, so no try can be lost; if nobody touches the key, what the key
+    // claimed is recorded as a claim (review of 25 December 2026, VH-M1).
+    let without = turn.answer_without_pin(
+        &question.relying_party,
+        &question.credential,
+        &question.salt,
+    );
+    let pin_bound = crate::hardware_key::pin_proved(made.pin, &answer, &without);
+    drop(without);
     drop(turn);
     vault
-        .add_hardware_key(name, &question.credential, question.salt, &answer)
+        .add_protected_hardware_key(
+            name,
+            &question.credential,
+            question.salt,
+            &answer,
+            pin_bound,
+        )
         .map_err(vault_refusal)?;
     Ok(vault_ways(vault))
 }
@@ -7169,6 +7298,16 @@ fn vault_health(vault: Option<&Vault>) -> Response {
         deleted_while_locked: Vec::new(),
         keys_to_ask: Vec::new(),
         keys_answered: Vec::new(),
+        keys_without_pin: Vec::new(),
+        keys_pin_changed: Vec::new(),
+        keys_pin_claimed: Vec::new(),
+        record_orphaned: false,
+        ways_changed: false,
+        ways_interrupted: false,
+        ways_unvouched: false,
+        ways_differing: Vec::new(),
+        record_set_aside: 0,
+        new_key_gives_up: Vec::new(),
     };
     let Some(vault) = vault else {
         return Response::VaultHealth {
@@ -7188,6 +7327,23 @@ fn vault_health(vault: Option<&Vault>) -> Response {
             health.foreign = names(found.foreign);
             health.deleted_while_locked = names(found.deleted_while_locked);
         }
+        // What a new key of the vault would make final now: said in the
+        // forms before they are sent (third review, VH3-M4).
+        for kind in vault.own_given_up().unwrap_or_default() {
+            use crate::secrets::GivenUp;
+            use mimir_proto::VaultGivenUp as Told;
+            let told = match kind {
+                GivenUp::Seals => Told::Seals,
+                GivenUp::RecordKey | GivenUp::EarlierRecordKey => Told::EarlierRecord,
+                GivenUp::IsolationMarks => Told::IsolationMarks,
+                GivenUp::WayRecord => Told::WayRecord,
+                GivenUp::Restrictions => Told::Restrictions,
+                GivenUp::LogEnds => Told::LogEnds,
+            };
+            if !health.new_key_gives_up.contains(&told) {
+                health.new_key_gives_up.push(told);
+            }
+        }
     }
     let answered = vault.answered();
     if let Ok(ways) = vault.ways() {
@@ -7202,6 +7358,59 @@ fn vault_health(vault: Option<&Vault>) -> Response {
             .collect();
     }
     health.keys_answered = answered;
+    // Known without the key of the vault, so also while it is locked: the
+    // hardware keys whose PIN is not known to be part of what they answer
+    // with (audit of the vault, 25 December 2026, V-M2).
+    // The word in the head is a hint anybody who can write the file can
+    // change. What each key granted is kept under the key of the vault, and
+    // read while it is open: a key is named if either says "not bound", and
+    // a way whose head says something else than the vault keeps is named as
+    // changed (review of 25 December 2026, VH-M2).
+    // Whether the ways in the head are the ones the vault keeps under its
+    // key; known only while it is open.
+    // Three answers, never one word for all (second review, VH2-M5): a
+    // change that broke off is not "changed from outside", and a record
+    // that is gone is neither.
+    let stand = vault.ways_stand().ok();
+    health.ways_changed = stand == Some(crate::secrets::WaysStand::Changed);
+    health.ways_interrupted = stand == Some(crate::secrets::WaysStand::Interrupted);
+    health.ways_unvouched = stand == Some(crate::secrets::WaysStand::Lost);
+    let differing = vault.ways_differing().unwrap_or_default();
+    let kept = vault.kept_pins().ok();
+    for way in vault.ways().unwrap_or_default() {
+        if differing.contains(&way.id) {
+            health.ways_differing.push(VaultWay {
+                id: way.id.clone(),
+                kind: match way.kind {
+                    WayKind::HardwareKey => VaultWayKind::HardwareKey,
+                    WayKind::MasterPassword => VaultWayKind::MasterPassword,
+                },
+                name: way.name.clone(),
+            });
+        }
+        if way.kind != WayKind::HardwareKey {
+            continue;
+        }
+        let unknown = crate::hardware_key::PinBound::Unknown;
+        let hint = way.pin.unwrap_or(unknown);
+        let sealed = kept
+            .as_ref()
+            .map(|kept| kept.get(&way.id).copied().unwrap_or(unknown));
+        let told = VaultWay {
+            id: way.id,
+            kind: VaultWayKind::HardwareKey,
+            name: way.name,
+        };
+        if sealed.is_some_and(|sealed| sealed != hint) {
+            health.keys_pin_changed.push(told.clone());
+        }
+        if !hint.holds() || sealed.is_some_and(|sealed| !sealed.holds()) {
+            health.keys_without_pin.push(told);
+        } else if sealed.unwrap_or(hint).is_claim() {
+            // Bound as far as the key says; nobody tried it without the PIN.
+            health.keys_pin_claimed.push(told);
+        }
+    }
     Response::VaultHealth {
         health: Box::new(health),
     }
@@ -7304,6 +7513,75 @@ fn start_seals_anew(
         ));
     }
     Ok(Response::Done)
+}
+
+/// Makes the key of an orphaned record anew (`RecordStore::make_key_anew`;
+/// `docs/SPEC.md`, "Schlüssel der Aufzeichnung neu anlegen"): the user's
+/// act of its own, with the vault open and a fresh proof, and only after
+/// its entry in the log of hooks (`vault_record_key_anew`). It does this
+/// and nothing else: the seals have their own request, so that what the
+/// user agreed to on a form is what happens (second review of 25 December
+/// 2026, VH2-M4). Refused while the record is not orphaned.
+fn make_record_key_anew(
+    memory: &MemoryGuard,
+    vault: Option<&Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    record: Option<&RecordStore>,
+    log: Option<&AuditLog>,
+    proof: &VaultProof,
+) -> Result<Response, Response> {
+    let vault = proved(memory, vault, key, proof)?;
+    vault_open(vault)?;
+    // Offered as well while its last step is still to do (the key is
+    // made, old files of isolation are not set aside yet).
+    let waits = |record: &&RecordStore| record.key_is_orphaned() || record.anew_unfinished();
+    let Some(record) = record.filter(waits) else {
+        return Err(error(
+            ErrorCode::Invalid,
+            "the record has its key: there is nothing to make anew",
+        ));
+    };
+    // In the log first, or it does not happen.
+    let refused = || {
+        error(
+            ErrorCode::Unavailable,
+            "the log cannot be written: the key of the record was not made anew",
+        )
+    };
+    let log = log.ok_or_else(refused)?;
+    log.record(&crate::vault_lock::vault_entry(record::KEY_ANEW_WORD))
+        .map_err(|_| refused())?;
+    record
+        .make_key_anew(crate::hook_server::now_ms())
+        .map_err(|(step, _)| key_anew_refusal(step))?;
+    Ok(Response::Done)
+}
+
+/// What the user is told when a step of making the key of the record anew
+/// did not get done: true at each step (third review of 25 December 2026,
+/// VH3-M2; before, every failure said that the vault did not take the key,
+/// also after it had).
+fn key_anew_refusal(step: record::AnewStep) -> Response {
+    match step {
+        record::AnewStep::NotNeeded => error(
+            ErrorCode::Invalid,
+            "the record has its key: there is nothing to make anew",
+        ),
+        record::AnewStep::Closing => error(
+            ErrorCode::Unavailable,
+            "the vault did not take the marks of isolation (they may be missing or damaged): \
+             nothing was changed, no key was made; a new master password resets the marks",
+        ),
+        record::AnewStep::Key => error(
+            ErrorCode::Unavailable,
+            "the vault did not take the new key of the record: nothing else was changed",
+        ),
+        record::AnewStep::Aside => error(
+            ErrorCode::Unavailable,
+            "the key of the record is made anew; setting the old files of isolation aside \
+             did not finish: do it again, or open the vault again",
+        ),
+    }
 }
 
 /// Writes the entry of making the seals anew into the log of hooks; without

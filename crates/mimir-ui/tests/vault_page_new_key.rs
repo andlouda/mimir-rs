@@ -87,6 +87,16 @@ fn health(layout: VaultLayout, to_ask: Vec<VaultWay>, answered: &[&str]) -> Vaul
         deleted_while_locked: Vec::new(),
         keys_to_ask: to_ask,
         keys_answered: answered.iter().map(|id| (*id).to_owned()).collect(),
+        keys_without_pin: Vec::new(),
+        keys_pin_changed: Vec::new(),
+        keys_pin_claimed: Vec::new(),
+        record_orphaned: false,
+        ways_changed: false,
+        ways_interrupted: false,
+        ways_unvouched: false,
+        ways_differing: Vec::new(),
+        record_set_aside: 0,
+        new_key_gives_up: Vec::new(),
     }
 }
 
@@ -381,5 +391,233 @@ fn what_the_index_found_is_named_secret_by_secret(cx: &mut TestAppContext) {
         "vault-problem-deleted-locked",
     ] {
         assert!(shown(cx, part), "{part}");
+    }
+}
+
+/// Finding V-M2 of the audit of the vault (25 December 2026): a hardware
+/// key whose PIN is not known to be part of what opens the vault is named
+/// on the page, with what that means and what helps; a key that binds its
+/// PIN is not named.
+///
+/// Fails if `VaultPage::pin_says` does not name the keys of
+/// `VaultHealth::keys_without_pin`, or if `pin_blocks` is not part of the
+/// page of an open vault.
+#[gpui::test]
+fn a_key_whose_pin_is_not_bound_is_named_on_the_page(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, open_with(vec![master_way(), desk_key(), spare_key()]));
+    // Every key binds its PIN: nothing is said.
+    set_health(&page, cx, health(VaultLayout::Current, Vec::new(), &[]));
+    assert_eq!(page.read_with(cx, |page, _| page.pin_says()), None);
+    assert!(!shown(cx, "vault-keys-without-pin"));
+
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            keys_without_pin: vec![spare_key()],
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    let says = page
+        .read_with(cx, |page, _| page.pin_says())
+        .expect("the key is named");
+    assert!(says.contains("Spare key"), "{says}");
+    assert!(!says.contains("Desk key"), "{says}");
+    assert!(shown(cx, "vault-keys-without-pin"));
+    // A way whose head says something else than the vault keeps: named as
+    // changed (VH-M2 of the review of 25 December 2026). Fails if
+    // `VaultPage::pin_changed_says` does not name `keys_pin_changed`.
+    assert_eq!(page.read_with(cx, |page, _| page.pin_changed_says()), None);
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            keys_pin_changed: vec![desk_key()],
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    let changed = page
+        .read_with(cx, |page, _| page.pin_changed_says())
+        .expect("the changed way is named");
+    assert!(changed.contains("Desk key"), "{changed}");
+    assert!(shown(cx, "vault-keys-pin-changed"));
+    // A head whose ways are others than the vault keeps is said. Fails if
+    // `VaultPage::ways_changed_says` says nothing for `ways_changed`.
+    assert_eq!(page.read_with(cx, |page, _| page.ways_changed_says()), None);
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            ways_changed: true,
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    assert_eq!(
+        page.read_with(cx, |page, _| page.ways_changed_says()),
+        Some(mimir_ui::text("vault.ways_changed", "en"))
+    );
+    assert!(shown(cx, "vault-ways-changed"));
+    // Second review, VH2-M5 and VH2-M2: a change that broke off and a
+    // record that is gone are each said as what they are, and the way that
+    // differs is named. Fails if `VaultPage::ways_stand_says` or the names
+    // in `ways_changed_says` are missing.
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            ways_changed: true,
+            ways_differing: vec![desk_key()],
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    let differing = page
+        .read_with(cx, |page, _| page.ways_changed_says())
+        .expect("said");
+    assert!(differing.contains("Desk key"), "{differing}");
+    // Third review, VH3-M1: while the ways read "changed", the form that
+    // adds a key shows the list it confirms. Fails if
+    // `VaultPage::ways_confirm_says` says nothing then, or says something
+    // while nothing differs.
+    let confirm = page
+        .read_with(cx, |page, _| page.ways_confirm_says())
+        .expect("the list to confirm");
+    assert!(confirm.contains("Desk key"), "{confirm}");
+    assert_eq!(page.read_with(cx, |page, _| page.ways_stand_says()), None);
+    for (interrupted, unvouched, key) in [
+        (true, false, "vault.ways_interrupted"),
+        (false, true, "vault.ways_unvouched"),
+    ] {
+        set_health(
+            &page,
+            cx,
+            VaultHealth {
+                ways_interrupted: interrupted,
+                ways_unvouched: unvouched,
+                ..health(VaultLayout::Current, Vec::new(), &[])
+            },
+        );
+        assert_eq!(
+            page.read_with(cx, |page, _| page.ways_stand_says()),
+            Some(mimir_ui::text(key, "en"))
+        );
+        assert_eq!(page.read_with(cx, |page, _| page.ways_changed_says()), None);
+        assert_eq!(page.read_with(cx, |page, _| page.ways_confirm_says()), None);
+        assert!(shown(cx, "vault-ways-stand"));
+    }
+    // A key that only says so of itself is named as that (VH-M1). Fails if
+    // `VaultPage::pin_claimed_says` does not name `keys_pin_claimed`.
+    assert_eq!(page.read_with(cx, |page, _| page.pin_claimed_says()), None);
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            keys_pin_claimed: vec![spare_key()],
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    let claimed = page
+        .read_with(cx, |page, _| page.pin_claimed_says())
+        .expect("the key is named");
+    assert!(claimed.contains("Spare key"), "{claimed}");
+    assert!(shown(cx, "vault-keys-pin-claimed"));
+    // What it means and what helps, in both languages.
+    for locale in ["de", "en"] {
+        let text = mimir_ui::text("vault.keys_without_pin", locale);
+        for part in ["PIN", "credProtect", "%{names}"] {
+            assert!(text.contains(part), "{part} in {locale}: {text}");
+        }
+    }
+}
+
+/// Review of 25 December 2026, "ways this could lock a user out", 2: an
+/// orphaned record is said on the page of the open vault, with the action
+/// that makes its key anew; the form says what is lost before anything is
+/// sent, and asks for a proof.
+///
+/// Fails if `record_orphaned_blocks` is not part of the page of an open
+/// vault, if the action sends something by itself, or if the form does not
+/// say what becomes unreadable.
+#[gpui::test]
+fn an_orphaned_record_offers_to_make_its_key_anew_and_says_what_is_lost(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, open_with(vec![master_way()]));
+    set_health(&page, cx, health(VaultLayout::Current, Vec::new(), &[]));
+    assert!(!shown(cx, "vault-record-orphaned"));
+    assert!(!shown(cx, "vault-record-key-anew"));
+
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            record_orphaned: true,
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    assert!(shown(cx, "vault-record-orphaned"));
+    let sent_before = events.borrow().len();
+    click(cx, "vault-record-key-anew");
+    // The form of its own (second review, VH2-M4), and nothing sent yet:
+    // it says nothing about the seals. Fails if the action opens the form
+    // that makes the seals anew.
+    assert!(shown(cx, "vault-form-record-key-anew"));
+    assert!(!shown(cx, "vault-form-seals-anew"));
+    assert!(!shown(cx, "vault-seals-anew-does"));
+    assert!(shown(cx, "vault-record-anew-does"));
+    assert_eq!(events.borrow().len(), sent_before, "nothing is sent by the action");
+    assert!(page.read_with(cx, |page, _| page.record_orphaned()));
+    // Third review, VH3-M4 and VH3-M3: what a new key of the vault would
+    // make final is said before a form is sent, and marks of isolation
+    // that do not read have their way out named. Fails if
+    // `VaultPage::gives_up_says` or `marks_unreadable_says` says nothing
+    // for `new_key_gives_up`, or something while it is empty.
+    assert_eq!(page.read_with(cx, |page, _| page.gives_up_says()), None);
+    assert_eq!(page.read_with(cx, |page, _| page.marks_unreadable_says()), None);
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            new_key_gives_up: vec![
+                mimir_proto::VaultGivenUp::Seals,
+                mimir_proto::VaultGivenUp::IsolationMarks,
+            ],
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    let given_up = page
+        .read_with(cx, |page, _| page.gives_up_says())
+        .expect("said");
+    assert!(given_up.contains(&mimir_ui::text("vault.gives_up_seals", "en")));
+    assert!(given_up.contains(&mimir_ui::text("vault.gives_up_marks", "en")));
+    assert!(!given_up.contains(&mimir_ui::text("vault.gives_up_record", "en")));
+    assert_eq!(
+        page.read_with(cx, |page, _| page.marks_unreadable_says()),
+        Some(mimir_ui::text("vault.marks_unreadable", "en"))
+    );
+    assert!(shown(cx, "vault-marks-unreadable"));
+    // What was set aside by the act is said afterwards (VH2-M3). Fails if
+    // `VaultPage::set_aside_says` says nothing for `record_set_aside`.
+    assert_eq!(page.read_with(cx, |page, _| page.set_aside_says()), None);
+    set_health(
+        &page,
+        cx,
+        VaultHealth {
+            record_set_aside: 2,
+            ..health(VaultLayout::Current, Vec::new(), &[])
+        },
+    );
+    let aside = page
+        .read_with(cx, |page, _| page.set_aside_says())
+        .expect("said");
+    assert!(aside.contains('2'), "{aside}");
+    for locale in ["de", "en"] {
+        let does = mimir_ui::text("vault.record_anew_does", locale);
+        assert!(
+            does.contains("never be opened") || does.contains("nie mehr öffnen"),
+            "{locale}: {does}"
+        );
+        let way_out = mimir_ui::text("record.key_orphaned", locale);
+        assert!(
+            !way_out.contains("delete the vault") && !way_out.contains("lösche den Tresor"),
+            "{locale}: {way_out}"
+        );
     }
 }

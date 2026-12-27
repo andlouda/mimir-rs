@@ -315,6 +315,9 @@ pub enum PlaceKind {
     /// The note that a vault ended here, beside the entries (a second one
     /// lies beside the record, in its place): no secret.
     VaultEnded,
+    /// The note that the seals over rights entries were made for the vault of
+    /// this device; a second one lies beside the record.
+    SealsMade,
     /// The approval rules of AI access, one entry each.
     ApprovalRules,
     /// The user's own dangerous patterns of the checking hook, one entry
@@ -396,7 +399,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 49] = [
+    pub const ALL: [PlaceKind; 50] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -422,6 +425,7 @@ impl PlaceKind {
         PlaceKind::Device,
         PlaceKind::VaultMarker,
         PlaceKind::VaultEnded,
+        PlaceKind::SealsMade,
         PlaceKind::ApprovalRules,
         PlaceKind::DangerPatterns,
         PlaceKind::DeveloperMode,
@@ -466,6 +470,7 @@ impl PlaceKind {
             | PlaceKind::LastWays
             | PlaceKind::VaultMarker
             | PlaceKind::VaultEnded
+            | PlaceKind::SealsMade
             | PlaceKind::TakenOver
             | PlaceKind::NotTakenOver => Reach::File,
             PlaceKind::Profiles
@@ -583,6 +588,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::LastWays => "settings.place_last_ways",
         PlaceKind::VaultMarker => "settings.place_vault_marker",
         PlaceKind::VaultEnded => "settings.place_vault_ended",
+        PlaceKind::SealsMade => "settings.place_seals_made",
         PlaceKind::ApprovalRules => "settings.place_approval_rules",
         PlaceKind::DangerPatterns => "settings.place_danger_patterns",
         PlaceKind::DeveloperMode => "settings.place_developer_mode",

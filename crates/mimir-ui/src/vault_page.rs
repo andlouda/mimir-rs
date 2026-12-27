@@ -301,8 +301,8 @@ use gpui::{
 use mimir_proto::ssh::SshKeyKind;
 use mimir_proto::{
     ErrorCode, KeyHeld, KeyRefusal, KeySends, KeyStatus, SecretSlot, SecretText, VaultAutoLock,
-    VaultAutoLockWhy, VaultHealth, VaultLayout, VaultLocking, VaultMemory, VaultProof, VaultStatus,
-    VaultWay, VaultWayKind,
+    VaultAutoLockWhy, VaultGivenUp, VaultHealth, VaultLayout, VaultLocking, VaultMemory,
+    VaultProof, VaultStatus, VaultWay, VaultWayKind,
 };
 use rust_i18n::t;
 
@@ -690,6 +690,10 @@ pub enum VaultPageEvent {
     /// Opened from the page "AI" ([`VaultPage::open_seals_anew`]); the
     /// answer comes back in [`VaultPage::seals_made_anew`].
     SealsAnewRequested { proof: VaultProof },
+    /// Make the key of the orphaned record of the agents anew, with this
+    /// way in once more (`docs/SPEC.md`, "Schlüssel der Aufzeichnung neu
+    /// anlegen"). A request of its own: it does nothing to the seals.
+    RecordKeyAnewRequested { proof: VaultProof },
 }
 
 /// Stands for something typed where an event is printed.
@@ -806,6 +810,10 @@ impl fmt::Debug for VaultPageEvent {
                 .debug_struct("SealsAnewRequested")
                 .field("proof", &ProofShown(proof))
                 .finish(),
+            Self::RecordKeyAnewRequested { proof } => formatter
+                .debug_struct("RecordKeyAnewRequested")
+                .field("proof", &ProofShown(proof))
+                .finish(),
         }
     }
 }
@@ -864,9 +872,9 @@ impl VaultPageEvent {
             Self::UnlockWithKeyRequested { .. } | Self::NewKeyAnswerRequested { .. } => {
                 (NotThisKey, Failed)
             }
-            Self::TakeOverRequested { .. } | Self::SealsAnewRequested { .. } => {
-                (WrongProof, Failed)
-            }
+            Self::TakeOverRequested { .. }
+            | Self::SealsAnewRequested { .. }
+            | Self::RecordKeyAnewRequested { .. } => (WrongProof, Failed),
             // A way in was asked for once more: the proof is wrong.
             Self::AddKeyRequested { .. } => (WrongProof, NameRefused),
             Self::RemoveWayRequested { .. } => (WrongProof, Failed),
@@ -1161,6 +1169,9 @@ enum Stop {
     OpenAnyway,
     /// The way to the entries that wait to be confirmed on the page "AI".
     ToConfirm,
+    /// The action that opens the form which makes the key of an orphaned
+    /// record anew.
+    RecordKeyAnew,
 }
 
 /// What the page asks before it has a secret deleted: this one? A secret
@@ -1203,6 +1214,9 @@ enum Form {
     /// Make the key and the index of the seals anew, while they do not
     /// read. Opened only from the page "AI".
     SealsAnew,
+    /// Make the key of the orphaned record anew. Opened from the action
+    /// the page shows while the record is orphaned.
+    RecordKeyAnew,
 }
 
 /// The open form, and the action it was opened from: where the keyboard
@@ -1257,6 +1271,9 @@ enum Act {
     OpenAnyway,
     /// Leaves for the page "AI".
     ToConfirm,
+    /// Opens the form that makes anew what of Mimir's own in the vault is
+    /// gone, for the key of an orphaned record.
+    RecordKeyAnew,
 }
 
 /// Why the page says that something is wrong. There is one reason at a
@@ -1374,6 +1391,7 @@ enum Done {
     TakenOver,
     /// The key and the index of the seals are made anew.
     SealsAnew,
+    RecordKeyAnew,
 }
 
 impl Done {
@@ -1381,6 +1399,7 @@ impl Done {
         match self {
             Done::Answered => t!("vault.done_answered").into_owned(),
             Done::SealsAnew => t!("vault.done_seals_anew").into_owned(),
+            Done::RecordKeyAnew => t!("vault.done_record_key_anew").into_owned(),
             Done::TakenOver => t!("vault.done_taken_over").into_owned(),
             Done::Added => t!("vault.done_added").into_owned(),
             Done::Removed => t!("vault.done_removed").into_owned(),
@@ -1765,6 +1784,7 @@ impl VaultPage {
                     Form::RemoveWay { .. } => Some(Done::Removed),
                     Form::ChangePassword => Some(Done::Changed),
                     Form::SealsAnew => Some(Done::SealsAnew),
+                    Form::RecordKeyAnew => Some(Done::RecordKeyAnew),
                     // These two end in another state of the vault.
                     Form::KeyUnlock { .. } | Form::DeleteVault => None,
                     // Their owner says what came of them in words of its
@@ -1941,6 +1961,181 @@ impl VaultPage {
         }
         sentences.push(t!("vault.memory_helper").into_owned());
         sentences
+    }
+
+    /// What the page says of the hardware keys whose PIN is not known to
+    /// be part of what opens the vault, by their names (`docs/SPEC.md`,
+    /// "Nach der Prüfung des Tresors", V-M2): what that means, and what
+    /// helps. `None` where every key binds its PIN, where there is no key,
+    /// and while the owner has not said how the vault stands.
+    pub fn pin_says(&self) -> Option<String> {
+        let keys = &self.health.as_ref()?.keys_without_pin;
+        if keys.is_empty() {
+            return None;
+        }
+        let names = Self::key_names(keys);
+        Some(t!("vault.keys_without_pin", names = names).into_owned())
+    }
+
+    /// What the page says of the hardware keys whose way in the head of the
+    /// vault says something else about the PIN than the vault keeps under
+    /// its key: the file was changed by somebody else. `None` where none
+    /// does, and while the vault is locked (only its key reads what it
+    /// keeps).
+    pub fn pin_changed_says(&self) -> Option<String> {
+        let keys = &self.health.as_ref()?.keys_pin_changed;
+        if keys.is_empty() {
+            return None;
+        }
+        let names = Self::key_names(keys);
+        Some(t!("vault.keys_pin_changed", names = names).into_owned())
+    }
+
+    /// What the page says of the hardware keys whose PIN is bound only as
+    /// far as the key says of itself: nobody tried the key without the PIN
+    /// when it was added. `None` where there is none.
+    pub fn pin_claimed_says(&self) -> Option<String> {
+        let keys = &self.health.as_ref()?.keys_pin_claimed;
+        if keys.is_empty() {
+            return None;
+        }
+        let names = Self::key_names(keys);
+        Some(t!("vault.keys_pin_claimed", names = names).into_owned())
+    }
+
+    /// What the forms that make a new key of the vault say before they are
+    /// sent, while a secret of Mimir's own is missing or does not open:
+    /// what becomes final by sending (third review of 25 December 2026,
+    /// VH3-M4). `None` while nothing is given up.
+    pub fn gives_up_says(&self) -> Option<String> {
+        let kinds = &self.health.as_ref()?.new_key_gives_up;
+        if kinds.is_empty() {
+            return None;
+        }
+        let what = kinds
+            .iter()
+            .map(|kind| match kind {
+                VaultGivenUp::Seals => t!("vault.gives_up_seals"),
+                VaultGivenUp::EarlierRecord => t!("vault.gives_up_record"),
+                VaultGivenUp::IsolationMarks => t!("vault.gives_up_marks"),
+                VaultGivenUp::WayRecord => t!("vault.gives_up_ways"),
+                VaultGivenUp::Restrictions => t!("vault.gives_up_restrictions"),
+                VaultGivenUp::LogEnds => t!("vault.gives_up_log_ends"),
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some(t!("vault.new_key_gives_up", what = what).into_owned())
+    }
+
+    /// What the page says while the marks of isolation in the vault are
+    /// missing or do not read: no client reads the record of any pane, and
+    /// the way out is named (third review, VH3-M3). `None` otherwise.
+    pub fn marks_unreadable_says(&self) -> Option<String> {
+        self.health
+            .as_ref()?
+            .new_key_gives_up
+            .contains(&VaultGivenUp::IsolationMarks)
+            .then(|| t!("vault.marks_unreadable").into_owned())
+    }
+
+    /// What the page says of the sealed files of isolation that were set
+    /// aside when the key of the record was made anew: how many, that they
+    /// are kept and read by nothing, and what holds for clients since.
+    /// `None` where there are none.
+    pub fn set_aside_says(&self) -> Option<String> {
+        let count = self.health.as_ref()?.record_set_aside;
+        (count > 0).then(|| t!("vault.record_set_aside", count = count).into_owned())
+    }
+
+    /// Whether the record of the agents waits for the user to make its key
+    /// anew, as the owner last said how the vault stands.
+    pub fn record_orphaned(&self) -> bool {
+        self.health
+            .as_ref()
+            .is_some_and(|health| health.record_orphaned)
+    }
+
+    /// What the page says where the ways in the head of the vault are
+    /// others than the vault keeps under its key. `None` where they are the
+    /// same, where the vault keeps no list, and while it is locked.
+    pub fn ways_changed_says(&self) -> Option<String> {
+        let health = self.health.as_ref()?;
+        if !health.ways_changed {
+            return None;
+        }
+        let said = t!("vault.ways_changed").into_owned();
+        if health.ways_differing.is_empty() {
+            return Some(said);
+        }
+        // The way of the master password has no name of its own.
+        let names = health
+            .ways_differing
+            .iter()
+            .map(|way| match way.kind {
+                VaultWayKind::MasterPassword => way_kind_text(way.kind),
+                VaultWayKind::HardwareKey => as_data(&way.name),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "{said} {}",
+            t!("vault.ways_differing", names = names)
+        ))
+    }
+
+    /// What the form that adds a key says while the ways read "changed":
+    /// adding one makes the list as it stands the one the vault vouches
+    /// for, so the list is shown and sending the form is the user's
+    /// confirmation of it, which is written into the log (third review of
+    /// 25 December 2026, VH3-M1). `None` while nothing differs.
+    pub fn ways_confirm_says(&self) -> Option<String> {
+        self.health
+            .as_ref()
+            .is_some_and(|health| health.ways_changed)
+            .then(|| t!("vault.ways_confirm", ways = self.left_without()).into_owned())
+    }
+
+    /// What the page says where a change of the ways broke off, or where
+    /// what the vault keeps of its ways is gone: neither is "changed from
+    /// outside". `None` otherwise.
+    pub fn ways_stand_says(&self) -> Option<String> {
+        let health = self.health.as_ref()?;
+        if health.ways_unvouched {
+            Some(t!("vault.ways_unvouched").into_owned())
+        } else if health.ways_interrupted {
+            Some(t!("vault.ways_interrupted").into_owned())
+        } else {
+            None
+        }
+    }
+
+    /// What the page says of the swap of this machine where memory that is
+    /// swapped out can reach a disk in clear, or where that cannot be told
+    /// (`docs/SPEC.md`, "Nach der Prüfung des Tresors", V-M1): Mimir does
+    /// not lock its memory, so the key of an open vault can end up there.
+    /// `None` where there is no swap, where all of it is encrypted or in
+    /// memory, and while the owner has not said.
+    pub fn swap_says(&self) -> Option<String> {
+        match self.locking?.memory.swap {
+            mimir_proto::VaultSwap::OnDisk => Some(t!("vault.swap_on_disk").into_owned()),
+            mimir_proto::VaultSwap::Unknown => Some(t!("vault.swap_unknown").into_owned()),
+            mimir_proto::VaultSwap::None | mimir_proto::VaultSwap::Kept => None,
+        }
+    }
+
+    /// What the page says where the key of the vault is not in locked
+    /// memory in this run, with the reason. `None` where it is, and while
+    /// the owner has not said.
+    pub fn key_memory_says(&self) -> Option<String> {
+        match self.locking?.memory.key_memory {
+            mimir_proto::VaultKeyMemory::Locked => None,
+            mimir_proto::VaultKeyMemory::NotLockedLimit => {
+                Some(t!("vault.key_memory_limit").into_owned())
+            }
+            mimir_proto::VaultKeyMemory::NotLocked => {
+                Some(t!("vault.key_memory_not_locked").into_owned())
+            }
+        }
     }
 
     /// How the vault locks itself, as the owner last said.
@@ -2315,23 +2510,44 @@ impl VaultPage {
     /// no key is asked for.
     pub fn touch_says(&self) -> Option<TouchLine> {
         let needed = self.touches_needed().filter(|_| self.sent)?;
-        Some(TouchLine::of(self.touches.min(needed), needed))
+        let (touch, of) = self.touch_of(needed);
+        Some(TouchLine::of(touch, of))
     }
 
     /// How often the key is touched for the request of the open form:
-    /// once for a proof and once to open the vault, twice to become a way
-    /// in. `None` for a form that asks no key.
+    /// once for a proof and once to open the vault, three times to become a
+    /// way in (the credential, its answer with the PIN, and once more
+    /// without the PIN: the test whether the key needs it; decision of the
+    /// main session of 25 December 2026, the page counts what the key
+    /// really does). `None` for a form that asks no key.
     fn touches_needed(&self) -> Option<u8> {
         let proof = u8::from(self.proof_by() == Some(ProofBy::Key));
         match self.shown_form()? {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => Some(1),
-            Form::AddKey => Some(2 + proof),
+            Form::AddKey => Some(3 + proof),
             Form::RemoveWay { .. }
             | Form::DeleteVault
             | Form::Export
             | Form::TakeOver
-            | Form::SealsAnew => (proof == 1).then_some(1),
+            | Form::SealsAnew
+            | Form::RecordKeyAnew => (proof == 1).then_some(1),
             Form::ChangePassword | Form::Import => None,
+        }
+    }
+
+    /// Which touch of how many the page names. A word too many is no touch
+    /// more, but for a key that becomes a way in: one that refuses the
+    /// protection of its PIN is asked for its credential once more without
+    /// it, and that is a fourth touch the key really waits for (second
+    /// review of 25 December 2026, VH2-L5). The page never says "3 of 3"
+    /// while the key blinks a fourth time.
+    fn touch_of(&self, needed: u8) -> (u8, u8) {
+        let one_more = matches!(self.shown_form(), Some(Form::AddKey))
+            && self.touches == needed.saturating_add(1);
+        if one_more {
+            (self.touches, self.touches)
+        } else {
+            (self.touches.min(needed), needed)
         }
     }
 
@@ -2339,7 +2555,8 @@ impl VaultPage {
     /// at the key.
     fn touch_going_on(&self) -> Div {
         let needed = self.touches_needed().unwrap_or(1);
-        touch_row(self.touches.min(needed), needed)
+        let (touch, of) = self.touch_of(needed);
+        touch_row(touch, of)
     }
 
     /// What the page says was done last, if it still says so.
@@ -2498,7 +2715,8 @@ impl VaultPage {
             | Form::DeleteVault
             | Form::Export
             | Form::TakeOver
-            | Form::SealsAnew => self.proof_by() == Some(ProofBy::Key),
+            | Form::SealsAnew
+            | Form::RecordKeyAnew => self.proof_by() == Some(ProofBy::Key),
             Form::ChangePassword | Form::Import => false,
         }
     }
@@ -2554,6 +2772,10 @@ impl VaultPage {
             // Only an open vault, with a way in to prove it by. Whether the
             // seals read is the core's to say: the page "AI" asks for it.
             Form::SealsAnew => open && !self.view.ways.is_empty(),
+            // Only while the owner says that the record is orphaned.
+            Form::RecordKeyAnew => {
+                open && !self.view.ways.is_empty() && self.record_orphaned()
+            }
             Form::AddKey => open && !self.view.ways.is_empty(),
             // Only a way whose removal leaves enough ways in: the core
             // would refuse any other, always.
@@ -2598,9 +2820,11 @@ impl VaultPage {
         match form {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => self.keys_usable(),
             Form::AddKey => self.keys_usable() && self.can_prove(),
-            Form::RemoveWay { .. } | Form::DeleteVault | Form::TakeOver | Form::SealsAnew => {
-                self.can_prove()
-            }
+            Form::RemoveWay { .. }
+            | Form::DeleteVault
+            | Form::TakeOver
+            | Form::SealsAnew
+            | Form::RecordKeyAnew => self.can_prove(),
             // An export that would hold nothing is not offered: the
             // section says why instead.
             Form::Export => self.can_prove() && !self.view.kept.is_empty(),
@@ -2658,7 +2882,7 @@ impl VaultPage {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => {
                 pin_missing.then_some(Problem::PinEmpty)
             }
-            Form::TakeOver | Form::SealsAnew => {
+            Form::TakeOver | Form::SealsAnew | Form::RecordKeyAnew => {
                 self.proof_missing(cx).then_some(Problem::ProofEmpty)
             }
             Form::AddKey => {
@@ -3291,6 +3515,12 @@ impl VaultPage {
                 };
                 VaultPageEvent::SealsAnewRequested { proof }
             }
+            Form::RecordKeyAnew => {
+                let Some(proof) = self.proof(confirmed, cx) else {
+                    return;
+                };
+                VaultPageEvent::RecordKeyAnewRequested { proof }
+            }
             Form::AddKey => {
                 let Some(proof) = self.proof(confirmed, cx) else {
                     return;
@@ -3411,7 +3641,13 @@ impl VaultPage {
         let careful = importing
             || matches!(
                 self.shown_form(),
-                Some(Form::RemoveWay { .. } | Form::DeleteVault | Form::TakeOver | Form::SealsAnew)
+                Some(
+                    Form::RemoveWay { .. }
+                        | Form::DeleteVault
+                        | Form::TakeOver
+                        | Form::SealsAnew
+                        | Form::RecordKeyAnew
+                )
             );
         if careful {
             self.focus_stop(Stop::Cancel, window, cx);
@@ -3692,6 +3928,11 @@ impl VaultPage {
             // The choice is the user's, for this run; the page shows it
             // once the owner says it holds. Only while there is one to make.
             Act::ToConfirm => cx.emit(VaultPageEvent::RightsRequested),
+            // The form with the proof and what it does; nothing is sent
+            // before the user sends that form.
+            Act::RecordKeyAnew => {
+                self.place_form(Form::RecordKeyAnew, Stop::RecordKeyAnew, cx);
+            }
             Act::OpenAnyway => {
                 let to_choose = self
                     .memory
@@ -4317,6 +4558,7 @@ impl VaultPage {
             }
             Form::TakeOver => self.take_over_form_blocks(blocks, problem, window, cx),
             Form::SealsAnew => self.seals_anew_form_blocks(blocks, problem, window, cx),
+            Form::RecordKeyAnew => self.record_key_anew_form_blocks(blocks, problem, window, cx),
         }
     }
 
@@ -4701,9 +4943,19 @@ impl VaultPage {
                 PAD,
             );
             self.proof_blocks(blocks, false, problem, window, cx);
+            // While the ways read "changed": the list as it stands, which
+            // sending this form confirms.
+            if let Some(confirm) = self.ways_confirm_says() {
+                let line = form_sentence("vault-ways-confirm", confirm);
+                self.push(blocks, line.mt(m(PAD)));
+            }
             // Said before the first touch: there will be two, and why.
             let touches = form_sentence("vault-two-touches", t!("vault.two_touches").into_owned());
             self.push(blocks, touches.mt(m(PAD)));
+            // And a third time, without the PIN: the test whether the key
+            // needs it at all (review of 25 December 2026, VH-M1).
+            let third = form_sentence("vault-third-touch", t!("vault.third_touch").into_owned());
+            self.push(blocks, third.mt(m(PAD_SMALL)));
             self.typed_row(
                 blocks,
                 Stop::Pin,
@@ -4869,9 +5121,49 @@ impl VaultPage {
     /// What a new master password or a way in less does not do (finding
     /// M5 of the second review): a copy of the vault from before still
     /// opens with the old way in. Said where either is asked for.
+    ///
+    /// And what it renews by itself and what it cannot (finding V-M3 of the
+    /// audit of the vault, 25 December 2026): the key of the record is made
+    /// anew; stored passwords and Mimir's SSH keys in the vault are as they
+    /// were, and the keys are named, with what the user has to do on the
+    /// hosts if the old way in was in other hands.
     fn old_copies_block(&mut self, blocks: &mut Vec<AnyElement>) {
         let sentence = form_sentence("vault-old-copies", t!("vault.old_copies").into_owned());
         self.push(blocks, sentence.mt(m(PAD)));
+        let renews = form_sentence(
+            "vault-new-key-renews",
+            t!("vault.new_key_renews").into_owned(),
+        );
+        self.push(blocks, renews.mt(m(PAD_SMALL)));
+        if let Some(keys) = self.old_ssh_keys_says() {
+            let named = form_sentence("vault-new-key-ssh-keys", keys);
+            self.push(blocks, named.mt(m(PAD_SMALL)));
+        }
+        // What sending this form makes final, where files of Mimir's own
+        // are missing from the vault.
+        if let Some(given_up) = self.gives_up_says() {
+            let line = form_sentence("vault-new-key-gives-up", given_up);
+            self.push(blocks, line.mt(m(PAD_SMALL)));
+        }
+    }
+
+    /// Mimir's SSH keys whose seed is in the vault, by their names, with
+    /// what a new key of the vault does not do for them: they go on logging
+    /// in, also for whoever read their seeds under the old way in. `None`
+    /// where the vault keeps no such key.
+    pub fn old_ssh_keys_says(&self) -> Option<String> {
+        let names: Vec<String> = self
+            .view
+            .ssh_keys
+            .iter()
+            .filter(|key| key.kind == SshKeyKind::VaultKey)
+            .map(|key| as_data(&key.name))
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        let names = names.join(", ");
+        Some(t!("vault.new_key_ssh_keys", names = names).into_owned())
     }
 
     /// Where the request of a form makes a new key of the vault and some
@@ -5065,6 +5357,59 @@ impl VaultPage {
         self.form_ends(blocks, ends, window, cx);
     }
 
+    /// The form that makes the key of the orphaned record anew: what it
+    /// does and what is lost by it, said before anything is sent, a way in
+    /// once more, and nothing about the seals (a form of its own since the
+    /// second review of 25 December 2026, VH2-M4).
+    fn record_key_anew_form_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        problem: Option<Problem>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form_head(
+            blocks,
+            "vault-form-record-key-anew",
+            t!("vault.record_anew_title").into_owned(),
+        );
+        let does = form_sentence(
+            "vault-record-anew-does",
+            t!("vault.record_anew_does").into_owned(),
+        );
+        self.push(blocks, does.mt(m(PAD)));
+        self.proof_blocks(blocks, true, problem, window, cx);
+        let by_key = self.proof_by() == Some(ProofBy::Key);
+        let send = (!by_key || self.key_takes_pin()).then(|| Button {
+            stop: Stop::Submit,
+            act: Act::Submit,
+            selector: "vault-record-anew-yes".into(),
+            label: t!("vault.record_anew").into_owned(),
+            tone: Tone::Plain,
+        });
+        let going_on = if by_key {
+            self.touch_going_on()
+        } else {
+            going_on("vault-working", t!("vault.record_anew_working").into_owned())
+        };
+        let above = self.said_at(Place::Answers, problem);
+        let marked = above.is_some();
+        let ends = Ends {
+            send,
+            going_on,
+            leave: Button {
+                stop: Stop::Cancel,
+                act: Act::Cancel,
+                selector: "vault-record-anew-no".into(),
+                label: t!("vault.seals_anew_no").into_owned(),
+                tone: Tone::Primary,
+            },
+            above,
+            marked,
+        };
+        self.form_ends(blocks, ends, window, cx);
+    }
+
     /// Mimir's memory is not protected in this run (`docs/SPEC.md`,
     /// "Tresor ohne Schutz des Speichers"): which part of the protection
     /// did not hold and what that means for an open vault, stated plainly
@@ -5124,6 +5469,103 @@ impl VaultPage {
                 cx,
             );
             self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(open));
+        }
+    }
+
+    /// The hardware keys whose PIN is not bound into what opens the vault
+    /// ([`VaultPage::pin_says`]): one sentence right above the ways, as
+    /// bright as text that is read.
+    fn pin_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
+        if let Some(sentence) = self.pin_says() {
+            let line = said(sentence)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-keys-without-pin".into());
+            self.push(blocks, block().mt(m(PAD)).child(line));
+        }
+        if let Some(changed) = self.ways_changed_says() {
+            let line = said(changed)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-ways-changed".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
+        if let Some(stand) = self.ways_stand_says() {
+            let line = said(stand)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-ways-stand".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
+        if let Some(claimed) = self.pin_claimed_says() {
+            let line = said(claimed).debug_selector(|| "vault-keys-pin-claimed".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
+        if let Some(changed) = self.pin_changed_says() {
+            let line = said(changed)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-keys-pin-changed".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+        }
+    }
+
+    /// The record of the agents is orphaned (`VaultHealth::record_orphaned`):
+    /// what that means, and the action that makes its key anew. Only while
+    /// the vault is open and no form is; the form says what is lost.
+    fn record_orphaned_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.form.is_some() {
+            return;
+        }
+        if let Some(aside) = self.set_aside_says() {
+            let line = said(aside).debug_selector(|| "vault-record-set-aside".into());
+            self.push(blocks, block().mt(m(PAD)).child(line));
+        }
+        if let Some(marks) = self.marks_unreadable_says() {
+            let line = said(marks)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-marks-unreadable".into());
+            self.push(blocks, block().mt(m(PAD)).child(line));
+        }
+        if !self.record_orphaned() {
+            return;
+        }
+        let line = said(t!("vault.record_orphaned").into_owned())
+            .text_color(rgb(TEXT))
+            .debug_selector(|| "vault-record-orphaned".into());
+        self.push(blocks, block().mt(m(PAD)).child(line));
+        let anew = self.button(
+            Button {
+                stop: Stop::RecordKeyAnew,
+                act: Act::RecordKeyAnew,
+                selector: "vault-record-key-anew".into(),
+                label: t!("vault.record_anew").into_owned(),
+                tone: Tone::Plain,
+            },
+            window,
+            cx,
+        );
+        self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(anew));
+    }
+
+    /// The swap of this machine, where the key of an open vault can reach a
+    /// disk through it ([`VaultPage::swap_says`]): one sentence with what
+    /// to do about it, while there is a vault to open or an open one.
+    /// Nothing else on the page depends on it.
+    fn swap_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
+        if let Some(sentence) = self.swap_says() {
+            let line = said(sentence)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-swap".into());
+            self.push(blocks, block().mt(m(PAD)).child(line));
+        }
+        // Beside it: whether the key itself is kept out of the swap.
+        if let Some(sentence) = self.key_memory_says() {
+            let line = said(sentence)
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "vault-key-memory".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
     }
 
@@ -6913,12 +7355,14 @@ impl Render for VaultPage {
                     self.unlock_blocks(&mut blocks, problem, window, cx);
                 }
                 self.memory_blocks(&mut blocks, window, cx);
+                self.swap_blocks(&mut blocks);
                 // An older format says what it lacks; the keys can answer
                 // for a new key also while the vault is locked.
                 self.take_over_blocks(&mut blocks, window, cx);
                 self.new_key_blocks(&mut blocks, window, cx);
                 // Who can get in and what is kept can be read while the
                 // vault is locked.
+                self.pin_blocks(&mut blocks);
                 self.ways_blocks(&mut blocks, window, cx);
                 self.kept_blocks(&mut blocks, window, cx);
                 self.auto_lock_blocks(&mut blocks, window, cx);
@@ -6934,11 +7378,14 @@ impl Render for VaultPage {
                 // Opened without the protection of the memory: said for as
                 // long as it is open.
                 self.memory_blocks(&mut blocks, window, cx);
+                self.swap_blocks(&mut blocks);
                 // What the index found is read before anything else is
                 // done with the vault.
                 self.health_blocks(&mut blocks);
+                self.record_orphaned_blocks(&mut blocks, window, cx);
                 self.take_over_blocks(&mut blocks, window, cx);
                 self.new_key_blocks(&mut blocks, window, cx);
+                self.pin_blocks(&mut blocks);
                 self.ways_blocks(&mut blocks, window, cx);
                 self.kept_blocks(&mut blocks, window, cx);
                 self.auto_lock_blocks(&mut blocks, window, cx);

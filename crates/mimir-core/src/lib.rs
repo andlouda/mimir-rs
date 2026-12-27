@@ -89,6 +89,7 @@ pub mod ssh_agent;
 pub mod ssh_keys;
 pub mod ssh_profile;
 pub mod store;
+pub mod swap;
 #[cfg(feature = "test-mode")]
 pub mod test_mode;
 pub mod tmux;
@@ -101,6 +102,7 @@ pub mod usb_key;
 pub mod vault_lock;
 pub mod vault_marker;
 pub mod vault_seen;
+pub mod vault_ways_log;
 pub mod whole_file;
 pub mod writing;
 

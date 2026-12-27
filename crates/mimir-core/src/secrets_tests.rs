@@ -253,14 +253,17 @@ fn a_key_for_a_purpose_comes_from_the_open_vault_and_changes_with_its_key() {
     let vault = Vault::open(place.path());
     vault.set_up(&secret(MASTER)).unwrap();
     let rules = vault.purpose_key("approval rules").unwrap();
-    assert_eq!(*vault.purpose_key("approval rules").unwrap(), *rules);
-    assert_ne!(*vault.purpose_key("pane levels").unwrap(), *rules);
-    assert_ne!(*vault.key().clone().unwrap(), *rules);
+    let again = vault.purpose_key("approval rules").unwrap();
+    assert_eq!(again.as_slice(), rules.as_slice());
+    let other = vault.purpose_key("pane levels").unwrap();
+    assert_ne!(other.as_slice(), rules.as_slice());
+    assert_ne!(vault.key_in_memory().unwrap().as_slice(), rules.as_slice());
 
     vault
         .change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[])
         .unwrap();
-    assert_ne!(*vault.purpose_key("approval rules").unwrap(), *rules);
+    let renewed = vault.purpose_key("approval rules").unwrap();
+    assert_ne!(renewed.as_slice(), rules.as_slice());
     vault.lock();
     assert_eq!(
         vault.purpose_key("approval rules").map(|_| ()),
@@ -279,7 +282,7 @@ fn after_another_master_password_the_old_head_and_the_old_password_open_nothing_
     put_all(&vault);
     let key = add_key(&vault, 1);
     let old_head = head_text(&directory);
-    let old_key = vault.key().clone().unwrap();
+    let old_key = vault.key_in_memory().unwrap();
     let old_question = vault.key_question(&key.id).unwrap();
     let old_answer = ask(&old_question);
     vault.lock();
@@ -520,7 +523,7 @@ fn a_vault_of_format_2_is_taken_over_whole_and_only_when_asked() {
     reads_all(&vault);
     assert_eq!(vault.findings(), Ok(Findings::default()));
     assert_eq!(head_text(&directory), old_head);
-    let old_key = vault.key().clone().unwrap();
+    let old_key = vault.key_in_memory().unwrap();
 
     // Without the key's answer, without the master password, or with the
     // wrong one, nothing is written.
@@ -855,7 +858,7 @@ fn a_write_that_broke_off_between_index_and_file_is_no_attack() {
     vault.set_up(&secret(MASTER)).unwrap();
     put_all(&vault);
     let (login, value) = kept().remove(0);
-    let key = vault.key().clone().unwrap();
+    let key = vault.key_in_memory().unwrap();
     let head = vault.current_head().unwrap().unwrap();
     let entries = place.path().join(ENTRIES);
 

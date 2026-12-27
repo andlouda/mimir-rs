@@ -36,6 +36,7 @@ const SEAL_INDEX: &str = mimir_core::seal::INDEX_NAME;
 const NOT_HARDENED: Hardened = Hardened {
     not_dumpable: false,
     no_core_file: true,
+    ..Hardened::WHOLE
 };
 
 struct Places {
@@ -468,4 +469,128 @@ async fn the_seals_are_not_made_anew_without_the_log() {
         mimir_core::seal::SealState::Unreadable
     );
     core.stop().await;
+}
+
+// The key of an orphaned record, made anew through the request (review of
+// 25 December 2026, "ways this could lock a user out", 2).
+
+/// Copies a vault's directory as it is: for its owner alone.
+fn copy_vault(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for found in std::fs::read_dir(from).unwrap() {
+        let found = found.unwrap();
+        let target = to.join(found.file_name());
+        if found.file_type().unwrap().is_dir() {
+            copy_vault(&found.path(), &target);
+        } else {
+            std::fs::copy(found.path(), &target).unwrap();
+        }
+    }
+}
+
+async fn record_orphaned(core: &Core) -> bool {
+    match ask(core, Request::VaultHealth {}).await {
+        Response::VaultHealth { health } => health.record_orphaned,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A vault that is not the one of the record beside it (a vault directory
+/// put back from elsewhere) leaves the record orphaned: the core says so,
+/// and the key is made anew only by the user's request with a fresh proof,
+/// after its entry in the log. The passwords of the vault are not touched,
+/// and the vault is not deleted for it.
+///
+/// Fails if `make_record_key_anew` in the core makes the key without the
+/// proof or without the entry `vault_record_key_anew`, or if it touches the
+/// seals (second review, VH2-M4: two requests, each does its own).
+#[tokio::test]
+async fn the_key_of_an_orphaned_record_is_made_anew_by_its_request_with_a_proof_and_logged() {
+    let places = places();
+    let record = places.root.join("record");
+    let hooks = HookListener::bind(&places.run.join("hook.sock"), &places.audit)
+        .expect("the socket is bound");
+    let (core, mut events) = Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        data: Some(places.data.clone()),
+        vault: Some(places.vault.clone()),
+        record: Some(record.clone()),
+        hooks: Some(hooks),
+        memory: Hardened::WHOLE,
+        ..CoreOptions::default()
+    });
+    tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let set_up = Request::SetUpVault {
+        master: text(MASTER),
+    };
+    assert_eq!(ask(&core, set_up).await, Response::Done);
+    let public = record.join("record.pub");
+    let first_public = std::fs::read(&public).expect("the record got its key");
+    assert!(!record_orphaned(&core).await);
+
+    // Another vault with the same master password takes the place of this
+    // one while it is locked: it has no key for this record.
+    assert_eq!(ask(&core, Request::LockVault {}).await, Response::Done);
+    let elsewhere = places.root.join("another-vault");
+    let other = Vault::open(&elsewhere);
+    other
+        .set_up(&Secret::new(MASTER.as_bytes().to_vec()))
+        .expect("set up");
+    let login = SecretId::new("ssh/0123456789abcdef0123456789abcdef/login").unwrap();
+    other
+        .put(&login, &Secret::new(b"made-up-login".to_vec()))
+        .unwrap();
+    other.lock();
+    std::fs::remove_dir_all(&places.vault).unwrap();
+    copy_vault(&elsewhere, &places.vault);
+    assert_eq!(ask(&core, unlock()).await, Response::Done);
+    assert!(record_orphaned(&core).await);
+    assert_eq!(std::fs::read(&public).unwrap(), first_public, "nothing made");
+
+    // A wrong proof: nothing, though the vault is open.
+    let wrong = ask(
+        &core,
+        Request::MakeRecordKeyAnew {
+            proof: by_master(OTHER_MASTER),
+        },
+    )
+    .await;
+    assert!(is_error(&wrong, ErrorCode::WrongSecret), "{wrong:?}");
+    assert!(record_orphaned(&core).await);
+    assert!(!logged_by_user(&places).contains(&"vault_record_key_anew".to_owned()));
+    assert_eq!(std::fs::read(&public).unwrap(), first_public);
+
+    // The user's request with the proof: logged, then made.
+    let done = ask(
+        &core,
+        Request::MakeRecordKeyAnew {
+            proof: by_master(MASTER),
+        },
+    )
+    .await;
+    assert_eq!(done, Response::Done);
+    assert!(logged_by_user(&places).contains(&"vault_record_key_anew".to_owned()));
+    // Nothing was done to the seals by it.
+    assert!(!logged_by_user(&places).contains(&"seals_started_anew".to_owned()));
+    assert!(!record_orphaned(&core).await);
+    assert_ne!(std::fs::read(&public).unwrap(), first_public);
+    // The vault is the one it was, with what it kept.
+    let vault = Vault::open(&places.vault);
+    vault
+        .unlock(&Secret::new(MASTER.as_bytes().to_vec()))
+        .unwrap();
+    assert_eq!(
+        vault.get(&login).unwrap().unwrap().expose(),
+        b"made-up-login"
+    );
+    // A second time there is nothing to make anew.
+    let again = ask(
+        &core,
+        Request::MakeRecordKeyAnew {
+            proof: by_master(MASTER),
+        },
+    )
+    .await;
+    assert!(is_error(&again, ErrorCode::Invalid), "{again:?}");
 }

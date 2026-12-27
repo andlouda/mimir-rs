@@ -84,6 +84,16 @@ fn health(layout: VaultLayout, to_ask: Vec<VaultWay>, answered: &[&str]) -> Vaul
         deleted_while_locked: Vec::new(),
         keys_to_ask: to_ask,
         keys_answered: answered.iter().map(|id| (*id).to_owned()).collect(),
+        keys_without_pin: Vec::new(),
+        keys_pin_changed: Vec::new(),
+        keys_pin_claimed: Vec::new(),
+        record_orphaned: false,
+        ways_changed: false,
+        ways_interrupted: false,
+        ways_unvouched: false,
+        ways_differing: Vec::new(),
+        record_set_aside: 0,
+        new_key_gives_up: Vec::new(),
     }
 }
 
