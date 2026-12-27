@@ -46,41 +46,44 @@ impl Gate {
         let Reading::Open(opened) = seals.reading() else {
             return None;
         };
-        let nos = self.client_nos.now();
-        let mut settled = true;
-        for id in &nos.removed {
-            // The entry goes with its seal; without the seal one that stays
-            // lets nobody in.
-            settled &= seals.unseal(CLIENT_KIND, id);
-            let _ = store.delete(CLIENT_KIND, id);
-        }
-        let entries = store.list::<Value>(CLIENT_KIND);
-        settled &= entries.is_ok();
-        for entry in entries.iter().flat_map(|listing| listing.live()) {
-            let Some(written) = entry.value.as_ref() else {
-                continue;
-            };
-            if nos.removed.contains(&entry.id) {
-                continue;
+        self.client_nos.turn(|turn| {
+            let nos = turn.now();
+            let mut settled = true;
+            for id in &nos.removed {
+                // The entry goes with its seal; without the seal one that stays
+                // lets nobody in.
+                settled &= seals.unseal(CLIENT_KIND, id);
+                let _ = store.delete(CLIENT_KIND, id);
             }
-            let Some(sealed) = sealed_level(&opened, &entry.id, written) else {
-                continue;
-            };
-            let Ok(mut value) = serde_json::from_value::<ClientValue>(written.clone()) else {
-                continue;
-            };
-            value.highest = nos.at_most(&entry.id, value.highest);
-            if value.highest < sealed {
-                settled &= store.put(CLIENT_KIND, &entry.id, &value).is_ok()
-                    && serde_json::to_value(&value)
-                        .is_ok_and(|content| seals.seal_written(CLIENT_KIND, &entry.id, &content));
+            let entries = store.list::<Value>(CLIENT_KIND);
+            settled &= entries.is_ok();
+            for entry in entries.iter().flat_map(|listing| listing.live()) {
+                let Some(written) = entry.value.as_ref() else {
+                    continue;
+                };
+                if nos.removed.contains(&entry.id) {
+                    continue;
+                }
+                let Some(sealed) = sealed_level(&opened, &entry.id, written) else {
+                    continue;
+                };
+                let Ok(mut value) = serde_json::from_value::<ClientValue>(written.clone()) else {
+                    continue;
+                };
+                value.highest = nos.at_most(&entry.id, value.highest);
+                if value.highest < sealed {
+                    settled &= store.put(CLIENT_KIND, &entry.id, &value).is_ok()
+                        && serde_json::to_value(&value).is_ok_and(|content| {
+                            seals.seal_written(CLIENT_KIND, &entry.id, &content)
+                        });
+                }
             }
-        }
-        // While it is in doubt the user has the word.
-        if settled && !nos.doubt && !nos.is_empty() {
-            let _ = self.client_nos.clear_settled(&nos);
-        }
-        settled.then_some(nos)
+            // While it is in doubt the user has the word.
+            if settled && !nos.doubt && !nos.is_empty() {
+                let _ = turn.clear_settled(&nos);
+            }
+            settled.then_some(nos)
+        })
     }
 
     /// The user has looked at the list of clients and says that those on it
@@ -97,7 +100,9 @@ impl Gate {
             return false;
         };
         let done = self.note_user(CLIENTS_CHECKED)
-            && self.gives(clicked.seen, || self.client_nos.clear_settled(&settled)) == Some(true);
+            && self.gives(clicked.seen, || {
+                self.client_nos.turn(|turn| turn.clear_settled(&settled))
+            }) == Some(true);
         self.look_at_clients();
         done
     }

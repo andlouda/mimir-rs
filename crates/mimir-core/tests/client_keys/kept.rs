@@ -291,7 +291,9 @@ async fn a_forged_list_lifts_nothing_while_mimir_runs() {
     assert!(setup.gate.widening_of(&between).is_some());
     let gate = &setup.gate;
     let _ = gate.finish(gate.begin_unticketed(between));
-    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+    let clients = setup.gate.ai_clients();
+    let listed = clients.iter().find(|one| one.id == lowered.id).unwrap();
+    assert_eq!(listed.highest, Level::Read);
 
     setup.place.unlock();
     for step in 0..2 {
@@ -437,4 +439,83 @@ async fn every_client_gets_a_key_file_of_its_own_and_it_goes_with_it() {
         .make_client_unticketed("three", Level::Read)
         .is_none());
     assert_eq!(setup.gate.ai_clients().len(), 1);
+}
+
+/// Another window over the same vault and the same files, open.
+fn another_window(setup: &Setup) -> (Arc<MemorySeals>, Arc<Gate>) {
+    let place = setup.place.another_window();
+    place.unlock();
+    let store = Arc::new(Store::open(setup.directory.path()).unwrap());
+    let gate = gate_of(
+        setup.vault,
+        &setup.directory,
+        &store,
+        &place,
+        &setup.window,
+        &setup.log,
+        &setup.now,
+    );
+    (place, gate)
+}
+
+/// Block K1b. The user says yes to more in one window; before that is
+/// written they lower the client in another one, or remove it. Fails if the
+/// older yes writes over the later no: at a raise and at a pin, with the vault
+/// open in the other window and locked there.
+#[tokio::test]
+async fn a_yes_never_writes_over_a_later_no_of_another_window() {
+    for locked in [false, true] {
+        for removes in [false, true] {
+            let case = format!("locked {locked}, removes {removes}");
+            let setup = setup();
+            let made = setup.makes("laptop", Level::Write);
+            let (place, other) = another_window(&setup);
+            assert_eq!(other.ai_clients()[0].highest, Level::Write, "{case}");
+            // The click, whose work waits for its turn.
+            let raise = UserChange::ClientLevel {
+                client: made.id.clone(),
+                highest: Level::Run,
+            };
+            let raised = Widening::ClientLevelRaised {
+                client: made.id.clone(),
+                highest: Level::Run,
+            };
+            setup.confirmed(1, raised);
+            let gate = &setup.gate;
+            let begun = gate.begin_ticketed(raise, gate.clicked()).expect("asked");
+
+            if locked {
+                place.lock();
+            }
+            let no = if removes {
+                UserChange::ClientRemoved(made.id.clone())
+            } else {
+                UserChange::ClientLevel {
+                    client: made.id.clone(),
+                    highest: Level::Read,
+                }
+            };
+            let _ = other.finish(other.begin(no));
+
+            assert!(!gate.finish(begun), "{case}");
+            gate.settle_seals();
+            if removes {
+                let answer = setup.hello(1, Some(&made.key.for_hello())).await;
+                assert_eq!(refused(&answer), Some(RefusalCode::Key), "{case}");
+                assert!(gate.ai_clients().iter().all(|one| !one.counts), "{case}");
+            } else {
+                assert_eq!(gate.ai_clients()[0].highest, Level::Read, "{case}");
+            }
+            // A yes said after it, with everything known, counts.
+            if !removes {
+                let raise = UserChange::ClientLevel {
+                    client: made.id.clone(),
+                    highest: Level::Navigate,
+                };
+                let begun = gate.begin_unticketed(raise);
+                assert!(gate.finish(begun), "{case}");
+                assert_eq!(gate.ai_clients()[0].highest, Level::Navigate, "{case}");
+            }
+        }
+    }
 }
