@@ -15,7 +15,8 @@ use mimir_proto::control::{ClientMessage, HelloKey, Levels, ServerMessage, PROTO
 use mimir_proto::control::{PaneInfo, RefusalCode, Tool, WaitingInfo};
 use mimir_proto::AgentKind;
 use mimir_ui::access::{
-    ai_state, audit_state, claim_socket, key_file_command, mcp_command, with_level, Access, GateWork, WindowExecutor,
+    ai_state, audit_state, claim_socket, mcp_command, with_commands, with_level, Access, GateWork,
+    WindowExecutor,
 };
 use mimir_ui::ai_page::LogOutcome;
 use mimir_ui::workspace::Ask;
@@ -649,6 +650,40 @@ fn each_level_is_switched_by_itself() {
     );
 }
 
+/// Finding M1: every client had the same file, so the commands of a second
+/// one changed the first. And the command of the page is one that works: that
+/// of the client made last, or none.
+#[test]
+fn every_client_has_the_command_with_its_own_key_file() {
+    use mimir_core::access::ListedClient;
+    let client = |id: &str, made, file: Option<&str>| ListedClient {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        highest: Level::Read,
+        program: None,
+        made,
+        counts: true,
+        spoke: None,
+        key_file: file.map(Into::into),
+    };
+    let state = mimir_ui::ai_page::AiState {
+        ai_clients: vec![
+            client("a", 2, Some("/k/a.key")),
+            client("b", 1, Some("/k/b.key")),
+            client("c", 3, None),
+        ],
+        ..Default::default()
+    };
+    let program = std::path::Path::new("/opt/mimir");
+    let state = with_commands(state, Some(program));
+    let command = |file: &str| format!("claude mcp add mimir -- /opt/mimir mcp --key-file {file}");
+    assert_eq!(state.command, Some(command("/k/a.key")));
+    assert_eq!(state.client_commands.len(), 2);
+    assert_eq!(state.client_commands["b"], command("/k/b.key"));
+    let none = with_commands(Default::default(), Some(program));
+    assert_eq!(none.command, None);
+}
+
 #[test]
 fn the_command_for_claude_code_names_this_program_as_one_word() {
     assert_eq!(
@@ -660,14 +695,6 @@ fn the_command_for_claude_code_names_this_program_as_one_word() {
     assert_eq!(
         mcp_command(std::path::Path::new("/opt/mimir/mimir"), Some(key_file)),
         "claude mcp add mimir -- /opt/mimir/mimir mcp --key-file '/home/dev/my keys/k'"
-    );
-    // Closed to others before anything is in it.
-    assert_eq!(
-        key_file_command(key_file).as_deref(),
-        Some(
-            "(umask 077; mkdir -p '/home/dev/my keys' && rm -f '/home/dev/my keys/k' \
-             && cat > '/home/dev/my keys/k')"
-        )
     );
     // A path a shell would take apart is quoted.
     assert_eq!(

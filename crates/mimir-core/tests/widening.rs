@@ -465,6 +465,7 @@ fn the_log_on_disk_takes_the_entry_of_every_widening() {
         Widening::ClientUnpinned {
             client: "0123456789abcdef0123456789abcdef".to_owned(),
         },
+        Widening::ClientsChecked,
     ];
 
     for (number, what) in (1u64..).zip(all.clone()) {

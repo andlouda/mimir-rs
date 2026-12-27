@@ -390,8 +390,8 @@ fn a_level_is_switched_on_only_after_the_bar_and_off_at_once(cx: &mut TestAppCon
 }
 
 /// Making a client gives an AI more: the bar asks first, for exactly this
-/// name and level. Removing one is passed on at once. The key that comes
-/// back is shown by the page, and copied only when the user asks for it.
+/// name and level. Removing one is passed on at once. What goes into the
+/// clipboard is the command that names the key file, never the key.
 /// Fails if `widening_of_page` does not know the clients.
 #[gpui::test]
 fn a_client_is_made_only_after_the_bar_and_removed_at_once(cx: &mut TestAppContext) {
@@ -426,15 +426,26 @@ fn a_client_is_made_only_after_the_bar_and_removed_at_once(cx: &mut TestAppConte
     let made = MadeClient {
         id: "aa11aa11aa11aa11aa11aa11aa11aa11".to_owned(),
         name: "laptop".to_owned(),
-        key: key.clone(),
+        key,
+        file: Some("/k/a.key".into()),
     };
+    let mut state = access_on();
+    let command = "claude mcp add mimir -- /m mcp --key-file /k/a.key".to_owned();
+    state
+        .client_commands
+        .insert(made.id.clone(), command.clone());
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_ai_state(state, 1_766_160_000_000, cx)
+    });
     setup
         .workspace
         .update(setup.cx, |workspace, cx| workspace.show_made_client(Ok(made), cx));
-    page.update(setup.cx, |_, cx| cx.emit(AiPageEvent::ClientKeyCopied));
+    let copy = AiPageEvent::ClientCommandCopied("aa11aa11aa11aa11aa11aa11aa11aa11".to_owned());
+    page.update(setup.cx, |_, cx| cx.emit(copy));
     setup.cx.run_until_parked();
     let copied = setup.cx.read_from_clipboard().and_then(|item| item.text());
-    assert_eq!(copied.as_deref(), Some(key.reveal()));
+    assert_eq!(copied, Some(command));
+    assert!(page.read_with(setup.cx, |page, _| page.made().is_some()));
 
     let remove = AiPageEvent::ClientRemoved("aa11aa11aa11aa11aa11aa11aa11aa11".to_owned());
     page.update(setup.cx, |_, cx| cx.emit(remove.clone()));

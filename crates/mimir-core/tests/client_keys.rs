@@ -13,9 +13,9 @@ use std::sync::{Arc, Mutex};
 use mimir_core::access::{
     AccessSettings, AnswerWay, Carried, ClientInfo, ClientNotMade, Confirmation, Executor, Gate,
     Knock, MadeClient, Offer, Peer, Refusal, Reply, Role, Service, Ticket, UserChange, Verdict,
-    Widening, PANE_LEVEL_KIND, REFUSED_HELLOS, WIDENING_REST_MS,
+    Widening, CLIENT_HELLOS, PANE_LEVEL_KIND, REFUSED_HELLOS, WIDENING_REST_MS,
 };
-use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
+use mimir_core::audit::{AuditEntry, AuditError, AuditLog, AuditOutcome, AuditSink};
 use mimir_core::client_keys::{ClientKey, CLIENT_KIND, MAX_CLIENTS};
 use mimir_core::seal::{MemorySeals, Seals};
 use mimir_core::store::testing::RawStore;
@@ -196,35 +196,37 @@ impl Setup {
     }
 
     /// A hello with this key from a process nothing is known of.
-    fn hello(
+    async fn hello(
         &self,
         connection: u64,
         key: Option<&HelloKey>,
     ) -> Result<(ClientInfo, ServerMessage), ServerMessage> {
-        self.hello_of(connection, key, None, "claude-code")
+        self.hello_of(connection, key, None, "claude-code").await
     }
 
-    fn hello_of(
+    async fn hello_of(
         &self,
         connection: u64,
         key: Option<&HelloKey>,
-        peer: Option<Peer>,
+        peer: Option<&Peer>,
         name: &str,
     ) -> Result<(ClientInfo, ServerMessage), ServerMessage> {
-        self.gate.hello_from(&Knock {
+        let knock = Knock {
             connection,
             peer,
             protocol: PROTOCOL,
             role: "mcp",
             name,
             key,
-        })
+        };
+        self.gate.hello_from(&knock).await
     }
 
     /// Lets this client in on this connection.
-    fn enters(&self, connection: u64, made: &MadeClient) -> ClientInfo {
+    async fn enters(&self, connection: u64, made: &MadeClient) -> ClientInfo {
         let (client, _) = self
             .hello(connection, Some(&made.key.for_hello()))
+            .await
             .expect("the client is let in");
         client
     }
@@ -303,10 +305,10 @@ fn tools() -> [Tool; 4] {
 /// The migration as well: access is on, as it was before there were keys,
 /// and nobody gets in. Fails if a hello without a key, or with a wrong one,
 /// is admitted, or if a refusal is not in the log.
-#[test]
-fn without_the_key_of_a_client_nobody_is_let_in() {
+#[tokio::test]
+async fn without_the_key_of_a_client_nobody_is_let_in() {
     let setup = setup();
-    assert_eq!(refused(&setup.hello(1, None)), Some(RefusalCode::Key));
+    assert_eq!(refused(&setup.hello(1, None).await), Some(RefusalCode::Key));
     let made = setup.makes("laptop", Level::Run);
     let almost = {
         let key = made.key.reveal();
@@ -322,7 +324,7 @@ fn without_the_key_of_a_client_nobody_is_let_in() {
     ] {
         let before = setup.entries().len();
         assert_eq!(
-            refused(&setup.hello(2, key.as_ref())),
+            refused(&setup.hello(2, key.as_ref()).await),
             Some(RefusalCode::Key),
             "{key:?}"
         );
@@ -340,7 +342,7 @@ async fn a_client_is_called_what_the_user_called_it() {
     let setup = setup();
     let made = setup.makes("laptop", Level::Navigate);
 
-    let (client, welcome) = setup.hello(1, Some(&made.key.for_hello())).unwrap();
+    let (client, welcome) = setup.hello(1, Some(&made.key.for_hello())).await.unwrap();
 
     assert_eq!(client.name, "laptop");
     let ServerMessage::Welcome { levels, .. } = welcome else {
@@ -372,38 +374,98 @@ async fn a_client_is_called_what_the_user_called_it() {
 }
 
 /// Fails if whoever is refused can write the name of a client into the log.
-#[test]
-fn a_refused_hello_never_stands_under_the_name_of_a_client() {
+#[tokio::test]
+async fn a_refused_hello_never_stands_under_the_name_of_a_client() {
     let setup = setup();
     setup.makes("Laptop", Level::Read);
-    let _ = setup.hello_of(1, None, None, "laptop");
+    let _ = setup.hello_of(1, None, None, "laptop").await;
     assert_eq!(setup.last().client, "unnamed");
-    let _ = setup.hello_of(2, None, None, "somebody");
+    let _ = setup.hello_of(2, None, None, "somebody").await;
     assert_eq!(setup.last().client, "somebody");
 }
 
 /// Fails if tries have no limit, if they fill the log, or if they lock out
 /// the client that has its key.
-#[test]
-fn tries_have_a_limit_and_never_lock_a_client_out() {
+#[tokio::test]
+async fn tries_have_a_limit_and_never_lock_a_client_out() {
     let setup = setup();
     let made = setup.makes("laptop", Level::Read);
     let wrong = other_key();
     for _ in 0..REFUSED_HELLOS.at_once {
-        let answer = setup.hello(1, Some(&wrong));
+        let answer = setup.hello(1, Some(&wrong)).await;
         assert_eq!(refused(&answer), Some(RefusalCode::Key));
     }
     let before = setup.entries().len();
     for _ in 0..50 {
-        let answer = setup.hello(1, Some(&wrong));
+        let answer = setup.hello(1, Some(&wrong)).await;
         assert_eq!(refused(&answer), Some(RefusalCode::RateLimited));
     }
     assert_eq!(setup.entries().len(), before + 1, "one entry a minute");
-    setup.enters(2, &made);
+    setup.enters(2, &made).await;
     // Time gives one more.
     setup.now.fetch_add(REFUSED_HELLOS.every_ms, Ordering::SeqCst);
-    let answer = setup.hello(3, Some(&wrong));
+    let answer = setup.hello(3, Some(&wrong)).await;
     assert_eq!(refused(&answer), Some(RefusalCode::Key));
+}
+
+/// Finding M2: a connection without a hello is written down, once a minute.
+/// On the disk, which took no entry of the role `unknown` before.
+#[tokio::test]
+async fn a_connection_without_a_hello_is_in_the_log_once_a_minute() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = Arc::new(AuditLog::open(&directory.path().join("audit")).unwrap());
+    let now = Arc::new(AtomicU64::new(1_766_800_000_000));
+    let clock = now.clone();
+    let gate = Gate::with_clock(Arc::new(Window::default()), log.clone(), move || {
+        clock.load(Ordering::SeqCst)
+    });
+    for _ in 0..50 {
+        gate.no_hello();
+    }
+    now.fetch_add(60_000, Ordering::SeqCst);
+    gate.no_hello();
+    let knock = Knock {
+        connection: 1,
+        peer: None,
+        protocol: PROTOCOL,
+        role: "nobody",
+        name: "x",
+        key: None,
+    };
+    assert!(gate.hello_from(&knock).await.is_err());
+    let read = log.recent(100).unwrap();
+    assert_eq!(read.damaged, 0);
+    let said: Vec<(&str, &str, &str)> = read
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.role.as_str(),
+                entry.client.as_str(),
+                entry.tool.as_str(),
+            )
+        })
+        .collect();
+    let silent = ("unknown", "unnamed", "no_hello");
+    assert_eq!(said, [silent, silent, ("unknown", "x", "hello")]);
+}
+
+/// Finding L3: one client that connects in a loop keeps no other out.
+#[tokio::test]
+async fn a_client_that_connects_in_a_loop_holds_up_itself_alone() {
+    let setup = setup();
+    let (one, two) = (
+        setup.makes("one", Level::Read),
+        setup.makes("two", Level::Read),
+    );
+    for number in 0..CLIENT_HELLOS.at_once {
+        setup.enters(number + 1, &one).await;
+    }
+    let answer = setup.hello(100, Some(&one.key.for_hello())).await;
+    assert_eq!(refused(&answer), Some(RefusalCode::RateLimited));
+    setup.enters(101, &two).await;
+    let named = format!("client:{}", two.id);
+    assert_eq!(setup.last().allowed_by.as_deref(), Some(named.as_str()));
 }
 
 /// Fails if a connection the gate let nobody in on may call.
@@ -414,7 +476,7 @@ async fn a_call_on_a_connection_nobody_was_let_in_on_is_refused() {
     for tool in tools() {
         assert_eq!(setup.code_of(9, tool).await, Some(RefusalCode::Key));
     }
-    setup.enters(9, &made);
+    setup.enters(9, &made).await;
     assert_eq!(setup.code_of(9, Tool::ListPanes {}).await, None);
     setup.gate.left(9);
     assert_eq!(
@@ -434,7 +496,7 @@ async fn of_every_level_the_strictest_holds() {
         for panes in Level::ALL {
             let setup = setup();
             let made = setup.makes("laptop", clients);
-            setup.enters(1, &made);
+            setup.enters(1, &made).await;
             let _ = setup.gate.set_pane_level_unticketed(1, panes);
             assert_eq!(setup.gate.pane_level(1), panes);
             for tool in tools() {
@@ -451,7 +513,7 @@ async fn of_every_level_the_strictest_holds() {
     }
     let setup = setup();
     let made = setup.makes("laptop", Level::Run);
-    setup.enters(1, &made);
+    setup.enters(1, &made).await;
     let mut settings = setup.gate.settings();
     settings.levels.navigate = false;
     setup.gate.set_settings(settings);
@@ -465,7 +527,7 @@ async fn of_every_level_the_strictest_holds() {
 async fn a_client_of_level_four_is_held_to_what_was_restricted_and_is_gone() {
     let setup = setup();
     let made = setup.makes("laptop", Level::Run);
-    setup.enters(1, &made);
+    setup.enters(1, &made).await;
     setup.gate.settle_seals();
     let shown = UserChange::PanePlace {
         pane: 1,
@@ -490,7 +552,7 @@ async fn a_client_of_level_four_is_held_to_what_was_restricted_and_is_gone() {
 async fn an_isolated_pane_is_closed_to_every_client() {
     let setup = setup();
     let made = setup.makes("laptop", Level::Run);
-    setup.enters(1, &made);
+    setup.enters(1, &made).await;
     setup.gate.set_isolated(1, true);
     for tool in tools().into_iter().skip(1) {
         let answer = setup.code_of(1, tool).await;
@@ -504,7 +566,7 @@ async fn an_isolated_pane_is_closed_to_every_client() {
 async fn a_level_is_lowered_at_the_click_and_raised_with_a_ticket() {
     let setup = setup();
     let made = setup.makes("laptop", Level::Navigate);
-    setup.enters(1, &made);
+    setup.enters(1, &made).await;
     let to = |highest| UserChange::ClientLevel {
         client: made.id.clone(),
         highest,
@@ -547,7 +609,7 @@ async fn a_level_is_lowered_at_the_click_and_raised_with_a_ticket() {
 async fn a_level_lowered_while_a_question_stands_holds_against_the_yes() {
     let setup = setup();
     let made = setup.makes("laptop", Level::Run);
-    setup.enters(1, &made);
+    setup.enters(1, &made).await;
     let (gate, id) = (setup.gate.clone(), made.id.clone());
     *setup.window.meanwhile.lock().unwrap() = Some(Box::new(move || {
         let lowered = UserChange::ClientLevel {
@@ -566,8 +628,8 @@ async fn a_level_lowered_while_a_question_stands_holds_against_the_yes() {
 // ---------------------------------------------------------------------------
 // The user's yes, and the user's no.
 
-#[test]
-fn a_client_is_made_only_with_the_ticket_for_exactly_it() {
+#[tokio::test]
+async fn a_client_is_made_only_with_the_ticket_for_exactly_it() {
     let setup = setup();
     let gate = &setup.gate;
     let make = |name: &str, highest| gate.make_client(gate.clicked(), name, highest);
@@ -583,7 +645,7 @@ fn a_client_is_made_only_with_the_ticket_for_exactly_it() {
     assert_eq!(make("laptop", Level::Run), Err(ClientNotMade::NotConfirmed));
     assert_eq!(make("other", Level::Read), Err(ClientNotMade::NotConfirmed));
     let made = make("laptop", Level::Read).expect("confirmed");
-    setup.enters(1, &made);
+    setup.enters(1, &made).await;
     // Once.
     setup.confirmed(2, what("second", Level::Read));
     assert!(make("second", Level::Read).is_ok());
@@ -626,8 +688,8 @@ async fn removing_one_client_leaves_the_other() {
         setup.makes("one", Level::Read),
         setup.makes("two", Level::Navigate),
     );
-    assert_eq!(setup.enters(1, &one).name, "one");
-    assert_eq!(setup.enters(2, &two).name, "two");
+    assert_eq!(setup.enters(1, &one).await.name, "one");
+    assert_eq!(setup.enters(2, &two).await.name, "two");
     let minimize = || Tool::MinimizePane { pane: 1 };
     assert_eq!(
         setup.code_of(1, minimize()).await,
@@ -642,12 +704,12 @@ async fn removing_one_client_leaves_the_other() {
     let listed = setup.code_of(1, Tool::ListPanes {}).await;
     assert_eq!(listed, Some(RefusalCode::Key));
     assert_eq!(setup.code_of(2, minimize()).await, None);
-    let again = setup.hello(3, Some(&one.key.for_hello()));
+    let again = setup.hello(3, Some(&one.key.for_hello())).await;
     assert_eq!(refused(&again), Some(RefusalCode::Key));
     // The old file, put back, brings nobody back, in this run and the next.
     setup.store.put(CLIENT_KIND, &one.id, &old).unwrap();
     for _ in 0..2 {
-        let again = setup.hello(4, Some(&one.key.for_hello()));
+        let again = setup.hello(4, Some(&one.key.for_hello())).await;
         assert_eq!(refused(&again), Some(RefusalCode::Key));
         setup.restart();
     }
@@ -661,8 +723,8 @@ async fn the_server_hears_at_once_that_a_client_is_gone() {
         setup.makes("one", Level::Read),
         setup.makes("two", Level::Read),
     );
-    setup.enters(1, &one);
-    setup.enters(2, &two);
+    setup.enters(1, &one).await;
+    setup.enters(2, &two).await;
     let wait = |connection| {
         let gate = setup.gate.clone();
         tokio::spawn(async move { gate.ended(connection).await })

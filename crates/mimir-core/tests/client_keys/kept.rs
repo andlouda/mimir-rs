@@ -1,6 +1,8 @@
 //! Where the clients are kept: only an entry with its seal, or without a
 //! vault with the note of the user's click, lets anybody in.
 
+use std::os::unix::fs::PermissionsExt;
+
 use mimir_core::client_keys::ClientValue;
 use serde_json::json;
 
@@ -11,8 +13,8 @@ const PLANTED: &str = "bb11bb11bb11bb11bb11bb11bb11bb11";
 
 /// Fails if an entry nobody sealed, one that was changed, or an older one of
 /// before a lowering lets anybody in.
-#[test]
-fn only_an_entry_with_its_seal_lets_anybody_in() {
+#[tokio::test]
+async fn only_an_entry_with_its_seal_lets_anybody_in() {
     let setup = setup();
     let made = setup.makes("laptop", Level::Run);
     let key = made.key.for_hello();
@@ -21,7 +23,7 @@ fn only_an_entry_with_its_seal_lets_anybody_in() {
     let planted = ClientKey::make().unwrap();
     let value = ClientValue::new("laptop two".to_owned(), &planted, Level::Run, 1);
     setup.store.put(CLIENT_KIND, PLANTED, &value).unwrap();
-    let answer = setup.hello(1, Some(&planted.for_hello()));
+    let answer = setup.hello(1, Some(&planted.for_hello())).await;
     assert_eq!(refused(&answer), Some(RefusalCode::Key));
     let listed = setup.gate.ai_clients();
     assert_eq!(listed.len(), 2, "shown, so that it can be removed");
@@ -33,10 +35,10 @@ fn only_an_entry_with_its_seal_lets_anybody_in() {
         highest: Level::Read,
     };
     assert!(setup.does(lowered));
-    assert!(setup.hello(2, Some(&key)).is_ok());
+    assert!(setup.hello(2, Some(&key)).await.is_ok());
     setup.store.put(CLIENT_KIND, &made.id, &sealed).unwrap();
     assert_eq!(
-        refused(&setup.hello(3, Some(&key))),
+        refused(&setup.hello(3, Some(&key)).await),
         Some(RefusalCode::Key)
     );
 }
@@ -48,17 +50,17 @@ async fn while_the_vault_is_locked_nobody_new_is_let_in() {
     let setup = setup();
     let made = setup.makes("laptop", Level::Navigate);
     let other = setup.makes("other", Level::Navigate);
-    setup.enters(1, &made);
-    setup.enters(2, &other);
+    setup.enters(1, &made).await;
+    setup.enters(2, &other).await;
 
     setup.place.lock();
 
     let key = made.key.for_hello();
     assert_eq!(
-        refused(&setup.hello(3, Some(&key))),
+        refused(&setup.hello(3, Some(&key)).await),
         Some(RefusalCode::Locked)
     );
-    assert_eq!(refused(&setup.hello(3, None)), Some(RefusalCode::Locked));
+    assert_eq!(refused(&setup.hello(3, None).await), Some(RefusalCode::Locked));
     assert!(setup
         .gate
         .make_client_unticketed("new", Level::Read)
@@ -89,9 +91,9 @@ async fn while_the_vault_is_locked_nobody_new_is_let_in() {
 
     setup.place.unlock();
     setup.gate.settle_seals();
-    assert_eq!(refused(&setup.hello(4, Some(&key))), Some(RefusalCode::Key));
+    assert_eq!(refused(&setup.hello(4, Some(&key)).await), Some(RefusalCode::Key));
     // The lowered one got its seal at the opening and counts.
-    setup.enters(5, &other);
+    setup.enters(5, &other).await;
     assert_eq!(
         setup.code_of(5, minimize()).await,
         Some(RefusalCode::Level)
@@ -112,8 +114,8 @@ async fn after_a_restart_the_same_clients_count() {
 
         setup.restart();
 
-        assert_eq!(setup.enters(1, &kept).name, "kept");
-        let answer = setup.hello(2, Some(&gone.key.for_hello()));
+        assert_eq!(setup.enters(1, &kept).await.name, "kept");
+        let answer = setup.hello(2, Some(&gone.key.for_hello())).await;
         assert_eq!(refused(&answer), Some(RefusalCode::Key));
         // Nobody is on a connection of the last run.
         assert_eq!(
@@ -123,7 +125,7 @@ async fn after_a_restart_the_same_clients_count() {
         if vault == Vault::Open {
             setup.place.lock();
             setup.restart();
-            let answer = setup.hello(3, Some(&kept.key.for_hello()));
+            let answer = setup.hello(3, Some(&kept.key.for_hello())).await;
             assert_eq!(refused(&answer), Some(RefusalCode::Locked));
         }
     }
@@ -131,16 +133,16 @@ async fn after_a_restart_the_same_clients_count() {
 
 /// Without a vault a client counts by the note of the user's click, and a
 /// file somebody else wrote does not.
-#[test]
-fn without_a_vault_a_planted_entry_lets_nobody_in() {
+#[tokio::test]
+async fn without_a_vault_a_planted_entry_lets_nobody_in() {
     let mut setup = setup_with(Vault::None);
     let made = setup.makes("laptop", Level::Read);
     let planted = ClientKey::make().unwrap();
     let value = ClientValue::new("other".to_owned(), &planted, Level::Run, 1);
     setup.store.put(CLIENT_KIND, PLANTED, &value).unwrap();
     for start in 0..2 {
-        setup.enters(1, &made);
-        let answer = setup.hello(2, Some(&planted.for_hello()));
+        setup.enters(1, &made).await;
+        let answer = setup.hello(2, Some(&planted.for_hello())).await;
         assert_eq!(refused(&answer), Some(RefusalCode::Key), "{start}");
         setup.restart();
     }
@@ -165,11 +167,11 @@ fn a_client_is_never_taken_over_from_before() {
 
 /// Fails if the key, or anything of it but the digest, reaches the disk or
 /// the log.
-#[test]
-fn the_key_is_kept_nowhere() {
+#[tokio::test]
+async fn the_key_is_kept_nowhere() {
     let setup = setup();
     let made = setup.makes("laptop", Level::Read);
-    setup.enters(1, &made);
+    setup.enters(1, &made).await;
     let secret = made.key.reveal().trim_start_matches("mimir_").to_owned();
     let digest = setup.on_disk(&made.id)["digest"].as_str().unwrap().to_owned();
     assert_ne!(digest, secret);
@@ -182,4 +184,127 @@ fn the_key_is_kept_nowhere() {
     for text in [&logged, &listed] {
         assert!(!text.contains(&digest));
     }
+}
+
+/// Finding M3: what is taken while the vault is locked outlasts the run, also
+/// against somebody who puts the old files back before it opens. Fails if the
+/// removal or the lower level is kept in memory alone, or if the seals are
+/// not settled at the next opening.
+#[tokio::test]
+async fn what_was_taken_while_locked_stays_taken_after_a_restart() {
+    for put_back in [false, true] {
+        let mut setup = setup();
+        let gone = setup.makes("gone", Level::Run);
+        let lowered = setup.makes("lowered", Level::Run);
+        let old = (setup.on_disk(&gone.id), setup.on_disk(&lowered.id));
+        setup.place.lock();
+        setup.gate.remove_client(&gone.id);
+        assert!(setup.does(UserChange::ClientLevel {
+            client: lowered.id.clone(),
+            highest: Level::Read,
+        }));
+
+        setup.restart();
+        if put_back {
+            setup.store.put(CLIENT_KIND, &gone.id, &old.0).unwrap();
+            setup.store.put(CLIENT_KIND, &lowered.id, &old.1).unwrap();
+        }
+        setup.place.unlock();
+
+        // Before anything is settled, after it, and in the next run.
+        for step in 0..3 {
+            let answer = setup.hello(1, Some(&gone.key.for_hello())).await;
+            assert_eq!(refused(&answer), Some(RefusalCode::Key), "{step}");
+            let clients = setup.gate.ai_clients();
+            let listed = clients.iter().find(|one| one.id == lowered.id).unwrap();
+            assert_eq!(listed.highest, Level::Read, "{put_back} {step}");
+            if step == 1 {
+                setup.restart();
+            }
+            setup.gate.settle_seals();
+        }
+        setup.enters(2, &lowered).await;
+        assert_eq!(
+            setup.code_of(2, Tool::MinimizePane { pane: 1 }).await,
+            Some(RefusalCode::Level)
+        );
+        // Settled for good: the old files fit no seal any more.
+        setup.store.put(CLIENT_KIND, &gone.id, &old.0).unwrap();
+        setup.store.put(CLIENT_KIND, &lowered.id, &old.1).unwrap();
+        for made in [&gone, &lowered] {
+            let answer = setup.hello(3, Some(&made.key.for_hello())).await;
+            assert_eq!(refused(&answer), Some(RefusalCode::Key));
+        }
+        assert!(!setup.gate.clients_in_doubt());
+    }
+}
+
+/// Fails if a list of what was taken that is gone or changed reads as
+/// "nothing was taken", or if anything but the user's ticket ends the doubt.
+#[tokio::test]
+async fn where_the_list_of_what_was_taken_is_lost_nobody_connects() {
+    use mimir_core::seal::BESIDE_KIND;
+    let mut setup = setup();
+    let gone = setup.makes("gone", Level::Read);
+    let kept = setup.makes("kept", Level::Read);
+    let old = setup.on_disk(&gone.id);
+    setup.place.lock();
+    setup.gate.remove_client(&gone.id);
+    let listing = setup.store.raw_list::<Value>(BESIDE_KIND).unwrap();
+    let ids: Vec<String> = listing.live().map(|entry| entry.id.clone()).collect();
+    assert_eq!(ids.len(), 1);
+    setup.store.delete(BESIDE_KIND, &ids[0]).unwrap();
+    setup.store.put(CLIENT_KIND, &gone.id, &old).unwrap();
+
+    setup.restart();
+    setup.place.unlock();
+    setup.gate.settle_seals();
+
+    assert!(setup.gate.clients_in_doubt());
+    for made in [&gone, &kept] {
+        let answer = setup.hello(1, Some(&made.key.for_hello())).await;
+        assert_eq!(refused(&answer), Some(RefusalCode::Key));
+    }
+    // The user looks at the list, sees the one they had removed, and says so.
+    let gate = setup.gate.clone();
+    assert!(!gate.clients_are_checked(gate.clicked()), "without its ticket");
+    assert!(gate.remove_client(&gone.id));
+    setup.confirmed(1, Widening::ClientsChecked);
+    assert!(gate.clients_are_checked(gate.clicked()));
+    assert!(!gate.clients_in_doubt());
+    setup.enters(2, &kept).await;
+    let answer = setup.hello(3, Some(&gone.key.for_hello())).await;
+    assert_eq!(refused(&answer), Some(RefusalCode::Key));
+}
+
+/// Findings H2 and M1: Mimir writes the key itself, for each client into a
+/// file of its own, and takes it away with the client.
+#[tokio::test]
+async fn every_client_gets_a_key_file_of_its_own_and_it_goes_with_it() {
+    use mimir_core::client_keys::{from_file, KEY_DIRECTORY};
+    let setup = setup();
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join(KEY_DIRECTORY);
+    setup.gate.use_key_files(directory.clone());
+    let (one, two) = (
+        setup.makes("one", Level::Read),
+        setup.makes("two", Level::Run),
+    );
+    let (first, second) = (one.file.clone().unwrap(), two.file.clone().unwrap());
+    assert_ne!(first, second);
+    assert_eq!(from_file(&first), Ok(one.key.clone()), "not the second's");
+    assert_eq!(from_file(&second), Ok(two.key.clone()));
+    let listed = setup.gate.ai_clients();
+    assert_eq!(listed[0].key_file.as_ref(), Some(&first));
+
+    assert!(setup.gate.remove_client(&one.id));
+    assert!(!first.exists() && second.exists());
+
+    // Without its file no client is made, and nothing of it stays.
+    std::fs::set_permissions(&directory, PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(setup
+        .gate
+        .make_client_unticketed("three", Level::Read)
+        .is_none());
+    assert_eq!(setup.gate.ai_clients().len(), 1);
 }

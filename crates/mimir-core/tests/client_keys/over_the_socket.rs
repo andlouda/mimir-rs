@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mimir_core::access_server::AccessServer;
-use mimir_core::audit::{AuditLog, ReadOutcome};
+use mimir_core::audit::ReadOutcome;
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixStream;
@@ -78,8 +78,6 @@ async fn the_socket_lets_nobody_in_without_a_key() {
     let (_client, answer) = Client::knocks(&path, Some(&made.key.for_hello())).await;
     assert!(answer.contains(r#""type":"welcome""#), "{answer}");
     assert_eq!(server.clients()[0].client.name, "laptop");
-    // This process speaks for whoever started it, as `mimir mcp` does.
-    assert!(setup.gate.ai_clients()[0].spoke.is_some());
     server.close().await;
 }
 

@@ -913,6 +913,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::BarLists,
         PlaceKind::LocalHookMode,
         PlaceKind::AiClients,
+        PlaceKind::AiClientKeys,
         PlaceKind::LimitsBeside,
         PlaceKind::AwaitsConfirmation,
         PlaceKind::KnownEntries,

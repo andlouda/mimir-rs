@@ -801,7 +801,8 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         levels: Levels::default(),
         socket: Some(PathBuf::from(SOCKET)),
         command: Some(COMMAND.to_owned()),
-        key_command: None,
+        client_commands: Default::default(),
+        clients_in_doubt: false,
         // Clients the user made, with name, level and program: no entry of
         // the log and no key.
         ai_clients: Vec::new(),

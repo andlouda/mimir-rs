@@ -27,6 +27,7 @@ fn listed(name: &str) -> ListedClient {
         made: 1_766_800_000_000,
         counts: true,
         spoke: None,
+        key_file: Some("/k/a.key".into()),
     }
 }
 
@@ -34,7 +35,7 @@ fn state(seals: SealState, clients: Vec<ListedClient>) -> AiState {
     AiState {
         enabled: true,
         socket: Some(PathBuf::from("/run/user/1000/mimir-rs/control.sock")),
-        key_command: Some("(umask 077; cat > /k)".to_owned()),
+        client_commands: [(ID.to_owned(), "claude mcp add … /k/a.key".to_owned())].into(),
         seals: Some(seals),
         ai_clients: clients,
         ..AiState::default()
@@ -90,12 +91,14 @@ fn each_client_can_be_changed_and_removed_in_its_row(cx: &mut TestAppContext) {
         click(cx, "ai-key-client-0-level-2");
         click(cx, "ai-key-client-0-level-3");
         click(cx, "ai-key-client-0-pin");
+        click(cx, "ai-key-client-0-copy");
         click(cx, "ai-key-client-0-remove");
         assert_eq!(
             *events.borrow(),
             [
                 AiPageEvent::ClientLevelChosen(ID.to_owned(), Level::Write),
-                AiPageEvent::ClientPinned(ID.to_owned(), Some("/usr/bin/claude".to_owned())),
+                AiPageEvent::ClientPinned(ID.to_owned()),
+                AiPageEvent::ClientCommandCopied(ID.to_owned()),
                 AiPageEvent::ClientRemoved(ID.to_owned()),
             ],
             "{width}"
@@ -166,33 +169,69 @@ fn a_new_client_gets_the_name_and_the_level_that_were_chosen(cx: &mut TestAppCon
     );
 }
 
-/// Fails if the key is part of the state, of an event or of what is printed,
-/// or if it stays after the user put it away.
+/// Finding H2: the page had the user paste the key into a terminal. Fails if
+/// it is shown before the user asks, if there is a way from the page into the
+/// clipboard for it, or if it stays after the user put it away.
 #[gpui::test]
-fn a_key_is_shown_once_and_is_no_part_of_the_state(cx: &mut TestAppContext) {
+fn a_key_is_shown_only_when_asked_for_and_once(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, state(OPEN, vec![listed("laptop")]), 900.);
-    assert!(!is_shown(cx, "ai-key"));
     let key = ClientKey::make().unwrap();
     let made = MadeClient {
         id: ID.to_owned(),
         name: "laptop".to_owned(),
         key: key.clone(),
+        file: Some("/k/a.key".into()),
     };
     page.update(cx, |page, cx| page.show_made(made, cx));
     cx.run_until_parked();
-    assert!(is_shown(cx, "ai-key") && is_shown(cx, "ai-key-command"));
-    click(cx, "ai-key-copy");
+    assert!(is_shown(cx, "ai-key-made") && is_shown(cx, "ai-key-command"));
+    assert!(!is_shown(cx, "ai-key"));
     click(cx, "ai-key-command-copy");
+    click(cx, "ai-key-show");
+    assert!(is_shown(cx, "ai-key") && !is_shown(cx, "ai-key-show"));
     assert_eq!(
         *events.borrow(),
-        [AiPageEvent::ClientKeyCopied, AiPageEvent::KeyCommandCopied]
+        [AiPageEvent::ClientCommandCopied(ID.to_owned())]
     );
     let printed = page.read_with(cx, |page, _| format!("{:?} {:?}", page.state(), page.made()));
     assert!(!printed.contains(key.reveal()));
 
     click(cx, "ai-key-hide");
-    assert!(!is_shown(cx, "ai-key"));
+    assert!(!is_shown(cx, "ai-key") && !is_shown(cx, "ai-key-made"));
     assert!(page.read_with(cx, |page, _| page.made().is_none()));
+}
+
+/// While it cannot be said who was removed, the page says so and offers the
+/// way out only with the vault open.
+#[gpui::test]
+fn a_list_in_doubt_is_said_and_confirmed_with_the_vault_open(cx: &mut TestAppContext) {
+    for (seals, offered) in [(OPEN, true), (SealState::Locked, false)] {
+        let doubtful = AiState {
+            clients_in_doubt: true,
+            ..state(seals, vec![listed("laptop")])
+        };
+        let (_page, cx, events) = open(cx, doubtful, 900.);
+        assert!(is_shown(cx, "ai-keys-doubt"));
+        assert_eq!(is_shown(cx, "ai-keys-checked"), offered);
+        if offered {
+            click(cx, "ai-keys-checked");
+            assert_eq!(*events.borrow(), [AiPageEvent::ClientsChecked]);
+        }
+    }
+}
+
+/// No text of the program sends the key through a terminal.
+#[test]
+fn no_text_tells_the_user_to_paste_a_key() {
+    for locale in ["de", "en"] {
+        let path = format!("{}/locales/{locale}.yml", env!("CARGO_MANIFEST_DIR"));
+        let texts = std::fs::read_to_string(path).unwrap();
+        for line in texts.lines().filter(|line| line.starts_with("ai.key")) {
+            for word in ["umask", "Ctrl+D", "Strg+D", "cat >", "paste", "füge"] {
+                assert!(!line.contains(word), "{line}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -206,6 +245,9 @@ fn what_holds_for_a_client_is_said_in_words() {
 
     client.spoke = Some("/usr/bin/claude".to_owned());
     assert!(client_program_text(&client).contains("/usr/bin/claude"));
+    // A shell is not offered, and the text says why.
+    client.spoke = Some("/usr/bin/bash".to_owned());
+    assert!(!client_program_text(&client).contains("/usr/bin/bash"));
     client.program = Some("/opt/agent\u{202e}x".to_owned());
     let pinned = client_program_text(&client);
     assert!(pinned.contains("/opt/agent") && !pinned.contains('\u{202e}'));

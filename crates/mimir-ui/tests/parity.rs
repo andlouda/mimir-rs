@@ -764,7 +764,9 @@ fn the_switches_at_a_pane_on_the_page_ai_are_the_users_alone() {
             "0123456789abcdef0123456789abcdef".to_owned(),
             mimir_proto::control::Level::Read,
         ),
-        AiPageEvent::ClientPinned("0123456789abcdef0123456789abcdef".to_owned(), None),
+        AiPageEvent::ClientPinned("0123456789abcdef0123456789abcdef".to_owned()),
+        AiPageEvent::ClientUnpinned("0123456789abcdef0123456789abcdef".to_owned()),
+        AiPageEvent::ClientsChecked,
         AiPageEvent::ClientRemoved("0123456789abcdef0123456789abcdef".to_owned()),
     ] {
         assert!(matches!(
