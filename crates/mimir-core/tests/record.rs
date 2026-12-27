@@ -478,6 +478,30 @@ fn private_keys_are_blacked_out_before_anything_is_written() {
     assert!(read.entries.iter().all(|entry| entry.redacted));
 }
 
+/// The key of an AI client in a command or a prompt, whole or cut short by the
+/// bound of a subject: whoever reads the record would be let in with it
+/// (finding N2 of the review of 27 December 2026).
+#[test]
+fn the_key_of_an_ai_client_is_never_written() {
+    let key = mimir_core::client_keys::ClientKey::make().unwrap();
+    let key = key.reveal();
+    let place = tempfile::tempdir().unwrap();
+    let store = store(place.path());
+    let mut kept = vec![entry(1, NOW, &format!("MIMIR_CLIENT_KEY={key} claude"))];
+    for ahead in [0, 460, 480, 1000] {
+        let long = format!("{}{key}", " ".repeat(ahead));
+        kept.push(entry(1, NOW, &long));
+        let prompt = json!({"event": "UserPromptSubmit", "text": long});
+        let prompt = parsed(prompt).unwrap();
+        kept.extend(prompt.entry(RecordLevel::Prompts, 1, &RecordSite::Local, NOW));
+    }
+    assert!(kept[0].redacted);
+    for entry in &kept {
+        store.append(entry, NOW).unwrap();
+    }
+    assert!(!contains(&all_bytes(place.path()), &key[..22]));
+}
+
 #[test]
 fn a_line_of_another_kind_is_passed_over_and_a_broken_one_is_counted() {
     let place = tempfile::tempdir().unwrap();
