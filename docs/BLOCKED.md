@@ -4491,3 +4491,10 @@ Offen (alles zu Scheiben, Rückstand und Anhalten steht auf `w-term-slices`):
 - **TB-12, TB-14, TB-15** wie im Abschnitt davor.
 - Kein Test mit echtem tmux prüft, dass ein Wiederaufnehmen `Marked` mit "beginnt" vor und "endet" nach dem Bild liefert und dass `Event::Mark` in dieser Reihenfolge bei einem Client ankommt; kein Test des Drahtformats für `Event::Mark`.
 - Die Seite "Log" führt Schreiben eines Hosts in die Zwischenablage nicht auf; das Lesen einer Ressource über MCP nennt `blanked` nicht.
+
+**Auf den Stand von `main` gebracht (27. Dezember 2026, Zweig `p-term-bounds`; geschrieben, nicht gebaut, nicht geprüft):**
+
+- **Frage 1:** `main` liest die Zeile am Cursor seit dem 24. Dezember über mehrere Zeilen und mit einer Obergrenze (G15, M7, M8), `w-term-bounds` liest sie mit allem Verborgenen. Welche gilt? **Entscheidung:** beides. Verbinden, Obergrenze und Zeichen für "gekürzt" sind die von `main`; gelesen wird überall der rohe Inhalt der Zellen.
+- **Frage 2:** Eine Zelle behält nur noch acht kombinierende Zeichen. Damit verschwand das Zeichen für "gekürzt", das `main` bei einer überlangen Zelle setzt. **Entscheidung:** Es bleibt: Eine volle Zelle gilt als nicht ganz gelesen. Der Test von `main` gilt unverändert.
+- **Frage 3:** Zählt ein verborgener Rahmen als Rahmen einer Box und beendet die Zeile? **Entscheidung:** nein, nur ein sichtbarer, vor dem nichts Verborgenes steht. Im Zweifel steht mehr in der Frage.
+- **Offen aus der zweiten Prüfung:** TB2-6 (der Kern verarbeitet bis zu 256 KiB in einem Stück, bevor er wieder Befehle annimmt) und TB2-9 (Steuerzeichen, die schieben, zählen nicht als Arbeit).
