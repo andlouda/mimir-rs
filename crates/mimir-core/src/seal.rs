@@ -1410,14 +1410,20 @@ impl Seals {
         }
         let pending = std::mem::take(&mut *lock(&inner.pending));
         if !pending.is_empty() {
-            for item in &pending {
-                apply(&mut opened, item);
-            }
-            if !write_index(inner.vault.as_ref(), &opened.index) {
+            let done = change_index(inner.vault.as_ref(), &opened.key, &mut |opened| {
+                for item in &pending {
+                    apply(opened, item);
+                }
+                true
+            });
+            match done {
+                Some((changed, true)) => opened = changed,
                 // Kept for the next try; what is in memory is what the
                 // vault keeps.
-                lock(&inner.pending).extend(pending);
-                (opened, _) = read_or_make(inner.vault.as_ref())?;
+                _ => {
+                    lock(&inner.pending).extend(pending);
+                    (opened, _) = read_or_make(inner.vault.as_ref())?;
+                }
             }
         }
         let opened = Arc::new(opened);
@@ -1835,6 +1841,13 @@ impl Seals {
         })
     }
 
+    /// Whether the index has no room for one more seal. An entry of the
+    /// user's stays without one then: what gives a right gives nothing, and
+    /// what takes one holds by its entry alone. The page "AI" says so.
+    pub fn is_full(&self) -> bool {
+        matches!(self.reading(), Reading::Open(opened) if opened.index.seals.len() >= MAX_SEALS)
+    }
+
     /// Drops the seal of the entry `id` of `kind`. `true` if it is gone
     /// now (or there was none, or there is no vault); `false` while the
     /// vault is locked or the index cannot be written.
@@ -1846,17 +1859,15 @@ impl Seals {
             Reading::Unsealed => true,
             Reading::Held(_) => self.release_held(kind, id, None),
             Reading::Withheld(_) => false,
-            Reading::Open(opened) => {
-                if !opened.has_seal(kind, id) {
-                    return true;
-                }
+            Reading::Open(_) => {
+                // Asked of the vault, not of the copy of this window: another
+                // one may have made the seal.
+                let mut had_none = false;
                 self.change(inner, |opened| {
-                    opened
-                        .index
-                        .seals
-                        .remove(&(kind.to_owned(), id.to_owned()))
-                        .is_some()
-                })
+                    let place = (kind.to_owned(), id.to_owned());
+                    had_none = opened.index.seals.remove(&place).is_none();
+                    !had_none
+                }) || had_none
             }
         }
     }
@@ -1987,30 +1998,29 @@ impl Seals {
         }
     }
 
-    /// One change of the index: read from memory, changed, written into the
+    /// One change of the index: read, changed, written into the
     /// vault, and only then taken as what holds. `false` if `change` said
     /// no or the vault did not take it.
-    fn change(&self, inner: &Inner, change: impl FnOnce(&mut Opened) -> bool) -> bool {
+    ///
+    /// Read from the vault itself in the turn of the write, not from the copy
+    /// of this window: another window has its own, and whichever wrote last
+    /// took the other's seals away (survey of 26 December 2026, S1 3).
+    fn change(&self, inner: &Inner, mut change: impl FnMut(&mut Opened) -> bool) -> bool {
         if self.opened(inner).is_none() {
             return false;
         }
         let _turn = lock(&inner.turn);
-        // Read again under the turn: a change just before this one is in
-        // it.
         let Some(current) = lock(&inner.cache).clone() else {
             return false;
         };
-        let mut opened = (*current).clone();
-        if !change(&mut opened) {
+        let Some((opened, written)) = change_index(inner.vault.as_ref(), &current.key, &mut change)
+        else {
             return false;
-        }
-        if !write_index(inner.vault.as_ref(), &opened.index) {
-            return false;
-        }
+        };
         let opened = Arc::new(opened);
         *lock(&inner.remembered) = Some(remember(&opened));
         keep_while_open(inner, opened);
-        true
+        written
     }
 }
 
@@ -2191,13 +2201,60 @@ fn remember(opened: &Opened) -> Remembered {
         .collect()
 }
 
-fn write_index(vault: &dyn SealVault, index: &Index) -> bool {
-    let bytes = match index.write() {
+/// One change of the index as the vault has it at that moment, in one turn
+/// with the write: no other window writes in between. What it is afterwards,
+/// and whether `change` wanted it written. `None` if the index does not read,
+/// the vault did not take it, or the seals were made anew under another key
+/// meanwhile: then nothing was written.
+fn change_index(
+    vault: &dyn SealVault,
+    key: &Arc<SealKey>,
+    change: &mut dyn FnMut(&mut Opened) -> bool,
+) -> Option<(Opened, bool)> {
+    let kept_key = vault.get(KEY_NAME).ok()??;
+    if kept_key.as_slice() != key.0.as_slice() {
+        return None;
+    }
+    let mut done = None;
+    let written = vault.change(INDEX_NAME, &mut |before| {
+        let mut opened = Opened {
+            key: Arc::clone(key),
+            index: Index::read(before?)?,
+        };
+        let wanted = change(&mut opened);
+        let bytes = if wanted {
+            index_bytes(&opened.index)
+        } else {
+            None
+        };
+        // Wanted and too large to write: not done.
+        if wanted == bytes.is_some() {
+            done = Some((opened, wanted));
+        }
+        bytes
+    });
+    written.ok()?;
+    let (opened, wanted) = done?;
+    if wanted {
+        // The index decides; what is kept beside it only helps to begin
+        // anew, and one that cannot be written undoes nothing.
+        write_strict(vault, &opened.index);
+    }
+    Some((opened, wanted))
+}
+
+/// The index as it goes into the vault.
+fn index_bytes(index: &Index) -> Option<Zeroizing<Vec<u8>>> {
+    match index.write() {
         // What was sealed of the profiles is there to be shown only: it
         // goes before a seal could find no room.
         Some(bytes) if bytes.len() > INDEX_ROOM => index.without_shown_content().write(),
         bytes => bytes,
-    };
+    }
+}
+
+fn write_index(vault: &dyn SealVault, index: &Index) -> bool {
+    let bytes = index_bytes(index);
     let written = bytes.is_some_and(|bytes| vault.put(INDEX_NAME, &bytes).is_ok());
     // The index decides; what is kept beside it only helps to begin anew,
     // and one that cannot be written undoes nothing.

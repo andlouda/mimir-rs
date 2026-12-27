@@ -74,6 +74,27 @@ impl OpenSession {
     }
 }
 
+/// The files of entries Mimir wrote and that do not say any more what they
+/// remember: damaged, or of a session that cannot be. The window says so; a
+/// session of theirs that still runs begins isolated, like every one the list
+/// does not name (survey of 26 December 2026, S1 5: it was gone from the list
+/// without a word).
+pub fn unreadable(store: &Store) -> Result<Vec<std::path::PathBuf>, StoreError> {
+    let listing = store.list::<OpenSession>(SESSION_KIND)?;
+    let kept = store.directory().join(SESSION_KIND);
+    let damaged = listing.damaged.iter().filter_map(|damaged| {
+        // A file whose name is no id is none that Mimir wrote.
+        let id = damaged.file.file_stem()?.to_str()?;
+        crate::audit::is_profile_id(id).then(|| damaged.file.clone())
+    });
+    let unsound = listing
+        .live()
+        .filter(|entry| entry.device == store.device())
+        .filter(|entry| entry.value.as_ref().is_none_or(|value| !value.is_sound()))
+        .map(|entry| kept.join(format!("{}.json", entry.id)));
+    Ok(damaged.chain(unsound).collect())
+}
+
 /// The live, sound entries of this device, with their ids and when they
 /// were last changed.
 pub fn of_this_device(store: &Store) -> Result<Vec<(String, u64, OpenSession)>, StoreError> {

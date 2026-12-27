@@ -581,6 +581,7 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         taken_over_at: _,
         noted: _,
         seals_left: _,
+        seals_full: _,
     } = state;
 }
 

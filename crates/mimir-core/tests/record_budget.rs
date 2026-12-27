@@ -633,3 +633,59 @@ fn a_flood_does_not_keep_mimirs_own_verdicts_out_and_a_restart_does_not_forget_t
     assert_eq!(forgetful.earlier(), Default::default());
     assert_eq!(forgetful.notes_file(), None);
 }
+
+/// Survey of 26 December 2026, S1 6. Mimir ends before the vault was opened:
+/// what waited to be sealed is never written plain and goes. Fails if the next
+/// run does not say how many lines that were.
+#[test]
+fn lines_that_waited_for_the_vault_until_the_end_are_counted() {
+    let place = outer();
+    let keys = Keys::new(false);
+    let store = sealed_store(place.path(), &keys, limits(256 << 20)).with_kept_notes();
+    for at in 0..3 {
+        // Each in an hour of its own, so that no budget counts it.
+        let at = NOW + at * HOUR_MS;
+        store.append(&entry(1, at, "waits"), at).unwrap();
+    }
+    assert_eq!(store.seal_state().waiting, 3);
+    store.ends(NOW + 3 * HOUR_MS);
+    store.ends(NOW + 4 * HOUR_MS);
+    drop(store);
+    let next = sealed_store(place.path(), &keys, limits(256 << 20)).with_kept_notes();
+    assert_eq!(next.earlier().over_budget, 3);
+    assert_eq!(next.earlier().over_budget_at, Some(NOW + 3 * HOUR_MS));
+    let written = std::fs::read_dir(place.path()).unwrap().flatten();
+    for file in written.filter(|file| file.path().is_file()) {
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(!text.contains("waits"), "{text}");
+    }
+}
+
+/// The same survey, S1 7: a sealed file whose last lines were cut off reads
+/// as a whole one. Fails if the vault does not keep how many lines it had, or
+/// nobody asks.
+#[test]
+fn a_sealed_file_that_lost_its_last_lines_is_named() {
+    use mimir_core::log_ends::{keep, missing, RECORD_CUT};
+
+    let place = outer();
+    let store = sealed_store(place.path(), &Keys::new(true), limits(256 << 20));
+    store.unlocked().unwrap();
+    for at in 0..3 {
+        let at = NOW + at * HOUR_MS;
+        store.append(&entry(1, at, "x"), at).unwrap();
+    }
+    let vault = mimir_core::seal::MemorySeals::open();
+    keep(vault.as_ref(), &[], Some(&store));
+    let later = NOW + 4 * HOUR_MS;
+    store.append(&entry(1, later, "x"), later).unwrap();
+    assert!(missing(vault.as_ref(), &[], Some(&store)).is_empty());
+    let file = sealed_files(place.path()).remove(0);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    std::fs::write(&file, format!("{}\n", lines[..3].join("\n"))).unwrap();
+    assert_eq!(missing(vault.as_ref(), &[], Some(&store)), [RECORD_CUT]);
+    // One that is gone altogether may have gone for its age.
+    std::fs::remove_file(&file).unwrap();
+    assert!(missing(vault.as_ref(), &[], Some(&store)).is_empty());
+}

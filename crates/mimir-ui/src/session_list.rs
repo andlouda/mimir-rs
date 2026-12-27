@@ -35,6 +35,7 @@ use mimir_core::open_sessions::of_this_device;
 pub use mimir_core::open_sessions::{is_sound_directory, OpenSession, MAX_DIRECTORY_BYTES};
 use mimir_core::seal::Seals;
 use mimir_core::store::{Store, StoreError};
+use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -351,6 +352,21 @@ pub fn not_isolated_entries(store: &Store) -> HashMap<String, String> {
         .filter(|(_, (_, isolated))| !isolated)
         .map(|(name, (id, _))| (name, id))
         .collect()
+}
+
+/// What the window says where entries of the list do not read: how many, and
+/// which file is the first of them. `None` where every one reads.
+pub fn unreadable_notice(store: &Store) -> Option<String> {
+    let files = mimir_core::open_sessions::unreadable(store).ok()?;
+    let first = files.first()?;
+    Some(
+        t!(
+            "notice.sessions_unreadable",
+            count = files.len(),
+            file = first.display()
+        )
+        .into_owned(),
+    )
 }
 
 /// Told of each entry [`write_kept`] writes: its id, what it was, what it

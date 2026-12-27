@@ -345,7 +345,9 @@ fn a_session_mimir_began_is_free_only_after_a_loss_and_where_nothing_is_kept() {
         let rebuilt = level(Some(&limits), &[], &stranger()) == Level::Read;
         let before = in_force(Some(&limits), &[], &world);
         let place = world[dice.below(world.len())].place.clone();
+        let as_it_was = limits.clone();
         assert_eq!(limits.give(&Give::Began(place.clone())), Ok(()));
+        assert!(rebuilt || limits == as_it_was, "round {round}: no loss");
         let now = in_force(Some(&limits), &[], &world);
         assert_eq!((&now.hook, &now.bars), (&before.hook, &before.bars));
         for ((shown, was), is) in world.iter().zip(&before.sessions).zip(&now.sessions) {
@@ -359,6 +361,14 @@ fn a_session_mimir_began_is_free_only_after_a_loss_and_where_nothing_is_kept() {
         }
     }
     assert!(freed > 0, "no session was ever freed");
+    // The user's own word for exactly what holds after a loss is a word.
+    let known = &world(&mut Dice(1))[1];
+    let mut limits = Limits::after_a_loss();
+    limits
+        .take(&Take::AtMost(known.clone(), Level::Read))
+        .unwrap();
+    limits.give(&Give::Began(known.place.clone())).unwrap();
+    assert_eq!(level(Some(&limits), &[], known), Level::Read);
 }
 
 #[test]

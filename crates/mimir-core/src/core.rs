@@ -1066,6 +1066,7 @@ impl Core {
             data_store: store,
             data_place: place.clone(),
             hook_log,
+            ends_kept: None,
             auto_lock: Arc::new(Mutex::new(auto_lock)),
             sleep_watch: crate::vault_lock::SleepWatch::default(),
             suspend_watched,
@@ -1326,6 +1327,52 @@ fn seals_after_opening(seals: &crate::seal::Seals, log: Option<&AuditLog>) {
     if let Some(log) = log {
         let _ = log.record(&crate::vault_lock::vault_entry(SEALS_UNREADABLE));
     }
+}
+
+/// The logs whose ends the vault keeps ([`crate::log_ends`]): the log of
+/// hooks, and the audit log it lies in, where there is one.
+fn with_the_logs<T>(
+    hooks: Option<&AuditLog>,
+    work: impl FnOnce(&[(&str, &AuditLog)]) -> T,
+) -> Option<T> {
+    let hooks = hooks?;
+    let audit = hooks
+        .directory()
+        .parent()
+        .filter(|parent| parent.join(crate::audit::CURRENT_FILE).is_file())
+        .and_then(|parent| AuditLog::open(parent).ok());
+    Some(match &audit {
+        Some(audit) => work(&[("hooks", hooks), ("audit", audit)]),
+        None => work(&[("hooks", hooks)]),
+    })
+}
+
+/// After the vault was opened: whether the logs still have the end the vault
+/// keeps of them, said in the log of hooks if not; and what they end with now
+/// is kept.
+fn ends_after_opening(
+    vault: Option<&Arc<Vault>>,
+    record: Option<&RecordStore>,
+    log: Option<&AuditLog>,
+) {
+    let Some(vault) = vault else {
+        return;
+    };
+    let vault = crate::seal::VaultSeals::new(Arc::clone(vault));
+    let _ = with_the_logs(log, |logs| {
+        for word in crate::log_ends::missing(&vault, logs, record) {
+            if let Some(log) = log {
+                let _ = log.record(&crate::vault_lock::vault_entry(word));
+            }
+        }
+        crate::log_ends::keep(&vault, logs, record);
+    });
+}
+
+/// Keeps the ends of the logs in an open vault.
+fn keep_ends(vault: &Arc<Vault>, record: Option<&RecordStore>, log: Option<&AuditLog>) {
+    let vault = crate::seal::VaultSeals::new(Arc::clone(vault));
+    let _ = with_the_logs(log, |logs| crate::log_ends::keep(&vault, logs, record));
 }
 
 /// After the vault was opened (or set up): the setting of the time
@@ -1666,6 +1713,9 @@ struct State {
     /// The log of hooks: what the user did with the record is written
     /// there first.
     hook_log: Option<Arc<AuditLog>>,
+    /// When the ends of the logs were last kept in the vault
+    /// ([`crate::log_ends`]).
+    ends_kept: Option<std::time::Instant>,
     /// After how long without use the vault locks itself, as the user
     /// chose, and whether that is the user's word
     /// ([`crate::vault_lock::in_force`] says what holds). Set where the
@@ -1837,7 +1887,19 @@ async fn run(
             None
         }
     };
+    let (record, log) = (state.record_store.clone(), state.hook_log.clone());
+    let kept_in = state.vault.clone();
     finish(state).await;
+    // After the panes, whose last lines may still have come.
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Some(record) = &record {
+            record.ends(crate::hook_server::now_ms());
+        }
+        if let Some(vault) = kept_in.filter(|vault| vault.is_open()) {
+            keep_ends(&vault, record.as_deref(), log.as_deref());
+        }
+    })
+    .await;
     // The user ended Mimir: nothing to tell or to write about it.
     vault.end(VaultLockReason::Asked);
     if let Some(done) = done {
@@ -2933,6 +2995,7 @@ impl State {
                     markers_after_opening(&markers, vault.as_deref());
                     record_after_opening(record.as_deref(), vault.as_deref(), log.as_deref());
                     seals_after_opening(&seals, log.as_deref());
+                    ends_after_opening(vault.as_ref(), record.as_deref(), log.as_deref());
                     auto_lock_after_opening(store.as_deref(), &seals, &auto_lock);
                     record_local.after_opening(store.as_deref(), &seals);
                     answer
@@ -3119,11 +3182,13 @@ impl State {
                     if let Err(refused) = memory.lets_open() {
                         return refused;
                     }
+                    let of_the_run = vault.clone();
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     let answer = either(unlock_with_key(vault, key, &way, &pin, confirmed));
                     markers_after_opening(&markers, vault);
                     record_after_opening(record.as_deref(), vault, log.as_deref());
                     seals_after_opening(&seals, log.as_deref());
+                    ends_after_opening(of_the_run.as_ref(), record.as_deref(), log.as_deref());
                     auto_lock_after_opening(store.as_deref(), &seals, &auto_lock);
                     record_local.after_opening(store.as_deref(), &seals);
                     answer
@@ -6638,6 +6703,16 @@ impl State {
             crate::vault_lock::limit_of(held).is_some_and(|limit| vault.idle_for(now, limit));
         if let Some(why) = crate::vault_lock::reason_to_lock(vault.is_open(), slept, idle) {
             self.lock_vault(&vault, why);
+        }
+        let due = self
+            .ends_kept
+            .is_none_or(|last| now.duration_since(last) >= crate::log_ends::KEEP_EVERY);
+        if due && vault.is_open() {
+            self.ends_kept = Some(now);
+            let (record, log) = (self.record_store.clone(), self.hook_log.clone());
+            tokio::task::spawn_blocking(move || {
+                keep_ends(&vault, record.as_deref(), log.as_deref());
+            });
         }
     }
 
