@@ -874,21 +874,40 @@ fn is_of_the_control_interface(name: &str) -> bool {
 /// `limits`: what the user restricted for clients, in the vault beside the
 /// entries of before. The gate is its one caller; no tool lifts anything in it
 /// (`crate::access::Gate::gives` alone does, by a click in the window).
-const MODULES_OF_THE_GATE: [&str; 14] = [
+///
+/// Four with the keys per AI client. `client_keys`: what is kept of the
+/// clients (a digest, never the key), and the file a new key is written to;
+/// no tool makes, changes or lists one. `lineage`, `plain_file` and
+/// `installed`: which program a client was started by, and the digest of that
+/// file, for the pin.
+///
+/// Three with the settings presets, which the user alone applies in the window.
+/// `presets`: what each one is made of, and the comparison. `record_level` and
+/// `vault_lock` hold neither the record nor the vault: how much is recorded and
+/// after what time the vault locks, read to say whether a preset still holds;
+/// nothing there is set by the gate.
+const MODULES_OF_THE_GATE: [&str; 21] = [
     "access",
     "audit",
+    "client_keys",
     "command",
     "forge",
     "host_sessions",
+    "installed",
     "instance",
     "limits",
+    "lineage",
     "pace",
     "pane_name",
+    "plain_file",
+    "presets",
     "profiles",
+    "record_level",
     "seal",
     "sets",
     "store",
     "tmux",
+    "vault_lock",
 ];
 
 /// The files of the gate that keep the user's bar lists and the mode of this
@@ -902,14 +921,16 @@ const FILES_OF_THE_BARS: [&str; 3] = [
 ];
 
 /// Those, the two that seal, confirm and lower entries of every kind, and the
-/// one that takes them over into the register.
-const MAY_NAME_THE_BARS: [&str; 6] = [
+/// one that takes them over into the register. And the one that lists what is
+/// restricted for the page, which only reads.
+const MAY_NAME_THE_BARS: [&str; 7] = [
     FILES_OF_THE_BARS[0],
     FILES_OF_THE_BARS[1],
     FILES_OF_THE_BARS[2],
     "mimir-core/src/access.rs",
     "mimir-core/src/access/limits.rs",
     "mimir-core/src/access/lowered.rs",
+    "mimir-core/src/access/restrictions.rs",
 ];
 
 /// The functions in them that take a rule out or have the hook ask less.
