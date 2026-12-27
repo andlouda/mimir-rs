@@ -1824,6 +1824,9 @@ struct State {
     /// this is what it was when the giving was begun ([`Gate::gives`]): the
     /// user's later "no" stands.
     takes: u64,
+    /// How often another window took something from the clients, at the last
+    /// look ([`Gate::hear_of_clients`]).
+    clients_heard: u64,
 }
 
 impl State {
@@ -2150,6 +2153,7 @@ impl Gate {
                 taken: BTreeMap::new(),
                 changes: 0,
                 takes: 0,
+                clients_heard: 0,
             })),
             switching: Mutex::new(()),
             kept: Mutex::new(()),
