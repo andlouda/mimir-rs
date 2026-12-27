@@ -88,8 +88,20 @@ fn an_escape_sequence_from_the_host_reaches_the_owner_who_then_drops_it() {
 #[test]
 fn a_write_that_turns_the_direction_or_carries_tags_is_refused() {
     for hidden in [
-        '\u{061c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
-        '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{e0001}', '\u{e0041}',
+        '\u{061c}',
+        '\u{200e}',
+        '\u{200f}',
+        '\u{202a}',
+        '\u{202b}',
+        '\u{202c}',
+        '\u{202d}',
+        '\u{202e}',
+        '\u{2066}',
+        '\u{2067}',
+        '\u{2068}',
+        '\u{2069}',
+        '\u{e0001}',
+        '\u{e0041}',
         '\u{e007f}',
     ] {
         assert!(

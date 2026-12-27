@@ -211,9 +211,16 @@ fn a_control_string_begun_behind_a_control_character_has_the_limit_too() {
             })
             .collect();
         assert_eq!(strings.len(), 1, "{:?}", start.escape_ascii());
-        assert!(strings[0].len() <= STRING, "{} bytes kept", strings[0].len());
+        assert!(
+            strings[0].len() <= STRING,
+            "{} bytes kept",
+            strings[0].len()
+        );
         assert!(strings[0].starts_with(b"0;aaa"));
-        assert!(bytes.ends_with(b"\x07after"), "the string ends where it ends");
+        assert!(
+            bytes.ends_with(b"\x07after"),
+            "the string ends where it ends"
+        );
     }
 }
 
@@ -235,7 +242,11 @@ fn no_string_is_longer_than_the_limit_and_nothing_else_is_changed() {
             match (whole, behind) {
                 (Seen::Osc(whole, whole_bell), Seen::Osc(behind, behind_bell)) => {
                     assert_eq!(whole_bell, behind_bell, "round {round}");
-                    assert!(behind.len() <= STRING + 3, "round {round}: {}", behind.len());
+                    assert!(
+                        behind.len() <= STRING + 3,
+                        "round {round}: {}",
+                        behind.len()
+                    );
                     assert!(whole.starts_with(behind), "round {round}");
                 }
                 _ => assert_eq!(whole, behind, "round {round}"),
@@ -276,10 +287,18 @@ fn the_pieces_the_output_comes_in_change_nothing() {
         let in_pieces = sieved(&cut(&mut dice, &output), limits);
         assert_eq!(whole, in_pieces, "round {round}");
         let single: Vec<&[u8]> = output.chunks(1).collect();
-        assert_eq!(whole, sieved(&single, limits), "round {round}, byte by byte");
+        assert_eq!(
+            whole,
+            sieved(&single, limits),
+            "round {round}, byte by byte"
+        );
         // Also what the output costs, and where.
         let cost = costs(&[&output], limits);
-        assert_eq!(cost, costs(&cut(&mut dice, &output), limits), "round {round}");
+        assert_eq!(
+            cost,
+            costs(&cut(&mut dice, &output), limits),
+            "round {round}"
+        );
         assert_eq!(cost, costs(&single, limits), "round {round}, byte by byte");
     }
 }
@@ -317,7 +336,14 @@ fn a_parser_that_reads_text_is_never_silent_for_more_than_a_character() {
 /// control string, a bell ends it wherever the parser is.
 #[test]
 fn a_string_grows_in_silence_and_these_bytes_end_it() {
-    for start in [&b"\x1b]"[..], b"\x1bX", b"\x1b^", b"\x1b_", b"\x1b[1;2", b"\x1bP1$q"] {
+    for start in [
+        &b"\x1b]"[..],
+        b"\x1bX",
+        b"\x1b^",
+        b"\x1b_",
+        b"\x1b[1;2",
+        b"\x1bP1$q",
+    ] {
         for end in [&b"\x18"[..], b"\x1a", b"\x1b\\"] {
             let mut output = start.to_vec();
             output.extend_from_slice(b"body");
@@ -361,7 +387,10 @@ fn erasing_is_found_where_the_parser_finds_it() {
     assert_eq!(marks(b"\x1b[2;5J"), [(6, Sign::ScreenErased)]);
     assert_eq!(marks(b"\x1b[\n2J"), [(5, Sign::ScreenErased)]);
     // Other sequences, and these with something between parameter and end.
-    assert_eq!(marks(b"\x1b[J\x1b[0J\x1b[1J\x1b[?2J\x1b[2 J\x1b[2K\x1b(c"), []);
+    assert_eq!(
+        marks(b"\x1b[J\x1b[0J\x1b[1J\x1b[?2J\x1b[2 J\x1b[2K\x1b(c"),
+        []
+    );
     // Where a synchronized update begins, as the library reads it.
     assert_eq!(marks(b"\x1b[?2026h"), [(8, Sign::UpdateBegins)]);
     assert_eq!(marks(b"\x1b[?25;2026h"), [(11, Sign::UpdateBegins)]);
@@ -379,7 +408,12 @@ fn erasing_is_found_where_the_parser_finds_it() {
 /// Fails without `OWN_NAME` in `Sieve::limit`.
 #[test]
 fn nothing_behind_mimirs_name_reaches_the_grid() {
-    for name in ["picture;begins", "picture;ends", "update;ends", "anything;later"] {
+    for name in [
+        "picture;begins",
+        "picture;ends",
+        "update;ends",
+        "anything;later",
+    ] {
         for end in [&b"\x07"[..], b"\x1b\\"] {
             let mut output = b"a\x1b]mimir;".to_vec();
             output.extend_from_slice(name.as_bytes());
@@ -460,7 +494,11 @@ fn a_padded_repeat_beyond_the_limit_is_cancelled() {
     output.extend(std::iter::repeat_n(b'0', 40));
     output.extend_from_slice(b"9999b!");
 
-    for pieces in [vec![&output[..]], output.chunks(1).collect(), output.chunks(7).collect()] {
+    for pieces in [
+        vec![&output[..]],
+        output.chunks(1).collect(),
+        output.chunks(7).collect(),
+    ] {
         let (bytes, _) = sieved(&pieces, limits);
 
         let mut expected = output.clone();
@@ -527,7 +565,14 @@ fn a_sequence_counts_as_the_work_it_is() {
     ] {
         assert_eq!(work(screen), 1000, "{:?}", screen.escape_ascii());
     }
-    for row in [&b"\x1b[K"[..], b"\x1b[2K", b"\x1b[5X", b"\x1b[5@", b"\x1b[5P", b"\x1b[?K"] {
+    for row in [
+        &b"\x1b[K"[..],
+        b"\x1b[2K",
+        b"\x1b[5X",
+        b"\x1b[5@",
+        b"\x1b[5P",
+        b"\x1b[?K",
+    ] {
         assert_eq!(work(row), 10, "{:?}", row.escape_ascii());
     }
     // What a program writes all the time costs its bytes.

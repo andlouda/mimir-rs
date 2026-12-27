@@ -100,8 +100,15 @@ async fn a_client_is_not_given_text_the_screen_does_not_show() {
 #[tokio::test]
 async fn a_pane_that_shows_all_it_holds_has_nothing_blanked() {
     let (core, mut events) = start();
-    let pane = open(&core, r"printf 'plain [2mdim[0m [31mred[0m done.'; sleep 60").await;
+    let pane = open(
+        &core,
+        r"printf 'plain [2mdim[0m [31mred[0m done.'; sleep 60",
+    )
+    .await;
     output_until(&mut events, pane, "done.").await;
 
-    assert_eq!(screen(&core, pane).await, ("plain dim red done.".to_owned(), 0));
+    assert_eq!(
+        screen(&core, pane).await,
+        ("plain dim red done.".to_owned(), 0)
+    );
 }

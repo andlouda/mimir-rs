@@ -115,7 +115,11 @@ async fn the_core_and_a_copy_end_an_open_update_alike_in_the_middle_of_a_sequenc
 #[tokio::test]
 async fn the_mark_is_no_output() {
     let (core, mut events) = start();
-    let pane = open(&core, r"printf '\033[?2026hstuck'; sleep 1; printf ' done.'; sleep 60").await;
+    let pane = open(
+        &core,
+        r"printf '\033[?2026hstuck'; sleep 1; printf ' done.'; sleep 60",
+    )
+    .await;
     let mut copy = Terminal::new(80, 24, 100);
     let mut output = Vec::new();
     let mut ended = false;

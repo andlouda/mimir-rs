@@ -88,7 +88,8 @@ fn a_target_that_output_has_just_changed_under_the_pointer_is_not_opened(cx: &mu
 
     // Once the new target has stood for a moment the user has had the
     // line that shows it, and the click is theirs.
-    cx.executor().advance_clock(LINK_REST + Duration::from_millis(50));
+    cx.executor()
+        .advance_clock(LINK_REST + Duration::from_millis(50));
     cx.run_until_parked();
     cx.simulate_click(on_it, Modifiers::control());
     assert_eq!(chosen(&events), [EVIL]);
@@ -127,7 +128,9 @@ fn a_link_that_stands_is_opened_at_once(cx: &mut TestAppContext) {
     point_at(cx, on_it, Modifiers::control());
     cx.simulate_click(on_it, Modifiers::control());
     // Output elsewhere on the screen.
-    view.update(cx, |view, cx| view.feed(b"\r\n\r\nother output\x1b[1;20H", cx));
+    view.update(cx, |view, cx| {
+        view.feed(b"\r\n\r\nother output\x1b[1;20H", cx)
+    });
     cx.simulate_click(on_it, Modifiers::control());
 
     assert_eq!(chosen(&events), [GOOD, GOOD, GOOD]);

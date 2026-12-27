@@ -79,7 +79,10 @@ fn a_grid_that_is_told_where_the_owner_ended_an_update_shows_the_same_screen() {
     owner.feed(b" and on\x1b[?2026hnext");
     copy.feed(b" and on\x1b[?2026hnext");
     assert_same(&copy, &owner, "after more output");
-    assert_eq!(copy.sync_deadline().is_some(), owner.sync_deadline().is_some());
+    assert_eq!(
+        copy.sync_deadline().is_some(),
+        owner.sync_deadline().is_some()
+    );
 }
 
 /// Everything of two grids that a program can make differ and that
@@ -87,16 +90,28 @@ fn a_grid_that_is_told_where_the_owner_ended_an_update_shows_the_same_screen() {
 /// the alternate screen, what a client would read.
 fn assert_same(copy: &Terminal, owner: &Terminal, when: &str) {
     for line in 0..owner.screen_lines() as i32 {
-        assert_eq!(copy.row_runs(line), owner.row_runs(line), "{when}: row {line}");
+        assert_eq!(
+            copy.row_runs(line),
+            owner.row_runs(line),
+            "{when}: row {line}"
+        );
     }
     assert_eq!(copy.all_text(), owner.all_text(), "{when}");
     assert_eq!(copy.cursor(), owner.cursor(), "{when}");
     assert_eq!(copy.cursor_visible(), owner.cursor_visible(), "{when}");
     assert_eq!(copy.alternate_screen(), owner.alternate_screen(), "{when}");
     assert_eq!(copy.bracketed_paste(), owner.bracketed_paste(), "{when}");
-    assert_eq!(copy.application_cursor(), owner.application_cursor(), "{when}");
+    assert_eq!(
+        copy.application_cursor(),
+        owner.application_cursor(),
+        "{when}"
+    );
     assert_eq!(copy.mouse_modes(), owner.mouse_modes(), "{when}");
-    assert_eq!(copy.sync_update_pending(), owner.sync_update_pending(), "{when}");
+    assert_eq!(
+        copy.sync_update_pending(),
+        owner.sync_update_pending(),
+        "{when}"
+    );
     assert_eq!(copy.line_at_cursor(), owner.line_at_cursor(), "{when}");
 }
 
@@ -168,7 +183,10 @@ fn a_mark_in_the_middle_of_a_sequence_leaves_both_grids_alike() {
             // And a copy that is fed directly, byte by byte.
             let mut copy = Terminal::new(40, 6, 20);
             let mut copy_titles = Vec::new();
-            for byte in b"before\r\n\x1b[8m\x1b[?2026hheld back ".iter().chain(prefix) {
+            for byte in b"before\r\n\x1b[8m\x1b[?2026hheld back "
+                .iter()
+                .chain(prefix)
+            {
                 copy_titles.extend(titles(copy.feed(&[*byte])));
             }
             copy_titles.extend(titles(copy.mark(Mark::UpdateEnds)));
@@ -306,7 +324,11 @@ fn beginning_an_open_update_again_does_not_start_the_count_anew() {
             term.feed(b"\x1b#8");
         }
     }
-    assert_eq!(term.row_text(0), "E".repeat(80), "200 screens were not held back");
+    assert_eq!(
+        term.row_text(0),
+        "E".repeat(80),
+        "200 screens were not held back"
+    );
 }
 
 /// A terminal as the core builds it for a pane whose profile lets the host
@@ -384,7 +406,13 @@ fn grids_with_different_options_show_the_same_for_the_same_output() {
 #[test]
 fn the_place_an_overdue_update_ends_at_does_not_depend_on_the_pieces() {
     let mut outputs: Vec<(String, Vec<u8>)> = Vec::new();
-    for before in [MAX_UPDATE_WORK - 9, MAX_UPDATE_WORK - 8, MAX_UPDATE_WORK - 7, MAX_UPDATE_WORK - 1, MAX_UPDATE_WORK] {
+    for before in [
+        MAX_UPDATE_WORK - 9,
+        MAX_UPDATE_WORK - 8,
+        MAX_UPDATE_WORK - 7,
+        MAX_UPDATE_WORK - 1,
+        MAX_UPDATE_WORK,
+    ] {
         let mut output = b"\x1b[?2026h".to_vec();
         output.extend(std::iter::repeat_n(b'a', before));
         output.extend_from_slice(b"\x1b[?2026hbehind");
@@ -419,5 +447,8 @@ fn the_place_an_overdue_update_ends_at_does_not_depend_on_the_pieces() {
     }
     // The cases are on both sides of the place: some leave the grid in the
     // update that was begun again, some do not.
-    assert!(pending.contains(&true) && pending.contains(&false), "{pending:?}");
+    assert!(
+        pending.contains(&true) && pending.contains(&false),
+        "{pending:?}"
+    );
 }

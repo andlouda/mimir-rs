@@ -155,7 +155,11 @@ impl Terminal {
         // ground of the pane, which the pane paints in its own colour.
         let behind = background.unwrap_or(default_color(BACKGROUND));
         let seen = stands_out(foreground, behind);
-        if seen { Sight::Shown } else { Sight::Faint }
+        if seen {
+            Sight::Shown
+        } else {
+            Sight::Faint
+        }
     }
 
     /// What a cell shows to whoever takes text from the grid: its

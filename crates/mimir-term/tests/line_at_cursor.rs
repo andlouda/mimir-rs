@@ -222,10 +222,7 @@ fn a_concealed_frame_closes_no_box() {
     );
     assert_eq!(terminal.line_at_cursor(), "│cccccccc│\n│bbbbbbbb│");
     let before = "\x1b[8mx\x1b[0m│";
-    let terminal = screen(
-        10,
-        &format!("{before}ccccccc│\x1b[2;1H{before}bbbbbbb│"),
-    );
+    let terminal = screen(10, &format!("{before}ccccccc│\x1b[2;1H{before}bbbbbbb│"));
     assert_eq!(terminal.line_at_cursor(), "x│ccccccc│\nx│bbbbbbb│");
 }
 

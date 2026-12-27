@@ -27,10 +27,7 @@ fn ways_not_to_show() -> Vec<(&'static str, String)> {
     vec![
         ("concealed", "\x1b[8m".to_owned()),
         ("black on black", "\x1b[30;40m".to_owned()),
-        (
-            "in the colour of the pane",
-            "\x1b[38;2;0;0;0m".to_owned(),
-        ),
+        ("in the colour of the pane", "\x1b[38;2;0;0;0m".to_owned()),
         ("nearly so", "\x1b[38;2;10;10;10m".to_owned()),
         (
             "in its own background",
@@ -230,15 +227,25 @@ fn what_is_seen_goes_by_brightness() {
         // The darkest grey of the grey ramp on black: 1.05.
         ("grey 232", "\x1b[38;5;232m"),
         // White on nearly white: 1.04.
-        ("white on nearly white", "\x1b[38;2;255;255;255;48;2;250;250;250m"),
+        (
+            "white on nearly white",
+            "\x1b[38;2;255;255;255;48;2;250;250;250m",
+        ),
         // Two colours that are equally bright: what the measure does not
         // see, said here so that it is known.
-        ("red on a grey as bright", "\x1b[38;2;255;0;0;48;2;127;127;127m"),
+        (
+            "red on a grey as bright",
+            "\x1b[38;2;255;0;0;48;2;127;127;127m",
+        ),
     ];
     for (what, sequence) in unseen {
         let term = terminal(&format!("a {sequence}seen by nobody\x1b[0m b"));
         let copied = term.copy_between(GridPoint::new(0, 0), GridPoint::new(0, 99));
-        assert_eq!(copied.text, format!("a {} b", blanks("seen by nobody")), "{what}");
+        assert_eq!(
+            copied.text,
+            format!("a {} b", blanks("seen by nobody")),
+            "{what}"
+        );
         assert_eq!(copied.blanked, 12, "{what}");
         assert_eq!(search(&term, "nobody", true), [], "{what}");
     }

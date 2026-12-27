@@ -320,7 +320,11 @@ fn a_program_that_names_another_background_hides_nothing_behind_that() {
     );
     assert_eq!(
         all(&term),
-        [link((0, 0), (0, 38), "https://example.org.other.example/login")]
+        [link(
+            (0, 0),
+            (0, 38),
+            "https://example.org.other.example/login"
+        )]
     );
 }
 

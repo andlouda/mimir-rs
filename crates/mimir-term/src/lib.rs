@@ -25,10 +25,10 @@ mod terminal;
 pub use copy::{as_one_line, without_box_frame};
 pub use host_clipboard::{host_may_write, MAX_HOST_CLIPBOARD_BYTES};
 pub use keys::{encode_key, KeyModifiers};
+pub use links::{link_at, links_in_rows, Link};
 /// What Mimir says about the output of a pane beside the output
 /// ([`Terminal::mark`]).
 pub use mimir_proto::PaneMark as Mark;
-pub use links::{link_at, links_in_rows, Link};
 pub use mouse::{encode_mouse, MouseAction, MouseButton, MouseModes, MouseReporting};
 pub use palette::{default_color, Rgb};
 pub use paste::{clean_paste, encode_paste, Paste};

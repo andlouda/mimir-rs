@@ -97,7 +97,10 @@ fn a_cell_keeps_a_few_characters_without_width_and_drops_the_rest() {
 
     assert_eq!(characters_by_column(&term, 0)[..2], [1 + MAX_MARKS, 1]);
     // The letter is still there, with the first marks; the rest is gone.
-    assert_eq!(term.row_text(0), format!("a{}b", "\u{301}".repeat(MAX_MARKS)));
+    assert_eq!(
+        term.row_text(0),
+        format!("a{}b", "\u{301}".repeat(MAX_MARKS))
+    );
     let runs = term.row_runs(0);
     assert_eq!(runs[0].text.chars().count(), 1 + MAX_MARKS);
     assert_eq!(runs[0].width, 1);
@@ -119,7 +122,10 @@ fn repeating_a_character_without_width_fills_no_cell_either() {
     }
 
     assert_eq!(most_in_a_cell(&term), 1 + MAX_MARKS);
-    assert_eq!(term.row_text(0), format!("a{}", "\u{301}".repeat(MAX_MARKS)));
+    assert_eq!(
+        term.row_text(0),
+        format!("a{}", "\u{301}".repeat(MAX_MARKS))
+    );
 }
 
 /// The library chooses the cell for such a character by where the cursor
@@ -152,7 +158,10 @@ fn the_limit_holds_wherever_the_cursor_is() {
     let mut term = Terminal::new(6, 3, 10);
     term.feed(format!("abcdef{marks}").as_bytes());
     assert_eq!(characters_by_column(&term, 0)[5], 1 + MAX_MARKS);
-    assert_eq!(term.row_text(0), format!("abcdef{}", "\u{301}".repeat(MAX_MARKS)));
+    assert_eq!(
+        term.row_text(0),
+        format!("abcdef{}", "\u{301}".repeat(MAX_MARKS))
+    );
     assert_eq!(most_in_a_cell(&term), 1 + MAX_MARKS);
 
     // Coming back to a cell again and again.
@@ -162,7 +171,10 @@ fn the_limit_holds_wherever_the_cursor_is() {
         term.feed("\u{301}\u{301}\u{301}\x1b[C\x1b[D".as_bytes());
     }
     assert_eq!(most_in_a_cell(&term), 1 + MAX_MARKS);
-    assert_eq!(term.row_text(0), format!("a{}", "\u{301}".repeat(MAX_MARKS)));
+    assert_eq!(
+        term.row_text(0),
+        format!("a{}", "\u{301}".repeat(MAX_MARKS))
+    );
 }
 
 /// Numbers that look random and are the same in every run.
@@ -369,7 +381,10 @@ fn a_terminal_keeps_no_more_than_a_multiple_of_what_it_was_fed() {
             kept <= 8 * fed + for_titles,
             "{what}: {kept} bytes kept for {fed} bytes of output"
         );
-        assert!(term.history_size() <= 6, "{what}: the scrollback has its limit");
+        assert!(
+            term.history_size() <= 6,
+            "{what}: the scrollback has its limit"
+        );
     };
 
     // The two inputs of the audits: a mark repeated, a long title put
@@ -400,7 +415,10 @@ fn a_terminal_keeps_no_more_than_a_multiple_of_what_it_was_fed() {
         fed += term_fed(&mut term, link.as_bytes());
     }
     let kept = term.kept_beside_the_grid();
-    assert!(kept <= 40 * (2052 + 256), "{kept} bytes kept for forty links");
+    assert!(
+        kept <= 40 * (2052 + 256),
+        "{kept} bytes kept for forty links"
+    );
     kept_within(&term, fed, "long links");
 
     let mut dice = Dice(0xD1B5_4A32_D192_ED03);
@@ -444,5 +462,9 @@ fn a_repeat_writes_one_screen_at_most() {
     for _ in 0..1000 {
         term.feed(b"\x1b[65535b");
     }
-    assert!(term.history_size() <= 2 * 1000, "{} rows", term.history_size());
+    assert!(
+        term.history_size() <= 2 * 1000,
+        "{} rows",
+        term.history_size()
+    );
 }

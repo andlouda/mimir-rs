@@ -117,9 +117,7 @@ fn every_pair_of_the_sixteen_colours_is_seen_or_stands_on_the_list() {
 /// or is seen on yellow after all.
 #[test]
 fn ordinary_text_is_seen_on_every_background_but_yellow() {
-    let not_seen: Vec<usize> = (0..16)
-        .filter(|under| !seen(&behind(*under)))
-        .collect();
+    let not_seen: Vec<usize> = (0..16).filter(|under| !seen(&behind(*under))).collect();
     assert_eq!(not_seen, DEFAULT_NOT_SEEN_ON);
 }
 
