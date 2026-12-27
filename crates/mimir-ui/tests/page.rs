@@ -59,7 +59,7 @@ enum Part {
 }
 
 /// Every page with a band, by the key of its name and its actions.
-const PAGES: [(&str, &[&[Part]]); 8] = [
+const PAGES: [(&str, &[&[Part]]); 9] = [
     (
         "overview.title",
         &[
@@ -67,6 +67,7 @@ const PAGES: [(&str, &[&[Part]]); 8] = [
                 Part::Button("overview.view_terminals"),
                 Part::Button("overview.view_agents"),
             ],
+            &[Part::Button("overview.sessions")],
             &[Part::Button("overview.back")],
         ],
     ),

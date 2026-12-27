@@ -12,9 +12,10 @@ use gpui::{div, prelude::*, rgb, AnyElement, Context, Div};
 use mimir_proto::{IsolatedBy, IsolationEnd, PaneId, PastSession};
 use rust_i18n::t;
 
-use super::{block, changed_text, SessionsPage, PANE_COLUMN, PROSE_WIDTH};
+use super::{block, changed_text, SessionsPage, PANE_COLUMN};
 use crate::ai_page::as_data;
 use crate::page;
+use crate::page_layout::READING_WIDTH;
 use crate::theme::{m, PAD, PAD_SMALL, TEXT, TEXT_FAINT};
 
 /// The record that a pane runs or ran isolated, as a line shows it. The
@@ -93,7 +94,7 @@ impl SessionsPage {
         let words = page::note(t!("sessions.all_isolated").into_owned())
             .debug_selector(|| "sessions-all-isolated".into())
             .text_color(rgb(TEXT))
-            .max_w(m(PROSE_WIDTH));
+            .max_w(m(READING_WIDTH));
         self.push(blocks, block().mt(m(PAD_SMALL)).child(words));
     }
 
@@ -123,13 +124,12 @@ impl SessionsPage {
     /// The section: its name on a line, then one line for each record, or
     /// the words that stand in their place.
     pub(super) fn record_blocks(&mut self, blocks: &mut Vec<AnyElement>) {
-        let title = page::section(t!("sessions.records_title").into_owned())
-            .debug_selector(|| "sessions-records".into());
-        self.push(blocks, block().child(title));
+        let title = t!("sessions.records_title").into_owned();
+        self.begin_section(blocks, "sessions-records", title);
         let said = |name: &'static str, text: String| {
             block().mt(m(PAD_SMALL)).child(
                 page::note(text)
-                    .max_w(m(PROSE_WIDTH))
+                    .max_w(m(READING_WIDTH))
                     .debug_selector(move || name.into()),
             )
         };
@@ -153,7 +153,7 @@ impl SessionsPage {
                 if !usable {
                     let unusable = block().mt(m(PAD_SMALL)).child(
                         page::note(t!("sessions.records_unusable").into_owned())
-                            .max_w(m(PROSE_WIDTH))
+                            .max_w(m(READING_WIDTH))
                             .text_color(rgb(TEXT))
                             .debug_selector(|| "sessions-records-unusable".into()),
                     );

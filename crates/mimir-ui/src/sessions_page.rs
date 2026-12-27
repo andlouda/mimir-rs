@@ -32,17 +32,21 @@
 //! begin isolated ([`mimir_proto::PastSession::resume_isolated`]), the
 //! action reads "Resume, isolated" and a line says why; the page decides
 //! nothing about that. Below the sessions stand the panes that run or ran
-//! isolated, as documentation. The lines are cut at
-//! the edge, never wrapped apart, so the page reads the same in a narrow
-//! window and in a wide one. The notes stand in the rail beside the list
-//! where the window is wide ([`page::is_wide`]), else under it.
+//! isolated, as documentation. The lines are cut at the edge, never wrapped
+//! apart, so the page reads the same in a narrow window and in a wide one.
+//!
+//! How wide the page gets, what stands beside what and the way from section
+//! to section come from [`crate::page_layout`] (docs/UI-SEITEN.md). The main
+//! part is a table, so the section that is read stands in the bar under the
+//! band at every width; the notes stand in the rail where the page is very
+//! wide, else under the list.
 //!
 //! # The keyboard
 //!
 //! Tab walks everything that can be pressed, in the order it is read. Up
 //! and Down go from session to session. Enter and Space press what has the
-//! keyboard: on a session that resumes it. The page keys scroll, Escape
-//! leaves the page.
+//! keyboard: on a session that resumes it. The page keys scroll, with Ctrl
+//! they go from section to section; Escape leaves the page.
 
 use std::collections::HashMap;
 
@@ -55,6 +59,7 @@ use mimir_proto::PastSession;
 use rust_i18n::t;
 
 use crate::page::{self, Tone};
+use crate::page_layout::{self, LaidOut, PageLayout, READING_WIDTH};
 use crate::theme::{
     self, m, INDENT, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_LINE,
     TEXT_MUTED, TEXT_SIZE,
@@ -96,8 +101,6 @@ actions!(
 
 const KEY_CONTEXT: &str = "SessionsPage";
 const CONTROL_CONTEXT: &str = "SessionsControl";
-/// How wide a sentence that explains gets at most.
-const PROSE_WIDTH: f32 = INDENT * 36.;
 /// When a session was changed last: 12 cells, `2026-12-03` has ten.
 const WHEN_COLUMN: f32 = INDENT * 6.;
 /// The pane that shows a session: 10 cells, "Pane 1234" has nine.
@@ -117,6 +120,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("pageup", PageUp, Some(KEY_CONTEXT)),
         KeyBinding::new("pagedown", PageDown, Some(KEY_CONTEXT)),
     ]);
+    cx.bind_keys(page_layout::keys(KEY_CONTEXT));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -163,12 +167,20 @@ pub struct SessionsPage {
     place: HashMap<Stop, usize>,
     placed: usize,
     reveal: Option<Stop>,
+    /// The sections of the page and the room it has ([`page_layout`]).
+    layout: PageLayout,
     scroll: ScrollHandle,
     rail_scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
 
 impl EventEmitter<SessionsPageEvent> for SessionsPage {}
+
+impl LaidOut for SessionsPage {
+    fn page_layout(&mut self) -> &mut PageLayout {
+        &mut self.layout
+    }
+}
 
 impl SessionsPage {
     /// The page for these machines, the first of which is chosen. The owner
@@ -180,6 +192,7 @@ impl SessionsPage {
         } else {
             machines
         };
+        let scroll = ScrollHandle::new();
         Self {
             machines,
             chosen: 0,
@@ -192,7 +205,8 @@ impl SessionsPage {
             place: HashMap::new(),
             placed: 0,
             reveal: None,
-            scroll: ScrollHandle::new(),
+            layout: PageLayout::new(&scroll),
+            scroll,
             rail_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         }
@@ -365,7 +379,17 @@ impl SessionsPage {
         let at = self
             .focused_stop(window)
             .and_then(|stop| self.order.iter().position(|other| *other == stop));
+        let place = |stop: &Stop| self.place.get(stop).copied();
+        let landing = self
+            .layout
+            .take_landing()
+            .and_then(|block| page_layout::landing_stop(&self.order, place, block, forward));
         let stop = match at {
+            // After a jump to a section Tab goes on from there.
+            _ if landing.is_some() => match landing {
+                Some(stop) => stop,
+                None => return,
+            },
             Some(at) if forward => self.order[(at + 1) % count],
             Some(at) => self.order[(at + count - 1) % count],
             None => self.first_stop(),
@@ -525,9 +549,30 @@ impl SessionsPage {
         if !self.owns_keyboard(window) || self.focused_stop(window).is_some() {
             return;
         }
-        let stop = self.first_stop();
+        let arrives = self.focus_handle.is_focused(window);
+        // The user went to a section: Tab leads on from there.
+        if arrives && self.layout.has_landing() {
+            return;
+        }
+        // Where the keyboard arrives it goes to the newest session. Where
+        // what it was on is gone it goes to the way back and nowhere else: a
+        // stray Enter then leaves the page and resumes no other session.
+        let stop = if arrives { self.first_stop() } else { Stop::Back };
         let handle = self.handle(stop, cx);
         window.defer(cx, move |window, cx| handle.focus(window, cx));
+    }
+
+    /// Starts a section with the block that is added next: its name in the
+    /// bar of the sections and on the page.
+    fn begin_section(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        selector: &'static str,
+        title: String,
+    ) {
+        self.layout.section(title.clone(), blocks.len());
+        let head = page::section(title).debug_selector(move || selector.into());
+        self.push(blocks, block().child(head));
     }
 
     /// Adds a block to the page. The stops built since the last one are in
@@ -613,6 +658,8 @@ impl Render for SessionsPage {
         self.order.clear();
         self.place.clear();
         self.placed = 0;
+        self.layout.begin();
+        let step = self.layout.step(window);
 
         // The order of building is the order of reading, and so the order
         // of Tab: the band, the sessions that run, the machines, the
@@ -620,9 +667,8 @@ impl Render for SessionsPage {
         let band = self.band(window, cx);
         let mut blocks = Vec::new();
         self.running_blocks(&mut blocks, window, cx);
-        let earlier = page::section(t!("sessions.earlier_title").into_owned())
-            .debug_selector(|| "sessions-earlier".into());
-        self.push(&mut blocks, block().child(earlier));
+        let earlier = t!("sessions.earlier_title").into_owned();
+        self.begin_section(&mut blocks, "sessions-earlier", earlier);
         let machines = self.machine_choice(window, cx);
         self.push(&mut blocks, block().mt(m(PAD_SMALL)).child(machines));
         self.word_blocks(&mut blocks);
@@ -630,12 +676,12 @@ impl Render for SessionsPage {
         self.session_blocks(&mut blocks, window, cx);
         self.record_blocks(&mut blocks);
         let notes = Self::notes();
-        let rail = if page::is_wide(window) {
+        let rail = if step.notes_beside() {
             Some(self.rail(notes))
         } else {
             self.push(&mut blocks, block().mt(m(2. * PAD)).child(page::rule()));
             for note in notes {
-                let note = note.max_w(m(PROSE_WIDTH));
+                let note = note.max_w(m(READING_WIDTH));
                 self.push(&mut blocks, block().mt(m(PAD)).child(note));
             }
             None
@@ -644,22 +690,16 @@ impl Render for SessionsPage {
 
         // Only the main part scrolls, and its blocks are its only children:
         // the scroll handle counts them the way `place` does.
-        let main = div()
-            .id("sessions-main")
-            .debug_selector(|| "sessions-main".into())
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .max_w(page::main_width())
+        let bar = self
+            .layout
+            .has_sections()
+            .then(|| page_layout::section_bar("sessions-section-bar", &self.layout, cx));
+        let main = page_layout::main_part("sessions-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .py(m(PAD))
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .children(blocks);
-        let below = div().flex_1().min_h_0().flex().child(main).children(rail);
+        let below = page_layout::body(main, rail.map(IntoElement::into_any_element));
 
-        div()
+        page_layout::with_keys(div(), cx)
             .debug_selector(|| "sessions-page".into())
             .size_full()
             .flex()
@@ -685,6 +725,8 @@ impl Render for SessionsPage {
             .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT_MUTED))
             .child(band)
+            .children(bar)
             .child(below)
+            .child(self.layout.measure(step, cx))
     }
 }

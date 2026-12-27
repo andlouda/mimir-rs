@@ -438,10 +438,61 @@ fn a_machine_that_goes_takes_its_sessions_with_it(cx: &mut TestAppContext) {
     assert!(shown(cx, "sessions-asking"));
 }
 
+// Fails if `SessionsPage::render` leaves out the bar of the sections or the
+// keys for them (`page_layout::keys`, `with_keys`), if a section is not said
+// to the layout (`begin_section`), or if Tab forgets where the user went
+// (`landing_stop` in `step`).
+#[gpui::test]
+fn the_page_has_its_sections_in_the_bar_and_tab_goes_on_from_the_one_jumped_to(
+    cx: &mut TestAppContext,
+) {
+    for width in [NARROW, WIDE] {
+        let (page, cx, events) = open_at(cx, width);
+        list(&page, cx, answered(vec![session(NEWEST, 5)], 0));
+        let bar = bounds(cx, "sessions-section-bar");
+        let main = bounds(cx, "sessions-main");
+        assert!(bar.bottom() <= main.top() + px(0.5), "at {width}");
+        for section in ["sessions-running", "sessions-earlier", "sessions-records"] {
+            assert!(shown(cx, section), "at {width}: {section}");
+        }
+
+        give_keyboard(&page, cx);
+        // To the first section, wherever the page counts itself, and on to
+        // the earlier sessions. Enter presses nothing there.
+        cx.simulate_keystrokes("ctrl-pageup ctrl-pageup ctrl-pagedown enter");
+        assert_eq!(*events.borrow(), [], "at {width}");
+        // The first two controls of that section are the two machines.
+        cx.simulate_keystrokes("tab tab enter");
+        assert_eq!(
+            *events.borrow(),
+            [SessionsPageEvent::ListRequested(Some(PROFILE.to_owned()))],
+            "at {width}"
+        );
+    }
+}
+
+// Fails if `settle_keyboard` puts the keyboard on another session when the
+// row it was on is gone: an Enter meant for that row would resume the other.
+#[gpui::test]
+fn a_row_that_goes_leaves_the_keyboard_on_the_way_back(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx);
+    list(
+        &page,
+        cx,
+        answered(vec![session(NEWEST, 5), session(OLDER, 90)], 0),
+    );
+    give_keyboard(&page, cx);
+    cx.simulate_keystrokes("down");
+    list(&page, cx, answered(vec![session(NEWEST, 5)], 0));
+
+    cx.simulate_keystrokes("enter");
+    assert_eq!(*events.borrow(), [SessionsPageEvent::Closed]);
+}
+
 // Fails if the first line of a session wraps instead of being cut
 // (`truncate` on the directory in `session_block`), if the action leaves
 // the row in a narrow window, or if the notes stand in the rail where the
-// window is narrow (`page::is_wide` in `render`).
+// page has no room for it (`WidthStep::notes_beside` in `render`).
 #[gpui::test]
 fn a_long_directory_is_cut_and_the_row_keeps_its_form_narrow_and_wide(cx: &mut TestAppContext) {
     for width in [NARROW, WIDE] {

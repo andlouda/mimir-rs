@@ -23,8 +23,7 @@ impl SessionsPage {
     ) {
         let running = self.running.clone();
         let title = t!("sessions.running_title", count = running.len()).into_owned();
-        let head = page::section(title).debug_selector(|| "sessions-running".into());
-        self.push(blocks, block().child(head));
+        self.begin_section(blocks, "sessions-running", title);
         if running.is_empty() {
             let none = page::note(t!("sessions.running_none").into_owned())
                 .debug_selector(|| "sessions-running-none".into());

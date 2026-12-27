@@ -9,10 +9,11 @@ use rust_i18n::t;
 
 use super::{
     changed_text, directory_text, line_text, prompt_text, Act, Asked, Empty, Listing, Machine,
-    SessionsPage, Stop, PANE_COLUMN, PROSE_WIDTH, WHEN_COLUMN,
+    SessionsPage, Stop, PANE_COLUMN, WHEN_COLUMN,
 };
 use crate::ai_page::as_data;
 use crate::page::{self, Tone};
+use crate::page_layout::READING_WIDTH;
 use crate::theme::{m, PAD, PAD_SMALL, TEXT, TEXT_FAINT};
 
 impl SessionsPage {
@@ -382,5 +383,5 @@ pub(in crate::sessions_page) fn block() -> Div {
 
 /// A sentence in the main part, no wider than can be read.
 fn said(text: String) -> Div {
-    page::note(text).max_w(m(PROSE_WIDTH))
+    page::note(text).max_w(m(READING_WIDTH))
 }
