@@ -193,6 +193,11 @@ pub const SET_ACTIONS: [&str; 4] = [
     "approval_set_imported",
     "approval_set_confirmed",
 ];
+/// The words of the entries the gate writes when the user saves or renames a
+/// settings preset of their own, deletes one or confirms one
+/// (`crate::access::Gate::save_preset` and its like). They belong to the role
+/// [`USER`] alone; `allowed_by` says which, by its id (`preset:<id>`).
+pub const PRESET_ACTIONS: [&str; 3] = ["preset_saved", "preset_removed", "preset_confirmed"];
 /// The words of the entries the gate writes when the user makes, changes or
 /// removes a bar list (`crate::access::Gate::add_bar_list` and its like), or
 /// chooses what the checking hook of this machine does
@@ -543,7 +548,8 @@ pub struct AuditEntry {
     /// of approvals and its rule (`set:<id>:<rule>`) or the id of the rule,
     /// in the form of an id. Beside the words of [`SET_ACTIONS`] and those of
     /// a set in [`PANE_ACTIONS`] it says which set (`set:<id>`), and beside
-    /// those of [`BAR_ACTIONS`] which bar list (`bar:<id>`). Anything else
+    /// those of [`BAR_ACTIONS`] which bar list (`bar:<id>`), beside those of
+    /// [`PRESET_ACTIONS`] which preset (`preset:<id>`). Anything else
     /// and the entry is not written.
     pub allowed_by: Option<String>,
     /// The call gives the pane it opens a name (`open_pane`,
@@ -1467,6 +1473,7 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
                 // A choice of sets confirmed for a session no pane shows.
                 && (entry.pane.is_some() || tool == crate::access::SET_ON))
             || SET_ACTIONS.contains(&tool)
+            || PRESET_ACTIONS.contains(&tool)
             || BAR_ACTIONS.contains(&tool)
             || HOOK_ACTIONS.contains(&tool)
             || HOST_HOOK_ACTIONS.contains(&tool)
@@ -1971,6 +1978,7 @@ fn is_allowed_by(by: &str) -> bool {
         || is_profile_id(by)
         || crate::sets::read_allowed_by(by).is_some()
         || crate::bar_sets::read_named(by).is_some()
+        || crate::presets::PresetId::read_named(by).is_some()
 }
 
 /// What the address of an entry may be: 1 to [`MAX_ADDRESS_BYTES`] bytes

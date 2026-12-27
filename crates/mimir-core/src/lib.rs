@@ -66,6 +66,7 @@ pub mod pane_name;
 pub mod pane_numbers;
 mod patience;
 pub mod plain_file;
+pub mod presets;
 mod profiles;
 pub mod pty;
 pub mod reading;

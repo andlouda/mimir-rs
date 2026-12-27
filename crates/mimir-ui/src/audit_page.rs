@@ -551,6 +551,9 @@ pub fn tool_text(entry: &LogRow) -> String {
         "approval_set_removed" => "audit.tool_approval_set_removed",
         "approval_set_imported" => "audit.tool_approval_set_imported",
         "approval_set_confirmed" => "audit.tool_approval_set_confirmed",
+        "preset_saved" => "audit.tool_preset_saved",
+        "preset_removed" => "audit.tool_preset_removed",
+        "preset_confirmed" => "audit.tool_preset_confirmed",
         "bar_list_saved" => "audit.tool_bar_list_saved",
         "bar_list_removed" => "audit.tool_bar_list_removed",
         "local_hook_only_bar" => "audit.tool_local_hook_only_bar",
@@ -788,7 +791,12 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                     Some((set, None)) => t!("audit.about_set", set = as_data(set)),
                     None => match mimir_core::bar_sets::read_named(by) {
                         Some(list) => t!("audit.about_bar_list", list = as_data(list)),
-                        None => t!("audit.allowed_by_rule", rule = as_data(by)),
+                        None => match mimir_core::presets::PresetId::read_named(by) {
+                            Some(preset) => {
+                                t!("audit.about_preset", preset = as_data(preset.word()))
+                            }
+                            None => t!("audit.allowed_by_rule", rule = as_data(by)),
+                        },
                     },
                 }
             ),

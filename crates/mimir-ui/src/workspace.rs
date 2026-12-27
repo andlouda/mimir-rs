@@ -1753,6 +1753,9 @@ impl Workspace {
                 page.update(cx, |page, cx| page.set_view(view, cx));
             }
         }
+        if let Some((page, _)) = &self.settings {
+            page.update(cx, |page, cx| page.set_presets(&state, cx));
+        }
         if let Some((page, _)) = &self.ai {
             let rows = self.pane_rows();
             page.update(cx, |page, cx| {
@@ -3874,8 +3877,10 @@ impl Workspace {
             let info = self.settings_info.clone();
             let (size, kept) = (self.text_size, self.text_size_kept.clone());
             let held = self.keyring_held.clone();
+            let presets = self.ai_state.clone();
             let page = cx.new(|cx| {
                 let mut page = SettingsPage::new(info, cx);
+                page.set_presets(&presets, cx);
                 page.set_text_size(size, kept, cx);
                 if let Some(held) = held {
                     page.set_keyring_held(held, cx);
@@ -3900,6 +3905,8 @@ impl Workspace {
             // What Mimir holds in the system's keyring, read anew for the
             // list of what it keeps.
             self.ask_keyring(window, cx);
+            // What holds may have changed since the gate was last asked.
+            cx.emit(WorkspaceEvent::Ai(AiPageEvent::StateRequested));
         }
         // Nothing the pointer held in the panes is there any more.
         self.drag = None;

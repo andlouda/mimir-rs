@@ -104,6 +104,8 @@ use crate::theme::{
     SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
 };
 
+mod presets;
+
 actions!(
     settings_page,
     [
@@ -119,6 +121,10 @@ actions!(
         Smaller,
         /// Chooses the next larger text size.
         Larger,
+        /// Compares what holds with the preset before.
+        PreviousPreset,
+        /// Compares what holds with the next preset.
+        NextPreset,
     ]
 );
 
@@ -128,6 +134,9 @@ const KEY_CONTEXT: &str = "SettingsPage";
 const SIZE_CONTEXT: &str = "SettingsTextSize";
 /// The key context of the button that copies the profiles.
 const COPY_CONTEXT: &str = "SettingsCopyProfiles";
+/// The key context of the presets to compare with: only there do the arrow
+/// keys go from one to the next.
+const PRESETS_CONTEXT: &str = "SettingsPresets";
 /// How high the bar under the chosen text size is, and how far it stands
 /// from the lower edge of its button.
 const CHOSEN_BAR: f32 = 2.;
@@ -170,6 +179,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("space", Press, Some(COPY_CONTEXT)),
         KeyBinding::new("left", Smaller, Some(SIZE_CONTEXT)),
         KeyBinding::new("right", Larger, Some(SIZE_CONTEXT)),
+        KeyBinding::new("left", PreviousPreset, Some(PRESETS_CONTEXT)),
+        KeyBinding::new("up", PreviousPreset, Some(PRESETS_CONTEXT)),
+        KeyBinding::new("right", NextPreset, Some(PRESETS_CONTEXT)),
+        KeyBinding::new("down", NextPreset, Some(PRESETS_CONTEXT)),
     ]);
     cx.bind_keys(page_layout::keys(KEY_CONTEXT));
 }
@@ -330,6 +343,10 @@ pub enum PlaceKind {
     PaneLevels,
     /// The sets of approvals the user made, one entry each.
     ApprovalSets,
+    /// The settings presets the user saved, one entry each.
+    OwnPresets,
+    /// Which settings preset was chosen last, as one entry.
+    ActivePreset,
     /// Which sets of approvals the user chose for panes, one entry for each
     /// session.
     PaneSets,
@@ -396,7 +413,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 49] = [
+    pub const ALL: [PlaceKind; 51] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -428,6 +445,8 @@ impl PlaceKind {
         PlaceKind::PaneSwitches,
         PlaceKind::PaneLevels,
         PlaceKind::ApprovalSets,
+        PlaceKind::OwnPresets,
+        PlaceKind::ActivePreset,
         PlaceKind::PaneSets,
         PlaceKind::BarLists,
         PlaceKind::LocalHookMode,
@@ -484,6 +503,8 @@ impl PlaceKind {
             | PlaceKind::PaneSwitches
             | PlaceKind::PaneLevels
             | PlaceKind::ApprovalSets
+            | PlaceKind::OwnPresets
+            | PlaceKind::ActivePreset
             | PlaceKind::PaneSets
             | PlaceKind::BarLists
             | PlaceKind::LocalHookMode
@@ -589,6 +610,8 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::PaneSwitches => "settings.place_pane_switches",
         PlaceKind::PaneLevels => "settings.place_pane_levels",
         PlaceKind::ApprovalSets => "settings.place_approval_sets",
+        PlaceKind::OwnPresets => "settings.place_own_presets",
+        PlaceKind::ActivePreset => "settings.place_active_preset",
         PlaceKind::PaneSets => "settings.place_pane_sets",
         PlaceKind::BarLists => "settings.place_bar_lists",
         PlaceKind::LocalHookMode => "settings.place_local_hook_mode",
@@ -681,6 +704,11 @@ pub struct SettingsPage {
     /// What Mimir holds in the system's keyring; `None` until the owner
     /// said it, and then nothing is shown of it.
     keyring: Option<KeyringHeld>,
+    /// The settings presets and what holds, as the owner said; `None` until
+    /// then, and nothing is shown of them.
+    presets: Option<presets::Shown>,
+    /// The keyboard on the presets to compare with.
+    presets_focus: FocusHandle,
     /// The comparison, while it runs. It ends with the page.
     _looking: Option<Task<()>>,
     /// Where the main part is scrolled to. Held here and not by the
@@ -717,6 +745,8 @@ impl SettingsPage {
             copy_focus: cx.focus_handle(),
             installed: None,
             keyring: None,
+            presets: None,
+            presets_focus: cx.focus_handle(),
             _looking: None,
             layout: PageLayout::new(&scroll),
             scroll,
@@ -845,8 +875,9 @@ impl SettingsPage {
         self.step_text_size(true, cx);
     }
 
-    /// Tab: from the page to the text size, then to the button that copies
-    /// the profiles where there is one, and back to the page.
+    /// Tab: from the page to the text size, then to the presets, then to the
+    /// button that copies the profiles where there is one, and back to the
+    /// page.
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
         self.move_focus(1, window, cx);
     }
@@ -857,6 +888,9 @@ impl SettingsPage {
 
     fn move_focus(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let mut stops = vec![&self.focus_handle, &self.size_focus];
+        if self.presets.is_some() {
+            stops.push(&self.presets_focus);
+        }
         if self.info.production.is_some() {
             stops.push(&self.copy_focus);
         }
@@ -1297,12 +1331,15 @@ impl SettingsPage {
     ) -> Vec<Div> {
         // The first name stands close under the band; the others are set
         // apart from the section above them.
-        let mut shortcuts = vec![page::section(t!("settings.shortcuts").into_owned()).mt(m(PAD))];
+        let presets = self.preset_rows(window, cx);
+        let mut shortcuts = vec![page::section(t!("settings.shortcuts").into_owned())
+            .when(presets.is_empty(), |title| title.mt(m(PAD)))];
         shortcuts.extend(shortcut_groups());
         let mut installation = vec![page::section(t!("settings.installation").into_owned())];
         installation.extend(self.installation());
         installation.extend(self.instance(window, cx));
         let sections = [
+            (t!("preset.title"), presets),
             (t!("settings.shortcuts"), shortcuts),
             (t!("settings.installation"), installation),
             (t!("settings.installed"), self.installed_program()),
