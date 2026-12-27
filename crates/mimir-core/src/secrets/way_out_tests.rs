@@ -324,6 +324,12 @@ fn every_own_secret_spoiled(how: Spoiled) {
         assert!(vault.is_open(), "{name}");
         assert!(vault.findings().unwrap().is_clean(), "{name}");
 
+        // A lost retired key keeps its number: the key of the record that
+        // was there gets the next one (review of the branch, L1).
+        if name == format!("{RECORD_KEY_RETIRED}1") {
+            let second = vault.get(&id(&format!("{RECORD_KEY_RETIRED}2"))).unwrap();
+            assert_eq!(second.expect("the next number").expose(), b"made up");
+        }
         // What stands in its place.
         let now = vault.get(&id(&name));
         if name == crate::record::ISOLATION_MARKS {

@@ -130,7 +130,7 @@ fn new_key_answers(vault: &Vault, leaving: Option<&str>) -> Vec<KeyAnswer> {
         .collect()
 }
 
-fn put_all(vault: &Vault) {
+pub(super) fn put_all(vault: &Vault) {
     for (id, value) in kept() {
         vault.put(&id, &secret(value)).unwrap();
     }
@@ -181,7 +181,7 @@ fn head_on_disk(directory: &Path) -> Head {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Found {
+pub(super) enum Found {
     Old,
     New,
 }
@@ -192,7 +192,7 @@ enum Found {
 /// whether it is the old one or the new one (and fails if it is neither or
 /// both) and leaves it open; every secret reads back from it, the index
 /// and the files agree, and what the stop left beside it is gone.
-fn crash_at_every_step(
+pub(super) fn crash_at_every_step(
     template: &Path,
     change: impl Fn(&Vault) -> Result<(), SecretError>,
     which: impl Fn(&Vault) -> Found,

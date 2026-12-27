@@ -5795,3 +5795,7 @@ mod way_out_tests;
 #[cfg(test)]
 #[path = "secrets/one_turn_tests.rs"]
 mod one_turn_tests;
+
+#[cfg(test)]
+#[path = "secrets/renewal_tests.rs"]
+mod renewal_tests;

@@ -89,7 +89,7 @@ fn the_mark_of_a_key_that_is_gone_stays_under_its_name() {
         Secret::new(GONE.to_vec()),
         4,
     );
-    let (carried, next) = carried_under_a_new_key(vec![gone], 9).unwrap();
+    let (carried, next) = carried_under_a_new_key(vec![gone], 9, &[]).unwrap();
     assert_eq!(
         names(&carried),
         [(crate::record_seal::RECORD_KEY.to_owned(), 4)]
@@ -188,7 +188,7 @@ fn a_new_key_of_the_vault_retires_the_key_of_the_record_and_carries_the_rest() {
     let seal_key = crate::seal::KEY_NAME;
     let login = "ssh/0123456789abcdef0123456789abcdef/login";
     let before = vec![carried(record, 4), carried(seal_key, 2), carried(login, 7)];
-    let (after, next) = carried_under_a_new_key(before, 7).unwrap();
+    let (after, next) = carried_under_a_new_key(before, 7, &[]).unwrap();
     assert_eq!(next, 8, "the retired key is a write of its own");
     assert_eq!(
         names(&after),
@@ -206,7 +206,7 @@ fn a_new_key_of_the_vault_retires_the_key_of_the_record_and_carries_the_rest() {
     assert_eq!(retired.1.expose(), record.as_bytes());
 
     // Without a key of the record nothing is retired.
-    let (after, next) = carried_under_a_new_key(vec![carried(login, 1)], 1).unwrap();
+    let (after, next) = carried_under_a_new_key(vec![carried(login, 1)], 1, &[]).unwrap();
     assert_eq!(names(&after), vec![(login.to_owned(), 1)]);
     assert_eq!(next, 1);
 }
@@ -222,7 +222,7 @@ fn a_new_key_of_the_vault_drops_no_retired_key() {
     for number in 1..=20 {
         before.push(carried(&format!("{RECORD_KEY_RETIRED}{number}"), number));
     }
-    let (after, _) = carried_under_a_new_key(before, 100).unwrap();
+    let (after, _) = carried_under_a_new_key(before, 100, &[]).unwrap();
     let mut numbers: Vec<u64> = after
         .iter()
         .filter_map(|(id, _, _)| retired_number(RECORD_KEY_RETIRED, id))
@@ -230,4 +230,17 @@ fn a_new_key_of_the_vault_drops_no_retired_key() {
     numbers.sort_unstable();
     assert_eq!(numbers, (1..=21).collect::<Vec<u64>>());
     assert!(!after.iter().any(|(id, _, _)| id.as_str() == record));
+}
+
+// Review of the branch, L1. Fails if the number of a retired key that is
+// lost is given to the next one: the vault would then hold another key
+// under the name of the one that is gone.
+#[test]
+fn a_retired_key_never_gets_the_number_of_a_lost_one() {
+    let record = crate::record_seal::RECORD_KEY;
+    let lost = [id(&format!("{RECORD_KEY_RETIRED}4"))];
+    let before = vec![carried(record, 9), carried(&format!("{RECORD_KEY_RETIRED}2"), 3)];
+    let (after, _) = carried_under_a_new_key(before, 9, &lost).unwrap();
+    let kept = names(&after);
+    assert!(kept.contains(&(format!("{RECORD_KEY_RETIRED}5"), 10)), "{kept:?}");
 }

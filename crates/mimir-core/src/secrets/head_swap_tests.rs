@@ -84,7 +84,7 @@ fn second_head_of(key: &VaultKey) -> Head {
 
 /// A head of format 3 whose proof opens under `key`, over `entries`.
 fn third_head_of(key: &VaultKey, entries: &str) -> Head {
-    new_head(key, entries, vec![some_way(key, FORMAT)], &Index::default()).unwrap()
+    new_head(key, FORMAT, entries, vec![some_way(key, FORMAT)], &Index::default()).unwrap()
 }
 
 fn parsed_first(text: &str) -> HeadOnDisk {
@@ -389,7 +389,7 @@ fn a_head_that_does_not_read_under_an_open_vault_locks_it() {
     let not_heads = [
         "not a head at all".to_owned(),
         // A format this program does not know.
-        real_head.replacen("\"format\": 3", "\"format\": 4", 1),
+        real_head.replacen("\"format\": 3", "\"format\": 5", 1),
         // Cut in the middle.
         real_head[..real_head.len() / 2].to_owned(),
     ];
