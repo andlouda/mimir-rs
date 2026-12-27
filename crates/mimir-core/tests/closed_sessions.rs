@@ -548,3 +548,42 @@ async fn an_ai_client_reads_nothing_of_a_session_that_is_resumed_isolated() {
     assert!(!answer.contains(SECRET), "{answer}");
     assert!(!answer.contains("then:after."), "{answer}");
 }
+
+/// Finding M1 of the review of 27 December 2026: isolated, worked in, lifted;
+/// then the folder of the record is gone (restored from a copy, emptied), and
+/// Mimir is started again. The pane came back with its whole history open.
+/// Fails if a session of before the record is entered as if nothing were
+/// missing (`BeforeTheRecord` never said), or if the user is not told, once.
+#[tokio::test]
+async fn a_session_of_before_the_record_is_entered_closed_and_the_user_is_told_once() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let (core, events) = server.core(data.path());
+    let _seen = kept(events);
+    let pane = open(&core, "pane-7").await;
+    let other = open(&core, "pane-8").await;
+    shows(&core, pane, "before").await;
+    shows(&core, other, "before").await;
+    isolation(&core, pane, true).await;
+    typed(&core, pane, SECRET).await;
+    shows(&core, pane, &format!("got:{SECRET}.")).await;
+    isolation(&core, pane, false).await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+    std::fs::remove_dir_all(data.path().join("isolated_pane")).unwrap();
+
+    let (core, events) = server.core(data.path());
+    let seen = kept(events);
+    for session in ["pane-7", "pane-8"] {
+        let again = open(&core, session).await;
+        assert_eq!(began(&seen, again).await, (false, true), "{session}");
+        typed(&core, again, "after").await;
+        shows(&core, again, ":after.").await;
+        let read = read(&core, again, ReadScope::All).await;
+        assert!(!read.contains(SECRET) && !read.contains("before"), "{read}");
+    }
+    let told = Event::IsolatedRecordIncomplete { begun_anew: false };
+    let times = seen.lock().unwrap().iter().filter(|event| **event == told).count();
+    assert_eq!(times, 1);
+}

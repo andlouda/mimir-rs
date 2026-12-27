@@ -111,6 +111,31 @@ async fn a_session_that_may_have_run_isolated_comes_back_isolated() {
     assert!(after_a_start(&host, data.path()).await, "in the next run");
 }
 
+/// Finding H1 of the review of 27 December 2026, as it happens to a new user:
+/// no vault, the first isolation on this machine. The agent has shown
+/// something and is idle; the user isolates its pane; nothing more is written
+/// into its session file; the pane is closed. Fails if the core takes "not
+/// written since" for "did not run isolated".
+#[tokio::test]
+async fn a_session_that_was_idle_while_it_was_isolated_comes_back_isolated() {
+    let (home, data) = (tempfile::tempdir().unwrap(), with_an_old_record());
+    let host = Scripted::at(home.path());
+    write_dated_session(home.path(), CHANGED_S);
+    let core = core_with(&host, data.path());
+    assert!(!resumes_isolated(&core).await, "before any isolation");
+
+    let pane = open_pane(&core).await;
+    let closed = timeout(PATIENCE, core.request(Request::ClosePane { pane })).await;
+    assert_eq!(closed.expect("closes in time"), Response::Done);
+    assert!(resumes_isolated(&core).await);
+    let open = open_plain_pane_with(&core, "sleep 600").await;
+    let refused = core.request(resuming(open, PROJECT, ID, Some(&line_of(ID)))).await;
+    assert_eq!(code_of(&refused), Some(ErrorCode::Invalid), "{refused:?}");
+    core.stop().await;
+
+    assert!(after_a_start(&host, data.path()).await, "in the next run");
+}
+
 /// The record as somebody left it who damaged, emptied or never had it. Fails
 /// if any of these reads as "no pane ran isolated": an entry that does not
 /// read passed over, a folder that is gone taken for an empty record, or no

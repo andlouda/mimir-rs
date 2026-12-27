@@ -265,3 +265,60 @@ fn output_of_the_isolated_time_is_closed_in_the_turn_the_window_feeds_it(cx: &mu
     piece_for_two(&mut setup, "written after the lifting");
     assert_eq!(open_from_two(&mut setup), Some(4));
 }
+
+/// Finding M2 of the review of 27 December 2026, for the window's copy: a
+/// piece of the isolated time opens an update that ends in a later one. Fails
+/// if the window closes behind the piece without ending the update, as the
+/// core does at the same place.
+#[gpui::test]
+fn an_update_a_closed_piece_opens_never_lands_open_in_the_windows_copy(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.dispatch_action(ToggleIsolation);
+    confirm_lift(&mut setup);
+    setup.event(Event::PaneClosedToClients {
+        pane: PaneId(2),
+        why: ClosedWhy::Lifted,
+    });
+    piece_for_two(&mut setup, "in the pipe");
+    piece_for_two(&mut setup, "\x1b[?2026hof the isolated time");
+    let open_from = open_from_two(&mut setup).expect("rows");
+    setup.event(Event::Output {
+        pane: PaneId(2),
+        bytes: b"\x1b[?2026l".to_vec(),
+    });
+    // Both rows are closed, and nothing is on the first open one.
+    assert_eq!(open_from, 2);
+    assert_eq!(open_from_two(&mut setup), Some(2));
+    let text = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        let view = workspace.pane_view(PaneId(2)).expect("pane 2").read(cx);
+        view.terminal().row_text(2)
+    });
+    assert_eq!(text.trim(), "");
+}
+
+/// The user hears of a record that does not reach back to every session: as a
+/// failure where entries were missing, as a word of its own else, and never
+/// for each pane. Fails if the window passes the event over, or says
+/// something for `ClosedWhy::BeforeTheRecord`.
+#[gpui::test]
+fn the_user_is_told_that_the_record_is_not_complete(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let notice = |setup: &mut Setup| {
+        setup.workspace.read_with(setup.cx, |workspace, _| {
+            workspace.notice().map(str::to_owned)
+        })
+    };
+    let before = notice(&mut setup);
+    setup.event(Event::PaneClosedToClients {
+        pane: PaneId(1),
+        why: ClosedWhy::BeforeTheRecord,
+    });
+    assert_eq!(notice(&mut setup), before);
+    setup.event(Event::IsolatedRecordIncomplete { begun_anew: false });
+    let said = notice(&mut setup).expect("a word");
+    assert_eq!(said, mimir_ui::text("notice.isolated_record_before", "en"));
+    setup.event(Event::IsolatedRecordIncomplete { begun_anew: true });
+    let failure = failure_said(&mut setup);
+    assert_eq!(failure, mimir_ui::text("notice.isolated_record_anew", "en"));
+}

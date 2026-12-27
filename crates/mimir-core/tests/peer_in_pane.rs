@@ -143,7 +143,9 @@ async fn looked_at(core: Core, events: Receiver<Event>, session: Option<&str>) {
                 _ => None,
             })
             .collect();
-        assert_eq!(told, [true, false, false]);
+        // Once for each reason, however many came (finding M4 of the review
+        // of 27 December 2026).
+        assert_eq!(told, [true, false]);
     }
     let logged = logged(log_place.path());
     assert_eq!(
@@ -151,7 +153,7 @@ async fn looked_at(core: Core, events: Receiver<Event>, session: Option<&str>) {
         1,
         "{logged}"
     );
-    assert_eq!(logged.matches("peer_not_placed").count(), 2, "{logged}");
+    assert_eq!(logged.matches("peer_not_placed").count(), 1, "{logged}");
 
     // Lifted: the program inside is a client like any other again.
     isolation(&core, pane, false).await;
@@ -190,4 +192,86 @@ async fn the_same_for_a_pane_that_is_held_in_a_session_of_tmux() {
         ..CoreOptions::default()
     });
     looked_at(core, events, Some("pane-7")).await;
+}
+
+/// Finding M4 of the review of 27 December 2026: a program in an isolated
+/// pane that connects in a loop, with no key, wrote a line each time and
+/// pushed the record of what AI clients did out of the log. Fails if every
+/// one gets a line, or if the number of the others is not written.
+#[tokio::test]
+async fn a_crowd_that_is_turned_away_is_two_lines_with_its_number() {
+    let (core, events) = Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        ..CoreOptions::default()
+    });
+    let _seen = kept(events);
+    let place = tempfile::tempdir().unwrap();
+    let log = Arc::new(AuditLog::open(place.path()).expect("a log"));
+    let every = Duration::from_secs(2);
+    let check = LineageCheck::pausing(core.clone(), Arc::default(), log, every);
+    let (pane, inside) = pane_with_a_child(&core, None).await;
+    isolation(&core, pane, true).await;
+    for _ in 0..40 {
+        assert!(check.turns_away(Some(inside)).await);
+    }
+    assert_eq!(logged(place.path()).matches("peer_in_isolated_pane").count(), 1);
+    let mut said = String::new();
+    for _ in 0..200 {
+        said = logged(place.path());
+        if said.matches("peer_in_isolated_pane").count() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(said.contains(r#""tool":"peer_in_isolated_pane","count":39"#), "{said}");
+    core.stop().await;
+}
+
+/// Finding M3 of the same review: the pane of an isolated session is
+/// detached, or Mimir is started again and nobody opens it. The agent in it
+/// goes on, and connected with its own key it read every other pane. Fails
+/// if only panes that are there count (`left` taken out of
+/// `State::from_isolated_pane`), or if the core is not asked in a run in
+/// which no pane was isolated.
+#[tokio::test]
+async fn the_agent_of_an_isolated_session_without_a_pane_is_no_client() {
+    if mimir_testkit::programs::need("tmux").is_none() {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let socket = directory.path().join("tmux.socket");
+    let _tmux = mimir_testkit::tmux::Guard::at(&socket);
+    let data = tempfile::tempdir().unwrap();
+    let start = || {
+        Core::start(CoreOptions {
+            shell: "/bin/sh".into(),
+            tmux: TmuxServer {
+                socket: TmuxSocket::Path(socket.clone()),
+                ..TmuxServer::default()
+            },
+            data: Some(data.path().to_owned()),
+            ..CoreOptions::default()
+        })
+    };
+    let place = tempfile::tempdir().unwrap();
+    let log = Arc::new(AuditLog::open(place.path()).expect("a log"));
+
+    let (core, events) = start();
+    let _seen = kept(events);
+    let (pane, inside) = pane_with_a_child(&core, Some("pane-4")).await;
+    let (_other, beside) = pane_with_a_child(&core, Some("pane-5")).await;
+    isolation(&core, pane, true).await;
+    let detached = timeout(PATIENCE, core.request(Request::DetachPane { pane })).await;
+    assert_eq!(detached.expect("detaches in time"), Response::Done);
+    let check = LineageCheck::new(core.clone(), Arc::default(), log.clone());
+    assert!(check.turns_away(Some(inside)).await, "detached");
+    assert!(!check.turns_away(Some(beside)).await, "in another session");
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+
+    let (core, events) = start();
+    let _seen = kept(events);
+    let check = LineageCheck::new(core.clone(), Arc::default(), log);
+    assert!(check.turns_away(Some(inside)).await, "after a restart");
+    assert!(!check.turns_away(Some(beside)).await);
+    core.stop().await;
 }

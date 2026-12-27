@@ -153,7 +153,7 @@ fn session(name: &str, created: u64, id: u64) -> ListedSession {
         name: name.to_owned(),
         created: Some(created),
         id: Some(id),
-        first: Some(40),
+        processes: Some(vec![40]),
     }
 }
 

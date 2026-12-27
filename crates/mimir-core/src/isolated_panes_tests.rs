@@ -716,3 +716,65 @@ fn a_late_write_puts_the_entry_there_as_it_is_now() {
     assert_eq!(written.len(), 1);
     assert_eq!(written[0]["ended"], "lifted");
 }
+
+/// Finding M1 of the review of 27 December 2026: an entry that goes missing
+/// without a note, as a folder does that is restored from a copy, or one
+/// somebody puts there. Fails if `Entries::is_whole` does not compare the
+/// count, or if such a start is not told.
+#[test]
+fn an_entry_that_is_missing_or_was_put_there_makes_the_record_begin_anew() {
+    let place = tempfile::tempdir().unwrap();
+    let first = opened(place.path());
+    assert!(!first.begun_anew_to_say(), "the first start of all");
+    told(&first, 3, "pane-3", None, Some(IsolatedHow::User), 1_000);
+    told(&first, 4, "pane-4", None, Some(IsolatedHow::User), 1_500);
+    drop(first);
+    let whole = opened(place.path());
+    let since = whole.speaks_since().expect("whole");
+    assert!(!whole.begun_anew_to_say());
+    assert!(whole.records().is_ok());
+    drop(whole);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let store = Store::open(place.path()).unwrap();
+    let listing = store.list::<serde_json::Value>(KIND).unwrap();
+    let entry = listing
+        .live()
+        .find(|entry| entry.id != pane_records::HORIZON_ID)
+        .expect("an entry");
+    let file = place.path().join(KIND).join(format!("{}.json", entry.id));
+    std::fs::remove_file(file).unwrap();
+    let after = opened(place.path());
+    assert!(after.begun_anew_to_say());
+    after.said_begun_anew();
+    assert!(!after.begun_anew_to_say(), "said once");
+    let anew = after.speaks_since().expect("whole from here on");
+    assert!(anew > since, "what was before is not known");
+    drop(after);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let planted = serde_json::json!({
+        "pane": 9, "held_in": "pane-3", "since_ms": 5, "until_ms": 6,
+        "ended": "lifted", "lifted_ms": 6, "how": "user",
+    });
+    store.put(KIND, &Store::new_id().unwrap(), &planted).unwrap();
+    let after = opened(place.path());
+    assert!(after.begun_anew_to_say());
+    assert!(after.speaks_since() > Some(anew));
+}
+
+/// Finding L1 of that review: a pane the core began isolated counts as
+/// isolated before the window has said a word of it, and not any more once
+/// the user lifted it. Fails if `isolated_now` lists what the window said
+/// alone.
+#[test]
+fn a_pane_the_core_began_isolated_is_isolated_at_once() {
+    let panes = IsolatedPanes::of(Place::NoPlace);
+    panes.carried(6);
+    assert_eq!(panes.isolated_now(), [6]);
+    let session = || Some("pane-6".to_owned());
+    let _ = panes.note(6, session(), None, Some(IsolatedHow::Carried), 1_000);
+    assert_eq!(panes.isolated_now(), [6]);
+    let _ = panes.note(6, session(), None, None, 2_000);
+    assert_eq!(panes.isolated_now(), [0u64; 0]);
+}

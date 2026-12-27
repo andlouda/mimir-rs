@@ -160,6 +160,34 @@ async fn an_update_left_open_at_the_lifting_is_closed_with_the_rest() {
     assert_eq!(open_in_a_copy(&pane), pane.terminal.open_to_clients());
 }
 
+/// Finding M2 of the review of 27 December 2026: a piece that was on its way
+/// at the lifting opens an update, and the update ends in a piece that is not
+/// closed any more. Fails if the tail closes the terminal without ending the
+/// update (`Pane::fed` calling `terminal.close_to_clients()` itself).
+#[tokio::test]
+async fn an_update_opened_by_the_last_closed_piece_never_lands_open() {
+    for closed_piece in [1, 2] {
+        let mut pane = pane();
+        let (_program, mut waiting) = mpsc::channel(8);
+        pane.to_close.store(true, Ordering::SeqCst);
+        let (reply, _) = oneshot::channel();
+        pane.command(Command::CloseToClients { reply }, &mut waiting);
+        for piece in 1..=2 {
+            let bytes: &[u8] = if piece == closed_piece {
+                b"\x1b[?2026hof the isolated time\r\n"
+            } else {
+                b"in the pipe\r\n"
+            };
+            pane.output(bytes.to_vec(), &mut waiting);
+        }
+        pane.output(b"\x1b[?2026l".to_vec(), &mut waiting);
+        pane.output(b"new\r\n".to_vec(), &mut waiting);
+
+        assert_eq!(read_by_a_client(&pane).trim(), "new", "{closed_piece}");
+        assert_eq!(open_in_a_copy(&pane), pane.terminal.open_to_clients());
+    }
+}
+
 /// Finding I1: a pane whose terminal begins closed (it enters a session in
 /// which a pane ran isolated) tells the window right behind its own first
 /// word, before any output. Fails if `start` does not look at the

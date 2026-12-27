@@ -2034,31 +2034,46 @@ async fn a_client_outside_of_the_isolated_pane_stays_after_the_second_look() {
     assert_eq!(setup.gate.calls(), [1, 2]);
 }
 
-/// A look that does not come back.
-struct Hangs;
+/// A look that takes until the test lets it go.
+struct Slow(tokio::sync::Semaphore);
 
-impl mimir_core::peer_lineage::PeerCheck for Hangs {
+impl mimir_core::peer_lineage::PeerCheck for Slow {
     fn isolations(&self) -> u64 {
         0
     }
 
     fn turns_away(&self, _pid: Option<u32>) -> mimir_core::peer_lineage::Checked<'_> {
-        Box::pin(std::future::pending())
+        Box::pin(async move {
+            let _ = self.0.acquire().await;
+            false
+        })
     }
 }
 
-/// While it is looked at, a connection stands among those that have not said
-/// hello, and goes for a newcomer: the look gives nobody more room than the
-/// keys do. Fails if `serve` waits for the look alone.
+/// Finding M5 of the review of 27 December 2026: while a client was looked
+/// at it stood among those that had said nothing, and a crowd of silent
+/// connections sent it away at once. Fails if the look runs before the hello
+/// is read, or in the room of those that have not said it.
 #[tokio::test]
-async fn a_connection_that_is_being_looked_at_goes_for_a_newcomer() {
+async fn a_client_that_is_being_looked_at_is_not_sent_away_by_a_crowd() {
+    let slow = Arc::new(Slow(tokio::sync::Semaphore::new(0)));
     let setup = serve_with(Limits {
-        peers: Some(Arc::new(Hangs)),
+        peers: Some(slow.clone()),
         knocking: 1,
         ..Limits::default()
     });
-    let mut first = Client::connect(&setup.path).await;
-    let _second = Client::connect(&setup.path).await;
-    assert!(first.is_closed().await);
-    assert_eq!(setup.gate.asked(), []);
+    let mut client = Client::connect(&setup.path).await;
+    client.send_line(HELLO).await;
+    // Its hello is read, and the look at it has begun.
+    tokio::time::sleep(A_WHILE).await;
+    let mut crowd = Vec::new();
+    for _ in 0..5 {
+        crowd.push(Client::connect(&setup.path).await);
+    }
+    // The first of the crowd has gone for the ones after it.
+    assert!(crowd[0].is_closed().await);
+    assert_eq!(setup.gate.asked(), [], "the gate heard before the look");
+
+    slow.0.add_permits(1);
+    assert_eq!(client.line().await.as_deref(), Some(WELCOME));
 }

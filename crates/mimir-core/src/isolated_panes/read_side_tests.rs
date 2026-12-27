@@ -94,7 +94,7 @@ fn entries_that_are_let_go_leave_the_time_up_to_which_they_went() {
         store.put(KIND, &id, &ended).unwrap();
     }
     // The record began long before them.
-    let began = serde_json::json!({"known_since_ms": 1});
+    let began = serde_json::json!({"known_since_ms": 1, "entries": 8});
     store.put(KIND, pane_records::HORIZON_ID, &began).unwrap();
     let opened = || IsolatedPanes::keeping(Place::of_directory(Some(place.path())), most);
 

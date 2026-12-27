@@ -73,7 +73,7 @@ fn host(host: &str, user: &str, port: u16) -> Machine {
     }
 }
 
-// Fails if step 1 of `resume_isolated` reads `Unknown` as "none".
+// Fails if `resume_isolated` reads `Unknown` as "none".
 #[test]
 fn while_the_records_cannot_be_read_everything_resumes_isolated() {
     for file in [None, changed(0), changed(u64::MAX), whole(5 * DAY, 6 * DAY)] {
@@ -83,7 +83,7 @@ fn while_the_records_cannot_be_read_everything_resumes_isolated() {
 }
 
 // Fails if a host's file times are compared with this machine's clock, or
-// times nobody read with anything (step 2 of `resume_isolated` dropped), or
+// times nobody read with anything, or
 // if a machine without any record resumes a session isolated whose whole
 // time is known.
 #[test]
@@ -110,7 +110,8 @@ fn without_a_record_a_session_of_this_machine_resumes_plainly_if_its_time_is_kno
     assert!(resume_isolated(&over, false, None, NOW));
 }
 
-// Fails if step 3 of `resume_isolated` is dropped: a session from before the
+// Fails if `resume_isolated` does not ask since when the records are whole: a
+// session from before the
 // record began, or from the time entries were let go of, would read as "no
 // pane ran isolated then".
 #[test]
@@ -136,8 +137,8 @@ fn a_session_from_before_the_records_are_whole_resumes_isolated() {
 // `RunRecords` tells less than every entry for it.
 #[test]
 fn with_a_vault_records_without_a_seal_never_say_not_isolated() {
-    use crate::isolated_panes::Place;
-    use crate::seal::MemorySeals;
+    use crate::isolated_panes::{vouched, Place};
+    use crate::seal::{MemorySeals, SealState, Seals};
     use crate::store::Store;
     use std::sync::Arc;
 
@@ -151,7 +152,7 @@ fn with_a_vault_records_without_a_seal_never_say_not_isolated() {
         (MemorySeals::open(), false),
         (MemorySeals::locked(), false),
     ] {
-        let records = RunRecords::new(panes.clone(), Seals::new(vault));
+        let records = RunRecords::new(panes.clone().beside(Seals::new(vault)));
         let told = records.entries().expect("known");
         assert_eq!(told.vouched, may_say_so);
         // The user reads them all the same.
@@ -169,32 +170,44 @@ fn with_a_vault_records_without_a_seal_never_say_not_isolated() {
     }
 }
 
-// Fails if step 4 compares with anything but the earliest beginning
-// (`.min()` replaced by `.max()`), or drops the margin.
+// Finding H1 of the review of 27 December 2026. Fails if a file that was not
+// written since before the first isolation began resumes plainly: an agent
+// that was idle while its pane ran isolated writes nothing, and what it
+// showed then is in the file (`resume_isolated` asking `modified_ms` for an
+// answer of its own again).
 #[test]
-fn a_file_last_changed_before_the_first_isolation_began_resumes_plainly() {
-    let two = known(vec![ran(20 * DAY, Some(21 * DAY)), ran(10 * DAY, None)]);
-    let changed = |modified_ms| whole(DAY, modified_ms);
-    assert!(!resume_isolated(&two, false, changed(9 * DAY), NOW));
-    // Between the two beginnings: the earlier isolation may have touched
-    // it.
-    assert!(resume_isolated(&two, false, changed(15 * DAY), NOW));
-    // Within the margin of the first beginning: not clearly before.
-    assert!(resume_isolated(
-        &two,
-        false,
-        changed(10 * DAY - MARGIN_MS),
-        NOW
-    ));
-    assert!(!resume_isolated(
-        &two,
-        false,
-        changed(10 * DAY - MARGIN_MS - 1),
-        NOW
-    ));
+fn a_file_nobody_wrote_during_the_isolation_resumes_isolated_all_the_same() {
+    for intervals in [
+        vec![ran(10 * DAY, None)],
+        vec![ran(10 * DAY, Some(11 * DAY))],
+        vec![ran(20 * DAY, Some(21 * DAY)), ran(10 * DAY, None)],
+    ] {
+        let idle = known(intervals);
+        for changed_ms in [2 * DAY, 9 * DAY, 10 * DAY - MARGIN_MS - 1] {
+            assert!(resume_isolated(&idle, false, whole(DAY, changed_ms), NOW));
+        }
+    }
 }
 
-// Fails if step 5 takes a file whose start was not read (`began_ms`
+// "Not isolated" is said for one shape of evidence alone. Fails if any part
+// of it that is missing or contradicts itself is passed over.
+#[test]
+fn whatever_is_missing_of_the_evidence_resumes_isolated() {
+    let over = || known(vec![ran(10 * DAY, Some(11 * DAY))]);
+    let after = whole(12 * DAY, 13 * DAY);
+    assert!(!resume_isolated(&over(), false, after, NOW), "all of it");
+
+    assert!(resume_isolated(&Err(Unknown), false, after, NOW));
+    assert!(resume_isolated(&over(), true, after, NOW), "another clock");
+    assert!(resume_isolated(&over(), false, None, NOW));
+    assert!(resume_isolated(&over(), false, changed(13 * DAY), NOW));
+    // Changed before it began: one of the two was made up.
+    assert!(resume_isolated(&over(), false, whole(12 * DAY, 5 * DAY), NOW));
+    // Begun in the future of the clock.
+    assert!(resume_isolated(&over(), false, after, 11 * DAY + 1));
+}
+
+// Fails if `resume_isolated` takes a file whose start was not read (`began_ms`
 // ignored and `modified_ms` used), compares with anything but the latest
 // end, or counts an isolation without an end as over.
 #[test]
@@ -234,8 +247,6 @@ fn a_file_begun_after_the_last_isolation_ended_resumes_plainly_if_all_of_it_was_
     let runs = known(vec![ran(10 * DAY, Some(11 * DAY)), ran(20 * DAY, None)]);
     assert!(resume_isolated(&runs, false, whole(22 * DAY, 23 * DAY), NOW));
     assert!(resume_isolated(&runs, false, whole(500 * DAY, 501 * DAY), NOW));
-    // What was last changed before any of them is still plainly so.
-    assert!(!resume_isolated(&runs, false, whole(DAY, 2 * DAY), NOW));
 }
 
 // Fails if the rule ever answers "plainly" for times at the edges of what
@@ -252,28 +263,24 @@ fn times_at_the_edges_do_not_overflow_into_plainly() {
     ));
 }
 
-// Fails if `resume_isolated` drops the look at records that begin after
-// now: a clock set back during or after an isolation makes a file written
-// in it read as "last changed before the first isolation began" (finding
+// Fails if `resume_isolated` drops the look at times that lie after now: a
+// clock set back makes "after the last isolation" say nothing (finding
 // R5-L6).
 #[test]
-fn a_record_from_after_now_means_the_clock_was_set_back_and_nothing_is_plain() {
-    // The isolation began on day 10 by the clock of then; the clock now
-    // says day 5, and the file written in the isolation says day 4.
+fn a_time_from_after_now_means_the_clock_was_set_back_and_nothing_is_plain() {
+    let began = 11 * DAY + MARGIN_MS + 1;
     let ahead = known(vec![ran(10 * DAY, Some(11 * DAY))]);
-    assert!(resume_isolated(&ahead, false, changed(4 * DAY), 5 * DAY));
-    assert!(resume_isolated(
-        &ahead,
-        false,
-        whole(3 * DAY, 4 * DAY),
-        5 * DAY
-    ));
-    // With the clock past the record, the same file is plainly before it.
-    let file = whole(3 * DAY, 4 * DAY);
-    assert!(!resume_isolated(&ahead, false, file, 12 * DAY));
+    let file = whole(began, began);
+    assert!(resume_isolated(&ahead, false, file, 5 * DAY));
     // Within the margin of now is not "after now".
-    assert!(!resume_isolated(&ahead, false, file, 10 * DAY - MARGIN_MS));
-    assert!(resume_isolated(&ahead, false, file, 10 * DAY - MARGIN_MS - 1));
+    assert!(resume_isolated(&ahead, false, file, began - MARGIN_MS - 1));
+    assert!(!resume_isolated(&ahead, false, file, began - MARGIN_MS));
+    // A record that is whole only since after now.
+    let later = Ok(Known {
+        intervals: Vec::new(),
+        since_ms: 10 * DAY,
+    });
+    assert!(resume_isolated(&later, false, file, 5 * DAY));
 }
 
 // Fails if `Machine::of_login` compares anything but where the login

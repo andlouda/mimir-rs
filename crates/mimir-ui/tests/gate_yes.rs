@@ -156,3 +156,64 @@ fn the_moment_of_a_yes_is_the_click_and_a_void_one_is_told() {
         assert_eq!(one.void(), 0);
     }
 }
+
+/// The order of a lifting (`mimir_ui::gate_changes::lift`): the user's yes,
+/// the mark of the core, the gate. Fails if the gate is asked before the core
+/// has answered, or although the core could not write; if a gate that does
+/// not let the pane go is taken for one that did; or if the moment of the yes
+/// is taken only once the core has answered.
+#[tokio::test]
+async fn an_isolation_is_lifted_by_the_core_first_and_then_by_the_gate() {
+    use mimir_proto::{ErrorCode, PaneId, Response};
+    use mimir_ui::gate_changes::{lift_in_order, Lifted};
+
+    let pane = PaneId(1);
+    let isolated = |directory: &Path| {
+        let one = setup(directory);
+        one.gate.set_isolated(1, true);
+        one.yes(Widening::IsolationLifted { pane: 1 });
+        let at_gate = Some((Arc::clone(&one.gate), one.gate.clicked()));
+        (one, at_gate)
+    };
+
+    // The core takes its time: the pane is isolated at the gate until then.
+    let directory = tempfile::tempdir().unwrap();
+    let (one, at_gate) = isolated(directory.path());
+    let (says, core) = tokio::sync::oneshot::channel();
+    let gate = Arc::clone(&one.gate);
+    let answer = async move {
+        assert!(one.work.done_within(LONG));
+        assert!(gate.is_isolated(1), "open before the mark was written");
+        says.send(Response::Done).unwrap();
+        one
+    };
+    let work = GateWork::start().expect("a thread");
+    let lifting = lift_in_order(&work, at_gate, pane, async { core.await.unwrap() });
+    let (one, came) = tokio::join!(answer, lifting);
+    assert_eq!(came, Lifted::Yes);
+    assert!(!one.gate.is_isolated(1));
+
+    // The core cannot write: the gate is not asked.
+    let directory = tempfile::tempdir().unwrap();
+    let (one, at_gate) = isolated(directory.path());
+    let refused = Response::Error {
+        code: ErrorCode::Unavailable,
+        message: "the disk is full".to_owned(),
+    };
+    let came = lift_in_order(&one.work, at_gate, pane, async { refused }).await;
+    assert!(matches!(came, Lifted::NotWritten { .. }), "{came:?}");
+    assert!(one.work.done_within(LONG));
+    assert!(one.gate.is_isolated(1));
+
+    // The user takes something away while the core writes: the later word.
+    let directory = tempfile::tempdir().unwrap();
+    let (one, at_gate) = isolated(directory.path());
+    let gate = Arc::clone(&one.gate);
+    let meanwhile = async move {
+        gate.set_isolated(5, true);
+        Response::Done
+    };
+    let came = lift_in_order(&one.work, at_gate, pane, meanwhile).await;
+    assert_eq!(came, Lifted::NotByTheGate);
+    assert!(one.gate.is_isolated(1));
+}
