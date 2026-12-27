@@ -98,6 +98,15 @@ pub enum Word {
 }
 
 impl Word {
+    /// Whether it is about sessions: what the register beside the vault keeps.
+    pub(crate) fn is_about_sessions(&self) -> bool {
+        !self.is_about_bars()
+            && !matches!(
+                self,
+                Word::Take(Take::HookAsks) | Word::Give(Give::HookOnlyBar(_))
+            )
+    }
+
     fn is_about_bars(&self) -> bool {
         matches!(
             self,
@@ -173,6 +182,21 @@ impl Register {
             self.part::<SessionsOnDisk>(true).flatten(),
             self.part::<BarsOnDisk>(true).flatten(),
         )
+    }
+
+    /// The hook, the levels and the sets alone, where no bar lists are kept
+    /// with them ([`crate::seal`], the register beside the vault).
+    pub(crate) fn sessions(&self) -> Kept {
+        match self.part::<SessionsOnDisk>(false) {
+            Some(None) => Kept::Never,
+            Some(Some(limits)) => Kept::Is(limits),
+            None => Kept::Unreadable,
+        }
+    }
+
+    /// Writes them over whatever is there.
+    pub(crate) fn put_sessions(&self, limits: &Limits) -> bool {
+        self.put_part::<SessionsOnDisk>(limits)
     }
 
     /// What a click right now has seen of other windows.

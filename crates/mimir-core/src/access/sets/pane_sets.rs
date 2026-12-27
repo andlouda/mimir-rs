@@ -42,7 +42,7 @@ impl Gate {
         if matches!(reading, Reading::Withheld(_)) || self.limits_unreadable() {
             return BTreeMap::new();
         }
-        let kept = self.kept_register();
+        let kept = self.kept_registers();
         let choices = store.as_ref().map(|store| Choices::read(store, &reading));
         let panes: BTreeSet<u64> = own
             .keys()
@@ -68,8 +68,10 @@ impl Gate {
             };
             // The user's word for the session bounds both.
             let bounded = |mut on: BTreeSet<String>| {
-                if let (Some(kept), Some(place)) = (&kept, places.get(&pane)) {
-                    narrow_sets(kept, place, &mut on);
+                if let Some(place) = places.get(&pane) {
+                    for kept in &kept {
+                        narrow_sets(kept, place, &mut on);
+                    }
                 }
                 on
             };

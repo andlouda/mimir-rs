@@ -172,7 +172,14 @@ impl Gate {
                 settled += 1;
             }
         }
-        for kind in [PANE_LEVEL_KIND, PANE_SETS_KIND] {
+        // Once there is a register the level of a pane is in it, and its notes
+        // are taken in below.
+        let lowered: &[&str] = if seals.limits_marked() {
+            &[PANE_SETS_KIND]
+        } else {
+            &[PANE_LEVEL_KIND, PANE_SETS_KIND]
+        };
+        for kind in lowered {
             for (id, sealed) in opened.kept(kind) {
                 let Some(now) = live_value(&store, kind, &id) else {
                     continue;

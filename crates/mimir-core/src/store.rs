@@ -1011,6 +1011,7 @@ mod tests {
             crate::seal::LEVEL_KIND,
             crate::seal::KNOWN_HOSTS_KIND,
             crate::seal::HELD_KIND,
+            crate::seal::BESIDE_KIND,
             crate::ssh_keys::KIND,
             crate::vault_lock::SETTING_KIND,
         ];

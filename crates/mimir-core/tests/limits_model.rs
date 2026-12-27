@@ -212,6 +212,43 @@ fn a_take_never_allows_more() {
     }
 }
 
+/// The register beside the vault, taken into the one of the vault. Fails if
+/// a session has more afterwards than either of the two allows it, or if it
+/// has less than both do without a reason.
+#[test]
+fn what_another_state_restricts_is_restricted_as_well() {
+    for round in 1..=ROUNDS {
+        let mut dice = Dice(round);
+        let world = world(&mut dice);
+        let (mut limits, other) = (lived(&mut dice, &world), lived(&mut dice, &world));
+        let mut shown = world.clone();
+        shown.push(stranger());
+        let was = in_force(Some(&limits), &[], &shown);
+        let theirs = in_force(Some(&other), &[], &shown);
+        limits.take(&Take::AsWell(Box::new(other.clone()))).unwrap();
+        let now = in_force(Some(&limits), &[], &shown);
+        assert!(now.allows_no_more_than(&was), "round {round}");
+        assert_eq!((&now.hook, &now.bars), (&was.hook, &was.bars));
+        let each = shown.iter().zip(&now.sessions);
+        for ((shown, now), (was, theirs)) in each.zip(was.sessions.iter().zip(&theirs.sessions)) {
+            assert!(now.0 <= theirs.0, "round {round}: {shown:?}");
+            // One Mimir made itself is no older one, but nobody says that
+            // here.
+            if !shown.ours {
+                assert_eq!(now.0, was.0.min(theirs.0), "round {round}: {shown:?}");
+            }
+            // What the profile switches on and only one of the two bounds.
+            let either: BTreeSet<String> = was.1.union(&theirs.1).cloned().collect();
+            assert!(now.1.is_subset(&either), "round {round}: {shown:?}");
+            let bounded = now.1.is_subset(&theirs.1);
+            assert!(
+                bounded || !shown.by_profile.is_superset(&now.1),
+                "round {round}"
+            );
+        }
+    }
+}
+
 #[test]
 fn what_is_taken_is_gone() {
     for round in 1..=ROUNDS {
@@ -243,6 +280,7 @@ fn what_is_taken_is_gone() {
                     .all(|shown| sets(limits, &[], shown).is_subset(these)));
             }
             Take::HookAsks => assert_eq!(hook(limits, &[]), Hook::Asks),
+            Take::AsWell(_) => unreachable!("it has a test of its own"),
             Take::Bar { list, rules, .. } => assert!(bar(limits, &[], list).is_superset(rules)),
         }
     }

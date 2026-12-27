@@ -18,6 +18,7 @@
 //! itself after that ([`Gate::session_begun`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use mimir_proto::control::Level;
 use serde_json::Value;
@@ -33,7 +34,7 @@ use crate::seal::limits::InForce;
 use crate::seal::{Opened, Reading};
 use crate::sets::PANE_SETS_KIND;
 
-fn place_of(place: &SessionPlace) -> Place {
+pub(super) fn place_of(place: &SessionPlace) -> Place {
     Place {
         profile: place.profile.clone(),
         session: place.session.clone(),
@@ -53,17 +54,7 @@ fn place_shown(session: &PaneSession) -> Place {
 ///
 /// The mode of the hook is not among it: its seal keeps no content.
 pub(crate) fn sealed_limits(opened: &Opened) -> Old {
-    let mut old = Old::default();
-    for (_, value) in opened.kept(PANE_LEVEL_KIND) {
-        if let Some(level) = LevelValue::read(&value) {
-            let place = Place {
-                profile: level.profile,
-                session: level.session,
-            };
-            let highest = old.levels.entry(place).or_insert(level.highest);
-            *highest = (*highest).min(level.highest);
-        }
-    }
+    let mut old = sealed_levels(&opened.kept(PANE_LEVEL_KIND));
     let mut twice = BTreeSet::new();
     for (_, value) in opened.kept(PANE_SETS_KIND) {
         let Ok(choice) = serde_json::from_value::<PaneSetsValue>(value) else {
@@ -80,6 +71,23 @@ pub(crate) fn sealed_limits(opened: &Opened) -> Old {
     for (id, value) in opened.kept(BAR_KIND) {
         let name = super::bars::name_in(&value, &id);
         old.bars.insert(id, (name, rules_known_in(&value)));
+    }
+    old
+}
+
+/// The same of the levels alone, as a run remembers them while the vault is
+/// not open.
+pub(crate) fn sealed_levels(kept: &[(String, Value)]) -> Old {
+    let mut old = Old::default();
+    for (_, value) in kept {
+        if let Some(level) = LevelValue::read(value) {
+            let place = Place {
+                profile: level.profile,
+                session: level.session,
+            };
+            let highest = old.levels.entry(place).or_insert(level.highest);
+            *highest = (*highest).min(level.highest);
+        }
     }
     old
 }
@@ -109,8 +117,18 @@ impl Gate {
             old.only_bar = Some(mode.bar_set);
         }
         // It does nothing where the register is made and marked.
-        let _ = self.seals().make_limits(&old);
+        let seals = self.seals();
+        let made_before = seals.limits_marked();
+        let _ = seals.make_limits(&old);
         self.take_in(&old);
+        // What waited beside the vault: a level lowered while it was locked,
+        // and all of a vault that ended before this one.
+        seals.limits_absorb();
+        // The opening that makes it leaves every file from before as it
+        // stands; the notes that are in the register go at a later one.
+        if let Some(store) = self.store() {
+            self.take_in_level_notes(&store, made_before);
+        }
     }
 
     /// Has the register restrict what the seals of before restrict. Called
@@ -124,7 +142,7 @@ impl Gate {
     fn take_in(&self, old: &Old) {
         let seals = self.seals();
         if let InForce::Is(kept) = seals.limits() {
-            let _ = seals.limits_say(&old.missing_in(&kept), Moment::default());
+            seals.limits_take_in(&old.missing_in(&kept));
         }
     }
 
@@ -150,6 +168,15 @@ impl Gate {
     pub(super) fn restrict_level(&self, place: &SessionPlace, highest: Level) {
         if highest < Level::Run {
             self.restrict(Take::AtMost(shown(&place_of(place), None), highest));
+        }
+    }
+
+    /// A note says this of the level of a session: into the register, if it
+    /// takes it now.
+    pub(super) fn take_in_level(&self, place: &SessionPlace, highest: Level) {
+        if highest < Level::Run {
+            let take = Take::AtMost(shown(&place_of(place), None), highest);
+            self.seals().limits_take_in(&[Word::Take(take)]);
         }
     }
 
@@ -180,13 +207,14 @@ impl Gate {
         set: Option<&str>,
         on: &BTreeSet<String>,
     ) {
-        let InForce::Is(kept) = self.seals().limits() else {
-            return;
-        };
         let place = place_shown(session);
-        let bounded = kept.sets_at_most(&place);
+        let kept = self.kept_registers();
         // What was never on takes no place in the register.
-        if on.is_empty() && bounded.is_none_or(BTreeSet::is_empty) {
+        let bounds_some = |kept: &Arc<Limits>| {
+            kept.sets_at_most(&place)
+                .is_some_and(|sets| !sets.is_empty())
+        };
+        if kept.is_empty() || (on.is_empty() && !kept.iter().any(bounds_some)) {
             return;
         }
         self.restrict(match set {
@@ -220,17 +248,36 @@ impl Gate {
         self.seals().limits_say(&words, seen.elsewhere)
     }
 
+    /// The user confirmed a choice on the page "AI", inside [`Gate::gives`]:
+    /// that is their click for the sets it names. With an open vault the seal
+    /// says it, and the register follows ([`Gate::lift_with`]); since a vault
+    /// ended the register beside it is told here.
+    pub(super) fn lift_confirmed_sets(&self, content: &Value, seen: Seen) -> bool {
+        if matches!(self.seals().reading(), Reading::Open(_)) {
+            return true;
+        }
+        let Ok(choice) = serde_json::from_value::<PaneSetsValue>(content.clone()) else {
+            return false;
+        };
+        let (place, choice) = choice.as_choice();
+        let words: Vec<Word> = switched_on(&place, &choice)
+            .into_iter()
+            .map(Word::Give)
+            .collect();
+        self.seals().limits_say(&words, seen.elsewhere)
+    }
+
     /// The pane of a session is gone: what was switched on there ends.
     pub(super) fn let_go_of(&self, profile: Option<&str>, session: &str) {
         let place = Place {
             profile: profile.map(str::to_owned),
             session: session.to_owned(),
         };
-        let kept = match self.seals().limits() {
-            InForce::Is(kept) => kept,
-            InForce::Nothing | InForce::Unreadable => return,
-        };
-        if kept.sets_at_most(&place).is_some() {
+        let kept = self.kept_registers();
+        if kept.is_empty() {
+            return;
+        }
+        if kept.iter().any(|kept| kept.sets_at_most(&place).is_some()) {
             self.restrict(Take::LetGo(place));
         }
         self.restrict_as_before();
@@ -247,13 +294,16 @@ impl Gate {
     /// listed those that are there: their entries go with them.
     pub(super) fn lift_gone(&self, local: &[String]) {
         let seals = self.seals();
-        let InForce::Is(kept) = seals.limits() else {
-            return;
-        };
-        let gone: Vec<Word> = kept
-            .places()
+        let gone: BTreeSet<Place> = self
+            .kept_registers()
+            .iter()
+            .flat_map(|kept| kept.places())
             .filter(|place| place.profile.is_none() && !local.contains(&place.session))
-            .map(|place| Word::Give(Give::Lifted(place.clone())))
+            .cloned()
+            .collect();
+        let gone: Vec<Word> = gone
+            .into_iter()
+            .map(|place| Word::Give(Give::Lifted(place)))
             .collect();
         let _ = seals.limits_say(&gone, seals.limits_moment());
     }
@@ -262,7 +312,7 @@ impl Gate {
     /// not one of those nobody knows anything of ([`Limits::after_a_loss`]).
     pub(super) fn session_begun(&self, profile: Option<String>, session: String) {
         let seals = self.seals();
-        if matches!(seals.limits(), InForce::Is(kept) if kept.is_rebuilt()) {
+        if self.kept_registers().iter().any(|kept| kept.is_rebuilt()) {
             let began = Give::Began(Place { profile, session });
             let _ = seals.limits_say(&[Word::Give(began)], seals.limits_moment());
         }
@@ -295,15 +345,15 @@ impl Gate {
         levels: &mut BTreeMap<u64, Level>,
         places: &BTreeMap<u64, SessionPlace>,
     ) {
-        let kept = match self.seals().limits() {
-            InForce::Nothing => return,
-            InForce::Is(kept) => Some(kept),
-            InForce::Unreadable => None,
-        };
+        let lost = self.limits_unreadable();
+        let kept = self.kept_registers();
         for (pane, place) in places {
-            let most = match &kept {
-                Some(kept) => kept.level_at_most(&place_of(place)).unwrap_or(Level::Run),
-                None => Level::Read,
+            let place = place_of(place);
+            let said = kept.iter().filter_map(|kept| kept.level_at_most(&place));
+            let most = if lost {
+                Level::Read
+            } else {
+                said.min().unwrap_or(Level::Run)
             };
             let level = levels.entry(*pane).or_insert(most);
             *level = (*level).min(most);
@@ -316,13 +366,23 @@ impl Gate {
         self.seals().limits() == InForce::Unreadable
     }
 
-    /// The register for a reading of many sessions; `None` where it says
-    /// nothing.
-    pub(super) fn kept_register(&self) -> Option<std::sync::Arc<Limits>> {
+    /// The register of the vault for a reading of many sessions; `None` where
+    /// it says nothing.
+    pub(super) fn kept_register(&self) -> Option<Arc<Limits>> {
         match self.seals().limits() {
             InForce::Is(kept) => Some(kept),
             InForce::Nothing | InForce::Unreadable => None,
         }
+    }
+
+    /// Every register that restricts something now: the one of the vault, and
+    /// the one beside it ([`crate::seal::beside`]). A session has what all of
+    /// them allow.
+    pub(super) fn kept_registers(&self) -> Vec<Arc<Limits>> {
+        self.kept_register()
+            .into_iter()
+            .chain(self.seals().limits_beside())
+            .collect()
     }
 }
 

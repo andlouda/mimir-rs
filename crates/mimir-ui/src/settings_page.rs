@@ -343,6 +343,9 @@ pub enum PlaceKind {
     /// That the checking hook of this machine decides nothing but a bar
     /// list, as one entry.
     LocalHookMode,
+    /// What the user restricted in sessions while the vault could not keep
+    /// it, and since one ended, as one entry.
+    LimitsBeside,
     /// Which rights entries wait for a confirmation since a vault ended.
     AwaitsConfirmation,
     /// Which rights entries the user wrote or confirmed, without a vault.
@@ -398,7 +401,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 48] = [
+    pub const ALL: [PlaceKind; 49] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -433,6 +436,7 @@ impl PlaceKind {
         PlaceKind::PaneSets,
         PlaceKind::BarLists,
         PlaceKind::LocalHookMode,
+        PlaceKind::LimitsBeside,
         PlaceKind::AwaitsConfirmation,
         PlaceKind::KnownEntries,
         PlaceKind::RightsTakenOver,
@@ -488,6 +492,7 @@ impl PlaceKind {
             | PlaceKind::PaneSets
             | PlaceKind::BarLists
             | PlaceKind::LocalHookMode
+            | PlaceKind::LimitsBeside
             | PlaceKind::AwaitsConfirmation
             | PlaceKind::KnownEntries
             | PlaceKind::RunMarks
@@ -592,6 +597,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::PaneSets => "settings.place_pane_sets",
         PlaceKind::BarLists => "settings.place_bar_lists",
         PlaceKind::LocalHookMode => "settings.place_local_hook_mode",
+        PlaceKind::LimitsBeside => "settings.place_limits_beside",
         PlaceKind::AwaitsConfirmation => "settings.place_awaits_confirmation",
         PlaceKind::KnownEntries => "settings.place_known_entries",
         PlaceKind::RightsTakenOver => "settings.place_rights_taken_over",

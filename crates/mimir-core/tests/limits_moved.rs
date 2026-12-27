@@ -643,6 +643,9 @@ fn a_register_that_is_gone_holds_everything_back_until_it_is_made_anew() {
             let gate = restart(&mut setup);
             gate.settle_seals();
             let case = format!("{name}, format 3: {format_3}");
+            // What the page shows says the same as the check of a call.
+            let shown = gate.pane_levels();
+            assert!(PANES.iter().all(|(pane, ..)| shown[pane] == Level::Read));
             for (highest, on) in &held(&gate).panes {
                 assert_eq!((*highest, on.len()), (Level::Read, 0), "{case}");
             }
@@ -728,8 +731,9 @@ fn what_is_confirmed_on_the_page_reaches_the_register() {
     agent_host(&setup);
     let gate = setup.start_without_session();
     show_all(&gate);
-    gate.settle_seals();
+    // Before the register is made: from then on a click writes no entry.
     assert!(gate.set_pane_level_unticketed(2, Level::Read));
+    gate.settle_seals();
     let id = setup.live(PANE_LEVEL_KIND).remove(0);
     let mut raised = setup.on_disk(PANE_LEVEL_KIND, &id).unwrap();
     raised["highest"] = json!(3);

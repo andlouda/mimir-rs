@@ -137,6 +137,10 @@ pub enum Take {
     /// The pane of the session is gone: what was switched on in it ends, and
     /// what was switched off stays.
     LetGo(Place),
+    /// Whatever another state restricts is restricted here as well: the one
+    /// kept beside the vault ([`crate::seal`]). Its sessions alone; the hook
+    /// and the bar lists stay as they are.
+    AsWell(Box<Limits>),
     /// The hook of this machine asks.
     HookAsks,
     /// These rules are in the list as well. A list that is not kept yet gets
@@ -241,6 +245,7 @@ impl Limits {
                     kept.made = None;
                 }
             }
+            Take::AsWell(other) => self.restrict_as_well(other)?,
             Take::HookAsks => self.hook = Hook::Asks,
             Take::Bar { list, name, rules } => {
                 let mut kept = match self.bars.get(list) {
@@ -259,6 +264,55 @@ impl Limits {
             }
         }
         Ok(())
+    }
+
+    /// In every session what both allow. One that only one of them knows is
+    /// what the other says of any session: nothing, or after a loss the
+    /// strictest.
+    fn restrict_as_well(&mut self, other: &Limits) -> Result<(), Refused> {
+        let places: BTreeSet<&Place> = self.places().chain(other.places()).collect();
+        let mut sessions = BTreeMap::new();
+        for place in places {
+            let (ours, theirs) = (self.sessions.get(place), other.sessions.get(place));
+            let made = |kept: Option<&Session>| {
+                kept.filter(|kept| kept.sets.is_some())
+                    .map(|kept| kept.made)
+            };
+            let sets = match (self.sets_at_most(place), other.sets_at_most(place)) {
+                (Some(ours), Some(theirs)) => Some(ours.intersection(theirs).cloned().collect()),
+                (ours, theirs) => ours.or(theirs).cloned(),
+            };
+            let kept = Session {
+                // What only the other one switched on is not on by this.
+                made: match (made(ours), made(theirs)) {
+                    (Some(ours), None) => ours,
+                    (Some(ours), Some(theirs)) if ours == theirs => ours,
+                    _ => None,
+                },
+                highest: self
+                    .level_at_most(place)
+                    .into_iter()
+                    .chain(other.level_at_most(place))
+                    .min(),
+                sets,
+                known: !self.is_lost(ours) && !other.is_lost(theirs),
+            };
+            let takes_room = !kept.says_nothing() || self.rebuilt || other.rebuilt;
+            if takes_room {
+                sessions.insert(place.clone(), kept);
+            }
+        }
+        if sessions.len() > MAX_SESSIONS {
+            return Err(Refused::NoRoom);
+        }
+        self.sessions = sessions;
+        self.rebuilt |= other.rebuilt;
+        Ok(())
+    }
+
+    /// Whether it restricts anything in any session.
+    pub(crate) fn restricts_sessions(&self) -> bool {
+        self.rebuilt || self.sessions.values().any(|kept| !kept.says_nothing())
     }
 
     /// Applies a word that lifts something: exactly what it names changes.
@@ -376,6 +430,11 @@ impl Limits {
     /// Whether what is not said of a session was lost with the state before.
     fn is_lost(&self, kept: Option<&Session>) -> bool {
         self.rebuilt && !kept.is_some_and(|kept| kept.known)
+    }
+
+    /// Whether anything is kept for this session.
+    pub(crate) fn names(&self, place: &Place) -> bool {
+        self.sessions.contains_key(place)
     }
 
     /// Every session with a level or a choice of sets.

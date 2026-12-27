@@ -12,9 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mimir_proto::control::Level;
 
+use super::levels::{read_levels, LevelValue, SessionPlace};
 use super::limits::restricted;
 use super::sets::PaneSetsValue;
-use super::{called, live_value, read_levels, Clicked, Gate, LevelValue, SessionPlace};
+use super::{called, live_value, Clicked, Gate};
 use crate::audit::AuditEntry;
 use crate::seal::Reading;
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
@@ -111,7 +112,7 @@ impl Gate {
             found.entry(place).or_default().1 = Some(sets);
         }
         // What the register keeps of it holds beside the entries.
-        if let Some(kept) = self.kept_register() {
+        for kept in self.kept_registers() {
             for (place, highest, sets) in restricted(&kept) {
                 let known = found.entry(place).or_default();
                 known.0 = known.0.into_iter().chain(highest).min();

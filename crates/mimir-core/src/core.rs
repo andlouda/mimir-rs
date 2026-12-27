@@ -1441,6 +1441,7 @@ fn confirm_vault_gone(
             seals.note_end(store) && before.is_some_and(|before| seals.end_with(store, before))
         });
     if !held {
+        seals.end_not_done();
         return error(
             ErrorCode::Unavailable,
             "the stored entries could not be put aside for your confirmation, so nothing was \
@@ -1448,6 +1449,7 @@ fn confirm_vault_gone(
         );
     }
     if let Err(failure) = markers.remove() {
+        seals.end_not_done();
         return error(
             ErrorCode::Unavailable,
             format!(
@@ -3295,6 +3297,7 @@ impl State {
                     let noted = markers.leave_ended().is_ok()
                         && store.as_ref().is_none_or(|store| seals.note_end(store));
                     if !noted {
+                        seals.end_not_done();
                         return error(
                             ErrorCode::Unavailable,
                             "that the vault ends could not be noted, so nothing was changed",
@@ -3325,6 +3328,8 @@ impl State {
                         if let Some(record) = record.as_deref() {
                             let _ = record.vault_ended();
                         }
+                    } else {
+                        seals.end_not_done();
                     }
                     either(done)
                 });

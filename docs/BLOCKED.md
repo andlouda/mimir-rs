@@ -4329,3 +4329,29 @@ Jeder Punkt der Durchsicht ist am Code nachgesehen; alle stimmten. Was gilt, ste
 - **5:** Eine gemerkte Sitzung, deren Datei sich nicht lesen lässt, nennt das Fenster beim Start mit Zahl und Pfad. Läuft sie noch, beginnt ihr Pane isoliert (das galt schon, SO-1).
 - **3, 4:** Das Verzeichnis der Siegel wird im Zug des Schreibens gelesen. Das Register ersetzt Siegel erst für Stufen (Schritt 5); für Sets und Sperrlisten bleibt die Grenze von 300 bis Schritt 6 und 9. Sie schwieg nur dort, wo ein Siegel auf das Öffnen des Tresors gewartet hatte; jetzt sagt die Seite "KI", dass kein Platz ist.
 - **Offen:** Der Widerspruch in der SPEC, ob Zeitleiste und Sitzungsindex in SQLite liegen (Tabelle am Anfang) oder in Dateien (so gebaut), wartet auf die Antwort des Eigentümers.
+
+## Register der Einschränkungen, Schritt 5: die Stufen allein aus dem Register (26. Dezember 2026)
+
+Was gilt, steht in der SPEC ("Das Register im Tresor", "Die höchste Stufe steht mit Tresor allein im Register"). Code: `access/levels.rs`; Tests: `limits_levels.rs`. Gebaut und geprüft nur mit Daten, die die Tests anlegen.
+
+**Entscheidungen, die vom Plan abweichen:**
+
+1. **Solange es kein Register gibt, bleibt alles wie vorher:** Ohne Tresor, und bei offenem Tresor bis zum ersten Abgleich (oder wenn der Tresor das Register nicht annimmt), hält ein Eintrag mit Siegel die Stufe. Aus den Siegeln wird das Register gemacht. Ein Schritt, der dort schon auf das Register setzt, hätte bei einem Fehler weniger gehalten als vorher. Die Tests in `pane_level/` prüfen genau diesen Weg weiter, unverändert; der Plan wollte sie umschreiben.
+2. **`level_ids`, `end_level` und `free_from_other_levels` gibt es noch**, für die Einträge und Siegel von früher. Sie gehen mit ihnen in Schritt 12. `keep_level` und `take_level` sind eine Funktion geworden (`raise_level`).
+3. **Lässt sich beim Anheben eine Notiz nicht löschen, geht das Register zurück.** Sonst hielte nur noch die Datei die Stufe (Befund L3 der Prüfung von `f2123bf6`, für Stufen geschlossen; für Sets und den Modus des Hooks offen bis Schritt 6 und 8).
+4. **Ein volles Register** lässt die Notiz stehen, und die Seite "KI" listet sie unter "Bestätigen". Ein eigenes Wort dafür ("kein Platz") gibt es noch nicht (Schritt 11).
+5. **Nach einem Verlust zählt kein altes Siegel über eine Stufe:** Es kann älter sein als der Klick, der sie senkte.
+
+**Folge für den Nutzer:** Ein älteres Mimir sieht Stufen nicht, die mit diesem gesenkt wurden.
+
+### Zwei Fragen, für den Eigentümer entschieden (27. Dezember 2026; er kann sie zurücknehmen)
+
+Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPEC ("Das Register neben dem Tresor"); Code: `seal/beside.rs`, `seal/limits.rs`; Tests: `limits_beside.rs`.
+
+- **Frage 1:** Was gilt für eine Stufe, die gesenkt wurde, solange der Tresor gesperrt war oder es noch kein Register gab? **Entscheidung:** Sie gilt auch nach einem Neustart und kommt nie höher zurück, als der Nutzer sie gewählt hat. Lässt sie sich noch nicht versiegeln, wird sie so gehalten, dass eine fehlende oder ausgetauschte Datei das Strengste bedeutet, nicht Stufe 4.
+- **Frage 2:** Was gilt, wenn der Nutzer den Tresor beendet oder löscht? **Entscheidung:** Das hebt nie eine Stufe. Einschränkungen überleben es; lassen sie sich nicht nachprüfbar mitnehmen, ist alles auf dem Strengsten, bis der Nutzer es mit einem eigenen Klick neu setzt.
+- **Was das nicht kann:** Sind alle Spuren zugleich weg (Notiz, Datei, Vermerk) und läuft kein Mimir, das sie kennt, merkt es niemand. Ohne Schlüssel gibt es dagegen kein Mittel; die SPEC sagt es.
+- **Auch die Sets:** Beim Ende des Tresors kommen Stufen **und** Sets mit. Bei gesperrtem Tresor gilt das Neue nur für Stufen; Sets halten bis Schritt 6 wie bisher ihr Eintrag und ihr Siegel.
+- **Folge:** Wer einen Tresor löscht, den er in diesem Lauf nie geöffnet hat, findet jede ältere Sitzung auf Stufe 1. Die Seite "Tresor" sagt das vorher. Sitzungen, die Mimir danach selbst anlegt, sind frei.
+- **Grenze:** Bricht Mimir genau zwischen diesem Schreiben und dem Löschen des Tresors ab, steht das Strengste da, obwohl es den Tresor noch gibt; das nächste Öffnen übernimmt es dann. Das sperrt, es gibt nichts.
+- **Ein geänderter Test:** `limits_moved.rs`, `what_is_confirmed_on_the_page_reaches_the_register`. Alle Erwartungen bleiben. Der Klick kommt jetzt vor der Übernahme statt danach: Der Test braucht einen Eintrag mit Siegel, und den schreibt ein Klick nach der Übernahme seit diesem Schritt nicht mehr. Die sieben anderen Tests, die vorher scheiterten, sind unverändert. Dazu zählt `kept_places.rs` jetzt 49 statt 48 Orte: Der neue Eintrag "neben dem Tresor" steht auf der Seite der Dateien.
