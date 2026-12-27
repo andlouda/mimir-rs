@@ -408,7 +408,7 @@ mod widening;
 pub use answer_way::{AnswerWay, How};
 pub use apply_preset::{
     AskedAbout, CoreSide, NarrowingBegun, NotNarrowed, PresetNarrowed, PresetNext, PresetOpened,
-    PresetShown, PRESET_APPLIED, PRESET_ENDED, PRESET_OPENED, PRESET_TAKEN_BACK,
+    PresetShown, PRESET_APPLIED, PRESET_ENDED, PRESET_OPENED, PRESET_PARTLY, PRESET_TAKEN_BACK,
 };
 pub use at_click::Clicked;
 use at_click::{Click, Seen};

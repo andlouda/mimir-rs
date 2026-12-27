@@ -198,9 +198,11 @@ impl Gate {
 
     /// Writes into the log what was taken on the machine since this was last
     /// asked. May wait: for the thread that finishes the user's changes. What
-    /// was taken holds, whether the log takes the entry or not.
+    /// was taken holds, whether the log takes the entry or not; one it refuses
+    /// is said at the next turn.
     pub fn log_machine_takings(&self) {
         let items = std::mem::take(&mut self.state().unlogged);
+        let mut refused = Vec::new();
         for item in items {
             let (word, level) = match item {
                 MachineItem::Level(level) => (MACHINE_LEVEL_OFF, Some(level.number())),
@@ -211,7 +213,15 @@ impl Gate {
                 level,
                 ..self.pane_entry(0, word)
             };
-            let _ = self.audit.record(&entry);
+            if self.audit.record(&entry).is_err() {
+                refused.push(item);
+            }
+        }
+        let mut state = self.state();
+        for item in refused {
+            if !state.unlogged.contains(&item) {
+                state.unlogged.push(item);
+            }
         }
     }
 

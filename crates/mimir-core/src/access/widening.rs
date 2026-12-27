@@ -155,9 +155,22 @@ struct Asked {
     list: Vec<Widening>,
     /// When it was asked, by the gate's clock.
     at: u64,
-    /// For a list ([`Gate::ask_to_widen_all`]): what the user had taken away
-    /// by then. The list was made from what held at that moment.
-    seen: Option<Seen>,
+    /// What the user had taken away by then.
+    seen: Seen,
+    /// Asked with [`Gate::ask_to_widen_all`]: the list was made from what held
+    /// at that moment, so whatever was taken since ends the question. That
+    /// about one thing ends with what another window took.
+    is_list: bool,
+}
+
+impl Asked {
+    fn is_overtaken(&self, now: Seen) -> bool {
+        if self.is_list {
+            self.seen != now
+        } else {
+            self.seen.elsewhere != now.elsewhere
+        }
+    }
 }
 
 /// What the gate keeps of tickets.
@@ -194,7 +207,7 @@ impl Gate {
     /// now, by the gate's clock. `false` if a ticket of this number or a
     /// higher one was asked with before: a ticket is never used twice.
     pub fn ask_to_widen(&self, ticket: Ticket, what: Widening) -> bool {
-        self.ask(ticket, vec![what], |_| None)
+        self.ask(ticket, vec![what], false)
     }
 
     /// The same for several widenings the user is asked about at once, each
@@ -205,22 +218,17 @@ impl Gate {
     /// it is about: the list says what opens as things stood when it was
     /// asked ([`Gate::confirm_widenings`]).
     pub fn ask_to_widen_all(&self, ticket: Ticket, list: Vec<Widening>) -> bool {
-        self.ask(ticket, list, |state| Some(state.seen()))
+        self.ask(ticket, list, true)
     }
 
-    fn ask(
-        &self,
-        ticket: Ticket,
-        list: Vec<Widening>,
-        seen: impl FnOnce(&super::State) -> Option<Seen>,
-    ) -> bool {
+    fn ask(&self, ticket: Ticket, list: Vec<Widening>, is_list: bool) -> bool {
         let twice = (list.iter().enumerate()).any(|(at, what)| list[..at].contains(what));
         if list.is_empty() || twice {
             return false;
         }
         let now = (self.clock)();
+        let seen = self.clicked().seen;
         let mut state = self.state();
-        let seen = seen(&state);
         let kept = &mut state.widenings;
         if ticket.0 <= kept.last {
             return false;
@@ -235,6 +243,7 @@ impl Gate {
             list,
             at: now,
             seen,
+            is_list,
         };
         kept.asked.insert(ticket.0, asked);
         true
@@ -278,13 +287,9 @@ impl Gate {
         ticket: Ticket,
         way: AnswerWay,
     ) -> Result<Vec<Widening>, WideningRefused> {
-        let is_list = (self.state().widenings.asked.get(&ticket.0))
-            .is_some_and(|asked| asked.seen.is_some());
-        if is_list {
-            // What another window took away is known only once it was read.
-            // Not with the state locked: this may ask the vault.
-            self.seals().limits_look();
-        }
+        // What another window took away is known only once it was read. Not with
+        // the state locked: this may ask the vault.
+        self.seals().limits_look();
         let now = (self.clock)();
         let list = {
             let mut state = self.state();
@@ -294,7 +299,7 @@ impl Gate {
                 return Err(WideningRefused::NoSuchTicket);
             };
             let stood = now.saturating_sub(asked.at);
-            let overtaken = asked.seen.is_some_and(|seen| seen != seen_now);
+            let overtaken = asked.is_overtaken(seen_now);
             if stood > WIDENING_PATIENCE_MS || overtaken {
                 kept.asked.remove(&ticket.0);
                 return Err(WideningRefused::NoSuchTicket);
@@ -444,7 +449,7 @@ impl Gate {
         }
         // The question and the change are one step against a click.
         let turn = self.kept_turn();
-        if self.state().seen() != clicked.seen {
+        if self.was_overtaken(clicked.seen) {
             return None;
         }
         // An isolation that is let go is nobody's any more, and one that
@@ -495,9 +500,7 @@ impl Gate {
             return false;
         }
         let turn = self.kept_turn();
-        // What another window took away is known only once it was read.
-        self.seals().limits_look();
-        if self.state().seen() != clicked.seen {
+        if self.was_overtaken(clicked.seen) {
             return false;
         }
         let done = self.set_settings_in_turn(settings, &turn);

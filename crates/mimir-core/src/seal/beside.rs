@@ -42,6 +42,7 @@
 //! restricts, and writes a loss down as what holds from now on, with the word
 //! the log still has to hear of it: so it is said once, whoever finds it.
 
+mod heard;
 mod note;
 
 use std::fs::File;
@@ -83,7 +84,7 @@ const WITNESS_ABOUT: &str = "limits_count";
 /// Whether a note among those of [`HELD_KIND`] is one of these, about no
 /// entry.
 pub(super) fn is_mark(about: &str) -> bool {
-    [MARK_ABOUT, WITNESS_ABOUT].contains(&about)
+    [MARK_ABOUT, WITNESS_ABOUT, heard::LEVEL_1_ABOUT].contains(&about)
 }
 
 /// What a register beside the vault says, and what is known of it.
@@ -221,6 +222,8 @@ pub(super) struct Beside {
     unread_said: AtomicBool,
     /// When this last waited for the lock of the windows for nothing.
     gave_up: Mutex<Option<Instant>>,
+    /// What other windows wrote here, as far as this run has looked.
+    heard: Mutex<heard::Heard>,
 }
 
 impl Beside {
@@ -241,6 +244,7 @@ impl Beside {
             seen: AtomicU64::new(0),
             unread_said: AtomicBool::new(false),
             gave_up: Mutex::default(),
+            heard: Mutex::default(),
         }
     }
 
@@ -283,6 +287,7 @@ impl Beside {
                 disk.now = Now::Lost;
             }
         }
+        self.hear(&disk);
         disk
     }
 
@@ -362,7 +367,13 @@ impl Beside {
     pub(super) fn now(&self) -> Now {
         match self.with(&self.on_disk()) {
             // Perhaps in the middle of a write of another window.
-            Now::Lost => self.alone(|_| self.with(&self.on_disk())),
+            Now::Lost => self.alone(|alone| {
+                let now = self.with(&self.on_disk());
+                if alone && now == Now::Lost {
+                    self.hear_loss();
+                }
+                now
+            }),
             now => now,
         }
     }
@@ -426,6 +437,7 @@ impl Beside {
             });
             write
         };
+        self.wrote_itself(write, said.limits.clone());
         let written = self.write_files(&disk, write, &said);
         if let Some(wrote) = lock(&self.memory).as_mut() {
             wrote.on_disk = written;
@@ -475,16 +487,25 @@ impl Beside {
     /// (`Err`); what lifts does not. Over a loss that was found without the
     /// turn nothing is written: it could be half a write of somebody else's,
     /// and the note of the level keeps the word.
-    pub(super) fn say(&self, words: &[Word]) -> Result<(), NotKept> {
+    ///
+    /// `heard`: what this window had heard of the others at the click. If one
+    /// of them restricted something since, what lifts is not done
+    /// (`Overtaken`): asked here, in the one turn with the write.
+    pub(super) fn say(&self, words: &[Word], heard: u64) -> Result<(), NotKept> {
         self.alone(|alone| {
             let now = self.with(&self.on_disk());
             let lost = now == Now::Lost;
             if lost && !alone {
                 return Err(NotKept::Vault);
             }
+            if lost {
+                self.hear_loss();
+            }
             let Some(before) = now.written_down() else {
                 return Err(NotKept::Vault);
             };
+            let gives = |word: &Word| matches!(word, Word::Give(_));
+            let late = words.iter().any(gives) && self.overtaken() != heard;
             let apply = |only: fn(&Word) -> bool| {
                 let mut limits = before.limits.clone().unwrap_or_default();
                 let mut answer = Ok(());
@@ -499,7 +520,12 @@ impl Beside {
                 };
                 (said, answer)
             };
-            let (said, answer) = apply(|_| true);
+            let (said, answer) = if late {
+                let (said, _) = apply(|word| matches!(word, Word::Take(_)));
+                (said, Err(NotKept::Overtaken))
+            } else {
+                apply(|_| true)
+            };
             // What is only in memory is tried again with every word.
             if said == before && !lost && self.is_written() {
                 return answer;

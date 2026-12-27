@@ -186,7 +186,19 @@ impl Gate {
     /// How many takings were begun so far, for [`Gate::clicked`] alone: what
     /// it says is handed to [`Gate::gives`] with the write.
     fn takes_seen(&self) -> Seen {
+        self.seals().limits_look_first();
         self.state().seen()
+    }
+
+    /// Whether the user took anything away since `seen`, in this window or in
+    /// another one, wherever that one keeps it: in the vault, or beside it. The
+    /// one question before anything that gives is written; asked with the turn
+    /// at the disk (finding M1 of the review of `w-p1c`: a "no" beside the vault
+    /// was not counted, and a yes from before it lifted it).
+    pub(super) fn was_overtaken(&self, seen: Seen) -> bool {
+        // What another window took away is known only once it was read.
+        self.seals().limits_look();
+        self.state().seen() != seen
     }
 
     /// Does the one write of a change that gives a right, unless the user
@@ -207,8 +219,7 @@ impl Gate {
     /// than this click (`super::limits`).
     pub(super) fn gives<T>(&self, seen: Seen, write: impl FnOnce() -> T) -> Option<T> {
         let _turn = self.kept_turn();
-        self.seals().limits_look();
-        if self.state().seen() != seen {
+        if self.was_overtaken(seen) {
             return None;
         }
         let before = self.old_limits();

@@ -100,6 +100,9 @@ pub(crate) struct Registers {
     /// the same (finding H1 of the review of 27 December 2026).
     pub(crate) told: bool,
     beside: Vec<Arc<Limits>>,
+    /// The note beside the vault says that the user switched level 1 off. It
+    /// counts only where the registers say nothing that is sure.
+    level_1_noted_off: bool,
 }
 
 impl Registers {
@@ -179,6 +182,7 @@ impl Seals {
                 vault: InForce::Nothing,
                 told: true,
                 beside: Vec::new(),
+                level_1_noted_off: false,
             };
         };
         let mut beside = self.limits_beside(inner);
@@ -189,11 +193,16 @@ impl Seals {
                 beside.push(later);
             }
         }
-        Registers {
+        let mut registers = Registers {
             vault,
             told,
             beside: beside.into_iter().map(Arc::new).collect(),
+            level_1_noted_off: false,
+        };
+        if !registers.is_sure() {
+            registers.level_1_noted_off = inner.limits.beside.level_1_is_noted_off();
         }
+        registers
     }
 
     /// What the register of the vault says. Quick while nothing changed.
@@ -230,19 +239,36 @@ impl Seals {
 
     /// Reads the register again, for a yes that is about to lift something:
     /// another window may have restricted something since the user clicked
-    /// ([`Seals::limits_moment`]).
+    /// ([`Seals::limits_moment`]). And what lies beside the vault: there is
+    /// where a window without an open vault says its "no" (finding M1 of the
+    /// review of `w-p1c`).
     pub(crate) fn limits_look(&self) {
+        if let Some(inner) = self.inner.as_ref() {
+            let _ = inner.limits.beside.now();
+        }
         if let (Some(inner), Reading::Open(opened)) = (self.inner.as_ref(), self.reading()) {
             let _ = read(inner, &opened);
         }
     }
 
-    /// What a click right now has seen of other windows.
+    /// What a click right now has seen of other windows, in the vault and
+    /// beside it. From memory.
     pub(crate) fn limits_moment(&self) -> Moment {
         self.inner
             .as_ref()
-            .map(|inner| inner.limits.register.moment())
+            .map(|inner| {
+                let beside = inner.limits.beside.overtaken();
+                inner.limits.register.moment().with_beside(beside)
+            })
             .unwrap_or_default()
+    }
+
+    /// Before the first click of a run: what stands beside the vault by then is
+    /// no later "no".
+    pub(crate) fn limits_look_first(&self) {
+        if let Some(inner) = self.inner.as_ref() {
+            inner.limits.beside.look_first();
+        }
     }
 
     /// Says these words to the register, if there is one that reads. `false`
@@ -281,8 +307,8 @@ impl Seals {
 
     /// Where a word goes: into the register of an open vault that has one,
     /// and otherwise beside the vault, if anything is kept there or `beside`
-    /// says that this word has to be.
-    fn limits_say_where(&self, words: &[Word], clicked: Moment, beside: bool) -> Answer {
+    /// says that this word has to be. For [`Seals::limits_say_where`] alone.
+    fn limits_say_there(&self, words: &[Word], clicked: Moment, beside: bool) -> Answer {
         let answer = |done, kept| Answer { done, kept };
         let Some(inner) = self.inner.as_ref() else {
             // No vault and no place beside it.
@@ -310,7 +336,7 @@ impl Seals {
         let said = match vault {
             InForce::Nothing => {
                 self.limits_from_draft(inner);
-                held.beside_says(words, true)
+                held.beside_says(words, clicked, true)
             }
             InForce::Unreadable => answer(false, say_beside()),
             InForce::Is(_) => {
@@ -326,7 +352,7 @@ impl Seals {
                 // nothing in it, and its entries hold alone. What still waits
                 // beside the vault is lifted with it.
                 let lifts = words.iter().any(|word| matches!(word, Word::Give(_)));
-                answer(!lifts || held.beside_says(words, false).done, kept)
+                answer(!lifts || held.beside_says(words, clicked, false).done, kept)
             }
         };
         if said.done {
@@ -455,6 +481,7 @@ impl Seals {
             Reading::Withheld(_) => {}
         }
         self.limits_try_again(inner);
+        self.limits_note_level_1(inner);
         inner.limits.beside.take_found()
     }
 

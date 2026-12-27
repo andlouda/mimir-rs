@@ -4,7 +4,9 @@
 
 use std::sync::Mutex;
 
-use super::super::{lock, Inner, Seals};
+use mimir_proto::control::Level;
+
+use super::super::{lock, Inner, Reading, Seals};
 use super::Held;
 use crate::limits::register::{Moment, NotKept, Word};
 use crate::limits::{Give, Known, Limits, MachineItem, Take};
@@ -97,6 +99,15 @@ impl Own {
     }
 }
 
+/// What these words say of level 1 of the machine: off, or given back.
+pub(super) fn level_1_said(words: &[Word]) -> Option<bool> {
+    words.iter().rev().find_map(|word| match word {
+        Word::Take(Take::MachineLevelOff(Level::Read)) => Some(true),
+        Word::Give(Give::MachineLevel(Level::Read)) => Some(false),
+        _ => None,
+    })
+}
+
 /// Those that restrict.
 fn noes(words: &[Word]) -> Vec<Word> {
     let noes = words.iter().filter(|word| word.is_a_no());
@@ -111,7 +122,8 @@ impl Held {
             return HowKept::Noted;
         }
         self.own.took(&noes);
-        if self.beside.say(&noes).is_ok() {
+        // Nothing of it lifts, so no moment is asked.
+        if self.beside.say(&noes, 0).is_ok() {
             return HowKept::Noted;
         }
         self.own.wait_with(&noes);
@@ -120,8 +132,10 @@ impl Held {
 
     /// Says the words to what is kept beside the vault, if anything is or was
     /// since one ended. Not done if something could not be written. `place`:
-    /// there is no vault, so a word no entry says has no other place.
-    pub(super) fn beside_says(&self, words: &[Word], place: bool) -> Answer {
+    /// there is no vault, so a word no entry says has no other place. A word
+    /// that lifts is not done if another window restricted something here since
+    /// it was `clicked`.
+    pub(super) fn beside_says(&self, words: &[Word], clicked: Moment, place: bool) -> Answer {
         let has_no_other = |word: &Word| {
             matches!(
                 word,
@@ -138,9 +152,10 @@ impl Held {
         if place {
             self.own.took(words);
         }
-        if self.beside.say(words) != Err(NotKept::Vault) {
+        let said = self.beside.say(words, clicked.beside());
+        if said != Err(NotKept::Vault) {
             return Answer {
-                done: true,
+                done: said != Err(NotKept::Overtaken),
                 kept: HowKept::Noted,
             };
         }
@@ -153,6 +168,57 @@ impl Held {
 }
 
 impl Seals {
+    /// The one way in for every word: [`Seals::limits_say_there`] says it where
+    /// it belongs, and the note about level 1 goes with it. A word that lifts is
+    /// said nowhere if another window restricted something beside the vault
+    /// since it was `clicked`.
+    pub(super) fn limits_say_where(
+        &self,
+        words: &[Word],
+        clicked: Moment,
+        beside: bool,
+    ) -> Answer {
+        let note = |off| {
+            if let Some(inner) = self.inner.as_ref() {
+                inner.limits.beside.note_level_1(off);
+            }
+        };
+        let level_1 = level_1_said(words);
+        if level_1 == Some(true) {
+            note(true);
+        }
+        if let Some(inner) = self.inner.as_ref() {
+            let lifts = |word: &Word| matches!(word, Word::Give(_));
+            if !words.is_empty() && words.iter().all(lifts) {
+                let _ = inner.limits.beside.now();
+                if inner.limits.beside.overtaken() != clicked.beside() {
+                    return Answer {
+                        done: false,
+                        kept: HowKept::Noted,
+                    };
+                }
+            }
+        }
+        let said = self.limits_say_there(words, clicked, beside);
+        // While the vault is locked nothing is given, whatever is answered.
+        let can_give = !matches!(self.reading(), Reading::Withheld(_));
+        if said.done && can_give && level_1 == Some(false) {
+            note(false);
+        }
+        said
+    }
+
+    /// Has the note about level 1 say what the registers say, where they were
+    /// read: one that could not be written with its word is written here.
+    pub(super) fn limits_note_level_1(&self, inner: &Inner) {
+        let registers = self.registers();
+        if registers.is_sure() {
+            let item = MachineItem::Level(Level::Read);
+            let off = registers.machine().is_taken(item);
+            inner.limits.beside.note_level_1(off);
+        }
+    }
+
     /// Says a word that restricts and that an entry says as well: that one is
     /// its place where the vault has no register and nothing is beside it.
     pub(crate) fn limits_restrict(&self, take: Take) -> HowKept {

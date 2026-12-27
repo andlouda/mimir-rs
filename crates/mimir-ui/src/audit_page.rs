@@ -557,6 +557,7 @@ pub fn tool_text(entry: &LogRow) -> String {
         "preset_applied" => "audit.tool_preset_applied",
         "preset_opened" => "audit.tool_preset_opened",
         "preset_taken_back" => "audit.tool_preset_taken_back",
+        "preset_partly" => "audit.tool_preset_partly",
         "preset_ended" => "audit.tool_preset_ended",
         "machine_level_off" => "audit.tool_machine_level_off",
         "standing_held" => "audit.tool_standing_held",

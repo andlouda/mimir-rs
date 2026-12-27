@@ -47,6 +47,7 @@ use mimir_proto::{RecordLevel, VaultAutoLock};
 pub const PRESET_APPLIED: &str = "preset_applied";
 pub const PRESET_OPENED: &str = "preset_opened";
 pub const PRESET_TAKEN_BACK: &str = "preset_taken_back";
+pub const PRESET_PARTLY: &str = "preset_partly";
 pub const PRESET_ENDED: &str = "preset_ended";
 
 /// The two switches the core of the sessions keeps. Each is asked on the thread
@@ -212,21 +213,27 @@ impl Gate {
         // Last: where the mode has no entry yet its change writes one when it
         // is finished, and only if nothing was taken away after it was begun.
         let before = self.developer_switches();
-        let mode = before.at_most(DeveloperMode {
+        let most = DeveloperMode {
             on: wants.developer.is_on(),
             ssh: wants.developer == Developer::WithSsh,
             off_at_start: true,
-        });
+        };
+        let mode = before.at_most(most);
+        // Another window may have it on, and while the vault is locked this one
+        // answers from memory: what is stored is held against the preset too.
+        let stored = self.store().and_then(|store| stored_developer(&store));
+        let stored = stored.map_or(mode, |(_, stored)| stored);
         let mut developer = Vec::new();
-        if mode != before {
+        if mode != before || stored.at_most(most) != stored {
             changes.push(self.begin(UserChange::Developer(mode)));
             let all = [
                 Narrowing::DeveloperSshOff,
                 Narrowing::DeveloperOff,
                 Narrowing::DeveloperEndsAtStart,
             ];
+            let was = |what| is_taken(before, what) && is_taken(stored, what);
             let went = all.into_iter();
-            developer.extend(went.filter(|what| is_taken(mode, *what) && !is_taken(before, *what)));
+            developer.extend(went.filter(|what| is_taken(mode, *what) && !was(*what)));
         }
         Ok(NarrowingBegun {
             shown,
@@ -248,7 +255,8 @@ impl Gate {
         } = begun;
         // Before the lines about what changes. What gets stricter holds
         // whether the log takes it or not.
-        let logged = self.note_preset_of(PRESET_APPLIED, &shown.id);
+        let id = shown.id.clone();
+        let logged = self.note_preset_of(PRESET_APPLIED, &id);
         for change in changes {
             self.finish(change);
         }
@@ -274,7 +282,8 @@ impl Gate {
         }
         let lasts = taken.iter().all(|(_, how)| *how == Taken::Kept);
         let next = match narrowed.next {
-            Next::Nothing => PresetNext::Done,
+            Next::Nothing if lasts => PresetNext::Done,
+            Next::Nothing => PresetNext::NotAllTaken,
             Next::NotNow(gives) => PresetNext::NotNow(gives),
             Next::NotAllTaken => PresetNext::NotAllTaken,
             Next::ShowAgain(_) | Next::Ask(_) if !lasts => PresetNext::NotAllTaken,
@@ -282,6 +291,10 @@ impl Gate {
             Next::Ask(_) if !logged => PresetNext::NotLogged,
             Next::Ask(question) => self.ask_about(question, shown),
         };
+        // "Applied" alone would read as if all of it had worked.
+        if !matches!(next, PresetNext::Done | PresetNext::Ask(_)) {
+            let _ = self.note_preset_of(PRESET_PARTLY, &id);
+        }
         PresetNarrowed { taken, next }
     }
 
@@ -346,10 +359,10 @@ impl Gate {
             }
         };
         self.ring();
-        let word = if opened == PresetOpened::All {
-            PRESET_OPENED
-        } else {
-            PRESET_TAKEN_BACK
+        let word = match &opened {
+            PresetOpened::All => PRESET_OPENED,
+            PresetOpened::Failed { left_open, .. } if !left_open.is_empty() => PRESET_PARTLY,
+            _ => PRESET_TAKEN_BACK,
         };
         // Each thing that opened has its own line already; what was taken back
         // is closed whether the log takes this or not.
@@ -363,9 +376,7 @@ impl Gate {
     /// here waits for the log.
     fn open_confirmed(&self, asked: Asked, clicked: Clicked) -> PresetOpened {
         let _turn = self.kept_turn();
-        // What another window took away is known only once it was read.
-        self.seals().limits_look();
-        if self.state().seen() != clicked.seen {
+        if self.was_overtaken(clicked.seen) {
             return PresetOpened::Overtaken;
         }
         let same = asked.about.widenings.iter().all(|what| match what {

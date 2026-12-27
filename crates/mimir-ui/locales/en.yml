@@ -2676,6 +2676,7 @@ ai.not_read_yet: "Mimir has not read in this run yet what you restricted. Until 
 audit.tool_preset_applied: "Settings preset applied: what it makes stricter holds"
 audit.tool_preset_opened: "Settings preset: everything you said yes to is open"
 audit.tool_preset_taken_back: "Settings preset: in spite of your yes nothing stayed open"
+audit.tool_preset_partly: "Settings preset holds only in part: something does not last, could not be opened or could not be taken back"
 audit.tool_preset_ended: "Settings preset: its open part (developer mode) ended with the last run"
 audit.tool_machine_level_off: "Level switched off for this machine; it stays off after a restart too"
 audit.tool_standing_held: "Your approvals rest"

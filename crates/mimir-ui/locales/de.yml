@@ -2676,6 +2676,7 @@ ai.not_read_yet: "Mimir hat in diesem Lauf noch nicht gelesen, was du eingeschr�
 audit.tool_preset_applied: "Einstellungsvorlage angewendet: Was sie strenger macht, gilt"
 audit.tool_preset_opened: "Einstellungsvorlage: Alles, wozu du Ja gesagt hast, ist offen"
 audit.tool_preset_taken_back: "Einstellungsvorlage: Trotz deines Ja ist nichts offen geblieben"
+audit.tool_preset_partly: "Einstellungsvorlage gilt nur zum Teil: Etwas hält nicht dauerhaft, ließ sich nicht öffnen oder nicht zurücknehmen"
 audit.tool_preset_ended: "Einstellungsvorlage: Ihr offener Teil (Entwicklermodus) endete mit dem letzten Lauf"
 audit.tool_machine_level_off: "Stufe für diesen Rechner ausgeschaltet; sie bleibt es auch nach einem Neustart"
 audit.tool_standing_held: "Deine Freigaben ruhen"

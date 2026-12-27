@@ -92,7 +92,22 @@ pub enum NotKept {
 /// other windows go: taken from [`Register::moment`] at the click, handed
 /// to [`Register::give`] with the word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Moment(u64);
+pub struct Moment {
+    vault: u64,
+    beside: u64,
+}
+
+impl Moment {
+    /// With what was heard of the other windows beside the vault
+    /// (`crate::seal::beside`): the register of the vault knows only its own.
+    pub(crate) fn with_beside(self, beside: u64) -> Self {
+        Self { beside, ..self }
+    }
+
+    pub(crate) fn beside(self) -> u64 {
+        self.beside
+    }
+}
 
 /// Which write of a secret it is: both numbers only grow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -261,7 +276,10 @@ impl Register {
 
     /// What a click right now has seen of other windows.
     pub fn moment(&self) -> Moment {
-        Moment(self.known().overtaken)
+        Moment {
+            vault: self.known().overtaken,
+            beside: 0,
+        }
     }
 
     /// There is no vault: another one that comes in its place need not have
@@ -365,7 +383,8 @@ impl Register {
                 let kept = limits.clone();
                 // Asked here, in the turn of the write: a "no" of another
                 // window comes before it or after it.
-                let said = if matches!(word, Word::Give(_)) && self.moment() != clicked {
+                let late = self.moment().vault != clicked.vault;
+                let said = if matches!(word, Word::Give(_)) && late {
                     Err(NotKept::Overtaken)
                 } else {
                     word.apply(&mut limits).map_err(NotKept::Refused)

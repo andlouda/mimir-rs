@@ -81,9 +81,19 @@ impl Registers {
         let untold = self.vault == InForce::Nothing && !self.told;
         let nothing = Limits::default();
         let begins = (!untold && !self.unreadable()).then_some(&nothing);
-        self.all().fold(MachineInForce::of(begins), |now, kept| {
+        let mut now = self.all().fold(MachineInForce::of(begins), |now, kept| {
             now.narrowed(kept)
-        })
+        });
+        // The one item for which the strictest there is would be more than the
+        // user left.
+        now.levels.read &= !(self.level_1_noted_off && !self.is_sure());
+        now
+    }
+
+    /// Whether the registers say it themselves: they were read, and nothing of
+    /// them was lost.
+    pub(super) fn is_sure(&self) -> bool {
+        self.told && !self.unreadable() && !self.lost()
     }
 }
 

@@ -205,13 +205,14 @@ pub const SET_ACTIONS: [&str; 4] = [
 /// has opened what the user said yes to, was taken back, or ended with a run
 /// (`crate::access::Gate::finish_preset`). They belong to the role [`USER`]
 /// alone; `allowed_by` says which, by its id (`preset:<id>`).
-pub const PRESET_ACTIONS: [&str; 7] = [
+pub const PRESET_ACTIONS: [&str; 8] = [
     "preset_saved",
     "preset_removed",
     "preset_confirmed",
     "preset_applied",
     "preset_opened",
     "preset_taken_back",
+    "preset_partly",
     "preset_ended",
 ];
 /// The words of the entries the gate writes when the user makes, changes or
