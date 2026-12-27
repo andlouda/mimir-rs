@@ -2862,6 +2862,14 @@ impl Vault {
     /// the vault and puts a link where a directory was, between the look
     /// at it and the removal. That is the user of the vault themselves.
     pub fn destroy(&self) -> Result<Destroyed, SecretError> {
+        self.destroy_while(|| true)
+    }
+
+    /// The same, if `holds` says so once nobody can write into the vault any
+    /// more, in this window or another one: what was put aside of it before
+    /// is still what it says. Otherwise it stays, locked, and the answer is
+    /// [`SecretError::Busy`].
+    pub fn destroy_while(&self, holds: impl FnOnce() -> bool) -> Result<Destroyed, SecretError> {
         let turn = self.turn()?;
         self.lock();
         if self.state() == VaultState::NotSetUp {
@@ -2869,6 +2877,9 @@ impl Vault {
         }
         // No other run reads the head or writes one until it is gone.
         let _held = turn.held()?;
+        if !holds() {
+            return Err(SecretError::Busy);
+        }
         fs::remove_file(self.head_file())?;
         // Without this a loss of power could bring the head back over
         // secrets that are gone already. A directory that cannot be told

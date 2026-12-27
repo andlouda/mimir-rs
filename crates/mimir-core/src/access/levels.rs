@@ -20,7 +20,7 @@ use super::limits::place_of;
 use super::{live_value, Begun, Gate, Taken, UserChange, PANE_LEVEL_KIND};
 use crate::audit::is_profile_id;
 use crate::limits::Limits;
-use crate::seal::limits::InForce;
+use crate::seal::limits::{InForce, Registers};
 use crate::seal::{self, Reading, Seals};
 use crate::store::Store;
 
@@ -100,18 +100,17 @@ impl LevelValue {
 
 /// What is known of the levels of panes ([`read_levels`]).
 pub(super) struct LevelReading {
-    /// The register of the vault, where it is in force: it says the level the
-    /// user chose, and an entry can only make it lower.
-    /// The one beside the vault holds with it, and alone since a vault ended.
-    registers: Vec<Arc<Limits>>,
+    /// The registers say the level the user chose, and an entry can only
+    /// make it lower. One that does not read is asked by whoever decides
+    /// ([`Registers::most`]).
+    pub(super) registers: Registers,
     /// Every level an entry says, and while there is no register each one a
     /// seal of before keeps.
     pub(super) known: Vec<LevelValue>,
     /// The ids of entries that do not say whose level they hold, and that
     /// no seal says it of.
     unreadable: Vec<String>,
-    /// The entries cannot be listed at all. A register that does not read is
-    /// not said here ([`Gate::narrow_levels`]).
+    /// The entries cannot be listed at all.
     blind: bool,
     /// Neither the register nor the seals were read in this run: a level that
     /// was given cannot be told.
@@ -131,15 +130,11 @@ impl LevelReading {
 
     /// The lowest level that is known for this session.
     fn known_for(&self, place: &SessionPlace) -> Option<Level> {
-        let in_register = self
-            .registers
-            .iter()
-            .filter_map(|kept| kept.level_at_most(&place_of(place)));
         self.known
             .iter()
             .filter(|level| level.is_for(place))
             .map(|level| level.highest)
-            .chain(in_register)
+            .chain(self.registers.said(&place_of(place)))
             .min()
     }
 }
@@ -151,7 +146,7 @@ impl LevelReading {
 /// A seal over an entry says nothing here any more, except before the first
 /// opening has made the register.
 pub(super) fn read_levels(store: &Store, seals: &Seals) -> LevelReading {
-    let register = seals.limits();
+    let registers = seals.registers();
     let reading = seals.reading();
     // The entries whose words a seal of before keeps: one of them that does
     // not say whose it is any more holds nobody back, its level is known.
@@ -160,7 +155,7 @@ pub(super) fn read_levels(store: &Store, seals: &Seals) -> LevelReading {
         Reading::Unsealed | Reading::Held(_) => Some(Vec::new()),
         Reading::Withheld(_) => seals.remembered_of(PANE_LEVEL_KIND),
     };
-    let untold = register == InForce::Nothing && (sealed.is_none() || !seals.limits_told());
+    let untold = registers.vault == InForce::Nothing && (sealed.is_none() || !registers.told);
     let sealed = sealed.unwrap_or_default();
     let is_sealed = |id: &str| sealed.iter().any(|(known, _)| known == id);
     let mut known = Vec::new();
@@ -185,16 +180,9 @@ pub(super) fn read_levels(store: &Store, seals: &Seals) -> LevelReading {
         }
         Err(_) => blind = true,
     }
-    let mut registers: Vec<Arc<Limits>> = seals.limits_beside();
-    match register {
-        InForce::Is(kept) => registers.push(kept),
-        InForce::Nothing | InForce::Unreadable => {
-            known.extend(
-                sealed
-                    .iter()
-                    .filter_map(|(_, value)| LevelValue::read(value)),
-            );
-        }
+    if !matches!(registers.vault, InForce::Is(_)) {
+        let sealed = sealed.iter();
+        known.extend(sealed.filter_map(|(_, value)| LevelValue::read(value)));
     }
     LevelReading {
         registers,
@@ -285,19 +273,25 @@ impl Gate {
                 state.hosts.as_ref().map(|(store, _)| store.clone()),
             )
         };
-        let all_places = places.clone();
-        if let (false, Some(store)) = (places.is_empty(), store) {
-            let reading = read_levels(&store, &self.seals());
-            for (pane, place) in places {
-                let older = sessions
-                    .get(&pane)
-                    .is_none_or(|session| session.created.saturating_mul(1_000) < self.began);
-                let highest = reading.highest(&place, older);
-                let level = levels.entry(pane).or_insert(highest);
-                *level = (*level).min(highest);
-            }
+        // One look at the registers for all of it.
+        let store = store.filter(|_| !places.is_empty());
+        let reading = store.map(|store| read_levels(&store, &self.seals()));
+        let alone = reading.is_none().then(|| self.seals().registers());
+        for (pane, place) in places {
+            let highest = match (&reading, &alone) {
+                (Some(reading), _) => {
+                    let older = sessions
+                        .get(&pane)
+                        .is_none_or(|session| session.created.saturating_mul(1_000) < self.began);
+                    let most = reading.registers.most(&place_of(&place));
+                    reading.highest(&place, older).min(most)
+                }
+                (None, Some(registers)) => registers.most(&place_of(&place)),
+                (None, None) => Level::Run,
+            };
+            let level = levels.entry(pane).or_insert(highest);
+            *level = (*level).min(highest);
         }
-        self.narrow_levels(&mut levels, &all_places);
         levels.retain(|_, level| *level < Level::Run);
         levels
     }
@@ -633,7 +627,7 @@ impl Gate {
             if !open.contains(&place) && !kept.names(&place_of(&place)) {
                 continue;
             }
-            self.take_in_level(&place, level.highest);
+            self.take_in_level(&place, level.highest, !tidy);
             let taken = level.highest == Level::Run || self.register_has(&place, level.highest);
             if tidy && taken && !sealed.contains(&entry.id) {
                 let _ = store.delete(PANE_LEVEL_KIND, &entry.id);
