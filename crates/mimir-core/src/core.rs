@@ -1300,7 +1300,7 @@ fn record_code(failure: &record::RecordError) -> ErrorCode {
 /// against the vault's (or makes one) and seals what waited in memory.
 /// Nothing of this keeps the vault from being open; what the check found
 /// is for the page to show, and a swapped or orphaned key is written into
-/// the log of hooks once, when it is found.
+/// the core's own log once, when it is found.
 fn record_after_opening(
     store: Option<&RecordStore>,
     vault: Option<&Vault>,
@@ -1330,7 +1330,7 @@ fn record_after_opening(
 /// After the vault was opened: the seals over rights entries are looked
 /// at (nothing is made), and if their key or index does not read, or is
 /// gone although the vault lists it (`crate::seal::SealState::Unreadable`),
-/// that is written into the log of hooks (`vault_seals_unreadable`,
+/// that is written into the core's own log (`vault_seals_unreadable`,
 /// nothing beside it), so that a deletion from outside is never silent.
 /// The page "AI" says the same.
 fn seals_after_opening(seals: &crate::seal::Seals, log: Option<&AuditLog>) {
@@ -1357,7 +1357,7 @@ fn seals_each_minute(seals: &crate::seal::Seals, log: Option<&AuditLog>) {
 }
 
 /// What the user restricted beside the vault is not what Mimir wrote
-/// ([`crate::seal::LIMITS_LOST`]): said in the log of hooks when it is found,
+/// ([`crate::seal::LIMITS_LOST`]): said in the core's own log when it is found,
 /// so that a deletion from outside is never silent. The page "AI" says what
 /// holds then.
 fn limits_lost(seals: &crate::seal::Seals, log: Option<&AuditLog>) {
@@ -1371,7 +1371,7 @@ fn limits_lost(seals: &crate::seal::Seals, log: Option<&AuditLog>) {
 }
 
 /// Whether the logs still have the end the vault keeps of them, said in the
-/// log of hooks if not; what they end with now is kept
+/// core's own log if not; what they end with now is kept
 /// ([`crate::log_ends::look`]). At every opening, once a minute and at the
 /// end.
 fn keep_ends(vault: Option<&Arc<Vault>>, record: Option<&RecordStore>, log: Option<&AuditLog>) {
@@ -1436,7 +1436,7 @@ fn markers_after_opening(markers: &crate::vault_marker::VaultMarkers, vault: Opt
 /// as when the user deletes it in the window, but every rights entry of now
 /// waits for the user's confirmation (`Seals::hold`); the
 /// record is plain again and what was sealed with the vault goes (no key
-/// opens it now). Written into the log of hooks (`vault_gone_confirmed`,
+/// opens it now). Written into the core's own log (`vault_gone_confirmed`,
 /// nothing beside it). No tool of the control interface asks for this.
 fn confirm_vault_gone(
     vault: Option<&Vault>,
@@ -1802,7 +1802,7 @@ impl MemoryGuard {
     }
 
     /// The user's choice to open the vault in this run all the same: in
-    /// the log of hooks first, and without that entry it does not hold.
+    /// the core's own log first, and without that entry it does not hold.
     /// Refused where the memory is protected: there is nothing to choose.
     fn open_anyway(&self, log: Option<&AuditLog>) -> Result<(), Response> {
         // Nothing to choose where the start shuts the vault: the choice
@@ -6820,7 +6820,7 @@ impl State {
     /// Locks the vault and says so: the vault wipes its key, the answers
     /// kept for a new key and the copies logins hold, and the password
     /// helper ends its logins (`Vault::lock`). The window is told, and a
-    /// lock the user did not ask for is in the log of hooks: by
+    /// lock the user did not ask for is in the core's own log: by
     /// [`LockTeller`], as of every lock of the vault.
     fn lock_vault(&self, vault: &Vault, why: VaultLockReason) {
         match &self.lock_teller {
@@ -7322,7 +7322,7 @@ fn take_over_vault(
 /// Makes the key and the index of the seals over rights entries anew,
 /// while they do not read (`docs/SPEC.md`, "Siegel neu anlegen"): only
 /// with the vault open and a fresh proof of it, as every heavy step on the
-/// page "Vault", and only after the entry of the log of hooks
+/// page "Vault", and only after the entry of the core's own log
 /// (`seals_started_anew`, nothing beside it). An open vault alone is not
 /// enough: a process that finds it open must not take the alarm away.
 /// Nothing is sealed by it ([`crate::seal::Seals::start_anew`]); every
@@ -7354,7 +7354,7 @@ fn start_seals_anew(
     Ok(Response::Done)
 }
 
-/// Writes the entry of making the seals anew into the log of hooks; without
+/// Writes the entry of making the seals anew into the core's own log; without
 /// it nothing is made.
 fn seals_logged(log: Option<&AuditLog>) -> Result<(), Response> {
     let refused = || {
@@ -7416,10 +7416,10 @@ fn delete_vault(
 
 // Export and import of the vault (`docs/SPEC.md`, "Export und Import").
 // Only into a file sealed under a passphrase of its own; nothing in clear.
-// Each is written into the log of hooks before it happens, without a path
+// Each is written into the core's own log before it happens, without a path
 // and without a name; without that entry nothing happens.
 
-/// Writes the entry of an export or import into the log of hooks.
+/// Writes the entry of an export or import into the core's own log.
 fn vault_logged(log: Option<&AuditLog>, tool: &'static str) -> Result<(), Response> {
     let refused = || {
         error(
