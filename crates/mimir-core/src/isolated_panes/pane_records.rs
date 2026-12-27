@@ -282,13 +282,18 @@ pub fn held_as(name: &str) -> String {
 /// ([`counted_ends`], which is what to ask).
 ///
 /// A lift ends it. A pane that went while it was isolated ended it only
-/// if the pane was held in no session (its program ended with it), or
-/// once Mimir learned that its session is over; held in a session that
-/// runs on, it is isolated still, and the agent in it goes on writing.
+/// if it was a pane of this machine itself, held in no session (its program
+/// ended with it), or once Mimir learned that its session is over; held in a
+/// session that runs on, it is isolated still, and the agent in it goes on
+/// writing. Of a pane that was reached through a profile nobody knows that
+/// its program ended, and a profile can lead back to this machine, whose
+/// sessions are judged by these entries (finding N6 of the review of 27
+/// December 2026).
 pub fn interval_of(entry: &PaneEntry) -> Interval {
+    let ended_with_it = entry.held_in.is_none() && entry.profile.is_none();
     let end = match entry.ended {
         Some(Ended::Lifted) => entry.until_ms,
-        Some(Ended::Gone) if entry.held_in.is_none() => entry.until_ms,
+        Some(Ended::Gone) if ended_with_it => entry.until_ms,
         _ => entry.session_over_ms,
     };
     Interval {
@@ -302,8 +307,8 @@ pub fn interval_of(entry: &PaneEntry) -> Interval {
 /// rule and no second one beside it). For each of these entries, in their
 /// order, until when its isolation counts; `None` while it does.
 ///
-/// - What the entry itself says ([`interval_of`]): a lift; a pane without
-///   a session that went; a session Mimir learned is over.
+/// - What the entry itself says ([`interval_of`]): a lift; a pane of this
+///   machine without a session that went; a session Mimir learned is over.
 /// - A pane that went while it was isolated, in a session that runs on:
 ///   the isolation goes on until a later pane took the session up, which
 ///   is where an entry of the same session **begins after this one
