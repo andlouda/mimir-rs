@@ -153,6 +153,7 @@ use mimir_proto::{
 use rust_i18n::t;
 
 use crate::page::{self, Tone};
+use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
     m, AgentState, GAP, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE,
@@ -1433,11 +1434,19 @@ pub struct SshPage {
     /// Held here and not by the element, so that the page is where the user
     /// left it when its owner shows it again.
     scroll: ScrollHandle,
+    /// How the page is laid out at the width it has.
+    layout: PageLayout,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<SshPageEvent> for SshPage {}
+
+impl LaidOut for SshPage {
+    fn page_layout(&mut self) -> &mut PageLayout {
+        &mut self.layout
+    }
+}
 
 impl HoldsVaultContent for SshPage {
     const NAME: &'static str = "ssh";
@@ -1487,6 +1496,7 @@ impl SshPage {
             ));
             fields.push(field);
         }
+        let scroll = ScrollHandle::new();
         let page = Self {
             profiles: Vec::new(),
             forwards: Vec::new(),
@@ -1513,7 +1523,8 @@ impl SshPage {
             last_stop: None,
             wanted: None,
             reveal: None,
-            scroll: ScrollHandle::new(),
+            layout: PageLayout::new(&scroll),
+            scroll,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -5187,7 +5198,7 @@ impl SshPage {
         notes: Vec<Div>,
         window: &Window,
     ) -> Vec<AnyElement> {
-        if !page::is_wide(window) {
+        if !self.layout.step(window).notes_beside() {
             let below = block()
                 .debug_selector(|| "ssh-notes".into())
                 .mt(m(3. * PAD))
@@ -5405,21 +5416,12 @@ impl Render for SshPage {
         // scroll handle counts them the way `place` does. It takes the room
         // there is, up to the width a row can be read across, and sets no
         // background: see the module documentation.
-        let main = div()
-            .id("ssh-main")
-            .debug_selector(|| "ssh-main".into())
-            .flex_1()
-            .min_w_0()
-            .max_w(page::main_width())
-            .h_full()
+        let step = self.layout.step(window);
+        let main = page_layout::main_part("ssh-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .p(m(PAD))
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .children(blocks);
         // Below the band: the main part and, in a wide window, the rail.
-        let body = div().flex_1().min_h_0().flex().child(main).children(beside);
+        let body = page_layout::body(main, beside);
         div()
             .id("ssh-page")
             .debug_selector(|| "ssh-page".into())
@@ -5449,5 +5451,6 @@ impl Render for SshPage {
             .child(band)
             .children(notice)
             .child(body)
+            .child(self.layout.measure(step, cx))
     }
 }

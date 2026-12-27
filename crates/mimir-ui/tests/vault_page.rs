@@ -68,9 +68,9 @@ const DIRECTORY: &str = "/home/someone/.local/share/mimir-rs/vault";
 /// own: they follow from the width from which the pages show their rail.
 ///
 /// A wide window: the notes stand in the rail beside the content.
-const WIDE: f32 = WIDE_FROM + 100.;
+const WIDE: f32 = WIDE_FROM + 286.;
 /// A narrow window: no rail, the notes follow the content.
-const NARROW: f32 = WIDE_FROM - 600.;
+const NARROW: f32 = WIDE_FROM - 414.;
 /// The heights: tall enough for the whole page, and too low for a list of
 /// forty secrets.
 const TALL: f32 = 2400.;

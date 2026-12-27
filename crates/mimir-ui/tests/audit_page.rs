@@ -20,7 +20,7 @@ use mimir_ui::audit_page::{
     AuditPageEvent, AuditState, MOST_ENTRIES, ONE_ROW_FROM, SHOWN_AT_ONCE,
 };
 use mimir_ui::page::{BAND_HEIGHT, MAIN_MAX_WIDTH, RAIL_WIDTH, WIDE_FROM};
-use mimir_ui::theme::{AgentState, INDENT, PAD, ROW_HEIGHT, SIDEBAR_WIDTH, TEXT, TEXT_LINE};
+use mimir_ui::theme::{AgentState, INDENT, PAD, ROW_HEIGHT, TEXT, TEXT_LINE};
 
 type Events = Rc<RefCell<Vec<AuditPageEvent>>>;
 
@@ -172,9 +172,9 @@ fn with(entries: Vec<LogRow>) -> AuditState {
 /// hold wherever those are set.
 ///
 /// A wide window: the notes stand in the rail beside the log.
-const WIDE: f32 = WIDE_FROM + 100.;
+const WIDE: f32 = WIDE_FROM + 286.;
 /// A narrow window: no rail, the notes follow the log.
-const NARROW: f32 = WIDE_FROM - 600.;
+const NARROW: f32 = WIDE_FROM - 414.;
 /// A window without the rail in which the main part still has room for a
 /// whole row of the table, and one in which it has not.
 const ROOMY: f32 = ONE_ROW_FROM;
@@ -590,16 +590,11 @@ fn the_action_under_the_list_says_how_many_it_adds_and_how_many_are_left() {
 fn beside_the_rail_the_main_part_has_room_for_a_whole_row() {
     // A row with everything in it needs a main part this wide, or it takes
     // a second line. The pages show their rail only where the main part
-    // still has that: in a window with nothing but the page, at the measure
-    // the main part keeps to, and in Mimir's window with the sidebar open
-    // at the width it has at first.
+    // still has that. The width they go by is the page's own, so a sidebar
+    // or a panel beside the page takes nothing from it.
     let rooms = [
         ("beside the rail", WIDE_FROM - RAIL_WIDTH),
         ("at its measure", MAIN_MAX_WIDTH),
-        (
-            "beside sidebar and rail",
-            WIDE_FROM - SIDEBAR_WIDTH - RAIL_WIDTH,
-        ),
     ];
     for (place, room) in rooms {
         assert!(ONE_ROW_FROM <= room, "{place}: {room} for {ONE_ROW_FROM}");

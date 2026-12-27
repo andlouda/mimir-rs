@@ -308,6 +308,7 @@ use rust_i18n::t;
 
 use crate::ai_page::as_data;
 use crate::page::{self, Tone};
+use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
     self, m, AgentState, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_LINE, RADIUS, ROW_HEIGHT,
@@ -1539,6 +1540,8 @@ pub struct VaultPage {
     /// so that the page is where the user left it when its owner shows it
     /// again.
     scroll: ScrollHandle,
+    /// How the page is laid out at the width it has.
+    layout: PageLayout,
     /// How far the rail is scrolled: not at all, unless the window is too
     /// low for its notes.
     rail_scroll: ScrollHandle,
@@ -1550,6 +1553,12 @@ pub struct VaultPage {
 }
 
 impl EventEmitter<VaultPageEvent> for VaultPage {}
+
+impl LaidOut for VaultPage {
+    fn page_layout(&mut self) -> &mut PageLayout {
+        &mut self.layout
+    }
+}
 
 impl HoldsVaultContent for VaultPage {
     const NAME: &'static str = "vault";
@@ -1587,6 +1596,7 @@ impl VaultPage {
         let (name, name_changes) = typed_field(false, cx);
         let (pin, pin_changes) = typed_field(true, cx);
         let (proof_pin, proof_pin_changes) = typed_field(true, cx);
+        let scroll = ScrollHandle::new();
         Self {
             view,
             master,
@@ -1619,7 +1629,8 @@ impl VaultPage {
             placed: 0,
             reveal: None,
             arrived_at: None,
-            scroll: ScrollHandle::new(),
+            layout: PageLayout::new(&scroll),
+            scroll,
             rail_scroll: ScrollHandle::new(),
             rail_shown: false,
             focus_handle: cx.focus_handle(),
@@ -6909,7 +6920,8 @@ impl Render for VaultPage {
             None => self.state_block(&mut blocks),
         }
         let notes = self.notes();
-        self.rail_shown = page::is_wide(window);
+        let step = self.layout.step(window);
+        self.rail_shown = step.notes_beside();
         let rail = if self.rail_shown {
             Some(self.rail(notes))
         } else {
@@ -6926,20 +6938,10 @@ impl Render for VaultPage {
         // Only the main part scrolls, and its blocks are its only children:
         // the scroll handle counts them the way `place` does. Neither it nor
         // the rail sets a background: see the module documentation.
-        let main = div()
-            .id("vault-main")
-            .debug_selector(|| "vault-main".into())
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .max_w(page::main_width())
+        let main = page_layout::main_part("vault-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .py(m(PAD))
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .children(blocks);
-        let below = div().flex_1().min_h_0().flex().child(main).children(rail);
+        let below = page_layout::body(main, rail.map(IntoElement::into_any_element));
 
         div()
             .debug_selector(|| "vault-page".into())
@@ -6974,5 +6976,6 @@ impl Render for VaultPage {
             .child(band)
             .children(under_band)
             .child(below)
+            .child(self.layout.measure(step, cx))
     }
 }

@@ -100,6 +100,7 @@ pub use host::{
 pub use record::{record_level_text, three_switches_text};
 
 use crate::page::{self, Tone};
+use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
     m, AgentState, INDENT, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT,
@@ -527,6 +528,8 @@ pub struct HooksPage {
     fields: Fields,
     _field_events: Vec<Subscription>,
     scroll: ScrollHandle,
+    /// How the page is laid out at the width it has.
+    layout: PageLayout,
     rail_scroll: ScrollHandle,
     focus_handle: FocusHandle,
     stops: TabStops,
@@ -556,6 +559,12 @@ pub struct HooksPage {
 }
 
 impl EventEmitter<HooksPageEvent> for HooksPage {}
+
+impl LaidOut for HooksPage {
+    fn page_layout(&mut self) -> &mut PageLayout {
+        &mut self.layout
+    }
+}
 
 /// The files of a setup, read now.
 fn read_files(setup: &HooksSetup) -> Vec<FileView> {
@@ -639,6 +648,7 @@ impl HooksPage {
             .hook_program
             .as_deref()
             .map(claude_hooks::program_state);
+        let scroll = ScrollHandle::new();
         Self {
             setup,
             files,
@@ -652,7 +662,8 @@ impl HooksPage {
                 timeout,
             },
             _field_events: field_events,
-            scroll: ScrollHandle::new(),
+            layout: PageLayout::new(&scroll),
+            scroll,
             rail_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             stops,
@@ -2444,7 +2455,8 @@ impl Focusable for HooksPage {
 
 impl Render for HooksPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = page::is_wide(window);
+        let step = self.layout.step(window);
+        let wide = step.notes_beside();
         // The order of building is the order of reading, and so the order
         // of Tab: the band, the main part, then the rail.
         let mut stops = std::mem::take(&mut self.stops);
@@ -2500,37 +2512,24 @@ impl Render for HooksPage {
         self.stops = stops;
         self.settle_keyboard(window, cx);
         // Only this part scrolls; the band stays. Its blocks are its only
-        // children, so that the scroll handle counts them as `place` does;
-        // each is no wider than the main part of a page gets.
-        let width = m(page::MAIN_MAX_WIDTH - 4. * PAD);
-        let main = div()
-            .id("hooks-main")
-            .debug_selector(|| "hooks-main".into())
-            .flex_1()
-            .min_w_0()
-            .h_full()
+        // children, so that the scroll handle counts them as `place` does.
+        let main = page_layout::main_part("hooks-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .px(m(2. * PAD))
             .pb(m(2. * PAD))
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .children(blocks.into_iter().map(|block| {
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .max_w(width)
-                    .child(block)
-            }));
+            .children(
+                blocks
+                    .into_iter()
+                    .map(|block| div().flex_none().w_full().flex().flex_col().child(block)),
+            );
         let rail = wide.then(|| {
             page::rail("hooks-rail")
                 .debug_selector(|| "hooks-rail".into())
                 .gap(m(2. * PAD))
                 .track_scroll(&self.rail_scroll)
                 .children(notes)
+                .into_any_element()
         });
-        let body = div().flex_1().min_h_0().flex().child(main).children(rail);
+        let body = page_layout::body(main, rail);
         div()
             .id("hooks-page")
             .debug_selector(|| "hooks-page".into())
@@ -2548,5 +2547,6 @@ impl Render for HooksPage {
             .text_color(rgb(TEXT_MUTED))
             .child(band)
             .child(body)
+            .child(self.layout.measure(step, cx))
     }
 }

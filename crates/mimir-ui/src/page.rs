@@ -23,8 +23,9 @@
 //!
 //! - **The content comes first.** What a page is about starts in the first
 //!   row under the band. Sentences that explain stand in the rail beside
-//!   it, where they can be read without pushing the content down. In a
-//!   window too narrow for both ([`is_wide`]) the notes follow the content.
+//!   it, where they can be read without pushing the content down. On a page
+//!   too narrow for both the notes follow the content. How wide a page is
+//!   and what then stands beside what is said in [`crate::page_layout`].
 //! - **The name of a page stands whole.** Where the band has no room for
 //!   the name and all its actions in one row, the actions that do not fit
 //!   go to a second row of the band ([`band`]); neither the name nor an
@@ -53,12 +54,14 @@
 //! page puts its own handlers on what it gets.
 
 use gpui::{
-    div, prelude::*, px, rgb, transparent_black, Div, Hsla, Rems, Stateful, Styled, Window,
+    div, prelude::*, px, rgb, transparent_black, Div, Hsla, Stateful, Styled,
 };
 
+use crate::page_layout::SECTION_GAP;
 use crate::theme::{
-    m, scale, GAP, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, RADIUS,
-    ROW_HEIGHT, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SMALL,
+    m, GAP, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, PROSE_LINE, PROSE_SIZE,
+    RADIUS, ROW_HEIGHT, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED,
+    TEXT_SMALL,
 };
 
 /// How high the band at the top of a page is: as high as the header of a
@@ -71,19 +74,13 @@ pub const RAIL_WIDTH: f32 = INDENT * 21.;
 /// of the widest table with its actions behind it. Wider than that, the
 /// eye loses the row on its way across.
 pub const MAIN_MAX_WIDTH: f32 = INDENT * 66.;
-/// From this width of the window on the notes stand beside the content.
-/// The window, not the page, because a page does not know its width while
-/// it is built: with the sidebar open and the rail beside it, the main
-/// part then still has the 112 cells a table needs for one row an entry.
-pub const WIDE_FROM: f32 = 1500.;
+/// From this width of the page on the notes stand beside the content: the
+/// main part then still has the 112 cells a table needs for one row an
+/// entry. It is the page's own width, without sidebar and agent panel
+/// ([`crate::page_layout::WidthStep`]).
+pub const WIDE_FROM: f32 = 1314.;
 /// How high a key cap is: a line of text and a pixel above and below.
 const CAP_HEIGHT: f32 = TEXT_LINE + 2.;
-
-/// Whether the window has room for the rail beside the main part. At a
-/// larger text size the content needs more room, and so does the rail.
-pub fn is_wide(window: &Window) -> bool {
-    window.viewport_size().width >= px(WIDE_FROM * scale(window))
-}
 
 /// The band at the top of a page. Its children stand in one row, as high
 /// as the header of a pane, where they fit; where they do not, the actions
@@ -246,19 +243,24 @@ pub fn keys(shortcut: &str) -> Div {
         .children(key_pieces(shortcut).into_iter().map(keycap))
 }
 
-/// The start of a section: its name, and a rule from there to the edge.
+/// The start of a section: its name, and a rule from there to the edge. The
+/// name is one step larger than what stands under it and has more room above
+/// it than anything else on the page, so that it is found at a glance. Where
+/// the page is narrower than the name, the name takes another line.
 pub fn section(title: String) -> Div {
     div()
-        .mt(m(2. * PAD))
-        .h(m(ROW_HEIGHT))
+        .mt(m(SECTION_GAP))
+        .min_h(m(ROW_HEIGHT))
         .flex_none()
         .flex()
         .items_center()
         .gap(m(PAD))
         .child(
             div()
-                .flex_none()
-                .whitespace_nowrap()
+                .min_w_0()
+                .font_family(PROSE_FONT)
+                .text_size(m(PROSE_HEADING))
+                .line_height(m(ROW_HEIGHT))
                 .text_color(rgb(TEXT))
                 .child(title),
         )
@@ -319,12 +321,6 @@ pub fn form_row(name: Div, value: Div) -> Div {
 /// each whole.
 pub fn beside() -> Div {
     div().flex().flex_wrap().items_center().gap(m(PAD_SMALL))
-}
-
-/// The main part of a page beside the rail: it takes the room there is, up
-/// to [`MAIN_MAX_WIDTH`].
-pub fn main_width() -> Rems {
-    m(MAIN_MAX_WIDTH)
 }
 
 /// The rail: the notes of a page, behind a hairline at its left. In a

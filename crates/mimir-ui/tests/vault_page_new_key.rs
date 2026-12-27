@@ -31,7 +31,7 @@ const READY: KeyStatus = KeyStatus::Ready {
     tries: 8,
     sends: KeySends::Freely,
 };
-const WIDE: f32 = WIDE_FROM + 100.;
+const WIDE: f32 = WIDE_FROM + 286.;
 const TALL: f32 = 2400.;
 
 fn secret(text: &str) -> SecretText {

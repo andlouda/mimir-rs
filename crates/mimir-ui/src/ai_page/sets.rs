@@ -19,6 +19,7 @@ use super::{
     as_asked, as_data, block, prose, Act, AiPage, AiPageEvent, Button, PaneControl, PaneRow, Stop,
     Switch, Tone,
 };
+use crate::page_layout::{explained, ENTRY_GAP, LINE_GAP, PARAGRAPH_GAP};
 use crate::theme::{m, PAD, PAD_SMALL, TEXT};
 
 /// How wide a field gets at most.
@@ -223,18 +224,26 @@ impl AiPage {
             return;
         }
         self.section(blocks, t!("ai.sets_title").into_owned());
-        for text in [t!("ai.sets_what"), t!("ai.sets_never")] {
-            self.push(
-                blocks,
-                block().mt(m(PAD_SMALL)).child(prose(text.into_owned())),
-            );
-        }
+        let what = explained(
+            "ai-sets-more",
+            t!("ai.sets_what").into_owned(),
+            &self.layout,
+            cx,
+        );
+        self.push(blocks, block().child(what));
+        // What no set gives is a limit: it stands whole.
+        self.push(
+            blocks,
+            block()
+                .mt(m(PARAGRAPH_GAP))
+                .child(prose(t!("ai.sets_never").into_owned())),
+        );
         let change = self.sets_change();
         if !change {
             let waits = prose(t!("ai.sets_wait").into_owned())
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-sets-wait".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(waits));
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(waits));
         }
         for (row, listed) in self.state.sets.clone().iter().enumerate() {
             self.set_block(blocks, row, listed, change, window, cx);
@@ -269,7 +278,7 @@ impl AiPage {
         };
         let described = (!set.description.is_empty()).then(|| prose(as_asked(&set.description)));
         let head = block()
-            .mt(m(PAD))
+            .mt(m(ENTRY_GAP))
             .debug_selector(move || format!("ai-set-{row}"))
             .flex()
             .flex_col()
@@ -294,6 +303,7 @@ impl AiPage {
                 )
             });
             let line = block()
+                .mt(m(LINE_GAP))
                 .debug_selector(move || format!("ai-set-{row}-rule-{index}"))
                 .flex()
                 .items_start()
@@ -413,7 +423,7 @@ impl AiPage {
                 cx,
             );
             let line = block()
-                .mt(m(PAD))
+                .mt(m(ENTRY_GAP))
                 .flex()
                 .flex_col()
                 .gap(m(PAD_SMALL))

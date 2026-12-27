@@ -74,6 +74,7 @@ use crate::ai_page::as_data;
 use crate::distinct::{self, Facts};
 use crate::hooks_page::HooksTag;
 use crate::page::{self, Tone};
+use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::sidebar::{format_duration, Manager, ToolCall, FOLDER_MARK};
 use crate::theme::{
     m, AgentKind, AgentState, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE_RAISED,
@@ -620,13 +621,22 @@ pub struct OverviewPage {
     /// the column "waits for" beside what the agent waits for.
     checks: std::collections::HashMap<PaneId, PaneChecks>,
     scroll: ScrollHandle,
+    /// How the page is laid out at the width it has.
+    layout: PageLayout,
     focus_handle: FocusHandle,
 }
 
 impl EventEmitter<OverviewPageEvent> for OverviewPage {}
 
+impl LaidOut for OverviewPage {
+    fn page_layout(&mut self) -> &mut PageLayout {
+        &mut self.layout
+    }
+}
+
 impl OverviewPage {
     pub fn new(view: OverviewView, rows: OverviewRows, cx: &mut Context<Self>) -> Self {
+        let scroll = ScrollHandle::new();
         let mut page = Self {
             view,
             rows,
@@ -637,7 +647,8 @@ impl OverviewPage {
             only_bar: std::collections::BTreeSet::new(),
             check_entries: std::collections::BTreeMap::new(),
             checks: std::collections::HashMap::new(),
-            scroll: ScrollHandle::new(),
+            layout: PageLayout::new(&scroll),
+            scroll,
             focus_handle: cx.focus_handle(),
         };
         page.cursor = page.panes().first().copied();
@@ -1292,7 +1303,8 @@ impl Focusable for OverviewPage {
 
 impl Render for OverviewPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wide = page::is_wide(window);
+        let step = self.layout.step(window);
+        let wide = step.notes_beside();
         let focused = self.focus_handle.is_focused(window);
         let band = page::band()
             .debug_selector(|| "overview-band".into())
@@ -1328,19 +1340,9 @@ impl Render for OverviewPage {
         // The table: the names of the columns, then a row each. The rows
         // are children of the part that scrolls, so that the cursor can be
         // brought into view by its place.
-        let mut table = div()
-            .id("overview-main")
-            .debug_selector(|| "overview-main".into())
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .max_w(page::main_width())
+        let mut table = page_layout::main_part("overview-main", &self.scroll, page::MAIN_MAX_WIDTH)
             .px(m(PAD))
             .pb(m(2. * PAD))
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
             .child(head)
             .children(rows);
         if is_empty {
@@ -1356,16 +1358,13 @@ impl Render for OverviewPage {
                 .child(page::rule().mt(m(2. * PAD)))
                 .child(Self::notes().mt(m(PAD)).max_w(m(NOTES_WIDTH)));
         }
-        let body = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .child(table)
-            .children(wide.then(|| {
-                page::rail("overview-rail")
-                    .debug_selector(|| "overview-rail".into())
-                    .child(Self::notes())
-            }));
+        let rail = wide.then(|| {
+            page::rail("overview-rail")
+                .debug_selector(|| "overview-rail".into())
+                .child(Self::notes())
+                .into_any_element()
+        });
+        let body = page_layout::body(table, rail);
         div()
             .id("overview-page")
             .debug_selector(|| "overview-page".into())
@@ -1387,6 +1386,7 @@ impl Render for OverviewPage {
             .text_color(rgb(TEXT_MUTED))
             .child(band)
             .child(body)
+            .child(self.layout.measure(step, cx))
     }
 }
 
