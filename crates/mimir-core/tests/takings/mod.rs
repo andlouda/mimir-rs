@@ -187,7 +187,19 @@ impl Setup {
     /// Puts a file there as somebody else would: no seal and no note is
     /// made for it.
     pub fn plant(&self, kind: &str, id: &str, value: &Value) {
-        self.store.put(kind, id, value).unwrap();
+        if value.is_object() {
+            self.store.put(kind, id, value).unwrap();
+            return;
+        }
+        // Mimir's own store writes no such value: the file as somebody else
+        // would leave it, made of one it does write.
+        self.store.put(kind, id, &serde_json::json!({})).unwrap();
+        let file = self.directory.path().join(kind).join(format!("{id}.json"));
+        let whole = std::fs::read(&file).unwrap();
+        let mut whole: Value = serde_json::from_slice(&whole).unwrap();
+        assert_eq!(whole["value"], serde_json::json!({}));
+        whole["value"] = value.clone();
+        std::fs::write(&file, whole.to_string()).unwrap();
     }
 
     /// What an entry says on the disk, if it is there and not deleted.

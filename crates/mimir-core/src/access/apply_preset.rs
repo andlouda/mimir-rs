@@ -284,9 +284,11 @@ impl Gate {
         let next = match narrowed.next {
             Next::Nothing if lasts => PresetNext::Done,
             Next::Nothing => PresetNext::NotAllTaken,
-            Next::NotNow(gives) => PresetNext::NotNow(gives),
             Next::NotAllTaken => PresetNext::NotAllTaken,
-            Next::ShowAgain(_) | Next::Ask(_) if !lasts => PresetNext::NotAllTaken,
+            // Before "not now": that the stricter part does not last is what
+            // the user has to know first.
+            _ if !lasts => PresetNext::NotAllTaken,
+            Next::NotNow(gives) => PresetNext::NotNow(gives),
             Next::ShowAgain(_) => PresetNext::ShowAgain,
             Next::Ask(_) if !logged => PresetNext::NotLogged,
             Next::Ask(question) => self.ask_about(question, shown),
