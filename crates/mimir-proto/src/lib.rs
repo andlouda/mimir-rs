@@ -15,8 +15,10 @@ pub mod copies;
 pub mod hidden;
 pub mod host_check;
 pub mod host_lines;
+mod host_sessions;
 pub mod host_truth;
 pub mod open_place;
+mod past;
 pub mod permission_mode;
 pub mod ssh;
 
@@ -24,11 +26,16 @@ pub use agent_event::{AgentEvent, AgentEventKind};
 pub use copies::{CopyLeftBehind, CopyToAdjust};
 pub use host_check::HostCheckEntry;
 pub use host_lines::HostLines;
+pub use host_sessions::{HostSession, SessionDirectory, SessionOnHost};
 pub use host_truth::{
     HostFileRead, HostInventory, HostStanding, HostThing, HostThingRow, KeptRules, KeptRulesWhy,
     PartStanding, StaysWhy,
 };
 pub use open_place::{OpenPart, OpenPlace, OpenWhy};
+pub use past::{
+    is_agent_session_id, IsolatedBy, IsolatedPaneRecord, IsolationEnd, PastSession,
+    MAX_PAST_PROMPT_CHARS, MAX_PAST_SESSIONS, MAX_SESSION_ID_CHARS, MIN_SESSION_ID_CHARS,
+};
 pub use permission_mode::PermissionMode;
 
 /// Names a pane for as long as the core runs. Never reused.
@@ -56,6 +63,26 @@ pub enum Exit {
     /// says that the program has ended: in a session it may run on. The
     /// pane says what happened.
     Lost,
+}
+
+/// What Mimir itself says about the output of a pane, at a place among
+/// that output (`Event::Mark`). A mark is never bytes of the pane: a
+/// program on a host cannot send one (docs/SPEC.md, "Was Ausgabe kosten
+/// darf": "Mimirs Namen gehören Mimir"). Every grid that is fed the output
+/// of the pane is given the marks at the same places and does the same
+/// with them (`mimir_term::Terminal::mark`), the core's own grid included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneMark {
+    /// What follows rebuilds the picture of the pane from the history of
+    /// tmux: it is not new output, and what was closed to clients stays
+    /// closed.
+    PictureBegins,
+    /// The picture is rebuilt.
+    PictureEnds,
+    /// The owner of the pane ended a synchronized update that the program
+    /// had left open (`CSI ? 2026 h` without its end).
+    UpdateEnds,
 }
 
 /// Which part of a pane `Request::ReadPane` returns.
@@ -101,6 +128,7 @@ impl Request {
             | Request::ChangedHostKey { pane }
             | Request::RemoveHostKey { pane, .. }
             | Request::ShellWaits { pane }
+            | Request::TypeResume { pane, .. }
             | Request::TmuxOffer { pane }
             | Request::InstallTmux { pane }
             | Request::SealRecord { pane, .. }
@@ -132,6 +160,8 @@ impl Request {
             | Request::ListHostSessions {}
             | Request::ListSessionsOnHost { .. }
             | Request::DescribeSessionsOnHost { .. }
+            | Request::AgentSessions { .. }
+            | Request::IsolatedPaneRecords {}
             | Request::HostConnected { .. }
             | Request::EndHostSession { .. }
             | Request::Host {}
@@ -165,6 +195,7 @@ impl Request {
             | Request::ConfirmVaultGone {}
             | Request::OpenVaultUnprotected {}
             | Request::StartSealsAnew { .. }
+            | Request::MakeRecordKeyAnew { .. }
             | Request::ExportVault { .. }
             | Request::ReadVaultExport { .. }
             | Request::ImportVault { .. }
@@ -602,6 +633,87 @@ pub struct VaultHealth {
     pub keys_to_ask: Vec<VaultWay>,
     /// The ways whose hardware keys have answered for a new key.
     pub keys_answered: Vec<String>,
+    /// The hardware keys whose PIN is not known to be part of what opens
+    /// the vault: added before Mimir recorded that, or the key granted
+    /// neither `credProtect` level 3 nor speaks CTAP 2.1. Whoever has the
+    /// files of the vault and such a key may need a touch and no PIN. Known
+    /// without the key of the vault (audit of 25 December 2026, V-M2).
+    pub keys_without_pin: Vec<VaultWay>,
+    /// The hardware keys whose way says in the head of the vault something
+    /// else about the PIN than the vault keeps under its key: the head was
+    /// changed by somebody else. Known only while the vault is open. Such a
+    /// key does not open the vault until the vault gets a new key, which
+    /// wraps the way with what the vault keeps.
+    pub keys_pin_changed: Vec<VaultWay>,
+    /// The hardware keys whose PIN is bound only as far as the key says of
+    /// itself: when they were added, asking the key without the PIN could
+    /// not be tried (nobody touched it a third time), so it is a claim.
+    pub keys_pin_claimed: Vec<VaultWay>,
+    /// The record of the agents has a public key beside it and the open
+    /// vault has no key for it: nothing is recorded to disk and nothing is
+    /// read until the vault it belongs to is back, or the user makes the
+    /// key anew on the page "Vault" (`Request::MakeRecordKeyAnew`). Said
+    /// only in the answer to `Request::VaultHealth`.
+    pub record_orphaned: bool,
+    /// The head of the vault says of its ways something else than the vault
+    /// keeps under its key (for each: id, kind, name, credential and salt,
+    /// as a digest): somebody else changed the file, struck a way, added a
+    /// line or changed a name. No way that was added so opens the vault.
+    /// Known only while the vault is open, and only for a vault that has
+    /// or had a hardware key.
+    pub ways_changed: bool,
+    /// A change of the ways broke off between what the vault keeps and its
+    /// head (a crash, a full disk). Nothing was changed from outside: the
+    /// head has the ways of before, and the change is done again.
+    pub ways_interrupted: bool,
+    /// What the vault keeps of its ways is gone or does not read: the ways
+    /// in the head cannot be vouched for. Managing the ways still works
+    /// after its proofs; the next change writes the record anew from the
+    /// head, every PIN as a claim.
+    pub ways_unvouched: bool,
+    /// The ways of which the head says something else than the vault
+    /// keeps: a new key of the vault stops while one of them stays. The
+    /// user removes it (that goes through) or puts the file right.
+    pub ways_differing: Vec<VaultWay>,
+    /// How many sealed files of the isolation of panes were set aside when
+    /// the key of the record was made anew: no key of this vault reads
+    /// them. They are kept beside the record and read as nothing; the
+    /// record of every pane up to that moment stays closed to clients.
+    pub record_set_aside: u32,
+    /// What a new key of the vault (another master password, a way
+    /// removed, the take-over) would make final now, because a secret of
+    /// Mimir's own in the vault is missing or does not open. Each kind
+    /// once. The forms that make a new key say it before they are sent,
+    /// and the core writes it into the log. Known only while the vault is
+    /// open.
+    pub new_key_gives_up: Vec<VaultGivenUp>,
+}
+
+/// What a new key of the vault makes final when a secret of Mimir's own is
+/// missing or does not open (`VaultHealth::new_key_gives_up`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultGivenUp {
+    /// The seals over rights entries: they have to be made anew, and every
+    /// entry that grants rights confirmed again.
+    Seals,
+    /// What was recorded sealed before: it does not open any more (the key
+    /// of the record, or one it had before, is gone).
+    EarlierRecord,
+    /// The marks of isolation: the record of every pane up to then stays
+    /// closed to clients. Until then no client reads the record of any
+    /// pane, and a new key of the vault is the way out.
+    IsolationMarks,
+    /// What the vault keeps of its ways: nothing is known of the PIN of
+    /// any hardware key until it is added again.
+    WayRecord,
+    /// What the user restricted (levels, sets, bar lists): it is not known
+    /// any more, so the strictest holds everywhere until the user makes the
+    /// seals, and with them the register, anew.
+    Restrictions,
+    /// What the logs ended with: whether lines were cut off their ends
+    /// before now cannot be told any more.
+    LogEnds,
 }
 
 /// After how long without use the open vault locks itself (`docs/SPEC.md`,
@@ -808,6 +920,45 @@ pub struct VaultMemory {
     /// not.
     #[serde(default)]
     pub shut_by_start: bool,
+    /// How the swap of the machine stood at the start of the run: Mimir
+    /// does not lock its memory, so what the system swaps out can end up
+    /// there. Told on the page; no part of [`VaultMemory::is_protected`].
+    pub swap: VaultSwap,
+    /// Whether the key of the vault is kept in memory that is locked into
+    /// RAM and out of dumps, in this run. Told on the page beside the swap;
+    /// no part of [`VaultMemory::is_protected`].
+    pub key_memory: VaultKeyMemory,
+}
+
+/// Whether the key of the vault is in locked memory (`docs/SPEC.md`, "Nach
+/// der Prüfung des Tresors", gesperrter Speicher).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultKeyMemory {
+    /// Locked into memory and out of dumps.
+    Locked,
+    /// Not locked: the limit of this process for locked memory is used up
+    /// or zero. The key is wiped as before, and can reach the swap.
+    NotLockedLimit,
+    /// Not locked: the system refused for another reason.
+    NotLocked,
+}
+
+/// Where memory that the system swaps out ends up on this machine
+/// (`docs/SPEC.md`, "Nach der Prüfung des Tresors", V-M1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultSwap {
+    /// No swap is in use.
+    None,
+    /// Every swap area is compressed memory or on an encrypted device.
+    Kept,
+    /// At least one swap area is on a disk in clear, or cannot be told to
+    /// be encrypted: the key of an open vault can reach that disk, and a
+    /// hibernation writes it there.
+    OnDisk,
+    /// The swap areas could not be read.
+    Unknown,
 }
 
 impl VaultMemory {
@@ -817,6 +968,8 @@ impl VaultMemory {
         no_core_file: true,
         open_anyway: false,
         shut_by_start: false,
+        swap: VaultSwap::None,
+        key_memory: VaultKeyMemory::Locked,
     };
     /// The start shut the vault for this run: known before the core says
     /// anything, and nothing it says lifts it.
@@ -1077,62 +1230,6 @@ pub enum GitAt {
 /// The longest name of a branch or a worktree that a host may tell, in
 /// bytes.
 pub const MAX_GIT_NAME_BYTES: usize = 200;
-
-/// A session on a host that Mimir remembers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HostSession {
-    /// The id of the SSH profile the session belongs to.
-    pub profile: String,
-    /// The name of the session on Mimir's tmux server of the host.
-    pub session: String,
-}
-
-/// A session on the host of a profile as the window lists it in the
-/// sidebar: its name, and what the host could say of it. Only the window
-/// asks for this ([`Request::DescribeSessionsOnHost`]); no tool of the
-/// control interface hands any of it to a client.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionOnHost {
-    /// The name of the session on Mimir's tmux server of the host.
-    pub session: String,
-    /// What runs in front in the session, found as the program in front
-    /// of a pane is: at most 32 characters of ASCII letters, digits, `.`,
-    /// `_`, `+` and `-`. `None` where the host could not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub program: Option<String>,
-    /// How long the session has been there, in seconds, by the clock of
-    /// the host. `None` where the host could not say, or said something
-    /// that cannot be.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub age_seconds: Option<u64>,
-    /// Where the program of the session works, in the form a header shows
-    /// a directory (see [`PaneForeground`]). `None` where the host could
-    /// not say it in that form.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub directory: Option<String>,
-    /// A tmux client is attached to the session. For a session that no
-    /// pane of the window shows, that client is elsewhere: another Mimir,
-    /// or a `tmux attach` over a plain `ssh`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub attached: bool,
-}
-
-/// Where the shell of a pane in a session on this machine works
-/// ([`Request::SessionDirectories`]): a path as the system tells it, held
-/// by the core to an absolute path in UTF-8 without control characters of
-/// at most 4096 bytes. It is a place, never what is in it; no tool of the
-/// control interface is told it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SessionDirectory {
-    /// The pane that shows the session.
-    pub pane: PaneId,
-    /// The name of the session on Mimir's tmux server of this machine.
-    pub session: String,
-    pub directory: String,
-}
 
 /// What a host can do. Asked, not assumed: the interface hides what a host
 /// cannot do.
@@ -1831,9 +1928,10 @@ pub enum RecordKeyCheck {
     /// Another public key lay there: what was sealed to it does not open,
     /// and whoever put it there may read it. It was set right.
     Swapped,
-    /// A public key lay there and the vault has no key for the record (a
-    /// vault set up anew): a new one was made, the older record does not
-    /// open.
+    /// A public key lies there and the vault has no key for the record:
+    /// none is made (it would orphan what was sealed so far). Lines wait
+    /// and nothing is read until the vault of the record is back or the
+    /// user ends the vault (audit of the vault, 25 December 2026, V-H1).
     Orphaned,
 }
 
@@ -2023,6 +2121,56 @@ pub enum Request {
     DescribeSessionsOnHost {
         /// The id of the profile.
         profile: String,
+    },
+    /// The earlier sessions of Claude Code on a host, the one changed last
+    /// first (`docs/SPEC.md`, "Seite Sitzungen: frühere Sitzungen
+    /// fortsetzen"): of the host of an SSH profile, or of this machine
+    /// where no profile is named. The host of a profile is asked only over
+    /// the connection that stands; nothing is written there and nobody is
+    /// asked for a password. The answer is `Response::AgentSessions`. For
+    /// the window alone: asked for a client of the control interface
+    /// (`Core::send_for_client`) the core refuses with fixed words before
+    /// it asks anything.
+    AgentSessions {
+        /// The id of the profile; left out for this machine.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
+    /// The records that panes run or ran isolated, the newest first
+    /// (`docs/SPEC.md`, "Isolierte Panes: was festgehalten wird"): single
+    /// entries of the store, readable without the vault. For the page of
+    /// sessions; the answer is `Response::IsolatedPaneRecords`. Refused for a client: no
+    /// tool of the control interface leads here.
+    IsolatedPaneRecords {},
+    /// Types the command that resumes an earlier session of Claude Code
+    /// into the pane and sends it with Enter (since 24 December 2026, the
+    /// owner's word: resuming takes up the state that was left): `cd
+    /// '<directory>' && claude --resume <session>`, and no other word. The core reads the session file on the host of
+    /// the pane itself to find the directory, and builds the line itself;
+    /// the asker names the session and nothing else. Nothing is typed, and
+    /// the answer is an error, unless the shell of the pane waits at its
+    /// prompt as its host can prove: `ErrorCode::Unavailable` where it
+    /// does not wait yet or the host cannot tell (asking again later may
+    /// succeed), `ErrorCode::Invalid` where the session is not there, names
+    /// no directory Mimir takes, or its directory is gone. The answer to a
+    /// line that was typed and sent is `Response::Done`.
+    TypeResume {
+        pane: PaneId,
+        /// The name of the directory of the session below
+        /// `~/.claude/projects` ([`PastSession::project`]).
+        project: String,
+        /// The id of the session ([`PastSession::session`]).
+        session: String,
+        /// The line the asker was shown and said yes to
+        /// ([`PastSession::resume_line`]). The core builds its own line
+        /// from the session file as it is now and sends it only if it is
+        /// exactly this one; a difference is refused with fixed words and
+        /// `ErrorCode::Invalid`, and nothing is sent. Nobody hands the
+        /// core a line to run: this one is only compared. Left out by the
+        /// window only where it showed none and asked the user about that.
+        /// (A client's request is refused whatever it carries.)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected: Option<Said>,
     },
     /// Whether the shared connection to the host of an SSH profile stands;
     /// the answer is `Response::HostConnection`. Only the socket of the
@@ -2221,6 +2369,16 @@ pub enum Request {
     /// again. Refused (`ErrorCode::Invalid`) while the seals read. No tool
     /// of the control interface sends this. Answered `Response::Done`.
     StartSealsAnew { proof: VaultProof },
+    /// Makes the key of the record of the agents anew, while the record is
+    /// orphaned (`VaultHealth::record_orphaned`: the open vault has no key
+    /// for it, or the key does not read). Only with the vault open and a
+    /// fresh proof; written into the log of hooks first
+    /// (`vault_record_key_anew`). What was recorded sealed before stays on
+    /// disk and does not open with this vault any more. Does nothing else:
+    /// the seals have their own request. Refused (`ErrorCode::Invalid`)
+    /// while the record is not orphaned. No tool of the control interface
+    /// sends this. Answered `Response::Done`.
+    MakeRecordKeyAnew { proof: VaultProof },
     /// Writes every secret of the open vault into a new file, sealed under
     /// `passphrase` (`docs/SPEC.md`, "Export und Import"). Only with a
     /// proof; `file` is an absolute path where nothing is yet. There is no
@@ -2589,6 +2747,12 @@ pub enum Response {
         complete: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         marker: Option<u64>,
+        /// How many cells of what was read hold something that is not in
+        /// `text`, because the screen does not show it: concealed text,
+        /// text in the colour of what is behind it, characters that do
+        /// not show. Only the number.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        blanked: u32,
     },
     /// The panes in the order they were opened.
     Panes {
@@ -2760,6 +2924,32 @@ pub enum Response {
         /// is empty and says nothing about the host.
         connected: bool,
         sessions: Vec<SessionOnHost>,
+    },
+    /// The answer to `Request::AgentSessions`: the earlier sessions of
+    /// Claude Code on a host, the one changed last first, at most
+    /// [`MAX_PAST_SESSIONS`].
+    AgentSessions {
+        /// Whether the host could be asked: always for this machine, for
+        /// the host of a profile only while its connection stands. Without
+        /// it the list is empty and says nothing about the host.
+        connected: bool,
+        /// Whether the host lets files be read (its capability "can read
+        /// files", and the listing itself). Without it the list is empty.
+        readable: bool,
+        sessions: Vec<PastSession>,
+        /// How many older sessions there are beyond the ones listed, as
+        /// far as the listing of the host went.
+        more: u32,
+    },
+    /// The answer to `Request::IsolatedPaneRecords`: at most 500, the
+    /// newest first. `more` says that older ones exist.
+    IsolatedPaneRecords {
+        records: Vec<IsolatedPaneRecord>,
+        more: bool,
+        /// Whether the place of the records can be read and written. If
+        /// not, nothing is listed, no pane that is isolated now is being
+        /// recorded, and every session resumes isolated; the page says so.
+        usable: bool,
     },
     /// What an import of the known hosts of the Go version did, counted by
     /// lines of its file. Host names are as the file has them (`host` or
@@ -2953,6 +3143,13 @@ pub enum Event {
     Bell {
         pane: PaneId,
     },
+    /// Something Mimir says about the output of the pane, here in the
+    /// stream of `Output`: the client applies it to its copy of the grid
+    /// at this place, as the core did to its own.
+    Mark {
+        pane: PaneId,
+        mark: PaneMark,
+    },
     /// The program in a pane on a host put text into the clipboard or,
     /// with `primary`, into the primary selection (OSC 52). Only for a
     /// pane whose SSH profile allows it, and only text that keeps the
@@ -3006,6 +3203,22 @@ pub enum Event {
     /// over. Nothing is started anew; the window says so and keeps what it
     /// shows. It carries nothing. Goes to the window only.
     CoreFailed {},
+    /// The core's task has taken no turn for so long that it counts as
+    /// hanging (`docs/SPEC.md`, "Ein Kern, der hängt"): said by the watch
+    /// over the vault, from a thread of its own, after it locked the vault.
+    /// The panes are still there. It carries nothing. Goes to the window
+    /// only.
+    CoreStalled {},
+    /// The core's task turns again after `CoreStalled`. The vault stays
+    /// locked until the user opens it. It carries nothing. Goes to the
+    /// window only.
+    CoreRecovered {},
+    /// The watch over the vault cannot run (its thread could not be
+    /// started, or failed): nothing would lock the vault by time, at a
+    /// suspend or at a screen lock, so it is locked for the rest of the
+    /// run. Said after that lock. It carries nothing. Goes to the window
+    /// only.
+    VaultWatchFailed {},
     /// A PIN goes to the hardware key right now, for the request that is
     /// at the key: the key blinks and waits to be touched. Said once for
     /// every time, so a request that asks the key twice says it twice. It

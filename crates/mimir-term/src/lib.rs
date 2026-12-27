@@ -7,21 +7,28 @@
 //! belong to Mimir, never to the program in the pane.
 
 mod copy;
+mod guard;
 mod host_clipboard;
 mod keys;
+pub mod limits;
 pub mod links;
 mod mouse;
 pub mod palette;
 mod paste;
 pub mod references;
+mod requests;
 mod search;
 mod selection;
+mod sieve;
 mod terminal;
 
 pub use copy::{as_one_line, without_box_frame};
 pub use host_clipboard::{host_may_write, MAX_HOST_CLIPBOARD_BYTES};
 pub use keys::{encode_key, KeyModifiers};
 pub use links::{link_at, links_in_rows, Link};
+/// What Mimir says about the output of a pane beside the output
+/// ([`Terminal::mark`]).
+pub use mimir_proto::PaneMark as Mark;
 pub use mouse::{encode_mouse, MouseAction, MouseButton, MouseModes, MouseReporting};
 pub use palette::{default_color, Rgb};
 pub use paste::{clean_paste, encode_paste, Paste};
@@ -29,6 +36,6 @@ pub use references::{reference_at, references, GridReference, Reference, Referen
 pub use search::{search, search_rows, RowChar, SearchMatch, MAX_SEARCH_MATCHES};
 pub use selection::{GridPoint, Selection};
 pub use terminal::{
-    CommandOutput, HyperlinkSpan, NumberedLine, Run, Terminal, TerminalEvent, TerminalOptions,
-    CUT_SHORT, MAX_COLUMNS, MAX_SCREEN_LINES, PICTURE_BEGINS, PICTURE_ENDS,
+    CommandOutput, Copied, HyperlinkSpan, NumberedLine, Run, Terminal, TerminalEvent,
+    TerminalOptions, CUT_SHORT, MAX_COLUMNS, MAX_SCREEN_LINES,
 };

@@ -64,6 +64,15 @@
 //! connection. A connection that cannot be ended this way lets the call
 //! run to its end, and only its answer is dropped.
 //!
+//! # The key
+//!
+//! Mimir admits an agent only with the key of a client the user made
+//! (`docs/SPEC.md`, "Schlüssel je KI-Client"). It comes from a file the
+//! configuration of the agent names or from an environment variable
+//! ([`crate::client_keys::for_client`]), never from the command line, and
+//! is read anew for every connection. It goes into the hello and nowhere
+//! else: no answer and no sentence for the agent repeats it.
+//!
 //! # Nothing is logged
 //!
 //! Standard output carries MCP messages and nothing else. Nothing is
@@ -80,13 +89,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use mimir_proto::control::{
-    AgentInfo, Change, ClientMessage, Level, NamedKey, Page, PaneSide, ReadWhat, ReferenceKind,
-    RefusalCode, ServerMessage, Side, Tool, WaitUntil, WindowPart, MAX_LINE, MAX_PART_WIDTH,
-    MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
-    THIS_MACHINE,
+    AgentInfo, Change, ClientMessage, HelloKey, Level, NamedKey, Page, PaneSide, ReadWhat,
+    ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitUntil, WindowPart, MAX_LINE,
+    MAX_PART_WIDTH, MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL,
+    TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor, FORWARD_LOWEST_LOCAL_PORT, MAX_FORWARD_HOST};
 use serde_json::{json, Map, Value};
+
+use crate::client_keys::KeyProblem;
+mod past_sessions;
 
 // ---------------------------------------------------------------------------
 // What this adapter takes from the Model Context Protocol. Revision
@@ -201,6 +213,11 @@ const SWITCHED_OFF: &str = "Access for agents is switched off in Mimir. Only the
     on, on Mimir's AI page.";
 const OTHER_VERSION: &str = "This `mimir mcp` and the running Mimir are different versions and do \
     not understand each other.";
+const NO_KEY: &str = "Mimir admits an agent only with the key of a client. The user makes one on \
+    Mimir's AI page; Mimir writes its key into a file and shows the command that names it: \
+    mimir mcp --key-file /path/to/the/file.";
+const LIST_LOCKED: &str = "Mimir's vault is locked, and until the user opens it in Mimir's window \
+    Mimir cannot check the key of this agent.";
 const LOST: &str = "Mimir did not answer this call, or the connection to it broke. Whether the \
     call was carried out is not known.";
 const OUT_OF_STEP: &str = "Mimir gave an answer that does not belong to this call. Whether the \
@@ -503,7 +520,22 @@ pub fn socket_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf>
     )
 }
 
+/// [`serve_with_key`] for an agent without a key: Mimir admits it only where
+/// a test says so.
+pub fn serve<R, W, C, F>(input: R, output: W, connect: F) -> io::Result<()>
+where
+    R: BufRead + Send + 'static,
+    W: Write,
+    C: Connection,
+    F: FnMut() -> io::Result<C>,
+{
+    serve_with_key(input, output, connect, || Ok(None))
+}
+
 /// Serves one MCP client until its input ends.
+///
+/// `key` gives the key for the hello, each time a connection is opened: a
+/// key file the user changed counts from the next one on.
 ///
 /// `connect` opens the connection to the running Mimir. It is called when a
 /// request needs Mimir and there is no connection: at first, and again
@@ -512,7 +544,12 @@ pub fn socket_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf>
 /// The input is read on a thread of its own, so that a request can be
 /// cancelled while another one is being answered. An error is returned only
 /// if the output cannot be written or that thread cannot be started.
-pub fn serve<R, W, C, F>(input: R, mut output: W, connect: F) -> io::Result<()>
+pub fn serve_with_key<R, W, C, F>(
+    input: R,
+    mut output: W,
+    connect: F,
+    key: impl FnMut() -> Result<Option<HelloKey>, KeyProblem> + 'static,
+) -> io::Result<()>
 where
     R: BufRead + Send + 'static,
     W: Write,
@@ -528,6 +565,7 @@ where
 
     let mut server: Server<C, F> = Server {
         connect,
+        key: Box::new(key),
         link: None,
         client: None,
         handshake: false,
@@ -868,8 +906,12 @@ struct Open<C> {
     guide: String,
 }
 
+/// Where the key for a hello comes from.
+type KeySource = Box<dyn FnMut() -> Result<Option<HelloKey>, KeyProblem>>;
+
 struct Server<C, F> {
     connect: F,
+    key: KeySource,
     link: Option<Open<C>>,
     /// What the client calls itself, as far as it has said.
     client: Option<String>,
@@ -1111,11 +1153,15 @@ where
     }
 
     fn connect_now(&mut self) -> Result<Open<C>, String> {
+        let key = (self.key)().map_err(|problem| {
+            format!("This MCP server has no key for Mimir: {problem}. {NO_KEY}")
+        })?;
         let mut connection = (self.connect)().map_err(|_| UNREACHABLE.to_owned())?;
         let hello = ClientMessage::Hello {
             protocol: PROTOCOL,
             role: ROLE.to_owned(),
             name: self.client.clone().unwrap_or_else(|| "unknown".to_owned()),
+            key,
         };
         match connection.send(&hello) {
             Ok(ServerMessage::Welcome {
@@ -1125,9 +1171,13 @@ where
                 let sentence = match code {
                     RefusalCode::Disabled => SWITCHED_OFF,
                     RefusalCode::Protocol => OTHER_VERSION,
-                    RefusalCode::Busy | RefusalCode::RateLimited => {
-                        "Mimir serves as many agents as it takes at the moment."
+                    RefusalCode::Key => NO_KEY,
+                    RefusalCode::Locked => LIST_LOCKED,
+                    RefusalCode::RateLimited => {
+                        "Mimir was asked too often in a short time, by this agent or by \
+                         programs without a valid key. Try again later."
                     }
+                    RefusalCode::Busy => "Mimir serves as many agents as it takes at the moment.",
                     _ => "Mimir does not admit this agent.",
                 };
                 Err(with_message(sentence, &message))
@@ -1190,7 +1240,9 @@ where
             | ServerMessage::Record { id: answered, .. }
             | ServerMessage::Access { id: answered, .. }
             | ServerMessage::PaneRights { id: answered, .. }
-            | ServerMessage::Forwards { id: answered, .. } => *answered == id,
+            | ServerMessage::Forwards { id: answered, .. }
+            | ServerMessage::AgentSessions { id: answered, .. }
+            | ServerMessage::Resumed { id: answered, .. } => *answered == id,
             ServerMessage::Refused { id: answered, .. } => {
                 answered.is_none_or(|answered| answered == id)
             }
@@ -1374,7 +1426,8 @@ fn with_message(sentence: &str, message: &str) -> String {
 // ---------------------------------------------------------------------------
 
 /// The argument `name` of a tool that opens a pane: the same words for
-/// `open_pane`, `connect_profile` and `open_host_session`.
+/// `open_pane`, `connect_profile`, `open_host_session` and
+/// `resume_agent_session`.
 fn new_pane_name() -> Value {
     json!({
         "type": "string",
@@ -1386,7 +1439,7 @@ fn new_pane_name() -> Value {
 /// One call of every tool, in the order of `Tool::NAMES`; the arguments do
 /// not matter. What is said about a tool is said by matching on it, so a
 /// new tool does not compile until it is described.
-fn samples() -> [Tool; 49] {
+fn samples() -> [Tool; 51] {
     [
         Tool::ListPanes {},
         Tool::ReadPane {
@@ -1521,6 +1574,15 @@ fn samples() -> [Tool; 49] {
             side: PaneSide::Right,
         },
         Tool::ListPaneRights {},
+        Tool::ListAgentSessions {
+            profile: String::new(),
+        },
+        Tool::ResumeAgentSession {
+            profile: String::new(),
+            project: String::new(),
+            session: String::new(),
+            name: None,
+        },
     ]
 }
 
@@ -1555,6 +1617,8 @@ fn tools() -> Vec<Value> {
                             | Tool::ReadAgent { .. }
                             | Tool::OpenReference { .. }
                             | Tool::OpenLink { .. }
+                            | Tool::ListAgentSessions { .. }
+                            | Tool::ResumeAgentSession { .. }
                     ),
                 },
             })
@@ -1607,12 +1671,14 @@ fn title(tool: &Tool) -> &'static str {
         Tool::RemoveForward { .. } => "End a port forward",
         Tool::ShowSidebar {} => "Show the sidebar",
         Tool::HideSidebar {} => "Hide the sidebar",
-        Tool::ShowPage { .. } => "Show the settings, the SSH profiles or the log",
+        Tool::ShowPage { .. } => "Show the settings, the SSH profiles, the log or the sessions",
         Tool::FoldGroup { .. } => "Fold or unfold a group of the sidebar",
         Tool::ResizeSplit { .. } => "Move the border of a pane",
         Tool::SetWidth { .. } => "Set the width of the sidebar or the agent panel",
         Tool::MovePane { .. } => "Move a pane beside another one",
         Tool::ListPaneRights {} => "Tell what a client may do in each pane",
+        Tool::ListAgentSessions { .. } => "List earlier sessions (not available)",
+        Tool::ResumeAgentSession { .. } => "Resume an earlier session (not available)",
     }
 }
 
@@ -1883,9 +1949,10 @@ fn description(tool: &Tool) -> String {
         }
         Tool::ShowPage { .. } => {
             "Brings out one of Mimir's pages in the place of the panes, for the user to look \
-             at: settings, ssh (the SSH profiles) or log (the audit log); the keyboard stays \
-             where it is, and a page the user has open stays until they leave it; this one \
-             comes then. It returns nothing of the page"
+             at: settings, ssh (the SSH profiles), log (the audit log) or sessions (the \
+             earlier sessions of Claude Code); the keyboard stays where it is, and a page \
+             the user has open stays until they leave it; this one comes then. It returns \
+             nothing of the page"
         }
         Tool::FoldGroup { .. } => {
             "Folds a group of Mimir's sidebar away (folded true) or unfolds it (folded false): \
@@ -1916,6 +1983,8 @@ fn description(tool: &Tool) -> String {
              list_panes. The switches of the levels hold for every pane: current_access says \
              them. It switches nothing: only the user does, in Mimir's window"
         }
+        Tool::ListAgentSessions { .. } => past_sessions::LISTS,
+        Tool::ResumeAgentSession { .. } => past_sessions::RESUMES,
     };
     let confirmed = " The user confirms each such action in Mimir's window.";
     let beyond = " What the program in the pane then does, on this machine or on another, is \
@@ -1969,6 +2038,7 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         | Tool::ReadRecord { .. }
         | Tool::CurrentAccess {}
         | Tool::ListPaneRights {}
+        | Tool::ListAgentSessions { .. }
         | Tool::ListForwards {} => (true, false, true),
         // Showing what is shown already changes nothing.
         Tool::ShowInbox {}
@@ -1984,6 +2054,8 @@ fn hints(tool: &Tool) -> (bool, bool, bool) {
         Tool::OpenHostSession { .. } => (false, false, true),
         // A session that is ended stays ended.
         Tool::EndHostSession { .. } => (false, true, true),
+        // Held back: a call does nothing, as often as it is made.
+        Tool::ResumeAgentSession { .. } => (false, false, true),
         // Each call opens another pane and logs in once more where the
         // connection is not shared.
         Tool::ConnectProfile { .. } => (false, false, false),
@@ -2200,7 +2272,8 @@ fn input_schema(tool: &Tool) -> Value {
                 "page": {
                     "type": "string",
                     "enum": Page::ALL.map(Page::word),
-                    "description": "settings, ssh (the SSH profiles) or log (the audit log).",
+                    "description": "settings, ssh (the SSH profiles), log (the audit log) or \
+                        sessions (the earlier sessions of Claude Code).",
                 },
             }),
             &["page"],
@@ -2344,9 +2417,10 @@ fn input_schema(tool: &Tool) -> Value {
             }),
             &["url"],
         ),
-        Tool::ListHostSessions { .. } => {
+        Tool::ListHostSessions { .. } | Tool::ListAgentSessions { .. } => {
             object_schema(json!({"profile": session_profile_schema()}), &["profile"])
         }
+        Tool::ResumeAgentSession { .. } => past_sessions::resume_input(),
         Tool::OpenHostSession { .. } => object_schema(
             json!({
                 "profile": session_profile_schema(),
@@ -2577,6 +2651,14 @@ fn output_schema(tool: &Tool) -> Value {
                     "minimum": 0,
                     "description": "Give it as since to read only what comes after this \
                         answer. Missing for last_output and for a full-screen program.",
+                },
+                "blanked": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "How many cells of what was read hold something that is \
+                        not in the text, because the screen of the pane does not show it \
+                        (concealed text, text in the colour of its background, characters \
+                        without width). You read what the user sees. Left out when none.",
                 },
                 "note": text,
             }),
@@ -2825,6 +2907,9 @@ fn output_schema(tool: &Tool) -> Value {
             }),
             &["connected", "sessions", "note"],
         ),
+        Tool::ListAgentSessions { .. } | Tool::ResumeAgentSession { .. } => {
+            past_sessions::no_output()
+        }
         Tool::ListProfiles {} => {
             let info = object_schema(
                 json!({
@@ -2980,6 +3065,7 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
                 text,
                 complete,
                 marker,
+                blanked,
                 ..
             },
         ) if *pane == shown => {
@@ -2992,6 +3078,11 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
             });
             if let Some(marker) = marker {
                 structured["marker"] = json!(marker);
+            }
+            // The number alone: that there is more on the pane than the
+            // user sees, never what.
+            if blanked > 0 {
+                structured["blanked"] = json!(blanked);
             }
             Some((structured, wrapped))
         }
@@ -3194,10 +3285,12 @@ fn refusal(tool: &Tool, code: RefusalCode, message: &str) -> String {
                 other => other.name(),
             };
             // A pane can have a lower highest level of its own; it never has
-            // less than level 1.
+            // less than level 1. Neither has this agent.
             let touches_pane = tool.pane().is_some() || matches!(tool, Tool::EndHostSession { .. });
             let whose = if touches_pane && level > Level::Read {
-                ", for every pane or for this one"
+                ", for every pane, for this one or for this agent"
+            } else if level > Level::Read {
+                ", for every agent or for this one"
             } else {
                 ""
             };
@@ -3232,6 +3325,10 @@ fn refusal(tool: &Tool, code: RefusalCode, message: &str) -> String {
             .to_owned(),
         RefusalCode::Locked => "This is sealed with Mimir's vault, and the vault is locked; \
             only the user opens it, in Mimir's window."
+            .to_owned(),
+        // Of a call: the client was there with its key until now.
+        RefusalCode::Key => "The user removed the client whose key this agent has, or Mimir \
+            does not take that key any more. Only the user makes a new one, on Mimir's AI page."
             .to_owned(),
     };
     with_message(&sentence, message)

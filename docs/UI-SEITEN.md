@@ -116,7 +116,7 @@ Sehr breit (ab 1314); was das Fenster darüber hinaus hat, bleibt rechts leer:
 
 Listen sind `entries()` aus `entry(Name, Beschreibung)`. Lange Erklärungen gehen durch `explained`.
 
-**Was hinter "Mehr" darf, entscheidet, wer den Text schreibt,** nicht eine Regel über Sätze: In den Sprachdateien stehen die Teile, die weggelegt werden können, zwischen zwei Zeichen `‖` (am Ende des Textes genügt eins). Alles andere steht immer da. Nie dazwischen gehört ein Satz, der sagt, was eine Wahl nicht gibt oder auslöst, was lesbar liegt, wer etwas ändern könnte oder was mit dem Löschen einer Datei endet. Beide Sprachen legen dieselben Teile weg (`tests/page_layout.rs`).
+**Was hinter "Mehr" darf, entscheidet, wer den Text schreibt,** nicht eine Regel über Sätze: In den Sprachdateien stehen die Teile, die weggelegt werden können, zwischen zwei Zeichen `‖` (am Ende des Textes genügt eins). Alles andere steht immer da. Nie dazwischen gehört ein Satz, der sagt, was eine Wahl nicht gibt oder auslöst, was lesbar liegt, wer etwas ändern könnte oder was mit dem Löschen einer Datei endet. Beide Sprachen legen dieselben Teile weg (`tests/page_layout.rs`). Ebenso nie dahinter: eine Grenze, ein Risiko, eine Folge, was ein KI-Client kann oder nicht kann, was verloren geht. Bei einer Beschreibung dessen, was Mimir ablegt, nennt der Teil, der immer dasteht, jede Datei und jede Art von Angabe; weglegen darf man nur Einzelheiten dazu. Was weggelegt ist, steht wörtlich in der Liste `READ_AND_ACCEPTED` desselben Tests: Ein neuer oder geänderter Teil scheitert dort, bis ihn jemand gelesen und mit Absicht eingetragen hat.
 
 **Die Tastatur geht mit.** Wer zu einem Abschnitt springt, nimmt sie mit zur Seite als Ganzes: Enter drückt nichts, was außer Sicht geraten ist, und Tab führt zur ersten Bedienung des Abschnitts (`landing_stop`).
 
@@ -126,6 +126,6 @@ Listen sind `entries()` aus `entry(Name, Beschreibung)`. Lange Erklärungen gehe
 | --- | --- | --- |
 | KI, Einstellungen | ja | ja |
 | Übersicht, Protokoll, Aufzeichnung, bekannte Hosts | ja | keine: jede ist eine Tabelle |
-| Tresor, Hooks, SSH | ja | die Leiste mit dem Abschnitt, bei jeder Breite: Ihre Hauptteile sind Tabellen von 132 Zellen, neben denen erst weit über 1314 Pixel Platz für eine Liste wäre |
+| Tresor, Hooks, SSH, Sitzungen | ja | die Leiste mit dem Abschnitt, bei jeder Breite: Ihre Hauptteile sind Tabellen von 132 Zellen, neben denen erst weit über 1314 Pixel Platz für eine Liste wäre |
 
-Einen eigenen Sitzungs-Browser gibt es noch nicht; er nimmt diesen Baustein, wenn er gebaut wird. Was Mimir an Dateien ablegt, ist ein Abschnitt der Seite "Einstellungen". Die Inbox und das Agent-Panel sind Leisten und keine Seiten.
+Was Mimir an Dateien ablegt, ist ein Abschnitt der Seite "Einstellungen". Die Inbox und das Agent-Panel sind Leisten und keine Seiten.

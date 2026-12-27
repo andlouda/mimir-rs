@@ -26,7 +26,8 @@
 //!   ([`page_layout::explained`]); what holds right now, and what a choice
 //!   does not give, always stands whole. The log is the one thing that is
 //!   elsewhere, and the page says where.
-//! - **What a client says is data.** Its role and its name are set in the
+//! - **What a client says is data.** Its role, and its name although the
+//!   user gave it that, are set in the
 //!   terminal's typeface, and every character that does not show is written
 //!   as its code ([`as_data`]), so that a name cannot pose as a part of the
 //!   page.
@@ -101,8 +102,8 @@ use gpui::{
     ScrollHandle, Stateful, Window,
 };
 use mimir_core::access::{
-    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, KeptLimit, ListedSet, OwnPattern,
-    PanePermission, PaneSets, Rule, SealedBefore, SealedKind, Unconfirmed,
+    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, KeptLimit, ListedClient, ListedSet,
+    MadeClient, OwnPattern, PanePermission, PaneSets, Rule, SealedBefore, SealedKind, Unconfirmed,
 };
 use mimir_core::command::{Danger, Pattern};
 use mimir_core::seal::SealState;
@@ -123,9 +124,12 @@ use crate::theme::{
     TEXT_SIZE, TEXT_SMALL,
 };
 
+mod keys;
 mod limits;
 mod sets;
 
+use keys::ClientControl;
+pub use keys::{client_program_text, client_says};
 pub use limits::{file_stays_text, limit_text};
 use sets::SetControl;
 pub use sets::{rule_text, set_name};
@@ -230,8 +234,17 @@ pub struct AiState {
     /// The socket clients connect to, for the user to see where it is.
     pub socket: Option<PathBuf>,
     /// The command line that adds Mimir to Claude Code, to be read and
-    /// copied, e.g. `claude mcp add mimir -- /path/to/mimir mcp`.
+    /// copied, e.g. `claude mcp add mimir -- /path/to/mimir mcp --key-file
+    /// /path/to/the/key`. It names the file with the key and never the key.
     pub command: Option<String>,
+    /// The same for each client whose key file is there, by its id.
+    pub client_commands: std::collections::BTreeMap<String, String>,
+    /// Which clients the user removed cannot be told, and nobody connects
+    /// until they have looked at the list (`Gate::clients_in_doubt`).
+    pub clients_in_doubt: bool,
+    /// The clients the user made (`Gate::ai_clients`). Nobody else can
+    /// connect. Never a key.
+    pub ai_clients: Vec<ListedClient>,
     /// The clients connected right now, in the order they came.
     pub clients: Vec<ClientRow>,
     /// How many panes are isolated (no client is told about them).
@@ -330,6 +343,17 @@ pub struct AiState {
 }
 
 impl AiState {
+    /// Whether no client of the user's can let anybody in, whatever the
+    /// switches say. While the seals cannot be checked those that are listed
+    /// only wait for the vault.
+    pub fn lets_nobody_in(&self) -> bool {
+        let withheld = self.seals.is_some_and(SealState::waits_for_vault);
+        !self
+            .ai_clients
+            .iter()
+            .any(|client| client.counts || withheld)
+    }
+
     /// The highest level of a pane where it is lower than what the switches
     /// of the levels let an AI do anywhere: what the pane is marked with.
     /// `None` where the pane takes nothing away.
@@ -423,7 +447,8 @@ impl PaneRow {
 pub struct ClientRow {
     /// What the client says it is: "mcp", "built_in", "voice" or "test".
     pub role: String,
-    /// What the client calls itself.
+    /// What the user calls the client; for a test client what it calls
+    /// itself.
     pub name: String,
     /// Since when it is connected, in milliseconds since the Unix epoch.
     pub since: u64,
@@ -466,6 +491,8 @@ pub struct LogRow {
     pub way: Option<mimir_core::audit::WayDetails>,
     /// The program that answered as the system's keyring: data.
     pub keyring: Option<String>,
+    /// How many of the same this entry stands for, if it says so.
+    pub count: Option<u64>,
     pub outcome: LogOutcome,
     /// The port on this machine of a port forward the call opened or
     /// ended.
@@ -516,6 +543,24 @@ pub enum AiPageEvent {
     StateRequested,
     /// The user wants the command line in the clipboard.
     CommandCopied,
+    /// The user wants the command line that names the key file of the client
+    /// with this id in the clipboard. Never the key.
+    ClientCommandCopied(String),
+    /// The user makes a client of this name that may use this level at
+    /// most. The window asks first, the gate makes it and writes its key
+    /// file, and the page shows which ([`AiPage::show_made`]).
+    ClientAdded(String, Level),
+    /// The user gives the client with this id this highest level.
+    ClientLevelChosen(String, Level),
+    /// The user pins the client with this id to this program, which the page
+    /// named as the one that used its key last.
+    ClientPinned(String, String),
+    /// The user lets go of the program this client is pinned to.
+    ClientUnpinned(String),
+    /// The user has looked at the list of clients ([`AiState::clients_in_doubt`]).
+    ClientsChecked,
+    /// The user removed the client with this id: its connections end now.
+    ClientRemoved(String),
     /// The user removed an approval rule, named by the id of its entry.
     /// The owner removes it and answers with a new state.
     RuleRemoved(String),
@@ -597,7 +642,7 @@ pub struct ToolLine {
 pub struct ClientLine {
     /// The role in words; a role the page does not know as it was given.
     pub role: String,
-    /// The name the client gave itself, as data. Empty if it gave none.
+    /// The name of the client, as data. Empty if it has none.
     pub name: String,
     /// When it connected: the day and the time in UTC.
     pub since: String,
@@ -710,6 +755,7 @@ pub fn outcome_text(outcome: &LogOutcome) -> String {
         "protocol" => t!("ai.refused_protocol").into_owned(),
         "barred" => t!("ai.refused_barred").into_owned(),
         "locked" => t!("ai.refused_locked").into_owned(),
+        "key" => t!("ai.refused_key").into_owned(),
         other => {
             let code = as_data(other);
             t!("ai.refused_other", code = code).into_owned()
@@ -859,6 +905,18 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             profile: String::new(),
             local_port: mimir_proto::FORWARD_LOWEST_LOCAL_PORT,
         },
+        // The earlier sessions of Claude Code: both tools keep their
+        // levels and are held back at the gate, which refuses every call
+        // (`docs/SPEC.md`, "Werkzeuge für frühere Sitzungen").
+        Tool::ListAgentSessions {
+            profile: String::new(),
+        },
+        Tool::ResumeAgentSession {
+            profile: String::new(),
+            project: String::new(),
+            session: String::new(),
+            name: None,
+        },
     ];
     let mut lines: Vec<ToolLine> = calls
         .iter()
@@ -973,6 +1031,8 @@ fn tool_words(name: &str) -> String {
         "remove_folder" => t!("ai.tool_remove_folder").into_owned(),
         "rename_folder" => t!("ai.tool_rename_folder").into_owned(),
         "list_forwards" => t!("ai.tool_list_forwards").into_owned(),
+        "list_agent_sessions" => t!("ai.tool_list_agent_sessions").into_owned(),
+        "resume_agent_session" => t!("ai.tool_resume_agent_session").into_owned(),
         "add_forward" => t!("ai.tool_add_forward").into_owned(),
         "remove_forward" => t!("ai.tool_remove_forward").into_owned(),
         "show_sidebar" => t!("ai.tool_show_sidebar").into_owned(),
@@ -1207,6 +1267,19 @@ enum Stop {
     /// from it.
     SetPath,
     SetImport,
+    /// The field for the name of a new client, the choice of its highest
+    /// level, and the action that makes it.
+    ClientName,
+    NewClientLevel(Level),
+    ClientAdd,
+    /// A choice or an action at the client in this row.
+    Client(usize, ClientControl),
+    /// The actions at a client that was just made.
+    CopyMadeCommand,
+    ShowKey,
+    HideKey,
+    /// The action that says the user has looked at the list.
+    ClientsChecked,
 }
 
 /// What a switch or an action does. A click comes from a listener as old
@@ -1241,6 +1314,13 @@ enum Act {
     RemoveSetRule(usize, usize),
     AddSet,
     ImportSet,
+    AddClient,
+    NewClientLevel(Level),
+    Client(usize, ClientControl),
+    CopyMadeCommand,
+    ShowKey,
+    HideKey,
+    ClientsChecked,
 }
 
 /// What the page offers at a pane.
@@ -1329,6 +1409,18 @@ pub struct AiPage {
     /// The name of a new set, and the path of a file with one.
     set_name: Entity<TextField>,
     set_path: Entity<TextField>,
+    /// The clients as the frame that is shown lists them, for the same
+    /// reason.
+    shown_clients: Vec<ListedClient>,
+    /// The name and the highest level of a new client, and whether the name
+    /// that was typed last is none a client can have.
+    client_name: Entity<TextField>,
+    new_client_level: Level,
+    client_name_refused: bool,
+    /// The client that was just made, with its key: in this place alone.
+    made: Option<MadeClient>,
+    /// The user asked to see that key.
+    made_shown: bool,
     /// The focus handles of the stops.
     handles: HashMap<Stop, FocusHandle>,
     /// The stops of the frame that is shown, in the order of reading.
@@ -1372,8 +1464,20 @@ impl AiPage {
             )
             .detach();
         }
+        let client_name = cx.new(TextField::new);
+        cx.subscribe(
+            &client_name,
+            |this: &mut Self, _, event: &TextFieldEvent, cx| {
+                if *event == TextFieldEvent::Submitted {
+                    this.act_on_clients(Act::AddClient, cx);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         // The fields hold their own focus; the page walks them like a stop.
         let handles = HashMap::from([
+            (Stop::ClientName, client_name.focus_handle(cx)),
             (Stop::SetName, set_name.focus_handle(cx)),
             (Stop::SetPath, set_path.focus_handle(cx)),
         ]);
@@ -1390,6 +1494,12 @@ impl AiPage {
             shown_sets: Vec::new(),
             set_name,
             set_path,
+            shown_clients: Vec::new(),
+            client_name,
+            new_client_level: Level::Read,
+            client_name_refused: false,
+            made: None,
+            made_shown: false,
             handles,
             order: Vec::new(),
             place: HashMap::new(),
@@ -1703,6 +1813,13 @@ impl AiPage {
             Act::Set(..) | Act::RemoveSetRule(..) | Act::AddSet | Act::ImportSet => {
                 self.act_on_sets(act, cx);
             }
+            Act::AddClient
+            | Act::NewClientLevel(_)
+            | Act::Client(..)
+            | Act::CopyMadeCommand
+            | Act::ShowKey
+            | Act::HideKey
+            | Act::ClientsChecked => self.act_on_clients(act, cx),
             Act::Pane(pane, control) => {
                 if self.switchable() && self.panes.iter().any(|row| row.pane == pane) {
                     cx.emit(match control {
@@ -1852,6 +1969,14 @@ impl AiPage {
                     | Stop::SetAdd
                     | Stop::SetPath
                     | Stop::SetImport
+                    | Stop::ClientName
+                    | Stop::NewClientLevel(_)
+                    | Stop::ClientAdd
+                    | Stop::Client(..)
+                    | Stop::CopyMadeCommand
+                    | Stop::ShowKey
+                    | Stop::HideKey
+                    | Stop::ClientsChecked
             )
         });
         if let Some(stop) = lasting {
@@ -3026,7 +3151,7 @@ impl AiPage {
                 self.push(blocks, row);
             }
             None => {
-                let unknown = prose(t!("ai.command_unknown").into_owned())
+                let unknown = prose(t!("ai.command_none").into_owned())
                     .debug_selector(|| "ai-no-command".into());
                 self.push(blocks, block().child(unknown));
             }
@@ -3396,6 +3521,7 @@ impl Render for AiPage {
         self.place.clear();
         self.placed = 0;
         self.shown_sets = self.state.sets.clone();
+        self.shown_clients = self.state.ai_clients.clone();
 
         self.layout.begin();
         let step = self.layout.step(window);
@@ -3404,6 +3530,11 @@ impl Render for AiPage {
         let mut blocks = Vec::new();
         self.summary_block(&mut blocks);
         self.access_block(&mut blocks, window, cx);
+        // Who gets in stands right under the switch that lets anybody in.
+        // Only where clients can connect: the list is the gate's.
+        if self.state.unavailable.is_none() {
+            self.key_blocks(&mut blocks, window, cx);
+        }
         self.level_blocks(&mut blocks, window, cx);
         self.rule_blocks(&mut blocks);
         self.pane_blocks(&mut blocks, window, cx);

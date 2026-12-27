@@ -169,12 +169,14 @@ fn a_register_with_a_number_nobody_reaches_does_not_read() {
 #[test]
 fn a_forged_number_beside_the_vault_stops_no_click() {
     let mut world = World::new(false);
-    world.windows[A].store.put(
-        mimir_core::seal::HELD_KIND,
-        NOTE,
-        &json!({"kind": "limits", "entry": "18446744073709551615 - of=0"}),
-    )
-    .unwrap();
+    world.windows[A]
+        .store
+        .put(
+            mimir_core::seal::HELD_KIND,
+            NOTE,
+            &json!({"kind": "limits", "entry": "18446744073709551615 - of=0"}),
+        )
+        .unwrap();
     world.click(A, 1, Level::Read);
     assert_eq!(world.levels(A)[0], Level::Read);
     world.look();
@@ -297,7 +299,10 @@ fn without_the_turn_no_loss_is_written_down() {
     world.put_beside(after);
     directory.unlock().unwrap();
     assert_eq!(world.levels(B), world.owner.chosen);
-    assert!(!world.windows[B].seals.take_limits_lost(), "nothing was lost");
+    assert!(
+        !world.windows[B].seals.take_limits_lost(),
+        "nothing was lost"
+    );
 }
 
 /// Nobody does anything: the user has a bar list, and ends the vault. What is

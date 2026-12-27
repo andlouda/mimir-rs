@@ -561,7 +561,8 @@ impl Limits {
     /// Whether nothing has more by this state than by the other one: the
     /// other adds nothing to it.
     pub(crate) fn restricts_no_less_than(&self, other: &Self) -> bool {
-        let level = |limits: &Self, place: &Place| limits.level_at_most(place).unwrap_or(Level::Run);
+        let level =
+            |limits: &Self, place: &Place| limits.level_at_most(place).unwrap_or(Level::Run);
         (self.rebuilt || !other.rebuilt)
             && self
                 .machine

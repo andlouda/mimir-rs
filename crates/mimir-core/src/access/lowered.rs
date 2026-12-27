@@ -16,7 +16,7 @@
 //! # What it does, and why none of it gives
 //!
 //! - **A seal without its entry goes** (a rule, a set, the switch of a pane,
-//!   the developer mode, the mode of this machine's hook). Dropping a seal gives nothing. Whoever deletes an
+//!   the developer mode, the mode of this machine's hook, a client). Dropping a seal gives nothing. Whoever deletes an
 //!   entry from outside makes Mimir drop its seal with it: that takes a
 //!   right the user gave, as deleting the file did already.
 //! - **The seal of a developer mode whose entry says "off" goes** where it
@@ -43,6 +43,7 @@ use super::{
     SWITCH_KIND,
 };
 use crate::bar_sets::LOCAL_MODE_KIND;
+use crate::client_keys::CLIENT_KIND;
 use crate::presets::PRESET_KIND;
 use crate::seal::Reading;
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
@@ -51,13 +52,14 @@ use crate::sets::{PANE_SETS_KIND, SET_KIND};
 pub const SEALS_SETTLED: &str = "seals_settled";
 
 /// The kinds whose seal says nothing once the entry is gone.
-const GONE_WITH_ENTRY: [&str; 6] = [
+const GONE_WITH_ENTRY: [&str; 7] = [
     RULE_KIND,
     SET_KIND,
     SWITCH_KIND,
     DEVELOPER_KIND,
     LOCAL_MODE_KIND,
     PRESET_KIND,
+    CLIENT_KIND,
 ];
 
 /// Whether an entry as it stands on the disk says no more than what its
@@ -161,6 +163,12 @@ impl Gate {
     /// It may write the vault and the log, so it is for the thread that
     /// finishes the user's changes.
     pub fn settle_seals(&self) -> usize {
+        // The vault opened or locked: whether each client on a connection
+        // still counts is looked at with it.
+        self.look_at_clients();
+        // Before the seals of entries that are gone: a client the user removed
+        // has its entry taken with the seal, whoever put it back.
+        let _ = self.settle_clients();
         let Some(store) = self.store() else {
             return 0;
         };

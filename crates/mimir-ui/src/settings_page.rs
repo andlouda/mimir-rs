@@ -105,6 +105,7 @@ use crate::theme::{
     SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
 };
 
+mod limits;
 mod presets;
 
 pub use presets::PresetRequest;
@@ -336,6 +337,9 @@ pub enum PlaceKind {
     /// The note that a vault ended here, beside the entries (a second one
     /// lies beside the record, in its place): no secret.
     VaultEnded,
+    /// The note that the seals over rights entries were made for the vault of
+    /// this device; a second one lies beside the record.
+    SealsMade,
     /// The approval rules of AI access, one entry each.
     ApprovalRules,
     /// The user's own dangerous patterns of the checking hook, one entry
@@ -363,6 +367,12 @@ pub enum PlaceKind {
     /// That the checking hook of this machine decides nothing but a bar
     /// list, as one entry.
     LocalHookMode,
+    /// The clients of the control interface the user made, one entry each,
+    /// with a digest of the key and never the key.
+    AiClients,
+    /// The files with the keys of those clients, one each, for the agents to
+    /// read.
+    AiClientKeys,
     /// What the user restricted in sessions while the vault could not keep
     /// it, and since one ended, as one entry.
     LimitsBeside,
@@ -384,6 +394,10 @@ pub enum PlaceKind {
     HookLog,
     /// The log of the logins with Mimir as the password helper of `ssh`.
     LoginLog,
+    /// The core's own log: the vault, the seals, the record of the agents.
+    CoreLog,
+    /// How many lines of it could not be written, while there are any.
+    CoreUnwritten,
     /// The sockets the hooks on SSH hosts send to, forwarded over the
     /// connection: one per connected profile whose hooks are set up.
     HostHookSockets,
@@ -421,7 +435,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 51] = [
+    pub const ALL: [PlaceKind; 56] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -447,6 +461,7 @@ impl PlaceKind {
         PlaceKind::Device,
         PlaceKind::VaultMarker,
         PlaceKind::VaultEnded,
+        PlaceKind::SealsMade,
         PlaceKind::ApprovalRules,
         PlaceKind::DangerPatterns,
         PlaceKind::DeveloperMode,
@@ -458,6 +473,8 @@ impl PlaceKind {
         PlaceKind::PaneSets,
         PlaceKind::BarLists,
         PlaceKind::LocalHookMode,
+        PlaceKind::AiClients,
+        PlaceKind::AiClientKeys,
         PlaceKind::LimitsBeside,
         PlaceKind::AwaitsConfirmation,
         PlaceKind::KnownEntries,
@@ -466,6 +483,8 @@ impl PlaceKind {
         PlaceKind::RecordLevel,
         PlaceKind::HookLog,
         PlaceKind::LoginLog,
+        PlaceKind::CoreLog,
+        PlaceKind::CoreUnwritten,
         PlaceKind::HostHookSockets,
         PlaceKind::NotTakenOver,
         PlaceKind::SshKeys,
@@ -493,8 +512,10 @@ impl PlaceKind {
             | PlaceKind::LastWays
             | PlaceKind::VaultMarker
             | PlaceKind::VaultEnded
+            | PlaceKind::SealsMade
             | PlaceKind::TakenOver
-            | PlaceKind::NotTakenOver => Reach::File,
+            | PlaceKind::NotTakenOver
+            | PlaceKind::CoreUnwritten => Reach::File,
             PlaceKind::Profiles
             | PlaceKind::OpenSessions
             | PlaceKind::Settings
@@ -516,6 +537,8 @@ impl PlaceKind {
             | PlaceKind::PaneSets
             | PlaceKind::BarLists
             | PlaceKind::LocalHookMode
+            | PlaceKind::AiClients
+            | PlaceKind::AiClientKeys
             | PlaceKind::LimitsBeside
             | PlaceKind::AwaitsConfirmation
             | PlaceKind::KnownEntries
@@ -523,6 +546,7 @@ impl PlaceKind {
             | PlaceKind::RecordLevel
             | PlaceKind::HookLog
             | PlaceKind::LoginLog
+            | PlaceKind::CoreLog
             | PlaceKind::SshKeys => Reach::Inside,
             PlaceKind::Vault
             | PlaceKind::Record
@@ -612,6 +636,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::LastWays => "settings.place_last_ways",
         PlaceKind::VaultMarker => "settings.place_vault_marker",
         PlaceKind::VaultEnded => "settings.place_vault_ended",
+        PlaceKind::SealsMade => "settings.place_seals_made",
         PlaceKind::ApprovalRules => "settings.place_approval_rules",
         PlaceKind::DangerPatterns => "settings.place_danger_patterns",
         PlaceKind::DeveloperMode => "settings.place_developer_mode",
@@ -623,6 +648,8 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::PaneSets => "settings.place_pane_sets",
         PlaceKind::BarLists => "settings.place_bar_lists",
         PlaceKind::LocalHookMode => "settings.place_local_hook_mode",
+        PlaceKind::AiClients => "settings.place_ai_clients",
+        PlaceKind::AiClientKeys => "settings.place_ai_client_keys",
         PlaceKind::LimitsBeside => "settings.place_limits_beside",
         PlaceKind::AwaitsConfirmation => "settings.place_awaits_confirmation",
         PlaceKind::KnownEntries => "settings.place_known_entries",
@@ -631,6 +658,8 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::RecordLevel => "settings.place_record_level",
         PlaceKind::HookLog => "settings.place_hook_log",
         PlaceKind::LoginLog => "settings.place_login_log",
+        PlaceKind::CoreLog => "settings.place_core_log",
+        PlaceKind::CoreUnwritten => "settings.place_core_unwritten",
         PlaceKind::HostHookSockets => "settings.place_host_hook_sockets",
         PlaceKind::NotTakenOver => "settings.place_not_taken_over",
         PlaceKind::Installation => "settings.place_installation",
@@ -1380,6 +1409,8 @@ impl SettingsPage {
                 t!("settings.built_from"),
                 crate::built_from::summary(self.built_from_button(cx)),
             ),
+            // Last, below everything the page says Mimir does.
+            (t!("settings.limits"), limits::rows()),
         ];
         self.layout.begin();
         let mut blocks = Vec::new();

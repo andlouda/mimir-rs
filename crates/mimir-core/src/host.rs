@@ -45,6 +45,13 @@ use crate::spawn;
 use crate::shell_history::before_shell;
 use crate::tmux::{check_session, ServerGate, Tmux, TmuxCommand, TmuxError};
 
+mod one_below;
+
+#[cfg(test)]
+use one_below::newest_first;
+pub use one_below::FileBelow;
+use one_below::{list_below, list_one_below};
+
 /// How long tmux gets to answer a question about its sessions.
 const TMUX_PATIENCE: Duration = Duration::from_secs(5);
 /// The most bytes of a process listing that a host hands over.
@@ -418,6 +425,20 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(HostError::NotSupported("list files")) })
     }
 
+    /// The regular files in the directories directly below a directory
+    /// below the home of the user, in no order, each with the name of its
+    /// directory; none if there is no such directory. As with
+    /// [`Host::list_files`] only plain names are listed and no link is
+    /// followed: a directory that is a link is not entered. At most
+    /// [`MAX_LISTED_FILES`] in all. One answer for the sessions of all
+    /// projects of an agent, which lie in one directory per project.
+    fn list_files_one_below<'a>(
+        &'a self,
+        _directory: &'a HomePath,
+    ) -> Answer<'a, Result<Vec<FileBelow>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("list files")) })
+    }
+
     /// The last `most` bytes of a regular file below the home of the user,
     /// or all of it if it is shorter. `None` if there is no such file or
     /// it is no regular file; a link is not followed.
@@ -699,6 +720,9 @@ impl LocalHost {
             crate::instance::VARIABLE.to_owned(),
             crate::instance::current().name().map(str::to_owned),
         ));
+        // The key of an AI client is that client's alone: one this process
+        // was started with would reach every program of every pane.
+        environment.push((crate::client_keys::KEY_VARIABLE.to_owned(), None));
         environment
     }
 
@@ -1146,6 +1170,19 @@ impl Host for LocalHost {
             };
             let names = directory.names().to_vec();
             on_disk(move || list_below(&home, &names)).await
+        })
+    }
+
+    fn list_files_one_below<'a>(
+        &'a self,
+        directory: &'a HomePath,
+    ) -> Answer<'a, Result<Vec<FileBelow>, HostError>> {
+        Box::pin(async move {
+            let Some(home) = self.home.clone() else {
+                return Err(HostError::NotSupported("list files"));
+            };
+            let names = directory.names().to_vec();
+            on_disk(move || list_one_below(&home, &names)).await
         })
     }
 
@@ -1687,62 +1724,6 @@ fn modified_ms(metadata: &std::fs::Metadata) -> u64 {
         })
 }
 
-/// The regular files with plain names in the directory at the end of a
-/// path below the home; none if the path leads to no directory.
-fn list_below(home: &Path, names: &[String]) -> Result<Vec<FileInfo>, HostError> {
-    let Some((directory, found)) = below(home, names)? else {
-        return Ok(Vec::new());
-    };
-    if !found.is_dir() {
-        return Ok(Vec::new());
-    }
-    let entries = match std::fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(failure) if not_there(&failure) => return Ok(Vec::new()),
-        Err(failure) => return Err(unreadable(&failure)),
-    };
-    let mut files = Vec::new();
-    for entry in entries.take(MAX_SEEN_ENTRIES) {
-        let entry = entry.map_err(|failure| unreadable(&failure))?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !plain_name(&name) {
-            continue;
-        }
-        // The data of the entry itself: a link is not followed. An entry
-        // that went away since it was listed is left out.
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        if !metadata.is_file() {
-            continue;
-        }
-        files.push(FileInfo {
-            name,
-            modified_ms: modified_ms(&metadata),
-            size: metadata.len(),
-        });
-    }
-    newest_first(&mut files);
-    Ok(files)
-}
-
-/// Keeps the [`MAX_LISTED_FILES`] files that were changed last, the newest
-/// first (finding B5 of the audit `agents-data`): of a directory with more
-/// files the ones that are left out are the oldest, never the session an
-/// agent writes into right now. The order of a directory says nothing
-/// about age.
-fn newest_first(files: &mut Vec<FileInfo>) {
-    files.sort_by(|one, other| {
-        other
-            .modified_ms
-            .cmp(&one.modified_ms)
-            .then_with(|| one.name.cmp(&other.name))
-    });
-    files.truncate(MAX_LISTED_FILES);
-}
-
 /// The last `most` bytes of the regular file at the end of a path below
 /// the home, held to [`MAX_FILE_END_BYTES`]. `None` if the path leads to
 /// no regular file.
@@ -2152,5 +2133,15 @@ mod tests {
         for not_plain in ["", ".", "..", "a/b", "a b", "a\nb", "a\rb", "é", "$HOME"] {
             assert!(!plain_name(not_plain), "{not_plain:?}");
         }
+    }
+
+    /// Finding L1 of the review of 27 December 2026: a Mimir that was started
+    /// with the key of an AI client in its environment handed it to every
+    /// program of every pane.
+    #[test]
+    fn the_key_of_an_ai_client_reaches_no_pane() {
+        let host = LocalHost::new("/bin/sh".into(), TmuxServer::default(), Vec::new());
+        let taken = (crate::client_keys::KEY_VARIABLE.to_owned(), None);
+        assert!(host.pane_environment(None).contains(&taken));
     }
 }

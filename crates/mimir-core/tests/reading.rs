@@ -18,6 +18,7 @@ fn numbered(first: u64, texts: &[&str]) -> Vec<NumberedLine> {
             row,
             rows: 1,
             text: (*text).to_owned(),
+            blanked: 0,
         })
         .collect()
 }
@@ -78,16 +79,19 @@ fn a_marker_inside_a_wrapped_line_gives_that_line_whole() {
             row: 0,
             rows: 1,
             text: "before".into(),
+            blanked: 0,
         },
         NumberedLine {
             row: 1,
             rows: 3,
             text: "a long line".into(),
+            blanked: 0,
         },
         NumberedLine {
             row: 4,
             rows: 1,
             text: "after".into(),
+            blanked: 0,
         },
     ];
     let rows = whole(&kept, 4);

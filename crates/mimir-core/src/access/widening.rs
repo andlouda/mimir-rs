@@ -6,7 +6,8 @@
 //! ending the isolation of a pane, letting simple commands run unasked in
 //! one, switching access or a level on, raising the highest level of a
 //! pane, switching a set of approvals on in a pane, the developer mode and
-//! its switch SSH. None of them happens at one key press or click: the
+//! its switch SSH, making a client of the control interface, raising its
+//! level and letting go of the program it is pinned to. None of them happens at one key press or click: the
 //! window asks first. The first form of that kept the asking in the window
 //! alone, and the gate took the widening from whoever called it; the log
 //! entry and the change were two things.
@@ -83,6 +84,16 @@ pub enum Widening {
     /// What the user allowed for good counts again: this, and nothing else.
     /// Only a settings preset asks for it.
     StandingCounts(StandingList),
+    /// A client of the control interface is made: whoever has its key is let
+    /// in, up to this level. The name is the user's word.
+    ClientMade { name: String, highest: Level },
+    /// The client with this id gets a higher highest level.
+    ClientLevelRaised { client: String, highest: Level },
+    /// The client with this id is let in from any program again.
+    ClientUnpinned { client: String },
+    /// The user has looked at the list of clients, after it could not be told
+    /// which they had removed: those on it are let in again.
+    ClientsChecked,
 }
 
 impl Widening {
@@ -98,7 +109,11 @@ impl Widening {
             | Widening::DeveloperOn
             | Widening::DeveloperSshOn
             | Widening::DeveloperStays
-            | Widening::StandingCounts(_) => None,
+            | Widening::StandingCounts(_)
+            | Widening::ClientMade { .. }
+            | Widening::ClientLevelRaised { .. }
+            | Widening::ClientUnpinned { .. }
+            | Widening::ClientsChecked => None,
         }
     }
 
@@ -117,15 +132,20 @@ impl Widening {
             Widening::DeveloperSshOn => "developer_ssh_confirmed",
             Widening::DeveloperStays => "developer_stays_confirmed",
             Widening::StandingCounts(_) => "standing_counts_confirmed",
+            Widening::ClientMade { .. } => "ai_client_make_confirmed",
+            Widening::ClientLevelRaised { .. } => "ai_client_level_confirmed",
+            Widening::ClientUnpinned { .. } => "ai_client_unpin_confirmed",
+            Widening::ClientsChecked => "ai_clients_checked_confirmed",
         }
     }
 
     /// The level it names, for its entry.
     fn level(&self) -> Option<u8> {
         match self {
-            Widening::LevelOn(level) | Widening::PaneLevelRaised { highest: level, .. } => {
-                Some(level.number())
-            }
+            Widening::LevelOn(level)
+            | Widening::PaneLevelRaised { highest: level, .. }
+            | Widening::ClientMade { highest: level, .. }
+            | Widening::ClientLevelRaised { highest: level, .. } => Some(level.number()),
             _ => None,
         }
     }
@@ -168,7 +188,7 @@ impl Asked {
         if self.is_list {
             self.seen != now
         } else {
-            self.seen.elsewhere != now.elsewhere
+            self.seen.differs_elsewhere(&now)
         }
     }
 }
@@ -290,6 +310,7 @@ impl Gate {
         // What another window took away is known only once it was read. Not with
         // the state locked: this may ask the vault.
         self.seals().limits_look();
+        self.hear_of_clients();
         let now = (self.clock)();
         let list = {
             let mut state = self.state();
@@ -425,6 +446,22 @@ impl Gate {
                     set: set.clone(),
                 })
             }
+            UserChange::ClientLevel { client, highest } => {
+                // One that does not count is not known to have any level.
+                let now = self.client_to_change(client);
+                let now = now.map_or(Level::Read, |now| now.highest);
+                (*highest > now).then(|| Widening::ClientLevelRaised {
+                    client: client.clone(),
+                    highest: *highest,
+                })
+            }
+            // Nothing to let go of only where an entry that counts says so.
+            UserChange::ClientUnpinned(client) => self
+                .client_to_change(client)
+                .is_none_or(|now| now.program.is_some())
+                .then(|| Widening::ClientUnpinned {
+                    client: client.clone(),
+                }),
             _ => None,
         }
     }

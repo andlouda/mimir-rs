@@ -31,6 +31,16 @@ pub use crate::instance::INSTALLATION as DIRECTORY;
 pub const MANIFEST: &str = "manifest.json";
 /// The version of the form of the manifest.
 const VERSION: u32 = 1;
+/// How many files an installation of before 27 December 2026 has: the first
+/// of [`Layout::targets`], without the licence texts. Such a manifest is
+/// still taken, so that it can be brought up to date or removed.
+const FIRST_FILES: usize = 5;
+
+/// Whether a manifest or journal of `count` files can be of an installation
+/// that has `all` files.
+pub(crate) fn is_form(count: usize, all: usize) -> bool {
+    count == all || (count == FIRST_FILES && all > FIRST_FILES)
+}
 /// More than a manifest ever has.
 const MOST_MANIFEST_BYTES: u64 = 64 * 1024;
 /// More than a file of Mimir ever has: a sum is not made without end.
@@ -81,12 +91,13 @@ impl Layout {
     /// Every installed file, in the order of the manifest. The programs are
     /// in the one place for a user's own programs that systemd's file
     /// hierarchy and the XDG specification name; it cannot be chosen.
-    pub fn targets(&self) -> [Target; 5] {
+    pub fn targets(&self) -> [Target; 8] {
         let id = Instance::PRODUCTION.app_id();
         let programs = self.home.join(".local").join("bin");
         let icons = ["icons", "hicolor", "scalable", "apps"]
             .iter()
             .fold(self.data.clone(), |path, part| path.join(part));
+        let documents = self.data.join("doc").join("mimir");
         let target = |path: PathBuf, mode: u32| Target { path, mode };
         [
             target(programs.join("mimir"), 0o755),
@@ -102,6 +113,11 @@ impl Layout {
                     .join(format!("{id}.metainfo.xml")),
                 0o644,
             ),
+            // New files go at the end: an older manifest is the beginning
+            // of this list.
+            target(documents.join("LICENSE"), 0o644),
+            target(documents.join("NOTICE"), 0o644),
+            target(documents.join("THIRD-PARTY-LICENSES"), 0o644),
         ]
     }
 }
@@ -265,9 +281,12 @@ impl Manifest {
         }
     }
 
-    /// Whether it names exactly these files, in this order.
+    /// Whether it names exactly these files, in this order; or the files of
+    /// the first form, which are the first of them.
     fn names(&self, targets: &[PathBuf]) -> bool {
-        self.files.iter().map(|file| &file.path).eq(targets)
+        let count = self.files.len();
+        let named = self.files.iter().map(|file| &file.path);
+        is_form(count, targets.len()) && named.eq(targets.iter().take(count))
     }
 }
 

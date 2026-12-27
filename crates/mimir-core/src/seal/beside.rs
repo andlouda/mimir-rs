@@ -41,7 +41,11 @@
 //! somebody changed it, together with whatever an older pair in its place
 //! restricts, and writes a loss down as what holds from now on, with the word
 //! the log still has to hear of it: so it is said once, whoever finds it.
+//!
+//! What was taken from AI clients lies in a file and a note of its own, under
+//! the same rule ([`clients`]).
 
+pub(crate) mod clients;
 mod heard;
 mod note;
 

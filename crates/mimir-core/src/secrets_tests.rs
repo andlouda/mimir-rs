@@ -130,7 +130,7 @@ fn new_key_answers(vault: &Vault, leaving: Option<&str>) -> Vec<KeyAnswer> {
         .collect()
 }
 
-fn put_all(vault: &Vault) {
+pub(super) fn put_all(vault: &Vault) {
     for (id, value) in kept() {
         vault.put(&id, &secret(value)).unwrap();
     }
@@ -181,7 +181,7 @@ fn head_on_disk(directory: &Path) -> Head {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Found {
+pub(super) enum Found {
     Old,
     New,
 }
@@ -192,7 +192,7 @@ enum Found {
 /// whether it is the old one or the new one (and fails if it is neither or
 /// both) and leaves it open; every secret reads back from it, the index
 /// and the files agree, and what the stop left beside it is gone.
-fn crash_at_every_step(
+pub(super) fn crash_at_every_step(
     template: &Path,
     change: impl Fn(&Vault) -> Result<(), SecretError>,
     which: impl Fn(&Vault) -> Found,
@@ -253,14 +253,17 @@ fn a_key_for_a_purpose_comes_from_the_open_vault_and_changes_with_its_key() {
     let vault = Vault::open(place.path());
     vault.set_up(&secret(MASTER)).unwrap();
     let rules = vault.purpose_key("approval rules").unwrap();
-    assert_eq!(*vault.purpose_key("approval rules").unwrap(), *rules);
-    assert_ne!(*vault.purpose_key("pane levels").unwrap(), *rules);
-    assert_ne!(*vault.key().clone().unwrap(), *rules);
+    let again = vault.purpose_key("approval rules").unwrap();
+    assert_eq!(again.as_slice(), rules.as_slice());
+    let other = vault.purpose_key("pane levels").unwrap();
+    assert_ne!(other.as_slice(), rules.as_slice());
+    assert_ne!(vault.key_in_memory().unwrap().as_slice(), rules.as_slice());
 
     vault
         .change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[])
         .unwrap();
-    assert_ne!(*vault.purpose_key("approval rules").unwrap(), *rules);
+    let renewed = vault.purpose_key("approval rules").unwrap();
+    assert_ne!(renewed.as_slice(), rules.as_slice());
     vault.lock();
     assert_eq!(
         vault.purpose_key("approval rules").map(|_| ()),
@@ -279,7 +282,7 @@ fn after_another_master_password_the_old_head_and_the_old_password_open_nothing_
     put_all(&vault);
     let key = add_key(&vault, 1);
     let old_head = head_text(&directory);
-    let old_key = vault.key().clone().unwrap();
+    let old_key = vault.key_in_memory().unwrap();
     let old_question = vault.key_question(&key.id).unwrap();
     let old_answer = ask(&old_question);
     vault.lock();
@@ -520,7 +523,7 @@ fn a_vault_of_format_2_is_taken_over_whole_and_only_when_asked() {
     reads_all(&vault);
     assert_eq!(vault.findings(), Ok(Findings::default()));
     assert_eq!(head_text(&directory), old_head);
-    let old_key = vault.key().clone().unwrap();
+    let old_key = vault.key_in_memory().unwrap();
 
     // Without the key's answer, without the master password, or with the
     // wrong one, nothing is written.
@@ -855,7 +858,7 @@ fn a_write_that_broke_off_between_index_and_file_is_no_attack() {
     vault.set_up(&secret(MASTER)).unwrap();
     put_all(&vault);
     let (login, value) = kept().remove(0);
-    let key = vault.key().clone().unwrap();
+    let key = vault.key_in_memory().unwrap();
     let head = vault.current_head().unwrap().unwrap();
     let entries = place.path().join(ENTRIES);
 
@@ -1141,6 +1144,46 @@ fn test_clock() -> (
         move || now.load(Ordering::SeqCst)
     };
     (now, read)
+}
+
+/// Finding R5 of the audit of robustness: the wait after wrong master
+/// passwords counted by the clock of the day alone, and whoever set that
+/// clock ahead ended it. For what this run saw, the clock that cannot be
+/// set counts beside it. No real time has to pass: the wait here is an
+/// hour, and the test only looks that it is still there.
+///
+/// Fails without `.max(self.steady_wait())` in `master_attempt` and in
+/// `master_wait`.
+#[test]
+fn a_clock_set_ahead_does_not_end_the_wait_for_wrong_master_passwords_of_this_run() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let (now, clock) = test_clock();
+    let vault = Vault::open_with_clock_beside_the_steady_one(&directory, clock);
+    vault.set_up(&secret(MASTER)).unwrap();
+    vault.lock();
+    // One wrong one short of the limit, kept as counted before; the next
+    // wrong one reaches it and closes the way for an hour.
+    vault.keep_attempts(Attempts {
+        failed: CLOSED_AT - 1,
+        last: 0,
+    });
+    assert_eq!(
+        vault.unlock(&secret(NOT_THE_MASTER)),
+        Err(SecretError::Wrong)
+    );
+    assert_eq!(vault.master_wait().seconds, CLOSED_SECONDS);
+
+    // The clock of the day is set two hours ahead.
+    now.fetch_add(2 * CLOSED_SECONDS, Ordering::SeqCst);
+
+    let left = vault.master_wait().seconds;
+    assert!(left > 0 && left <= CLOSED_SECONDS, "{left}");
+    assert!(matches!(
+        vault.unlock(&secret(MASTER)),
+        Err(SecretError::TryLater { .. })
+    ));
+    assert_eq!(vault.state(), VaultState::Locked);
 }
 
 #[test]

@@ -2,21 +2,86 @@
 
 use std::collections::BTreeMap;
 
-/// The entries of a locale file: one `key: "text"` per line.
+/// What stands between the quotes of a line `key: "text"`, read as strictly
+/// as a YAML reader reads a double-quoted scalar on one line: the value
+/// begins and ends with a quote, and a quote inside it has a backslash
+/// before it. A bare quote inside ends the scalar for a YAML reader, which
+/// then fails on what follows, and the whole file is lost to the program
+/// (finding R5-M1 of the review of the earlier sessions: two English texts
+/// had one, and this reader, which only trimmed quotes, did not see it).
+fn scalar(value: &str) -> Result<String, &'static str> {
+    let inside = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .ok_or("the text does not stand between double quotes")?;
+    let mut text = String::with_capacity(inside.len());
+    let mut characters = inside.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '"' => return Err("a double quote inside the text has no backslash before it"),
+            '\\' => match characters.next() {
+                Some('"') => text.push('"'),
+                Some('\\') => text.push('\\'),
+                Some('n') => text.push('\n'),
+                Some('t') => text.push('\t'),
+                // Kept as written: the tests compare texts, they do not
+                // show them.
+                Some(other) => {
+                    text.push('\\');
+                    text.push(other);
+                }
+                None => return Err("the text ends in a lone backslash"),
+            },
+            other => text.push(other),
+        }
+    }
+    Ok(text)
+}
+
+/// The entries of a locale file: one `key: "text"` per line, each key
+/// once. A line that a YAML reader would not take, and a key that stands
+/// twice (the reader would silently keep one of the two), fail with the
+/// file and the line.
 fn entries(locale: &str) -> BTreeMap<String, String> {
     let path = format!("{}/locales/{locale}.yml", env!("CARGO_MANIFEST_DIR"));
     let content = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
-    content
-        .lines()
-        .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
-        .map(|line| {
-            let (key, text) = line
-                .split_once(": ")
-                .unwrap_or_else(|| panic!("{path}: not `key: text`: {line}"));
-            (key.to_owned(), text.trim().trim_matches('"').to_owned())
-        })
-        .filter(|(key, _)| key != "_version")
-        .collect()
+    let mut entries = BTreeMap::new();
+    for (number, line) in content.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let at = number + 1;
+        let (key, value) = line
+            .split_once(": ")
+            .unwrap_or_else(|| panic!("{path}:{at}: not `key: text`: {line}"));
+        if key == "_version" {
+            continue;
+        }
+        let text = scalar(value.trim()).unwrap_or_else(|why| panic!("{path}:{at}: {key}: {why}"));
+        let twice = entries.insert(key.to_owned(), text).is_some();
+        assert!(!twice, "{path}:{at}: the key {key} stands twice");
+    }
+    entries
+}
+
+// Fails if `scalar` goes back to trimming the quotes away
+// (`value.trim_matches('"')`): a text with a bare quote inside would read
+// as fine here and cost the program the whole file.
+#[test]
+fn a_text_with_a_bare_quote_inside_is_no_text_of_a_locale_file() {
+    assert_eq!(scalar(r#""plain""#).as_deref(), Ok("plain"));
+    assert_eq!(
+        scalar(r#""the entries under \"Isolated panes\" and""#).as_deref(),
+        Ok(r#"the entries under "Isolated panes" and"#)
+    );
+    assert_eq!(scalar(r#""a \\ b""#).as_deref(), Ok(r"a \ b"));
+    // The two lines of the finding, as they stood.
+    assert!(scalar(r#""the entries under "Isolated panes" and""#).is_err());
+    assert!(scalar(r#""It is what "Resume, isolated" goes by.""#).is_err());
+    // No quotes at all, one quote, a lone backslash at the end.
+    assert!(scalar("plain").is_err());
+    assert!(scalar(r#""open"#).is_err());
+    assert!(scalar(r#""ends in \""#).is_err());
 }
 
 /// The `%{name}` placeholders of a text, sorted.
@@ -118,4 +183,143 @@ fn a_changed_locale_file_makes_cargo_build_the_strings_again() {
         std::path::Path::new(&format!("{root}/{folder}/de.yml")).is_file(),
         "the folder the macro reads holds no de.yml"
     );
+}
+
+/// The key has one name in the German texts, the one the page with the
+/// shortcuts and every keycap has ("Umschalt"); eight texts said "Shift".
+#[test]
+fn the_german_texts_call_the_shift_key_umschalt() {
+    let english_name: Vec<String> = entries("de")
+        .into_iter()
+        .filter(|(_, text)| text.contains("Shift"))
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(english_name, Vec::<String>::new());
+}
+
+/// Every tool the checking hook is asked about is named where the page says
+/// what it checks: MultiEdit and NotebookEdit were missing.
+#[test]
+fn the_texts_name_every_tool_the_checking_hook_checks() {
+    for key in [
+        "ssh.hooks_check_help",
+        "hooks.checking_on",
+        "hooks.checking_on_not_compared",
+        "hooks.host_plan_checking",
+    ] {
+        for locale in ["de", "en"] {
+            let text = mimir_ui::text(key, locale);
+            for tool in mimir_core::guard::MATCHER.split('|') {
+                let named = text
+                    .split(|letter: char| !letter.is_alphanumeric())
+                    .any(|word| word == tool);
+                assert!(named, "{locale}, {key}: {tool}");
+            }
+        }
+    }
+}
+
+// Fails if the line of `list_agent_sessions` or of `resume_agent_session`
+// on the page AI (`ai.tool_*` in `locales/{de,en}.yml`) promises again that
+// the tool lists or resumes anything: both are held back, and every call is
+// refused (docs/SPEC.md, "Werkzeuge für frühere Sitzungen"). Or if a line
+// no longer says through which tools a client sees the agents that run
+// now.
+#[test]
+fn the_page_ai_says_that_both_tools_for_earlier_sessions_are_held_back() {
+    for (locale, held_back, refused, not_said) in [
+        (
+            "en",
+            "held back",
+            "refused",
+            ["typed and sent", "asked every time", "lists the earlier"],
+        ),
+        (
+            "de",
+            "zurückgehalten",
+            "abgelehnt",
+            [
+                "getippt und abgeschickt",
+                "jedes Mal gefragt",
+                "listet die früheren",
+            ],
+        ),
+    ] {
+        let texts = entries(locale);
+        for key in [
+            "ai.tool_list_agent_sessions",
+            "ai.tool_resume_agent_session",
+        ] {
+            let line = &texts[key];
+            for said in [
+                held_back,
+                refused,
+                "list_panes",
+                "read_agent",
+                "read_inbox",
+                "wait_for",
+            ] {
+                assert!(line.contains(said), "{locale} {key} {said}: {line}");
+            }
+            for gone in not_said {
+                assert!(!line.contains(gone), "{locale} {key} {gone}: {line}");
+            }
+        }
+    }
+}
+
+/// Level 4 does not wait for a yes every time: a permission lets a call
+/// through (finding T1). The text names what always asks and what does not.
+#[test]
+fn the_text_of_level_4_says_that_a_permission_lets_calls_through() {
+    for (locale, wrong, words) in [
+        (
+            "en",
+            "Every single action",
+            ["rm", "Enter", "none of your permissions", "developer mode"],
+        ),
+        (
+            "de",
+            "Jede einzelne Aktion",
+            [
+                "rm",
+                "Eingabetaste",
+                "keine deiner Freigaben",
+                "Entwicklermodus",
+            ],
+        ),
+    ] {
+        let text = mimir_ui::text("ai.level_run_means", locale);
+        assert!(!text.contains(wrong), "{locale}: {text}");
+        for word in words {
+            assert!(text.contains(word), "{locale}, {word}: {text}");
+        }
+    }
+}
+
+// Fails if one of these keys comes back into a locale file: nothing in the
+// window names them since the tools for earlier sessions were held back
+// and the record of isolated panes became another branch's (finding R5-M4).
+// `settings.place_isolated_panes` in particular is the key of a place this
+// branch does not have; a second text under that name would stand beside
+// the one the owner of that place brings.
+#[test]
+fn the_texts_of_what_left_the_window_are_gone_from_both_files() {
+    for locale in ["de", "en"] {
+        let texts = entries(locale);
+        for retired in [
+            "notice.ai_resumed",
+            "question.resume",
+            "question.resume_local",
+            "settings.place_isolated_panes",
+        ] {
+            assert!(!texts.contains_key(retired), "{locale}: {retired}");
+        }
+        // And nothing of the removed marks.
+        let marks = texts
+            .keys()
+            .filter(|key| key.contains("isolated_mark") || key.starts_with("sessions.marks_"))
+            .count();
+        assert_eq!(marks, 0, "{locale}");
+    }
 }

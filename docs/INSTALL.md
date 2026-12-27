@@ -97,6 +97,7 @@ Die Vorgaben gelten, wenn die XDG-Variable fehlt oder keinen absoluten Pfad nenn
 | Programmeintrag | `$XDG_DATA_HOME/applications/io.github.andlouda.Mimir.desktop` (Vorgabe `~/.local/share`) |
 | Symbol | `$XDG_DATA_HOME/icons/hicolor/scalable/apps/io.github.andlouda.Mimir.svg` |
 | Beschreibung (AppStream) | `$XDG_DATA_HOME/metainfo/io.github.andlouda.Mimir.metainfo.xml` |
+| Lizenz, Urhebervermerk, Lizenztexte der Bausteine | `$XDG_DATA_HOME/doc/mimir/` (`LICENSE`, `NOTICE`, `THIRD-PARTY-LICENSES`) |
 | Manifest, vorige Version, Sperre | `$XDG_DATA_HOME/mimir-rs-install/` |
 | Mimirs Daten | `$XDG_DATA_HOME/mimir-rs/`, `mimir-rs-vault/`, `mimir-rs-record/` |
 | frühere Einstellungsdatei | `$XDG_CONFIG_HOME/mimir-rs/` (Vorgabe `~/.config`) |
@@ -109,7 +110,7 @@ Die Vorgaben gelten, wenn die XDG-Variable fehlt oder keinen absoluten Pfad nenn
 - **"… wurde seit der Installation verändert":** Sieh dir die Datei an. Mit `--force` ersetzt das Skript sie; eine Kopie der bisherigen Version hebt es in diesem Fall nicht auf.
 - **"In … dürfen auch andere schreiben":** Führe die Zeile mit `chmod` aus, die dabeisteht. Sie nimmt nur anderen das Schreiben; deine Rechte bleiben.
 - **"Für … ist kein Platz mehr":** Der alte Stand ist noch da. Schaffe Platz und starte noch einmal.
-- **"Das Manifest … ist beschädigt"** oder **"…/transaction/journal ist beschädigt":** Verschiebe `$XDG_DATA_HOME/mimir-rs-install/` an einen anderen Ort und räume die fünf Dateien aus der Tabelle selbst weg, dann installiere neu. Mimirs Daten sind davon nicht berührt.
+- **"Das Manifest … ist beschädigt"** oder **"…/transaction/journal ist beschädigt":** Verschiebe `$XDG_DATA_HOME/mimir-rs-install/` an einen anderen Ort und räume die acht Dateien aus der Tabelle selbst weg, dann installiere neu. Mimirs Daten sind davon nicht berührt.
 
 ## Was es mit Absicht nicht gibt
 

@@ -7,6 +7,7 @@ pub mod askpass;
 pub mod audit;
 pub mod bar_sets;
 pub mod claude_hooks;
+pub mod client_keys;
 mod closed_codes;
 pub mod connect_failure;
 // The server of the test socket: only in a build with test mode
@@ -36,6 +37,7 @@ mod input_latch;
 pub mod installed;
 pub mod installer;
 pub mod instance;
+pub mod isolation_read;
 mod key_login;
 mod key_vouch;
 pub mod keyring;
@@ -64,6 +66,7 @@ mod pane;
 pub mod pane_mark;
 pub mod pane_name;
 pub mod pane_numbers;
+mod past_sessions;
 mod patience;
 pub mod plain_file;
 pub mod presets;
@@ -79,6 +82,7 @@ pub mod run_lock;
 pub mod screen_lock;
 pub mod seal;
 pub mod secrets;
+pub mod security_log;
 mod sessions_on_host;
 pub mod sets;
 mod spawn;
@@ -90,6 +94,7 @@ pub mod ssh_agent;
 pub mod ssh_keys;
 pub mod ssh_profile;
 pub mod store;
+pub mod swap;
 #[cfg(feature = "test-mode")]
 pub mod test_mode;
 pub mod tmux;
@@ -99,9 +104,12 @@ mod turns;
 // knows the trait `hardware_key::Authenticator` alone.
 #[cfg(feature = "hardware-key")]
 pub mod usb_key;
+pub mod vault_changes;
 pub mod vault_lock;
 pub mod vault_marker;
 pub mod vault_seen;
+pub mod vault_watch;
+pub mod vault_ways_log;
 pub mod whole_file;
 pub mod writing;
 

@@ -59,7 +59,7 @@ enum Part {
 }
 
 /// Every page with a band, by the key of its name and its actions.
-const PAGES: [(&str, &[&[Part]]); 8] = [
+const PAGES: [(&str, &[&[Part]]); 9] = [
     (
         "overview.title",
         &[
@@ -67,6 +67,7 @@ const PAGES: [(&str, &[&[Part]]); 8] = [
                 Part::Button("overview.view_terminals"),
                 Part::Button("overview.view_agents"),
             ],
+            &[Part::Button("overview.sessions")],
             &[Part::Button("overview.back")],
         ],
     ),
@@ -108,6 +109,15 @@ const PAGES: [(&str, &[&[Part]]); 8] = [
     ),
     ("ai.title", &[&[Part::Button("ai.back")]]),
     ("inbox.title", &[&[Part::Button("inbox.close")]]),
+    // The page of sessions (since 24 December 2026): its name, reading
+    // again and the way back.
+    (
+        "sessions.title",
+        &[
+            &[Part::Button("sessions.again")],
+            &[Part::Button("sessions.back")],
+        ],
+    ),
 ];
 
 /// A band as a page builds it, in the type of the pages.

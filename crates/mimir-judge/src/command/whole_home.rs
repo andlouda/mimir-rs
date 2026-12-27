@@ -27,6 +27,11 @@
 //!   home searches the project. Behind a `;` the `cd` may have failed, and
 //!   both hold. What changes the directory in parentheses holds in them.
 //!
+//! `rm` of everything in a home is `rm` of the home: `rm -rf ~/*`, `cd ~ &&
+//! rm -rf *` ([`what_holds_it_all`]). The usual entry of the hook asks about
+//! every `rm` anyway; this holds where it decides nothing but a bar list the
+//! user took `rm` from ("fragt immer, wenn ganz `/` oder `~` gemeint ist").
+//!
 //! The scripts of the checking hook on a host read the same way (`wt`, `op`,
 //! `cg`, called from `sj`); the lists `whole_home` and `not_whole_home` of
 //! `ssh_file_forms.json` hold the three readers against each other.
@@ -235,12 +240,42 @@ fn leaves_out(word: &str) -> bool {
     word.starts_with("--exclude")
 }
 
+/// A path whose last part stands for whatever is there (`~/*`, `/.*`), as
+/// the directory it stands in: to `rm` one is as good as the other. The
+/// scripts: `al`.
+fn what_holds_it_all(path: &str) -> String {
+    let (directory, last) = match path.rsplit_once('/') {
+        Some((directory, last)) => (Some(directory), last),
+        None => (None, path),
+    };
+    let is_all = last.contains('*')
+        && last
+            .chars()
+            .all(|character| matches!(character, '*' | '?' | '.' | '[' | ']' | '!' | '^'));
+    match (is_all, directory) {
+        (true, Some(directory)) => format!("{directory}/."),
+        (true, None) => ".".to_owned(),
+        (false, _) => path.to_owned(),
+    }
+}
+
 /// The directories a word names, read from each of these. The scripts:
 /// `gt`.
 fn named_from(word: &str, directories: &[String], homes: &[&str]) -> Vec<String> {
+    named_by(word, directories, homes, false)
+}
+
+/// [`named_from`]; `removes`: for `rm`, to which everything in a directory
+/// is the directory.
+fn named_by(word: &str, directories: &[String], homes: &[&str], removes: bool) -> Vec<String> {
     let word = place::at_home(&place::with_pwd_as_variable(word), homes);
     let mut named = Vec::new();
     for path in written_out(&word).unwrap_or_default() {
+        let path = if removes {
+            what_holds_it_all(&path)
+        } else {
+            path
+        };
         match place::relative_of(&path) {
             Some(relative) => named.extend(
                 directories
@@ -255,12 +290,12 @@ fn named_from(word: &str, directories: &[String], homes: &[&str]) -> Vec<String>
 
 /// Whether a word names a home itself or a directory above one, as it stands or behind its `=`. A
 /// quoted `~` is no home for any shell. The scripts: `hr`.
-fn names_a_home(word: &Word, directories: &[String], homes: &[&str]) -> bool {
+fn names_a_home(word: &Word, directories: &[String], homes: &[&str], removes: bool) -> bool {
     if word.text().starts_with('~') && !word.raw().starts_with('~') {
         return false;
     }
     with_value(word.text()).into_iter().any(|path| {
-        named_from(path, directories, homes)
+        named_by(path, directories, homes, removes)
             .iter()
             .any(|path| holds_a_home(path, homes))
     })
@@ -331,11 +366,13 @@ fn takes_a_home(
         for word in behind {
             options.option(word);
         }
-        if recurses(program, &options) {
+        // The owner's rule for `rm` holds without `-r` too: `rm -f ~/*`.
+        let removes = program == "rm";
+        if removes || recurses(program, &options) {
             let (places, alone) = operands(program, behind);
             if places
                 .iter()
-                .any(|place| names_a_home(&words[at + 1 + place], &directories, homes))
+                .any(|place| names_a_home(&words[at + 1 + place], &directories, homes, removes))
             {
                 return true;
             }

@@ -57,6 +57,7 @@ fn entry(
         host_key: None,
         way: None,
         keyring: None,
+        count: None,
         time,
         role: "mcp".to_owned(),
         client: client.to_owned(),
@@ -802,7 +803,9 @@ fn the_texts_say_what_the_log_holds_and_what_it_never_holds() {
     // An empty log is said to be empty; nothing is said about what was.
     assert_eq!(
         mimir_ui::text("audit.empty", "en"),
-        "The log holds no entry. One is written as soon as an AI client asks to be let in."
+        "The log holds no entry. One is written as soon as an AI client asks to be let in, and \
+         when something happens that the log keeps for you, such as the vault locking or a change \
+         of the hooks or the developer mode."
     );
     // The words in a row are the words of the page "AI": one log, one way
     // to read it.

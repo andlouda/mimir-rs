@@ -97,6 +97,21 @@ fn key_bytes(key: NamedKey, application_cursor: bool) -> Option<Vec<u8>> {
 /// Where the answer to a tool goes.
 pub type Answer = oneshot::Sender<Result<Carried, Refusal>>;
 
+/// Who has a pane opened that is to hear which pane it became. Said by
+/// the one who asks, never read off the fact that somebody listens: the
+/// user's own resume of an earlier session listens too, and its pane is
+/// the user's (finding R5-M3 of the review of the earlier sessions).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opener {
+    /// The user, in the window.
+    User,
+    /// A client of the control interface, through a tool.
+    Client,
+}
+
+/// Who opens a pane, and where the answer goes.
+pub type Opened = (Opener, Answer);
+
 /// What the gate asks of the window.
 pub enum Ask {
     /// Every pane there is, isolated ones included: the gate leaves those
@@ -1672,6 +1687,8 @@ impl Workspace {
             | Tool::ListHostSessions { profile }
             | Tool::OpenHostSession { profile, .. }
             | Tool::EndHostSession { profile, .. }
+            | Tool::ListAgentSessions { profile }
+            | Tool::ResumeAgentSession { profile, .. }
             | Tool::AddForward { profile, .. }
             | Tool::RemoveForward { profile, .. } => Some(profile.as_str()),
             _ => None,
@@ -1780,7 +1797,7 @@ impl Workspace {
                     .map(|pane| (pane, edge));
                 let reply = self.naming_new_pane(name, reply, window, cx);
                 self.note = Some(t!("notice.ai_opened_pane").into_owned());
-                self.open_pane_for(placement, Some(reply), window, cx);
+                self.open_pane_for(placement, Some((Opener::Client, reply)), window, cx);
             }
             Tool::NamePane { pane, name } => match pane_names::normalized(&name) {
                 // The user has said yes to this name, as the question showed
@@ -1967,6 +1984,16 @@ impl Workspace {
                 let answer = self.move_pane_for_client(pane, beside, side, cx);
                 self.say_arranged_if(&answer);
                 let _ = reply.send(answer.map(Carried::Changed));
+            }
+            // Earlier sessions are not for clients yet: the gate holds
+            // both tools back and never hands them on (`docs/SPEC.md`,
+            // "Werkzeuge für frühere Sitzungen"). Asked all the same, the
+            // window carries neither out.
+            Tool::ListAgentSessions { .. } | Tool::ResumeAgentSession { .. } => {
+                let _ = reply.send(Err(refusal(
+                    RefusalCode::Barred,
+                    super::past_sessions::HELD_BACK,
+                )));
             }
             Tool::ListForwards {} => self.forwards_for_client(reply, window, cx),
             Tool::AddForward {

@@ -5,10 +5,10 @@
 use std::fmt::Debug;
 
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, Page,
-    PaneInfo, PaneRights, PaneSide, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, SetInfo,
-    Side, Tool, ToolAccess, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_LINE,
-    MAX_PART_WIDTH, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
+    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, HelloKey, Level, Levels, NamedKey,
+    Page, PaneInfo, PaneRights, PaneSide, ReadWhat, ReferenceKind, RefusalCode, ServerMessage,
+    SetInfo, Side, Tool, ToolAccess, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY,
+    MAX_LINE, MAX_PART_WIDTH, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde::de::DeserializeOwned;
@@ -84,6 +84,8 @@ fn place(tool: &Tool) -> usize {
         Tool::SetWidth { .. } => 46,
         Tool::MovePane { .. } => 47,
         Tool::ListPaneRights {} => 48,
+        Tool::ListAgentSessions { .. } => 49,
+        Tool::ResumeAgentSession { .. } => 50,
     }
 }
 
@@ -336,6 +338,21 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
             r#"{"type":"move_pane","pane":3,"beside":1,"side":"above"}"#,
         ),
         (Tool::ListPaneRights {}, r#"{"type":"list_pane_rights"}"#),
+        (
+            Tool::ListAgentSessions {
+                profile: "0123456789abcdef0123456789abcdef".to_owned(),
+            },
+            r#"{"type":"list_agent_sessions","profile":"0123456789abcdef0123456789abcdef"}"#,
+        ),
+        (
+            Tool::ResumeAgentSession {
+                profile: THIS_MACHINE.to_owned(),
+                project: "-home-u-proj".to_owned(),
+                session: "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e".to_owned(),
+                name: None,
+            },
+            r#"{"type":"resume_agent_session","profile":"local","project":"-home-u-proj","session":"0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e"}"#,
+        ),
     ]
 }
 
@@ -816,6 +833,23 @@ fn the_level_of_every_tool() {
             },
             Level::Navigate,
         ),
+        // The earlier sessions of an agent are read like the sessions
+        // without a pane; resuming one opens a pane and types into it.
+        (
+            Tool::ListAgentSessions {
+                profile: THIS_MACHINE.to_owned(),
+            },
+            Level::Read,
+        ),
+        (
+            Tool::ResumeAgentSession {
+                profile: THIS_MACHINE.to_owned(),
+                project: "-home-u-proj".to_owned(),
+                session: "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e".to_owned(),
+                name: Some("resumed".to_owned()),
+            },
+            Level::Run,
+        ),
     ];
 
     // No variant is missing from the table.
@@ -881,6 +915,10 @@ fn the_pane_a_tool_touches() {
             | Tool::CurrentAccess {}
             // It tells of every pane at once and names none.
             | Tool::ListPaneRights {}
+            // An earlier session is named by its host, its project and its
+            // id; the pane it gets is a new one.
+            | Tool::ListAgentSessions { .. }
+            | Tool::ResumeAgentSession { .. }
             // A forward belongs to a profile, not to a pane.
             | Tool::ListForwards {}
             | Tool::AddForward { .. }
@@ -974,9 +1012,22 @@ fn what_a_client_says() {
             protocol: PROTOCOL,
             role: "mcp".into(),
             name: "claude-code".into(),
+            key: None,
         },
         r#"{"type":"hello","protocol":1,"role":"mcp","name":"claude-code"}"#,
     );
+    let with_key = ClientMessage::Hello {
+        protocol: PROTOCOL,
+        role: "mcp".into(),
+        name: "claude-code".into(),
+        key: Some(HelloKey::new("mimir_00".into())),
+    };
+    pinned(
+        &with_key,
+        r#"{"type":"hello","protocol":1,"role":"mcp","name":"claude-code","key":"mimir_00"}"#,
+    );
+    // The key is a secret: no message that is printed says it.
+    assert!(!format!("{with_key:?}").contains("mimir_00"));
     pinned(
         &ClientMessage::Call {
             id: 7,
@@ -1082,6 +1133,7 @@ fn what_mimir_answers() {
             text: "$ ls\nCargo.toml".into(),
             complete: true,
             marker: None,
+            blanked: 0,
         },
         r#"{"type":"content","id":7,"pane":3,"text":"$ ls\nCargo.toml","complete":true}"#,
     );
@@ -1092,6 +1144,7 @@ fn what_mimir_answers() {
             text: String::new(),
             complete: false,
             marker: None,
+            blanked: 0,
         },
         r#"{"type":"content","id":9,"pane":3,"text":"","complete":false}"#,
     );
@@ -1103,6 +1156,7 @@ fn what_mimir_answers() {
             text: "b".into(),
             complete: false,
             marker: Some(17),
+            blanked: 0,
         },
         r#"{"type":"content","id":9,"pane":3,"text":"b","complete":false,"marker":17}"#,
     );
@@ -1166,6 +1220,7 @@ fn the_words_of_the_small_types() {
     pinned(&RefusalCode::Protocol, r#""protocol""#);
     pinned(&RefusalCode::Barred, r#""barred""#);
     pinned(&RefusalCode::Locked, r#""locked""#);
+    pinned(&RefusalCode::Key, r#""key""#);
     pinned(&RefusalCode::RateLimited, r#""rate_limited""#);
     pinned(&Side::Right, r#""right""#);
     pinned(&Side::Below, r#""below""#);
@@ -1415,6 +1470,7 @@ fn a_message_is_one_line_whatever_its_text() {
         id: 1,
         pane: 2,
         text: "a\nb\r\nc\u{2028}d\u{85}e\u{0}f".into(),
+        blanked: 0,
         complete: true,
         marker: None,
     };
@@ -2498,7 +2554,10 @@ fn the_tools_that_arrange_the_window_take_their_words_and_nothing_more() {
             &format!(r#"{{"type":"show_page","page":"{}"}}"#, page.word()),
         );
     }
-    assert_eq!(Page::ALL.map(Page::word), ["settings", "ssh", "log"]);
+    assert_eq!(
+        Page::ALL.map(Page::word),
+        ["settings", "ssh", "log", "sessions"]
+    );
     assert_eq!(
         WindowPart::ALL.map(WindowPart::word),
         ["sidebar", "agent_panel"]

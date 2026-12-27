@@ -152,6 +152,7 @@ async fn open_anyway_does_not_lift_what_the_start_shut() {
     let not_hardened = Hardened {
         not_dumpable: false,
         no_core_file: true,
+        ..Hardened::WHOLE
     };
     let core = start(&places, not_hardened, Some(REASON));
 
@@ -242,6 +243,10 @@ fn proof_requests(proof: fn() -> VaultProof) -> Vec<(&'static str, Request)> {
             },
         ),
         ("StartSealsAnew", Request::StartSealsAnew { proof: proof() }),
+        (
+            "MakeRecordKeyAnew",
+            Request::MakeRecordKeyAnew { proof: proof() },
+        ),
         ("TakeOverVault", Request::TakeOverVault { proof: proof() }),
         (
             "AnswerForNewVaultKey",
@@ -317,6 +322,7 @@ async fn no_request_takes_a_proof_in_an_unprotected_memory_before_the_user_chose
     let not_hardened = Hardened {
         not_dumpable: false,
         no_core_file: true,
+        ..Hardened::WHOLE
     };
     let core = start(&places, not_hardened, None);
     let unprotected = |response: &Response| {

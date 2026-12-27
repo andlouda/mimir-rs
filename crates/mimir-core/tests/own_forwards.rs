@@ -118,6 +118,8 @@ fn remove(local_port: u16) -> Tool {
 }
 
 async fn call_over(setup: &Setup, connection: u64, tool: Tool) -> ServerMessage {
+    // Who is let in is not what these tests are about.
+    setup.gate.let_in_unticketed(connection);
     setup.gate.call_from(connection, &client(), ID, tool).await
 }
 

@@ -181,6 +181,7 @@ fn responses() {
             rows: 24,
             complete: true,
             marker: None,
+            blanked: 0,
         }),
         json!({
             "type": "pane_content", "text": "a\nb", "columns": 80, "rows": 24, "complete": true
@@ -194,6 +195,7 @@ fn responses() {
             rows: 24,
             complete: false,
             marker: Some(17),
+            blanked: 0,
         }),
         json!({
             "type": "pane_content", "text": "b", "columns": 80, "rows": 24, "complete": false,
@@ -250,6 +252,18 @@ fn events() {
     assert_eq!(
         as_json(&Event::CoreFailed {}),
         json!({"type": "core_failed"})
+    );
+    assert_eq!(
+        as_json(&Event::CoreStalled {}),
+        json!({"type": "core_stalled"})
+    );
+    assert_eq!(
+        as_json(&Event::CoreRecovered {}),
+        json!({"type": "core_recovered"})
+    );
+    assert_eq!(
+        as_json(&Event::VaultWatchFailed {}),
+        json!({"type": "vault_watch_failed"})
     );
     // A login in a pane waits for the vault, or waits no longer: the pane
     // and nothing else, no profile, no host, no question of ssh.
@@ -494,6 +508,7 @@ fn every_message_survives_a_round_trip() {
         rows: 2,
         complete: true,
         marker: None,
+        blanked: 0,
     };
     let text = serde_json::to_string(&response).unwrap();
     assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), response);
@@ -1601,6 +1616,17 @@ fn requests_that_manage_the_vault() -> Vec<(Request, Value)> {
                 "proof": {"by": "master", "master": TYPED_MASTER},
             }),
         ),
+        // Second review of the vault (25 December 2026, VH2-M4): a request
+        // of its own for the key of the record.
+        (
+            Request::MakeRecordKeyAnew {
+                proof: proof_by_master(),
+            },
+            json!({
+                "type": "make_record_key_anew",
+                "proof": {"by": "master", "master": TYPED_MASTER},
+            }),
+        ),
     ]
 }
 
@@ -1907,6 +1933,7 @@ fn an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key() {
             "confirm_vault_gone",
             "open_vault_unprotected",
             "start_seals_anew",
+            "make_record_key_anew",
         ]
     );
     for (name, (_, wire)) in names.iter().zip(&requests) {

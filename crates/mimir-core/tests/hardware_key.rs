@@ -1197,6 +1197,63 @@ fn a_refusal_after_which_the_count_cannot_be_read_counts_as_a_wrong_pin() {
 
 // The key's own words are data.
 
+/// A key that says "this I cannot do" to a credential and counts a try all
+/// the same.
+struct CountsARefusal {
+    left: u32,
+    takes: u32,
+}
+
+impl Authenticator for CountsARefusal {
+    fn pin_tries_left(&mut self) -> Result<u32, KeyError> {
+        Ok(self.left)
+    }
+
+    fn make_credential(
+        &mut self,
+        _pin: &Secret,
+        _relying_party: &str,
+        _name: &str,
+    ) -> Result<Vec<u8>, KeyError> {
+        self.left -= self.takes;
+        Err(KeyError::NotSupported)
+    }
+
+    fn answer(
+        &mut self,
+        _pin: &Secret,
+        _relying_party: &str,
+        _credential: &[u8],
+        _salt: &[u8; 32],
+    ) -> Result<Secret, KeyError> {
+        Err(KeyError::NotSupported)
+    }
+}
+
+/// Second review of 25 December 2026, VH2-L4: the fallback to a credential
+/// without the protection of the PIN sends the same PIN once more. It is
+/// worth that only where the refusal took no try.
+///
+/// Fails if `Guard::protection_refused` asks only whether the count could
+/// be read (`left: Some(_)`), as the free function does.
+#[test]
+fn a_refusal_that_took_a_try_is_no_reason_to_send_the_pin_again() {
+    let pin = Secret::new(RIGHT.as_bytes().to_vec());
+    for (takes, worth_it) in [(0, true), (1, false)] {
+        let mut guard = Guard::new(CountsARefusal { left: FULL, takes });
+        let made = guard.make_protected_credential(&pin, false, RELYING_PARTY, NAME);
+        assert!(matches!(
+            made,
+            Attempt::Refused {
+                why: KeyError::NotSupported,
+                left: Some(_),
+            }
+        ));
+        assert!(mimir_core::hardware_key::protection_refused(&made));
+        assert_eq!(guard.protection_refused(&made), worth_it, "takes {takes}");
+    }
+}
+
 #[test]
 fn the_keys_own_words_are_passed_on_as_one_plain_line() {
     let key = StandIn::new();

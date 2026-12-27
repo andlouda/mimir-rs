@@ -211,8 +211,30 @@ fn the_configuration_of_a_test_counts_only_with_the_socket_of_a_test() {
 
 #[test]
 fn the_word_mcp_starts_the_server_for_agents_and_takes_nothing_else() {
-    assert_eq!(arguments(&["mcp"]), Ok(Command::Mcp(None)));
-    // It has no options but the instance: what follows is wrong, not ignored.
+    let mcp = |key_file: Option<&str>| {
+        Ok(Command::Mcp {
+            instance: None,
+            key_file: key_file.map(Into::into),
+        })
+    };
+    assert_eq!(arguments(&["mcp"]), mcp(None));
+    // The file with the key of the client, by a path that means the same
+    // file wherever the agent starts it.
+    for given in [&["--key-file", "/k/key"][..], &["--key-file=/k/key"]] {
+        let given: Vec<&str> = ["mcp"].iter().chain(given).copied().collect();
+        assert_eq!(arguments(&given), mcp(Some("/k/key")));
+    }
+    for wrong in [&["--key-file", "key"][..], &["--key-file"]] {
+        let given: Vec<&str> = ["mcp"].iter().chain(wrong).copied().collect();
+        assert_eq!(arguments(&given), Err("--key-file".to_owned()));
+    }
+    // Never the key itself; and what was given is not repeated.
+    assert_eq!(
+        arguments(&["mcp", "--key=mimir_00"]),
+        Err("--key".to_owned())
+    );
+    // It has no other options but the instance: what follows is wrong, not
+    // ignored.
     assert_eq!(
         arguments(&["mcp", "--render", "gpu"]),
         Err("--render".to_owned())
@@ -237,7 +259,11 @@ fn an_instance_is_named_by_a_switch_and_a_wrong_name_is_a_wrong_argument() {
         };
         assert_eq!(options.instance, dev);
         let with_word: Vec<&str> = ["mcp"].iter().chain(given).copied().collect();
-        assert_eq!(arguments(&with_word), Ok(Command::Mcp(Some(dev.clone()))));
+        let mcp = Command::Mcp {
+            instance: Some(dev.clone()),
+            key_file: None,
+        };
+        assert_eq!(arguments(&with_word), Ok(mcp));
     }
     let Ok(Command::Run(options)) = arguments(&[]) else {
         panic!("a run");

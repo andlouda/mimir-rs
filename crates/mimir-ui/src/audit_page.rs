@@ -136,8 +136,12 @@
 //! rendering every painted area costs time on each key press. The band,
 //! the buttons and the field are small.
 
+mod core_log;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+pub use core_log::unwritten_text;
 
 use gpui::{
     actions, div, point, prelude::*, px, rgb, AnyElement, App, Context, Div, Entity, EventEmitter,
@@ -290,6 +294,10 @@ pub struct AuditState {
     pub entries: Vec<LogRow>,
     /// Lines of the log that could not be read.
     pub damaged: usize,
+    /// Lines of Mimir's own log that could not be written so far, and those
+    /// of this run that are lost (`mimir_core::security_log`).
+    pub core_waiting: u64,
+    pub core_lost: u64,
 }
 
 /// What the page asks of its owner.
@@ -498,6 +506,10 @@ pub fn tool_text(entry: &LogRow) -> String {
     match entry.tool.as_str() {
         mimir_core::audit::GAVE_WAY => return t!("audit.tool_gave_way").into_owned(),
         mimir_core::audit::GAVE_WAY_LOSING => return t!("audit.tool_gave_way_losing").into_owned(),
+        mimir_core::audit::NO_HELLO => return t!("audit.tool_no_hello").into_owned(),
+        mimir_core::audit::HELLO_WRONG_PROGRAM => {
+            return t!("audit.tool_hello_wrong_program").into_owned()
+        }
         _ => {}
     }
     // The words of the user's role, and those of what the core saw by
@@ -539,6 +551,16 @@ pub fn tool_text(entry: &LogRow) -> String {
         "developer_mode_confirmed" => "audit.tool_developer_mode_confirmed",
         "developer_ssh_confirmed" => "audit.tool_developer_ssh_confirmed",
         "developer_stays_confirmed" => "audit.tool_developer_stays_confirmed",
+        "ai_client_make_confirmed" => "audit.tool_ai_client_make_confirmed",
+        "ai_client_level_confirmed" => "audit.tool_ai_client_level_confirmed",
+        "ai_client_unpin_confirmed" => "audit.tool_ai_client_unpin_confirmed",
+        "ai_client_made" => "audit.tool_ai_client_made",
+        "ai_client_removed" => "audit.tool_ai_client_removed",
+        "ai_client_level" => "audit.tool_ai_client_level",
+        "ai_client_pinned" => "audit.tool_ai_client_pinned",
+        "ai_client_unpinned" => "audit.tool_ai_client_unpinned",
+        "ai_clients_checked" => "audit.tool_ai_clients_checked",
+        "ai_clients_checked_confirmed" => "audit.tool_ai_clients_checked_confirmed",
         "pane_level_confirmed" => "audit.tool_pane_level_confirmed",
         "pane_set_confirmed" => "audit.tool_pane_set_confirmed",
         "pane_level_read" => "audit.tool_pane_level_read",
@@ -586,6 +608,17 @@ pub fn tool_text(entry: &LogRow) -> String {
         "vault_record_key_swapped" => "audit.tool_vault_record_key_swapped",
         "vault_record_key_orphaned" => "audit.tool_vault_record_key_orphaned",
         "vault_limits_lost" => "audit.tool_vault_limits_lost",
+        "vault_record_key_anew" => "audit.tool_vault_record_key_anew",
+        "vault_ways_changed_while_differing" => "audit.tool_vault_ways_changed_while_differing",
+        "vault_ways_changed_while_lost" => "audit.tool_vault_ways_changed_while_lost",
+        "vault_ways_confirmed" => "audit.tool_vault_ways_confirmed",
+        "vault_given_up_seals" => "audit.tool_vault_given_up_seals",
+        "vault_given_up_record_key" => "audit.tool_vault_given_up_record_key",
+        "vault_given_up_earlier_record_key" => "audit.tool_vault_given_up_earlier_record_key",
+        "vault_given_up_isolation_marks" => "audit.tool_vault_given_up_isolation_marks",
+        "vault_given_up_way_record" => "audit.tool_vault_given_up_way_record",
+        "vault_given_up_restrictions" => "audit.tool_vault_given_up_restrictions",
+        "vault_given_up_log_ends" => "audit.tool_vault_given_up_log_ends",
         "vault_seals_unreadable" => "audit.tool_vault_seals_unreadable",
         "vault_log_cut" => "audit.tool_vault_log_cut",
         "vault_record_cut" => "audit.tool_vault_record_cut",
@@ -593,7 +626,6 @@ pub fn tool_text(entry: &LogRow) -> String {
         "vault_deletions_taken_in" => "audit.tool_vault_deletions_taken_in",
         "vault_attempts_damaged" => "audit.tool_vault_attempts_damaged",
         "vault_opened_unprotected" => "audit.tool_vault_opened_unprotected",
-        "vault_way_removed" => "audit.tool_vault_way_removed",
         "seal_confirmed" => "audit.tool_seal_confirmed",
         "seal_discarded" => "audit.tool_seal_discarded",
         "seals_started_anew" => "audit.tool_seals_started_anew",
@@ -603,7 +635,10 @@ pub fn tool_text(entry: &LogRow) -> String {
         "session_limits_lifted" => "audit.tool_session_limits_lifted",
         mimir_core::audit::KEYRING_FROM_PANE => "audit.tool_keyring_from_pane",
         mimir_core::audit::KEYRING_UNREAD => "audit.tool_keyring_unread",
-        _ => return as_data(&entry.tool),
+        word => match core_log::key_of(word) {
+            Some(key) => key,
+            None => return as_data(&entry.tool),
+        },
     };
     t!(key).into_owned()
 }
@@ -714,6 +749,11 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 }
                 None => tool,
             };
+            // An entry that stands for several says how many.
+            let tool = match entry.count {
+                Some(count) => format!("{tool} {}", t!("audit.count_of", count = count)),
+                None => tool,
+            };
             if entry.named {
                 format!("{tool} {}", t!("audit.named"))
             } else {
@@ -799,11 +839,15 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                     Some((set, None)) => t!("audit.about_set", set = as_data(set)),
                     None => match mimir_core::bar_sets::read_named(by) {
                         Some(list) => t!("audit.about_bar_list", list = as_data(list)),
-                        None => match mimir_core::presets::PresetId::read_named(by) {
-                            Some(preset) => {
-                                t!("audit.about_preset", preset = as_data(preset.word()))
-                            }
-                            None => t!("audit.allowed_by_rule", rule = as_data(by)),
+                        // The name of the client, or its id where it is gone.
+                        None => match by.strip_prefix("client:") {
+                            Some(client) => t!("audit.about_client", client = as_data(client)),
+                            None => match mimir_core::presets::PresetId::read_named(by) {
+                                Some(preset) => {
+                                    t!("audit.about_preset", preset = as_data(preset.word()))
+                                }
+                                None => t!("audit.allowed_by_rule", rule = as_data(by)),
+                            },
                         },
                     },
                 }
@@ -1629,6 +1673,7 @@ impl AuditPage {
             .gap(m(PAD_SMALL))
             .child(reason)
             .children(self.damaged_line())
+            .children(self.unwritten_line())
             .child(empty);
         self.push(blocks, none);
     }
@@ -1673,6 +1718,7 @@ impl AuditPage {
                 .flex_col()
                 .gap(m(PAD_SMALL))
                 .children(self.damaged_line())
+                .children(self.unwritten_line())
                 .child(empty);
             self.push(blocks, none);
             return;
@@ -1696,6 +1742,7 @@ impl AuditPage {
             .flex_col()
             .child(count)
             .children(self.damaged_line())
+            .children(self.unwritten_line())
             .child(times);
         self.push(blocks, beside);
 

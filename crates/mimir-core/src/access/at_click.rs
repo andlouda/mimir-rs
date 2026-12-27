@@ -101,7 +101,8 @@ pub(super) struct Click {
     pub(super) seal_left: bool,
     /// The sets that were on in the pane and are off now, for the log.
     pub(super) sets_off: Vec<String>,
-    /// The level the pane had, as it was written, before a change of it.
+    /// The level the pane or the client had, as it was written, before a
+    /// change of it.
     pub(super) level_before: Option<Level>,
     /// The switches of the developer mode as the page showed them before a
     /// change of them ([`Gate::developer_switches`]).
@@ -133,6 +134,17 @@ pub struct Clicked {
 pub(super) struct Seen {
     pub(super) takes: u64,
     pub(super) elsewhere: Moment,
+    /// The same of what other windows took from the clients of the control
+    /// interface, which they keep in a file of its own while their vault is
+    /// locked (`crate::seal::beside::clients`).
+    pub(super) clients: u64,
+}
+
+impl Seen {
+    /// Whether another window took something away between the two.
+    pub(super) fn differs_elsewhere(&self, other: &Self) -> bool {
+        (self.elsewhere, self.clients) != (other.elsewhere, other.clients)
+    }
 }
 
 impl State {
@@ -141,6 +153,7 @@ impl State {
         Seen {
             takes: self.takes,
             elsewhere: self.seals.limits_moment(),
+            clients: self.clients_heard,
         }
     }
 }
@@ -187,7 +200,15 @@ impl Gate {
     /// it says is handed to [`Gate::gives`] with the write.
     fn takes_seen(&self) -> Seen {
         self.seals().limits_look_first();
+        self.hear_of_clients();
         self.state().seen()
+    }
+
+    /// Looks at what other windows took from the clients. Not with the state
+    /// locked: it reads two small files.
+    pub(super) fn hear_of_clients(&self) {
+        let heard = self.client_nos.overtaken();
+        self.state().clients_heard = heard;
     }
 
     /// Whether the user took anything away since `seen`, in this window or in
@@ -198,6 +219,7 @@ impl Gate {
     pub(super) fn was_overtaken(&self, seen: Seen) -> bool {
         // What another window took away is known only once it was read.
         self.seals().limits_look();
+        self.hear_of_clients();
         self.state().seen() != seen
     }
 
@@ -237,6 +259,9 @@ impl Gate {
         match change {
             UserChange::PaneLevel { pane, .. } => {
                 click.level_before = Some(self.level_as_written(*pane));
+            }
+            UserChange::ClientLevel { client, .. } => {
+                click.level_before = self.client_to_change(client).map(|now| now.highest);
             }
             UserChange::Developer(_) => {
                 click.waited = self.rights_wait_for_vault();
@@ -282,8 +307,24 @@ impl Gate {
                 self.lengthen_bar(&store, list, rule, &mut click);
             }
             UserChange::LocalHookAsks => self.end_local_mode(&store, &mut click),
+            UserChange::ClientRemoved(client) => {
+                if is_profile_id(client) {
+                    self.drop_client(&store, client, &mut click);
+                } else {
+                    click.failed = true;
+                }
+            }
+            // Raising it is the finishing thread's.
+            UserChange::ClientLevel { client, highest } => {
+                self.lower_client(&store, client, &mut click, |value| {
+                    let lowers = *highest < value.highest;
+                    value.highest = value.highest.min(*highest);
+                    lowers
+                });
+            }
             // `begin` made one of the mode of a switch.
             UserChange::DeveloperSwitch(..)
+            | UserChange::ClientUnpinned(_)
             | UserChange::PanePlace { .. }
             | UserChange::PaneForgotten(_) => {}
         }

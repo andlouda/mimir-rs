@@ -26,7 +26,7 @@ use mimir_core::access::{
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::seal::{MemorySeals, Seals, INDEX_NAME, KEY_NAME};
 use mimir_core::store::Store;
-use mimir_proto::control::{Levels, PaneInfo, ServerMessage, Tool};
+use mimir_proto::control::{Levels, PaneInfo, RefusalCode, ServerMessage, Tool};
 
 /// The panes the window has.
 pub const PANES: [u64; 3] = [1, 2, 3];
@@ -39,6 +39,10 @@ pub const ANSWERED_BY_THE_GATE: [&str; 4] = [
     "current_access",
     "list_pane_rights",
 ];
+
+/// The tools the gate holds back: every call is refused before anybody is
+/// asked (`docs/SPEC.md`, "Werkzeuge für frühere Sitzungen").
+pub const HELD_BACK: [&str; 2] = ["list_agent_sessions", "resume_agent_session"];
 
 /// A window with the panes [`PANES`], each with a shell that waits at its
 /// prompt and takes pasted text, in a directory with a remote. Its user
@@ -237,11 +241,32 @@ impl Swept {
     /// Calls a tool and proves that nothing stopped the call: the window
     /// was handed exactly this call (`open_reference` arrives as the link
     /// the gate made of it), or the gate answered it itself, without a
-    /// refusal. A sweep that does not prove this proves nothing.
+    /// refusal. A sweep that does not prove this proves nothing. Of a tool
+    /// that is held back ([`HELD_BACK`]) it proves the contrary: it was
+    /// refused as barred, and the window was neither asked nor handed it.
     pub async fn let_through(&self, tool: &Tool) -> ServerMessage {
         self.window.carried.lock().unwrap().clear();
         let answer = self.call(tool.clone()).await;
         let carried = self.window.carried.lock().unwrap().clone();
+        if HELD_BACK.contains(&tool.name()) {
+            assert!(carried.is_empty(), "{tool:?} reached the window");
+            let asked = self.window.asked.lock().unwrap();
+            assert!(
+                !asked.iter().any(|asked| asked.name() == tool.name()),
+                "{tool:?} was asked about"
+            );
+            assert!(
+                matches!(
+                    answer,
+                    ServerMessage::Refused {
+                        code: RefusalCode::Barred,
+                        ..
+                    }
+                ),
+                "{tool:?} is held back: {answer:?}"
+            );
+            return answer;
+        }
         if ANSWERED_BY_THE_GATE.contains(&tool.name()) {
             assert!(
                 carried.is_empty(),
