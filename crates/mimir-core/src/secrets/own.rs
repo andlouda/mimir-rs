@@ -282,6 +282,11 @@ pub fn is_own(id: &SecretId) -> bool {
     OWN_SECRETS.contains(&id.as_str()) || family_of(id).is_some()
 }
 
+/// Whether this is a name of one of [`OWN_FAMILIES`].
+pub(super) fn is_of_a_family(id: &SecretId) -> bool {
+    family_of(id).is_some()
+}
+
 fn family_of(id: &SecretId) -> Option<&'static OwnFamily> {
     OWN_FAMILIES.iter().find(|family| (family.is)(id.as_str()))
 }
@@ -320,9 +325,15 @@ pub fn retired_number(retired: &str, id: &SecretId) -> Option<u64> {
 /// needed any more deleted them all when a directory listed as empty,
 /// review of 25 December 2026, VH2-H1). They are 32 bytes each, one for
 /// each new key of the vault; see [`MANY_RETIRED`].
+///
+/// `lost` are the secrets the index lists and whose files are gone or do not
+/// open: a retired one among them keeps its number, so that none is given
+/// twice (review of the branch, L1). Only those: the number in the name of a
+/// file somebody put there is not asked.
 pub(super) fn carried_under_a_new_key(
     mut carried: Vec<Carried>,
     mut next: u64,
+    lost: &[SecretId],
 ) -> Result<(Vec<Carried>, u64), SecretError> {
     for own in &OWN {
         let retired = match own.on_new_key {
@@ -332,7 +343,9 @@ pub(super) fn carried_under_a_new_key(
         let numbers = |carried: &[Carried]| -> Vec<u64> {
             carried
                 .iter()
-                .filter_map(|(id, _, _)| retired_number(retired, id))
+                .map(|(id, _, _)| id)
+                .chain(lost)
+                .filter_map(|id| retired_number(retired, id))
                 .collect()
         };
         // The mark of a key that is gone is no key: it is not retired, or
@@ -354,8 +367,8 @@ pub(super) fn carried_under_a_new_key(
 
 /// What a new key of the vault makes final when a secret of Mimir's own is
 /// missing or does not open: said in the forms that make a new key before
-/// they are sent, and written into the log for each such secret before the
-/// vault is rewritten (third review of 25 December 2026, VH3-M4; before,
+/// they are sent, and written into the log for each such secret once the
+/// new key stands (third review of 25 December 2026, VH3-M4; before,
 /// it went without a word).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GivenUp {

@@ -366,7 +366,7 @@ fn a_takeover_that_failed_says_so_and_changes_nothing_on_the_page(cx: &mut TestA
     page.update(cx, |page, cx| page.refuse(VaultRefusal::Inconsistent, cx));
     assert_eq!(
         problem(&page, cx).as_deref(),
-        Some("The list of secrets and the secrets on disk do not agree. Nothing was changed; the problems are named on this page.")
+        Some("The list of secrets and the secrets on disk do not agree. No new key of the vault was made. If the vault is locked, open it first: then this page names what is missing and what a new key would give up for good.")
     );
     // The form is still there, and the old format with it.
     assert!(shown(cx, "vault-form-take-over"));

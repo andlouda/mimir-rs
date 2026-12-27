@@ -259,3 +259,22 @@ fn a_vault_of_format_2_gets_nothing_an_older_build_does_not_know() {
     assert!(!head_text(&directory).contains("\"pin\""));
     assert!(vault.kept().unwrap().is_empty());
 }
+
+// Fails if the number in the name of a planted file is asked for the next
+// retired key: the largest one would stop every new key of the vault.
+#[test]
+fn a_planted_name_with_the_largest_number_stops_no_new_key() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Vault::open(&directory);
+    vault.set_up(&secret(MASTER)).unwrap();
+    vault.put(&id(RECORD_KEY), &Secret::new(vec![7; 32])).unwrap();
+    let planted = id(&format!("{RECORD_KEY_RETIRED}{}", u64::MAX));
+    fs::write(entries_of(&directory).join(planted.file_name()), "planted").unwrap();
+    vault
+        .change_master_password(&secret(MASTER), &secret(NEW_MASTER), &[])
+        .unwrap();
+    let retired = vault.retired_under(RECORD_KEY_RETIRED).unwrap();
+    assert_eq!(retired.len(), 1);
+    assert_eq!(retired[0].0, 1);
+}

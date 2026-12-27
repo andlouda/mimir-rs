@@ -14,8 +14,8 @@
 //!   new key of the vault.
 //! - **VH3-M4.** A new key of the vault makes final what was missing or did
 //!   not open among Mimir's own secrets (`crate::secrets::GivenUp`): one
-//!   entry for each, before the vault is rewritten. The entry says that
-//!   the new key was asked for in that state; the forms said before what
+//!   entry for each, once the new key stands and only if it does. The new
+//!   key says itself what it was; the forms said before what
 //!   follows from it.
 //!
 //! The entries are the window's, name nothing beside their word
@@ -51,48 +51,39 @@ pub(crate) enum Act {
     NewKey,
 }
 
-/// How the ways stood before the change; `None` where it cannot be told (a
-/// locked vault, no vault).
-struct Before(Option<WaysStand>);
-
-/// Runs a change of the ways (`change`) and writes into the log what this
-/// module says of it: before it what it gives up, after it in which state
-/// the ways were.
+/// Runs a change of the ways (`change`) and writes into the log, after it,
+/// what this module says of it: what it gave up, and in which state the ways
+/// were. Nothing for a change that was refused.
 pub(crate) fn around(
     vault: Option<&Vault>,
     log: Option<&AuditLog>,
     act: Act,
     change: impl FnOnce() -> Response,
 ) -> Response {
-    let before = before(vault, log, act);
-    let answer = change();
-    after(&before, act, &answer, log);
-    answer
-}
-
-/// Looked at before the change. For a new key of the vault, every secret
-/// of Mimir's own that it will give up is written into the log now.
-fn before(vault: Option<&Vault>, log: Option<&AuditLog>, act: Act) -> Before {
     let Some(vault) = vault else {
-        return Before(None);
+        return change();
     };
-    if act == Act::NewKey {
-        for kind in vault.own_given_up().unwrap_or_default() {
-            write(log, kind.word());
+    match act {
+        Act::KeyAdded => {
+            let before = vault.ways_stand().ok();
+            let answer = change();
+            if !is_refusal(&answer) {
+                write_all(log, word_of(before, act));
+            }
+            answer
         }
-    }
-    Before(vault.ways_stand().ok())
-}
-
-/// After the change: if it was made (`answer` is no refusal, neither of the
-/// core nor of the hardware key) while the
-/// ways read "changed" or "lost", that is written into the log.
-fn after(before: &Before, act: Act, answer: &Response, log: Option<&AuditLog>) {
-    if is_refusal(answer) {
-        return;
-    }
-    if let Some(word) = word_of(before.0, act) {
-        write(log, word);
+        // The new key itself says what it was made over: it had the key of
+        // the vault in hand, also where the vault was locked (review of the
+        // branch, M1 and L5). What an earlier one said is not this one's.
+        Act::NewKey => {
+            let _ = vault.take_new_key_note();
+            let answer = change();
+            if let Some(note) = vault.take_new_key_note() {
+                write_all(log, note.given_up.iter().map(|kind| kind.word()));
+                write_all(log, word_of(Some(note.stand), act));
+            }
+            answer
+        }
     }
 }
 
@@ -115,8 +106,11 @@ fn is_refusal(answer: &Response) -> bool {
     )
 }
 
-fn write(log: Option<&AuditLog>, word: &'static str) {
-    if let Some(log) = log {
+fn write_all(log: Option<&AuditLog>, words: impl IntoIterator<Item = &'static str>) {
+    let Some(log) = log else {
+        return;
+    };
+    for word in words {
         let _ = log.record(&vault_entry(word));
     }
 }

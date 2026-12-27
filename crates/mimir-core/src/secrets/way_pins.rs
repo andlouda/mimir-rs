@@ -321,6 +321,12 @@ impl Vault {
         ways: &[WayOnDisk],
         granted: Option<(&str, PinOnDisk)>,
     ) -> Result<(), SecretError> {
+        // Only beside an index: a vault of format 2 cannot tell a record
+        // that was deleted, and an older build would take it for a secret
+        // of the user's.
+        if !matches!(&head, HeadOnDisk::Now(head) if head.has_index()) {
+            return Ok(());
+        }
         let mut kept = self.kept_under(key, &head)?;
         if kept.lost {
             // Written anew from the head as it is: its ways, and of their
@@ -361,6 +367,9 @@ impl Vault {
         key: &VaultKey,
         head: Head,
     ) -> Result<(), SecretError> {
+        if !head.has_index() {
+            return Ok(());
+        }
         let on_disk = HeadOnDisk::Now(head);
         let mut kept = self.kept_under(key, &on_disk)?;
         let HeadOnDisk::Now(head) = &on_disk else {
@@ -421,11 +430,21 @@ impl Vault {
     pub fn ways_stand(&self) -> Result<WaysStand, SecretError> {
         let turn = self.turn()?;
         let (key, head) = self.key_and_head(&turn, Use::Quiet)?;
-        let kept = self.kept_under(&key, &head)?;
+        self.stand_of(&key, &head)
+    }
+
+    /// The same for a head of a vault that has ways, under a key it was
+    /// proved against: for a new key, which looks at them anyway.
+    pub(super) fn stand_under(&self, key: &VaultKey, head: &Head) -> Result<WaysStand, SecretError> {
+        self.stand_of(key, &HeadOnDisk::Now(head.clone()))
+    }
+
+    fn stand_of(&self, key: &VaultKey, head: &HeadOnDisk) -> Result<WaysStand, SecretError> {
+        let kept = self.kept_under(key, head)?;
         if kept.lost {
             return Ok(WaysStand::Lost);
         }
-        let (Some(list), HeadOnDisk::Now(head)) = (&kept.list, &head) else {
+        let (Some(list), HeadOnDisk::Now(head)) = (&kept.list, head) else {
             return Ok(WaysStand::Same);
         };
         let now = listed(&head.ways);
