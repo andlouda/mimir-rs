@@ -4390,7 +4390,7 @@ Geschrieben ohne Compiler auf `w-r-steps`. Was gilt, steht in der SPEC ("Sperrli
 1. **Frage:** Der Plan ließ die Sets eines Panes allein aus dem Register gelten und nahm ihre Einträge und Siegel weg. Auch hier? **Entscheidung:** Nein. Eintrag, Siegel und jedes Register gelten zusammen, das Strengste zählt. Fällt eines aus, halten die anderen. Preis: Der alte Code für die Einträge bleibt.
 2. **Frage:** Ein Set wird bei gesperrtem Tresor ausgeschaltet. Was war sonst an? **Entscheidung:** Was der Eintrag sagt, ungeprüft; ohne Eintrag nichts. Beides begrenzt nur.
 3. **Frage:** Eine Regel einer Sperrliste steht nur noch in einem Register. **Entscheidung:** Sie sperrt, steht in der Liste und lässt sich dort wegnehmen. "Behalten" nimmt sie nicht weg (so wollte es der Plan, Schritt 9).
-4. **Frage:** Was gilt für Sperrlisten nach einem Verlust? **Entscheidung:** Alles Bekannte und dazu Mimirs eigene Regeln, bis der Nutzer sie einzeln wegnimmt.
+4. **Frage:** Was gilt für Sperrlisten nach einem Verlust? **Entscheidung:** Alles, was Eintrag, Siegel und das andere Register noch sagen. Mimirs eigene Regeln auf Dauer dazuzulegen holte keine verlorene Regel zurück und nähme nur Regeln wieder auf, die der Nutzer herausgenommen hat. Solange das Register im Tresor sich nicht lesen lässt, kommen sie trotzdem dazu.
 
 **Offen:** Schritt 7 (Sitzungen, die enden) und der Rest von Schritt 9 (die Einträge der Sperrlisten sind nicht nur noch Notizen).
 

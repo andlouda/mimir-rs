@@ -2,12 +2,11 @@
 //! and seals of before (`docs/SPEC.md`, "Eine Einschränkung endet nur durch
 //! deinen Klick"; [`crate::limits`]).
 //!
-//! Until the entries of before go (steps 5 to 12 of the plan), both hold and
-//! the stricter one counts. Every place that restricts writes the entry as it
-//! did and says the word to the register beside it; the readings of the
-//! highest level and of the sets of a pane ask both. The bar lists and the
-//! mode of this machine's hook are kept in the register as well, and nobody
-//! reads them there yet.
+//! The entries hold beside it, and the stricter one counts. Every place that
+//! restricts writes the entry as it did and says the word to the register
+//! beside it; the readings of the highest level, of the sets of a pane and of
+//! the bar lists ask both. The mode of this machine's hook is kept in the
+//! register as well, and nobody reads it there yet.
 //!
 //! Lifting has one door, [`Gate::gives`]: what the click changed in the
 //! seals is changed in the register, and nothing an entry or a seal loses in
@@ -206,7 +205,8 @@ impl Gate {
     }
 
     /// A set was switched off in a session, or every set (`None`). `on`: what
-    /// was on until then.
+    /// was on until then, or what the entry says of it while no seal can be
+    /// checked: it only bounds.
     pub(super) fn restrict_set(
         &self,
         session: &PaneSession,
@@ -215,12 +215,14 @@ impl Gate {
     ) {
         let place = place_shown(session);
         let kept = self.kept_registers();
-        // What was never on takes no place in the register.
+        // What was never on takes no place in the register. While the vault is
+        // locked nobody can say what was on, and the word is kept beside it.
         let bounds_some = |kept: &Arc<Limits>| {
             kept.sets_at_most(&place)
                 .is_some_and(|sets| !sets.is_empty())
         };
-        if kept.is_empty() || (on.is_empty() && !kept.iter().any(bounds_some)) {
+        let told = !matches!(self.seals().reading(), Reading::Withheld(_));
+        if told && (kept.is_empty() || (on.is_empty() && !kept.iter().any(bounds_some))) {
             return;
         }
         self.restrict(match set {
@@ -256,21 +258,25 @@ impl Gate {
 
     /// The user confirmed a choice on the page "AI", inside [`Gate::gives`]:
     /// that is their click for the sets it names. With an open vault the seal
-    /// says it, and the register follows ([`Gate::lift_with`]); since a vault
-    /// ended the register beside it is told here.
+    /// says it, and the register follows ([`Gate::lift_with`]); a register beside
+    /// it that bounds the session is told every set here, for it knows only what
+    /// was switched off.
     pub(super) fn lift_confirmed_sets(&self, content: &Value, seen: Seen) -> bool {
-        if matches!(self.seals().reading(), Reading::Open(_)) {
-            return true;
-        }
         let Ok(choice) = serde_json::from_value::<PaneSetsValue>(content.clone()) else {
             return false;
         };
         let (place, choice) = choice.as_choice();
+        let seals = self.seals();
+        if matches!(seals.reading(), Reading::Open(_))
+            && !seals.registers().beside_bounds_sets(&place)
+        {
+            return true;
+        }
         let words: Vec<Word> = switched_on(&place, &choice)
             .into_iter()
             .map(Word::Give)
             .collect();
-        self.seals().limits_say(&words, seen.elsewhere)
+        seals.limits_say(&words, seen.elsewhere)
     }
 
     /// The pane of a session is gone: what was switched on there ends.
@@ -331,6 +337,29 @@ impl Gate {
             name,
             rules: BTreeSet::from([rule.to_vec()]),
         });
+    }
+
+    /// Whether a register bars by this rule in a list, whatever its entry and
+    /// its seal say.
+    pub(super) fn register_bars(&self, list: &str, rule: &[String]) -> bool {
+        self.seals().registers().bars(list).contains(rule)
+    }
+
+    /// The user takes a rule out of a bar list, inside [`Gate::gives`] and
+    /// before the entry is written. `false` if it may not be said any more.
+    pub(super) fn lift_bar(&self, list: &str, rule: &[String], seen: Seen) -> bool {
+        let give = Give::Unbar {
+            list: list.to_owned(),
+            rules: BTreeSet::from([rule.to_vec()]),
+        };
+        self.seals().limits_say(&[Word::Give(give)], seen.elsewhere)
+    }
+
+    /// The user deletes a bar list, or says that it was theirs to go, inside
+    /// [`Gate::gives`]: no register keeps a rule of it.
+    pub(super) fn lift_bar_list(&self, list: &str, seen: Seen) -> bool {
+        let give = Give::BarGone(list.to_owned());
+        self.seals().limits_say(&[Word::Give(give)], seen.elsewhere)
     }
 
     /// The hook of this machine asks from now on.

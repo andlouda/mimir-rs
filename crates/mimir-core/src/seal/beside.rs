@@ -44,7 +44,6 @@
 
 mod note;
 
-use std::collections::BTreeSet;
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -54,9 +53,9 @@ use serde_json::Value;
 
 use super::{lock, HeldNote, HELD_KIND};
 use crate::audit::is_profile_id;
-use crate::limits::register::{sessions_as_written, sessions_read, NotKept, Revisions, Word};
+use crate::limits::register::{beside_as_written, beside_read, NotKept, Revisions, Word};
 use crate::limits::writes::{count_begins, write_after, write_read};
-use crate::limits::{Limits, Place, Take};
+use crate::limits::{Limits, Take};
 use crate::line_file;
 use crate::patience::Deadline;
 use crate::store::{Store, StoreError};
@@ -327,7 +326,7 @@ impl Beside {
             return OnDisk::lost(write, digest);
         }
         if let Some(content) = content.flatten() {
-            let Some(limits) = sessions_read(&content).filter(is_sound) else {
+            let Some(limits) = beside_read(&content).filter(is_sound) else {
                 return OnDisk::lost(write, digest);
             };
             said.limits = Some(limits);
@@ -377,9 +376,9 @@ impl Beside {
     /// begins anew. A window that has seen the high one finds a lower one
     /// then, which is a loss for it: the strictest, never more.
     fn write(&self, mut said: Said) -> bool {
-        // The sessions alone are kept here. What is remembered has to be what
-        // is read back, or every look finds a change.
-        said.limits = said.limits.map(|limits| limits.only(|_| true));
+        // What is remembered has to be what is read back, or every look finds a
+        // change.
+        said.limits = said.limits.map(Limits::as_kept_beside);
         let disk = self.on_disk();
         // The number that was there is lost. Another window may have seen it,
         // and this one must not come below it.
@@ -421,7 +420,7 @@ impl Beside {
         };
         let content = match &said.limits {
             Some(limits) => {
-                let value = sessions_as_written(limits)
+                let value = beside_as_written(limits)
                     .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
                 let Some(value) = value else {
                     return false;
@@ -471,7 +470,7 @@ impl Beside {
                     answer = answer.and(word.apply(&mut limits).map_err(NotKept::Refused));
                 }
                 let said = Said {
-                    limits: limits.restricts_sessions().then_some(limits),
+                    limits: limits.says_something().then_some(limits),
                     ..before.clone()
                 };
                 (said, answer)
@@ -717,18 +716,11 @@ impl Beside {
     }
 }
 
-/// Whether Mimir could have written these sessions.
+/// Whether Mimir could have written these sessions and bar lists.
 fn is_sound(limits: &Limits) -> bool {
-    limits.places().all(|place| {
+    let sessions = limits.places().all(|place| {
         place.profile.as_deref().is_none_or(is_profile_id)
             && crate::tmux::check_session(&place.session).is_ok()
-    })
-}
-
-/// The sessions of `limits` that `known` names, and all others.
-pub(super) fn split(limits: &Limits, known: &BTreeSet<Place>) -> (Limits, Limits) {
-    (
-        limits.only(|place| known.contains(place)),
-        limits.only(|place| !known.contains(place)),
-    )
+    });
+    sessions && limits.lists().all(|list| is_profile_id(list))
 }

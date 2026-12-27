@@ -3655,7 +3655,7 @@ impl Gate {
             }
             SealedKind::BarListRemoved => {
                 if now.content.is_null() {
-                    seals.unseal(BAR_KIND, id)
+                    self.lift_bar_list(id, clicked.seen) && seals.unseal(BAR_KIND, id)
                 } else {
                     seals.seal_written(BAR_KIND, id, &now.content)
                 }
@@ -3808,7 +3808,9 @@ impl Gate {
             }
             // Kept: what its seal keeps goes back into the store.
             SealedKind::PaneLevelRemoved => put_back(PANE_LEVEL_KIND),
-            SealedKind::BarList => given(&|| self.delete_with_seal(&store, BAR_KIND, id)),
+            SealedKind::BarList => given(&|| {
+                self.lift_bar_list(id, clicked.seen) && self.delete_with_seal(&store, BAR_KIND, id)
+            }),
             // Every entry of the mode, as the choice on the page "Hooks" does
             // it: an older one with its seal would hold again behind the one
             // that goes.

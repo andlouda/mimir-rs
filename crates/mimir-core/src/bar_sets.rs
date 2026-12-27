@@ -166,6 +166,8 @@ pub fn read_bar(store: &Store, seals: &Seals, id: Option<&str>) -> Vec<Vec<Strin
     if !told {
         rules.extend(bar::destructive());
     }
+    // What the user put in holds also where the entry and its seal lost it.
+    rules.extend(seals.registers().bars(id));
     rules.sort();
     rules.dedup();
     // All of it, also where lists came together to more than one entry may

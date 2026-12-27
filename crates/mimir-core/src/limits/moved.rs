@@ -81,6 +81,7 @@ impl Old {
                     let list = BarList {
                         name: name.clone(),
                         rules: rules.clone(),
+                        own: BTreeSet::new(),
                     };
                     (id.clone(), list)
                 })
@@ -133,9 +134,8 @@ impl Old {
                 .bars
                 .get(id)
                 .is_some_and(|kept| kept.rules.is_superset(rules));
-            // A new list begins with Mimir's own rules, which it bars more
-            // by than this one: only what a click makes shorter is taken out
-            // of it again.
+            // Mimir's own rules, with which the register begins a new list,
+            // stand beside these there and bar nothing by themselves.
             if !there {
                 words.push(Take::Bar {
                     list: id.clone(),
