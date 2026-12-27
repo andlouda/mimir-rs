@@ -252,6 +252,30 @@ fn a_refused_click_leaves_the_draft_of_an_end_that_broke_off() {
     }
 }
 
+/// A window that never read the register was to delete the vault, and broke off
+/// before the proof: its draft says the strictest. Then the vault goes, and the
+/// user says so in a window that knows the last word. Fails if that window
+/// takes the draft for what the vault left: a loss without one.
+#[test]
+fn a_draft_that_knew_nothing_takes_nothing_from_a_window_that_knows() {
+    let mut world = World::new(true);
+    world.settle(A);
+    world.settle(B);
+    world.click(A, 1, Level::Write);
+    world.look();
+    world.lock(A);
+    world.restart(A);
+    world.begin_end(A);
+    world.restart(A);
+    world.vanish();
+    world.say_gone(B);
+    let chosen = world.owner.chosen;
+    assert_eq!(world.levels(B), chosen);
+    assert!(!world.windows[B].seals.take_limits_lost());
+    world.restart(B);
+    assert_eq!(world.levels(B), chosen, "restarted");
+}
+
 /// This window is locked and sees that the file in the vault is another one.
 /// The note of the last write was taken away before it looked, and then the
 /// vault goes. Fails if it needs the note to remember what it saw: its older
