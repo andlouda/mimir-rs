@@ -45,6 +45,23 @@ K1 (Schlüssel je KI-Client) ist keine Voraussetzung. Wird es zuerst gebaut, fas
 | V9 | nur der Vergleich, ohne "Anwenden"; der Rest wartet auf V5 und R12 |
 | V10 | wartet auf V9 |
 
+### Stand auf `w-p1c` (27. Dezember 2026, geschrieben ohne Compiler)
+
+| Schritt | Stand |
+| --- | --- |
+| V1 | das Register hat die Angaben (`w-r-steps`); hier zusammengeführt |
+| V2 | geschrieben: `access/machine.rs`, Tests in `machine_levels.rs` |
+| V3 | geschrieben: ein Blick vor `permission_for`, einer in `opening_of`, einer direkt vor dem Ausführen; Tests in `standing_held.rs` |
+| V4 | dazu `Widening::StandingCounts` mit der ganzen Liste statt einer Prüfsumme (`access/standing.rs`) |
+| V5 | geschrieben: `access/apply_preset.rs` (nicht `access/presets.rs`), Tests in `presets_applied.rs` |
+| V6 | dazu das Ende im Protokoll (`log_ended_preset`) |
+| V7 | Knöpfe für Speichern, Umbenennen und Löschen |
+| V8 | die Seite "KI" sagt, dass Freigaben ruhen; noch nicht angesehen |
+| V9 | geschrieben: `workspace/presets.rs`, `preset_changes.rs`; noch nicht angesehen. Es fehlt der Weg zu den zwei Schritten nach dem Anwenden ("einfache Befehle" je Pane, "nur sperren") |
+| V10 | Fälle 8.27 bis 8.34 im Testplan |
+
+Offen im Register (Schritt 12): die Seite zeigt noch nicht, dass eine Angabe nur neben dem Tresor steht oder nur in diesem Lauf gilt.
+
 **Für V5:** Eine Änderung des Entwicklermodus, die "nach jedem Start aus" sagt, zählt im Tor als Wegnehmen (`UserChange::takes`) und macht damit das Ja für alles ungültig, was danach kommt. Die Öffnungen einer Liste brauchen deshalb einen gemeinsamen Zug im Tor, nicht mehrere `begin_ticketed` nacheinander.
 
 ## V0. Modell und Texte

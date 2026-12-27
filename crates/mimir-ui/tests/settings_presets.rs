@@ -2,7 +2,7 @@
 //! (`docs/SPEC.md`, "Einstellungsvorlagen"; `docs/VORLAGEN-BAUPLAN.md`, V8):
 //! it says what holds and what the chosen preset wants otherwise, shows what
 //! a preset would change with what opens and what gets stricter apart, and
-//! applies nothing.
+//! asks its owner to apply one only with a click on "Apply" (V9).
 //!
 //! Where things are comes from where the page says its parts are.
 
@@ -11,9 +11,13 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{px, size, Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext};
-use mimir_core::access::{DeveloperMode, ListedPreset, OwnStanding};
+use mimir_core::access::{
+    Allows, Approval, DeveloperMode, ListedPreset, OwnStanding, PresetNarrowed, PresetNext,
+    StandingList, Widening,
+};
 use mimir_core::claude_hooks;
-use mimir_core::presets::plan::{Change, Gives, HookEntry, Posture};
+use mimir_core::presets::apply::Taken;
+use mimir_core::presets::plan::{Change, Gives, HookEntry, Narrowing, Opening, Posture};
 use mimir_core::presets::{BuiltIn, OwnPreset, PresetId, Standing};
 use mimir_proto::control::Levels;
 use mimir_proto::{RecordLevel, VaultAutoLock};
@@ -22,7 +26,9 @@ use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::page::WIDE_FROM;
 use mimir_ui::page_layout::{MEDIUM_FROM, SECTIONS_FROM};
 use mimir_ui::preset_view::{self, PresetsState};
-use mimir_ui::settings_page::{self, SettingsInfo, SettingsPage, SettingsPageEvent};
+use mimir_ui::settings_page::{
+    self, PresetRequest, SettingsInfo, SettingsPage, SettingsPageEvent,
+};
 use serde_json::{json, Value};
 
 const OWN: &str = "aa11aa11aa11aa11aa11aa11aa11aa11";
@@ -66,7 +72,28 @@ fn state(chosen: Option<PresetId>, posture: Posture) -> PresetsState {
         chosen,
         own: Vec::new(),
         posture,
+        comes_back: StandingList::of(vec![Approval::Rule(Allows::Command(vec![
+            "git".to_owned(),
+            "status".to_owned(),
+        ]))]),
+        unasked_on_hosts: 2,
     }
+}
+
+/// What the page asks of its owner about presets.
+fn requests(
+    page: &Entity<SettingsPage>,
+    cx: &mut VisualTestContext,
+) -> Rc<RefCell<Vec<PresetRequest>>> {
+    let asked = Rc::<RefCell<Vec<PresetRequest>>>::default();
+    cx.update(|_, cx| {
+        let asked = asked.clone();
+        cx.subscribe(page, move |_, request: &PresetRequest, _| {
+            asked.borrow_mut().push(request.clone())
+        })
+        .detach();
+    });
+    asked
 }
 
 fn tell(page: &Entity<SettingsPage>, cx: &mut VisualTestContext, presets: PresetsState) {
@@ -213,8 +240,10 @@ fn no_change_is_left_out_of_the_comparison() {
 #[gpui::test]
 fn comparing_shows_the_changes_and_applies_nothing(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx);
+    let asked = requests(&page, cx);
     tell(&page, cx, state(is(BuiltIn::Production), production()));
     assert!(painted(cx, "settings-preset-Opens").is_none());
+    assert!(painted(cx, "settings-preset-apply").is_none());
     for (index, preset) in BuiltIn::ALL.into_iter().enumerate() {
         press(cx, &format!("settings-preset-{index}"));
         let compared = page.read_with(cx, |page, _| page.compared_preset().cloned());
@@ -222,8 +251,176 @@ fn comparing_shows_the_changes_and_applies_nothing(cx: &mut TestAppContext) {
         assert!(painted(cx, "settings-preset-Opens").is_some());
         assert!(painted(cx, "settings-preset-Stricter").is_some());
     }
-    assert!(painted(cx, "settings-preset-not-applied").is_some());
     assert_eq!(*events.borrow(), []);
+    assert_eq!(*asked.borrow(), []);
+}
+
+/// "Apply" hands over what the page showed, by a click and by Enter on the
+/// presets alike. Fails if the owner gets anything but that.
+#[gpui::test]
+fn applying_hands_over_what_was_shown(cx: &mut TestAppContext) {
+    let (page, cx, _) = open(cx);
+    let asked = requests(&page, cx);
+    let state = state(is(BuiltIn::Production), production());
+    tell(&page, cx, state.clone());
+    // Enter before anything was looked at applies nothing.
+    cx.update(|window, cx| page.focus_handle(cx).focus(window, cx));
+    cx.simulate_keystrokes("tab tab enter");
+    assert_eq!(*asked.borrow(), []);
+
+    press(cx, "settings-preset-2");
+    press(cx, "settings-preset-apply");
+    let everyday = PresetId::BuiltIn(BuiltIn::Everyday);
+    let shown = state.shown(&everyday).expect("one of Mimir's");
+    let wanted = PresetRequest::Apply(Box::new(shown));
+    assert_eq!(*asked.borrow(), [wanted.clone()]);
+    cx.update(|window, cx| page.focus_handle(cx).focus(window, cx));
+    cx.simulate_keystrokes("tab tab enter");
+    assert_eq!(*asked.borrow(), [wanted.clone(), wanted]);
+}
+
+/// What an apply brings along stands on the page before the click: each
+/// approval that counts again, that the mode ends, and what ends for good.
+#[test]
+fn what_comes_with_it_is_said_before_the_click() {
+    let text = |key: &str| mimir_ui::text(key, "en");
+    let held = state(is(BuiltIn::Production), production());
+    let open_mode = BuiltIn::OpenDevelopment.preset().plan(&held.posture);
+    let said = preset_view::consequences(&held, &open_mode);
+    assert!(said.iter().any(|line| line.contains("git status")), "{said:?}");
+    assert!(said.contains(&text("preset.confirm_until_start")), "{said:?}");
+
+    let developing = Posture {
+        developer: Some(DeveloperMode {
+            on: true,
+            ssh: true,
+            off_at_start: true,
+        }),
+        ..production()
+    };
+    let back = BuiltIn::Production.preset().plan(&developing);
+    let said = preset_view::consequences(&held, &back);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains('2'), "the panes on hosts: {said:?}");
+
+    let locked = Posture {
+        gives: Gives::VaultLocked,
+        ..production()
+    };
+    let plan = BuiltIn::Everyday.preset().plan(&locked);
+    let said = preset_view::consequences(&held, &plan);
+    assert_eq!(said[0], text("preset.opens_need_vault"));
+    assert_eq!(preset_view::apply_label(&plan), text("preset.apply_stricter_only"));
+}
+
+/// Every opening has a line in the question, and the approvals one each.
+#[test]
+fn the_question_names_every_opening() {
+    let held = state(None, production());
+    let list = [
+        Widening::StandingCounts(held.comes_back.clone()),
+        Widening::DeveloperOn,
+        Widening::DeveloperSshOn,
+        Widening::LevelOn(mimir_proto::control::Level::Write),
+    ];
+    let lines = preset_view::question_lines(&list);
+    let openings = lines.iter().filter(|line| line.starts_with('+')).count();
+    assert_eq!(openings, list.len(), "{lines:?}");
+    assert!(lines.iter().any(|line| line.contains("git status")));
+}
+
+/// What does not last is named, whatever comes next. Fails if a restriction
+/// that ends with this run looks like one that is kept.
+#[test]
+fn what_could_not_be_kept_is_said_by_name() {
+    let narrowed = PresetNarrowed {
+        taken: vec![
+            (Narrowing::StandingHeld, Taken::ThisRunOnly),
+            (Narrowing::HookAsks, Taken::Kept),
+            (Narrowing::RecordOn, Taken::Not),
+        ],
+        next: PresetNext::NotAllTaken,
+    };
+    let said = preset_view::narrowed_text(&narrowed);
+    assert_eq!(said[0], mimir_ui::text("preset.not_all_taken", "en"));
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[1].contains(&mimir_ui::text("preset.item_standing", "en")));
+    assert!(said[2].contains(&mimir_ui::text("preset.taken_not", "en")));
+
+    let failed = mimir_core::access::PresetOpened::Failed {
+        at: Opening::DeveloperOn,
+        left_open: vec![Opening::StandingCounts],
+    };
+    let said = preset_view::opened_text(&failed);
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[1].contains(&mimir_ui::text("preset.item_standing", "en")));
+}
+
+/// The owner's words stay until the user looks at another preset, also when
+/// what holds is told anew.
+#[gpui::test]
+fn what_came_of_it_stays_on_the_page(cx: &mut TestAppContext) {
+    let (page, cx, _) = open(cx);
+    tell(&page, cx, state(None, production()));
+    press(cx, "settings-preset-1");
+    let said = vec!["one".to_owned(), "two".to_owned()];
+    page.update(cx, |page, cx| page.say_of_presets(said, cx));
+    tell(&page, cx, state(is(BuiltIn::Production), production()));
+    assert!(painted(cx, "settings-preset-said-1").is_some());
+    press(cx, "settings-preset-0");
+    assert!(painted(cx, "settings-preset-said-0").is_none());
+}
+
+/// Saving, renaming and deleting. Fails if the page hands over other values
+/// than it shows, or if one that is damaged cannot be deleted.
+#[gpui::test]
+fn the_users_own_presets_are_saved_renamed_and_deleted(cx: &mut TestAppContext) {
+    const DAMAGED: &str = "bb11bb11bb11bb11bb11bb11bb11bb11";
+    let (page, cx, _) = open(cx);
+    let asked = requests(&page, cx);
+    let holds = BuiltIn::Production.preset();
+    let mut state = state(None, production());
+    state.own = vec![
+        ListedPreset {
+            id: OWN.to_owned(),
+            standing: OwnStanding::Counts(OwnPreset::named("Mine", "", holds).unwrap()),
+        },
+        ListedPreset {
+            id: DAMAGED.to_owned(),
+            standing: OwnStanding::Damaged,
+        },
+    ];
+    tell(&page, cx, state);
+    press(cx, "settings-preset-field-name");
+    cx.simulate_input("Evenings");
+    press(cx, "settings-preset-field-note");
+    cx.simulate_input("for reviews");
+    press(cx, "settings-preset-save");
+    // The user's own stands behind the four of Mimir.
+    press(cx, "settings-preset-4");
+    press(cx, "settings-preset-rename");
+    press(cx, "settings-preset-delete");
+    press(cx, "settings-preset-delete-1");
+    let (name, note) = ("Evenings".to_owned(), "for reviews".to_owned());
+    assert_eq!(
+        *asked.borrow(),
+        [
+            PresetRequest::Save {
+                name: name.clone(),
+                note: note.clone(),
+                shown: holds,
+            },
+            PresetRequest::Rename {
+                id: OWN.to_owned(),
+                name,
+                note,
+            },
+            PresetRequest::Delete { id: OWN.to_owned() },
+            PresetRequest::Delete {
+                id: DAMAGED.to_owned(),
+            },
+        ]
+    );
 }
 
 #[gpui::test]
@@ -344,7 +541,10 @@ fn the_lines_stand_apart_and_inside_the_page_at_every_width(cx: &mut TestAppCont
                 "not-covered",
                 "Opens",
                 "Stricter",
-                "not-applied",
+                "apply",
+                "field-name",
+                "field-note",
+                "save",
             ]
             .map(|part| format!("settings-preset-{part}")),
         );
