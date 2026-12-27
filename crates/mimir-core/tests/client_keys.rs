@@ -49,11 +49,15 @@ impl AuditSink for Log {
     }
 }
 
+type Step = Box<dyn Fn() + Send>;
+
 /// A window with the panes 1 and 2. A question stands until the test ends
 /// where `silent`, else the user says yes once.
 #[derive(Default)]
 struct Window {
     silent: Mutex<bool>,
+    /// What happens while a question stands.
+    meanwhile: Mutex<Option<Step>>,
     carried: Mutex<Vec<Tool>>,
 }
 
@@ -86,6 +90,9 @@ impl Executor for Window {
 
     fn confirm_offer(&self, _question: Confirmation, _offer: Offer) -> Reply<'_, Verdict> {
         let silent = *self.silent.lock().unwrap();
+        if let Some(meanwhile) = &*self.meanwhile.lock().unwrap() {
+            meanwhile();
+        }
         Box::pin(async move {
             if silent {
                 std::future::pending::<()>().await;
@@ -531,6 +538,29 @@ async fn a_level_is_lowered_at_the_click_and_raised_with_a_ticket() {
     assert!(setup.gate.finish(begun));
     assert_eq!(setup.code_of(1, minimize()).await, None);
     assert!(setup.gate.ai_clients()[0].counts);
+}
+
+/// The user lowers the client while its question stands, then says yes to
+/// the question. Fails if the level of the client is not looked at once more
+/// right before the call is carried out.
+#[tokio::test]
+async fn a_level_lowered_while_a_question_stands_holds_against_the_yes() {
+    let setup = setup();
+    let made = setup.makes("laptop", Level::Run);
+    setup.enters(1, &made);
+    let (gate, id) = (setup.gate.clone(), made.id.clone());
+    *setup.window.meanwhile.lock().unwrap() = Some(Box::new(move || {
+        let lowered = UserChange::ClientLevel {
+            client: id.clone(),
+            highest: Level::Write,
+        };
+        assert!(gate.finish(gate.begin(lowered)));
+    }));
+
+    let answer = setup.code_of(1, Tool::ClosePane { pane: 1 }).await;
+
+    assert_eq!(answer, Some(RefusalCode::Level));
+    assert!(setup.window.carried.lock().unwrap().is_empty());
 }
 
 // ---------------------------------------------------------------------------
