@@ -160,7 +160,7 @@ pub(super) fn read_levels(store: &Store, seals: &Seals) -> LevelReading {
         Reading::Unsealed | Reading::Held(_) => Some(Vec::new()),
         Reading::Withheld(_) => seals.remembered_of(PANE_LEVEL_KIND),
     };
-    let untold = sealed.is_none() && register == InForce::Nothing;
+    let untold = register == InForce::Nothing && (sealed.is_none() || !seals.limits_told());
     let sealed = sealed.unwrap_or_default();
     let is_sealed = |id: &str| sealed.iter().any(|(known, _)| known == id);
     let mut known = Vec::new();
@@ -185,7 +185,7 @@ pub(super) fn read_levels(store: &Store, seals: &Seals) -> LevelReading {
         }
         Err(_) => blind = true,
     }
-    let mut registers: Vec<Arc<Limits>> = seals.limits_beside().into_iter().collect();
+    let mut registers: Vec<Arc<Limits>> = seals.limits_beside();
     match register {
         InForce::Is(kept) => registers.push(kept),
         InForce::Nothing | InForce::Unreadable => {

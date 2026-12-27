@@ -4344,6 +4344,18 @@ Was gilt, steht in der SPEC ("Das Register im Tresor", "Die höchste Stufe steht
 
 **Folge für den Nutzer:** Ein älteres Mimir sieht Stufen nicht, die mit diesem gesenkt wurden.
 
+### Block R5b: die Prüfung von `aff75f1c..0ff8ebee` (27. Dezember 2026)
+
+H1, H2 und M1 bis M4 sind am Code nachgesehen und stimmten; H1, H2 und M1 waren Fehler aus Schritt 5, jeder mit einem Test nachgestellt.
+
+- **H1. Die Klasse:** "nichts gelesen" und "nichts da" sahen gleich aus. Beides ist jetzt getrennt, und "liest sich nicht" überdauert die Sperre.
+- **H2. Frage:** Was tut ein Fenster mit gesperrtem Tresor, wenn ein anderes das Register ändert? **Entscheidung:** alles auf dem Strengsten, bis es öffnet. Es weiß, dass sich etwas geändert hat, und nicht was.
+- **M1:** Prüfsumme im Vermerk, wie vorgeschlagen; die Zähler beginnen nie neu.
+- **M2. Frage:** Was tun mit einem verlorenen Register, wenn der Tresor ein eigenes hat? **Entscheidung:** Es gilt daneben weiter und kommt nicht hinein. Das ist etwas schwächer (wer auch den Vermerk entfernt, beendet es), aber eine untergeschobene Datei legt so nichts auf Dauer fest.
+- **M3. Offen:** Der Weg zurück ist ein Klick je Sitzung. Ein Schritt "alles wieder freigeben" gäbe viel auf einmal und braucht eine eigene Frage auf der Leiste.
+- **M4:** wie vorgeschlagen; Sitzungen dieses Rechners, die tmux nicht mehr nennt, verlassen das Register ganz.
+- **Lows:** L1 und L2 durch den eigenen Entwurf, L3 durch die Zähler, L4 (ein Anheben, das nicht geschrieben wurde, gilt nicht), L5 (Text), L6 und L7 (Block S1c). **Offen:** L8 (in der SPEC genannt) und von L9 die Antwort "fertig", obwohl versiegelte Dateien der Aufzeichnung liegen blieben.
+
 ### Zwei Fragen, für den Eigentümer entschieden (27. Dezember 2026; er kann sie zurücknehmen)
 
 Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPEC ("Das Register neben dem Tresor"); Code: `seal/beside.rs`, `seal/limits.rs`; Tests: `limits_beside.rs`.
@@ -4353,5 +4365,4 @@ Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität 
 - **Was das nicht kann:** Sind alle Spuren zugleich weg (Notiz, Datei, Vermerk) und läuft kein Mimir, das sie kennt, merkt es niemand. Ohne Schlüssel gibt es dagegen kein Mittel; die SPEC sagt es.
 - **Auch die Sets:** Beim Ende des Tresors kommen Stufen **und** Sets mit. Bei gesperrtem Tresor gilt das Neue nur für Stufen; Sets halten bis Schritt 6 wie bisher ihr Eintrag und ihr Siegel.
 - **Folge:** Wer einen Tresor löscht, den er in diesem Lauf nie geöffnet hat, findet jede ältere Sitzung auf Stufe 1. Die Seite "Tresor" sagt das vorher. Sitzungen, die Mimir danach selbst anlegt, sind frei.
-- **Grenze:** Bricht Mimir genau zwischen diesem Schreiben und dem Löschen des Tresors ab, steht das Strengste da, obwohl es den Tresor noch gibt; das nächste Öffnen übernimmt es dann. Das sperrt, es gibt nichts.
 - **Ein geänderter Test:** `limits_moved.rs`, `what_is_confirmed_on_the_page_reaches_the_register`. Alle Erwartungen bleiben. Der Klick kommt jetzt vor der Übernahme statt danach: Der Test braucht einen Eintrag mit Siegel, und den schreibt ein Klick nach der Übernahme seit diesem Schritt nicht mehr. Die sieben anderen Tests, die vorher scheiterten, sind unverändert. Dazu zählt `kept_places.rs` jetzt 49 statt 48 Orte: Der neue Eintrag "neben dem Tresor" steht auf der Seite der Dateien.

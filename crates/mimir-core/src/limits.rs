@@ -164,6 +164,9 @@ pub enum Give {
     /// switched on there is left: its profile decides. After a loss a
     /// session that may be older has no set until the user switches it on.
     Lifted(Place),
+    /// The session is gone: nothing is kept for it. After a loss one of its
+    /// name is a session nobody knows.
+    Gone(Place),
     /// Mimir made this session itself after a loss, and nothing is kept for
     /// one of its name: nothing was ever restricted in it. Said of any other
     /// session it changes nothing.
@@ -341,16 +344,14 @@ impl Limits {
                 };
                 self.tidy(place);
             }
+            Give::Gone(place) => {
+                self.sessions.remove(place);
+            }
             Give::Began(place) => {
                 if self.rebuilt && !self.sessions.contains_key(place) {
-                    if self.sessions.len() >= MAX_SESSIONS {
-                        return Err(Refused::NoRoom);
-                    }
-                    let begun = Session {
-                        known: true,
-                        ..Session::default()
-                    };
-                    self.sessions.insert(place.clone(), begun);
+                    // Makes room as any other session does: those that came
+                    // and went must not keep the next one at level 1.
+                    self.session(place)?.known = true;
                 }
             }
             Give::HookOnlyBar(list) => self.hook = Hook::OnlyBar(list.clone()),
@@ -419,6 +420,18 @@ impl Limits {
     pub(crate) fn rebuilt(mut self) -> Self {
         self.rebuilt = true;
         self
+    }
+
+    /// These sessions alone, and nothing of the hook and the bar lists.
+    pub(crate) fn only(&self, wanted: impl Fn(&Place) -> bool) -> Self {
+        let sessions = self.sessions.iter().filter(|(place, _)| wanted(place));
+        Self {
+            rebuilt: self.rebuilt,
+            sessions: sessions
+                .map(|(place, kept)| (place.clone(), kept.clone()))
+                .collect(),
+            ..Self::default()
+        }
     }
 
     /// The bar lists of another state in the place of these.

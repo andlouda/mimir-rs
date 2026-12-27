@@ -2142,6 +2142,26 @@ impl Vault {
         }
     }
 
+    /// Something that changes when any window writes this secret or takes it
+    /// away: which file it is, how long, and when it was written. Told without
+    /// the turn of the vault and without its key. `None` if there is no such
+    /// file.
+    pub(crate) fn stamp(&self, id: &SecretId) -> Option<String> {
+        use std::os::unix::fs::MetadataExt;
+
+        let entries = self.entries_of(self.head().ok()?.as_ref()).ok()?;
+        let seen = std::fs::symlink_metadata(entries.join(id.file_name())).ok()?;
+        Some(format!(
+            "{} {} {} {} {} {}",
+            seen.ino(),
+            seen.len(),
+            seen.mtime(),
+            seen.mtime_nsec(),
+            seen.ctime(),
+            seen.ctime_nsec()
+        ))
+    }
+
     /// The directory of the entries of the vault as its head names it.
     fn entries_of(&self, head: Option<&HeadOnDisk>) -> Result<PathBuf, SecretError> {
         match head {

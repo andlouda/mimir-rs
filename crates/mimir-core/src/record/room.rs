@@ -114,10 +114,10 @@ impl RecordStore {
         self.turn().earlier
     }
 
-    /// How many lines the sealed files this run wrote to have to have, by
-    /// their names ([`crate::log_ends`]): what it wrote, less the gaps that
-    /// were told already ([`RecordStore::gap_told`]).
-    pub(crate) fn written_lines(&self) -> Vec<(String, u64)> {
+    /// How many lines this run wrote into its sealed files, by their names,
+    /// and how many of them were missing when that was last told
+    /// ([`crate::log_ends`], [`RecordStore::gap_told`]).
+    pub(crate) fn written_lines(&self) -> Vec<(String, u64, u64)> {
         let sealed = self.directory.join(super::SEALED);
         let turn = self.turn();
         turn.last_written
@@ -125,17 +125,18 @@ impl RecordStore {
             .filter(|(path, _)| path.parent() == Some(&sealed))
             .filter_map(|(path, written)| {
                 let name = path.file_name()?.to_str()?.to_owned();
-                Some((name, written.lines.saturating_sub(written.told)))
+                Some((name, written.lines, written.told))
             })
             .collect()
     }
 
-    /// The log says that `gap` more lines are missing in this file: not to
-    /// be told again.
+    /// The log says that `gap` lines are missing in this file: not to be told
+    /// again. All of them, not how many more: two looks at the same time find
+    /// the same gap.
     pub(crate) fn gap_told(&self, name: &str, gap: u64) {
         let path = self.directory.join(super::SEALED).join(name);
         if let Some(written) = self.turn().last_written.get_mut(&path) {
-            written.told = written.told.saturating_add(gap);
+            written.told = written.told.max(gap);
         }
     }
 

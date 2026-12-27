@@ -123,7 +123,8 @@ impl Gate {
         self.take_in(&old);
         // What waited beside the vault: a level lowered while it was locked,
         // and all of a vault that ended before this one.
-        seals.limits_absorb();
+        let shown: BTreeSet<Place> = self.state().places.values().map(place_of).collect();
+        seals.limits_absorb(!made_before, &shown);
         // The opening that makes it leaves every file from before as it
         // stands; the notes that are in the register go at a later one.
         if let Some(store) = self.store() {
@@ -303,7 +304,7 @@ impl Gate {
             .collect();
         let gone: Vec<Word> = gone
             .into_iter()
-            .map(|place| Word::Give(Give::Lifted(place)))
+            .map(|place| Word::Give(Give::Gone(place)))
             .collect();
         let _ = seals.limits_say(&gone, seals.limits_moment());
     }
@@ -358,6 +359,13 @@ impl Gate {
             let level = levels.entry(*pane).or_insert(most);
             *level = (*level).min(most);
         }
+    }
+
+    /// Whether what the user restricted in sessions was lost: then every
+    /// session they did not raise since is at the lowest level, and the page
+    /// "AI" says why.
+    pub fn limits_lost(&self) -> bool {
+        self.seals().limits_lost()
     }
 
     /// Whether the register was made and does not read: no pane has more

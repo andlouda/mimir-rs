@@ -77,8 +77,8 @@ struct Look {
     now: Ends,
     /// The words for what is gone.
     gone: Vec<&'static str>,
-    /// How many lines are missing in which files of this run: told with
-    /// [`RECORD_CUT`], and then never again.
+    /// How many lines are missing in which files of this run, all in all: told
+    /// with [`RECORD_CUT`], and then never again.
     gaps: Vec<(String, u64)>,
 }
 
@@ -124,22 +124,28 @@ fn look_at(
     }
     let mut gaps = Vec::new();
     if let Some(record) = record {
-        let written: BTreeMap<String, u64> = record.written_lines().into_iter().collect();
+        let written: BTreeMap<String, (u64, u64)> = record
+            .written_lines()
+            .into_iter()
+            .map(|(name, lines, told)| (name, (lines, told)))
+            .collect();
         // Files of earlier runs, and those that are away or do not read now.
         let (mut others, mut away) = (BTreeMap::new(), BTreeMap::new());
+        let mut own = BTreeMap::new();
         let mut shorter = false;
         // What this run wrote, not what was there at the last look: lines
         // that came since fill no gap.
-        for (name, lines) in &written {
-            match lines_of(record, name, *lines) {
+        for (name, (lines, told)) in &written {
+            let expected = lines.saturating_sub(*told);
+            match lines_of(record, name, expected) {
                 Ok(Some(there)) => {
-                    if there < *lines {
+                    if there < expected {
                         gaps.push((name.clone(), lines - there));
                     }
-                    now.record.insert(name.clone(), there);
+                    own.insert(name.clone(), there);
                 }
                 Ok(None) | Err(_) => {
-                    away.insert(name.clone(), *lines);
+                    away.insert(name.clone(), expected);
                 }
             }
         }
@@ -159,7 +165,7 @@ fn look_at(
         }
         // Those this run writes to stay before any other one, and those that
         // are there before those that are not.
-        for (name, lines) in others.into_iter().chain(away) {
+        for (name, lines) in own.into_iter().chain(others).chain(away) {
             if now.record.len() < MAX_FILES {
                 now.record.insert(name, lines);
             }

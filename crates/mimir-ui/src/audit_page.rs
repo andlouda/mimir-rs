@@ -573,6 +573,7 @@ pub fn tool_text(entry: &LogRow) -> String {
         "vault_locked_unnamed" => "audit.tool_vault_locked_unnamed",
         "vault_record_key_swapped" => "audit.tool_vault_record_key_swapped",
         "vault_record_key_orphaned" => "audit.tool_vault_record_key_orphaned",
+        "vault_limits_lost" => "audit.tool_vault_limits_lost",
         "vault_seals_unreadable" => "audit.tool_vault_seals_unreadable",
         "vault_log_cut" => "audit.tool_vault_log_cut",
         "vault_record_cut" => "audit.tool_vault_record_cut",

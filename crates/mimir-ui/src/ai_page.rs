@@ -252,6 +252,9 @@ pub struct AiState {
     pub unconfirmed: Vec<Unconfirmed>,
     /// What is kept for sessions no open pane shows (`Gate::kept_limits`).
     pub kept_limits: Vec<KeptLimit>,
+    /// What was restricted is lost, and every session is at the lowest level
+    /// until the user raises it (`Gate::limits_lost`).
+    pub limits_lost: bool,
     /// The entries Mimir took over once without a vault and that still say
     /// what they said then (`Gate::taken_over`): they count without the
     /// user having been asked, so the page lists them.
@@ -2670,6 +2673,12 @@ impl AiPage {
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-seals-panes".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(panes));
+        }
+        if self.state.limits_lost {
+            let lost = prose(t!("ai.limits_lost").into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-limits-lost".into());
+            self.push(blocks, block().mt(m(PAD_SMALL)).child(lost));
         }
         // Seals that could not go with their entries: said, with what that
         // means until they are gone.

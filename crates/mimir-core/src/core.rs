@@ -1338,6 +1338,20 @@ fn seals_after_opening(seals: &crate::seal::Seals, log: Option<&AuditLog>) {
     }
 }
 
+/// What the user restricted beside the vault is not what Mimir wrote
+/// ([`crate::seal::LIMITS_LOST`]): said in the log of hooks when it is found,
+/// so that a deletion from outside is never silent. The page "AI" says what
+/// holds then.
+fn limits_lost(seals: &crate::seal::Seals, log: Option<&AuditLog>) {
+    let Some(log) = log.filter(|_| seals.take_limits_lost()) else {
+        return;
+    };
+    let word = crate::vault_lock::vault_entry(crate::seal::LIMITS_LOST);
+    if log.record(&word).is_err() {
+        seals.give_back_limits_lost();
+    }
+}
+
 /// Whether the logs still have the end the vault keeps of them, said in the
 /// log of hooks if not; what they end with now is kept
 /// ([`crate::log_ends::look`]). At every opening, once a minute and at the
@@ -6696,12 +6710,14 @@ impl State {
         }
         self.ends_kept = Some(now);
         let vault = self.vault.clone().map(crate::seal::VaultSeals::new);
+        let seals = self.profiles.seals().clone();
         let (record, log) = (self.record_store.clone(), self.hook_log.clone());
         tokio::task::spawn_blocking(move || {
             let vault = vault
                 .as_ref()
                 .map(|vault| vault as &dyn crate::seal::SealVault);
             crate::log_ends::each_minute(vault, record.as_deref(), log.as_deref());
+            limits_lost(&seals, log.as_deref());
         });
     }
 
@@ -8234,6 +8250,30 @@ mod copies_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review of `0ff8ebee`, M3. Fails if a lost register beside the vault is
+    /// written nowhere, or again and again.
+    #[test]
+    fn a_lost_register_beside_the_vault_is_written_into_the_log_once() {
+        let place = tempfile::tempdir().unwrap();
+        let hooks = place.path().join("hooks");
+        let log = AuditLog::open(&hooks).unwrap();
+        let store = Arc::new(crate::store::Store::open(&place.path().join("data")).unwrap());
+        let planted = serde_json::json!({"v": 1});
+        let id = "11a1750be51de07e11a1750be51de07e";
+        store.put(crate::seal::BESIDE_KIND, id, &planted).unwrap();
+        let seals = crate::seal::Seals::new(crate::seal::MemorySeals::locked());
+        seals.limits_place(&store);
+        let held = std::fs::File::open(&hooks).unwrap();
+        held.lock().unwrap();
+        limits_lost(&seals, Some(&log));
+        drop(held);
+        limits_lost(&seals, Some(&log));
+        limits_lost(&seals, Some(&log));
+        let words = log.recent(10).unwrap().entries;
+        let words: Vec<&str> = words.iter().map(|entry| entry.tool.as_str()).collect();
+        assert_eq!(words, [crate::seal::LIMITS_LOST]);
+    }
 
     /// Review of `aff75f1c`, L5. Fails if a finding the log did not take is
     /// dropped: the word about a swapped key never came.

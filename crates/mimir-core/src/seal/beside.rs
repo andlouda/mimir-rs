@@ -12,23 +12,30 @@
 //!   it, until there is a vault again.
 //!
 //! Nothing vouches for a file: whoever can write the user's files can write
-//! this one. So a second one, in another directory ([`MARK_ID`]), says that
-//! there has to be one, and which write of it was the last. A register that is
-//! missing, does not read or is older than that is a loss: every session is
-//! at the lowest level and has no set until the user lifts it
-//! ([`Limits::after_a_loss`]). Whoever takes both files away, with no Mimir
-//! running that remembers them, is not seen; nothing that is written without
-//! the key of the vault could change that.
+//! this one. So a note in another directory says that there has to be one,
+//! which write of it was the last, and the digest of what it says. A register
+//! that is missing, altered, older, or there without its note is a loss: every
+//! session is at the lowest level and has no set until the user lifts it
+//! ([`Limits::after_a_loss`]). Whoever changes both files to fit each other, or
+//! takes both away with no Mimir running that remembers them, is not seen;
+//! nothing that is written without the key of the vault could change that.
+//!
+//! What is written for the end of a vault is a draft in a file of its own
+//! ([`Beside::of_the_end`]), which counts only where there is no vault.
 
+use std::collections::BTreeSet;
 use std::fs::File;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::{lock, Changing, HeldNote, SealVault, VaultUnreadable, HELD_KIND};
+use crate::audit::is_profile_id;
 use crate::limits::register::{Kept, Moment, NotKept, Register, Word};
-use crate::limits::Limits;
+use crate::limits::{Limits, Place};
 use crate::line_file;
 use crate::patience::Deadline;
 use crate::secrets::{HeldCopy, VaultState};
@@ -36,58 +43,248 @@ use crate::store::Store;
 
 /// The kind of the register beside the vault, one entry.
 pub const BESIDE_KIND: &str = "limits_beside_vault";
-/// The ids of that entry and of the note that there has to be one, which lies
+/// The ids of an entry and of the note that there has to be one, which lies
 /// among those of [`HELD_KIND`]. Fixed, so that there is never a second one.
-const BESIDE_ID: &str = "11a1750be51de07e11a1750be51de07e";
-const MARK_ID: &str = "11a1750be51de07e11a1750be51de07f";
+type Ids = (&'static str, &'static str);
+const KEPT: Ids = (
+    "11a1750be51de07e11a1750be51de07e",
+    "11a1750be51de07e11a1750be51de07f",
+);
+const DRAFT: Ids = (
+    "11a1750be51de07e11a1750be51de080",
+    "11a1750be51de07e11a1750be51de081",
+);
 /// What the note is about, in the place of the kind of an entry.
 pub(super) const MARK_ABOUT: &str = "limits";
+/// What a note says in the place of a digest where there has to be no file.
+const NONE: &str = "-";
 
-/// The file as the place of a [`Register`].
-#[derive(Default)]
-struct Plain {
-    store: Mutex<Option<Arc<Store>>>,
-    /// What this run wrote last: it holds, whatever becomes of the file.
-    memory: Mutex<Option<Vec<u8>>>,
+/// What the note says: which write was the last, and the digest of what the
+/// file says since. It is written before the file: a run that breaks off
+/// between the two leaves a loss, and never the state before a "no".
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Mark {
+    write: u64,
+    digest: String,
 }
 
-fn revision(bytes: &[u8]) -> u64 {
-    serde_json::from_slice::<Value>(bytes)
-        .ok()
-        .and_then(|value| value.get("revision")?.as_u64())
-        .unwrap_or(0)
+impl Mark {
+    fn read(text: &str) -> Option<Self> {
+        let (write, digest) = text.split_once(' ')?;
+        Some(Self {
+            write: write.parse().ok()?,
+            digest: digest.to_owned(),
+        })
+    }
+
+    fn note(&self) -> HeldNote {
+        HeldNote {
+            kind: MARK_ABOUT.to_owned(),
+            entry: format!("{} {}", self.write, self.digest),
+        }
+    }
+}
+
+/// What this run wrote last, and which write that was.
+#[derive(Debug, Clone)]
+struct Wrote {
+    write: u64,
+    content: Option<Vec<u8>>,
+}
+
+/// The file as the place of a [`Register`].
+struct Plain {
+    ids: Ids,
+    store: Mutex<Option<Arc<Store>>>,
+    /// It holds, whatever becomes of the file, until another window writes.
+    memory: Mutex<Option<Wrote>>,
+    /// A file was found that is not what its note says, since the last
+    /// [`Beside::take_found`].
+    found: AtomicBool,
+    /// The same is not found again and again.
+    known: AtomicBool,
+}
+
+/// What a file and its note say together.
+struct OnDisk {
+    /// The digest of what is there, [`NONE`] for no file; `None` for one that
+    /// does not read.
+    digest: Option<String>,
+    content: Option<Vec<u8>>,
+    /// An error for a note that does not read.
+    mark: Result<Option<Mark>, ()>,
+}
+
+impl OnDisk {
+    /// Whether the file is the one its note speaks of. Without a note there
+    /// has to be none.
+    fn fits(&self) -> bool {
+        let Some(digest) = &self.digest else {
+            return false;
+        };
+        match &self.mark {
+            Ok(Some(mark)) => mark.digest == *digest,
+            Ok(None) => digest == NONE,
+            Err(()) => false,
+        }
+    }
+
+    fn write(&self) -> u64 {
+        match &self.mark {
+            Ok(Some(mark)) => mark.write,
+            _ => 0,
+        }
+    }
+}
+
+fn digest_of(content: Option<&[u8]>) -> String {
+    content.map_or_else(
+        || NONE.to_owned(),
+        |content| super::hex(Sha256::digest(content).as_slice()),
+    )
 }
 
 impl Plain {
+    fn new(ids: Ids) -> Self {
+        Self {
+            ids,
+            store: Mutex::default(),
+            memory: Mutex::default(),
+            found: AtomicBool::new(false),
+            known: AtomicBool::new(false),
+        }
+    }
+
     fn store(&self) -> Option<Arc<Store>> {
         lock(&self.store).clone()
     }
 
-    /// The register and the mark as they are on the disk. An error for what
-    /// is there and does not read.
-    fn on_disk(&self) -> Result<(Option<Vec<u8>>, Option<u64>), ()> {
+    fn on_disk(&self) -> OnDisk {
         let Some(store) = self.store() else {
-            return Ok((None, None));
+            return OnDisk {
+                digest: Some(NONE.to_owned()),
+                content: None,
+                mark: Ok(None),
+            };
         };
-        let register = store.get::<Value>(BESIDE_KIND, BESIDE_ID).map_err(|_| ())?;
-        let mark = store.get::<HeldNote>(HELD_KIND, MARK_ID).map_err(|_| ())?;
-        let register = register.and_then(|entry| entry.value);
-        let mark = match mark.and_then(|entry| entry.value) {
-            Some(note) => Some(note.entry.parse().map_err(|_| ())?),
-            None => None,
+        let (digest, content) = match store.get::<Value>(BESIDE_KIND, self.ids.0) {
+            Ok(entry) => {
+                let value = entry.and_then(|entry| entry.value);
+                let content = value.map(|value| value.to_string().into_bytes());
+                (Some(digest_of(content.as_deref())), content)
+            }
+            Err(_) => (None, None),
         };
-        Ok((register.map(|value| value.to_string().into_bytes()), mark))
+        let mark = match store.get::<HeldNote>(HELD_KIND, self.ids.1) {
+            Ok(entry) => match entry.and_then(|entry| entry.value) {
+                Some(note) => Mark::read(&note.entry).map(Some).ok_or(()),
+                None => Ok(None),
+            },
+            Err(_) => Err(()),
+        };
+        OnDisk {
+            digest,
+            content,
+            mark,
+        }
     }
 
-    /// Takes both files away, the mark first: a register alone still holds.
-    fn clear(&self) -> bool {
-        let gone = self.store().is_none_or(|store| {
-            store.delete(HELD_KIND, MARK_ID).is_ok() && store.delete(BESIDE_KIND, BESIDE_ID).is_ok()
-        });
-        if gone {
-            *lock(&self.memory) = None;
+    /// What it says now: `Ok(None)` for nothing, an error for a loss.
+    fn now(&self) -> Result<Option<Vec<u8>>, ()> {
+        let disk = self.on_disk();
+        let fits = disk.fits();
+        if fits {
+            self.known.store(false, Ordering::SeqCst);
+        } else if !self.known.swap(true, Ordering::SeqCst) {
+            self.found.store(true, Ordering::SeqCst);
         }
-        gone
+        let memory = lock(&self.memory).clone();
+        match memory {
+            // What this run wrote is the last word, on the disk or not.
+            Some(wrote) if wrote.write >= disk.write() => Ok(wrote.content),
+            _ if fits => Ok(disk.content),
+            _ => Err(()),
+        }
+    }
+
+    /// Writes this, or takes the file away. The numbers go on for good: the
+    /// note stays also where there is no file any more, so that no older copy
+    /// is ever the latest.
+    fn write(&self, content: Option<&[u8]>) -> Result<(), VaultUnreadable> {
+        let disk = self.on_disk();
+        let mut memory = lock(&self.memory);
+        let last = memory.as_ref().map_or(0, |wrote| wrote.write);
+        if content.is_none() && last == 0 && disk.fits() && matches!(disk.mark, Ok(None)) {
+            return Ok(());
+        }
+        let write = last.max(disk.write()) + 1;
+        *memory = Some(Wrote {
+            write,
+            content: content.map(<[u8]>::to_vec),
+        });
+        drop(memory);
+        let Some(store) = self.store() else {
+            // Without a place there is nothing to take away.
+            return content.map_or(Ok(()), |_| Err(VaultUnreadable));
+        };
+        self.note(&store, write, content)?;
+        match content {
+            Some(content) => {
+                let content: Value =
+                    serde_json::from_slice(content).map_err(|_| VaultUnreadable)?;
+                store
+                    .put(BESIDE_KIND, self.ids.0, &content)
+                    .map(|_| ())
+                    .map_err(|_| VaultUnreadable)
+            }
+            None => store
+                .delete(BESIDE_KIND, self.ids.0)
+                .map(|_| ())
+                .map_err(|_| VaultUnreadable),
+        }
+    }
+
+    fn note(
+        &self,
+        store: &Store,
+        write: u64,
+        content: Option<&[u8]>,
+    ) -> Result<(), VaultUnreadable> {
+        let mark = Mark {
+            write,
+            digest: digest_of(content),
+        };
+        store
+            .put(HELD_KIND, self.ids.1, &mark.note())
+            .map(|_| ())
+            .map_err(|_| VaultUnreadable)
+    }
+
+    /// The last write did not reach the file, and it would have lifted
+    /// something: what was there holds on, and the note says so again.
+    fn undo(&self, before: Option<Vec<u8>>) {
+        let mut memory = lock(&self.memory);
+        let write = memory.as_ref().map_or(0, |wrote| wrote.write);
+        if let Some(store) = self.store() {
+            let _ = self.note(&store, write, before.as_deref());
+        }
+        *memory = Some(Wrote {
+            write,
+            content: before,
+        });
+    }
+
+    /// The turn of all windows. One that does not get it in time goes on
+    /// without: a "no" is never dropped for a program that stands still.
+    fn alone<T>(&self, step: impl FnOnce() -> T) -> T {
+        let directory = self
+            .store()
+            .and_then(|store| File::open(store.directory()).ok());
+        let deadline = Deadline::after(crate::audit::RECORD_PATIENCE);
+        let _alone = directory
+            .as_ref()
+            .and_then(|directory| line_file::alone(directory, deadline, &mut None).ok());
+        step()
     }
 }
 
@@ -104,79 +301,71 @@ impl SealVault for Plain {
         true
     }
 
-    /// The later of what is on the disk and what this run wrote.
     fn get(&self, _name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
-        let memory = lock(&self.memory).clone();
-        let (register, mark) = match self.on_disk() {
-            Ok(there) => there,
-            Err(()) if memory.is_some() => (None, None),
-            Err(()) => return Err(VaultUnreadable),
-        };
-        let latest = memory
-            .into_iter()
-            .chain(register)
-            .max_by_key(|bytes| revision(bytes));
-        match latest {
-            Some(bytes) if mark.is_none_or(|mark| revision(&bytes) >= mark) => {
-                Ok(Some(Zeroizing::new(bytes)))
-            }
-            None if mark.is_none() => Ok(None),
-            _ => Err(VaultUnreadable),
-        }
+        let now = self.now().map_err(|()| VaultUnreadable)?;
+        Ok(now.map(Zeroizing::new))
     }
 
     fn put(&self, _name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
-        *lock(&self.memory) = Some(value.to_vec());
-        let store = self.store().ok_or(VaultUnreadable)?;
+        // In the form the store gives it back in, whose digest is noted.
         let content: Value = serde_json::from_slice(value).map_err(|_| VaultUnreadable)?;
-        let mark = HeldNote {
-            kind: MARK_ABOUT.to_owned(),
-            entry: revision(value).to_string(),
-        };
-        // The register first: a run that breaks off between the two leaves a
-        // mark that is older, and that is no loss.
-        store
-            .put(BESIDE_KIND, BESIDE_ID, &content)
-            .and_then(|_| store.put(HELD_KIND, MARK_ID, &mark))
-            .map(|_| ())
-            .map_err(|_| VaultUnreadable)
+        self.write(Some(content.to_string().as_bytes()))
     }
 
     fn change(&self, name: &str, change: &mut Changing<'_>) -> Result<bool, VaultUnreadable> {
-        // The turn of all windows. One that does not get it in time goes on
-        // without: a "no" is never dropped for a program that stands still.
-        let directory = self
-            .store()
-            .and_then(|store| File::open(store.directory()).ok());
-        let deadline = Deadline::after(crate::audit::RECORD_PATIENCE);
-        let _alone = directory
-            .as_ref()
-            .and_then(|directory| line_file::alone(directory, deadline, &mut None).ok());
-        let before = self.get(name)?;
-        match change(before.as_ref().map(|value| value.as_slice())) {
-            Some(after) => self.put(name, &after).map(|()| true),
-            None => Ok(false),
-        }
+        self.alone(|| {
+            let before = self.get(name)?;
+            match change(before.as_ref().map(|value| value.as_slice())) {
+                Some(after) => self.put(name, &after).map(|()| true),
+                None => Ok(false),
+            }
+        })
     }
 
     fn tell_on_lock(&self, _listener: Weak<dyn HeldCopy>) {}
 }
 
-/// The register beside the vault, and what this run knows of it.
+/// A register beside the vault, and what this run knows of it.
 pub(super) struct Beside {
     plain: Arc<Plain>,
     register: Register,
-    /// What it said before the end of a vault was written into it.
-    before_end: Mutex<Option<Option<Limits>>>,
+}
+
+/// What it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Now {
+    Nothing,
+    Is(Limits),
+    /// There has to be one, and what is there is not it.
+    Lost,
+}
+
+impl Now {
+    /// `None` where there is none. One that is lost restricts everything.
+    pub(super) fn limits(self) -> Option<Limits> {
+        match self {
+            Now::Nothing => None,
+            Now::Is(limits) => Some(limits),
+            Now::Lost => Some(Limits::after_a_loss()),
+        }
+    }
 }
 
 impl Beside {
     pub(super) fn new() -> Self {
-        let plain = Arc::new(Plain::default());
+        Self::at(KEPT)
+    }
+
+    /// The draft of what a vault that is about to end restricts.
+    pub(super) fn of_the_end() -> Self {
+        Self::at(DRAFT)
+    }
+
+    fn at(ids: Ids) -> Self {
+        let plain = Arc::new(Plain::new(ids));
         Self {
             register: Register::new(plain.clone()),
             plain,
-            before_end: Mutex::default(),
         }
     }
 
@@ -184,65 +373,71 @@ impl Beside {
         *lock(&self.plain.store) = Some(Arc::clone(store));
     }
 
-    /// What it restricts; `None` where there is none. One that is lost
-    /// restricts everything.
-    pub(super) fn now(&self) -> Option<Limits> {
+    pub(super) fn now(&self) -> Now {
+        // Which write is the latest is the place's to say.
+        self.register.forget();
         match self.register.sessions() {
-            Kept::Never => None,
-            Kept::Is(limits) => Some(limits),
-            Kept::Unreadable => Some(Limits::after_a_loss()),
+            Kept::Never => Now::Nothing,
+            Kept::Is(limits) if limits.places().all(is_sound) => Now::Is(limits),
+            Kept::Is(_) | Kept::Unreadable => Now::Lost,
         }
     }
 
     /// Says these words to it, and makes it where there is none. What
     /// restricts holds for this run also where it could not be written
-    /// (`Err`).
+    /// (`Err`); what lifts does not.
     pub(super) fn say(&self, words: &[Word]) -> Result<(), NotKept> {
-        match self.register.sessions() {
-            Kept::Is(_) => {}
-            Kept::Never => {
-                let _ = self.register.put_sessions(&Limits::default());
-            }
-            Kept::Unreadable => {
-                let _ = self.register.put_sessions(&Limits::after_a_loss());
-            }
+        let first = match self.now() {
+            Now::Is(_) => None,
+            now => Some(now.limits().unwrap_or_default()),
+        };
+        if let Some(first) = first {
+            let _ = self.register.put_sessions(&first);
         }
+        let before = self.plain.now().ok().flatten();
         // Read in this very call: there is no older look a "no" of another
         // window could have overtaken.
         let moment: Moment = self.register.moment();
-        self.register.say(words, moment)
+        let said = self.register.say(words, moment);
+        let lifts = words.iter().any(|word| matches!(word, Word::Give(_)));
+        if lifts && said == Err(NotKept::Vault) {
+            self.plain.undo(before);
+        }
+        said
     }
 
     /// Writes it whole; `false` if it is only in memory.
     pub(super) fn replace(&self, limits: &Limits) -> bool {
-        // Counted on from the one that is there.
-        let _ = self.register.sessions();
-        self.register.put_sessions(limits)
+        self.register.forget();
+        self.plain.alone(|| self.register.put_sessions(limits))
     }
 
     pub(super) fn clear(&self) -> bool {
-        let gone = self.plain.clear();
-        if gone {
-            self.register.forget();
-        }
-        gone
+        self.plain.alone(|| self.plain.write(None)).is_ok()
     }
 
-    /// Before the end of a vault is written into it.
-    pub(super) fn remember_before(&self) {
-        *lock(&self.before_end) = Some(self.now());
+    /// Whether a file was found, since this was last asked, that is not what
+    /// its note says.
+    pub(super) fn take_found(&self) -> bool {
+        let _ = self.now();
+        self.plain.found.swap(false, Ordering::SeqCst)
     }
 
-    /// There was no end: what it said before.
-    pub(super) fn as_before(&self) {
-        match lock(&self.before_end).take() {
-            Some(Some(limits)) => {
-                let _ = self.replace(&limits);
-            }
-            Some(None) => {
-                let _ = self.clear();
-            }
-            None => {}
-        }
+    pub(super) fn give_back_found(&self) {
+        self.plain.found.store(true, Ordering::SeqCst);
     }
+}
+
+/// Whether Mimir could have written this session.
+fn is_sound(place: &Place) -> bool {
+    place.profile.as_deref().is_none_or(is_profile_id)
+        && crate::tmux::check_session(&place.session).is_ok()
+}
+
+/// The sessions of `limits` that `known` names, and all others.
+pub(super) fn split(limits: &Limits, known: &BTreeSet<Place>) -> (Limits, Limits) {
+    (
+        limits.only(|place| known.contains(place)),
+        limits.only(|place| !known.contains(place)),
+    )
 }

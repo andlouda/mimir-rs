@@ -822,6 +822,7 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         // Sessions without a pane, with their host, level and sets: no entry
         // of the log.
         kept_limits: Vec::new(),
+        limits_lost: false,
         withheld_panes: Default::default(),
         // Session names and ids of entries, no entry of the log.
         isolated_by_seal: Default::default(),
@@ -2254,6 +2255,23 @@ fn without_a_vault_the_page_says_rights_are_unprotected_and_leads_to_the_vault(
     assert!(!shown(cx, "ai-seal"), "nothing to confirm without a vault");
     click(cx, "ai-seals-vault");
     assert_eq!(*events.borrow(), [AiPageEvent::VaultRequested]);
+}
+
+/// Review of `0ff8ebee`, M3. Fails if every session is at the lowest level
+/// because what was restricted is lost, and the page does not say so.
+#[gpui::test]
+fn the_page_says_why_every_session_is_at_the_lowest_level(cx: &mut TestAppContext) {
+    use mimir_core::seal::SealState;
+    for seals in [SealState::NoVault, SealState::AfterVault, SealState::Locked] {
+        for limits_lost in [true, false] {
+            let state = AiState {
+                limits_lost,
+                ..with_seals(seals)
+            };
+            let (_page, cx, _events) = open(cx, state);
+            assert_eq!(shown(cx, "ai-limits-lost"), limits_lost, "{seals:?}");
+        }
+    }
 }
 
 /// Once a vault ended here (finding P9 of the fifth review): the page says
