@@ -424,6 +424,9 @@ fn the_scripts_reach_the_cores_decision_for_mimirs_directories_without_their_nam
         // Finding L8: a whole home (`wt`, `op`, `cg` of the scripts).
         ("whole_home", Some("ask")),
         ("not_whole_home", None),
+        // Everything in it is the whole of it to `rm` (block RM1).
+        ("whole_removed", Some("ask")),
+        ("not_whole_removed", None),
         // Finding R18: the files the hook itself stands in.
         ("hook_files", Some("ask")),
         ("not_hook_files", None),
