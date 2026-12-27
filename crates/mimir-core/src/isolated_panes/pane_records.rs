@@ -69,6 +69,12 @@ pub struct Horizon {
     /// them. A later note is of an entry somebody else removed.
     #[serde(default)]
     pub accounted_ms: u64,
+    /// How many entries there are beside this one: one that goes missing
+    /// without a note, or is put there by somebody else, is noticed by it.
+    /// Plain like the entries: it finds a loss, not whoever wants to hide
+    /// one.
+    #[serde(default)]
+    pub entries: u64,
 }
 
 /// How an isolation ended.
@@ -237,6 +243,8 @@ pub struct Entries {
     /// Up to when the notes of removed entries are accounted for
     /// ([`Horizon::accounted_ms`]).
     pub accounted_ms: u64,
+    /// How many entries there have to be ([`Horizon::entries`]).
+    pub entries: u64,
 }
 
 /// What a session is called in an entry: its name, if the name is of
@@ -349,6 +357,7 @@ pub fn read(store: &Store) -> Result<Entries, StoreError> {
             let since = entries.known_since_ms.unwrap_or(0);
             entries.known_since_ms = Some(since.max(horizon.known_since_ms));
             entries.accounted_ms = entries.accounted_ms.max(horizon.accounted_ms);
+            entries.entries = horizon.entries;
             continue;
         }
         match serde_json::from_value::<PaneEntry>(value.clone()) {
@@ -380,12 +389,30 @@ fn named_in(value: &Value) -> Option<SessionKey> {
 }
 
 impl Entries {
+    /// How many files of entries there are, whether or not they read.
+    pub fn files(&self) -> u64 {
+        let read = self.kept.len() + self.half_read.len();
+        u64::try_from(read)
+            .unwrap_or(u64::MAX)
+            .saturating_add(u64::from(self.unjudged))
+    }
+
+    /// The entry that says since when the entries are whole, as it was read.
+    pub fn horizon(&self) -> Option<Horizon> {
+        Some(Horizon {
+            known_since_ms: self.known_since_ms?,
+            accounted_ms: self.accounted_ms,
+            entries: self.entries,
+        })
+    }
+
     /// Whether the entries are all that was since
-    /// [`Entries::known_since_ms`]: that time is said, and no entry was
-    /// removed that Mimir did not let go itself. That every entry reads is
-    /// not asked here.
+    /// [`Entries::known_since_ms`]: that time is said, there are as many as
+    /// Mimir wrote, and none was removed that Mimir did not let go itself.
+    /// That every entry reads is not asked here.
     pub fn is_whole(&self) -> bool {
         self.known_since_ms.is_some()
+            && self.files() == self.entries
             && self
                 .removed_ms
                 .is_none_or(|removed| removed <= self.accounted_ms)

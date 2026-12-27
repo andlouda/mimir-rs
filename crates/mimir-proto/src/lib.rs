@@ -150,6 +150,10 @@ pub enum ClosedWhy {
     /// session that was made at another time than the entry says. The
     /// pane begins isolated as well.
     SessionUnjudged,
+    /// The pane entered a session of before this run, and Mimir's record
+    /// does not say that no pane ran isolated in it: the record does not
+    /// reach back that far, or carries no seal although there is a vault.
+    BeforeTheRecord,
 }
 
 impl Request {
@@ -3360,6 +3364,15 @@ pub enum Event {
     /// which. Goes to the window only.
     IsolatedEntriesUnread {
         files: u32,
+    },
+    /// Mimir's record of the panes that ran isolated does not say of every
+    /// session that no pane ran isolated in it. `begun_anew`: entries were
+    /// missing or changed when Mimir started, and the record begins there.
+    /// Otherwise a session of before this run was entered closed for it
+    /// ([`ClosedWhy::BeforeTheRecord`]). Each at most once in a run. Goes to
+    /// the window only.
+    IsolatedRecordIncomplete {
+        begun_anew: bool,
     },
     /// A program that connected to the socket of the control interface
     /// was turned away before it was greeted: it runs inside an isolated

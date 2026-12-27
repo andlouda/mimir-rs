@@ -583,6 +583,7 @@ enum Envelope {
     /// ([`start`]).
     Started {
         opened: Box<Result<Session, HostError>>,
+        arrived: Option<entered::Arrived>,
         after: start::After,
         reply: oneshot::Sender<Response>,
     },
@@ -1059,7 +1060,9 @@ impl Core {
         // is opened for these entries.
         let isolated_panes = crate::isolated_panes::IsolatedPanes::of(
             crate::isolated_panes::Place::of_run(&place),
-        );
+        )
+        .beside(seals.clone());
+        let isolation = crate::isolation_read::RunRecords::new(isolated_panes.clone());
         let state = State {
             key,
             back: envelopes.downgrade(),
@@ -1076,10 +1079,7 @@ impl Core {
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
             typed_into: typed_into::TypedInto::default(),
-            isolation: Arc::new(crate::isolation_read::RunRecords::new(
-                isolated_panes.clone(),
-                seals.clone(),
-            )),
+            isolation: Arc::new(isolation),
             vault,
             lock_teller,
             vault_seen,
@@ -1087,6 +1087,11 @@ impl Core {
             begins_isolated: false,
             begins_closed: None,
             enters_new: false,
+            made_here: Vec::new(),
+            made_on_hosts: HashSet::new(),
+            pane_made: HashMap::new(),
+            said_unproven: false,
+            told_away: Arc::default(),
             sources,
             askpass,
             ssh_key_runtime,
@@ -1721,6 +1726,19 @@ struct State {
     /// The pane that is opened right now gets a session tmux itself said
     /// is not there yet: a pane of this run, not one that came back.
     enters_new: bool,
+    /// The sessions of this machine that panes of this run made
+    /// ([`entered`]): of these it is known what ran in them.
+    made_here: Vec<crate::isolated_panes::pane_records::Made>,
+    /// The same for hosts, by the names this run gave them.
+    made_on_hosts: HashSet<String>,
+    /// What tells the session of a pane of this machine from every other, by
+    /// the word of the pane's own client of tmux.
+    pane_made: HashMap<PaneId, crate::isolated_panes::pane_records::Made>,
+    /// The window was told that sessions of before begin closed.
+    said_unproven: bool,
+    /// When the window was told last of a program that was turned away, for
+    /// each of the two reasons.
+    told_away: Arc<Mutex<[Option<std::time::Instant>; 2]>>,
     /// The sources of secrets of this run: the vault and, if the run
     /// reaches it, the system's keyring. A profile names its own.
     sources: Sources,
@@ -2237,10 +2255,11 @@ async fn serve(
             }
             Some(Envelope::Started {
                 opened,
+                arrived,
                 after,
                 reply,
             }) => {
-                let _ = reply.send(after(&mut *state, *opened));
+                let _ = reply.send(after(&mut *state, *opened, arrived));
             }
             #[cfg(test)]
             Some(Envelope::Panic) => panic!("a test has the core fail"),
@@ -4314,6 +4333,7 @@ impl State {
     fn forget_pane(&mut self, pane: PaneId) -> Option<PaneHandle> {
         self.typed_into.forget(pane);
         self.sessions.remove(&pane);
+        self.pane_made.remove(&pane);
         self.remote_sessions.remove(&pane);
         self.way_questions.remove(&pane);
         self.pane_marks.remove(&pane);
@@ -4703,15 +4723,26 @@ impl State {
             None => Box::new(move || host.open(spec)),
         };
         let after: start::After = Box::new(
-            move |state: &mut State, opened: Result<Session, HostError>| {
-                state.enters_after_start(session.as_deref(), entering);
+            move |state: &mut State, opened: Result<Session, HostError>, arrived: Option<entered::Arrived>| {
+                state.enters_after_start(session.as_deref(), entering, arrived);
                 let started =
                     state.pane_started(opened, session, mark, columns, rows, reopened);
                 state.not_entering();
+                if let (
+                    Response::PaneOpened { pane } | Response::PaneReopened { pane, .. },
+                    Some(made),
+                ) = (&started, arrived.and_then(|arrived| arrived.came.made()))
+                {
+                    state.pane_made.insert(*pane, made);
+                }
                 started
             },
         );
-        self.starter.start(named, open, after, reply);
+        let look = named.then(|| entered::Look {
+            host: Arc::clone(&self.host),
+            panes: self.isolated_panes.clone(),
+        });
+        self.starter.start(named, look, open, after, reply);
     }
 
     /// What is asked of a new pane on this machine before its program
@@ -5844,7 +5875,7 @@ impl State {
         // task, and its pane adopted when it runs ([`start`]).
         match self.hardware_key_start(name, verify_required, columns, rows) {
             // A program in a terminal of its own: no session to keep.
-            Ok((open, after)) => self.starter.start(false, open, after, reply),
+            Ok((open, after)) => self.starter.start(false, None, open, after, reply),
             Err(refused) => {
                 let _ = reply.send(refused);
             }
@@ -5910,7 +5941,7 @@ impl State {
         let host = Arc::clone(&self.host);
         let open: start::Open = Box::new(move || host.open(spec));
         let after: start::After = Box::new(
-            move |state: &mut State, opened: Result<Session, HostError>| {
+            move |state: &mut State, opened: Result<Session, HostError>, _: Option<entered::Arrived>| {
                 let opened = match opened {
                     Ok(opened) => opened,
                     Err(HostError::Spawn(message)) => return error(ErrorCode::Spawn, message),
@@ -6452,12 +6483,20 @@ impl State {
             // The same where it is, or cannot be told from, a session
             // marked under another name (said with the request).
             let as_marked = self.begins_closed.take();
+            // Nor is it known of a session of before this run that no pane
+            // ran isolated in it.
+            let unproven = self.unproven_on_host(&session);
+            if !taken {
+                self.made_on_hosts.insert(session.clone());
+            }
             self.begins_closed = self
                 .isolated_panes
                 .begins_closed(Some(host.profile_id()), &session)
                 .or(as_marked)
+                .or(unproven)
                 .filter(|_| taken);
             self.say_unread_entries();
+            self.say_unproven();
             let pane = self.adopt(opened, size.columns, size.rows, clipboard_write);
             self.typed_into.existed_before(pane, taken);
             self.pane_hosts.insert(pane, Arc::clone(&host));
@@ -8993,8 +9032,10 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
 
 mod agent_state;
 mod closed;
+mod entered;
 mod pane_root;
 mod past_sessions;
+mod peer_inside;
 mod start;
 mod typed_into;
 

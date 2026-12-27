@@ -537,6 +537,17 @@ pub struct Tmux {
     /// session and has then ended the client itself: see
     /// [`Tmux::kill_witness`].
     killed: Arc<AtomicBool>,
+    /// What this client entered, once tmux has said it.
+    entered: watch::Receiver<Option<Entered>>,
+}
+
+/// The session a client has entered, in tmux's own words to that client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Entered {
+    /// The number in tmux's id of the session.
+    pub(crate) session: u32,
+    /// This client made the session. `false`: it was there already.
+    pub(crate) created: bool,
 }
 
 impl Tmux {
@@ -574,6 +585,7 @@ impl Tmux {
         let (size_sender, size_receiver) = watch::channel(size);
         let (end, end_receiver) = oneshot::channel();
         let killed = Arc::new(AtomicBool::new(false));
+        let (says_entered, entered) = watch::channel(None);
         let links = Links {
             input: input_receiver,
             size: size_receiver,
@@ -582,6 +594,7 @@ impl Tmux {
             wish: None,
             turn: None,
             killed: Arc::clone(&killed),
+            entered: says_entered,
         };
         tokio::spawn(run(command, start, size, links));
         Ok((
@@ -590,6 +603,7 @@ impl Tmux {
                 size: size_sender,
                 end,
                 killed,
+                entered,
             },
             events_receiver,
         ))
@@ -605,6 +619,15 @@ impl Tmux {
     /// the isolated panes).
     pub(crate) fn kill_witness(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.killed)
+    }
+
+    /// What this client entered: `None` until tmux has said it, and for good
+    /// if the other end is gone before. The one word that tells a session
+    /// that was made for this pane from one that was there: what tmux lists
+    /// under a name before or after can be another session's (finding M6 of
+    /// the review of 27 December 2026).
+    pub(crate) fn entered(&self) -> watch::Receiver<Option<Entered>> {
+        self.entered.clone()
     }
 
     /// Sends input to the program. Waits while too much input is queued
@@ -721,6 +744,8 @@ struct Links {
     turn: Option<Turn>,
     /// See [`Tmux::kill_witness`].
     killed: Arc<AtomicBool>,
+    /// See [`Tmux::entered`].
+    entered: watch::Sender<Option<Entered>>,
 }
 
 /// What the clients this program has on one tmux server share, and what
@@ -1080,10 +1105,18 @@ async fn serve(
         // The wish to end waits until tmux has named the session: before
         // that there is nothing to kill, and nothing left half started.
         let identity = stream.identity;
-        if identity.is_some() {
+        if let Some(identity) = identity {
             // tmux has named the session: this client has signed on, and
             // the others may speak again.
             links.turn = None;
+            links.entered.send_if_modified(|entered| {
+                let news = entered.is_none();
+                entered.get_or_insert(Entered {
+                    session: identity.session,
+                    created: start == Start::Create,
+                });
+                news
+            });
         }
         // While another client signs on, this one writes nothing.
         let may_write = links.turn.is_some() || !*silence.borrow();

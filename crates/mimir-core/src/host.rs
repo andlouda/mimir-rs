@@ -238,6 +238,13 @@ impl Session {
         Self { backend, events }
     }
 
+    /// See [`Backend::entered`].
+    pub(crate) fn entered(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Option<crate::tmux::Entered>>> {
+        self.backend.entered()
+    }
+
     pub(crate) fn into_parts(self) -> (Backend, mpsc::Receiver<PtyEvent>) {
         (self.backend, self.events)
     }

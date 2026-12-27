@@ -949,6 +949,31 @@ impl AuditLog {
     }
 }
 
+impl AuditLog {
+    /// Writes the entry for `count` more programs that were turned away for
+    /// this reason, one of [`PEER_ACTIONS`]. Fails, and writes nothing, for
+    /// none and for any other word.
+    pub(crate) fn peers_turned_away(
+        &self,
+        time: u64,
+        word: &str,
+        count: u64,
+    ) -> Result<(), AuditError> {
+        let line = encode_peers(time, word, count).ok_or(AuditError)?;
+        self.write_line(&line)
+    }
+}
+
+/// The line of a number of programs that were turned away.
+fn encode_peers(time: u64, word: &str, count: u64) -> Option<String> {
+    (count > 0 && PEER_ACTIONS.contains(&word)).then(|| {
+        let window = crate::access::WINDOW;
+        format!(
+            "{{\"time\":{time},\"role\":\"{USER}\",\"client\":\"{window}\",\"tool\":\"{word}\",\"count\":{count},\"outcome\":\"done\"}}\n"
+        )
+    })
+}
+
 /// The line of a number of lines of the core's own log that an earlier run
 /// did not write, or nothing for none.
 fn encode_core_lines_lost(time: u64, count: u64) -> Option<String> {
@@ -1868,7 +1893,9 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
     // stands nowhere else.
     // The same for lines of the core's own log that were never written.
     let is_dropped = (role == HOOK && tool == crate::record::DROPPED_WORD)
-        || (role == CORE && tool == CORE_LINES_LOST && pane.is_none());
+        || (role == CORE && tool == CORE_LINES_LOST && pane.is_none())
+        // And for programs that were turned away in one minute.
+        || (role == USER && PEER_ACTIONS.contains(&tool.as_str()) && pane.is_none());
     let count = match fields.remove("count") {
         Some(count) if is_dropped && profile.is_none() => {
             Some(count.as_u64().filter(|count| *count > 0)?)

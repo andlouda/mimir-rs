@@ -61,6 +61,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use mimir_proto::{ClosedWhy, IsolatedHow};
 
 use crate::data_place::DataPlace;
+use crate::seal::{SealState, Seals};
 use crate::store::Store;
 
 mod known;
@@ -128,6 +129,22 @@ pub(crate) struct IsolatedPanes {
     /// Held while an entry is taken from memory and put on the disk: of two
     /// writes of one entry the later state is the one that stays there.
     writing: Arc<Mutex<()>>,
+    /// Whether there is a vault, so that what carries no seal opens nothing.
+    seals: Seals,
+}
+
+/// Whether an entry without a seal may say that something did not run
+/// isolated: only where there is no vault and none was seen. Every state is
+/// named, so that a new one is decided here.
+pub(crate) fn vouched(state: SealState) -> bool {
+    match state {
+        SealState::NoVault => true,
+        SealState::AfterVault
+        | SealState::Locked
+        | SealState::Gone
+        | SealState::Unreadable
+        | SealState::Open { .. } => false,
+    }
 }
 
 impl IsolatedPanes {
@@ -144,6 +161,7 @@ impl IsolatedPanes {
             place,
             known: Arc::new(Mutex::new(Known::new())),
             writing: Arc::default(),
+            seals: Seals::none(),
         };
         // Before anything is taken into the memory of the run: an entry
         // an earlier run left without an end gets one, and the oldest go.
@@ -151,7 +169,47 @@ impl IsolatedPanes {
         panes.begin_the_record();
         panes.prune(most);
         panes.refresh();
+        panes.known().whole_at_the_start();
         panes
+    }
+
+    /// With the seals of the run. Until then the record counts as one of a
+    /// run without a vault.
+    pub(crate) fn beside(self, seals: Seals) -> Self {
+        Self { seals, ..self }
+    }
+
+    /// Whether the record may say that something did not run isolated:
+    /// while there is a vault, what carries no seal says no such thing, and
+    /// the record carries none yet. May look at the disk.
+    pub(crate) fn vouched(&self) -> bool {
+        vouched(self.seals.state())
+    }
+
+    /// Whether this run keeps a record at all: a core without a place for
+    /// its data (tests, embedders) kept none before, so none can be missing.
+    pub(crate) fn keeps(&self) -> bool {
+        !matches!(self.place, Place::NoPlace)
+    }
+
+    /// Since when the record says of a session of before this run that none
+    /// of its panes ran isolated; `None` where it cannot say that: it was
+    /// not whole when this run began, or nobody vouches for it. May look at
+    /// the disk.
+    pub(crate) fn speaks_since(&self) -> Option<u64> {
+        let since = self.known().speaks_since;
+        since.filter(|_| self.vouched())
+    }
+
+    /// Whether this start found a record that was not whole, and began it
+    /// anew: entries were removed or changed outside Mimir. Said once.
+    pub(crate) fn begun_anew_to_say(&self) -> bool {
+        self.known().begun_anew
+    }
+
+    /// The window took that word.
+    pub(crate) fn said_begun_anew(&self) {
+        self.known().begun_anew = false;
     }
 
     fn known(&self) -> MutexGuard<'_, Known> {
@@ -223,13 +281,26 @@ impl IsolatedPanes {
         if entries.is_whole() {
             return;
         }
+        // An empty folder may be that of the first start; anything else is
+        // a record that is not as Mimir left it.
+        self.known().begun_anew = entries.known_since_ms.is_some()
+            || entries.removed_ms.is_some()
+            || entries.files() > 0;
         let now_ms = crate::record_clock::now_ms();
-        let horizon = Horizon {
+        let mut horizon = Horizon {
             known_since_ms: now_ms.max(entries.known_since_ms.unwrap_or(0)),
             accounted_ms: now_ms.max(entries.removed_ms.unwrap_or(0)),
+            entries: 0,
         };
-        // If it cannot be written, the entries stay "not known".
-        let _ = store.put(KIND, HORIZON_ID, &horizon);
+        // If it cannot be written, the entries stay "not known". Counted
+        // once it is there: the file it replaces may have been a damaged one.
+        if store.put(KIND, HORIZON_ID, &horizon).is_err() {
+            return;
+        }
+        horizon.entries = self.on_disk().map_or(0, |entries| entries.files());
+        if horizon.entries > 0 {
+            let _ = store.put(KIND, HORIZON_ID, &horizon);
+        }
     }
 
     /// Every entry as it is told (`read_side`), or that they are not known:
@@ -242,6 +313,8 @@ impl IsolatedPanes {
     /// known (finding IK3-7: a second look could give a part). Reads the
     /// disk: blocking.
     pub(crate) fn records(&self) -> Result<Records, Unknown> {
+        // Not between an entry that is written and its place in the count.
+        let _turn = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         self.refresh();
         let known = self.known();
         let disk = match (&self.place, &known.disk) {
@@ -283,6 +356,7 @@ impl IsolatedPanes {
         let mut horizon = Horizon {
             known_since_ms: latest.max(entries.known_since_ms.unwrap_or(0)),
             accounted_ms: entries.accounted_ms,
+            entries: entries.entries,
         };
         if store.put(KIND, HORIZON_ID, &horizon).is_err() {
             return;
@@ -293,8 +367,9 @@ impl IsolatedPanes {
         // The notes these left are Mimir's own doing. If this is not
         // written, the next start begins the record anew: nothing is taken
         // for whole that is not.
-        if let Some(removed) = self.on_disk().and_then(|entries| entries.removed_ms) {
-            horizon.accounted_ms = horizon.accounted_ms.max(removed);
+        if let Some(left) = self.on_disk() {
+            horizon.accounted_ms = horizon.accounted_ms.max(left.removed_ms.unwrap_or(0));
+            horizon.entries = left.files();
             let _ = store.put(KIND, HORIZON_ID, &horizon);
         }
         let _ = store.purge_marks(KIND, crate::store::MARK_AGE_MS);
@@ -303,7 +378,9 @@ impl IsolatedPanes {
     /// The entries as they are told: what the disk said last, with what
     /// marked a session when this run read it and what this run wrote in
     /// its place. Entries that cannot be listed could concern any
-    /// session. What marks a session is not asked of these (`known`).
+    /// session. What marks a session is not asked of these (`known`). For
+    /// tests: the program asks [`IsolatedPanes::records`].
+    #[cfg(test)]
     pub(crate) fn entries(&self) -> Entries {
         let known = self.known();
         let disk = known.disk.clone().unwrap_or_else(|| Entries {
@@ -425,6 +502,8 @@ impl IsolatedPanes {
         // own making goes in as its digest.
         let held_in = held_in.map(|name| pane_records::held_as(&name));
         let Some(how) = isolated else {
+            // The user lifted it: from now on it is a pane like any other.
+            known.carried.remove(&pane);
             let Some(mut period) = known.now.remove(&pane) else {
                 return Vec::new();
             };
@@ -616,10 +695,13 @@ impl IsolatedPanes {
     }
 
     /// The panes that are isolated right now, in the order of their
-    /// numbers: also those that are not written down.
+    /// numbers: also those that are not written down, and those the core
+    /// began isolated and the window has not said a word about yet.
     pub(crate) fn isolated_now(&self) -> Vec<u64> {
-        let mut panes: Vec<u64> = self.known().now.keys().copied().collect();
+        let known = self.known();
+        let mut panes: Vec<u64> = known.now.keys().chain(&known.carried).copied().collect();
         panes.sort_unstable();
+        panes.dedup();
         panes
     }
 
@@ -634,11 +716,23 @@ impl IsolatedPanes {
         };
         let _turn = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         let mut written = true;
+        let mut new = 0;
         for id in ids {
             let entry = self.known().here.get(id).cloned();
             if let Some(entry) = entry {
-                written &= store.put(KIND, id, &entry).is_ok();
+                let put = store.put(KIND, id, &entry).is_ok();
+                written &= put;
+                new += u64::from(put && self.known().on_disk.insert(id.clone()));
             }
+        }
+        // The count of the entries behind them: a file that goes missing is
+        // noticed by it. Cut off in between, it says less than there is, and
+        // the next start begins the record anew.
+        let horizon = self.known().horizon.filter(|_| new > 0);
+        if let Some(mut horizon) = horizon {
+            horizon.entries += new;
+            written &= store.put(KIND, HORIZON_ID, &horizon).is_ok();
+            self.known().horizon = Some(horizon);
         }
         written
     }

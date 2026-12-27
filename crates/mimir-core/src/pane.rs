@@ -347,6 +347,17 @@ impl Backend {
         }
     }
 
+    /// Which session of tmux the program is in, once its client has heard it
+    /// (`Tmux::entered`); `None` for a program that is on its way into none.
+    pub(crate) fn entered(
+        &self,
+    ) -> Option<watch::Receiver<Option<crate::tmux::Entered>>> {
+        match self {
+            Backend::Tmux(tmux) => Some(tmux.entered()),
+            Backend::Pty(_) | Backend::Staged(_) => None,
+        }
+    }
+
     pub(crate) fn close(self, closing: Closing) {
         match (self, closing) {
             (Backend::Pty(pty), _) => pty.close(),
@@ -696,7 +707,7 @@ impl Pane {
     ///
     /// Output an open synchronized update holds back is of before this place
     /// too: the update ends first, in every grid, or it would land behind it.
-    fn close_to_clients(&mut self, why: ClosedWhy) {
+    pub(super) fn close_to_clients(&mut self, why: ClosedWhy) {
         if self.terminal.sync_deadline().is_some() {
             self.mark(mimir_proto::PaneMark::UpdateEnds);
         }

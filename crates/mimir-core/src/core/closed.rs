@@ -1,7 +1,6 @@
 //! How a pane begins that enters a session, what the core writes down of
-//! the panes that run isolated, and whether a process runs inside one
-//! (`crate::isolated_panes`, `crate::peer_lineage`; `docs/SPEC.md`,
-//! "Isolation: was über ein Terminal hinaus gilt", findings I1 and T10 and
+//! the panes that run isolated (`crate::isolated_panes`; `docs/SPEC.md`,
+//! "Isolation: was über ein Terminal hinaus gilt", finding I1 and
 //! IK-2 to IK-7 of the review).
 //!
 //! - The window tells the core every isolation and every end of one
@@ -40,12 +39,11 @@ use std::time::Duration;
 use mimir_proto::{Event, IsolatedHow, PaneId, Response};
 use tokio::sync::oneshot;
 
+use super::entered::{self, Arrived, Came};
 use super::{Envelope, State};
-use crate::agent::Root;
 use crate::host::Host;
 use crate::isolated_panes::pane_records::{held_as, Made};
 use crate::isolated_panes::{IsolatedPanes, Marked};
-use crate::peer_lineage;
 use crate::sessions_listed::{Listed, ListedSession};
 
 /// A pane of this machine that is to be opened in a session, once tmux was
@@ -63,11 +61,25 @@ pub(super) struct MarkedOpen {
 
 /// How a pane of this machine that is being started will begin
 /// ([`State::enters_here`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Entering {
-    closed: Option<mimir_proto::ClosedWhy>,
-    isolated: bool,
+    pub(super) closed: Option<mimir_proto::ClosedWhy>,
+    pub(super) isolated: bool,
     /// tmux itself said that its session is not there yet.
-    new: bool,
+    pub(super) new: bool,
+    /// When the pane was asked for, in seconds since 1970 by the clock of
+    /// this machine.
+    pub(super) asked_s: u64,
+}
+
+impl Entering {
+    /// Its session appeared while the start waited, or nobody can say which
+    /// one it is: isolated, like one that cannot be judged.
+    pub(super) fn appeared(&mut self) {
+        self.new = false;
+        self.isolated = true;
+        self.closed = Some(mimir_proto::ClosedWhy::SessionUnjudged);
+    }
 }
 
 /// What the core noted of an isolation, to be written away from it.
@@ -79,6 +91,8 @@ pub(super) struct Noted {
     /// under which name.
     host: Arc<dyn Host>,
     session: Option<String>,
+    /// What the pane's own client of tmux entered, where that is known.
+    made: Option<Made>,
 }
 
 impl Noted {
@@ -92,7 +106,13 @@ impl Noted {
         let (true, Some(session)) = (self.panes.asks_made(self.pane.0), &self.session) else {
             return true;
         };
-        let Some(made) = made_now(&*self.host, session).await else {
+        // By its name only where the pane's own client has not said it: the
+        // name can be another session's by now.
+        let made = match self.made {
+            Some(made) => Some(made),
+            None => made_now(&*self.host, session).await,
+        };
+        let Some(made) = made else {
             return true;
         };
         let ids = self.panes.set_made(self.pane.0, made);
@@ -120,7 +140,7 @@ impl Noted {
 
 /// What tells a listed session from every other, if tmux said when it
 /// was made.
-fn made_of(listed: &ListedSession) -> Option<Made> {
+pub(super) fn made_of(listed: &ListedSession) -> Option<Made> {
     Some(Made {
         at: listed.created?,
         id: listed.id,
@@ -460,6 +480,7 @@ impl State {
                 ids: Vec::new(),
                 host,
                 session: None,
+                made: None,
             };
         }
         let of_a_server = self.pane_hosts.get(&pane).is_some_and(|host| {
@@ -481,6 +502,7 @@ impl State {
             ids,
             host,
             session,
+            made: self.pane_made.get(&pane).copied(),
         }
     }
 
@@ -620,6 +642,7 @@ impl State {
             closed: self.begins_closed,
             isolated: self.begins_isolated,
             new: self.enters_new,
+            asked_s: crate::hook_server::now_ms() / 1000,
         };
         self.not_entering();
         entering
@@ -629,22 +652,58 @@ impl State {
     /// was asked for. What the marks of its session say by now is asked once
     /// more, from memory, and can only close and isolate more: a session may
     /// have been isolated while the start was on its way.
-    pub(super) fn enters_after_start(&mut self, session: Option<&str>, entering: Entering) {
+    ///
+    /// Then which session the pane is really in is looked at (`arrived`,
+    /// [`judged`](super::entered::judged)).
+    pub(super) fn enters_after_start(
+        &mut self,
+        session: Option<&str>,
+        mut entering: Entering,
+        arrived: Option<Arrived>,
+    ) {
+        if let Some(session) = session {
+            let now = self.isolated_panes.begins_closed(None, session);
+            let marked_since = entering.closed.is_none() && now.is_some();
+            entering.closed = entering.closed.or(now);
+            // Where tmux said that the session is new, only a mark that came
+            // since says otherwise.
+            if !entering.new || marked_since {
+                entering.isolated |= self.isolated_panes.begins_isolated(None, session);
+                entering.new = false;
+            }
+        }
+        if let Some(arrived) = arrived {
+            let marks = self.isolated_panes.marked(None);
+            let keeps = self.isolated_panes.keeps();
+            entering = entered::judged(entering, arrived, &marks, &self.made_here, keeps);
+            if let Came::Made(Some(made)) = arrived.came {
+                self.made_here.push(made);
+            }
+        }
         self.begins_closed = entering.closed;
         self.begins_isolated = entering.isolated;
         self.enters_new = entering.new;
-        let Some(session) = session else {
-            return;
-        };
-        let now = self.isolated_panes.begins_closed(None, session);
-        let marked_since = entering.closed.is_none() && now.is_some();
-        self.begins_closed = entering.closed.or(now);
-        // Where tmux said that the session is new, only a mark that came
-        // since says otherwise.
-        if !entering.new || marked_since {
-            self.begins_isolated |= self.isolated_panes.begins_isolated(None, session);
-            self.enters_new = false;
+        self.say_unproven();
+    }
+
+    /// Tells the window once in a run that sessions of before begin closed
+    /// because the record does not say that no pane ran isolated in them.
+    /// Each such pane alone would be one word too many: after a restart it
+    /// can be all of them.
+    pub(super) fn say_unproven(&mut self) {
+        let before = Some(mimir_proto::ClosedWhy::BeforeTheRecord);
+        if self.begins_closed == before && !self.said_unproven {
+            let told = Event::IsolatedRecordIncomplete { begun_anew: false };
+            self.said_unproven = self.events.try_send(told).is_ok();
         }
+    }
+
+    /// For a pane that takes up a session on a host: closed, unless this run
+    /// made that session. The host's clock is not this machine's, so nothing
+    /// compares the session with the time since which the record is whole.
+    pub(super) fn unproven_on_host(&self, session: &str) -> Option<mimir_proto::ClosedWhy> {
+        let proven = !self.isolated_panes.keeps() || self.made_on_hosts.contains(session);
+        (!proven).then_some(mimir_proto::ClosedWhy::BeforeTheRecord)
     }
 
     /// After the call that opens a pane: what was set for it is not the
@@ -667,93 +726,14 @@ impl State {
                 self.isolated_panes.said_unread(files);
             }
         }
-    }
-
-    /// Answers `Request::FromIsolatedPane`: whether the process `pid` of
-    /// this machine descends from the first process of a pane that is
-    /// isolated right now (`crate::peer_lineage`, finding T10 of the threat
-    /// model). Where that cannot be told, the answer is that it does: a
-    /// process the system did not name (`pid` 0), a line of parents that
-    /// does not read, an isolated pane whose first process tmux did not
-    /// name. The window is told of every program that is turned away. Away
-    /// from the core: `/proc` and tmux are asked.
-    pub(super) fn from_isolated_pane(&self, pid: u32, reply: oneshot::Sender<Response>) {
-        // The panes of this machine that are isolated now, each with where
-        // its first process is found. One whose program has ended has none.
-        let roots: Vec<Root> = self
-            .isolated_panes
-            .isolated_now()
-            .into_iter()
-            .map(PaneId)
-            .filter(|pane| self.panes.contains_key(pane) && !self.pane_hosts.contains_key(pane))
-            .filter_map(|pane| self.root_here(pane))
-            .collect();
-        if roots.is_empty() {
-            let _ = reply.send(Response::FromIsolatedPane {
-                isolated: false,
-                placed: false,
-            });
-            return;
-        }
-        let host = Arc::clone(&self.host);
-        let events = self.events.clone();
-        tokio::spawn(async move {
-            let (first_processes, all_known) = first_processes(&*host, roots).await;
-            let lineage = match pid {
-                0 => None,
-                pid => tokio::task::spawn_blocking(move || peer_lineage::lineage(pid))
-                    .await
-                    .ok()
-                    .flatten(),
-            };
-            let inside = lineage
-                .as_ref()
-                .map(|lineage| peer_lineage::comes_from(lineage, &first_processes));
-            let isolated = !(all_known && inside == Some(false));
-            let placed = inside == Some(true);
-            if isolated {
-                let _ = events.try_send(Event::ClientTurnedAway { placed });
+        // The record was not as Mimir left it: said once.
+        if self.isolated_panes.begun_anew_to_say() {
+            let told = Event::IsolatedRecordIncomplete { begun_anew: true };
+            if self.events.try_send(told).is_ok() {
+                self.isolated_panes.said_begun_anew();
             }
-            let _ = reply.send(Response::FromIsolatedPane { isolated, placed });
-        });
-    }
-}
-
-/// The first processes of these panes, and whether every one of them is
-/// known. A pane held in a session is asked of tmux: only a list tmux gave
-/// that does not name the session says that the session is over; a tmux
-/// that did not answer, answered with an error, or gave a list Mimir did
-/// not read whole, leaves the pane unknown (findings IK-5 and IK3-8).
-async fn first_processes(host: &dyn Host, roots: Vec<Root>) -> (Vec<u32>, bool) {
-    let mut processes = Vec::new();
-    let mut all_known = true;
-    let mut sessions = Vec::new();
-    for root in roots {
-        match root {
-            Root::Process(process) => processes.push(process),
-            Root::Session(session) => sessions.push(session),
-            // Only a pane on a host is found by its mark.
-            Root::Marked { .. } => all_known = false,
         }
     }
-    if sessions.is_empty() {
-        return (processes, all_known);
-    }
-    // Only a list read whole says of a session that it is over.
-    let Some(Listed::Whole(listed)) = list(host).await else {
-        return (processes, false);
-    };
-    for session in sessions {
-        match named(&listed, &session) {
-            // The session is over: nothing runs in it.
-            None => {}
-            Some(found) => match found.first {
-                Some(process) => processes.push(process),
-                None => all_known = false,
-            },
-        }
-    }
-    (processes, all_known)
 }
 
 #[cfg(test)]

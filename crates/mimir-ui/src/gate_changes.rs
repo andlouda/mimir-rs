@@ -7,12 +7,13 @@
 //! carries the moment of the click along ([`GateWork::give`]): if the user
 //! took something away before its turn came, the gate does not write it.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use gpui::{App, AsyncApp, Entity, WindowHandle};
 use mimir_core::access::{BarStanding, Begun, Clicked, Gate, ListInForce, UserChange};
 use mimir_core::Core;
-use mimir_proto::{IsolatedHow, PaneId, Request};
+use mimir_proto::{ErrorCode, IsolatedHow, PaneId, Request, Response};
 use rust_i18n::t;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -163,67 +164,61 @@ pub fn lift(
     let (work, core) = (Arc::clone(work), core.clone());
     let workspace = workspace.downgrade();
     cx.spawn(async move |cx| {
-        let response = written.await;
-        if let Outcome::NotLifted { code, message } = outcome(false, true, &response) {
-            let _ = workspace.update(cx, |workspace, cx| {
-                workspace.lift_not_written(pane, number, code, &message, cx)
-            });
-            return;
-        }
-        let lifted = match at_gate {
-            None => true,
-            Some((gate, clicked)) => {
-                let (tell, told) = oneshot::channel();
-                work.lift_clicked(&gate, pane.0, clicked, move |lifted| {
-                    let _ = tell.send(lifted);
-                });
-                told.await.unwrap_or(false)
-            }
-        };
-        if !lifted {
+        let came = lift_in_order(&work, at_gate, pane, written).await;
+        if came == Lifted::NotByTheGate {
             drop(core.send(Request::SealRecord {
                 pane,
                 isolated: true,
                 how,
             }));
         }
-        let _ = workspace.update(cx, |workspace, cx| {
-            workspace.lift_decided(pane, number, lifted, cx)
+        let _ = workspace.update(cx, |workspace, cx| match came {
+            Lifted::NotWritten { code, message } => {
+                workspace.lift_not_written(pane, number, code, &message, cx)
+            }
+            Lifted::Yes => workspace.lift_decided(pane, number, true, cx),
+            Lifted::NotByTheGate => workspace.lift_decided(pane, number, false, cx),
         });
     })
     .detach();
 }
 
-/// Says at the bottom of the window whenever more lines of Mimir's own log
-/// could not be written than before (`mimir_core::security_log`): what they
-/// speak of has happened all the same. The page "Log" goes on saying how many.
-pub fn say_what_is_not_logged(
-    mut unwritten: watch::Receiver<u64>,
-    window: WindowHandle<Workspace>,
-    cx: &mut AsyncApp,
-) {
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        let mut before = 0;
-        loop {
-            // The number of now, before the next change is waited for: some
-            // may be missing since before the window opened.
-            let now = *unwritten.borrow_and_update();
-            if now > before {
-                let said = t!("notice.core_log_unwritten", count = now).into_owned();
-                let shown = cx.update(|cx| {
-                    window.update(cx, |workspace, _, cx| workspace.show_notice(said, cx))
-                });
-                if shown.is_err() {
-                    break;
-                }
-            }
-            before = now;
-            if unwritten.changed().await.is_err() {
-                break;
-            }
-        }
-    })
-    .detach();
+/// What came of a lifting the user confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lifted {
+    /// The mark is written, and the gate has let the pane go.
+    Yes,
+    /// The core could not write the mark: the gate was not asked.
+    NotWritten { code: ErrorCode, message: String },
+    /// The mark is written, and the gate has not let the pane go: the core
+    /// has to hear that the pane is isolated still.
+    NotByTheGate,
+}
+
+/// The two steps of a lifting in their order: `written` is the core's answer
+/// to the mark, and the gate, with the moment of the yes, is asked only once
+/// that says that it is written. `None` for a run without a gate.
+pub async fn lift_in_order(
+    work: &GateWork,
+    at_gate: Option<(Arc<Gate>, Clicked)>,
+    pane: PaneId,
+    written: impl Future<Output = Response>,
+) -> Lifted {
+    if let Outcome::NotLifted { code, message } = outcome(false, true, &written.await) {
+        return Lifted::NotWritten { code, message };
+    }
+    let Some((gate, clicked)) = at_gate else {
+        return Lifted::Yes;
+    };
+    let (tell, told) = oneshot::channel();
+    work.lift_clicked(&gate, pane.0, clicked, move |lifted| {
+        let _ = tell.send(lifted);
+    });
+    if told.await.unwrap_or(false) {
+        Lifted::Yes
+    } else {
+        Lifted::NotByTheGate
+    }
 }
 
 /// Says at the bottom of the window whenever the user confirmed something and

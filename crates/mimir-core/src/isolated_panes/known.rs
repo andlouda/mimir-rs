@@ -42,7 +42,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::pane_records::{Entries, PaneEntry, SessionKey};
+use super::pane_records::{Entries, Horizon, PaneEntry, SessionKey};
 
 /// An isolation that stands in this run.
 #[derive(Debug, Clone)]
@@ -84,6 +84,16 @@ pub(super) struct Known {
     /// The panes that began closed: they entered a session of before this
     /// run, or one nobody can say that of.
     pub(super) entered: HashSet<u64>,
+    /// The ids of the entries that are on the disk, for their count.
+    pub(super) on_disk: BTreeSet<String>,
+    /// The entry that says since when the record is whole, as this run
+    /// wrote it last.
+    pub(super) horizon: Option<Horizon>,
+    /// Since when the record was whole as this run found it at its start;
+    /// `None` where it was not. Nothing on the disk changes it later.
+    pub(super) speaks_since: Option<u64>,
+    /// This start began the record anew, and the window was not told yet.
+    pub(super) begun_anew: bool,
 }
 
 impl Known {
@@ -100,7 +110,24 @@ impl Known {
             said_unread: None,
             carried: HashSet::new(),
             entered: HashSet::new(),
+            on_disk: BTreeSet::new(),
+            horizon: None,
+            speaks_since: None,
+            begun_anew: false,
         }
+    }
+
+    /// Takes over how the record stood when this run had read it first.
+    pub(super) fn whole_at_the_start(&mut self) {
+        let Some(disk) = &self.disk else {
+            return;
+        };
+        self.on_disk = disk.kept.iter().map(|kept| kept.id.clone()).collect();
+        self.horizon = disk.horizon();
+        let reads = disk.unjudged == 0 && disk.half_read.is_empty();
+        self.speaks_since = disk
+            .known_since_ms
+            .filter(|_| reads && disk.is_whole());
     }
 
     /// A time for an entry: the wall clock as the caller read it, or, if

@@ -33,7 +33,6 @@ use mimir_proto::{IsolatedBy, IsolatedHow, IsolatedPaneRecord, IsolationEnd, Pan
 use crate::isolated_panes::pane_records::Ended;
 use crate::isolated_panes::read_side::{self, Record};
 use crate::isolated_panes::IsolatedPanes;
-use crate::seal::{SealState, Seals};
 
 /// How far apart two times have to be to count as one after the other:
 /// file times are coarse on some file systems.
@@ -81,41 +80,24 @@ pub trait IsolationRecords: Send + Sync + 'static {
 
 /// The record of this run: the handle the core's state holds, not a path
 /// to open anew (finding R5-M5), and the seals.
-pub(crate) struct RunRecords {
-    panes: IsolatedPanes,
-    seals: Seals,
-}
+pub(crate) struct RunRecords(IsolatedPanes);
 
 impl RunRecords {
-    pub(crate) fn new(panes: IsolatedPanes, seals: Seals) -> Self {
-        Self { panes, seals }
+    pub(crate) fn new(panes: IsolatedPanes) -> Self {
+        Self(panes)
     }
 }
 
 impl IsolationRecords for RunRecords {
     fn entries(&self) -> Result<Told, Unknown> {
-        let told = read_side::entries_of(&self.panes).map_err(|_| Unknown)?;
+        let told = read_side::entries_of(&self.0).map_err(|_| Unknown)?;
         Ok(Told {
             known_since_ms: told.known_since_ms.ok_or(Unknown)?,
             records: told.records.into_iter().map(told_record).collect(),
             // Asked after the entries were read: a vault that was set up in
             // between counts.
-            vouched: vouched(self.seals.state()),
+            vouched: self.0.vouched(),
         })
-    }
-}
-
-/// Whether an entry without a seal may say that something did not run
-/// isolated: only where there is no vault and none was seen. Every state is
-/// named, so that a new one is decided here.
-fn vouched(state: SealState) -> bool {
-    match state {
-        SealState::NoVault => true,
-        SealState::AfterVault
-        | SealState::Locked
-        | SealState::Gone
-        | SealState::Unreadable
-        | SealState::Open { .. } => false,
     }
 }
 
@@ -258,74 +240,50 @@ pub struct FileTimes {
 }
 
 /// Whether resuming a session opens its pane isolated (`docs/SPEC.md`,
-/// "Fortsetzen, isoliert"): a recorded isolation of a pane on its machine
-/// touches the lifetime of its file as far as Mimir can tell, or that
-/// cannot be decided. `known` is what is known of the machine of the
-/// session ([`intervals_on`]); `on_host` says that the machine is not this one;
-/// `file` is `None` where nothing is known of the file's times; `now_ms`
-/// is the clock of this machine.
+/// "Fortsetzen, isoliert"). **"Not isolated" needs positive and complete
+/// evidence; every other case is isolated**: the user lifts the isolation of
+/// the new pane as usual. The evidence is one sentence, and each part of it
+/// has to be known: the session began, by the clock of this machine, after
+/// the records are whole and after the last isolation on this machine had
+/// ended.
 ///
-/// It errs towards isolated; the user lifts the isolation of the new pane
-/// as usual. The steps are those of the specification, in their order.
+/// When its file was changed last is no evidence: an agent that was idle
+/// while its pane ran isolated writes nothing, and what it showed is in the
+/// file all the same (finding H1 of the review of 27 December 2026).
+///
+/// `known` is what is known of the machine of the session
+/// ([`intervals_on`]); `on_host` says that the machine is not this one;
+/// `file` is `None` where nothing is known of the file's times; `now_ms` is
+/// the clock of this machine.
 pub fn resume_isolated(
     known: &Result<Known, Unknown>,
     on_host: bool,
     file: Option<FileTimes>,
     now_ms: u64,
 ) -> bool {
-    // 1. The records cannot be read: nothing is known.
-    let Ok(Known {
-        intervals,
-        since_ms: known_since,
-    }) = known
-    else {
-        return true;
+    let ran_after_all_of_it = || {
+        let known = known.as_ref().ok()?;
+        // A host's files carry the host's clock, the records this machine's.
+        let file = file.filter(|_| !on_host)?;
+        // `None` where not the whole file was read.
+        let began = file.began_ms?;
+        // `None` as soon as one still runs, or its end is not known.
+        let over = known
+            .intervals
+            .iter()
+            .try_fold(known.since_ms, |latest, interval| {
+                Some(latest.max(interval.since_ms).max(interval.until_ms?))
+            })?;
+        // Times that lie ahead of the clock, or a file changed before it
+        // began: a clock was set back, or a time was made up. Nothing says
+        // "after" any more (finding R5-L6).
+        let late = now_ms.saturating_add(MARGIN_MS);
+        let sound = over <= late
+            && began <= late
+            && file.modified_ms.saturating_add(MARGIN_MS) >= began;
+        Some(sound && began > over.saturating_add(MARGIN_MS))
     };
-    // 2. A host's files carry the host's clock, the records this
-    // machine's: no comparison holds. And nothing is compared with times
-    // nobody read.
-    let (false, Some(file)) = (on_host, file) else {
-        return true;
-    };
-    // 3. The session began before the records are whole, or nobody read
-    // when it began: what ran isolated then is not known.
-    let Some(began) = file.began_ms else {
-        return true;
-    };
-    if began <= known_since.saturating_add(MARGIN_MS) {
-        return true;
-    }
-    // A record that began after now was written by another clock than
-    // the one that runs: the clock was set back since, and no time of
-    // this machine says "before" or "after" any more (finding R5-L6).
-    if intervals
-        .iter()
-        .any(|interval| interval.since_ms > now_ms.saturating_add(MARGIN_MS))
-    {
-        return true;
-    }
-    // No pane of that machine ran isolated since the records are whole.
-    if intervals.is_empty() {
-        return false;
-    }
-    let earliest_since = intervals.iter().map(|interval| interval.since_ms).min();
-    // `None` as soon as one still runs, or its end is not known.
-    let latest_until = intervals.iter().try_fold(0, |latest: u64, interval| {
-        Some(latest.max(interval.until_ms?))
-    });
-    // 4. Last changed before the first isolation began.
-    if earliest_since.is_some_and(|since| file.modified_ms.saturating_add(MARGIN_MS) < since) {
-        return false;
-    }
-    // 5. Begun after the last isolation ended, where every isolation has an
-    // end.
-    if let Some(latest) = latest_until {
-        if began > latest.saturating_add(MARGIN_MS) {
-            return false;
-        }
-    }
-    // 6. It cannot be decided.
-    true
+    ran_after_all_of_it() != Some(true)
 }
 
 #[cfg(test)]

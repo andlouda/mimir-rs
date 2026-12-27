@@ -613,7 +613,6 @@ async fn connection(
     peer: Option<Peer>,
     knocking: knocks::Knocking,
     shared: Arc<Shared>,
-    pid: Option<u32>,
     mut cut: watch::Receiver<u64>,
 ) {
     tokio::select! {
@@ -628,7 +627,7 @@ type Stream = BufReader<UnixStream>;
 
 /// The look at whether the process at the other end runs inside an isolated
 /// pane (`crate::peer_lineage`, finding T10 of the threat model): before the
-/// client is greeted, and again before a call once a pane was isolated since
+/// hello of a client goes to the gate, and again before a call once a pane was isolated since
 /// the last look. It stands beside everything the gate asks of a client (its
 /// key, its program) and takes the place of none of it.
 struct Inside<'a> {
@@ -662,8 +661,10 @@ impl<'a> Inside<'a> {
         self.looked_at = isolations;
         // The process that connected, not whoever has its number by now:
         // one that has ended is one the system does not name.
+        // And one that ended while it was looked at was not looked at.
         let process = self.peer.as_ref().and_then(Peer::number);
-        check.turns_away(process).await
+        let away = check.turns_away(process).await;
+        away || self.peer.as_ref().and_then(Peer::number) != process
     }
 }
 
@@ -675,18 +676,7 @@ async fn serve(
 ) {
     let mut stream = BufReader::new(stream);
     let mut inside = Inside::of(shared, peer);
-    // Without a word: who runs in an isolated pane learns nothing here, not
-    // even that there is a gate. While it is looked at, it stands among
-    // those that have not said hello, and goes for a newcomer like them.
-    let away = tokio::select! {
-        away = inside.is_turned_away(true) => away,
-        () = knocking.sent_away() => true,
-    };
-    if away {
-        return;
-    }
-    let peer = inside.peer.clone();
-    let Some(listed) = greet(&mut stream, peer, knocking, shared).await else {
+    let Some(listed) = greet(&mut stream, &mut inside, knocking, shared).await else {
         return;
     };
     tokio::select! {
@@ -781,7 +771,7 @@ async fn attend(
 /// admitted and has its welcome; otherwise the connection is over.
 async fn greet<'a>(
     stream: &mut Stream,
-    peer: Option<Peer>,
+    inside: &mut Inside<'_>,
     knocking: knocks::Knocking,
     shared: &'a Shared,
 ) -> Option<Listed<'a>> {
@@ -804,6 +794,15 @@ async fn greet<'a>(
     if !matches!(first, Incoming::Message(ClientMessage::Hello { .. })) {
         shared.service.no_hello();
     }
+    // Before anything is answered, and before the gate hears of it: who runs
+    // in an isolated pane learns nothing here, not even that there is a gate.
+    // Behind the line and not before it: whoever has said hello stands in
+    // nobody's way in the room above, and a crowd there does not send a
+    // client away that is only being looked at (finding M5 of the review of
+    // 27 December 2026).
+    if !matches!(first, Incoming::End) && inside.is_turned_away(true).await {
+        return None;
+    }
     let (protocol, role, name, key) = match first {
         Incoming::Message(ClientMessage::Hello {
             protocol,
@@ -825,7 +824,7 @@ async fn greet<'a>(
     let connection = shared.next_connection();
     let knock = Knock {
         connection,
-        peer: peer.as_ref(),
+        peer: inside.peer.as_ref(),
         protocol,
         role: &role,
         name: &name,

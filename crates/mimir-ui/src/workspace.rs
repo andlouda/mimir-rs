@@ -3041,7 +3041,11 @@ impl Workspace {
                     let mouse_changed = pane.view.update(cx, |view, cx| {
                         let before = view.program_has_mouse();
                         view.feed(&bytes, cx);
+                        // As the core closes behind the same piece: an update
+                        // it left open ends first, or what it holds back
+                        // would land behind the closing.
                         if closes {
+                            view.mark(mimir_proto::PaneMark::UpdateEnds, cx);
                             view.close_to_clients();
                         }
                         view.program_has_mouse() != before
@@ -3309,6 +3313,9 @@ impl Workspace {
             // a pane begins closed.
             Event::PaneClosedToClients { pane, why } => self.closed_to_clients(pane, why, cx),
             Event::IsolatedEntriesUnread { files } => self.isolated_entries_unread(files, cx),
+            Event::IsolatedRecordIncomplete { begun_anew } => {
+                self.isolated_record_incomplete(begun_anew, cx)
+            }
             Event::ClientTurnedAway { placed } => self.client_turned_away(placed, cx),
             // `ssh-keygen` for a key on the hardware key has ended.
             Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),

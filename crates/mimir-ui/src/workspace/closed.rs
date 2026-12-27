@@ -85,7 +85,9 @@ impl Workspace {
         let awaited = self.titles_held.entry(pane).or_insert(0);
         *awaited = awaited.saturating_sub(1);
         let said = match why {
-            ClosedWhy::Lifted | ClosedWhy::Tail => return,
+            // The sessions of before are said once for all of them
+            // ([`Workspace::isolated_record_incomplete`]).
+            ClosedWhy::Lifted | ClosedWhy::Tail | ClosedWhy::BeforeTheRecord => return,
             ClosedWhy::Entered => t!("notice.pane_began_closed", pane = pane.0),
             ClosedWhy::Unjudged => t!("notice.pane_began_closed_unjudged", pane = pane.0),
             ClosedWhy::SessionUnjudged => t!("notice.pane_began_closed_session", pane = pane.0),
@@ -104,6 +106,10 @@ impl Workspace {
         } else if self.is_server_pane(pane) {
             IsolatedHow::Profile
         } else if self.was_isolated.contains(&pane) {
+            // With a data directory that does not open every pane begins so.
+            if self.data_unusable.is_some() {
+                return IsolatedHow::PlaceUnusable;
+            }
             IsolatedHow::Carried
         } else {
             IsolatedHow::User
@@ -119,6 +125,22 @@ impl Workspace {
             files => t!("notice.isolated_entries_unread", files = files),
         };
         self.show_notice(said.into_owned(), cx);
+    }
+
+    /// The record of the panes that ran isolated does not say of every
+    /// session that none ran in it: the user is told what follows, as a
+    /// failure where entries were missing or changed.
+    pub(super) fn isolated_record_incomplete(
+        &mut self,
+        begun_anew: bool,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if begun_anew {
+            self.show_notice(t!("notice.isolated_record_anew").into_owned(), cx);
+        } else {
+            self.note = Some(t!("notice.isolated_record_before").into_owned());
+            cx.notify();
+        }
     }
 
     /// A program that connected as an AI client was turned away before it

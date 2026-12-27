@@ -38,6 +38,7 @@ use std::time::Duration;
 use mimir_proto::{ErrorCode, Response};
 use tokio::sync::{mpsc, oneshot};
 
+use super::entered::{Arrived, Look};
 use super::{error, Envelope, State};
 use crate::host::{HostError, Session};
 use crate::pane::Closing;
@@ -60,13 +61,17 @@ const QUEUE: usize = 64;
 pub(super) type Open = Box<dyn FnOnce() -> Result<Session, HostError> + Send>;
 
 /// What the core does with what became of the start, on its own task: the
-/// answer to the request.
-pub(super) type After = Box<dyn FnOnce(&mut State, Result<Session, HostError>) -> Response + Send>;
+/// answer to the request. With the session the program is in, where one was
+/// to be looked at ([`Look`]).
+pub(super) type After =
+    Box<dyn FnOnce(&mut State, Result<Session, HostError>, Option<Arrived>) -> Response + Send>;
 
 struct Start {
     /// The request named a session: one that may have existed before, and
     /// that can be found again by its name.
     named: bool,
+    /// Who looks, behind the start, at which session the program is in.
+    look: Option<Look>,
     open: Open,
     after: After,
     reply: oneshot::Sender<Response>,
@@ -86,16 +91,19 @@ impl Starter {
 
     /// Has `open` run away from the core, then `after` on the core's task
     /// with what it gave; `reply` gets what `after` answers. Never waits.
-    /// `named`: the start names a session ([`let_go`]).
+    /// `named`: the start names a session ([`let_go`]). `look` is asked
+    /// before `after` runs, in the order of the starts.
     pub(super) fn start(
         &self,
         named: bool,
+        look: Option<Look>,
         open: Open,
         after: After,
         reply: oneshot::Sender<Response>,
     ) {
         let queued = self.0.try_send(Start {
             named,
+            look,
             open,
             after,
             reply,
@@ -136,6 +144,7 @@ async fn run(mut starts: mpsc::Receiver<Start>, back: mpsc::WeakSender<Envelope>
     while let Some(start) = starts.recv().await {
         let Start {
             named,
+            look,
             open,
             after,
             reply,
@@ -151,6 +160,12 @@ async fn run(mut starts: mpsc::Receiver<Start>, back: mpsc::WeakSender<Envelope>
             }
         };
         let opened = Box::new(within(START_PATIENCE, open, late).await);
+        // Nothing of the pane is told before it is known what it is in.
+        let entered = (*opened).as_ref().ok().and_then(Session::entered);
+        let arrived = match (look, entered) {
+            (Some(look), Some(entered)) => Some(look.at(entered).await),
+            _ => None,
+        };
         // The core stopped while the program started: nobody adopts it.
         let Some(back) = back.upgrade() else {
             if let Ok(opened) = *opened {
@@ -160,6 +175,7 @@ async fn run(mut starts: mpsc::Receiver<Start>, back: mpsc::WeakSender<Envelope>
         };
         let told = back.send(Envelope::Started {
             opened,
+            arrived,
             after,
             reply,
         });

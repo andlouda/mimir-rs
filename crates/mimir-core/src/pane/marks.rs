@@ -23,28 +23,21 @@ impl Pane {
             return;
         }
         let requests = self.terminal.feed(&bytes);
-        // Output that was on its way when the isolation was lifted: closed
-        // like what stood before it. The window counts the same pieces
-        // from the same place and closes its copy as it feeds each
-        // ([`super::CLOSED_TAIL`]); the event behind the piece says it once
-        // more.
-        let tail = self.close_tail > 0;
-        if tail {
-            self.close_tail -= 1;
-            self.terminal.close_to_clients();
-        }
         self.outbox.push_back(Event::Output {
             pane: self.id,
             bytes,
         });
         self.apply(requests);
-        // Behind the events of the piece, so that a title it set is held
-        // back as well.
-        if tail {
-            self.outbox.push_back(Event::PaneClosedToClients {
-                pane: self.id,
-                why: ClosedWhy::Tail,
-            });
+        // Output that was on its way when the isolation was lifted: closed
+        // like what stood before it, the one way a pane closes, which ends an
+        // update the piece left open (finding M2 of the review of 27 December
+        // 2026: what it held back landed behind the last closing). Behind the
+        // events of the piece, so that a title it set is held back as well.
+        // The window counts the same pieces from the same place and closes
+        // its copy as it feeds each ([`super::CLOSED_TAIL`]).
+        if self.close_tail > 0 {
+            self.close_tail -= 1;
+            self.close_to_clients(ClosedWhy::Tail);
         }
     }
 

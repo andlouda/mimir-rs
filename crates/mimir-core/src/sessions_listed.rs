@@ -49,8 +49,9 @@ pub struct ListedSession {
     /// The number in the id tmux gave it (`$3` is 3); `None` where tmux
     /// did not say it, or the host has no way to.
     pub id: Option<u64>,
-    /// The first process of its first pane.
-    pub first: Option<u32>,
+    /// The first process of each of its panes; `None` where tmux did not say
+    /// every one of them. A program in a session can open more panes there.
+    pub processes: Option<Vec<u32>>,
 }
 
 /// What came of asking tmux for its sessions.
@@ -79,8 +80,8 @@ fn number(text: &str, digits: usize) -> Option<u64> {
 }
 
 /// Reads what tmux printed for [`LINE_FORMAT`]. `None` where it is no text
-/// at all. Of a session only its first line counts (one line for each of
-/// its panes).
+/// at all. There is one line for each pane of a session: its first says what
+/// the session is, and all of them which processes run in it.
 pub(crate) fn parse(printed: &[u8]) -> Option<Listed> {
     let text = std::str::from_utf8(printed).ok()?;
     let mut sessions: Vec<ListedSession> = Vec::new();
@@ -93,7 +94,14 @@ pub(crate) fn parse(printed: &[u8]) -> Option<Listed> {
         if check_session(name).is_err() {
             return Some(Listed::Partial);
         }
-        if sessions.iter().any(|known| known.name == *name) {
+        let process = number(first, MAX_NUMBER_DIGITS)
+            .filter(|process| *process != 0)
+            .and_then(|process| u32::try_from(process).ok());
+        if let Some(known) = sessions.iter_mut().find(|known| known.name == *name) {
+            known.processes = known.processes.take().zip(process).map(|(mut all, one)| {
+                all.push(one);
+                all
+            });
             continue;
         }
         if sessions.len() == MAX_SESSIONS {
@@ -106,9 +114,7 @@ pub(crate) fn parse(printed: &[u8]) -> Option<Listed> {
             id: id
                 .strip_prefix('$')
                 .and_then(|digits| number(digits, MAX_NUMBER_DIGITS)),
-            first: number(first, MAX_NUMBER_DIGITS)
-                .filter(|process| *process != 0)
-                .and_then(|process| u32::try_from(process).ok()),
+            processes: process.map(|process| vec![process]),
         });
     }
     Some(Listed::Whole(sessions))
@@ -134,7 +140,9 @@ impl Listed {
                     name: one.name,
                     created: one.created,
                     id: None,
-                    first: one.first,
+                    // Of the first pane alone: whether there are more is
+                    // not in that list.
+                    processes: None,
                 })
                 .collect(),
         )
@@ -165,26 +173,30 @@ mod tests {
                     name: "pane-1".to_owned(),
                     created: Some(1_700_000_000),
                     id: Some(0),
-                    first: Some(4711),
+                    processes: Some(vec![4711]),
                 },
                 ListedSession {
                     name: "pane-2".to_owned(),
                     created: Some(1_700_000_000),
                     id: Some(12),
-                    first: Some(4800),
+                    processes: Some(vec![4800]),
                 },
             ]
         );
-        // A session with two panes is one session, by its first line.
+        // A session with two panes is one session, with the processes of both
+        // (fails if a second pane is passed over), and one that does not read
+        // leaves all of them unknown.
         let sessions = whole("pane-1|1700000000|4711|$0\npane-1|1700000000|4712|$0\n");
         assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].first, Some(4711));
+        assert_eq!(sessions[0].processes, Some(vec![4711, 4712]));
+        let sessions = whole("pane-1|1700000000|4711|$0\npane-1|1700000000|0|$0\n");
+        assert_eq!(sessions[0].processes, None);
         // No session at all is a whole list.
         assert!(whole("").is_empty());
         // A value that is no number leaves only that value out.
         let sessions = whole("pane-1|soon|none|3\n");
         assert_eq!(
-            (sessions[0].created, sessions[0].first, sessions[0].id),
+            (sessions[0].created, sessions[0].processes.clone(), sessions[0].id),
             (None, None, None)
         );
     }
@@ -249,7 +261,7 @@ mod tests {
                 name: "pane-1".to_owned(),
                 created: Some(1_700_000_000),
                 id: None,
-                first: None,
+                processes: None,
             }])
         );
         let full = SessionDetails {
