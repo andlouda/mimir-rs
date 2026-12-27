@@ -563,6 +563,12 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         levels: _,
         socket: _,
         command: _,
+        // The clients the user made, with the file of each key and the
+        // command that names it, and whether their list is in doubt: never a
+        // key, and no entry of the log.
+        client_commands: _,
+        clients_in_doubt: _,
+        ai_clients: _,
         clients: _,
         isolated: _,
         test_interface: _,
