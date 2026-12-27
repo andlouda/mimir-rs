@@ -24,6 +24,7 @@ use mimir_ui::known_hosts_page::KnownHostsEvent;
 use mimir_ui::markdown::MarkdownEvent;
 use mimir_ui::overview_page::{OverviewPageEvent, OverviewView};
 use mimir_ui::record_page::{RecordFor, RecordPageEvent};
+use mimir_ui::sessions_page::SessionsPageEvent;
 use mimir_ui::settings_page::SettingsPageEvent;
 use mimir_ui::shortcuts;
 use mimir_ui::sidebar::{Choice, SidebarEvent};
@@ -906,4 +907,76 @@ fn the_record_of_a_pane_from_its_menu_and_its_key_is_what_read_record_reads() {
     assert!(shortcuts::all()
         .iter()
         .any(|shortcut| shortcut.keys == "ctrl-shift-h" && shortcut.label == "keys.show_record"));
+}
+
+// Fails if the entry for "resume" or the one for reading the list on the
+// page Sessions in `ALL` of `src/triggers.rs` names a tool again instead of
+// the exception `Reason::IsolatedSessions` (both tools are held back), if
+// either tool leaves `CLIENT_ONLY`, or if the key of the page is not the
+// one of the list of shortcuts.
+#[test]
+fn the_page_of_earlier_sessions_has_its_tools() {
+    // docs/SPEC.md, "Seite Sitzungen: frühere Sitzungen fortsetzen" and
+    // "Werkzeuge für frühere Sitzungen".
+    let resume = triggers::sessions_page_event(&SessionsPageEvent::ResumeRequested {
+        profile: None,
+        project: "-home-u-proj".into(),
+        session: "0b7d1c9e".into(),
+        pane: None,
+    });
+    // Resuming is the user's alone (docs/SPEC.md, "Ausnahmen von der
+    // Werkzeugregel").
+    assert!(matches!(
+        parity(resume),
+        Parity::Exception(Reason::IsolatedSessions)
+    ));
+    // So is the list: the user's own view, told to no client.
+    let list = triggers::sessions_page_event(&SessionsPageEvent::ListRequested(None));
+    assert!(matches!(
+        parity(list),
+        Parity::Exception(Reason::IsolatedSessions)
+    ));
+    // Leaving the page stays with the user, as for every page.
+    assert!(matches!(
+        parity(triggers::sessions_page_event(&SessionsPageEvent::Closed)),
+        Parity::Exception(Reason::PageStaysWithUser)
+    ));
+    // The page comes out by its key, from the overview, and for a client
+    // by show_page.
+    for id in [
+        "workspace::OpenSessions",
+        triggers::overview_page_event(&OverviewPageEvent::SessionsRequested),
+    ] {
+        assert_eq!(names(id), ["show_page"], "{id}");
+    }
+    let key = triggers::by_id("workspace::OpenSessions").expect("on the list");
+    assert_eq!(key.shortcuts, ["keys.open_sessions"]);
+    assert!(shortcuts::all().iter().any(
+        |shortcut| shortcut.keys == "ctrl-shift-g" && shortcut.label == "keys.open_sessions"
+    ));
+    // Both tools exist, and neither matches a trigger, because it refuses
+    // every call; each says so.
+    let alone = |name: &str| triggers::client_only().iter().find(|only| only.tool == name);
+    for name in ["list_agent_sessions", "resume_agent_session"] {
+        assert!(Tool::NAMES.contains(&name), "{name}");
+        let held_back = alone(name).expect("listed for clients alone");
+        assert!(held_back.reason.contains("refuses every call"), "{name}");
+    }
+}
+
+// Fails if the entries for the page of sessions in general in `ALL` of
+// `src/triggers.rs` go or change: the entry in the foot opens the page as
+// `show_page` does, and a session that runs leads to its pane as
+// `focus_pane` does.
+#[test]
+fn the_sessions_in_the_foot_have_their_entries() {
+    let parity = |id: &str| &triggers::by_id(id).expect("on the list").parity;
+    let names = |id: &str| match parity(id) {
+        Parity::Tools(tools) => tools.to_vec(),
+        other => panic!("{id}: {other:?}"),
+    };
+    let foot = triggers::sidebar_event(&SidebarEvent::SessionsRequested);
+    assert_eq!(names(foot), ["show_page"]);
+    let pane = triggers::sessions_page_event(&SessionsPageEvent::PaneRequested(PaneId(3)));
+    assert_eq!(names(pane), ["focus_pane"]);
 }

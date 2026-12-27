@@ -16,6 +16,27 @@ use crate::workspace::Workspace;
 /// The largest width or height a test may give the window, in pixels.
 const MAX_WINDOW_EXTENT: u32 = 16_384;
 
+/// Whether a request for the core that came in through the test interface
+/// is asked of the core as a client's, not as the user's: the three
+/// requests about the earlier sessions of an agent (finding R5-M2 of the
+/// review of the earlier sessions).
+///
+/// Isolation holds in test mode too. The list of earlier sessions names
+/// directories, what was typed last and the line that resumes a session,
+/// also of sessions that ran in isolated panes; `TypeResume` starts such a
+/// session in a pane whoever holds the socket can read; the records say
+/// which panes ran isolated. Nothing here can tell which of them the
+/// socket may have, so it gets none: asked as a client's, the core refuses
+/// all three with its one sentence, before any host is asked.
+pub fn asked_as_a_client(request: &mimir_proto::Request) -> bool {
+    matches!(
+        request,
+        mimir_proto::Request::AgentSessions { .. }
+            | mimir_proto::Request::TypeResume { .. }
+            | mimir_proto::Request::IsolatedPaneRecords {}
+    )
+}
+
 /// Answers a request for the window.
 pub fn answer(
     request: &UiRequest,

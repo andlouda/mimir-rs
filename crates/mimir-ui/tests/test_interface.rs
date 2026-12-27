@@ -547,3 +547,39 @@ fn a_test_reaches_the_pages_it_looks_at_and_the_bar_of_public_keys(cx: &mut Test
         })
     ));
 }
+
+// Fails if `asked_as_a_client` in `src/test_interface.rs` no longer names
+// one of the three requests about earlier sessions (take it out of the
+// `matches!`): the test socket would get the user's list, with directories
+// and what was typed, or start a session in a pane it can read (finding
+// R5-M2).
+#[test]
+fn the_requests_about_earlier_sessions_are_not_asked_as_the_users() {
+    use mimir_ui::test_interface::asked_as_a_client;
+
+    let about_sessions = [
+        Request::AgentSessions { profile: None },
+        Request::AgentSessions {
+            profile: Some("0123456789abcdef0123456789abcdef".to_owned()),
+        },
+        Request::TypeResume {
+            pane: PaneId(1),
+            project: "-home-u-proj".to_owned(),
+            session: "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e".to_owned(),
+            expected: None,
+        },
+        Request::IsolatedPaneRecords {},
+    ];
+    for request in &about_sessions {
+        assert!(asked_as_a_client(request), "{request:?}");
+    }
+    // What the socket is for stays the user's.
+    for request in [
+        Request::ListPanes {},
+        Request::Agents {},
+        Request::ClosePane { pane: PaneId(1) },
+    ] {
+        assert!(!asked_as_a_client(&request), "{request:?}");
+    }
+}
+

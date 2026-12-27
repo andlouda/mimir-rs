@@ -856,6 +856,18 @@ pub fn level_tools(level: Level) -> Vec<ToolLine> {
             profile: String::new(),
             local_port: mimir_proto::FORWARD_LOWEST_LOCAL_PORT,
         },
+        // The earlier sessions of Claude Code: both tools keep their
+        // levels and are held back at the gate, which refuses every call
+        // (`docs/SPEC.md`, "Werkzeuge für frühere Sitzungen").
+        Tool::ListAgentSessions {
+            profile: String::new(),
+        },
+        Tool::ResumeAgentSession {
+            profile: String::new(),
+            project: String::new(),
+            session: String::new(),
+            name: None,
+        },
     ];
     let mut lines: Vec<ToolLine> = calls
         .iter()
@@ -970,6 +982,8 @@ fn tool_words(name: &str) -> String {
         "remove_folder" => t!("ai.tool_remove_folder").into_owned(),
         "rename_folder" => t!("ai.tool_rename_folder").into_owned(),
         "list_forwards" => t!("ai.tool_list_forwards").into_owned(),
+        "list_agent_sessions" => t!("ai.tool_list_agent_sessions").into_owned(),
+        "resume_agent_session" => t!("ai.tool_resume_agent_session").into_owned(),
         "add_forward" => t!("ai.tool_add_forward").into_owned(),
         "remove_forward" => t!("ai.tool_remove_forward").into_owned(),
         "show_sidebar" => t!("ai.tool_show_sidebar").into_owned(),

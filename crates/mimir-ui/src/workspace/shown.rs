@@ -149,6 +149,8 @@ impl Workspace {
             "record"
         } else if self.known_hosts.is_some() {
             "known_hosts"
+        } else if self.past.page.is_some() {
+            "sessions"
         } else if self.ssh_shown {
             "ssh"
         } else if self.audit_shown {

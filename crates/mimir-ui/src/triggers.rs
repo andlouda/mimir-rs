@@ -37,6 +37,7 @@ use crate::known_hosts_page::KnownHostsEvent;
 use crate::markdown::MarkdownEvent;
 use crate::overview_page::{OverviewPageEvent, OverviewView};
 use crate::record_page::RecordPageEvent;
+use crate::sessions_page::SessionsPageEvent;
 use crate::settings_page::SettingsPageEvent;
 use crate::sidebar::{Choice, SidebarEvent};
 use crate::ssh_page::SshPageEvent;
@@ -120,6 +121,8 @@ pub enum Reason {
     RootOnHost,
     /// Something the window reports by itself.
     NotUserTriggered,
+    /// Resuming an earlier session of an agent.
+    IsolatedSessions,
 }
 
 const PARITY_DECISIONS: &str =
@@ -127,7 +130,7 @@ const PARITY_DECISIONS: &str =
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Reason; 19] = [
+    pub const ALL: [Reason; 20] = [
         Reason::Vault,
         Reason::SshKeys,
         Reason::Hooks,
@@ -147,6 +150,7 @@ impl Reason {
         Reason::OwnQuestion,
         Reason::RootOnHost,
         Reason::NotUserTriggered,
+        Reason::IsolatedSessions,
     ];
 
     /// Why there is no tool.
@@ -247,6 +251,14 @@ impl Reason {
                 "The window reports this by itself (the room a pane has, a remote it \
                  needs, a copy that was not whole); it is no function of the user."
             }
+            Reason::IsolatedSessions => {
+                "Which earlier sessions ran in an isolated pane cannot be decided soundly \
+                 yet (four reviews in a row found ways around it; the design is parked): a \
+                 client that was told of them or resumed one could learn or read what \
+                 happened in isolation. Only the user sees the earlier sessions and \
+                 resumes one, on the page of sessions; the tools list_agent_sessions and \
+                 resume_agent_session are there and refuse every call."
+            }
         }
     }
 
@@ -315,6 +327,11 @@ impl Reason {
                  Werkzeuge: Entscheidungen beim Bau\""
             }
             Reason::RootOnHost => "docs/BLOCKED.md, \"tmux fehlt: Entscheidungen beim Bau\", 1.",
+            Reason::IsolatedSessions => {
+                "docs/SPEC.md, \"Ausnahmen von der Werkzeugregel\" (Frühere Sitzungen) \
+                 and \"Werkzeuge für frühere Sitzungen\"; docs/BLOCKED.md, \
+                 \"w-resume-5, Pforte\""
+            }
         }
     }
 }
@@ -370,6 +387,18 @@ const CLIENT_ONLY: &[ClientOnly] = &[
         tool: "current_access",
         reason: "The page AI shows the user what clients may do; a client asks for \
                  what it may do itself.",
+    },
+    ClientOnly {
+        tool: "list_agent_sessions",
+        reason: "Held back: the gate refuses every call of it, so no trigger of the window \
+                 matches it. The earlier sessions are the user's own view, on the page of \
+                 sessions, until Mimir can decide soundly which of them ran isolated.",
+    },
+    ClientOnly {
+        tool: "resume_agent_session",
+        reason: "Held back: the gate refuses every call of it, so no trigger of the window \
+                 matches it. Resuming a session is the user's alone until Mimir can decide \
+                 soundly which sessions ran isolated.",
     },
     ClientOnly {
         tool: "list_pane_rights",
@@ -498,6 +527,12 @@ const ALL: &[Trigger] = &[
     shown("workspace::OpenSsh", &["keys.open_ssh"], SHOW_PAGE),
     shown("workspace::OpenAudit", &["keys.open_audit"], SHOW_PAGE),
     shown("workspace::OpenVault", &["keys.open_vault"], VAULT),
+    // The page "Sessions": show_page brings it out for a client.
+    shown(
+        "workspace::OpenSessions",
+        &["keys.open_sessions"],
+        SHOW_PAGE,
+    ),
     shown(
         "workspace::ToggleIsolation",
         &["keys.toggle_isolation"],
@@ -696,6 +731,8 @@ const ALL: &[Trigger] = &[
     entry("event:SidebarEvent.PaneChosen", FOCUS),
     entry("event:SidebarEvent.InboxRequested", tools(&["show_inbox"])),
     entry("event:SidebarEvent.OverviewRequested", OVERVIEWS),
+    // The entry of the sessions in the foot opens their page.
+    entry("event:SidebarEvent.SessionsRequested", SHOW_PAGE),
     entry("event:SidebarEvent.SettingsRequested", SHOW_PAGE),
     entry("event:SidebarEvent.AiRequested", RIGHTS),
     entry("event:SidebarEvent.HooksRequested", HOOKS),
@@ -809,6 +846,31 @@ const ALL: &[Trigger] = &[
     entry(
         "event:OverviewPageEvent.ViewChosen.Agents",
         tools(&["show_agent_overview"]),
+    ),
+    // "Earlier sessions" in the band of the overview: the page Sessions.
+    entry("event:OverviewPageEvent.SessionsRequested", SHOW_PAGE),
+    // The page Sessions (docs/SPEC.md, "Seite Sitzungen: frühere Sitzungen
+    // fortsetzen"). Reading the list and resuming a session are the
+    // user's alone: both tools for earlier sessions are held back and
+    // refuse every call (`Reason::IsolatedSessions`).
+    entry("sessions_page::Close", LEAVE_PAGE),
+    entry("sessions_page::FocusNext", HAND),
+    entry("sessions_page::FocusPrevious", HAND),
+    entry("sessions_page::Press", HAND),
+    entry("sessions_page::RowUp", HAND),
+    entry("sessions_page::RowDown", HAND),
+    entry("sessions_page::PageUp", HAND),
+    entry("sessions_page::PageDown", HAND),
+    entry("event:SessionsPageEvent.Closed", LEAVE_PAGE),
+    // A session that runs leads to its pane.
+    entry("event:SessionsPageEvent.PaneRequested", FOCUS),
+    entry(
+        "event:SessionsPageEvent.ListRequested",
+        Parity::Exception(Reason::IsolatedSessions),
+    ),
+    entry(
+        "event:SessionsPageEvent.ResumeRequested",
+        Parity::Exception(Reason::IsolatedSessions),
     ),
     // The page Settings.
     entry("settings_page::Close", LEAVE_PAGE),
@@ -1193,6 +1255,7 @@ pub fn sidebar_event(event: &SidebarEvent) -> &'static str {
         SidebarEvent::PaneChosen(_) => on_list!("event:SidebarEvent.PaneChosen"),
         SidebarEvent::InboxRequested => on_list!("event:SidebarEvent.InboxRequested"),
         SidebarEvent::OverviewRequested => on_list!("event:SidebarEvent.OverviewRequested"),
+        SidebarEvent::SessionsRequested => on_list!("event:SidebarEvent.SessionsRequested"),
         SidebarEvent::SettingsRequested => on_list!("event:SidebarEvent.SettingsRequested"),
         SidebarEvent::AiRequested => on_list!("event:SidebarEvent.AiRequested"),
         SidebarEvent::HooksRequested => on_list!("event:SidebarEvent.HooksRequested"),
@@ -1299,6 +1362,23 @@ pub fn overview_page_event(event: &OverviewPageEvent) -> &'static str {
         OverviewPageEvent::ViewChosen(OverviewView::Agents) => {
             on_list!("event:OverviewPageEvent.ViewChosen.Agents")
         }
+        OverviewPageEvent::SessionsRequested => {
+            on_list!("event:OverviewPageEvent.SessionsRequested")
+        }
+    }
+}
+
+/// The entry of what the page Sessions asks of the window.
+pub fn sessions_page_event(event: &SessionsPageEvent) -> &'static str {
+    match event {
+        SessionsPageEvent::Closed => on_list!("event:SessionsPageEvent.Closed"),
+        SessionsPageEvent::ListRequested(_) => {
+            on_list!("event:SessionsPageEvent.ListRequested")
+        }
+        SessionsPageEvent::ResumeRequested { .. } => {
+            on_list!("event:SessionsPageEvent.ResumeRequested")
+        }
+        SessionsPageEvent::PaneRequested(_) => on_list!("event:SessionsPageEvent.PaneRequested"),
     }
 }
 

@@ -106,7 +106,7 @@ Scheitern Probe 2 oder 3 endgültig, wechselt die Oberfläche auf die Notlösung
 - [ ] Einmal-Freigabe: Regeldatei je Host, Inbox-Eintrag mit vier Antworten, Blockieren bei Zeitablauf oder fehlendem Mimir
 - [ ] Zeitleiste: Hook-Ereignisse, Telemetrie-Empfänger (auch über SSH zurückgeleitet), Prozess- und Netzbeobachtung lokal, Schwärzung (Stand 21. Dezember 2026 abends: Die Aufzeichnung der Agenten hält Hook-Ereignisse lokal und über SSH fest, mit Schwärzung privater Schlüssel und Seite Verlauf, `docs/SPEC.md`, "Aufzeichnung der Agenten"; `crates/mimir-core/tests/record.rs`, `tests/record_hooks.rs`, `crates/mimir-ui/tests/record_page.rs`. Offen: Telemetrie-Empfänger (OpenTelemetry wartet auf den Eigentümer, Probe 14), Prozess- und Netzbeobachtung, Format der Go-Version)
 - [ ] Zeitleisten-Reiter im Agent-Panel, Unteragenten eingerückt
-- [ ] Sitzungs-Browser mit Volltextsuche und "Fortsetzen"
+- [ ] Sitzungs-Browser mit Volltextsuche und "Fortsetzen" (geschrieben am 24. Dezember 2026, nicht gebaut: Seite "Sitzungen" mit "Fortsetzen" für Claude Code, Werkzeuge `list_agent_sessions` und `resume_agent_session`; offen bleiben Titel, erste Eingabe und Volltextsuche, siehe `docs/SPEC.md`, "Seite Sitzungen: frühere Sitzungen fortsetzen")
 - [ ] Token- und Kostenübersicht mit änderbarer Preistabelle
 
 ## Meilenstein 5: Kern als Prozess und eingebaute KI

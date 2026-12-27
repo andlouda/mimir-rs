@@ -18,10 +18,10 @@ use mimir_core::seal::{MemorySeals, Seals, SESSION_KIND};
 use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, NamedKey, Page, PaneInfo, PaneSide,
-    ProfileInfo, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side, Tool, WaitUntil,
-    WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_READ_LINES, MAX_WAIT_MS, PROTOCOL,
-    TEXT_SIZES, THIS_MACHINE,
+    AgentInfo, AgentStatus, Change, FolderInfo, Level, Levels, NamedKey, Page,
+    PaneInfo, PaneSide, ProfileInfo, ReadWhat, ReferenceKind, RefusalCode, ServerMessage, Side,
+    Tool, WaitUntil, WaitingInfo, WindowPart, MAX_AGENT_DIRECTORY, MAX_READ_LINES, MAX_WAIT_MS,
+    PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::{AgentKind, AgentState, PaneAgent, PaneId, WaitsFor};
 use tokio::sync::{mpsc, oneshot};
@@ -42,6 +42,10 @@ const PROFILE: &str = "0123456789abcdef0123456789abcdef";
 const PROFILE_NAME: &str = "Build box";
 /// A session of that profile on its host, by the name Mimir gives such.
 const SESSION: &str = "mimir-01234567-0123456789ab";
+/// An earlier session of Claude Code on that host: the name of its project
+/// directory and its id.
+const AGENT_PROJECT: &str = "-home-u-proj";
+const AGENT_SESSION: &str = "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e";
 /// What the window says a pane shows.
 const SHOWN: &str = "shown-in-the-pane";
 /// What a client writes into a pane.
@@ -645,6 +649,17 @@ fn tools_on(pane: u64) -> Vec<Tool> {
     ]
 }
 
+/// Whether the gate holds this tool back: every call of it is refused,
+/// whatever is switched on (`docs/SPEC.md`, "Werkzeuge für frühere
+/// Sitzungen"). `tests/agent_session_tools.rs` holds that no way lets
+/// either of the two through.
+fn held_back(tool: &Tool) -> bool {
+    matches!(
+        tool,
+        Tool::ListAgentSessions { .. } | Tool::ResumeAgentSession { .. }
+    )
+}
+
 /// A call of every tool: those that name no pane, and the others on this
 /// pane.
 fn every_tool(pane: u64) -> Vec<Tool> {
@@ -721,6 +736,17 @@ fn every_tool(pane: u64) -> Vec<Tool> {
         Tool::SetWidth {
             part: WindowPart::Sidebar,
             width: 300,
+        },
+        // The earlier sessions of an agent on a host: named by profile,
+        // project and id, no pane.
+        Tool::ListAgentSessions {
+            profile: PROFILE.to_owned(),
+        },
+        Tool::ResumeAgentSession {
+            profile: PROFILE.to_owned(),
+            project: AGENT_PROJECT.to_owned(),
+            session: AGENT_SESSION.to_owned(),
+            name: None,
         },
     ];
     tools.extend(tools_on(pane));
@@ -1262,7 +1288,12 @@ async fn each_level_has_its_own_switch() {
             let name = tool.name();
             let needs = tool.level();
             let answer = call(&alone, tool.clone()).await;
-            if needs == level {
+            if needs == level && held_back(&tool) {
+                // Its level lets it as far as the one refusal it gets.
+                assert_eq!(refused(&answer).0, RefusalCode::Barred, "{name}");
+                let answer = call(&without, tool).await;
+                assert_eq!(refused(&answer).0, RefusalCode::Level, "{name}");
+            } else if needs == level {
                 assert!(
                     !matches!(answer, ServerMessage::Refused { .. }),
                     "{name} with only {level:?}: {answer:?}"
@@ -1839,6 +1870,13 @@ async fn the_user_is_asked_for_every_call_of_level_four_for_an_address_and_for_n
     let mut expected = Vec::new();
 
     for tool in every_tool(2) {
+        let name = tool.name();
+        if held_back(&tool) {
+            // Refused before anybody is asked.
+            let answer = call(&setup, tool).await;
+            assert_eq!(refused(&answer).0, RefusalCode::Barred, "{name}");
+            continue;
+        }
         if tool.level() == Level::Run {
             expected.push(question(tool.clone()));
         }
@@ -1856,7 +1894,6 @@ async fn the_user_is_asked_for_every_call_of_level_four_for_an_address_and_for_n
             Tool::RemoveForward { .. } => expected.push(question(tool.clone())),
             _ => {}
         }
-        let name = tool.name();
         let answer = call(&setup, tool).await;
         assert!(
             !matches!(answer, ServerMessage::Refused { .. }),
@@ -1870,6 +1907,8 @@ async fn the_user_is_asked_for_every_call_of_level_four_for_an_address_and_for_n
     // And a command, which is a chain here, a name for a pane and a name
     // for a folder, and a port forward opened to a host. And the two
     // addresses, and a port forward ended that is not the client's own.
+    // Resuming an earlier session of an agent is not among them: it is held
+    // back.
     assert_eq!(expected.len(), 14);
     assert_eq!(setup.window.questions(), expected);
     // A yes holds for one call: the same call again is asked about again.
@@ -2218,8 +2257,14 @@ async fn a_log_that_cannot_be_written_stops_the_call_before_the_window() {
 
     for tool in every_tool(2) {
         let name = tool.name();
+        // What is held back is refused for that, log or no log.
+        let code = if held_back(&tool) {
+            RefusalCode::Barred
+        } else {
+            RefusalCode::Busy
+        };
         let answer = call(&setup, tool).await;
-        assert_eq!(refused(&answer).0, RefusalCode::Busy, "{name}");
+        assert_eq!(refused(&answer).0, code, "{name}");
     }
 
     // The user was not asked and nothing was carried out.
@@ -2783,8 +2828,9 @@ fn the_guide_says_what_an_agent_has_to_know() {
     // tools now, no longer one) and that a pane number is never given
     // twice, each a line of its own. The port forwards one more (64); the
     // tools for arranging the window two and the sessions of this machine
-    // one (21 December 2026).
-    assert!(Gate::guide().lines().count() <= 66);
+    // one (21 December 2026). The two tools for the earlier sessions of an
+    // agent two more (24 December 2026): what each does, a line each.
+    assert!(Gate::guide().lines().count() <= 68);
     assert!(Gate::guide().is_ascii());
 }
 

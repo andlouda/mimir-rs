@@ -74,6 +74,13 @@ impl Workspace {
         overview_rows(&facts)
     }
 
+    /// The overview in the view it had, with the keyboard: what its entry
+    /// in the foot asks for.
+    pub(super) fn show_overview_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.overview_view(cx);
+        self.show_overview(view, true, window, cx);
+    }
+
     /// The view the overview shows, or the first one where it is not shown.
     pub(super) fn overview_view(&self, cx: &Context<Self>) -> OverviewView {
         self.overview
@@ -96,6 +103,7 @@ impl Workspace {
         self.vault = None;
         self.hooks = None;
         self.known_hosts = None;
+        self.past.page = None;
         self.ssh_shown = false;
         self.audit_shown = false;
         self.overview_pending = None;
@@ -173,6 +181,8 @@ impl Workspace {
 
     /// Hands the page the rows as they are now, if it is shown.
     pub(super) fn update_overview(&mut self, cx: &mut Context<Self>) {
+        // The sessions that run are the agents of these same rows.
+        self.tell_running_sessions(cx);
         if self.overview.is_none() {
             return;
         }
@@ -191,6 +201,7 @@ impl Workspace {
     ) {
         match event {
             OverviewPageEvent::Closed => self.close_settings(window, cx),
+            OverviewPageEvent::SessionsRequested => self.show_sessions(window, cx),
             // The pane of the row gets the keyboard, which closes the page;
             // a minimised one comes back for it.
             OverviewPageEvent::Chosen(pane) => self.go_to_pane(*pane, window, cx),
