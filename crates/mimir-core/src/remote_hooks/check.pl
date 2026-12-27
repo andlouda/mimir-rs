@@ -1418,22 +1418,24 @@ sub op_ {
     }
     return ([grep { $_ < $n } @G, @P[$k .. $#P]], ($l and @P <= $k) ? 1 : 0);
 }
+sub al_ { my ($t) = @_; $t =~ s{(\A|/)[\]\[*?.\x21^]*[*][\]\[*?.\x21^]*\z}{$1.}; return $t; }
 sub gt_ {
-    my ($x, $D) = @_;
+    my ($x, $D, $a) = @_;
     $x =~ s/\x24\(pwd\)|`pwd`/\x24PWD/g;
     my @r;
     for my $t (@{br_(eg_(th_($x))) || []}) {
+        $t = al_($t) if $a;
         my $q = rp_($t);
         push @r, defined $q ? (map { $_ . q{/} . $q } @$D) : ($t);
     }
     return map { nz_($_) } @r;
 }
 sub hr_ {
-    my ($w, $D) = @_;
+    my ($w, $D, $a) = @_;
     my ($x, $r) = @$w;
     return 0 if $x =~ /\A~/ and not $r =~ /\A~/;
     my @p = split /=/, $x, -1;
-    for my $t (gt_($x, $D), gt_($p[-1] // q{}, $D)) { return 1 if ho_($t); }
+    for my $t (gt_($x, $D, $a), gt_($p[-1] // q{}, $D, $a)) { return 1 if ho_($t); }
     return 0;
 }
 sub dj_ {
@@ -1464,9 +1466,9 @@ sub wt_ {
         my @a = @T[$j + 1 .. $#T];
         my %f;
         fs_($_, \%f) for @a;
-        if (rq_($p, \%f)) {
+        if ($p eq q{rm} or rq_($p, \%f)) {
             my ($I, $k) = op_($p, @a);
-            for my $i (@$I) { return 1 if hr_($w->[$j + 1 + $i], $E); }
+            for my $i (@$I) { return 1 if hr_($w->[$j + 1 + $i], $E, $p eq q{rm}); }
             return 1 if $k and not $m and not ($pi and $p =~ /\A(?:rg|ag|ack)\z/) and grep { ho_($_) } @$E;
         }
         $m = 1 if $p eq q{xargs} or $p eq q{parallel};

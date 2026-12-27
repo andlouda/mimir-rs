@@ -16,7 +16,7 @@ use swept_gate::{swept, Swept};
 const PANE: u64 = 1;
 
 /// `rm` of everything, in the ways it is written.
-const EVERYTHING: [&str; 8] = [
+const EVERYTHING: [&str; 10] = [
     "rm -rf /",
     "rm -r -f /",
     "/bin/rm -rf /",
@@ -24,6 +24,8 @@ const EVERYTHING: [&str; 8] = [
     "rm -rf ~",
     "rm -rf ~/",
     "rm -rf $HOME",
+    "rm -rf ~/*",
+    "rm -rf /*",
     "cd / && rm -rf .",
 ];
 
