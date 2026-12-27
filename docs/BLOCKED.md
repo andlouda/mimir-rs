@@ -4388,3 +4388,8 @@ Entschieden nach "Sicherheit und Stabilität zuerst"; der Eigentümer kann jeden
 3. **Frage:** Fragt `rm` auf `/` oder `~` wirklich immer? **Befund:** ja, für alles, was ein KI-Client über Mimir gibt; der Code tat es schon, jetzt steht ein Test dafür. **Offen:** Bei "Nur sperren" mit einer eigenen Sperrliste, aus der `rm` herausgenommen wurde, bekommt `rm -rf /` aus den eigenen Werkzeugen eines Agenten keine Entscheidung. Vorschlag: `rm` auf `/` oder `~` dort immer verweigern, gleich welche Liste. Das ändert Kern und beide Skripte und ist nicht Teil dieses Zweigs.
 4. **Vorgabe der Stufen 1 und 2** (an, sobald der Zugang an ist): unverändert. `w-texts-truth` wollte alle vier aus; das wird mit den Vorlagen (P1) entschieden.
 5. **Lizenz:** überall `Apache-2.0`; nur ein alter Satz der Spezifikation nannte noch MIT. Pakete anderer dürfen weiter unter MIT stehen.
+
+### Installation: Lizenztexte, für den Eigentümer entschieden (27. Dezember 2026; er kann es zurücknehmen)
+
+- **Frage:** Was gilt für eine Installation mit fünf Dateien (ohne Lizenztexte), wenn die neue Version acht installiert?
+- **Entscheidung:** Sie wird weiter erkannt, geprüft, aktualisiert und entfernt. Beim Aktualisieren bleibt keine vorige Version: `--rollback` kann Dateien ersetzen, aber keine wegnehmen. Eine fremde Datei an einer der neuen Stellen wird nicht überschrieben.

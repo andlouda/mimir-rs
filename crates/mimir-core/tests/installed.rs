@@ -236,6 +236,9 @@ fn the_files_of_an_installation_come_from_the_environment() {
             format!("{data}/metainfo/io.github.andlouda.Mimir.metainfo.xml"),
             0o644,
         ),
+        (format!("{data}/doc/mimir/LICENSE"), 0o644),
+        (format!("{data}/doc/mimir/NOTICE"), 0o644),
+        (format!("{data}/doc/mimir/THIRD-PARTY-LICENSES"), 0o644),
     ];
     assert_eq!(files, expected);
     assert_eq!(

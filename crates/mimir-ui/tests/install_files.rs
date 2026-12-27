@@ -70,6 +70,9 @@ fn the_installer_passes_its_own_tests_and_its_manifest_is_read() {
             "io.github.andlouda.Mimir.desktop",
             "io.github.andlouda.Mimir.svg",
             "io.github.andlouda.Mimir.metainfo.xml",
+            "LICENSE",
+            "NOTICE",
+            "THIRD-PARTY-LICENSES",
         ]
     );
     assert!(manifest.installed_at > 1_700_000_000);
@@ -148,19 +151,23 @@ fn the_words_of_the_script_are_taken_and_no_others() {
     };
     assert_eq!(words("uninstall --with-data --force"), Ok(all));
 
-    let order = "install --commit c --mimir /m 1 --hook /h 2 --entry /e --icon /i --about /a";
+    let order = "install --commit c --mimir /m 1 --hook /h 2 --entry /e --icon /i --about /a \
+                 --license /l --notice /n --third-party /t 3";
     let Ok(Task::Install(taken)) = words(order) else {
         panic!("the order was not taken");
     };
     assert_eq!(taken.commit, "c");
     assert!(!taken.force);
     let sum = |text: &str| Some(text.to_owned());
-    let expected: [(PathBuf, Option<String>); 5] = [
+    let expected: [(PathBuf, Option<String>); 8] = [
         ("/m".into(), sum("1")),
         ("/h".into(), sum("2")),
         ("/e".into(), None),
         ("/i".into(), None),
         ("/a".into(), None),
+        ("/l".into(), None),
+        ("/n".into(), None),
+        ("/t".into(), sum("3")),
     ];
     assert_eq!(taken.sources, expected);
 
@@ -174,6 +181,8 @@ fn the_words_of_the_script_are_taken_and_no_others() {
         "install --commit",
         "install --commit c --mimir /m 1 --hook /h 2 --entry /e --icon /i",
         "install --mimir /m 1 --hook /h 2 --entry /e --icon /i --about /a",
+        // The licence texts are part of every installation.
+        "install --commit c --mimir /m 1 --hook /h 2 --entry /e --icon /i --about /a",
         "uninstall /home",
     ] {
         assert!(words(wrong).is_err(), "{wrong:?} was taken");
