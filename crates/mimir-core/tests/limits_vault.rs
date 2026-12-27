@@ -107,6 +107,11 @@ fn every_word_reads_back_after_a_restart_as_the_model_says_it() {
         Word::Take(barred("other", "make-all")),
         Word::Give(Give::BarGone("other".to_owned())),
         Word::Take(Take::HookAsks),
+        Word::Take(Take::MachineLevelOff(Level::Run)),
+        Word::Take(Take::StandingHeld),
+        Word::Give(Give::MachineLevel(Level::Run)),
+        Word::Give(Give::StandingCounts),
+        Word::Take(Take::StandingHeld),
     ] {
         let register = Register::new(place.clone());
         match &word {
