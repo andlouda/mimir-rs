@@ -24,7 +24,14 @@ use crate::takings::{Log, Window as NoWindow, MADE};
 pub const PANES: [u64; 3] = [1, 2, 3];
 /// The ids of the register beside the vault and of its note.
 const FILE: &str = "11a1750be51de07e11a1750be51de07e";
-const NOTE: &str = "11a1750be51de07e11a1750be51de07f";
+pub const NOTE: &str = "11a1750be51de07e11a1750be51de07f";
+/// The note of the draft for an end, and the one that says which write into
+/// the register of the vault was the last.
+pub const DRAFT_NOTE: &str = "11a1750be51de07e11a1750be51de081";
+pub const WITNESS: &str = "11a1750be51de07e11a1750be51de082";
+/// What somebody writes there who wants Mimir to count on from it: the next
+/// write is the last number there is.
+pub const FORGED: &str = "18446744073709551614 0";
 /// The two windows.
 pub const A: usize = 0;
 pub const B: usize = 1;
@@ -36,13 +43,15 @@ pub struct Window {
     pub store: Arc<Store>,
 }
 
-/// What the user said and what became of the files.
+/// What the user said and what became of the files. The numbers are the
+/// model's own: how often something was written, whatever Mimir calls it.
 #[derive(Debug, Clone)]
 pub struct Owner {
     /// The level the user chose last in each pane.
     pub chosen: [Level; 3],
-    /// Something was really lost: a session may be stricter than chosen.
-    pub lost: bool,
+    /// What was chosen there was really lost, and the user has not chosen
+    /// since: this session may be stricter than chosen.
+    pub lost: [bool; 3],
     /// How many words of the log there have to be by now
     /// (`Seals::take_limits_lost`).
     pub words: usize,
@@ -51,13 +60,40 @@ pub struct Owner {
     pub current: [bool; 2],
     /// The register in the vault does not read.
     pub damaged: bool,
-    /// The register was made while this window could not read it, from what it
-    /// knew itself. Whether it still knows everything then is Mimir's to say;
-    /// that nothing is wider, and what is lost is said, holds all the same.
-    pub vague: [bool; 2],
+    /// How often the register of a vault was written so far.
+    pub writes: u64,
+    /// The last of these writes, as the note beside the vault says; `None`
+    /// where somebody wrote nonsense into it, 0 where there is none.
+    pub witness: Option<u64>,
+    /// What lies beside the vault is all that the register restricted up to
+    /// this write.
+    pub claim: Option<u64>,
+    /// While the vault is gone: everything this window knows was seen beside
+    /// it, and the clicks since change it there.
+    pub handed: [bool; 2],
+}
+
+impl Owner {
     /// A vault ended, and since then no word went into a register of another
     /// one: what lies beside the vault is all there is, for every window.
-    pub all_beside: bool,
+    fn all_beside(&self) -> bool {
+        self.claim.is_some() && self.claim == self.witness
+    }
+
+    /// Whether this window can go by its own copy when the vault is gone.
+    fn knows_the_last(&self, who: usize) -> bool {
+        self.current[who] && self.witness.is_some()
+    }
+
+    /// The last write this window knows of when it writes an end down.
+    fn last_write(&self, who: usize) -> u64 {
+        let noted = self.witness.unwrap_or(0);
+        if self.current[who] {
+            noted.max(self.writes)
+        } else {
+            noted
+        }
+    }
 }
 
 pub struct World {
@@ -73,6 +109,10 @@ pub struct World {
     /// The window that wrote the register beside the vault last, while that
     /// run goes on: it remembers what it wrote.
     pub writer: Option<usize>,
+    /// The two files beside the vault before they were written last.
+    pub older: Option<[Option<Vec<u8>>; 2]>,
+    /// The window that looks first from now on: it finds what somebody did.
+    pub first: usize,
     /// What happened, for the message of a failure.
     pub story: Vec<String>,
     /// Each invariant that was broken, and how at first.
@@ -139,17 +179,21 @@ impl World {
             windows,
             owner: Owner {
                 chosen: [Level::Run; 3],
-                lost: false,
+                lost: [false; 3],
                 words: 0,
                 current: [vault; 2],
                 damaged: false,
-                all_beside: false,
-                vague: [false; 2],
+                writes: 0,
+                witness: Some(0),
+                claim: None,
+                handed: [false; 2],
             },
             said: 0,
             marker: vault,
             ended: false,
             writer: None,
+            older: None,
+            first: A,
             story: Vec::new(),
             wrong: BTreeMap::new(),
         }
@@ -178,7 +222,7 @@ impl World {
     /// Both windows look, as they do before every decision, and once a
     /// minute at what is to be said in the log.
     pub fn look(&mut self) {
-        for who in [A, B] {
+        for who in [self.first, 1 - self.first] {
             let _ = self.levels(who);
             let beside = self.beside();
             self.said += usize::from(self.windows[who].seals.take_limits_lost());
@@ -187,19 +231,25 @@ impl World {
         for who in [A, B] {
             if self.is_open(who) {
                 self.owner.current[who] = !self.owner.damaged;
-                self.owner.vague[who] = false;
+                if !self.owner.damaged && self.register().is_some() {
+                    // It reads the last write itself, and notes it.
+                    self.owner.witness = Some(self.owner.writes);
+                }
             }
+        }
+        for who in [A, B] {
+            let owner = &self.owner;
+            let left = owner.handed[who] || (owner.knows_the_last(who) && owner.all_beside());
+            self.owner.handed[who] = self.missing(who) && left;
         }
     }
 
     /// Something wrote the register: a window that cannot read it now does
     /// not know what it says.
     fn written(&mut self) {
-        for who in [A, B] {
-            self.owner.current[who] = self.is_open(who);
-            self.owner.vague[who] = false;
-        }
-        self.owner.all_beside = false;
+        self.owner.current = [A, B].map(|who| self.is_open(who));
+        self.owner.writes += 1;
+        self.owner.witness = Some(self.owner.writes);
     }
 
     /// The files of the register beside the vault, as they are.
@@ -253,6 +303,7 @@ impl World {
     fn wrote(&mut self, who: usize, before: &[Option<Vec<u8>>; 2]) {
         if self.beside() != *before {
             self.writer = Some(who);
+            self.older = Some(before.clone());
         }
     }
 
@@ -271,6 +322,14 @@ impl World {
         // A "no" always holds, and a yes only if Mimir says so.
         if highest <= before || done {
             self.owner.chosen[pane as usize - 1] = highest;
+            // It is what holds from now on, whatever was lost before.
+            self.owner.lost[pane as usize - 1] = false;
+        } else {
+            // A locked window that knows nothing shows level 1, and does not
+            // raise it: `false`. Where that click is less than what was chosen
+            // before, it is a "no" to the rest all the same, and has to hold.
+            let chosen = &mut self.owner.chosen[pane as usize - 1];
+            *chosen = (*chosen).min(highest);
         }
         self.wrote(who, &beside);
         if register != self.register() {
@@ -280,15 +339,17 @@ impl World {
 
     pub fn settle(&mut self, who: usize) {
         let (register, beside) = (self.register(), self.beside());
+        let waited = self.file(BESIDE_KIND).is_some();
         self.windows[who].gate.settle_seals();
         self.wrote(who, &beside);
+        // A window that is locked meanwhile does not know what a register says
+        // that was made without it.
         if register != self.register() {
-            let knew = self.owner.current;
             self.written();
-            for other in [A, B] {
-                let made = register.is_none() && knew[other];
-                self.owner.vague[other] = made && !self.is_open(other);
-            }
+        }
+        if waited && self.file(BESIDE_KIND).is_none() {
+            // Taken in: what lies beside is not all of anything any more.
+            self.owner.claim = None;
         }
     }
 
@@ -316,6 +377,8 @@ impl World {
     pub fn begin_end(&mut self, who: usize) {
         let window = &self.windows[who];
         assert!(window.seals.note_end(&window.store));
+        // The draft says of which write it is, and so does the note.
+        self.owner.witness = Some(self.owner.last_write(who));
     }
 
     /// The proof is right. `false` if the vault stays because another window
@@ -333,7 +396,7 @@ impl World {
         self.marker = false;
         self.ended = true;
         self.owner.damaged = false;
-        self.owner.all_beside = true;
+        self.owner.claim = self.owner.witness;
         assert!(window.seals.end_with(&window.store, before));
         window.seals.vault_ended();
         self.wrote(who, &beside);
@@ -357,8 +420,9 @@ impl World {
         }
     }
 
-    /// The vault goes, and Mimir ends before it could do the rest.
-    pub fn end_breaks_off(&mut self, who: usize) {
+    /// The vault goes, and Mimir ends before it could do the rest. Then
+    /// somebody damages the draft, if `harmed`.
+    pub fn end_breaks_off(&mut self, who: usize, harmed: bool) {
         if !self.has_vault() {
             return;
         }
@@ -366,12 +430,15 @@ impl World {
         self.begin_end(who);
         self.windows[who].place.remove();
         self.owner.damaged = false;
-        self.owner.all_beside = true;
+        self.owner.claim = self.owner.witness;
+        if harmed {
+            self.plant_note(DRAFT_NOTE, "nonsense");
+        }
         // The marker of the vault goes right after it.
         self.marker = false;
         self.ended = true;
         self.restart(who);
-        if !knew {
+        if harmed || !knew {
             self.lose();
         }
     }
@@ -381,6 +448,11 @@ impl World {
         if !self.missing(who) {
             return;
         }
+        let knows = self.owner.knows_the_last(who);
+        let handed = self.owner.handed[who];
+        // What lies beside is what holds, for a window that knows nothing
+        // better or has seen there all it knows.
+        let left = self.owner.all_beside() && (handed || !knows);
         let beside = self.beside();
         let window = &self.windows[who];
         let before = window.seals.before_end(&window.store).unwrap();
@@ -388,21 +460,23 @@ impl World {
         assert!(window.seals.end_with(&window.store, before));
         window.seals.vault_ended();
         self.wrote(who, &beside);
-        // It ended in the other window: nothing new.
+        // Otherwise it ended in the other window.
         if std::mem::replace(&mut self.marker, false) {
             self.ended = true;
             self.owner.damaged = false;
-            let all_beside = std::mem::replace(&mut self.owner.all_beside, true);
-            if self.owner.vague[who] {
-                let said = self.said;
-                self.look();
-                if self.said != said {
-                    self.lose();
-                }
-            } else if !self.owner.current[who] && !all_beside {
-                self.lose();
-            }
         }
+        if left {
+            return;
+        }
+        if !knows {
+            self.lose();
+        } else if handed {
+            // Somebody changed the notes since: what this window knows holds
+            // once more, also where the user raised it in the other one.
+            self.owner.lost = [true; 3];
+        }
+        self.owner.witness = Some(self.owner.last_write(who));
+        self.owner.claim = self.owner.witness;
     }
 
     /// The files of the vault go, and nobody said so.
@@ -423,11 +497,7 @@ impl World {
         self.windows[who].place.unlock();
         self.marker = true;
         self.owner.current = [false; 2];
-        // What lies beside goes into the new register, and nothing else. If
-        // no vault ever ended here, nothing beside says that it is all.
-        let nothing_waits = self.owner.all_beside && self.file(BESIDE_KIND).is_none();
         self.settle(who);
-        self.owner.all_beside = nothing_waits;
     }
 
     pub fn damage_register(&mut self) {
@@ -445,14 +515,14 @@ impl World {
                 self.wrong.entry("STRICT").or_insert(what);
             }
             assert!(self.windows[who].seals.start_anew());
-            self.owner.lost = true;
+            self.owner.lost = [true; 3];
             self.owner.damaged = false;
             self.written();
         }
     }
 
     pub fn lose(&mut self) {
-        self.owner.lost = true;
+        self.owner.lost = [true; 3];
         self.owner.words += 1;
     }
 
@@ -467,15 +537,52 @@ impl World {
         })
     }
 
-    /// Somebody changes, or takes away, the register beside the vault or its
-    /// note. `false` if there is nothing to harm.
+    /// What a note says, if it is there and is one.
+    pub fn note(&self, id: &str) -> Option<String> {
+        let entry = self.windows[A].store.raw_get::<Value>(HELD_KIND, id);
+        let value = entry.ok().flatten()?.value?;
+        value["entry"].as_str().map(str::to_owned)
+    }
+
+    /// Writes a note as somebody else would.
+    pub fn plant_note(&self, id: &str, text: &str) {
+        let about = if id == WITNESS {
+            "limits_count"
+        } else {
+            "limits"
+        };
+        let note = json!({"kind": about, "entry": text});
+        self.windows[A].store.put(HELD_KIND, id, &note).unwrap();
+    }
+
+    /// Takes the note of the last write into the register away.
+    pub fn take_witness(&self) -> bool {
+        let place = self.directory.path().join(HELD_KIND);
+        std::fs::remove_file(place.join(format!("{WITNESS}.json"))).is_ok()
+    }
+
+    /// The window that looks first finds that the two files are not what they
+    /// were, and says it. If it wrote them it knows what was in them, and
+    /// nothing is lost.
+    fn tampered(&mut self) {
+        self.owner.words += 1;
+        if self.writer != Some(self.first) {
+            self.owner.lost = [true; 3];
+            // The strictest was written down for all sessions: that a vault
+            // nobody looked into goes as well takes no more away.
+            self.owner.claim = Some(self.owner.witness.unwrap_or(0));
+        }
+    }
+
+    /// Somebody changes, puts back, plants or takes away what lies beside the
+    /// vault. `false` if there is nothing to harm.
     pub fn harm(&mut self, harm: Harm) -> bool {
-        let store = &self.windows[A].store;
         let (file, note) = (self.file(BESIDE_KIND), self.file(HELD_KIND));
         let done = match (harm, file, note) {
             (Harm::NoteOnly, Some(file), _) => std::fs::remove_file(file).is_ok(),
             (Harm::FileOnly, Some(_), Some(note)) => std::fs::remove_file(note).is_ok(),
             (Harm::Mismatch, Some(file), _) => {
+                let store = &self.windows[A].store;
                 let id = file.file_stem().unwrap().to_str().unwrap().to_owned();
                 let kept = store.raw_get::<Value>(BESIDE_KIND, &id).unwrap();
                 let mut value = kept.and_then(|entry| entry.value).unwrap();
@@ -484,27 +591,93 @@ impl World {
                 store.put(BESIDE_KIND, &id, &value).unwrap();
                 true
             }
+            (Harm::NoteEdited, _, Some(_)) => {
+                let text = self.note(NOTE).unwrap_or_default();
+                let words = text.split(' ').filter(|word| !word.starts_with("of="));
+                let kept: Vec<&str> = words.collect();
+                let edited = format!("{} of=999999", kept.join(" "));
+                let done = edited != text;
+                if done {
+                    self.plant_note(NOTE, &edited);
+                }
+                done
+            }
+            (Harm::Removed, _, Some(_)) => {
+                self.put_beside([None, None]);
+                true
+            }
+            (Harm::RolledBack, _, Some(_)) => match self.older.clone() {
+                Some(older) if older != self.beside() => {
+                    self.put_beside(older);
+                    true
+                }
+                _ => false,
+            },
+            // Nothing is restricted beside the vault, and somebody says that
+            // this is all a vault that ended left.
+            (Harm::PlantedEnd, None, _) => {
+                let last = self.note(NOTE).and_then(|text| {
+                    let write = text.split(' ').next()?;
+                    write.parse::<u64>().ok()
+                });
+                let text = format!("{} - of=999999", last.unwrap_or(0) + 1);
+                self.plant_note(NOTE, &text);
+                self.owner.claim = None;
+                self.writer = None;
+                return self.told_harm(harm, true);
+            }
+            (Harm::WitnessGone, ..) => {
+                let done = self.take_witness();
+                if done {
+                    self.owner.witness = Some(0);
+                }
+                return self.told_harm(harm, done);
+            }
+            (Harm::WitnessForged, ..) => {
+                let done = self.note(WITNESS).is_some();
+                if done {
+                    self.plant_note(WITNESS, FORGED);
+                    self.owner.witness = None;
+                }
+                return self.told_harm(harm, done);
+            }
             _ => false,
         };
         if done {
-            // The window that looks first says it. If it wrote the file it
-            // knows what was in it, and nothing is lost.
-            self.owner.words += 1;
-            if self.writer != Some(A) {
-                self.owner.lost = true;
-                // The strictest was written down for all sessions: that a
-                // vault nobody looked into goes as well takes no more away.
-                self.owner.all_beside = true;
+            self.tampered();
+            if harm == Harm::RolledBack {
+                // What the older pair says as well may hold on.
+                self.owner.lost = [true; 3];
             }
         }
+        self.told_harm(harm, done)
+    }
+
+    fn told_harm(&mut self, harm: Harm, done: bool) -> bool {
         self.story.push(format!("harm {harm:?}: {done}"));
         done
     }
 }
 
+/// What somebody who can write the user's files does beside the vault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Harm {
+    /// The file says something else, and its note does not.
     Mismatch,
+    /// The file goes.
     NoteOnly,
+    /// The note goes.
     FileOnly,
+    /// The note says something else, and its number is the same.
+    NoteEdited,
+    /// Both go.
+    Removed,
+    /// Both are put back as they were before the last write.
+    RolledBack,
+    /// A note that a vault ended and left nothing.
+    PlantedEnd,
+    /// The note of the last write into the register goes.
+    WitnessGone,
+    /// The same note with the highest number there almost is.
+    WitnessForged,
 }

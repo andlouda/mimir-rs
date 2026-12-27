@@ -3,7 +3,7 @@
 //! compared once more right before the files go ([`Seals::limits_end_holds`]),
 //! and holds from then on beside the vault that is no more.
 
-use super::super::beside::{Now, Said};
+use super::super::beside::{NoWitness, Said};
 use super::super::{lock, Inner, Reading, SealState, Seals, LEVEL_KIND};
 use super::InForce;
 use crate::limits::register::LIMITS_NAME;
@@ -23,25 +23,14 @@ impl Seals {
     /// which the register was written again is not all it said. `false` if it
     /// goes on counting as the draft.
     pub(in crate::seal) fn limits_from_draft(&self, inner: &Inner) -> bool {
-        let held = &inner.limits;
-        let lost = || Said {
-            limits: Some(Limits::after_a_loss()),
-            of: Some(held.last_write().sessions),
-            unsaid: true,
-        };
-        let draft = match held.draft.now() {
-            Now::Is(said) if said == Said::default() => return true,
-            Now::Is(said) if said.of.is_some_and(|write| held.was_the_last(write)) => said,
-            Now::Is(_) | Now::Lost => lost(),
-            Now::Unread => return false,
-        };
-        held.beside.take_over(draft) && held.draft.clear()
+        inner.limits.beside.take_draft(&inner.limits.draft)
     }
 
     /// The vault is about to end: what its register and the seals of before
     /// restrict in any session is written as a draft. Where this run cannot
     /// say what that is, every session is at the lowest level without a set
-    /// until the user lifts it. `false` if it could not be written.
+    /// until the user lifts it. `false` if it could not be written, or if it
+    /// cannot be told right now which write was the last.
     pub(in crate::seal) fn limits_draft(&self) -> bool {
         let Some(inner) = self.inner.as_ref() else {
             return true;
@@ -51,14 +40,23 @@ impl Seals {
         let old = match &reading {
             Reading::Unsealed | Reading::Held(_) => return true,
             Reading::Open(opened) => Some(crate::access::sealed_limits(opened)),
-            Reading::Withheld(SealState::Gone) if held.ended_elsewhere() => return true,
             Reading::Withheld(_) => self
                 .remembered_of(LEVEL_KIND)
                 .map(|levels| crate::access::sealed_levels(&levels)),
         };
         // Before the look: what is written meanwhile changes it.
         let stamp = inner.vault.stamp(LIMITS_NAME);
-        let kept = match self.limits_told(inner) {
+        let told = self.limits_told(inner);
+        if matches!(reading, Reading::Withheld(SealState::Gone)) {
+            // A file that only does not open now must not become a loss.
+            if held.beside.witness() == Err(NoWitness::Unread) {
+                return false;
+            }
+            if held.goes_by_beside(&told) {
+                return true;
+            }
+        }
+        let kept = match told {
             (InForce::Is(kept), _) => Some((*kept).clone()),
             // There never was one, and the seals are all there is.
             (InForce::Nothing, true) => Some(Limits::default()),

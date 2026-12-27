@@ -35,6 +35,7 @@ use mimir_proto::control::Level;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use super::writes::{write_after, MOST_BELIEVED, MOST_WRITES};
 use super::{
     BarList, Give, Hook, Limits, Place, Refused, Rule, Session, Take, MAX_BARS, MAX_BAR_LISTS,
     MAX_SESSIONS,
@@ -136,6 +137,21 @@ struct Count {
     takes: u64,
 }
 
+impl Count {
+    /// The count of a write after this one, with this many words that
+    /// restrict; `None` if there is none left.
+    fn after(self, noes: u64) -> Option<Self> {
+        Some(Self {
+            revision: write_after(self.revision)?,
+            takes: self.takes.checked_add(noes)?,
+        })
+    }
+
+    fn is_sound(self) -> bool {
+        self.revision > 0 && self.revision <= MOST_WRITES && self.takes <= MOST_WRITES
+    }
+}
+
 /// Which write of the register is the last: of the levels and sets, and of
 /// the bar lists. They go on over the end of a vault: a register of a new one
 /// begins above them.
@@ -154,11 +170,42 @@ impl Revisions {
         }
     }
 
-    /// After one more write of whichever these words are about.
+    /// After one more write of whichever these words are about. Never fails:
+    /// it stands between a click and what keeps it.
     pub(crate) fn after(self, words: &[Word]) -> Self {
+        let one = |about: bool| u64::from(about);
         Self {
-            sessions: self.sessions + u64::from(words.iter().any(|word| !word.is_about_bars())),
-            bars: self.bars + u64::from(words.iter().any(Word::is_about_bars)),
+            sessions: self
+                .sessions
+                .saturating_add(one(words.iter().any(|word| !word.is_about_bars()))),
+            bars: self
+                .bars
+                .saturating_add(one(words.iter().any(Word::is_about_bars))),
+        }
+    }
+
+    /// These numbers for whichever the words are about, and the `others` for
+    /// the rest.
+    pub(crate) fn about(self, words: &[Word], others: Self) -> Self {
+        let sessions = words.iter().any(|word| !word.is_about_bars());
+        let bars = words.iter().any(Word::is_about_bars);
+        Self {
+            sessions: if sessions {
+                self.sessions
+            } else {
+                others.sessions
+            },
+            bars: if bars { self.bars } else { others.bars },
+        }
+    }
+
+    /// What of numbers nothing vouches for may say where a new register begins
+    /// to count: nothing of one that is out of all proportion.
+    pub(crate) fn believed(self) -> Self {
+        let believed = |write: u64| if write <= MOST_BELIEVED { write } else { 0 };
+        Self {
+            sessions: believed(self.sessions),
+            bars: believed(self.bars),
         }
     }
 
@@ -177,6 +224,10 @@ struct Seen {
     /// Writes there were, whether or not this run knows of a register now:
     /// nothing older counts, and what is made begins above.
     floor: Revisions,
+    /// What is made begins above these as well. They say nothing of what is
+    /// there: one of the two secrets may be written already, by a run that
+    /// broke off before the other ([`Register::make`]).
+    begins: Revisions,
     /// The latest it has read or written of each: one that is older was put
     /// back.
     counts: BTreeMap<&'static str, Count>,
@@ -239,7 +290,13 @@ impl Register {
     /// There were these writes already: what is made begins above them.
     pub(crate) fn goes_on_after(&self, revisions: Revisions) {
         let mut seen = self.known();
-        seen.floor = seen.floor.or_later(revisions);
+        seen.begins = seen.begins.or_later(revisions);
+    }
+
+    /// The number below which nothing begins that is made now.
+    fn begins(&self, name: &str) -> u64 {
+        let seen = self.known();
+        seen.floor.or_later(seen.begins).of(name)
     }
 
     /// What a click right now has seen of other windows.
@@ -360,10 +417,12 @@ impl Register {
             if limits == was {
                 return None;
             }
-            wrote = Count {
-                revision: count.revision.checked_add(1)?,
-                takes: count.takes.checked_add(noes)?,
+            let Some(next) = count.after(noes) else {
+                // Nothing is written, so nothing may be answered but that.
+                answer = Err(NotKept::Vault);
+                return None;
             };
+            wrote = next;
             let after = P::write(wrote, &limits);
             if after.is_none() {
                 answer = Err(NotKept::Refused(Refused::NoRoom));
@@ -383,7 +442,7 @@ impl Register {
     fn make_part<P: Part>(&self, limits: &Limits) -> Result<(), NotKept> {
         let mut answer = Err(NotKept::Vault);
         let mut wrote = Count {
-            revision: self.known().floor.of(P::NAME).saturating_add(1),
+            revision: self.begins(P::NAME).saturating_add(1),
             takes: 0,
         };
         let mut whole = limits.clone();
@@ -397,9 +456,10 @@ impl Register {
                 if !self.see(P::NAME, count) {
                     return None;
                 }
+                let next = count.after(0)?;
                 wrote = Count {
-                    revision: count.revision.checked_add(1)?,
-                    ..count
+                    revision: next.revision.max(wrote.revision),
+                    ..next
                 };
                 if !add_bars(&mut whole, there) {
                     answer = Err(NotKept::Refused(Refused::NoRoom));
@@ -426,7 +486,7 @@ impl Register {
     /// from what this run knew, so that no older one counts again.
     fn put_part<P: Part>(&self, limits: &Limits) -> bool {
         let known = self.count(P::NAME);
-        let floor = self.known().floor.of(P::NAME);
+        let floor = self.begins(P::NAME);
         let count = Count {
             revision: known.revision.max(floor).saturating_add(1),
             takes: known.takes.saturating_add(1),
@@ -566,7 +626,11 @@ impl Part for SessionsOnDisk {
 
     fn read(bytes: &[u8]) -> Option<(Count, Limits)> {
         let on_disk: Self = serde_json::from_slice(bytes).ok()?;
-        if on_disk.v != VERSION || on_disk.revision == 0 || on_disk.sessions.len() > MAX_SESSIONS {
+        let count = Count {
+            revision: on_disk.revision,
+            takes: on_disk.takes,
+        };
+        if on_disk.v != VERSION || !count.is_sound() || on_disk.sessions.len() > MAX_SESSIONS {
             return None;
         }
         let mut sessions = BTreeMap::new();
@@ -601,10 +665,6 @@ impl Part for SessionsOnDisk {
                 .map_or(Hook::Asks, |only| Hook::OnlyBar(only.list)),
             sessions,
             bars: BTreeMap::new(),
-        };
-        let count = Count {
-            revision: on_disk.revision,
-            takes: on_disk.takes,
         };
         Some((count, limits))
     }
@@ -658,7 +718,11 @@ impl Part for BarsOnDisk {
 
     fn read(bytes: &[u8]) -> Option<(Count, Limits)> {
         let on_disk: Self = serde_json::from_slice(bytes).ok()?;
-        if on_disk.v != VERSION || on_disk.revision == 0 || on_disk.lists.len() > MAX_BAR_LISTS {
+        let count = Count {
+            revision: on_disk.revision,
+            takes: on_disk.takes,
+        };
+        if on_disk.v != VERSION || !count.is_sound() || on_disk.lists.len() > MAX_BAR_LISTS {
             return None;
         }
         let mut bars = BTreeMap::new();
@@ -677,10 +741,6 @@ impl Part for BarsOnDisk {
         let limits = Limits {
             bars,
             ..Limits::default()
-        };
-        let count = Count {
-            revision: on_disk.revision,
-            takes: on_disk.takes,
         };
         Some((count, limits))
     }
