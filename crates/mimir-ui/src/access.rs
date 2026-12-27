@@ -684,6 +684,8 @@ pub fn ai_state(
         socket: Some(access.socket.clone()),
         command,
         clients,
+        ai_clients: access.gate.ai_clients(),
+        key_command: None,
         isolated,
         test_interface,
         rules: access.gate.rules_as_left(),
@@ -732,16 +734,44 @@ pub fn with_level(levels: Levels, level: Level, on: bool) -> Levels {
 }
 
 /// The command line that adds this Mimir to Claude Code, with the path of
-/// the program as one word for a shell.
-pub fn mcp_command(program: &Path) -> String {
-    let path = program.to_string_lossy();
+/// the program and that of the file with the key each as one word for a
+/// shell. The key itself never stands there: a command line is read by every
+/// program on the machine and kept by the shell.
+pub fn mcp_command(program: &Path, key_file: Option<&Path>) -> String {
+    let command = format!("claude mcp add mimir -- {} mcp", one_word(program));
+    match key_file {
+        Some(file) => format!("{command} {} {}", crate::startup::KEY_FILE, one_word(file)),
+        None => command,
+    }
+}
+
+/// The command line that makes the file with the key, closed to everybody
+/// else before anything is in it, and takes the key as what is typed or
+/// pasted after it. An old file goes first: it could be open to others, and
+/// its mode would stay.
+pub fn key_file_command(key_file: &Path) -> Option<String> {
+    let directory = one_word(key_file.parent()?);
+    let file = one_word(key_file);
+    Some(format!(
+        "(umask 077; mkdir -p {directory} && rm -f {file} && cat > {file})"
+    ))
+}
+
+/// Where the page suggests to keep the key of an agent: beside the settings
+/// of this instance.
+pub fn suggested_key_file(settings: Option<&Path>) -> Option<PathBuf> {
+    Some(settings?.parent()?.join("mcp-client.key"))
+}
+
+/// A path as one word for a shell.
+fn one_word(path: &Path) -> String {
+    let path = path.to_string_lossy();
     let plain = |character: char| character.is_ascii_alphanumeric() || "/._-+".contains(character);
-    let word = if !path.is_empty() && path.chars().all(plain) {
+    if !path.is_empty() && path.chars().all(plain) {
         path.into_owned()
     } else {
         format!("'{}'", path.replace('\'', r"'\''"))
-    };
-    format!("claude mcp add mimir -- {word} mcp")
+    }
 }
 
 /// The newest entries of the log as rows for the page "Log", the newest

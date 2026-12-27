@@ -76,6 +76,7 @@ mod arrange;
 mod bars;
 mod branch;
 mod client_forwards;
+mod client_key;
 mod confirm_lift;
 mod connection_test;
 mod forwards;
@@ -1667,6 +1668,15 @@ impl Workspace {
             });
             if name.is_some() {
                 row.profile = name;
+            }
+            // The same for a client the user made or changed.
+            let client = row
+                .allowed_by
+                .as_deref()
+                .and_then(mimir_core::client_keys::read_named)
+                .and_then(|id| self.ai_state.ai_clients.iter().find(|client| client.id == id));
+            if let Some(client) = client {
+                row.allowed_by = Some(mimir_core::client_keys::named_in_log(&client.name));
             }
         }
     }
@@ -3985,6 +3995,12 @@ impl Workspace {
                                 cx.write_to_clipboard(ClipboardItem::new_string(command));
                             }
                         }
+                        AiPageEvent::KeyCommandCopied => {
+                            if let Some(command) = this.ai_state.key_command.clone() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(command));
+                            }
+                        }
+                        AiPageEvent::ClientKeyCopied => this.copy_client_key(cx),
                         // What the keys and the menu of a pane do as well.
                         pane if this.pane_switched_on_page(pane, cx) => {}
                         // The switches decide nothing here: whoever owns

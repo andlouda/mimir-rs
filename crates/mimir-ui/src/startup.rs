@@ -133,7 +133,13 @@ pub enum Command {
     Run(Options),
     /// `mimir mcp`: no window, but the server an agent starts to reach the
     /// running Mimir: the instance named, else the one of its pane.
-    Mcp(Option<Instance>),
+    /// `key_file` holds the key of the client (`mimir_core::client_keys`).
+    /// The key itself never stands on the command line, which every program
+    /// on the machine can read: there is no option for it.
+    Mcp {
+        instance: Option<Instance>,
+        key_file: Option<PathBuf>,
+    },
     /// `mimir install-files`: no window, but the part of
     /// `ci/install-local.sh` that touches files.
     InstallFiles(Task),
@@ -146,6 +152,8 @@ pub enum Command {
 
 /// The word that makes the program the server for agents.
 const MCP: &str = "mcp";
+/// Its option that names the file with the key of the client.
+pub const KEY_FILE: &str = "--key-file";
 /// The word that makes the program the hands of the installation script.
 const INSTALL_FILES: &str = "install-files";
 
@@ -180,23 +188,41 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
     let mut command = None;
     let mut arguments = arguments.into_iter().peekable();
     // The word for the server for agents is the first one or it is wrong.
-    // That server has no options but the instance; only help may follow.
+    // That server has no options but the instance and the file with its key;
+    // only help may follow.
     if arguments.next_if(|first| first == MCP).is_some() {
         let mut instance = None;
+        let mut key_file = None;
         while let Some(argument) = arguments.next() {
             if argument == "--help" || argument == "-h" {
                 return Ok(Command::Help);
             }
-            let named = match argument.split_once('=') {
-                Some((INSTANCE, name)) => Some(name.to_owned()),
-                _ if argument == INSTANCE => {
-                    Some(arguments.next().ok_or_else(|| argument.clone())?)
-                }
-                _ => None,
+            let (option, value) = match argument.split_once('=') {
+                Some((option, value)) => (option, Some(value.to_owned())),
+                None => (argument.as_str(), None),
             };
-            instance = Some(instance_named(&named.ok_or(argument)?)?);
+            if ![INSTANCE, KEY_FILE].contains(&option) {
+                // What was given is not repeated whole: it may be a key
+                // somebody put where none belongs.
+                return Err(option.to_owned());
+            }
+            let value = match value {
+                Some(value) => value,
+                None => arguments.next().ok_or_else(|| option.to_owned())?,
+            };
+            if option == INSTANCE {
+                instance = Some(instance_named(&value)?);
+                continue;
+            }
+            // Where an agent starts the program is not known: a path from
+            // there would name another file each time.
+            let path = PathBuf::from(value);
+            if !path.is_absolute() {
+                return Err(option.to_owned());
+            }
+            key_file = Some(path);
         }
-        return Ok(Command::Mcp(instance));
+        return Ok(Command::Mcp { instance, key_file });
     }
     if arguments.next_if(|first| first == INSTALL_FILES).is_some() {
         return install_files::parse(arguments).map(Command::InstallFiles);

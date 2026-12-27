@@ -24,8 +24,11 @@ use mimir_core::ssh::SshClient;
 use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::{Event, PaneId, Request, Response};
-use mimir_ui::access::{ai_state, audit_state, mcp_command, with_level, Access, GateWork};
-use mimir_ui::ai_page::AiPageEvent;
+use mimir_ui::access::{
+    ai_state, audit_state, key_file_command, mcp_command, suggested_key_file, with_level, Access,
+    GateWork,
+};
+use mimir_ui::ai_page::{AiPageEvent, AiState};
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
@@ -138,7 +141,7 @@ fn main() -> ExitCode {
             mimir_ui::built_from::print();
             return ExitCode::SUCCESS;
         }
-        Ok(Command::Mcp(instance)) => return serve_agent(instance),
+        Ok(Command::Mcp { instance, key_file }) => return serve_agent(instance, key_file),
         Ok(Command::InstallFiles(task)) => {
             return if install_files::run(&task, variable) {
                 ExitCode::SUCCESS
@@ -889,6 +892,7 @@ fn main() -> ExitCode {
             Arc::new(HookWatch::new(program, record))
         });
     let start = Start {
+        key_file: suggested_key_file(paths.settings.as_deref()),
         core: core.clone(),
         events,
         notices,
@@ -1039,6 +1043,9 @@ struct Start {
     software: bool,
     /// What the settings page says about this installation.
     settings_info: SettingsInfo,
+    /// Where the page "AI" suggests to keep the key of an agent. Mimir
+    /// itself never reads or writes there.
+    key_file: Option<PathBuf>,
     /// How large the text is, as the settings file says.
     text_size: TextSize,
     /// Whether the settings file was refused at the start. Then a text size
@@ -1138,7 +1145,11 @@ fn seen_now(window: &Window, places: bool) -> Seen {
 /// input ends, and hands its calls to the running Mimir. No window, no
 /// core and nothing printed but the answers: the output belongs to the
 /// protocol, and neither arguments nor pane content may reach a log.
-fn serve_agent(named: Option<Instance>) -> ExitCode {
+///
+/// The key it says hello with comes from `key_file`, else from the
+/// environment (`mimir_core::client_keys::KEY_VARIABLE`), and is read anew
+/// for every connection.
+fn serve_agent(named: Option<Instance>, key_file: Option<PathBuf>) -> ExitCode {
     // Without a name on the command line it is the Mimir whose pane this
     // runs in. A name in the environment that is none is an error, never
     // the user's own Mimir.
@@ -1179,7 +1190,11 @@ fn serve_agent(named: Option<Instance>) -> ExitCode {
         None => Err(std::io::ErrorKind::NotFound.into()),
     };
     let input = std::io::BufReader::new(std::io::stdin());
-    match mimir_core::mcp::serve(input, std::io::stdout().lock(), connect) {
+    let key = move || {
+        let variable = std::env::var(mimir_core::client_keys::KEY_VARIABLE).ok();
+        mimir_core::client_keys::for_client(key_file.as_deref(), variable.as_deref())
+    };
+    match mimir_core::mcp::serve_with_key(input, std::io::stdout().lock(), connect, key) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }
@@ -1209,6 +1224,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         beside,
         software,
         settings_info,
+        key_file,
         text_size,
         settings_refused,
         keep_at,
@@ -1537,7 +1553,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     let (refresh, mut refreshes) = mpsc::channel::<()>(1);
     let command = std::env::current_exe()
         .ok()
-        .map(|program| mcp_command(&program));
+        .map(|program| mcp_command(&program, key_file.as_deref()));
+    let key_command = key_file.as_deref().and_then(key_file_command);
     cx.spawn({
         let access = access.clone();
         let unavailable = ai_unavailable.clone();
@@ -1550,10 +1567,14 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 };
                 let (access, unavailable, command) =
                     (access.clone(), unavailable.clone(), command.clone());
+                let key_command = key_command.clone();
                 let state = cx
                     .background_spawn(async move {
                         let access = access.as_deref().ok_or(unavailable.as_str());
-                        ai_state(access, isolated, test_interface, command)
+                        AiState {
+                            key_command,
+                            ..ai_state(access, isolated, test_interface, command)
+                        }
                     })
                     .await;
                 let now = std::time::SystemTime::now()
@@ -1841,6 +1862,49 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                     };
                                     gate_work.change(&access.gate, change, shows_it());
                                 }
+                                // The clients the user made. One that is
+                                // removed is gone when this returns, with
+                                // its connections; what gives waits on the
+                                // thread for its ticket.
+                                AiPageEvent::ClientRemoved(id) => {
+                                    let change = UserChange::ClientRemoved(id.clone());
+                                    gate_work.change(&access.gate, change, shows_it());
+                                }
+                                AiPageEvent::ClientLevelChosen(id, highest) => {
+                                    let change = UserChange::ClientLevel {
+                                        client: id.clone(),
+                                        highest: *highest,
+                                    };
+                                    gate_work.change(&access.gate, change, shows_it());
+                                }
+                                AiPageEvent::ClientPinned(id, program) => {
+                                    let change = UserChange::ClientPinned {
+                                        client: id.clone(),
+                                        program: program.clone(),
+                                    };
+                                    gate_work.change(&access.gate, change, shows_it());
+                                }
+                                // Its key comes back once, for the page to
+                                // show it, and is in no log and no state.
+                                AiPageEvent::ClientAdded(name, highest) => {
+                                    let (name, highest) = (name.clone(), *highest);
+                                    let after = shows_it();
+                                    let (tell, told) = oneshot::channel();
+                                    gate_work.give(&access.gate, move |gate, clicked| {
+                                        let _ = tell.send(gate.make_client(clicked, &name, highest));
+                                        after();
+                                    });
+                                    let workspace = emitter.downgrade();
+                                    cx.spawn(async move |cx: &mut AsyncApp| {
+                                        let Ok(made) = told.await else {
+                                            return;
+                                        };
+                                        let _ = workspace.update(cx, |workspace, cx| {
+                                            workspace.show_made_client(made, cx);
+                                        });
+                                    })
+                                    .detach();
+                                }
                                 AiPageEvent::SetAdded(_)
                                 | AiPageEvent::SetConfirmed(..)
                                 | AiPageEvent::SetImportRequested(_)
@@ -1978,6 +2042,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 | AiPageEvent::VaultGoneConfirmed
                                 | AiPageEvent::SealsAnewRequested
                                 | AiPageEvent::Closed
+                                | AiPageEvent::KeyCommandCopied
+                                | AiPageEvent::ClientKeyCopied
                                 | AiPageEvent::CommandCopied => {}
                             }
                         }

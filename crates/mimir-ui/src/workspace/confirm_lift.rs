@@ -48,13 +48,15 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use gpui::{div, prelude::*, rgb, Context, Div, MouseButton, Window};
-use mimir_core::access::{AnswerWay, DeveloperSwitch, Widening};
+use mimir_core::access::{
+    usable_client_name, AnswerWay, DeveloperSwitch, ListedClient, Widening,
+};
 use mimir_proto::control::Level;
 use mimir_proto::PaneId;
 use rust_i18n::t;
 
 use super::{Workspace, WorkspaceEvent};
-use crate::ai_page::AiPageEvent;
+use crate::ai_page::{as_asked, AiPageEvent};
 use crate::answer_rest::{Standing, ANSWER_REST};
 use crate::theme;
 
@@ -136,7 +138,7 @@ impl Workspace {
     /// What the bar says it asks about, if it stands. For tests.
     pub fn lift_says(&self) -> Option<String> {
         let lift = self.lifting.as_ref()?;
-        Some(Self::lift_words(&lift.what, self.ai_state.developer.ssh).0)
+        Some(self.lift_words(&lift.what).0)
     }
 
     /// A pane is gone: nothing is asked about it any more.
@@ -195,6 +197,20 @@ impl Workspace {
             AiPageEvent::DeveloperChanged(DeveloperSwitch::OffAtStart, false) => {
                 Some(Widening::DeveloperStays)
             }
+            AiPageEvent::ClientAdded(name, highest) => Some(Widening::ClientMade {
+                name: usable_client_name(name)?,
+                highest: *highest,
+            }),
+            AiPageEvent::ClientLevelChosen(client, highest) => {
+                let now = self.ai_client(client)?.highest;
+                (*highest > now).then(|| Widening::ClientLevelRaised {
+                    client: client.clone(),
+                    highest: *highest,
+                })
+            }
+            AiPageEvent::ClientPinned(client, None) => Some(Widening::ClientUnpinned {
+                client: client.clone(),
+            }),
             _ => None,
         }
     }
@@ -289,11 +305,23 @@ impl Workspace {
         .detach();
     }
 
-    /// What the bar says for a widening, and the words on its yes. `ssh`:
-    /// the switch SSH of the developer mode is on already, and comes with
-    /// the mode.
-    fn lift_words(what: &Widening, ssh: bool) -> (String, String) {
+    /// The client with this id as the page "AI" lists it.
+    fn ai_client(&self, id: &str) -> Option<&ListedClient> {
+        let mut clients = self.ai_state.ai_clients.iter();
+        clients.find(|client| client.id == id)
+    }
+
+    /// What the bar says for a widening, and the words on its yes.
+    fn lift_words(&self, what: &Widening) -> (String, String) {
+        // The switch SSH of the developer mode is on already, and comes with
+        // the mode.
+        let ssh = self.ai_state.developer.ssh;
         let on = || t!("lift.switch_on").into_owned();
+        // What the user called it; an entry is a file: data.
+        let named = |id: &str| {
+            let name = self.ai_client(id).map_or(id, |client| client.name.as_str());
+            as_asked(name)
+        };
         match what {
             Widening::IsolationLifted { pane } => (
                 t!("lift.isolation", pane = *pane).into_owned(),
@@ -303,7 +331,38 @@ impl Workspace {
                 t!("lift.simple", pane = *pane).into_owned(),
                 t!("lift.simple_yes").into_owned(),
             ),
-            Widening::AccessOn => (t!("lift.access").into_owned(), on()),
+            // Without a client nobody can connect: said here, where the user
+            // switches it on.
+            Widening::AccessOn => {
+                let says = if self.ai_state.lets_nobody_in() {
+                    [t!("lift.access"), t!("lift.access_no_client")].join(" ")
+                } else {
+                    t!("lift.access").into_owned()
+                };
+                (says, on())
+            }
+            Widening::ClientMade { name, highest } => (
+                t!(
+                    "lift.client_made",
+                    name = as_asked(name),
+                    level = highest.number()
+                )
+                .into_owned(),
+                t!("lift.client_made_yes").into_owned(),
+            ),
+            Widening::ClientLevelRaised { client, highest } => (
+                t!(
+                    "lift.client_level",
+                    name = named(client),
+                    level = highest.number()
+                )
+                .into_owned(),
+                on(),
+            ),
+            Widening::ClientUnpinned { client } => (
+                t!("lift.client_unpin", name = named(client)).into_owned(),
+                t!("lift.client_unpin_yes").into_owned(),
+            ),
             Widening::LevelOn(level) => {
                 (t!("lift.level", level = level.number()).into_owned(), on())
             }
@@ -341,7 +400,7 @@ impl Workspace {
             }
         }
         let counts = offered && lift.standing.get().takes_yes(now);
-        let (asks, yes) = Self::lift_words(&lift.what, self.ai_state.developer.ssh);
+        let (asks, yes) = self.lift_words(&lift.what);
         let button = |name: &'static str, label: String| {
             div()
                 .id(name)
