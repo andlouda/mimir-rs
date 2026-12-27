@@ -159,6 +159,13 @@ fn let_go(events: &Rc<RefCell<Vec<WorkspaceEvent>>>) -> usize {
 /// window and in what is saved, and nobody is told otherwise; if the gate has
 /// not, it stays so and the user is told. Fails if `isolate_by_user` lets go
 /// at the yes.
+///
+/// Finding N1 of the review of 27 December 2026: the core has noted "lifted"
+/// by then, and a client was let in on that word. So the pane is isolated
+/// once more as every isolation is, with the event on which the owner tells
+/// the core, counts the isolation and hears whether it was written. Fails if
+/// `lift_decided` leaves out `isolate_by_user`, or takes the yes out of
+/// `lifts_waiting` before it.
 #[gpui::test]
 fn a_lift_the_gate_refuses_leaves_the_pane_isolated_and_saved_so(cx: &mut TestAppContext) {
     let mut setup = undecided(cx);
@@ -172,7 +179,20 @@ fn a_lift_the_gate_refuses_leaves_the_pane_isolated_and_saved_so(cx: &mut TestAp
     assert_eq!(layout_of(&mut setup).isolated, ["pane-1"]);
     assert_eq!(let_go(&events), 0);
 
+    let once_more = |events: &Rc<RefCell<Vec<WorkspaceEvent>>>| {
+        let again = WorkspaceEvent::Isolated {
+            pane: PaneId(1),
+            isolated: true,
+        };
+        events
+            .borrow()
+            .iter()
+            .filter(|event| **event == again)
+            .count()
+    };
+    let before = once_more(&events);
     decide(&mut setup, first, false);
+    assert_eq!(once_more(&events), before + 1, "everybody hears it, once");
     assert_eq!(isolated(&mut setup), [1]);
     assert_eq!(layout_of(&mut setup).isolated, ["pane-1"]);
     assert_eq!(let_go(&events), 0);

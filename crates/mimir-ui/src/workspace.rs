@@ -2684,6 +2684,11 @@ impl Workspace {
     /// December 2026: the window showed and saved a pane as open which the
     /// gate kept from clients, and the next start believed it). An answer to
     /// a yes that is not the last one changes nothing.
+    ///
+    /// A pane the gate has not let go is isolated once more, the way every
+    /// isolation goes ([`WorkspaceEvent::Isolated`]): the core has written
+    /// "lifted" by then, and a client may have been let in on that word
+    /// (finding N1 of the review of 27 December 2026).
     pub fn lift_decided(
         &mut self,
         pane: PaneId,
@@ -2694,14 +2699,17 @@ impl Workspace {
         if self.lifts_waiting.get(&pane) != Some(&number) {
             return;
         }
-        self.lifts_waiting.remove(&pane);
         if lifted {
+            self.lifts_waiting.remove(&pane);
             self.decided_by_user(pane, false, cx);
             let said = t!("notice.isolated_shell_history", pane = pane.0).into_owned();
             if self.note.as_deref() == Some(said.as_str()) {
                 self.note = None;
             }
         } else {
+            // The yes still waits here: that is what makes the word go out
+            // although the window shows no change.
+            self.isolate_by_user(pane, true, cx);
             self.notice = Some(t!("notice.lift_void", pane = pane.0).into_owned());
         }
         cx.notify();
