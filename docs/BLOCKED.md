@@ -4402,6 +4402,15 @@ Stufen, die aus sind, und Freigaben, die ruhen; Vorarbeit für V1 bis V3 der Ein
 2. **Frage:** Was ist das Strengste, wenn der Nutzer auch Stufe 1 ausgeschaltet hatte? **Entscheidung:** Stufe 1, wie überall im Register und wie die Hauptsitzung für den Start mit gesperrtem Tresor entschieden hat. Die Lücke steht in der SPEC.
 3. **Frage:** Womit zählt der Zähler nach einem Verlust weiter? **Entscheidung:** Mit der Uhrzeit, wie die Nummern der Schreibvorgänge (Block R5d, 4).
 
+### Register, Schritte 8, 11 und 12 (27. Dezember 2026)
+
+1. **Frage (8):** Zählt der Eintrag "nur sperren" noch, wenn das Register ihn hat? **Entscheidung:** Beide müssen es sagen. Der Plan wollte den Eintrag nur noch als Vorschlag.
+2. **Frage (8):** Was tut der Hook, wenn das Register neben dem Tresor verloren ist? **Entscheidung:** Er fragt, bis der Nutzer neu wählt.
+3. **Frage (11):** Die Reservedatei des Plans (256 KiB, vor dem zweiten Versuch freigegeben)? **Entscheidung:** Weggelassen; der Plan erlaubt es. Bei voller Platte gilt das Nein in diesem Lauf und wird jede Minute neu versucht.
+4. **Frage (12):** Einträge und Siegel von früher aufräumen? **Entscheidung:** Nein. Dafür müssten Sets, Sperrlisten und Sitzungen allein aus dem Register gelten (Schritte 6, 7 und 9 des Plans in voller Form), und es löscht Daten des Eigentümers. Bis dahin gelten beide, das Strengste zählt.
+
+**Offen:** Die Liste auf der Seite "KI" und ihre Texte; das Fenster sagt noch nicht "gilt nur in diesem Lauf"; ein Wort im Protokoll dafür (jedes Wort braucht seinen Text im Fenster); der Text zum Ort `limits_beside_vault` auf der Seite "Einstellungen" nennt Sperrlisten, Hook, Stufen des Rechners und Freigaben noch nicht.
+
 ### Zwei Fragen, für den Eigentümer entschieden (27. Dezember 2026; er kann sie zurücknehmen)
 
 Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPEC ("Das Register neben dem Tresor"); Code: `seal/beside.rs`, `seal/limits.rs`; Tests: `limits_beside.rs`.
