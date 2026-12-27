@@ -1193,37 +1193,54 @@ async fn forged_lines_are_dropped_logged_and_never_reach_another_profile() {
     let many = format!(
         "{{\"v\":1,\"mark\":\"{mark_one}\",\"event\":{{\"hook_event_name\":\"PreCompact\"}}}}"
     );
-    send_raw(&host, &sender, &socket_one, &many, 300, false).await;
+    // How fast the lines arrive is up to the machine: on one with much to do
+    // three hundred may take more seconds than there is room for in them. So
+    // they are sent again until a second was too full.
     let mut lost = 0;
-    for _ in 0..50 {
-        let (_, panes) = setup.checks().await;
-        assert!(panes
-            .iter()
-            .all(|one| one.pane != pane_two || one.lost_lines == 0));
-        lost = panes
-            .iter()
-            .find(|one| one.pane == pane_one)
-            .map_or(0, |one| one.lost_lines);
+    for _ in 0..12 {
+        tokio::join!(
+            send_raw(&host, &sender, &socket_one, &many, 300, false),
+            send_raw(&host, &sender, &socket_one, &many, 300, false),
+        );
+        for _ in 0..30 {
+            let (_, panes) = setup.checks().await;
+            assert!(panes
+                .iter()
+                .all(|one| one.pane != pane_two || one.lost_lines == 0));
+            lost = panes
+                .iter()
+                .find(|one| one.pane == pane_one)
+                .map_or(0, |one| one.lost_lines);
+            if lost > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         if lost > 0 {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(lost > 0, "the pane does not say that it lost lines");
 
     // More than a second takes: dropped and counted.
     let flood =
         format!("{{\"v\":1,\"mark\":\"{unknown}\",\"event\":{{\"hook_event_name\":\"Stop\"}}}}");
-    send_raw(&host, &sender, &socket_one, &flood, 300, false).await;
-    let mut dropped = 0;
-    for _ in 0..50 {
-        dropped = setup.hooks_of(&one).await.dropped;
-        if dropped > 0 {
+    let before = setup.hooks_of(&one).await.dropped;
+    let mut dropped = before;
+    for _ in 0..12 {
+        send_raw(&host, &sender, &socket_one, &flood, 300, false).await;
+        for _ in 0..30 {
+            dropped = setup.hooks_of(&one).await.dropped;
+            if dropped > before {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if dropped > before {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(dropped > 0, "nothing was dropped");
+    assert!(dropped > before, "nothing was dropped");
     assert_eq!(setup.hooks_of(&two).await.dropped, 0);
     setup.agent_until(pane_one, working).await;
 
