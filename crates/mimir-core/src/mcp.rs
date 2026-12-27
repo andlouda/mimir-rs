@@ -64,6 +64,15 @@
 //! connection. A connection that cannot be ended this way lets the call
 //! run to its end, and only its answer is dropped.
 //!
+//! # The key
+//!
+//! Mimir admits an agent only with the key of a client the user made
+//! (`docs/SPEC.md`, "Schlüssel je KI-Client"). It comes from a file the
+//! configuration of the agent names or from an environment variable
+//! ([`crate::client_keys::for_client`]), never from the command line, and
+//! is read anew for every connection. It goes into the hello and nowhere
+//! else: no answer and no sentence for the agent repeats it.
+//!
 //! # Nothing is logged
 //!
 //! Standard output carries MCP messages and nothing else. Nothing is
@@ -80,13 +89,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use mimir_proto::control::{
-    AgentInfo, Change, ClientMessage, Level, NamedKey, Page, PaneSide, ReadWhat, ReferenceKind,
+    AgentInfo, Change, ClientMessage, HelloKey, Level, NamedKey, Page, PaneSide, ReadWhat, ReferenceKind,
     RefusalCode, ServerMessage, Side, Tool, WaitUntil, WindowPart, MAX_LINE, MAX_PART_WIDTH,
     MAX_READ_LINES, MAX_RECORD_ENTRIES, MAX_RESIZE_PERCENT, MAX_WAIT_MS, PROTOCOL, TEXT_SIZES,
     THIS_MACHINE,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor, FORWARD_LOWEST_LOCAL_PORT, MAX_FORWARD_HOST};
 use serde_json::{json, Map, Value};
+
+use crate::client_keys::KeyProblem;
 
 // ---------------------------------------------------------------------------
 // What this adapter takes from the Model Context Protocol. Revision
@@ -201,6 +212,11 @@ const SWITCHED_OFF: &str = "Access for agents is switched off in Mimir. Only the
     on, on Mimir's AI page.";
 const OTHER_VERSION: &str = "This `mimir mcp` and the running Mimir are different versions and do \
     not understand each other.";
+const NO_KEY: &str = "Mimir admits an agent only with the key of a client. The user makes one on \
+    Mimir's AI page, puts its key into a file only they can read and names that file in the \
+    configuration of this MCP server: mimir mcp --key-file /path/to/the/file.";
+const LIST_LOCKED: &str = "Mimir's vault is locked, and until the user opens it in Mimir's window \
+    Mimir cannot check the key of this agent.";
 const LOST: &str = "Mimir did not answer this call, or the connection to it broke. Whether the \
     call was carried out is not known.";
 const OUT_OF_STEP: &str = "Mimir gave an answer that does not belong to this call. Whether the \
@@ -503,7 +519,22 @@ pub fn socket_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf>
     )
 }
 
+/// [`serve_with_key`] for an agent without a key: Mimir admits it only where
+/// a test says so.
+pub fn serve<R, W, C, F>(input: R, output: W, connect: F) -> io::Result<()>
+where
+    R: BufRead + Send + 'static,
+    W: Write,
+    C: Connection,
+    F: FnMut() -> io::Result<C>,
+{
+    serve_with_key(input, output, connect, || Ok(None))
+}
+
 /// Serves one MCP client until its input ends.
+///
+/// `key` gives the key for the hello, each time a connection is opened: a
+/// key file the user changed counts from the next one on.
 ///
 /// `connect` opens the connection to the running Mimir. It is called when a
 /// request needs Mimir and there is no connection: at first, and again
@@ -512,7 +543,12 @@ pub fn socket_path(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf>
 /// The input is read on a thread of its own, so that a request can be
 /// cancelled while another one is being answered. An error is returned only
 /// if the output cannot be written or that thread cannot be started.
-pub fn serve<R, W, C, F>(input: R, mut output: W, connect: F) -> io::Result<()>
+pub fn serve_with_key<R, W, C, F>(
+    input: R,
+    mut output: W,
+    connect: F,
+    key: impl FnMut() -> Result<Option<HelloKey>, KeyProblem> + 'static,
+) -> io::Result<()>
 where
     R: BufRead + Send + 'static,
     W: Write,
@@ -528,6 +564,7 @@ where
 
     let mut server: Server<C, F> = Server {
         connect,
+        key: Box::new(key),
         link: None,
         client: None,
         handshake: false,
@@ -868,8 +905,12 @@ struct Open<C> {
     guide: String,
 }
 
+/// Where the key for a hello comes from.
+type KeySource = Box<dyn FnMut() -> Result<Option<HelloKey>, KeyProblem>>;
+
 struct Server<C, F> {
     connect: F,
+    key: KeySource,
     link: Option<Open<C>>,
     /// What the client calls itself, as far as it has said.
     client: Option<String>,
@@ -1111,11 +1152,14 @@ where
     }
 
     fn connect_now(&mut self) -> Result<Open<C>, String> {
+        let key = (self.key)()
+            .map_err(|problem| format!("This MCP server has no key for Mimir: {problem}. {NO_KEY}"))?;
         let mut connection = (self.connect)().map_err(|_| UNREACHABLE.to_owned())?;
         let hello = ClientMessage::Hello {
             protocol: PROTOCOL,
             role: ROLE.to_owned(),
             name: self.client.clone().unwrap_or_else(|| "unknown".to_owned()),
+            key,
         };
         match connection.send(&hello) {
             Ok(ServerMessage::Welcome {
@@ -1125,6 +1169,8 @@ where
                 let sentence = match code {
                     RefusalCode::Disabled => SWITCHED_OFF,
                     RefusalCode::Protocol => OTHER_VERSION,
+                    RefusalCode::Key => NO_KEY,
+                    RefusalCode::Locked => LIST_LOCKED,
                     RefusalCode::Busy | RefusalCode::RateLimited => {
                         "Mimir serves as many agents as it takes at the moment."
                     }
@@ -3194,10 +3240,12 @@ fn refusal(tool: &Tool, code: RefusalCode, message: &str) -> String {
                 other => other.name(),
             };
             // A pane can have a lower highest level of its own; it never has
-            // less than level 1.
+            // less than level 1. Neither has this agent.
             let touches_pane = tool.pane().is_some() || matches!(tool, Tool::EndHostSession { .. });
             let whose = if touches_pane && level > Level::Read {
-                ", for every pane or for this one"
+                ", for every pane, for this one or for this agent"
+            } else if level > Level::Read {
+                ", for every agent or for this one"
             } else {
                 ""
             };
@@ -3232,6 +3280,10 @@ fn refusal(tool: &Tool, code: RefusalCode, message: &str) -> String {
             .to_owned(),
         RefusalCode::Locked => "This is sealed with Mimir's vault, and the vault is locked; \
             only the user opens it, in Mimir's window."
+            .to_owned(),
+        // Of a call: the client was there with its key until now.
+        RefusalCode::Key => "The user removed the client whose key this agent has, or Mimir \
+            does not take that key any more. Only the user makes a new one, on Mimir's AI page."
             .to_owned(),
     };
     with_message(&sentence, message)

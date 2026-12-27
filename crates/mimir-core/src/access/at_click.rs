@@ -73,6 +73,7 @@ use super::{
     Gate, State, Unconfirmed, UserChange, DEVELOPER_KIND, RULE_KIND, SWITCH_KIND,
 };
 use crate::audit::is_profile_id;
+use crate::client_keys::{is_program, CLIENT_KIND};
 use crate::limits::register::Moment;
 use crate::seal::Reading;
 use crate::sets::SET_KIND;
@@ -101,7 +102,8 @@ pub(super) struct Click {
     pub(super) seal_left: bool,
     /// The sets that were on in the pane and are off now, for the log.
     pub(super) sets_off: Vec<String>,
-    /// The level the pane had, as it was written, before a change of it.
+    /// The level the pane or the client had, as it was written, before a
+    /// change of it.
     pub(super) level_before: Option<Level>,
     /// The switches of the developer mode as the page showed them before a
     /// change of them ([`Gate::developer_switches`]).
@@ -225,6 +227,9 @@ impl Gate {
             UserChange::PaneLevel { pane, .. } => {
                 click.level_before = Some(self.level_as_written(*pane));
             }
+            UserChange::ClientLevel { client, .. } => {
+                click.level_before = self.client_as_written(client).map(|now| now.highest);
+            }
             UserChange::Developer(_) => {
                 click.waited = self.rights_wait_for_vault();
                 click.developer_before = Some(self.developer_switches());
@@ -269,6 +274,32 @@ impl Gate {
                 self.lengthen_bar(&store, list, rule, &mut click);
             }
             UserChange::LocalHookAsks => self.end_local_mode(&store, &mut click),
+            UserChange::ClientRemoved(client) => {
+                if is_profile_id(client) {
+                    self.drop_and_delete(&store, CLIENT_KIND, client, &mut click);
+                } else {
+                    click.failed = true;
+                }
+            }
+            // Raising it is the finishing thread's.
+            UserChange::ClientLevel { client, highest } => {
+                self.lower_client(&store, client, &mut click, |value| {
+                    let lowers = *highest < value.highest;
+                    value.highest = value.highest.min(*highest);
+                    lowers
+                });
+            }
+            // Only one that is pinned to none: another program in the place
+            // of the one it has would be let in then.
+            UserChange::ClientPinned { client, program } => {
+                self.lower_client(&store, client, &mut click, |value| {
+                    let pins = value.program.is_none() && program.as_deref().is_some_and(is_program);
+                    if pins {
+                        value.program.clone_from(program);
+                    }
+                    pins
+                });
+            }
             // `begin` made one of the mode of a switch.
             UserChange::DeveloperSwitch(..)
             | UserChange::PanePlace { .. }

@@ -7,6 +7,7 @@ pub mod askpass;
 pub mod audit;
 pub mod bar_sets;
 pub mod claude_hooks;
+pub mod client_keys;
 mod closed_codes;
 pub mod connect_failure;
 // The server of the test socket: only in a build with test mode

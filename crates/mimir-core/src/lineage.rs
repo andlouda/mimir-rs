@@ -143,6 +143,49 @@ pub(crate) fn seen_in_proc(process: u32) -> Option<Seen> {
     (found == process).then_some(Seen { parent, started })
 }
 
+/// What the system puts behind the path of a program whose file is gone or
+/// was replaced since it started.
+pub(crate) const DELETED: &str = " (deleted)";
+
+/// The process at the other end of a Unix socket, named by its number and
+/// its start: read when the connection is taken, before the number can be
+/// another's. `None` where the system names none; that proves nothing. Whose
+/// process it is (`uid`) is the caller's to ask.
+pub(crate) fn of_peer(peer: &tokio::net::unix::UCred) -> Option<ProcessId> {
+    let number = u32::try_from(peer.pid()?).ok()?;
+    if number == 0 {
+        return None;
+    }
+    ProcessId::of(number)
+}
+
+/// The program that speaks through this process: its own, or, where it is
+/// `mimir mcp` (this very program, `own`), the one that started it, because
+/// the adapter looks the same for every agent. `None` where it cannot be
+/// proven: a process that is gone, a file that was replaced, a parent that
+/// started after its child.
+///
+/// `own` may have been replaced since Mimir started (an update); its path
+/// still says which program the adapter is.
+pub(crate) fn speaking_program(
+    process: ProcessId,
+    own: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let program = program_of(process)?;
+    let whole = |path: &std::path::Path| {
+        let text = path.to_string_lossy().into_owned();
+        text.strip_suffix(DELETED).unwrap_or(&text).to_owned()
+    };
+    let speaks = if whole(&program) == whole(own) {
+        let above = ancestry(process, seen_in_proc)?;
+        program_of(*above.get(1)?)?
+    } else {
+        program
+    };
+    // One whose file is gone is named by nothing that could be held to.
+    (!speaks.to_string_lossy().ends_with(DELETED)).then_some(speaks)
+}
+
 /// The program a process runs, as the system names it (the link
 /// `/proc/<pid>/exe`). `None` if it cannot be read, or if the number is
 /// another process's by the time it was read.

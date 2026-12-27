@@ -19,6 +19,12 @@
 //! client is asked who it is by its peer credentials. A connection of
 //! another user is closed without a word.
 //!
+//! That is where a program of the user starts, not where it ends: the gate
+//! wants the key of a client the user made (`docs/SPEC.md`, "Schlüssel je
+//! KI-Client"). The server hands it the key of the hello and the process at
+//! the other end ([`Knock`]), read when the connection was taken. It keeps
+//! neither.
+//!
 //! # The rules of a connection
 //!
 //! - A message is one line of at most `MAX_LINE` bytes. A longer line is
@@ -84,7 +90,8 @@
 //! `AccessServer::clients` and `AccessServer::watch_clients` tell which
 //! clients are connected right now, for the window to show.
 //! `AccessServer::disconnect_all` ends all of them at once, for the moment
-//! the user switches access off.
+//! the user switches access off. The gate ends a single one, whatever it
+//! waits for, when the user removes its client (`Service::ended`).
 //!
 //! # Bounds
 //!
@@ -112,7 +119,7 @@ use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
-use crate::access::{ClientInfo, Service};
+use crate::access::{ClientInfo, Knock, Peer, Service};
 
 mod seats;
 
@@ -258,8 +265,8 @@ pub struct Connected {
 /// equal in everything else.
 #[derive(Default)]
 struct Roll {
-    /// The number of the connection that was admitted last. Never reused
-    /// and never zero: the gate knows a client by it.
+    /// The number the last connection got that said a whole hello, admitted
+    /// or not. Never reused and never zero: the gate knows a client by it.
     last: u64,
     entries: Vec<(u64, Connected)>,
 }
@@ -298,6 +305,13 @@ impl Shared {
         self.roll.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// A number for a connection: never zero, never given twice.
+    fn next_connection(&self) -> u64 {
+        let mut roll = self.roll();
+        roll.last = roll.last.wrapping_add(1).max(1);
+        roll.last
+    }
+
     /// Shows the list as it is now to whoever watches it. Called with the
     /// roll held, so that the lists arrive in the order of the changes.
     fn publish(&self, roll: &Roll) {
@@ -319,11 +333,9 @@ struct Listed<'a> {
 }
 
 impl<'a> Listed<'a> {
-    fn enter(shared: &'a Shared, client: ClientInfo) -> Self {
+    fn enter(shared: &'a Shared, connection: u64, client: ClientInfo) -> Self {
         let since = shared.now();
         let mut roll = shared.roll();
-        roll.last = roll.last.wrapping_add(1).max(1);
-        let connection = roll.last;
         let entry = Connected {
             client: client.clone(),
             since,
@@ -526,16 +538,21 @@ async fn accept(listener: UnixListener, shared: Arc<Shared>, mut stopped: watch:
                     continue;
                 };
                 // Who cannot be told is not this user.
-                let same_user = stream
+                let Some(peer) = stream
                     .peer_cred()
-                    .is_ok_and(|peer| peer.uid() == shared.me);
-                if !same_user {
+                    .ok()
+                    .filter(|peer| peer.uid() == shared.me)
+                else {
                     continue;
-                }
+                };
+                // Which process it is, read now, before its number can be
+                // another's. The gate says what follows where it cannot be
+                // told.
+                let peer = Peer::of(&peer);
                 match Arc::clone(&free).try_acquire_owned() {
                     Ok(slot) => {
                         let cut = shared.cut.subscribe();
-                        connections.spawn(connection(stream, Arc::clone(&shared), cut, slot));
+                        connections.spawn(connection(stream, peer, Arc::clone(&shared), cut, slot));
                     }
                     // Every place is taken: one client that has been
                     // silent long enough for what it is gives its own, and
@@ -545,7 +562,7 @@ async fn accept(listener: UnixListener, shared: Arc<Shared>, mut stopped: watch:
                         let cut = shared.cut.subscribe();
                         connections.spawn(async move {
                             match timeout(YIELD_PATIENCE, free.acquire_owned()).await {
-                                Ok(Ok(slot)) => connection(stream, shared, cut, slot).await,
+                                Ok(Ok(slot)) => connection(stream, peer, shared, cut, slot).await,
                                 _ => turn_away(stream),
                             }
                         });
@@ -576,12 +593,13 @@ fn turn_away(stream: UnixStream) {
 /// the connections and becomes free with it.
 async fn connection(
     stream: UnixStream,
+    peer: Option<Peer>,
     shared: Arc<Shared>,
     mut cut: watch::Receiver<u64>,
     _slot: OwnedSemaphorePermit,
 ) {
     tokio::select! {
-        () = serve(stream, &shared) => {}
+        () = serve(stream, peer, &shared) => {}
         // `disconnect_all`. Dropping `serve` closes the socket, drops the
         // call it may wait in and takes the client out of the list.
         _ = cut.changed() => {}
@@ -590,11 +608,22 @@ async fn connection(
 
 type Stream = BufReader<UnixStream>;
 
-async fn serve(stream: UnixStream, shared: &Shared) {
+async fn serve(stream: UnixStream, peer: Option<Peer>, shared: &Shared) {
     let mut stream = BufReader::new(stream);
-    let Some(listed) = greet(&mut stream, shared).await else {
+    let Some(listed) = greet(&mut stream, peer, shared).await else {
         return;
     };
+    tokio::select! {
+        () = attend(&mut stream, shared, &listed) => {}
+        // The user removed this client. Dropping `attend` drops the call it
+        // may wait in, and returning closes the socket and takes the client
+        // out of the list. It is told nothing, as with `disconnect_all`.
+        () = shared.service.ended(listed.connection) => {}
+    }
+}
+
+/// Answers the calls of an admitted client until it goes or is sent away.
+async fn attend(stream: &mut Stream, shared: &Shared, listed: &Listed<'_>) {
     // Its place among the connections, which it gives to a new client if
     // it is the one that has been silent longest when all are taken.
     let seat = shared.seats.take(listed.connection);
@@ -603,7 +632,7 @@ async fn serve(stream: UnixStream, shared: &Shared) {
     loop {
         seat.silent();
         let next = tokio::select! {
-            next = timeout(shared.limits.idle_patience, next_message(&mut stream)) => next,
+            next = timeout(shared.limits.idle_patience, next_message(stream)) => next,
             // It gives its place: no call of it is under way. The gate
             // hears of it first, for the log; the connection is closed
             // without a word, as for a client silent for too long.
@@ -617,11 +646,11 @@ async fn serve(stream: UnixStream, shared: &Shared) {
             Ok(Incoming::Message(ClientMessage::Call { id, tool })) => (id, tool),
             Ok(Incoming::Message(ClientMessage::Hello { .. })) => {
                 let refusal = refused(None, RefusalCode::Protocol, SECOND_HELLO);
-                send(&mut stream, &refusal).await;
+                send(stream, &refusal).await;
                 return;
             }
             Ok(Incoming::Refused(refusal)) => {
-                send(&mut stream, &refusal).await;
+                send(stream, &refusal).await;
                 return;
             }
             // The client is gone, or silent for too long.
@@ -629,7 +658,7 @@ async fn serve(stream: UnixStream, shared: &Shared) {
         };
         if last.is_some_and(|last| id <= last) {
             let refusal = refused(Some(id), RefusalCode::Protocol, ID_ORDER);
-            if !send(&mut stream, &refusal).await {
+            if !send(stream, &refusal).await {
                 return;
             }
             continue;
@@ -655,7 +684,7 @@ async fn serve(stream: UnixStream, shared: &Shared) {
         let Some(line) = line else {
             return;
         };
-        if !write_line(&mut stream, &line).await {
+        if !write_line(stream, &line).await {
             return;
         }
     }
@@ -663,17 +692,22 @@ async fn serve(stream: UnixStream, shared: &Shared) {
 
 /// Takes the hello of a client to the gate. Returns the client if it was
 /// admitted and has its welcome; otherwise the connection is over.
-async fn greet<'a>(stream: &mut Stream, shared: &'a Shared) -> Option<Listed<'a>> {
+async fn greet<'a>(
+    stream: &mut Stream,
+    peer: Option<Peer>,
+    shared: &'a Shared,
+) -> Option<Listed<'a>> {
     // Nothing in time: closed without a word.
     let first = timeout(shared.limits.hello_patience, next_message(stream))
         .await
         .ok()?;
-    let (protocol, role, name) = match first {
+    let (protocol, role, name, key) = match first {
         Incoming::Message(ClientMessage::Hello {
             protocol,
             role,
             name,
-        }) => (protocol, role, name),
+            key,
+        }) => (protocol, role, name, key),
         Incoming::Message(ClientMessage::Call { id, .. }) => {
             let refusal = refused(Some(id), RefusalCode::Protocol, HELLO_FIRST);
             send(stream, &refusal).await;
@@ -685,11 +719,20 @@ async fn greet<'a>(stream: &mut Stream, shared: &'a Shared) -> Option<Listed<'a>
         }
         Incoming::End => return None,
     };
-    match shared.service.hello(protocol, &role, &name) {
+    let connection = shared.next_connection();
+    let knock = Knock {
+        connection,
+        peer,
+        protocol,
+        role: &role,
+        name: &name,
+        key: key.as_ref(),
+    };
+    match shared.service.hello_from(&knock) {
         Ok((client, welcome @ ServerMessage::Welcome { .. })) => {
             // In the list from the moment the gate admitted it, before the
             // welcome is on its way.
-            let listed = Listed::enter(shared, client);
+            let listed = Listed::enter(shared, connection, client);
             send(stream, &welcome).await.then_some(listed)
         }
         Err(refusal @ ServerMessage::Refused { id: None, .. }) => {
@@ -699,6 +742,7 @@ async fn greet<'a>(stream: &mut Stream, shared: &'a Shared) -> Option<Listed<'a>
         // Not what a hello is answered with. It is not passed on, and the
         // client is not admitted.
         _ => {
+            shared.service.left(connection);
             let refusal = refused(None, RefusalCode::Busy, NOT_ADMITTED);
             send(stream, &refusal).await;
             None

@@ -18,6 +18,8 @@
 //! directory it is told of the agent in it, is data and never an
 //! instruction.
 
+use std::fmt;
+
 use serde::de::Unexpected;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -1169,6 +1171,31 @@ fn acts_as_keys(text: &str) -> bool {
     })
 }
 
+/// The key of a client as it stands in `ClientMessage::Hello`: a secret.
+/// Its `Debug` form never says it, so that no message that is printed for a
+/// test or a failure carries it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct HelloKey(String);
+
+impl HelloKey {
+    pub fn new(key: String) -> Self {
+        Self(key)
+    }
+
+    /// The key itself: for the one line that goes to Mimir, and for the
+    /// gate that checks it.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for HelloKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("HelloKey(not shown)")
+    }
+}
+
 /// What a client says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -1177,11 +1204,17 @@ pub enum ClientMessage {
     /// `role` says what it is, for the audit log: "mcp" or "test".
     /// "built_in" and "voice" are parts of Mimir and refused here: any
     /// process of the user can say hello. `name` is what the client calls
-    /// itself; the gate cleans it and takes no name of Mimir's own.
+    /// itself; the gate cleans it and takes no name of Mimir's own. `key`
+    /// is the key of a client the user made on Mimir's page "AI"
+    /// (`docs/SPEC.md`, "Schlüssel je KI-Client"): without one that counts
+    /// the gate refuses with `RefusalCode::Key`. A client that has it is
+    /// called by the name the user gave it, whatever `name` says.
     Hello {
         protocol: u32,
         role: String,
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<HelloKey>,
     },
     /// A tool call. The answer carries `id`; a client never reuses one on
     /// the same connection.
@@ -1483,8 +1516,13 @@ pub enum RefusalCode {
     /// and no mode changes it (a command or text that names SSH files).
     Barred,
     /// What was asked is sealed with the vault, and the vault is locked
-    /// (the record of the agents). It may pass once the user opens it.
+    /// (the record of the agents, or the list of clients at a `Hello`). It
+    /// may pass once the user opens it.
     Locked,
+    /// The client has no key of a client the user made, or one that does
+    /// not count here: it is wrong, the client was removed, or it is pinned
+    /// to another program. Which of them is not told.
+    Key,
 }
 
 /// What a call that has nothing to return changed, as the window tells it
