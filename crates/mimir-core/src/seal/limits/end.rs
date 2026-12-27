@@ -96,9 +96,7 @@ impl Seals {
             (InForce::Is(kept), _) => Some((*kept).clone()),
             // There never was one, and the seals are all there is.
             (InForce::Nothing, true) => Some(Limits::default()),
-            (InForce::Nothing, false) | (InForce::Unreadable, _) => {
-                ended.then(|| held.ever_read())
-            }
+            (InForce::Nothing, false) | (InForce::Unreadable, _) => ended.then(|| held.ever_read()),
         };
         let old = old.or_else(|| ended.then(Old::default));
         let known = kept.zip(old).and_then(|(mut kept, old)| {

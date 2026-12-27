@@ -412,7 +412,12 @@ fn every_kind_of_row_is_in_the_table() {
         }
     }
     let states = states();
-    for vault in [VaultIs::Open, VaultIs::Ending, VaultIs::Deleted, VaultIs::New] {
+    for vault in [
+        VaultIs::Open,
+        VaultIs::Ending,
+        VaultIs::Deleted,
+        VaultIs::New,
+    ] {
         for register in [
             RegisterIs::Absent,
             RegisterIs::Readable,
