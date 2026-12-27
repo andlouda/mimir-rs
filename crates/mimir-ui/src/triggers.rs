@@ -947,6 +947,10 @@ const ALL: &[Trigger] = &[
     entry("page_layout::NextSection", HAND),
     entry("page_layout::PreviousSection", HAND),
     entry("page_layout::ToggleExplanations", HAND),
+    // Making the key of an orphaned record anew abandons what was recorded
+    // sealed before, and its fresh proof never goes through a client
+    // (docs/SPEC.md, "Schlüssel der Aufzeichnung neu anlegen").
+    entry("event:VaultPageEvent.RecordKeyAnewRequested", VAULT),
     // The page AI.
     entry("ai_page::Close", LEAVE_PAGE),
     entry("ai_page::FocusNext", HAND),
@@ -967,6 +971,15 @@ const ALL: &[Trigger] = &[
     entry("event:AiPageEvent.HooksRequested", HOOKS),
     entry("event:AiPageEvent.StateRequested", NOT_USER),
     entry("event:AiPageEvent.CommandCopied", CLIPBOARD),
+    // The clients the user made and their keys: who gets in, and how far,
+    // is the user's alone (docs/SPEC.md, "Schlüssel je KI-Client").
+    entry("event:AiPageEvent.ClientCommandCopied", CLIPBOARD),
+    entry("event:AiPageEvent.ClientAdded", RIGHTS),
+    entry("event:AiPageEvent.ClientLevelChosen", RIGHTS),
+    entry("event:AiPageEvent.ClientPinned", RIGHTS),
+    entry("event:AiPageEvent.ClientUnpinned", RIGHTS),
+    entry("event:AiPageEvent.ClientsChecked", RIGHTS),
+    entry("event:AiPageEvent.ClientRemoved", RIGHTS),
     entry("event:AiPageEvent.RuleRemoved", RIGHTS),
     // At each pane of the page: isolated, simple commands unasked, and
     // taking away what was allowed for it.
@@ -1442,6 +1455,9 @@ pub fn vault_page_event(event: &VaultPageEvent) -> &'static str {
         VaultPageEvent::SealsAnewRequested { .. } => {
             on_list!("event:VaultPageEvent.SealsAnewRequested")
         }
+        VaultPageEvent::RecordKeyAnewRequested { .. } => {
+            on_list!("event:VaultPageEvent.RecordKeyAnewRequested")
+        }
     }
 }
 
@@ -1456,6 +1472,13 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
         AiPageEvent::HooksRequested => on_list!("event:AiPageEvent.HooksRequested"),
         AiPageEvent::StateRequested => on_list!("event:AiPageEvent.StateRequested"),
         AiPageEvent::CommandCopied => on_list!("event:AiPageEvent.CommandCopied"),
+        AiPageEvent::ClientCommandCopied(_) => on_list!("event:AiPageEvent.ClientCommandCopied"),
+        AiPageEvent::ClientAdded(..) => on_list!("event:AiPageEvent.ClientAdded"),
+        AiPageEvent::ClientLevelChosen(..) => on_list!("event:AiPageEvent.ClientLevelChosen"),
+        AiPageEvent::ClientPinned(..) => on_list!("event:AiPageEvent.ClientPinned"),
+        AiPageEvent::ClientUnpinned(_) => on_list!("event:AiPageEvent.ClientUnpinned"),
+        AiPageEvent::ClientsChecked => on_list!("event:AiPageEvent.ClientsChecked"),
+        AiPageEvent::ClientRemoved(_) => on_list!("event:AiPageEvent.ClientRemoved"),
         AiPageEvent::RuleRemoved(_) => on_list!("event:AiPageEvent.RuleRemoved"),
         AiPageEvent::PaneIsolationToggled(_) => {
             on_list!("event:AiPageEvent.PaneIsolationToggled")

@@ -7,6 +7,11 @@
 //!
 //! # The way of a call
 //!
+//! 0. A call over the socket: the client on its connection was removed, or
+//!    does not count any more: refused (`RefusalCode::Key`). The highest
+//!    level the user gave the client is lower than the call needs: refused
+//!    (`RefusalCode::Level`; see "Who a client is" below). Looked at after
+//!    steps 1 and 2, and again wherever they are.
 //! 1. Access is switched off: refused (`RefusalCode::Disabled`).
 //! 2. The level of the tool is switched off: refused (`RefusalCode::Level`,
 //!    and the answer names the level the call needs).
@@ -332,11 +337,14 @@
 //!
 //! # Who a client is
 //!
-//! Any process of the user can say hello and choose its role and name. The
-//! gate takes no client for a part of Mimir: the roles of those are refused
-//! and their names are not kept ([`Role::is_for_clients`], `clean_name`).
-//! What a client may do beyond one call hangs on its connection and not on
-//! its name.
+//! Over the socket nobody gets in without the key of a client the user made
+//! ([`Service::hello_from`], `clients`; `docs/SPEC.md`, "Schlüssel je
+//! KI-Client"). Such a client is called what the user called it, whatever it
+//! says of itself, and has at most the level the user gave it. The gate
+//! takes no client for a part of Mimir: the roles of those are refused and
+//! their names are not kept ([`Role::is_for_clients`], `clean_name`). What a
+//! client may do beyond one call hangs on its connection and not on its
+//! name.
 //!
 //! # What is kept out of logs
 //!
@@ -374,6 +382,7 @@ use crate::host_sessions;
 use crate::pace::{Limit, Pace};
 use crate::pane_name;
 use crate::profiles::ForClients;
+use crate::seal::beside::clients::ClientsBeside;
 use crate::seal::{self, Reading, SealState, Seals, Verified};
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
@@ -381,6 +390,7 @@ use crate::store::Store;
 mod answer_way;
 mod at_click;
 mod bars;
+mod clients;
 mod hops;
 mod kept_limits;
 mod levels;
@@ -402,6 +412,10 @@ pub use answer_way::{AnswerWay, How};
 pub use at_click::Clicked;
 use at_click::{Click, Seen};
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
+pub use clients::{
+    usable_client_name, ClientNotMade, Knock, ListedClient, MadeClient, Peer, CLIENT_HELLOS,
+    CLIENT_LEVEL, CLIENT_MADE, CLIENT_PINNED, CLIENT_REMOVED, CLIENT_UNPINNED, REFUSED_HELLOS,
+};
 pub use kept_limits::{KeptLimit, LIMITS_LIFTED};
 use levels::{LevelValue, SessionPlace};
 pub(crate) use limits::{sealed_levels, sealed_limits};
@@ -1292,10 +1306,12 @@ impl Role {
 /// A client as the gate knows it after its `Hello`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientInfo {
+    /// What the client says it is.
     pub role: Role,
-    /// What the client calls itself: one line of at most 64 characters
-    /// without control characters, hidden characters or quotes, and not a
-    /// name of Mimir's own. It is the client's word, not a fact.
+    /// One line of at most 64 characters without control characters, hidden
+    /// characters or quotes, and not a name of Mimir's own. For a client
+    /// that came over the socket with its key the name the user gave it; for
+    /// a test without one what it calls itself.
     pub name: String,
 }
 
@@ -1303,12 +1319,38 @@ pub struct ClientInfo {
 pub trait Service: Send + Sync + 'static {
     /// Answers a `Hello`: the client and `ServerMessage::Welcome`, or
     /// `ServerMessage::Refused` without an id.
+    ///
+    /// The hello belongs to no connection and nobody asks it for a key: as
+    /// with [`Service::call`], only Mimir itself and tests call this, never
+    /// a server.
     fn hello(
         &self,
         protocol: u32,
         role: &str,
         name: &str,
     ) -> Result<(ClientInfo, ServerMessage), ServerMessage>;
+
+    /// As `hello`, for a client on a connection, with its key and what the
+    /// system says of its process. The server calls this one for every
+    /// client, and [`Service::left`] for every connection it was called for
+    /// with success. Without a default, so that no service is open because
+    /// nobody thought of it.
+    fn hello_from<'a>(
+        &'a self,
+        knock: &'a Knock<'a>,
+    ) -> Reply<'a, Result<(ClientInfo, ServerMessage), ServerMessage>>;
+
+    /// A connection ended before a whole hello came over it.
+    fn no_hello(&self) {}
+
+    /// The client on this connection was let in, and the server has no place
+    /// for it. What it is told; `left` follows.
+    fn no_place(&self, connection: u64, client: &ClientInfo) -> ServerMessage;
+
+    /// Comes back when the client on this connection may not be there any
+    /// more (the user removed it): the server ends the connection then, with
+    /// whatever it waits for.
+    fn ended(&self, connection: u64) -> Reply<'_, ()>;
 
     /// Answers a call with exactly one message that carries `id`.
     ///
@@ -1752,6 +1794,8 @@ struct State {
     calls: HashMap<(&'static str, String), Pace>,
     calls_all: Pace,
     hellos: Pace,
+    /// Who is on which connection, and which clients are gone (`clients`).
+    clients: clients::Connections,
     /// When the log last got an entry for a call and for a hello over the
     /// limit.
     calls_noted: Option<u64>,
@@ -1890,6 +1934,12 @@ pub enum UserChange {
     BarRuleAdded { list: String, rule: Vec<String> },
     /// [`Gate::local_hook_asks`]
     LocalHookAsks,
+    /// [`Gate::remove_client`]
+    ClientRemoved(String),
+    /// The highest level of the client with this id (`clients`).
+    ClientLevel { client: String, highest: Level },
+    /// The client with this id is pinned to no program any more.
+    ClientUnpinned(String),
     /// [`Gate::forget_pane`]
     PaneForgotten(u64),
 }
@@ -1909,13 +1959,18 @@ impl UserChange {
             UserChange::DeveloperSwitch(switch, on) => {
                 (*switch == DeveloperSwitch::OffAtStart) == *on
             }
-            UserChange::PaneLevel { highest, .. } => *highest < Level::Run,
-            UserChange::RuleRemoved(_)
+            UserChange::PaneLevel { highest, .. } | UserChange::ClientLevel { highest, .. } => {
+                *highest < Level::Run
+            }
+            UserChange::ClientRemoved(_)
+            | UserChange::RuleRemoved(_)
             | UserChange::SetRemoved(_)
             | UserChange::SetRuleRemoved { .. }
             | UserChange::BarRuleAdded { .. }
             | UserChange::LocalHookAsks => true,
-            UserChange::PanePlace { .. } | UserChange::PaneForgotten(_) => false,
+            UserChange::PanePlace { .. }
+            | UserChange::PaneForgotten(_)
+            | UserChange::ClientUnpinned(_) => false,
         }
     }
 }
@@ -2030,6 +2085,11 @@ pub struct Gate {
     kept: Mutex<()>,
     /// The agents, and the bell every wait listens to.
     agents: watch::Sender<Agents>,
+    /// The bell every connection of a client listens to: whether that client
+    /// may still be there is looked at anew ([`Gate::look_at_clients`]).
+    clients_bell: watch::Sender<()>,
+    /// What the user took from clients while the vault was locked.
+    client_nos: ClientsBeside,
     /// Makes the keys of refused questions, so that no text is kept.
     hasher: RandomState,
     /// When this gate was made, by the clock of the system (the one tmux
@@ -2079,6 +2139,7 @@ impl Gate {
                 calls: HashMap::new(),
                 calls_all: Pace::default(),
                 hellos: Pace::default(),
+                clients: clients::Connections::default(),
                 calls_noted: None,
                 hellos_noted: None,
                 client_panes: BTreeMap::new(),
@@ -2098,6 +2159,8 @@ impl Gate {
             switching: Mutex::new(()),
             kept: Mutex::new(()),
             agents: watch::Sender::new(Agents::default()),
+            clients_bell: watch::Sender::new(()),
+            client_nos: ClientsBeside::new(),
             hasher: RandomState::new(),
             began: system_clock(),
         }
@@ -2262,7 +2325,15 @@ impl Gate {
                 Some(Taken::SetRule(set.clone(), rule.clone()))
             }
             // The click writes it, and every check reads the entry anew.
-            UserChange::BarRuleAdded { .. } | UserChange::LocalHookAsks => None,
+            UserChange::BarRuleAdded { .. }
+            | UserChange::LocalHookAsks
+            | UserChange::ClientLevel { .. }
+            | UserChange::ClientUnpinned(_) => None,
+            // Gone for this run, also where its entry cannot be deleted.
+            UserChange::ClientRemoved(client) => {
+                state.clients.removed(client);
+                None
+            }
             UserChange::PaneForgotten(pane) => {
                 dropped = Self::forget_in(&mut state, *pane);
                 None
@@ -2286,6 +2357,10 @@ impl Gate {
         let click = self.take_at_click(&change);
         drop(turn);
         self.ring();
+        // A connection of a client that is gone ends now.
+        if matches!(change, UserChange::ClientRemoved(_)) {
+            self.look_at_clients();
+        }
         Begun {
             change,
             taken,
@@ -2375,6 +2450,11 @@ impl Gate {
             UserChange::SetRuleRemoved { set, .. } => self.finish_set_rule_removed(set, click),
             UserChange::BarRuleAdded { list, .. } => self.finish_bar_rule_added(list, click),
             UserChange::LocalHookAsks => self.finish_local_mode(click),
+            UserChange::ClientRemoved(client) => self.finish_client_removed(client, click),
+            UserChange::ClientLevel { client, highest } => {
+                self.finish_client_level(client, *highest, begun.seen, click)
+            }
+            UserChange::ClientUnpinned(client) => self.finish_client_unpinned(client, begun.seen),
             UserChange::PaneForgotten(pane) => {
                 if begun.dropped {
                     self.note_simple(*pane, false);
@@ -3015,6 +3095,7 @@ impl Gate {
     /// the user wants it off after every start.
     pub fn use_store(&self, store: Arc<Store>, directory: std::path::PathBuf) {
         self.seals().limits_place(&store);
+        self.client_nos.use_store(&store);
         let stored = stored_developer(&store);
         // A mode the user wants off after every start went off with the last
         // run, and the switches of panes on hosts with it.
@@ -3043,6 +3124,7 @@ impl Gate {
         }
         self.state().seals = seals;
         self.ring();
+        self.look_at_clients();
     }
 
     /// The seals of the run.
@@ -3931,7 +4013,10 @@ impl Gate {
         self.count_call(&record).await?;
 
         // Steps 1 to 4.
-        let checked = self.check(&tool).await.and_then(|()| valid(&tool));
+        let checked = self
+            .check_call(connection, &tool)
+            .await
+            .and_then(|()| valid(&tool));
         if let Err(refusal) = checked {
             self.note(&record, AuditOutcome::Refused(refusal.code))
                 .await;
@@ -3966,7 +4051,7 @@ impl Gate {
             // the user switched off or isolated meanwhile is refused before
             // a question could be put about it.
             if opening.ask {
-                if let Err(refusal) = self.check(&tool).await {
+                if let Err(refusal) = self.check_call(connection, &tool).await {
                     self.note(&record, AuditOutcome::Refused(refusal.code))
                         .await;
                     return Err(refusal);
@@ -3992,7 +4077,7 @@ impl Gate {
             // A pane isolated or closed while that was asked is refused
             // like one that is not there, before a question could tell the
             // two apart.
-            if let Err(refusal) = self.check(&tool).await {
+            if let Err(refusal) = self.check_call(connection, &tool).await {
                 self.note(&record, AuditOutcome::Refused(refusal.code))
                     .await;
                 return Err(refusal);
@@ -4027,7 +4112,8 @@ impl Gate {
         if let Err(refusal) = self.within_limits(&record, &tool, question) {
             // A pane isolated meanwhile is refused like one that is not
             // there.
-            let refusal = self.check(&tool).await.err().unwrap_or(refusal);
+            let checked = self.check_call(connection, &tool).await;
+            let refusal = checked.err().unwrap_or(refusal);
             self.note(&record, AuditOutcome::Refused(refusal.code))
                 .await;
             return Err(refusal);
@@ -4140,6 +4226,15 @@ impl Gate {
             Err(_) => Verdict::Refuse,
         };
         (verdict, how.get())
+    }
+
+    /// Steps 0 to 3 for a call on this connection: what [`Gate::check`]
+    /// looks at, and the client itself, whether it is still one and how far
+    /// it may go (`clients`). Of all the levels the strictest holds.
+    async fn check_call(&self, connection: u64, tool: &Tool) -> Result<(), Refusal> {
+        self.admit(tool)?;
+        self.within_client(connection, tool)?;
+        self.check(tool).await
     }
 
     /// Steps 1 to 3: access, the level, the profile and the pane the tool
@@ -4471,8 +4566,8 @@ impl Gate {
         // Right before the call is carried out, on every path: access, the
         // level and the pane are looked at once more. The user may have
         // switched them off, isolated the pane or closed it while a
-        // question stood or the remotes were looked up.
-        self.check(&tool).await?;
+        // question stood or the remotes were looked up. So is the client.
+        self.check_call(record.connection, &tool).await?;
         if let Some((verdict, words, sets, isolations, clicked)) = answered {
             // Only now is a permission kept: one for a pane that was
             // isolated while the question stood would outlast the isolation.
@@ -4499,10 +4594,10 @@ impl Gate {
             } => {
                 let until = until.unwrap_or(WaitUntil::Change);
                 return self
-                    .wait(client, id, &tool, *pane, until, *timeout_ms)
+                    .wait(record, id, &tool, *pane, until, *timeout_ms)
                     .await;
             }
-            Tool::CurrentAccess {} => return Ok(self.current_access(id)),
+            Tool::CurrentAccess {} => return Ok(self.current_access(record.connection, id)),
             Tool::ListPaneRights {} => return self.pane_rights(id).await,
             Tool::ReadPane { pane, .. } => Expected::Content(*pane),
             Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
@@ -5214,14 +5309,14 @@ impl Gate {
     /// Cancel safe: dropping the future frees the place of the wait.
     async fn wait(
         &self,
-        client: &ClientInfo,
+        record: &Record,
         id: u64,
         tool: &Tool,
         pane: u64,
         until: WaitUntil,
         timeout_ms: u64,
     ) -> Result<ServerMessage, Refusal> {
-        let _place = self.take_wait(client)?;
+        let _place = self.take_wait(&record.client)?;
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         // Subscribed before the first look: whatever changes after it
         // wakes the wait.
@@ -5263,7 +5358,7 @@ impl Gate {
         };
         // As for every tool: access, the level and the pane once more,
         // right before the answer.
-        self.check(tool).await?;
+        self.check_call(record.connection, tool).await?;
         self.still_waits_on(tool, pane)?;
         Ok(ServerMessage::Waited {
             id,
@@ -5304,8 +5399,10 @@ impl Gate {
     /// Mimir may ask the user first, and the panes that let simple commands
     /// run unasked (never an isolated one). Nothing of a rule, a permission
     /// or the developer mode.
-    fn current_access(&self, id: u64) -> ServerMessage {
-        let settings = self.settings();
+    fn current_access(&self, connection: u64, id: u64) -> ServerMessage {
+        let mut settings = self.settings();
+        // As far as they go for the client that asks.
+        settings.levels = self.levels_on(connection, settings.levels);
         let tools = Tool::NAMES
             .iter()
             .copied()
@@ -5482,6 +5579,25 @@ impl Service for Gate {
         }
     }
 
+    fn hello_from<'a>(
+        &'a self,
+        knock: &'a Knock<'a>,
+    ) -> Reply<'a, Result<(ClientInfo, ServerMessage), ServerMessage>> {
+        Box::pin(self.answer_knock(knock))
+    }
+
+    fn no_hello(&self) {
+        self.note_no_hello();
+    }
+
+    fn no_place(&self, connection: u64, client: &ClientInfo) -> ServerMessage {
+        self.refuse_for_place(connection, client)
+    }
+
+    fn ended(&self, connection: u64) -> Reply<'_, ()> {
+        Box::pin(self.until_client_is_gone(connection))
+    }
+
     fn call<'a>(&'a self, client: &'a ClientInfo, id: u64, tool: Tool) -> Reply<'a, ServerMessage> {
         self.call_from(0, client, id, tool)
     }
@@ -5496,6 +5612,7 @@ impl Service for Gate {
             .pane_allowed
             .retain(|allowed| allowed.to.connection != connection);
         state.own_forwards.left(connection);
+        state.clients.left(connection);
     }
 
     fn call_from<'a>(

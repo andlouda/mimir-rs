@@ -113,6 +113,132 @@ const _: () = assert!(ASK_BELOW <= FULL);
 // The wrong PINs of one run never make a key ask to be plugged in again.
 const _: () = assert!(WRONG_PER_RUN < REPLUG_AFTER);
 
+/// What makes the PIN of a key a part of what opens the vault, as the key
+/// said when it made the credential of a way (finding V-M2 of the audit of
+/// the vault, 25 December 2026).
+///
+/// Mimir always sends a PIN. Whether the key needs one is another matter:
+/// under CTAP 2.0 the `hmac-secret` extension has one secret for each
+/// credential ("CredRandom"; the only wording in the sources Mimir builds
+/// with), and the answer of such a key is the same with and without the
+/// PIN. Whoever has the files of the vault and the key then needs a touch
+/// and no PIN.
+///
+/// What a key says of itself is a claim (`getInfo` is not signed, and the
+/// extensions of a credential are not checked against an attestation). So
+/// when a key is added Mimir asks it once more **without** the PIN, with
+/// the same credential and salt ([`Authenticator::answer_without_pin`]),
+/// and records what happened ([`pin_proved`]): that is knowledge. Only
+/// where that could not be told (nobody touched the key a third time) the
+/// claim is recorded, and the page says that it is one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinBound {
+    /// Tried: asked without the PIN, the key refused or answered with
+    /// other bytes. The PIN is part of what opens the vault.
+    Proved,
+    /// Not tried, the key says: it granted the extension `credProtect` at
+    /// its level 3
+    /// (`userVerificationRequired`): without the PIN the credential answers
+    /// nothing at all.
+    Required,
+    /// Not tried, the key says: it did not grant that, and speaks CTAP 2.1
+    /// (`FIDO_2_1` in its `getInfo`), which gives a credential two secrets:
+    /// the answer with the PIN is another one than without.
+    ByVersion,
+    /// Tried: asked without the PIN, the key gave the same answer. Or not
+    /// tried, and the key claims nothing. The PIN is not part of the answer.
+    No,
+    /// Not known: a way made before this was recorded, or a key that was
+    /// not asked. Told like [`PinBound::No`].
+    Unknown,
+}
+
+impl PinBound {
+    /// Whether the PIN is part of what the key answers with, as far as the
+    /// key said.
+    pub fn holds(self) -> bool {
+        matches!(
+            self,
+            PinBound::Proved | PinBound::Required | PinBound::ByVersion
+        )
+    }
+
+    /// Whether that is only what the key says of itself: not tried.
+    pub fn is_claim(self) -> bool {
+        matches!(self, PinBound::Required | PinBound::ByVersion)
+    }
+}
+
+/// What a key did when it was asked for its answer without the PIN.
+pub enum WithoutPin {
+    /// It answered: its key material for the salt, without any PIN.
+    Answered(Secret),
+    /// It refused, or answered without key material.
+    Refused,
+    /// It could not be told: nobody touched the key, the key is gone, or
+    /// this is no key that can be asked so.
+    NotTold,
+}
+
+impl fmt::Debug for WithoutPin {
+    /// An answer is key material: never printed.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            WithoutPin::Answered(_) => "Answered(..)",
+            WithoutPin::Refused => "Refused",
+            WithoutPin::NotTold => "NotTold",
+        })
+    }
+}
+
+/// Whether a key refused to make a credential with the protection of its
+/// PIN in a way that is worth one more attempt without it: the key said
+/// "this I cannot do" (not "wrong PIN", not "nobody touched me"), and its
+/// count of tries could be read afterwards, so that nobody guesses whether
+/// a try is gone. Some keys list `credProtect` and refuse it for a
+/// credential that is not kept on the key; such a key becomes a way in
+/// without the protection, recorded and told as "not bound", instead of
+/// failing with no reason.
+pub fn protection_refused<T>(attempt: &Attempt<T>) -> bool {
+    matches!(
+        attempt,
+        Attempt::Refused {
+            why: KeyError::NotSupported,
+            left: Some(_),
+        }
+    )
+}
+
+/// What binds the PIN of a key into its credential, from what the key
+/// claimed and from what it did when it was asked without the PIN: the same
+/// answer as with the PIN is "not bound", whatever the key claimed; a
+/// refusal or another answer is proved; and where it could not be told, the
+/// claim stands as a claim.
+pub fn pin_proved(claimed: PinBound, with_pin: &Secret, without: &WithoutPin) -> PinBound {
+    match without {
+        WithoutPin::Answered(answer) if answer.expose() == with_pin.expose() => PinBound::No,
+        WithoutPin::Answered(_) | WithoutPin::Refused => PinBound::Proved,
+        WithoutPin::NotTold => claimed,
+    }
+}
+
+/// A credential a key made for the vault, and what binds the PIN into it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Made {
+    pub credential: Vec<u8>,
+    pub pin: PinBound,
+}
+
+impl fmt::Debug for Made {
+    /// A credential belongs in no log.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Made")
+            .field("pin", &self.pin)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A hardware key as Mimir asks it. The real one speaks CTAP2 over USB;
 /// tests use a stand-in.
 ///
@@ -132,6 +258,26 @@ pub trait Authenticator: Send {
         name: &str,
     ) -> Result<Vec<u8>, KeyError>;
 
+    /// Makes a credential for the vault as [`Authenticator::make_credential`]
+    /// does, asks the key to bind its PIN into it, and says what the key
+    /// granted ([`PinBound`]). One call to the key with the PIN, as there.
+    ///
+    /// The default is for stand-ins that know nothing of this: it says
+    /// [`PinBound::Unknown`], which is told as "not bound". The key at a
+    /// USB port answers for real.
+    fn make_protected_credential(
+        &mut self,
+        pin: &Secret,
+        relying_party: &str,
+        name: &str,
+    ) -> Result<Made, KeyError> {
+        self.make_credential(pin, relying_party, name)
+            .map(|credential| Made {
+                credential,
+                pin: PinBound::Unknown,
+            })
+    }
+
     /// The key's answer for this credential and salt: 32 bytes of key
     /// material. Takes one PIN try if the PIN is wrong.
     fn answer(
@@ -141,6 +287,26 @@ pub trait Authenticator: Send {
         credential: &[u8],
         salt: &[u8; 32],
     ) -> Result<Secret, KeyError>;
+
+    /// Asks the key for the same answer with no PIN at all, to find out
+    /// whether it gives one ([`pin_proved`]). No PIN is sent, so no try can
+    /// be lost; the key wants a touch. The default is for stand-ins: it
+    /// could not be told.
+    fn answer_without_pin(
+        &mut self,
+        _relying_party: &str,
+        _credential: &[u8],
+        _salt: &[u8; 32],
+    ) -> WithoutPin {
+        WithoutPin::NotTold
+    }
+
+    /// Whether [`Authenticator::answer_without_pin`] really asks the key,
+    /// which then waits for a touch: the window is told of a touch only
+    /// where there is one. The default is for stand-ins, which ask nothing.
+    fn asks_without_pin(&self) -> bool {
+        false
+    }
 }
 
 /// A key in a box is that key: the core holds the key of a run without
@@ -158,6 +324,30 @@ impl<A: Authenticator + ?Sized> Authenticator for Box<A> {
         name: &str,
     ) -> Result<Vec<u8>, KeyError> {
         (**self).make_credential(pin, relying_party, name)
+    }
+
+    // Passed on as well: the default would ask the key in the box for a
+    // credential without the protection, and call it unknown.
+    fn make_protected_credential(
+        &mut self,
+        pin: &Secret,
+        relying_party: &str,
+        name: &str,
+    ) -> Result<Made, KeyError> {
+        (**self).make_protected_credential(pin, relying_party, name)
+    }
+
+    fn answer_without_pin(
+        &mut self,
+        relying_party: &str,
+        credential: &[u8],
+        salt: &[u8; 32],
+    ) -> WithoutPin {
+        (**self).answer_without_pin(relying_party, credential, salt)
+    }
+
+    fn asks_without_pin(&self) -> bool {
+        (**self).asks_without_pin()
     }
 
     fn answer(
@@ -261,6 +451,9 @@ pub struct Guard<A: Authenticator> {
     /// Who is told that a PIN goes to the key now, if anybody. It is told
     /// that and nothing else, and what it does decides nothing here.
     before_sending: Option<Box<dyn FnMut() + Send>>,
+    /// Whether the last PIN this guard sent took a try, or cannot be shown
+    /// to have taken none ([`Guard::protection_refused`]).
+    took_a_try: bool,
 }
 
 impl<A: Authenticator> fmt::Debug for Guard<A> {
@@ -285,6 +478,7 @@ impl<A: Authenticator> Guard<A> {
             wrong: 0,
             in_a_row: 0,
             before_sending: None,
+            took_a_try: false,
         }
     }
 
@@ -341,6 +535,22 @@ impl<A: Authenticator> Guard<A> {
         })
     }
 
+    /// One attempt with a PIN the user has just typed for it, for a
+    /// credential the key is asked to bind its PIN into
+    /// ([`Authenticator::make_protected_credential`]). `confirmed` is the
+    /// user's extra yes for exactly this attempt.
+    pub fn make_protected_credential(
+        &mut self,
+        pin: &Secret,
+        confirmed: bool,
+        relying_party: &str,
+        name: &str,
+    ) -> Attempt<Made> {
+        self.attempt(pin, confirmed, |key| {
+            key.make_protected_credential(pin, relying_party, name)
+        })
+    }
+
     /// One attempt with a PIN the user has just typed for it. `confirmed`
     /// is the user's extra yes for exactly this attempt.
     pub fn answer(
@@ -354,6 +564,38 @@ impl<A: Authenticator> Guard<A> {
         self.attempt(pin, confirmed, |key| {
             key.answer(pin, relying_party, credential, salt)
         })
+    }
+
+    /// Asks the key for its answer without a PIN
+    /// ([`Authenticator::answer_without_pin`]). No PIN is on its way, so
+    /// none of the safeguards of an attempt applies: nothing here can cost
+    /// a try. Where the key is really asked it waits for a touch, and
+    /// whoever listens is told so, as before every touch: the window counts
+    /// what the key does (`docs/SPEC.md`, "Nach der Prüfung des Tresors").
+    pub fn answer_without_pin(
+        &mut self,
+        relying_party: &str,
+        credential: &[u8],
+        salt: &[u8; 32],
+    ) -> WithoutPin {
+        if self.key.asks_without_pin() {
+            if let Some(tell) = &mut self.before_sending {
+                tell();
+            }
+        }
+        self.key.answer_without_pin(relying_party, credential, salt)
+    }
+
+    /// Whether the key refused the attempt that just came back, a
+    /// credential with the protection of its PIN, in a way that is worth
+    /// one more attempt without the protection: [`protection_refused`], and
+    /// the PIN that went with it took no try. "The count could be read"
+    /// alone does not say that: a key that answers "this I cannot do" and
+    /// counts a try all the same was sent a wrong PIN, and the same PIN
+    /// does not go a second time (second review of 25 December 2026,
+    /// VH2-L4).
+    pub fn protection_refused<T>(&self, attempt: &Attempt<T>) -> bool {
+        protection_refused(attempt) && !self.took_a_try
     }
 
     /// The one way to the key. Every safeguard is a check of its own that
@@ -408,6 +650,7 @@ impl<A: Authenticator> Guard<A> {
         match send(&mut self.key) {
             Ok(done) => {
                 self.in_a_row = 0;
+                self.took_a_try = false;
                 Attempt::Done(done)
             }
             Err(why) => {
@@ -416,6 +659,7 @@ impl<A: Authenticator> Guard<A> {
                 // under any other name, and what cannot be shown to have
                 // taken none.
                 let gone = after.is_none_or(|now| now < left);
+                self.took_a_try = why == KeyError::WrongPin || gone;
                 if why == KeyError::WrongPin || gone {
                     self.wrong = self.wrong.saturating_add(1);
                     self.in_a_row = self.in_a_row.saturating_add(1);

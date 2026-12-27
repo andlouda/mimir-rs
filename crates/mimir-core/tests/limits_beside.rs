@@ -4,6 +4,8 @@
 //! than the user chose, whatever became of the files.
 
 mod takings;
+#[path = "limits_beside/two_windows.rs"]
+mod two_windows;
 
 use mimir_core::access::{Gate, PaneSession, SealedKind, PANE_LEVEL_KIND};
 use mimir_core::limits::register::{Kept, Register, LIMITS_NAME};
@@ -719,35 +721,6 @@ fn a_loss_is_found_once_and_shown_until_it_is_over() {
     assert!(gate.limits_lost(), "until the user raised what they want");
 }
 
-/// What tells a window that another one wrote the register, over two real
-/// vaults on one directory. Fails if a write of the other one, or a file that
-/// is taken away, cannot be told, also while this one is locked.
-#[test]
-fn a_real_vault_tells_that_another_window_wrote_a_secret() {
-    use mimir_core::seal::{SealVault, VaultSeals};
-    use mimir_core::secrets::{Secret, Vault};
-    use std::sync::Arc;
-
-    let place = tempfile::tempdir().unwrap();
-    let master = Secret::new(b"correct horse battery".to_vec());
-    let ours = Arc::new(Vault::open(&place.path().join("vault")));
-    ours.set_up(&master).unwrap();
-    let theirs = Arc::new(Vault::open(&place.path().join("vault")));
-    theirs.unlock(&master).unwrap();
-    let (here, there) = (VaultSeals::new(ours.clone()), VaultSeals::new(theirs));
-    assert_eq!(here.stamp(LIMITS_NAME), None);
-    here.put(LIMITS_NAME, b"one").unwrap();
-    let first = here.stamp(LIMITS_NAME);
-    assert!(first.is_some());
-    there.put("mimir-log-ends", b"another secret").unwrap();
-    assert_eq!(here.stamp(LIMITS_NAME), first, "not this one");
-    ours.lock();
-    assert_eq!(here.stamp(LIMITS_NAME), first, "locked");
-    there.put(LIMITS_NAME, b"two").unwrap();
-    let second = here.stamp(LIMITS_NAME);
-    assert!(second.is_some() && second != first);
-}
-
 /// A "no" the disk does not take, with the note of it there and the file not.
 /// Fails if the older file is believed, in this run or in the next one.
 #[test]
@@ -765,23 +738,6 @@ fn a_no_that_did_not_reach_the_file_is_not_forgotten() {
     wipe(&setup, PANE_LEVEL_KIND);
     assert_eq!(gate.pane_level(1), Level::Read);
     assert_eq!(restart(&mut setup).pane_level(1), Level::Read);
-}
-
-/// Review of `0ff8ebee`, L3. Two windows without a vault; the older one wrote
-/// more often. Fails if the numbers of the writes start anew with a run: the
-/// older window took its own memory for the latest.
-#[test]
-fn the_latest_write_beside_the_vault_counts_whoever_made_it() {
-    let (mut setup, gate) = at_write(true);
-    end_vault(&setup);
-    setup.vault = Vault::Ended;
-    for highest in [Level::Navigate, Level::Write, Level::Navigate, Level::Write] {
-        assert!(gate.set_pane_level_unticketed(1, highest));
-    }
-    let next = restart(&mut setup);
-    assert!(next.set_pane_level_unticketed(1, Level::Read));
-    wipe(&setup, PANE_LEVEL_KIND);
-    assert_eq!(gate.pane_level(1), Level::Read);
 }
 
 /// The seals were read in this run and the register never was: that is not

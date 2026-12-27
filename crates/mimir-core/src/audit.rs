@@ -143,7 +143,7 @@ pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
 /// (`crate::access::USER_ROLE`), and the only words such an entry may have
 /// as its tool.
 pub const USER: &str = "user";
-pub const USER_ACTIONS: [&str; 11] = [
+pub const USER_ACTIONS: [&str; 15] = [
     "developer_mode_on",
     "developer_mode_off",
     "developer_ssh_on",
@@ -158,6 +158,26 @@ pub const USER_ACTIONS: [&str; 11] = [
     "developer_mode_confirmed",
     "developer_ssh_confirmed",
     "developer_stays_confirmed",
+    "ai_client_make_confirmed",
+    "ai_client_level_confirmed",
+    "ai_client_unpin_confirmed",
+    "ai_clients_checked_confirmed",
+];
+/// The words of the entries the gate writes when the user makes a client for
+/// the control interface, removes one, gives it another highest level
+/// (`level` says which), or pins it to a program or lets go of that
+/// (`crate::access::Gate::make_client` and its like). They belong to the
+/// role [`USER`] alone; `allowed_by` says which client, by its id
+/// (`client:<id>`). Never its key, the digest of that, or a path. The last
+/// is about the whole list and names none
+/// (`crate::access::Gate::clients_are_checked`).
+pub const AI_CLIENT_ACTIONS: [&str; 6] = [
+    "ai_client_made",
+    "ai_client_removed",
+    "ai_client_level",
+    "ai_client_pinned",
+    "ai_client_unpinned",
+    "ai_clients_checked",
 ];
 /// The words of the entries the gate writes when the user lets simple
 /// commands run unasked in a pane, or has them asked again
@@ -273,6 +293,11 @@ pub const HOST_HOOK_EVENTS: [&str; 2] = ["hooks_host_left", "hooks_host_cleared"
 pub const CORE: &str = "core";
 pub const CORE_CLIENT: &str = "mimir";
 pub const HOST_SEEN_EVENTS: [&str; 2] = ["hooks_host_changed", "hooks_host_unreadable"];
+/// The word of the entry the core's own log begins a run with where an
+/// earlier run could not write all of its lines (`crate::security_log`). It
+/// belongs to the role [`CORE`], with their number (`count`) and nothing else
+/// ([`AuditLog::core_lines_lost`]).
+pub const CORE_LINES_LOST: &str = "core_lines_lost";
 /// The word of the entries the core writes when the user removes an old
 /// host key from Mimir's own file of known hosts (`crate::known_hosts`;
 /// `docs/SPEC.md`, "Seite 'Bekannte Hosts'"): one before the write
@@ -356,10 +381,13 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// choice on the page "Vault" to open the vault in this run although the
 /// protection of Mimir's memory did not hold (`vault_opened_unprotected`,
 /// `docs/SPEC.md`, "Tresor ohne Schutz des Speichers"); and that the user
-/// removed a way into the vault (`vault_way_removed`). They belong to the
-/// role [`USER`] alone and name nothing: no path, no secret, no name of
-/// one, nothing that was typed.
-pub const VAULT_ACTIONS: [&str; 22] = [
+/// removed a way into the vault (`vault_way_removed`); and every other action
+/// on the vault, from setting it up to deleting it
+/// ([`crate::vault_changes::VaultChange`]). They belong to the role [`USER`]
+/// alone and name nothing: no path, no secret, no name of one, no way in,
+/// nothing that was typed. Only a secret kept for a profile or forgotten
+/// names that profile, by its id.
+pub const VAULT_ACTIONS: [&str; 44] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
@@ -373,6 +401,17 @@ pub const VAULT_ACTIONS: [&str; 22] = [
     "vault_auto_lock_changed",
     "vault_record_key_swapped",
     "vault_record_key_orphaned",
+    crate::record::KEY_ANEW_WORD,
+    crate::vault_ways_log::CHANGED_WHILE_DIFFERING,
+    crate::vault_ways_log::CHANGED_WHILE_LOST,
+    crate::vault_ways_log::WAYS_CONFIRMED,
+    "vault_given_up_seals",
+    "vault_given_up_record_key",
+    "vault_given_up_earlier_record_key",
+    "vault_given_up_isolation_marks",
+    "vault_given_up_way_record",
+    "vault_given_up_restrictions",
+    "vault_given_up_log_ends",
     "vault_seals_unreadable",
     crate::seal::LIMITS_LOST,
     crate::log_ends::LOG_CUT,
@@ -382,6 +421,17 @@ pub const VAULT_ACTIONS: [&str; 22] = [
     "vault_attempts_damaged",
     "vault_opened_unprotected",
     "vault_way_removed",
+    "vault_set_up",
+    "vault_opened_master",
+    "vault_opened_key",
+    "vault_key_wrong",
+    "vault_locked_asked",
+    "vault_key_added",
+    "vault_master_changed",
+    "vault_taken_over",
+    "vault_deleted",
+    "vault_secret_stored",
+    "vault_secret_forgotten",
 ];
 /// The words of the entries the window writes when the user confirmed an
 /// entry without its seal on the page "AI", or took it away there
@@ -462,9 +512,20 @@ pub const GAVE_WAY: &str = "gave_way";
 /// with it: a permission "for this pane", or the right to end a forward
 /// it opened without a question.
 pub const GAVE_WAY_LOSING: &str = "gave_way_losing_permissions";
+/// The word in the place of [`HELLO`] where the key was the one of a client
+/// and the program that said it was not the one the user pinned the client
+/// to, or could not be proven (`docs/SPEC.md`, "Schlüssel je KI-Client").
+/// Always refused; the entry names the client whose key it was.
+pub const HELLO_WRONG_PROGRAM: &str = "hello_wrong_program";
+/// The word for a connection that ended before a whole hello came over it
+/// (`crate::access_server`). Of nobody: role [`UNKNOWN`], always refused.
+pub const NO_HELLO: &str = "no_hello";
+/// The role of a client that named none of [`ROLES`], or did not get to say
+/// one. Only in an entry that says it was refused at its hello.
+pub const UNKNOWN: &str = "unknown";
 /// What happened to a client apart from its hello and its calls. Under
 /// the role and the name of the client, with nothing beside them.
-pub const CLIENT_EVENTS: [&str; 2] = [GAVE_WAY, GAVE_WAY_LOSING];
+pub const CLIENT_EVENTS: [&str; 3] = [GAVE_WAY, GAVE_WAY_LOSING, HELLO_WRONG_PROGRAM];
 /// The most characters the name of a client may have.
 pub const MAX_CLIENT_CHARS: usize = 64;
 /// The most bytes the address of a call that opens one may have in the
@@ -501,7 +562,8 @@ pub struct AuditEntry {
     pub time: u64,
     /// "mcp", "built_in", "voice" or "test".
     pub role: &'static str,
-    /// What the client calls itself.
+    /// The name of the client: the one the user gave it, and what it calls
+    /// itself where it was refused.
     pub client: String,
     /// The name of the tool, or "hello" for the first message of a client.
     pub tool: &'static str,
@@ -543,7 +605,8 @@ pub struct AuditEntry {
     /// of approvals and its rule (`set:<id>:<rule>`) or the id of the rule,
     /// in the form of an id. Beside the words of [`SET_ACTIONS`] and those of
     /// a set in [`PANE_ACTIONS`] it says which set (`set:<id>`), and beside
-    /// those of [`BAR_ACTIONS`] which bar list (`bar:<id>`). Anything else
+    /// those of [`BAR_ACTIONS`] which bar list (`bar:<id>`), and beside those
+    /// of [`AI_CLIENT_ACTIONS`] which client (`client:<id>`). Anything else
     /// and the entry is not written.
     pub allowed_by: Option<String>,
     /// The call gives the pane it opens a name (`open_pane`,
@@ -869,6 +932,24 @@ impl AuditLog {
         let line = encode_dropped(time, pane, count).ok_or(AuditError)?;
         self.write_line(&line)
     }
+
+    /// Writes the entry that says that an earlier run did not write `count`
+    /// lines of the core's own log ([`CORE_LINES_LOST`]). Fails, and writes
+    /// nothing, for none.
+    pub(crate) fn core_lines_lost(&self, time: u64, count: u64) -> Result<(), AuditError> {
+        let line = encode_core_lines_lost(time, count).ok_or(AuditError)?;
+        self.write_line(&line)
+    }
+}
+
+/// The line of a number of lines of the core's own log that an earlier run
+/// did not write, or nothing for none.
+fn encode_core_lines_lost(time: u64, count: u64) -> Option<String> {
+    (count > 0).then(|| {
+        format!(
+            "{{\"time\":{time},\"role\":\"{CORE}\",\"client\":\"{CORE_CLIENT}\",\"tool\":\"{CORE_LINES_LOST}\",\"count\":{count},\"outcome\":\"done\"}}\n"
+        )
+    })
 }
 
 /// The line of entries pushed out of the record, or nothing for none.
@@ -1455,8 +1536,11 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
     let by_login = role == LOGIN;
     // And what the core saw by itself.
     let by_core = role == CORE;
+    // And whoever was refused before it was known what it is.
+    let by_nobody = role == UNKNOWN && matches!(entry.outcome, AuditOutcome::Refused(_));
     let role_is_known =
-        (ROLES.contains(&role) || by_user || by_hook || by_login || by_core) && is_word(role);
+        (ROLES.contains(&role) || by_user || by_hook || by_login || by_core || by_nobody)
+            && is_word(role);
     let tool_is_known = if by_login {
         LOGIN_EVENTS.contains(&tool)
             || KEY_EVENTS.contains(&tool)
@@ -1468,6 +1552,7 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
                 && (entry.pane.is_some() || tool == crate::access::SET_ON))
             || SET_ACTIONS.contains(&tool)
             || BAR_ACTIONS.contains(&tool)
+            || AI_CLIENT_ACTIONS.contains(&tool)
             || HOOK_ACTIONS.contains(&tool)
             || HOST_HOOK_ACTIONS.contains(&tool)
             || (HOST_HOOK_EVENTS.contains(&tool) && entry.profile.is_some())
@@ -1482,6 +1567,8 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
         HOOK_EVENTS.contains(&tool)
     } else if by_core {
         HOST_SEEN_EVENTS.contains(&tool)
+    } else if by_nobody {
+        tool == HELLO || tool == NO_HELLO
     } else {
         tool == HELLO
             || CLIENT_EVENTS.contains(&tool)
@@ -1771,7 +1858,9 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
     // host, the number of entries pushed out of the record beside its word
     // (with the pane where it could be told, and no profile), and a number
     // stands nowhere else.
-    let is_dropped = role == HOOK && tool == crate::record::DROPPED_WORD;
+    // The same for lines of the core's own log that were never written.
+    let is_dropped = (role == HOOK && tool == crate::record::DROPPED_WORD)
+        || (role == CORE && tool == CORE_LINES_LOST && pane.is_none());
     let count = match fields.remove("count") {
         Some(count) if is_dropped && profile.is_none() => {
             Some(count.as_u64().filter(|count| *count > 0)?)
@@ -1962,7 +2051,8 @@ pub const YES_WAYS: [&str; 3] = ["yes_key", "yes_click", "yes_hardware_key"];
 /// (`crate::access::SHELL_PROMPT`, `crate::access::BRACKETED_PASTE`), a set
 /// of approvals with its rule (`set:<id>:<rule>`; `set:<id>` where the user
 /// switched or changed it, `crate::sets`), a bar list the user changed
-/// (`bar:<id>`, `crate::bar_sets`), or the id of a rule.
+/// (`bar:<id>`, `crate::bar_sets`), a client the user made or changed
+/// (`client:<id>`, `crate::client_keys`), or the id of a rule.
 fn is_allowed_by(by: &str) -> bool {
     matches!(
         by,
@@ -1971,6 +2061,7 @@ fn is_allowed_by(by: &str) -> bool {
         || is_profile_id(by)
         || crate::sets::read_allowed_by(by).is_some()
         || crate::bar_sets::read_named(by).is_some()
+        || crate::client_keys::read_named(by).is_some()
 }
 
 /// What the address of an entry may be: 1 to [`MAX_ADDRESS_BYTES`] bytes

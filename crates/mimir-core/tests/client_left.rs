@@ -19,7 +19,10 @@ use mimir_core::access::{
 };
 use mimir_core::access_server::AccessServer;
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
-use mimir_proto::control::{Change, Levels, PaneInfo, RefusalCode, ServerMessage, Tool, WaitUntil};
+use mimir_core::store::Store;
+use mimir_proto::control::{
+    Change, Level, Levels, PaneInfo, RefusalCode, ServerMessage, Tool, WaitUntil,
+};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
@@ -149,6 +152,8 @@ fn start(gate: &Arc<Gate>, connection: u64, tool: Tool) -> JoinHandle<ServerMess
             role: Role::Mcp,
             name: "claude-code".to_owned(),
         };
+        // Who is let in is not what these tests are about.
+        gate.let_in_unticketed(connection);
         gate.call_from(connection, &client, 7, tool).await
     })
 }
@@ -170,6 +175,18 @@ async fn a_client_that_disconnects_while_its_call_is_carried_out_leaves_the_true
     let directory = tempfile::tempdir().unwrap();
     std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let path = directory.path().join("control.sock");
+    // Over the socket a client comes with the key the user made for it.
+    let data = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(data.path()).unwrap());
+    setup.gate.use_store(store, data.path().to_owned());
+    let made = setup
+        .gate
+        .make_client_unticketed("claude-code", Level::Run)
+        .expect("a client");
+    let hello = format!(
+        "{{\"type\":\"hello\",\"protocol\":1,\"role\":\"mcp\",\"name\":\"x\",\"key\":\"{}\"}}\n",
+        made.key.reveal()
+    );
     let server = AccessServer::bind(&path, setup.gate.clone()).expect("the server starts");
 
     // One call the window carries out, one it refuses, each from a client
@@ -186,12 +203,7 @@ async fn a_client_that_disconnects_while_its_call_is_carried_out_leaves_the_true
         let stream = UnixStream::connect(&path).await.unwrap();
         let (reader, mut writer) = stream.into_split();
         let mut reader = BufReader::new(reader);
-        writer
-            .write_all(
-                b"{\"type\":\"hello\",\"protocol\":1,\"role\":\"mcp\",\"name\":\"claude-code\"}\n",
-            )
-            .await
-            .unwrap();
+        writer.write_all(hello.as_bytes()).await.unwrap();
         let mut welcome = String::new();
         timeout(PATIENCE, reader.read_line(&mut welcome))
             .await
@@ -419,6 +431,8 @@ fn start_as(
             role: Role::Mcp,
             name,
         };
+        // Who is let in is not what these tests are about.
+        gate.let_in_unticketed(connection);
         gate.call_from(connection, &client, 7, tool).await
     })
 }

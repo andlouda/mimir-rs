@@ -636,6 +636,16 @@ fn nothing_at_the_vault_reaches_a_tool() {
         Parity::Exception(Reason::ClientRights)
     ));
     assert!(matches!(
+        parity(triggers::vault_page_event(
+            &VaultPageEvent::RecordKeyAnewRequested {
+                proof: mimir_proto::VaultProof::Master {
+                    master: mimir_proto::SecretText::new(String::new()),
+                },
+            }
+        )),
+        Parity::Exception(Reason::Vault)
+    ));
+    assert!(matches!(
         parity(triggers::ai_page_event(&AiPageEvent::SealsAnewRequested)),
         Parity::Exception(Reason::ClientRights)
     ));
@@ -758,6 +768,19 @@ fn the_switches_at_a_pane_on_the_page_ai_are_the_users_alone() {
         },
         AiPageEvent::SetAdded("MR review".to_owned()),
         AiPageEvent::SetRemoved("0123456789abcdef0123456789abcdef".to_owned()),
+        // The clients the user made (docs/SPEC.md, "Schlüssel je KI-Client").
+        AiPageEvent::ClientAdded("laptop".to_owned(), mimir_proto::control::Level::Read),
+        AiPageEvent::ClientLevelChosen(
+            "0123456789abcdef0123456789abcdef".to_owned(),
+            mimir_proto::control::Level::Read,
+        ),
+        AiPageEvent::ClientPinned(
+            "0123456789abcdef0123456789abcdef".to_owned(),
+            "/usr/bin/node".to_owned(),
+        ),
+        AiPageEvent::ClientUnpinned("0123456789abcdef0123456789abcdef".to_owned()),
+        AiPageEvent::ClientsChecked,
+        AiPageEvent::ClientRemoved("0123456789abcdef0123456789abcdef".to_owned()),
     ] {
         assert!(matches!(
             parity(triggers::ai_page_event(&event)),

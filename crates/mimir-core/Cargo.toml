@@ -19,6 +19,7 @@ ctap-hid-fido2 = { workspace = true, optional = true }
 curve25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 mimir-agents.workspace = true
+memmap2.workspace = true
 mimir-judge.workspace = true
 mimir-proto.workspace = true
 mimir-term.workspace = true
