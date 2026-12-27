@@ -166,6 +166,8 @@ impl SealVault for Plain {
 pub(super) struct Beside {
     plain: Arc<Plain>,
     register: Register,
+    /// What it said before the end of a vault was written into it.
+    before_end: Mutex<Option<Option<Limits>>>,
 }
 
 impl Beside {
@@ -174,6 +176,7 @@ impl Beside {
         Self {
             register: Register::new(plain.clone()),
             plain,
+            before_end: Mutex::default(),
         }
     }
 
@@ -223,5 +226,23 @@ impl Beside {
             self.register.forget();
         }
         gone
+    }
+
+    /// Before the end of a vault is written into it.
+    pub(super) fn remember_before(&self) {
+        *lock(&self.before_end) = Some(self.now());
+    }
+
+    /// There was no end: what it said before.
+    pub(super) fn as_before(&self) {
+        match lock(&self.before_end).take() {
+            Some(Some(limits)) => {
+                let _ = self.replace(&limits);
+            }
+            Some(None) => {
+                let _ = self.clear();
+            }
+            None => {}
+        }
     }
 }

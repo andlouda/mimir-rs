@@ -401,7 +401,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 48] = [
+    pub const ALL: [PlaceKind; 49] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,

@@ -178,12 +178,12 @@ fn a_level_lowered_before_the_first_opening_ends_in_the_register_alone() {
     drop(gate);
     setup.place.lock();
     let gate = restart(&mut setup);
-    assert!(gate.set_pane_level_unticketed(1, Level::Navigate));
+    assert!(gate.set_pane_level_unticketed(1, Level::Read));
     setup.place.unlock();
     gate.settle_seals();
     assert!(setup.live(PANE_LEVEL_KIND).is_empty());
-    assert_eq!(gate.pane_level(1), Level::Navigate);
-    assert_eq!(restart(&mut setup).pane_level(1), Level::Navigate);
+    assert_eq!(gate.pane_level(1), Level::Read);
+    assert_eq!(restart(&mut setup).pane_level(1), Level::Read);
 }
 
 /// An entry from before the register whose file is gone. Fails if the page
@@ -341,4 +341,62 @@ fn a_vault_that_restricted_nothing_leaves_nothing_behind() {
     assert!(setup.live(BESIDE_KIND).is_empty());
     let gate = restart(&mut setup);
     assert_eq!(gate.pane_level(1), Level::Run);
+}
+
+/// The user mistyped the proof: the vault is still there. Fails if what was
+/// written for its end stays. One nobody had opened in this run would find
+/// every session at the lowest level at the next opening.
+#[test]
+fn an_end_that_did_not_happen_changes_nothing() {
+    let (mut setup, gate) = at_write(true);
+    drop(gate);
+    setup.place.lock();
+    let gate = restart(&mut setup);
+    assert!(setup.seals.note_end(&setup.store));
+    assert_eq!(setup.live(BESIDE_KIND).len(), 1);
+    setup.seals.end_not_done();
+    assert!(setup.live(BESIDE_KIND).is_empty());
+    setup.place.unlock();
+    gate.settle_seals();
+    assert_eq!(gate.pane_level(1), Level::Write);
+    assert_eq!(gate.pane_level(2), Level::Run);
+    // What waited there before goes on waiting.
+    setup.place.lock();
+    assert!(gate.set_pane_level_unticketed(1, Level::Read));
+    assert!(setup.seals.note_end(&setup.store));
+    setup.seals.end_not_done();
+    wipe(&setup, PANE_LEVEL_KIND);
+    let gate = restart(&mut setup);
+    setup.place.unlock();
+    assert_eq!(gate.pane_level(1), Level::Read);
+    assert_eq!(gate.pane_level(2), Level::Run);
+}
+
+/// A raise the register does not take, or whose note cannot go, over a note
+/// and a register that say different things. Fails if anything lower goes
+/// although the raise did not happen.
+#[test]
+fn a_raise_that_fails_leaves_the_lower_of_the_two() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let note =
+        |highest: u8| json!({"profile": null, "session": takings::SESSION, "highest": highest});
+    // The vault refuses the write: the note is the lower one and stays.
+    let (setup, gate) = at_write(true);
+    setup.plant(PANE_LEVEL_KIND, takings::PLANTED, &note(1));
+    setup.place.set_refuse_writes(true);
+    assert!(!gate.set_pane_level_unticketed(1, Level::Run));
+    assert_eq!(gate.pane_level(1), Level::Read);
+    assert_eq!(setup.live(PANE_LEVEL_KIND), [takings::PLANTED]);
+
+    // The note cannot go, and the register is the lower one.
+    let (setup, gate) = at_write(true);
+    assert!(gate.set_pane_level_unticketed(1, Level::Navigate));
+    setup.plant(PANE_LEVEL_KIND, takings::PLANTED, &note(3));
+    let place = setup.directory.path().join(PANE_LEVEL_KIND);
+    let mode = |mode| std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    assert!(!gate.set_pane_level_unticketed(1, Level::Run));
+    mode(0o700).unwrap();
+    assert_eq!(gate.pane_level(1), Level::Navigate);
 }

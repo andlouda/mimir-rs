@@ -609,9 +609,9 @@ impl Gate {
     /// vault: what the user clicked while it was locked, and what any file
     /// says that names a session the register or an open pane knows. Another
     /// one holds as a note and is listed on the page "AI": planted files must
-    /// not fill the register. A note that is in it goes, unless a seal of
-    /// before stands for it: those stay as they are.
-    pub(super) fn take_in_level_notes(&self, store: &Store) {
+    /// not fill the register. With `tidy` a note that is in it goes, unless a
+    /// seal of before stands for it: those stay as they are.
+    pub(super) fn take_in_level_notes(&self, store: &Store, tidy: bool) {
         let seals = self.seals();
         let (InForce::Is(kept), Reading::Open(opened)) = (seals.limits(), seals.reading()) else {
             return;
@@ -632,9 +632,9 @@ impl Gate {
             if !open.contains(&place) && !kept.names(&place_of(&place)) {
                 continue;
             }
-            self.restrict_level(&place, level.highest);
+            self.take_in_level(&place, level.highest);
             let taken = level.highest == Level::Run || self.register_has(&place, level.highest);
-            if taken && !sealed.contains(&entry.id) {
+            if tidy && taken && !sealed.contains(&entry.id) {
                 let _ = store.delete(PANE_LEVEL_KIND, &entry.id);
             }
         }

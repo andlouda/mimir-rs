@@ -124,10 +124,10 @@ impl Gate {
         // What waited beside the vault: a level lowered while it was locked,
         // and all of a vault that ended before this one.
         seals.limits_absorb();
-        // Not at the opening that makes it: that one leaves everything from
-        // before as it stands.
-        if let Some(store) = self.store().filter(|_| made_before) {
-            self.take_in_level_notes(&store);
+        // The opening that makes it leaves every file from before as it
+        // stands; the notes that are in the register go at a later one.
+        if let Some(store) = self.store() {
+            self.take_in_level_notes(&store, made_before);
         }
     }
 
@@ -142,7 +142,7 @@ impl Gate {
     fn take_in(&self, old: &Old) {
         let seals = self.seals();
         if let InForce::Is(kept) = seals.limits() {
-            let _ = seals.limits_say(&old.missing_in(&kept), Moment::default());
+            seals.limits_take_in(&old.missing_in(&kept));
         }
     }
 
@@ -168,6 +168,15 @@ impl Gate {
     pub(super) fn restrict_level(&self, place: &SessionPlace, highest: Level) {
         if highest < Level::Run {
             self.restrict(Take::AtMost(shown(&place_of(place), None), highest));
+        }
+    }
+
+    /// A note says this of the level of a session: into the register, if it
+    /// takes it now.
+    pub(super) fn take_in_level(&self, place: &SessionPlace, highest: Level) {
+        if highest < Level::Run {
+            let take = Take::AtMost(shown(&place_of(place), None), highest);
+            self.seals().limits_take_in(&[Word::Take(take)]);
         }
     }
 

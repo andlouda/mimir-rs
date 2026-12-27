@@ -280,6 +280,7 @@ fn what_is_taken_is_gone() {
                     .all(|shown| sets(limits, &[], shown).is_subset(these)));
             }
             Take::HookAsks => assert_eq!(hook(limits, &[]), Hook::Asks),
+            Take::AsWell(_) => unreachable!("it has a test of its own"),
             Take::Bar { list, rules, .. } => assert!(bar(limits, &[], list).is_superset(rules)),
         }
     }

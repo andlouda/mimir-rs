@@ -352,6 +352,27 @@ async fn an_older_vault_gets_its_markers_at_the_start_and_loses_them_when_delete
     assert!(read_in(&places.data).is_some());
     assert!(read_in(&places.record).is_some());
 
+    // A wrong word ends nothing, and leaves nothing of an end behind: this run
+    // never read what the vault restricts (`limits_beside.rs`).
+    let beside = places.data.join(mimir_core::seal::BESIDE_KIND);
+    let left = || -> Vec<String> {
+        std::fs::read_dir(&beside)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|file| std::fs::read_to_string(file.path()).unwrap())
+            .filter(|text| text.contains("rebuilt"))
+            .collect()
+    };
+    let wrong = Request::DeleteVault {
+        proof: mimir_proto::VaultProof::Master {
+            master: text(NEW_MASTER),
+        },
+        name: vault_name(&places.vault),
+    };
+    assert!(matches!(ask(&core, wrong).await, Response::Error { .. }));
+    assert_eq!(left(), Vec::<String>::new());
+
     let delete = Request::DeleteVault {
         proof: mimir_proto::VaultProof::Master {
             master: text(MASTER),
@@ -367,6 +388,11 @@ async fn an_older_vault_gets_its_markers_at_the_start_and_loses_them_when_delete
     ));
     assert!(std::fs::symlink_metadata(places.data.join(MARKER_FILE)).is_err());
     assert!(std::fs::symlink_metadata(places.record.join(MARKER_FILE)).is_err());
+    // Deleted without ever having been open here: the strictest holds, and
+    // the file says so.
+    let left = left();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].contains("\"rebuilt\": true"), "{left:?}");
     assert_eq!(status(&core).await, VaultStatus::NotSetUp);
     timeout(PATIENCE, core.stop()).await.unwrap();
 }

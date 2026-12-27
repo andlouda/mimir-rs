@@ -149,6 +149,17 @@ impl Seals {
     /// since a word that lifts was clicked; without a register there is
     /// nothing to refuse, and what was there before has them.
     pub(crate) fn limits_say(&self, words: &[Word], clicked: Moment) -> bool {
+        self.limits_say_where(words, clicked, true)
+    }
+
+    /// Says to the register what an entry or a seal says already: where the
+    /// vault does not take it now, that one holds, and the next opening asks
+    /// again. Nothing is written beside the vault for it.
+    pub(crate) fn limits_take_in(&self, words: &[Word]) {
+        let _ = self.limits_say_where(words, Moment::default(), false);
+    }
+
+    fn limits_say_where(&self, words: &[Word], clicked: Moment, beside: bool) -> bool {
         let Some(inner) = self.inner.as_ref() else {
             return true;
         };
@@ -158,7 +169,9 @@ impl Seals {
         match self.reading() {
             Reading::Open(_) => {}
             Reading::Withheld(_) => {
-                self.limits_say_beside(inner, words);
+                if beside {
+                    self.limits_say_beside(inner, words);
+                }
                 return true;
             }
             Reading::Unsealed | Reading::Held(_) => {
@@ -172,14 +185,16 @@ impl Seals {
                     || self.limits_beside_says(inner, words);
             }
             InForce::Unreadable => {
-                self.limits_say_beside(inner, words);
+                if beside {
+                    self.limits_say_beside(inner, words);
+                }
                 return false;
             }
             InForce::Is(_) => {}
         }
         let said = inner.limits.register.say(words, clicked);
         self.limits_look();
-        if said == Err(NotKept::Vault) {
+        if said == Err(NotKept::Vault) && beside {
             self.limits_say_beside(inner, words);
         }
         // What still waits beside the vault is lifted with it.
@@ -257,6 +272,7 @@ impl Seals {
             return true;
         };
         let reading = self.reading();
+        inner.limits.beside.remember_before();
         let old = match &reading {
             Reading::Unsealed | Reading::Held(_) => return true,
             Reading::Open(opened) => Some(crate::access::sealed_limits(opened)),
@@ -287,6 +303,16 @@ impl Seals {
             inner.limits.beside.replace(&limits)
         } else {
             inner.limits.beside.clear()
+        }
+    }
+
+    /// The vault did not end after all (a wrong proof, a log that took
+    /// nothing): what was written beside it for that end goes again, and what
+    /// was there before stands. Without this a vault nobody had opened yet
+    /// would find everything at the strictest because of a mistyped word.
+    pub fn end_not_done(&self) {
+        if let Some(inner) = self.inner.as_ref() {
+            inner.limits.beside.as_before();
         }
     }
 
