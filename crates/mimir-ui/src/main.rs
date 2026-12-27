@@ -1878,12 +1878,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 // Reads the whole program for its digest:
                                 // on the thread, and the window says where
                                 // nothing came of it.
-                                AiPageEvent::ClientPinned(id) => {
-                                    let id = id.clone();
+                                AiPageEvent::ClientPinned(id, shown) => {
+                                    let (id, shown) = (id.clone(), shown.clone());
                                     let after = shows_it();
                                     let (tell, told) = oneshot::channel();
                                     gate_work.give(&access.gate, move |gate, clicked| {
-                                        let _ = tell.send(gate.pin_client(clicked, &id));
+                                        let _ = tell.send(gate.pin_client(clicked, &id, &shown));
                                         after();
                                     });
                                     let workspace = emitter.downgrade();

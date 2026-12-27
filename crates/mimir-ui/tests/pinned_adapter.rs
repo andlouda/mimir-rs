@@ -124,8 +124,9 @@ async fn a_pin_names_the_program_that_started_the_real_adapter() {
     let spoke = gate.ai_clients()[0].spoke.clone();
     assert_eq!(spoke.as_deref(), me.to_str(), "who started the adapter");
 
+    let shown = spoke.clone().unwrap();
     let (pinning, id, clicked) = (Arc::clone(gate), made.id.clone(), gate.clicked());
-    let pinned = tokio::task::spawn_blocking(move || pinning.pin_client(clicked, &id));
+    let pinned = tokio::task::spawn_blocking(move || pinning.pin_client(clicked, &id, &shown));
     assert!(pinned.await.unwrap());
 
     // From this program still, and not where another one started it.

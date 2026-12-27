@@ -450,13 +450,14 @@ pub fn mode_entry(
     })
 }
 
-/// Takes private keys out of the texts of an entry and marks it if any
-/// went.
+/// Takes private keys and the keys of AI clients out of the texts of an entry
+/// and marks it if any went.
 fn redact(entry: &mut RecordEntry) {
     for text in [&mut entry.subject, &mut entry.text].into_iter().flatten() {
         let (hidden, any) = crate::command::hide_private_keys(text);
-        if any {
-            *text = hidden;
+        let without = crate::client_keys::hide_keys(&hidden);
+        if any || matches!(without, std::borrow::Cow::Owned(_)) {
+            *text = without.into_owned();
             entry.redacted = true;
         }
     }

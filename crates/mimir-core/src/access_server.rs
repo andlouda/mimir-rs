@@ -713,7 +713,9 @@ async fn greet<'a>(
 ) -> Option<Listed<'a>> {
     // Nothing in time, or somebody else needs the room: closed without a
     // word. The log hears of it once in a while.
+    // Who has said it already is not sent away (finding N9).
     let first = tokio::select! {
+        biased;
         first = timeout(shared.limits.hello_patience, next_message(stream)) => first.ok(),
         () = knocking.sent_away() => None,
     };
@@ -989,11 +991,19 @@ impl std::io::Write for Bounded {
 
 /// `message` as one line with its line break. `None` if it is longer than
 /// a line may be.
+///
+/// No line carries the key of a client: it would let whoever reads it in as
+/// another. Hidden here, in the one place every answer passes, so that no text
+/// of any tool is left out (a pane, a record, a title a program set, a name);
+/// what stands in its place is plain text inside a JSON string as well.
 fn encode(message: &ServerMessage) -> Option<Vec<u8>> {
     let mut line = Bounded(Vec::new());
     // Compact JSON has no line break: one message, one line.
     serde_json::to_writer(&mut line, message).ok()?;
-    let mut line = line.0;
+    let line = String::from_utf8(line.0).ok()?;
+    let mut line = crate::client_keys::hide_keys(&line)
+        .into_owned()
+        .into_bytes();
     line.push(b'\n');
     Some(line)
 }

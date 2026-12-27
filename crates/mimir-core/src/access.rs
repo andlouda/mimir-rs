@@ -4685,8 +4685,6 @@ impl Gate {
                 // on the whole pane before it cut a piece out (`reading`);
                 // this is the second layer.
                 let (text, _) = command::hide_private_keys(&text);
-                // Nor the key of a client, which would let it in as another.
-                let text = crate::client_keys::hide_keys(&text).into_owned();
                 Ok(ServerMessage::Content {
                     id,
                     pane,

@@ -1463,7 +1463,7 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
         AiPageEvent::ClientCommandCopied(_) => on_list!("event:AiPageEvent.ClientCommandCopied"),
         AiPageEvent::ClientAdded(..) => on_list!("event:AiPageEvent.ClientAdded"),
         AiPageEvent::ClientLevelChosen(..) => on_list!("event:AiPageEvent.ClientLevelChosen"),
-        AiPageEvent::ClientPinned(_) => on_list!("event:AiPageEvent.ClientPinned"),
+        AiPageEvent::ClientPinned(..) => on_list!("event:AiPageEvent.ClientPinned"),
         AiPageEvent::ClientUnpinned(_) => on_list!("event:AiPageEvent.ClientUnpinned"),
         AiPageEvent::ClientsChecked => on_list!("event:AiPageEvent.ClientsChecked"),
         AiPageEvent::ClientRemoved(_) => on_list!("event:AiPageEvent.ClientRemoved"),

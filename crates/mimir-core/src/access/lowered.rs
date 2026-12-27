@@ -166,7 +166,7 @@ impl Gate {
         self.look_at_clients();
         // Before the seals of entries that are gone: a client the user removed
         // has its entry taken with the seal, whoever put it back.
-        self.settle_clients();
+        let _ = self.settle_clients();
         let Some(store) = self.store() else {
             return 0;
         };

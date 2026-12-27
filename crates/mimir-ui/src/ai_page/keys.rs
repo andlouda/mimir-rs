@@ -133,7 +133,11 @@ impl AiPage {
                         cx.emit(AiPageEvent::ClientLevelChosen(shown.id, level));
                     }
                     ClientControl::Level(_) => {}
-                    ClientControl::Pin => cx.emit(AiPageEvent::ClientPinned(shown.id)),
+                    ClientControl::Pin => {
+                        if let Some(program) = shown.spoke {
+                            cx.emit(AiPageEvent::ClientPinned(shown.id, program));
+                        }
+                    }
                     ClientControl::Unpin => cx.emit(AiPageEvent::ClientUnpinned(shown.id)),
                     ClientControl::Copy => {
                         cx.emit(AiPageEvent::ClientCommandCopied(shown.id));

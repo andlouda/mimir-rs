@@ -21,7 +21,8 @@ use mimir_core::seal::{MemorySeals, Seals};
 use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{
-    HelloKey, Level, Levels, PaneInfo, ReadWhat, RefusalCode, ServerMessage, Tool, PROTOCOL,
+    FolderInfo, HelloKey, Level, Levels, PaneInfo, RecordInfo, RefusalCode, ServerMessage, Tool,
+    PROTOCOL,
 };
 use serde_json::Value;
 
@@ -59,15 +60,16 @@ struct Window {
     /// What happens while a question stands.
     meanwhile: Mutex<Option<Step>>,
     carried: Mutex<Vec<Tool>>,
-    /// What a pane shows, where it is asked for that.
+    /// What a pane shows, and what every text a client can ask for says.
     shows: Mutex<String>,
 }
 
 impl Executor for Window {
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
+        let shows = self.shows.lock().unwrap().clone();
         let pane = |pane| PaneInfo {
             pane,
-            title: String::new(),
+            title: shows.clone(),
             host: String::new(),
             active: false,
             minimized: false,
@@ -82,13 +84,36 @@ impl Executor for Window {
     }
 
     fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {
+        let shows = self.shows.lock().unwrap().clone();
         let carried = match &tool {
             Tool::ReadPane { pane, .. } => Carried::Content {
                 pane: *pane,
-                text: self.shows.lock().unwrap().clone(),
+                text: shows,
                 complete: true,
                 marker: None,
             },
+            Tool::ReadRecord { pane, .. } => Carried::Record {
+                pane: *pane,
+                entries: vec![RecordInfo {
+                    time: 1,
+                    event: "UserPromptSubmit".to_owned(),
+                    tool: None,
+                    subject: Some(shows.clone()),
+                    ok: None,
+                    duration_ms: None,
+                    agent_type: None,
+                    verdict: None,
+                    rule: None,
+                    text: Some(shows),
+                    from_host: false,
+                }],
+                complete: true,
+            },
+            Tool::ListFolders {} => Carried::Folders(vec![FolderInfo {
+                folder: "aa11aa11aa11aa11aa11aa11aa11aa11".to_owned(),
+                name: shows,
+                panes: vec![1],
+            }]),
             _ => Carried::Done,
         };
         self.carried.lock().unwrap().push(tool);
@@ -554,29 +579,6 @@ async fn a_client_of_level_four_is_held_to_what_was_restricted_and_is_gone() {
 
     let answer = setup.code_of(1, Tool::MinimizePane { pane: 1 }).await;
     assert_eq!(answer, Some(RefusalCode::Level));
-}
-
-/// The key of another client stands in a pane. Fails if a client that may read
-/// gets it, and with it that client's name and level (`Gate`, `hide_keys`).
-#[tokio::test]
-async fn the_key_of_another_client_in_a_pane_is_not_read() {
-    let setup = setup();
-    let reads = setup.makes("laptop", Level::Read);
-    let other = setup.makes("builder", Level::Run);
-    setup.enters(1, &reads).await;
-    let key = other.key.reveal();
-    *setup.window.shows.lock().unwrap() = format!("$ cat key\n{key}\n$ ls");
-    let read = Tool::ReadPane {
-        pane: 1,
-        what: ReadWhat::Screen,
-        lines: None,
-        since: None,
-    };
-    let ServerMessage::Content { text, .. } = setup.call(1, read).await else {
-        panic!("no content");
-    };
-    assert!(!text.contains(key), "{text}");
-    assert!(text.starts_with("$ cat key\n[") && text.ends_with("]\n$ ls"));
 }
 
 /// Fails if an isolated pane tells itself from one that is not there to a

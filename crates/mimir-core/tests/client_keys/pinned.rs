@@ -69,7 +69,7 @@ async fn a_pinned_client_is_let_in_from_its_program_alone() {
     let running = Running::of(&agent(&place));
     let gate = &setup.gate;
     assert!(
-        !gate.pin_client(gate.clicked(), &made.id),
+        !gate.pin_client(gate.clicked(), &made.id, "/bin/sleep"),
         "nobody spoke yet"
     );
     let spoke = running.peer();
@@ -79,7 +79,9 @@ async fn a_pinned_client_is_let_in_from_its_program_alone() {
     assert_eq!(gate.ai_clients()[0].spoke, Some(program.clone()));
     // Another connection of the same client, from who knows where.
     setup.enters(2, &made).await;
-    assert!(gate.pin_client(gate.clicked(), &made.id));
+    // Somebody else used the key after the page named a program (finding N8).
+    assert!(!gate.pin_client(gate.clicked(), &made.id, "/bin/sleep"));
+    assert!(gate.pin_client(gate.clicked(), &made.id, &program));
 
     assert_eq!(setup.last().tool, "ai_client_pinned");
     assert_eq!(gate.ai_clients()[0].program, Some(program.clone()));
@@ -113,7 +115,7 @@ async fn a_pinned_client_is_let_in_from_its_program_alone() {
     assert!(said.windows(2).all(|pair| pair[0] == pair[1]));
 
     // It is pinned once, and letting go needs its ticket.
-    assert!(!gate.pin_client(gate.clicked(), &made.id));
+    assert!(!gate.pin_client(gate.clicked(), &made.id, &program));
     let unpin = || UserChange::ClientUnpinned(made.id.clone());
     assert!(!setup.does(unpin()));
     assert_eq!(gate.ai_clients()[0].program, Some(program));
@@ -146,7 +148,9 @@ async fn another_file_or_another_content_at_the_same_path_is_another_program() {
             let peer = running.peer();
             let first = setup.hello_of(1, Some(&key), Some(&peer), "x").await;
             first.unwrap();
-            assert!(setup.gate.pin_client(setup.gate.clicked(), &made.id));
+            let shown = path.to_str().unwrap();
+            let clicked = setup.gate.clicked();
+            assert!(setup.gate.pin_client(clicked, &made.id, shown));
         }
         if replaced {
             // The old one stays, so that its number is not given again.
@@ -204,6 +208,7 @@ async fn a_client_is_never_pinned_to_a_shell() {
     let key = made.key.for_hello();
     let answer = setup.hello_of(1, Some(&key), Some(&peer), "x").await;
     answer.unwrap();
-    assert!(setup.gate.ai_clients()[0].spoke.is_some());
-    assert!(!setup.gate.pin_client(setup.gate.clicked(), &made.id));
+    let shown = setup.gate.ai_clients()[0].spoke.clone().unwrap();
+    let clicked = setup.gate.clicked();
+    assert!(!setup.gate.pin_client(clicked, &made.id, &shown));
 }

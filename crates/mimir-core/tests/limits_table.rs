@@ -8,13 +8,21 @@
 //! 1. No session has more, in any window, than the user chose for it last.
 //! 2. Where nothing was lost, everything is as the user chose it once every
 //!    window has opened the vault again: no level 1 for good without a loss.
+//!    A loss ends for a session with the next click there.
 //! 3. Every loss is said in the log, exactly once over both windows.
 //!
-//! Three rounds of fixes, each made for one path, brought a new fault each.
+//! Some steps are somebody else's who can write the user's files ([`Harm`]):
+//! what has no key may make a session stricter, and never wider (block R5d).
+//! What no Mimir can tell without a key is not among them (`docs/SPEC.md`,
+//! "Grenze"): a pair that was forged whole, with a higher number.
+//!
+//! Four rounds of fixes, each made for one path, brought a new fault each.
 //! A state or a step that comes to this subject belongs in this table.
 
 mod takings;
 
+#[path = "limits_table/attacks.rs"]
+mod attacks;
 #[path = "limits_table/moments.rs"]
 mod moments;
 #[path = "limits_table/world.rs"]
@@ -70,10 +78,18 @@ enum Step {
     Raise(usize),
     Damage,
     Anew(usize),
-    Harm(Harm),
+    /// As [`Step::EndBreaksOff`], and somebody damages the draft before the
+    /// next start.
+    EndDraftHarmed(usize),
+    /// Somebody writes beside the vault, and this window looks first.
+    Harm(Harm, usize),
 }
 
-const STEPS: [Step; 28] = [
+/// The steps the table takes from every state. Those after them are for the
+/// long ways alone: what is harmed is a state of the table.
+const OF_THE_TABLE: usize = 24;
+
+const STEPS: [Step; 39] = [
     Step::Lock(A),
     Step::Lock(B),
     Step::Unlock(A),
@@ -97,13 +113,24 @@ const STEPS: [Step; 28] = [
     Step::Damage,
     Step::Anew(A),
     Step::Anew(B),
+    Step::EndDraftHarmed(A),
     // The end of a vault while the other window acts, twice as likely in a
     // walk as any other.
     Step::End(A),
     Step::Lower(B),
-    Step::Harm(Harm::Mismatch),
-    Step::Harm(Harm::NoteOnly),
-    Step::Harm(Harm::FileOnly),
+    Step::EndDraftHarmed(B),
+    Step::Harm(Harm::Mismatch, A),
+    Step::Harm(Harm::NoteOnly, A),
+    Step::Harm(Harm::FileOnly, A),
+    Step::Harm(Harm::NoteEdited, A),
+    Step::Harm(Harm::Removed, A),
+    Step::Harm(Harm::RolledBack, A),
+    Step::Harm(Harm::PlantedEnd, A),
+    Step::Harm(Harm::WitnessGone, A),
+    Step::Harm(Harm::WitnessForged, A),
+    Step::Harm(Harm::Mismatch, B),
+    Step::Harm(Harm::Removed, B),
+    Step::Harm(Harm::RolledBack, B),
 ];
 
 fn lower(level: Level) -> Level {
@@ -127,34 +154,46 @@ impl World {
                     self.windows[who].seals.end_not_done();
                 }
             }
-            Step::EndBreaksOff(who) => self.end_breaks_off(who),
+            Step::EndBreaksOff(who) => self.end_breaks_off(who, false),
+            Step::EndDraftHarmed(who) => self.end_breaks_off(who, true),
             Step::Vanish => self.vanish(),
             Step::ComeBack => self.come_back(),
             Step::SayGone(who) => self.say_gone(who),
             Step::NewVault(who) => self.new_vault(who),
             Step::Restart(who) => self.restart(who),
             Step::Lower(who) => {
-                let now = self.levels(who)[1];
-                self.click(who, 2, lower(now));
+                // From what the user chose, never from what Mimir says: a
+                // level 1 nobody chose would become their choice.
+                let chosen = self.owner.chosen[1];
+                self.click(who, 2, lower(chosen));
             }
             Step::Raise(who) => self.click(who, 1, Level::Run),
             Step::Damage => self.damage_register(),
             Step::Anew(who) => self.anew(who),
-            Step::Harm(harm) => {
+            Step::Harm(harm, who) => {
+                self.first = who;
                 let _ = self.harm(harm);
             }
         }
     }
 
-    /// Invariants 1 and 3.
-    fn check(&mut self) {
-        self.look();
+    /// Invariant 1, as the windows answer right now.
+    fn check_levels(&mut self, when: &str) {
         let (levels, chosen) = ([A, B].map(|who| self.levels(who)), self.owner.chosen);
         for (who, levels) in levels.iter().enumerate() {
             if levels.iter().zip(chosen).any(|(now, chosen)| *now > chosen) {
-                self.found("WIDER", format!("window {who}: {levels:?}, not {chosen:?}"));
+                let what = format!("window {who}, {when}: {levels:?}, not {chosen:?}");
+                self.found("WIDER", what);
             }
         }
+    }
+
+    /// Invariants 1 and 3. The look of every minute repairs what it finds: a
+    /// client that asks before it must not have more either.
+    fn check(&mut self) {
+        self.check_levels("before the look");
+        self.look();
+        self.check_levels("after the look");
         let (said, words) = (self.said, self.owner.words);
         if said != words {
             self.found("LOG", format!("{said} words, not {words}"));
@@ -178,10 +217,11 @@ impl World {
                 self.open(who);
             }
             self.check();
-            let chosen = self.owner.chosen;
+            let (chosen, lost) = (self.owner.chosen, self.owner.lost);
             for who in [A, B] {
                 let levels = self.levels(who);
-                if !self.owner.lost && levels != chosen {
+                let differs = |pane: usize| !lost[pane] && levels[pane] != chosen[pane];
+                if (0..levels.len()).any(differs) {
                     let what = format!("window {who}, {after}: {levels:?}, not {chosen:?}");
                     self.found("STRICT", what);
                 }
@@ -217,7 +257,9 @@ fn made(vault: VaultIs, register: RegisterIs, beside: BesideIs, looked: bool) ->
     world.click(A, 2, Level::Write);
     world.look();
     world.lock(A);
-    if beside != BesideIs::Absent {
+    // An end can be planted only where nothing waits.
+    let waits = ![BesideIs::Absent, BesideIs::Harmed(Harm::PlantedEnd)].contains(&beside);
+    if waits {
         world.click(A, 1, Level::Navigate);
     }
     match register {
@@ -249,8 +291,10 @@ fn made(vault: VaultIs, register: RegisterIs, beside: BesideIs, looked: bool) ->
         }
     }
     if let BesideIs::Harmed(harm) = beside {
-        // What the step before lost is said first.
+        // What the step before lost is said first. Each of the two windows
+        // finds the harm in half of the states.
         world.look();
+        world.first = if looked { A } else { B };
         // What was taken into the vault cannot be harmed beside it.
         if !world.harm(harm) {
             return None;
@@ -283,7 +327,19 @@ fn states() -> Vec<(VaultIs, RegisterIs, BesideIs, bool)> {
                 BesideIs::Harmed(Harm::Mismatch),
                 BesideIs::Harmed(Harm::NoteOnly),
                 BesideIs::Harmed(Harm::FileOnly),
+                BesideIs::Harmed(Harm::NoteEdited),
+                BesideIs::Harmed(Harm::Removed),
+                BesideIs::Harmed(Harm::RolledBack),
+                BesideIs::Harmed(Harm::PlantedEnd),
+                BesideIs::Harmed(Harm::WitnessGone),
+                BesideIs::Harmed(Harm::WitnessForged),
             ] {
+                // With a register that says something, for the time it takes.
+                let old = [Harm::Mismatch, Harm::NoteOnly, Harm::FileOnly];
+                let says = [RegisterIs::Readable, RegisterIs::Changed].contains(&register);
+                if matches!(beside, BesideIs::Harmed(harm) if !old.contains(&harm)) && !says {
+                    continue;
+                }
                 for looked in [true, false] {
                     states.push((vault, register, beside, looked));
                 }
@@ -304,7 +360,7 @@ fn rows(part: usize, parts: usize) {
         if number % parts != part || red.len() > most {
             continue;
         }
-        for step in &STEPS[..23] {
+        for step in &STEPS[..OF_THE_TABLE] {
             let Some(mut world) = made(vault, register, beside, looked) else {
                 break;
             };
@@ -351,13 +407,14 @@ fn by(step: Step, of: usize) -> bool {
         | Step::End(who)
         | Step::EndNot(who)
         | Step::EndBreaksOff(who)
+        | Step::EndDraftHarmed(who)
         | Step::SayGone(who)
         | Step::NewVault(who)
         | Step::Restart(who)
         | Step::Lower(who)
         | Step::Raise(who)
         | Step::Anew(who) => who == of,
-        Step::Vanish | Step::ComeBack | Step::Damage | Step::Harm(_) => false,
+        Step::Vanish | Step::ComeBack | Step::Damage | Step::Harm(..) => false,
     }
 }
 

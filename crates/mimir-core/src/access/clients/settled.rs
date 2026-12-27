@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::access::{Clicked, Gate, Widening};
 use crate::client_keys::{ClientValue, CLIENT_KIND};
+use crate::seal::beside::clients::ClientNos;
 use crate::seal::{Opened, Reading};
 
 /// The word of the log for the user having looked at the list.
@@ -36,15 +37,14 @@ fn sealed_level(opened: &Opened, id: &str, entry: &Value) -> Option<Level> {
 impl Gate {
     /// Brings the seals of clients in line with what the user took away.
     /// Nothing while the vault is not open. Part of [`Gate::settle_seals`].
-    pub(in crate::access) fn settle_clients(&self) {
+    /// What of the list is in the seals now; `None` if not all of it is.
+    pub(in crate::access) fn settle_clients(&self) -> Option<ClientNos> {
         // One step against a click.
         let _turn = self.kept_turn();
-        let Some(store) = self.store() else {
-            return;
-        };
+        let store = self.store()?;
         let seals = self.seals();
         let Reading::Open(opened) = seals.reading() else {
-            return;
+            return None;
         };
         let nos = self.client_nos.now();
         let mut settled = true;
@@ -78,8 +78,9 @@ impl Gate {
         }
         // While it is in doubt the user has the word.
         if settled && !nos.doubt && !nos.is_empty() {
-            let _ = self.client_nos.clear();
+            let _ = self.client_nos.clear_settled(&nos);
         }
+        settled.then_some(nos)
     }
 
     /// The user has looked at the list of clients and says that those on it
@@ -90,10 +91,13 @@ impl Gate {
         if !self.use_grants(&[Widening::ClientsChecked]) || self.rights_wait_for_vault() {
             return false;
         }
-        // What is known to have been taken goes with its seals first.
-        self.settle_clients();
+        // What is known to have been taken goes with its seals first, and the
+        // list only if all of it did (finding N7).
+        let Some(settled) = self.settle_clients() else {
+            return false;
+        };
         let done = self.note_user(CLIENTS_CHECKED)
-            && self.gives(clicked.seen, || self.client_nos.clear()) == Some(true);
+            && self.gives(clicked.seen, || self.client_nos.clear_settled(&settled)) == Some(true);
         self.look_at_clients();
         done
     }

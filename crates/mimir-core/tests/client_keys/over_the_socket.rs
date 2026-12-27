@@ -81,6 +81,46 @@ async fn the_socket_lets_nobody_in_without_a_key() {
     server.close().await;
 }
 
+/// Finding N2: the key of another client stands in a pane, in a prompt that
+/// was recorded, in a title a program set, in a name. Fails if any answer
+/// carries it to a client that may only read: with it that one would be the
+/// other. Every answer passes one place (`access_server`, `encode`).
+#[tokio::test]
+async fn no_answer_carries_the_key_of_another_client() {
+    let setup = setup();
+    let reads = setup.makes("laptop", Level::Read);
+    let other = setup.makes("builder", Level::Run);
+    let key = other.key.reveal();
+    let (_directory, path) = place();
+    let server = AccessServer::bind(&path, setup.gate.clone()).unwrap();
+    let (mut client, _) = Client::knocks(&path, Some(&reads.key.for_hello())).await;
+    // Whole, and cut short as a long text is.
+    for (round, part) in [key, &key[..40]].into_iter().enumerate() {
+        *setup.window.shows.lock().unwrap() = format!("KEY=\"{part}\" claude");
+        for (at, tool) in [
+            json!({"type": "read_pane", "pane": 1, "what": "screen"}),
+            json!({"type": "read_pane", "pane": 1, "what": "scrollback"}),
+            json!({"type": "read_pane", "pane": 1, "what": "last_output"}),
+            json!({"type": "read_record", "pane": 1}),
+            json!({"type": "list_panes"}),
+            json!({"type": "list_folders"}),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id = round * 10 + at + 1;
+            let call = json!({"type": "call", "id": id, "tool": tool});
+            client.says(&call.to_string()).await;
+            let answer = client.hears().await;
+            let read: Value = serde_json::from_str(&answer).expect("still a message");
+            assert_ne!(read["type"], "refused", "{answer}");
+            assert!(answer.contains("KEY="), "{answer}");
+            assert!(!answer.contains(&key[..20]), "{answer}");
+        }
+    }
+    server.close().await;
+}
+
 /// Fails if removing a client leaves its connection open, leaves its
 /// question standing, or touches another client.
 #[tokio::test]

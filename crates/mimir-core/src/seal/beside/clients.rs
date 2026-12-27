@@ -11,9 +11,12 @@
 //!
 //! Where the file is not what its note says, nobody can tell who was
 //! removed: nobody connects until the user has looked at the list
-//! ([`ClientNos::doubt`]). Nothing vouches for the note either, so its number
-//! only takes: one below what this run has seen is a loss, and one no run
-//! could have reached is no note of Mimir's.
+//! ([`ClientNos::doubt`]). Nothing vouches for the note either, so what it says
+//! only takes: a number below what this run has seen is a loss, one no run
+//! could have reached is no note of Mimir's, and a higher one lifts nothing
+//! this run knows of. **The stricter of memory and disk holds** until this run
+//! has settled it with the open vault ([`ClientsBeside::clear_settled`];
+//! finding N1 of the review of 27 December 2026).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -25,8 +28,10 @@ use mimir_proto::control::Level;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{digest_of, lock, HeldNote, Ids, Store, StoreError};
+use super::note::digest_of;
+use super::{lock, HeldNote, Ids, Store, StoreError};
 use super::{BESIDE_KIND, HELD_KIND, MARK_ABOUT};
+use crate::limits::writes::{count_begins, write_after, write_read};
 use crate::line_file;
 use crate::patience::Deadline;
 
@@ -53,6 +58,17 @@ impl ClientNos {
         *self == Self::default()
     }
 
+    /// What either of the two takes.
+    fn as_well(mut self, other: &Self) -> Self {
+        self.removed.extend(other.removed.iter().cloned());
+        for (client, level) in &other.highest {
+            let kept = self.highest.entry(client.clone()).or_insert(*level);
+            *kept = (*kept).min(*level);
+        }
+        self.doubt |= other.doubt;
+        self
+    }
+
     /// The level a client has of the one its entry says.
     pub(crate) fn at_most(&self, client: &str, highest: Level) -> Level {
         self.highest
@@ -60,10 +76,6 @@ impl ClientNos {
             .map_or(highest, |lower| highest.min(*lower))
     }
 }
-
-/// The highest number a note is believed. No run gets there by writing, and
-/// what is added to it cannot run over.
-const HIGHEST_WRITE: u64 = 1 << 62;
 
 /// What the file and its note say together.
 struct OnDisk {
@@ -80,17 +92,19 @@ enum Now {
     Unread,
 }
 
-/// What this run wrote last, and which write that was.
-struct Wrote {
-    write: u64,
+/// What this run knows, from its own writes and from what it read.
+#[derive(Default)]
+struct Known {
+    /// All that was taken, until this run settled it: no file lifts it.
     nos: ClientNos,
+    /// The number of its last write; 0 for a run that wrote nothing.
+    write: u64,
 }
 
 /// The file with it, and what this run knows of it.
 pub(crate) struct ClientsBeside {
     store: Mutex<Option<Arc<Store>>>,
-    /// It holds, whatever becomes of the file, until another window writes.
-    memory: Mutex<Option<Wrote>>,
+    known: Mutex<Known>,
     /// The highest number a note had when this run looked.
     seen: AtomicU64,
     /// When this last waited for the lock of the windows for nothing.
@@ -101,7 +115,7 @@ impl ClientsBeside {
     pub(crate) fn new() -> Self {
         Self {
             store: Mutex::default(),
-            memory: Mutex::default(),
+            known: Mutex::default(),
             seen: AtomicU64::new(0),
             gave_up: Mutex::default(),
         }
@@ -156,10 +170,10 @@ impl ClientsBeside {
                 _ => is(0, Now::Lost),
             };
         };
-        let read = note.entry.split_once(' ').and_then(|(write, digest)| {
-            let write = write.parse::<u64>().ok()?;
-            (write < HIGHEST_WRITE).then_some((write, digest))
-        });
+        let read = note
+            .entry
+            .split_once(' ')
+            .and_then(|(write, digest)| Some((write_read(write)?, digest)));
         let Some((write, noted)) = read else {
             return is(0, Now::Lost);
         };
@@ -175,18 +189,33 @@ impl ClientsBeside {
     }
 
     /// What holds, with the files as they are read just now: what this run
-    /// wrote is the last word until a later write is seen, and a file older
-    /// than one that was seen is a loss.
+    /// knows and what stands there, the stricter of both. A file older than
+    /// one that was seen is a loss, unless this run wrote after it and knows
+    /// better.
     fn look(&self) -> Now {
         let disk = self.on_disk();
         let seen = self
             .seen
             .fetch_max(disk.write, Ordering::SeqCst)
             .max(disk.write);
-        match lock(&self.memory).as_ref() {
-            Some(wrote) if wrote.write >= seen => Now::Is(wrote.nos.clone()),
-            _ if disk.write < seen && !matches!(disk.now, Now::Unread) => Now::Lost,
-            _ => disk.now,
+        let mut known = lock(&self.known);
+        let is_last = known.write > 0 && known.write >= seen;
+        match disk.now {
+            Now::Is(nos) if is_last || disk.write >= seen => {
+                known.nos = nos.as_well(&known.nos);
+                Now::Is(known.nos.clone())
+            }
+            _ if is_last => Now::Is(known.nos.clone()),
+            Now::Unread => Now::Unread,
+            Now::Is(_) | Now::Lost => Now::Lost,
+        }
+    }
+
+    /// Everything this run knows of, with the doubt what else there was.
+    fn in_doubt(&self) -> ClientNos {
+        ClientNos {
+            doubt: true,
+            ..lock(&self.known).nos.clone()
         }
     }
 
@@ -195,18 +224,18 @@ impl ClientsBeside {
     pub(crate) fn now(&self) -> ClientNos {
         match self.look() {
             Now::Is(nos) => nos,
-            Now::Unread => in_doubt(),
+            Now::Unread => self.in_doubt(),
             // Perhaps in the middle of a write of another window.
             Now::Lost => self.alone(|alone| match self.look() {
                 Now::Is(nos) => nos,
-                Now::Unread => in_doubt(),
+                Now::Unread => self.in_doubt(),
                 Now::Lost => {
                     // Without the turn it can be half a write of another
                     // window's: strict now, and written down by nobody.
                     if alone {
-                        let _ = self.write(in_doubt());
+                        let _ = self.write(self.in_doubt());
                     }
-                    in_doubt()
+                    self.in_doubt()
                 }
             }),
         }
@@ -218,17 +247,21 @@ impl ClientsBeside {
         self.alone(|_| {
             let mut nos = match self.look() {
                 Now::Is(nos) => nos,
-                Now::Lost | Now::Unread => in_doubt(),
+                Now::Lost | Now::Unread => self.in_doubt(),
             };
             change(&mut nos);
             self.write(nos)
         })
     }
 
-    /// Nothing is taken beside the entries any more. The note stays, so that
-    /// no older file is ever the latest.
-    pub(crate) fn clear(&self) -> bool {
-        self.alone(|_| self.write(ClientNos::default()))
+    /// What was `settled` with the open vault is not taken beside the entries
+    /// any more. Nothing if another window said a word since: the next look
+    /// settles that. The note stays, so that no older file is ever the latest.
+    pub(crate) fn clear_settled(&self, settled: &ClientNos) -> bool {
+        self.alone(|_| match self.look() {
+            Now::Is(nos) if nos == *settled => self.write(ClientNos::default()),
+            _ => false,
+        })
     }
 
     /// Writes this with a number above every one before; the note first, so
@@ -237,19 +270,23 @@ impl ClientsBeside {
     fn write(&self, nos: ClientNos) -> bool {
         let content = (!nos.is_empty()).then(|| serde_json::to_value(&nos));
         let write = {
-            let mut memory = lock(&self.memory);
-            let last = memory.as_ref().map_or(0, |wrote| wrote.write);
             let disk = self.on_disk();
+            let mut known = lock(&self.known);
             let seen = self.seen.load(Ordering::SeqCst).max(disk.write);
             // The number that was there is lost, and another window may have
-            // seen or written it: its memory must not outrank this "no".
+            // seen or written it: this one must not come below it.
             let begins = if disk.write == 0 && matches!(disk.now, Now::Lost) {
-                crate::store::system_clock().min(HIGHEST_WRITE / 2)
+                count_begins()
             } else {
                 0
             };
-            let write = last.max(seen).max(begins) + 1;
-            *memory = Some(Wrote { write, nos });
+            // Where somebody forged the last number there is, the count begins
+            // anew; a window that saw the high one finds a loss.
+            let write = write_after(known.write.max(seen).max(begins)).unwrap_or(1);
+            if write < seen {
+                self.seen.store(write, Ordering::SeqCst);
+            }
+            *known = Known { nos, write };
             write
         };
         let Some(store) = self.store() else {
@@ -272,14 +309,6 @@ impl ClientsBeside {
             Some(content) => store.put(BESIDE_KIND, CLIENTS.0, &content).is_ok(),
             None => store.delete(BESIDE_KIND, CLIENTS.0).is_ok(),
         }
-    }
-}
-
-/// Something was lost: what stood there is not known.
-fn in_doubt() -> ClientNos {
-    ClientNos {
-        doubt: true,
-        ..ClientNos::default()
     }
 }
 
@@ -328,7 +357,11 @@ mod tests {
         store.delete(HELD_KIND, CLIENTS.1).unwrap();
         assert!(start(&store).now().doubt);
 
-        assert!(start(&store).clear());
+        assert!({
+            let run = start(&store);
+            let now = run.now();
+            run.clear_settled(&now)
+        });
         assert!(start(&store).now().is_empty());
     }
 
@@ -379,8 +412,12 @@ mod tests {
         assert!(reader.now().doubt);
 
         // A number that no run reaches is no note, and nothing runs over.
-        assert!(start(&store).clear());
-        for number in [u64::MAX, HIGHEST_WRITE] {
+        assert!({
+            let run = start(&store);
+            let now = run.now();
+            run.clear_settled(&now)
+        });
+        for number in [u64::MAX, (1 << 62) + 1] {
             let planted = HeldNote {
                 kind: MARK_ABOUT.to_owned(),
                 entry: format!("{number} -"),
@@ -443,5 +480,44 @@ mod tests {
         store.put(HELD_KIND, CLIENTS.1, &note).unwrap();
         let next = start(&store).now();
         assert!(!next.doubt && next.removed.contains(ID));
+    }
+
+    /// Finding N1: the list goes, and a note with the next number says that
+    /// nothing was taken; it fits. Fails if a run that knows better believes
+    /// it, whether it wrote the list or only read it, or if the list is
+    /// forgotten before it is settled.
+    #[test]
+    fn a_forged_pair_with_a_higher_number_lifts_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(directory.path()).unwrap());
+        let writer = start(&store);
+        assert!(writer.say(|nos| {
+            nos.removed.insert(ID.to_owned());
+            nos.highest.insert("b".to_owned(), Level::Read);
+        }));
+        let reader = start(&store);
+        let taken = reader.now();
+        assert!(taken.removed.contains(ID) && !taken.doubt);
+
+        let forged = HeldNote {
+            kind: MARK_ABOUT.to_owned(),
+            entry: "7 -".to_owned(),
+        };
+        store.put(HELD_KIND, CLIENTS.1, &forged).unwrap();
+        store.delete(BESIDE_KIND, CLIENTS.0).unwrap();
+        for run in [&writer, &reader] {
+            assert_eq!(run.now(), taken);
+        }
+        // The next "no" writes all of it down again.
+        assert!(reader.say(|nos| {
+            nos.highest.insert("c".to_owned(), Level::Read);
+        }));
+        let next = start(&store).now();
+        assert!(next.removed.contains(ID) && next.highest.len() == 2);
+
+        // Only what was settled goes, and nothing that came meanwhile.
+        assert!(!reader.clear_settled(&taken));
+        assert!(reader.clear_settled(&next));
+        assert!(reader.now().is_empty() && start(&store).now().is_empty());
     }
 }

@@ -131,7 +131,10 @@ impl Gate {
         } else {
             read.counted_as::<ClientValue>()
         };
-        value.filter(ClientValue::is_sound)
+        let mut value = value.filter(ClientValue::is_sound)?;
+        // An entry that was put back says more than the user left it.
+        value.highest = self.client_nos.now().at_most(client, value.highest);
+        Some(value)
     }
 
     /// The click that removes a client. What the vault does not take now is
@@ -175,18 +178,40 @@ impl Gate {
             return;
         };
         if change(&mut value) {
-            // Its seal cannot follow now: kept beside the vault, first.
-            if matches!(self.seals().reading(), Reading::Withheld(_)) {
-                let highest = value.highest;
-                let said = self.client_nos.say(|nos| {
+            let highest = value.highest;
+            let keep_beside = || {
+                self.client_nos.say(|nos| {
+                    let highest = nos.at_most(client, highest);
                     nos.highest.insert(client.to_owned(), highest);
-                });
-                if !said {
-                    click.failed = true;
+                })
+            };
+            let counted = match self.seals().reading() {
+                Reading::Withheld(_) => {
+                    // Its seal cannot follow now: kept beside the vault, first.
+                    if !keep_beside() {
+                        click.failed = true;
+                    }
+                    false
                 }
-            }
+                Reading::Open(opened) => stored
+                    .as_ref()
+                    .is_some_and(|before| opened.holds(CLIENT_KIND, client, before)),
+                Reading::Unsealed | Reading::Held(_) => false,
+            };
             let before = stored.as_ref();
             let _ = self.lower_entry(store, CLIENT_KIND, client, before, &value, true, click);
+            // The vault is open and did not take the seal: the old one would
+            // make the old entry count again. Kept beside it until the seals
+            // are settled, and not said to be done (finding N6).
+            let followed = match (counted, self.seals().reading()) {
+                (true, Reading::Open(opened)) => serde_json::to_value(&value)
+                    .is_ok_and(|value| opened.holds(CLIENT_KIND, client, &value)),
+                (counted, _) => !counted,
+            };
+            if !followed {
+                click.failed = true;
+                let _ = keep_beside();
+            }
         }
     }
 
@@ -236,14 +261,15 @@ impl Gate {
 
     /// Pins a client to the program that last used its key in this run, as
     /// the user chose on the page "AI": to the file it is now, with its
-    /// digest. `false`, and nothing changes, for a client that is pinned
-    /// already, for a shell, where the file at that path is another one by
+    /// digest. `shown` is the program the page named: whoever used the key
+    /// since then is not what the user clicked (finding N8). `false`, and
+    /// nothing changes, for another one, for a client that is pinned already, for a shell, where the file at that path is another one by
     /// now, and while the vault has to be opened first. Reads the whole
     /// program and may wait for the log: not for the window's own thread.
-    pub fn pin_client(&self, clicked: Clicked, client: &str) -> bool {
+    pub fn pin_client(&self, clicked: Clicked, client: &str, shown: &str) -> bool {
         let seen = self.state().clients.spoke.get(client).cloned();
         let Some(pin) = seen
-            .filter(|seen| !is_shell(&seen.path.to_string_lossy()))
+            .filter(|seen| seen.path.to_str() == Some(shown) && !is_shell(shown))
             .and_then(|seen| self.pin_of(&seen))
         else {
             return false;
@@ -285,12 +311,17 @@ impl Gate {
         if !change(&mut value) {
             return false;
         }
-        let write = || {
+        let mut write = || {
             // A lower level that is still kept beside the vault is lifted by
             // this click with the rest.
+            // Nothing else lifts it, not a pin (finding N5).
             let raised = value.highest;
             let nos = self.client_nos.now();
-            let lifted = nos.at_most(client, raised) == raised
+            if action != CLIENT_LEVEL {
+                value.highest = nos.at_most(client, raised);
+            }
+            let lifted = action != CLIENT_LEVEL
+                || nos.at_most(client, raised) == raised
                 || self.client_nos.say(|nos| {
                     nos.highest.remove(client);
                 });

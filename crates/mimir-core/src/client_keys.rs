@@ -177,17 +177,25 @@ pub fn is_shell(path: &str) -> bool {
     SHELLS.contains(&name)
 }
 
-/// Text without the keys of clients in it: what stands in a pane goes to
-/// clients, and a key there would let one in as another. A key that a line
-/// break cuts in two is not found.
+/// From how many digits on the beginning of a key is hidden like a whole one:
+/// a text may have been cut in the middle of it.
+const PART_OF_KEY: usize = 16;
+
+/// Text without the keys of clients in it: a key that a client reads would let
+/// it in as another. Every way out goes through this one function: what is
+/// recorded of an agent (`crate::record`), and every line the control
+/// interface sends (`crate::access_server`), whatever the tool. A key that a
+/// line break cuts in two is not found behind the break.
 pub fn hide_keys(text: &str) -> std::borrow::Cow<'_, str> {
-    let length = KEY_BYTES * 2;
     let mut found = Vec::new();
     for (at, _) in text.match_indices(KEY_START) {
         let digits = at + KEY_START.len();
-        let end = digits + length;
-        if text.get(digits..end).is_some_and(is_lower_hex) {
-            found.push((at, end));
+        let length = text[digits..]
+            .bytes()
+            .take_while(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            .count();
+        if length >= PART_OF_KEY {
+            found.push((at, digits + length));
         }
     }
     if found.is_empty() {

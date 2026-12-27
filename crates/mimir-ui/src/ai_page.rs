@@ -547,9 +547,9 @@ pub enum AiPageEvent {
     ClientAdded(String, Level),
     /// The user gives the client with this id this highest level.
     ClientLevelChosen(String, Level),
-    /// The user pins the client with this id to the program that used its
-    /// key last. The gate knows which.
-    ClientPinned(String),
+    /// The user pins the client with this id to this program, which the page
+    /// named as the one that used its key last.
+    ClientPinned(String, String),
     /// The user lets go of the program this client is pinned to.
     ClientUnpinned(String),
     /// The user has looked at the list of clients ([`AiState::clients_in_doubt`]).

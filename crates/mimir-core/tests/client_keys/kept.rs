@@ -242,6 +242,127 @@ async fn what_was_taken_while_locked_stays_taken_after_a_restart() {
     }
 }
 
+/// The list of what was taken, as somebody forges it who can write files: it
+/// is gone, and its note says with the next number that nothing was taken.
+fn forge_the_list(setup: &Setup) {
+    use mimir_core::seal::{BESIDE_KIND, HELD_KIND};
+    let listing = setup.store.raw_list::<Value>(BESIDE_KIND).unwrap();
+    for entry in listing.live() {
+        setup.store.delete(BESIDE_KIND, &entry.id).unwrap();
+    }
+    let forged = serde_json::json!({"kind": "limits", "entry": "9 -"});
+    let note = "11a1750be51de07e11a1750be51de091";
+    let there = setup.store.raw_get::<Value>(HELD_KIND, note).unwrap();
+    assert!(there.is_some(), "the note of the list");
+    setup.store.put(HELD_KIND, note, &forged).unwrap();
+}
+
+/// Finding N1: the vault is locked, the user lowers one client that is
+/// connected and removes another, and a program forges the list and puts the
+/// old entries back. Fails if the running Mimir believes it, before or after
+/// the vault opens.
+#[tokio::test]
+async fn a_forged_list_lifts_nothing_while_mimir_runs() {
+    let setup = setup();
+    let gone = setup.makes("gone", Level::Run);
+    let lowered = setup.makes("lowered", Level::Run);
+    let old = (setup.on_disk(&gone.id), setup.on_disk(&lowered.id));
+    setup.enters(1, &lowered).await;
+    setup.place.lock();
+    setup.gate.remove_client(&gone.id);
+    assert!(setup.does(UserChange::ClientLevel {
+        client: lowered.id.clone(),
+        highest: Level::Read,
+    }));
+    forge_the_list(&setup);
+    setup.store.put(CLIENT_KIND, &gone.id, &old.0).unwrap();
+    setup.store.put(CLIENT_KIND, &lowered.id, &old.1).unwrap();
+    let call = Tool::MinimizePane { pane: 1 };
+    assert_eq!(
+        setup.code_of(1, call.clone()).await,
+        Some(RefusalCode::Level)
+    );
+    // Raising from the lower level is a raise, whatever the old entry says
+    // (finding N4), and a click on one in between gives nothing.
+    let between = UserChange::ClientLevel {
+        client: lowered.id.clone(),
+        highest: Level::Write,
+    };
+    assert!(setup.gate.widening_of(&between).is_some());
+
+    setup.place.unlock();
+    for step in 0..2 {
+        assert_eq!(
+            setup.code_of(1, call.clone()).await,
+            Some(RefusalCode::Level),
+            "{step}"
+        );
+        let answer = setup.hello(2, Some(&gone.key.for_hello())).await;
+        assert_eq!(refused(&answer), Some(RefusalCode::Key), "{step}");
+        setup.gate.settle_seals();
+    }
+    // Settled: the old entries fit no seal any more.
+    setup.store.put(CLIENT_KIND, &gone.id, &old.0).unwrap();
+    setup.store.put(CLIENT_KIND, &lowered.id, &old.1).unwrap();
+    for made in [&gone, &lowered] {
+        let answer = setup.hello(3, Some(&made.key.for_hello())).await;
+        assert_eq!(refused(&answer), Some(RefusalCode::Key));
+    }
+}
+
+/// Finding N6: the vault is open and takes no write. Fails if a lower level is
+/// said to be done although its seal did not follow, or if the old entry, put
+/// back, has the old level.
+#[tokio::test]
+async fn a_level_the_open_vault_does_not_seal_is_not_done_and_holds() {
+    let mut setup = setup();
+    let made = setup.makes("laptop", Level::Run);
+    let old = setup.on_disk(&made.id);
+    setup.enters(1, &made).await;
+    setup.place.set_refuse_writes(true);
+    assert!(!setup.does(UserChange::ClientLevel {
+        client: made.id.clone(),
+        highest: Level::Read,
+    }));
+    setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
+    let call = Tool::MinimizePane { pane: 1 };
+    assert_eq!(
+        setup.code_of(1, call.clone()).await,
+        Some(RefusalCode::Level)
+    );
+    setup.place.set_refuse_writes(false);
+    setup.restart();
+    setup.gate.settle_seals();
+    setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
+    let answer = setup.hello(2, Some(&made.key.for_hello())).await;
+    assert_eq!(refused(&answer), Some(RefusalCode::Key));
+}
+
+/// Finding N7: the list is in doubt, and the vault takes no write. Fails if
+/// the user's yes empties the list although the seals of what is on it stand.
+#[tokio::test]
+async fn a_list_that_could_not_be_settled_is_not_forgotten() {
+    let setup = setup();
+    let gone = setup.makes("gone", Level::Run);
+    let old = setup.on_disk(&gone.id);
+    setup.place.lock();
+    setup.gate.remove_client(&gone.id);
+    setup.place.unlock();
+    setup.place.set_refuse_writes(true);
+    setup.confirmed(1, Widening::ClientsChecked);
+    let gate = setup.gate.clone();
+    assert!(!gate.clients_are_checked(gate.clicked()));
+    setup.store.put(CLIENT_KIND, &gone.id, &old).unwrap();
+    let answer = setup.hello(1, Some(&gone.key.for_hello())).await;
+    assert_eq!(refused(&answer), Some(RefusalCode::Key));
+    setup.place.set_refuse_writes(false);
+    gate.settle_seals();
+    assert!(!gate.clients_in_doubt());
+    setup.store.put(CLIENT_KIND, &gone.id, &old).unwrap();
+    let answer = setup.hello(2, Some(&gone.key.for_hello())).await;
+    assert_eq!(refused(&answer), Some(RefusalCode::Key));
+}
+
 /// Fails if a list of what was taken that is gone or changed reads as
 /// "nothing was taken", or if anything but the user's ticket ends the doubt.
 #[tokio::test]

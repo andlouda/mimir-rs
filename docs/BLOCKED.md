@@ -4368,6 +4368,19 @@ Dritte Runde, in der eine Korrektur einen neuen Fehler brachte. Deshalb zuerst e
 4. **Ein Nein in einem anderen Fenster während des Beweises hält das Löschen auf.** Lieber einmal wiederholen als eine Stufe verlieren.
 5. **Ein Verlust wird festgeschrieben** (das Strengste als neuer Stand), damit er genau einmal gemeldet wird. Damit gilt die Entscheidung aus R5b, M2 ("eine untergeschobene Datei legt nichts auf Dauer fest") nicht mehr; sie stimmte schon vorher nicht (L7).
 
+### Block R5d: die Prüfung von `9ffe440b..b6881973` (27. Dezember 2026)
+
+Gemeinsame Ursache der drei mittleren Befunde: Ein Vermerk ohne Schlüssel entschied, dass etwas **weiter** gilt. Regel seitdem: Was ohne Schlüssel dasteht, kann nur strenger machen, und jede Zahl daraus wird vor dem Rechnen begrenzt.
+
+**Entscheidungen nach "Sicherheit und Stabilität zuerst", für den Eigentümer getroffen; er kann sie zurücknehmen:**
+
+1. **Frage:** Ein anderes Fenster hat den Tresor beendet. Glaubt dieses Fenster das sofort? **Entscheidung:** Nein. Bis der Nutzer auch hier "der Tresor ist weg" sagt, gilt zusätzlich, was dieses Fenster zuletzt gelesen hat, und ohne sicheren Stand das Strengste. Preis: kein zusätzlicher Klick, denn ohne ihn gibt dieses Fenster auch sonst kein Recht frei. Ersetzt den Teil "gilt hier wie dort" aus Block R5c.
+2. **Frage:** Was gilt nach diesem Klick in einem Fenster, das den letzten Stand **nicht** kennt? **Entscheidung:** Was neben dem Tresor steht, wenn die Nummer genau stimmt. Sonst legte jedes gewöhnliche Löschen mit zwei Fenstern alles auf Stufe 1 fest. Die Grenze (gefälschter Vermerk mit richtiger Nummer) steht in der SPEC.
+3. **Frage:** Ein Fenster kennt den letzten Stand neben dem Tresor und findet dort ein anderes, älteres Paar, das zusammenpasst. **Entscheidung:** Das Strengere von beiden gilt und wird geschrieben, mit einem Wort im Protokoll. Vorher stellte es nur seinen eigenen Stand her und konnte damit ein Nein des anderen Fensters verwerfen.
+4. **Frage:** Womit beginnt die Zählung eines neuen Registers, wenn dem Vermerk nicht zu trauen ist? **Entscheidung:** Mit der Uhrzeit. Eine gefälschte oder entfernte Nummer macht damit kein neues Register alt.
+
+**Offen aus dieser Prüfung:** L7 (ein Abbruch zwischen Vermerk und Datei kostet jede Sitzung ihre Stufe) und L8 (die Seite "Tresor" nennt den Grund nicht, warum ein Löschen angehalten wurde).
+
 ### Zwei Fragen, für den Eigentümer entschieden (27. Dezember 2026; er kann sie zurücknehmen)
 
 Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPEC ("Das Register neben dem Tresor"); Code: `seal/beside.rs`, `seal/limits.rs`; Tests: `limits_beside.rs`.

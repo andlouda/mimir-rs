@@ -101,7 +101,7 @@ fn each_client_can_be_changed_and_removed_in_its_row(cx: &mut TestAppContext) {
             *events.borrow(),
             [
                 AiPageEvent::ClientLevelChosen(ID.to_owned(), Level::Write),
-                AiPageEvent::ClientPinned(ID.to_owned()),
+                AiPageEvent::ClientPinned(ID.to_owned(), "/usr/bin/node".to_owned()),
                 AiPageEvent::ClientCommandCopied(ID.to_owned()),
                 AiPageEvent::ClientRemoved(ID.to_owned()),
             ],
