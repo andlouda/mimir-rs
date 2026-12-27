@@ -1096,7 +1096,8 @@ impl Host for LocalHost {
     /// Asked of Mimir's own tmux server with a fixed command, and read as
     /// strictly as the answer of a host (`parse_session_details`), with
     /// the clock of this machine in front. Without a server there is no
-    /// session; without tmux nothing can be said.
+    /// session; without tmux, and where it says no for another reason,
+    /// nothing can be said.
     fn session_details(&self) -> Answer<'_, Result<SessionDetails, HostError>> {
         Box::pin(async move {
             let mut tmux = self.tmux(&[
@@ -1105,14 +1106,21 @@ impl Host for LocalHost {
                 "-F",
                 "#{session_name}|#{session_created}|#{pane_pid}|#{session_attached}",
             ]);
+            tmux.stderr(Stdio::piped());
             let output = match timeout(TMUX_PATIENCE, spawn::output(&mut tmux)).await {
                 Ok(Ok(output)) => output,
                 Ok(Err(_)) => return Err(HostError::NotSupported("say more about its sessions")),
                 Err(_) => return Err(HostError::Spawn("tmux did not answer in time".to_owned())),
             };
-            // tmux says no when its server is not there: no session.
+            // Only tmux's own word that nobody listens there is "no session";
+            // any other "no" says nothing about the sessions.
             if !output.status.success() {
-                return Ok(SessionDetails::default());
+                return match crate::sessions_listed::refusal(&output.stderr) {
+                    Listed::NoServer | Listed::NoSocket => Ok(SessionDetails::default()),
+                    _ => Err(HostError::Invalid(
+                        "tmux did not say which sessions it has".to_owned(),
+                    )),
+                };
             }
             let now = std::time::SystemTime::now()
                 .duration_since(UNIX_EPOCH)

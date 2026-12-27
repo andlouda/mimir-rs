@@ -1689,9 +1689,6 @@ fn the_way_to_the_overview_stands_first_across_the_foot_and_asks_for_its_page(
     let ssh = cx.debug_bounds("sidebar-ssh").expect("the entry for SSH");
     // First in the foot, a row of its own across it; under it, since 24
     // December 2026, the sessions, then SSH.
-    let sessions = cx
-        .debug_bounds("sidebar-sessions")
-        .expect("the entry for the sessions");
     assert!(near(entry_bounds.top(), whole.top()));
     assert!(near(entry_bounds.left(), whole.left()));
     assert!(near(entry_bounds.right(), whole.right()));
@@ -3958,8 +3955,8 @@ fn at_its_usual_width_the_foot_shows_the_pages_two_in_a_row_in_their_order(
     let room = room(cx);
     let whole = foot(cx);
     let found = entries(cx);
-    let [overview, ssh, vault, ai, hooks, log, settings] = found[..] else {
-        panic!("seven entries at the usual width: {found:?}");
+    let [overview, sessions, ssh, vault, ai, hooks, log, settings] = found[..] else {
+        panic!("eight entries at the usual width: {found:?}");
     };
 
     // The foot ends the sidebar, and is as wide as it but for the hairline
@@ -3969,16 +3966,13 @@ fn at_its_usual_width_the_foot_shows_the_pages_two_in_a_row_in_their_order(
     assert!(near(whole.left(), room.left()));
     assert!(near(whole.right(), room.right() - px(GAP)));
     assert!(near(whole.size.height, px(5. * ROW_HEIGHT)), "{whole:?}");
-    for own in [overview, ssh, vault, ai, hooks, log, settings] {
+    for own in [overview, sessions, ssh, vault, ai, hooks, log, settings] {
         assert_eq!(own.size.height, px(ROW_HEIGHT));
         assert!(inside(own, whole), "{own:?} in {whole:?}");
     }
 
     // The first row: the overview, across the foot. Under it, since 24
     // December 2026, the sessions, across the foot as well.
-    let sessions = cx
-        .debug_bounds("sidebar-sessions")
-        .expect("the entry for the sessions");
     assert!(near(overview.top(), whole.top()));
     assert!(near(overview.left(), whole.left()));
     assert!(near(overview.right(), whole.right()));
@@ -4422,7 +4416,14 @@ fn the_foot_never_overlaps_the_list_above_it_also_in_a_low_window(cx: &mut TestA
         set_width(&sidebar, cx, width);
         // From a window with room to spare down to one that is lower than
         // the head and the foot of the sidebar together.
-        for height in [900., 300., 240., 100.] {
+        // The foot in one column has a row for the sessions as well since 24
+        // December 2026: the list has room in a window one row higher.
+        let has_room = if width == SIDEBAR_WIDTH {
+            240.
+        } else {
+            240. + ROW_HEIGHT
+        };
+        for height in [900., 300., 240. + ROW_HEIGHT, 240., 100.] {
             cx.simulate_resize(size(px(800.), px(height)));
             cx.run_until_parked();
             let room = room(cx);
@@ -4453,7 +4454,7 @@ fn the_foot_never_overlaps_the_list_above_it_also_in_a_low_window(cx: &mut TestA
                     "{line:?} over {whole:?} at {width} by {height}"
                 );
             }
-            if height >= 240. {
+            if height >= has_room {
                 assert!(
                     !lines.is_empty(),
                     "the list has room at {width} by {height}"
