@@ -283,7 +283,9 @@ fn entries_that_could_not_be_written_are_said_first() {
     let of_host = RecordKept::of(&told, &host()).happened();
     assert!(of_host[0].1.starts_with("7 entries of all panes"));
 
-    told.earlier = Some(told.limited.remove(0));
+    let mut before = told.limited.remove(0);
+    before.over_budget = 0;
+    told.earlier = Some(before);
     let earlier = RecordKept::of(&told, &pane(4)).happened();
     assert_eq!(earlier.len(), 1);
     assert!(earlier[0].1.contains("7 could not be written"));

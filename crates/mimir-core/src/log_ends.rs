@@ -236,12 +236,10 @@ pub fn look(vault: &dyn SealVault, record: Option<&RecordStore>, hooks: Option<&
     };
     let audit = hooks.directory().parent().and_then(|parent| {
         // Nothing is made or closed to others where there never was one. One
-        // that was deleted is not left out: the vault keeps its end.
+        // that is gone, or cannot be used, is missing below, and the vault
+        // knows that there was one ([`look_at`]).
         let there = parent.join(crate::audit::CURRENT_FILE).is_file();
-        let known = || matches!(kept_in(vault), Kept::Ends(kept) if kept.logs.contains_key(AUDIT));
-        (there || known())
-            .then(|| AuditLog::open(parent).ok())
-            .flatten()
+        there.then(|| AuditLog::open(parent).ok()).flatten()
     });
     let mut logs = vec![(HOOKS, hooks)];
     logs.extend(audit.as_ref().map(|audit| (AUDIT, audit)));
