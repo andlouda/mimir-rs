@@ -213,8 +213,8 @@ const SWITCHED_OFF: &str = "Access for agents is switched off in Mimir. Only the
 const OTHER_VERSION: &str = "This `mimir mcp` and the running Mimir are different versions and do \
     not understand each other.";
 const NO_KEY: &str = "Mimir admits an agent only with the key of a client. The user makes one on \
-    Mimir's AI page, puts its key into a file only they can read and names that file in the \
-    configuration of this MCP server: mimir mcp --key-file /path/to/the/file.";
+    Mimir's AI page; Mimir writes its key into a file and shows the command that names it: \
+    mimir mcp --key-file /path/to/the/file.";
 const LIST_LOCKED: &str = "Mimir's vault is locked, and until the user opens it in Mimir's window \
     Mimir cannot check the key of this agent.";
 const LOST: &str = "Mimir did not answer this call, or the connection to it broke. Whether the \
@@ -1171,7 +1171,11 @@ where
                     RefusalCode::Protocol => OTHER_VERSION,
                     RefusalCode::Key => NO_KEY,
                     RefusalCode::Locked => LIST_LOCKED,
-                    RefusalCode::Busy | RefusalCode::RateLimited => {
+                    RefusalCode::RateLimited => {
+                        "Mimir was asked too often in a short time, by this agent or by \
+                         programs without a valid key. Try again later."
+                    }
+                    RefusalCode::Busy => {
                         "Mimir serves as many agents as it takes at the moment."
                     }
                     _ => "Mimir does not admit this agent.",

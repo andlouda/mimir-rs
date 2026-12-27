@@ -21,7 +21,8 @@
 //! nothing that is written without the key of the vault could change that.
 //!
 //! What is written for the end of a vault is a draft in a file of its own
-//! ([`Beside::of_the_end`]), which counts only where there is no vault.
+//! ([`Beside::of_the_end`]), which counts only where there is no vault. What
+//! was taken from AI clients is kept the same way ([`clients`]).
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -40,6 +41,8 @@ use crate::line_file;
 use crate::patience::Deadline;
 use crate::secrets::{HeldCopy, VaultState};
 use crate::store::Store;
+
+pub(crate) mod clients;
 
 /// The kind of the register beside the vault, one entry.
 pub const BESIDE_KIND: &str = "limits_beside_vault";

@@ -382,6 +382,7 @@ use crate::host_sessions;
 use crate::pace::{Limit, Pace};
 use crate::pane_name;
 use crate::profiles::ForClients;
+use crate::seal::beside::clients::ClientsBeside;
 use crate::seal::{self, Reading, SealState, Seals, Verified};
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
@@ -413,7 +414,7 @@ use at_click::{Click, Seen};
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use clients::{
     usable_client_name, ClientNotMade, Knock, ListedClient, MadeClient, Peer, CLIENT_LEVEL,
-    CLIENT_MADE, CLIENT_PINNED, CLIENT_REMOVED, CLIENT_UNPINNED, REFUSED_HELLOS,
+    CLIENT_HELLOS, CLIENT_MADE, CLIENT_PINNED, CLIENT_REMOVED, CLIENT_UNPINNED, REFUSED_HELLOS,
 };
 pub use kept_limits::{KeptLimit, LIMITS_LIFTED};
 use levels::{LevelValue, SessionPlace};
@@ -1325,21 +1326,24 @@ pub trait Service: Send + Sync + 'static {
     /// As `hello`, for a client on a connection, with its key and what the
     /// system says of its process. The server calls this one for every
     /// client, and [`Service::left`] for every connection it was called for
-    /// with success. A service that keeps no clients takes every hello.
-    fn hello_from(
-        &self,
-        knock: &Knock<'_>,
-    ) -> Result<(ClientInfo, ServerMessage), ServerMessage> {
-        self.hello(knock.protocol, knock.role, knock.name)
-    }
+    /// with success. Without a default, so that no service is open because
+    /// nobody thought of it.
+    fn hello_from<'a>(
+        &'a self,
+        knock: &'a Knock<'a>,
+    ) -> Reply<'a, Result<(ClientInfo, ServerMessage), ServerMessage>>;
+
+    /// A connection ended before a whole hello came over it.
+    fn no_hello(&self) {}
+
+    /// The client on this connection was let in, and the server has no place
+    /// for it. What it is told; `left` follows.
+    fn no_place(&self, connection: u64, client: &ClientInfo) -> ServerMessage;
 
     /// Comes back when the client on this connection may not be there any
     /// more (the user removed it): the server ends the connection then, with
-    /// whatever it waits for. Never, for a service that keeps no clients.
-    fn ended(&self, connection: u64) -> Reply<'_, ()> {
-        let _ = connection;
-        Box::pin(std::future::pending())
-    }
+    /// whatever it waits for.
+    fn ended(&self, connection: u64) -> Reply<'_, ()>;
 
     /// Answers a call with exactly one message that carries `id`.
     ///
@@ -1922,12 +1926,8 @@ pub enum UserChange {
     ClientRemoved(String),
     /// The highest level of the client with this id (`clients`).
     ClientLevel { client: String, highest: Level },
-    /// The client with this id is pinned to this program, or to none any
-    /// more.
-    ClientPinned {
-        client: String,
-        program: Option<String>,
-    },
+    /// The client with this id is pinned to no program any more.
+    ClientUnpinned(String),
     /// [`Gate::forget_pane`]
     PaneForgotten(u64),
 }
@@ -1950,14 +1950,15 @@ impl UserChange {
             UserChange::PaneLevel { highest, .. } | UserChange::ClientLevel { highest, .. } => {
                 *highest < Level::Run
             }
-            UserChange::ClientPinned { program, .. } => program.is_some(),
             UserChange::ClientRemoved(_)
             | UserChange::RuleRemoved(_)
             | UserChange::SetRemoved(_)
             | UserChange::SetRuleRemoved { .. }
             | UserChange::BarRuleAdded { .. }
             | UserChange::LocalHookAsks => true,
-            UserChange::PanePlace { .. } | UserChange::PaneForgotten(_) => false,
+            UserChange::PanePlace { .. }
+            | UserChange::PaneForgotten(_)
+            | UserChange::ClientUnpinned(_) => false,
         }
     }
 }
@@ -2075,6 +2076,8 @@ pub struct Gate {
     /// The bell every connection of a client listens to: whether that client
     /// may still be there is looked at anew ([`Gate::look_at_clients`]).
     clients_bell: watch::Sender<()>,
+    /// What the user took from clients while the vault was locked.
+    client_nos: ClientsBeside,
     /// Makes the keys of refused questions, so that no text is kept.
     hasher: RandomState,
     /// When this gate was made, by the clock of the system (the one tmux
@@ -2145,6 +2148,7 @@ impl Gate {
             kept: Mutex::new(()),
             agents: watch::Sender::new(Agents::default()),
             clients_bell: watch::Sender::new(()),
+            client_nos: ClientsBeside::new(),
             hasher: RandomState::new(),
             began: system_clock(),
         }
@@ -2312,7 +2316,7 @@ impl Gate {
             UserChange::BarRuleAdded { .. }
             | UserChange::LocalHookAsks
             | UserChange::ClientLevel { .. }
-            | UserChange::ClientPinned { .. } => None,
+            | UserChange::ClientUnpinned(_) => None,
             // Gone for this run, also where its entry cannot be deleted.
             UserChange::ClientRemoved(client) => {
                 state.clients.removed(client);
@@ -2341,12 +2345,8 @@ impl Gate {
         let click = self.take_at_click(&change);
         drop(turn);
         self.ring();
-        // A connection of a client that is gone, or pinned to another
-        // program, ends now.
-        if matches!(
-            change,
-            UserChange::ClientRemoved(_) | UserChange::ClientPinned { .. }
-        ) {
+        // A connection of a client that is gone ends now.
+        if matches!(change, UserChange::ClientRemoved(_)) {
             self.look_at_clients();
         }
         Begun {
@@ -2442,8 +2442,8 @@ impl Gate {
             UserChange::ClientLevel { client, highest } => {
                 self.finish_client_level(client, *highest, begun.seen, click)
             }
-            UserChange::ClientPinned { client, program } => {
-                self.finish_client_pin(client, program.as_deref(), begun.seen, click)
+            UserChange::ClientUnpinned(client) => {
+                self.finish_client_unpinned(client, begun.seen)
             }
             UserChange::PaneForgotten(pane) => {
                 if begun.dropped {
@@ -3085,6 +3085,7 @@ impl Gate {
     /// the user wants it off after every start.
     pub fn use_store(&self, store: Arc<Store>, directory: std::path::PathBuf) {
         self.seals().limits_place(&store);
+        self.client_nos.use_store(&store);
         let stored = stored_developer(&store);
         // A mode the user wants off after every start went off with the last
         // run, and the switches of panes on hosts with it.
@@ -4686,6 +4687,8 @@ impl Gate {
                 // on the whole pane before it cut a piece out (`reading`);
                 // this is the second layer.
                 let (text, _) = command::hide_private_keys(&text);
+                // Nor the key of a client, which would let it in as another.
+                let text = crate::client_keys::hide_keys(&text).into_owned();
                 Ok(ServerMessage::Content {
                     id,
                     pane,
@@ -5566,11 +5569,19 @@ impl Service for Gate {
         }
     }
 
-    fn hello_from(
-        &self,
-        knock: &Knock<'_>,
-    ) -> Result<(ClientInfo, ServerMessage), ServerMessage> {
-        self.answer_knock(knock)
+    fn hello_from<'a>(
+        &'a self,
+        knock: &'a Knock<'a>,
+    ) -> Reply<'a, Result<(ClientInfo, ServerMessage), ServerMessage>> {
+        Box::pin(self.answer_knock(knock))
+    }
+
+    fn no_hello(&self) {
+        self.note_no_hello();
+    }
+
+    fn no_place(&self, connection: u64, client: &ClientInfo) -> ServerMessage {
+        self.refuse_for_place(connection, client)
     }
 
     fn ended(&self, connection: u64) -> Reply<'_, ()> {

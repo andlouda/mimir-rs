@@ -143,7 +143,7 @@ pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
 /// (`crate::access::USER_ROLE`), and the only words such an entry may have
 /// as its tool.
 pub const USER: &str = "user";
-pub const USER_ACTIONS: [&str; 14] = [
+pub const USER_ACTIONS: [&str; 15] = [
     "developer_mode_on",
     "developer_mode_off",
     "developer_ssh_on",
@@ -161,19 +161,23 @@ pub const USER_ACTIONS: [&str; 14] = [
     "ai_client_make_confirmed",
     "ai_client_level_confirmed",
     "ai_client_unpin_confirmed",
+    "ai_clients_checked_confirmed",
 ];
 /// The words of the entries the gate writes when the user makes a client for
 /// the control interface, removes one, gives it another highest level
 /// (`level` says which), or pins it to a program or lets go of that
 /// (`crate::access::Gate::make_client` and its like). They belong to the
 /// role [`USER`] alone; `allowed_by` says which client, by its id
-/// (`client:<id>`). Never its key, the digest of that, or a path.
-pub const AI_CLIENT_ACTIONS: [&str; 5] = [
+/// (`client:<id>`). Never its key, the digest of that, or a path. The last
+/// is about the whole list and names none
+/// (`crate::access::Gate::clients_are_checked`).
+pub const AI_CLIENT_ACTIONS: [&str; 6] = [
     "ai_client_made",
     "ai_client_removed",
     "ai_client_level",
     "ai_client_pinned",
     "ai_client_unpinned",
+    "ai_clients_checked",
 ];
 /// The words of the entries the gate writes when the user lets simple
 /// commands run unasked in a pane, or has them asked again
@@ -483,6 +487,12 @@ pub const GAVE_WAY_LOSING: &str = "gave_way_losing_permissions";
 /// to, or could not be proven (`docs/SPEC.md`, "Schlüssel je KI-Client").
 /// Always refused; the entry names the client whose key it was.
 pub const HELLO_WRONG_PROGRAM: &str = "hello_wrong_program";
+/// The word for a connection that ended before a whole hello came over it
+/// (`crate::access_server`). Of nobody: role [`UNKNOWN`], always refused.
+pub const NO_HELLO: &str = "no_hello";
+/// The role of a client that named none of [`ROLES`], or did not get to say
+/// one. Only in an entry that says it was refused at its hello.
+pub const UNKNOWN: &str = "unknown";
 /// What happened to a client apart from its hello and its calls. Under
 /// the role and the name of the client, with nothing beside them.
 pub const CLIENT_EVENTS: [&str; 3] = [GAVE_WAY, GAVE_WAY_LOSING, HELLO_WRONG_PROGRAM];
@@ -1478,8 +1488,11 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
     let by_login = role == LOGIN;
     // And what the core saw by itself.
     let by_core = role == CORE;
+    // And whoever was refused before it was known what it is.
+    let by_nobody = role == UNKNOWN && matches!(entry.outcome, AuditOutcome::Refused(_));
     let role_is_known =
-        (ROLES.contains(&role) || by_user || by_hook || by_login || by_core) && is_word(role);
+        (ROLES.contains(&role) || by_user || by_hook || by_login || by_core || by_nobody)
+            && is_word(role);
     let tool_is_known = if by_login {
         LOGIN_EVENTS.contains(&tool)
             || KEY_EVENTS.contains(&tool)
@@ -1506,6 +1519,8 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
         HOOK_EVENTS.contains(&tool)
     } else if by_core {
         HOST_SEEN_EVENTS.contains(&tool)
+    } else if by_nobody {
+        tool == HELLO || tool == NO_HELLO
     } else {
         tool == HELLO
             || CLIENT_EVENTS.contains(&tool)

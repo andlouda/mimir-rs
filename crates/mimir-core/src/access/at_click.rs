@@ -73,7 +73,6 @@ use super::{
     Gate, State, Unconfirmed, UserChange, DEVELOPER_KIND, RULE_KIND, SWITCH_KIND,
 };
 use crate::audit::is_profile_id;
-use crate::client_keys::{is_program, CLIENT_KIND};
 use crate::limits::register::Moment;
 use crate::seal::Reading;
 use crate::sets::SET_KIND;
@@ -228,7 +227,7 @@ impl Gate {
                 click.level_before = Some(self.level_as_written(*pane));
             }
             UserChange::ClientLevel { client, .. } => {
-                click.level_before = self.client_as_written(client).map(|now| now.highest);
+                click.level_before = self.client_to_change(client).map(|now| now.highest);
             }
             UserChange::Developer(_) => {
                 click.waited = self.rights_wait_for_vault();
@@ -276,7 +275,7 @@ impl Gate {
             UserChange::LocalHookAsks => self.end_local_mode(&store, &mut click),
             UserChange::ClientRemoved(client) => {
                 if is_profile_id(client) {
-                    self.drop_and_delete(&store, CLIENT_KIND, client, &mut click);
+                    self.drop_client(&store, client, &mut click);
                 } else {
                     click.failed = true;
                 }
@@ -289,19 +288,9 @@ impl Gate {
                     lowers
                 });
             }
-            // Only one that is pinned to none: another program in the place
-            // of the one it has would be let in then.
-            UserChange::ClientPinned { client, program } => {
-                self.lower_client(&store, client, &mut click, |value| {
-                    let pins = value.program.is_none() && program.as_deref().is_some_and(is_program);
-                    if pins {
-                        value.program.clone_from(program);
-                    }
-                    pins
-                });
-            }
             // `begin` made one of the mode of a switch.
             UserChange::DeveloperSwitch(..)
+            | UserChange::ClientUnpinned(_)
             | UserChange::PanePlace { .. }
             | UserChange::PaneForgotten(_) => {}
         }

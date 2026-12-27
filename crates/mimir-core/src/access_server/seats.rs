@@ -29,10 +29,10 @@
 //! the connection. `mimir mcp` opens its connection anew before its next
 //! call (`crate::mcp`).
 //!
-//! This does not make a place safe from a program that keeps calling: the
-//! socket admits every process of the user (`docs/SPEC.md`). But keeping a
-//! place costs calls, and every call is in the audit log and on the page
-//! "AI".
+//! Since 27 December 2026 only a client the gate has admitted by its key gets
+//! a place or asks another for its own (`docs/SPEC.md`, "Schlüssel je
+//! KI-Client"). A client that keeps calling keeps its place; every call is in
+//! the audit log under its name, and the user can remove it.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

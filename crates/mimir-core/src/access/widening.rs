@@ -80,6 +80,9 @@ pub enum Widening {
     ClientLevelRaised { client: String, highest: Level },
     /// The client with this id is let in from any program again.
     ClientUnpinned { client: String },
+    /// The user has looked at the list of clients, after it could not be told
+    /// which they had removed: those on it are let in again.
+    ClientsChecked,
 }
 
 impl Widening {
@@ -97,7 +100,8 @@ impl Widening {
             | Widening::DeveloperStays
             | Widening::ClientMade { .. }
             | Widening::ClientLevelRaised { .. }
-            | Widening::ClientUnpinned { .. } => None,
+            | Widening::ClientUnpinned { .. }
+            | Widening::ClientsChecked => None,
         }
     }
 
@@ -118,6 +122,7 @@ impl Widening {
             Widening::ClientMade { .. } => "ai_client_make_confirmed",
             Widening::ClientLevelRaised { .. } => "ai_client_level_confirmed",
             Widening::ClientUnpinned { .. } => "ai_client_unpin_confirmed",
+            Widening::ClientsChecked => "ai_clients_checked_confirmed",
         }
     }
 
@@ -345,21 +350,21 @@ impl Gate {
                 })
             }
             UserChange::ClientLevel { client, highest } => {
-                let now = self.client_as_written(client)?.highest;
+                // One that does not count is not known to have any level.
+                let now = self.client_to_change(client);
+                let now = now.map_or(Level::Read, |now| now.highest);
                 (*highest > now).then(|| Widening::ClientLevelRaised {
                     client: client.clone(),
                     highest: *highest,
                 })
             }
-            UserChange::ClientPinned {
-                client,
-                program: None,
-            } => {
-                let pinned = self.client_as_written(client)?.program.is_some();
-                pinned.then(|| Widening::ClientUnpinned {
+            // Nothing to let go of only where an entry that counts says so.
+            UserChange::ClientUnpinned(client) => self
+                .client_to_change(client)
+                .is_none_or(|now| now.program.is_some())
+                .then(|| Widening::ClientUnpinned {
                     client: client.clone(),
-                })
-            }
+                }),
             _ => None,
         }
     }

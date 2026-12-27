@@ -1,0 +1,72 @@
+//! The connections that have not said hello yet (`docs/SPEC.md`, "Schlüssel
+//! je KI-Client", "Ohne Schlüssel kein Platz"; finding M2 of the review of 27
+//! December 2026).
+//!
+//! They have no place among the clients: any program of the user can open a
+//! connection and say nothing, and four of those kept every client out. They
+//! stand in a room of their own, a small one, for a short time. When it is
+//! full the one that has stood there longest goes, never the newcomer: a
+//! client says its hello at once and has left the room long before that, so
+//! no number of silent connections keeps it out.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use tokio::sync::Notify;
+
+/// Those that stand there, the oldest first.
+#[derive(Default)]
+pub(super) struct Knocks(Mutex<Standing>);
+
+#[derive(Default)]
+struct Standing {
+    last: u64,
+    waiting: VecDeque<(u64, Arc<Notify>)>,
+}
+
+/// One of them. Dropping it leaves the room.
+pub(super) struct Knocking {
+    knocks: Arc<Knocks>,
+    number: u64,
+    leave: Arc<Notify>,
+}
+
+impl Knocks {
+    fn standing(&self) -> MutexGuard<'_, Standing> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets one in, and sends the oldest away where there are `most` already.
+    pub(super) fn enter(self: &Arc<Self>, most: usize) -> Knocking {
+        let leave = Arc::new(Notify::new());
+        let mut standing = self.standing();
+        while standing.waiting.len() >= most.max(1) {
+            if let Some((_, oldest)) = standing.waiting.pop_front() {
+                oldest.notify_one();
+            }
+        }
+        standing.last = standing.last.wrapping_add(1);
+        let number = standing.last;
+        standing.waiting.push_back((number, Arc::clone(&leave)));
+        drop(standing);
+        Knocking {
+            knocks: Arc::clone(self),
+            number,
+            leave,
+        }
+    }
+}
+
+impl Knocking {
+    /// Returns when it has to go for a newcomer.
+    pub(super) async fn sent_away(&self) {
+        self.leave.notified().await;
+    }
+}
+
+impl Drop for Knocking {
+    fn drop(&mut self) {
+        let mut standing = self.knocks.standing();
+        standing.waiting.retain(|(number, _)| *number != self.number);
+    }
+}

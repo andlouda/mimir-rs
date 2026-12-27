@@ -164,6 +164,9 @@ impl Gate {
         // The vault opened or locked: whether each client on a connection
         // still counts is looked at with it.
         self.look_at_clients();
+        // Before the seals of entries that are gone: a client the user removed
+        // has its entry taken with the seal, whoever put it back.
+        self.settle_clients();
         let Some(store) = self.store() else {
             return 0;
         };

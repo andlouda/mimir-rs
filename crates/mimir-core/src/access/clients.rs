@@ -9,7 +9,7 @@
 //! seal where there is a vault, or the note of the user's own click where
 //! there is none. While the seals cannot be checked nobody new is let in. A
 //! client the user pinned to a program is let in only from that program
-//! ([`Peer::program`]); what cannot be proven is another one.
+//! (`peer`); what cannot be proven is another one.
 //!
 //! From then on the client is called what the user called it: in the log,
 //! in every question and by the limits. What it says of itself is written
@@ -26,7 +26,10 @@
 //! whatever it waits for.
 //!
 //! A connection that was let in while the vault was open stays when it locks,
-//! with at most what it had then: a lower level and a removal hold at once.
+//! with at most what it had then: a lower level and a removal hold at once,
+//! and are kept beside the vault until it opens (`settled`,
+//! [`crate::seal::beside::clients`]). Where that cannot be read nobody is let
+//! in and nobody calls until the user has looked at the list.
 //!
 //! # Who changes this
 //!
@@ -37,20 +40,29 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use std::path::PathBuf;
+
 use mimir_proto::control::{HelloKey, Level, Levels, RefusalCode, ServerMessage, Tool, PROTOCOL};
 
 use super::{
-    clean_name, fixed, is_due, refused, ClientInfo, Gate, Refusal, Role, DISABLED, HELLO, HELLOS,
+    clean_name, fixed, is_due, refused, ClientInfo, Gate, Refusal, Role, DISABLED, HELLO,
     HELLO_NOT_RECORDED, TOO_MANY_HELLOS, UNKNOWN_ROLE, UNNAMED, WRONG_PROTOCOL, WRONG_ROLE,
 };
-use crate::audit::{AuditEntry, AuditOutcome, HELLO_WRONG_PROGRAM};
-use crate::client_keys::{is_program, ClientKey, ClientValue, Digest, CLIENT_KIND};
-use crate::lineage::{self, ProcessId};
+use crate::audit::{AuditEntry, AuditOutcome, HELLO_WRONG_PROGRAM, NO_HELLO};
+use crate::client_keys::{
+    key_file_of, named_in_log, ClientKey, ClientValue, Digest, CLIENT_KIND,
+};
+use crate::lineage::ProgramFile;
 use crate::pace::{Limit, Pace};
 use crate::seal::Reading;
 use crate::store::Store;
 
 mod changed;
+mod peer;
+mod settled;
+
+pub use peer::Peer;
+use peer::{is_file, Digests};
 
 /// The words of the log for what the user does with clients
 /// (`crate::audit::AI_CLIENT_ACTIONS`). Each entry says which client.
@@ -70,47 +82,34 @@ pub const REFUSED_HELLOS: Limit = Limit {
     every_ms: 10_000,
 };
 
+/// How many hellos with the right key from the wrong program are written down
+/// each. Apart from [`REFUSED_HELLOS`]: whoever uses those up must not hide
+/// the one line that says a key is in other hands.
+const WRONG_PROGRAMS: Limit = REFUSED_HELLOS;
+/// How often one client is let in, so that one that connects in a loop keeps
+/// nobody else out and does not fill the log.
+pub const CLIENT_HELLOS: Limit = Limit {
+    at_once: 20,
+    every_ms: 1_000,
+};
+
 const NO_KEY: &str = "This needs the key of a client the user made on Mimir's page \"AI\", said by \
     the program the client is for.";
 const LIST_LOCKED: &str = "Mimir's vault is not open, so Mimir cannot check who may connect. Only \
     the user opens it, in Mimir's window.";
 const CLIENT_GONE: &str = "The user removed this client, or it does not count any more.";
+const LIST_IN_DOUBT: &str = "Mimir cannot say which clients the user removed. Nobody connects \
+    until the user has looked at the list on Mimir's page \"AI\".";
+const NO_PLACE: &str = "As many clients are connected as Mimir serves at once.";
 const CLIENT_LEVEL_LOW: &str = "The user lets this client use Mimir only up to a lower level than \
     this call needs.";
-
-/// The process at the other end of a connection, as the system named it when
-/// the connection was taken.
-#[derive(Debug, Clone, Copy)]
-pub struct Peer(ProcessId);
-
-impl Peer {
-    /// The peer of a socket; `None` where the system names no process.
-    pub(crate) fn of(peer: &tokio::net::unix::UCred) -> Option<Self> {
-        lineage::of_peer(peer).map(Self)
-    }
-
-    /// The process that has this number now. For tests: the server asks the
-    /// socket.
-    pub fn of_number(number: u32) -> Option<Self> {
-        ProcessId::of(number).map(Self)
-    }
-
-    /// The program that speaks: the one of the process, or for `mimir mcp`
-    /// the one that started it. `None` where that cannot be proven.
-    fn program(self) -> Option<String> {
-        let own = std::env::current_exe().ok()?;
-        let program = lineage::speaking_program(self.0, &own)?;
-        let program = program.to_str()?.to_owned();
-        is_program(&program).then_some(program)
-    }
-}
 
 /// A hello as it came over the socket.
 #[derive(Debug, Clone, Copy)]
 pub struct Knock<'a> {
     /// The number of the connection: never zero, never used twice.
     pub connection: u64,
-    pub peer: Option<Peer>,
+    pub peer: Option<&'a Peer>,
     pub protocol: u32,
     pub role: &'a str,
     pub name: &'a str,
@@ -128,8 +127,8 @@ enum Admitted {
         digest: Digest,
         /// Its highest level then.
         highest: Level,
-        /// The program that said the key, where that was proven.
-        program: Option<String>,
+        /// The program that said the key, as far as the system told.
+        program: Option<ProgramFile>,
     },
 }
 
@@ -143,9 +142,19 @@ pub(super) struct Connections {
     removed: BTreeSet<String>,
     /// The program that last used the key of each client in this run, for
     /// the page to offer it for pinning.
-    spoke: BTreeMap<String, String>,
+    spoke: BTreeMap<String, ProgramFile>,
+    /// The digests of programs that were made in this run.
+    digests: Digests,
+    /// How often each client was let in lately, by its id; one place for
+    /// everybody without a key (a test).
+    hellos: BTreeMap<String, Pace>,
     refused: Pace,
     refused_noted: Option<u64>,
+    wrong_program: Pace,
+    wrong_program_noted: Option<u64>,
+    no_hello_noted: Option<u64>,
+    /// Where the files with the keys are written ([`Gate::use_key_files`]).
+    key_files: Option<PathBuf>,
 }
 
 impl Connections {
@@ -158,6 +167,7 @@ impl Connections {
     pub(super) fn removed(&mut self, client: &str) {
         self.removed.insert(client.to_owned());
         self.spoke.remove(client);
+        self.hellos.remove(client);
     }
 }
 
@@ -185,6 +195,8 @@ pub struct MadeClient {
     pub id: String,
     pub name: String,
     pub key: ClientKey,
+    /// The file Mimir wrote it into, where it has a place for one.
+    pub file: Option<PathBuf>,
 }
 
 /// Why no client was made.
@@ -202,6 +214,8 @@ pub enum ClientNotMade {
     NotConfirmed,
     /// The store, the vault, the log or the system did not do its part.
     NotKept,
+    /// The file with its key could not be written, or something is there.
+    KeyFile,
 }
 
 /// A client as the page "AI" lists it. Read from a file: data.
@@ -220,6 +234,8 @@ pub struct ListedClient {
     pub counts: bool,
     /// The program that last used its key in this run.
     pub spoke: Option<String>,
+    /// The file with its key, while it is where Mimir wrote it.
+    pub key_file: Option<PathBuf>,
 }
 
 /// The name as a client can have it, or `None`: one line of at most 64
@@ -261,7 +277,10 @@ fn counting_clients(store: &Store, reading: &Reading) -> Vec<(String, ClientValu
 
 impl Gate {
     /// Answers a hello that came over the socket: the one door for clients.
-    pub(super) fn answer_knock(
+    ///
+    /// Nothing is kept of the connection before the last step, and there is no
+    /// wait after it: dropped before that, it leaves nothing.
+    pub(super) async fn answer_knock(
         &self,
         knock: &Knock<'_>,
     ) -> Result<(ClientInfo, ServerMessage), ServerMessage> {
@@ -280,6 +299,7 @@ impl Gate {
                 Some(Role::Test) => Ok((Role::Test, clean_name(knock.name), Admitted::Unkeyed)),
                 Some(role) => self
                     .recognise(knock)
+                    .await
                     .map(|(name, admitted)| (role, name, admitted)),
             }
         };
@@ -287,14 +307,30 @@ impl Gate {
             Ok(let_in) => let_in,
             Err(why) => return Err(self.refuse_knock(knock, role, why)),
         };
+        let (id, highest) = match &admitted {
+            Admitted::Unkeyed => (None, Level::Run),
+            Admitted::Client { id, highest, .. } => (Some(id.clone()), *highest),
+        };
+        // The name is the user's to give again once a client is gone: the id
+        // beside it says which one it was.
+        let entry = |outcome| AuditEntry {
+            allowed_by: id.as_deref().map(named_in_log),
+            ..self.hello_entry(role.name(), name.clone(), HELLO, outcome)
+        };
         // Every hello is an entry in the log: those that are let in have a
-        // limit too.
+        // limit too, each client its own.
         let (room, noted) = {
             let now = (self.clock)();
             let mut state = self.state();
-            let room = state.hellos.has_room(now, HELLOS);
+            let state = &mut *state;
+            let pace = state
+                .clients
+                .hellos
+                .entry(id.clone().unwrap_or_default())
+                .or_default();
+            let room = pace.has_room(now, CLIENT_HELLOS);
             if room {
-                state.hellos.count(now, HELLOS);
+                pace.count(now, CLIENT_HELLOS);
             }
             (room, room || is_due(&mut state.hellos_noted, now))
         };
@@ -302,21 +338,15 @@ impl Gate {
             let refusal = fixed(RefusalCode::RateLimited, TOO_MANY_HELLOS);
             if noted {
                 let outcome = AuditOutcome::Refused(refusal.code);
-                let entry = self.hello_entry(role.name(), name, HELLO, outcome);
-                let _ = self.audit.record(&entry);
+                let _ = self.audit.record(&entry(outcome));
             }
             return Err(refused(None, refusal));
         }
         // No client without its entry.
-        let entry = self.hello_entry(role.name(), name.clone(), HELLO, AuditOutcome::Allowed);
-        if self.audit.record(&entry).is_err() {
+        if self.audit.record(&entry(AuditOutcome::Allowed)).is_err() {
             let refusal = fixed(RefusalCode::Busy, HELLO_NOT_RECORDED);
             return Err(refused(None, refusal));
         }
-        let highest = match &admitted {
-            Admitted::Unkeyed => Level::Run,
-            Admitted::Client { highest, .. } => *highest,
-        };
         {
             let mut state = self.state();
             if let Admitted::Client {
@@ -341,7 +371,7 @@ impl Gate {
 
     /// Whose key it is. The digest of the key is held against the one of
     /// every client, each in constant time and none left out once one fits.
-    fn recognise(&self, knock: &Knock<'_>) -> Result<(String, Admitted), NotLetIn> {
+    async fn recognise(&self, knock: &Knock<'_>) -> Result<(String, Admitted), NotLetIn> {
         let no_key = || NotLetIn::plain(RefusalCode::Key, NO_KEY);
         let store = self.store().ok_or_else(no_key)?;
         let reading = self.seals().reading();
@@ -353,7 +383,12 @@ impl Gate {
             .and_then(|key| ClientKey::read(key.reveal()))
             .ok_or_else(no_key)?
             .digest();
-        let removed = self.state().clients.removed.clone();
+        let nos = self.client_nos.now();
+        if nos.doubt {
+            return Err(NotLetIn::plain(RefusalCode::Key, LIST_IN_DOUBT));
+        }
+        let mut removed = self.state().clients.removed.clone();
+        removed.extend(nos.removed.iter().cloned());
         let mut found = None;
         for (id, value) in counting_clients(&store, &reading) {
             let same = value.digest().is_some_and(|kept| kept.is_same(&said));
@@ -363,16 +398,24 @@ impl Gate {
         }
         let (id, value) = found.ok_or_else(no_key)?;
         let program = knock.peer.and_then(Peer::program);
-        if value.program.is_some() && value.program != program {
-            return Err(NotLetIn {
-                refusal: fixed(RefusalCode::Key, NO_KEY),
-                wrong_program: Some(value.name),
-            });
+        if let Some(pinned) = &value.program {
+            let is_it = match (knock.peer, &program) {
+                (Some(peer), Some(program)) => {
+                    is_file(program, pinned) && self.runs_as_pinned(peer, pinned).await
+                }
+                _ => false,
+            };
+            if !is_it {
+                return Err(NotLetIn {
+                    refusal: fixed(RefusalCode::Key, NO_KEY),
+                    wrong_program: Some(value.name),
+                });
+            }
         }
         let admitted = Admitted::Client {
+            highest: nos.at_most(&id, value.highest),
             id,
             digest: said,
-            highest: value.highest,
             program,
         };
         Ok((value.name, admitted))
@@ -384,11 +427,17 @@ impl Gate {
             let now = (self.clock)();
             let mut state = self.state();
             let kept = &mut state.clients;
-            let room = kept.refused.has_room(now, REFUSED_HELLOS);
+            let (pace, limit, last) = if why.wrong_program.is_some() {
+                let last = &mut kept.wrong_program_noted;
+                (&mut kept.wrong_program, WRONG_PROGRAMS, last)
+            } else {
+                (&mut kept.refused, REFUSED_HELLOS, &mut kept.refused_noted)
+            };
+            let room = pace.has_room(now, limit);
             if room {
-                kept.refused.count(now, REFUSED_HELLOS);
+                pace.count(now, limit);
             }
-            (room, room || is_due(&mut kept.refused_noted, now))
+            (room, room || is_due(last, now))
         };
         let refusal = if room {
             why.refusal
@@ -421,6 +470,32 @@ impl Gate {
         } else {
             said
         }
+    }
+
+    /// A connection ended before a whole hello came over it: silent for too
+    /// long, or something else than a hello. Written down once in a while.
+    pub(super) fn note_no_hello(&self) {
+        let now = (self.clock)();
+        if is_due(&mut self.state().clients.no_hello_noted, now) {
+            let outcome = AuditOutcome::Refused(RefusalCode::Protocol);
+            let entry = self.hello_entry(UNKNOWN_ROLE, UNNAMED.to_owned(), NO_HELLO, outcome);
+            let _ = self.audit.record(&entry);
+        }
+    }
+
+    /// A client that was let in found no place at the server.
+    pub(super) fn refuse_for_place(&self, connection: u64, client: &ClientInfo) -> ServerMessage {
+        let id = match self.state().clients.admitted.get(&connection) {
+            Some(Admitted::Client { id, .. }) => Some(named_in_log(id)),
+            _ => None,
+        };
+        let outcome = AuditOutcome::Refused(RefusalCode::Busy);
+        let entry = AuditEntry {
+            allowed_by: id,
+            ..self.hello_entry(client.role.name(), client.name.clone(), HELLO, outcome)
+        };
+        let _ = self.audit.record(&entry);
+        refused(None, fixed(RefusalCode::Busy, NO_PLACE))
     }
 
     fn hello_entry(
@@ -469,6 +544,10 @@ impl Gate {
             }) if !is_removed => (id, digest, highest, program),
             _ => return Err(gone()),
         };
+        let nos = self.client_nos.now();
+        if nos.doubt || nos.removed.contains(&id) {
+            return Err(gone());
+        }
         let store = self.store().ok_or_else(gone)?;
         let reading = self.seals().reading();
         // Since the vault locked nothing can be checked: the client has what
@@ -486,13 +565,15 @@ impl Gate {
         let value = value
             .filter(ClientValue::is_sound)
             .filter(|value| value.digest().is_some_and(|kept| kept.is_same(&digest)))
-            .filter(|value| value.program.is_none() || value.program == program)
+            .filter(|value| {
+                value.program.as_ref().is_none_or(|pinned| {
+                    let runs = program.as_ref();
+                    runs.is_some_and(|runs| is_file(runs, pinned))
+                })
+            })
             .ok_or_else(gone)?;
-        Ok(if withheld {
-            value.highest.min(then)
-        } else {
-            value.highest
-        })
+        let highest = nos.at_most(&id, value.highest);
+        Ok(if withheld { highest.min(then) } else { highest })
     }
 
     /// Whether whoever is on this connection may make a call of this tool at
@@ -546,6 +627,19 @@ impl Gate {
         self.clients_bell.send_modify(|_| {});
     }
 
+    /// Whether it cannot be said which clients the user removed: nobody is
+    /// let in until they have looked at the list
+    /// ([`Gate::clients_are_checked`]).
+    pub fn clients_in_doubt(&self) -> bool {
+        self.client_nos.now().doubt
+    }
+
+    /// Where the file with the key of each client is written when it is
+    /// made. Without this the key is only in the answer.
+    pub fn use_key_files(&self, directory: PathBuf) {
+        self.state().clients.key_files = Some(directory);
+    }
+
     /// Every client there is, by their names, for the page "AI".
     pub fn ai_clients(&self) -> Vec<ListedClient> {
         let Some(store) = self.store() else {
@@ -553,21 +647,28 @@ impl Gate {
         };
         let reading = self.seals().reading();
         let entries = reading.entries(&store, CLIENT_KIND).unwrap_or_default();
+        let nos = self.client_nos.now();
         let state = self.state();
+        let file_of = |id: &str| key_file_of(state.clients.key_files.as_deref()?, id);
         let mut listed: Vec<ListedClient> = entries
             .into_iter()
             .map(|read| {
                 let id = read.id().to_owned();
-                let spoke = state.clients.spoke.get(&id).cloned();
+                let spoke = state.clients.spoke.get(&id);
+                let spoke = spoke.and_then(|program| program.path.to_str().map(str::to_owned));
                 let value = read
                     .shown_as::<ClientValue>()
                     .filter(ClientValue::is_sound);
                 match value {
                     Some(value) => ListedClient {
-                        counts: read.counts() && !state.clients.removed.contains(&id),
+                        counts: read.counts()
+                            && !nos.doubt
+                            && !nos.removed.contains(&id)
+                            && !state.clients.removed.contains(&id),
                         name: value.name,
-                        highest: value.highest,
-                        program: value.program,
+                        highest: nos.at_most(&id, value.highest),
+                        program: value.program.map(|pinned| pinned.path),
+                        key_file: file_of(&id),
                         made: value.made,
                         spoke,
                         id,
@@ -580,6 +681,7 @@ impl Gate {
                         made: 0,
                         counts: false,
                         spoke: None,
+                        key_file: file_of(&id),
                         id,
                     },
                 }

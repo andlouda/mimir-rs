@@ -699,6 +699,9 @@ impl LocalHost {
             crate::instance::VARIABLE.to_owned(),
             crate::instance::current().name().map(str::to_owned),
         ));
+        // The key of an AI client is that client's alone: one this process
+        // was started with would reach every program of every pane.
+        environment.push((crate::client_keys::KEY_VARIABLE.to_owned(), None));
         environment
     }
 
@@ -2152,5 +2155,15 @@ mod tests {
         for not_plain in ["", ".", "..", "a/b", "a b", "a\nb", "a\rb", "é", "$HOME"] {
             assert!(!plain_name(not_plain), "{not_plain:?}");
         }
+    }
+
+    /// Finding L1 of the review of 27 December 2026: a Mimir that was started
+    /// with the key of an AI client in its environment handed it to every
+    /// program of every pane.
+    #[test]
+    fn the_key_of_an_ai_client_reaches_no_pane() {
+        let host = LocalHost::new("/bin/sh".into(), TmuxServer::default(), Vec::new());
+        let taken = (crate::client_keys::KEY_VARIABLE.to_owned(), None);
+        assert!(host.pane_environment(None).contains(&taken));
     }
 }

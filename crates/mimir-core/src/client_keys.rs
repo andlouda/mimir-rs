@@ -14,7 +14,8 @@
 //!
 //! # Where a key comes from on the side of the client
 //!
-//! From a file the configuration of the agent names ([`from_file`]), or from
+//! From a file the configuration of the agent names ([`from_file`]), which
+//! Mimir wrote when the client was made ([`file`]), or from
 //! the environment variable [`KEY_VARIABLE`]. Never from the command line,
 //! which every program on the machine can read.
 
@@ -31,6 +32,11 @@ use zeroize::Zeroizing;
 use crate::audit::is_profile_id;
 use crate::plain_file;
 use crate::secrets;
+
+mod file;
+
+pub(crate) use file::{remove_key_file, write_key_file};
+pub use file::{key_file_of, KEY_DIRECTORY};
 
 /// The kind of the entries of clients in the store.
 pub const CLIENT_KIND: &str = "ai_client";
@@ -140,6 +146,64 @@ impl fmt::Debug for Digest {
     }
 }
 
+/// The program a client is pinned to: the file it was started from, as it
+/// was when the user pinned it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinnedProgram {
+    /// As `/proc/<pid>/exe` names it.
+    pub path: String,
+    pub device: u64,
+    pub inode: u64,
+    /// SHA-256 of the file, as hexadecimal digits.
+    pub sha256: String,
+}
+
+impl PinnedProgram {
+    fn is_sound(&self) -> bool {
+        is_program(&self.path) && self.sha256.len() == 64 && is_lower_hex(&self.sha256)
+    }
+}
+
+/// The shells: a client that is started through one could be anybody's.
+const SHELLS: [&str; 10] = [
+    "sh", "bash", "dash", "zsh", "fish", "ksh", "mksh", "csh", "tcsh", "busybox",
+];
+
+/// Whether this program is a shell. A client cannot be pinned to one: it says
+/// nothing about the agent.
+pub fn is_shell(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    SHELLS.contains(&name)
+}
+
+/// Text without the keys of clients in it: what stands in a pane goes to
+/// clients, and a key there would let one in as another. A key that a line
+/// break cuts in two is not found.
+pub fn hide_keys(text: &str) -> std::borrow::Cow<'_, str> {
+    let length = KEY_BYTES * 2;
+    let mut found = Vec::new();
+    for (at, _) in text.match_indices(KEY_START) {
+        let digits = at + KEY_START.len();
+        let end = digits + length;
+        if text.get(digits..end).is_some_and(is_lower_hex) {
+            found.push((at, end));
+        }
+    }
+    if found.is_empty() {
+        return text.into();
+    }
+    let mut shown = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, end) in found {
+        shown.push_str(&text[from..at]);
+        shown.push_str("[key hidden by Mimir]");
+        from = end;
+    }
+    shown.push_str(&text[from..]);
+    shown.into()
+}
+
 /// What an entry of kind [`CLIENT_KIND`] holds. Not the key.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -150,9 +214,8 @@ pub struct ClientValue {
     digest: String,
     /// The highest level it may use.
     pub highest: Level,
-    /// The one program that may use the key, as `/proc/<pid>/exe` names it;
-    /// `null` for any.
-    pub program: Option<String>,
+    /// The one program that may use the key; `null` for any.
+    pub program: Option<PinnedProgram>,
     /// When it was made, in milliseconds since the Unix epoch.
     pub made: u64,
 }
@@ -180,7 +243,7 @@ impl ClientValue {
             && !self.name.trim().is_empty()
             && self.name.chars().count() <= MAX_CLIENT_NAME
             && !self.name.chars().any(char::is_control)
-            && self.program.as_deref().is_none_or(is_program)
+            && self.program.as_ref().is_none_or(PinnedProgram::is_sound)
     }
 }
 
@@ -332,14 +395,44 @@ mod tests {
             change(&mut value);
             value.is_sound()
         };
-        assert!(with(|value| value.program = Some("/usr/bin/claude".into())));
-        assert!(!with(|value| value.program = Some("claude".into())));
+        fn pinned(path: &str) -> Option<PinnedProgram> {
+            Some(PinnedProgram {
+                path: path.into(),
+                device: 1,
+                inode: 2,
+                sha256: "0".repeat(64),
+            })
+        }
+        assert!(with(|value| value.program = pinned("/usr/bin/claude")));
+        assert!(!with(|value| value.program = pinned("claude")));
         assert!(!with(|value| {
-            value.program = Some("/usr/bin/claude (deleted)".into())
+            value.program = pinned("/usr/bin/claude (deleted)")
+        }));
+        assert!(!with(|value| {
+            value.program = pinned("/usr/bin/claude");
+            value.program.as_mut().unwrap().sha256.clear();
         }));
         assert!(!with(|value| value.name = " ".into()));
         assert!(!with(|value| value.name = "a\nb".into()));
         assert!(!with(|value| value.digest = "00".into()));
+    }
+
+    /// Finding H2: a key on the screen of a pane let a client of level 1 in
+    /// as another.
+    #[test]
+    fn a_key_in_the_text_of_a_pane_is_hidden() {
+        let key = ClientKey::make().unwrap();
+        let text = format!("$ cat\n{0} {0}x\nmimir_ grün mimir_0", key.reveal());
+        let hidden = hide_keys(&text);
+        assert!(!hidden.contains(key.reveal()));
+        assert!(hidden.starts_with("$ cat\n[key") && hidden.ends_with("x\nmimir_ grün mimir_0"));
+        assert_eq!(hide_keys("mimir_grün"), "mimir_grün");
+    }
+
+    #[test]
+    fn a_shell_is_known_by_its_name() {
+        assert!(is_shell("/usr/bin/dash") && is_shell("/bin/bash"));
+        assert!(!is_shell("/usr/bin/claude") && !is_shell("/usr/bin/bash-like"));
     }
 
     #[test]

@@ -13,14 +13,19 @@ use super::{
 };
 use crate::access::at_click::{Click, Seen};
 use crate::access::{live_value, Clicked, Gate, UserChange, Widening};
+use crate::seal::Reading;
 use crate::audit::AuditEntry;
-use crate::client_keys::{named_in_log, ClientKey, ClientValue, CLIENT_KIND, MAX_CLIENTS};
+use crate::client_keys::{
+    is_shell, named_in_log, remove_key_file, write_key_file, ClientKey, ClientValue, CLIENT_KIND,
+    MAX_CLIENTS,
+};
 use crate::store::Store;
 
 impl Gate {
     /// Makes a client of this name, as the user confirmed it a moment ago
     /// ([`Widening::ClientMade`], for exactly this name and level). The key
-    /// is in the answer and nowhere else. Only the window calls this: there
+    /// is in the file of the client ([`Gate::use_key_files`]) and in the
+    /// answer, and nowhere else. Only the window calls this: there
     /// is no tool for it, and there must never be one. May wait for the log.
     pub fn make_client(
         &self,
@@ -62,14 +67,37 @@ impl Gate {
         let id = Store::new_id().map_err(|_| ClientNotMade::NotKept)?;
         let key = ClientKey::make().ok_or(ClientNotMade::NotKept)?;
         let value = ClientValue::new(name.clone(), &key, highest, (self.clock)());
+        // The file first: a client whose key is nowhere is of no use, and a
+        // key without its client lets nobody in.
+        let directory = self.state().clients.key_files.clone();
+        let file = match &directory {
+            Some(directory) => {
+                let written = write_key_file(directory, &id, &key);
+                Some(written.map_err(|_| ClientNotMade::KeyFile)?)
+            }
+            None => None,
+        };
+        let take_back = || {
+            if let Some(directory) = &directory {
+                remove_key_file(directory, &id);
+            }
+        };
         if !self.note_client(CLIENT_MADE, &id, Some(highest)) {
+            take_back();
             return Err(ClientNotMade::NotKept);
         }
         let write = || {
             store.put(CLIENT_KIND, &id, &value).is_ok() && self.sealed_now(CLIENT_KIND, &id, &value)
         };
         let why = match self.gives(clicked.seen, write) {
-            Some(true) => return Ok(MadeClient { id, name, key }),
+            Some(true) => {
+                return Ok(MadeClient {
+                    id,
+                    name,
+                    key,
+                    file,
+                })
+            }
             Some(false) => {
                 // Without its seal it lets nobody in, and nobody has its
                 // key: nothing of it stays.
@@ -78,6 +106,7 @@ impl Gate {
             }
             None => ClientNotMade::NotConfirmed,
         };
+        take_back();
         // The log said it was made.
         let _ = self.note_client(CLIENT_REMOVED, &id, None);
         Err(why)
@@ -89,13 +118,45 @@ impl Gate {
         self.finish(self.begin(UserChange::ClientRemoved(client.to_owned())))
     }
 
-    /// The level and the program an entry says, sealed or not: what a change
-    /// is compared with.
-    pub(in crate::access) fn client_as_written(&self, client: &str) -> Option<ClientValue> {
-        let value = live_value(self.store()?.as_ref(), CLIENT_KIND, client)?;
-        serde_json::from_value(value)
-            .ok()
-            .filter(ClientValue::is_sound)
+    /// What an entry says, for a change to be compared with: only one that
+    /// counts, so that nobody who writes a file decides whether a change
+    /// needs the user's yes (finding L5). While the seals cannot be checked
+    /// the entry as it is written: nothing is given then anyway.
+    pub(in crate::access) fn client_to_change(&self, client: &str) -> Option<ClientValue> {
+        let store = self.store()?;
+        let reading = self.seals().reading();
+        let read = reading.entry(&store, CLIENT_KIND, client).ok()??;
+        let value = if matches!(reading, Reading::Withheld(_)) {
+            read.shown_as::<ClientValue>()
+        } else {
+            read.counted_as::<ClientValue>()
+        };
+        value.filter(ClientValue::is_sound)
+    }
+
+    /// The click that removes a client. What the vault does not take now is
+    /// kept beside it, before the entry goes: a run that breaks off between
+    /// the two has removed the client.
+    pub(in crate::access) fn drop_client(
+        &self,
+        store: &Store,
+        client: &str,
+        click: &mut Click,
+    ) {
+        let remove = || {
+            self.client_nos.say(|nos| {
+                nos.removed.insert(client.to_owned());
+                nos.highest.remove(client);
+            })
+        };
+        let withheld = matches!(self.seals().reading(), Reading::Withheld(_));
+        if withheld && !remove() {
+            click.failed = true;
+        }
+        self.drop_and_delete(store, CLIENT_KIND, client, click);
+        if !withheld && click.seal_left && !remove() {
+            click.failed = true;
+        }
     }
 
     /// The click that takes something from a client: `change` makes the
@@ -119,6 +180,16 @@ impl Gate {
             return;
         };
         if change(&mut value) {
+            // Its seal cannot follow now: kept beside the vault, first.
+            if matches!(self.seals().reading(), Reading::Withheld(_)) {
+                let highest = value.highest;
+                let said = self.client_nos.say(|nos| {
+                    nos.highest.insert(client.to_owned(), highest);
+                });
+                if !said {
+                    click.failed = true;
+                }
+            }
             let before = stored.as_ref();
             let _ = self.lower_entry(store, CLIENT_KIND, client, before, &value, true, click);
         }
@@ -128,6 +199,10 @@ impl Gate {
     pub(in crate::access) fn finish_client_removed(&self, client: &str, click: &Click) -> bool {
         if click.removed > 0 {
             let _ = self.note_client(CLIENT_REMOVED, client, None);
+        }
+        let directory = self.state().clients.key_files.clone();
+        if let Some(directory) = directory {
+            remove_key_file(&directory, client);
         }
         click.removed > 0 && !click.failed && !click.seal_left
     }
@@ -147,6 +222,7 @@ impl Gate {
         if highest > before {
             return self.give_client(client, CLIENT_LEVEL, Some(highest), seen, |value| {
                 value.highest = highest;
+                true
             });
         }
         if click.lowered {
@@ -155,36 +231,45 @@ impl Gate {
         !click.failed
     }
 
-    /// The log for a client that was pinned at the click, or letting go of
-    /// its program, which came with its ticket.
-    pub(in crate::access) fn finish_client_pin(
-        &self,
-        client: &str,
-        program: Option<&str>,
-        seen: Seen,
-        click: &Click,
-    ) -> bool {
-        if program.is_none() {
-            return self.give_client(client, CLIENT_UNPINNED, None, seen, |value| {
-                value.program = None;
-            });
-        }
-        if click.lowered {
-            let _ = self.note_client(CLIENT_PINNED, client, None);
-        }
-        click.lowered && !click.failed
+    /// The user let go of the program a client is pinned to, which came with
+    /// its ticket.
+    pub(in crate::access) fn finish_client_unpinned(&self, client: &str, seen: Seen) -> bool {
+        self.give_client(client, CLIENT_UNPINNED, None, seen, |value| {
+            value.program.take().is_some()
+        })
     }
 
-    /// Gives a client more than it had: only over an entry that counts, with
-    /// its entry in the log first, and not if the user took something away
-    /// since.
+    /// Pins a client to the program that last used its key in this run, as
+    /// the user chose on the page "AI": to the file it is now, with its
+    /// digest. `false`, and nothing changes, for a client that is pinned
+    /// already, for a shell, where the file at that path is another one by
+    /// now, and while the vault has to be opened first. Reads the whole
+    /// program and may wait for the log: not for the window's own thread.
+    pub fn pin_client(&self, clicked: Clicked, client: &str) -> bool {
+        let seen = self.state().clients.spoke.get(client).cloned();
+        let Some(pin) = seen
+            .filter(|seen| !is_shell(&seen.path.to_string_lossy()))
+            .and_then(|seen| self.pin_of(&seen))
+        else {
+            return false;
+        };
+        self.give_client(client, CLIENT_PINNED, None, clicked.seen, |value| {
+            let is_free = value.program.is_none();
+            value.program.get_or_insert(pin);
+            is_free
+        })
+    }
+
+    /// Changes a client that counts, with its entry in the log first, and not
+    /// if the user took something away since. `change` says whether there is
+    /// anything to do.
     fn give_client(
         &self,
         client: &str,
         action: &'static str,
         level: Option<Level>,
         seen: Seen,
-        change: impl FnOnce(&mut ClientValue),
+        change: impl FnOnce(&mut ClientValue) -> bool,
     ) -> bool {
         if self.rights_wait_for_vault() {
             return false;
@@ -202,9 +287,20 @@ impl Gate {
         else {
             return false;
         };
-        change(&mut value);
+        if !change(&mut value) {
+            return false;
+        }
         let write = || {
-            store.put(CLIENT_KIND, client, &value).is_ok()
+            // A lower level that is still kept beside the vault is lifted by
+            // this click with the rest.
+            let raised = value.highest;
+            let nos = self.client_nos.now();
+            let lifted = nos.at_most(client, raised) == raised
+                || self.client_nos.say(|nos| {
+                    nos.highest.remove(client);
+                });
+            lifted
+                && store.put(CLIENT_KIND, client, &value).is_ok()
                 && self.sealed_now(CLIENT_KIND, client, &value)
         };
         let done = self.note_client(action, client, level) && self.gives(seen, write) == Some(true);
