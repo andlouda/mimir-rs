@@ -716,17 +716,19 @@ async fn greet<'a>(
 ) -> Option<Listed<'a>> {
     // Nothing in time, or somebody else needs the room: closed without a
     // word. The log hears of it once in a while.
-    let said = timeout(shared.limits.hello_patience, next_message(stream));
-    tokio::pin!(said);
-    let first = tokio::select! {
-        biased;
-        first = &mut said => first.ok(),
-        // Who has said it already is not sent away unheard (finding N9): the
-        // hello can lie there without this task having looked.
-        () = knocking.sent_away() => timeout(LAST_MOMENT, said)
-            .await
-            .ok()
-            .and_then(Result::ok),
+    let first = {
+        let said = timeout(shared.limits.hello_patience, next_message(stream));
+        tokio::pin!(said);
+        tokio::select! {
+            biased;
+            first = &mut said => first.ok(),
+            // Who has said it already is not sent away unheard (finding N9):
+            // the hello can lie there without this task having looked.
+            () = knocking.sent_away() => timeout(LAST_MOMENT, said)
+                .await
+                .ok()
+                .and_then(Result::ok),
+        }
     };
     drop(knocking);
     let first = first.unwrap_or(Incoming::End);

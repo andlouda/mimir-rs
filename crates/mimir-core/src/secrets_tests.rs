@@ -323,7 +323,13 @@ fn after_another_master_password_the_old_head_and_the_old_password_open_nothing_
     for (id, _) in kept() {
         assert!(other.get(&id).unwrap().is_none(), "{id:?}");
     }
-    assert_eq!(other.findings().unwrap().missing.len(), kept().len());
+    // Nor what the vault keeps of its ways since a hardware key is one.
+    let mut wanted: Vec<SecretId> = kept().into_iter().map(|(id, _)| id).collect();
+    wanted.push(SecretId::new(WAY_PINS).unwrap());
+    let mut missing = other.findings().unwrap().missing;
+    wanted.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    missing.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(missing, wanted);
 }
 
 #[test]
