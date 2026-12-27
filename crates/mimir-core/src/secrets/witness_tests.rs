@@ -44,7 +44,7 @@ fn the_entries_of_a_vault_of_format_2_moved_aside_do_not_get_new_seals() {
     private_directory(&witness).unwrap();
     let vault = Arc::new(Vault::open(&directory));
     vault.set_up_second_format(&secret(MASTER)).unwrap();
-    assert!(!seals_made_in(&[witness.clone()]));
+    assert!(!seals_made_in(std::slice::from_ref(&witness)));
     let open = SealState::Open {
         rollback_checked: false,
     };
@@ -137,8 +137,8 @@ fn the_witness_goes_with_the_marker_when_the_user_ends_the_vault() {
     let place = tempfile::tempdir().unwrap();
     let witness = place.path().join("data");
     private_directory(&witness).unwrap();
-    crate::vault_marker::note_seals_made(&[witness.clone()]);
-    assert!(seals_made_in(&[witness.clone()]));
+    crate::vault_marker::note_seals_made(std::slice::from_ref(&witness));
+    assert!(seals_made_in(std::slice::from_ref(&witness)));
     crate::vault_marker::VaultMarkers::new([witness.clone()])
         .remove()
         .unwrap();
