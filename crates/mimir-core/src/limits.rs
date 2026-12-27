@@ -31,6 +31,7 @@ use crate::bar_sets::MAX_BAR_LISTS;
 
 pub(crate) mod moved;
 pub mod register;
+pub(crate) mod writes;
 
 /// The most sessions with a restriction of their own.
 pub const MAX_SESSIONS: usize = 120;
@@ -414,6 +415,21 @@ impl Limits {
     /// Whether the state was lost and made anew when nobody remembered it.
     pub(crate) fn is_rebuilt(&self) -> bool {
         self.rebuilt
+    }
+
+    /// Whether no session has more by this state than by the other one: the
+    /// other adds nothing to it.
+    pub(crate) fn restricts_no_less_than(&self, other: &Self) -> bool {
+        let level = |limits: &Self, place: &Place| limits.level_at_most(place).unwrap_or(Level::Run);
+        (self.rebuilt || !other.rebuilt)
+            && self.places().chain(other.places()).all(|place| {
+                let sets = match (self.sets_at_most(place), other.sets_at_most(place)) {
+                    (_, None) => true,
+                    (None, Some(_)) => false,
+                    (Some(ours), Some(theirs)) => ours.is_subset(theirs),
+                };
+                sets && level(self, place) <= level(other, place)
+            })
     }
 
     /// These sessions alone, and nothing of the hook and the bar lists.
