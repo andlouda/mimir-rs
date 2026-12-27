@@ -653,7 +653,7 @@ impl Gate {
 
 /// The sets the profile of a host switches on in its panes: only of a profile
 /// that reaches clients, whose seal covers all of it.
-fn profile_sets(store: &Store, reading: &Reading, profile: &str) -> BTreeSet<String> {
+pub(super) fn profile_sets(store: &Store, reading: &Reading, profile: &str) -> BTreeSet<String> {
     crate::profiles::under_seal(store, reading, profile)
         .filter(|read| read.counts)
         .map(|read| read.profile)

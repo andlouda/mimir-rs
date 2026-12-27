@@ -44,7 +44,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use mimir_proto::control::Level;
 
 use super::at_click::Seen;
-use super::{AccessSettings, AnswerWay, Begun, Clicked, Gate, UserChange, USER_ROLE, WINDOW};
+use super::{
+    AccessSettings, AnswerWay, Begun, Clicked, Gate, StandingList, UserChange, USER_ROLE, WINDOW,
+};
 use crate::audit::{AuditEntry, AuditOutcome};
 
 /// For how long a ticket has to have stood before its yes counts, by the
@@ -78,6 +80,9 @@ pub enum Widening {
     DeveloperSshOn,
     /// The developer mode no longer goes off at every start.
     DeveloperStays,
+    /// What the user allowed for good counts again: this, and nothing else.
+    /// Only a settings preset asks for it.
+    StandingCounts(StandingList),
 }
 
 impl Widening {
@@ -92,7 +97,8 @@ impl Widening {
             | Widening::LevelOn(_)
             | Widening::DeveloperOn
             | Widening::DeveloperSshOn
-            | Widening::DeveloperStays => None,
+            | Widening::DeveloperStays
+            | Widening::StandingCounts(_) => None,
         }
     }
 
@@ -110,6 +116,7 @@ impl Widening {
             Widening::DeveloperOn => "developer_mode_confirmed",
             Widening::DeveloperSshOn => "developer_ssh_confirmed",
             Widening::DeveloperStays => "developer_stays_confirmed",
+            Widening::StandingCounts(_) => "standing_counts_confirmed",
         }
     }
 
@@ -452,7 +459,7 @@ impl Gate {
 
     /// Uses up the grants for all of these, or for none of them if one is
     /// missing.
-    fn use_grants(&self, wanted: &[Widening]) -> bool {
+    pub(super) fn use_grants(&self, wanted: &[Widening]) -> bool {
         let now = (self.clock)();
         let mut state = self.state();
         let kept = &mut state.widenings;
@@ -488,10 +495,14 @@ impl Gate {
             return false;
         }
         let turn = self.kept_turn();
+        // What another window took away is known only once it was read.
+        self.seals().limits_look();
         if self.state().seen() != clicked.seen {
             return false;
         }
-        self.set_settings_in_turn(settings, &turn);
-        true
+        let done = self.set_settings_in_turn(settings, &turn);
+        drop(turn);
+        self.log_machine_takings();
+        done
     }
 }

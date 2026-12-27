@@ -208,13 +208,31 @@ impl PresetId {
 #[serde(deny_unknown_fields)]
 pub struct ActiveValue {
     preset: String,
+    /// The log has it that what this preset opened until the next start ended.
+    /// It says nothing else, and is left out until then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ended: bool,
 }
 
 impl ActiveValue {
     pub fn of(preset: &PresetId) -> Self {
         Self {
             preset: preset.word().to_owned(),
+            ended: false,
         }
+    }
+
+    /// The same, with its end in the log.
+    pub fn ended(preset: &PresetId) -> Self {
+        Self {
+            ended: true,
+            ..Self::of(preset)
+        }
+    }
+
+    /// Whether the log still has to hear of its end.
+    pub fn end_is_unsaid(value: &Value) -> bool {
+        serde_json::from_value::<Self>(value.clone()).is_ok_and(|value| !value.ended)
     }
 
     /// The preset a stored value names, if it names one.

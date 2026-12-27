@@ -1,10 +1,7 @@
 //! Settings presets in the gate (`docs/SPEC.md`, "Einstellungsvorlagen";
 //! [`crate::presets`] has the four of Mimir and the comparison): what holds
-//! right now, which preset was chosen last, and the user's own ones.
-//!
-//! Nothing here applies a preset. That takes what the register of
-//! restrictions does not have yet (`docs/VORLAGEN-BAUPLAN.md`, V1 to V5), and
-//! half of it would make "everything asks" untrue.
+//! right now, which preset was chosen last, and the user's own ones. Applying
+//! one is in `super::apply_preset`.
 //!
 //! An own preset gives nothing by itself. But the user's yes will be about
 //! its name and its values, so it counts only with its seal where there is a
@@ -23,7 +20,7 @@ use super::{Clicked, Gate, SealedKind, Unconfirmed};
 use crate::audit::{is_profile_id, AuditEntry};
 use crate::presets::plan::{Gives, HookEntry, Posture};
 use crate::presets::{
-    ActiveValue, OwnPreset, Preset, PresetId, Standing, ACTIVE_KIND, MAX_OWN, PRESET_KIND,
+    ActiveValue, OwnPreset, Preset, PresetId, ACTIVE_KIND, MAX_OWN, PRESET_KIND,
 };
 use crate::record_level;
 use crate::seal::{Reading, SealState};
@@ -86,6 +83,30 @@ pub(super) fn chosen_at_start(store: &Store) -> Option<PresetId> {
     ActiveValue::read(newest.value.as_ref()?).map(PresetId::after_start)
 }
 
+/// The entry of the chosen preset by its id, where that preset opens the
+/// developer mode and the log has not heard yet that it ended with its run. Of
+/// one of the user's own what the file says, sealed or not: it only decides
+/// about a line in the log.
+pub(super) fn unsaid_end(store: &Store) -> Option<(String, PresetId)> {
+    let listing = store.list::<serde_json::Value>(ACTIVE_KIND).ok()?;
+    let newest = listing
+        .live()
+        .max_by_key(|entry| (entry.modified, entry.id.clone()))?;
+    let value = newest.value.as_ref()?;
+    let chosen = ActiveValue::read(value).filter(|_| ActiveValue::end_is_unsaid(value))?;
+    let opens_mode = match &chosen {
+        PresetId::BuiltIn(built_in) => built_in.preset().developer.is_on(),
+        PresetId::Own(id) => {
+            let entry = store.get::<serde_json::Value>(PRESET_KIND, id).ok()??;
+            OwnPreset::sound_in(entry.value.as_ref()?)?
+                .holds
+                .developer
+                .is_on()
+        }
+    };
+    opens_mode.then(|| (newest.id.clone(), chosen))
+}
+
 /// The own presets that could be one but carry no seal, for the page "AI".
 /// One that is damaged is not among them: nobody can say yes to it.
 pub(super) fn unconfirmed_presets(store: &Store, reading: &Reading) -> Vec<Unconfirmed> {
@@ -114,6 +135,7 @@ impl Gate {
     pub fn posture(&self, hook_entry: HookEntry) -> Posture {
         let state = self.seal_state();
         let (store, seals) = (self.store(), self.seals());
+        let look = self.look_at_machine();
         let readable = state != SealState::Unreadable && !self.data_unusable();
         let gives = match state {
             _ if !readable => Gives::Unreadable,
@@ -122,10 +144,8 @@ impl Gate {
             _ => Gives::Possible,
         };
         Posture {
-            levels: Some(self.settings().levels),
-            // Nothing can have the user's approvals rest yet. Once the
-            // register can (V3 of the build plan), it is asked here.
-            standing: Some(Standing::Counts),
+            levels: Some(self.settings_by(&look).levels),
+            standing: look.standing_said(),
             developer: readable.then(|| self.developer_switches()),
             hook_asks: self.hook_asks(),
             hook_entry,
@@ -143,7 +163,7 @@ impl Gate {
     /// Whether the checking hook of this machine asks at dangers, also once
     /// the vault is open again: while it is locked an entry that says
     /// something else does not count, and would then.
-    fn hook_asks(&self) -> bool {
+    pub(super) fn hook_asks(&self) -> bool {
         let mode = self.local_hook_mode();
         mode.says.is_none() || (!mode.counts && !self.rights_wait_for_vault())
     }
@@ -338,9 +358,14 @@ impl Gate {
     /// Writes an entry of the user's about an own preset, by its id and
     /// never by its name. `false` if the log does not take it.
     pub(super) fn note_preset(&self, action: &'static str, id: &str) -> bool {
+        self.note_preset_of(action, &PresetId::Own(id.to_owned()))
+    }
+
+    /// The same for any preset.
+    pub(super) fn note_preset_of(&self, action: &'static str, preset: &PresetId) -> bool {
         let entry = AuditEntry {
             pane: None,
-            allowed_by: Some(PresetId::Own(id.to_owned()).named_in_log()),
+            allowed_by: Some(preset.named_in_log()),
             ..self.pane_entry(0, action)
         };
         self.audit.record(&entry).is_ok()

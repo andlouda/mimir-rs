@@ -371,6 +371,7 @@ use crate::bar_sets::{BAR_KIND, LOCAL_MODE_KIND};
 use crate::command::{self, Danger};
 use crate::forge;
 use crate::host_sessions;
+use crate::limits::MachineItem;
 use crate::pace::{Limit, Pace};
 use crate::pane_name;
 use crate::presets::PRESET_KIND;
@@ -380,6 +381,7 @@ use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
 
 mod answer_way;
+mod apply_preset;
 mod at_click;
 mod bars;
 mod hops;
@@ -397,12 +399,17 @@ mod place;
 mod presets;
 mod restrictions;
 mod sets;
+mod standing;
 mod standing_line;
 mod taken_over;
 mod unticketed;
 mod widening;
 
 pub use answer_way::{AnswerWay, How};
+pub use apply_preset::{
+    AskedAbout, CoreSide, NarrowingBegun, NotNarrowed, PresetNarrowed, PresetNext, PresetOpened,
+    PresetShown, PRESET_APPLIED, PRESET_ENDED, PRESET_OPENED, PRESET_TAKEN_BACK,
+};
 pub use at_click::Clicked;
 use at_click::{Click, Seen};
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
@@ -411,6 +418,7 @@ use levels::{LevelValue, SessionPlace};
 pub(crate) use limits::{sealed_levels, sealed_limits};
 pub use local_mode::{LocalHookMode, LOCAL_ASKS, LOCAL_ONLY_BAR};
 pub use lowered::SEALS_SETTLED;
+pub use machine::{MACHINE_LEVEL_OFF, STANDING_HELD};
 pub(crate) use named_list::stands_as_named;
 pub use named_list::{ListInForce, NamedList};
 use open_call::{Carrying, OpenCall};
@@ -424,6 +432,7 @@ pub use sets::{
     ListedSet, PaneSets, SetOffered, SET_CONFIRMED, SET_IMPORTED, SET_OFF, SET_ON, SET_REMOVED,
     SET_SAVED,
 };
+pub use standing::{Approval, StandingList};
 pub use taken_over::{TakenOver, SEALS_CONFIRMED_TOGETHER};
 pub use widening::{Ticket, Widening, WideningRefused, WIDENING_PATIENCE_MS, WIDENING_REST_MS};
 
@@ -683,6 +692,10 @@ const NOT_AT_PROMPT: &str = "The shell of this pane does not wait at its prompt,
 const PROMPT_GONE: &str =
     "The shell of this pane no longer waits at its prompt for this, or Mimir \
      cannot tell any more. Nothing was sent; call again, and the user is asked.";
+/// For a call an approval of the user's had let through, where that approval
+/// does not count any more right before it is carried out.
+const APPROVALS_REST: &str = "What let this call through without a question does not count any \
+     more. Nothing was done; call again, and the user is asked.";
 
 /// What the user answers to a question.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1363,16 +1376,6 @@ fn levels_in_both(one: Levels, other: Levels) -> Levels {
     }
 }
 
-impl AccessSettings {
-    /// Whether these switch off something that is on in `before`.
-    fn takes_from(&self, before: &AccessSettings) -> bool {
-        (before.enabled && !self.enabled)
-            || Level::ALL
-                .iter()
-                .any(|level| before.levels.allows(*level) && !self.levels.allows(*level))
-    }
-}
-
 // Written out although it could be derived: that access is off until the
 // user switches it on is a decision, and it should stand where it is read.
 #[allow(clippy::derivable_impls)]
@@ -1689,7 +1692,14 @@ impl Unasked {
 
 /// What the window can change at any moment.
 struct State {
+    /// What this run has on. What of it is in force the register of what the
+    /// user took away says as well: [`Gate::settings`], never this.
     settings: AccessSettings,
+    /// How often each of it was taken when it went on (`machine`).
+    noted: machine::Noted,
+    /// What was taken on the machine and is not in the log yet
+    /// ([`Gate::log_machine_takings`]).
+    unlogged: Vec<MachineItem>,
     isolated: BTreeSet<u64>,
     patience: Duration,
     remotes_patience: Duration,
@@ -1709,6 +1719,9 @@ struct State {
     /// The settings preset that was chosen last, as this run has it
     /// ([`Gate::chosen_preset`]).
     chosen_preset: Option<crate::presets::PresetId>,
+    /// What the user is asked before a preset opens it, for the one yes that
+    /// may come ([`Gate::open_preset`]).
+    preset_asked: Option<apply_preset::Asked>,
     /// Where the seals of what grants rights are checked and made. Without
     /// a vault entries count as stored.
     seals: Seals,
@@ -2056,6 +2069,8 @@ impl Gate {
             clock: Arc::new(clock),
             state: Arc::new(Mutex::new(State {
                 settings: AccessSettings::default(),
+                noted: machine::Noted::default(),
+                unlogged: Vec::new(),
                 isolated: BTreeSet::new(),
                 patience: CONFIRM_PATIENCE,
                 remotes_patience: REMOTES_PATIENCE,
@@ -2065,6 +2080,7 @@ impl Gate {
                 isolations: BTreeMap::new(),
                 developer: DeveloperMode::default(),
                 chosen_preset: None,
+                preset_asked: None,
                 seals: Seals::none(),
                 held: BTreeMap::new(),
                 pane_profiles: BTreeMap::new(),
@@ -2124,12 +2140,9 @@ impl Gate {
         self.agents.send_modify(|_| {});
     }
 
-    pub fn settings(&self) -> AccessSettings {
-        self.state().settings
-    }
-
     /// Holds for every check from now on, also for calls that are waiting
-    /// for the user's answer.
+    /// for the user's answer. What goes off stays off after a restart
+    /// (`machine`).
     pub fn set_settings(&self, settings: AccessSettings) {
         let turn = self.kept_turn();
         // Something that goes on needs its ticket
@@ -2148,17 +2161,17 @@ impl Gate {
         self.set_settings_in_turn(settings, &turn);
     }
 
-    /// The same for a caller that has the turn at the disk already.
-    fn set_settings_in_turn(&self, settings: AccessSettings, _: &std::sync::MutexGuard<'_, ()>) {
-        let mut state = self.state();
-        // Switched off is a word like every other that takes: a yes from
-        // before it that still waits for its turn is not carried out.
-        if settings.takes_from(&state.settings) {
-            state.took_away();
-        }
-        state.settings = settings;
-        drop(state);
+    /// The same for a caller that has the turn at the disk already. `false` if
+    /// a level could not be given back where it was taken.
+    fn set_settings_in_turn(
+        &self,
+        settings: AccessSettings,
+        _: &std::sync::MutexGuard<'_, ()>,
+    ) -> bool {
+        let clicked = self.state().seen().elsewhere;
+        let done = self.put_settings_in_turn(settings, clicked);
         self.ring();
+        done
     }
 
     /// Marks a pane as isolated or not. Only the window calls this: there
@@ -2905,9 +2918,25 @@ impl Gate {
             .collect()
     }
 
+    /// The same as a client is told it: none while the approvals rest.
+    fn unasked_for_clients(&self) -> BTreeSet<u64> {
+        if self.standing_counts() {
+            self.simple_commands_panes()
+        } else {
+            BTreeSet::new()
+        }
+    }
+
     /// What the user allowed for each pane ("for this pane"), sorted, for
     /// the page "AI". No tool is told which.
+    ///
+    /// While the approvals rest these are listed as well: they come back with
+    /// them. What another window ended is not.
     pub fn pane_permissions(&self) -> BTreeMap<u64, Vec<PanePermission>> {
+        let look = self.look_at_machine();
+        if look.standing_counts() && !self.pane_permissions_count(&look) {
+            return BTreeMap::new();
+        }
         let state = self.state();
         let mut given: BTreeMap<u64, Vec<PanePermission>> = BTreeMap::new();
         for allowed in &state.pane_allowed {
@@ -3024,6 +3053,8 @@ impl Gate {
             .is_some_and(|(_, mode)| mode.on && mode.off_at_start);
         let mut state = self.state();
         state.hosts = Some((store, directory));
+        // What lies beside the vault is known from here on: counted anew.
+        state.noted = machine::Noted::default();
         state.chosen_preset = chosen_preset;
         state.developer = match stored {
             Some((_, mode)) if mode.off_at_start => DeveloperMode { on: false, ..mode },
@@ -3043,7 +3074,13 @@ impl Gate {
         if let Some(store) = self.store() {
             seals.limits_place(&store);
         }
-        self.state().seals = seals;
+        {
+            let mut state = self.state();
+            state.seals = seals;
+            // Nothing was counted by this register yet. Called once, at the
+            // start, before anything of the user's.
+            state.noted = machine::Noted::default();
+        }
         self.ring();
     }
 
@@ -4015,6 +4052,12 @@ impl Gate {
         // without a question is named in its entries, and so is what let
         // text or a key through.
         let permission = self.permission_for(&record, &tool, judged.as_ref());
+        // Which of the user's standing approvals it rests on: they may rest by
+        // the time it is carried out. The developer mode is none.
+        record.approved_by = permission
+            .clone()
+            .filter(|by| by != DEVELOPER_SSH)
+            .or_else(|| opening.as_ref().and_then(|opening| opening.allowed_by.clone()));
         record.allowed_by = permission
             .clone()
             .or_else(|| unasked.map(|unasked| unasked.word().to_owned()))
@@ -4436,11 +4479,26 @@ impl Gate {
                 (Some(_), _) => offer_for(&asked_about),
                 (None, _) => offer,
             };
+            // While the approvals rest none is made: once or no, and nothing
+            // to put a command into.
+            let rests = !self.standing_counts();
+            let offer = if rests { Offer::Once } else { offer };
+            let check = judged.map(|judged| judged.check).map(|check| {
+                if rests {
+                    Check {
+                        words: Vec::new(),
+                        sets: Vec::new(),
+                        ..check
+                    }
+                } else {
+                    check
+                }
+            });
             let question = Confirmation {
                 client: client.clone(),
                 tool: asked_about,
                 // Only where the gate found something to show.
-                check: judged.map(|judged| judged.check).filter(|check| {
+                check: check.filter(|check| {
                     !check.dangers.is_empty() || check.shown.is_some() || !check.words.is_empty()
                 }),
             };
@@ -4457,6 +4515,13 @@ impl Gate {
                 // A no and no answer alike: neither is asked again at once.
                 self.remember_refused(question_key);
             }
+            // While the approvals rest, also since the question was put, a yes
+            // that would last is a yes to this call and to nothing more.
+            let verdict = if verdict != Verdict::Refuse && (rests || !self.standing_counts()) {
+                Verdict::Once
+            } else {
+                verdict
+            };
             // An answer the question did not offer is no.
             let fits = match verdict {
                 Verdict::CommandForPane(count) | Verdict::CommandAlways(count) => {
@@ -4485,6 +4550,13 @@ impl Gate {
         // switched them off, isolated the pane or closed it while a
         // question stood or the remotes were looked up.
         self.check(&tool).await?;
+        // Nobody was asked because of an approval, and the user has them rest
+        // since: not carried out. The next call asks.
+        if let (None, Some(by)) = (question, &record.approved_by) {
+            if !self.still_approved(by) {
+                return Err(fixed(RefusalCode::Invalid, APPROVALS_REST));
+            }
+        }
         if let Some((verdict, words, sets, isolations, clicked)) = answered {
             // Only now is a permission kept: one for a pane that was
             // isolated while the question stood would outlast the isolation.
@@ -4904,6 +4976,11 @@ impl Gate {
         let Some(pane) = tool.pane() else {
             return;
         };
+        let look = self.look_at_machine();
+        if !look.standing_counts() {
+            return;
+        }
+        let older_count = self.pane_permissions_count(&look);
         let mut state = self.state();
         // Looked at again under the lock that isolating takes as well.
         let now = state.isolations.get(&pane).copied().unwrap_or(0);
@@ -4911,6 +4988,13 @@ impl Gate {
         // Taking the permissions of the pane away needs this lock as well.
         let later_no = state.seen() != clicked.seen;
         if now == isolations && !hidden && !later_no {
+            // What another window ended does not come back with a new one.
+            if !older_count {
+                state.pane_allowed.clear();
+            }
+            if state.pane_allowed.is_empty() {
+                state.noted[MachineItem::Standing.at()] = Some(look.count(MachineItem::Standing));
+            }
             state.pane_allowed.insert(Permitted {
                 pane,
                 to: record.caller(),
@@ -4947,6 +5031,13 @@ impl Gate {
                 return Some(DEVELOPER_SSH.to_owned());
             }
         }
+        // Everything below is a standing approval: none counts while the user
+        // has them rest, or where nobody can tell (`machine`).
+        let look = self.look_at_machine();
+        if !look.standing_counts() {
+            return None;
+        }
+        let for_panes = self.pane_permissions_count(&look);
         if let (Tool::RunCommand { pane, .. }, Some(judged)) = (tool, judged) {
             // Only a simple command with no danger; by its whole first
             // words.
@@ -4954,7 +5045,7 @@ impl Gate {
                 return None;
             }
             let caller = record.caller();
-            let in_pane = self.state().pane_allowed.iter().any(|allowed| {
+            let in_pane = for_panes && self.state().pane_allowed.iter().any(|allowed| {
                 allowed.pane == *pane
                     && allowed.to == caller
                     && matches!(&allowed.allows, InPane::Command(beginning)
@@ -4993,7 +5084,7 @@ impl Gate {
                 to: record.caller(),
                 allows: InPane::of(tool),
             };
-            if self.state().pane_allowed.contains(&permission) {
+            if for_panes && self.state().pane_allowed.contains(&permission) {
                 return Some(PANE_PERMISSION.to_owned());
             }
         }
@@ -5334,7 +5425,7 @@ impl Gate {
             id,
             levels: settings.levels,
             tools,
-            simple_commands_unasked: self.simple_commands_panes().into_iter().collect(),
+            simple_commands_unasked: self.unasked_for_clients().into_iter().collect(),
         }
     }
 
@@ -5347,11 +5438,16 @@ impl Gate {
         let all = self.executor.panes().await.map_err(from_executor)?;
         // Looked up after the executor has answered, as for the list.
         let hidden = self.isolated();
-        let unasked = self.simple_commands_panes();
-        let given = self.pane_permissions();
+        let unasked = self.unasked_for_clients();
+        let mut given = self.pane_permissions();
         let levels = self.pane_levels();
         let capped = self.caps_every_pane();
         let (approval_sets, mut sets_on) = self.sets_for_clients();
+        if !self.standing_counts() {
+            // What rests allows nothing: a client is told what holds.
+            given.clear();
+            sets_on.clear();
+        }
         let total = all.len();
         let panes: Vec<PaneRights> = all
             .into_iter()
@@ -5390,7 +5486,7 @@ impl Gate {
         // isolated in the meantime is left out as well.
         let isolated = self.isolated();
         // Said by the core from its own switch, whatever the window said.
-        let unasked = self.simple_commands_panes();
+        let unasked = self.unasked_for_clients();
         let total = all.len();
         let panes: Vec<PaneInfo> = all
             .into_iter()
@@ -5619,6 +5715,9 @@ struct Record {
     remote_port: Option<u16>,
     /// `"pane"` or the id of the rule that let the call through.
     allowed_by: Option<String>,
+    /// The same, only where it is a standing approval of the user's. Not in
+    /// the log.
+    approved_by: Option<String>,
     /// The call gives the pane it opens a name: set once the name is
     /// cleaned, so a name of which nothing is left, or one refused for its
     /// length, is none. Never the name.
@@ -6731,6 +6830,7 @@ impl Record {
                 _ => None,
             },
             allowed_by: None,
+            approved_by: None,
             named: false,
         }
     }

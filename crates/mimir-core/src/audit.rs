@@ -143,7 +143,7 @@ pub const ROLES: [&str; 4] = ["mcp", "built_in", "voice", "test"];
 /// (`crate::access::USER_ROLE`), and the only words such an entry may have
 /// as its tool.
 pub const USER: &str = "user";
-pub const USER_ACTIONS: [&str; 11] = [
+pub const USER_ACTIONS: [&str; 14] = [
     "developer_mode_on",
     "developer_mode_off",
     "developer_ssh_on",
@@ -158,6 +158,12 @@ pub const USER_ACTIONS: [&str; 11] = [
     "developer_mode_confirmed",
     "developer_ssh_confirmed",
     "developer_stays_confirmed",
+    "standing_counts_confirmed",
+    // What the user took away on this machine as a whole
+    // (`crate::access::Gate::take_on_machine`): a level, which `level` names,
+    // and whether anything allowed for good counts.
+    "machine_level_off",
+    "standing_held",
 ];
 /// The words of the entries the gate writes when the user lets simple
 /// commands run unasked in a pane, or has them asked again
@@ -195,9 +201,19 @@ pub const SET_ACTIONS: [&str; 4] = [
 ];
 /// The words of the entries the gate writes when the user saves or renames a
 /// settings preset of their own, deletes one or confirms one
-/// (`crate::access::Gate::save_preset` and its like). They belong to the role
-/// [`USER`] alone; `allowed_by` says which, by its id (`preset:<id>`).
-pub const PRESET_ACTIONS: [&str; 3] = ["preset_saved", "preset_removed", "preset_confirmed"];
+/// (`crate::access::Gate::save_preset` and its like), and when one is applied,
+/// has opened what the user said yes to, was taken back, or ended with a run
+/// (`crate::access::Gate::finish_preset`). They belong to the role [`USER`]
+/// alone; `allowed_by` says which, by its id (`preset:<id>`).
+pub const PRESET_ACTIONS: [&str; 7] = [
+    "preset_saved",
+    "preset_removed",
+    "preset_confirmed",
+    "preset_applied",
+    "preset_opened",
+    "preset_taken_back",
+    "preset_ended",
+];
 /// The words of the entries the gate writes when the user makes, changes or
 /// removes a bar list (`crate::access::Gate::add_bar_list` and its like), or
 /// chooses what the checking hook of this machine does
