@@ -13,7 +13,7 @@ use crate::world::{World, A, B, DRAFT_NOTE, FORGED, NOTE, WITNESS};
 
 /// A window that read level 1 for pane 1 from the register of the vault,
 /// where alone it stands.
-fn one_level_in_the_vault() -> World {
+pub fn one_level_in_the_vault() -> World {
     let mut world = World::new(true);
     world.settle(A);
     world.settle(B);

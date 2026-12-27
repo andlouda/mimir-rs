@@ -83,8 +83,14 @@ fn another_master_password_opens_the_vault_and_the_old_one_does_not_any_more() {
     assert_ne!(snapshot(&new_entries)[0].1, entries[0].1);
     // Neither master password stands in a file, and nothing was left
     // beside the head.
+    // (The third is what the vault keeps of its ways, since a hardware key
+    // is one: 25 December 2026, finding VH-M2.)
     let all = files(directory.path());
-    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(all.len(), 3, "{all:?}");
+    for own in ["vault.json", "mimir-way-pins.json", "password.json"] {
+        let is_there = |file: &std::path::PathBuf| file.to_string_lossy().ends_with(own);
+        assert!(all.iter().any(is_there), "{own}: {all:?}");
+    }
     for file in &all {
         let bytes = std::fs::read(file).unwrap();
         assert!(!holds(&bytes, MASTER), "{}", file.display());
