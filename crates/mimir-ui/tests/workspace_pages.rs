@@ -944,7 +944,12 @@ fn each_answer_to_an_attempt_at_the_key_reaches_the_page_in_its_own_words(cx: &m
         ),
         // What the page has no words of its own for: it says that it did
         // not work, and the bar at the bottom says what the core said.
-        (error(ErrorCode::Invalid), "That did not work.", true),
+        (
+            error(ErrorCode::Invalid),
+            "That did not work. The bar at the bottom of the window says why. This page shows what \
+             holds now; look, then try again.",
+            true,
+        ),
     ];
     for (answer, words, at_the_bottom) in cases {
         *setup.core.key_answer.borrow_mut() = Some(answer);

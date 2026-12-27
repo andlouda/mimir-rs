@@ -7021,7 +7021,7 @@ impl Workspace {
                     }));
                 }
                 None => {
-                    self.notice = Some(t!("notice.detach_failed", reason = reason).into_owned());
+                    self.notice = Some(t!("notice.detach_not_held").into_owned());
                     cx.notify();
                 }
             }

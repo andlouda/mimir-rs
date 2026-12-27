@@ -41,6 +41,9 @@ const MASTER: &str = "not-a-real-master-password";
 const OTHER: &str = "not-the-same-as-the-first";
 /// Fewer characters than a master password needs.
 const SHORT: &str = "too-short";
+/// What the page says where it has no words of its own for what failed.
+const FAILED: &str = "That did not work. The bar at the bottom of the window says why. This page \
+                      shows what holds now; look, then try again.";
 /// Digits that are plainly no PIN of anyone's key.
 const PIN: &str = "not-a-real-pin";
 /// What the vault of these tests is called: what has to be typed out to
@@ -834,7 +837,7 @@ fn the_texts_say_what_the_page_does_in_both_languages() {
         "Type the master password first."
     );
     // Why the core refused is not passed on: a reason could quote a file.
-    assert_eq!(mimir_ui::text("vault.failed", "en"), "That did not work.");
+    assert_eq!(mimir_ui::text("vault.failed", "en"), FAILED);
 
     // The table has names for its columns, and a row for a profile that is
     // gone says so.
@@ -1705,7 +1708,7 @@ fn what_did_not_work_is_said_under_the_band_and_nothing_more_specific(cx: &mut T
     assert_eq!(*events.borrow(), [VaultPageEvent::LockRequested]);
     refuse(&page, cx, VaultRefusal::Failed);
 
-    assert_eq!(problem(&page, cx).as_deref(), Some("That did not work."));
+    assert_eq!(problem(&page, cx).as_deref(), Some(FAILED));
     // It stands right under the band, as wide as the page, and above the
     // main part: wherever that is scrolled to, it is read.
     let said = bounds(cx, "vault-problem");
@@ -1731,7 +1734,7 @@ fn what_did_not_work_is_said_under_the_band_and_nothing_more_specific(cx: &mut T
     type_into(cx, "vault-master", MASTER);
     cx.simulate_keystrokes("enter");
     refuse(&page, cx, VaultRefusal::Failed);
-    assert_eq!(problem(&page, cx).as_deref(), Some("That did not work."));
+    assert_eq!(problem(&page, cx).as_deref(), Some(FAILED));
     let said = bounds(cx, "vault-problem");
     assert!(above(said, bounds(cx, "vault-main")), "{said:?}");
     assert!(near(said.top(), band.bottom()));
@@ -1740,7 +1743,7 @@ fn what_did_not_work_is_said_under_the_band_and_nothing_more_specific(cx: &mut T
     assert!(shown(cx, "vault-unlock") && !shown(cx, "vault-working"));
     cx.simulate_input("abc");
     assert_eq!(typed(&page, cx), [3, 0]);
-    assert_eq!(problem(&page, cx).as_deref(), Some("That did not work."));
+    assert_eq!(problem(&page, cx).as_deref(), Some(FAILED));
     // A new request takes it back.
     cx.simulate_keystrokes("enter");
     assert_eq!(problem(&page, cx), None);
