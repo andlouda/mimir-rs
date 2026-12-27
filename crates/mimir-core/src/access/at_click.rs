@@ -74,7 +74,7 @@ use super::{
 };
 use crate::audit::is_profile_id;
 use crate::limits::register::Moment;
-use crate::seal::Reading;
+use crate::seal::{HowKept, Reading};
 use crate::sets::SET_KIND;
 use crate::store::Store;
 
@@ -106,6 +106,8 @@ pub(super) struct Click {
     /// The switches of the developer mode as the page showed them before a
     /// change of them ([`Gate::developer_switches`]).
     pub(super) developer_before: Option<DeveloperMode>,
+    /// How long it holds that the hook of this machine asks again.
+    pub(super) hook_kept: Option<HowKept>,
     /// The rights waited for the vault at the click ([`Gate::
     /// rights_wait_for_vault`]): then what was read there is nobody's word,
     /// and the change only takes, also if the vault opens before it is

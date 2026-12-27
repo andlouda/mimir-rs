@@ -3489,7 +3489,8 @@ impl Gate {
                 }),
         );
         found.extend(sets::unconfirmed_sets(&store, &reading));
-        found.extend(local_mode::unconfirmed_local_mode(&store, &reading));
+        let seals = self.seals();
+        found.extend(local_mode::unconfirmed_local_mode(&store, &reading, &seals));
         found.extend(unconfirmed_profiles(&store, &reading));
         let removed = removed_sessions(&store, &reading);
         found.extend(
@@ -3815,7 +3816,7 @@ impl Gate {
             // Every entry of the mode, as the choice on the page "Hooks" does
             // it: an older one with its seal would hold again behind the one
             // that goes.
-            SealedKind::LocalHookMode => self.local_hook_asks(),
+            SealedKind::LocalHookMode => self.finish(self.begin(UserChange::LocalHookAsks)),
             SealedKind::BarListRemoved => put_back(BAR_KIND),
         };
         self.ring();

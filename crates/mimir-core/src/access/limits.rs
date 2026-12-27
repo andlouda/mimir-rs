@@ -4,9 +4,8 @@
 //!
 //! The entries hold beside it, and the stricter one counts. Every place that
 //! restricts writes the entry as it did and says the word to the register
-//! beside it; the readings of the highest level, of the sets of a pane and of
-//! the bar lists ask both. The mode of this machine's hook is kept in the
-//! register as well, and nobody reads it there yet.
+//! beside it; the readings of the highest level, of the sets of a pane, of the
+//! bar lists and of the mode of this machine's hook ask both.
 //!
 //! Lifting has one door, [`Gate::gives`]: what the click changed in the
 //! seals is changed in the register, and nothing an entry or a seal loses in
@@ -30,7 +29,7 @@ use crate::limits::moved::{no_others, shown, switched_on, Choice, Old};
 use crate::limits::register::{Moment, Word};
 use crate::limits::{Give, Limits, Place, Take};
 use crate::seal::limits::InForce;
-use crate::seal::{Opened, Reading};
+use crate::seal::{HowKept, Opened, Reading};
 use crate::sets::PANE_SETS_KIND;
 
 pub(super) fn place_of(place: &SessionPlace) -> Place {
@@ -161,11 +160,9 @@ impl Gate {
     }
 
     /// Says a word that restricts. One the vault does not take holds by its
-    /// entry, as before, and is taken in at the next opening.
-    fn restrict(&self, take: Take) {
-        let _ = self
-            .seals()
-            .limits_say(&[Word::Take(take)], Moment::default());
+    /// entry as well, or beside the vault, and is taken in at the next opening.
+    fn restrict(&self, take: Take) -> HowKept {
+        self.seals().limits_restrict(take)
     }
 
     /// The user lowers the level of a session, or gives it one while its
@@ -363,8 +360,8 @@ impl Gate {
     }
 
     /// The hook of this machine asks from now on.
-    pub(super) fn restrict_hook(&self) {
-        self.restrict(Take::HookAsks);
+    pub(super) fn restrict_hook(&self) -> HowKept {
+        self.restrict(Take::HookAsks)
     }
 
     /// The hook of this machine decides nothing but this list, inside

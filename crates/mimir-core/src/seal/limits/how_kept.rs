@@ -153,6 +153,13 @@ impl Held {
 }
 
 impl Seals {
+    /// Says a word that restricts and that an entry says as well: that one is
+    /// its place where the vault has no register and nothing is beside it.
+    pub(crate) fn limits_restrict(&self, take: Take) -> HowKept {
+        self.limits_say_where(&[Word::Take(take)], Moment::default(), true)
+            .kept
+    }
+
     /// Takes these away, and says how long that holds. It cannot lift anything:
     /// that has to come with the moment of the user's click
     /// ([`Seals::limits_say`]). Unlike there no entry counts as the place of a

@@ -8,7 +8,7 @@ use mimir_judge::bar::{destructive, is_bar_words};
 
 use super::super::Seals;
 use super::{InForce, Registers};
-use crate::limits::{Limits, MachineInForce, Place, Rule};
+use crate::limits::{hook, Hook, Limits, MachineInForce, Place, Rule};
 
 impl Registers {
     /// The rules they add to what the entry and the seal of a bar list say
@@ -33,6 +33,21 @@ impl Registers {
         self.beside
             .iter()
             .any(|kept| kept.sets_at_most(place).is_some())
+    }
+
+    /// Whether all of them let the checking hook of this machine decide nothing
+    /// but this bar list (`None`: the one of Mimir). Without a register in the
+    /// vault its entry says it alone; what lies beside the vault holds it back
+    /// only where the user said there that it asks.
+    pub(crate) fn hook_may_only_bar(&self, list: Option<&str>) -> bool {
+        let vault = match &self.vault {
+            InForce::Is(kept) => {
+                hook(Some(kept), &[]) == Hook::OnlyBar(list.map(str::to_owned))
+            }
+            InForce::Nothing => self.told,
+            InForce::Unreadable => false,
+        };
+        vault && self.beside.iter().all(|kept| kept.lets_hook_only_bar(list))
     }
 
     /// What is taken on this machine as a whole. Where there is a register in

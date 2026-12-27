@@ -223,10 +223,21 @@ pub(crate) fn read_local(store: &Store, reading: &Reading) -> Option<(Verified, 
 /// when the vault locks: whoever sits at it can answer.
 pub(crate) fn local_only_bar(store: &Store, seals: &Seals) -> Option<OnlyBar> {
     let (read, mode) = read_local(store, &seals.reading())?;
-    read.counts().then(|| OnlyBar {
+    local_mode_holds(seals, &read, &mode).then(|| OnlyBar {
         bar: read_bar(store, seals, mode.bar_set.as_deref()),
         autonomous: false,
     })
+}
+
+/// Whether this entry about the hook of this machine holds: it counts, and
+/// every register of what the user restricted allows the very same. An old
+/// entry that was put back with its seal does not lift what they said since.
+/// The one question whoever goes by the mode, or shows it, asks.
+pub(crate) fn local_mode_holds(seals: &Seals, read: &Verified, mode: &LocalMode) -> bool {
+    read.counts()
+        && seals
+            .registers()
+            .hook_may_only_bar(mode.bar_set.as_deref())
 }
 
 /// What the hook of a host decides by, where its profile says "only bar".
