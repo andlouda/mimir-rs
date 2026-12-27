@@ -51,7 +51,9 @@ pub(crate) fn apart(words: &[Word]) -> Vec<Word> {
             continue;
         };
         let (rest, bars) = other.as_ref().clone().bars_apart();
-        apart.push(Word::Take(Take::AsWell(Box::new(rest))));
+        if rest.says_something() {
+            apart.push(Word::Take(Take::AsWell(Box::new(rest))));
+        }
         let lists = bars.bars.iter().filter(|(_, list)| !list.rules.is_empty());
         apart.extend(lists.map(|(id, list)| {
             Word::Take(Take::Bar {
