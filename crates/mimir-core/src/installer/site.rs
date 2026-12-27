@@ -445,3 +445,23 @@ fn take_away<'a>(home: &Directory, directories: impl Iterator<Item = &'a PathBuf
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fails if a change that an installer of before broke off, whose journal
+    /// has five lines, could not be put back.
+    #[test]
+    fn a_journal_of_before_the_licence_texts_is_read() {
+        let variable = |name: &str| (name == "HOME").then(|| "/home/dev".to_owned());
+        let targets = Layout::of(variable).unwrap().targets();
+        let line =
+            |target: &Target| format!("-\t-\t{}\t{}\n", "a".repeat(64), target.path.display());
+        for (count, taken) in [(5, true), (6, false), (7, false), (8, true)] {
+            let journal: String = targets.iter().take(count).map(line).collect();
+            let read = read_journal(journal.as_bytes(), &targets);
+            assert_eq!(read.map(|entries| entries.len()), taken.then_some(count));
+        }
+    }
+}

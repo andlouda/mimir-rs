@@ -11,6 +11,7 @@ use mimir_core::installer::{
 
 const ONE: &str = "1111111111111111111111111111111111111111";
 const TWO: &str = "2222222222222222222222222222222222222222";
+const THREE: &str = "3333333333333333333333333333333333333333";
 /// How many files an installation had before.
 const BEFORE: usize = 5;
 
@@ -59,11 +60,29 @@ impl World {
         for added in &world.targets()[BEFORE..] {
             std::fs::remove_file(added).unwrap();
         }
-        let path = world.layout.directory().join(MANIFEST);
+        world.names_five(MANIFEST);
+        world
+    }
+
+    /// The same, with a version before it that had five files as well.
+    fn updated_before(first: &str, second: &str) -> Self {
+        let world = Self::new();
+        world.install(first).result.unwrap();
+        world.install(second).result.unwrap();
+        for added in &world.targets()[BEFORE..] {
+            std::fs::remove_file(added).unwrap();
+        }
+        world.names_five(MANIFEST);
+        world.names_five(&format!("previous/{MANIFEST}"));
+        world
+    }
+
+    /// This manifest names the files of before alone.
+    fn names_five(&self, manifest: &str) {
+        let path = self.layout.directory().join(manifest);
         let mut manifest = parse(&std::fs::read(&path).unwrap()).unwrap();
         manifest.files.truncate(BEFORE);
         std::fs::write(&path, manifest.text()).unwrap();
-        world
     }
 }
 
@@ -99,6 +118,21 @@ fn an_update_adds_the_documents_and_keeps_no_version_before() {
     assert_eq!(compared.previous, None);
     let back = roll_back(&world.layout, 5, false);
     assert_eq!(back.result.expect_err("no way back").code, Code::NoPrevious);
+}
+
+/// Fails if a version of before with fewer files is offered to go back to: a
+/// change puts files in place and takes none away.
+#[test]
+fn there_is_no_way_back_to_a_version_with_fewer_files() {
+    let world = World::updated_before(ONE, TWO);
+    let back = roll_back(&world.layout, 5, false);
+    assert_eq!(back.result.expect_err("no way back").code, Code::NoPrevious);
+    assert!(verify(&world.layout).result.unwrap().fits());
+
+    // Nor does an update leave the old copy lying there.
+    world.install(THREE).result.unwrap();
+    assert!(gone(&world.layout.directory().join("previous")));
+    assert!(verify(&world.layout).result.unwrap().fits());
 }
 
 /// A document that somebody else put there is not replaced.
