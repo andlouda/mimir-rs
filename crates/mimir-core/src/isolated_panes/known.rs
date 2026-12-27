@@ -84,11 +84,18 @@ pub(super) struct Known {
     /// The panes that began closed: they entered a session of before this
     /// run, or one nobody can say that of.
     pub(super) entered: HashSet<u64>,
-    /// The ids of the entries that are on the disk, for their count.
-    pub(super) on_disk: BTreeSet<String>,
-    /// The entry that says since when the record is whole, as this run
-    /// wrote it last.
+    /// The ids of the entries that are in the count of [`Known::horizon`],
+    /// whether or not they are on the disk yet (`super::writing`).
+    pub(super) counted: BTreeSet<String>,
+    /// The ids of the entries whose last write failed: what the disk says
+    /// of them is missing or old.
+    pub(super) owed: BTreeSet<String>,
+    /// The entry that says since when the record is whole, as it is to
+    /// stand once every entry is written; `None` where the record was not
+    /// whole when this run had begun.
     pub(super) horizon: Option<Horizon>,
+    /// That entry was taken off the disk, because something is owed.
+    pub(super) withdrawn: bool,
     /// Since when the record was whole as this run found it at its start;
     /// `None` where it was not. Nothing on the disk changes it later.
     pub(super) speaks_since: Option<u64>,
@@ -110,8 +117,10 @@ impl Known {
             said_unread: None,
             carried: HashSet::new(),
             entered: HashSet::new(),
-            on_disk: BTreeSet::new(),
+            counted: BTreeSet::new(),
+            owed: BTreeSet::new(),
             horizon: None,
+            withdrawn: false,
             speaks_since: None,
             begun_anew: false,
         }
@@ -122,8 +131,10 @@ impl Known {
         let Some(disk) = &self.disk else {
             return;
         };
-        self.on_disk = disk.kept.iter().map(|kept| kept.id.clone()).collect();
-        self.horizon = disk.horizon();
+        self.counted = disk.kept.iter().map(|kept| kept.id.clone()).collect();
+        // A count that does not fit is never carried on: a later entry could
+        // make it fit by chance.
+        self.horizon = disk.horizon().filter(|_| disk.is_whole());
         let reads = disk.unjudged == 0 && disk.half_read.is_empty();
         self.speaks_since = disk.known_since_ms.filter(|_| reads && disk.is_whole());
     }

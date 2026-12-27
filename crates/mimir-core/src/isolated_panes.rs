@@ -67,6 +67,7 @@ use crate::store::Store;
 mod known;
 pub mod pane_records;
 pub mod read_side;
+mod writing;
 
 use known::{Known, Period};
 use pane_records::{Ended, Entries, Horizon, Made, PaneEntry, HORIZON_ID, KIND, MAX_ENTRIES};
@@ -285,10 +286,13 @@ impl IsolatedPanes {
         if entries.is_whole() {
             return;
         }
-        // An empty folder may be that of the first start; anything else is
-        // a record that is not as Mimir left it.
-        self.known().begun_anew =
-            entries.known_since_ms.is_some() || entries.removed_ms.is_some() || entries.files() > 0;
+        // No folder at all is that of the first start; anything else is a
+        // record that is not as it has to be, also an empty folder: the one
+        // entry of it could not be written (`writing`, finding N2).
+        self.known().begun_anew = entries.known_since_ms.is_some()
+            || entries.removed_ms.is_some()
+            || entries.files() > 0
+            || store.has_kind(KIND);
         let now_ms = crate::record_clock::now_ms();
         let mut horizon = Horizon {
             known_since_ms: now_ms.max(entries.known_since_ms.unwrap_or(0)),
@@ -297,12 +301,15 @@ impl IsolatedPanes {
         };
         // If it cannot be written, the entries stay "not known". Counted
         // once it is there: the file it replaces may have been a damaged one.
+        // An old one whose count does not fit must not stay either: the
+        // entries of this run could make it fit.
         if store.put(KIND, HORIZON_ID, &horizon).is_err() {
+            let _ = store.withdraw(KIND, HORIZON_ID);
             return;
         }
         horizon.entries = self.on_disk().map_or(0, |entries| entries.files());
-        if horizon.entries > 0 {
-            let _ = store.put(KIND, HORIZON_ID, &horizon);
+        if horizon.entries > 0 && store.put(KIND, HORIZON_ID, &horizon).is_err() {
+            let _ = store.withdraw(KIND, HORIZON_ID);
         }
     }
 
@@ -706,38 +713,6 @@ impl IsolatedPanes {
         panes.sort_unstable();
         panes.dedup();
         panes
-    }
-
-    /// Writes the entries with these ids as they are now. `false` where
-    /// one was not written although the place can be used: whoever asked
-    /// is told. A place that cannot be used takes nothing, and that is
-    /// said once for the whole run, not for every pane
-    /// ([`IsolatedPanes::unread_to_say`]). Blocking.
-    pub(crate) fn write(&self, ids: &[String]) -> bool {
-        let Place::Open(store) = &self.place else {
-            return true;
-        };
-        let _turn = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut written = true;
-        let mut new = 0;
-        for id in ids {
-            let entry = self.known().here.get(id).cloned();
-            if let Some(entry) = entry {
-                let put = store.put(KIND, id, &entry).is_ok();
-                written &= put;
-                new += u64::from(put && self.known().on_disk.insert(id.clone()));
-            }
-        }
-        // The count of the entries behind them: a file that goes missing is
-        // noticed by it. Cut off in between, it says less than there is, and
-        // the next start begins the record anew.
-        let horizon = self.known().horizon.filter(|_| new > 0);
-        if let Some(mut horizon) = horizon {
-            horizon.entries += new;
-            written &= store.put(KIND, HORIZON_ID, &horizon).is_ok();
-            self.known().horizon = Some(horizon);
-        }
-        written
     }
 }
 
