@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, Pixels, Point, TestAppContext, VisualContext, VisualTestContext};
 use mimir_term::Terminal;
 use mimir_ui::terminal::{self, Geometry, TerminalView, TerminalViewEvent, LINK_REST};
 
