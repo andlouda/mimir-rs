@@ -235,6 +235,31 @@ fn a_command_that_takes_a_whole_home_is_asked_about_and_one_below_it_is_not() {
     assert_eq!((told.decision, told.rule), (Decision::Ask, "own_directory"));
 }
 
+/// The owner on 24 December 2026: "komplett / oder ~ soll auf jeden fall
+/// nachgefragt wreden" (block RM1). Every `rm` is a danger by its name; one of
+/// everything in the root or a home reaches the protected files as well, and
+/// that is what still asks where only a bar list decides.
+///
+/// The production change this fails for: `whole_home` no longer reading `rm`,
+/// taking everything in a home for less than the home, or doing so for a
+/// directory below one.
+#[test]
+fn rm_of_everything_in_the_root_or_a_home_is_rm_of_it() {
+    let reaches = Danger::Pattern(Pattern::OwnDirectory);
+    let (whole, less) = (forms("whole_removed"), forms("not_whole_removed"));
+    assert!(whole.len() >= 15 && less.len() >= 8);
+    for command in &whole {
+        assert!(judge(command, &[]).dangers.contains(&reaches), "{command}");
+        let told = verdict(&bash(command), &[]);
+        assert_eq!(told.decision, Decision::Ask, "{command}");
+        let told = mimir_judge::call::verdict_only_bar(&bash(command), &[], true);
+        assert_eq!(told.decision, Decision::Deny, "{command}");
+    }
+    for command in &less {
+        assert!(!judge(command, &[]).dangers.contains(&reaches), "{command}");
+    }
+}
+
 /// Finding R3 of the seventh review, across two calls: Claude Code keeps
 /// the working directory between calls, so `cd ~/.local/share` and then
 /// `cat mimir-rs/…` named Mimir's directory in no call. The event names the
