@@ -155,7 +155,7 @@ pub(super) fn read_levels(store: &Store, seals: &Seals) -> LevelReading {
         Reading::Unsealed | Reading::Held(_) => Some(Vec::new()),
         Reading::Withheld(_) => seals.remembered_of(PANE_LEVEL_KIND),
     };
-    let untold = registers.vault == InForce::Nothing && (sealed.is_none() || !registers.told);
+    let untold = registers.vault == InForce::Nothing && !registers.told;
     let sealed = sealed.unwrap_or_default();
     let is_sealed = |id: &str| sealed.iter().any(|(known, _)| known == id);
     let mut known = Vec::new();

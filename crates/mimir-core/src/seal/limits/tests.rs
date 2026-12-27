@@ -90,8 +90,23 @@ fn a_vault_that_opens_meanwhile_leaves_nothing_untold() {
     assert!(said.vault != InForce::Nothing || !said.told);
 }
 
-/// The end of a vault in this window, between the looks of another thread: the
-/// draft is what counts then.
+/// The other way round: the vault ends between the looks. Fails if nobody looks
+/// beside it once more: it was not there at the first look, and the vault says
+/// nothing at the second.
+#[test]
+fn what_a_vault_leaves_meanwhile_is_in_the_reading() {
+    let two = two();
+    let store = Arc::new(Store::open(two._directory.path()).unwrap());
+    assert!(two.seals[0].note_end(&store));
+    let said = two.seals[0].registers_while(|| {
+        two.places[0].remove();
+        two.seals[0].vault_ended();
+    });
+    assert_eq!(said.most(&place()), Level::Write);
+}
+
+/// The end of a vault in this window, for both windows, before and after it is
+/// said.
 #[test]
 fn what_a_vault_restricted_is_in_every_reading_of_its_end() {
     let two = two();

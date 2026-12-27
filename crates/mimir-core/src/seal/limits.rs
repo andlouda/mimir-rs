@@ -248,6 +248,12 @@ impl Seals {
     /// meanwhile is in at least one of them: into the vault from beside it at
     /// an opening, and the other way at its end.
     pub(crate) fn registers(&self) -> Registers {
+        self.registers_while(|| {})
+    }
+
+    /// The same; `meanwhile` is what somebody else does between the first look
+    /// and the second.
+    fn registers_while(&self, meanwhile: impl FnOnce()) -> Registers {
         let Some(inner) = self.inner.as_ref() else {
             return Registers {
                 vault: InForce::Nothing,
@@ -256,6 +262,7 @@ impl Seals {
             };
         };
         let mut beside = self.limits_beside(inner);
+        meanwhile();
         let (vault, told) = self.limits_told(inner);
         for later in self.limits_beside(inner) {
             if !beside.contains(&later) {

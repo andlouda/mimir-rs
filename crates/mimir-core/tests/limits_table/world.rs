@@ -440,6 +440,10 @@ impl World {
     /// "Siegel neu anlegen" in this window.
     pub fn anew(&mut self, who: usize) {
         if self.is_open(who) && self.windows[who].seals.state() == SealState::Unreadable {
+            if !self.owner.damaged {
+                let what = format!("window {who} cannot read a register nobody harmed");
+                self.wrong.entry("STRICT").or_insert(what);
+            }
             assert!(self.windows[who].seals.start_anew());
             self.owner.lost = true;
             self.owner.damaged = false;

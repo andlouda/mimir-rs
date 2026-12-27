@@ -296,8 +296,10 @@ fn states() -> Vec<(VaultIs, RegisterIs, BesideIs, bool)> {
 fn rows(part: usize, parts: usize) {
     let mut red = Vec::new();
     let mut cells = 0;
+    // Enough to see what is wrong; `MIMIR_TABLE_WHOLE` lists every cell.
+    let most = std::env::var_os("MIMIR_TABLE_WHOLE").map_or(30, |_| usize::MAX);
     for (number, (vault, register, beside, looked)) in states().into_iter().enumerate() {
-        if number % parts != part {
+        if number % parts != part || red.len() > most {
             continue;
         }
         for step in &STEPS[..23] {
@@ -390,6 +392,9 @@ fn long_ways_through_the_states() {
     let mut red = Vec::new();
     const WAYS: usize = 500;
     for way in 0..WAYS {
+        if red.len() > 30 {
+            break;
+        }
         let mut world = World::new(next(4) != 0);
         world.look();
         for _ in 0..10 {
@@ -624,4 +629,164 @@ fn a_file_that_cannot_be_opened_is_not_written_over() {
     assert_eq!(world.beside()[0], file);
     let chosen = [Level::Write, Level::Read, Level::Run];
     assert_eq!([A, B].map(|who| world.levels(who)), [chosen; 2]);
+}
+
+/// Another window ended the vault, and this one was locked before the last
+/// word went into the register. Fails if what lies beside it, which is all
+/// there was, is not believed at once: everything was at the lowest level here
+/// until the user said once more that the vault is gone.
+#[test]
+fn a_vault_that_ended_in_the_other_window_ended_here_too() {
+    let mut world = World::new(true);
+    world.settle(A);
+    world.settle(B);
+    world.click(A, 1, Level::Write);
+    world.look();
+    world.lock(B);
+    world.click(A, 1, Level::Navigate);
+    world.look();
+    assert_eq!(world.levels(B), [Level::Read; 3], "locked, and it changed");
+    world.end(A);
+    assert_eq!([A, B].map(|who| world.levels(who)), [world.owner.chosen; 2]);
+    // The same where nothing was restricted.
+    let mut world = World::new(true);
+    world.settle(A);
+    world.restart(B);
+    world.end(A);
+    assert_eq!([A, B].map(|who| world.levels(who)), [world.owner.chosen; 2]);
+}
+
+/// What lay beside the end of one vault says nothing about the next one. Fails
+/// if it goes on counting as all there is after a word went into the register
+/// of the new vault, and that one vanishes.
+#[test]
+fn an_older_end_is_not_all_there_is_after_a_new_vault() {
+    let mut world = World::new(true);
+    world.settle(A);
+    world.end(A);
+    world.look();
+    world.new_vault(A);
+    world.click(A, 1, Level::Navigate);
+    world.wipe_notes();
+    world.look();
+    world.vanish();
+    assert_eq!(
+        world.levels(A),
+        world.owner.chosen,
+        "it knows the last word"
+    );
+    // This one never read it, and says so by giving nothing.
+    assert!(world.levels(B)[0] <= Level::Navigate);
+    world.restart(A);
+    assert_eq!(world.levels(A), [Level::Read; 3]);
+}
+
+/// A window breaks off right after it wrote a "no" into the register, and the
+/// vault goes. Fails if the later write is not noted before it is made: the
+/// other window took its older copy for the last word.
+#[test]
+fn a_write_is_noted_before_it_is_made() {
+    let mut world = World::new(true);
+    world.settle(A);
+    world.settle(B);
+    world.click(A, 1, Level::Write);
+    world.look();
+    world.lock(B);
+    assert_eq!(world.levels(B)[0], Level::Write);
+    let (ask, asked) = std::sync::mpsc::channel::<()>();
+    let (say, said) = std::sync::mpsc::channel::<Level>();
+    let place = world.windows[A].place.clone();
+    let (writer, reader) = (&world.windows[A], &world.windows[B].gate);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            asked.recv().unwrap();
+            say.send(reader.pane_level(1)).unwrap();
+        });
+        let (seen, was_seen) = std::sync::mpsc::channel::<Level>();
+        writer
+            .place
+            .after_put(mimir_core::limits::register::LIMITS_NAME, move || {
+                place.move_away();
+                ask.send(()).unwrap();
+                seen.send(said.recv().unwrap()).unwrap();
+                place.move_back();
+            });
+        let _ = writer.gate.set_pane_level_unticketed(1, Level::Read);
+        assert_eq!(was_seen.recv().unwrap(), Level::Read);
+    });
+}
+
+/// Two windows without a vault, the other one wrote last, and somebody takes
+/// the note with its number away. Fails if this window takes its own older
+/// copy for the last word then.
+#[test]
+fn an_older_memory_does_not_outrank_a_later_write_that_was_seen() {
+    let mut world = World::new(false);
+    world.end_of_a_vault();
+    world.click(A, 1, Level::Navigate);
+    world.click(B, 1, Level::Read);
+    world.wipe_notes();
+    assert_eq!(world.levels(A)[0], Level::Read);
+    let [file, _] = world.beside();
+    world.put_beside([file, None]);
+    assert_eq!(world.levels(A)[0], Level::Read);
+    assert!(world.windows[A].seals.take_limits_lost());
+    assert_eq!([A, B].map(|who| world.levels(who)[0]), [Level::Read; 2]);
+}
+
+/// A draft for an end that did not happen stays because Mimir broke off, and
+/// the user goes on restricting. Then the vault is taken away with every trace
+/// of it. Fails if the old draft is believed.
+#[test]
+fn a_draft_that_was_overtaken_is_not_what_the_vault_said_last() {
+    let mut world = World::new(true);
+    world.settle(A);
+    world.click(A, 1, Level::Write);
+    world.begin_end(A);
+    world.restart(A);
+    world.open(A);
+    world.click(A, 1, Level::Read);
+    world.wipe_notes();
+    world.windows[A].place.remove();
+    world.marker = false;
+    world.restart(A);
+    assert_eq!(world.levels(A), [Level::Read; 3]);
+    assert!(world.windows[A].seals.take_limits_lost(), "and it is said");
+}
+
+/// Finding L5 again, with a run that breaks off between the register of the new
+/// vault and what it was to take over. Fails if that register is made while
+/// what waits is only in memory.
+#[test]
+fn a_new_vault_that_breaks_off_leaves_what_waits_in_force() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut world = World::new(true);
+    world.settle(A);
+    world.click(A, 1, Level::Navigate);
+    world.wipe_notes();
+    world.begin_end(A);
+    let places = [mimir_core::seal::BESIDE_KIND, mimir_core::seal::HELD_KIND]
+        .map(|kind| world.directory.path().join(kind));
+    let mode = |mode| {
+        for place in &places {
+            std::fs::set_permissions(place, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    mode(0o500);
+    assert!(world.finish_end(A, true));
+    let place = world.windows[A].place.clone();
+    place.unlock();
+    let _ = world.windows[A].seals.reading();
+    // Nothing gets into the vault any more once the mark is made.
+    place.after_put(mimir_core::seal::INDEX_NAME, {
+        let place = place.clone();
+        move || place.set_refuse_writes(true)
+    });
+    world.settle(A);
+    assert_eq!(world.levels(A), world.owner.chosen, "in this run");
+    mode(0o700);
+    world.restart(A);
+    world.open(A);
+    assert_eq!(world.levels(A), world.owner.chosen, "restarted");
 }
