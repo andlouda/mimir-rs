@@ -248,6 +248,25 @@ impl Gate {
         self.seals().limits_say(&words, seen.elsewhere)
     }
 
+    /// The user confirmed a choice on the page "AI", inside [`Gate::gives`]:
+    /// that is their click for the sets it names. With an open vault the seal
+    /// says it, and the register follows ([`Gate::lift_with`]); since a vault
+    /// ended the register beside it is told here.
+    pub(super) fn lift_confirmed_sets(&self, content: &Value, seen: Seen) -> bool {
+        if matches!(self.seals().reading(), Reading::Open(_)) {
+            return true;
+        }
+        let Ok(choice) = serde_json::from_value::<PaneSetsValue>(content.clone()) else {
+            return false;
+        };
+        let (place, choice) = choice.as_choice();
+        let words: Vec<Word> = switched_on(&place, &choice)
+            .into_iter()
+            .map(Word::Give)
+            .collect();
+        self.seals().limits_say(&words, seen.elsewhere)
+    }
+
     /// The pane of a session is gone: what was switched on there ends.
     pub(super) fn let_go_of(&self, profile: Option<&str>, session: &str) {
         let place = Place {

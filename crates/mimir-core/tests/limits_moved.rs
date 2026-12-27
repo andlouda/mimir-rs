@@ -643,6 +643,9 @@ fn a_register_that_is_gone_holds_everything_back_until_it_is_made_anew() {
             let gate = restart(&mut setup);
             gate.settle_seals();
             let case = format!("{name}, format 3: {format_3}");
+            // What the page shows says the same as the check of a call.
+            let shown = gate.pane_levels();
+            assert!(PANES.iter().all(|(pane, ..)| shown[pane] == Level::Read));
             for (highest, on) in &held(&gate).panes {
                 assert_eq!((*highest, on.len()), (Level::Read, 0), "{case}");
             }

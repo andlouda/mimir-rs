@@ -110,7 +110,8 @@ pub(super) struct LevelReading {
     /// The ids of entries that do not say whose level they hold, and that
     /// no seal says it of.
     unreadable: Vec<String>,
-    /// The entries cannot be listed at all, or the register does not read.
+    /// The entries cannot be listed at all. A register that does not read is
+    /// not said here ([`Gate::narrow_levels`]).
     blind: bool,
     /// Neither the register nor the seals were read in this run: a level that
     /// was given cannot be told.
@@ -164,7 +165,7 @@ pub(super) fn read_levels(store: &Store, seals: &Seals) -> LevelReading {
     let is_sealed = |id: &str| sealed.iter().any(|(known, _)| known == id);
     let mut known = Vec::new();
     let mut unreadable = Vec::new();
-    let mut blind = register == InForce::Unreadable;
+    let mut blind = false;
     match store.list::<serde_json::Value>(PANE_LEVEL_KIND) {
         Ok(listing) => {
             for entry in listing.live() {

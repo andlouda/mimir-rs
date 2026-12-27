@@ -3636,6 +3636,7 @@ impl Gate {
             SealedKind::PaneSets => {
                 self.keep_choice_of_other_session(&store, id, &now.content)
                     && seals.seal_written(PANE_SETS_KIND, id, &now.content)
+                    && self.lift_confirmed_sets(&now.content, clicked.seen)
             }
             SealedKind::BarList => seals.seal_written(BAR_KIND, id, &now.content),
             SealedKind::LocalHookMode => {

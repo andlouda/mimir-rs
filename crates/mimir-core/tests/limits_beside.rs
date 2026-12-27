@@ -7,9 +7,10 @@ mod takings;
 
 use mimir_core::access::{Gate, PaneSession, SealedKind, PANE_LEVEL_KIND};
 use mimir_core::limits::register::{Kept, Register, LIMITS_NAME};
-use mimir_core::seal::{BESIDE_KIND, HELD_KIND};
+use mimir_core::seal::{BESIDE_KIND, HELD_KIND, PROFILE_KIND};
 use mimir_core::sets::{PANE_SETS_KIND, REVIEW};
 use mimir_proto::control::Level;
+use mimir_proto::ssh::{SshProfile, SshPurpose};
 use serde_json::{json, Value};
 
 use takings::{set_is_on, Setup, Vault, MADE};
@@ -156,17 +157,20 @@ fn a_register_beside_the_vault_that_is_missing_or_replaced_is_the_strictest() {
 #[test]
 fn the_run_that_lowered_a_level_remembers_it_without_any_file() {
     let (mut setup, gate) = at_write(true);
+    show(&gate, 2, "pane-2");
     setup.place.lock();
-    assert!(gate.set_pane_level_unticketed(1, Level::Read));
+    assert!(gate.set_pane_level_unticketed(1, Level::Navigate));
     for kind in [PANE_LEVEL_KIND, BESIDE_KIND, HELD_KIND] {
         wipe(&setup, kind);
     }
-    assert_eq!(gate.pane_level(1), Level::Read);
+    let holds = |gate: &Gate| (gate.pane_level(1), gate.pane_level(2));
+    let was = (Level::Navigate, Level::Run);
+    assert_eq!(holds(&gate), was);
     setup.place.unlock();
-    assert_eq!(gate.pane_level(1), Level::Read);
+    assert_eq!(holds(&gate), was);
     gate.settle_seals();
     drop(gate);
-    assert_eq!(restart(&mut setup).pane_level(1), Level::Read);
+    assert_eq!(holds(&restart(&mut setup)), was);
 }
 
 /// Lowered by a run that never saw the vault open: it cannot know that there
@@ -251,6 +255,13 @@ fn what_was_restricted_survives_the_end_of_the_vault_and_goes_into_the_next_one(
         "created": MADE, "sets": [REVIEW]});
     setup.plant(PANE_SETS_KIND, takings::PLANTED, &choice);
     assert!(!set_is_on(&gate, 1, REVIEW));
+    // Confirmed on the page, it is the user's own click.
+    let waits = gate.unconfirmed();
+    let choice = waits
+        .iter()
+        .find(|entry| entry.kind == SealedKind::PaneSets);
+    assert!(gate.confirm(gate.clicked(), choice.expect("listed")));
+    assert!(set_is_on(&gate, 1, REVIEW));
 
     // Without a vault the clicks go on changing it, both ways.
     assert!(gate.set_pane_level_unticketed(1, Level::Read));
@@ -275,6 +286,45 @@ fn what_was_restricted_survives_the_end_of_the_vault_and_goes_into_the_next_one(
         Register::new(setup.place.clone()).read(true),
         Kept::Is(_)
     ));
+}
+
+/// A set the profile of a host switches on and the user switched off in one
+/// session there. Fails if the profile decides again once the vault is gone.
+#[test]
+fn a_set_switched_off_on_a_host_stays_off_when_the_vault_ends() {
+    const PROFILE: &str = "aa11aa11aa11aa11aa11aa11aa11aa11";
+    let setup = Setup::new(Vault::Open);
+    let profile = SshProfile {
+        id: PROFILE.to_owned(),
+        host: "10.0.0.5".to_owned(),
+        user: "dev".to_owned(),
+        purpose: Some(SshPurpose::AgentHost),
+        agent_host: true,
+        approval_sets: vec![REVIEW.to_owned()],
+        ..SshProfile::default()
+    };
+    setup.store.put(PROFILE_KIND, PROFILE, &profile).unwrap();
+    let content = serde_json::to_value(&profile).unwrap();
+    assert!(setup.seals.seal_written(PROFILE_KIND, PROFILE, &content));
+    let gate = setup.start_without_session();
+    for (pane, session) in [(1, "mimir-work"), (2, "mimir-other")] {
+        gate.set_pane_profile(pane, PROFILE.to_owned());
+        let session = PaneSession {
+            profile: Some(PROFILE.to_owned()),
+            session: session.to_owned(),
+            created: MADE,
+        };
+        gate.set_pane_session(pane, session);
+    }
+    gate.settle_seals();
+    assert!(set_is_on(&gate, 1, REVIEW));
+    assert!(!gate.set_pane_set_unticketed(1, REVIEW, false));
+    wipe(&setup, PANE_SETS_KIND);
+    let before = setup.seals.before_end(&setup.store).unwrap();
+    end_vault(&setup);
+    assert!(setup.seals.end_with(&setup.store, before));
+    assert!(set_is_on(&gate, 2, REVIEW), "the profile still counts");
+    assert!(!set_is_on(&gate, 1, REVIEW));
 }
 
 /// Decision 2, "if they cannot be kept, everything is at the strictest". Fails
