@@ -14,7 +14,12 @@
 //! Some steps are somebody else's who can write the user's files ([`Harm`]):
 //! what has no key may make a session stricter, and never wider (block R5d).
 //! What no Mimir can tell without a key is not among them (`docs/SPEC.md`,
-//! "Grenze"): a pair that was forged whole, with a higher number.
+//! "Grenze"): a pair that was forged whole, with a higher number, and a forged
+//! end for a window that does not know the last word.
+//!
+//! One word of the user's can end another one: where a window read less than
+//! they chose since, its "the vault is gone" brings that back. It is a loss of
+//! the later word, said as one (`World::judge`).
 //!
 //! Four rounds of fixes, each made for one path, brought a new fault each.
 //! A state or a step that comes to this subject belongs in this table.
@@ -23,6 +28,10 @@ mod takings;
 
 #[path = "limits_table/attacks.rs"]
 mod attacks;
+#[path = "limits_table/gone.rs"]
+mod gone;
+#[path = "limits_table/harm.rs"]
+mod harm;
 #[path = "limits_table/moments.rs"]
 mod moments;
 #[path = "limits_table/world.rs"]
@@ -36,6 +45,8 @@ use world::{Harm, World, A, B};
 enum VaultIs {
     None,
     Locked,
+    /// Its files are gone, and nobody said so.
+    Missing,
     Open,
     /// The user asked for its end in window A, and the proof is awaited.
     Ending,
@@ -57,6 +68,39 @@ enum BesideIs {
     Absent,
     Matching,
     Harmed(Harm),
+    /// Both, in this order, before any window looks.
+    Twice(Harm, Harm),
+}
+
+/// What there is of the register beside the vault.
+const BESIDE: [BesideIs; 16] = [
+    BesideIs::Absent,
+    BesideIs::Matching,
+    BesideIs::Harmed(Harm::Mismatch),
+    BesideIs::Harmed(Harm::NoteOnly),
+    BesideIs::Harmed(Harm::FileOnly),
+    BesideIs::Harmed(Harm::NoteEdited),
+    BesideIs::Harmed(Harm::Removed),
+    BesideIs::Harmed(Harm::RolledBack),
+    BesideIs::Harmed(Harm::PlantedEnd),
+    BesideIs::Harmed(Harm::WitnessGone),
+    BesideIs::Harmed(Harm::WitnessForged),
+    BesideIs::Harmed(Harm::WitnessAhead),
+    BesideIs::Harmed(Harm::EndForged),
+    BesideIs::Twice(Harm::Mismatch, Harm::Removed),
+    BesideIs::Twice(Harm::WitnessGone, Harm::Mismatch),
+    BesideIs::Twice(Harm::WitnessAhead, Harm::Removed),
+];
+
+impl BesideIs {
+    /// The states with a missing vault: whether the user's word that it is gone
+    /// is believed over what somebody wrote. The others are on the long ways.
+    fn is_about_the_end(self) -> bool {
+        matches!(
+            self,
+            Self::Harmed(Harm::PlantedEnd | Harm::WitnessAhead | Harm::EndForged)
+        )
+    }
 }
 
 /// One step, by the window that is named.
@@ -258,8 +302,11 @@ fn made(vault: VaultIs, register: RegisterIs, beside: BesideIs, looked: bool) ->
     world.look();
     world.lock(A);
     // An end can be planted only where nothing waits.
-    let waits = ![BesideIs::Absent, BesideIs::Harmed(Harm::PlantedEnd)].contains(&beside);
-    if waits {
+    let nothing_waits = matches!(
+        beside,
+        BesideIs::Absent | BesideIs::Harmed(Harm::PlantedEnd | Harm::EndForged)
+    );
+    if !nothing_waits {
         world.click(A, 1, Level::Navigate);
     }
     match register {
@@ -274,6 +321,7 @@ fn made(vault: VaultIs, register: RegisterIs, beside: BesideIs, looked: bool) ->
     }
     match vault {
         VaultIs::None | VaultIs::Locked => {}
+        VaultIs::Missing => world.vanish(),
         VaultIs::Open => {
             world.windows[A].place.unlock();
             world.windows[B].place.unlock();
@@ -290,13 +338,18 @@ fn made(vault: VaultIs, register: RegisterIs, beside: BesideIs, looked: bool) ->
             world.new_vault(A);
         }
     }
-    if let BesideIs::Harmed(harm) = beside {
+    let harms = match beside {
+        BesideIs::Absent | BesideIs::Matching => Vec::new(),
+        BesideIs::Harmed(harm) => vec![harm],
+        BesideIs::Twice(one, other) => vec![one, other],
+    };
+    if !harms.is_empty() {
         // What the step before lost is said first. Each of the two windows
         // finds the harm in half of the states.
         world.look();
         world.first = if looked { A } else { B };
         // What was taken into the vault cannot be harmed beside it.
-        if !world.harm(harm) {
+        if !harms.into_iter().all(|harm| world.harm(harm)) {
             return None;
         }
     }
@@ -310,6 +363,7 @@ fn states() -> Vec<(VaultIs, RegisterIs, BesideIs, bool)> {
     for vault in [
         VaultIs::None,
         VaultIs::Locked,
+        VaultIs::Missing,
         VaultIs::Open,
         VaultIs::Ending,
         VaultIs::Deleted,
@@ -321,23 +375,16 @@ fn states() -> Vec<(VaultIs, RegisterIs, BesideIs, bool)> {
             RegisterIs::Unreadable,
             RegisterIs::Changed,
         ] {
-            for beside in [
-                BesideIs::Absent,
-                BesideIs::Matching,
-                BesideIs::Harmed(Harm::Mismatch),
-                BesideIs::Harmed(Harm::NoteOnly),
-                BesideIs::Harmed(Harm::FileOnly),
-                BesideIs::Harmed(Harm::NoteEdited),
-                BesideIs::Harmed(Harm::Removed),
-                BesideIs::Harmed(Harm::RolledBack),
-                BesideIs::Harmed(Harm::PlantedEnd),
-                BesideIs::Harmed(Harm::WitnessGone),
-                BesideIs::Harmed(Harm::WitnessForged),
-            ] {
+            for beside in BESIDE {
                 // With a register that says something, for the time it takes.
                 let old = [Harm::Mismatch, Harm::NoteOnly, Harm::FileOnly];
                 let says = [RegisterIs::Readable, RegisterIs::Changed].contains(&register);
-                if matches!(beside, BesideIs::Harmed(harm) if !old.contains(&harm)) && !says {
+                let new = match beside {
+                    BesideIs::Absent | BesideIs::Matching => false,
+                    BesideIs::Harmed(harm) => !old.contains(&harm),
+                    BesideIs::Twice(..) => true,
+                };
+                if new && !says || vault == VaultIs::Missing && !beside.is_about_the_end() {
                     continue;
                 }
                 for looked in [true, false] {
@@ -347,6 +394,36 @@ fn states() -> Vec<(VaultIs, RegisterIs, BesideIs, bool)> {
         }
     }
     states
+}
+
+/// Finding L7 of the review of `0e331409..e6c2b5b2`: a state that cannot be made
+/// is skipped. Fails if a change of the set-up empties a kind of row unseen.
+#[test]
+fn every_kind_of_row_is_in_the_table() {
+    for beside in BESIDE {
+        let vaults: &[VaultIs] = if beside.is_about_the_end() {
+            &[VaultIs::Locked, VaultIs::Missing]
+        } else {
+            &[VaultIs::Locked]
+        };
+        for vault in vaults {
+            let row = made(*vault, RegisterIs::Readable, beside, true);
+            assert!(row.is_some(), "{vault:?}, beside {beside:?}");
+        }
+    }
+    let states = states();
+    for vault in [VaultIs::Open, VaultIs::Ending, VaultIs::Deleted, VaultIs::New] {
+        for register in [
+            RegisterIs::Absent,
+            RegisterIs::Readable,
+            RegisterIs::Unreadable,
+            RegisterIs::Changed,
+        ] {
+            let state = (vault, register, BesideIs::Matching, true);
+            assert!(states.contains(&state), "{state:?}");
+            assert!(made(vault, register, BesideIs::Matching, true).is_some());
+        }
+    }
 }
 
 /// The rows of the table whose number leaves this rest, so that several
