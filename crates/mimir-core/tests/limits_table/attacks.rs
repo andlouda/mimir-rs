@@ -2,7 +2,10 @@
 //! beside the vault (block R5d; review of `9ffe440b..b6881973`). Each finding
 //! as the review tells it; the steps by themselves are in the table.
 
-use mimir_core::limits::register::LIMITS_NAME;
+use std::collections::BTreeSet;
+
+use mimir_core::limits::register::{Register, LIMITS_NAME};
+use mimir_core::limits::Take;
 use mimir_proto::control::Level;
 use serde_json::json;
 
@@ -295,4 +298,29 @@ fn without_the_turn_no_loss_is_written_down() {
     directory.unlock().unwrap();
     assert_eq!(world.levels(B), world.owner.chosen);
     assert!(!world.windows[B].seals.take_limits_lost(), "nothing was lost");
+}
+
+/// Nobody does anything: the user has a bar list, and ends the vault. What is
+/// kept beside it is the sessions alone. Fails if the window that wrote it
+/// remembers more than it reads back: it took that for a change by somebody
+/// else, and said so every minute.
+#[test]
+fn a_bar_list_makes_no_loss_of_an_ordinary_end() {
+    let mut world = World::new(true);
+    world.settle(A);
+    let bar = Take::Bar {
+        list: "aa11aa11aa11aa11aa11aa11aa11aa11".to_owned(),
+        name: "mine".to_owned(),
+        rules: BTreeSet::from([vec!["shutdown".to_owned()]]),
+    };
+    let register = Register::new(world.windows[A].place.clone());
+    register.take(&bar).unwrap();
+    world.click(A, 1, Level::Write);
+    world.look();
+    world.end(A);
+    for _ in 0..3 {
+        world.look();
+    }
+    assert_eq!(world.said, 0);
+    assert_eq!(world.levels(A), world.owner.chosen);
 }
