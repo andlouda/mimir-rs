@@ -31,6 +31,22 @@ K1 (Schlüssel je KI-Client) ist keine Voraussetzung. Wird es zuerst gebaut, fas
 
 ---
 
+### Stand auf `w-p1b` (27. Dezember 2026, geschrieben ohne Compiler)
+
+| Schritt | Stand |
+| --- | --- |
+| V0 | auf `0e331409` gebracht |
+| V1, V2, V3 | warten: Die Angaben im Register gibt es nicht |
+| V4 | geschrieben, ohne `StandingCounts` (kommt mit V3). Statt `Widening::Several` trägt das Ticket die Liste (`ask_to_widen_all`, `confirm_widenings`): So bleibt jede Erweiterung für sich, und eine Verschachtelung lässt sich nicht schreiben |
+| V5 | wartet auf V1 bis V3, R8, R11. Das Lesen dessen, was gilt (`Gate::posture`), ist geschrieben |
+| V6 | Kern geschrieben (`chosen_preset`, `note_chosen_preset`); V5 ruft das Schreiben auf |
+| V7 | Kern geschrieben; Speichern und Umbenennen haben noch keinen Knopf |
+| V8 | geschrieben, noch nicht angesehen |
+| V9 | nur der Vergleich, ohne "Anwenden"; der Rest wartet auf V5 und R12 |
+| V10 | wartet auf V9 |
+
+**Für V5:** Eine Änderung des Entwicklermodus, die "nach jedem Start aus" sagt, zählt im Tor als Wegnehmen (`UserChange::takes`) und macht damit das Ja für alles ungültig, was danach kommt. Die Öffnungen einer Liste brauchen deshalb einen gemeinsamen Zug im Tor, nicht mehrere `begin_ticketed` nacheinander.
+
 ## V0. Modell und Texte
 
 Geschrieben: `crates/mimir-core/src/presets.rs`, `presets/plan.rs`, `presets/apply.rs`, `crates/mimir-core/tests/presets.rs`, die Texte `preset.*` in beiden Sprachen. Ohne Compiler entstanden: erst `cargo fmt`, dann `clippy` und die Tests. Niemand ruft das Modell auf, also ändert sich nichts am Programm.
@@ -202,6 +218,6 @@ Zeilen für `docs/TESTPLAN.md`: jede Vorlage aus dem Auslieferungszustand, von "
 
 ## Achtung
 
-- **Nichts davon halb ausliefern.** Ohne V3 ist "Produktion: alles fragt" gelogen. Bis V9 zeigt das Fenster keine Vorlage.
+- **Nichts davon halb ausliefern.** Ohne V3 ist "Produktion: alles fragt" gelogen. Bis V5 lässt sich deshalb keine Vorlage anwenden; das Fenster vergleicht nur und sagt das dazu.
 - **Älteres Mimir:** liest das Register nach V1 als unlesbar und hält alles auf dem Strengsten. Gehört in die Hinweise zur Veröffentlichung.
 - **Parallele Blöcke:** K1 und V2 ändern dieselbe Prüfung der Stufe, U1 und V8 dieselbe Seite. Nacheinander übernehmen.

@@ -4378,3 +4378,14 @@ Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität 
 - **Auch die Sets:** Beim Ende des Tresors kommen Stufen **und** Sets mit. Bei gesperrtem Tresor gilt das Neue nur für Stufen; Sets halten bis Schritt 6 wie bisher ihr Eintrag und ihr Siegel.
 - **Folge:** Wer einen Tresor löscht, den er in diesem Lauf nie geöffnet hat, findet jede ältere Sitzung auf Stufe 1. Die Seite "Tresor" sagt das vorher. Sitzungen, die Mimir danach selbst anlegt, sind frei.
 - **Ein geänderter Test:** `limits_moved.rs`, `what_is_confirmed_on_the_page_reaches_the_register`. Alle Erwartungen bleiben. Der Klick kommt jetzt vor der Übernahme statt danach: Der Test braucht einen Eintrag mit Siegel, und den schreibt ein Klick nach der Übernahme seit diesem Schritt nicht mehr. Die sieben anderen Tests, die vorher scheiterten, sind unverändert. Dazu zählt `kept_places.rs` jetzt 49 statt 48 Orte: Der neue Eintrag "neben dem Tresor" steht auf der Seite der Dateien.
+
+## Einstellungsvorlagen: für den Eigentümer entschieden (27. Dezember 2026; er kann sie zurücknehmen)
+
+Entschieden nach "Sicherheit und Stabilität zuerst". Was gilt, steht in der SPEC ("Einstellungsvorlagen"), der Stand in `docs/VORLAGEN-BAUPLAN.md`.
+
+- **Frage 1:** Was gilt nach einem Start, solange der Tresor noch nicht offen war? **Entscheidung:** höchstens Stufe 1, gleich welche Vorlage. Preis: Wer einen Tresor hat, hat Stufe 2 erst, wenn er ihn öffnet. (Kommt mit V2.)
+- **Frage 2:** Bleibt eine Stufe, die du von Hand ausschaltest, nach einem Neustart aus? **Entscheidung:** ja. (Kommt mit V2.)
+- **Frage 3:** Was, wenn sich der strengere Teil einer Vorlage nicht dauerhaft schreiben lässt oder eine Öffnung scheitert? **Entscheidung:** Dann öffnet sich nichts, und was schon offen war, geht wieder zu. (Im Modell; im Tor mit V5.)
+- **Frage 4:** Darf die Seite Vorlagen zeigen, bevor man sie anwenden kann? **Entscheidung:** ja, nur zum Vergleichen, mit dem Satz, dass Anwenden noch nicht geht. Eine halb angewendete "Produktion" wäre gelogen.
+- **Frage 5:** Was geschieht mit der Frage nach einer Liste, wenn du inzwischen etwas wegnimmst? **Entscheidung:** Sie ist hinfällig, gleich was es war. Die Liste sagte, was sich öffnet, und das kann sich geändert haben.
+- **Frage 6:** Gilt das Löschen einer eigenen Vorlage als Wegnehmen? **Entscheidung:** ja. Es ändert nichts an dem, was gilt, macht aber ein wartendes Ja ungültig: Es könnte dieser Vorlage gelten.
