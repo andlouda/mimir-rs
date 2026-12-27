@@ -4378,3 +4378,13 @@ Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität 
 - **Auch die Sets:** Beim Ende des Tresors kommen Stufen **und** Sets mit. Bei gesperrtem Tresor gilt das Neue nur für Stufen; Sets halten bis Schritt 6 wie bisher ihr Eintrag und ihr Siegel.
 - **Folge:** Wer einen Tresor löscht, den er in diesem Lauf nie geöffnet hat, findet jede ältere Sitzung auf Stufe 1. Die Seite "Tresor" sagt das vorher. Sitzungen, die Mimir danach selbst anlegt, sind frei.
 - **Ein geänderter Test:** `limits_moved.rs`, `what_is_confirmed_on_the_page_reaches_the_register`. Alle Erwartungen bleiben. Der Klick kommt jetzt vor der Übernahme statt danach: Der Test braucht einen Eintrag mit Siegel, und den schreibt ein Klick nach der Übernahme seit diesem Schritt nicht mehr. Die sieben anderen Tests, die vorher scheiterten, sind unverändert. Dazu zählt `kept_places.rs` jetzt 49 statt 48 Orte: Der neue Eintrag "neben dem Tresor" steht auf der Seite der Dateien.
+
+### Handlungen am Tresor im Protokoll (27. Dezember 2026)
+
+Auftrag aus Entscheidung 19 a. **Ungebaut und ungetestet geschrieben** (kein `cargo`). Entschieden nach "Sicherheit und Stabilität zuerst"; der Eigentümer kann jede zurücknehmen:
+
+1. **Frage:** Darf eine Handlung am Tresor geschehen, wenn das Protokoll sie nicht aufnehmen kann? **Entscheidung:** Ja. Die Zeile kommt nach der Handlung, wartet notfalls und wird gezählt. Der Zweig `w-audit-log` lehnte Anlegen, neuen Schlüssel und neues Master-Passwort dann ab; der Auftrag vom 25. Dezember sagt es anders. Was seine Zeile schon vorher verlangte (Export, Import, "Siegel neu anlegen" und andere), verlangt sie weiter.
+2. **Frage:** Steht auch eine falsche PIN da? **Entscheidung:** Ja (`vault_key_wrong`), beim Öffnen und bei jedem Beweis. Nicht: kein Schlüssel eingesteckt, nicht berührt, von Mimir gar nicht gesendet; da hat niemand etwas Falsches versucht.
+3. **Frage:** Ein eigenes Protokoll für den Kern, oder weiter das der Hooks? **Entscheidung:** ein eigenes (`audit/core`). Sonst hätte ein Lauf ohne Socket der Hooks keine Zeile über den Tresor. Sein Ende wird wie das der anderen im Tresor gemerkt.
+4. **Frage:** Woher weiß der Nutzer von fehlenden Zeilen? **Entscheidung:** Meldung im Fenster, Zahl auf der Seite "Protokoll", und nach dem Ende eine Zeile des nächsten Laufs. Bisher gab es für diese Zeilen keine Zählung.
+5. **Vom Zweig `w-audit-log` offen:** das seitenweise Lesen, das Löschen nach Alter samt Zeile darüber, die Zeilen über Zugang, Stufen, Regeln und Isolation, und die versiegelten Texte von KI-Clients (Entscheidung B vom 25. Dezember). **Vom Zweig `w-vault-head` offen:** alles außer dem Protokoll. Warum, steht in den Notizen zum Zweig `w-audit-2`.
