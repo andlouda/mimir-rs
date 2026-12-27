@@ -605,6 +605,39 @@ fn a_line_that_is_not_as_shown_is_not_touched() {
     assert_eq!(refused("a.example", 3, &shown), RemoveError::Pattern);
 }
 
+/// Review of `aff75f1c`, L6. Fails if one window reads the file while another
+/// one is between reading and writing it: the key that one took out came back.
+#[test]
+fn nobody_changes_the_file_while_another_window_does() {
+    let files = Files::new(b"");
+    let own = files.own();
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    let text = format!("a.example ssh-ed25519 {}\n", ed25519(1));
+    std::fs::write(&own, &text).unwrap();
+    let shown = print_of(&ed25519(1));
+    let held = std::fs::File::open(own.parent().unwrap()).unwrap();
+    held.lock().unwrap();
+    let refused = remove_key(&own, "a.example", 1, &shown, || panic!("not logged"));
+    assert_eq!(refused, Err(RemoveError::OwnFile));
+    std::fs::write(
+        files.old(),
+        format!("b.example ssh-ed25519 {}\n", ed25519(2)),
+    )
+    .unwrap();
+    assert!(matches!(
+        import_file(&files.old(), &own),
+        Err(ImportError::OwnFile)
+    ));
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), text);
+    drop(held);
+    // And each keeps the others out while it writes.
+    let kept_out = || {
+        let other = std::fs::File::open(own.parent().unwrap()).unwrap();
+        other.try_lock().is_err()
+    };
+    assert_eq!(remove_key(&own, "a.example", 1, &shown, kept_out), Ok(()));
+}
+
 #[test]
 fn a_removal_is_logged_first_and_leaves_a_file_for_the_user_alone() {
     let files = Files::new(b"");

@@ -1308,13 +1308,18 @@ fn record_after_opening(
     if vault.state() == VaultState::Unlocked {
         let _ = store.unlocked();
     }
-    let word = match store.take_key_finding() {
+    let Some(log) = log else {
+        return;
+    };
+    let finding = store.take_key_finding();
+    let word = match finding {
         Some(record::KeyCheck::Swapped) => record::KEY_SWAPPED_WORD,
         Some(record::KeyCheck::Orphaned) => record::KEY_ORPHANED_WORD,
         _ => return,
     };
-    if let Some(log) = log {
-        let _ = log.record(&crate::vault_lock::vault_entry(word));
+    // Said at the next opening where the log takes nothing now.
+    if let (Err(_), Some(finding)) = (log.record(&crate::vault_lock::vault_entry(word)), finding) {
+        store.give_back_finding(finding);
     }
 }
 
@@ -6659,6 +6664,7 @@ impl State {
     /// disk (the clock of the boot is the kernel's).
     fn watch_vault(&mut self) {
         let now = std::time::Instant::now();
+        self.each_minute(now);
         let slept = self.sleep_watch.look(now, crate::vault_lock::boot_time());
         let Some(vault) = self.vault.clone() else {
             return;
@@ -6673,16 +6679,25 @@ impl State {
         if let Some(why) = crate::vault_lock::reason_to_lock(vault.is_open(), slept, idle) {
             self.lock_vault(&vault, why);
         }
+    }
+
+    /// Once a minute, on a thread of its own: [`crate::log_ends::each_minute`].
+    fn each_minute(&mut self, now: std::time::Instant) {
         let due = self
             .ends_kept
             .is_none_or(|last| now.duration_since(last) >= crate::log_ends::KEEP_EVERY);
-        if due && vault.is_open() {
-            self.ends_kept = Some(now);
-            let (record, log) = (self.record_store.clone(), self.hook_log.clone());
-            tokio::task::spawn_blocking(move || {
-                keep_ends(Some(&vault), record.as_deref(), log.as_deref());
-            });
+        if !due {
+            return;
         }
+        self.ends_kept = Some(now);
+        let vault = self.vault.clone().map(crate::seal::VaultSeals::new);
+        let (record, log) = (self.record_store.clone(), self.hook_log.clone());
+        tokio::task::spawn_blocking(move || {
+            let vault = vault
+                .as_ref()
+                .map(|vault| vault as &dyn crate::seal::SealVault);
+            crate::log_ends::each_minute(vault, record.as_deref(), log.as_deref());
+        });
     }
 
     /// Takes what the watcher of logind saw (`crate::screen_lock`): whether
@@ -8214,6 +8229,29 @@ mod copies_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review of `aff75f1c`, L5. Fails if a finding the log did not take is
+    /// dropped: the word about a swapped key never came.
+    #[test]
+    fn a_finding_about_the_key_of_the_record_waits_for_a_log_that_takes_it() {
+        let place = tempfile::tempdir().unwrap();
+        let hooks = place.path().join("hooks");
+        let log = AuditLog::open(&hooks).unwrap();
+        let store = RecordStore::open(&place.path().join("record")).unwrap();
+        let vault = Vault::open(&place.path().join("vault"));
+        let opened = || record_after_opening(Some(&store), Some(&vault), Some(&log));
+        store.give_back_finding(record::KeyCheck::Swapped);
+        let held = std::fs::File::open(&hooks).unwrap();
+        held.lock().unwrap();
+        opened();
+        drop(held);
+        assert!(log.recent(10).unwrap().entries.is_empty());
+        opened();
+        opened();
+        let words = log.recent(10).unwrap().entries;
+        assert_eq!(words.len(), 1);
+        assert_eq!(words[0].tool, record::KEY_SWAPPED_WORD);
+    }
 
     /// Finding H3 of the third review: seals whose key or index is gone
     /// from the vault are never silent. After an opening that finds them

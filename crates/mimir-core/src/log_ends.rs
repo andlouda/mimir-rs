@@ -10,12 +10,19 @@
 //! whether what it kept before is still there, and if not, the log says so
 //! itself (`vault_log_cut`, `vault_record_cut`), before anything new is kept.
 //!
-//! What this does not see: lines that came after the last look and were gone
-//! before the next one, so up to a minute, and what is written while the vault
-//! is locked; a line changed or taken out in the middle; a file of the record
-//! that is gone altogether, for age and the user's own word take files as
-//! well. And without a vault there is no place that another program could not
-//! change with the log.
+//! A file of the record this run wrote to is held against what it wrote and
+//! not only against the last look, so new lines behind a gap do not hide it
+//! (review of `aff75f1c`, M1). What cannot be looked at now (away, held by
+//! another program, not readable) is not said to be cut, and what was kept of
+//! it stays.
+//!
+//! What this does not see: lines of a log that came after the last look and
+//! were gone before the next one, so up to a minute, and what is written there
+//! while the vault is locked; a line changed or taken out in the middle; as
+//! many lines of anything in the place of those that are gone from a file of
+//! the record; one that is gone altogether, for age and the user's own word
+//! take files as well. And without a vault there is no place that another
+//! program could not change with the log.
 //!
 //! The files are read before the turn of the vault is taken, never in it
 //! ([`crate::turns`]).
@@ -25,9 +32,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::audit::{AuditLog, AuditSink, LogEnd};
-use crate::record::RecordStore;
-use crate::seal::SealVault;
+use crate::audit::{AuditLog, AuditOpenError, AuditSink, LogEnd};
+use crate::record::{RecordError, RecordStore};
+use crate::seal::{NoLook, SealVault};
 
 /// The secret of the vault that keeps the ends.
 pub const ENDS_NAME: &str = "mimir-log-ends";
@@ -70,21 +77,34 @@ struct Look {
     now: Ends,
     /// The words for what is gone.
     gone: Vec<&'static str>,
+    /// How many lines are missing in which files of this run: told with
+    /// [`RECORD_CUT`], and then never again.
+    gaps: Vec<(String, u64)>,
 }
 
 /// Looks at the logs. What they end with is read first and asked after what
 /// was kept then: what is cut off in between is missing at the next look.
-fn look_at(kept: Ends, logs: &[(&str, &AuditLog)], record: Option<&RecordStore>) -> Look {
+/// `unasked` are the logs nobody could look into now.
+fn look_at(
+    kept: Ends,
+    logs: &[(&str, &AuditLog)],
+    unasked: &[&str],
+    record: Option<&RecordStore>,
+) -> Look {
     let mut now = Ends {
         v: VERSION,
         ..Ends::default()
     };
     let mut gone = Vec::new();
     // A log something is kept of and that is not there is gone.
-    let mut log_cut = kept
-        .logs
-        .keys()
-        .any(|name| !logs.iter().any(|(there, _)| there == name));
+    let mut log_cut = false;
+    for (name, before) in &kept.logs {
+        if unasked.contains(&name.as_str()) {
+            now.logs.insert(name.clone(), before.clone());
+        } else {
+            log_cut |= !logs.iter().any(|(there, _)| there == name);
+        }
+    }
     for (name, log) in logs {
         let end = log.end();
         let before = kept.logs.get(*name);
@@ -102,45 +122,65 @@ fn look_at(kept: Ends, logs: &[(&str, &AuditLog)], record: Option<&RecordStore>)
     if log_cut {
         gone.push(LOG_CUT);
     }
+    let mut gaps = Vec::new();
     if let Some(record) = record {
         let written: BTreeMap<String, u64> = record.written_lines().into_iter().collect();
-        let mut others = BTreeMap::new();
+        // Files of earlier runs, and those that are away or do not read now.
+        let (mut others, mut away) = (BTreeMap::new(), BTreeMap::new());
         let mut shorter = false;
-        for (name, before) in &kept.record {
-            let Some(lines) = lines_of(record, name, *before) else {
+        // What this run wrote, not what was there at the last look: lines
+        // that came since fill no gap.
+        for (name, lines) in &written {
+            match lines_of(record, name, *lines) {
+                Ok(Some(there)) => {
+                    if there < *lines {
+                        gaps.push((name.clone(), lines - there));
+                    }
+                    now.record.insert(name.clone(), there);
+                }
+                Ok(None) | Err(_) => {
+                    away.insert(name.clone(), *lines);
+                }
+            }
+        }
+        for (name, before) in kept.record {
+            if written.contains_key(&name) || record.has_removed(&name) {
                 continue;
-            };
-            shorter |= lines < *before;
-            if !written.contains_key(name) {
-                others.insert(name.clone(), lines);
+            }
+            match lines_of(record, &name, before) {
+                Ok(Some(lines)) => {
+                    shorter |= lines < before;
+                    others.insert(name, lines);
+                }
+                Ok(None) | Err(_) => {
+                    away.insert(name, before);
+                }
             }
         }
-        for (name, lines) in written {
-            // What is there, not what this run wrote: told once, a gap is
-            // not told again.
-            if let Some(there) = record.sealed_lines(&name) {
-                now.record.insert(name, lines.min(there));
+        // Those this run writes to stay before any other one, and those that
+        // are there before those that are not.
+        for (name, lines) in others.into_iter().chain(away) {
+            if now.record.len() < MAX_FILES {
+                now.record.insert(name, lines);
             }
         }
-        // Those this run writes to stay before any other one.
-        let room = MAX_FILES.saturating_sub(now.record.len());
-        now.record.extend(others.into_iter().take(room));
-        if shorter {
+        if shorter || !gaps.is_empty() {
             gone.push(RECORD_CUT);
         }
     }
-    Look { now, gone }
+    Look { now, gone, gaps }
 }
 
 /// How many lines a file of the record has; `None` if it is gone. One that is
 /// removed is emptied first: one with too few is looked at again.
-fn lines_of(record: &RecordStore, name: &str, before: u64) -> Option<u64> {
-    let lines = record.sealed_lines(name)?;
-    if lines >= before {
-        return Some(lines);
+fn lines_of(record: &RecordStore, name: &str, before: u64) -> Result<Option<u64>, RecordError> {
+    match record.sealed_lines(name)? {
+        Some(lines) if lines < before => {
+            std::thread::sleep(REMOVED_WITHIN);
+            record.sealed_lines(name)
+        }
+        seen => Ok(seen),
     }
-    std::thread::sleep(REMOVED_WITHIN);
-    record.sealed_lines(name)
 }
 
 const REMOVED_WITHIN: std::time::Duration = std::time::Duration::from_millis(100);
@@ -151,13 +191,16 @@ enum Kept {
     Ends(Ends),
     /// Something that does not read: it vouches for nothing.
     Unreadable,
+    /// Another program holds the vault: nothing can be asked now.
+    Busy,
 }
 
 fn kept_in(vault: &dyn SealVault) -> Kept {
-    match vault.get(ENDS_NAME) {
+    match vault.look(ENDS_NAME) {
         Ok(None) => Kept::Nothing,
         Ok(Some(bytes)) => Ends::read(&bytes).map_or(Kept::Unreadable, Kept::Ends),
-        Err(_) => Kept::Unreadable,
+        Err(NoLook::Busy) => Kept::Busy,
+        Err(NoLook::Unreadable) => Kept::Unreadable,
     }
 }
 
@@ -172,10 +215,10 @@ pub fn missing(
         return Vec::new();
     }
     match kept_in(vault) {
-        Kept::Nothing => Vec::new(),
-        Kept::Ends(kept) => look_at(kept, logs, record).gone,
+        Kept::Nothing => look_at(Ends::default(), logs, &[], record).gone,
+        Kept::Ends(kept) => look_at(kept, logs, &[], record).gone,
         Kept::Unreadable if vault.is_open() => vec![LOG_CUT],
-        Kept::Unreadable => Vec::new(),
+        Kept::Unreadable | Kept::Busy => Vec::new(),
     }
 }
 
@@ -190,6 +233,16 @@ pub fn keep(
     record: Option<&RecordStore>,
     tell: &mut dyn FnMut(&'static str) -> bool,
 ) {
+    keep_but(vault, logs, &[], record, tell);
+}
+
+fn keep_but(
+    vault: &dyn SealVault,
+    logs: &[(&str, &AuditLog)],
+    unasked: &[&str],
+    record: Option<&RecordStore>,
+    tell: &mut dyn FnMut(&'static str) -> bool,
+) {
     // Again where another window kept something meanwhile.
     for _ in 0..3 {
         if !vault.is_open() {
@@ -197,14 +250,15 @@ pub fn keep(
         }
         let kept = kept_in(vault);
         let (before, look) = match kept {
-            Kept::Nothing => (None, look_at(Ends::default(), logs, record)),
-            Kept::Ends(kept) => (Some(kept.clone()), look_at(kept, logs, record)),
+            Kept::Busy => return,
+            Kept::Nothing => (None, look_at(Ends::default(), logs, unasked, record)),
+            Kept::Ends(kept) => (Some(kept.clone()), look_at(kept, logs, unasked, record)),
             Kept::Unreadable => {
                 // Locked meanwhile: it says nothing about the logs.
                 if !vault.is_open() || !tell(LOG_CUT) {
                     return;
                 }
-                let now = look_at(Ends::default(), logs, record).now;
+                let now = look_at(Ends::default(), logs, unasked, record).now;
                 if let Some(bytes) = now.bytes() {
                     let _ = vault.put(ENDS_NAME, &bytes);
                 }
@@ -213,6 +267,11 @@ pub fn keep(
         };
         if !look.gone.iter().all(|word| tell(word)) {
             return;
+        }
+        for (name, gap) in &look.gaps {
+            if let Some(record) = record {
+                record.gap_told(name, *gap);
+            }
         }
         let Some(bytes) = look.now.bytes() else {
             return;
@@ -234,18 +293,39 @@ pub fn look(vault: &dyn SealVault, record: Option<&RecordStore>, hooks: Option<&
     let Some(hooks) = hooks else {
         return;
     };
-    let audit = hooks.directory().parent().and_then(|parent| {
-        // Nothing is made or closed to others where there never was one. One
-        // that is gone, or cannot be used, is missing below, and the vault
-        // knows that there was one ([`look_at`]).
-        let there = parent.join(crate::audit::CURRENT_FILE).is_file();
-        there.then(|| AuditLog::open(parent).ok()).flatten()
-    });
+    let mut unasked = Vec::new();
+    // One that is gone, or something else in its place, is missing below, and
+    // the vault knows that there was one ([`look_at`]). One nobody can look
+    // into now is neither.
+    let audit = match hooks.directory().parent().map(AuditLog::open_there) {
+        Some(Err(AuditOpenError::Io { .. })) => {
+            unasked.push(AUDIT);
+            None
+        }
+        Some(Err(AuditOpenError::Refused { .. })) | None => None,
+        Some(Ok(audit)) => audit,
+    };
     let mut logs = vec![(HOOKS, hooks)];
     logs.extend(audit.as_ref().map(|audit| (AUDIT, audit)));
-    keep(vault, &logs, record, &mut |word| {
+    keep_but(vault, &logs, &unasked, record, &mut |word| {
         hooks.record(&crate::vault_lock::vault_entry(word)).is_ok()
     });
+}
+
+/// Once a minute ([`KEEP_EVERY`]): the counts of what the record could not
+/// keep go beside it, with a vault or without; and while the vault is open
+/// the logs are looked at.
+pub fn each_minute(
+    vault: Option<&dyn SealVault>,
+    record: Option<&RecordStore>,
+    hooks: Option<&AuditLog>,
+) {
+    if let Some(record) = record {
+        record.keep_counts();
+    }
+    if let Some(vault) = vault.filter(|vault| vault.is_open()) {
+        look(vault, record, hooks);
+    }
 }
 
 const HOOKS: &str = "hooks";

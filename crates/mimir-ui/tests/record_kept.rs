@@ -288,5 +288,11 @@ fn entries_that_could_not_be_written_are_said_first() {
     told.earlier = Some(before);
     let earlier = RecordKept::of(&told, &pane(4)).happened();
     assert_eq!(earlier.len(), 1);
-    assert!(earlier[0].1.contains("7 could not be written"));
+    // Review of `aff75f1c`, M2: a number the last run could not finish is no
+    // exact one.
+    assert!(
+        earlier[0].1.contains("at least 7 could not be written"),
+        "{}",
+        earlier[0].1
+    );
 }

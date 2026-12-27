@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use mimir_core::audit::{AuditLog, Limits};
-use mimir_core::log_ends::{keep, look, missing, ENDS_NAME, LOG_CUT, RECORD_CUT};
+use mimir_core::log_ends::{each_minute, keep, look, missing, ENDS_NAME, LOG_CUT, RECORD_CUT};
 use mimir_core::record::{ChangeSecret, RecordStore, RecordVault};
-use mimir_core::seal::{Changing, MemorySeals, SealVault, VaultSeals, VaultUnreadable};
+use mimir_core::seal::{Changing, MemorySeals, NoLook, SealVault, VaultSeals, VaultUnreadable};
 use mimir_core::secrets::{HeldCopy, Secret, SecretError, Vault, VaultState};
 use mimir_proto::{PaneId, RecordEntry, RecordScope};
 use zeroize::Zeroizing;
@@ -223,6 +223,249 @@ fn a_gap_in_a_file_of_this_run_is_said_once() {
     cut(&file, 1);
     assert_eq!(said(), [RECORD_CUT]);
     assert!(said().is_empty());
+}
+
+/// A sealed store over a vault of its own, with small files, and that vault.
+fn sealed_store(place: &Path) -> (RecordStore, Arc<Vault>) {
+    let real = Arc::new(Vault::open(&place.join("vault")));
+    let master = Secret::new(b"correct horse battery".to_vec());
+    if real.state() == VaultState::NotSetUp {
+        real.set_up(&master).unwrap();
+    } else {
+        real.unlock(&master).unwrap();
+    }
+    let store = RecordStore::with_vault(
+        &place.join("record"),
+        mimir_core::record::RecordLimits::default(),
+        Some(real.clone()),
+    )
+    .unwrap();
+    store.unlocked().unwrap();
+    (store, real)
+}
+
+fn sealed_files(place: &Path) -> Vec<PathBuf> {
+    let files = std::fs::read_dir(place.join("record/sealed")).unwrap();
+    files.flatten().map(|file| file.path()).collect()
+}
+
+/// What one look says about the record.
+fn said(vault: &dyn SealVault, store: &RecordStore) -> Vec<&'static str> {
+    let mut said = Vec::new();
+    keep(vault, &[], Some(store), &mut |word| {
+        said.push(word);
+        true
+    });
+    said
+}
+
+/// Review of `aff75f1c`, M1. Fails if a file of this run is held only against
+/// what was counted at the last look: whoever cut lines off had only to go on
+/// working, and as many new lines hid the gap.
+#[test]
+fn a_gap_in_a_file_of_this_run_is_said_when_as_many_lines_follow() {
+    let place = outer();
+    let (store, vault) = sealed_store(place.path());
+    let vault = VaultSeals::new(vault);
+    let write = |count: usize| {
+        for _ in 0..count {
+            store.append(&entry(), NOW).unwrap();
+        }
+    };
+    write(9);
+    assert!(said(&vault, &store).is_empty());
+    let file = sealed_files(place.path()).remove(0);
+    cut(&file, 3);
+    write(3);
+    // It could not be said: the next look says it.
+    keep(&vault, &[], Some(&store), &mut |_| false);
+    assert_eq!(said(&vault, &store), [RECORD_CUT]);
+    assert!(said(&vault, &store).is_empty(), "said once");
+    write(2);
+    assert!(said(&vault, &store).is_empty(), "said once");
+    // The next gap in the same file is another one.
+    cut(&file, 1);
+    write(4);
+    assert_eq!(said(&vault, &store), [RECORD_CUT]);
+    assert!(said(&vault, &store).is_empty());
+}
+
+/// The same with a file this run does not write to any more.
+#[test]
+fn a_gap_in_a_file_this_run_wrote_to_before_is_said_too() {
+    let place = outer();
+    let (store, vault) = sealed_store(place.path());
+    let vault = VaultSeals::new(vault);
+    store.append(&entry(), NOW).unwrap();
+    assert!(said(&vault, &store).is_empty());
+    let file = sealed_files(place.path()).remove(0);
+    for _ in 0..3 {
+        store.append(&entry(), NOW).unwrap();
+    }
+    // One line more than at the last look is left, two are gone.
+    cut(&file, 2);
+    // A file takes the lines of one day.
+    store.append(&entry(), NOW + 25 * 60 * 60 * 1000).unwrap();
+    assert_eq!(sealed_files(place.path()).len(), 2);
+    assert_eq!(said(&vault, &store), [RECORD_CUT]);
+    assert!(said(&vault, &store).is_empty());
+    // What this run removed itself is not waited for.
+    let kept = || String::from_utf8(vault.get(ENDS_NAME).unwrap().unwrap().to_vec()).unwrap();
+    assert_eq!(kept().matches(".rec\"").count(), 2, "{}", kept());
+    store.delete(&RecordScope::All {}).unwrap();
+    assert!(said(&vault, &store).is_empty());
+    assert_eq!(kept().matches(".rec\"").count(), 0, "{}", kept());
+}
+
+/// The same review, the second way of M1. Fails if a file that is away, or
+/// does not read, for one look is forgotten: put back shorter it passed.
+#[test]
+fn a_file_of_an_earlier_run_that_comes_back_shorter_is_said() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let place = outer();
+    let (store, _) = sealed_store(place.path());
+    for _ in 0..4 {
+        store.append(&entry(), NOW).unwrap();
+    }
+    drop(store);
+    // The next run.
+    let (store, vault) = sealed_store(place.path());
+    let vault = VaultSeals::new(vault);
+    let file = sealed_files(place.path()).remove(0);
+    let aside = place.path().join("aside");
+    // Of an earlier run: only what the vault keeps says how many there were.
+    let first = vault.get(ENDS_NAME).unwrap();
+    assert!(first.is_none());
+    let name = file.file_name().unwrap().to_str().unwrap();
+    let kept = serde_json::json!({"v": 1, "logs": {}, "record": {name: 5}});
+    vault.put(ENDS_NAME, kept.to_string().as_bytes()).unwrap();
+    assert!(said(&vault, &store).is_empty());
+
+    std::fs::rename(&file, &aside).unwrap();
+    assert!(
+        said(&vault, &store).is_empty(),
+        "it may have gone for its age"
+    );
+    cut(&aside, 1);
+    std::fs::rename(&aside, &file).unwrap();
+    assert_eq!(said(&vault, &store), [RECORD_CUT]);
+    assert!(said(&vault, &store).is_empty());
+
+    let closed = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(&file, closed).unwrap();
+    assert!(said(&vault, &store).is_empty(), "nobody can tell now");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    cut(&file, 1);
+    assert_eq!(said(&vault, &store), [RECORD_CUT]);
+}
+
+/// The same review, L1. Fails if an audit log another program holds just now,
+/// or one that is being turned over, counts as gone.
+#[test]
+fn an_audit_log_nobody_can_look_into_now_is_not_gone() {
+    let place = outer();
+    let hooks = log(place.path(), 1);
+    let vault = MemorySeals::open();
+    let words = || -> usize {
+        let read = hooks.recent(50).unwrap();
+        let tools = read.entries.iter().map(|entry| entry.tool.clone());
+        tools.filter(|tool| tool == LOG_CUT).count()
+    };
+    let audit = AuditLog::open(place.path()).unwrap();
+    write(&audit, 3);
+    look(vault.as_ref(), None, Some(&hooks));
+
+    // In a rotation the name of the log is free for a moment.
+    let current = place.path().join("audit.log");
+    let turned = place.path().join("audit.1.log");
+    std::fs::rename(&current, &turned).unwrap();
+    look(vault.as_ref(), None, Some(&hooks));
+    assert_eq!(words(), 0, "turned over");
+    // Held by somebody else: no word, and the end that was kept is still
+    // asked for at the next look.
+    let held = std::fs::File::open(place.path()).unwrap();
+    held.lock().unwrap();
+    cut(&turned, 1);
+    look(vault.as_ref(), None, Some(&hooks));
+    drop(held);
+    assert_eq!(words(), 0, "held");
+    look(vault.as_ref(), None, Some(&hooks));
+    assert_eq!(words(), 1);
+}
+
+/// The same. Fails if a vault another program holds just now is taken for one
+/// whose ends do not read: the word came at every look.
+#[test]
+fn a_vault_somebody_else_holds_is_asked_again_and_says_nothing() {
+    struct Held(Arc<MemorySeals>, AtomicBool);
+    impl SealVault for Held {
+        fn state(&self) -> VaultState {
+            self.0.state()
+        }
+        fn is_open(&self) -> bool {
+            self.0.is_open()
+        }
+        fn rollback_checked(&self) -> bool {
+            self.0.rollback_checked()
+        }
+        fn get(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
+            self.look(name).map_err(|_| VaultUnreadable)
+        }
+        fn look(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, NoLook> {
+            if self.1.load(Ordering::SeqCst) {
+                return Err(NoLook::Busy);
+            }
+            self.0.look(name)
+        }
+        fn put(&self, name: &str, value: &[u8]) -> Result<(), VaultUnreadable> {
+            self.0.put(name, value)
+        }
+        fn change(&self, name: &str, change: &mut Changing<'_>) -> Result<bool, VaultUnreadable> {
+            self.0.change(name, change)
+        }
+        fn tell_on_lock(&self, listener: Weak<dyn HeldCopy>) {
+            self.0.tell_on_lock(listener);
+        }
+    }
+    let place = outer();
+    let log = log(place.path(), 3);
+    let vault = Held(MemorySeals::open(), AtomicBool::new(false));
+    assert!(keep_now(&vault, &log).is_empty());
+    cut(&current(place.path()), 1);
+    vault.1.store(true, Ordering::SeqCst);
+    assert!(keep_now(&vault, &log).is_empty());
+    vault.1.store(false, Ordering::SeqCst);
+    assert_eq!(keep_now(&vault, &log), [LOG_CUT], "the old end stayed");
+}
+
+/// Review of `aff75f1c`, M2. Fails if what was counted waits in memory for the
+/// end of the run, or if that needs an open vault: a crash would lose it.
+#[test]
+fn what_the_record_counted_goes_beside_it_every_minute() {
+    let place = outer();
+    let record = place.path().join("record");
+    let store = || RecordStore::open(&record).unwrap().with_kept_notes();
+    let first = store();
+    let held = std::fs::File::open(&record).unwrap();
+    held.lock().unwrap();
+    for _ in 0..3 {
+        first.append(&entry(), NOW).unwrap_err();
+    }
+    drop(held);
+    assert_eq!(store().earlier().unwritten, 1, "at once");
+    each_minute(None, Some(&first), None);
+    assert_eq!(store().earlier().unwritten, 3);
+    // Nothing new: nothing is written.
+    let file = first.notes_file().unwrap();
+    std::fs::remove_file(&file).unwrap();
+    each_minute(None, Some(&first), None);
+    assert!(!file.exists());
+    // With an open vault the logs are looked at as well.
+    let log = log(place.path(), 1);
+    let vault = MemorySeals::open();
+    each_minute(Some(vault.as_ref()), Some(&first), Some(&log));
+    assert!(vault.get_raw(ENDS_NAME).is_some());
 }
 
 const NOW: u64 = 1_800_000_000_000;

@@ -47,13 +47,16 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use base64::Engine as _;
 use mimir_proto::ssh::HostKeyFingerprint;
 use mimir_proto::Response;
 use sha2::{Digest, Sha256};
+
+use crate::line_file::{self, Held};
+use crate::patience::Deadline;
 
 mod compare;
 mod file;
@@ -92,8 +95,44 @@ pub const MAX_ASKED_HOSTS: usize = 512;
 /// The fewest bytes of the modulus of an RSA key that is taken (2048 bits).
 const MIN_RSA_BYTES: usize = 256;
 
-/// One import or removal at a time reads and writes Mimir's file.
+/// One import or removal at a time reads and writes Mimir's file, in this
+/// program.
 static WRITING: Mutex<()> = Mutex::new(());
+
+/// Whoever reads, changes and writes Mimir's file, one after the other over
+/// all windows: two that read the same text would each write back what the
+/// other took out (review of `aff75f1c`, L6). `ssh` only adds lines to the
+/// file, and knows nothing of this lock.
+struct Writers {
+    _this_run: MutexGuard<'static, ()>,
+    /// The directory of the file; `None` where there is none yet, and so no
+    /// file somebody else could be changing.
+    directory: Option<File>,
+}
+
+impl Writers {
+    fn of(own: &Path) -> Result<Self, ()> {
+        let this_run = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let directory = match File::open(own.parent().ok_or(())?) {
+            Ok(directory) => Some(directory),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return Err(()),
+        };
+        Ok(Self {
+            _this_run: this_run,
+            directory,
+        })
+    }
+
+    fn alone(&self) -> Result<Option<Held<'_>>, ()> {
+        let deadline = Deadline::after(crate::audit::RECORD_PATIENCE);
+        self.directory
+            .as_ref()
+            .map(|directory| line_file::alone(directory, deadline, &mut None))
+            .transpose()
+            .map_err(|_| ())
+    }
+}
 
 /// What an import did, counted by lines of the file of the Go version.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -356,9 +395,8 @@ pub(crate) fn remove_key_told(
     log: impl FnOnce() -> bool,
     written: impl FnOnce(&str, &str),
 ) -> Result<(), RemoveError> {
-    let _writing = WRITING
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let writers = Writers::of(own).map_err(|()| RemoveError::OwnFile)?;
+    let _alone = writers.alone().map_err(|()| RemoveError::OwnFile)?;
     let text = match read_text(own) {
         Ok(Some(text)) => text,
         Ok(None) => return Err(RemoveError::NotAsShown),
@@ -487,9 +525,8 @@ pub(crate) fn import_file_told(
             Err(_) => return Err(ImportError::UsersFiles),
         }
     }
-    let _writing = WRITING
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let writers = Writers::of(own).map_err(|()| ImportError::OwnFile)?;
+    let _alone = writers.alone().map_err(|()| ImportError::OwnFile)?;
     let own_text = match read_text(own) {
         Ok(text) => text.unwrap_or_default(),
         Err(_) => return Err(ImportError::OwnFile),

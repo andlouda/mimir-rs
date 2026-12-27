@@ -1086,6 +1086,23 @@ impl AuditLog {
         Self::open_with(directory, Limits::default())
     }
 
+    /// The log in `directory` if there is one. Nothing is made, or closed to
+    /// others, where there never was one.
+    ///
+    /// Asked without the lock: a log that is being turned over has its name
+    /// free for a moment, and then the file number one is there already.
+    pub(crate) fn open_there(directory: &Path) -> Result<Option<Self>, AuditOpenError> {
+        for name in [CURRENT_FILE, "audit.1.log"] {
+            let path = directory.join(name);
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => return Self::open(directory).map(Some),
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(AuditOpenError::Io { path, source }),
+            }
+        }
+        Ok(None)
+    }
+
     /// The same with limits of the caller's, for tests: the most bytes one
     /// file may have and how many old files are kept.
     pub fn open_with(directory: &Path, limits: Limits) -> Result<Self, AuditOpenError> {
