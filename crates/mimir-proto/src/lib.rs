@@ -58,6 +58,26 @@ pub enum Exit {
     Lost,
 }
 
+/// What Mimir itself says about the output of a pane, at a place among
+/// that output (`Event::Mark`). A mark is never bytes of the pane: a
+/// program on a host cannot send one (docs/SPEC.md, "Was Ausgabe kosten
+/// darf": "Mimirs Namen gehören Mimir"). Every grid that is fed the output
+/// of the pane is given the marks at the same places and does the same
+/// with them (`mimir_term::Terminal::mark`), the core's own grid included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneMark {
+    /// What follows rebuilds the picture of the pane from the history of
+    /// tmux: it is not new output, and what was closed to clients stays
+    /// closed.
+    PictureBegins,
+    /// The picture is rebuilt.
+    PictureEnds,
+    /// The owner of the pane ended a synchronized update that the program
+    /// had left open (`CSI ? 2026 h` without its end).
+    UpdateEnds,
+}
+
 /// Which part of a pane `Request::ReadPane` returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2589,6 +2609,12 @@ pub enum Response {
         complete: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         marker: Option<u64>,
+        /// How many cells of what was read hold something that is not in
+        /// `text`, because the screen does not show it: concealed text,
+        /// text in the colour of what is behind it, characters that do
+        /// not show. Only the number.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        blanked: u32,
     },
     /// The panes in the order they were opened.
     Panes {
@@ -2952,6 +2978,13 @@ pub enum Event {
     },
     Bell {
         pane: PaneId,
+    },
+    /// Something Mimir says about the output of the pane, here in the
+    /// stream of `Output`: the client applies it to its copy of the grid
+    /// at this place, as the core did to its own.
+    Mark {
+        pane: PaneId,
+        mark: PaneMark,
     },
     /// The program in a pane on a host put text into the clipboard or,
     /// with `primary`, into the primary selection (OSC 52). Only for a

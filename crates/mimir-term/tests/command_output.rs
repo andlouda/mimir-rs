@@ -8,6 +8,7 @@ fn complete(text: &str) -> Option<CommandOutput> {
     Some(CommandOutput {
         text: text.to_owned(),
         complete: true,
+        blanked: 0,
     })
 }
 

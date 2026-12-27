@@ -2,7 +2,7 @@
 //! isolation is lifted (`docs/SPEC.md`, "Der Verlauf aus der Zeit einer
 //! Isolation"; finding C4 of the council).
 
-use mimir_term::{Terminal, PICTURE_BEGINS, PICTURE_ENDS};
+use mimir_term::{Mark, Terminal};
 
 /// The lines a client may read, as the core cuts them.
 fn open(term: &Terminal) -> Option<Vec<String>> {
@@ -89,16 +89,13 @@ fn an_alternate_screen_from_then_is_closed_until_the_program_leaves_it() {
 fn a_picture_rebuilt_from_the_history_of_tmux_is_closed_as_a_whole() {
     let picture = |term: &mut Terminal| {
         term.feed(b"\x1bc");
-        term.feed(PICTURE_BEGINS);
+        term.mark(Mark::PictureBegins);
         term.feed(b"secret 1\r\nsecret 2\r\n$ ");
     };
     let mut term = closed_after("secret 1\r\nsecret 2\r\n$ ");
     picture(&mut term);
     assert_eq!(open(&term), None, "while it is being rebuilt");
-    // The mark may come in pieces.
-    let (start, end) = PICTURE_ENDS.split_at(5);
-    term.feed(start);
-    term.feed(end);
+    term.mark(Mark::PictureEnds);
     assert!(open(&term).unwrap().is_empty());
     term.feed(b"\r\nnew\r\n");
     assert_eq!(open(&term).unwrap(), ["new"]);
@@ -106,8 +103,40 @@ fn a_picture_rebuilt_from_the_history_of_tmux_is_closed_as_a_whole() {
     // mean nothing.
     let mut term = Terminal::new(20, 5, 100);
     picture(&mut term);
-    term.feed(PICTURE_ENDS);
+    term.mark(Mark::PictureEnds);
     assert_eq!(open(&term).unwrap(), ["secret 1", "secret 2", "$"]);
+}
+
+/// Finding TB-7 of the review of the terminal's limits (25 December
+/// 2026): the marks were control strings in the output of the pane, and a
+/// program on a host could send them. `picture;ends` in the middle of a
+/// rebuild opened the rows replayed after it; `picture;begins` closed a
+/// pane until its next rebuild. Nothing with Mimir's name means anything
+/// in output any more.
+///
+/// Fails if the sieve acts on a control string of the output
+/// (`Watch::osc_dispatch` in sieve.rs).
+#[test]
+fn a_program_cannot_send_the_marks() {
+    let mut term = closed_after("secret 1\r\nsecret 2\r\n$ ");
+    term.feed(b"\x1bc");
+    term.mark(Mark::PictureBegins);
+    term.feed(b"secret 1\r\n");
+    // The host writes what used to be the mark, whole and in pieces.
+    term.feed(b"\x1b]mimir;picture;ends\x07");
+    term.feed(b"\x1b]mimir;pic");
+    term.feed(b"ture;ends\x07");
+    term.feed(b"secret 2\r\n$ ");
+    assert_eq!(open(&term), None, "the picture is still being rebuilt");
+    term.mark(Mark::PictureEnds);
+    assert!(open(&term).unwrap().is_empty());
+
+    // And it cannot close a pane either.
+    let mut term = closed_after("old\r\n$ ");
+    term.feed(b"\r\nnew\x1b]mimir;picture;begins\x07\r\n");
+    assert_eq!(open(&term).unwrap(), ["new"]);
+    // Nothing of such a string shows.
+    assert_eq!(term.row_text(term.cursor().line - 1), "new");
 }
 
 #[test]

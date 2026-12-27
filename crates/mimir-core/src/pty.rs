@@ -28,6 +28,12 @@ pub struct PtySize {
 #[derive(Debug, PartialEq, Eq)]
 pub enum PtyEvent {
     Output(Vec<u8>),
+    /// Output with what Mimir says about it at places among it: a picture
+    /// that is rebuilt from the history of tmux begins and ends. A mark
+    /// is an item of its own beside the bytes and never one of them, so
+    /// that no program on a host can send one (docs/SPEC.md, "Mimirs
+    /// Namen gehören Mimir").
+    Marked(Vec<OutputPiece>),
     Exited(Exit),
     /// Said once by a program on a host when it is known whether it runs
     /// in a session there that outlives its pane and its connection: the
@@ -39,6 +45,34 @@ pub enum PtyEvent {
     /// Said once by a pane on a host whose login with a chosen key went as
     /// the user's settings say, right after the login: which key got in.
     LoggedIn(mimir_proto::ssh::AcceptedKey),
+}
+
+/// A piece of [`PtyEvent::Marked`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum OutputPiece {
+    Bytes(Vec<u8>),
+    Mark(mimir_proto::PaneMark),
+}
+
+/// The bytes among `pieces`, in order: the output without what Mimir says
+/// about it.
+pub fn bytes_of(pieces: &[OutputPiece]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for piece in pieces {
+        if let OutputPiece::Bytes(part) = piece {
+            bytes.extend_from_slice(part);
+        }
+    }
+    bytes
+}
+
+/// The next event, with output that carries marks as plain output: for
+/// whoever reads what a program wrote and has no grid to tell about it.
+pub async fn recv_plain(events: &mut mpsc::Receiver<PtyEvent>) -> Option<PtyEvent> {
+    match events.recv().await? {
+        PtyEvent::Marked(pieces) => Some(PtyEvent::Output(bytes_of(&pieces))),
+        event => Some(event),
+    }
 }
 
 /// The session a program on a host is kept in.

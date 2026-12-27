@@ -1131,6 +1131,7 @@ async fn an_answer_of_the_gate_that_does_not_carry_the_id_is_not_passed_on() {
             text: "what another call has read".into(),
             complete: true,
             marker: None,
+            blanked: 0,
         },
         ServerMessage::Refused {
             id: None,
@@ -1186,6 +1187,7 @@ async fn an_answer_that_is_longer_than_a_line_may_be_is_not_sent() {
         text: "x".repeat(length),
         complete: true,
         marker: None,
+        blanked: 0,
     };
     let frame = serde_json::to_string(&content(1, 0)).unwrap().len();
     let mut client = Client::admitted(&setup.path).await;
@@ -1217,6 +1219,7 @@ async fn the_content_of_a_pane_stays_one_line() {
         text: text.into(),
         complete: true,
         marker: None,
+        blanked: 0,
     };
     setup.gate.say(content.clone());
     let mut client = Client::admitted(&setup.path).await;
@@ -1470,6 +1473,7 @@ async fn a_client_that_does_not_read_is_disconnected() {
         text: "x".repeat(length),
         complete: true,
         marker: None,
+        blanked: 0,
     });
     let mut client = Client::admitted(&setup.path).await;
     client.send_line(&call(1, READ)).await;

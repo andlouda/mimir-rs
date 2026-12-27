@@ -281,6 +281,7 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             text: SCREEN.into(),
             complete: true,
             marker: None,
+            blanked: 0,
         },
         Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
             ServerMessage::Opened { id, pane: 9 }
@@ -2092,6 +2093,7 @@ fn a_pane_is_read_in_pieces_and_the_marker_to_go_on_from_comes_back() {
                     text: "new\nlines".into(),
                     complete: false,
                     marker,
+                    blanked: 0,
                 })
             },
         );
@@ -2204,6 +2206,7 @@ fn text_of_a_pane_cannot_be_mistaken_for_anything_but_data() {
                     text: text.clone(),
                     complete,
                     marker: None,
+                    blanked: 0,
                 })
             },
         );
@@ -2563,6 +2566,7 @@ fn an_answer_about_an_agent_that_does_not_fit_the_call_is_not_passed_on() {
                     text: SCREEN.into(),
                     complete: true,
                     marker: None,
+                    blanked: 0,
                 },
                 // Nothing is known, and an agent is named all the same.
                 3 => ServerMessage::Agent {
@@ -2912,6 +2916,7 @@ fn an_answer_of_the_wrong_kind_is_not_passed_on() {
                     text: "of another pane".into(),
                     complete: true,
                     marker: None,
+                    blanked: 0,
                 },
                 3 => ServerMessage::Opened { id, pane: 3 },
                 _ => ServerMessage::Content {
@@ -2920,6 +2925,7 @@ fn an_answer_of_the_wrong_kind_is_not_passed_on() {
                     text: "no list".into(),
                     complete: true,
                     marker: None,
+                    blanked: 0,
                 },
             })
         },
@@ -3359,6 +3365,7 @@ fn text_of_a_resource_that_does_not_fit_the_request_is_not_passed_on() {
                     text: "of another pane".into(),
                     complete: true,
                     marker: None,
+                    blanked: 0,
                 })
             } else {
                 Ok(ServerMessage::Done { id, changed: None })
@@ -3766,6 +3773,7 @@ fn every_answer_is_one_line_whatever_a_pane_shows() {
                 text: shown.into(),
                 complete: true,
                 marker: None,
+                blanked: 0,
             }),
             // Whatever a host called a directory: the adapter passes it
             // on as it got it, and still in one line.

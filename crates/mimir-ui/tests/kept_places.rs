@@ -556,6 +556,7 @@ fn window(core: Core, local: PaneId, mut asks: mpsc::Receiver<Ask>) {
                                     text,
                                     complete,
                                     marker,
+                                    blanked: 0,
                                 },
                                 other => panic!("the core did not read: {other:?}"),
                             }

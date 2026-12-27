@@ -47,6 +47,7 @@ impl Workspace {
                             text,
                             complete: output.complete && whole,
                             marker: None,
+                            blanked: u32::try_from(output.blanked).unwrap_or(u32::MAX),
                         })
                     }
                     None => Err(refusal(
@@ -69,12 +70,14 @@ impl Workspace {
                     text,
                     complete,
                     marker,
+                    blanked,
                     ..
                 } => Ok(Carried::Content {
                     pane,
                     text,
                     complete,
                     marker,
+                    blanked,
                 }),
                 _ => Err(refusal(RefusalCode::Busy, "The pane could not be read.")),
             };
