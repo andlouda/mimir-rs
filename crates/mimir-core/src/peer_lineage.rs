@@ -134,8 +134,11 @@ struct Lines {
 struct Paced {
     /// When the last line was due.
     last: Option<Instant>,
-    /// How many came since that have no line yet.
+    /// How many came since that have no line yet, and those whose line could
+    /// not be written.
     without: u64,
+    /// Whether somebody waits to write that number.
+    waited_for: bool,
 }
 
 /// The word of the log for a program that was turned away.
@@ -146,50 +149,79 @@ fn word(placed: bool) -> &'static str {
 impl Lines {
     /// Notes one that was turned away: with a line of its own, or in the
     /// number of the next one, which is written once the pause is over
-    /// whether or not another comes.
+    /// whether or not another comes. One whose line could not be written
+    /// goes into that number as well (finding N7 of the second review of 27
+    /// December 2026: it was gone without a word).
     async fn turned_away(self: &Arc<Self>, placed: bool) {
         let at = usize::from(!placed);
         let now = Instant::now();
-        let later = {
+        let has_its_own = {
             let mut paced = self.paced.lock().unwrap_or_else(PoisonError::into_inner);
             let paced = &mut paced[at];
-            match paced.last {
-                Some(last) if now.duration_since(last) < self.every => {
-                    paced.without = paced.without.saturating_add(1);
-                    if paced.without > 1 {
-                        return;
-                    }
-                    Some(last + self.every)
-                }
-                _ => {
-                    paced.last = Some(now);
-                    None
-                }
+            let due = paced
+                .last
+                .is_none_or(|last| now.duration_since(last) >= self.every);
+            if due {
+                paced.last = Some(now);
             }
+            due
         };
-        let lines = Arc::clone(self);
-        let Some(later) = later else {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = lines
-                    .log
-                    .record(&crate::vault_lock::vault_entry(word(placed)));
+        if has_its_own {
+            let lines = Arc::clone(self);
+            let written = tokio::task::spawn_blocking(move || {
+                let entry = crate::vault_lock::vault_entry(word(placed));
+                lines.log.record(&entry).is_ok()
             })
             .await;
-            return;
+            if written.unwrap_or(false) {
+                return;
+            }
+        }
+        let first = {
+            let mut paced = self.paced.lock().unwrap_or_else(PoisonError::into_inner);
+            let paced = &mut paced[at];
+            paced.without = paced.without.saturating_add(1);
+            !std::mem::replace(&mut paced.waited_for, true)
         };
-        tokio::spawn(async move {
-            tokio::time::sleep_until(later).await;
-            let _ = tokio::task::spawn_blocking(move || {
-                let count = {
-                    let mut paced = lines.paced.lock().unwrap_or_else(PoisonError::into_inner);
-                    paced[at].last = Some(Instant::now());
-                    std::mem::take(&mut paced[at].without)
-                };
+        if first {
+            tokio::spawn(Arc::clone(self).tells_the_number(placed));
+        }
+    }
+
+    /// Writes how many have no line of their own, at most once in a pause,
+    /// until there is none left: a number the log did not take is kept and
+    /// tried again after the next pause.
+    async fn tells_the_number(self: Arc<Self>, placed: bool) {
+        let at = usize::from(!placed);
+        loop {
+            let last = self.paced.lock().unwrap_or_else(PoisonError::into_inner)[at].last;
+            tokio::time::sleep_until(last.unwrap_or_else(Instant::now) + self.every).await;
+            let count = {
+                let mut paced = self.paced.lock().unwrap_or_else(PoisonError::into_inner);
+                paced[at].last = Some(Instant::now());
+                std::mem::take(&mut paced[at].without)
+            };
+            let lines = Arc::clone(&self);
+            let written = tokio::task::spawn_blocking(move || {
                 let time = crate::hook_server::now_ms();
-                let _ = lines.log.peers_turned_away(time, word(placed), count);
+                lines
+                    .log
+                    .peers_turned_away(time, word(placed), count)
+                    .is_ok()
             })
             .await;
-        });
+            let mut paced = self.paced.lock().unwrap_or_else(PoisonError::into_inner);
+            let paced = &mut paced[at];
+            if !written.unwrap_or(false) {
+                paced.without = paced.without.saturating_add(count);
+            }
+            // Looked at and given up in one turn: whoever comes next either
+            // is in the number that is still waited for, or waits itself.
+            if paced.without == 0 {
+                paced.waited_for = false;
+                return;
+            }
+        }
     }
 }
 

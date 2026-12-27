@@ -143,7 +143,11 @@ pub fn change_bars(
 /// the user takes away while the core writes is the later word.
 ///
 /// Where the core could not write, nothing is lifted. Where the gate does
-/// not let the pane go, the core hears that it is isolated still. Without a
+/// not let the pane go, the window isolates it once more
+/// ([`Workspace::lift_decided`]) and says so as for every isolation
+/// (`WorkspaceEvent::Isolated`): the core writes it down, clients that were
+/// let in meanwhile are looked at again, and the user is told if the mark
+/// was not written. Nothing here tells the core beside that. Without a
 /// gate no client gets in, and there is nothing to decide. A gate that never
 /// answers has not let the pane go.
 pub fn lift(
@@ -155,23 +159,15 @@ pub fn lift(
     cx: &mut App,
 ) {
     let at_gate = gate.map(|gate| (Arc::clone(gate), gate.clicked()));
-    let how = workspace.read(cx).isolation_began(pane);
     let written = core.send(Request::SealRecord {
         pane,
         isolated: false,
         how: IsolatedHow::default(),
     });
-    let (work, core) = (Arc::clone(work), core.clone());
+    let work = Arc::clone(work);
     let workspace = workspace.downgrade();
     cx.spawn(async move |cx| {
         let came = lift_in_order(&work, at_gate, pane, written).await;
-        if came == Lifted::NotByTheGate {
-            drop(core.send(Request::SealRecord {
-                pane,
-                isolated: true,
-                how,
-            }));
-        }
         let _ = workspace.update(cx, |workspace, cx| match came {
             Lifted::NotWritten { code, message } => {
                 workspace.lift_not_written(pane, number, code, &message, cx)
@@ -190,8 +186,8 @@ pub enum Lifted {
     Yes,
     /// The core could not write the mark: the gate was not asked.
     NotWritten { code: ErrorCode, message: String },
-    /// The mark is written, and the gate has not let the pane go: the core
-    /// has to hear that the pane is isolated still.
+    /// The mark is written, and the gate has not let the pane go: it is
+    /// isolated once more, and everybody has to hear that.
     NotByTheGate,
 }
 

@@ -64,11 +64,42 @@ pub enum Listed {
     /// none of the form, a name tmux would not take from Mimir, more
     /// sessions than Mimir reads. Never "there is no such session".
     Partial,
-    /// tmux ran and said no: it has no server there, or cannot reach it.
-    /// No session can be entered through a server that is not there; but
-    /// this is tmux's exit status alone, so it says nothing by itself
-    /// about a session a pane ran isolated in.
+    /// tmux ran and said, in its own words, that no server runs at its
+    /// socket: nothing listens there, and no session lives there. The one
+    /// "no" that is evidence.
+    NoServer,
+    /// tmux ran and said that its socket is not there. No session can be
+    /// entered through it; but a server goes on without the file of its
+    /// socket, so this never says that a session is over.
+    NoSocket,
+    /// tmux ran and said no for another reason, or for one Mimir does not
+    /// know (a server of another version, no permission): it says nothing
+    /// about any session.
     Refused,
+}
+
+/// What tmux's "no" means, by the words it wrote (finding N3 of the review
+/// of 27 December 2026: every "no" counted as "no server runs"). Only one
+/// line that is exactly of the form counts; tmux writes these words in
+/// English whatever the language of the machine is.
+pub(crate) fn refusal(said: &[u8]) -> Listed {
+    let Ok(said) = std::str::from_utf8(said) else {
+        return Listed::Refused;
+    };
+    let mut lines = said.lines();
+    let (Some(line), None) = (lines.next(), lines.next()) else {
+        return Listed::Refused;
+    };
+    let line = line.trim_end_matches('\r');
+    if line.starts_with("no server running on ") {
+        Listed::NoServer
+    } else if line.starts_with("error connecting to ")
+        && line.ends_with(" (No such file or directory)")
+    {
+        Listed::NoSocket
+    } else {
+        Listed::Refused
+    }
 }
 
 /// A number of at most `digits` ASCII digits; 0 is one.
@@ -239,6 +270,34 @@ mod tests {
         assert_eq!(whole(&full).len(), MAX_SESSIONS);
         let more: String = (0..=MAX_SESSIONS).map(line).collect();
         assert_eq!(parse(more.as_bytes()), Some(Listed::Partial));
+    }
+
+    /// Finding N3. Fails if a "no" of tmux that is not its word for "no
+    /// server runs" counts as that (`refusal` answering `NoServer` for
+    /// anything else), above all the one for a socket that is not there.
+    #[test]
+    fn only_tmuxs_own_word_says_that_no_server_runs() {
+        assert_eq!(
+            refusal(b"no server running on /tmp/tmux-1000/mimir\n"),
+            Listed::NoServer
+        );
+        assert_eq!(
+            refusal(b"error connecting to /tmp/tmux-1000/mimir (No such file or directory)\n"),
+            Listed::NoSocket
+        );
+        let others: [&[u8]; 8] = [
+            b"",
+            b"protocol version mismatch (client 8, server 7)\n",
+            b"error connecting to /tmp/tmux-1000/mimir (Permission denied)\n",
+            b"server exited unexpectedly\n",
+            b"lost server\n",
+            b"open terminal failed: no server running on /x\n",
+            b"no server running on /x\nlost server\n",
+            b"no server running on \xff\n",
+        ];
+        for said in others {
+            assert_eq!(refusal(said), Listed::Refused, "{said:?}");
+        }
     }
 
     /// Fails if "tmux said no" is taken for an empty list, or a list for

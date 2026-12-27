@@ -264,8 +264,14 @@ const SESSION_DETAILS: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/nu
 /// session, when the session was made, the first process of the pane and
 /// the id of the session, `|` between them: the words of
 /// `crate::sessions_listed::LINE_FORMAT`, read all or nothing
-/// (`crate::sessions_listed::parse`). No tmux server there: tmux says no.
-const SESSIONS_LISTED: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null 2>&1 || exit 45; exec tmux -L @SERVER@ -f /dev/null list-panes -a -F "#{session_name}|#{session_created}|#{pane_pid}|#{session_id}" 2>/dev/null"##;
+/// (`crate::sessions_listed::parse`). Where tmux says no, its own words
+/// decide how the script ends ([`NO_SERVER`], [`NO_SOCKET`]; the same words
+/// as `crate::sessions_listed::refusal`).
+const SESSIONS_LISTED: &str = r##"unset TMUX TMUX_PANE; command -v tmux >/dev/null 2>&1 || exit 45; { said=$(tmux -L @SERVER@ -f /dev/null list-panes -a -F "#{session_name}|#{session_created}|#{pane_pid}|#{session_id}" 2>&1 >&3 3>&-); code=$?; } 3>&1; [ "$code" -eq 0 ] && exit 0; case "$said" in "no server running on "*) exit 42;; "error connecting to "*" (No such file or directory)") exit 43;; esac; exit "$code""##;
+/// How [`SESSIONS_LISTED`] ends where tmux said that no server runs at its
+/// socket, and where it said that the socket is not there.
+const NO_SERVER: i32 = 42;
+const NO_SOCKET: i32 = 43;
 /// Ends the session `$1` on that server, this one and no other whose name
 /// starts like it.
 const END_SESSION: &str =
@@ -3259,6 +3265,8 @@ impl Host for SshHost {
                     Err(HostError::NotSupported("list its sessions"))
                 }
                 // tmux ran there and said no.
+                Err(HostError::Failed(NO_SERVER)) => Ok(Listed::NoServer),
+                Err(HostError::Failed(NO_SOCKET)) => Ok(Listed::NoSocket),
                 Err(HostError::Failed(code)) if code != SSH_FAILED => Ok(Listed::Refused),
                 Err(other) => Err(other),
             }

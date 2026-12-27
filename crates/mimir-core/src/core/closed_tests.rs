@@ -36,7 +36,11 @@ enum Tmux {
     Lists(Vec<ListedSession>),
     /// It lists them, and Mimir does not read the whole list.
     Partial,
-    /// It runs and says no (no server).
+    /// It runs and says that no server runs.
+    NoServer,
+    /// It runs and says that its socket is not there.
+    NoSocket,
+    /// It runs and says no for another reason.
     Refuses,
     /// It cannot be started, or does not answer.
     Fails,
@@ -122,7 +126,9 @@ impl Host for Scripted {
         Box::pin(async move {
             match self.says() {
                 Tmux::Lists(sessions) => sessions.into_iter().map(|one| one.name).collect(),
-                Tmux::Partial | Tmux::Refuses | Tmux::Fails => Vec::new(),
+                Tmux::Partial | Tmux::NoServer | Tmux::NoSocket | Tmux::Refuses | Tmux::Fails => {
+                    Vec::new()
+                }
             }
         })
     }
@@ -140,6 +146,8 @@ impl Host for Scripted {
             match self.says() {
                 Tmux::Lists(sessions) => Ok(Listed::Whole(sessions)),
                 Tmux::Partial => Ok(Listed::Partial),
+                Tmux::NoServer => Ok(Listed::NoServer),
+                Tmux::NoSocket => Ok(Listed::NoSocket),
                 Tmux::Refuses => Ok(Listed::Refused),
                 Tmux::Fails => Err(HostError::Spawn("scripted: no answer".to_owned())),
             }
@@ -309,6 +317,8 @@ fn only_a_list_read_whole_says_that_a_session_of_a_name_is_not_there() {
         // tmux did not say when it was made: taken for the same.
         (Some(whole(vec![undated])), SAME),
         (Some(Listed::Partial), UNJUDGED),
+        (Some(Listed::NoServer), UNJUDGED),
+        (Some(Listed::NoSocket), UNJUDGED),
         (Some(Listed::Refused), UNJUDGED),
         (None, UNJUDGED),
     ];
@@ -378,15 +388,19 @@ fn a_session_listed_under_another_name_with_what_tells_the_marked_one_is_the_mar
     assert_eq!(seen_in(&stood, later.as_ref(), "pane-3"), SAME);
 
     // No list to judge by: the session cannot be told from the marked
-    // one. tmux's "no" is no list either, but through a server that is
-    // not there no session is entered.
+    // one, and a "no" of tmux for a reason nobody knows is as good as no
+    // answer (finding N3). "No server" and "no socket" are no list either,
+    // but through a server that is not there no session is entered.
     let unjudged = Seen {
         shown: Shown::Unjudged,
         other: Some(true),
     };
     assert_eq!(seen_in(&stood, Some(&Listed::Partial), "pane-5"), unjudged);
     assert_eq!(seen_in(&stood, None, "pane-5"), unjudged);
-    assert_eq!(seen_in(&stood, Some(&Listed::Refused), "pane-5"), UNJUDGED);
+    assert_eq!(seen_in(&stood, Some(&Listed::Refused), "pane-5"), unjudged);
+    for absent in [Listed::NoServer, Listed::NoSocket] {
+        assert_eq!(seen_in(&stood, Some(&absent), "pane-5"), UNJUDGED);
+    }
     // A mark that does not say when its session was made tells nothing
     // apart: the stated limit.
     let undated_mark = [mark("pane-1", None, true)];
@@ -417,7 +431,8 @@ fn marked() -> IsolatedPanes {
 /// not read whole or no answer taken for one), if a session tmux still
 /// shows under another name loses its mark (the sessions of the list not
 /// handed to `retire`), or if the last session of a server keeps its
-/// marks (`Listed::Refused` not taken).
+/// marks (`Listed::NoServer` not taken). And fails if any other "no" of
+/// tmux lets a mark go (finding N3 of the review of 27 December 2026).
 #[tokio::test]
 async fn behind_tmuxs_own_word_the_marks_retire_unless_tmux_still_shows_the_session() {
     let undated = ListedSession {
@@ -429,7 +444,9 @@ async fn behind_tmuxs_own_word_the_marks_retire_unless_tmux_still_shows_the_sess
         (Tmux::Lists(vec![session("pane-2", 100, 1)]), true),
         (Tmux::Lists(Vec::new()), true),
         // The server ended with its last session.
-        (Tmux::Refuses, true),
+        (Tmux::NoServer, true),
+        (Tmux::NoSocket, false),
+        (Tmux::Refuses, false),
         // The name is still listed: the client ended for another reason.
         (Tmux::Lists(vec![session("pane-1", 100, 0)]), false),
         // The session lives on under another name.
@@ -476,6 +493,8 @@ async fn a_session_left_isolated_is_entered_closed_and_isolated_unless_tmux_list
         (Tmux::Lists(vec![session("pane-1", 101, 0)]), unjudged),
         (Tmux::Lists(vec![session("pane-1", 100, 5)]), unjudged),
         (Tmux::Partial, unjudged),
+        (Tmux::NoServer, unjudged),
+        (Tmux::NoSocket, unjudged),
         (Tmux::Refuses, unjudged),
         (Tmux::Fails, unjudged),
         // The one answer that changes anything: a new session gets the
@@ -535,8 +554,10 @@ async fn a_session_renamed_under_its_mark_is_entered_closed_and_isolated_under_a
             nothing,
         ),
         // A new session where tmux has no server: nothing to be entered.
-        (Tmux::Refuses, "pane-5", nothing),
+        (Tmux::NoServer, "pane-5", nothing),
+        (Tmux::NoSocket, "pane-5", nothing),
         // No list to tell it from the marked one by.
+        (Tmux::Refuses, "pane-5", as_marked),
         (Tmux::Partial, "pane-5", as_marked),
         (Tmux::Fails, "pane-5", as_marked),
     ];
@@ -575,6 +596,7 @@ async fn ending_a_name_retires_its_marks_only_on_status_0_and_never_those_of_a_r
         (Tmux::Lists(vec![session("pane-1", 100, 0)]), true, "pane-1"),
         (Tmux::Partial, true, "pane-1"),
         (Tmux::Fails, true, "pane-1"),
+        (Tmux::Refuses, true, "pane-1"),
     ];
     let (core, host, mut events) = left_isolated().await;
     for (tmux, heard, name) in stays {
@@ -591,7 +613,7 @@ async fn ending_a_name_retires_its_marks_only_on_status_0_and_never_those_of_a_r
     }
     // tmux ended the session, and shows none that could be it: the marks
     // retire, and a new session of the name is nobody's past.
-    for tmux in [without, Tmux::Refuses] {
+    for tmux in [without, Tmux::NoServer] {
         let (core, host, mut events) = left_isolated().await;
         host.now(tmux.clone());
         assert_eq!(core.request(end.clone()).await, Response::Done);
@@ -627,6 +649,37 @@ async fn whether_a_process_runs_in_an_isolated_pane_is_told_to_no_client() {
         placed: false,
     };
     assert_eq!(core.request(asked).await, nothing);
+}
+
+/// Finding N3 of the review of 27 December 2026: a session was left isolated
+/// and has no pane, and its agent connects. Every "no" of tmux counted as
+/// "no server runs", so a server of another version, or one whose socket was
+/// removed, let the agent in. Fails if `peer_inside::first_processes` takes
+/// anything but tmux's own word for that, or a list read whole, as evidence
+/// that the session is over.
+#[tokio::test]
+async fn only_tmuxs_own_word_that_no_server_runs_ends_the_look_at_a_session_left_isolated() {
+    let (core, host, _events) = left_isolated().await;
+    let cases = [
+        (Tmux::NoServer, false),
+        (Tmux::Lists(Vec::new()), false),
+        (Tmux::NoSocket, true),
+        (Tmux::Refuses, true),
+        (Tmux::Partial, true),
+        (Tmux::Fails, true),
+    ];
+    for (tmux, isolated) in cases {
+        host.now(tmux.clone());
+        // This process is in no pane: it is turned away only where nobody
+        // can say so.
+        let pid = std::process::id();
+        let said = core.request(Request::FromIsolatedPane { pid }).await;
+        let wanted = Response::FromIsolatedPane {
+            isolated,
+            placed: false,
+        };
+        assert_eq!(said, wanted, "{tmux:?}");
+    }
 }
 
 /// Fails if the core lifts the isolation of a pane that came back from

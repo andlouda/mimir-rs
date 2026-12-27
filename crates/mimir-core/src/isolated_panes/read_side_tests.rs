@@ -176,3 +176,96 @@ fn only_a_lift_a_pane_without_a_session_an_ended_session_or_a_later_pane_end_an_
     let not_later = kept(vec![first, older]);
     assert_eq!(pane_records::counted_ends(&not_later), [None, Some(900)]);
 }
+
+/// Finding N5 of the review of 27 December 2026: a session was left
+/// isolated and renamed in tmux, a new one got its name, and the user lifted
+/// the isolation of that. Fails if the first counts as lifted by it
+/// (`IsolatedPanes::marked` asking for the name alone): its agent would then
+/// be let in as a client.
+#[test]
+fn lifting_the_isolation_of_a_new_session_lifts_none_of_an_older_one_of_its_name() {
+    use crate::isolated_panes::pane_records::Made;
+    let session = || Some("pane-4".to_owned());
+    let old = Made {
+        at: 100,
+        id: Some(0),
+    };
+    let new = Made {
+        at: 200,
+        id: Some(3),
+    };
+    let left_and_lifted = |second: Made| {
+        let panes = IsolatedPanes::of(Place::NoPlace);
+        for (pane, made) in [(4, old), (5, second)] {
+            let how = Some(IsolatedHow::User);
+            let since = 1_000 * pane;
+            assert_eq!(panes.note(pane, session(), None, how, since).len(), 1);
+            assert_eq!(panes.set_made(pane, made).len(), 1);
+            if pane == 4 {
+                assert_eq!(panes.gone(pane, since + 100).len(), 1);
+            }
+        }
+        assert_eq!(panes.note(5, session(), None, None, 6_000).len(), 1);
+        let marked = panes.marked(None);
+        let mut stood: Vec<_> = marked
+            .into_iter()
+            .map(|mark| (mark.made.map(|made| made.at), mark.stood))
+            .collect();
+        stood.sort_unstable();
+        stood
+    };
+    assert_eq!(
+        left_and_lifted(new),
+        [(Some(100), true), (Some(200), false)]
+    );
+    // The same session, entered again and lifted there: lifted.
+    assert_eq!(
+        left_and_lifted(old),
+        [(Some(100), false), (Some(100), false)]
+    );
+}
+
+/// The cases of the test this rule had before it moved here,`only_a_lift_
+/// ends_an_isolation_and_a_pane_that_went_ends_none_if_a_session_held_it`,
+/// that were left behind (finding N6 of the review of 27 December 2026).
+/// Fails if a pane that was reached through a profile ends its isolation by
+/// going, although no session held it (`interval_of` without the look at
+/// `profile`): a profile can lead back to this machine. Fails as well if a
+/// lift without a time, or a time without the word how it ended, is an end.
+#[test]
+fn a_pane_without_a_session_ends_its_isolation_by_going_on_this_machine_alone() {
+    const PROFILE: &str = "0123456789abcdef0123456789abcdef";
+    let ends = |of: serde_json::Value| {
+        let entry: PaneEntry = serde_json::from_value(of).expect("an entry");
+        let kept = Kept {
+            id: format!("{:032x}", 1),
+            modified: 0,
+            device: String::new(),
+            entry,
+        };
+        pane_records::counted_ends(&[kept])[0]
+    };
+    let gone = |profile: Option<&str>| {
+        serde_json::json!({
+            "pane": 1, "profile": profile, "since_ms": 1_000,
+            "until_ms": 2_000, "ended": "gone", "how": "user",
+        })
+    };
+    assert_eq!(ends(gone(None)), Some(2_000));
+    assert_eq!(ends(gone(Some(PROFILE))), None);
+    // The user's lift is an end everywhere.
+    let lifted = serde_json::json!({
+        "pane": 1, "profile": PROFILE, "since_ms": 1_000,
+        "until_ms": 2_000, "ended": "lifted", "lifted_ms": 2_000, "how": "user",
+    });
+    assert_eq!(ends(lifted), Some(2_000));
+
+    let timeless = serde_json::json!({
+        "pane": 1, "since_ms": 1_000, "ended": "lifted", "how": "user",
+    });
+    assert_eq!(ends(timeless), None);
+    let wordless = serde_json::json!({
+        "pane": 1, "since_ms": 1_000, "until_ms": 2_000, "how": "user",
+    });
+    assert_eq!(ends(wordless), None);
+}

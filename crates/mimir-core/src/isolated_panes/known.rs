@@ -84,11 +84,18 @@ pub(super) struct Known {
     /// The panes that began closed: they entered a session of before this
     /// run, or one nobody can say that of.
     pub(super) entered: HashSet<u64>,
-    /// The ids of the entries that are on the disk, for their count.
-    pub(super) on_disk: BTreeSet<String>,
-    /// The entry that says since when the record is whole, as this run
-    /// wrote it last.
+    /// The ids of the entries that are in the count of [`Known::horizon`],
+    /// whether or not they are on the disk yet (`super::writing`).
+    pub(super) counted: BTreeSet<String>,
+    /// The ids of the entries whose last write failed: what the disk says
+    /// of them is missing or old.
+    pub(super) owed: BTreeSet<String>,
+    /// The entry that says since when the record is whole, as it is to
+    /// stand once every entry is written; `None` where the record was not
+    /// whole when this run had begun.
     pub(super) horizon: Option<Horizon>,
+    /// That entry was taken off the disk, because something is owed.
+    pub(super) withdrawn: bool,
     /// Since when the record was whole as this run found it at its start;
     /// `None` where it was not. Nothing on the disk changes it later.
     pub(super) speaks_since: Option<u64>,
@@ -110,8 +117,10 @@ impl Known {
             said_unread: None,
             carried: HashSet::new(),
             entered: HashSet::new(),
-            on_disk: BTreeSet::new(),
+            counted: BTreeSet::new(),
+            owed: BTreeSet::new(),
             horizon: None,
+            withdrawn: false,
             speaks_since: None,
             begun_anew: false,
         }
@@ -122,8 +131,10 @@ impl Known {
         let Some(disk) = &self.disk else {
             return;
         };
-        self.on_disk = disk.kept.iter().map(|kept| kept.id.clone()).collect();
-        self.horizon = disk.horizon();
+        self.counted = disk.kept.iter().map(|kept| kept.id.clone()).collect();
+        // A count that does not fit is never carried on: a later entry could
+        // make it fit by chance.
+        self.horizon = disk.horizon().filter(|_| disk.is_whole());
         let reads = disk.unjudged == 0 && disk.half_read.is_empty();
         self.speaks_since = disk.known_since_ms.filter(|_| reads && disk.is_whole());
     }
@@ -261,12 +272,41 @@ impl Known {
         if self.half_reads(profile, held_in) {
             return true;
         }
-        if let Some(entry) = self.noted_here(profile, held_in) {
+        self.stands_in(&self.of(profile, held_in))
+    }
+
+    /// Whether the isolation of the session of this entry stands: of its
+    /// name ([`Known::stood`]), or of the session itself, by the entries
+    /// that could be of it. A name can be another session's by now: one that
+    /// was left isolated and renamed must not count as lifted because the
+    /// user lifted the isolation of a new session under its old name (finding
+    /// N5 of the review of 27 December 2026).
+    pub(super) fn stood_of(&self, entry: &PaneEntry) -> bool {
+        let Some(held_in) = entry.held_in.as_deref() else {
+            return entry.stood();
+        };
+        let profile = entry.profile.as_deref();
+        let could_be_it = |other: &PaneEntry| match (entry.made(), other.made()) {
+            (Some(one), Some(another)) => one.could_be(another),
+            _ => true,
+        };
+        let mut its = self.of(profile, held_in);
+        its.retain(|(_, other)| could_be_it(other));
+        self.stood(profile, held_in) || self.stands_in(&its)
+    }
+
+    /// What these entries, of one session, say of its isolation: what this
+    /// run noted last; or, from the disk alone, one that stood, unless a
+    /// lifting began after it had ended. One without an end has none to
+    /// begin after.
+    fn stands_in(&self, its: &[(&String, &PaneEntry)]) -> bool {
+        let noted = its
+            .iter()
+            .filter_map(|(id, entry)| Some((*self.written.get(*id)?, *entry)))
+            .max_by_key(|(turn, _)| *turn);
+        if let Some((_, entry)) = noted {
             return entry.stood();
         }
-        let its = self.of(profile, held_in);
-        // The disk alone: one that stood, unless a lifting began after it
-        // had ended. One without an end has none to begin after.
         its.iter().any(|(_, stood)| {
             stood.stood()
                 && !its.iter().any(|(_, lifted)| {

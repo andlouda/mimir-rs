@@ -152,7 +152,7 @@ pub(super) fn made_of(listed: &ListedSession) -> Option<Made> {
 async fn made_now(host: &dyn Host, session: &str) -> Option<Made> {
     match list(host).await? {
         Listed::Whole(sessions) => made_of(named(&sessions, session)?),
-        Listed::Partial | Listed::Refused => None,
+        Listed::Partial | Listed::NoServer | Listed::NoSocket | Listed::Refused => None,
     }
 }
 
@@ -201,10 +201,10 @@ impl Seen {
 /// not answer in time, a host that is not connected. The one door to
 /// tmux's list for everything in this file, so that what counts as "tmux
 /// itself listed its sessions" is decided once: only [`Listed::Whole`] is
-/// a list that can say "there is no such session". "No server running",
-/// "error connecting" ([`Listed::Refused`]), a list Mimir did not read to
-/// its end ([`Listed::Partial`]) and no answer are none (findings IK2-5 and
-/// IK3-8).
+/// a list that can say "there is no such session". "No server running"
+/// ([`Listed::NoServer`]), "error connecting" ([`Listed::NoSocket`],
+/// [`Listed::Refused`]), a list Mimir did not read to its end
+/// ([`Listed::Partial`]) and no answer are none (findings IK2-5 and IK3-8).
 pub(super) async fn list(host: &dyn Host) -> Option<Listed> {
     host.sessions_listed().await.ok()
 }
@@ -287,22 +287,23 @@ fn unjudged(marks: &[Marked], session: &str) -> Option<bool> {
 /// the marks of its profile.
 ///
 /// - A list read whole: [`judged`].
-/// - tmux ran and said no ([`Listed::Refused`]: it has no server): the
-///   marks of the name count as "cannot be judged", as ever (finding
-///   IK2-5); a name without a mark is entered as it is. No session can be
-///   entered through a server that is not there, and a new pane after a
-///   restart of the machine must not begin isolated because of another
-///   name's mark.
-/// - A list that was not read whole, or no answer: nobody can judge
-///   either question, and both close ([`unjudged`]).
+/// - tmux said that no server runs, or that its socket is not there
+///   ([`Listed::NoServer`], [`Listed::NoSocket`]): the marks of the name
+///   count as "cannot be judged", as ever (finding IK2-5); a name without a
+///   mark is entered as it is. No session can be entered through a socket
+///   nobody listens at, and a new pane after a restart of the machine must
+///   not begin isolated because of another name's mark.
+/// - tmux said no for another reason, a list that was not read whole, or no
+///   answer: nobody can judge either question, and both close
+///   ([`unjudged`]).
 pub(super) fn seen_in(marks: &[Marked], listed: Option<&Listed>, session: &str) -> Seen {
     match listed {
         Some(Listed::Whole(sessions)) => judged(marks, sessions, session),
-        Some(Listed::Refused) => Seen {
+        Some(Listed::NoServer | Listed::NoSocket) => Seen {
             shown: Shown::Unjudged,
             other: None,
         },
-        Some(Listed::Partial) | None => Seen {
+        Some(Listed::Partial | Listed::Refused) | None => Seen {
             shown: Shown::Unjudged,
             other: unjudged(marks, session),
         },
@@ -395,11 +396,11 @@ impl Ended {
     ///   marked session, so nothing is said then.
     /// - A list read whole that still names it is asked again for a
     ///   moment: the end and the list are two questions.
-    /// - tmux says no (it has no server: the server ends with its last
-    ///   session): nothing is left. By itself that answer cannot be told
-    ///   from other failures (finding IK2-5); behind tmux's own word that
-    ///   it ended the session it is what a server that ended with its
-    ///   last session answers (finding IK3-3).
+    /// - tmux says that no server runs: the server ends with its last
+    ///   session, and nothing is left (finding IK3-3).
+    /// - tmux says no for another reason: the server may be on its way out,
+    ///   so it is asked again as well; by itself that says nothing (findings
+    ///   IK2-5 and N3).
     /// - A list that was not read whole, and no answer, say nothing.
     async fn left(&self) -> Option<Vec<Made>> {
         for attempt in 0..=ASKED_AGAIN {
@@ -409,7 +410,8 @@ impl Ended {
                         return sessions.iter().map(made_of).collect();
                     }
                 }
-                Some(Listed::Refused) => return Some(Vec::new()),
+                Some(Listed::NoServer) => return Some(Vec::new()),
+                Some(Listed::NoSocket | Listed::Refused) => {}
                 Some(Listed::Partial) | None => return None,
             }
             if attempt < ASKED_AGAIN {

@@ -235,6 +235,49 @@ async fn a_crowd_that_is_turned_away_is_two_lines_with_its_number() {
     core.stop().await;
 }
 
+/// Finding N7 of the second review of that day: no program is turned away in
+/// silence, also while the log takes nothing. Fails if a line that could not
+/// be written is not counted (`Lines::turned_away`), or if the number is
+/// gone with the attempt to write it (`Lines::tells_the_number`).
+#[tokio::test]
+async fn those_the_log_could_not_take_are_in_the_number_it_takes_later() {
+    let (core, events) = Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        ..CoreOptions::default()
+    });
+    let _seen = kept(events);
+    let place = tempfile::tempdir().unwrap();
+    let log = Arc::new(AuditLog::open(place.path()).expect("a log"));
+    let every = Duration::from_millis(500);
+    let check = LineageCheck::pausing(core.clone(), Arc::default(), log, every);
+    let (pane, inside) = pane_with_a_child(&core, None).await;
+    isolation(&core, pane, true).await;
+
+    // A directory in the place of the log: nothing is written there.
+    let file = place.path().join("audit.log");
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir(&file).unwrap();
+    for _ in 0..3 {
+        assert!(check.turns_away(Some(inside)).await);
+    }
+    // At least one attempt to write the number fails as well.
+    tokio::time::sleep(every * 3).await;
+    std::fs::remove_dir(&file).unwrap();
+    let mut said = String::new();
+    for _ in 0..200 {
+        said = logged(place.path());
+        if said.contains("peer_in_isolated_pane") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        said.contains(r#""tool":"peer_in_isolated_pane","count":3"#),
+        "{said}"
+    );
+    core.stop().await;
+}
+
 /// Finding M3 of the same review: the pane of an isolated session is
 /// detached, or Mimir is started again and nobody opens it. The agent in it
 /// goes on, and connected with its own key it read every other pane. Fails
@@ -248,7 +291,7 @@ async fn the_agent_of_an_isolated_session_without_a_pane_is_no_client() {
     }
     let directory = tempfile::tempdir().unwrap();
     let socket = directory.path().join("tmux.socket");
-    let _tmux = mimir_testkit::tmux::Guard::at(&socket);
+    let tmux = mimir_testkit::tmux::Guard::at(&socket);
     let data = tempfile::tempdir().unwrap();
     let start = || {
         Core::start(CoreOptions {
@@ -281,5 +324,22 @@ async fn the_agent_of_an_isolated_session_without_a_pane_is_no_client() {
     let check = LineageCheck::new(core.clone(), Arc::default(), log);
     assert!(check.turns_away(Some(inside)).await, "after a restart");
     assert!(!check.turns_away(Some(beside)).await);
+
+    // Finding N3 of the next review: the file of the socket is gone, tmux
+    // says no, and the agent goes on. Fails if every "no" of tmux counts as
+    // "no server runs" (`sessions_listed::refusal`, `LocalHost::sessions_listed`).
+    let aside = directory.path().join("aside");
+    std::fs::rename(&socket, &aside).unwrap();
+    assert!(check.turns_away(Some(inside)).await, "without the socket");
+    std::fs::rename(&aside, &socket).unwrap();
+    assert!(!check.turns_away(Some(beside)).await, "and there again");
+
+    // The server has ended, as with the machine, and its socket is still
+    // there: tmux says so itself, and nobody is turned away for a session
+    // that is over. This process is in no pane. Fails if tmux says it in
+    // other words than `sessions_listed::refusal` knows.
+    tmux.end();
+    let own = Some(std::process::id());
+    assert!(!check.turns_away(own).await, "no server runs any more");
     core.stop().await;
 }
