@@ -10,15 +10,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use mimir_core::access::{
-    AccessSettings, Allows, Carried, ClientInfo, Confirmation, DeveloperMode, Executor, Gate,
-    PaneSession, PaneSite, Refusal, Reply, Role, Service,
+    AccessSettings, Allows, Carried, ClientInfo, Confirmation, CoreSide, DeveloperMode, Executor,
+    Gate, PaneSession, PaneSite, PresetNext, PresetShown, Refusal, Reply, Role, Service,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::limits::{MachineItem, Standing};
-use mimir_core::presets::BuiltIn;
+use mimir_core::presets::plan::HookEntry;
+use mimir_core::presets::{BuiltIn, PresetId};
 use mimir_core::seal::{MemorySeals, Seals};
 use mimir_core::store::Store;
 use mimir_proto::control::{PaneInfo, ServerMessage, Tool};
+use mimir_proto::VaultAutoLock;
 
 struct Log;
 
@@ -177,4 +179,49 @@ async fn an_ordinary_command_runs_unasked_in_open_development() {
     let answer = run(&gate, "git status").await;
     assert!(matches!(answer, ServerMessage::Done { .. }), "{answer:?}");
     assert_eq!(window.asked.load(Ordering::SeqCst), 0);
+}
+
+/// The core of the sessions has nothing to change here.
+struct NoCore;
+
+impl CoreSide for NoCore {
+    fn record_on(&self) -> bool {
+        true
+    }
+
+    fn vault_locks_within(&self, _time: VaultAutoLock) -> bool {
+        true
+    }
+}
+
+/// The widest preset the user can save of their own, applied: `rm` of `/` and
+/// `~` asks as in those of Mimir. Fails if anything a preset holds reaches the
+/// judge.
+#[tokio::test]
+async fn deleting_everything_asks_in_a_preset_of_the_users_too() {
+    for command in ["rm -rf /", "rm -rf ~", "rm -rf ~/*", "cd ~ && rm -rf *"] {
+        let directory = tempfile::tempdir().unwrap();
+        let window = Arc::new(Window::default());
+        let gate = gate_of(BuiltIn::OpenDevelopment, &window, directory.path());
+        let entry = HookEntry::Fits;
+        let holds = gate.posture(entry).as_preset().expect("known").preset;
+        let id = gate
+            .save_preset(gate.clicked(), "Mine", "", entry, &holds)
+            .expect("saved");
+        let shown = PresetShown {
+            id: PresetId::Own(id),
+            preset: holds,
+            plan: holds.plan(&gate.posture(entry)),
+            comes_back: gate.standing_list(),
+            hook_entry: entry,
+        };
+        let begun = gate.begin_preset(shown).expect("it counts");
+        assert_eq!(gate.finish_preset(begun, &NoCore).next, PresetNext::Done);
+        assert!(gate.developer().ssh_free(), "still as open as it was");
+
+        let answer = run(&gate, command).await;
+        assert!(!matches!(answer, ServerMessage::Done { .. }), "{command}");
+        assert_eq!(window.asked.load(Ordering::SeqCst), 1, "{command}");
+        assert_eq!(window.carried_out.load(Ordering::SeqCst), 0, "{command}");
+    }
 }

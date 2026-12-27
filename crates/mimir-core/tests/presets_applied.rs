@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mimir_core::access::{
-    AccessSettings, AnswerWay, Approval, AskedAbout, CoreSide, DeveloperMode, Gate, PresetNarrowed,
-    PresetNext, PresetOpened, PresetShown, Ticket, Widening, PRESET_APPLIED, PRESET_ENDED,
-    PRESET_OPENED, PRESET_TAKEN_BACK, WIDENING_REST_MS,
+    AccessSettings, AnswerWay, Approval, AskedAbout, Clicked, CoreSide, DeveloperMode, Gate,
+    PresetNarrowed, PresetNext, PresetOpened, PresetShown, Ticket, Widening, DEVELOPER_KIND,
+    PRESET_APPLIED, PRESET_ENDED, PRESET_OPENED, PRESET_PARTLY, PRESET_TAKEN_BACK,
+    WIDENING_REST_MS,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::limits::{MachineItem, Standing};
@@ -650,5 +651,133 @@ fn every_preset_has_the_developer_mode_end_at_the_next_start() {
         assert!(run.posture().standing.is_some());
         let held = run.posture().standing == Some(Standing::Held);
         assert_eq!(held, preset.preset().standing == Standing::Held);
+    }
+}
+
+/// Another window whose "no" has no vault to go into: there is none, or it is
+/// locked there.
+fn window_without_the_vault(setup: &Setup) -> Run {
+    let place = setup.place.another_window();
+    let store = Arc::new(Store::open(setup.directory.path()).unwrap());
+    let seals = Setup::seals_of(setup.vault, &place, &store);
+    run_of(seals, store, setup.directory.path())
+}
+
+/// Finding M1 of the review of `w-p1c`. The yes waits, and the other window's
+/// "no" is written beside the vault. Fails if only takings in the vault count,
+/// for a level by itself, for a preset, and for a question that stood already.
+#[test]
+fn a_later_no_kept_beside_the_vault_voids_every_yes_from_before() {
+    const LEVEL_4: MachineItem = MachineItem::Level(Level::Run);
+    let waits: [(&str, fn(&Run, Clicked, Ticket) -> bool); 2] = [
+        ("a level", |run, clicked, _| {
+            let mut settings = run.gate.settings();
+            settings.levels.run = true;
+            run.gate.set_settings_ticketed(settings, clicked)
+        }),
+        ("a preset", |run, clicked, ticket| {
+            run.gate.open_preset(ticket, AnswerWay::Click, clicked) == PresetOpened::All
+        }),
+    ];
+    for vault in [Vault::Absent, Vault::Open] {
+        for (what, carry_out) in waits {
+            let at = format!("{vault:?}, {what}");
+            let mut setup = Setup::new(vault);
+            let here = begin(&mut setup);
+            let there = window_without_the_vault(&setup);
+            let ticket = Ticket(1);
+            if what == "a preset" {
+                let list = here.asked(BuiltIn::Production).widenings;
+                assert!(here.gate.ask_to_widen_all(ticket, list), "{at}");
+                here.now.fetch_add(WIDENING_REST_MS, Ordering::SeqCst);
+            } else {
+                assert!(here.gate.ask_to_widen(ticket, Widening::LevelOn(Level::Run)));
+                here.now.fetch_add(WIDENING_REST_MS, Ordering::SeqCst);
+                let yes = here.gate.confirm_widening(ticket, AnswerWay::Click);
+                assert!(yes.is_ok(), "{at}");
+            }
+            let clicked = here.gate.clicked();
+            there.gate.take_on_machine(&[LEVEL_4]);
+            assert!(!carry_out(&here, clicked, ticket), "{at}");
+            assert!(!here.gate.settings().levels.run, "{at}");
+            drop((here, there));
+            let run = begin(&mut setup);
+            assert!(run.gate.machine_in_force().is_taken(LEVEL_4), "{at}: it stays");
+        }
+    }
+}
+
+/// The question stood when the other window said no, and this one has seen that
+/// since. Fails if the yes to the older question counts as the later word.
+#[test]
+fn a_no_in_another_window_ends_the_question_about_one_thing_too() {
+    let mut setup = Setup::new(Vault::Absent);
+    let here = begin(&mut setup);
+    let there = window_without_the_vault(&setup);
+    let _ = here.gate.clicked();
+    assert!(here.gate.ask_to_widen(Ticket(1), Widening::LevelOn(Level::Run)));
+    there.gate.take_on_machine(&[MachineItem::Level(Level::Run)]);
+    let _ = here.gate.settings();
+    here.now.fetch_add(WIDENING_REST_MS, Ordering::SeqCst);
+    assert!(here.gate.confirm_widening(Ticket(1), AnswerWay::Click).is_err());
+    // Asked again it is the later word.
+    assert!(here.gate.ask_to_widen(Ticket(2), Widening::LevelOn(Level::Run)));
+    here.now.fetch_add(WIDENING_REST_MS, Ordering::SeqCst);
+    assert!(here.gate.confirm_widening(Ticket(2), AnswerWay::Click).is_ok());
+    let mut settings = here.gate.settings();
+    settings.levels.run = true;
+    assert!(here.gate.set_settings_ticketed(settings, here.gate.clicked()));
+}
+
+/// Two yes of this window in a row: its own writes are no "no" of another one.
+#[test]
+fn an_own_yes_beside_the_vault_does_not_void_the_next_one() {
+    let mut setup = Setup::new(Vault::Absent);
+    let run = begin(&mut setup);
+    let items = [Level::Navigate, Level::Write].map(MachineItem::Level);
+    run.gate.take_on_machine(&items);
+    let (first, second) = (run.gate.clicked(), run.gate.clicked());
+    assert!(run.gate.give_on_machine_unticketed(&items[..1], first));
+    assert!(run.gate.give_on_machine_unticketed(&items[1..], second));
+}
+
+/// Finding M2. The window of the click knows the developer mode as off from its
+/// start, its vault is locked, and another window has the mode on with SSH.
+/// Fails if the preset goes by what this window remembers.
+#[test]
+fn a_stricter_preset_ends_the_developer_mode_of_another_window() {
+    for writable in [true, false] {
+        let mut setup = Setup::new(Vault::Open);
+        let here = begin(&mut setup);
+        assert_eq!(here.apply(BuiltIn::Observe).next, PresetNext::Done);
+        let place = setup.place.another_window();
+        place.unlock();
+        let store = Arc::new(Store::open(setup.directory.path()).unwrap());
+        let there = run_of(Seals::new(place.clone()), store, setup.directory.path());
+        let _ = there.posture();
+        place.lock();
+        here.apply_with_yes(BuiltIn::OpenDevelopment);
+        assert!(here.gate.developer().ssh_free());
+
+        let kind = setup.directory.path().join(DEVELOPER_KIND);
+        let mode = |mode| std::fs::set_permissions(&kind, std::fs::Permissions::from_mode(mode));
+        if !writable {
+            mode(0o500).unwrap();
+        }
+        let narrowed = there.apply(BuiltIn::Production);
+        mode(0o700).unwrap();
+        let of_the_mode = narrowed.taken.iter().filter(|(what, _)| {
+            matches!(what, Narrowing::DeveloperOff | Narrowing::DeveloperSshOff)
+        });
+        let kept: Vec<Taken> = of_the_mode.map(|(_, how)| *how).collect();
+        if writable {
+            assert_eq!(kept, [Taken::Kept; 2]);
+            assert!(!here.gate.developer().on, "off in the other window");
+            assert_eq!(narrowed.next, PresetNext::NotNow(Gives::VaultLocked));
+        } else {
+            assert_eq!(kept, [Taken::ThisRunOnly; 2], "said plainly");
+            assert_eq!(narrowed.next, PresetNext::NotAllTaken);
+        }
+        assert_eq!(there.said().last(), Some(&PRESET_PARTLY));
     }
 }

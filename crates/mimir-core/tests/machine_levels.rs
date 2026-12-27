@@ -247,3 +247,95 @@ fn a_level_that_goes_off_has_one_line_in_the_log() {
     let lines = said.iter().filter(|word| **word == MACHINE_LEVEL_OFF);
     assert_eq!(lines.count(), 1, "{said:?}");
 }
+
+const LEVEL_1: MachineItem = MachineItem::Level(Level::Read);
+
+/// Finding M3 of the review of `w-p1c`: a restart before the vault is opened,
+/// and a loss of the register, gave level 1 back. Fails if nothing but the
+/// register knows that it is off.
+#[test]
+fn level_1_switched_off_stays_off_while_nothing_can_be_read() {
+    let mut setup = Setup::new(Vault::Locked);
+    let gate = begun(&setup);
+    gate.take_on_machine(&[LEVEL_1]);
+    setup.lock_if_locked();
+    let gate = setup.restart_whole();
+    assert!(!gate.settings().levels.read, "never opened since the start");
+    setup.open_again();
+    assert!(!gate.settings().levels.read);
+
+    // Given back it is given back there too.
+    assert!(gate.give_on_machine_unticketed(&[LEVEL_1], gate.clicked()));
+    setup.lock_if_locked();
+    assert!(setup.restart_whole().settings().levels.read);
+
+    for (vault, harm) in [(Vault::Open, true), (Vault::Absent, false)] {
+        let mut setup = Setup::new(vault);
+        begun(&setup).take_on_machine(&[LEVEL_1]);
+        if harm {
+            setup
+                .place
+                .take_away(mimir_core::limits::register::LIMITS_NAME);
+        } else {
+            let kept = setup.directory.path().join(mimir_core::seal::BESIDE_KIND);
+            std::fs::remove_dir_all(kept).unwrap();
+        }
+        let gate = setup.restart_whole();
+        assert!(!gate.settings().levels.read, "{vault:?}: after a loss");
+    }
+}
+
+/// A run that never switched level 1 off has it, and a register that reads is
+/// believed over the note.
+#[test]
+fn the_note_about_level_1_never_outlives_the_register() {
+    let mut setup = Setup::new(Vault::Locked);
+    let gate = begun(&setup);
+    gate.take_on_machine(&[LEVEL_2]);
+    setup.lock_if_locked();
+    let gate = setup.restart_whole();
+    assert_eq!(gate.settings().levels, LEVEL_1_ALONE);
+    // Somebody says so in its place: it bars, until the vault is open.
+    setup.plant(
+        mimir_core::seal::HELD_KIND,
+        "11a1750be51de07e11a1750be51de083",
+        &serde_json::json!({"kind": "limits_level_1", "entry": "off"}),
+    );
+    assert!(!gate.settings().levels.read);
+    setup.open_again();
+    assert!(gate.settings().levels.read);
+}
+
+/// Takes nothing while it is full.
+#[derive(Default)]
+struct FullLog {
+    full: std::sync::atomic::AtomicBool,
+    said: std::sync::Mutex<Vec<&'static str>>,
+}
+
+impl mimir_core::audit::AuditSink for FullLog {
+    fn record(
+        &self,
+        entry: &mimir_core::audit::AuditEntry,
+    ) -> Result<(), mimir_core::audit::AuditError> {
+        if self.full.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(mimir_core::audit::AuditError);
+        }
+        self.said.lock().unwrap().push(entry.tool);
+        Ok(())
+    }
+}
+
+/// Fails if a taking the log refused once is never said.
+#[test]
+fn a_taking_the_log_refused_is_said_at_the_next_turn() {
+    let log = Arc::new(FullLog::default());
+    let gate = Gate::new(Arc::new(takings::Window), log.clone());
+    log.full.store(true, std::sync::atomic::Ordering::SeqCst);
+    gate.take_on_machine(&[LEVEL_2, LEVEL_4]);
+    gate.log_machine_takings();
+    log.full.store(false, std::sync::atomic::Ordering::SeqCst);
+    gate.log_machine_takings();
+    gate.log_machine_takings();
+    assert_eq!(*log.said.lock().unwrap(), [MACHINE_LEVEL_OFF; 2]);
+}
