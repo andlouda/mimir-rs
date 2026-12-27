@@ -32,8 +32,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    actions, canvas, div, point, prelude::*, px, rgb, AnyElement, Canvas, Context, Div,
-    Focusable, KeyBinding, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Stateful, Window,
+    actions, canvas, div, point, prelude::*, px, rgb, AnyElement, Canvas, Context, Div, Focusable,
+    KeyBinding, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Stateful, Window,
 };
 use rust_i18n::t;
 
@@ -97,8 +97,6 @@ const _: () = assert!(WIDE_FROM >= CONTENT_WIDTH + 4. * PAD + SECTIONS_WIDTH + R
 const READ_LINE: f32 = 3. * ROW_HEIGHT;
 /// How wide the mark of the current section is, as in the sidebar.
 const MARK: f32 = 2.;
-/// A rest shorter than this is not worth a button: the text stands whole.
-const REST_MIN: usize = 80;
 
 /// How much room a page has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -413,9 +411,11 @@ pub fn with_keys<P: LaidOut, E: InteractiveElement>(root: E, cx: &mut Context<P>
     root.on_action(cx.listener(|page: &mut P, _: &NextSection, window, cx| {
         go(page, |layout| layout.step_section(true), window, cx);
     }))
-    .on_action(cx.listener(|page: &mut P, _: &PreviousSection, window, cx| {
-        go(page, |layout| layout.step_section(false), window, cx);
-    }))
+    .on_action(
+        cx.listener(|page: &mut P, _: &PreviousSection, window, cx| {
+            go(page, |layout| layout.step_section(false), window, cx);
+        }),
+    )
     .on_action(cx.listener(|page: &mut P, _: &ToggleExplanations, _, cx| {
         page.page_layout().toggle_all();
         cx.notify();
@@ -442,12 +442,7 @@ pub fn main_part(name: &'static str, scroll: &ScrollHandle, measure: f32) -> Sta
 /// What stands under the band: the main part, and at its right, one after
 /// the other, what the step of the page puts beside it.
 pub fn body(main: Stateful<Div>, beside: impl IntoIterator<Item = AnyElement>) -> Div {
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .child(main)
-        .children(beside)
+    div().flex_1().min_h_0().flex().child(main).children(beside)
 }
 
 /// A block of a page of text and switches: as wide as its measure, never
@@ -540,7 +535,10 @@ pub fn section_list<P: LaidOut>(
             .text_size(m(TEXT_SMALL))
             .text_color(rgb(TEXT_FAINT))
             .child(hint(NEXT_KEYS, t!("page.next_section").into_owned()))
-            .child(hint(PREVIOUS_KEYS, t!("page.previous_section").into_owned()))
+            .child(hint(
+                PREVIOUS_KEYS,
+                t!("page.previous_section").into_owned(),
+            ))
             .child(hint(EXPLAIN_KEYS, t!("page.all_explanations").into_owned())),
     )
 }
@@ -569,10 +567,10 @@ pub fn section_bar<P: LaidOut>(
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |page: &mut P, _: &MouseDownEvent, window, cx| {
-                        // Else the click itself gives the keyboard away after.
-                        window.prevent_default();
-                        go(page, |layout| layout.step_section(forward), window, cx);
-                    }),
+                    // Else the click itself gives the keyboard away after.
+                    window.prevent_default();
+                    go(page, |layout| layout.step_section(forward), window, cx);
+                }),
             )
             .child(words);
         page::button_look(button, Tone::Plain, false)
@@ -752,7 +750,10 @@ mod tests {
     fn an_explanation_puts_away_only_what_its_text_marks() {
         let text = "What it is. ‖How it is made. ‖What it never gives.";
         assert_eq!(in_short(text).unwrap(), "What it is. What it never gives.");
-        assert_eq!(whole(text), "What it is. How it is made. What it never gives.");
+        assert_eq!(
+            whole(text),
+            "What it is. How it is made. What it never gives."
+        );
         assert_eq!(in_short("One. ‖Two."), Some("One.".to_owned()));
         assert_eq!(in_short("One. Two."), None);
     }
@@ -777,9 +778,8 @@ mod tests {
     fn tab_after_a_jump_leads_into_the_section_and_back_out_of_it() {
         // The band, then blocks 1, 4 and 6.
         let order = [(0, None), (1, Some(1)), (2, Some(4)), (3, Some(6))];
-        let to = |block, forward| {
-            landing_stop(&order, |stop| stop.1, block, forward).map(|stop| stop.0)
-        };
+        let to =
+            |block, forward| landing_stop(&order, |stop| stop.1, block, forward).map(|stop| stop.0);
         assert_eq!((to(4, true), to(4, false)), (Some(2), Some(1)));
         assert_eq!((to(5, true), to(5, false)), (Some(3), Some(2)));
         // Nothing to press in the last section.

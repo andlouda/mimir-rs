@@ -2248,12 +2248,7 @@ impl AiPage {
             return;
         }
         self.section(blocks, t!("ai.panes_title").into_owned());
-        let what = explained(
-            "ai-panes-more",
-            &t!("ai.panes_what"),
-            &self.layout,
-            cx,
-        );
+        let what = explained("ai-panes-more", &t!("ai.panes_what"), &self.layout, cx);
         self.push(blocks, block().child(what));
         for row in self.panes.clone() {
             let pane = row.pane;
@@ -2717,12 +2712,7 @@ impl AiPage {
             } => (t!("ai.seals_open_old_vault"), None),
         };
         self.standing(blocks, now.into_owned(), "ai-seals-now");
-        let what = explained(
-            "ai-seals-more",
-            &t!("ai.seals_what"),
-            &self.layout,
-            cx,
-        );
+        let what = explained("ai-seals-more", &t!("ai.seals_what"), &self.layout, cx);
         self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(what));
         let withheld = self.state.withheld_panes.len();
         if withheld > 0 {
@@ -3214,7 +3204,10 @@ fn outline(on: bool) -> Hsla {
 /// the page, and never squeezed when the page is taller than the window.
 /// The page scrolls to such parts.
 fn bare_block() -> Div {
-    div().flex_none().w_full().max_w(m(CONTENT_WIDTH + 2. * PAD))
+    div()
+        .flex_none()
+        .w_full()
+        .max_w(m(CONTENT_WIDTH + 2. * PAD))
 }
 
 /// A block whose content keeps away from the edges of the column.
@@ -3279,8 +3272,7 @@ fn tool_row(level: &'static str, index: usize, tool: &ToolLine, label: &str) -> 
         .flex_col()
         .child(name)
         .child(belongs);
-    page_layout::entry(names, words)
-        .debug_selector(move || format!("{level}-tool-{index}-entry"))
+    page_layout::entry(names, words).debug_selector(move || format!("{level}-tool-{index}-entry"))
 }
 
 /// The row of a connected client: what it says it is and what it calls
@@ -3405,9 +3397,9 @@ impl Render for AiPage {
         let main = page_layout::main_part("ai-main", &self.scroll, MEASURE)
             .p(m(PAD))
             .children(blocks);
-        let list = step.sections_beside().then(|| {
-            page_layout::section_list("ai-sections", &self.layout, cx).into_any_element()
-        });
+        let list = step
+            .sections_beside()
+            .then(|| page_layout::section_list("ai-sections", &self.layout, cx).into_any_element());
         let bar = (!step.sections_beside())
             .then(|| page_layout::section_bar("ai-section-bar", &self.layout, cx));
         page_layout::with_keys(div(), cx)

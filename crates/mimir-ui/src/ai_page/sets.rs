@@ -224,12 +224,7 @@ impl AiPage {
             return;
         }
         self.section(blocks, t!("ai.sets_title").into_owned());
-        let what = explained(
-            "ai-sets-more",
-            &t!("ai.sets_what"),
-            &self.layout,
-            cx,
-        );
+        let what = explained("ai-sets-more", &t!("ai.sets_what"), &self.layout, cx);
         self.push(blocks, block().child(what));
         // What no set gives is a limit: it stands whole.
         self.push(

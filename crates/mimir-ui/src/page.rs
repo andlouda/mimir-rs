@@ -53,9 +53,7 @@
 //! Nothing here keeps state or takes the keyboard: these are the looks. A
 //! page puts its own handlers on what it gets.
 
-use gpui::{
-    div, prelude::*, px, rgb, transparent_black, Div, Hsla, Stateful, Styled,
-};
+use gpui::{div, prelude::*, px, rgb, transparent_black, Div, Hsla, Stateful, Styled};
 
 use crate::page_layout::SECTION_GAP;
 use crate::theme::{

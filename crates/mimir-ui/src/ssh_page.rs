@@ -2372,9 +2372,10 @@ impl SshPage {
             .focused_stop(window, cx)
             .and_then(|stop| self.order.iter().position(|other| *other == stop));
         let place = |stop: &Stop| self.place.get(stop).copied();
-        let landing = self.layout.take_landing().and_then(|block| {
-            page_layout::landing_stop(&self.order, place, block, forward)
-        });
+        let landing = self
+            .layout
+            .take_landing()
+            .and_then(|block| page_layout::landing_stop(&self.order, place, block, forward));
         let stop = match at {
             // After a jump to a section Tab goes on from there.
             _ if landing.is_some() => match landing {

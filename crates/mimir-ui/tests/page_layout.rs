@@ -115,7 +115,10 @@ fn two_tools_stand_apart_at_every_width(cx: &mut TestAppContext) {
                 }
                 for pair in entries.windows(2) {
                     let gap = f32::from(pair[1].top() - pair[0].bottom());
-                    assert!((gap - ENTRY_GAP * scale).abs() < 1.5, "{at}: a gap of {gap}");
+                    assert!(
+                        (gap - ENTRY_GAP * scale).abs() < 1.5,
+                        "{at}: a gap of {gap}"
+                    );
                 }
             }
         }
@@ -167,7 +170,10 @@ fn the_text_keeps_to_its_measure_and_nothing_stands_over_it(cx: &mut TestAppCont
             }
             for pair in places.windows(2) {
                 let gap = f32::from(pair[1].top() - pair[0].bottom());
-                assert!((gap - ENTRY_GAP * scale).abs() < 1.5, "{at}: a gap of {gap}");
+                assert!(
+                    (gap - ENTRY_GAP * scale).abs() < 1.5,
+                    "{at}: a gap of {gap}"
+                );
             }
             if !step.notes_beside() {
                 let notes = bounds(cx, "settings-notes");

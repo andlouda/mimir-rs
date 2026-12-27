@@ -1297,8 +1297,7 @@ impl SettingsPage {
     ) -> Vec<Div> {
         // The first name stands close under the band; the others are set
         // apart from the section above them.
-        let mut shortcuts =
-            vec![page::section(t!("settings.shortcuts").into_owned()).mt(m(PAD))];
+        let mut shortcuts = vec![page::section(t!("settings.shortcuts").into_owned()).mt(m(PAD))];
         shortcuts.extend(shortcut_groups());
         let mut installation = vec![page::section(t!("settings.installation").into_owned())];
         installation.extend(self.installation());
