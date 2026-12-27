@@ -49,3 +49,43 @@ fn a_key_that_was_held_or_refused_changed_nothing() {
     }
     assert!(!is_refusal(&Response::Done));
 }
+
+// Fails if a key that was refused while the ways read "changed" is logged as
+// the user's confirmation of the list, or if one that was added is not.
+#[test]
+fn a_key_that_was_refused_confirms_nothing() {
+    use crate::secrets::Secret;
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Vault::open(&directory);
+    let master = Secret::new(b"not-a-real-master-password".to_vec());
+    vault.set_up(&master).unwrap();
+    for number in [1, 2] {
+        let answer = Secret::new(vec![number; 32]);
+        vault
+            .add_hardware_key("Key", &[0xC0, number], [number; 32], &answer)
+            .unwrap();
+    }
+    // Somebody strikes the last way out of the head.
+    let head = directory.join("vault.json");
+    let text = std::fs::read_to_string(&head).unwrap();
+    let mut struck: serde_json::Value = serde_json::from_str(&text).unwrap();
+    struck["ways"].as_array_mut().unwrap().pop();
+    std::fs::write(&head, struck.to_string()).unwrap();
+    assert_eq!(vault.ways_stand(), Ok(WaysStand::Changed));
+
+    let log = SecurityLog::open(&place.path().join("audit"));
+    let words = || {
+        let read = log.log().unwrap().recent(10).unwrap();
+        let words = read.entries.into_iter().map(|entry| entry.tool);
+        words.collect::<Vec<_>>()
+    };
+    let refused = Response::KeyHeld {
+        why: mimir_proto::KeyHeld::Reserve,
+        tries: None,
+    };
+    around(Some(&vault), &log, Act::KeyAdded, || refused);
+    assert_eq!(words(), Vec::<String>::new());
+    around(Some(&vault), &log, Act::KeyAdded, || Response::Done);
+    assert_eq!(words(), [WAYS_CONFIRMED]);
+}
