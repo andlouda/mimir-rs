@@ -59,8 +59,15 @@ fn a_planted_end_gives_nothing_to_a_window_that_never_knew() {
     let mut world = one_level_in_the_vault();
     world.restart(A);
     world.vanish();
-    world.plant_note(NOTE, "1 - of=999999");
+    // A number no window has seen: by that alone it would be the last word.
+    world.plant_note(NOTE, "1099511627776 - of=9999999999999");
     assert_eq!(world.levels(A), [Level::Read; 3]);
+    // Nor by the user's word that the vault is gone: no vault ever wrote that
+    // number.
+    world.say_gone(A);
+    assert_eq!(world.levels(A), [Level::Read; 3], "said");
+    world.restart(A);
+    assert_eq!(world.levels(A), [Level::Read; 3], "restarted");
 }
 
 /// Finding M2. A window that wrote nothing has read what lies beside the vault
@@ -253,6 +260,66 @@ fn a_no_after_a_loss_is_not_outranked_by_an_older_memory() {
     world.restart(A);
     world.restart(B);
     assert_eq!([A, B].map(|who| world.levels(who)[0]), [Level::Read; 2]);
+}
+
+/// What the note itself says is under its digest as well. Fails if somebody can
+/// change a word of it, here up to which write the vault that ended is all
+/// there, and it goes on counting.
+#[test]
+fn a_note_that_was_edited_is_a_loss() {
+    let mut world = World::new(false);
+    world.end_of_a_vault();
+    world.restart(A);
+    world.restart(B);
+    let note = world.note(NOTE).unwrap();
+    let (kept, of) = note.rsplit_once(" of=").expect("it says of which write");
+    world.plant_note(NOTE, &format!("{kept} of={of}1"));
+    assert_eq!(world.levels(A), [Level::Read; 3]);
+    world.look();
+    world.look();
+    assert_eq!(world.said, 1);
+}
+
+/// An older pair that fits is put back in the place of what this window wrote
+/// last. Nobody can tell that from a "no" of a window that had to count anew
+/// and got a lower number. Fails if the window takes its own memory for all
+/// there is.
+#[test]
+fn a_pair_with_a_lower_number_restricts_as_well() {
+    let mut world = World::new(false);
+    world.end_of_a_vault();
+    world.click(B, 1, Level::Read);
+    let lower = world.beside();
+    world.click(B, 1, Level::Write);
+    world.wipe_notes();
+    assert_eq!(world.levels(B)[0], Level::Write);
+    world.put_beside(lower);
+    assert_eq!(world.levels(B)[0], Level::Read);
+    world.look();
+    assert_eq!([A, B].map(|who| world.levels(who)[0]), [Level::Read; 2]);
+}
+
+/// The note is damaged. A window that starts then finds that and writes the
+/// loss down, and one that only read before looks after it. Fails if the number begins
+/// so low that the second one takes it for one more loss.
+#[test]
+fn a_loss_is_not_found_again_by_the_number_it_gets() {
+    let mut world = World::new(false);
+    world.end_of_a_vault();
+    // A number the first few writes of a new count do not reach.
+    for _ in 0..4 {
+        world.click(A, 2, Level::Navigate);
+        world.click(A, 2, Level::Write);
+    }
+    world.wipe_notes();
+    world.restart(B);
+    world.look();
+    world.plant_note(NOTE, "nonsense");
+    world.restart(A);
+    for _ in 0..3 {
+        world.look();
+    }
+    assert_eq!(world.said, 1);
 }
 
 /// The draft of an end is damaged once the vault is gone, while Mimir runs.
