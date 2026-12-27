@@ -603,6 +603,8 @@ pub enum Tool {
         /// The name of the project directory of the session.
         project: String,
         /// The id of the session.
+        session: String,
+        /// The name the new pane would get.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
