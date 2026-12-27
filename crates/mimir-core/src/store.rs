@@ -710,7 +710,7 @@ fn hex_digit(nibble: u8) -> char {
 
 /// Milliseconds since the Unix epoch; zero if the clock of the system
 /// stands before it.
-fn system_clock() -> u64 {
+pub(crate) fn system_clock() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| {

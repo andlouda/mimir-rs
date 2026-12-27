@@ -4378,3 +4378,20 @@ Entschieden von der Hauptsitzung nach der Leitlinie "Sicherheit und Stabilität 
 - **Auch die Sets:** Beim Ende des Tresors kommen Stufen **und** Sets mit. Bei gesperrtem Tresor gilt das Neue nur für Stufen; Sets halten bis Schritt 6 wie bisher ihr Eintrag und ihr Siegel.
 - **Folge:** Wer einen Tresor löscht, den er in diesem Lauf nie geöffnet hat, findet jede ältere Sitzung auf Stufe 1. Die Seite "Tresor" sagt das vorher. Sitzungen, die Mimir danach selbst anlegt, sind frei.
 - **Ein geänderter Test:** `limits_moved.rs`, `what_is_confirmed_on_the_page_reaches_the_register`. Alle Erwartungen bleiben. Der Klick kommt jetzt vor der Übernahme statt danach: Der Test braucht einen Eintrag mit Siegel, und den schreibt ein Klick nach der Übernahme seit diesem Schritt nicht mehr. Die sieben anderen Tests, die vorher scheiterten, sind unverändert. Dazu zählt `kept_places.rs` jetzt 49 statt 48 Orte: Der neue Eintrag "neben dem Tresor" steht auf der Seite der Dateien.
+
+## Schlüssel je KI-Client (Block K1, 27. Dezember 2026)
+
+Für den Eigentümer entschieden nach "Sicherheit und Stabilität zuerst"; er kann jeden Punkt zurücknehmen.
+
+1. Ein Client ohne Siegel lässt sich nicht bestätigen, nur entfernen. Nach dem Einrichten eines Tresors wird jeder Client neu angelegt; nach dem Ende eines Tresors bei jedem Start, bis es wieder einen gibt.
+2. Bei gesperrtem Tresor kommt niemand Neues herein: Nach einem Neustart verbindet sich kein Agent, bevor der Tresor offen ist. Offene Verbindungen bleiben, höchstens mit ihrer alten Stufe.
+3. Geht die Liste der Entfernten verloren, verbindet sich niemand mehr, auch kein verbundener Client, bis der Eigentümer die Liste bestätigt.
+4. Abgelehnte Anmeldungen haben eine eigene Grenze; ein richtiger Schlüssel kommt auch darüber noch herein. Das falsche Programm bekommt dieselbe Antwort wie ein falscher Schlüssel.
+5. Kann die Schlüsseldatei nicht geschrieben werden, entsteht kein Client. Die Datei geht mit dem Client.
+6. An eine Shell lässt sich kein Client binden. Eine Aktualisierung des Agenten sperrt einen gebundenen Client aus, bis die Bindung neu gesetzt ist.
+7. Die Rolle `test` braucht keinen Schlüssel; es gibt sie nur in Programmen, die mit dem Testmodus gebaut sind, und dort nur in einem Lauf mit `--test-socket`.
+8. Ohne Client sagt die Leiste bei jedem Einschalten des Zugangs, dass sich noch niemand verbinden kann.
+
+**Gemessen am 27. Dezember 2026:** Das gebaute `mimir mcp` verbirgt sein Programm vor anderen Prozessen desselben Nutzers (`readlink /proc/<pid>/exe` scheitert, `/proc/<pid>/stat` ist lesbar), und die Bindung über den Elternprozess hält (`tests/pinned_adapter.rs`). Claude Code 2.1.353 startet `mimir mcp` selbst, ohne Shell dazwischen; sein Programm ist `~/.local/share/claude/versions/<Version>`, eine Datei je Version. **Folge:** Jede Aktualisierung von Claude Code löst die Bindung (Punkt 6). Die Prüfsumme eines Programms von 250 MB dauert auf dem Pi rund eine Sekunde, einmal je Datei und Lauf.
+
+**Offen:** Schlüssel in Zwischenspeichern werden nicht überschrieben (L7); ein zweites Fenster trennt eine offene Verbindung erst bei ihrem nächsten Aufruf (L10); der Link auf eine Anleitung fehlt auf der Seite; ob die Gerätenummer der Datei einen Neustart übersteht, ist nicht gemessen (sonst ist die Bindung danach neu zu setzen).

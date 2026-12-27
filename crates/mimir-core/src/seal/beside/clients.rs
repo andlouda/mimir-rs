@@ -116,9 +116,10 @@ impl ClientsBeside {
     }
 
     /// The turn of all windows at the file. Never taken twice by one thread.
-    /// One that does not get it in time goes on without: a "no" is never
-    /// dropped for a program that stands still.
-    fn alone<T>(&self, step: impl FnOnce() -> T) -> T {
+    /// One that does not get it in time goes on without (`false`): a "no" is
+    /// never dropped for a program that stands still. Nothing may be called a
+    /// loss for good then.
+    fn alone<T>(&self, step: impl FnOnce(bool) -> T) -> T {
         let directory = self
             .store()
             .and_then(|store| File::open(store.directory()).ok());
@@ -128,7 +129,7 @@ impl ClientsBeside {
             .as_ref()
             .and_then(|directory| line_file::alone(directory, deadline, &mut gave_up).ok());
         *lock(&self.gave_up) = gave_up;
-        let done = step();
+        let done = step(alone.is_some());
         drop(alone);
         done
     }
@@ -196,11 +197,15 @@ impl ClientsBeside {
             Now::Is(nos) => nos,
             Now::Unread => in_doubt(),
             // Perhaps in the middle of a write of another window.
-            Now::Lost => self.alone(|| match self.look() {
+            Now::Lost => self.alone(|alone| match self.look() {
                 Now::Is(nos) => nos,
                 Now::Unread => in_doubt(),
                 Now::Lost => {
-                    let _ = self.write(in_doubt());
+                    // Without the turn it can be half a write of another
+                    // window's: strict now, and written down by nobody.
+                    if alone {
+                        let _ = self.write(in_doubt());
+                    }
                     in_doubt()
                 }
             }),
@@ -210,7 +215,7 @@ impl ClientsBeside {
     /// Changes it. What is taken holds for this run also where it could not
     /// be written (`false`).
     pub(crate) fn say(&self, change: impl FnOnce(&mut ClientNos)) -> bool {
-        self.alone(|| {
+        self.alone(|_| {
             let mut nos = match self.look() {
                 Now::Is(nos) => nos,
                 Now::Lost | Now::Unread => in_doubt(),
@@ -223,7 +228,7 @@ impl ClientsBeside {
     /// Nothing is taken beside the entries any more. The note stays, so that
     /// no older file is ever the latest.
     pub(crate) fn clear(&self) -> bool {
-        self.alone(|| self.write(ClientNos::default()))
+        self.alone(|_| self.write(ClientNos::default()))
     }
 
     /// Writes this with a number above every one before; the note first, so
@@ -234,8 +239,16 @@ impl ClientsBeside {
         let write = {
             let mut memory = lock(&self.memory);
             let last = memory.as_ref().map_or(0, |wrote| wrote.write);
-            let seen = self.seen.load(Ordering::SeqCst).max(self.on_disk().write);
-            let write = last.max(seen) + 1;
+            let disk = self.on_disk();
+            let seen = self.seen.load(Ordering::SeqCst).max(disk.write);
+            // The number that was there is lost, and another window may have
+            // seen or written it: its memory must not outrank this "no".
+            let begins = if disk.write == 0 && matches!(disk.now, Now::Lost) {
+                crate::store::system_clock().min(HIGHEST_WRITE / 2)
+            } else {
+                0
+            };
+            let write = last.max(seen).max(begins) + 1;
             *memory = Some(Wrote { write, nos });
             write
         };
@@ -380,5 +393,55 @@ mod tests {
             }));
             assert!(start(&store).now().removed.contains(ID));
         }
+    }
+
+    /// The note is damaged, and before the window that wrote it looks, another
+    /// one that starts now removes a client. Fails if the first one takes its
+    /// own older memory, with the higher number, for all there is.
+    #[test]
+    fn a_removal_after_a_loss_is_not_outranked_by_an_older_memory() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(directory.path()).unwrap());
+        let older = start(&store);
+        for level in [Level::Write, Level::Navigate, Level::Read] {
+            assert!(older.say(|nos| {
+                nos.highest.insert("b".to_owned(), level);
+            }));
+        }
+        let nonsense = HeldNote {
+            kind: MARK_ABOUT.to_owned(),
+            entry: "nonsense".to_owned(),
+        };
+        store.put(HELD_KIND, CLIENTS.1, &nonsense).unwrap();
+        assert!(start(&store).say(|nos| {
+            nos.removed.insert(ID.to_owned());
+        }));
+        assert!(older.now().removed.contains(ID));
+    }
+
+    /// Another program holds the turn, and the files are half written. Fails
+    /// if the loss is written down over them.
+    #[test]
+    fn without_the_turn_no_loss_is_written_down() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(directory.path()).unwrap());
+        assert!(start(&store).say(|nos| {
+            nos.removed.insert(ID.to_owned());
+        }));
+        let note = store.get::<HeldNote>(HELD_KIND, CLIENTS.1).unwrap();
+        let note = note.unwrap().value.unwrap();
+        let half = HeldNote {
+            kind: MARK_ABOUT.to_owned(),
+            entry: format!("2 {}", "0".repeat(64)),
+        };
+        store.put(HELD_KIND, CLIENTS.1, &half).unwrap();
+        let held = File::open(store.directory()).unwrap();
+        held.lock().unwrap();
+        let reader = start(&store);
+        assert!(reader.now().doubt, "until it is known");
+        held.unlock().unwrap();
+        store.put(HELD_KIND, CLIENTS.1, &note).unwrap();
+        let next = start(&store).now();
+        assert!(!next.doubt && next.removed.contains(ID));
     }
 }

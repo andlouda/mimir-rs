@@ -21,7 +21,7 @@ use mimir_core::seal::{MemorySeals, Seals};
 use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{
-    HelloKey, Level, Levels, PaneInfo, RefusalCode, ServerMessage, Tool, PROTOCOL,
+    HelloKey, Level, Levels, PaneInfo, ReadWhat, RefusalCode, ServerMessage, Tool, PROTOCOL,
 };
 use serde_json::Value;
 
@@ -59,6 +59,8 @@ struct Window {
     /// What happens while a question stands.
     meanwhile: Mutex<Option<Step>>,
     carried: Mutex<Vec<Tool>>,
+    /// What a pane shows, where it is asked for that.
+    shows: Mutex<String>,
 }
 
 impl Executor for Window {
@@ -80,8 +82,17 @@ impl Executor for Window {
     }
 
     fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {
+        let carried = match &tool {
+            Tool::ReadPane { pane, .. } => Carried::Content {
+                pane: *pane,
+                text: self.shows.lock().unwrap().clone(),
+                complete: true,
+                marker: None,
+            },
+            _ => Carried::Done,
+        };
         self.carried.lock().unwrap().push(tool);
-        Box::pin(async { Ok(Carried::Done) })
+        Box::pin(async move { Ok(carried) })
     }
 
     fn confirm(&self, _question: Confirmation) -> Reply<'_, bool> {
@@ -521,8 +532,9 @@ async fn of_every_level_the_strictest_holds() {
     assert_eq!(answer, Some(RefusalCode::Level));
 }
 
-/// What the user restricted in a session holds for a client of level 4 also
-/// where its entry is gone from the disk.
+/// What the user restricted in a session holds for a client of level 4 by the
+/// register alone: no entry on the disk says it, so taking files away changes
+/// nothing.
 #[tokio::test]
 async fn a_client_of_level_four_is_held_to_what_was_restricted_and_is_gone() {
     let setup = setup();
@@ -538,12 +550,33 @@ async fn a_client_of_level_four_is_held_to_what_was_restricted_and_is_gone() {
     assert!(setup.does(shown));
     assert!(setup.gate.set_pane_level(1, Level::Read));
     let listing = setup.store.raw_list::<Value>(PANE_LEVEL_KIND).unwrap();
-    let kept: Vec<String> = listing.live().map(|entry| entry.id.clone()).collect();
-    assert_eq!(kept.len(), 1);
-    assert!(setup.store.delete(PANE_LEVEL_KIND, &kept[0]).unwrap());
+    assert_eq!(listing.live().count(), 0, "the register alone keeps it");
 
     let answer = setup.code_of(1, Tool::MinimizePane { pane: 1 }).await;
     assert_eq!(answer, Some(RefusalCode::Level));
+}
+
+/// The key of another client stands in a pane. Fails if a client that may read
+/// gets it, and with it that client's name and level (`Gate`, `hide_keys`).
+#[tokio::test]
+async fn the_key_of_another_client_in_a_pane_is_not_read() {
+    let setup = setup();
+    let reads = setup.makes("laptop", Level::Read);
+    let other = setup.makes("builder", Level::Run);
+    setup.enters(1, &reads).await;
+    let key = other.key.reveal();
+    *setup.window.shows.lock().unwrap() = format!("$ cat key\n{key}\n$ ls");
+    let read = Tool::ReadPane {
+        pane: 1,
+        what: ReadWhat::Screen,
+        lines: None,
+        since: None,
+    };
+    let ServerMessage::Content { text, .. } = setup.call(1, read).await else {
+        panic!("no content");
+    };
+    assert!(!text.contains(key), "{text}");
+    assert!(text.starts_with("$ cat key\n[") && text.ends_with("]\n$ ls"));
 }
 
 /// Fails if an isolated pane tells itself from one that is not there to a

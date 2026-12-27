@@ -72,3 +72,25 @@ impl Drop for Knocking {
             .retain(|(number, _)| *number != self.number);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::time::timeout;
+
+    use super::*;
+
+    /// Fails if the newcomer or the one before it goes: a client that is just
+    /// saying its hello would be sent away by the next silent connection.
+    #[tokio::test]
+    async fn the_one_that_has_stood_there_longest_goes() {
+        let knocks = Arc::new(Knocks::default());
+        let standing: Vec<Knocking> = (0..4).map(|_| knocks.enter(3)).collect();
+        let short = Duration::from_millis(20);
+        for (at, one) in standing.iter().enumerate() {
+            let goes = timeout(short, one.sent_away()).await.is_ok();
+            assert_eq!(goes, at == 0, "{at}");
+        }
+    }
+}

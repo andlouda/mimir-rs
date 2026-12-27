@@ -543,16 +543,17 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
     assert_eq!(state.clients[0].role, "mcp");
     assert_eq!(state.clients[0].name, "claude-code");
 
-    // The hello that was admitted is in the log, as its newest and only
-    // entry. The page about AI is told nothing of it: its state has no
-    // place for an entry, and the page "Log" is given the log and where it
-    // is.
+    // The hello that was admitted is in the log, after the client the user
+    // made for it, and there is nothing else. The page about AI is told
+    // nothing of it: its state has no place for an entry, and the page "Log"
+    // is given the log and where it is.
     let log = audit_state(Ok(&access));
     assert_eq!(log.directory.as_deref(), Some(places.log().as_path()));
-    assert_eq!(log.entries.len(), 1);
-    assert_eq!(log.entries[0].tool, "hello");
-    assert_eq!(log.entries[0].client, "claude-code");
-    assert_eq!(log.entries[0].outcome, LogOutcome::Allowed);
+    assert_eq!(log.entries.len(), 2);
+    assert_eq!(log.entries[0].tool, "ai_client_made");
+    assert_eq!(log.entries[1].tool, "hello");
+    assert_eq!(log.entries[1].client, "claude-code");
+    assert_eq!(log.entries[1].outcome, LogOutcome::Allowed);
     assert_eq!(log.damaged, 0);
     // Every field of the state by name and without `..`: a field for
     // entries of the log would have to be added here, and whoever adds one
