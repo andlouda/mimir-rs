@@ -1,0 +1,164 @@
+//! The draft of the end of a vault (`docs/SPEC.md`, "Das Register neben dem
+//! Tresor", "Ende des Tresors"): written before the proof, undone if the vault
+//! stays, and what is kept beside the vault once it is gone.
+//!
+//! There is one place for it, and every window writes there. Nothing vouches
+//! for what lies in it. So the window that asked for the end remembers what it
+//! wrote ([`Draft`]): it undoes nothing but that, and at the end it goes by its
+//! memory where something else lies there (finding H1 of the review of
+//! `ea61f7d0`: a wrong proof in one window erased the draft of the other, and
+//! everything that was restricted was gone without a word).
+
+use super::super::lock;
+use super::{Beside, NoWitness, Now, Said};
+use crate::limits::register::Revisions;
+
+/// What a window wrote for an end it asked for.
+#[derive(Debug, Clone)]
+pub(in crate::seal) struct Draft {
+    /// Which write of the place it was.
+    write: u64,
+    said: Said,
+    /// The draft it was written over, if that was all the last register said:
+    /// of another window that waits for its proof, or of an end that broke off.
+    before: Option<Said>,
+}
+
+impl Beside {
+    /// Writes the draft of an end after these writes of the register (`last`),
+    /// and notes that they are the last, in one turn. `earlier`: what this
+    /// window wrote for an end it asked for before, and never undid. `false` if
+    /// it is only in memory.
+    pub(in crate::seal) fn write_draft(
+        &self,
+        said: Said,
+        last: Revisions,
+        earlier: Option<Draft>,
+    ) -> (Draft, bool) {
+        self.alone(|alone| {
+            let before = match earlier {
+                Some(earlier) if self.stands(earlier.write) => earlier.before,
+                _ => match self.with(&self.on_disk()) {
+                    Now::Is(there) if self.is_of_the_end(&there) => Some(there),
+                    _ => None,
+                },
+            };
+            self.bear_witness(last, alone);
+            let written = self.write(said.clone());
+            // As it is remembered, and read back.
+            let (write, said) = lock(&self.memory)
+                .as_ref()
+                .map_or((0, said), |wrote| (wrote.write, wrote.said.clone()));
+            let draft = Draft {
+                write,
+                said,
+                before,
+            };
+            (draft, written)
+        })
+    }
+
+    /// The end this was written for does not happen: what was there before is
+    /// there again. If another window wrote since, it is not this one's any
+    /// more, and stays.
+    pub(in crate::seal) fn undo_draft(&self, draft: Draft) {
+        self.alone(|_| {
+            if self.stands(draft.write) {
+                let _ = self.write(draft.before.unwrap_or_default());
+            }
+        });
+    }
+
+    /// Whether this write of this run is what is there, on the disk or not.
+    fn stands(&self, write: u64) -> bool {
+        let disk = self.on_disk();
+        let memory = lock(&self.memory);
+        memory
+            .as_ref()
+            .is_some_and(|wrote| wrote.write == write && self.is_last(wrote, &disk))
+    }
+
+    /// Whether this says that it is all a vault left that ended with the last
+    /// write there is a note of.
+    fn is_of_the_end(&self, said: &Said) -> bool {
+        said.of.is_some_and(|of| self.was_the_end(of))
+    }
+
+    /// Whether another window took this very end over already, and all of it is
+    /// here.
+    fn has_all_of(&self, end: &Said) -> bool {
+        let Now::Is(here) = self.with(&self.on_disk()) else {
+            return false;
+        };
+        let all = end.limits.clone().unwrap_or_default();
+        !end.unsaid
+            && here.of.is_some()
+            && here.of == end.of
+            && here.limits.unwrap_or_default().restricts_no_less_than(&all)
+    }
+
+    /// The vault is gone, and the draft is what it restricted: it holds from
+    /// now on, with what is here already, and the draft goes. A draft that does
+    /// not read, or after which the register was written again, is a loss. All
+    /// in one turn: another window may be in the middle of such a write that
+    /// the vault does not take any more, or take the same draft. `false` if the
+    /// draft goes on counting as one.
+    ///
+    /// `mine`: what this window wrote for this very end. It read that from the
+    /// register, so where something else is in the draft's place, or nothing,
+    /// that is put back and holds, never less. If what is there is no draft of
+    /// this end at all, no window left it so, and the log hears of it.
+    pub(in crate::seal) fn take_draft(&self, draft: &Self, mine: Option<&Draft>) -> bool {
+        let nothing = |now: &Now| *now == Now::Is(Said::default());
+        if mine.is_none() && nothing(&draft.with(&draft.on_disk())) {
+            return true;
+        }
+        self.alone(|alone| {
+            let there = draft.with(&draft.on_disk());
+            let now = match mine {
+                Some(mine) if !draft.stands(mine.write) => {
+                    if nothing(&there) && self.has_all_of(&mine.said) {
+                        return true;
+                    }
+                    let left_so = match &there {
+                        Now::Is(there) => self.is_of_the_end(there),
+                        // Without the turn it may be half a write.
+                        Now::Lost => !alone,
+                        Now::Unread => true,
+                    };
+                    let mut said = mine.said.clone();
+                    said.unsaid |= !left_so;
+                    // Whatever comes in between, the next start finds it.
+                    let _ = draft.write(said.clone());
+                    Now::Is(said)
+                }
+                _ => there,
+            };
+            if nothing(&now) {
+                return true;
+            }
+            let mut left = match now {
+                Now::Is(said) if self.is_of_the_end(&said) => said,
+                Now::Unread => return false,
+                Now::Is(_) | Now::Lost => {
+                    if !alone || self.witness() == Err(NoWitness::Unread) {
+                        return false;
+                    }
+                    Said::lost(Some(self.noted()))
+                }
+            };
+            let now = self.with(&self.on_disk());
+            if now == Now::Lost && !alone {
+                return false;
+            }
+            let Some(before) = now.written_down() else {
+                return false;
+            };
+            if let Some(limits) = &before.limits {
+                left.as_well(limits);
+            }
+            left.unsaid |= before.unsaid;
+            self.write(left) && draft.write(Said::default())
+        })
+    }
+}
