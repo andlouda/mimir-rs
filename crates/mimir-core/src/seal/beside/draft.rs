@@ -10,7 +10,7 @@
 //! everything that was restricted was gone without a word).
 
 use super::super::lock;
-use super::{Beside, NoWitness, Now, Said};
+use super::{Beside, NoWitness, Now, OnDisk, Said};
 use crate::limits::register::Revisions;
 
 /// What a window wrote for an end it asked for.
@@ -69,9 +69,36 @@ impl Beside {
         });
     }
 
-    /// Whether what this window wrote for an end is still what is there.
+    /// Whether this run has no place for files at all (no data directory): then
+    /// nothing is ever written, and no start waits for it.
+    pub(in crate::seal) fn has_no_place(&self) -> bool {
+        self.store().is_none()
+    }
+
+    /// Whether what this window wrote for an end is still what is there, or is
+    /// there again: another window whose own end did not happen puts it back
+    /// under a number of its own ([`Beside::undo_draft`]; finding L3 of the
+    /// review of `9e941716`).
     pub(in crate::seal) fn is_there(&self, draft: &Draft) -> bool {
-        self.stands(draft.write)
+        self.stands(draft.write) || self.on_disk().now == Now::Is(draft.said.clone())
+    }
+
+    /// Whether nobody touched what this window wrote for an end: the files say
+    /// it to the letter, under its number. That the number is not lower than
+    /// this one says nothing of that ([`Beside::stands`]): whoever takes the
+    /// draft away or spoils it leaves none (finding L1 of the review of
+    /// `9e941716`). What could not be written, or cannot be opened right now,
+    /// is nobody's doing.
+    fn is_untouched(&self, draft: &Draft, disk: &OnDisk) -> bool {
+        let has_files = !self.has_no_place();
+        let memory = lock(&self.memory);
+        memory.as_ref().is_some_and(|wrote| {
+            let to_the_letter =
+                disk.write == wrote.write && disk.now == Now::Is(wrote.said.clone());
+            wrote.write == draft.write
+                && self.is_last(wrote, disk)
+                && (to_the_letter || !has_files || !wrote.on_disk || disk.now == Now::Unread)
+        })
     }
 
     /// Whether this write of this run is what is there, on the disk or not.
@@ -112,21 +139,27 @@ impl Beside {
     /// `mine`: what this window wrote for this very end. It read that from the
     /// register, so where something else is in the draft's place, or nothing,
     /// that is put back and holds, never less. If what is there is no draft of
-    /// this end at all, no window left it so, and the log hears of it.
+    /// this end at all, or restricts less, no window left it so, and the log
+    /// hears of it.
     pub(in crate::seal) fn take_draft(&self, draft: &Self, mine: Option<&Draft>) -> bool {
         let nothing = |now: &Now| *now == Now::Is(Said::default());
         if mine.is_none() && nothing(&draft.with(&draft.on_disk())) {
             return true;
         }
         self.alone(|alone| {
-            let there = draft.with(&draft.on_disk());
+            let disk = draft.on_disk();
             let now = match mine {
-                Some(mine) if !draft.stands(mine.write) => {
-                    if nothing(&there) && self.has_all_of(&mine.said) {
+                Some(mine) if !draft.is_untouched(mine, &disk) => {
+                    let taken_over = disk.write > mine.write && nothing(&disk.now);
+                    if taken_over && self.has_all_of(&mine.said) {
                         return true;
                     }
-                    let left_so = match &there {
-                        Now::Is(there) => self.is_of_the_end(there),
+                    let all = mine.said.limits.clone().unwrap_or_default();
+                    let left_so = match &disk.now {
+                        Now::Is(there) => {
+                            let limits = there.limits.clone().unwrap_or_default();
+                            self.is_of_the_end(there) && limits.restricts_no_less_than(&all)
+                        }
                         // Without the turn it may be half a write.
                         Now::Lost => !alone,
                         Now::Unread => true,
@@ -137,7 +170,7 @@ impl Beside {
                     let _ = draft.write(said.clone());
                     Now::Is(said)
                 }
-                _ => there,
+                _ => draft.with(&disk),
             };
             if nothing(&now) {
                 return true;

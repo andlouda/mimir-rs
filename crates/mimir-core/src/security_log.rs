@@ -14,7 +14,9 @@
 //!   line that cannot be written waits in memory, at most [`MOST_WAITING`]
 //!   of them, and is written with the next line, once a minute and at the
 //!   end ([`SecurityLog::catch_up`]). What does not fit is lost. Both are
-//!   counted ([`SecurityLog::state`]), and the window says so.
+//!   counted ([`SecurityLog::state`]), and the window says so. One the log
+//!   never takes, for its form, is replaced by a line that says that one is
+//!   missing ([`crate::audit::CORE_LINES_LOST`]).
 //! - **Across runs** the count is kept in [`UNWRITTEN_FILE`]; the next run
 //!   that opens the log writes a line about it and removes the file.
 //!
@@ -195,13 +197,22 @@ impl SecurityLog {
         self.count();
     }
 
+    /// A line whose form the log does not take is never written, and must not
+    /// hold up those behind it: in its place the log says that one is missing
+    /// (finding M1 of the review of `9e941716`). Where that cannot be written
+    /// either it is the disk, and all of them wait in their order.
     fn write_waiting(&self, log: &AuditLog) {
         loop {
             // Copied, not taken: it leaves the row once it is written.
             let Some(entry) = locked(&self.inner.waiting).front().cloned() else {
                 return;
             };
-            if log.record(&entry).is_err() {
+            let written = if AuditLog::takes(&entry) {
+                log.record(&entry)
+            } else {
+                log.core_lines_lost(entry.time, 1)
+            };
+            if written.is_err() {
                 return;
             }
             locked(&self.inner.waiting).pop_front();

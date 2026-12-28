@@ -122,9 +122,11 @@ async fn the_core_exports_only_an_open_vault_with_a_proof_and_logs_it_first() {
 
 /// Finding H2 of the review of `ea61f7d0`. The vault is open, and whoever can
 /// write its files puts a head of their own in the place of the real one, whose
-/// master password they know. Fails if `Vault::proves_master` takes that for a
-/// proof, or leaves the vault open: with the real head back in its place, every
-/// password would be exported at the next request.
+/// master password they know. Fails if the vault stays open under it: with the
+/// real head back in its place, every password would be exported at the next
+/// request. That the proof itself is none is in `src/core/proof_tests.rs`: here
+/// the foreign head still lies there when the export begins, and is found then
+/// as well.
 #[tokio::test]
 async fn a_proof_against_a_head_that_was_put_there_exports_nothing() {
     let places = places();

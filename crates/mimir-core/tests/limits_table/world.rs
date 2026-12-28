@@ -32,7 +32,7 @@ const FILE: &str = "11a1750be51de07e11a1750be51de07e";
 pub const NOTE: &str = "11a1750be51de07e11a1750be51de07f";
 /// The draft for an end, its note, and the one that says which write into the
 /// register of the vault was the last.
-const DRAFT: &str = "11a1750be51de07e11a1750be51de080";
+pub const DRAFT: &str = "11a1750be51de07e11a1750be51de080";
 pub const DRAFT_NOTE: &str = "11a1750be51de07e11a1750be51de081";
 pub const WITNESS: &str = "11a1750be51de07e11a1750be51de082";
 /// What somebody writes there who wants Mimir to count on from it: the next
@@ -173,9 +173,8 @@ pub struct World {
     pub first: usize,
     /// Somebody harmed the two files, and no window looked since.
     pub unseen: bool,
-    /// Somebody put an empty draft in the place of the one of the end that is
-    /// about to happen.
-    pub draft_emptied: bool,
+    /// What somebody did to the draft of the end that is about to happen.
+    pub draft_harmed: Option<Harm>,
     /// What happened, for the message of a failure.
     pub story: Vec<String>,
     /// Each invariant that was broken, and how at first.
@@ -263,7 +262,7 @@ impl World {
             older: None,
             first: A,
             unseen: false,
-            draft_emptied: false,
+            draft_harmed: None,
             story: Vec::new(),
             wrong: BTreeMap::new(),
         }
@@ -491,7 +490,7 @@ impl World {
 
     /// The first half of an end, as the core does it: before the proof.
     pub fn begin_end(&mut self, who: usize) {
-        self.draft_emptied = false;
+        self.draft_harmed = None;
         let window = &self.windows[who];
         assert!(window.seals.note_end(&window.store));
         // The draft says of which write it is, and so does the note.
@@ -501,11 +500,13 @@ impl World {
     /// The proof is right. `false` if the vault stays because another window
     /// restricted something meanwhile.
     pub fn finish_end(&mut self, who: usize, knew: bool) -> bool {
-        let emptied = std::mem::replace(&mut self.draft_emptied, false);
+        let harmed = self.draft_harmed.take();
         let unseen = self.unseen;
         // After a loss that was said the strictest holds beside the vault for
-        // all of it: an emptied draft takes nothing away, and is no news.
+        // all of it: an emptied draft is what a window leaves that took it over,
+        // and no news. No window leaves it in any other way.
         let all_lost = self.owner.lost == [true; 3] && self.owner.all_beside();
+        let news = harmed.is_some_and(|harm| harm != Harm::DraftEmptied || !all_lost);
         let beside = self.beside();
         let window = &self.windows[who];
         window.place.lock();
@@ -526,7 +527,7 @@ impl World {
         self.wrote(who, &beside);
         if !knew {
             self.lose();
-        } else if emptied && !unseen && !all_lost {
+        } else if news && !unseen {
             // This window knows what was in it: nothing is lost, and it says
             // that somebody was there. Once with what somebody did beside the
             // vault, if no window looked since.
@@ -735,21 +736,6 @@ impl World {
         };
         let note = json!({"kind": about, "entry": text});
         self.windows[A].store.put(HELD_KIND, id, &note).unwrap();
-    }
-
-    /// Puts a draft that fits, with a higher number, and says that nothing was
-    /// restricted in the place of the one that is there. `false` if there is
-    /// none that speaks of an end.
-    pub fn empty_the_draft(&mut self) -> bool {
-        let Some(text) = self.note(DRAFT_NOTE).filter(|text| text.contains(" of=")) else {
-            return false;
-        };
-        let number = text.split(' ').next().and_then(|last| last.parse().ok());
-        let last: u64 = number.expect("a note begins with its number");
-        let _ = self.windows[A].store.delete(BESIDE_KIND, DRAFT).unwrap();
-        self.plant_note(DRAFT_NOTE, &format!("{} -", last + 1));
-        self.draft_emptied = true;
-        true
     }
 
     /// Takes the note of the last write into the register away.

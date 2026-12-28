@@ -1523,12 +1523,12 @@ fn markers_after_opening(markers: &crate::vault_marker::VaultMarkers, vault: Opt
 }
 
 /// The user said in the window that the missing vault is gone (finding
-/// H5): only while it is missing. The markers go first; if one cannot be
-/// removed, nothing else changes and the core says so. Then the vault ends
-/// as when the user deletes it in the window, but every rights entry of now
-/// waits for the user's confirmation (`Seals::hold`); the
-/// record is plain again and what was sealed with the vault goes (no key
-/// opens it now). Written into the core's own log (`vault_gone_confirmed`,
+/// H5): only while it is missing. What was restricted is written beside the
+/// vault first, then the markers go; if one of the two does not work, the vault
+/// stays missing and the core says so. Then the vault ends as when the user
+/// deletes it in the window, but every rights entry of now waits for the user's
+/// confirmation (`Seals::hold`); the record is plain again and what was sealed
+/// with the vault goes (no key opens it now). Written into the core's own log (`vault_gone_confirmed`,
 /// nothing beside it). No tool of the control interface asks for this.
 fn confirm_vault_gone(
     vault: Option<&Vault>,
@@ -1572,8 +1572,18 @@ fn confirm_vault_gone(
              changed",
         );
     }
+    // In this order, as in `Request::DeleteVault`: a run that breaks off in
+    // between leaves a marker, so that the next start finds a missing vault
+    // and holds everything back (finding L2 of the review of `9e941716`). From
+    // here on nothing is taken back: asked again, it goes on.
+    if !seals.limits_leave() {
+        return error(
+            ErrorCode::Unavailable,
+            "what you restricted could not be written beside the vault, so the vault still counts \
+             as missing: do it again",
+        );
+    }
     if let Err(failure) = markers.remove() {
-        seals.end_not_done();
         return error(
             ErrorCode::Unavailable,
             format!(
@@ -1582,7 +1592,7 @@ fn confirm_vault_gone(
             ),
         );
     }
-    seals.vault_ended();
+    seals.vault_is_over();
     // The record lowers the same latch; without a record it is lowered
     // here.
     seen.ended();
@@ -3223,6 +3233,11 @@ impl State {
                             vault.as_deref(),
                             |vault| Ok(vault.set_up(&secret(&master))?),
                         );
+                    // What the end of the vault before had to leave
+                    // (`Seals::vault_ended_with`) says nothing of this one.
+                    if answer == Response::Done {
+                        let _ = markers.remove();
+                    }
                     let answer = vault_changes::told(&core_log, VaultChange::SetUp, answer);
                     let log = core_log.log();
                     markers_after_opening(&markers, vault.as_deref());
@@ -3694,8 +3709,9 @@ impl State {
                         // break before that finds a missing vault, and the
                         // strictest, also where the draft of the end was
                         // tampered with (finding H1 of the review of
-                        // `ea61f7d0`). And before a new vault can be set up,
-                        // whose markers these would be.
+                        // `ea61f7d0`). Where it could not be written they stay
+                        // for that start. And before a new vault can be set
+                        // up, whose markers these would be.
                         seals.vault_ended_with(|| {
                             let _ = markers.remove();
                         });
@@ -7594,13 +7610,34 @@ fn proved_open<'a>(
     key: Option<&Mutex<KeyGuard>>,
     proof: &VaultProof,
 ) -> Result<&'a Vault, Response> {
-    let was_open = vault.is_some_and(Vault::is_open);
+    proved_open_while(memory, vault, key, proof, || {})
+}
+
+/// [`proved_open`]; `meanwhile` is what somebody else does right after the
+/// proof.
+fn proved_open_while<'a>(
+    memory: &MemoryGuard,
+    vault: Option<&'a Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    proof: &VaultProof,
+    meanwhile: impl FnOnce(),
+) -> Result<&'a Vault, Response> {
+    let opening = vault.and_then(Vault::opening);
     let vault = proved(memory, vault, key, proof)?;
-    if !was_open {
+    meanwhile();
+    still_open(vault, opening)?;
+    Ok(vault)
+}
+
+/// Whether the vault is open by the very opening it was open by before the
+/// proof (`Vault::opening`). One that was locked in between may have been
+/// opened again since, and the proof was held against any head (finding L8 of
+/// the review of `9e941716`).
+fn still_open(vault: &Vault, opening: Option<u64>) -> Result<(), Response> {
+    if opening.is_none() || vault.opening() != opening {
         return Err(vault_refusal(SecretError::Locked));
     }
-    vault_open(vault)?;
-    Ok(vault)
+    vault_open(vault)
 }
 
 /// The ways into the vault as they are shown: the master password first,
@@ -7695,12 +7732,10 @@ fn add_key(
     // the master password.
     let mut turn = at_key(key)?;
     let guard: &mut KeyGuard = &mut turn;
-    let was_open = vault.is_open();
+    let opening = vault.opening();
     prove(memory, vault, Some(guard), proof)?;
     // As in `proved_open`.
-    if !was_open {
-        return Err(vault_refusal(SecretError::Locked));
-    }
+    still_open(vault, opening)?;
     // Judged before the key is asked for anything: nobody touches a key
     // twice to hear that the vault is locked, has no room, or that the
     // name is none.
@@ -9074,6 +9109,12 @@ mod failed_tests;
 
 #[cfg(test)]
 mod stalled_tests;
+
+#[cfg(test)]
+mod proof_tests;
+
+#[cfg(test)]
+mod vault_gone_tests;
 
 #[cfg(test)]
 #[path = "core_copies_tests.rs"]

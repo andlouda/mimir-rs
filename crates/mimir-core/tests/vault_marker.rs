@@ -397,6 +397,47 @@ async fn an_older_vault_gets_its_markers_at_the_start_and_loses_them_when_delete
     timeout(PATIENCE, core.stop()).await.unwrap();
 }
 
+/// Where the disk did not take what a deleted vault restricted, its marker stays
+/// for the next start (`Seals::vault_ended_with`). A vault set up in the same run
+/// is another one: it gets a marker of its own. Fails if the old one is kept
+/// (`Request::SetUpVault` that only writes markers, which leaves one that lies
+/// there as it is).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_marker_an_end_had_to_leave_is_not_the_one_of_the_next_vault() {
+    /// The file of the register beside the vault (`mimir_core::seal::beside`).
+    const FILE: &str = "11a1750be51de07e11a1750be51de07e.json";
+    let places = places();
+    let core = start(&places);
+    let set_up = || Request::SetUpVault {
+        master: text(MASTER),
+    };
+    assert_eq!(ask(&core, set_up()).await, Response::Done);
+    let old = read_in(&places.data).unwrap();
+    // No file can take the name of a directory with something in it.
+    let in_the_way = places.data.join(mimir_core::seal::BESIDE_KIND).join(FILE);
+    let _ = std::fs::remove_file(&in_the_way);
+    std::fs::create_dir_all(in_the_way.join("something")).unwrap();
+    let delete = Request::DeleteVault {
+        proof: mimir_proto::VaultProof::Master {
+            master: text(MASTER),
+        },
+        name: vault_name(&places.vault),
+    };
+    let answer = ask(&core, delete).await;
+    assert!(matches!(answer, Response::Vault { .. }), "{answer:?}");
+    assert_eq!(status(&core).await, VaultStatus::NotSetUp);
+    let left = read_in(&places.data).expect("the marker stays for the next start");
+    assert_eq!(left.vault, old.vault);
+
+    std::fs::remove_dir_all(&in_the_way).unwrap();
+    assert_eq!(ask(&core, set_up()).await, Response::Done);
+    for place in [&places.data, &places.record] {
+        let new = read_in(place).expect("a marker of the new vault");
+        assert_ne!(new.vault, old.vault);
+    }
+    timeout(PATIENCE, core.stop()).await.unwrap();
+}
+
 fn vault_name(vault: &Path) -> String {
     vault.file_name().unwrap().to_string_lossy().into_owned()
 }

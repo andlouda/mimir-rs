@@ -12,11 +12,11 @@ use std::collections::BTreeSet;
 use mimir_proto::control::Level;
 use serde_json::Value;
 
-use crate::access::{live_value, Clicked, Gate, Widening};
+use crate::access::{Clicked, Gate, Widening};
 use crate::client_keys::{ClientValue, CLIENT_KIND};
 use crate::seal::beside::clients::ClientNos;
 use crate::seal::{Opened, Reading};
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 
 /// The word of the log for the user having looked at the list.
 const CLIENTS_CHECKED: &str = "ai_clients_checked";
@@ -39,16 +39,24 @@ fn sealed_level(opened: &Opened, id: &str, entry: &Value) -> Option<Level> {
 }
 
 /// Whether the seal of this client stands over a level that is no higher than
-/// `lower`: told by its entry, which has to fit the seal as it is.
-fn sealed_at_most(reading: &Reading, store: &Store, client: &str, lower: Level) -> bool {
+/// `lower`: told by its entry, which has to fit the seal as it is. `None` if
+/// the entry cannot be opened right now (its rights, too many open files): that
+/// says nothing of it, and a seal that goes is gone for good (finding L9 of the
+/// review of `9e941716`).
+fn sealed_at_most(reading: &Reading, store: &Store, client: &str, lower: Level) -> Option<bool> {
     let Reading::Open(opened) = reading else {
-        return false;
+        return Some(false);
     };
-    live_value(store, CLIENT_KIND, client).is_some_and(|entry| {
+    let entry = match store.get::<Value>(CLIENT_KIND, client) {
+        Ok(entry) => entry.and_then(|entry| entry.value),
+        Err(StoreError::Damaged { .. }) => None,
+        Err(_) => return None,
+    };
+    Some(entry.is_some_and(|entry| {
         opened.holds(CLIENT_KIND, client, &entry)
             && serde_json::from_value::<ClientValue>(entry)
                 .is_ok_and(|value| value.highest <= lower)
-    })
+    }))
 }
 
 impl Gate {
@@ -111,8 +119,11 @@ impl Gate {
                 if waits.contains(client) || nos.removed.contains(client) {
                     continue;
                 }
-                settled &= sealed_at_most(&seals.reading(), &store, client, *lower)
-                    || seals.unseal(CLIENT_KIND, client);
+                settled &= match sealed_at_most(&seals.reading(), &store, client, *lower) {
+                    Some(stands) => stands || seals.unseal(CLIENT_KIND, client),
+                    // The lower level is kept, and it is asked again.
+                    None => false,
+                };
             }
             // While it is in doubt the user has the word.
             if settled && !nos.doubt && !nos.is_empty() {

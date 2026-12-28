@@ -3,6 +3,8 @@
 //! compared once more right before the files go ([`Seals::limits_end_holds`]),
 //! and holds from then on beside the vault that is no more.
 
+use std::sync::atomic::Ordering;
+
 use super::super::beside::{Beside, Draft, NoWitness, Now, Said};
 use super::super::{lock, Inner, Reading, SealState, Seals, LEVEL_KIND};
 use super::{stamp_of, InForce};
@@ -72,6 +74,7 @@ impl Seals {
             return true;
         };
         let held = &inner.limits;
+        held.undone.store(false, Ordering::SeqCst);
         let reading = self.reading();
         let old = match &reading {
             Reading::Unsealed | Reading::Held(_) => return true,
@@ -156,11 +159,16 @@ impl Seals {
     /// a word takes the draft over first ([`Seals::limits_from_draft`]) and
     /// says its word beside the vault, and that the draft is gone is all there
     /// is to see of it. The vault stays then, whoever took the draft.
+    ///
+    /// There is room for the draft of one end. Of two that are asked for at the
+    /// same time in one window, the one that fails takes the draft of the other
+    /// with it, which has nothing to compare then: the vault stays as well
+    /// (finding L6 of the review of `9e941716`).
     pub fn limits_end_holds(&self) -> bool {
         self.inner.as_ref().is_none_or(|inner| {
             let drafted = lock(&inner.limits.drafted);
             let Some(drafted) = drafted.as_ref() else {
-                return true;
+                return !inner.limits.undone.load(Ordering::SeqCst);
             };
             match &drafted.from {
                 MadeFrom::File(stamp) => {
@@ -174,13 +182,16 @@ impl Seals {
 
     /// The vault is gone, at the user's word: its register goes, and what this
     /// window wrote for the end takes its place, whatever became of the draft
-    /// on the disk meanwhile.
-    pub(in crate::seal) fn limits_leave(&self) {
+    /// on the disk meanwhile. `false` if that is not on the disk: it holds in
+    /// this run, and what says that there was a vault has to stay (finding L2
+    /// of the review of `9e941716`).
+    #[must_use]
+    pub(crate) fn limits_leave(&self) -> bool {
         let Some(inner) = self.inner.as_ref() else {
-            return;
+            return true;
         };
         if matches!(self.reading(), Reading::Unsealed | Reading::Held(_)) {
-            return;
+            return true;
         }
         let held = &inner.limits;
         let mut drafted = lock(&held.drafted).take();
@@ -189,7 +200,8 @@ impl Seals {
             drafted = lock(&held.drafted).take();
         }
         let mine = drafted.as_ref().map(|drafted| &drafted.draft);
-        let _ = held.beside.take_draft(&held.draft, mine);
+        let written = held.beside.take_draft(&held.draft, mine);
+        written || held.beside.has_no_place()
     }
 
     /// The vault did not end after all (a wrong proof, a log that took
@@ -203,7 +215,14 @@ impl Seals {
             return;
         };
         let held = &inner.limits;
-        let drafted = lock(&held.drafted).take();
+        let drafted = {
+            let mut drafted = lock(&held.drafted);
+            if drafted.is_some() {
+                // Of another request, perhaps, that waits for its proof still.
+                held.undone.store(true, Ordering::SeqCst);
+            }
+            drafted.take()
+        };
         if let Some(drafted) = drafted {
             held.draft.undo_draft(drafted.draft);
         }

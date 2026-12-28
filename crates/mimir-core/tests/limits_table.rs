@@ -198,6 +198,16 @@ const STEPS: [Step; 46] = [
     Step::Harm(Harm::RolledBack, B),
 ];
 
+/// More steps for the states in which an end waits for its proof: whatever else
+/// somebody does to the draft (finding L1 of the review of `9e941716`). Not on
+/// the long ways, which look after every step: there is no draft then.
+const WHILE_AN_END_WAITS: [Step; 4] = [
+    Step::Harm(Harm::DraftForged, A),
+    Step::Harm(Harm::DraftFileGone, A),
+    Step::Harm(Harm::DraftGone, A),
+    Step::Harm(Harm::DraftDamaged, A),
+];
+
 fn lower(level: Level) -> Level {
     match level {
         Level::Run => Level::Write,
@@ -493,7 +503,13 @@ fn rows(part: usize, parts: usize) {
         if number % parts != part || red.len() > most {
             continue;
         }
-        for step in &STEPS[..OF_THE_TABLE] {
+        // Only while an end waits is there a draft.
+        let more: &[Step] = if vault == VaultIs::Ending {
+            &WHILE_AN_END_WAITS
+        } else {
+            &[]
+        };
+        for step in STEPS[..OF_THE_TABLE].iter().chain(more) {
             let Some(mut world) = made(vault, register, beside, looked) else {
                 break;
             };
@@ -505,7 +521,10 @@ fn rows(part: usize, parts: usize) {
                 world.step(*step);
                 // What A's own step made of the end is another row.
                 if world.state(A) != VaultState::NotSetUp && !by(*step, A) {
-                    world.finish_end(A, knew);
+                    let ended = world.finish_end(A, knew);
+                    if !ended && says_nothing(*step) {
+                        world.found("STAYS", "nobody said a word".to_owned());
+                    }
                 } else if !by(*step, A) {
                     // The vault was gone when it was to be deleted.
                     world.windows[A].seals.end_not_done();
@@ -530,6 +549,12 @@ fn rows(part: usize, parts: usize) {
         red.len(),
         red.join("\n")
     );
+}
+
+/// Steps of the other window that are no word of the user's: a vault that is to
+/// be deleted goes all the same (finding L3 of the review of `9e941716`).
+fn says_nothing(step: Step) -> bool {
+    matches!(step, Step::Lock(B) | Step::EndNot(B) | Step::ComeBack)
 }
 
 /// Whether a step is one of this window.

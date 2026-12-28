@@ -123,3 +123,86 @@ fn what_a_vault_restricted_is_in_every_reading_of_its_end() {
         assert_eq!(level(seals), Level::Write, "ended");
     }
 }
+
+/// Finding L2 of the review of `9e941716`. The disk takes nothing any more when
+/// the files of the vault are gone. Fails if what says that there was a vault
+/// goes all the same (`Seals::vault_ended_with` without the answer of
+/// `limits_leave`): a run that breaks off then, with a draft somebody emptied,
+/// leaves nothing that holds anything back.
+#[test]
+fn what_says_that_there_was_a_vault_goes_only_once_the_rest_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for written in [true, false] {
+        let two = two();
+        let store = Arc::new(Store::open(two._directory.path()).unwrap());
+        assert!(two.seals[0].note_end(&store));
+        two.places[0].remove();
+        let place_beside = two._directory.path().join(crate::seal::BESIDE_KIND);
+        let mode = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&place_beside, mode).unwrap();
+        };
+        if !written {
+            mode(0o500);
+        }
+        let mut left = false;
+        two.seals[0].vault_ended_with(|| left = true);
+        mode(0o700);
+        assert_eq!(left, written);
+        let now = two.seals[0].registers().most(&place());
+        assert_eq!(now, Level::Write, "in force either way");
+    }
+}
+
+/// Finding L6 of the same review. Two requests to delete the vault run at once
+/// in one window, and the one that fails takes the draft of the other with it.
+/// Fails if that other one goes on without anything to compare
+/// (`Seals::limits_end_holds`).
+#[test]
+fn an_end_whose_draft_was_taken_back_does_not_happen() {
+    let two = two();
+    let store = Arc::new(Store::open(two._directory.path()).unwrap());
+    assert!(two.seals[0].note_end(&store));
+    assert!(two.seals[0].note_end(&store), "the second request");
+    assert!(two.seals[0].limits_end_holds());
+    two.seals[0].end_not_done();
+    assert!(!two.seals[0].limits_end_holds());
+    // Asked again it goes.
+    assert!(two.seals[0].note_end(&store));
+    assert!(two.seals[0].limits_end_holds());
+}
+
+/// Finding L5 of the same review. A write is noted before the vault is asked to
+/// take it, and the note goes back if it does not. A locked window looks right
+/// in between. Fails if it holds its copy for overtaken from then on
+/// (`Held::when_withheld` that goes by one look at the note), or if a note that
+/// stays is forgotten once it is gone.
+#[test]
+fn a_write_the_vault_did_not_take_overtakes_nobody() {
+    let two = two();
+    let most = |seals: &Seals| seals.registers().most(&place());
+    assert_eq!(most(&two.seals[1]), Level::Write);
+    two.places[1].lock();
+    assert_eq!(most(&two.seals[1]), Level::Write);
+    let inner = two.seals[0].inner.as_ref().unwrap();
+    let beside = &inner.limits.beside;
+    let before = beside.witness().unwrap();
+    let next = before.after(&at_most(Level::Read));
+    beside.alone(|alone| {
+        assert!(alone);
+        beside.bear_witness(next, alone);
+        // Another thread, as another window is: it waits for the turn, and
+        // gives up.
+        let other = two.seals[1].clone();
+        let looks = std::thread::spawn(move || other.registers().most(&place()));
+        assert_eq!(looks.join().unwrap(), Level::Read, "nobody can say");
+        beside.bear_witness(before, alone);
+    });
+    assert_eq!(most(&two.seals[1]), Level::Write, "it was not taken");
+    // One that stays is for good, also where somebody takes it away.
+    beside.alone(|alone| beside.bear_witness(next, alone));
+    assert_eq!(most(&two.seals[1]), Level::Read);
+    beside.alone(|alone| beside.bear_witness(before, alone));
+    assert_eq!(most(&two.seals[1]), Level::Read);
+}

@@ -82,6 +82,33 @@ async fn an_entry_altered_while_it_is_settled_does_not_bring_the_old_level_back(
     }
 }
 
+/// Finding L9 of the review of `9e941716`: the entry of a lowered client cannot
+/// be opened for a moment, right when the seals are settled. Fails if that
+/// counts as an entry that is gone (`sealed_at_most`): its seal went, and the
+/// user had to make the client anew. Not as root.
+#[tokio::test]
+async fn an_entry_that_cannot_be_opened_for_a_moment_costs_no_client() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut setup = setup();
+    let made = setup.makes("laptop", Level::Run);
+    setup.place.lock();
+    assert!(setup.does(to(&made, Level::Read)));
+    setup.restart();
+    let file = file_of(&setup, &made.id);
+    let mode = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&file, mode).unwrap();
+    };
+    mode(0o000);
+    setup.place.unlock();
+    setup.gate.settle_seals();
+    mode(0o600);
+    setup.restart();
+    setup.gate.settle_seals();
+    setup.enters(1, &made).await;
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+}
+
 /// The entry does not read at the moment the user lowers the client. Fails if
 /// nothing is kept of it: the old file, put back, has the old level then.
 #[tokio::test]
