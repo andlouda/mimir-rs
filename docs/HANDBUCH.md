@@ -28,7 +28,7 @@ Starte Mimir aus dem Menü deines Desktops oder aus einem Terminal darin. Ohne g
 
 Du musst nichts einrichten. Es gibt noch keinen Tresor, keine SSH-Profile, und KI-Clients haben keinen Zugang.
 
-Das Fenster hat links die **Sidebar** und in der Mitte die **Panes**. Unten in der Sidebar stehen die Seiten: Übersicht, SSH, Tresor, KI, Hooks, Protokoll, Einstellungen. Eine Seite nimmt den Platz der Panes ein. Die Programme laufen dahinter weiter. Esc oder ein Klick auf ein Pane führt zurück.
+Das Fenster hat links die **Sidebar** und in der Mitte die **Panes**. Unten in der Sidebar stehen die Seiten: Übersicht, Sitzungen, SSH, Tresor, KI, Hooks, Protokoll, Einstellungen. Eine Seite nimmt den Platz der Panes ein. Die Programme laufen dahinter weiter. Esc oder ein Klick auf ein Pane führt zurück.
 
 Auf der Seite **Einstellungen** wählst du die Schriftgröße (12 bis 20). Dort stehen auch alle Tastenkürzel.
 
@@ -71,6 +71,12 @@ In der Sidebar kannst du **Ordner** anlegen und Panes hineinziehen. Ein Ordner s
 - Wartet ein Agent oder ist er fertig und sein Pane liegt nicht vorne, schickt Mimir eine Desktop-Meldung. Sie nennt den Agenten, den Host und die Nummer des Panes, sonst nichts.
 
 Den Zustand eines Agenten liest Mimir aus seiner Sitzungsdatei oder, besser, aus Hooks (siehe unten). Die Übersicht nennt die Quelle.
+
+### Sitzungen von Claude Code fortsetzen
+
+Die Seite **Sitzungen** (Strg+Umschalt+G) zeigt die Sitzungen, die gerade laufen, und die früheren von diesem Rechner und von verbundenen Hosts. **Fortsetzen** öffnet ein Pane, wartet auf die Shell und schickt genau die Zeile ab, die unter der Sitzung steht.
+
+Die meisten früheren Sitzungen kommen isoliert zurück. Nur wenn Mimir beweisen kann, dass eine Sitzung nie in einem isolierten Pane lief, bleibt sie offen. Aufheben kannst du es wie bei jedem Pane. KI-Clients erfahren von früheren Sitzungen nichts.
 
 ## SSH-Profile
 
@@ -232,6 +238,17 @@ Der **Entwicklermodus** gibt ganze Arten von Handlungen frei, zurzeit SSH. Er is
 
 Je Pane kannst du **einfache Befehle ohne Frage** laufen lassen (Strg+Umschalt+X). Das musst du mit einem Klick bestätigen. Auf SSH-Hosts geht es nur, solange der Entwicklermodus mit dem Schalter SSH an ist.
 
+### Vorlagen
+
+Auf der Seite **Einstellungen** wählst du mit einer Vorlage, was KI-Clients auf diesem Rechner dürfen und wie oft Mimir dich fragt:
+
+- **Nur zusehen:** Eine KI liest, was du nicht isolierst.
+- **Produktion: alles fragt:** Jede Handlung wartet auf dein Ja, auch was du früher erlaubt hast.
+- **Alltag:** Befehle fragen, außer denen, die du schon erlaubt hast.
+- **Offene Entwicklung:** so wenige Fragen, wie Mimir zulässt, bis zum nächsten Start.
+
+Mimir zeigt vorher, was sich ändert. Strengeres gilt mit dem Klick. Was öffnet, braucht ein Ja zur ganzen Liste und, wenn du einen Tresor hast, den offenen Tresor. Den KI-Zugang schaltet keine Vorlage ein. Du kannst den aktuellen Stand als eigene Vorlage speichern.
+
 ### Isolierte Panes
 
 Ein isoliertes Pane sieht und erreicht kein KI-Client über Mimir. Er erfährt nur, wie viele es gibt.
@@ -276,7 +293,7 @@ Den **Verlauf** öffnest du mit Strg+Umschalt+H. Ohne Tresor liegt er unverschl�
 
 ## Protokoll
 
-Die Seite **Protokoll** (Strg+Umschalt+L) zeigt, was KI-Clients getan haben: Zeit, Client, Werkzeug, Pane, Stufe und Ergebnis. Dazu, was du an ihrem Zugang und an den Hooks geschaltet hast. Du kannst filtern und suchen.
+Die Seite **Protokoll** (Strg+Umschalt+L) zeigt, was KI-Clients getan haben: Zeit, Client, Werkzeug, Pane, Stufe und Ergebnis. Dazu, was du an ihrem Zugang und an den Hooks geschaltet hast, und jede Handlung am Tresor. Du kannst filtern und suchen.
 
 Nie darin stehen der Text eines Aufrufs oder etwas, das ein Pane zeigt. Mimir schreibt keine Terminal-Ausgabe und keine Eingaben auf die Platte.
 

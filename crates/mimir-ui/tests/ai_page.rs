@@ -762,6 +762,10 @@ fn the_way_to_the_log_says_where_it_leads_in_both_languages() {
         let name = mimir_ui::text("audit.title", locale);
         assert!(help.contains(&name), "{locale}: {help}");
     }
+    // Since there are keys it says who can connect. Fails if it promises again
+    // that every program can.
+    assert!(mimir_ui::text("ai.access_help", "en").contains("Only a program that has the key"));
+    assert!(mimir_ui::text("ai.access_help", "de").contains("nur, wer den Schlüssel"));
     assert!(!mimir_ui::text("ai.access_help", "en").contains("end of this page"));
     assert!(!mimir_ui::text("ai.access_help", "de").contains("Ende dieser Seite"));
 
