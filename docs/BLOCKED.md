@@ -5482,3 +5482,13 @@ Ersetzt die Punkte "N5, zum Teil" und "Offen gelassen: N8 bis N11" vom 27. Dezem
 10. **Die Stelle im Code.** `isolated_panes::vouched` sagt mit einem Tresor heute immer nein; `speaks_since` (Betreten) und `Told::vouched` (Fortsetzen) fragen nur dort. Ein geprüftes Siegel ändert allein diese Antwort.
 
 Nicht abdecken kann es: die Zeiten in einer Sitzungsdatei (N11), was tmux sagt, und eine Isolation, von der Mimir nie erfuhr.
+
+## Kein Ja ohne den Zug aller Fenster, zweiter Teil (28. Dezember 2026, Zweig `w-say1`; geschrieben, nicht gebaut, nicht getestet)
+
+- **Frage:** Ein anderes Programm hält die Sperre aller Fenster. Was gilt für das Register neben dem Tresor und das im Tresor? **Entscheidung:** dasselbe wie bei den Clients: Ein Nein gilt, ein Ja nicht. **Folge:** Wer die Sperre dauernd hält, verhindert jedes Anheben, das im Register steht, und "Siegel neu anlegen" für ein unlesbares Register, aber nie das Wegnehmen.
+- **Frage:** Der Tresor ist gelöscht, und die Sperre kommt nicht. Geht die Marke? **Entscheidung:** nein, wie bei einem Datenträger, der nichts nimmt (L2 oben). Der Entwurf gilt von seinem Platz aus, wird höchstens eine Minute später übernommen, und kommt es nicht dazu, fragt der nächste Start nach dem Tresor.
+- **Frage:** Der Tresor bleibt, und die Sperre kommt nicht. Geht der Entwurf? **Entscheidung:** Er bleibt liegen. Solange es einen Tresor gibt, sagt er nichts; danach kann er nur strenger machen.
+- **Frage:** Das Protokoll nahm das Wort für einen Verlust nicht, und die Sperre kommt nicht. **Entscheidung:** Das Fenster merkt es sich und sagt es später. **Grenze:** Endet Mimir vorher, bleibt der Verlust ungesagt; ihn ohne Sperre zu vermerken könnte das Nein eines anderen Fensters überschreiben.
+- **Frage:** Der Tresor nimmt das Ja im Register, aber nicht das Siegel des Eintrags dazu ("nur sperren", Sets eines Panes). **Entscheidung:** Das Register hält wieder zurück, was es vorher hielt; "nur sperren" fragt dann.
+- **Offen:** Was kein Register hat (Regeln, Entwicklermodus, Schalter "einfache Befehle", Freigabe-Sets, Vorlagen, eigene Muster), gibt `Gate::gives` nur im Zug des eigenen Fensters. Ein Nein eines anderen Fensters zu genau diesen Dingen zählt niemand, und ein älteres Ja kann es überschreiben. Dafür müsste `gives` selbst den Zug aller Fenster nehmen, und die Schreibwege darin müssten ihn weitergereicht bekommen, weil ihn ein Faden nie zweimal nehmen darf; dazu ein Zähler für diese Nein. Das ist ein eigener Block.
+- **Offen (niedrig):** Verschwundene Sitzungen dieses Rechners (`Gate::lift_gone`) werden mit dem Augenblick des Schreibens vergessen, nicht mit dem, in dem tmux gefragt wurde.

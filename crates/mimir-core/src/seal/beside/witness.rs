@@ -2,7 +2,7 @@
 //! last (`docs/SPEC.md`, "Zwei Fenster" under "Das Register im Tresor").
 
 use super::super::{HeldNote, HELD_KIND};
-use super::Beside;
+use super::{Alone, Beside};
 use crate::limits::register::Revisions;
 use crate::limits::writes::write_read;
 use crate::store::StoreError;
@@ -58,11 +58,11 @@ impl Beside {
     }
 
     /// Notes that these writes are the last. Called with the turn; without it
-    /// (`alone` is `false`) the numbers are only raised.
-    pub(in crate::seal) fn bear_witness(&self, last: Revisions, alone: bool) {
+    /// (`alone` is `None`) the numbers are only raised.
+    pub(in crate::seal) fn bear_witness(&self, last: Revisions, alone: Option<Alone<'_>>) {
         let noted = self.witness();
         let last = match noted {
-            Ok(noted) if !alone => last.or_later(noted),
+            Ok(noted) if alone.is_none() =>last.or_later(noted),
             _ => last,
         };
         if noted == Ok(last) {

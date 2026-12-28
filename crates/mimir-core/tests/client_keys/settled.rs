@@ -152,6 +152,57 @@ fn without_the_turn_of_all_windows_only_a_no_is_written() {
     setup.makes("two", Level::Read);
 }
 
+/// A client is lowered in the other window while its vault is open, so the
+/// entry and the seal say it, and a yes to more still waits here. The copy of
+/// the seals this window had would refuse that yes by accident: it is read anew
+/// first. Fails if the lowering is not told to the other windows
+/// (`InTurn::took` in `Gate::lower_client`): the older yes writes over it.
+#[test]
+fn a_lowering_with_the_vault_open_is_told_to_the_other_window() {
+    let setup = setup();
+    let made = setup.makes("laptop", Level::Write);
+    let (_place, other) = another_window(&setup);
+    let gate = &setup.gate;
+    let begun = gate.begin_unticketed(to(&made, Level::Run));
+
+    assert!(other.finish(other.begin(to(&made, Level::Read))));
+    setup.place.lock();
+    setup.place.unlock();
+
+    assert!(!gate.finish(begun));
+    assert_eq!(setup.on_disk(&made.id)["highest"], json!(1));
+    // Clicked with that known, a yes is one.
+    assert!(gate.finish(gate.begin_unticketed(to(&made, Level::Navigate))));
+    assert_eq!(gate.ai_clients()[0].highest, Level::Navigate);
+}
+
+/// Another program holds the lock of all windows while the seals are settled: a
+/// window may be lowering this very client in it. Fails if an entry is written
+/// and sealed all the same (`Gate::settle_clients`), or if the lower level is
+/// forgotten meanwhile.
+#[test]
+fn without_the_turn_of_all_windows_no_client_is_settled() {
+    let mut setup = setup();
+    let made = setup.makes("laptop", Level::Run);
+    let old = setup.on_disk(&made.id);
+    setup.place.lock();
+    assert!(setup.does(to(&made, Level::Read)));
+    setup.restart();
+    setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
+    setup.place.unlock();
+
+    let held = File::open(setup.store.directory()).unwrap();
+    held.lock().unwrap();
+    setup.gate.settle_seals();
+    assert_eq!(setup.on_disk(&made.id), old, "nothing is written");
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+
+    held.unlock().unwrap();
+    setup.gate.settle_seals();
+    assert_eq!(setup.on_disk(&made.id)["highest"], json!(1));
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+}
+
 /// Finding L2: a lower level is kept beside the vault, and the vault still
 /// takes no write when the user raises the client again. Fails if the lower
 /// level is lifted before the new entry has its seal.

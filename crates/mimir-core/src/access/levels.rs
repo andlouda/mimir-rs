@@ -357,7 +357,7 @@ impl Gate {
             // Raising gives: written only if the user took nothing away
             // since ([`Gate::gives`]).
             (Some(place), Some(store)) if raises => {
-                self.settle_unreadable_levels(&store, &place)
+                self.settle_unreadable_levels(&store, &place, begun.seen)
                     && self.raise_level(&store, &place, highest, begun.seen)
             }
             // The highest level, and it had no other: nothing is kept.
@@ -687,8 +687,14 @@ impl Gate {
     /// user raises one of them (`raised`), such entries go, and each other
     /// open pane without a level that reads gets level 1 as its own: the
     /// user raises one pane and never the others with it. `false` if that
-    /// could not be done.
-    fn settle_unreadable_levels(&self, store: &Arc<Store>, raised: &SessionPlace) -> bool {
+    /// could not be done, or if the user took something away since `seen`: such
+    /// an entry holds back every session, not only those that are open.
+    fn settle_unreadable_levels(
+        &self,
+        store: &Arc<Store>,
+        raised: &SessionPlace,
+        seen: Seen,
+    ) -> bool {
         let reading = read_levels(store, &self.seals());
         if reading.blind {
             return false;
@@ -703,12 +709,16 @@ impl Gate {
             .filter(|place| *place != raised && reading.known_for(place).is_none())
             .cloned()
             .collect();
-        others.iter().all(|place| {
-            let _kept = self.kept_turn();
-            self.level_at_most(store, place, Level::Read)
-        }) && reading.unreadable.iter().all(|id| {
-            self.seals().unseal(PANE_LEVEL_KIND, id) && store.delete(PANE_LEVEL_KIND, id).is_ok()
-        })
+        let settle = || {
+            others
+                .iter()
+                .all(|place| self.level_at_most(store, place, Level::Read))
+                && reading.unreadable.iter().all(|id| {
+                    self.seals().unseal(PANE_LEVEL_KIND, id)
+                        && store.delete(PANE_LEVEL_KIND, id).is_ok()
+                })
+        };
+        self.gives(seen, settle) == Some(true)
     }
 
     /// Writes the highest level a pane has now into the log. It holds
