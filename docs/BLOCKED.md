@@ -5419,3 +5419,11 @@ Tresor, Texte, R5e, Schlüssel der Clients, Protokoll des Tresors, Dokumente, Gr
 - **Frage:** Ein Preset nimmt weg, ein Teil davon hält nur bis zum Neustart, und der Tresor ist zu. Was liest der Nutzer? **Entscheidung:** zuerst, dass nicht alles Weggenommene bleibt; bisher stand dort nur, dass gerade nichts geöffnet werden kann.
 - **Frage:** Beendet ein Nein in einem zweiten Fenster eine offene Frage auch dann, wenn die Stufe dort schon aus war? **Entscheidung:** nein. Was schon aus ist, ist kein neues Nein, und die Frage öffnet diese Stufe nicht.
 - **Folge:** In der schmalsten Seitenleiste braucht die Liste seit dem Eintrag "Sitzungen" ein Fenster, das eine Zeile höher ist (264 statt 240 Pixel).
+
+## Nach der Prüfung von `ea61f7d0` (28. Dezember 2026, Zweig `w-vh2`; geschrieben, nicht gebaut, nicht getestet)
+
+- **H2, Frage:** Wogegen zählt ein Beweis, wenn der Tresor gesperrt ist und niemand den Kopf auf der Platte prüfen kann? **Entscheidung:** Er zählt nur für das Löschen, das keinen offenen Tresor braucht. Für alles andere muss der Tresor schon vor dem Beweis offen gewesen sein.
+- **H1, Frage:** Ein Entwurf je Fenster oder der Speicher des Fensters? **Entscheidung:** der Speicher. Mehrere Entwürfe müsste der nächste Start gegeneinander abwägen, ohne dass für einen etwas bürgt.
+- **H1, Frage:** Der Entwurf auf der Platte ist leer oder fremd, das löschende Fenster weiß aber, was darin stand. Ist das ein Verlust? **Entscheidung:** Nichts geht verloren, die Stufen bleiben, wie du sie gewählt hast; im Protokoll steht es trotzdem einmal, denn kein Fenster hinterlässt ihn so. Weiß das Fenster es nicht, gilt wie bisher das Strengste.
+- **M1, Folge:** Ein gefälschter Vermerk über ein späteres Schreiben hält ein gesperrtes Fenster auf dem Strengsten, bis es den Tresor öffnet. Löschst du den Tresor von dort, ohne ihn zu öffnen, gilt das Register als verloren, und das Protokoll sagt es.
+- **Offen (niedrig):** L2 (Absturz zwischen neuem Tresorschlüssel und Protokoll: der endgültige Verlust bleibt ungesagt). L3 (das allererste Schreiben eines eigenen Geheimnisses, dessen letzter Schritt misslang, sieht nach dem Entfernen der Datei wie "nie da" aus): Von einem Absturz vor dem Schreiben der Datei ist das nicht zu unterscheiden, und jeder solche Absturz hieße sonst "beschädigt". L4 ist nur in der Spezifikation benannt (Grenze 3).
