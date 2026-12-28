@@ -4400,6 +4400,9 @@ impl Workspace {
             VaultPageEvent::SealsAnewRequested { proof } => Request::StartSealsAnew {
                 proof: proof.clone(),
             },
+            VaultPageEvent::RecordKeyAnewRequested { proof } => Request::MakeRecordKeyAnew {
+                proof: proof.clone(),
+            },
         };
         // Made anew, the seals let through what the user confirms from now
         // on: the page "AI" reads them anew.

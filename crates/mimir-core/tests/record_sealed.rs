@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex};
 
 use mimir_core::guard::{Call, Verdict};
 use mimir_core::record::{
-    self, check_entry, read_record_line, AgentRecord, ChangeSecret, KeyCheck, RecordError,
-    RecordLimits, RecordLine, RecordSite, RecordStore, RecordVault, PUBLIC_FILE,
+    self, check_entry, read_record_line, AgentRecord, AnewStep, ChangeSecret, KeyCheck,
+    RecordError, RecordLimits, RecordLine, RecordSite, RecordStore, RecordVault, PUBLIC_FILE,
 };
 use mimir_core::record_seal::{self, LinePlace, PrivateKey, PublicKey};
 use mimir_core::seal::{MemorySeals, SealState, Seals};
@@ -37,6 +37,9 @@ struct Keys {
     open: AtomicBool,
     hidden: AtomicBool,
     key: Mutex<Option<Vec<u8>>>,
+    /// The keys the record had before the vault got a new key, the newest
+    /// last (`RecordVault::retired_record_keys`).
+    retired: Mutex<Vec<(u64, Vec<u8>)>>,
     /// The marks of isolation the vault keeps (`record::ISOLATION_MARKS`).
     marks: Mutex<Option<Vec<u8>>>,
 }
@@ -48,8 +51,18 @@ impl Keys {
             open: AtomicBool::new(true),
             hidden: AtomicBool::new(false),
             key: Mutex::new(None),
+            retired: Mutex::new(Vec::new()),
             marks: Mutex::new(None),
         })
+    }
+
+    /// What a new key of the vault does with the key of the record: it
+    /// leaves its name and is kept as a retired one.
+    fn retire_key(&self) {
+        let old = self.key.lock().unwrap().take().expect("a key to retire");
+        let mut retired = self.retired.lock().unwrap();
+        let number = retired.iter().map(|(number, _)| *number).max().unwrap_or(0) + 1;
+        retired.push((number, old));
     }
 
     fn lock(&self) {
@@ -90,6 +103,15 @@ impl RecordVault for Keys {
             *there = Some(after.expose().to_vec());
         }
         Ok(changed)
+    }
+
+    fn retired_record_keys(&self) -> Result<Vec<(u64, Secret)>, SecretError> {
+        self.opened()?;
+        let retired = self.retired.lock().unwrap();
+        Ok(retired
+            .iter()
+            .map(|(number, key)| (*number, Secret::new(key.clone())))
+            .collect())
     }
 
     fn isolation_marks(&self) -> Result<Option<Secret>, SecretError> {
@@ -718,6 +740,674 @@ fn a_vault_hidden_before_a_start_keeps_the_record_from_going_plain() {
     }
     let next = store_with(place.path(), &keys);
     assert!(!next.is_sealed());
+}
+
+/// Finding V-H1 of the audit of the vault (25 December 2026), second line:
+/// a vault that says "I have no key for the record" is given none while a
+/// public key says that there was one, beside the record or vouched for
+/// earlier in the run. That is also what a vault says whose head was put
+/// aside for a moment, and what a vault says that is not the one of this
+/// record; a key made then orphans everything sealed so far.
+///
+/// Fails if `RecordStore::key_of` makes a key in its `None` arm whatever
+/// stands beside the record (as it did, calling it `Orphaned` afterwards).
+#[test]
+fn a_vault_without_the_key_of_a_record_that_has_one_is_given_no_new_key() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    let public_file = root(place.path()).join(PUBLIC_FILE);
+    let before = std::fs::read(&public_file).unwrap();
+
+    // In the same run: the vault vouched for a key, and has none now.
+    *keys.key.lock().unwrap() = None;
+    assert!(matches!(
+        store.unlocked(),
+        Err(RecordError::Vault(SecretError::Damaged))
+    ));
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+    assert_eq!(std::fs::read(&public_file).unwrap(), before);
+    assert_eq!(store.seal_state().check, Some(KeyCheck::Orphaned));
+    // Told for the log once, however often it is found.
+    assert_eq!(store.take_key_finding(), Some(KeyCheck::Orphaned));
+    assert!(store.unlocked().is_err());
+    assert_eq!(store.take_key_finding(), None);
+    drop(store);
+
+    // The next run knows only the file beside the record: the same.
+    let next = store_with(place.path(), &keys);
+    assert!(matches!(
+        next.unlocked(),
+        Err(RecordError::Vault(SecretError::Damaged))
+    ));
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+    assert_eq!(std::fs::read(&public_file).unwrap(), before);
+    assert_eq!(next.take_key_finding(), Some(KeyCheck::Orphaned));
+
+    // Something else in the place of the public key is a witness as well.
+    std::fs::write(&public_file, b"not a key\n").unwrap();
+    let other = store_with(place.path(), &keys);
+    assert!(other.unlocked().is_err());
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+    assert_eq!(std::fs::read(&public_file).unwrap(), b"not a key\n");
+}
+
+/// Finding V-M3 of the audit of the vault (25 December 2026): a new key of
+/// the vault retires the key of the record, and the record makes a new
+/// one. Whoever read the old private key under the old way reads nothing
+/// that is recorded from then on; what was sealed before still opens, with
+/// the retired key the vault keeps.
+///
+/// Fails if `RecordStore::key_made` takes a retired key for no reason to
+/// make a new one (it would answer `Orphaned` and make nothing), or if
+/// `opened_header` asks only today's key.
+#[test]
+fn after_a_new_key_of_the_vault_the_record_gets_a_new_key_and_still_reads_what_was_sealed() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(4, NOW, "before"), NOW).unwrap();
+    let old_public = public_key(place.path());
+    let old_private = PrivateKey::from_bytes(keys.key.lock().unwrap().as_ref().unwrap()).unwrap();
+    let before = sealed_files(place.path());
+
+    keys.retire_key();
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
+    // No fault: nothing for the log, and nothing said on the page.
+    assert_eq!(store.take_key_finding(), None);
+    let new_public = public_key(place.path());
+    assert!(new_public != old_public, "the same key pair as before");
+    assert!(
+        keys.key.lock().unwrap().is_some(),
+        "the vault keeps the new key"
+    );
+
+    // What comes is sealed to the new key, in a file of its own that the
+    // old private key does not open.
+    store.append(&entry(4, NOW + 1, "after"), NOW + 1).unwrap();
+    let new_files: Vec<PathBuf> = sealed_files(place.path())
+        .into_iter()
+        .filter(|file| !before.contains(file))
+        .collect();
+    assert_eq!(new_files.len(), 1);
+    let first = lines(&new_files[0])[0].clone();
+    let place_of_first = first_place(&new_files[0]);
+    assert!(record_seal::open(&old_private, &place_of_first, first.as_bytes()).is_err());
+
+    // Both read, in this run and in the next.
+    assert_eq!(read_pane(&store, 4, NOW + 2), ["before", "after"]);
+    drop(store);
+    let next = store_with(place.path(), &keys);
+    assert_eq!(next.unlocked().unwrap(), KeyCheck::Fine);
+    assert_eq!(read_pane(&next, 4, NOW + 2), ["before", "after"]);
+
+    // Without the retired key the old file is nobody's: counted, and
+    // nothing else is lost.
+    keys.retired.lock().unwrap().clear();
+    let read = next
+        .read(&RecordScope::Pane { pane: PaneId(4) }, NOW + 2, 5000)
+        .unwrap();
+    assert_eq!(subjects(&read.entries), ["after"]);
+    assert_eq!(read.unopened, 1);
+}
+
+/// Finding VH-M3 of the review of 25 December 2026: a retired key is the
+/// vault's word that the key of the record is to be made anew only for the
+/// public key it belongs to. Before, any retired key switched the witness
+/// off for good: after the first new key of the vault, "no key although
+/// `record.pub` is there" was made anew again.
+///
+/// Fails if `RecordStore::key_made` renews whenever the vault keeps some
+/// retired key (`retired.is_empty() && witnessed`), or takes no sealed file
+/// for a witness.
+#[test]
+fn a_retired_key_speaks_only_for_the_public_key_beside_the_record() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(4, NOW, "first"), NOW).unwrap();
+    keys.retire_key();
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
+    store.append(&entry(4, NOW + 1, "second"), NOW + 1).unwrap();
+    drop(store);
+    let public_file = root(place.path()).join(PUBLIC_FILE);
+    let ours = std::fs::read(&public_file).unwrap();
+
+    // The vault loses the key of the record (a foreign vault, a head put
+    // aside): a retired key from the new key of before is there, and it is
+    // not the one of the public key beside the record.
+    let kept = keys.key.lock().unwrap().take();
+    let next = store_with(place.path(), &keys);
+    assert!(matches!(
+        next.unlocked(),
+        Err(RecordError::Vault(SecretError::Damaged))
+    ));
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+    assert_eq!(std::fs::read(&public_file).unwrap(), ours);
+    assert_eq!(next.take_key_finding(), Some(KeyCheck::Orphaned));
+    drop(next);
+
+    // The public key taken away as well: the sealed files still say that
+    // there was a key.
+    std::fs::remove_file(&public_file).unwrap();
+    let next = store_with(place.path(), &keys);
+    assert!(next.unlocked().is_err());
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+    assert!(!public_file.exists());
+    drop(next);
+
+    // Another public key in its place, with the vault's key back and
+    // retired: not the newest retired key's, so nothing is renewed either.
+    *keys.key.lock().unwrap() = kept;
+    keys.retire_key();
+    let theirs = PrivateKey::generate().unwrap().public();
+    std::fs::write(&public_file, format!("{}\n", theirs.to_text())).unwrap();
+    let next = store_with(place.path(), &keys);
+    assert!(next.unlocked().is_err());
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+}
+
+/// Review of 25 December 2026, "ways this could lock a user out", 2: an
+/// orphaned record gets its key anew by the user's act, and only then; the
+/// sealed files of before are left where they are.
+///
+/// Fails if `RecordStore::make_key_anew` makes a key for a record that is
+/// not orphaned, removes or rewrites the files of before, or leaves the
+/// record orphaned afterwards.
+#[test]
+fn the_key_of_an_orphaned_record_is_made_anew_only_on_the_users_act() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(4, NOW, "before"), NOW).unwrap();
+    // Not orphaned: refused, and the key stays the one it is.
+    assert!(!store.key_is_orphaned());
+    let kept = keys.key.lock().unwrap().clone();
+    assert!(matches!(
+        store.make_key_anew(NOW + 5),
+        Err((AnewStep::NotNeeded, RecordError::Invalid(_)))
+    ));
+    assert_eq!(*keys.key.lock().unwrap(), kept);
+    drop(store);
+
+    // The vault has no key for the record any more.
+    *keys.key.lock().unwrap() = None;
+    let store = store_with(place.path(), &keys);
+    assert!(store.unlocked().is_err());
+    assert!(store.key_is_orphaned());
+    store.append(&entry(4, NOW + 1, "waits"), NOW + 1).unwrap();
+    assert_eq!(store.seal_state().waiting, 1);
+    // Locked, nothing can be told and nothing is made.
+    keys.lock();
+    assert!(!store.key_is_orphaned());
+    assert!(store.make_key_anew(NOW + 5).is_err());
+    assert!(keys.key.lock().unwrap().is_none());
+    keys.unlock();
+
+    let before = sealed_files(place.path());
+    let bytes_before: Vec<Vec<u8>> = before
+        .iter()
+        .map(|file| std::fs::read(file).unwrap())
+        .collect();
+    store.make_key_anew(NOW + 5).unwrap();
+    assert!(keys.key.lock().unwrap().is_some());
+    assert!(!store.key_is_orphaned());
+    assert_eq!(store.seal_state().waiting, 0, "what waited is sealed");
+    assert_eq!(store.seal_state().check, Some(KeyCheck::Fine));
+    // The files of before are where they were, byte for byte.
+    for (file, bytes) in before.iter().zip(&bytes_before) {
+        assert_eq!(&std::fs::read(file).unwrap(), bytes);
+    }
+    // What comes is read; what was sealed before counts as not opened.
+    let read = store
+        .read(&RecordScope::Pane { pane: PaneId(4) }, NOW + 2, 5000)
+        .unwrap();
+    assert_eq!(subjects(&read.entries), ["waits"]);
+    assert_eq!(read.unopened, 1);
+    // A second time there is nothing to make anew.
+    assert!(matches!(
+        store.make_key_anew(NOW + 5),
+        Err((AnewStep::NotNeeded, RecordError::Invalid(_)))
+    ));
+}
+
+/// Second review of 25 December 2026, VH2-M3: after the key of the record
+/// was made anew, the sealed files of isolation that no key opens no longer
+/// leave every pane isolated for clients for good. They are set aside, and
+/// the strictest finite reading of what they said holds instead: the record
+/// of every pane up to that moment stays closed.
+///
+/// Fails if `RecordStore::make_key_anew` leaves those files among the live
+/// ones (every pane then reads as isolated without end), deletes them, or
+/// moves them without keeping the floor in the vault first.
+#[test]
+fn after_the_key_is_made_anew_unreadable_isolation_files_are_set_aside_and_panes_open_again() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(4, NOW, "before"), NOW).unwrap();
+    store.seal(7, true, NOW + 1).unwrap();
+    drop(store);
+    let live = root(place.path()).join("isolation");
+    let aside = root(place.path()).join(mimir_core::record::ISOLATION_ASIDE);
+    let files = |directory: &Path| -> Vec<Vec<u8>> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(directory)
+            .map(|listing| listing.flatten().map(|entry| entry.path()).collect())
+            .unwrap_or_default();
+        found.sort();
+        found
+            .iter()
+            .map(|file| std::fs::read(file).unwrap())
+            .collect()
+    };
+    let sealed_isolation = files(&live);
+    assert_eq!(sealed_isolation.len(), 1);
+
+    // A vault that has no key for this record, and knows nothing of its
+    // panes.
+    *keys.key.lock().unwrap() = None;
+    *keys.marks.lock().unwrap() = None;
+    let store = store_with(place.path(), &keys);
+    assert!(store.key_is_orphaned());
+    assert_eq!(store.sealed_through(4), u64::MAX, "closed while orphaned");
+    assert_eq!(store.isolation_set_aside(), 0);
+
+    let made_at = NOW + 10;
+    store.make_key_anew(made_at).unwrap();
+    // Kept as they were, in a place nothing reads.
+    assert!(files(&live).is_empty());
+    assert_eq!(files(&aside), sealed_isolation);
+    assert_eq!(store.isolation_set_aside(), 1);
+    // Every pane: closed up to that moment, and not for good.
+    for pane in [4, 7, 99] {
+        assert_eq!(store.sealed_through(pane), made_at, "pane {pane}");
+    }
+    // The next run reads the same from the vault.
+    drop(store);
+    let next = store_with(place.path(), &keys);
+    next.unlocked().unwrap();
+    assert_eq!(next.sealed_through(4), made_at);
+    assert_eq!(next.isolation_set_aside(), 1);
+}
+
+/// Third review of 25 December 2026, "blind spots": the record's keeper run
+/// over the mark a new key of the vault leaves for a key that was gone
+/// (`mimir_core::secrets::GONE`), with a real vault.
+///
+/// Fails if `RecordStore::key_of` takes the mark for a key or makes one in
+/// its place without the user's act, if `orphaned` does not see it, if the
+/// act cannot write a key over it, or if a later new key of the vault does
+/// not retire and renew that key as any other.
+#[test]
+fn the_record_reads_the_mark_of_a_gone_key_as_orphaned_and_the_act_writes_a_key_over_it() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Arc::new(Vault::open(&directory));
+    let master = Secret::new(b"not-a-real-master-password".to_vec());
+    let new_master = Secret::new(b"not-another-real-master-password".to_vec());
+    vault.set_up(&master).unwrap();
+    let shared: Arc<dyn RecordVault> = vault.clone();
+    let store = RecordStore::with_vault(&root(place.path()), RecordLimits::default(), Some(shared))
+        .unwrap();
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Made);
+    store.append(&entry(3, NOW, "before"), NOW).unwrap();
+    let public = std::fs::read(root(place.path()).join(PUBLIC_FILE)).unwrap();
+
+    // The file of the key is lost, and the vault gets a new key.
+    vault.lock();
+    std::fs::remove_file(directory.join("secrets").join("record.x25519.json")).unwrap();
+    vault.unlock(&master).unwrap();
+    vault
+        .change_master_password(&master, &new_master, &[])
+        .unwrap();
+    let name = SecretId::new(record_seal::RECORD_KEY).unwrap();
+    let kept = vault.get(&name).unwrap().expect("the mark");
+    assert_eq!(kept.expose(), mimir_core::secrets::GONE);
+
+    // Nothing is made by an opening; the record is orphaned.
+    assert!(store.unlocked().is_err());
+    assert!(store.key_is_orphaned());
+    assert_eq!(
+        std::fs::read(root(place.path()).join(PUBLIC_FILE)).unwrap(),
+        public
+    );
+    assert_eq!(
+        vault.get(&name).unwrap().unwrap().expose(),
+        mimir_core::secrets::GONE
+    );
+
+    // The user's act writes a real key over the mark.
+    store.make_key_anew(NOW + 5).unwrap();
+    assert!(!store.key_is_orphaned());
+    store.unlocked().unwrap();
+    assert_ne!(
+        vault.get(&name).unwrap().unwrap().expose(),
+        mimir_core::secrets::GONE
+    );
+    store.append(&entry(3, NOW + 6, "after"), NOW + 6).unwrap();
+    assert_eq!(read_pane(&store, 3, NOW + 7), ["after"]);
+    // And a later new key of the vault retires it and a new one is made,
+    // as for any key of the record.
+    vault
+        .change_master_password(&new_master, &master, &[])
+        .unwrap();
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
+    assert_eq!(RecordVault::retired_record_keys(&*vault).unwrap().len(), 1);
+    assert_eq!(read_pane(&store, 3, NOW + 8), ["after"]);
+}
+
+/// Third review of 25 December 2026, VH3-M2: the floor is kept before the
+/// key is made. Marks in the vault that do not read stop the act with
+/// nothing changed, the record still orphaned, so that it can be repeated;
+/// and a move that broke off after the key was made is finished at the
+/// next opening.
+///
+/// Fails if `RecordStore::make_key_anew` makes the key before
+/// `close_before_aside` (the record is then "not orphaned" with the
+/// unreadable files among the live ones, for good), or if nothing finishes
+/// a move that broke off.
+#[test]
+fn the_key_is_not_made_anew_while_the_marks_do_not_read_and_a_broken_move_is_finished() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.seal(7, true, NOW + 1).unwrap();
+    drop(store);
+    let live = root(place.path()).join("isolation");
+    let aside = root(place.path()).join(mimir_core::record::ISOLATION_ASIDE);
+    let count = |directory: &Path| std::fs::read_dir(directory).map_or(0, |found| found.count());
+    assert_eq!(count(&live), 1);
+    let public = std::fs::read(root(place.path()).join(PUBLIC_FILE)).unwrap();
+
+    // No key for this record, and marks that do not read.
+    *keys.key.lock().unwrap() = None;
+    *keys.marks.lock().unwrap() = Some(b"no marks".to_vec());
+    let store = store_with(place.path(), &keys);
+    assert!(store.key_is_orphaned());
+    let stopped = store.make_key_anew(NOW + 10);
+    assert!(
+        matches!(stopped, Err((AnewStep::Closing, _))),
+        "{stopped:?}"
+    );
+    // Nothing was changed: no key, the same public key, the file in place.
+    assert!(keys.key.lock().unwrap().is_none());
+    assert_eq!(
+        std::fs::read(root(place.path()).join(PUBLIC_FILE)).unwrap(),
+        public
+    );
+    assert_eq!(count(&live), 1);
+    assert!(store.key_is_orphaned(), "the act can be repeated");
+
+    // The cause is gone (as after a new master password): the act goes
+    // through. Its move is undone here, as if it had broken off.
+    *keys.marks.lock().unwrap() = None;
+    store.make_key_anew(NOW + 20).unwrap();
+    assert_eq!((count(&live), count(&aside)), (0, 1));
+    let moved = std::fs::read_dir(&aside).unwrap().next().unwrap().unwrap();
+    std::fs::rename(moved.path(), live.join(moved.file_name())).unwrap();
+    assert!(!store.key_is_orphaned());
+    assert!(store.anew_unfinished(), "the act stays offered");
+    assert_eq!(
+        store.sealed_through(4),
+        u64::MAX,
+        "closed until it is finished"
+    );
+    // The next opening finishes it.
+    store.finish_aside(NOW + 30);
+    assert!(!store.anew_unfinished());
+    assert_eq!((count(&live), count(&aside)), (0, 1));
+    assert_eq!(store.sealed_through(4), NOW + 30);
+    // And the act itself would have done the same.
+    let moved = std::fs::read_dir(&aside).unwrap().next().unwrap().unwrap();
+    std::fs::rename(moved.path(), live.join(moved.file_name())).unwrap();
+    store.make_key_anew(NOW + 40).unwrap();
+    assert_eq!((count(&live), count(&aside)), (0, 1));
+    assert!(matches!(
+        store.make_key_anew(NOW + 50),
+        Err((AnewStep::NotNeeded, _))
+    ));
+}
+
+/// Second review, VH2-M2: "the key was taken from it" is the likeliest
+/// orphan, and the act did not cover it. A vault of format 3 whose file of
+/// the record key is gone answers "damaged", not "none": the record was
+/// dead, and no action was offered.
+///
+/// Fails if `RecordStore::orphaned` asks only for `Ok(None)`.
+#[test]
+fn a_record_key_whose_file_is_gone_counts_as_orphaned_and_can_be_made_anew() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Arc::new(Vault::open(&directory));
+    let master = Secret::new(b"not-a-real-master-password".to_vec());
+    vault.set_up(&master).unwrap();
+    let shared: Arc<dyn RecordVault> = vault.clone();
+    let store = RecordStore::with_vault(&root(place.path()), RecordLimits::default(), Some(shared))
+        .unwrap();
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Made);
+    store.append(&entry(3, NOW, "before"), NOW).unwrap();
+    assert!(!store.key_is_orphaned());
+
+    std::fs::remove_file(directory.join("secrets").join("record.x25519.json")).unwrap();
+    assert!(store.key_is_orphaned());
+    // Locked, nothing is told.
+    vault.lock();
+    assert!(!store.key_is_orphaned());
+    vault.unlock(&master).unwrap();
+
+    store.make_key_anew(NOW + 5).unwrap();
+    assert!(!store.key_is_orphaned());
+    store.append(&entry(3, NOW + 6, "after"), NOW + 6).unwrap();
+    assert_eq!(read_pane(&store, 3, NOW + 7), ["after"]);
+    // The vault is whole again: nothing of it is missing.
+    assert!(vault.findings().unwrap().is_clean());
+}
+
+/// A renewal that broke off between the new key in the vault and its public
+/// half beside the record is no swap: the public key there is the one of
+/// the newest retired key.
+///
+/// Fails if `RecordStore::key_of` calls every other public key beside the
+/// record swapped.
+#[test]
+fn a_renewal_that_broke_off_before_the_public_key_is_finished_and_is_no_swap() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(4, NOW, "first"), NOW).unwrap();
+    drop(store);
+    keys.retire_key();
+    // The new key reached the vault; the machine went off before
+    // `record.pub` was written.
+    let new_key = PrivateKey::generate().unwrap();
+    *keys.key.lock().unwrap() = Some(new_key.expose().to_vec());
+
+    let next = store_with(place.path(), &keys);
+    assert_eq!(next.unlocked().unwrap(), KeyCheck::Fine);
+    assert_eq!(next.take_key_finding(), None);
+    assert!(public_key(place.path()) == new_key.public());
+    assert_eq!(read_pane(&next, 4, NOW + 1), ["first"]);
+}
+
+/// Second review of 25 December 2026, VH2-H1 (and the main session's
+/// decision): a retired key of the record is never removed by itself. The
+/// rule that removed one "once no sealed file opens with it" removed all
+/// of them whenever the record directory listed as empty: missing, not yet
+/// copied over, unreadable for a moment. The files that came back never
+/// opened again.
+///
+/// Fails if anything in `RecordStore::unlocked` (or a read) has the vault
+/// drop a retired key.
+#[test]
+fn an_empty_missing_or_unreadable_record_directory_removes_no_retired_key() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store
+        .append(&entry(4, NOW, "under-the-first"), NOW)
+        .unwrap();
+    let numbers = |keys: &Keys| -> Vec<u64> {
+        let retired = keys.retired.lock().unwrap();
+        retired.iter().map(|(number, _)| *number).collect()
+    };
+    for _ in 0..3 {
+        keys.retire_key();
+        assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
+    }
+    // Every one is kept, also those no file was ever sealed to.
+    assert_eq!(numbers(&keys), [1, 2, 3]);
+    drop(store);
+
+    let sealed = root(place.path()).join("sealed");
+    let aside = place.path().join("sealed-aside");
+    // The sealed files are not there at this opening (the directory came
+    // later, on a new machine): nothing goes.
+    std::fs::rename(&sealed, &aside).unwrap();
+    let store = store_with(place.path(), &keys);
+    let _ = store.unlocked();
+    assert_eq!(numbers(&keys), [1, 2, 3]);
+    drop(store);
+    // An empty directory: nothing goes.
+    std::fs::create_dir(&sealed).unwrap();
+    let store = store_with(place.path(), &keys);
+    let _ = store.unlocked();
+    let _ = store.read(&RecordScope::Pane { pane: PaneId(4) }, NOW + 1, 50);
+    assert_eq!(numbers(&keys), [1, 2, 3]);
+    drop(store);
+    // One that cannot be listed: nothing goes.
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let store = store_with(place.path(), &keys);
+    let _ = store.unlocked();
+    assert_eq!(numbers(&keys), [1, 2, 3]);
+    drop(store);
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // The files are back: what was sealed under the first key still reads.
+    std::fs::remove_dir(&sealed).unwrap();
+    std::fs::rename(&aside, &sealed).unwrap();
+    let store = store_with(place.path(), &keys);
+    store.unlocked().unwrap();
+    assert_eq!(read_pane(&store, 4, NOW + 1), ["under-the-first"]);
+}
+
+/// VH2-H1, the same listing as a witness: sealed files that cannot be
+/// listed are not "no sealed file". With the public key gone as well, no
+/// key is made over files that may be there.
+///
+/// Fails if `RecordStore::key_made` reads a listing that failed as empty
+/// (`sealed_files(..).is_empty()`).
+#[test]
+fn sealed_files_that_cannot_be_listed_are_not_taken_for_none() {
+    let place = tempfile::tempdir().unwrap();
+    let (store, keys) = sealed_store(place.path());
+    store.append(&entry(4, NOW, "before"), NOW).unwrap();
+    drop(store);
+    *keys.key.lock().unwrap() = None;
+    std::fs::remove_file(root(place.path()).join(PUBLIC_FILE)).unwrap();
+    let sealed = root(place.path()).join("sealed");
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let store = store_with(place.path(), &keys);
+    let opened = store.unlocked();
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // (A run as root lists everything; then the files are the witness.)
+    assert!(opened.is_err());
+    assert!(keys.key.lock().unwrap().is_none(), "no key was made");
+}
+
+/// Finding VH-M4 of the review of 25 December 2026: files put among the
+/// entries of the vault under the names of retired keys are not asked, and
+/// do not stand in the place of the real ones.
+///
+/// Fails if the vault takes the names of retired keys from the directory
+/// of its entries (`SecretSource::kept`) instead of from its sealed index.
+#[test]
+fn planted_names_of_retired_keys_do_not_crowd_out_the_real_ones() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Arc::new(Vault::open(&directory));
+    let master = Secret::new(b"not-a-real-master-password".to_vec());
+    let new_master = Secret::new(b"not-another-real-master-password".to_vec());
+    vault.set_up(&master).unwrap();
+    let shared: Arc<dyn RecordVault> = vault.clone();
+    let store = RecordStore::with_vault(&root(place.path()), RecordLimits::default(), Some(shared))
+        .unwrap();
+    store.unlocked().unwrap();
+    store.append(&entry(3, NOW, "before"), NOW).unwrap();
+    vault
+        .change_master_password(&master, &new_master, &[])
+        .unwrap();
+
+    // Whoever can write the directory drops files under names of retired
+    // keys with large numbers, shaped like entries.
+    let entries = std::fs::read_dir(&directory)
+        .unwrap()
+        .flatten()
+        .map(|found| found.path())
+        .find(|path| path.is_dir())
+        .expect("the directory of the entries");
+    for number in 900..920 {
+        let text = json!({
+            "id": format!("record/x25519-retired/{number}"),
+            "version": 1,
+            "nonce": "00",
+            "sealed": "00",
+        });
+        let file = entries.join(format!("record.x25519-retired.{number}.json"));
+        std::fs::write(file, text.to_string()).unwrap();
+    }
+
+    let retired = RecordVault::retired_record_keys(&*vault).unwrap();
+    assert_eq!(retired.len(), 1, "the one the vault retired");
+    assert_eq!(retired[0].0, 1);
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
+    store.append(&entry(3, NOW + 1, "after"), NOW + 1).unwrap();
+    assert_eq!(read_pane(&store, 3, NOW + 2), ["before", "after"]);
+    // The vault names what was planted, as every file it does not know.
+    assert_eq!(vault.findings().unwrap().foreign.len(), 20);
+}
+
+/// The same with the real vault: another master password gives the vault
+/// a new key, which retires the key of the record under a second name.
+///
+/// Fails if `Vault::rekey` does not walk `secrets::OWN`
+/// (`carried_under_a_new_key`), or if the vault does not hand the retired
+/// keys to the record.
+#[test]
+fn another_master_password_renews_the_key_of_the_record_in_the_real_vault() {
+    let place = tempfile::tempdir().unwrap();
+    let vault = Arc::new(Vault::open(&place.path().join("vault")));
+    let master = Secret::new(b"not-a-real-master-password".to_vec());
+    let new_master = Secret::new(b"not-another-real-master-password".to_vec());
+    vault.set_up(&master).unwrap();
+    let shared: Arc<dyn RecordVault> = vault.clone();
+    let store = RecordStore::with_vault(&root(place.path()), RecordLimits::default(), Some(shared))
+        .unwrap();
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Made);
+    store.append(&entry(3, NOW, "before"), NOW).unwrap();
+    let old_public = public_key(place.path());
+    let record_key = SecretId::new(record_seal::RECORD_KEY).unwrap();
+    let old_private = vault.get(&record_key).unwrap().unwrap();
+
+    vault
+        .change_master_password(&master, &new_master, &[])
+        .unwrap();
+    // The key left its name, and is kept as the first retired one.
+    assert!(vault.get(&record_key).unwrap().is_none());
+    let retired = RecordVault::retired_record_keys(&*vault).unwrap();
+    assert_eq!(retired.len(), 1);
+    assert_eq!(retired[0].0, 1);
+    assert_eq!(retired[0].1.expose(), old_private.expose());
+    assert!(vault.findings().unwrap().is_clean());
+
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
+    assert!(public_key(place.path()) != old_public);
+    store.append(&entry(3, NOW + 1, "after"), NOW + 1).unwrap();
+    assert_eq!(read_pane(&store, 3, NOW + 2), ["before", "after"]);
+    assert!(vault.findings().unwrap().is_clean());
+
+    // A second new key: two retired keys, the newest last.
+    let renewed = vault.get(&record_key).unwrap().unwrap();
+    vault
+        .change_master_password(&new_master, &master, &[])
+        .unwrap();
+    let retired = RecordVault::retired_record_keys(&*vault).unwrap();
+    assert_eq!(retired.len(), 2);
+    assert_eq!(retired[0].1.expose(), old_private.expose());
+    assert_eq!(retired[1].1.expose(), renewed.expose());
+    assert_eq!(store.unlocked().unwrap(), KeyCheck::Renewed);
+    assert_eq!(read_pane(&store, 3, NOW + 2), ["before", "after"]);
 }
 
 /// A vault gone in the run (seen, and its head away now) that still
