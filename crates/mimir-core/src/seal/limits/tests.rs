@@ -172,6 +172,13 @@ fn an_end_whose_draft_was_taken_back_does_not_happen() {
     // Asked again it goes.
     assert!(two.seals[0].note_end(&store));
     assert!(two.seals[0].limits_end_holds());
+    // What was taken back is nothing to a later one that has no draft: there is
+    // no vault here any more.
+    two.seals[0].end_not_done();
+    two.places[0].remove();
+    two.seals[0].vault_ended_with(|| {});
+    assert!(two.seals[0].note_end(&store));
+    assert!(two.seals[0].limits_end_holds());
 }
 
 /// Finding L5 of the same review. A write is noted before the vault is asked to

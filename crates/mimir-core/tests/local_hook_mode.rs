@@ -124,6 +124,41 @@ fn a_yes_the_vault_takes_half_of_lifts_nothing() {
     }
 }
 
+/// The same where nothing but the register holds an entry down whose seal still
+/// stands: the vault took the "no" of the register and refused the seal's end.
+/// Fails if a yes that comes to nothing leaves the register lifted
+/// (`Gate::local_hook_only_bar_by` without `restrict_hook`): the hook only
+/// barred then, and the user was told that it asks.
+#[test]
+fn a_yes_that_fails_gives_nothing_back_to_an_older_entry() {
+    let mut setup = Setup::new(Vault::Locked);
+    let gate = setup.start();
+    gate.settle_seals();
+    assert!(gate.local_hook_only_bar(gate.clicked(), None));
+    let id = setup.live(LOCAL_MODE_KIND).remove(0);
+    let old = setup.on_disk(LOCAL_MODE_KIND, &id).unwrap();
+    let vault = setup.place.clone();
+    let half = || {
+        let place = vault.clone();
+        vault.after_put(LIMITS_NAME, move || place.set_refuse_writes(true));
+    };
+    half();
+    let _ = gate.local_hook_asks();
+    drop(gate);
+    // The run ends before the vault takes writes again, so nobody remembers that
+    // the seal has to go.
+    setup.plant(LOCAL_MODE_KIND, &id, &old);
+    let gate = setup.restart();
+    assert!(!only_bars(&gate));
+    setup.place.set_refuse_writes(false);
+
+    half();
+    assert!(!gate.local_hook_only_bar(gate.clicked(), None));
+    assert!(!only_bars(&gate));
+    drop(gate);
+    assert!(!only_bars(&setup.restart()), "restarted");
+}
+
 /// The register and the entry have to name the same list. Fails if a sealed
 /// entry of before is enough.
 #[test]
