@@ -317,7 +317,8 @@ pub const CORE: &str = "core";
 pub const CORE_CLIENT: &str = "mimir";
 pub const HOST_SEEN_EVENTS: [&str; 2] = ["hooks_host_changed", "hooks_host_unreadable"];
 /// The word of the entry the core's own log begins a run with where an
-/// earlier run could not write all of its lines (`crate::security_log`). It
+/// earlier run could not write all of its lines, and of the one in the place
+/// of a line that has no form the log takes (`crate::security_log`). It
 /// belongs to the role [`CORE`], with their number (`count`) and nothing else
 /// ([`AuditLog::core_lines_lost`]).
 pub const CORE_LINES_LOST: &str = "core_lines_lost";
@@ -964,12 +965,20 @@ impl AuditLog {
         self.write_line(&line)
     }
 
-    /// Writes the entry that says that an earlier run did not write `count`
-    /// lines of the core's own log ([`CORE_LINES_LOST`]). Fails, and writes
-    /// nothing, for none.
+    /// Writes the entry that says that `count` lines of the core's own log
+    /// were not written ([`CORE_LINES_LOST`]). Fails, and writes nothing, for
+    /// none.
     pub(crate) fn core_lines_lost(&self, time: u64, count: u64) -> Result<(), AuditError> {
         let line = encode_core_lines_lost(time, count).ok_or(AuditError)?;
         self.write_line(&line)
+    }
+
+    /// Whether this entry has a form a log takes. One that has none is never
+    /// written, however often it is tried: whoever keeps entries for later
+    /// asks this, for a disk that takes nothing answers with the same
+    /// [`AuditError`].
+    pub(crate) fn takes(entry: &AuditEntry) -> bool {
+        encode(entry).is_some()
     }
 }
 
