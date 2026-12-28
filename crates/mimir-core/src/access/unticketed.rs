@@ -10,11 +10,16 @@
 
 use mimir_proto::control::Level;
 
-use super::{AccessSettings, Begun, DeveloperMode, Gate, PaneSite, UserChange};
+use super::{
+    usable_client_name, AccessSettings, Begun, DeveloperMode, Gate, MadeClient, PaneSite,
+    UserChange,
+};
 
 impl Gate {
     /// [`Gate::begin`], also for a change that gives an AI more.
     pub fn begin_unticketed(&self, change: UserChange) -> Begun {
+        // As a click hears of the other windows ([`Gate::clicked`]).
+        self.hear_of_clients();
         let turn = self.kept_turn();
         self.begin_in_turn(change, turn)
     }
@@ -49,5 +54,18 @@ impl Gate {
     /// [`Gate::set_developer`], also for switching something on.
     pub fn set_developer_unticketed(&self, mode: DeveloperMode) -> bool {
         self.finish(self.begin_unticketed(UserChange::Developer(mode)))
+    }
+
+    /// [`Gate::make_client`] without the user's yes to the bar.
+    pub fn make_client_unticketed(&self, name: &str, highest: Level) -> Option<MadeClient> {
+        let name = usable_client_name(name)?;
+        self.write_client(self.clicked(), name, highest).ok()
+    }
+
+    /// Lets the calls on this connection through without a hello and without
+    /// a key, up to level 4: for tests of what the gate holds a connection
+    /// to that has nothing to do with who is on it.
+    pub fn let_in_unticketed(&self, connection: u64) {
+        self.admit_unkeyed(connection);
     }
 }

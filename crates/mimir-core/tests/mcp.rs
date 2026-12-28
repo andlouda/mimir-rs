@@ -12,11 +12,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use mimir_core::mcp::{serve, socket_path, Connection, SocketConnection};
+use mimir_core::client_keys::{ClientKey, KeyProblem};
+use mimir_core::mcp::{serve, serve_with_key, socket_path, Connection, SocketConnection};
 use mimir_proto::control::{
-    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, Level, Levels, NamedKey, PaneInfo,
-    PaneRights, ReadWhat, RefusalCode, ServerMessage, SetInfo, Side, Tool, ToolAccess, WaitUntil,
-    WaitingInfo, MAX_LINE, MAX_READ_LINES, PROTOCOL,
+    AgentInfo, AgentStatus, Change, ClientMessage, FolderInfo, HelloKey, Level, Levels, NamedKey,
+    PaneInfo, PaneRights, ReadWhat, RefusalCode, ServerMessage, SetInfo, Side, Tool, ToolAccess,
+    WaitUntil, WaitingInfo, MAX_LINE, MAX_READ_LINES, PROTOCOL,
 };
 use mimir_proto::{AgentKind, AgentState, WaitsFor};
 use serde_json::{json, Map, Value};
@@ -1011,6 +1012,7 @@ fn initialize_answers_with_the_revision_the_client_asks_for() {
                 protocol: PROTOCOL,
                 role: "mcp".into(),
                 name: "old-client".into(),
+                key: None,
             }]
         );
         assert_eq!(served.connections, 1);
@@ -1046,6 +1048,7 @@ fn initialize_without_details_still_works() {
             protocol: PROTOCOL,
             role: "mcp".into(),
             name: "unknown".into(),
+            key: None,
         }]
     );
 }
@@ -1205,6 +1208,7 @@ fn discover_tells_what_the_server_offers() {
             protocol: PROTOCOL,
             role: "mcp".into(),
             name: "new-client".into(),
+            key: None,
         }]
     );
 }
@@ -1311,6 +1315,7 @@ fn requests_of_the_new_revision_need_no_handshake_and_share_one_connection() {
                 protocol: PROTOCOL,
                 role: "mcp".into(),
                 name: "new-client".into(),
+                key: None,
             },
             ClientMessage::Call {
                 id: 1,
@@ -4002,6 +4007,7 @@ fn hello() -> ClientMessage {
         protocol: PROTOCOL,
         role: "mcp".into(),
         name: "test".into(),
+        key: None,
     }
 }
 
@@ -5001,4 +5007,74 @@ fn the_tools_for_sessions_say_that_local_is_this_machine() {
         tools["end_host_session"]["annotations"]["destructiveHint"],
         true
     );
+}
+
+// ---------------------------------------------------------------------------
+// The key of the client (docs/SPEC.md, "Schlüssel je KI-Client").
+
+/// Runs the server with this source of keys against a Mimir that answers a
+/// hello with `welcome`. What was heard, and the answers as one text.
+fn run_with_key(
+    key: impl FnMut() -> Result<Option<HelloKey>, KeyProblem> + 'static,
+    welcome: impl Fn() -> ServerMessage,
+) -> (Vec<ClientMessage>, String) {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let refuses: Answer = Box::new(|id, _| Ok(ServerMessage::Done { id, changed: None }));
+    let answer = Rc::new(RefCell::new(refuses));
+    let input = format!(
+        "{}\n{}\n",
+        initialize("2025-06-18"),
+        request(
+            1,
+            "tools/call",
+            json!({"name": "show_inbox", "arguments": {}})
+        )
+    );
+    let mut output = Vec::new();
+    let connect = || {
+        Ok(Fake {
+            heard: Rc::clone(&heard),
+            hello: welcome(),
+            answer: Rc::clone(&answer),
+        })
+    };
+    serve_with_key(Cursor::new(input), &mut output, connect, key)
+        .expect("the server ends when its input ends");
+    let heard = heard.borrow().clone();
+    (heard, String::from_utf8(output).unwrap())
+}
+
+/// Fails if the key does not go into the hello, or goes anywhere else.
+#[test]
+fn the_key_goes_into_the_hello_and_into_no_answer() {
+    let key = ClientKey::make().unwrap();
+    let said = key.for_hello();
+    let refused = || ServerMessage::Refused {
+        id: None,
+        code: RefusalCode::Key,
+        message: "No.".into(),
+        level: None,
+    };
+    for hello in [welcome().unwrap(), refused()] {
+        let source = said.clone();
+        let (heard, answers) = run_with_key(move || Ok(Some(source.clone())), || hello.clone());
+        let ClientMessage::Hello { key: given, .. } = &heard[0] else {
+            panic!("{heard:?}");
+        };
+        assert_eq!(given.as_ref(), Some(&said));
+        assert!(!answers.contains(key.reveal()), "{answers}");
+        assert!(!format!("{heard:?}").contains(key.reveal()));
+    }
+    // An agent without a key hears what the user has to do.
+    let (_, answers) = run_with_key(|| Ok(None), refused);
+    assert!(answers.contains("--key-file"), "{answers}");
+}
+
+/// Fails if a key file that cannot be used is passed over: Mimir is not even
+/// asked then, and the agent is told why.
+#[test]
+fn a_key_that_cannot_be_used_is_said_and_no_hello_goes_out() {
+    let (heard, answers) = run_with_key(|| Err(KeyProblem::OpenToOthers), || welcome().unwrap());
+    assert!(heard.is_empty(), "{heard:?}");
+    assert!(answers.contains("chmod 600"), "{answers}");
 }

@@ -684,6 +684,9 @@ pub fn ai_state(
         socket: Some(access.socket.clone()),
         command,
         clients,
+        ai_clients: access.gate.ai_clients(),
+        client_commands: Default::default(),
+        clients_in_doubt: access.gate.clients_in_doubt(),
         isolated,
         test_interface,
         rules: access.gate.rules_as_left(),
@@ -732,16 +735,63 @@ pub fn with_level(levels: Levels, level: Level, on: bool) -> Levels {
 }
 
 /// The command line that adds this Mimir to Claude Code, with the path of
-/// the program as one word for a shell.
-pub fn mcp_command(program: &Path) -> String {
-    let path = program.to_string_lossy();
+/// the program and that of the file with the key each as one word for a
+/// shell. The key itself never stands there: a command line is read by every
+/// program on the machine and kept by the shell.
+pub fn mcp_command(program: &Path, key_file: Option<&Path>) -> String {
+    let command = format!("claude mcp add mimir -- {} mcp", one_word(program));
+    match key_file {
+        Some(file) => format!("{command} {} {}", crate::startup::KEY_FILE, one_word(file)),
+        None => command,
+    }
+}
+
+/// Where Mimir writes the key files of this instance: beside its settings.
+pub fn key_directory(settings: Option<&Path>) -> Option<PathBuf> {
+    Some(
+        settings?
+            .parent()?
+            .join(mimir_core::client_keys::KEY_DIRECTORY),
+    )
+}
+
+/// The state with the command lines of this program in it: one for each
+/// client whose key file is there, and as the one of the page that of the
+/// client made last. Without a client there is none: an agent without a key
+/// gets nowhere.
+pub fn with_commands(state: AiState, program: Option<&Path>) -> AiState {
+    let Some(program) = program else {
+        return state;
+    };
+    let made = |client: &&mimir_core::access::ListedClient| client.made;
+    let with_file = state
+        .ai_clients
+        .iter()
+        .filter(|client| client.key_file.is_some());
+    let last = with_file.clone().max_by_key(made);
+    let command = last.map(|client| mcp_command(program, client.key_file.as_deref()));
+    let client_commands = with_file
+        .map(|client| {
+            let command = mcp_command(program, client.key_file.as_deref());
+            (client.id.clone(), command)
+        })
+        .collect();
+    AiState {
+        command,
+        client_commands,
+        ..state
+    }
+}
+
+/// A path as one word for a shell.
+fn one_word(path: &Path) -> String {
+    let path = path.to_string_lossy();
     let plain = |character: char| character.is_ascii_alphanumeric() || "/._-+".contains(character);
-    let word = if !path.is_empty() && path.chars().all(plain) {
+    if !path.is_empty() && path.chars().all(plain) {
         path.into_owned()
     } else {
         format!("'{}'", path.replace('\'', r"'\''"))
-    };
-    format!("claude mcp add mimir -- {word} mcp")
+    }
 }
 
 /// The newest entries of the log as rows for the page "Log", the newest

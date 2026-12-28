@@ -11,11 +11,12 @@ use mimir_core::access::{
 };
 use mimir_core::mcp::{Connection, SocketConnection};
 use mimir_proto::control::Level;
-use mimir_proto::control::{ClientMessage, Levels, ServerMessage, PROTOCOL};
+use mimir_proto::control::{ClientMessage, HelloKey, Levels, ServerMessage, PROTOCOL};
 use mimir_proto::control::{PaneInfo, RefusalCode, Tool, WaitingInfo};
 use mimir_proto::AgentKind;
 use mimir_ui::access::{
-    ai_state, audit_state, claim_socket, mcp_command, with_level, Access, GateWork, WindowExecutor,
+    ai_state, audit_state, claim_socket, mcp_command, with_commands, with_level, Access, GateWork,
+    WindowExecutor,
 };
 use mimir_ui::ai_page::LogOutcome;
 use mimir_ui::workspace::Ask;
@@ -313,7 +314,10 @@ impl Places {
 
 /// Says hello as the adapter behind `mimir mcp` does, on a thread of its
 /// own because that client blocks.
-async fn hello(socket: std::path::PathBuf) -> (SocketConnection, ServerMessage) {
+async fn hello(
+    socket: std::path::PathBuf,
+    key: Option<HelloKey>,
+) -> (SocketConnection, ServerMessage) {
     tokio::task::spawn_blocking(move || {
         let mut connection = SocketConnection::connect(&socket).expect("the socket is there");
         let answer = connection
@@ -321,12 +325,25 @@ async fn hello(socket: std::path::PathBuf) -> (SocketConnection, ServerMessage) 
                 protocol: PROTOCOL,
                 role: "mcp".into(),
                 name: "claude-code".into(),
+                key,
             })
             .expect("an answer");
         (connection, answer)
     })
     .await
     .unwrap()
+}
+
+/// The key of a client the user made, with a store to keep it in.
+fn key_of_a_client(access: &Access, places: &Places) -> Option<HelloKey> {
+    let data = places.directory.path().join("data");
+    let store = mimir_core::store::Store::open(&data).expect("a store");
+    access.gate.use_store(Arc::new(store), data);
+    let made = access
+        .gate
+        .make_client_unticketed("claude-code", Level::Run)
+        .expect("a client");
+    Some(made.key.for_hello())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -343,7 +360,7 @@ async fn a_client_reaches_the_window_through_socket_gate_and_log() {
     });
 
     // Off until the user switches it on: a client is turned away.
-    let (_, refused) = hello(places.socket()).await;
+    let (_, refused) = hello(places.socket(), None).await;
     assert!(
         matches!(
             &refused,
@@ -360,7 +377,8 @@ async fn a_client_reaches_the_window_through_socket_gate_and_log() {
         levels: Levels::default(),
     });
     access.gate.set_isolated_unticketed(2, true);
-    let (mut connection, welcome) = hello(places.socket()).await;
+    let key = key_of_a_client(&access, &places);
+    let (mut connection, welcome) = hello(places.socket(), key).await;
     assert!(
         matches!(welcome, ServerMessage::Welcome { .. }),
         "{welcome:?}"
@@ -386,15 +404,17 @@ async fn a_client_reaches_the_window_through_socket_gate_and_log() {
             isolated: 1,
         }
     );
-    // And the log says who did what: the refused hello, the admitted one,
-    // and the call, allowed and done.
+    // And the log says who did what: the refused hello, the client the user
+    // made, its hello, and the call, allowed and done.
     let log = access.log.recent(10).expect("the log can be read");
-    let seen: Vec<(String, String)> = log
+    let mut seen: Vec<(String, String)> = log
         .entries
         .iter()
         .map(|entry| (entry.client.clone(), entry.tool.clone()))
         .collect();
-    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert_eq!(seen.len(), 5, "{seen:?}");
+    let by_the_user = seen.remove(1);
+    assert_eq!(by_the_user, ("window".into(), "ai_client_made".into()));
     assert!(seen.iter().all(|(client, _)| client == "claude-code"));
     assert_eq!(seen[3].1, "list_panes");
     assert_eq!(log.damaged, 0);
@@ -442,7 +462,8 @@ async fn at_the_end_the_socket_is_gone_and_clients_with_it() {
         enabled: true,
         levels: Levels::default(),
     });
-    let (_connection, welcome) = hello(places.socket()).await;
+    let key = key_of_a_client(&access, &places);
+    let (_connection, welcome) = hello(places.socket(), key).await;
     assert!(matches!(welcome, ServerMessage::Welcome { .. }));
     assert!(places.socket().exists());
 
@@ -510,7 +531,8 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         enabled: true,
         levels: with_level(Levels::default(), Level::Write, true),
     });
-    let (_connection, welcome) = hello(places.socket()).await;
+    let key = key_of_a_client(&access, &places);
+    let (_connection, welcome) = hello(places.socket(), key).await;
     assert!(matches!(welcome, ServerMessage::Welcome { .. }));
 
     let state = ai_state(Ok(&access), 2, true, None);
@@ -521,16 +543,17 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
     assert_eq!(state.clients[0].role, "mcp");
     assert_eq!(state.clients[0].name, "claude-code");
 
-    // The hello that was admitted is in the log, as its newest and only
-    // entry. The page about AI is told nothing of it: its state has no
-    // place for an entry, and the page "Log" is given the log and where it
-    // is.
+    // The hello that was admitted is in the log, after the client the user
+    // made for it, and there is nothing else. The page about AI is told
+    // nothing of it: its state has no place for an entry, and the page "Log"
+    // is given the log and where it is.
     let log = audit_state(Ok(&access));
     assert_eq!(log.directory.as_deref(), Some(places.log().as_path()));
-    assert_eq!(log.entries.len(), 1);
-    assert_eq!(log.entries[0].tool, "hello");
-    assert_eq!(log.entries[0].client, "claude-code");
-    assert_eq!(log.entries[0].outcome, LogOutcome::Allowed);
+    assert_eq!(log.entries.len(), 2);
+    assert_eq!(log.entries[0].tool, "ai_client_made");
+    assert_eq!(log.entries[1].tool, "hello");
+    assert_eq!(log.entries[1].client, "claude-code");
+    assert_eq!(log.entries[1].outcome, LogOutcome::Allowed);
     assert_eq!(log.damaged, 0);
     // Every field of the state by name and without `..`: a field for
     // entries of the log would have to be added here, and whoever adds one
@@ -541,6 +564,12 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         levels: _,
         socket: _,
         command: _,
+        // The clients the user made, with the file of each key and the
+        // command that names it, and whether their list is in doubt: never a
+        // key, and no entry of the log.
+        client_commands: _,
+        clients_in_doubt: _,
+        ai_clients: _,
         clients: _,
         isolated: _,
         test_interface: _,
@@ -628,15 +657,55 @@ fn each_level_is_switched_by_itself() {
     );
 }
 
+/// Finding M1: every client had the same file, so the commands of a second
+/// one changed the first. And the command of the page is one that works: that
+/// of the client made last, or none.
+#[test]
+fn every_client_has_the_command_with_its_own_key_file() {
+    use mimir_core::access::ListedClient;
+    let client = |id: &str, made, file: Option<&str>| ListedClient {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        highest: Level::Read,
+        program: None,
+        made,
+        counts: true,
+        spoke: None,
+        key_file: file.map(Into::into),
+    };
+    let state = mimir_ui::ai_page::AiState {
+        ai_clients: vec![
+            client("a", 2, Some("/k/a.key")),
+            client("b", 1, Some("/k/b.key")),
+            client("c", 3, None),
+        ],
+        ..Default::default()
+    };
+    let program = std::path::Path::new("/opt/mimir");
+    let state = with_commands(state, Some(program));
+    let command = |file: &str| format!("claude mcp add mimir -- /opt/mimir mcp --key-file {file}");
+    assert_eq!(state.command, Some(command("/k/a.key")));
+    assert_eq!(state.client_commands.len(), 2);
+    assert_eq!(state.client_commands["b"], command("/k/b.key"));
+    let none = with_commands(Default::default(), Some(program));
+    assert_eq!(none.command, None);
+}
+
 #[test]
 fn the_command_for_claude_code_names_this_program_as_one_word() {
     assert_eq!(
-        mcp_command(std::path::Path::new("/opt/mimir/mimir")),
+        mcp_command(std::path::Path::new("/opt/mimir/mimir"), None),
         "claude mcp add mimir -- /opt/mimir/mimir mcp"
+    );
+    // The file with the key, never the key.
+    let key_file = std::path::Path::new("/home/dev/my keys/k");
+    assert_eq!(
+        mcp_command(std::path::Path::new("/opt/mimir/mimir"), Some(key_file)),
+        "claude mcp add mimir -- /opt/mimir/mimir mcp --key-file '/home/dev/my keys/k'"
     );
     // A path a shell would take apart is quoted.
     assert_eq!(
-        mcp_command(std::path::Path::new("/home/dev/my tools/it's/mimir")),
+        mcp_command(std::path::Path::new("/home/dev/my tools/it's/mimir"), None),
         r"claude mcp add mimir -- '/home/dev/my tools/it'\''s/mimir' mcp"
     );
 }
@@ -648,7 +717,7 @@ async fn the_log_page_is_given_the_whole_log_and_where_it_is() {
     let access = Access::start(asks, &places.log(), &places.socket()).expect("it starts");
     // Two attempts to connect while access is off: two refused entries.
     for _ in 0..2 {
-        let (_, refused) = hello(places.socket()).await;
+        let (_, refused) = hello(places.socket(), None).await;
         assert!(matches!(refused, ServerMessage::Refused { .. }));
     }
 

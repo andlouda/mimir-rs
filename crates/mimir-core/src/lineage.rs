@@ -143,6 +143,89 @@ pub(crate) fn seen_in_proc(process: u32) -> Option<Seen> {
     (found == process).then_some(Seen { parent, started })
 }
 
+/// What the system puts behind the path of a program whose file is gone or
+/// was replaced since it started.
+pub(crate) const DELETED: &str = " (deleted)";
+
+/// The process at the other end of a Unix socket, named by its number and
+/// its start: read when the connection is taken, before the number can be
+/// another's. `None` where the system names none; that proves nothing. Whose
+/// process it is (`uid`) is the caller's to ask.
+pub(crate) fn of_peer(peer: &tokio::net::unix::UCred) -> Option<ProcessId> {
+    let number = u32::try_from(peer.pid()?).ok()?;
+    if number == 0 {
+        return None;
+    }
+    ProcessId::of(number)
+}
+
+/// The process a client is, for the one at the other end of a connection:
+/// itself, or, where that is `mimir mcp`, the one that started it, because
+/// the adapter looks the same for every agent. `None` where that cannot be
+/// proven.
+///
+/// `mimir mcp` protects its memory (`crate::harden`), and the system then
+/// keeps the program of such a process from every other process of the user,
+/// this one too (finding H1 of the review of 27 December 2026: the pin asked
+/// for it, and every real adapter was refused). Its number, its start and
+/// its parent stay readable. So a process that runs and whose program cannot
+/// be read is taken for an adapter, as is one that can and is this very
+/// program (`own`). Any process can make itself unreadable: what is said of
+/// its parent is true, that it is Mimir is not proven.
+///
+/// The direct parent and none further up: there stand the programs that
+/// started the agent, and beneath the agent everything it runs.
+pub(crate) fn speaker(process: ProcessId, own: Option<&std::path::Path>) -> Option<ProcessId> {
+    let program = std::fs::read_link(format!("/proc/{}/exe", process.number));
+    if !process.still_runs() {
+        return None;
+    }
+    let whole = |path: &std::path::Path| {
+        let text = path.to_string_lossy().into_owned();
+        text.strip_suffix(DELETED).unwrap_or(&text).to_owned()
+    };
+    let speaks_for_itself = match (&program, own) {
+        // An update may have replaced the file of either since it started;
+        // the path still says which program it is.
+        (Ok(program), Some(own)) => whole(program) != whole(own),
+        (Ok(_), None) => true,
+        (Err(_), _) => false,
+    };
+    if speaks_for_itself {
+        return Some(process);
+    }
+    ancestry(process, seen_in_proc)?.get(1).copied()
+}
+
+/// The file a process was started from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProgramFile {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) device: u64,
+    pub(crate) inode: u64,
+}
+
+/// The file this process runs right now: its path as the system names it,
+/// and which file it is, asked through the process and not by the path, where
+/// another file may stand by now. `None` if it cannot be read, is gone, or if
+/// the number is another process's.
+pub(crate) fn program_file_of(process: ProcessId) -> Option<ProgramFile> {
+    use std::os::unix::fs::MetadataExt as _;
+    let about = std::fs::metadata(format!("/proc/{}/exe", process.number)).ok()?;
+    let path = program_of(process)?;
+    (!path.to_string_lossy().ends_with(DELETED)).then(|| ProgramFile {
+        path,
+        device: about.dev(),
+        inode: about.ino(),
+    })
+}
+
+/// The file itself, opened through the process.
+pub(crate) fn open_program_of(process: ProcessId) -> Option<std::fs::File> {
+    let file = std::fs::File::open(format!("/proc/{}/exe", process.number)).ok()?;
+    process.still_runs().then_some(file)
+}
+
 /// The program a process runs, as the system names it (the link
 /// `/proc/<pid>/exe`). `None` if it cannot be read, or if the number is
 /// another process's by the time it was read.

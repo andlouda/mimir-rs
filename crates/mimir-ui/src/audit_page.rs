@@ -498,6 +498,10 @@ pub fn tool_text(entry: &LogRow) -> String {
     match entry.tool.as_str() {
         mimir_core::audit::GAVE_WAY => return t!("audit.tool_gave_way").into_owned(),
         mimir_core::audit::GAVE_WAY_LOSING => return t!("audit.tool_gave_way_losing").into_owned(),
+        mimir_core::audit::NO_HELLO => return t!("audit.tool_no_hello").into_owned(),
+        mimir_core::audit::HELLO_WRONG_PROGRAM => {
+            return t!("audit.tool_hello_wrong_program").into_owned()
+        }
         _ => {}
     }
     // The words of the user's role, and those of what the core saw by
@@ -539,6 +543,16 @@ pub fn tool_text(entry: &LogRow) -> String {
         "developer_mode_confirmed" => "audit.tool_developer_mode_confirmed",
         "developer_ssh_confirmed" => "audit.tool_developer_ssh_confirmed",
         "developer_stays_confirmed" => "audit.tool_developer_stays_confirmed",
+        "ai_client_make_confirmed" => "audit.tool_ai_client_make_confirmed",
+        "ai_client_level_confirmed" => "audit.tool_ai_client_level_confirmed",
+        "ai_client_unpin_confirmed" => "audit.tool_ai_client_unpin_confirmed",
+        "ai_client_made" => "audit.tool_ai_client_made",
+        "ai_client_removed" => "audit.tool_ai_client_removed",
+        "ai_client_level" => "audit.tool_ai_client_level",
+        "ai_client_pinned" => "audit.tool_ai_client_pinned",
+        "ai_client_unpinned" => "audit.tool_ai_client_unpinned",
+        "ai_clients_checked" => "audit.tool_ai_clients_checked",
+        "ai_clients_checked_confirmed" => "audit.tool_ai_clients_checked_confirmed",
         "pane_level_confirmed" => "audit.tool_pane_level_confirmed",
         "pane_set_confirmed" => "audit.tool_pane_set_confirmed",
         "pane_level_read" => "audit.tool_pane_level_read",
@@ -799,7 +813,11 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                     Some((set, None)) => t!("audit.about_set", set = as_data(set)),
                     None => match mimir_core::bar_sets::read_named(by) {
                         Some(list) => t!("audit.about_bar_list", list = as_data(list)),
-                        None => t!("audit.allowed_by_rule", rule = as_data(by)),
+                        // The name of the client, or its id where it is gone.
+                        None => match by.strip_prefix("client:") {
+                            Some(client) => t!("audit.about_client", client = as_data(client)),
+                            None => t!("audit.allowed_by_rule", rule = as_data(by)),
+                        },
                     },
                 }
             ),
