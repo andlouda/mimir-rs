@@ -202,6 +202,16 @@ fn every_way_that_needs_the_key_locks_the_vault_under_a_swapped_head() {
                     .is_err()
             }),
         ),
+        // A proof does not hand the key out, but it counts only against the
+        // head the key proves (finding H2 of the review of `ea61f7d0`).
+        (
+            "proves_master",
+            Box::new(|vault| vault.proves_master(&master).is_err()),
+        ),
+        (
+            "proves_key",
+            Box::new(|vault| vault.proves_key("0123456789abcdef", &answer).is_err()),
+        ),
         (
             "remove_way",
             Box::new(|vault| vault.remove_way("0123456789abcdef", &proofs).is_err()),

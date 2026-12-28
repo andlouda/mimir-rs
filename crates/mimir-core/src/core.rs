@@ -7576,6 +7576,26 @@ fn proved<'a>(
     Ok(vault)
 }
 
+/// The same for what needs the vault open: it was open when the proof was
+/// made, too. A proof over a locked vault is checked against whatever head
+/// lies there (`Vault::head_to_prove`), so it is none for a vault that was
+/// opened since (finding H2 of the review of `ea61f7d0`). A wrong proof is
+/// said first, as before.
+fn proved_open<'a>(
+    memory: &MemoryGuard,
+    vault: Option<&'a Vault>,
+    key: Option<&Mutex<KeyGuard>>,
+    proof: &VaultProof,
+) -> Result<&'a Vault, Response> {
+    let was_open = vault.is_some_and(Vault::is_open);
+    let vault = proved(memory, vault, key, proof)?;
+    if !was_open {
+        return Err(vault_refusal(SecretError::Locked));
+    }
+    vault_open(vault)?;
+    Ok(vault)
+}
+
 /// The ways into the vault as they are shown: the master password first,
 /// then the hardware keys in the order they were added. A vault that is
 /// not set up has its name and no way in.
@@ -7668,7 +7688,12 @@ fn add_key(
     // the master password.
     let mut turn = at_key(key)?;
     let guard: &mut KeyGuard = &mut turn;
+    let was_open = vault.is_open();
     prove(memory, vault, Some(guard), proof)?;
+    // As in `proved_open`.
+    if !was_open {
+        return Err(vault_refusal(SecretError::Locked));
+    }
     // Judged before the key is asked for anything: nobody touches a key
     // twice to hear that the vault is locked, has no room, or that the
     // name is none.
@@ -7742,7 +7767,7 @@ fn remove_way(
     proof: &VaultProof,
     way: &str,
 ) -> Result<Response, Response> {
-    let vault = proved(memory, vault, key, proof)?;
+    let vault = proved_open(memory, vault, key, proof)?;
     // In format 3 the vault gets a new key: the master password of the
     // proof wraps it for its way, the answers kept for it for the keys.
     let answers = vault.take_answers();
@@ -7950,8 +7975,7 @@ fn take_over_vault(
     key: Option<&Mutex<KeyGuard>>,
     proof: &VaultProof,
 ) -> Result<Response, Response> {
-    let vault = proved(memory, vault, key, proof)?;
-    vault_open(vault)?;
+    let vault = proved_open(memory, vault, key, proof)?;
     let answers = vault.take_answers();
     let master = proof_master(proof);
     let proofs = Proofs {
@@ -7982,8 +8006,7 @@ fn start_seals_anew(
     log: Option<&AuditLog>,
     proof: &VaultProof,
 ) -> Result<Response, Response> {
-    let vault = proved(memory, vault, key, proof)?;
-    vault_open(vault)?;
+    let vault = proved_open(memory, vault, key, proof)?;
     // Said before the log is written: seals that read are not made anew.
     if seals.state() != crate::seal::SealState::Unreadable {
         return Err(error(
@@ -8016,8 +8039,7 @@ fn make_record_key_anew(
     log: Option<&AuditLog>,
     proof: &VaultProof,
 ) -> Result<Response, Response> {
-    let vault = proved(memory, vault, key, proof)?;
-    vault_open(vault)?;
+    let vault = proved_open(memory, vault, key, proof)?;
     // Offered as well while its last step is still to do (the key is
     // made, old files of isolation are not set aside yet).
     let waits = |record: &&RecordStore| record.key_is_orphaned() || record.anew_unfinished();
@@ -8185,8 +8207,7 @@ fn export_vault(
     file: &str,
     passphrase: &SecretText,
 ) -> Result<Response, Response> {
-    let vault = proved(memory, vault, key, proof)?;
-    vault_open(vault)?;
+    let vault = proved_open(memory, vault, key, proof)?;
     let (file, passphrase) = (std::path::Path::new(file), secret(passphrase));
     // What would refuse is said before anything is written, the log too.
     vault
