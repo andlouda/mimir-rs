@@ -194,10 +194,14 @@ impl Gate {
         let _turn = self.kept_turn();
         self.all_windows(|alone| {
             let seals = self.seals();
+            // Reading them again already drops what the vault did not let go
+            // before, and that is settled now as well.
+            let waited = self.seals_to_drop();
             let Reading::Open(opened) = seals.read_again() else {
                 return 0;
             };
-            let mut settled = 0;
+            let gone = |(kind, id): &&(&'static str, String)| !opened.has_seal(kind, id);
+            let mut settled = waited.iter().filter(gone).count();
             for (kind, id) in self.seals_to_drop() {
                 if seals.unseal(kind, &id) {
                     settled += 1;

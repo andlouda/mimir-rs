@@ -83,50 +83,63 @@ fn asking_again_while_locked_holds_after_a_restart() {
     }
 }
 
-/// The entry and its seal of before say "only bar", and the register alone says
-/// that the hook asks. The vault takes the first write of the index for the yes
-/// and nothing after it, so not the register, which comes last. Fails if the hook
-/// then only bars: if `Gate::confirm` says yes although `Gate::lift_hook_or_unseal`
-/// lifted nothing, or if that one or `Gate::local_hook_only_bar_by` lifts the
-/// register first.
+/// The entry and its seal of before say "only bar", and a register alone says
+/// that the hook asks: the one beside the vault, or the one in it. The vault
+/// takes the first write of the index for the yes and nothing after it, so not
+/// its register, which comes last. Fails if the hook then only bars: if
+/// `Gate::confirm` says yes although `Gate::lift_hook_or_unseal` lifted nothing,
+/// or if that one or `Gate::local_hook_only_bar_by` lifts the register first.
 #[test]
 fn a_yes_the_vault_takes_half_of_lifts_nothing() {
-    for confirmed in [false, true] {
+    for (confirmed, in_the_vault) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("confirmed: {confirmed}, in the vault: {in_the_vault}");
         let mut setup = Setup::new(Vault::Locked);
         let gate = setup.start();
         gate.settle_seals();
         assert!(gate.local_hook_only_bar(gate.clicked(), None));
         let id = setup.live(LOCAL_MODE_KIND).remove(0);
         let old = setup.on_disk(LOCAL_MODE_KIND, &id).unwrap();
-        setup.place.lock();
-        assert_eq!(gate.local_hook_asks(), HowKept::Noted);
+        if in_the_vault {
+            let place = setup.place.clone();
+            let refuse = move || place.set_refuse_writes(true);
+            setup.place.after_put(LIMITS_NAME, refuse);
+            let _ = gate.local_hook_asks();
+        } else {
+            setup.place.lock();
+            assert_eq!(gate.local_hook_asks(), HowKept::Noted);
+        }
         drop(gate);
         setup.plant(LOCAL_MODE_KIND, &id, &old);
         let gate = setup.restart();
-        setup.place.unlock();
-        gate.settle_seals();
+        if in_the_vault {
+            setup.place.set_refuse_writes(false);
+        } else {
+            setup.place.unlock();
+            gate.settle_seals();
+        }
         let listed = gate.unconfirmed();
-        assert_eq!(listed.len(), 1, "{listed:?}");
-        assert!(!only_bars(&gate));
+        assert_eq!(listed.len(), 1, "{case}: {listed:?}");
+        assert!(!only_bars(&gate), "{case}");
 
         let place = setup.place.clone();
-        setup
-            .place
-            .after_put(INDEX_NAME, move || place.set_refuse_writes(true));
+        let refuse = move || place.set_refuse_writes(true);
+        setup.place.after_put(INDEX_NAME, refuse);
         let done = if confirmed {
             gate.confirm(gate.clicked(), &listed[0])
         } else {
             gate.local_hook_only_bar(gate.clicked(), None)
         };
-        assert!(!done, "confirmed: {confirmed}");
-        assert!(!only_bars(&gate), "confirmed: {confirmed}");
+        // Beside the vault nothing but the seal was missing: that yes is whole.
+        let whole = confirmed && !in_the_vault;
+        assert_eq!(done, whole, "{case}");
+        assert_eq!(only_bars(&gate), whole, "{case}");
         setup.place.set_refuse_writes(false);
-        assert!(!only_bars(&gate), "confirmed: {confirmed}");
+        assert_eq!(only_bars(&gate), whole, "{case}");
         let gate = setup.restart();
-        assert!(!only_bars(&gate), "confirmed: {confirmed}, restarted");
+        assert_eq!(only_bars(&gate), whole, "{case}, restarted");
         // The next yes, taken whole, is one.
-        assert!(gate.local_hook_only_bar(gate.clicked(), None));
-        assert!(only_bars(&gate));
+        assert!(gate.local_hook_only_bar(gate.clicked(), None), "{case}");
+        assert!(only_bars(&gate), "{case}");
     }
 }
 
