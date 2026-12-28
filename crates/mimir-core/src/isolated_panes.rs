@@ -718,5 +718,8 @@ impl IsolatedPanes {
 }
 
 #[cfg(test)]
+mod many_tests;
+
+#[cfg(test)]
 #[path = "isolated_panes_tests.rs"]
 mod tests;
