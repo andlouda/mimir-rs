@@ -147,3 +147,26 @@ fn an_older_file_that_comes_back_is_not_the_last_word_again() {
         assert_eq!(world.levels(B), world.owner.chosen, "looked: {looked}");
     }
 }
+
+/// The vault has no register yet. While one window waits for its proof the user
+/// raises a level in the other one, which takes the draft over to say so. Fails
+/// if the end happens all the same (`Seals::limits_end_holds` without a look at
+/// the draft): the later click was undone.
+#[test]
+fn a_word_in_the_other_window_keeps_a_vault_without_a_register() {
+    let mut world = World::new(true);
+    world.click(A, 1, Level::Write);
+    world.look();
+    world.windows[A].place.unlock();
+    world.windows[B].place.unlock();
+    world.look();
+    assert!(world.register().is_none());
+    world.begin_end(A);
+    world.click(B, 1, Level::Run);
+    assert!(!world.finish_end(A, true), "the vault stays");
+    // The proof for the end locked it here.
+    world.open(A);
+    world.look();
+    assert_eq!(world.said, 0, "nothing was lost");
+    assert_eq!([A, B].map(|who| world.levels(who)[0]), [Level::Run; 2]);
+}
