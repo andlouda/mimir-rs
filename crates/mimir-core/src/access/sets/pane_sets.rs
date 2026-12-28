@@ -212,7 +212,7 @@ impl Gate {
             // took anything away since.
             _ => match given {
                 Some(seen) => {
-                    let remember = || self.state().own_sets.insert(pane, chosen.clone());
+                    let remember = |_: Yes<'_>| self.state().own_sets.insert(pane, chosen.clone());
                     return self.gives(seen, remember).is_some();
                 }
                 None => true,
@@ -245,49 +245,53 @@ impl Gate {
         if !value.is_sound() {
             return false;
         }
-        let put = || {
-            let bound = given.and_then(|_| self.sets_bound(session));
-            match given {
-                Some(seen) if !self.lift_sets(session, chosen, seen) => return false,
-                Some(_) => {}
-                None => self.restrict_sets(session, chosen),
-            }
-            let stored = store.put(PANE_SETS_KIND, &id, &value).is_ok();
-            // Where the entry cannot be written and the user takes something
-            // away, the seal is made without it: then nothing is on in that
-            // session after the next start either ([`Choices::of`]), instead
-            // of the older choice (rest of finding H1.3).
-            let sealed =
-                (stored || given.is_none()) && self.sealed_now(PANE_SETS_KIND, &id, &value);
-            // Nothing that counts came in the place of the one before, so
-            // that one stays: with it gone the profile would decide again.
-            // What was to give leaves nothing behind. What takes stays beside
-            // it, and while two are there neither counts.
-            if !(stored && sealed) {
-                if given.is_some() && stored {
-                    let _ = store.delete(PANE_SETS_KIND, &id);
-                }
-                // Nor in the register: an older choice whose seal still stands
-                // may say more than the user left.
-                if let Some(bound) = &bound {
-                    self.restrict_sets(session, bound);
-                }
-                return false;
-            }
+        // The one before goes only once another one counts in its place: with it
+        // gone the profile would decide again.
+        let end_the_others = || {
             self.end_pane_sets(store, |known, value| {
                 known != id && value.names(session.profile.as_deref(), &session.session)
             });
-            true
         };
-        match given {
-            // Not if the user took something away since it was begun: then
-            // the choice that stands stays as it is.
-            Some(seen) => self.gives(seen, put) == Some(true),
-            None => {
-                let _kept = self.kept_turn();
-                put()
+        let Some(seen) = given else {
+            let _kept = self.kept_turn();
+            return self.all_windows(|_| {
+                self.restrict_sets(session, chosen);
+                let stored = store.put(PANE_SETS_KIND, &id, &value).is_ok();
+                // Where the entry cannot be written the seal is made without it:
+                // then nothing is on in that session after the next start either
+                // ([`Choices::of`]), instead of the older choice (rest of finding
+                // H1.3). What takes stays beside the older one, and while two are
+                // there neither counts.
+                let sealed = self.seal_no(PANE_SETS_KIND, &id, &value);
+                if stored && sealed {
+                    end_the_others();
+                }
+                stored && sealed
+            });
+        };
+        // Not if the user took something away since it was begun: then
+        // the choice that stands stays as it is.
+        let put = |yes: Yes<'_>| {
+            let bound = self.sets_bound(session);
+            // The register comes last: it holds down an older choice whose seal
+            // still stands, also if the run breaks off before.
+            let counts = self.put_yes(yes, store, PANE_SETS_KIND, &id, &value);
+            if counts && self.lift_sets(session, chosen, seen) {
+                end_the_others();
+                return true;
             }
-        }
+            // What was to give leaves nothing behind, nor in the register if it
+            // took a part of the words.
+            if counts {
+                self.seals().dropped(PANE_SETS_KIND, &id);
+                if let Some(bound) = &bound {
+                    self.restrict_sets(session, bound);
+                }
+            }
+            let _ = store.delete(PANE_SETS_KIND, &id);
+            false
+        };
+        self.gives(seen, put) == Some(true)
     }
 
     /// Ends every kept choice `ends` names by its id and what it holds,
@@ -380,7 +384,7 @@ impl Gate {
             ..value
         };
         if let Some(kept) = self.choice_of_other_session(id, &said) {
-            let put_back = || {
+            let put_back = |_: Yes<'_>| {
                 shown.is_still_said(store)
                     && self.keep_off(store, id, &none)
                     && store.put(PANE_SETS_KIND, id, &kept).is_ok()
@@ -388,7 +392,7 @@ impl Gate {
             return self.gives(clicked.seen, put_back) == Some(true);
         }
         self.restrict_sets_of(&none);
-        store.put(PANE_SETS_KIND, id, &none).is_ok() && self.sealed_now(PANE_SETS_KIND, id, &none)
+        store.put(PANE_SETS_KIND, id, &none).is_ok() && self.seal_no(PANE_SETS_KIND, id, &none)
     }
 
     /// Writes and seals this empty choice in an entry of its own, unless one
@@ -405,7 +409,7 @@ impl Gate {
         has_one
             || Store::new_id().is_ok_and(|other| {
                 store.put(PANE_SETS_KIND, &other, none).is_ok()
-                    && self.sealed_now(PANE_SETS_KIND, &other, none)
+                    && self.seal_no(PANE_SETS_KIND, &other, none)
             })
     }
 
@@ -451,7 +455,7 @@ impl Gate {
         };
         Store::new_id().is_ok_and(|other| {
             store.put(PANE_SETS_KIND, &other, &kept).is_ok()
-                && self.sealed_now(PANE_SETS_KIND, &other, &kept)
+                && self.seal_no(PANE_SETS_KIND, &other, &kept)
         })
     }
 

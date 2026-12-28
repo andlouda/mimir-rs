@@ -1,0 +1,235 @@
+//! The one way a yes of the user's is written, and the one way a "no" is
+//! counted (`docs/SPEC.md`, "Was du nach dem Ja wegnimmst, gilt").
+//!
+//! **A yes** is written only by who has a [`Yes`], and only
+//! [`Gate::yes_in_turn`] makes one: every other window waits, and what they and
+//! this one took away was read again in that turn. [`Gate::put_yes`] and
+//! [`Gate::seal_yes`], which write what gives, ask for it. The seal comes last,
+//! and only after it whatever lifts something or remembers it.
+//!
+//! **A "no"** never needs the turn. [`State::took_away`] counts it and hands an
+//! [`Untold`], which only [`Gate::tell`] takes: so no "no" stays unknown to the
+//! other windows. It is told before anything is written for it. A window that
+//! waited in vain for the turn may say one in the middle of a yes; that yes
+//! looks once more when its seal is made, and takes it back.
+//!
+//! The order of the locks: `switching`, `kept`, the turn of all windows, then
+//! what the vault and the logs have (`crate::turns`). Never with `state` locked.
+
+use std::sync::atomic::Ordering;
+
+use serde::Serialize;
+
+use super::at_click::Seen;
+use super::{Gate, State, DEVELOPER_KIND, RULE_KIND, SWITCH_KIND};
+use crate::client_keys::CLIENT_KIND;
+use crate::seal::beside::Alone;
+use crate::seal::Reading;
+use crate::sets::{PANE_SETS_KIND, SET_KIND};
+use crate::store::Store;
+
+/// What allows something by its entry alone where there is no vault. An entry
+/// of these goes if a "no" came while it was written; a profile or a remembered
+/// session is more than what it allows, and stays.
+const GIVES_BY_ITSELF: [&str; 6] = [
+    RULE_KIND,
+    DEVELOPER_KIND,
+    SWITCH_KIND,
+    SET_KIND,
+    PANE_SETS_KIND,
+    CLIENT_KIND,
+];
+
+/// A yes of the user's that may be written now: every other window waits, and
+/// nobody took anything away since the click.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Yes<'a> {
+    _alone: Alone<'a>,
+    /// What this window had heard of the others ([`Seen::nos`]).
+    nos: u64,
+}
+
+/// A "no" that is counted here and that no other window knows of yet.
+#[derive(Debug)]
+#[must_use = "the other windows have to hear of it: Gate::tell"]
+pub(super) struct Untold(());
+
+impl State {
+    /// The user took something away, whatever it is and also where nothing
+    /// was there to take: every yes that still waits for its turn is void, here
+    /// and, once it is told ([`Gate::tell`]), in every other window.
+    pub(super) fn took_away(&mut self) -> Untold {
+        self.takes = self.takes.wrapping_add(1);
+        Untold(())
+    }
+}
+
+impl Gate {
+    /// The user took something away: counted, and told. Waits for nobody. Never
+    /// with the state locked.
+    pub(super) fn say_no(&self) {
+        let untold = self.state().took_away();
+        self.tell(untold);
+    }
+
+    /// Tells the other windows. One small file, without the turn; never with
+    /// the state locked.
+    pub(super) fn tell(&self, _: Untold) {
+        let store = self.store();
+        self.later_no.say(store.as_deref());
+    }
+
+    /// The turn of all windows at what the store keeps
+    /// (`crate::seal::beside`), for one change as a whole. Waits for a few
+    /// seconds at most, and then the step goes on without: a "no" is written
+    /// all the same. Called with the turn at the disk ([`Gate::kept_turn`]).
+    pub(super) fn all_windows<T>(&self, step: impl FnOnce(Option<Alone<'_>>) -> T) -> T {
+        let store = self.store();
+        self.later_no.turn(store.as_ref(), step)
+    }
+
+    /// Looks at what other windows took away and no register holds. Not with
+    /// the state locked: it reads three small files.
+    pub(super) fn hear_of_others(&self) {
+        let clients = self.client_nos.overtaken();
+        let nos = self.later_no.heard(self.store().as_deref());
+        let mut state = self.state();
+        // Another thread may have looked later and be here first.
+        state.clients_heard = state.clients_heard.max(clients);
+        state.nos_heard = state.nos_heard.max(nos);
+    }
+
+    /// Whether the user took anything away since `seen`, in this window or in
+    /// another one, wherever that one keeps it: in the vault, or beside it. The
+    /// one question before anything that gives is written; asked in the turn of
+    /// all windows (finding M1 of the review of `w-p1c`: a "no" beside the vault
+    /// was not counted, and a yes from before it lifted it).
+    fn was_overtaken(&self, seen: Seen) -> bool {
+        // What another window took away is known only once it was read.
+        self.seals().limits_look();
+        self.hear_of_others();
+        self.state().seen() != seen
+    }
+
+    /// Does a step that gives, in the turn of all windows and only if the user
+    /// took nothing away since `seen`. `None`, and nothing done, otherwise, and
+    /// where another program holds that turn ([`Gate::take_turn_missed`]).
+    /// Called with the turn at the disk ([`Gate::kept_turn`]).
+    pub(super) fn yes_in_turn<T>(
+        &self,
+        seen: Seen,
+        step: impl FnOnce(Yes<'_>) -> T,
+    ) -> Option<T> {
+        self.all_windows(|alone| {
+            let Some(alone) = alone else {
+                self.turn_missed.store(true, Ordering::SeqCst);
+                return None;
+            };
+            if self.was_overtaken(seen) {
+                return None;
+            }
+            Some(step(Yes {
+                _alone: alone,
+                nos: seen.nos,
+            }))
+        })
+    }
+
+    /// Does the one write of a change that gives a right, unless the user
+    /// took something away since `seen` takings had been begun: then
+    /// nothing is written, and the answer is `None`.
+    ///
+    /// The turn at the disk makes the question and the write one step
+    /// against a click ([`Gate::begin`] holds the same turn): either the
+    /// click comes first and is seen here, or it comes after and takes away
+    /// what was written. The turn of all windows does the same against a click
+    /// in another one. `write` writes the entry and makes its seal, so
+    /// that a click never falls between the two and has the seal made over
+    /// what it has just taken away (finding E6 of the third review of 24
+    /// December 2026); never the log, which may keep a writer waiting.
+    ///
+    /// What was restricted in another window since then counts as well: the
+    /// register is read again for it. And what the write lifts in the
+    /// entries of before is lifted in the register with it, by nothing else
+    /// than this click (`super::limits`).
+    pub(super) fn gives<T>(&self, seen: Seen, write: impl FnOnce(Yes<'_>) -> T) -> Option<T> {
+        let _turn = self.kept_turn();
+        self.yes_in_turn(seen, |yes| {
+            let before = self.old_limits();
+            let written = write(yes);
+            self.lift_with(before, seen.elsewhere);
+            written
+        })
+    }
+
+    /// Whether a yes came to nothing since this was last asked because another
+    /// program held the turn of all windows: the user can say it once more.
+    pub fn take_turn_missed(&self) -> bool {
+        self.turn_missed.swap(false, Ordering::SeqCst)
+    }
+
+    /// Writes an entry that gives, and then its seal. `true` if it counts now.
+    pub(super) fn put_yes<T: Serialize + Clone>(
+        &self,
+        yes: Yes<'_>,
+        store: &Store,
+        kind: &str,
+        id: &str,
+        written: &T,
+    ) -> bool {
+        store.put(kind, id, written).is_ok() && self.seal_yes(yes, kind, id, written)
+    }
+
+    /// Seals an entry that gives: `written` as the window wrote it or as the
+    /// user saw and confirmed it, never what the store holds a moment later
+    /// (`Seals::seal_written`). `true` if it counts now. Without a vault every
+    /// entry counts as stored.
+    ///
+    /// If another window said no meanwhile, which it may without the turn, the
+    /// seal goes again: the entry is left for the page "AI" then, and without an
+    /// open vault it goes itself.
+    pub(super) fn seal_yes<T: Serialize>(
+        &self,
+        yes: Yes<'_>,
+        kind: &str,
+        id: &str,
+        written: &T,
+    ) -> bool {
+        if !self.make_seal(kind, id, written) {
+            return false;
+        }
+        self.hear_of_others();
+        if self.state().nos_heard == yes.nos {
+            return true;
+        }
+        let seals = self.seals();
+        if matches!(seals.reading(), Reading::Unsealed | Reading::Held(_)) {
+            if let Some(store) = self.store().filter(|_| GIVES_BY_ITSELF.contains(&kind)) {
+                let _ = store.delete(kind, id);
+            }
+        } else {
+            seals.dropped(kind, id);
+        }
+        false
+    }
+
+    /// Seals an entry that gives nothing: one that takes, one that says what
+    /// its seal said already, or one that means nothing yet. What gives has a
+    /// [`Yes`] ([`Gate::seal_yes`]).
+    pub(super) fn seal_no<T: Serialize>(&self, kind: &str, id: &str, written: &T) -> bool {
+        self.make_seal(kind, id, written)
+    }
+
+    /// For the two above alone.
+    fn make_seal<T: Serialize>(&self, kind: &str, id: &str, written: &T) -> bool {
+        let seals = self.seals();
+        match seals.reading() {
+            Reading::Unsealed => true,
+            Reading::Withheld(_) => false,
+            // Without a vault: written whole by the user now, it waits no
+            // longer, with what it says.
+            Reading::Held(_) | Reading::Open(_) => serde_json::to_value(written)
+                .is_ok_and(|content| seals.seal_written(kind, id, &content)),
+        }
+    }
+}

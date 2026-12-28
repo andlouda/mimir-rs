@@ -254,7 +254,7 @@ impl Gate {
             ..after.clone()
         };
         if none.is_sound() {
-            let _ = self.sealed_now(PANE_SETS_KIND, id, &none);
+            let _ = self.seal_no(PANE_SETS_KIND, id, &none);
         }
         false
     }

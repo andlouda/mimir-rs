@@ -386,7 +386,7 @@ impl Gate {
             // the user took anything away since. One that should have been
             // kept and was not is no raise at all: what this run remembers
             // of the pane stays.
-            let _ = self.gives(begun.seen, remember);
+            let _ = self.gives(begun.seen, |_| remember());
         }
         let now = self.level_as_written(pane);
         // What holds is what the log says last.
@@ -513,7 +513,7 @@ impl Gate {
             // made from its seals.
             return self.kept_by_entries()
                 && matches!(self.seals().reading(), Reading::Open(_))
-                && self.sealed_now(PANE_LEVEL_KIND, &id, &value);
+                && self.seal_no(PANE_LEVEL_KIND, &id, &value);
         }
         if self.kept_by_entries() {
             let _ = self.sealed_now_or_at_opening(store, PANE_LEVEL_KIND, &id, &value);
@@ -561,7 +561,7 @@ impl Gate {
         seen: Seen,
     ) -> bool {
         let seals = self.seals();
-        let raised = self.gives(seen, || {
+        let raised = self.gives(seen, |yes| {
             let before = read_levels(store, &seals).known_for(place);
             if !self.lift_level(place, highest, seen) {
                 return false;
@@ -578,7 +578,7 @@ impl Gate {
                 match id {
                     Ok(id) if store.put(PANE_LEVEL_KIND, &id, &value).is_ok() => {
                         if self.kept_by_entries() {
-                            let _ = self.sealed_now(PANE_LEVEL_KIND, &id, &value);
+                            let _ = self.seal_yes(yes, PANE_LEVEL_KIND, &id, &value);
                         }
                         Some(id)
                     }
@@ -718,7 +718,7 @@ impl Gate {
                         && store.delete(PANE_LEVEL_KIND, id).is_ok()
                 })
         };
-        self.gives(seen, settle) == Some(true)
+        self.gives(seen, |_| settle()) == Some(true)
     }
 
     /// Writes the highest level a pane has now into the log. It holds

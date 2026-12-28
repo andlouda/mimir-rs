@@ -587,11 +587,21 @@ impl GateWork {
     /// Hands the thread a change that gives, with the moment of the click:
     /// call it on the window's thread when the user has chosen, and use the
     /// [`Clicked`] it hands over. What the user takes away before its turn
-    /// comes is then not written over (`Gate::clicked`).
+    /// comes is then not written over (`Gate::clicked`). Where another program
+    /// kept all windows waiting it came to nothing, and the user hears that
+    /// they can say it once more ([`GateWork::tell_void`]).
     pub fn give(&self, gate: &Arc<Gate>, change: impl FnOnce(&Gate, Clicked) + Send + 'static) {
         let clicked = gate.clicked();
         let gate = Arc::clone(gate);
-        self.push(move || change(&gate, clicked));
+        let void = Arc::clone(&self.void);
+        self.push(move || {
+            // One from before was told, or was no yes given here.
+            let _ = gate.take_turn_missed();
+            change(&gate, clicked);
+            if gate.take_turn_missed() {
+                came_to_nothing(&void);
+            }
+        });
     }
 
     /// The same for an entry of the page "AI" the user takes away: a taking

@@ -316,9 +316,10 @@ impl Gate {
     }
 
     /// Forgets the sessions of this machine that are gone, as tmux itself
-    /// listed those that are there: their entries go with them.
-    pub(super) fn lift_gone(&self, local: &[String]) {
-        let seals = self.seals();
+    /// listed those that are there: their entries go with them. `asked`: what
+    /// was known of other windows when tmux was asked. One that restricted
+    /// something since may mean a session that began since.
+    pub(super) fn lift_gone(&self, local: &[String], asked: Moment) {
         let gone: BTreeSet<Place> = self
             .kept_registers()
             .iter()
@@ -330,7 +331,7 @@ impl Gate {
             .into_iter()
             .map(|place| Word::Give(Give::Gone(place)))
             .collect();
-        let _ = seals.limits_say(&gone, seals.limits_moment());
+        let _ = self.seals().limits_say(&gone, asked);
     }
 
     /// Mimir made this session itself: after a loss of the register it is

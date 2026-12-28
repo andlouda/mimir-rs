@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use super::at_click::Click;
 use super::named_list::under_its_seal;
-use super::{live_value, Clicked, Gate, SealedKind, Unconfirmed, UserChange};
+use super::{live_value, Clicked, Gate, SealedKind, Unconfirmed, UserChange, Yes};
 use crate::audit::AuditEntry;
 use crate::bar_sets::{named_in_log, read_bar, BarValue, BAR_KIND, MAX_BAR_LISTS};
 use crate::seal::{Opened, Reading};
@@ -307,7 +307,7 @@ impl Gate {
         // the entry: what stays behind if one of the two fails is the seal, and
         // what it keeps bars on. The other way round a failed write left an
         // entry nobody vouches for as all there was of the list.
-        let remove = || {
+        let remove = |_: Yes<'_>| {
             says().as_ref() == Some(&list)
                 && self.lift_bar_list(id, clicked.seen)
                 && store.delete(BAR_KIND, id).is_ok()
@@ -344,10 +344,11 @@ impl Gate {
         if !changed || !list.is_sound() || !self.note_bar(BAR_SAVED, id) {
             return false;
         }
-        let write = || {
+        // Here the register first: until the shorter entry has its seal, the
+        // one that stands bars on by itself.
+        let write = |yes: Yes<'_>| {
             gone.is_none_or(|rule| self.lift_bar(id, rule, clicked.seen))
-                && store.put(BAR_KIND, id, &list).is_ok()
-                && self.sealed_now(BAR_KIND, id, &list)
+                && self.put_yes(yes, &store, BAR_KIND, id, &list)
         };
         self.gives(clicked.seen, write) == Some(true)
     }

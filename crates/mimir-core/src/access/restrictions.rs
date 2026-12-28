@@ -128,7 +128,8 @@ impl Gate {
         if self.audit.record(&entry).is_err() {
             return false;
         }
-        let lift = || still() && self.lift_bar_list(&shown.list, clicked.seen);
-        self.gives(clicked.seen, lift) == Some(true)
+        self.gives(clicked.seen, |_| {
+            still() && self.lift_bar_list(&shown.list, clicked.seen)
+        }) == Some(true)
     }
 }

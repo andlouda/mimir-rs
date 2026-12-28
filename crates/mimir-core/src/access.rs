@@ -365,6 +365,7 @@ use std::fmt;
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -392,6 +393,7 @@ use crate::pane_name;
 use crate::presets::PRESET_KIND;
 use crate::profiles::ForClients;
 use crate::seal::beside::clients::ClientsBeside;
+use crate::seal::beside::later_no::LaterNo;
 use crate::seal::{self, Reading, SealState, Seals, Verified};
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
@@ -424,6 +426,7 @@ mod standing_line;
 mod taken_over;
 mod unticketed;
 mod widening;
+mod yes;
 
 pub use answer_way::{AnswerWay, How};
 pub use apply_preset::{
@@ -461,6 +464,7 @@ pub use sets::{
 pub use standing::{Approval, StandingList};
 pub use taken_over::{TakenOver, SEALS_CONFIRMED_TOGETHER};
 pub use widening::{Ticket, Widening, WideningRefused, WIDENING_PATIENCE_MS, WIDENING_REST_MS};
+use yes::Yes;
 
 /// The most bytes the text of a `Tool::WriteText` may have.
 pub const MAX_TEXT: usize = 64 << 10;
@@ -1795,16 +1799,10 @@ struct State {
     /// user's later "no" stands.
     takes: u64,
     /// The same of what other windows took from the clients of the control
-    /// interface, as of the last look ([`Gate::hear_of_clients`]).
+    /// interface, as of the last look ([`Gate::hear_of_others`]).
     clients_heard: u64,
-}
-
-impl State {
-    /// The user took something away, whatever it is and also where nothing
-    /// was there to take: every yes that still waits for its turn is void.
-    fn took_away(&mut self) {
-        self.takes = self.takes.wrapping_add(1);
-    }
+    /// And of every "no" of theirs, whatever it was about.
+    nos_heard: u64,
 }
 
 /// A right the user took away.
@@ -2058,6 +2056,11 @@ pub struct Gate {
     clients_bell: watch::Sender<()>,
     /// What the user took from clients while the vault was locked.
     client_nos: ClientsBeside,
+    /// That the user said no at all, for the other windows (`yes`).
+    later_no: LaterNo,
+    /// A yes came to nothing for want of the turn of all windows
+    /// ([`Gate::take_turn_missed`]).
+    turn_missed: AtomicBool,
     /// Makes the keys of refused questions, so that no text is kept.
     hasher: RandomState,
     /// When this gate was made, by the clock of the system (the one tmux
@@ -2128,12 +2131,15 @@ impl Gate {
                 changes: 0,
                 takes: 0,
                 clients_heard: 0,
+                nos_heard: 0,
             })),
             switching: Mutex::new(()),
             kept: Mutex::new(()),
             agents: watch::Sender::new(Agents::default()),
             clients_bell: watch::Sender::new(()),
             client_nos: ClientsBeside::new(),
+            later_no: LaterNo::default(),
+            turn_missed: AtomicBool::new(false),
             hasher: RandomState::new(),
             began: system_clock(),
         }
@@ -2171,7 +2177,7 @@ impl Gate {
         // yes that would switch it on may still wait for its turn (finding
         // C2, and M2 of the review of 26 December 2026).
         if !settings.enabled {
-            self.state().took_away();
+            self.say_no();
         }
         let before = self.settings();
         let settings = AccessSettings {
@@ -2181,8 +2187,9 @@ impl Gate {
         self.set_settings_in_turn(settings, &turn);
     }
 
-    /// The same for a caller that has the turn at the disk already. `false` if
-    /// a level could not be given back where it was taken.
+    /// The same for a caller that has the turn at the disk already, and that of
+    /// all windows for a level that goes on. `false` if one could not be given
+    /// back where it was taken.
     fn set_settings_in_turn(
         &self,
         settings: AccessSettings,
@@ -2205,7 +2212,8 @@ impl Gate {
     }
 
     /// Begins a change of the user's in the window. Never waits for the
-    /// audit log, a lock of another program or a thread that does: for the
+    /// audit log or a thread that does, and for the turn of all windows a few
+    /// seconds at most ([`Gate::all_windows`]): for the
     /// window's own thread. Whatever takes a right away holds when this
     /// returns, in this run and after it: an isolation, a switch that goes
     /// off, a rule that is removed. Its entry is written here, with one
@@ -2234,11 +2242,25 @@ impl Gate {
                 refused: true,
             };
         }
-        self.begin_in_turn(change, turn)
+        let begun = self.begin_in_turn(change);
+        drop(turn);
+        self.has_begun(&begun);
+        begun
     }
 
-    /// [`Gate::begin`] for a caller that has the turn at the disk already.
-    fn begin_in_turn(&self, change: UserChange, turn: std::sync::MutexGuard<'_, ()>) -> Begun {
+    /// Whoever waits looks again. For the caller of [`Gate::begin_in_turn`],
+    /// with no turn in its hands any more.
+    fn has_begun(&self, begun: &Begun) {
+        self.ring();
+        // A connection of a client that is gone ends now.
+        if matches!(begun.change, UserChange::ClientRemoved(_)) {
+            self.look_at_clients();
+        }
+    }
+
+    /// [`Gate::begin`] for a caller that has the turn at the disk already, and
+    /// that calls [`Gate::has_begun`] once it let go of it.
+    fn begin_in_turn(&self, change: UserChange) -> Begun {
         let mut dropped = false;
         let change = match change {
             UserChange::DeveloperSwitch(switch, on) => {
@@ -2315,22 +2337,22 @@ impl Gate {
             state.taken.insert(number, takes);
             number
         });
-        if change.takes() {
-            state.took_away();
-        }
+        let untold = change.takes().then(|| state.took_away());
         // Before the click writes anything: what it finds of another window
         // the user has not seen.
         let seen = state.seen();
         drop(state);
         // On the disk before the page says it: the entry, and its seal as
-        // far as the vault lets it. Never the log.
-        let click = self.take_at_click(&change);
-        drop(turn);
-        self.ring();
-        // A connection of a client that is gone ends now.
-        if matches!(change, UserChange::ClientRemoved(_)) {
-            self.look_at_clients();
-        }
+        // far as the vault lets it. Never the log. What takes is told to the
+        // other windows first, and what gives nothing and takes nothing keeps
+        // none of them waiting.
+        let click = match untold {
+            Some(untold) => {
+                self.tell(untold);
+                self.all_windows(|_| self.take_at_click(&change))
+            }
+            None => self.take_at_click(&change),
+        };
         Begun {
             change,
             taken,
@@ -2625,7 +2647,7 @@ impl Gate {
         // Looked at again, and set in the same look: an isolation or a
         // change of the developer mode may have come in between. Nor does
         // one that lives in memory go on if anything was taken away since.
-        let may = self.gives(seen, || self.may_switch_on(pane, site, true));
+        let may = self.gives(seen, |_| self.may_switch_on(pane, site, true));
         let (session, store) = match may.unwrap_or(SwitchOn::Refused) {
             SwitchOn::Refused => {
                 if !was {
@@ -2702,9 +2724,7 @@ impl Gate {
             Ok(id) => id,
             Err(_) => return false,
         };
-        let written = self.gives(seen, || {
-            store.put(SWITCH_KIND, &id, &value).is_ok() && self.sealed_now(SWITCH_KIND, &id, &value)
-        });
+        let written = self.gives(seen, |yes| self.put_yes(yes, store, SWITCH_KIND, &id, &value));
         if written == Some(true) {
             self.state().ended_switches.remove(&id);
             return true;
@@ -2833,6 +2853,19 @@ impl Gate {
     /// a level or a choice of sets (findings H1 and N2 of the second review
     /// of 25 December 2026).
     pub fn end_gone_switches(&self, local: Option<&[String]>, hosts: Option<&[(String, String)]>) {
+        self.end_gone_switches_as_of(self.clicked(), local, hosts);
+    }
+
+    /// The same for a list tmux was asked for some time ago: `asked` is from
+    /// before that. What is forgotten with a session lifts what the user
+    /// restricted in it, so nothing of that is if another window said no since,
+    /// or without the turn of all windows; the next start asks again.
+    pub fn end_gone_switches_as_of(
+        &self,
+        asked: Clicked,
+        local: Option<&[String]>,
+        hosts: Option<&[(String, String)]>,
+    ) {
         let Some(store) = self.store() else {
             return;
         };
@@ -2849,11 +2882,21 @@ impl Gate {
         };
         let _turn = self.switching();
         self.end_switches(&store, |kept| gone(&kept.profile, &kept.session));
-        self.end_levels(&store, |level| gone_here(&level.profile, &level.session));
         self.end_pane_sets(&store, |_, sets| gone_here(&sets.profile, &sets.session));
-        if let Some(local) = local {
-            self.lift_gone(local);
-        }
+        let Some(local) = local else {
+            return;
+        };
+        let _kept = self.kept_turn();
+        // What this window took since is about the sessions it shows, and those
+        // are there.
+        let seen = Seen {
+            takes: self.state().takes,
+            ..asked.seen
+        };
+        let _ = self.yes_in_turn(seen, |_| {
+            self.end_levels(&store, |level| gone_here(&level.profile, &level.session));
+            self.lift_gone(local, seen.elsewhere);
+        });
     }
 
     /// Ends the switches of every pane and session on SSH hosts: the
@@ -2994,9 +3037,12 @@ impl Gate {
     /// Takes away what the user allowed for a pane, as the user chose on
     /// the page "AI". Holds from the next call on. Only the window.
     pub fn drop_pane_permissions(&self, pane: u64) {
-        let mut state = self.state();
-        state.took_away();
-        state.pane_allowed.retain(|allowed| allowed.pane != pane);
+        let untold = {
+            let mut state = self.state();
+            state.pane_allowed.retain(|allowed| allowed.pane != pane);
+            state.took_away()
+        };
+        self.tell(untold);
     }
 
     /// Whether the switch of a pane that is on counts in this state: the
@@ -3251,22 +3297,6 @@ impl Gate {
         self.finish(self.begin(UserChange::Developer(mode)))
     }
 
-    /// Seals an entry the user just wrote in the window, where there is a
-    /// vault: `written` as the window wrote it, never what the store holds
-    /// a moment later (`Seals::seal_written`). `true` if it counts now.
-    /// Without a vault every entry counts as stored.
-    fn sealed_now<T: Serialize>(&self, kind: &str, id: &str, written: &T) -> bool {
-        let seals = self.seals();
-        match seals.reading() {
-            Reading::Unsealed => true,
-            Reading::Withheld(_) => false,
-            // Without a vault: written whole by the user now, it waits no
-            // longer, with what it says.
-            Reading::Held(_) | Reading::Open(_) => serde_json::to_value(written)
-                .is_ok_and(|content| seals.seal_written(kind, id, &content)),
-        }
-    }
-
     /// Seals a new entry the user just wrote in the window that holds
     /// while the vault is locked as well (an own pattern, which only makes
     /// the gate stricter): now if the seals can be written, else at the
@@ -3277,7 +3307,7 @@ impl Gate {
     ///
     /// Only for what holds unsealed: a rule or the developer mode is
     /// refused while the vault is locked instead, and must never get its
-    /// seal later behind the user's back (`Gate::sealed_now`).
+    /// seal later behind the user's back ([`Gate::seal_yes`]).
     fn sealed_now_or_at_opening<T: Serialize>(
         &self,
         store: &Arc<Store>,
@@ -3285,7 +3315,7 @@ impl Gate {
         id: &str,
         written: &T,
     ) -> bool {
-        if self.sealed_now(kind, id, written) {
+        if self.seal_no(kind, id, written) {
             return true;
         }
         let seals = self.seals();
@@ -3387,7 +3417,7 @@ impl Gate {
     /// [`Gate::add_rule`] for an answer given at `clicked`: nothing is
     /// written if the user took anything away since ([`Gate::gives`];
     /// finding M3 of the review of 26 December 2026).
-    pub(super) fn add_rule_at(&self, clicked: Clicked, allows: &Allows) -> bool {
+    pub fn add_rule_at(&self, clicked: Clicked, allows: &Allows) -> bool {
         if self.rights_wait_for_vault() {
             return false;
         }
@@ -3409,9 +3439,9 @@ impl Gate {
             return false;
         };
         // The user's word in the window: sealed now where there is a vault.
-        let write =
-            || store.put(RULE_KIND, &id, &value).is_ok() && self.sealed_now(RULE_KIND, &id, &value);
-        self.gives(clicked.seen, write) == Some(true)
+        self.gives(clicked.seen, |yes| {
+            self.put_yes(yes, &store, RULE_KIND, &id, &value)
+        }) == Some(true)
     }
 
     /// The user's own dangerous patterns as they hold, read from the disk
@@ -3452,28 +3482,35 @@ impl Gate {
     /// is locked too; its seal is made at the next opening in this run.
     /// Its seal keeps its words, so that a removal outside the window can
     /// be told from the user's.
+    ///
+    /// It is a "no" like every other, also where the pattern is there already:
+    /// an older yes to its removal, here or in another window, is void.
     pub fn add_own_pattern(&self, words: &[String]) -> bool {
         if !command::is_pattern_words(words) {
             return false;
         }
-        if self.own_patterns().iter().any(|own| own.words == words) {
-            return true;
-        }
-        let Some(store) = self.store() else {
-            return false;
-        };
-        let Ok(id) = Store::new_id() else {
-            return false;
-        };
-        let value = PatternValue {
-            words: words.to_vec(),
-        };
-        if store.put(DANGER_KIND, &id, &value).is_err() {
-            return false;
-        }
-        // Sealed now, or at the next opening of the vault in this run.
-        let _ = self.sealed_now_or_at_opening(&store, DANGER_KIND, &id, &value);
-        true
+        let _turn = self.kept_turn();
+        self.say_no();
+        self.all_windows(|_| {
+            if self.own_patterns().iter().any(|own| own.words == words) {
+                return true;
+            }
+            let Some(store) = self.store() else {
+                return false;
+            };
+            let Ok(id) = Store::new_id() else {
+                return false;
+            };
+            let value = PatternValue {
+                words: words.to_vec(),
+            };
+            if store.put(DANGER_KIND, &id, &value).is_err() {
+                return false;
+            }
+            // Sealed now, or at the next opening of the vault in this run.
+            let _ = self.sealed_now_or_at_opening(&store, DANGER_KIND, &id, &value);
+            true
+        })
     }
 
     /// Removes an own pattern by the id of its entry. Only the window.
@@ -3482,13 +3519,23 @@ impl Gate {
     /// there is a vault. While the vault cannot be opened for seals nothing
     /// is removed: `false` ([`Gate::rights_wait_for_vault`]).
     pub fn remove_own_pattern(&self, id: &str) -> bool {
+        self.remove_own_pattern_at(self.clicked(), id)
+    }
+
+    /// The same for a click at `clicked`. It gives, for the pattern only ever
+    /// made the gate stricter: nothing is removed if the user took anything
+    /// away since, or added a pattern ([`Gate::gives`]).
+    pub fn remove_own_pattern_at(&self, clicked: Clicked, id: &str) -> bool {
+        self.gives(clicked.seen, |yes| self.drop_own_pattern(yes, id)) == Some(true)
+    }
+
+    /// The write of it, for who has the turn.
+    fn drop_own_pattern(&self, _: Yes<'_>, id: &str) -> bool {
         if self.rights_wait_for_vault() {
             return false;
         }
-        let Some(store) = self.store() else {
-            return false;
-        };
-        self.delete_with_seal(&store, DANGER_KIND, id)
+        self.store()
+            .is_some_and(|store| self.delete_with_seal(&store, DANGER_KIND, id))
     }
 
     /// Allows links to a host for good: [`Gate::add_rule`].
@@ -3696,17 +3743,18 @@ impl Gate {
         }
         let seals = self.seals();
         let id = now.id.as_str();
-        let seal = || match now.kind {
+        let sealed = |yes: Yes<'_>, kind: &str| self.seal_yes(yes, kind, id, &now.content);
+        let seal = |yes: Yes<'_>| match now.kind {
             _ if !self.still_in_force(&store, &list) => false,
             // Refused above.
             SealedKind::PaneSetsUnread => false,
-            SealedKind::Rule => seals.seal_written(RULE_KIND, id, &now.content),
-            SealedKind::Developer => seals.seal_written(DEVELOPER_KIND, id, &now.content),
-            SealedKind::PaneSwitch => seals.seal_written(SWITCH_KIND, id, &now.content),
+            SealedKind::Rule => sealed(yes, RULE_KIND),
+            SealedKind::Developer => sealed(yes, DEVELOPER_KIND),
+            SealedKind::PaneSwitch => sealed(yes, SWITCH_KIND),
             SealedKind::Profile | SealedKind::ProfileOlderSeal | SealedKind::ProfilePartSeal => {
-                seals.seal_written(seal::PROFILE_KIND, id, &now.content)
+                sealed(yes, seal::PROFILE_KIND)
             }
-            SealedKind::Session => seals.seal_written(seal::SESSION_KIND, id, &now.content),
+            SealedKind::Session => sealed(yes, seal::SESSION_KIND),
             // The user says the change was theirs: an entry that is there
             // is sealed as the page showed it (one that is not isolated is
             // listed as such afterwards if it needs more), one that is gone
@@ -3716,10 +3764,10 @@ impl Gate {
                 if now.content.is_null() {
                     seals.unseal(seal::SESSION_KIND, id)
                 } else {
-                    seals.seal_written(seal::SESSION_KIND, id, &now.content)
+                    sealed(yes, seal::SESSION_KIND)
                 }
             }
-            SealedKind::Pattern => seals.seal_written(DANGER_KIND, id, &now.content),
+            SealedKind::Pattern => sealed(yes, DANGER_KIND),
             // The user says the removal was theirs: the seal goes, and with
             // it the words that held.
             SealedKind::PatternRemoved => {
@@ -3727,24 +3775,20 @@ impl Gate {
                 seals.unseal(DANGER_KIND, id)
             }
             SealedKind::PaneLevel => self.confirm_level_note(&store, id, &now.content),
-            SealedKind::ApprovalSet => seals.seal_written(SET_KIND, id, &now.content),
+            SealedKind::ApprovalSet => sealed(yes, SET_KIND),
             // It applies nothing: the comparison and the yes come after.
-            SealedKind::Preset => seals.seal_written(PRESET_KIND, id, &now.content),
+            SealedKind::Preset => sealed(yes, PRESET_KIND),
             SealedKind::PaneSets => {
                 self.keep_choice_of_other_session(&store, id, &now.content)
-                    && seals.seal_written(PANE_SETS_KIND, id, &now.content)
+                    && sealed(yes, PANE_SETS_KIND)
                     && self.lift_confirmed_sets(&now.content, clicked.seen)
             }
-            SealedKind::BarList => seals.seal_written(BAR_KIND, id, &now.content),
+            SealedKind::BarList => sealed(yes, BAR_KIND),
             // The seal first: the register is what holds an older one down. If
             // that may not be lifted any more, the seal goes again.
             SealedKind::LocalHookMode => limits::list_of_mode(&now.content).is_some_and(|list| {
-                let sealed = seals.seal_written(LOCAL_MODE_KIND, id, &now.content);
-                let lifted = sealed && self.lift_hook(list.as_deref(), clicked.seen);
-                if sealed && !lifted {
-                    let _ = seals.unseal(LOCAL_MODE_KIND, id);
-                }
-                lifted
+                let sealed = sealed(yes, LOCAL_MODE_KIND);
+                sealed && self.lift_hook_or_unseal(id, list.as_deref(), clicked.seen)
             }),
             // The user says the change was theirs: the entry as the page
             // showed it is sealed, or the seal of one that is gone goes.
@@ -3752,14 +3796,14 @@ impl Gate {
                 if now.content.is_null() {
                     seals.unseal(PANE_LEVEL_KIND, id)
                 } else {
-                    seals.seal_written(PANE_LEVEL_KIND, id, &now.content)
+                    sealed(yes, PANE_LEVEL_KIND)
                 }
             }
             SealedKind::BarListRemoved => {
                 if now.content.is_null() {
                     self.lift_bar_list(id, clicked.seen) && seals.unseal(BAR_KIND, id)
                 } else {
-                    seals.seal_written(BAR_KIND, id, &now.content)
+                    sealed(yes, BAR_KIND)
                 }
             }
         };
@@ -3821,13 +3865,13 @@ impl Gate {
         let seals = self.seals();
         // The log may have kept this waiting: the entry is looked at once more
         // in the one step with the write.
-        let given = |write: &dyn Fn() -> bool| {
-            self.gives(clicked.seen, || as_shown() && write()) == Some(true)
+        let given = |write: &dyn Fn(Yes<'_>) -> bool| {
+            self.gives(clicked.seen, |yes| as_shown() && write(yes)) == Some(true)
         };
         // What the seal of the entry keeps goes back into the store, read in
         // the one step with the write.
         let put_back = |stored_kind: &str| {
-            given(&|| {
+            given(&|_| {
                 let kept = match seals.reading() {
                     Reading::Open(opened) => opened.kept_of(stored_kind, id),
                     _ => None,
@@ -3844,9 +3888,12 @@ impl Gate {
                 };
                 self.state().developer = off;
                 self.end_ssh_switches();
-                store.put(DEVELOPER_KIND, id, &off).is_ok()
-                    && serde_json::to_value(off)
-                        .is_ok_and(|content| seals.seal_written(DEVELOPER_KIND, id, &content))
+                // Not in the middle of a yes to it.
+                let _turn = self.kept_turn();
+                self.all_windows(|_| {
+                    store.put(DEVELOPER_KIND, id, &off).is_ok()
+                        && self.seal_no(DEVELOPER_KIND, id, &off)
+                })
             }
             SealedKind::PaneSwitch => self.delete_with_seal(&store, SWITCH_KIND, id),
             SealedKind::Profile | SealedKind::ProfileOlderSeal | SealedKind::ProfilePartSeal => {
@@ -3896,22 +3943,22 @@ impl Gate {
                 },
                 _ => false,
             },
-            SealedKind::Pattern => given(&|| self.remove_own_pattern(id)),
+            SealedKind::Pattern => given(&|yes| self.drop_own_pattern(yes, id)),
             // Kept: the words its seal keeps go back into the store, under
             // its id, and its seal stays as it was.
             SealedKind::PatternRemoved => put_back(DANGER_KIND),
-            SealedKind::PaneLevel => given(&|| self.delete_with_seal(&store, PANE_LEVEL_KIND, id)),
+            SealedKind::PaneLevel => given(&|_| self.delete_with_seal(&store, PANE_LEVEL_KIND, id)),
             SealedKind::ApprovalSet => self.delete_with_seal(&store, SET_KIND, id),
             SealedKind::Preset => self.remove_preset(id),
             SealedKind::PaneSets => self.discard_pane_sets(&store, shown, clicked),
             // The entry alone: a seal under its id says whose choice it
             // keeps, and that one holds on.
             SealedKind::PaneSetsUnread => {
-                given(&|| store.delete_unread(PANE_SETS_KIND, id).is_ok())
+                given(&|_| store.delete_unread(PANE_SETS_KIND, id).is_ok())
             }
             // Kept: what its seal keeps goes back into the store.
             SealedKind::PaneLevelRemoved => put_back(PANE_LEVEL_KIND),
-            SealedKind::BarList => given(&|| {
+            SealedKind::BarList => given(&|_| {
                 self.lift_bar_list(id, clicked.seen) && self.delete_with_seal(&store, BAR_KIND, id)
             }),
             // Every entry of the mode, as the choice on the page "Hooks" does
@@ -5053,6 +5100,9 @@ impl Gate {
             return;
         }
         let older_count = self.pane_permissions_count(&look);
+        // It lives in this window alone, and a "no" of another one that came
+        // since the answer voids it all the same.
+        self.hear_of_others();
         let mut state = self.state();
         // Looked at again under the lock that isolating takes as well.
         let now = state.isolations.get(&pane).copied().unwrap_or(0);

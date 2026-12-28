@@ -47,6 +47,7 @@ use crate::client_keys::CLIENT_KIND;
 use crate::presets::PRESET_KIND;
 use crate::seal::Reading;
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
+use crate::store::Store;
 
 /// What the audit log calls it (`crate::audit::SEAL_ACTIONS`).
 pub const SEALS_SETTLED: &str = "seals_settled";
@@ -172,42 +173,61 @@ impl Gate {
         let Some(store) = self.store() else {
             return 0;
         };
-        let seals = self.seals();
-        let Reading::Open(opened) = seals.reading() else {
+        if !matches!(self.seals().reading(), Reading::Open(_)) {
             return 0;
-        };
-        let mut settled = 0;
-        for (kind, id) in self.seals_to_drop() {
-            if seals.unseal(kind, &id) {
-                settled += 1;
-            }
         }
-        // Once there is a register the level of a pane is in it, and its notes
-        // are taken in below.
-        let lowered: &[&str] = if seals.limits_marked() {
-            &[PANE_SETS_KIND]
-        } else {
-            &[PANE_LEVEL_KIND, PANE_SETS_KIND]
-        };
-        for kind in lowered {
-            for (id, sealed) in opened.kept(kind) {
-                let Some(now) = live_value(&store, kind, &id) else {
-                    continue;
-                };
-                if now != sealed
-                    && is_no_more(kind, &now, &sealed)
-                    && seals.seal_written(kind, &id, &now)
-                {
-                    settled += 1;
-                }
-            }
-        }
+        let settled = self.settle_entries(&store);
         self.settle_limits();
         if settled > 0 {
             // It holds whether the entry can be written or not.
             let _ = self.note_user(SEALS_SETTLED);
         }
         settled
+    }
+
+    /// The seals of entries, in one step against a click in any window. A seal
+    /// goes without the turn of all windows as well: that gives nothing. What
+    /// gets one is read from a file, and another window may be writing less
+    /// into it right now: not without that turn, and by the seals as the vault
+    /// has them in it. Until the next time the entry holds alone.
+    fn settle_entries(&self, store: &Store) -> usize {
+        let _turn = self.kept_turn();
+        self.all_windows(|alone| {
+            let seals = self.seals();
+            let Reading::Open(opened) = seals.read_again() else {
+                return 0;
+            };
+            let mut settled = 0;
+            for (kind, id) in self.seals_to_drop() {
+                if seals.unseal(kind, &id) {
+                    settled += 1;
+                }
+            }
+            if alone.is_none() {
+                return settled;
+            }
+            // Once there is a register the level of a pane is in it, and its
+            // notes are taken in after this.
+            let lowered: &[&str] = if seals.limits_marked() {
+                &[PANE_SETS_KIND]
+            } else {
+                &[PANE_LEVEL_KIND, PANE_SETS_KIND]
+            };
+            for kind in lowered {
+                for (id, sealed) in opened.kept(kind) {
+                    let Some(now) = live_value(store, kind, &id) else {
+                        continue;
+                    };
+                    if now != sealed
+                        && is_no_more(kind, &now, &sealed)
+                        && self.seal_no(kind, &id, &now)
+                    {
+                        settled += 1;
+                    }
+                }
+            }
+            settled
+        })
     }
 }
 

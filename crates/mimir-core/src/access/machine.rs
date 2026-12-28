@@ -25,7 +25,7 @@
 
 use mimir_proto::control::{Level, Levels};
 
-use super::{AccessSettings, Clicked, Gate, PANE_PERMISSION};
+use super::{AccessSettings, Clicked, Gate, Yes, PANE_PERMISSION};
 use crate::audit::AuditEntry;
 use crate::limits::register::{Moment, Word};
 use crate::limits::{standing, Limits, MachineInForce, MachineItem, Standing, Take};
@@ -178,9 +178,8 @@ impl Gate {
     /// The same for a caller that has the turn at the disk already.
     pub(super) fn take_on_machine_in_turn(&self, items: &[MachineItem]) -> HowKept {
         let before = self.look_at_machine();
-        {
+        let untold = {
             let mut state = self.state();
-            state.took_away();
             for item in items {
                 let mut news = !before.machine.is_taken(*item);
                 if let MachineItem::Level(level) = item {
@@ -191,7 +190,9 @@ impl Gate {
                     state.unlogged.push(*item);
                 }
             }
-        }
+            state.took_away()
+        };
+        self.tell(untold);
         let takes: Vec<Take> = items.iter().map(|item| item.take()).collect();
         self.seals().limits_take(&takes)
     }
@@ -230,7 +231,7 @@ impl Gate {
     /// this window or another one ([`Gate::gives`]). `false` then, and if it
     /// could not be written. No level is switched on by it.
     pub(super) fn give_on_machine(&self, items: &[MachineItem], clicked: Clicked) -> bool {
-        let give = || self.give_on_machine_in_turn(items, clicked.seen.elsewhere);
+        let give = |_: Yes<'_>| self.give_on_machine_in_turn(items, clicked.seen.elsewhere);
         self.gives(clicked.seen, give) == Some(true)
     }
 
@@ -263,14 +264,16 @@ impl Gate {
             changes.map(MachineItem::Level).collect()
         };
         let (goes_on, goes_off) = (of(true), of(false));
-        {
+        let untold = {
             let mut state = self.state();
             // Off is a word like every other that takes: a yes from before it
             // that still waits for its turn is not carried out.
-            if state.settings.enabled && !settings.enabled {
-                state.took_away();
-            }
+            let goes_off = state.settings.enabled && !settings.enabled;
             state.settings.enabled = settings.enabled;
+            goes_off.then(|| state.took_away())
+        };
+        if let Some(untold) = untold {
+            self.tell(untold);
         }
         if !goes_off.is_empty() {
             self.take_on_machine_in_turn(&goes_off);

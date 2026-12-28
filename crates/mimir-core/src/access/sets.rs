@@ -37,7 +37,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Clicked, Gate, PaneSession, SessionPlace, Taken, Unconfirmed, UserChange};
+use super::{Clicked, Gate, PaneSession, SessionPlace, Taken, Unconfirmed, UserChange, Yes};
 use crate::audit::is_profile_id;
 use crate::seal::{Reading, Verified};
 use crate::sets::{
@@ -572,8 +572,8 @@ impl Gate {
         action: &'static str,
         clicked: Clicked,
     ) -> bool {
-        let write = || store.put(SET_KIND, id, set).is_ok() && self.sealed_now(SET_KIND, id, set);
-        self.note_set(action, None, id) && self.gives(clicked.seen, write) == Some(true)
+        let written = |yes: Yes<'_>| self.put_yes(yes, store, SET_KIND, id, set);
+        self.note_set(action, None, id) && self.gives(clicked.seen, written) == Some(true)
     }
 
     /// Writes an entry of the user's about a set. `false` if the log does

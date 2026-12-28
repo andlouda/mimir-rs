@@ -30,7 +30,7 @@ use super::machine::Look;
 use super::presets::unsaid_end;
 use super::{
     live_value, stored_developer, AnswerWay, Begun, Clicked, DeveloperMode, DeveloperSwitch, Gate,
-    StandingList, Ticket, UserChange, Widening, WideningRefused, DEVELOPER_KIND,
+    StandingList, Ticket, UserChange, Widening, WideningRefused, Yes, DEVELOPER_KIND,
 };
 use crate::limits::register::Moment;
 use crate::limits::MachineItem;
@@ -384,12 +384,14 @@ impl Gate {
 
     /// The one step against every click: the turn at the disk is held from the
     /// question whether anything was taken since until the last write. Nothing
-    /// here waits for the log.
+    /// here waits for the log. So is the turn of all windows.
     fn open_confirmed(&self, asked: Asked, clicked: Clicked) -> PresetOpened {
         let _turn = self.kept_turn();
-        if self.was_overtaken(clicked.seen) {
-            return PresetOpened::Overtaken;
-        }
+        self.yes_in_turn(clicked.seen, |yes| self.open_in_turn(asked, clicked, yes))
+            .unwrap_or(PresetOpened::Overtaken)
+    }
+
+    fn open_in_turn(&self, asked: Asked, clicked: Clicked, yes: Yes<'_>) -> PresetOpened {
         let same = asked.about.widenings.iter().all(|what| match what {
             Widening::StandingCounts(list) => self.standing_list() == *list,
             _ => true,
@@ -399,6 +401,7 @@ impl Gate {
         }
         let mut opener = Opener {
             gate: self,
+            yes,
             hook_entry: asked.hook_entry,
             look: self.look_at_machine(),
             clicked: clicked.seen.elsewhere,
@@ -452,8 +455,9 @@ impl Gate {
     }
 
     /// Writes the developer mode and has it hold, with the turn at the disk:
-    /// for [`Opener`] alone, which has the user's yes to it.
-    fn put_developer_in_turn(&self, mode: DeveloperMode) -> bool {
+    /// for [`Opener`] alone, which has the user's yes to it. In this run it is
+    /// on only once it has its seal.
+    fn put_developer_in_turn(&self, yes: Yes<'_>, mode: DeveloperMode) -> bool {
         if self.rights_wait_for_vault() {
             return false;
         }
@@ -464,11 +468,11 @@ impl Gate {
         let Some(id) = known.or_else(|| Store::new_id().ok()) else {
             return false;
         };
-        if store.put(DEVELOPER_KIND, &id, &mode).is_err() {
-            return false;
+        let counts = self.put_yes(yes, &store, DEVELOPER_KIND, &id, &mode);
+        if counts {
+            self.state().developer = mode;
         }
-        self.state().developer = mode;
-        self.sealed_now(DEVELOPER_KIND, &id, &mode)
+        counts
     }
 
     /// Writes into the log, once, that what a preset had opened until the next
@@ -568,6 +572,7 @@ impl Switches for Narrower<'_> {
 /// disk, so it takes none itself.
 struct Opener<'a> {
     gate: &'a Gate,
+    yes: Yes<'a>,
     hook_entry: HookEntry,
     /// The register as it was when nothing had been given yet.
     look: Look,
@@ -600,11 +605,12 @@ impl Switches for Opener<'_> {
                 let Some(mode) = without(gate.developer_switches(), what) else {
                     return Taken::Not;
                 };
-                {
+                let untold = {
                     let mut state = gate.state();
-                    state.took_away();
                     state.developer = state.developer.at_most(mode);
-                }
+                    state.took_away()
+                };
+                gate.tell(untold);
                 let _ = gate.take_at_click(&UserChange::Developer(mode));
                 gate.developer_taken(what)
             }
@@ -618,6 +624,7 @@ impl Switches for Opener<'_> {
     fn give(&mut self, what: Opening) -> bool {
         self.left = self.left.saturating_sub(1);
         let now = self.gate.developer_switches();
+        let developer = |mode| self.gate.put_developer_in_turn(self.yes, mode);
         let done = match what {
             Opening::StandingCounts => {
                 self.also.push(MachineItem::Standing);
@@ -627,12 +634,12 @@ impl Switches for Opener<'_> {
                 self.levels.push(MachineItem::Level(level));
                 true
             }
-            Opening::DeveloperOn => self.gate.put_developer_in_turn(DeveloperMode {
+            Opening::DeveloperOn => developer(DeveloperMode {
                 on: true,
                 off_at_start: true,
                 ..now
             }),
-            Opening::DeveloperSshOn => self.gate.put_developer_in_turn(DeveloperMode {
+            Opening::DeveloperSshOn => developer(DeveloperMode {
                 ssh: true,
                 off_at_start: true,
                 ..now

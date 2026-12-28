@@ -12,7 +12,7 @@ use super::{
     CLIENT_REMOVED, CLIENT_UNPINNED,
 };
 use crate::access::at_click::{Click, Seen};
-use crate::access::{live_value, Clicked, Gate, UserChange, Widening};
+use crate::access::{live_value, Clicked, Gate, UserChange, Widening, Yes};
 use crate::audit::{is_profile_id, AuditEntry};
 use crate::client_keys::{
     is_shell, named_in_log, remove_key_file, write_key_file, ClientKey, ClientValue, CLIENT_KIND,
@@ -83,7 +83,7 @@ impl Gate {
         // In the turn of all windows, and looked at again in it: another one
         // may have made a client of this name since (finding L3 of the review
         // of 28 December 2026).
-        let write = |turn: &InTurn<'_>| {
+        let write = |turn: &InTurn<'_>, yes: Yes<'_>| {
             if !turn.is_alone() {
                 return Err(ClientNotMade::NotKept);
             }
@@ -91,9 +91,7 @@ impl Gate {
                 return Err(ClientNotMade::NotConfirmed);
             }
             self.has_room_for(&store, &name)?;
-            if store.put(CLIENT_KIND, &id, &value).is_ok()
-                && self.sealed_now(CLIENT_KIND, &id, &value)
-            {
+            if self.put_yes(yes, &store, CLIENT_KIND, &id, &value) {
                 return Ok(());
             }
             // Without its seal it lets nobody in, and nobody has its key:
@@ -101,7 +99,10 @@ impl Gate {
             let _ = store.delete(CLIENT_KIND, &id);
             Err(ClientNotMade::NotKept)
         };
-        let why = match self.gives(clicked.seen, || self.client_nos.turn(write)) {
+        let written = self.gives(clicked.seen, |yes| {
+            self.client_nos.turn(|turn| write(turn, yes))
+        });
+        let why = match written {
             Some(Ok(())) => {
                 return Ok(MadeClient {
                     id,
@@ -233,6 +234,15 @@ impl Gate {
                 return;
             };
             if highest >= value.highest {
+                return;
+            }
+            // Another window may be lowering it in this very moment, and the
+            // entry that was read here would be written over that. The list
+            // takes the lower of both and holds the client down, whatever its
+            // entry says; the entry follows once the seals are settled.
+            if !turn.is_alone() {
+                click.lowered = keep_beside();
+                click.failed |= !click.lowered;
                 return;
             }
             value.highest = highest;
@@ -369,7 +379,7 @@ impl Gate {
         if !change(&mut value) {
             return false;
         }
-        let mut write = |turn: &InTurn<'_>| {
+        let mut write = |turn: &InTurn<'_>, yes: Yes<'_>| {
             // Another window may have lowered or removed it since the click,
             // and up to this very moment (block K1b).
             let there = self.seals().reading().entry(&store, CLIENT_KIND, client);
@@ -388,12 +398,13 @@ impl Gate {
             // (finding N5). Last: until the new entry has its seal the old one
             // may count, and the lower level is what holds it down (finding L2
             // of the review of 28 December 2026).
-            store.put(CLIENT_KIND, client, &value).is_ok()
-                && self.sealed_now(CLIENT_KIND, client, &value)
+            self.put_yes(yes, &store, CLIENT_KIND, client, &value)
                 && (action != CLIENT_LEVEL || kept == raised || turn.lift(client))
         };
         let done = self.note_client(action, client, level)
-            && self.gives(seen, || self.client_nos.turn(&mut write)) == Some(true);
+            && self.gives(seen, |yes| {
+                self.client_nos.turn(|turn| write(turn, yes))
+            }) == Some(true);
         self.look_at_clients();
         done
     }

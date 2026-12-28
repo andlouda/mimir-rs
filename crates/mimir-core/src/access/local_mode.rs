@@ -16,9 +16,9 @@
 //! Only the window calls the functions that change anything here: there is
 //! no tool for one, and there must never be one.
 
-use super::at_click::Click;
+use super::at_click::{Click, Seen};
 use super::named_list::{ListInForce, NamedList};
-use super::{Clicked, Gate, SealedKind, Unconfirmed, UserChange};
+use super::{Clicked, Gate, SealedKind, Unconfirmed, UserChange, Yes};
 use crate::audit::AuditEntry;
 use crate::bar_sets::{
     local_mode_holds, named_in_log, read_bar, read_local, LocalMode, LOCAL_MODE_KIND,
@@ -110,35 +110,45 @@ impl Gate {
             return false;
         }
         let mode = LocalMode::only_bar(list);
-        let write = || {
+        let write = |yes: Yes<'_>| {
             if !self.still_in_force(&store, in_force) {
                 return false;
             }
             let Ok(id) = Store::new_id() else {
                 return false;
             };
-            if !self.lift_hook(list, clicked.seen) {
-                return false;
-            }
-            // One entry says it: any other goes first.
+            // One entry says it: any other goes first. The register comes last:
+            // it holds down an older entry whose seal still stands, and a run
+            // that breaks off before it leaves a hook that asks.
             let others = self.local_mode_entries(&store);
-            let written = others
+            let counts = others
                 .iter()
                 .all(|old| self.delete_with_seal(&store, LOCAL_MODE_KIND, old))
-                && store.put(LOCAL_MODE_KIND, &id, &mode).is_ok()
-                && self.sealed_now(LOCAL_MODE_KIND, &id, &mode);
-            if !written {
-                // The yes is none, so the register holds back again: an older
-                // entry whose seal still stands would count otherwise.
-                let _ = self.restrict_hook();
+                && self.put_yes(yes, &store, LOCAL_MODE_KIND, &id, &mode);
+            if counts && self.lift_hook_or_unseal(&id, list, clicked.seen) {
+                return true;
             }
-            written
+            // Nothing of a yes that is none stays.
+            let _ = store.delete(LOCAL_MODE_KIND, &id);
+            false
         };
         let done = self.gives(clicked.seen, write) == Some(true);
         if !done {
             self.note_only_bar_not_given();
         }
         done
+    }
+
+    /// The last step of a yes to "only bar", once its entry `id` has its seal:
+    /// the register allows it. If that cannot be, the seal goes again, and the
+    /// register holds back whatever of it was lifted.
+    pub(super) fn lift_hook_or_unseal(&self, id: &str, list: Option<&str>, seen: Seen) -> bool {
+        if self.lift_hook(list, seen) {
+            return true;
+        }
+        let _ = self.restrict_hook();
+        self.seals().dropped(LOCAL_MODE_KIND, id);
+        false
     }
 
     /// Writes that the hook asks after all, where it does: "only bar" was

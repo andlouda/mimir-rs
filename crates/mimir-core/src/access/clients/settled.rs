@@ -154,7 +154,7 @@ impl Gate {
             return false;
         };
         let done = self.note_user(CLIENTS_CHECKED)
-            && self.gives(clicked.seen, || {
+            && self.gives(clicked.seen, |_| {
                 self.client_nos.turn(|turn| turn.clear_settled(&settled))
             }) == Some(true);
         self.look_at_clients();
