@@ -28,7 +28,7 @@ use mimir_proto::{Event, PaneId, Request, Response};
 use mimir_ui::access::{
     ai_state, audit_state, key_directory, with_commands, with_level, Access, GateWork,
 };
-use mimir_ui::ai_page::AiPageEvent;
+use mimir_ui::ai_page::{AiPageEvent, AiState};
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
@@ -44,6 +44,8 @@ use mimir_ui::only_run::OnlyRun;
 use mimir_ui::pane_folders::PaneFolders;
 use mimir_ui::pane_names::{PaneNames, SessionKey};
 use mimir_ui::places::{listen_for_hooks, listen_for_logins, KeptIn, Paths, Running};
+use mimir_ui::preset_changes::{change_presets, open_preset, Owners};
+use mimir_ui::preset_view::PresetsState;
 use mimir_ui::run_mark::{self, RunMark};
 use mimir_ui::session_list::{self, Hosts, KeepAt, TakeOver};
 use mimir_ui::settings_entries::{self, SettingsEntries};
@@ -682,6 +684,9 @@ fn main() -> ExitCode {
     // open. One run does this, the one that keeps the window.
     if let (true, Some(access)) = (only_run.keeps_the_window(), &access) {
         gate_work.settle(&access.gate, || {});
+        // And the log hears that a preset of the last run ended with it.
+        let gate = Arc::clone(&access.gate);
+        gate_work.push(move || gate.log_ended_preset());
     }
 
     let access_at_the_end = access.clone();
@@ -1565,6 +1570,8 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     // handed to the window. The log is no part of it: its page asks for it.
     let (refresh, mut refreshes) = mpsc::channel::<()>(1);
     let program = std::env::current_exe().ok();
+    let preset_setup = watched_setup.clone();
+    let request_setup = watched_setup.clone();
     cx.spawn({
         let access = access.clone();
         let unavailable = ai_unavailable.clone();
@@ -1577,10 +1584,17 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 };
                 let (access, unavailable, program) =
                     (access.clone(), unavailable.clone(), program.clone());
+                let setup = preset_setup.clone();
                 let state = cx
                     .background_spawn(async move {
+                        let presets = access
+                            .as_deref()
+                            .map(|access| PresetsState::read(&access.gate, &setup));
                         let access = access.as_deref().ok_or(unavailable.as_str());
-                        let state = ai_state(access, isolated, test_interface, None);
+                        let state = AiState {
+                            presets,
+                            ..ai_state(access, isolated, test_interface, None)
+                        };
                         with_commands(state, program.as_deref())
                     })
                     .await;
@@ -1755,6 +1769,31 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 .withdraw_widening(mimir_core::access::Ticket(*ticket));
                         }
                     }
+                    // Settings presets: what gets stricter holds at once, the
+                    // rest once the gate has logged and kept it.
+                    WorkspaceEvent::Preset(request) => {
+                        if let Some(access) = &access {
+                            let owners = Owners {
+                                work: &gate_work,
+                                gate: &access.gate,
+                                core: &sealer,
+                                setup: &request_setup,
+                            };
+                            change_presets(owners, request, &emitter, shows_it(), cx);
+                        }
+                    }
+                    WorkspaceEvent::PresetAsked { ticket, what } => {
+                        if let Some(access) = &access {
+                            let ticket = mimir_core::access::Ticket(*ticket);
+                            access.gate.ask_to_widen_all(ticket, what.clone());
+                        }
+                    }
+                    WorkspaceEvent::PresetConfirmed { ticket, way } => {
+                        if let Some(access) = &access {
+                            let yes = (*ticket, *way);
+                            open_preset(&gate_work, &access.gate, yes, &emitter, shows_it(), cx);
+                        }
+                    }
                     // The user switched simple AI commands of a pane: the
                     // gate decides and logs it; the refresh below shows
                     // what it decided.
@@ -1818,6 +1857,12 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                     if !enabled {
                                         access.disconnect_all();
                                     }
+                                }
+                                // Off holds for the machine, whatever the
+                                // page showed: also after a restart, and in
+                                // every other window.
+                                AiPageEvent::LevelToggled(level, false) => {
+                                    gate_work.level_off(&access.gate, *level, shows_it());
                                 }
                                 AiPageEvent::LevelToggled(level, on) => {
                                     let (level, on) = (*level, *on);

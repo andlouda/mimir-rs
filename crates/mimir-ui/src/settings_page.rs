@@ -83,7 +83,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    actions, div, prelude::*, rgb, App, Context, Div, EventEmitter, FocusHandle, Focusable,
+    actions, div, prelude::*, rgb, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     HighlightStyle, KeyBinding, MouseButton, ScrollHandle, SharedString, Stateful, StyledText,
     Task, Window,
 };
@@ -99,12 +99,16 @@ use crate::page_layout::{
 };
 use crate::shortcuts::{self, Scope, Shortcut};
 use crate::startup::{Persistence, Rendering};
+use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
     m, TextSize, INDENT, MONO_FONT, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, ROW_HEIGHT,
     SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
 };
 
 mod limits;
+mod presets;
+
+pub use presets::PresetRequest;
 
 actions!(
     settings_page,
@@ -121,6 +125,13 @@ actions!(
         Smaller,
         /// Chooses the next larger text size.
         Larger,
+        /// Compares what holds with the preset before.
+        PreviousPreset,
+        /// Compares what holds with the next preset.
+        NextPreset,
+        /// Applies the preset that is compared: what gets stricter. What it
+        /// opens asks in a bar of its own, which takes no key.
+        ApplyPreset,
     ]
 );
 
@@ -130,6 +141,9 @@ const KEY_CONTEXT: &str = "SettingsPage";
 const SIZE_CONTEXT: &str = "SettingsTextSize";
 /// The key context of the button that copies the profiles.
 const COPY_CONTEXT: &str = "SettingsCopyProfiles";
+/// The key context of the presets to compare with: only there do the arrow
+/// keys go from one to the next.
+const PRESETS_CONTEXT: &str = "SettingsPresets";
 /// How high the bar under the chosen text size is, and how far it stands
 /// from the lower edge of its button.
 const CHOSEN_BAR: f32 = 2.;
@@ -164,6 +178,7 @@ const PERSISTENCE_ENTRY: &str = r#""persistence": "tmux" | "none""#;
 /// Registers the key binding of the page. It only applies while the page
 /// has the keyboard, so Escape in a pane stays input for its program.
 pub fn init(cx: &mut App) {
+    text_field::init(cx);
     cx.bind_keys([
         KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
         KeyBinding::new("tab", FocusNext, Some(KEY_CONTEXT)),
@@ -172,6 +187,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("space", Press, Some(COPY_CONTEXT)),
         KeyBinding::new("left", Smaller, Some(SIZE_CONTEXT)),
         KeyBinding::new("right", Larger, Some(SIZE_CONTEXT)),
+        KeyBinding::new("left", PreviousPreset, Some(PRESETS_CONTEXT)),
+        KeyBinding::new("up", PreviousPreset, Some(PRESETS_CONTEXT)),
+        KeyBinding::new("right", NextPreset, Some(PRESETS_CONTEXT)),
+        KeyBinding::new("down", NextPreset, Some(PRESETS_CONTEXT)),
+        KeyBinding::new("enter", ApplyPreset, Some(PRESETS_CONTEXT)),
     ]);
     cx.bind_keys(page_layout::keys(KEY_CONTEXT));
 }
@@ -335,6 +355,10 @@ pub enum PlaceKind {
     PaneLevels,
     /// The sets of approvals the user made, one entry each.
     ApprovalSets,
+    /// The settings presets the user saved, one entry each.
+    OwnPresets,
+    /// Which settings preset was chosen last, as one entry.
+    ActivePreset,
     /// Which sets of approvals the user chose for panes, one entry for each
     /// session.
     PaneSets,
@@ -411,7 +435,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 54] = [
+    pub const ALL: [PlaceKind; 56] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -444,6 +468,8 @@ impl PlaceKind {
         PlaceKind::PaneSwitches,
         PlaceKind::PaneLevels,
         PlaceKind::ApprovalSets,
+        PlaceKind::OwnPresets,
+        PlaceKind::ActivePreset,
         PlaceKind::PaneSets,
         PlaceKind::BarLists,
         PlaceKind::LocalHookMode,
@@ -506,6 +532,8 @@ impl PlaceKind {
             | PlaceKind::PaneSwitches
             | PlaceKind::PaneLevels
             | PlaceKind::ApprovalSets
+            | PlaceKind::OwnPresets
+            | PlaceKind::ActivePreset
             | PlaceKind::PaneSets
             | PlaceKind::BarLists
             | PlaceKind::LocalHookMode
@@ -615,6 +643,8 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::PaneSwitches => "settings.place_pane_switches",
         PlaceKind::PaneLevels => "settings.place_pane_levels",
         PlaceKind::ApprovalSets => "settings.place_approval_sets",
+        PlaceKind::OwnPresets => "settings.place_own_presets",
+        PlaceKind::ActivePreset => "settings.place_active_preset",
         PlaceKind::PaneSets => "settings.place_pane_sets",
         PlaceKind::BarLists => "settings.place_bar_lists",
         PlaceKind::LocalHookMode => "settings.place_local_hook_mode",
@@ -711,6 +741,16 @@ pub struct SettingsPage {
     /// What Mimir holds in the system's keyring; `None` until the owner
     /// said it, and then nothing is shown of it.
     keyring: Option<KeyringHeld>,
+    /// The settings presets and what holds, as the owner said; `None` until
+    /// then, and nothing is shown of them.
+    presets: Option<presets::Shown>,
+    /// The keyboard on the presets to compare with.
+    presets_focus: FocusHandle,
+    /// What came of the last thing the user did there, as the owner said.
+    presets_said: Vec<String>,
+    /// The name and the note a preset of the user's is saved under.
+    preset_name: Entity<TextField>,
+    preset_note: Entity<TextField>,
     /// The comparison, while it runs. It ends with the page.
     _looking: Option<Task<()>>,
     /// Where the main part is scrolled to. Held here and not by the
@@ -739,6 +779,16 @@ impl LaidOut for SettingsPage {
 impl SettingsPage {
     pub fn new(info: SettingsInfo, cx: &mut Context<Self>) -> Self {
         let scroll = ScrollHandle::new();
+        let preset_name = cx.new(TextField::new);
+        let preset_note = cx.new(TextField::new);
+        for field in [&preset_name, &preset_note] {
+            cx.subscribe(field, |page: &mut Self, _, event: &TextFieldEvent, cx| {
+                if *event == TextFieldEvent::Submitted {
+                    page.save_preset(cx);
+                }
+            })
+            .detach();
+        }
         let mut page = Self {
             info,
             text_size: TextSize::DEFAULT,
@@ -747,6 +797,11 @@ impl SettingsPage {
             copy_focus: cx.focus_handle(),
             installed: None,
             keyring: None,
+            presets: None,
+            presets_focus: cx.focus_handle(),
+            presets_said: Vec::new(),
+            preset_name,
+            preset_note,
             _looking: None,
             layout: PageLayout::new(&scroll),
             scroll,
@@ -875,8 +930,9 @@ impl SettingsPage {
         self.step_text_size(true, cx);
     }
 
-    /// Tab: from the page to the text size, then to the button that copies
-    /// the profiles where there is one, and back to the page.
+    /// Tab: from the page to the text size, then to the presets, then to the
+    /// button that copies the profiles where there is one, and back to the
+    /// page.
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
         self.move_focus(1, window, cx);
     }
@@ -886,7 +942,12 @@ impl SettingsPage {
     }
 
     fn move_focus(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let fields = [&self.preset_name, &self.preset_note].map(|field| field.focus_handle(cx));
         let mut stops = vec![&self.focus_handle, &self.size_focus];
+        if self.presets.is_some() {
+            stops.push(&self.presets_focus);
+            stops.extend(&fields);
+        }
         if self.info.production.is_some() {
             stops.push(&self.copy_focus);
         }
@@ -1327,12 +1388,15 @@ impl SettingsPage {
     ) -> Vec<Div> {
         // The first name stands close under the band; the others are set
         // apart from the section above them.
-        let mut shortcuts = vec![page::section(t!("settings.shortcuts").into_owned()).mt(m(PAD))];
+        let presets = self.preset_rows(window, cx);
+        let mut shortcuts = vec![page::section(t!("settings.shortcuts").into_owned())
+            .when(presets.is_empty(), |title| title.mt(m(PAD)))];
         shortcuts.extend(shortcut_groups());
         let mut installation = vec![page::section(t!("settings.installation").into_owned())];
         installation.extend(self.installation());
         installation.extend(self.instance(window, cx));
         let sections = [
+            (t!("preset.title"), presets),
             (t!("settings.shortcuts"), shortcuts),
             (t!("settings.installation"), installation),
             (t!("settings.installed"), self.installed_program()),

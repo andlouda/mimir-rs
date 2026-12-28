@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use super::super::beside::{Beside, Now, Said};
 use super::super::{lock, SealVault};
 use super::end::Drafted;
+use super::how_kept::Own;
 use super::InForce;
 use crate::limits::register::{Register, Revisions};
 use crate::limits::writes::count_begins;
@@ -26,6 +27,8 @@ pub(in crate::seal) struct Held {
     /// is put back if this end does not happen either.
     pub(super) broke_off: Mutex<Option<Said>>,
     pub(super) last: Mutex<Last>,
+    /// The words of this run beside the vault.
+    pub(super) own: Own,
 }
 
 pub(super) struct Last {
@@ -39,8 +42,8 @@ pub(super) struct Last {
     pub(super) fresh: bool,
     /// The one of the secret when it was read ([`SealVault::stamp`]).
     pub(super) stamp: Option<String>,
-    /// Which write of it was read.
-    pub(super) write: u64,
+    /// Which write of each part of it was read.
+    pub(super) write: Revisions,
     /// Another window wrote since, and this run has seen that: whoever takes
     /// the note of it away does not make this copy the last word again.
     pub(super) overtaken: bool,
@@ -57,7 +60,7 @@ impl Last {
             told: false,
             fresh: false,
             stamp: None,
-            write: 0,
+            write: Revisions::default(),
             overtaken: false,
             handed: false,
         }
@@ -82,6 +85,7 @@ impl Held {
             drafted: Mutex::default(),
             broke_off: Mutex::default(),
             last: Mutex::new(Last::never()),
+            own: Own::default(),
         }
     }
 
@@ -124,8 +128,8 @@ impl Held {
     }
 
     /// Whether the note says that the register was written after this.
-    fn was_written_after(&self, write: u64) -> bool {
-        matches!(self.beside.witness(), Ok(last) if last.sessions > write)
+    fn was_written_after(&self, write: Revisions) -> bool {
+        matches!(self.beside.witness(), Ok(last) if last.is_after(write))
     }
 
     /// The vault is locked, or its seals do not read: what this run read
@@ -155,7 +159,7 @@ impl Held {
             return (InForce::Unreadable, true);
         }
         match self.beside.witness() {
-            Ok(last) if last.sessions <= write => {}
+            Ok(last) if !last.is_after(write) => {}
             Ok(_) => {
                 // For good, unless a window is in the middle of a write that
                 // the vault does not take any more.
@@ -193,14 +197,27 @@ impl Held {
         knows && handed && self.end_in(&self.beside).is_some()
     }
 
-    /// What this window read last, however old it is; the strictest where that
-    /// did not read, and nothing where it never looked.
+    /// What this window read last, however old it is: levels and sets, bar
+    /// lists, the hook, and what is taken on the machine with its counts. The
+    /// strictest where that did not read, and nothing where it never looked.
     pub(super) fn ever_read(&self) -> Limits {
-        let last = lock(&self.last);
-        match &last.said {
-            InForce::Is(kept) => (**kept).clone(),
+        let said = lock(&self.last).said.clone();
+        match said {
+            InForce::Is(kept) => (*kept).clone(),
             InForce::Nothing => Limits::default(),
-            InForce::Unreadable => Limits::after_a_loss(),
+            InForce::Unreadable => self.all_lost(),
+        }
+    }
+
+    /// Nobody can say what the register said: the strictest, counting on above
+    /// every taking a window may have noted, with the bar lists this run read
+    /// before. For a list there is no strictest, so those are not left out.
+    pub(super) fn all_lost(&self) -> Limits {
+        let bars = lock(&self.last).bars.clone();
+        let lost = Limits::after_a_loss().counting_from(count_begins());
+        match bars {
+            Some(read) => lost.with_bars_of((*read).clone()),
+            None => lost,
         }
     }
 

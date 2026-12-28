@@ -521,3 +521,35 @@ async fn a_yes_never_writes_over_a_later_no_of_another_window() {
         }
     }
 }
+
+/// Finding M1 of the review of `w-p1c`, for the clients: a window whose vault
+/// is locked lowers one, which it can only keep beside the vault, while a yes
+/// to more waits in another window. Fails if that yes lifts the later "no".
+#[test]
+fn a_client_lowered_in_a_locked_window_stays_lowered_against_an_older_yes() {
+    let setup = setup();
+    let made = setup.makes("laptop", Level::Navigate);
+    let locked = setup.place.another_window();
+    let there = gate_of(
+        setup.vault,
+        &setup.directory,
+        &Arc::new(Store::open(setup.directory.path()).unwrap()),
+        &locked,
+        &setup.window,
+        &setup.log,
+        &setup.now,
+    );
+    let to = |highest| UserChange::ClientLevel {
+        client: made.id.clone(),
+        highest,
+    };
+    let raised = Widening::ClientLevelRaised {
+        client: made.id.clone(),
+        highest: Level::Run,
+    };
+    setup.confirmed(1, raised);
+    let clicked = setup.gate.clicked();
+    there.finish(there.begin(to(Level::Read)));
+    assert!(setup.gate.begin_ticketed(to(Level::Run), clicked).is_none());
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+}

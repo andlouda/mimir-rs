@@ -233,13 +233,18 @@ impl Gate {
             click.failed = true;
             return;
         };
-        self.restrict_bar(id, list.name.clone(), rule);
-        if list.rules.iter().any(|known| known == rule) {
-            return;
+        let there = list.rules.iter().any(|known| known == rule);
+        if !there {
+            list.rules.push(rule.to_vec());
         }
-        list.rules.push(rule.to_vec());
+        // Said to no register either: what the window calls refused must not
+        // hold there.
         if !list.is_sound() {
             click.failed = true;
+            return;
+        }
+        self.restrict_bar(id, list.name.clone(), rule);
+        if there {
             return;
         }
         let _ = self.lower_entry(store, BAR_KIND, id, stored.as_ref(), &list, true, click);
@@ -256,9 +261,9 @@ impl Gate {
     /// Takes a rule out of a bar list, which gives. `false`, and nothing
     /// written, while the vault has to be opened first, for a list that does
     /// not carry its seal, for the last rule, and if the log does not take
-    /// it.
+    /// it. One that only a register still holds goes the same way.
     pub fn remove_bar_rule(&self, clicked: Clicked, id: &str, rule: &[String]) -> bool {
-        self.change_bar(clicked, id, |list| {
+        self.change_bar(clicked, id, Some(rule), |list| {
             let before = list.rules.len();
             list.rules.retain(|known| known != rule);
             list.rules.len() < before
@@ -268,7 +273,7 @@ impl Gate {
     /// Gives a bar list another name; `false` as for
     /// [`Gate::remove_bar_rule`].
     pub fn name_bar_list(&self, clicked: Clicked, id: &str, name: &str) -> bool {
-        self.change_bar(clicked, id, |list| {
+        self.change_bar(clicked, id, None, |list| {
             let name = one_line(name, MAX_NAME);
             let other = name != list.name;
             list.name = name;
@@ -298,11 +303,13 @@ impl Gate {
         if !self.note_bar(BAR_REMOVED, id) {
             return false;
         }
-        // The entry first: what stays behind if one of the two fails is the
-        // seal, and what it keeps bars on. The other way round a failed write
-        // left an entry nobody vouches for as all there was of the list.
+        // The register first, for another window may have said no since. Then
+        // the entry: what stays behind if one of the two fails is the seal, and
+        // what it keeps bars on. The other way round a failed write left an
+        // entry nobody vouches for as all there was of the list.
         let remove = || {
             says().as_ref() == Some(&list)
+                && self.lift_bar_list(id, clicked.seen)
                 && store.delete(BAR_KIND, id).is_ok()
                 && self.seals().unseal(BAR_KIND, id)
         };
@@ -311,11 +318,13 @@ impl Gate {
 
     /// Changes a bar list that carries its seal the way `change` says, and
     /// seals what comes of it. If the seal cannot be made, the one that
-    /// stands holds beside the shorter entry: nothing is given.
+    /// stands holds beside the shorter entry: nothing is given. `gone`: the
+    /// rule that leaves the list, also where only a register has it still.
     fn change_bar(
         &self,
         clicked: Clicked,
         id: &str,
+        gone: Option<&[String]>,
         change: impl FnOnce(&mut BarValue) -> bool,
     ) -> bool {
         if self.rights_wait_for_vault() {
@@ -331,11 +340,15 @@ impl Gate {
         let Some(mut list) = read.counted_as::<BarValue>().filter(BarValue::is_sound) else {
             return false;
         };
-        if !change(&mut list) || !list.is_sound() || !self.note_bar(BAR_SAVED, id) {
+        let changed = change(&mut list) || gone.is_some_and(|rule| self.register_bars(id, rule));
+        if !changed || !list.is_sound() || !self.note_bar(BAR_SAVED, id) {
             return false;
         }
-        let write =
-            || store.put(BAR_KIND, id, &list).is_ok() && self.sealed_now(BAR_KIND, id, &list);
+        let write = || {
+            gone.is_none_or(|rule| self.lift_bar(id, rule, clicked.seen))
+                && store.put(BAR_KIND, id, &list).is_ok()
+                && self.sealed_now(BAR_KIND, id, &list)
+        };
         self.gives(clicked.seen, write) == Some(true)
     }
 

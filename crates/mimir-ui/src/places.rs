@@ -273,6 +273,14 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         kept(mimir_core::access::PANE_LEVEL_KIND),
     );
     place(PlaceKind::ApprovalSets, kept(mimir_core::sets::SET_KIND));
+    place(
+        PlaceKind::OwnPresets,
+        kept(mimir_core::presets::PRESET_KIND),
+    );
+    place(
+        PlaceKind::ActivePreset,
+        kept(mimir_core::presets::ACTIVE_KIND),
+    );
     place(PlaceKind::PaneSets, kept(mimir_core::sets::PANE_SETS_KIND));
     place(PlaceKind::BarLists, kept(mimir_core::bar_sets::BAR_KIND));
     place(

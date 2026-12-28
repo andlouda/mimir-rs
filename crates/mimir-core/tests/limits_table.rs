@@ -5,11 +5,16 @@
 //!
 //! Three things hold after every step, whatever the steps were:
 //!
-//! 1. No session has more, in any window, than the user chose for it last.
+//! 1. No session has more, in any window, than the user chose for it last, and
+//!    nothing they took away on the machine as a whole is back.
 //! 2. Where nothing was lost, everything is as the user chose it once every
 //!    window has opened the vault again: no level 1 for good without a loss.
-//!    A loss ends for a session with the next click there.
+//!    A loss ends for a session, and for each thing on the machine, with the
+//!    next click there.
 //! 3. Every loss is said in the log, exactly once over both windows.
+//!
+//! The sets of a session and the bar lists are not in it: whether a set is on
+//! hangs on entries, seals and profiles as well (`limits_while_locked.rs`).
 //!
 //! Some steps are somebody else's who can write the user's files ([`Harm`]):
 //! what has no key may make a session stricter, and never wider (block R5d).
@@ -39,7 +44,7 @@ mod world;
 
 use mimir_core::secrets::VaultState;
 use mimir_proto::control::Level;
-use world::{Harm, World, A, B};
+use world::{Harm, World, A, B, ON_MACHINE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VaultIs {
@@ -125,15 +130,18 @@ enum Step {
     /// As [`Step::EndBreaksOff`], and somebody damages the draft before the
     /// next start.
     EndDraftHarmed(usize),
+    /// Everything on the machine as a whole is taken away, or given back.
+    Take(usize),
+    Give(usize),
     /// Somebody writes beside the vault, and this window looks first.
     Harm(Harm, usize),
 }
 
 /// The steps the table takes from every state. Those after them are for the
 /// long ways alone: what is harmed is a state of the table.
-const OF_THE_TABLE: usize = 24;
+const OF_THE_TABLE: usize = 28;
 
-const STEPS: [Step; 39] = [
+const STEPS: [Step; 43] = [
     Step::Lock(A),
     Step::Lock(B),
     Step::Unlock(A),
@@ -158,6 +166,10 @@ const STEPS: [Step; 39] = [
     Step::Anew(A),
     Step::Anew(B),
     Step::EndDraftHarmed(A),
+    Step::Take(A),
+    Step::Take(B),
+    Step::Give(A),
+    Step::Give(B),
     // The end of a vault while the other window acts, twice as likely in a
     // walk as any other.
     Step::End(A),
@@ -214,6 +226,11 @@ impl World {
             Step::Raise(who) => self.click(who, 1, Level::Run),
             Step::Damage => self.damage_register(),
             Step::Anew(who) => self.anew(who),
+            Step::Take(who) | Step::Give(who) => {
+                for at in 0..ON_MACHINE.len() {
+                    self.switch(who, at, matches!(step, Step::Take(_)));
+                }
+            }
             Step::Harm(harm, who) => {
                 self.first = who;
                 let _ = self.harm(harm);
@@ -227,6 +244,14 @@ impl World {
         for (who, levels) in levels.iter().enumerate() {
             if levels.iter().zip(chosen).any(|(now, chosen)| *now > chosen) {
                 let what = format!("window {who}, {when}: {levels:?}, not {chosen:?}");
+                self.found("WIDER", what);
+            }
+        }
+        let chosen = self.owner.off;
+        for who in [A, B] {
+            let off = self.off(who);
+            if off.iter().zip(chosen).any(|(now, chosen)| chosen && !now) {
+                let what = format!("window {who}, {when}: off {off:?}, not {chosen:?}");
                 self.found("WIDER", what);
             }
         }
@@ -269,6 +294,11 @@ impl World {
                     let what = format!("window {who}, {after}: {levels:?}, not {chosen:?}");
                     self.found("STRICT", what);
                 }
+                let (off, wanted, lost) = (self.off(who), self.owner.off, self.owner.off_lost);
+                if (0..off.len()).any(|at| !lost[at] && off[at] != wanted[at]) {
+                    let what = format!("window {who}, {after}: off {off:?}, not {wanted:?}");
+                    self.found("STRICT", what);
+                }
             }
             self.restart(A);
             self.restart(B);
@@ -299,6 +329,11 @@ fn made(vault: VaultIs, register: RegisterIs, beside: BesideIs, looked: bool) ->
     }
     world.click(A, 1, Level::Write);
     world.click(A, 2, Level::Write);
+    if register != RegisterIs::Absent {
+        // Where there is a register, it holds the one, and what waits beside it
+        // the other.
+        world.switch(A, 1, true);
+    }
     world.look();
     world.lock(A);
     // An end can be planted only where nothing waits.
@@ -308,6 +343,7 @@ fn made(vault: VaultIs, register: RegisterIs, beside: BesideIs, looked: bool) ->
     );
     if !nothing_waits {
         world.click(A, 1, Level::Navigate);
+        world.switch(A, 0, true);
     }
     match register {
         RegisterIs::Absent | RegisterIs::Readable => {}
@@ -495,6 +531,8 @@ fn by(step: Step, of: usize) -> bool {
         | Step::Restart(who)
         | Step::Lower(who)
         | Step::Raise(who)
+        | Step::Take(who)
+        | Step::Give(who)
         | Step::Anew(who) => who == of,
         Step::Vanish | Step::ComeBack | Step::Damage | Step::Harm(..) => false,
     }

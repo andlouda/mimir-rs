@@ -14,7 +14,7 @@ use mimir_core::access::{Gate, PaneSession, SealedKind, UserChange, PANE_LEVEL_K
 use mimir_core::bar_sets::BAR_KIND;
 use mimir_core::limits::register::{Kept, Register, BARS_NAME, LIMITS_NAME};
 use mimir_core::limits::{bar, hook, level, sets, Hook, Limits, Place, Shown};
-use mimir_core::seal::{MemorySeals, SealState, INDEX_NAME, PROFILE_KIND};
+use mimir_core::seal::{HowKept, MemorySeals, SealState, INDEX_NAME, PROFILE_KIND};
 use mimir_core::sets::{PANE_SETS_KIND, REVIEW};
 use mimir_proto::control::Level;
 use mimir_proto::ssh::{SshProfile, SshPurpose};
@@ -511,7 +511,7 @@ fn what_was_restricted_while_locked_reaches_the_register_at_the_next_opening() {
     setup.place.lock();
     assert!(gate.set_pane_level_unticketed(2, Level::Read));
     assert!(gate.add_bar_rule(&list, &words("make-all")));
-    assert!(!gate.local_hook_asks());
+    assert_eq!(gate.local_hook_asks(), HowKept::Noted);
     assert_eq!(gate.pane_level(2), Level::Read);
     let gate = restart(&mut setup);
     setup.place.unlock();

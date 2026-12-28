@@ -5,9 +5,8 @@
 
 use super::super::beside::{Beside, NoWitness, Now, Said};
 use super::super::{lock, Inner, Reading, SealState, Seals, LEVEL_KIND};
-use super::InForce;
+use super::{stamp_of, InForce};
 use crate::limits::moved::Old;
-use crate::limits::register::LIMITS_NAME;
 use crate::limits::{Limits, Take};
 
 /// What the draft of an end was made from.
@@ -46,10 +45,13 @@ impl Seals {
     }
 
     /// The vault is about to end: what its register and the seals of before
-    /// restrict in any session is written as a draft. Where this run cannot
-    /// say what that is, every session is at the lowest level without a set
-    /// until the user lifts it. `false` if it could not be written, or if it
-    /// cannot be told right now which write was the last.
+    /// restrict in any session, in any bar list, of the hook and on the machine
+    /// as a whole, is written as a draft. Where this run cannot say what that
+    /// is, the strictest holds until the user lifts it ([`Held::all_lost`]).
+    /// `false` if it could not be written, or if it cannot be told right now
+    /// which write was the last.
+    ///
+    /// [`Held::all_lost`]: super::Held::all_lost
     ///
     /// Of a vault that is gone already something beside it may say that it
     /// ended, and what it left. Another window writes that, and so can whoever
@@ -71,7 +73,7 @@ impl Seals {
                 .map(|levels| crate::access::sealed_levels(&levels)),
         };
         // Before the look: what is written meanwhile changes it.
-        let stamp = inner.vault.stamp(LIMITS_NAME);
+        let stamp = stamp_of(inner.vault.as_ref());
         let told = self.limits_told(inner);
         // The last word is what this window read: the draft of a run that broke
         // off knows no better.
@@ -123,11 +125,11 @@ impl Seals {
             None => Drafted::Lost,
         });
         let last = held.last_write();
-        let limits = known.unwrap_or_else(Limits::after_a_loss);
+        let limits = known.unwrap_or_else(|| held.all_lost());
         held.beside
             .alone(|alone| held.beside.bear_witness(last, alone));
         held.draft.replace(Said {
-            limits: limits.restricts_sessions().then_some(limits),
+            limits: limits.says_something().then_some(limits),
             of: Some(last.sessions),
             unsaid,
         })
@@ -140,7 +142,7 @@ impl Seals {
         self.inner
             .as_ref()
             .is_none_or(|inner| match lock(&inner.limits.drafted).as_ref() {
-                Some(Drafted::From(stamp)) => *stamp == inner.vault.stamp(LIMITS_NAME),
+                Some(Drafted::From(stamp)) => *stamp == stamp_of(inner.vault.as_ref()),
                 Some(Drafted::Lost) | None => true,
             })
     }

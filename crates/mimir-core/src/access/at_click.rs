@@ -74,7 +74,7 @@ use super::{
 };
 use crate::audit::is_profile_id;
 use crate::limits::register::Moment;
-use crate::seal::Reading;
+use crate::seal::{HowKept, Reading};
 use crate::sets::SET_KIND;
 use crate::store::Store;
 
@@ -107,6 +107,8 @@ pub(super) struct Click {
     /// The switches of the developer mode as the page showed them before a
     /// change of them ([`Gate::developer_switches`]).
     pub(super) developer_before: Option<DeveloperMode>,
+    /// How long it holds that the hook of this machine asks again.
+    pub(super) hook_kept: Option<HowKept>,
     /// The rights waited for the vault at the click ([`Gate::
     /// rights_wait_for_vault`]): then what was read there is nobody's word,
     /// and the change only takes, also if the vault opens before it is
@@ -133,8 +135,16 @@ pub(super) struct Seen {
     pub(super) takes: u64,
     pub(super) elsewhere: Moment,
     /// The same of what other windows took from the clients of the control
-    /// interface (`crate::seal::beside::clients`).
+    /// interface, which they keep in a file of its own while their vault is
+    /// locked (`crate::seal::beside::clients`).
     pub(super) clients: u64,
+}
+
+impl Seen {
+    /// Whether another window took something away between the two.
+    pub(super) fn differs_elsewhere(&self, other: &Self) -> bool {
+        (self.elsewhere, self.clients) != (other.elsewhere, other.clients)
+    }
 }
 
 impl State {
@@ -189,6 +199,7 @@ impl Gate {
     /// How many takings were begun so far, for [`Gate::clicked`] alone: what
     /// it says is handed to [`Gate::gives`] with the write.
     fn takes_seen(&self) -> Seen {
+        self.seals().limits_look_first();
         self.hear_of_clients();
         self.state().seen()
     }
@@ -201,8 +212,10 @@ impl Gate {
     }
 
     /// Whether the user took anything away since `seen`, in this window or in
-    /// another one, wherever that one keeps it. The one question before
-    /// anything that gives is written; asked with the turn at the disk.
+    /// another one, wherever that one keeps it: in the vault, or beside it. The
+    /// one question before anything that gives is written; asked with the turn
+    /// at the disk (finding M1 of the review of `w-p1c`: a "no" beside the vault
+    /// was not counted, and a yes from before it lifted it).
     pub(super) fn was_overtaken(&self, seen: Seen) -> bool {
         // What another window took away is known only once it was read.
         self.seals().limits_look();

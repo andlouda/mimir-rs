@@ -30,6 +30,11 @@
 //! has to change for it, and a gate that takes no other way for a widening
 //! is one comparison in `confirm_widening`.
 //!
+//! A settings preset opens several things with one yes (`docs/SPEC.md`,
+//! "Einstellungsvorlagen"): [`Gate::ask_to_widen_all`] asks for a list under
+//! one ticket. Its yes writes one entry for each, and grants all of them
+//! once the last one is written, or none.
+//!
 //! [`Gate::begin`] and the plain setters refuse a widening. An isolation
 //! the window made itself, before it knew whose pane it is, is none.
 //! `super::unticketed` has the ways without a ticket, for tests and for the
@@ -39,7 +44,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use mimir_proto::control::Level;
 
-use super::{AccessSettings, AnswerWay, Begun, Clicked, Gate, UserChange, USER_ROLE, WINDOW};
+use super::at_click::Seen;
+use super::{
+    AccessSettings, AnswerWay, Begun, Clicked, Gate, StandingList, UserChange, USER_ROLE, WINDOW,
+};
 use crate::audit::{AuditEntry, AuditOutcome};
 
 /// For how long a ticket has to have stood before its yes counts, by the
@@ -73,6 +81,9 @@ pub enum Widening {
     DeveloperSshOn,
     /// The developer mode no longer goes off at every start.
     DeveloperStays,
+    /// What the user allowed for good counts again: this, and nothing else.
+    /// Only a settings preset asks for it.
+    StandingCounts(StandingList),
     /// A client of the control interface is made: whoever has its key is let
     /// in, up to this level. The name is the user's word.
     ClientMade { name: String, highest: Level },
@@ -98,6 +109,7 @@ impl Widening {
             | Widening::DeveloperOn
             | Widening::DeveloperSshOn
             | Widening::DeveloperStays
+            | Widening::StandingCounts(_)
             | Widening::ClientMade { .. }
             | Widening::ClientLevelRaised { .. }
             | Widening::ClientUnpinned { .. }
@@ -119,6 +131,7 @@ impl Widening {
             Widening::DeveloperOn => "developer_mode_confirmed",
             Widening::DeveloperSshOn => "developer_ssh_confirmed",
             Widening::DeveloperStays => "developer_stays_confirmed",
+            Widening::StandingCounts(_) => "standing_counts_confirmed",
             Widening::ClientMade { .. } => "ai_client_make_confirmed",
             Widening::ClientLevelRaised { .. } => "ai_client_level_confirmed",
             Widening::ClientUnpinned { .. } => "ai_client_unpin_confirmed",
@@ -146,8 +159,8 @@ pub struct Ticket(pub u64);
 /// Why a ticket was not taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WideningRefused {
-    /// The gate has no such ticket: never asked, withdrawn, used, or gone
-    /// with its time.
+    /// The gate has no such ticket: never asked, withdrawn, used, gone with
+    /// its time, or one for a list and the user took something away since.
     NoSuchTicket,
     /// It has not stood for [`WIDENING_REST_MS`] yet. It stands on.
     TooEarly,
@@ -155,13 +168,38 @@ pub enum WideningRefused {
     NotLogged,
 }
 
+/// What was asked under one ticket.
+#[derive(Debug)]
+struct Asked {
+    /// Never empty, and nothing twice.
+    list: Vec<Widening>,
+    /// When it was asked, by the gate's clock.
+    at: u64,
+    /// What the user had taken away by then.
+    seen: Seen,
+    /// Asked with [`Gate::ask_to_widen_all`]: the list was made from what held
+    /// at that moment, so whatever was taken since ends the question. That
+    /// about one thing ends with what another window took.
+    is_list: bool,
+}
+
+impl Asked {
+    fn is_overtaken(&self, now: Seen) -> bool {
+        if self.is_list {
+            self.seen != now
+        } else {
+            self.seen.differs_elsewhere(&now)
+        }
+    }
+}
+
 /// What the gate keeps of tickets.
 #[derive(Debug, Default)]
 pub(super) struct Widenings {
     /// The highest ticket that was ever asked with.
     last: u64,
-    /// The tickets that stand: what each is for and when it was asked.
-    asked: BTreeMap<u64, (Widening, u64)>,
+    /// The tickets that stand, by their number.
+    asked: BTreeMap<u64, Asked>,
     /// What was confirmed and logged and has not been used: until when.
     granted: Vec<(Widening, u64)>,
     /// The panes whose isolation the window made itself, before it knew
@@ -189,7 +227,27 @@ impl Gate {
     /// now, by the gate's clock. `false` if a ticket of this number or a
     /// higher one was asked with before: a ticket is never used twice.
     pub fn ask_to_widen(&self, ticket: Ticket, what: Widening) -> bool {
+        self.ask(ticket, vec![what], false)
+    }
+
+    /// The same for several widenings the user is asked about at once, each
+    /// on a line of its own: one yes, for all of them or for none. `false`
+    /// as well for an empty list and for one that names something twice.
+    ///
+    /// What the user takes away while the question stands ends it, whatever
+    /// it is about: the list says what opens as things stood when it was
+    /// asked ([`Gate::confirm_widenings`]).
+    pub fn ask_to_widen_all(&self, ticket: Ticket, list: Vec<Widening>) -> bool {
+        self.ask(ticket, list, true)
+    }
+
+    fn ask(&self, ticket: Ticket, list: Vec<Widening>, is_list: bool) -> bool {
+        let twice = (list.iter().enumerate()).any(|(at, what)| list[..at].contains(what));
+        if list.is_empty() || twice {
+            return false;
+        }
         let now = (self.clock)();
+        let seen = self.clicked().seen;
         let mut state = self.state();
         let kept = &mut state.widenings;
         if ticket.0 <= kept.last {
@@ -197,11 +255,17 @@ impl Gate {
         }
         kept.last = ticket.0;
         kept.asked
-            .retain(|_, (_, asked)| now.saturating_sub(*asked) <= WIDENING_PATIENCE_MS);
+            .retain(|_, asked| now.saturating_sub(asked.at) <= WIDENING_PATIENCE_MS);
         while kept.asked.len() >= MOST_TICKETS {
             kept.asked.pop_first();
         }
-        kept.asked.insert(ticket.0, (what, now));
+        let asked = Asked {
+            list,
+            at: now,
+            seen,
+            is_list,
+        };
+        kept.asked.insert(ticket.0, asked);
         true
     }
 
@@ -219,21 +283,43 @@ impl Gate {
     /// The user said yes to what this ticket asked, and the yes came this
     /// way. Checks the ticket, writes the entry of the user's that says
     /// what was confirmed and how, and grants the widening once. May wait
-    /// for the log: not for the window's own thread.
+    /// for the log: not for the window's own thread. Of a list
+    /// ([`Gate::ask_to_widen_all`]) it names the first.
     pub fn confirm_widening(
         &self,
         ticket: Ticket,
         way: AnswerWay,
     ) -> Result<Widening, WideningRefused> {
+        let list = self.confirm_widenings(ticket, way)?;
+        list.into_iter().next().ok_or(WideningRefused::NoSuchTicket)
+    }
+
+    /// The same, with everything the ticket asked: an entry for each, in the
+    /// order of the list, and all of them granted after the last one.
+    ///
+    /// If the log does not take one of them nothing is granted. Those before
+    /// it stand in the log then, and say no more than the entry of a single
+    /// widening does: that the user said yes, not what came of it.
+    pub fn confirm_widenings(
+        &self,
+        ticket: Ticket,
+        way: AnswerWay,
+    ) -> Result<Vec<Widening>, WideningRefused> {
+        // What another window took away is known only once it was read. Not with
+        // the state locked: this may ask the vault.
+        self.seals().limits_look();
+        self.hear_of_clients();
         let now = (self.clock)();
-        let what = {
+        let list = {
             let mut state = self.state();
+            let seen_now = state.seen();
             let kept = &mut state.widenings;
-            let Some((_, asked)) = kept.asked.get(&ticket.0) else {
+            let Some(asked) = kept.asked.get(&ticket.0) else {
                 return Err(WideningRefused::NoSuchTicket);
             };
-            let stood = now.saturating_sub(*asked);
-            if stood > WIDENING_PATIENCE_MS {
+            let stood = now.saturating_sub(asked.at);
+            let overtaken = asked.is_overtaken(seen_now);
+            if stood > WIDENING_PATIENCE_MS || overtaken {
                 kept.asked.remove(&ticket.0);
                 return Err(WideningRefused::NoSuchTicket);
             }
@@ -242,10 +328,25 @@ impl Gate {
             }
             // Used from here on, whatever the log says.
             match kept.asked.remove(&ticket.0) {
-                Some((what, _)) => what,
+                Some(asked) => asked.list,
                 None => return Err(WideningRefused::NoSuchTicket),
             }
         };
+        for what in &list {
+            // No entry, no widening.
+            if !self.note_confirmed(what, way, now) {
+                return Err(WideningRefused::NotLogged);
+            }
+        }
+        let until = (self.clock)().saturating_add(GRANT_MS);
+        let granted = list.iter().map(|what| (what.clone(), until));
+        self.state().widenings.granted.extend(granted);
+        Ok(list)
+    }
+
+    /// Writes the entry that says the user confirmed this widening, and how.
+    /// `false` if the log does not take it.
+    fn note_confirmed(&self, what: &Widening, way: AnswerWay, now: u64) -> bool {
         let entry = AuditEntry {
             time: now,
             role: USER_ROLE,
@@ -264,13 +365,7 @@ impl Gate {
             remote_port: None,
             ssh_key: None,
         };
-        // No entry, no widening.
-        if self.audit.record(&entry).is_err() {
-            return Err(WideningRefused::NotLogged);
-        }
-        let until = (self.clock)().saturating_add(GRANT_MS);
-        self.state().widenings.granted.push((what.clone(), until));
-        Ok(what)
+        self.audit.record(&entry).is_ok()
     }
 
     /// Says whether the isolation of a pane is one the window made itself
@@ -389,7 +484,7 @@ impl Gate {
         }
         // The question and the change are one step against a click.
         let turn = self.kept_turn();
-        if self.state().seen() != clicked.seen {
+        if self.was_overtaken(clicked.seen) {
             return None;
         }
         // An isolation that is let go is nobody's any more, and one that
@@ -440,10 +535,12 @@ impl Gate {
             return false;
         }
         let turn = self.kept_turn();
-        if self.state().seen() != clicked.seen {
+        if self.was_overtaken(clicked.seen) {
             return false;
         }
-        self.set_settings_in_turn(settings, &turn);
-        true
+        let done = self.set_settings_in_turn(settings, &turn);
+        drop(turn);
+        self.log_machine_takings();
+        done
     }
 }

@@ -38,7 +38,7 @@ use crate::markdown::MarkdownEvent;
 use crate::overview_page::{OverviewPageEvent, OverviewView};
 use crate::record_page::RecordPageEvent;
 use crate::sessions_page::SessionsPageEvent;
-use crate::settings_page::SettingsPageEvent;
+use crate::settings_page::{PresetRequest, SettingsPageEvent};
 use crate::sidebar::{Choice, SidebarEvent};
 use crate::ssh_page::SshPageEvent;
 use crate::terminal::{CloseChoice, TerminalViewEvent};
@@ -886,6 +886,21 @@ const ALL: &[Trigger] = &[
         tools(&["set_text_size"]),
     ),
     entry("settings_page::Press", HAND),
+    // What holds, compared with a settings preset: it changes what the page
+    // shows and nothing else. No tool, all the same: the page names the
+    // chosen preset and says whether the developer mode is on, and no client
+    // is told either (docs/SPEC.md, "Einstellungsvorlagen").
+    entry("settings_page::PreviousPreset", RIGHTS),
+    entry("settings_page::NextPreset", RIGHTS),
+    entry("click:settings.preset", RIGHTS),
+    // Applying one, and the user's own: they set what a client may do.
+    entry("settings_page::ApplyPreset", RIGHTS),
+    entry("event:PresetRequest.Apply", RIGHTS),
+    entry("event:PresetRequest.Save", RIGHTS),
+    entry("event:PresetRequest.Rename", RIGHTS),
+    entry("event:PresetRequest.Delete", RIGHTS),
+    // The bar with everything a preset opens (`workspace/presets.rs`).
+    entry("click:preset-bar.answer", RIGHTS),
     entry("event:SettingsPageEvent.CopyProfilesRequested", PROFILES),
     // The button that shows the whole list of what Mimir is built from in
     // the place of the page's content, and closes it: it changes what the
@@ -1408,6 +1423,16 @@ pub fn settings_page_event(event: &SettingsPageEvent) -> &'static str {
         SettingsPageEvent::CopyProfilesRequested => {
             on_list!("event:SettingsPageEvent.CopyProfilesRequested")
         }
+    }
+}
+
+/// The entry of what the page Settings asks about presets.
+pub fn preset_request(request: &PresetRequest) -> &'static str {
+    match request {
+        PresetRequest::Apply(_) => on_list!("event:PresetRequest.Apply"),
+        PresetRequest::Save { .. } => on_list!("event:PresetRequest.Save"),
+        PresetRequest::Rename { .. } => on_list!("event:PresetRequest.Rename"),
+        PresetRequest::Delete { .. } => on_list!("event:PresetRequest.Delete"),
     }
 }
 

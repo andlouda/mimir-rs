@@ -1,0 +1,142 @@
+//! What a run has heard of other windows beside the vault, so that a yes from
+//! before loses against their "no" (`docs/SPEC.md`, "Die Grundhaltung dieses
+//! Rechners im Register"; finding M1 of the review of `w-p1c`): the register of
+//! the vault counts that for itself, and a "no" that has no vault to go into is
+//! written here.
+//!
+//! And the one note that is about level 1 alone. Everywhere else level 1 is the
+//! strictest there is, so where nothing can be read it would come back although
+//! the user switched it off (finding M3 of the same review).
+
+use super::super::{lock, HeldNote, HELD_KIND};
+use super::{Beside, Now, OnDisk};
+use crate::limits::{machine_taken, Limits, MachineItem};
+
+/// The id of the note about level 1, and what it is about.
+const LEVEL_1: &str = "11a1750be51de07e11a1750be51de083";
+pub(super) const LEVEL_1_ABOUT: &str = "limits_level_1";
+const OFF: &str = "off";
+const ON: &str = "on";
+
+/// What stood there when this run looked last.
+#[derive(Default)]
+pub(super) struct Heard {
+    /// It looked at all.
+    began: bool,
+    write: u64,
+    limits: Option<Limits>,
+    /// It was a loss, whose counts nobody knows.
+    lost: bool,
+    /// How often somebody else restricted more than was known here.
+    overtaken: u64,
+}
+
+impl Heard {
+    /// Whether this restricts something that was not known, or took something
+    /// again that was given back in between.
+    fn is_more(&self, now: Option<&Limits>) -> bool {
+        let nothing = Limits::default();
+        let (before, now) = (
+            self.limits.as_ref().unwrap_or(&nothing),
+            now.unwrap_or(&nothing),
+        );
+        let counted = |item| machine_taken(now, item) > machine_taken(before, item);
+        !before.restricts_no_less_than(now)
+            || (!self.lost && MachineItem::ALL.into_iter().any(counted))
+    }
+}
+
+impl Beside {
+    /// Compares what the files say with what this run knew. What it wrote
+    /// itself it knows already ([`Beside::wrote_itself`]). A pair that does not
+    /// fit may be half a write, and is heard once it is whole or
+    /// [`Beside::hear_loss`] says that it is none.
+    pub(super) fn hear(&self, disk: &OnDisk) {
+        let Now::Is(said) = &disk.now else {
+            return;
+        };
+        let mut heard = lock(&self.heard);
+        if heard.began && disk.write <= heard.write {
+            return;
+        }
+        let more = heard.began && heard.is_more(said.limits.as_ref());
+        *heard = Heard {
+            began: true,
+            write: disk.write,
+            limits: said.limits.clone(),
+            lost: false,
+            overtaken: heard.overtaken + u64::from(more),
+        };
+    }
+
+    /// There is a loss, seen with the turn: the strictest holds, which nobody
+    /// clicked in this window.
+    pub(super) fn hear_loss(&self) {
+        let mut heard = lock(&self.heard);
+        if heard.lost {
+            return;
+        }
+        *heard = Heard {
+            limits: Some(Limits::after_a_loss()),
+            lost: true,
+            overtaken: heard.overtaken + u64::from(heard.began),
+            began: true,
+            write: heard.write,
+        };
+    }
+
+    /// This run writes it itself: no "no" of anybody else's.
+    pub(super) fn wrote_itself(&self, write: u64, limits: Option<Limits>) {
+        let mut heard = lock(&self.heard);
+        heard.began = true;
+        heard.write = write;
+        heard.limits = limits;
+        heard.lost = false;
+    }
+
+    /// How often other windows restricted something here, as far as this one
+    /// has looked.
+    pub(in crate::seal) fn overtaken(&self) -> u64 {
+        lock(&self.heard).overtaken
+    }
+
+    /// Looks for the first time, where nothing did yet: what stood there before
+    /// a click is not a "no" said after it.
+    pub(in crate::seal) fn look_first(&self) {
+        let began = lock(&self.heard).began;
+        if !began {
+            let _ = self.now();
+        }
+    }
+
+    /// Whether the user switched level 1 off, by the note alone: asked where the
+    /// register says nothing that is sure. It has no key and can only bar, so
+    /// one that does not read bars as well.
+    pub(in crate::seal) fn level_1_is_noted_off(&self) -> bool {
+        self.level_1_note() == Some(true)
+    }
+
+    /// `None` where there is no note.
+    fn level_1_note(&self) -> Option<bool> {
+        let note = match self.store()?.get::<HeldNote>(HELD_KIND, LEVEL_1) {
+            Ok(entry) => entry?.value?,
+            Err(_) => return Some(true),
+        };
+        Some(note.kind != LEVEL_1_ABOUT || note.entry != ON)
+    }
+
+    /// Notes whether level 1 is switched off; no note where it never was.
+    pub(in crate::seal) fn note_level_1(&self, off: bool) {
+        if self.level_1_note().unwrap_or(false) == off {
+            return;
+        }
+        if let Some(store) = self.store() {
+            let note = HeldNote {
+                kind: LEVEL_1_ABOUT.to_owned(),
+                entry: if off { OFF } else { ON }.to_owned(),
+            };
+            // Tried again every minute ([`crate::seal::Seals::take_limits_lost`]).
+            let _ = store.put(HELD_KIND, LEVEL_1, &note);
+        }
+    }
+}

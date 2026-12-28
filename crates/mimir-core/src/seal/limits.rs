@@ -17,8 +17,8 @@
 //! What this run read last holds on only while it is known to be the last
 //! word:
 //!
-//! - **Vault open:** the file is the one it was read from
-//!   ([`super::SealVault::stamp`]), or it is read again.
+//! - **Vault open:** both files are the ones it was read from ([`stamp_of`]),
+//!   or it is read again.
 //! - **Locked:** the same. A file another window wrote since cannot be read,
 //!   and the strictest holds.
 //! - **Gone:** there is no file to compare. A note bears witness which write
@@ -42,6 +42,8 @@
 
 mod end;
 mod held;
+mod how_kept;
+mod readings;
 #[cfg(test)]
 mod tests;
 
@@ -50,15 +52,22 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use super::beside::{split, Now, Said};
-use super::{lock, read_kept, Inner, Kept as KeptSeals, Opened, Reading, SealState, Seals};
+use super::beside::{Now, Said};
+use super::{
+    lock, read_kept, Inner, Kept as KeptSeals, Opened, Reading, SealState, SealVault, Seals,
+};
 use crate::limits::moved;
-use crate::limits::register::{Kept, Moment, NotKept, Revisions, Word, LIMITS_NAME};
-use crate::limits::{Limits, Place, Take};
+use crate::limits::register::{
+    apart, Kept, Moment, NotKept, Revisions, Word, BARS_NAME, LIMITS_NAME,
+};
+use crate::limits::writes::count_begins;
+use crate::limits::{Known, Limits, Place, Take};
 use crate::store::Store;
 use mimir_proto::control::Level;
 
 pub(super) use held::Held;
+use how_kept::Answer;
+pub use how_kept::HowKept;
 
 /// The kind and the id of the seal that says that the register was made. No
 /// entry of the store belongs to it.
@@ -82,7 +91,8 @@ pub(crate) enum InForce {
     Unreadable,
 }
 
-/// Everything that says what the user restricted in sessions, at one moment.
+/// Everything that says what the user restricted, at one moment. What it says of
+/// each thing is in [`readings`].
 pub(crate) struct Registers {
     pub(crate) vault: InForce,
     /// Whether this run knows that there is no register in the vault where
@@ -91,6 +101,9 @@ pub(crate) struct Registers {
     /// the same (finding H1 of the review of 27 December 2026).
     pub(crate) told: bool,
     beside: Vec<Arc<Limits>>,
+    /// The note beside the vault says that the user switched level 1 off. It
+    /// counts only where the registers say nothing that is sure.
+    level_1_noted_off: bool,
 }
 
 impl Registers {
@@ -130,6 +143,15 @@ impl Registers {
     }
 }
 
+/// What tells that somebody wrote the register: it is two secrets, and a rule
+/// of a bar list is in the second one alone. `None` where there is none.
+pub(super) fn stamp_of(vault: &dyn SealVault) -> Option<String> {
+    let bars = vault.stamp(BARS_NAME).unwrap_or_default();
+    vault
+        .stamp(LIMITS_NAME)
+        .map(|sessions| format!("{sessions} {bars}"))
+}
+
 impl Inner {
     /// Whether there is something of the register that does not read, where
     /// nothing says whether it was made: the index does not read either.
@@ -161,6 +183,7 @@ impl Seals {
                 vault: InForce::Nothing,
                 told: true,
                 beside: Vec::new(),
+                level_1_noted_off: false,
             };
         };
         let mut beside = self.limits_beside(inner);
@@ -171,11 +194,16 @@ impl Seals {
                 beside.push(later);
             }
         }
-        Registers {
+        let mut registers = Registers {
             vault,
             told,
             beside: beside.into_iter().map(Arc::new).collect(),
+            level_1_noted_off: false,
+        };
+        if !registers.is_sure() {
+            registers.level_1_noted_off = inner.limits.beside.level_1_is_noted_off();
         }
+        registers
     }
 
     /// What the register of the vault says. Quick while nothing changed.
@@ -194,11 +222,11 @@ impl Seals {
                 inner.limits.when_gone()
             }
             Reading::Withheld(_) => {
-                let stamp = inner.vault.stamp(LIMITS_NAME);
+                let stamp = stamp_of(inner.vault.as_ref());
                 inner.limits.when_withheld(stamp)
             }
             Reading::Open(opened) => {
-                let stamp = inner.vault.stamp(LIMITS_NAME);
+                let stamp = stamp_of(inner.vault.as_ref());
                 {
                     let last = lock(&inner.limits.last);
                     if last.fresh && last.stamp == stamp {
@@ -212,19 +240,36 @@ impl Seals {
 
     /// Reads the register again, for a yes that is about to lift something:
     /// another window may have restricted something since the user clicked
-    /// ([`Seals::limits_moment`]).
+    /// ([`Seals::limits_moment`]). And what lies beside the vault: there is
+    /// where a window without an open vault says its "no" (finding M1 of the
+    /// review of `w-p1c`).
     pub(crate) fn limits_look(&self) {
+        if let Some(inner) = self.inner.as_ref() {
+            let _ = inner.limits.beside.now();
+        }
         if let (Some(inner), Reading::Open(opened)) = (self.inner.as_ref(), self.reading()) {
             let _ = read(inner, &opened);
         }
     }
 
-    /// What a click right now has seen of other windows.
+    /// What a click right now has seen of other windows, in the vault and
+    /// beside it. From memory.
     pub(crate) fn limits_moment(&self) -> Moment {
         self.inner
             .as_ref()
-            .map(|inner| inner.limits.register.moment())
+            .map(|inner| {
+                let beside = inner.limits.beside.overtaken();
+                inner.limits.register.moment().with_beside(beside)
+            })
             .unwrap_or_default()
+    }
+
+    /// Before the first click of a run: what stands beside the vault by then is
+    /// no later "no".
+    pub(crate) fn limits_look_first(&self) {
+        if let Some(inner) = self.inner.as_ref() {
+            inner.limits.beside.look_first();
+        }
     }
 
     /// Says these words to the register, if there is one that reads. `false`
@@ -232,7 +277,7 @@ impl Seals {
     /// since a word that lifts was clicked; without a register there is
     /// nothing to refuse, and what was there before has them.
     pub(crate) fn limits_say(&self, words: &[Word], clicked: Moment) -> bool {
-        self.limits_say_where(words, clicked, true)
+        self.limits_say_where(words, clicked, true).done
     }
 
     /// Says to the register what an entry or a seal says already: where the
@@ -263,51 +308,58 @@ impl Seals {
 
     /// Where a word goes: into the register of an open vault that has one,
     /// and otherwise beside the vault, if anything is kept there or `beside`
-    /// says that this word has to be.
-    fn limits_say_where(&self, words: &[Word], clicked: Moment, beside: bool) -> bool {
+    /// says that this word has to be. For [`Seals::limits_say_where`] alone.
+    fn limits_say_there(&self, words: &[Word], clicked: Moment, beside: bool) -> Answer {
+        let answer = |done, kept| Answer { done, kept };
         let Some(inner) = self.inner.as_ref() else {
-            return true;
+            // No vault and no place beside it.
+            return answer(true, HowKept::ThisRunOnly);
         };
         if words.is_empty() {
-            return true;
+            return answer(true, HowKept::Sealed);
         }
+        let held = &inner.limits;
+        // Where it is not to be, the entry or the seal it came from has it.
+        let say_beside = || {
+            if beside {
+                held.say_beside(words)
+            } else {
+                HowKept::Noted
+            }
+        };
         let reading = self.reading();
         let vault = match reading {
             Reading::Open(_) => self.limits(),
-            Reading::Withheld(_) => {
-                if beside {
-                    limits_say_beside(inner, words);
-                }
-                return true;
-            }
+            // What lifts has no effect here: nothing can be given.
+            Reading::Withheld(_) => return answer(true, say_beside()),
             Reading::Unsealed | Reading::Held(_) => InForce::Nothing,
         };
-        match vault {
+        let said = match vault {
             InForce::Nothing => {
                 self.limits_from_draft(inner);
-                limits_beside_says(inner, words)
+                held.beside_says(words, clicked, true)
             }
-            InForce::Unreadable => {
-                if beside {
-                    limits_say_beside(inner, words);
-                }
-                false
-            }
+            InForce::Unreadable => answer(false, say_beside()),
             InForce::Is(_) => {
                 let said = self.write_register(inner, words, clicked);
-                if matches!(said, Err(NotKept::Vault | NotKept::Refused(_))) && beside {
-                    limits_say_beside(inner, words);
-                }
+                let kept = match said {
+                    Err(NotKept::Vault | NotKept::Refused(_)) => say_beside(),
+                    Ok(()) | Err(NotKept::Overtaken) => HowKept::Sealed,
+                };
                 if matches!(said, Err(NotKept::Overtaken | NotKept::Vault)) {
-                    return false;
+                    return answer(false, kept);
                 }
                 // Where there is no room for a session the register bounds
                 // nothing in it, and its entries hold alone. What still waits
                 // beside the vault is lifted with it.
                 let lifts = words.iter().any(|word| matches!(word, Word::Give(_)));
-                !lifts || limits_beside_says(inner, words)
+                answer(!lifts || held.beside_says(words, clicked, false).done, kept)
             }
+        };
+        if said.done {
+            held.own.lifted(words);
         }
+        said
     }
 
     /// The one way a word gets into the register of the vault. That there is
@@ -323,6 +375,8 @@ impl Seals {
         words: &[Word],
         clicked: Moment,
     ) -> Result<(), NotKept> {
+        // Each about one of the two secrets, so that both writes are noted.
+        let words = &apart(words)[..];
         let held = &inner.limits;
         let beside = &held.beside;
         let changes = match self.limits() {
@@ -375,7 +429,8 @@ impl Seals {
     fn limits_beside(&self, inner: &Inner) -> Vec<Limits> {
         let draft = self.limits_in_draft(inner);
         let beside = inner.limits.beside.now().limits();
-        draft.into_iter().chain(beside).collect()
+        let waits = inner.limits.own.waiting();
+        draft.into_iter().chain(beside).chain(waits).collect()
     }
 
     /// What the draft restricts, where the vault it was written for is not
@@ -428,6 +483,8 @@ impl Seals {
             // vault left that ended there ([`Held::when_gone`]).
             Reading::Withheld(_) => drop(self.limits()),
         }
+        self.limits_try_again(inner);
+        self.limits_note_level_1(inner);
         inner.limits.beside.take_found()
     }
 
@@ -474,8 +531,12 @@ impl Seals {
     /// `made_now`: the register was made at this opening, for a vault that had
     /// none. It takes everything, also that everything is lost. One that was
     /// there before takes only sessions that are `shown` or that it knows, as
-    /// with the notes: a planted file must not fill it, nor set it to "lost"
-    /// for good (finding M2 of the review of 27 December 2026).
+    /// with the notes, and bar lists it knows: a planted file must not fill it,
+    /// nor set it to "lost" for good (finding M2 of the review of 27 December
+    /// 2026). Of what is about the whole machine it takes what this run took.
+    ///
+    /// The bar lists by themselves: they go into a secret of their own, and one
+    /// that has no room there must not keep the sessions out of the other.
     pub(crate) fn limits_absorb(&self, made_now: bool, shown: &BTreeSet<Place>) {
         let Some(inner) = self.inner.as_ref() else {
             return;
@@ -490,29 +551,45 @@ impl Seals {
         let Some(limits) = seen.limits.clone() else {
             return;
         };
-        let (mine, others) = if made_now {
-            (limits, None)
+        let (mine, mut others) = if made_now {
+            (limits, Limits::default())
         } else if limits.is_rebuilt() {
             return;
         } else {
-            let mut known = shown.clone();
-            known.extend(kept.places().cloned());
-            let (mine, others) = split(&limits, &known);
-            (mine, others.restricts_sessions().then_some(others))
+            let known = Known {
+                places: shown.iter().chain(kept.places()).cloned().collect(),
+                lists: kept.lists().cloned().collect(),
+                ..inner.limits.own.clicked()
+            };
+            limits.parted(&known)
         };
-        if mine.restricts_sessions() {
-            let words = [Word::Take(Take::AsWell(Box::new(mine)))];
-            if self
-                .write_register(inner, &words, Moment::default())
-                .is_err()
-            {
+        let takes = |limits: Limits| {
+            let words = [Word::Take(Take::AsWell(Box::new(limits)))];
+            self.write_register(inner, &words, Moment::default())
+                .is_ok()
+        };
+        let (mine, bars) = mine.bars_apart();
+        let mut taken = false;
+        if mine.says_something() {
+            if !takes(mine) {
                 return;
             }
-        } else if others.is_some() {
-            // Not written again where nothing was taken.
-            return;
+            inner.limits.own.clicked_is_in_the_vault();
+            taken = true;
         }
-        beside.only_rest(&seen, others);
+        if bars.says_something() {
+            if takes(bars.clone()) {
+                taken = true;
+            } else if others.take(&Take::AsWell(Box::new(bars))).is_err() {
+                // All of it stays where it is, and holds.
+                return;
+            }
+        }
+        let others = others.says_something().then_some(others);
+        if taken || others.is_none() {
+            // Not written again where nothing was taken.
+            beside.only_rest(&seen, others);
+        }
     }
 
     /// Whether the register of this open vault was made.
@@ -601,7 +678,7 @@ impl Seals {
         let bars = bars
             .unwrap_or_else(|| crate::access::sealed_limits(&opened).bars_with(known.as_deref()));
         let limits = sessions
-            .unwrap_or_else(Limits::after_a_loss)
+            .unwrap_or_else(|| Limits::after_a_loss().counting_from(count_begins()))
             .with_bars_of(bars);
         let made = held.beside.alone(|alone| {
             let begins = held.begins_after();
@@ -622,47 +699,13 @@ impl Seals {
     }
 }
 
-/// A highest level the vault does not take now is kept beside it.
-fn limits_say_beside(inner: &Inner, words: &[Word]) {
-    let levels: Vec<Word> = words
-        .iter()
-        .filter(|word| matches!(word, Word::Take(Take::AtMost(..))))
-        .cloned()
-        .collect();
-    if !levels.is_empty() {
-        let _ = inner.limits.beside.say(&levels);
-    }
-}
-
-/// Says the words about sessions to what is kept beside the vault, if anything
-/// is or was since one ended. `false` if something could not be written.
-fn limits_beside_says(inner: &Inner, words: &[Word]) -> bool {
-    let beside = &inner.limits.beside;
-    let words: Vec<Word> = words
-        .iter()
-        .filter(|word| word.is_about_sessions())
-        .cloned()
-        .collect();
-    let nothing = |now| {
-        matches!(
-            now,
-            Now::Is(Said {
-                limits: None,
-                of: None,
-                ..
-            })
-        )
-    };
-    words.is_empty() || nothing(beside.now()) || beside.say(&words) != Err(NotKept::Vault)
-}
-
 /// Reads the register of an open vault and keeps what it says. What does not
 /// read is looked at again each time, so that a vault that only failed to
 /// answer once does not hold everything back until it locks; if it locks
 /// first, that it did not read is what is known.
 fn read(inner: &Inner, opened: &Opened) -> (InForce, bool) {
     // Before the look: what is written meanwhile is read again.
-    let stamp = inner.vault.stamp(LIMITS_NAME);
+    let stamp = stamp_of(inner.vault.as_ref());
     let made = opened.limits_were_made();
     let register = &inner.limits.register;
     let said = match register.read(made) {
@@ -686,7 +729,7 @@ fn read(inner: &Inner, opened: &Opened) -> (InForce, bool) {
         last.said = said.clone();
         last.told = true;
         last.stamp = stamp;
-        last.write = register.revisions().sessions;
+        last.write = register.revisions();
         last.overtaken = false;
         last.handed = false;
     }

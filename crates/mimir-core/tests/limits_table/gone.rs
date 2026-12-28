@@ -11,7 +11,7 @@ use mimir_proto::control::Level;
 use serde_json::json;
 
 use crate::attacks::one_level_in_the_vault;
-use crate::world::{Harm, World, A, B, NOTE};
+use crate::world::{Harm, World, A, B, NOTE, ON_MACHINE};
 
 /// Medium 1. Level 1 stands in the sealed register alone, and this window has
 /// read it. The vault is moved away, one note says that there was a later
@@ -126,6 +126,81 @@ fn the_look_of_every_minute_sees_what_a_vault_left() {
     world.look();
     assert_eq!([A, B].map(|who| world.levels(who)), [[Level::Run; 3]; 2]);
     assert_eq!(world.said, 0, "nothing was lost");
+}
+
+/// A vault whose register holds what is taken away on the machine as a whole,
+/// and no session: both windows have read it.
+fn all_off_in_the_vault() -> World {
+    let mut world = World::new(true);
+    world.settle(A);
+    world.settle(B);
+    for at in 0..ON_MACHINE.len() {
+        world.switch(A, at, true);
+    }
+    world.look();
+    assert_eq!([A, B].map(|who| world.off(who)), [[true; 2]; 2]);
+    world
+}
+
+/// Medium 1, for what is about no session. Fails if a forged end gives a level
+/// or the standing approvals back at the click or after it, or if that they
+/// were left out is not said exactly once.
+#[test]
+fn a_forged_end_gives_nothing_back_on_the_machine() {
+    for locked in [false, true] {
+        let mut world = all_off_in_the_vault();
+        if locked {
+            world.lock(A);
+        }
+        world.vanish();
+        assert!(world.harm(Harm::EndForged));
+        world.look();
+        world.say_gone(A);
+        assert_eq!(world.off(A), [true; 2], "said, locked: {locked}");
+        world.look();
+        world.say_gone(B);
+        world.look();
+        assert_eq!([A, B].map(|who| world.off(who)), [[true; 2]; 2]);
+        assert_eq!(world.said, 1, "locked: {locked}");
+        world.restart(A);
+        assert_eq!(world.off(A), [true; 2], "restarted, locked: {locked}");
+    }
+}
+
+/// An ordinary end with two windows, and the approvals count again since. Fails
+/// if the other window's click finds that what lies beside the vault restricts
+/// less than it knew: each such click was a loss then.
+#[test]
+fn an_honest_end_keeps_what_was_given_back_on_the_machine() {
+    let mut world = all_off_in_the_vault();
+    world.end(A);
+    world.look();
+    world.switch(A, 1, false);
+    assert_eq!(world.off(A), [true, false]);
+    world.say_gone(B);
+    world.look();
+    assert_eq!([A, B].map(|who| world.off(who)), [[true, false]; 2]);
+    assert_eq!(world.said, 0, "nothing was lost");
+}
+
+/// L4 for the machine: the other window did not look in between. Fails if its
+/// copy is dropped or taken back without a word, or if the user's next click
+/// does not settle it.
+#[test]
+fn what_the_other_window_takes_back_on_the_machine_is_said_once() {
+    let mut world = all_off_in_the_vault();
+    world.end(A);
+    world.switch(A, 1, false);
+    assert_eq!(world.off(A), [true, false]);
+    world.say_gone(B);
+    assert_eq!([A, B].map(|who| world.off(who)), [[true; 2]; 2]);
+    world.look();
+    world.look();
+    assert_eq!(world.said, 1);
+    world.switch(A, 1, false);
+    world.look();
+    assert_eq!([A, B].map(|who| world.off(who)), [[true, false]; 2]);
+    assert_eq!(world.said, 1);
 }
 
 /// L1. Both windows have only read what lies beside the vault that ended. A
