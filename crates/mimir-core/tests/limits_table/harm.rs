@@ -5,7 +5,7 @@ use mimir_core::seal::{BESIDE_KIND, HELD_KIND};
 use mimir_core::store::testing::RawStore;
 use serde_json::{json, Value};
 
-use crate::world::{World, A, B, FORGED, NOTE, WITNESS};
+use crate::world::{World, A, B, DRAFT, DRAFT_NOTE, FORGED, NOTE, WITNESS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Harm {
@@ -35,9 +35,65 @@ pub enum Harm {
     /// While an end waits for its proof: a draft that fits and says that
     /// nothing was restricted.
     DraftEmptied,
+    /// The same, and it says that this is all that this very vault left.
+    DraftForged,
+    /// The file of the draft goes, and its note stays.
+    DraftFileGone,
+    /// Both go.
+    DraftGone,
+    /// The note of the draft is none.
+    DraftDamaged,
 }
 
+/// All that is done to the draft of an end.
+pub const AT_THE_DRAFT: [Harm; 5] = [
+    Harm::DraftEmptied,
+    Harm::DraftForged,
+    Harm::DraftFileGone,
+    Harm::DraftGone,
+    Harm::DraftDamaged,
+];
+
 impl World {
+    /// Does this to the draft that is there. `false` if there is none that
+    /// speaks of an end, or none that restricts something where that is what
+    /// goes.
+    pub fn harm_the_draft(&mut self, harm: Harm) -> bool {
+        let Some(text) = self.note(DRAFT_NOTE).filter(|text| text.contains(" of=")) else {
+            return false;
+        };
+        let store = &self.windows[A].store;
+        let kept = store.raw_get::<Value>(BESIDE_KIND, DRAFT).unwrap();
+        let restricts = kept.is_some_and(|entry| entry.value.is_some());
+        let number = text.split(' ').next().and_then(|last| last.parse().ok());
+        let last: u64 = number.expect("a note begins with its number");
+        let of = text.split(' ').find(|word| word.starts_with("of="));
+        let remove = |kind: &str, id: &str| {
+            let file = self.directory.path().join(kind).join(format!("{id}.json"));
+            let _ = std::fs::remove_file(file);
+        };
+        match harm {
+            Harm::DraftEmptied => {
+                let _ = store.delete(BESIDE_KIND, DRAFT).unwrap();
+                self.plant_note(DRAFT_NOTE, &format!("{} -", last + 1));
+            }
+            Harm::DraftForged if restricts => {
+                let _ = store.delete(BESIDE_KIND, DRAFT).unwrap();
+                let of = of.expect("it speaks of an end");
+                self.plant_note(DRAFT_NOTE, &format!("{} - {of}", last + 1));
+            }
+            Harm::DraftFileGone if restricts => remove(BESIDE_KIND, DRAFT),
+            Harm::DraftGone => {
+                remove(BESIDE_KIND, DRAFT);
+                remove(HELD_KIND, DRAFT_NOTE);
+            }
+            Harm::DraftDamaged => self.plant_note(DRAFT_NOTE, "nonsense"),
+            _ => return false,
+        }
+        self.draft_harmed = Some(harm);
+        true
+    }
+
     /// The window that looks first finds that the two files are not what they
     /// were, and says it. If it wrote them it knows what was in them, and
     /// nothing is lost. Whatever is done before that look is found as one.
@@ -141,8 +197,8 @@ impl World {
                 self.writer = None;
                 return self.told_harm(harm, true);
             }
-            (Harm::DraftEmptied, ..) => {
-                let done = self.empty_the_draft();
+            (at_the_draft, ..) if AT_THE_DRAFT.contains(&at_the_draft) => {
+                let done = self.harm_the_draft(harm);
                 return self.told_harm(harm, done);
             }
             (Harm::WitnessAhead, ..) => {

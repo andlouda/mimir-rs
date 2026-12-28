@@ -6,6 +6,7 @@ use mimir_core::limits::register::LIMITS_NAME;
 use mimir_proto::control::Level;
 
 use crate::attacks::one_level_in_the_vault;
+use crate::harm::AT_THE_DRAFT;
 use crate::world::{World, A, B};
 
 /// The window that is not this one.
@@ -83,29 +84,57 @@ fn a_delete_that_comes_too_late_leaves_the_draft_of_the_end_that_broke_off() {
 }
 
 /// H1, scenario C. While the proof is awaited, somebody puts a draft there that
-/// fits, has a higher number and says that nothing was restricted. Fails if
+/// fits, has a higher number and says that nothing was restricted, or takes the
+/// draft away, or spoils it (finding L1 of the review of `9e941716`). Fails if
 /// `Beside::take_draft` believes the disk over what the window itself wrote, or
-/// if that somebody was there is not said exactly once.
+/// if that somebody was there is not said exactly once: for a draft that is gone
+/// or spoiled if it only looks at the number (`Beside::stands`), for a forged one
+/// if the right number of the vault is enough (`left_so`).
 #[test]
-fn an_empty_draft_in_the_place_of_the_real_one_gives_nothing() {
-    for ends in [A, B] {
-        let mut world = one_level_in_the_vault();
-        let chosen = world.owner.chosen;
-        world.begin_end(ends);
-        assert!(world.empty_the_draft());
-        assert!(world.finish_end(ends, true));
-        assert_eq!(world.levels(ends), chosen, "ends in {ends}");
-        for _ in 0..3 {
+fn a_draft_somebody_was_at_gives_nothing_and_is_said() {
+    for harm in AT_THE_DRAFT {
+        for ends in [A, B] {
+            let case = format!("{harm:?}, ends in {ends}");
+            let mut world = one_level_in_the_vault();
+            let chosen = world.owner.chosen;
+            world.begin_end(ends);
+            assert!(world.harm_the_draft(harm), "{case}");
+            assert!(world.finish_end(ends, true), "{case}");
+            assert_eq!(world.levels(ends), chosen, "{case}");
+            for _ in 0..3 {
+                world.look();
+            }
+            assert_eq!(world.said, 1, "{case}");
+            world.say_gone(other(ends));
             world.look();
+            assert_eq!([A, B].map(|who| world.levels(who)), [chosen; 2], "{case}");
+            assert_eq!(world.said, 1, "{case}: once over both windows");
+            world.restart(ends);
+            assert_eq!(world.levels(ends), chosen, "{case}, restarted");
         }
-        assert_eq!(world.said, 1, "ends in {ends}");
-        world.say_gone(other(ends));
-        world.look();
-        assert_eq!([A, B].map(|who| world.levels(who)), [chosen; 2]);
-        assert_eq!(world.said, 1, "once over both windows");
-        world.restart(ends);
-        assert_eq!(world.levels(ends), chosen, "ends in {ends}, restarted");
     }
+}
+
+/// Finding L3 of the review of `9e941716`. The vault has no register yet, and
+/// the end the other window asked for does not happen: it puts the draft back as
+/// it was, under a number of its own. Fails if that keeps the vault
+/// (`Beside::is_there` by the number alone): nobody said a word.
+#[test]
+fn a_wrong_proof_in_the_other_window_does_not_keep_a_vault_without_a_register() {
+    let mut world = World::new(true);
+    world.click(A, 1, Level::Write);
+    world.look();
+    assert!(world.register().is_none());
+    let chosen = world.owner.chosen;
+    world.begin_end(A);
+    world.begin_end(B);
+    world.windows[B].seals.end_not_done();
+    assert!(world.finish_end(A, true), "nobody said a word");
+    world.look();
+    world.say_gone(B);
+    world.look();
+    assert_eq!([A, B].map(|who| world.levels(who)), [chosen; 2]);
+    assert_eq!(world.said, 0, "nothing was lost");
 }
 
 /// M1. A locked window knows level 3. The directory of the entries is renamed

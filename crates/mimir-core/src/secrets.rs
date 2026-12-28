@@ -1735,6 +1735,8 @@ pub struct Vault {
     /// locked. It leaves this place through [`Vault::key_and_head`] and
     /// through nothing else.
     key: Mutex<Option<OpenKey>>,
+    /// How often the locked vault was opened in this run ([`Vault::opening`]).
+    openings: std::sync::atomic::AtomicU64,
     /// Held by whoever makes a key from a master password, reads or
     /// changes the head or puts the key into memory, for as long as that
     /// takes: one at a time in this run. The lock on the directory
@@ -1834,6 +1836,7 @@ impl Vault {
         Self {
             directory: directory.to_owned(),
             key: Mutex::new(None),
+            openings: std::sync::atomic::AtomicU64::new(0),
             turn: Mutex::new(()),
             answers: Mutex::new(Vec::new()),
             new_key_notes: Mutex::default(),
@@ -1869,6 +1872,10 @@ impl Vault {
             .load(std::sync::atomic::Ordering::SeqCst)
         {
             return Err(SecretError::Locked);
+        }
+        if open.is_none() {
+            self.openings
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         *open = Some(OpenKey { key, from });
         drop(open);
@@ -1951,6 +1958,17 @@ impl Vault {
     /// disk.
     pub fn is_open(&self) -> bool {
         self.key().is_some()
+    }
+
+    /// Which opening of this run the vault is open by; `None` while it is
+    /// locked. The same number twice: it was not locked in between, so a proof
+    /// made meanwhile was held against the head its key proves
+    /// ([`Vault::head_to_prove`]). A new key of the open vault is no opening.
+    pub(crate) fn opening(&self) -> Option<u64> {
+        // The number first: an opening in between gives a number that is
+        // over, never one that is to come.
+        let number = self.openings.load(std::sync::atomic::Ordering::SeqCst);
+        self.is_open().then_some(number)
     }
 
     /// Whether the open vault has gone `after` without use at `now`.

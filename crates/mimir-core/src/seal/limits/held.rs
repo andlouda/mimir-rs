@@ -2,9 +2,10 @@
 //! still the last word where the vault cannot be asked ([`super`], "When a copy
 //! in memory counts").
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use super::super::beside::{Beside, Now, Said};
+use super::super::beside::{Beside, NoWitness, Now, Said};
 use super::super::{lock, SealVault};
 use super::end::Drafted;
 use super::how_kept::Own;
@@ -24,6 +25,9 @@ pub(in crate::seal) struct Held {
     /// The draft of this end is written ([`super::Seals::limits_draft`]), and
     /// this is what this window wrote.
     pub(super) drafted: Mutex<Option<Drafted>>,
+    /// The draft was taken back since an end was last asked for
+    /// ([`super::Seals::end_not_done`]).
+    pub(super) undone: AtomicBool,
     pub(super) last: Mutex<Last>,
     /// The words of this run beside the vault.
     pub(super) own: Own,
@@ -84,6 +88,7 @@ impl Held {
             beside: Beside::new(),
             draft: Beside::of_the_end(),
             drafted: Mutex::default(),
+            undone: AtomicBool::new(false),
             last: Mutex::new(Last::never()),
             own: Own::default(),
         }
@@ -127,29 +132,57 @@ impl Held {
         self.register.revisions().or_later(noted).or_later(now)
     }
 
-    /// Whether the note says that the register was written after this.
-    fn was_written_after(&self, write: Revisions) -> bool {
-        matches!(self.beside.witness(), Ok(last) if last.is_after(write))
-    }
-
     /// The vault is locked, or its seals do not read: what this run read
     /// holds, if the secret is the one it was read from and the note knows of no
     /// later write. Either of the two is enough to doubt it, for somebody may
     /// have put the older file back, or taken the note away; and once it was
     /// overtaken it stays so until the register is read with the key (finding
     /// M1 of the review of `ea61f7d0`). A file that cannot be looked at for a
-    /// moment is doubted for that moment alone.
+    /// moment is doubted for that moment alone, and so is a note that goes back:
+    /// it is written before the vault is asked to take the write
+    /// ([`Held::is_overtaken`]).
     pub(super) fn when_withheld(&self, stamp: Option<String>) -> (InForce, bool) {
         let noted = self.beside.witness();
+        let (current, doubted) = {
+            let mut last = lock(&self.last);
+            let current = last.stamp == stamp;
+            last.handed = false;
+            last.overtaken |= last.told && stamp.is_some() && !current;
+            // Where there was no register, the note is about the vault before.
+            let later = last.said != InForce::Nothing
+                && matches!(noted, Ok(noted) if noted.is_after(last.write));
+            let doubted = last.told && !last.overtaken && later;
+            (current, doubted.then_some(last.write))
+        };
+        // Without a lock in hand: this may wait for the turn.
+        if doubted.is_some_and(|write| self.is_overtaken(write) != Some(false)) {
+            return (InForce::Unreadable, true);
+        }
+        lock(&self.last).holds_on(current)
+    }
+
+    /// The note named a later write than the one this run read (`write`). Asked
+    /// again in the turn, where no window is in the middle of a write: if it
+    /// names the very one this run read, the vault did not take the later one.
+    /// Whatever else it says, or if it is gone, this copy is overtaken for good.
+    /// `None` without the turn, or if the note cannot be opened right now:
+    /// nobody can say, and nothing is for good (finding L5 of the review of
+    /// `9e941716`: a click that failed in one window left a locked one on the
+    /// strictest, and a vault deleted there was a loss nobody had).
+    fn is_overtaken(&self, write: Revisions) -> Option<bool> {
+        let noted = self
+            .beside
+            .alone(|alone| alone.then(|| self.beside.witness()))?;
+        if noted == Err(NoWitness::Unread) {
+            return None;
+        }
+        let later = noted != Ok(write);
         let mut last = lock(&self.last);
-        let current = last.stamp == stamp;
-        let changed = stamp.is_some() && !current;
-        // Where there was no register, the note is about the vault before.
-        let later = last.said != InForce::Nothing
-            && matches!(noted, Ok(noted) if noted.is_after(last.write));
-        last.handed = false;
-        last.overtaken |= last.told && (changed || later);
-        last.holds_on(current)
+        // Unless the register was read meanwhile.
+        if later && last.write == write {
+            last.overtaken = true;
+        }
+        Some(later)
     }
 
     /// The vault is gone, and nobody said so in this window: what this run read
@@ -172,12 +205,7 @@ impl Held {
             Ok(_) => {
                 // For good, unless a window is in the middle of a write that
                 // the vault does not take any more.
-                let sure = self
-                    .beside
-                    .alone(|alone| alone && self.was_written_after(write));
-                if sure {
-                    lock(&self.last).overtaken = true;
-                }
+                let _ = self.is_overtaken(write);
                 return (InForce::Unreadable, true);
             }
             Err(_) => return (InForce::Unreadable, true),

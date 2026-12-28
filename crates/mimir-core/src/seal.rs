@@ -1935,10 +1935,20 @@ impl Seals {
 
     /// The same. `leaves` takes away what else says that there is a vault: it
     /// is done once what was restricted stands beside the vault, and while the
-    /// vault still counts as missing, so that none is set up in between.
+    /// vault still counts as missing, so that none is set up in between. Where
+    /// the disk does not take that, it is not done: the next start finds a
+    /// missing vault then, and the strictest (finding L2 of the review of
+    /// `9e941716`).
     pub fn vault_ended_with(&self, leaves: impl FnOnce()) {
-        self.limits_leave();
-        leaves();
+        if self.limits_leave() {
+            leaves();
+        }
+        self.vault_is_over();
+    }
+
+    /// The last step of an end, after [`Seals::limits_leave`]: there is no vault
+    /// for this run any more.
+    pub(crate) fn vault_is_over(&self) {
         if let Some(inner) = self.inner.as_ref() {
             inner.end();
             inner.limits.ended();
