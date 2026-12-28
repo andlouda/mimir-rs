@@ -21,7 +21,10 @@ use std::sync::atomic::Ordering;
 use serde::Serialize;
 
 use super::at_click::Seen;
-use super::{Gate, State, DEVELOPER_KIND, RULE_KIND, SWITCH_KIND};
+use super::{
+    Gate, State, DANGER_KIND, DEVELOPER_KIND, PANE_LEVEL_KIND, RULE_KIND, SWITCH_KIND,
+};
+use crate::bar_sets::BAR_KIND;
 use crate::client_keys::CLIENT_KIND;
 use crate::seal::beside::Alone;
 use crate::seal::Reading;
@@ -39,6 +42,10 @@ const GIVES_BY_ITSELF: [&str; 6] = [
     PANE_SETS_KIND,
     CLIENT_KIND,
 ];
+
+/// What a seal only ever restricts by: taking it back would give. A "no" to one
+/// of these stands in the entry or in a register by itself.
+const HOLDS_BACK_BY_ITS_SEAL: [&str; 3] = [BAR_KIND, DANGER_KIND, PANE_LEVEL_KIND];
 
 /// A yes of the user's that may be written now: every other window waits, and
 /// nobody took anything away since the click.
@@ -199,7 +206,7 @@ impl Gate {
             return false;
         }
         self.hear_of_others();
-        if self.state().nos_heard == yes.nos {
+        if self.state().nos_heard == yes.nos || HOLDS_BACK_BY_ITS_SEAL.contains(&kind) {
             return true;
         }
         let seals = self.seals();
