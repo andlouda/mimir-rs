@@ -19,7 +19,6 @@
 //! finding N1 of the review of 27 December 2026).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -29,11 +28,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::note::digest_of;
+use super::turn::of_all_windows;
 use super::{lock, HeldNote, Ids, Store, StoreError};
 use super::{BESIDE_KIND, HELD_KIND, MARK_ABOUT};
 use crate::limits::writes::{count_begins, write_after, write_read};
-use crate::line_file;
-use crate::patience::Deadline;
 
 /// The ids of the entry and of its note, as those of the other two.
 const CLIENTS: Ids = (
@@ -220,27 +218,19 @@ impl ClientsBeside {
         lock(&self.store).clone()
     }
 
-    /// The turn of all windows at the file. Never taken twice by one thread.
-    /// One that does not get it in time goes on without (`false`): a "no" is
-    /// never dropped for a program that stands still. Nothing may be called a
-    /// loss for good then, and nothing may be given ([`InTurn::is_alone`]).
-    /// Nothing that takes it again may be called in it ([`Self::now`]).
+    /// The turn of all windows at the file ([`of_all_windows`]). One that does
+    /// not get it in time goes on without (`false`): a "no" is never dropped
+    /// for a program that stands still. Nothing may be called a loss for good
+    /// then, and nothing may be given ([`InTurn::is_alone`]).
     pub(crate) fn turn<T>(&self, step: impl FnOnce(&InTurn<'_>) -> T) -> T {
-        let directory = self
-            .store()
-            .and_then(|store| File::open(store.directory()).ok());
-        let deadline = Deadline::after(crate::audit::RECORD_PATIENCE);
-        let mut gave_up = *lock(&self.gave_up);
-        let alone = directory
-            .as_ref()
-            .and_then(|directory| line_file::alone(directory, deadline, &mut gave_up).ok());
-        *lock(&self.gave_up) = gave_up;
-        let done = step(&InTurn {
-            beside: self,
-            alone: alone.is_some(),
-        });
-        drop(alone);
-        done
+        let store = self.store();
+        of_all_windows(store.as_ref(), &self.gave_up, |alone| {
+            step(&InTurn {
+                beside: self,
+                // Without a place there is nothing that could be given.
+                alone: store.is_some() && alone.is_some(),
+            })
+        })
     }
 
     fn on_disk(&self) -> OnDisk {
@@ -419,6 +409,8 @@ impl ClientsBeside {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+
     use super::*;
 
     const ID: &str = "aa11aa11aa11aa11aa11aa11aa11aa11";

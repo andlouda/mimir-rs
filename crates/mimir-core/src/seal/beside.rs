@@ -48,6 +48,7 @@
 pub(crate) mod clients;
 mod draft;
 mod heard;
+pub(crate) mod later_no;
 mod note;
 mod turn;
 mod witness;
@@ -66,7 +67,7 @@ use crate::limits::{Limits, Take};
 use crate::store::{Store, StoreError};
 pub(super) use draft::Draft;
 use note::{digest_of, is_digest, note_of, read_note, NONE};
-pub(super) use turn::Alone;
+pub(crate) use turn::Alone;
 pub(super) use witness::NoWitness;
 
 /// The kind of the register beside the vault, one entry.
@@ -88,7 +89,13 @@ const MARK_ABOUT: &str = "limits";
 /// Whether a note among those of [`HELD_KIND`] is one of these, about no
 /// entry.
 pub(super) fn is_mark(about: &str) -> bool {
-    [MARK_ABOUT, witness::WITNESS_ABOUT, heard::LEVEL_1_ABOUT].contains(&about)
+    [
+        MARK_ABOUT,
+        witness::WITNESS_ABOUT,
+        heard::LEVEL_1_ABOUT,
+        later_no::LATER_NO_ABOUT,
+    ]
+    .contains(&about)
 }
 
 /// What a register beside the vault says, and what is known of it.
