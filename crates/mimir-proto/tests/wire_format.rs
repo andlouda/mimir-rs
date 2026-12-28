@@ -253,6 +253,18 @@ fn events() {
         as_json(&Event::CoreFailed {}),
         json!({"type": "core_failed"})
     );
+    assert_eq!(
+        as_json(&Event::CoreStalled {}),
+        json!({"type": "core_stalled"})
+    );
+    assert_eq!(
+        as_json(&Event::CoreRecovered {}),
+        json!({"type": "core_recovered"})
+    );
+    assert_eq!(
+        as_json(&Event::VaultWatchFailed {}),
+        json!({"type": "vault_watch_failed"})
+    );
     // A login in a pane waits for the vault, or waits no longer: the pane
     // and nothing else, no profile, no host, no question of ssh.
     assert_eq!(

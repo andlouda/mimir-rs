@@ -4558,6 +4558,96 @@ Offen (alles zu Scheiben, Rückstand und Anhalten steht auf `w-term-slices`):
 - **Frage 3:** Zählt ein verborgener Rahmen als Rahmen einer Box und beendet die Zeile? **Entscheidung:** nein, nur ein sichtbarer, vor dem nichts Verborgenes steht. Im Zweifel steht mehr in der Frage.
 - **Offen aus der zweiten Prüfung:** TB2-6 (der Kern verarbeitet bis zu 256 KiB in einem Stück, bevor er wieder Befehle annimmt) und TB2-9 (Steuerzeichen, die schieben, zählen nicht als Arbeit).
 
+## Ein Kern, der hängt (w-watch-touch, 25. Dezember 2026; Befunde R2, R4, R5 der Prüfung der Robustheit)
+
+Geschrieben ohne `cargo`, ohne `rustc`, ohne `rustfmt`: **weder übersetzt noch getestet noch formatiert.** Basis: `main` bei 3b42ac2.
+
+Entscheidungen beim Bau (jeweils nach "Sicherheit und Stabilität zuerst"):
+
+1. **Blicke zählen statt Uhren vergleichen.** Die Wache nennt den Kern hängend, wenn sein Rundenzähler sechs eigene Blicke lang steht, nicht, wenn ein Zeitstempel älter als 30 Sekunden ist. Grund: Nach Ruhezustand, `SIGSTOP` oder unter Last, die den ganzen Prozess anhält, wäre ein Zeitstempel alt, ohne dass der Kern hängt; eine Sperre für den Rest des Laufs wäre dann ein Ärgernis ohne Gewinn. Der Preis: Ein Kern, der genau im Takt der Blicke je eine Runde schafft, gilt als lebendig. Das ist er auch.
+2. **Ein hängender Kern sperrt für den Rest des Laufs**, auch wenn er später wieder antwortet. Die Alternative (wieder öffnen lassen, sobald der Kern antwortet) hieße, dass ein Programm, das den Kern nach Belieben anhalten kann, das Sperren beliebig oft verzögert. Der Nutzer startet neu; Sitzungen in tmux bleiben.
+3. **Eigenes Ereignis `core_stalled`** statt `core_failed`: Die Panes leben noch, die KI-Clients werden nicht getrennt (der Kern beantwortet sie ohnehin nicht, solange er hängt, und danach gelten die Regeln wie immer). Die Meldung steht dauerhaft und lässt sich nicht wegklicken, wie bei `core_failed`.
+4. **Ablehnen statt hängen an der einen Startstelle.** `spawn::turn` lehnt auf der Aufgabe des Kerns ab (Marke je Thread, gesetzt um jeden Poll der Schleife). Damit kann ein Start, der später versehentlich wieder auf diese Aufgabe gerät, den Kern nicht anhalten; er scheitert mit einem Grund, und ein Test, der die Funktion benutzt, fällt auf. Gelesen wurden dafür alle Aufrufer der Startfunktionen: Auf der Aufgabe des Kerns lagen nur `open_pane` (zwei Aufrufer) und `make_hardware_key`. Das Ende des Kerns (`finish`) läuft außerhalb der Marke und darf weiter `ssh -O exit` starten.
+5. **Eine Reihe für lokale Starts** (ein Task, 64 Plätze, danach `busy`), damit Panes ihre Nummern in der Reihenfolge der Anfragen bekommen, obwohl der Start nicht mehr auf der Aufgabe des Kerns läuft.
+6. **Ein Start nach der Frist wird beendet** (`Session::end`), samt seiner tmux-Sitzung: Niemand wartet mehr auf ihn, und ein Pane ohne Fenster wäre ein Programm, das der Nutzer nicht sieht. Winzige Lücke: Kommt der Start genau zwischen dem Blick auf "aufgegeben" und seiner Rückgabe, wird die Sitzung nur losgelassen; in tmux bleibt sie dann als Sitzung ohne Pane sichtbar.
+7. **Ein Verzeichnis, das nach 5 Sekunden nicht geantwortet hat, zählt als fort** (vorher: ohne Frist; wo der Host nichts sagen konnte, wurde es versucht). Der Thread, der `stat` ruft, bleibt bis zur Antwort des Dateisystems belegt; das ist begrenzt durch die Zahl der Threads der Laufzeit und nicht anders zu haben.
+8. **`block_in_place` nur auf der Laufzeit mit mehreren Threads** und nur, wenn die Sperre fürs Starten gerade vergeben ist: Auf der Laufzeit mit einem Thread (die Tests) würde der Aufruf mit einer Panik enden.
+9. **Der Halt für Tests liegt im Elternprozess** (`spawn::held`, nur unter `cfg(test)`), nicht in einem `pre_exec`: Das wäre `unsafe`, und Mimir hat kein `unsafe`. Aus Sicht des Aufrufers ist es dasselbe: `spawn` der Standardbibliothek kehrt erst zurück, wenn das Kind `exec` gerufen hat.
+10. **R5:** Die Wartezeit nach falschen Master-Passwörtern zählt für die Fehlversuche dieses Laufs zusätzlich nach `Instant`. Nur für `Vault::open`; `open_with_clock` (die Uhr der Tests ist dort die einzige) bleibt, wie es war, damit die bestehenden Tests der Wartezeit dasselbe prüfen wie bisher. Die Löschvermerke nach 182 Tagen (zweiter Teil von R5) sind nicht angefasst: Dafür gibt es keine Uhr, die einen Neustart überlebt und sich nicht stellen lässt.
+11. **R4 (stehende Meldung bei voller Platte) ist nicht gebaut.** Es braucht einen Grund in `AuditError` (heute ein leerer Typ) und eine Stelle in `audit.rs`, an der gleichzeitig ein anderer Schreiber arbeitet (`w-audit-chain`); die Wache aus diesem Zweig wäre der richtige Ort, das Ergebnis zu melden (ein Merker je Protokoll, den `append` bei `ENOSPC`, `EDQUOT`, `EROFS` setzt und ein gelungener Eintrag löscht; die Wache sagt es dem Fenster einmal je Wechsel als `log_unwritable` mit dem Verzeichnis). Offen.
+
+Geänderte bestehende Tests, mit Grund:
+
+- `spawn.rs`, `a_program_is_not_started_while_a_terminal_is_opened`: `turn()` gibt jetzt ein `Result` zurück (Frist, Ablehnung auf der Aufgabe des Kerns); der Test nimmt es mit `.unwrap()`. Was er prüft, ist unverändert.
+- `core/failed_tests.rs`: `next_seen` und `Seen` werden jetzt aus `vault_watch` und `screen_lock` eingeführt, weil die Funktion dorthin gezogen ist. Inhalt unverändert.
+
+Was sich für bestehende Tests ändern kann, ohne dass ich es laufen sehen konnte:
+
+- `OpenPane` und `MakeHardwareSshKey` werden einen Schritt später beantwortet (Start abseits, dann Nachricht an den Kern). Ein Test, der mit `core.send(OpenPane)` ohne Warten weitere Anfragen hinterherschickt und sich darauf verlässt, dass das Pane bei deren Bearbeitung schon da ist, sieht jetzt die alte Lage.
+- Jeder Kern startet einen Thread für die Wache (er endet mit dem Kern). Ein Test, der den einzigen Thread seiner Laufzeit länger als 30 Sekunden am Stück blockiert, während ein Tresor offen ist, findet den Tresor danach für den Lauf gesperrt.
+- Unter angehaltener Testzeit (`start_paused`) tickt die Runde des Kerns wie bisher alle 5 Sekunden der Testzeit; die Wache selbst läuft in echter Zeit.
+
+Offen, je eine Zeile:
+
+- Die Fristen (20 Sekunden für einen Start, 10 für die Sperre, 5 für ein Verzeichnis, 30 bis zum hängenden Kern) sind gewählt, nicht gemessen.
+- Ein Start auf einem Arbeiter der Laufzeit (die Schritte eines SSH-Panes, Seitenkanal, tmux-Fragen) kann weiterhin seinen Thread festhalten, wenn `ssh` oder `tmux` selbst auf einem Dateisystem liegt, das nicht antwortet; der Kern und die Wache sind davon nicht mehr betroffen.
+- `core_stalled` trennt die KI-Clients nicht und schaltet den Zugang nicht ab (anders als `core_failed`); bei gesperrtem Tresor gibt die Schranke ohnehin weniger.
+
+
+### Nach der Prüfung des Zweigs (w-watch-ime, 25. Dezember 2026; Befunde WT-H3, WT-M4, WT-M5, WT-M10, WT-L11)
+
+Wieder ohne `cargo`, `rustc`, `rustfmt`: **weder übersetzt noch getestet noch formatiert.** Der Zweig `w-watch-touch` ist geteilt: `w-watch-ime` (dieser Abschnitt) und darauf `w-touch-yes` (geparkt).
+
+1. **WT-H3, die Klasse:** Durchgegangen ist jeder Weg, auf dem ein Start kein Pane wird, mit der Frage "was geschieht mit etwas, das vorher da war?". (a) Zu spät: jetzt `leave()`, wenn eine Sitzung genannt war. (b) Der Kern wurde inzwischen beendet, oder seine Nachricht ließ sich nicht zustellen: vorher wurde die Sitzung fallen gelassen (was das für tmux heißt, war nirgends festgelegt), jetzt dieselbe Regel. (c) Die Sitzung hat inzwischen ein anderes Pane: war schon `leave()`. (d) Der Start scheitert: Es gibt nichts loszulassen. (e) Die Anfrage wurde aufgegeben (niemand wartet auf die Antwort): Das Pane entsteht trotzdem, wie vor dieser Änderung; nichts wird beendet. (f) In der Reihe wartende Starts, wenn der Kern endet: werden nicht mehr gestartet. Die winzige Lücke aus Punkt 6 oben (Rückkehr genau zwischen Blick und Rückgabe) gibt es nicht mehr: Die Übergabe ist ein Schritt. Punkt 6 oben gilt damit nur noch für Programme ohne Sitzung.
+2. **WT-M4:** Punkt 2 oben ist zurückgenommen. Ein hängender Kern sperrt wie jede andere Sperre; der Tresor lässt sich wieder öffnen, sobald der Kern antwortet. Der Grund von damals trug nicht: Die Wache sperrt bei jedem Stillstand von ihrem eigenen Thread, gleich was der Kern tut. Neu: `core_recovered`. Geänderte Erwartung in zwei Tests dieses Zweigs (`core/stalled_tests.rs`, `vault_watch.rs`): Der Tresor öffnet nach dem Stillstand wieder.
+3. **WT-M5:** Eigenes Ereignis `vault_watch_failed` statt `core_stalled`, weil der Satz ein anderer ist (der Kern arbeitet, nur die Wache nicht). Die Sperre für den Rest des Laufs bleibt hier, weil dann wirklich nichts mehr sperrt.
+4. **WT-M10:** Die Vorschau einer Eingabemethode wird nie als Text gezeichnet und nicht gehalten, nur als immer gleiche Marke. Das ist strenger, als der Prüfer verlangt (er ließe Text zu, wo das Terminal bekanntermaßen Echo hat): Diese Auskunft gibt es in der Host-Schnittstelle nicht, und über SSH und in tmux gäbe es sie auch dann nicht sicher. Preis: Wer mit fcitx5 oder ibus schreibt, sieht den zusammengesetzten Text nur im Fenster der Eingabemethode. Wenn der Eigentümer es anders will: eine Frage "hat das Terminal Echo?" in der Host-Schnittstelle (lokal `tcgetattr` am PTY), und Text nur bei "ja".
+5. **WT-L11:** Der Halt der Tests steht jetzt vor der Sperre fürs Starten; kein anderer Test wartet mehr darauf.
+
+Offen aus der Prüfung, je eine Zeile:
+
+- WT-L9: Die Meldung über einen hängenden Start kommt je Pane, nicht einmal für alle.
+- WT-L10: Hinter einem hängenden Start wartet jeder weitere lokale Start bis zu 20 Sekunden, bevor er abgelehnt wird.
+- WT-L12: Ob wirklich kein Start mehr auf der Aufgabe des Kerns liegt, entscheidet der erste volle Testlauf.
+- WT-M4, zweiter Teil: Auf der Aufgabe des Kerns bleiben Zugriffe auf das Laufwerk (`vault.state()`, ein `log.record`); sie sind der Grund für falsche Stillstände und nicht Teil dieser Änderung.
+- WT-L13 bis WT-L15 (Eingabemethode sieht Tasten; Tests erreichen den Handler ohne die Prüfung der Modifikatoren; Escape in einer Compose-Folge): nur mit einem Lauf von Hand zu klären.
+
+## Eingabemethoden im Terminal-Pane (Befund P5 der Prüfung der Übertragbarkeit; 25. Dezember 2026; geschrieben, nicht gebaut, nicht getestet, nicht formatiert)
+
+Zweig `w-watch-touch-ime`. Ohne `cargo`: **weder übersetzt noch getestet noch mit einer Eingabemethode ausprobiert.**
+
+Was gebaut ist: Das Terminal-Element meldet in jedem Bild, solange das Pane die Tastatur hat, einen eigenen Eingabe-Handler an (`crates/mimir-ui/src/terminal/ime.rs`). Festgeschriebener Text verlässt das Pane als `TerminalViewEvent::Input`, dieselbe Meldung wie ein Tastendruck; die Vorschau steht unterstrichen an der Cursor-Zelle; die Eingabemethode bekommt das Rechteck dieser Zelle.
+
+Entscheidungen beim Schreiben:
+
+1. **Getippt, nicht eingefügt.** Festgeschriebener Text gilt als getippt (keine Klammer des geklammerten Einfügens, keine Rückfrage), weil er getippt ist: Wer mit fcitx5 Japanisch schreibt, tippt. Ausnahme nach "Sicherheit zuerst": Text mit einem Steuerzeichen (Zeilenvorschub, Wagenrücklauf, Escape, Tabulator, DEL, C1) oder über 4096 Bytes geht den Weg des Einfügens mit allen seinen Regeln. Sonst könnte ein Programm, das sich als Eingabemethode ausgibt, oder eine Bildschirmtastatur mit Textbausteinen eine Zeile abschicken, ohne dass die Regel "nichts wird abgeschickt, bevor du Enter drückst" greift. Preis: Eine Bildschirmtastatur, die Enter als Text `\n` festschreibt statt als Taste, löst bei Programmen ohne geklammertes Einfügen nichts aus und bei mehrzeiligem Text die Rückfrage. Ein einzelnes Zeichen schickt GPUI unter Wayland ohnehin als Taste (`wayland/client.rs:2313-2324`); das ging schon vorher und bleibt unverändert.
+2. **Keine Antwort auf Rückfragen.** Solange eine Rückfrage im Pane steht, wird festgeschriebener Text verworfen, bei den Fragen vor der Anmeldung mit neuer Ruhezeit und zurück auf "Abbrechen", genau wie eine Taste, die keine Antwort ist. Das Pane sagt der Eingabemethode in dieser Zeit, dass es keinen Text annimmt (`accepts_text_input`), damit Tasten als Tasten ankommen und die Frage mit Enter, Escape und dem Buchstaben beantwortbar bleibt.
+3. **Nichts aus dem Pane an die Eingabemethode.** `text_for_range` antwortet nie; Markierung und Auswahl zählen nur in der eigenen Vorschau. Grund: Was im Pane steht, kann ein Geheimnis sein, und die Eingabemethode ist ein fremder Prozess. Preis: Funktionen, die umgebenden Text brauchen (erneutes Umwandeln schon geschriebener Wörter), gehen im Pane nicht.
+4. **Eigener Handler statt `ElementInputHandler`.** GPUIs fertiger Handler meldet für jede Ansicht, die Text annimmt, dass druckbare Tasten zuerst zur Eingabemethode sollen (`prefers_ime_for_printable_keys`, `gpui-0.3.0/src/input.rs`); GPUI selbst schreibt dazu, ein Terminal lasse das aus. Unter Linux fragt das heute niemand ab; der eigene Handler hält es trotzdem fest.
+5. **Keine Taste doppelt.** Gelesen: GPUI reicht den Text einer Taste nur dann an den Handler, wenn der Tastendruck nicht verarbeitet wurde, und nur ohne Strg, Alt und Super (`gpui_platform_linux-0.3.0/src/linux/wayland/window.rs:1619-1641`, `x11/window.rs:1217-1243`; im Testfenster `gpui-0.3.0/src/window.rs:6563-6584`, dort ohne die Prüfung der Zusatztasten). `TerminalView::key_down` hält jede Taste an, aus der es Eingabe macht. Ein Test hält das fest (`an_ordinary_key_is_typed_once`): Ohne das Anhalten käme jeder Buchstabe zweimal.
+6. **Vorschau auch bei verstecktem Cursor.** Agenten-Oberflächen verstecken den Cursor des Terminals und zeichnen ihren eigenen; die Vorschau steht trotzdem an der Position des Terminal-Cursors. Ob das bei Claude Code die Stelle ist, an der man tippt, zeigt erst der Versuch.
+7. **Eine Taste, die tippt, beendet die Vorschau.** Bei einer vollendeten Compose-Folge (totes `^`, dann `a`) schickt GPUI nur die Taste mit `â` und räumt die Vorschau `^` nicht selbst ab (`wayland/client.rs:2190-2195`); deshalb räumt `key_down` sie ab.
+
+Kein bestehender Test geändert. Neue Tests: `crates/mimir-ui/tests/terminal_ime.rs`, `crates/mimir-ui/tests/workspace_ime.rs`. Das Testfenster von GPUI kennt keine Eingabemethode und gibt den angemeldeten Handler nicht heraus; die Tests erreichen ihn über die eine Tür, die es gibt (ein nicht verarbeiteter Tastendruck mit Text: Strg+`§` mit dem Text als `key_char`), und rufen sonst auf, was der Handler aufruft.
+
+Von Hand auszuprobieren (nicht testbar ohne Bildschirm und Eingabemethode):
+
+- GNOME (Wayland) mit ibus und KDE (Wayland) mit fcitx5: Japanisch oder Chinesisch in ein lokales Pane und in eines über SSH tippen; Vorschau an der Cursor-Zelle, Kandidatenfenster daneben, festgeschriebener Text kommt einmal an. Dabei auch: gewöhnliche Tasten, Tastenwiederholung, Strg+C, Pfeiltasten und Strg+Shift+V gehen wie vorher (mit angemeldetem Handler schaltet GPUI `zwp_text_input_v3` für das Fenster ein; vorher war es im Pane aus).
+- X11 (XIM mit ibus oder fcitx5): dasselbe; dort kommt Text über `handle_ime_commit` (`x11/window.rs:1245`), die Vorschau über `handle_ime_preedit`.
+- Tote Tasten und Compose auf deutscher Belegung, Wayland und X11: `^` dann `a` gibt `â` einmal; `^` dann `x` gibt `^x`; `^` dann Leertaste gibt `^`; Compose-Taste, `"`, `o` gibt `ö`.
+- Emoji-Auswahl (GNOME: Strg+`.`, KDE: Super+`.`) und eine Bildschirmtastatur, die Text festschreibt.
+- Eine Rückfrage im Pane bei eingeschalteter Eingabemethode: Enter, Escape und der Buchstabe für "Verbinden" antworten weiter.
+- labwc auf dem Pi ohne Eingabemethode: Tippen unverändert (dort bietet der Compositor `zwp_text_input_v3` womöglich gar nicht an).
+
+Offen: Die Vorschau zeigt nicht, welcher Teil gerade umgewandelt wird (der Bereich, den die Eingabemethode mitschickt, wird nicht gezeichnet); sie ist einfach unterstrichen. Die Steuerschnittstelle bekommt kein neues Werkzeug: Tippen in ein Pane hat seins schon, und die Eingabemethode ist kein Auslöser des Nutzers im Fenster, sondern ein anderer Weg derselben Eingabe.
+
+**Auf den Stand von `main` gebracht (27. Dezember 2026, Zweig `p-watch-ime`; geschrieben, nicht gebaut, nicht geprüft):**
+
+- **Frage 1:** `main` sieht seit dem 26. Dezember einmal in der Minute nach, ob das Ende der Protokolle fehlt, und tat das im selben Blick, der den Tresor sperrt. Wohin gehört das, wenn die Sperre auf einem eigenen Thread liegt? **Entscheidung:** Es bleibt beim Kern, in seiner Runde, die mindestens so oft kommt wie der Blick der Wache, und arbeitet wie bisher auf einem eigenen Thread. Die Wache darf auf kein Laufwerk warten.
+- **Frage 2:** Zählt eine Minute, in der der Kern steht? **Entscheidung:** Nein, dann wird nicht nachgesehen; der Tresor ist in dieser Zeit ohnehin gesperrt, und beim nächsten Öffnen wird verglichen.
+- **Der Hardware-Schlüssel** wird mit den Siegeln des Laufs behalten wie auf `main` (`key_vouch`): Der alte Zweig kannte sie noch nicht.
+- **Offen:** wie in den Notizen des Zweigs (WT-L9, WT-L10, WT-L12 bis WT-L15, R4) und jeder dort genannte Lauf von Hand.
+
 ## Prüfung des Tresors (25. Dezember 2026, V-H1 bis V-L6; geschrieben, nicht gebaut, nicht getestet)
 
 Zweig `w-vault-head`, auf `main` (3b42ac2). Befunde in `target/m2/audit/vault.md`. Nichts davon wurde übersetzt oder ausgeführt: Der Schreiber durfte weder `cargo` noch Tests starten. Die Spezifikation steht in `docs/SPEC.md` unter "Secrets, Protokolle, Update", Punkt "Nach der Prüfung des Tresors vom 25. Dezember 2026".

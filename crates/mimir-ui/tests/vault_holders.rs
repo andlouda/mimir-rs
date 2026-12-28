@@ -240,8 +240,8 @@ fn every_holder_stands_in_the_one_list_and_one_place_takes_the_lock() {
         "one place takes the lock, and it goes through the list"
     );
     // Where it is defined, where the event is taken, and where the window
-    // hears that the core failed.
-    assert_eq!(count("forget_what_the_vault_gave("), 3);
+    // hears that the core failed, hangs, or has no watch.
+    assert_eq!(count("forget_what_the_vault_gave("), 5);
     let failed = the_file_with(
         &files,
         &["Event::CoreFailed {} =>", "forget_what_the_vault_gave("],

@@ -1152,6 +1152,46 @@ fn test_clock() -> (
     (now, read)
 }
 
+/// Finding R5 of the audit of robustness: the wait after wrong master
+/// passwords counted by the clock of the day alone, and whoever set that
+/// clock ahead ended it. For what this run saw, the clock that cannot be
+/// set counts beside it. No real time has to pass: the wait here is an
+/// hour, and the test only looks that it is still there.
+///
+/// Fails without `.max(self.steady_wait())` in `master_attempt` and in
+/// `master_wait`.
+#[test]
+fn a_clock_set_ahead_does_not_end_the_wait_for_wrong_master_passwords_of_this_run() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let (now, clock) = test_clock();
+    let vault = Vault::open_with_clock_beside_the_steady_one(&directory, clock);
+    vault.set_up(&secret(MASTER)).unwrap();
+    vault.lock();
+    // One wrong one short of the limit, kept as counted before; the next
+    // wrong one reaches it and closes the way for an hour.
+    vault.keep_attempts(Attempts {
+        failed: CLOSED_AT - 1,
+        last: 0,
+    });
+    assert_eq!(
+        vault.unlock(&secret(NOT_THE_MASTER)),
+        Err(SecretError::Wrong)
+    );
+    assert_eq!(vault.master_wait().seconds, CLOSED_SECONDS);
+
+    // The clock of the day is set two hours ahead.
+    now.fetch_add(2 * CLOSED_SECONDS, Ordering::SeqCst);
+
+    let left = vault.master_wait().seconds;
+    assert!(left > 0 && left <= CLOSED_SECONDS, "{left}");
+    assert!(matches!(
+        vault.unlock(&secret(MASTER)),
+        Err(SecretError::TryLater { .. })
+    ));
+    assert_eq!(vault.state(), VaultState::Locked);
+}
+
 #[test]
 fn wrong_master_passwords_make_the_next_try_wait_and_the_wait_survives_a_restart() {
     let place = tempfile::tempdir().unwrap();

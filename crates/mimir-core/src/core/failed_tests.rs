@@ -4,8 +4,10 @@
 use std::time::Duration;
 
 use super::*;
+use crate::screen_lock::Seen;
 use crate::seal::Reading;
 use crate::vault_lock::OpenWithTheCore;
+use crate::vault_watch::next_seen;
 
 const MASTER: &str = "not-a-real-master-password";
 
@@ -72,7 +74,8 @@ fn a_vault_locked_with_the_core_does_not_open_again_in_this_run() {
 
 /// A watcher of logind that is gone hears no screen lock. Before, the core
 /// went on as if it did, and "only on screen lock and suspend" kept the
-/// vault open for good. Fails if `next_seen` waits for ever instead.
+/// vault open for good. Fails if `next_seen` waits for ever instead. (The
+/// watch over the vault asks it now, on its own thread: `crate::vault_watch`.)
 #[tokio::test]
 async fn a_watcher_that_ended_is_told_as_one_that_hears_nothing() {
     let (seen, receiver) = mpsc::channel(1);

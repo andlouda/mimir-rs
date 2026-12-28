@@ -1782,6 +1782,15 @@ pub struct Vault {
     /// Seconds since the Unix epoch: the clock of the count of wrong
     /// master passwords, which has to go on over a restart.
     wall: Box<dyn Fn() -> u64 + Send + Sync>,
+    /// The last wrong master password of this run and how many there were
+    /// by then, by the clock that cannot be set: beside the count on disk,
+    /// so that a system clock set ahead does not end the wait for what this
+    /// run saw (finding R5 of the audit of robustness). Over a restart only
+    /// the clock of the day can count.
+    last_wrong: Mutex<Option<(Instant, u32)>>,
+    /// Whether [`Vault::last_wrong`] counts: not where the caller brought
+    /// the only clock ([`Vault::open_with_clock`]).
+    steady_counts: bool,
     /// Tests only: the step of [`Vault::rewrite`] at which the run stops
     /// as if the machine had gone off, without cleaning anything up.
     #[cfg(test)]
@@ -1792,14 +1801,35 @@ impl Vault {
     /// The vault in this directory. Nothing is read or made yet: a vault
     /// that nobody sets up leaves no trace.
     pub fn open(directory: &Path) -> Self {
-        Self::open_with_clock(directory, system_seconds)
+        Self::open_as(directory, Box::new(system_seconds), true)
     }
 
     /// The same with a clock of the caller's for the count of wrong master
     /// passwords, for tests: seconds since the Unix epoch.
+    ///
+    /// That clock is then the only one: the wait is not held beside it by
+    /// the clock that cannot be set.
     pub fn open_with_clock(
         directory: &Path,
         clock: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> Self {
+        Self::open_as(directory, Box::new(clock), false)
+    }
+
+    /// For a test of the wait: the caller's clock of the day, and the clock
+    /// that cannot be set beside it as in the program.
+    #[cfg(test)]
+    pub(crate) fn open_with_clock_beside_the_steady_one(
+        directory: &Path,
+        clock: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> Self {
+        Self::open_as(directory, Box::new(clock), true)
+    }
+
+    fn open_as(
+        directory: &Path,
+        clock: Box<dyn Fn() -> u64 + Send + Sync>,
+        steady_counts: bool,
     ) -> Self {
         Self {
             directory: directory.to_owned(),
@@ -1815,7 +1845,9 @@ impl Vault {
             on_wrong_master: OnceLock::new(),
             on_taken_in: OnceLock::new(),
             on_damaged_attempts: OnceLock::new(),
-            wall: Box::new(clock),
+            wall: clock,
+            last_wrong: Mutex::new(None),
+            steady_counts,
             #[cfg(test)]
             fault: faults::Fault::default(),
         }
@@ -3372,9 +3404,32 @@ impl Vault {
     /// key opened the vault.
     fn clear_attempts(&self) {
         *self.attempts.lock().unwrap_or_else(PoisonError::into_inner) = Attempts::default();
+        *self
+            .last_wrong
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         if self.check_directory(false).is_ok() && fs::remove_file(self.attempts_file()).is_ok() {
             let _ = sync_directory(&self.directory);
         }
+    }
+
+    /// Whole seconds until the next try by the clock that cannot be set,
+    /// for the wrong master passwords this run saw; 0 where it does not
+    /// count. Never more than the wait itself: that clock only runs
+    /// forward.
+    fn steady_wait(&self) -> u64 {
+        if !self.steady_counts {
+            return 0;
+        }
+        let last = *self
+            .last_wrong
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some((at, failed)) = last else {
+            return 0;
+        };
+        let left = Duration::from_secs(wait_after(failed)).saturating_sub(at.elapsed());
+        left.as_secs() + u64::from(left.subsec_nanos() > 0)
     }
 
     /// How the way of the master password stands now.
@@ -3383,7 +3438,7 @@ impl Vault {
         let attempts = self.attempts(now);
         MasterWait {
             failed: attempts.failed,
-            seconds: attempts.wait(now),
+            seconds: attempts.wait(now).max(self.steady_wait()),
             closed: attempts.failed >= CLOSED_AT,
         }
     }
@@ -3412,14 +3467,21 @@ impl Vault {
         }
         let now = (self.wall)();
         let before = self.attempts(now);
-        let seconds = before.wait(now);
+        // By both clocks: the one of the day, which goes on over a restart,
+        // and for what this run saw the one that cannot be set.
+        let seconds = before.wait(now).max(self.steady_wait());
         if seconds > 0 {
             return Err(SecretError::TryLater { seconds });
         }
         let tried = attempt();
         match &tried {
             Ok(_) => {
-                if before != Attempts::default() {
+                let seen = self
+                    .last_wrong
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_some();
+                if before != Attempts::default() || seen {
                     self.clear_attempts();
                 }
             }
@@ -3431,6 +3493,11 @@ impl Vault {
                     last: (self.wall)().max(now),
                 };
                 self.keep_attempts(counted);
+                *self
+                    .last_wrong
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) =
+                    Some((Instant::now(), counted.failed));
                 if let Some(told) = self.on_wrong_master.get() {
                     told();
                 }

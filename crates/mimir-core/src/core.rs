@@ -37,7 +37,7 @@ use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
 use crate::record::{self, AgentRecord, RecordRate, RecordSite, RecordStore};
 use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
 use crate::retired_hosts::RetiredHosts;
-use crate::screen_lock::{ScreenLockBus, Seen};
+use crate::screen_lock::ScreenLockBus;
 use crate::secrets::{
     read_export, Exported, KeyAnswer, KeyQuestion, Layout, Proofs, Secret, SecretError, SecretId,
     SecretSource, Sources, Vault, VaultState, WayKind, RELYING_PARTY,
@@ -204,6 +204,12 @@ pub struct CoreOptions {
     /// password until Mimir is started without it. `None`, the default,
     /// where nothing of the kind is known; the program says what it read.
     pub vault_shut_by_start: Option<String>,
+    /// How often the watch over the vault looks, and after how many looks
+    /// without a turn of the core's task it takes the core as hanging and
+    /// locks the vault ([`crate::vault_watch`]).
+    /// The default is the program's; a test of a core that hangs shortens
+    /// it.
+    pub core_watch: crate::vault_watch::Pace,
 }
 
 impl fmt::Debug for CoreOptions {
@@ -239,6 +245,7 @@ impl fmt::Debug for CoreOptions {
             .field("screen_lock_bus", &self.screen_lock_bus)
             .field("memory", &self.memory)
             .field("vault_shut_by_start", &self.vault_shut_by_start)
+            .field("core_watch", &self.core_watch)
             .finish()
     }
 }
@@ -300,6 +307,7 @@ impl Default for CoreOptions {
             screen_lock_bus: None,
             memory: Hardened::WHOLE,
             vault_shut_by_start: None,
+            core_watch: crate::vault_watch::Pace::default(),
         }
     }
 }
@@ -560,10 +568,22 @@ enum Envelope {
         planned: Box<Planned>,
         reply: oneshot::Sender<Response>,
     },
+    /// A program of a pane on this machine was started away from the
+    /// core, or was not: the core adopts it and answers the request
+    /// ([`start`]).
+    Started {
+        opened: Box<Result<Session, HostError>>,
+        after: start::After,
+        reply: oneshot::Sender<Response>,
+    },
     Stop(oneshot::Sender<()>),
     /// Has the task of the core panic, for a test of what follows.
     #[cfg(test)]
     Panic,
+    /// Has the task of the core stand still until the other end is
+    /// dropped, for a test of what follows.
+    #[cfg(test)]
+    Hang(std::sync::mpsc::Receiver<()>),
 }
 
 /// The way of the hook server into the core. It does not keep the core
@@ -1079,13 +1099,25 @@ impl Core {
             core_log,
             ends_kept: None,
             auto_lock: Arc::new(Mutex::new(auto_lock)),
-            sleep_watch: crate::vault_lock::SleepWatch::default(),
             suspend_watched,
-            screen_lock_watched: false,
+            screen_lock_watched: Arc::default(),
             screen_lock_asked,
             memory: MemoryGuard::new(memory, shut_by_start),
+            starter: start::Starter::new(envelopes.downgrade()),
         };
-        tokio::spawn(run(state, receiver, screen_lock));
+        // What locks the vault by itself does not live on the task it
+        // watches (finding R2 of the audit of robustness): a thread of its
+        // own, which the core's loop only tells that it still turns.
+        let beat = crate::vault_watch::start(crate::vault_watch::Watched {
+            vault: state.vault.clone(),
+            teller: state.lock_teller.clone(),
+            auto_lock: Arc::clone(&state.auto_lock),
+            screen_lock,
+            screen_lock_watched: Arc::clone(&state.screen_lock_watched),
+            events: state.events.clone(),
+            pace: state.options.core_watch,
+        });
+        tokio::spawn(run(state, receiver, beat));
         let core = Self {
             envelopes,
             held_input: Arc::default(),
@@ -1758,19 +1790,21 @@ struct State {
     /// ([`crate::vault_lock::in_force`] says what holds). Set where the
     /// choice is written and after each opening, away from the core.
     auto_lock: Arc<Mutex<crate::vault_lock::AutoLockSetting>>,
-    /// The two clocks at the last look, to notice a suspend.
-    sleep_watch: crate::vault_lock::SleepWatch,
     /// Whether this run can read the clock that counts a suspend.
     suspend_watched: bool,
     /// Whether the subscription to logind stands now, as its watcher last
-    /// said.
-    screen_lock_watched: bool,
+    /// said to the watch over the vault, which writes it
+    /// ([`crate::vault_watch`]).
+    screen_lock_watched: Arc<std::sync::atomic::AtomicBool>,
     /// Whether this run was started to listen to logind at all
     /// ([`CoreOptions::screen_lock_bus`]).
     screen_lock_asked: bool,
     /// What the protection of this process's memory did at its start, and
     /// whether the user chose to open the vault without it in this run.
     memory: MemoryGuard,
+    /// Starts the programs of panes on this machine, away from this task
+    /// ([`start`]).
+    starter: start::Starter,
 }
 
 /// Whether the vault may be opened in this run as Mimir's own memory is
@@ -1885,22 +1919,6 @@ const SEALS_STARTED_ANEW: &str = "seals_started_anew";
 /// over what was there (`crate::seal::Seals::take_over_once`).
 const RIGHTS_TAKEN_OVER: &str = "rights_taken_over";
 
-/// The next thing the watcher of logind has seen; that it watches nothing,
-/// once, when it has ended. Without a watcher this never comes.
-async fn next_seen(screen_lock: &mut Option<mpsc::Receiver<Seen>>) -> Seen {
-    if let Some(receiver) = screen_lock {
-        if let Some(seen) = receiver.recv().await {
-            return seen;
-        }
-        // The watcher itself has ended, which it does not do by itself
-        // while the core is there: nothing hears a screen lock any more,
-        // and the time without use has to hold again.
-        *screen_lock = None;
-        return Seen::Watching(false);
-    }
-    std::future::pending().await
-}
-
 /// How long the panes get to end when the core stops: a program that does
 /// not end at a hangup is killed after two seconds, and a tmux client gets
 /// five to hand over what was typed.
@@ -1922,18 +1940,24 @@ const LAST_WORD: std::time::Duration = std::time::Duration::from_secs(5);
 /// end only takes panes and connections out of it.
 ///
 /// Before that word, and before anything else, the vault is locked for the
-/// rest of the run: what locks it by time, at a suspend and at a screen lock
-/// was this task (finding R1 of the seventh review). After an ordinary stop
-/// it is locked as the last thing, so that what the end still writes is
-/// sealed.
+/// rest of the run: the vault is open only while this task is there
+/// (finding R1 of the seventh review). After an ordinary stop it is locked
+/// as the last thing, so that what the end still writes is sealed.
+///
+/// What locks the vault by time, at a suspend and at a screen lock is not
+/// this task but the watch on a thread of its own (`beat`,
+/// [`crate::vault_watch`]): a task that stands still locks nothing.
 async fn run(
     mut state: State,
     mut envelopes: mpsc::Receiver<Envelope>,
-    mut screen_lock: Option<mpsc::Receiver<Seen>>,
+    beat: crate::vault_watch::Beat,
 ) {
     let vault =
         crate::vault_lock::OpenWithTheCore::new(state.vault.clone(), state.lock_teller.clone());
-    let served = unless_it_panics(serve(&mut state, &mut envelopes, &mut screen_lock)).await;
+    let served = unless_it_panics(serve(&mut state, &mut envelopes, &beat)).await;
+    // No turn comes any more, and that is no stall: the end has its own
+    // deadlines.
+    beat.ending();
     // Whoever asks from here on hears that the core has stopped.
     drop(envelopes);
     let done = match served {
@@ -1963,6 +1987,8 @@ async fn run(
     .await;
     // The user ended Mimir: nothing to tell or to write about it.
     vault.end(VaultLockReason::Asked);
+    // The watch ends with the vault locked for good, not before.
+    drop(beat);
     if let Some(done) = done {
         let _ = done.send(());
     }
@@ -1971,12 +1997,15 @@ async fn run(
 /// Something panicked; the panic itself has said what, on standard error.
 struct Panicked;
 
-/// Runs `work` to its end, or until it panics.
+/// Runs `work`, the serving of the core, to its end, or until it panics.
+/// Every poll of it is marked as the core's own task: no program is started
+/// in it ([`crate::spawn::on_core_task`]).
 async fn unless_it_panics<T>(work: impl Future<Output = T>) -> Result<T, Panicked> {
     let mut work = std::pin::pin!(work);
     std::future::poll_fn(|context| {
-        let polled =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.as_mut().poll(context)));
+        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::spawn::on_core_task(|| work.as_mut().poll(context))
+        }));
         match polled {
             Ok(polled) => polled.map(Ok),
             Err(_) => std::task::Poll::Ready(Err(Panicked)),
@@ -1990,26 +2019,25 @@ async fn unless_it_panics<T>(work: impl Future<Output = T>) -> Result<T, Panicke
 async fn serve(
     state: &mut State,
     envelopes: &mut mpsc::Receiver<Envelope>,
-    screen_lock: &mut Option<mpsc::Receiver<Seen>>,
+    beat: &crate::vault_watch::Beat,
 ) -> Option<oneshot::Sender<()>> {
-    // Whether the vault is to be locked: its time without use is over, or
-    // the machine was suspended. Looked at between the requests, on the
-    // core's own task, and never with a disk in the way.
-    let mut watch = tokio::time::interval(crate::vault_lock::WATCH_EVERY);
-    watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // The watch over the vault counts the turns of this loop: one at
+    // least for each of its looks, also when nothing is asked. Whether the
+    // vault is to be locked is the watch's to see, on its own thread.
+    // An interval of no time at all is none.
+    let every = state.options.core_watch.every;
+    let mut turn = tokio::time::interval(every.max(std::time::Duration::from_millis(1)));
+    turn.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        beat.stamp();
         let next = tokio::select! {
-            envelope = envelopes.recv() => Some(envelope),
-            _ = watch.tick() => None,
-            // What logind said: taken at once, between two requests.
-            seen = next_seen(screen_lock) => {
-                state.screen_seen(seen);
+            envelope = envelopes.recv() => envelope,
+            _ = turn.tick() => {
+                // The logs are looked at on a thread of their own: nothing
+                // of it waits here.
+                state.each_minute(std::time::Instant::now());
                 continue;
             }
-        };
-        let Some(next) = next else {
-            state.watch_vault();
-            continue;
         };
         match next {
             Some(Envelope::Request(request, stamp, reply)) => state.handle(request, stamp, reply),
@@ -2065,17 +2093,11 @@ async fn serve(
                 isolated,
                 reply,
             }) => {
-                let opened =
-                    state.open_pane(None, directory, Some(session), columns, rows, isolated);
-                let response = match opened {
-                    Response::PaneOpened { pane } => Response::PaneReopened {
-                        pane,
-                        anew,
-                        at_home,
-                    },
-                    other => other,
-                };
-                let _ = reply.send(response);
+                let reopened = Some((anew, at_home));
+                let session = Some(session);
+                state.open_pane(
+                    None, directory, session, columns, rows, isolated, reopened, reply,
+                );
             }
             Some(Envelope::AgentsFound(found)) => state.agents_found(found),
             Some(Envelope::HookCandidates { mark, reply }) => {
@@ -2158,8 +2180,19 @@ async fn serve(
                     .insert(planned.plan.profile.clone(), *planned);
                 let _ = reply.send(response);
             }
+            Some(Envelope::Started {
+                opened,
+                after,
+                reply,
+            }) => {
+                let _ = reply.send(after(&mut *state, *opened));
+            }
             #[cfg(test)]
             Some(Envelope::Panic) => panic!("a test has the core fail"),
+            #[cfg(test)]
+            Some(Envelope::Hang(until)) => {
+                let _ = until.recv();
+            }
             Some(Envelope::Stop(done)) => return Some(done),
             // The last handle is gone.
             None => return None,
@@ -2220,8 +2253,9 @@ impl State {
                 columns,
                 rows,
             } => {
-                let opened = self.open_pane(command, directory, session, columns, rows, false);
-                let _ = reply.send(opened);
+                self.open_pane(
+                    command, directory, session, columns, rows, false, None, reply,
+                );
                 return;
             }
             Request::ReopenPane {
@@ -3754,7 +3788,7 @@ impl State {
                 columns,
                 rows,
             } => {
-                let _ = reply.send(self.make_hardware_key(&name, verify_required, columns, rows));
+                self.make_hardware_key(&name, verify_required, columns, rows, reply);
                 return;
             }
             Request::DeleteSshKey { id } => {
@@ -4450,12 +4484,18 @@ impl State {
             // is there after all is shown as it is, and is not new.
             let anew = !host.sessions().await.contains(&session);
             let (directory, at_home) = match directory {
-                Some(directory) => match host.is_directory(&directory).await {
-                    Some(false) => (None, true),
-                    // Where the host cannot tell, the directory is tried
-                    // as it is.
-                    Some(true) | None => (Some(directory), false),
-                },
+                Some(directory) => {
+                    let asked = host.is_directory(&directory);
+                    match tokio::time::timeout(start::DIRECTORY_PATIENCE, asked).await {
+                        // A directory that does not answer is none a
+                        // program could start in either: at home, as for
+                        // one that is gone.
+                        Ok(Some(false)) | Err(_) => (None, true),
+                        // Where the host cannot tell, the directory is
+                        // tried as it is.
+                        Ok(Some(true) | None) => (Some(directory), false),
+                    }
+                }
                 None => (None, false),
             };
             // A core that has stopped answers nothing: the reply goes with
@@ -4478,7 +4518,14 @@ impl State {
     }
 
     /// `isolated`: a shell that starts in the pane keeps its history in no
-    /// file ([`SessionSpec::isolated`]).
+    /// file ([`SessionSpec::isolated`]). `reopened`: the pane takes up a
+    /// session again, and whether that session is new and at home, for the
+    /// answer.
+    ///
+    /// The program is started away from this task ([`start`]): what is
+    /// checked here is checked before anything starts, and the pane is
+    /// adopted in [`State::pane_started`] when the start has come back.
+    #[allow(clippy::too_many_arguments)]
     fn open_pane(
         &mut self,
         command: Option<Vec<String>>,
@@ -4487,21 +4534,13 @@ impl State {
         columns: u16,
         rows: u16,
         isolated: bool,
-    ) -> Response {
-        if let Err(response) = check_size(columns, rows) {
-            return response;
-        }
-        if command.as_ref().is_some_and(Vec::is_empty) {
-            return error(ErrorCode::Invalid, "the command is empty");
-        }
-        // Two panes on one session would fight over its size.
-        if let Some(session) = &session {
-            if let Some((pane, _)) = self.sessions.iter().find(|(_, name)| *name == session) {
-                return error(
-                    ErrorCode::Invalid,
-                    format!("pane {pane} shows the session {session} already"),
-                );
-            }
+        reopened: Option<(bool, bool)>,
+        reply: oneshot::Sender<Response>,
+    ) {
+        let asked = self.may_open(command.as_ref(), session.as_deref(), columns, rows);
+        if let Err(response) = asked {
+            let _ = reply.send(response);
+            return;
         }
         let spec = SessionSpec {
             session: session.clone(),
@@ -4516,30 +4555,99 @@ impl State {
         // Without the random source of the system the pane opens without
         // either, and hooks in it are taken only by its processes.
         let mark = PaneMark::new();
-        let opened = match &mark {
+        // A start that names a session is never ended by Mimir when it
+        // becomes no pane: the session may have been there before.
+        let named = session.is_some();
+        let host = Arc::clone(&self.host);
+        let open: start::Open = match mark.clone() {
             Some(mark) => {
                 let hooks = PaneHooks {
-                    mark: mark.clone(),
+                    mark,
                     socket: self.hook_socket.clone(),
                 };
-                self.host.open_with_hooks(spec, &hooks)
+                Box::new(move || host.open_with_hooks(spec, &hooks))
             }
-            None => self.host.open(spec),
+            None => Box::new(move || host.open(spec)),
         };
-        let pane = match opened {
-            // A pane on this machine never lets its program write to the
-            // clipboard.
-            Ok(opened) => self.adopt(opened, columns, rows, false),
+        let after: start::After = Box::new(
+            move |state: &mut State, opened: Result<Session, HostError>| {
+                state.pane_started(opened, session, mark, columns, rows, reopened)
+            },
+        );
+        self.starter.start(named, open, after, reply);
+    }
+
+    /// What is asked of a new pane on this machine before its program
+    /// starts.
+    fn may_open(
+        &self,
+        command: Option<&Vec<String>>,
+        session: Option<&str>,
+        columns: u16,
+        rows: u16,
+    ) -> Result<(), Response> {
+        check_size(columns, rows)?;
+        if command.is_some_and(Vec::is_empty) {
+            return Err(error(ErrorCode::Invalid, "the command is empty"));
+        }
+        self.session_free(session)
+    }
+
+    /// Two panes on one session would fight over its size.
+    fn session_free(&self, session: Option<&str>) -> Result<(), Response> {
+        let Some(session) = session else {
+            return Ok(());
+        };
+        match self.sessions.iter().find(|(_, name)| *name == session) {
+            Some((pane, _)) => Err(error(
+                ErrorCode::Invalid,
+                format!("pane {pane} shows the session {session} already"),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The program of a new pane on this machine has started, or has not:
+    /// the pane is adopted, and the request answered. On the core's task,
+    /// by the message of [`start`].
+    fn pane_started(
+        &mut self,
+        opened: Result<Session, HostError>,
+        session: Option<String>,
+        mark: Option<PaneMark>,
+        columns: u16,
+        rows: u16,
+        reopened: Option<(bool, bool)>,
+    ) -> Response {
+        let opened = match opened {
+            Ok(opened) => opened,
             Err(HostError::Spawn(message)) => return error(ErrorCode::Spawn, message),
             Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
         };
+        // Asked again: while this program was starting, another request
+        // may have got the same session a pane. The session is that
+        // pane's; this one only lets go of it.
+        if let Err(taken) = self.session_free(session.as_deref()) {
+            opened.leave();
+            return taken;
+        }
+        // A pane on this machine never lets its program write to the
+        // clipboard.
+        let pane = self.adopt(opened, columns, rows, false);
         if let Some(session) = session {
             self.sessions.insert(pane, session);
         }
         if let Some(mark) = mark {
             self.local_marks.insert(pane, mark);
         }
-        Response::PaneOpened { pane }
+        match reopened {
+            Some((anew, at_home)) => Response::PaneReopened {
+                pane,
+                anew,
+                at_home,
+            },
+            None => Response::PaneOpened { pane },
+        }
     }
 
     /// The panes a line of a hook with this mark may be for: if the mark is
@@ -5512,33 +5620,52 @@ impl State {
         verify_required: bool,
         columns: u16,
         rows: u16,
-    ) -> Response {
-        if let Err(response) = check_size(columns, rows) {
-            return response;
+        reply: oneshot::Sender<Response>,
+    ) {
+        // `ssh-keygen` is a program like any other: started away from this
+        // task, and its pane adopted when it runs ([`start`]).
+        match self.hardware_key_start(name, verify_required, columns, rows) {
+            // A program in a terminal of its own: no session to keep.
+            Ok((open, after)) => self.starter.start(false, open, after, reply),
+            Err(refused) => {
+                let _ = reply.send(refused);
+            }
         }
+    }
+
+    /// What starts `ssh-keygen` for a key on the hardware key, and what
+    /// follows once it runs; or why nothing is started.
+    fn hardware_key_start(
+        &mut self,
+        name: &str,
+        verify_required: bool,
+        columns: u16,
+        rows: u16,
+    ) -> Result<(start::Open, start::After), Response> {
+        check_size(columns, rows)?;
         let Some(runtime) = self.ssh_key_runtime.clone() else {
-            return error(
+            return Err(error(
                 ErrorCode::Unavailable,
                 "the core was started without a place for the files of SSH keys",
-            );
+            ));
         };
         let Some(store) = self.data_store.clone() else {
-            return no_data();
+            return Err(no_data());
         };
         let Some(vault) = self.vault.clone() else {
-            return no_vault();
+            return Err(no_vault());
         };
         let Some(log) = self.key_log() else {
-            return no_key_log();
+            return Err(no_key_log());
         };
         // A key that is not resident takes no place on the stick, but its
         // handle has to be kept: asked before the user touches anything.
         if vault.state() != VaultState::Unlocked {
-            return vault_refusal(SecretError::Locked);
+            return Err(vault_refusal(SecretError::Locked));
         }
         let keygen = match HardwareKeygen::prepare(&runtime, name, verify_required) {
             Ok(keygen) => keygen,
-            Err(failure) => return ssh_key_refusal(failure),
+            Err(failure) => return Err(ssh_key_refusal(failure)),
         };
         // Every word is Mimir's own: the comment is cleaned, the path is
         // one `ssh` takes as it is.
@@ -5549,7 +5676,10 @@ impl State {
             .map(|word| word.into_string().ok())
             .collect();
         let (Some(program), Some(arguments)) = (program, arguments) else {
-            return error(ErrorCode::Invalid, "the words for ssh-keygen are not text");
+            return Err(error(
+                ErrorCode::Invalid,
+                "the words for ssh-keygen are not text",
+            ));
         };
         let spec = SessionSpec {
             session: None,
@@ -5559,65 +5689,110 @@ impl State {
             scrollback: self.options.scrollback,
             isolated: false,
         };
-        let opened = match self.host.open(spec) {
-            Ok(opened) => opened,
-            Err(HostError::Spawn(message)) => return error(ErrorCode::Spawn, message),
-            Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
+        let host = Arc::clone(&self.host);
+        let open: start::Open = Box::new(move || host.open(spec));
+        let after: start::After = Box::new(
+            move |state: &mut State, opened: Result<Session, HostError>| {
+                let opened = match opened {
+                    Ok(opened) => opened,
+                    Err(HostError::Spawn(message)) => return error(ErrorCode::Spawn, message),
+                    Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
+                };
+                let (backend, from_keygen) = opened.into_parts();
+                let (to_pane, from_watch) = mpsc::channel(STAGE_QUEUE);
+                let pane = state.adopt(Session::new(backend, from_watch), columns, rows, false);
+                let watched = KeygenWatched {
+                    pane,
+                    keygen,
+                    verify_required,
+                    store,
+                    vault,
+                    log,
+                    seals: state.profiles.seals().clone(),
+                    events: state.events.clone(),
+                };
+                tokio::spawn(watch_keygen(watched, from_keygen, to_pane));
+                Response::PaneOpened { pane }
+            },
+        );
+        Ok((open, after))
+    }
+}
+
+/// What the watch over a run of `ssh-keygen` needs to keep what it made.
+struct KeygenWatched {
+    pane: PaneId,
+    keygen: HardwareKeygen,
+    verify_required: bool,
+    store: Arc<crate::store::Store>,
+    vault: Arc<Vault>,
+    log: Arc<AuditLog>,
+    seals: crate::seal::Seals,
+    events: mpsc::Sender<Event>,
+}
+
+/// Passes what `ssh-keygen` writes on to its pane and, at its end, keeps
+/// the key it made and tells the window what came of it.
+async fn watch_keygen(
+    watched: KeygenWatched,
+    mut from_keygen: mpsc::Receiver<PtyEvent>,
+    to_pane: mpsc::Sender<PtyEvent>,
+) {
+    let KeygenWatched {
+        pane,
+        keygen,
+        verify_required,
+        store,
+        vault,
+        log,
+        seals,
+        events,
+    } = watched;
+    // The end of what ssh-keygen wrote, to tell a refused
+    // `verify-required` from any other failure.
+    let mut said: Vec<u8> = Vec::new();
+    while let Some(event) = from_keygen.recv().await {
+        let exit = match &event {
+            PtyEvent::Output(bytes) => {
+                said.extend_from_slice(bytes);
+                let most = crate::connect_failure::MAX_READ;
+                if said.len() > most {
+                    said.drain(..said.len() - most);
+                }
+                None
+            }
+            PtyEvent::Exited(exit) => Some(*exit),
+            _ => None,
         };
-        let (backend, mut from_keygen) = opened.into_parts();
-        let (to_pane, from_watch) = mpsc::channel(STAGE_QUEUE);
-        let pane = self.adopt(Session::new(backend, from_watch), columns, rows, false);
-        let events = self.events.clone();
-        let seals = self.profiles.seals().clone();
-        tokio::spawn(async move {
-            // The end of what ssh-keygen wrote, to tell a refused
-            // `verify-required` from any other failure.
-            let mut said: Vec<u8> = Vec::new();
-            while let Some(event) = from_keygen.recv().await {
-                let exit = match &event {
-                    PtyEvent::Output(bytes) => {
-                        said.extend_from_slice(bytes);
-                        let most = crate::connect_failure::MAX_READ;
-                        if said.len() > most {
-                            said.drain(..said.len() - most);
-                        }
-                        None
-                    }
-                    PtyEvent::Exited(exit) => Some(*exit),
-                    _ => None,
-                };
-                let Some(exit) = exit else {
-                    if to_pane.send(event).await.is_err() {
-                        // The pane is gone; the run of ssh-keygen with it.
-                        return;
-                    }
-                    continue;
-                };
-                let outcome = if exit == Exit::Code(0) {
-                    let (store, vault, log) = (store.clone(), vault.clone(), log.clone());
-                    let seals = seals.clone();
-                    tokio::task::spawn_blocking(move || {
-                        keep_hardware_key(keygen, &store, &vault, &log, &seals)
-                    })
-                    .await
-                    .unwrap_or(SshKeygenOutcome::Failed)
-                } else {
-                    drop(keygen);
-                    match crate::ssh_keys::keygen_failure(verify_required, &said) {
-                        SshKeyError::VerifyRequiredUnsupported => {
-                            SshKeygenOutcome::VerifyRequiredUnsupported
-                        }
-                        _ => SshKeygenOutcome::Failed,
-                    }
-                };
-                let _ = events.send(Event::SshKeyMade { pane, outcome }).await;
-                let _ = to_pane.send(event).await;
+        let Some(exit) = exit else {
+            if to_pane.send(event).await.is_err() {
+                // The pane is gone; the run of ssh-keygen with it.
                 return;
             }
-        });
-        Response::PaneOpened { pane }
+            continue;
+        };
+        let outcome = if exit == Exit::Code(0) {
+            tokio::task::spawn_blocking(move || {
+                keep_hardware_key(keygen, &store, &vault, &log, &seals)
+            })
+            .await
+            .unwrap_or(SshKeygenOutcome::Failed)
+        } else {
+            drop(keygen);
+            match crate::ssh_keys::keygen_failure(verify_required, &said) {
+                SshKeyError::VerifyRequiredUnsupported => {
+                    SshKeygenOutcome::VerifyRequiredUnsupported
+                }
+                _ => SshKeygenOutcome::Failed,
+            }
+        };
+        let _ = events.send(Event::SshKeyMade { pane, outcome }).await;
+        let _ = to_pane.send(event).await;
+        return;
     }
+}
 
+impl State {
     /// Reads the profile of a pane on a host from the disk, away from the
     /// core, and takes the request up again when it is there. With
     /// [`Way::Test`] the pane only tests the login
@@ -6832,30 +7007,10 @@ impl State {
     fn watch(&self) -> Watch {
         Watch {
             suspend: self.suspend_watched,
-            screen_lock: self.screen_lock_watched,
+            screen_lock: self
+                .screen_lock_watched
+                .load(std::sync::atomic::Ordering::SeqCst),
             asked: self.screen_lock_asked,
-        }
-    }
-
-    /// Locks the vault if its time without use is over or the machine was
-    /// suspended since the last look. On the core's own task: it reads no
-    /// disk (the clock of the boot is the kernel's).
-    fn watch_vault(&mut self) {
-        let now = std::time::Instant::now();
-        self.each_minute(now);
-        let slept = self.sleep_watch.look(now, crate::vault_lock::boot_time());
-        let Some(vault) = self.vault.clone() else {
-            return;
-        };
-        let setting = *self
-            .auto_lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (held, _) = crate::vault_lock::in_force(setting, self.screen_lock_watched);
-        let idle =
-            crate::vault_lock::limit_of(held).is_some_and(|limit| vault.idle_for(now, limit));
-        if let Some(why) = crate::vault_lock::reason_to_lock(vault.is_open(), slept, idle) {
-            self.lock_vault(&vault, why);
         }
     }
 
@@ -6882,32 +7037,6 @@ impl State {
             seals_each_minute(&seals, log.as_deref());
             limits_lost(&seals, log.as_deref());
         });
-    }
-
-    /// Takes what the watcher of logind saw (`crate::screen_lock`): whether
-    /// it listens, and a screen lock or a suspend, which lock an open vault
-    /// whatever time without use is chosen. The watcher only says; the
-    /// decision is the core's.
-    fn screen_seen(&mut self, seen: Seen) {
-        let why = match seen {
-            Seen::Watching(watching) => {
-                self.screen_lock_watched = watching;
-                return;
-            }
-            Seen::ScreenLocked => VaultLockReason::ScreenLock,
-            Seen::Sleeping(delay) => {
-                if let Some(vault) = self.vault.clone().filter(|vault| vault.is_open()) {
-                    self.lock_vault(&vault, VaultLockReason::Suspend);
-                }
-                // Only now may the machine sleep: logind waited for this
-                // (finding L5 of the third review).
-                drop(delay);
-                return;
-            }
-        };
-        if let Some(vault) = self.vault.clone().filter(|vault| vault.is_open()) {
-            self.lock_vault(&vault, why);
-        }
     }
 
     /// Locks the vault and says so: the vault wipes its key, the answers
@@ -8600,9 +8729,13 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
 }
 
 mod agent_state;
+mod start;
 
 #[cfg(test)]
 mod failed_tests;
+
+#[cfg(test)]
+mod stalled_tests;
 
 #[cfg(test)]
 #[path = "core_copies_tests.rs"]
