@@ -321,6 +321,36 @@ fn a_pattern_added_again_in_another_window_stays() {
     }
 }
 
+/// The level of a pane is a yes in one direction and a "no" in the other. Fails
+/// if `Gate::mark` tells the other windows of a raise: two windows that raise at
+/// the same time void each other then, for ever; or if it no longer tells them of
+/// a lower one.
+#[test]
+fn a_level_that_is_raised_in_another_window_voids_no_yes() {
+    let level = |highest| UserChange::PaneLevel { pane: 1, highest };
+    for vault in [true, false] {
+        let two = Two::new(vault);
+        two.one.finish(two.one.begin(level(Level::Read)));
+        let yes = two.one.clicked();
+        let raised = two.other.begin_unticketed(level(Level::Write));
+        assert!(two.other.finish(raised), "vault: {vault}");
+        assert!(two.one.add_rule_at(yes, &a_tool()), "vault: {vault}");
+
+        let host = Allows::Host("example.org".to_owned());
+        let yes = two.one.clicked();
+        two.other.finish(two.other.begin(level(Level::Navigate)));
+        assert!(!two.one.add_rule_at(yes, &host), "vault: {vault}");
+
+        // A raise that waits loses against a lower level from there as well.
+        let raises = two.one.begin_unticketed(level(Level::Run));
+        two.other.finish(two.other.begin(level(Level::Read)));
+        assert!(!two.one.finish(raises), "vault: {vault}");
+        for window in [&two.one, &two.other] {
+            assert_eq!(window.pane_level(1), Level::Read, "vault: {vault}");
+        }
+    }
+}
+
 /// Another program holds the turn of all windows. Fails if a yes is written
 /// without it (`Gate::yes_in_turn`), if nobody hears why it was not, or if a
 /// "no" waits for that program.
@@ -432,6 +462,7 @@ fn a_no_is_in_force_while_a_yes_of_its_own_window_waits() {
         let two = Two::new(true);
         let held = File::open(two.directory.path()).unwrap();
         held.lock().unwrap();
+        let began = Instant::now();
         std::thread::scope(|scope| {
             let yes = scope.spawn(|| two.one.add_rule(&a_tool()));
             std::thread::sleep(Duration::from_millis(300));
@@ -441,12 +472,72 @@ fn a_no_is_in_force_while_a_yes_of_its_own_window_waits() {
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert!(holds(&two.one), "{what}");
-            assert!(!yes.is_finished(), "{what}: the yes waits still");
+            // Void by now, it does not wait for its whole patience.
             assert!(!yes.join().unwrap(), "{what}");
+            assert!(began.elapsed() < Duration::from_secs(2), "{what}");
         });
         held.unlock().unwrap();
         assert!(two.one.rules().is_empty(), "{what}");
     }
+}
+
+/// Another program holds the turn of all windows, and the user says no at the
+/// window's own thread. Fails if the window stands still for it
+/// (`Gate::all_windows` with a whole patience), also behind a yes that waits
+/// (`Gate::yes_in_turn`); if that yes waits longer than its patience; or if a
+/// "no" without the turn is not told: the older yes of the other window is
+/// written then. The best of a few tries counts, for the machine may be busy.
+#[test]
+fn a_no_at_a_click_does_not_wait_for_another_program() {
+    let off = |gate: &Gate| AccessSettings {
+        enabled: false,
+        ..gate.settings()
+    };
+    for behind_a_yes in [false, true] {
+        let mut best = [Duration::MAX; 3];
+        for pane in 1..=4 {
+            let two = Two::new(true);
+            assert!(two.one.add_rule(&a_tool()));
+            let id = two.one.rules()[0].id.clone();
+            let older = two.other.clicked();
+            let host = Allows::Host("example.org".to_owned());
+            let held = File::open(two.directory.path()).unwrap();
+            held.lock().unwrap();
+            std::thread::scope(|scope| {
+                if behind_a_yes {
+                    scope.spawn(|| assert!(!two.one.add_rule(&host)));
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                let mut at = Instant::now();
+                let mut took = |which: usize| {
+                    best[which] = best[which].min(at.elapsed());
+                    at = Instant::now();
+                };
+                let isolates = two.one.begin(isolated(pane));
+                took(0);
+                two.one.set_settings(off(&two.one));
+                took(1);
+                let removes = two.one.begin(UserChange::RuleRemoved(id));
+                took(2);
+                assert!(two.one.is_isolated(pane) && two.one.rules().is_empty());
+                two.one.finish(isolates);
+                assert!(two.one.finish(removes));
+            });
+            held.unlock().unwrap();
+            assert!(!two.other.add_rule_at(older, &host), "it was told");
+        }
+        for (what, took) in ["isolate", "access off", "remove a rule"].iter().zip(best) {
+            assert!(took < Duration::from_millis(100), "{what}: {took:?}");
+        }
+    }
+
+    let two = Two::new(true);
+    let held = File::open(two.directory.path()).unwrap();
+    held.lock().unwrap();
+    let began = Instant::now();
+    assert!(!two.one.add_rule(&a_tool()));
+    assert!(began.elapsed() < Duration::from_secs(4), "a yes has an end");
+    held.unlock().unwrap();
 }
 
 /// The directory with the marks takes no file any more, so the no of the other

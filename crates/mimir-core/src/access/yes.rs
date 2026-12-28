@@ -30,7 +30,7 @@ use super::at_click::Seen;
 use super::{Gate, State, DANGER_KIND, DEVELOPER_KIND, PANE_LEVEL_KIND, RULE_KIND, SWITCH_KIND};
 use crate::bar_sets::BAR_KIND;
 use crate::client_keys::CLIENT_KIND;
-use crate::seal::beside::Alone;
+use crate::seal::beside::{Alone, Waits};
 use crate::seal::Reading;
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
@@ -107,12 +107,28 @@ impl Gate {
     }
 
     /// The turn of all windows at what the store keeps
-    /// (`crate::seal::beside`), for one change as a whole. Waits for a few
-    /// seconds at most, and then the step goes on without: a "no" is written
-    /// all the same. Called with the turn at the disk ([`Gate::kept_turn`]).
+    /// (`crate::seal::beside`), for a "no" as a whole. Waits for a moment at
+    /// most, for the window stands still meanwhile, and then the step goes on
+    /// without: a "no" is written all the same. Called with the turn at the disk
+    /// ([`Gate::kept_turn`]).
     pub(super) fn all_windows<T>(&self, step: impl FnOnce(Option<Alone<'_>>) -> T) -> T {
+        self.waiting_for_all(Waits::Briefly, step)
+    }
+
+    /// The same for what waits for a few seconds, but no longer than nobody in
+    /// this window says no: a "no" waits for the turn at the disk, and the window
+    /// with it. `takes` is how often one was said before ([`Seen::takes`]).
+    pub(super) fn all_windows_unless_a_no<T>(
+        &self,
+        takes: u64,
+        step: impl FnOnce(Option<Alone<'_>>) -> T,
+    ) -> T {
+        self.waiting_for_all(Waits::While(&|| self.state().takes == takes), step)
+    }
+
+    fn waiting_for_all<T>(&self, waits: Waits<'_>, step: impl FnOnce(Option<Alone<'_>>) -> T) -> T {
         let store = self.store();
-        self.later_no.turn(store.as_ref(), step)
+        self.later_no.turn(store.as_ref(), waits, step)
     }
 
     /// Looks at what other windows took away and no register holds. Not with
@@ -143,7 +159,7 @@ impl Gate {
     /// where another program holds that turn ([`Gate::take_turn_missed`]).
     /// Called with the turn at the disk ([`Gate::kept_turn`]).
     pub(super) fn yes_in_turn<T>(&self, seen: Seen, step: impl FnOnce(Yes<'_>) -> T) -> Option<T> {
-        self.all_windows(|alone| {
+        self.all_windows_unless_a_no(seen.takes, |alone| {
             // Where no "no" could be told, nobody knows whether there was one.
             let works = |alone| self.later_no.works(self.store().as_deref(), alone);
             let Some(alone) = alone.filter(|alone| works(*alone)) else {

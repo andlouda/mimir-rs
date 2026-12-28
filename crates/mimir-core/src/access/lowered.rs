@@ -192,7 +192,8 @@ impl Gate {
     /// has them in it. Until the next time the entry holds alone.
     fn settle_entries(&self, store: &Store) -> usize {
         let _turn = self.kept_turn();
-        self.all_windows(|alone| {
+        let takes = self.state().takes;
+        self.all_windows_unless_a_no(takes, |alone| {
             let seals = self.seals();
             // Reading them again already drops what the vault did not let go
             // before, and that is settled now as well.

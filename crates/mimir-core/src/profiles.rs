@@ -16,6 +16,7 @@ use mimir_proto::ssh::{
 use mimir_proto::{ErrorCode, RecordLevel, Response};
 
 use crate::seal::beside::later_no::LaterNo;
+use crate::seal::beside::Waits;
 use crate::seal::{Reading, SealState, Seals};
 use crate::ssh_keys::{KeyKind, KeyStore};
 use crate::ssh_profile::{check, valid_secret_source};
@@ -459,7 +460,9 @@ impl Profiles {
             self.save(profile)
         };
         match &self.store {
-            Ok(store) => self.turn.turn(Some(store), |alone| save(alone.is_some())),
+            Ok(store) => self
+                .turn
+                .turn(Some(store), Waits::Whole, |alone| save(alone.is_some())),
             // The save says why.
             Err(_) => save(true),
         }

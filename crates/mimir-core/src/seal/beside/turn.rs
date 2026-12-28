@@ -13,15 +13,18 @@
 //! twice: a step that takes the turn inside another one has the outer one's
 //! answer, whether that got it or not. So a change that begins with the turn
 //! ([`crate::access`]) goes through everything below it in one, and waits once.
+//! How long it waits is a matter of what it is for ([`Waits`]): a program that
+//! stands still with the lock must not hold up a "no" at the window's thread.
 
 use std::cell::RefCell;
 use std::fs::File;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::super::lock;
 use super::{Beside, Now, Said};
+use crate::deadlines::{LOG_ENTRY_BEHIND, LOG_HELD_MEMORY};
 use crate::line_file;
 use crate::patience::Deadline;
 use crate::store::Store;
@@ -35,6 +38,65 @@ thread_local! {
     /// the store and not by its directory: two windows are two stores, also in
     /// a test that has both on one thread.
     static IN_TURN: RefCell<Vec<(usize, bool)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How long somebody waits for the turn.
+#[derive(Clone, Copy)]
+pub(crate) enum Waits<'a> {
+    /// A whole patience.
+    Whole,
+    /// A moment ([`A_MOMENT`]), for a "no" at a click: the window stands still
+    /// meanwhile, and it is written without the turn as well. It was told before
+    /// ([`super::later_no`]), so it wins either way. A step inside it that
+    /// writes a register asks for the turn itself then.
+    Briefly,
+    /// A whole patience, as long as this says so: a yes that a "no" voided waits
+    /// no longer, for that "no" stands behind it.
+    While(&'a dyn Fn() -> bool),
+}
+
+/// Longer than another window takes for one small write, and too short to be
+/// seen.
+const A_MOMENT: Duration = Duration::from_millis(40);
+/// How often one that waits asks whether it still has to.
+const LOOKS_EVERY: Duration = Duration::from_millis(20);
+
+impl Waits<'_> {
+    /// The lock on the directory, or `None` when the time is over.
+    fn lock<'f>(
+        self,
+        directory: &'f File,
+        gave_up: &mut Option<Instant>,
+    ) -> Option<line_file::Held<'f>> {
+        let behind = gave_up.is_some_and(|at| at.elapsed() < LOG_HELD_MEMORY);
+        let patience = match self {
+            Waits::Briefly => A_MOMENT,
+            _ if behind => LOG_ENTRY_BEHIND,
+            _ => crate::audit::RECORD_PATIENCE,
+        };
+        let deadline = Deadline::after(patience);
+        loop {
+            let step = match self {
+                Waits::While(_) => deadline.at_most(LOOKS_EVERY),
+                Waits::Whole | Waits::Briefly => deadline,
+            };
+            if let Ok(held) = line_file::alone(directory, step, &mut None) {
+                *gave_up = None;
+                return Some(held);
+            }
+            if deadline.is_over() {
+                // Only who waited a whole patience knows that somebody stands
+                // still.
+                if patience == crate::audit::RECORD_PATIENCE {
+                    *gave_up = Some(Instant::now());
+                }
+                return None;
+            }
+            if !matches!(self, Waits::While(wanted) if wanted()) {
+                return None;
+            }
+        }
+    }
 }
 
 /// This thread is in a turn, until this is dropped.
@@ -58,12 +120,14 @@ impl Drop for Within {
 /// The turn of all windows at the directory of this store. One that does not
 /// get it in time goes on without (`None`): a "no" is never dropped for a
 /// program that stands still. Nothing may be called a loss then, and nothing
-/// may be given. `gave_up` is when the caller last waited for nothing.
+/// may be given. `gave_up` is when the caller last waited for nothing, `waits` how
+/// long it does.
 ///
 /// Without a store there are no files, and nobody to wait for.
 pub(crate) fn of_all_windows<T>(
     store: Option<&Arc<Store>>,
     gave_up: &Mutex<Option<Instant>>,
+    waits: Waits<'_>,
     step: impl FnOnce(Option<Alone<'_>>) -> T,
 ) -> T {
     crate::turns::taking("the turn at the files beside the vault");
@@ -79,13 +143,14 @@ pub(crate) fn of_all_windows<T>(
         return step(alone.then_some(Alone(PhantomData)));
     }
     let directory = File::open(store.directory()).ok();
-    let deadline = Deadline::after(crate::audit::RECORD_PATIENCE);
     let mut waited = *lock(gave_up);
     let held = directory
         .as_ref()
-        .and_then(|directory| line_file::alone(directory, deadline, &mut waited).ok());
+        .and_then(|directory| waits.lock(directory, &mut waited));
     *lock(gave_up) = waited;
-    let within = Within::begin(of, held.is_some());
+    // One that only tried is in no turn: what needs it inside asks for itself.
+    let tried = held.is_none() && matches!(waits, Waits::Briefly);
+    let within = (!tried).then(|| Within::begin(of, held.is_some()));
     let done = step(held.is_some().then_some(Alone(PhantomData)));
     drop(within);
     drop(held);
@@ -96,7 +161,7 @@ impl Beside {
     /// The turn of all windows at the files beside the vault
     /// ([`of_all_windows`]).
     pub(in crate::seal) fn alone<T>(&self, step: impl FnOnce(Option<Alone<'_>>) -> T) -> T {
-        of_all_windows(self.store().as_ref(), &self.gave_up, step)
+        of_all_windows(self.store().as_ref(), &self.gave_up, Waits::Whole, step)
     }
 
     /// What it says, read in the turn: nobody is in the middle of a write.

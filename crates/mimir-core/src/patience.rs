@@ -31,6 +31,10 @@ impl Deadline {
         Self(self.0.min(Instant::now() + wait))
     }
 
+    pub(crate) fn is_over(self) -> bool {
+        Instant::now() >= self.0
+    }
+
     /// Tries until something comes, at least once; `None` when the time is
     /// over.
     fn keep_trying<T>(self, mut attempt: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {

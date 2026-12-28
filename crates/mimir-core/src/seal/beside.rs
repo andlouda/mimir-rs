@@ -67,7 +67,7 @@ use crate::limits::{Limits, Take};
 use crate::store::{Store, StoreError};
 pub(super) use draft::Draft;
 use note::{digest_of, is_digest, note_of, read_note, NONE};
-pub(crate) use turn::Alone;
+pub(crate) use turn::{Alone, Waits};
 pub(super) use witness::NoWitness;
 
 /// The kind of the register beside the vault, one entry.

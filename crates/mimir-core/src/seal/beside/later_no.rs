@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use super::super::{lock, HeldNote, HELD_KIND};
-use super::turn::{of_all_windows, Alone};
+use super::turn::{of_all_windows, Alone, Waits};
 use crate::store::{Store, StoreError};
 
 /// The id of the mark, and what it is about.
@@ -62,9 +62,10 @@ impl LaterNo {
     pub(crate) fn turn<T>(
         &self,
         store: Option<&Arc<Store>>,
+        waits: Waits<'_>,
         step: impl FnOnce(Option<Alone<'_>>) -> T,
     ) -> T {
-        of_all_windows(store, &self.gave_up, step)
+        of_all_windows(store, &self.gave_up, waits, step)
     }
 
     /// Looks, and says how often another window said no. While nobody can tell
@@ -224,7 +225,7 @@ mod tests {
         let store = store(&directory);
         let (one, other) = (LaterNo::default(), LaterNo::default());
         let works = |window: &LaterNo| {
-            window.turn(Some(&store), |alone| {
+            window.turn(Some(&store), Waits::Whole, |alone| {
                 window.works(Some(&store), alone.expect("the turn"))
             })
         };
@@ -250,16 +251,16 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let (mine, others) = (store(&directory), store(&directory));
         let (one, other) = (LaterNo::default(), LaterNo::default());
-        let inside = one.turn(Some(&mine), |outer| {
+        let inside = one.turn(Some(&mine), Waits::Whole, |outer| {
             assert!(outer.is_some());
-            let same = one.turn(Some(&mine), |alone| alone.is_some());
-            let not = other.turn(Some(&others), |alone| {
+            let same = one.turn(Some(&mine), Waits::Whole, |alone| alone.is_some());
+            let not = other.turn(Some(&others), Waits::Whole, |alone| {
                 // Nor does it wait once more for what it did not get.
-                alone.is_some() || other.turn(Some(&others), |alone| alone.is_some())
+                alone.is_some() || other.turn(Some(&others), Waits::Whole, |alone| alone.is_some())
             });
             (same, not)
         });
         assert_eq!(inside, (true, false));
-        assert!(other.turn(Some(&others), |alone| alone.is_some()));
+        assert!(other.turn(Some(&others), Waits::Whole, |alone| alone.is_some()));
     }
 }

@@ -492,6 +492,8 @@ impl Gate {
         let turn = self.kept_turn();
         let begun = self.yes_in_turn(clicked.seen, |yes| {
             let change = self.as_meant(change);
+            // Asked in the turn: the level may be another one since the bar.
+            let raises = self.is_a_raise(&change);
             let mut state = self.state();
             // An isolation that came in this very moment is not lifted by an
             // older yes: one look with the mark.
@@ -505,7 +507,7 @@ impl Gate {
                     state.widenings.unclaimed.remove(pane);
                 }
             }
-            Some(self.to_disk(self.mark(change, state)))
+            Some(self.to_disk(self.mark(change, raises, state)))
         });
         let begun = begun.flatten();
         drop(turn);

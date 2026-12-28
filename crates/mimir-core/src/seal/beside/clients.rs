@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::note::digest_of;
-use super::turn::of_all_windows;
+use super::turn::{of_all_windows, Waits};
 use super::{lock, HeldNote, Ids, Store, StoreError};
 use super::{BESIDE_KIND, HELD_KIND, MARK_ABOUT};
 use crate::limits::writes::{count_begins, write_after, write_read};
@@ -321,7 +321,7 @@ impl ClientsBeside {
     /// then, and nothing may be given ([`InTurn::is_alone`]).
     pub(crate) fn turn<T>(&self, step: impl FnOnce(&InTurn<'_>) -> T) -> T {
         let store = self.store();
-        of_all_windows(store.as_ref(), &self.gave_up, |alone| {
+        of_all_windows(store.as_ref(), &self.gave_up, Waits::Whole, |alone| {
             step(&InTurn {
                 beside: self,
                 // Without a place there is nothing that could be given.

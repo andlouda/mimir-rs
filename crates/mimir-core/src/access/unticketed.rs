@@ -27,7 +27,8 @@ impl Gate {
     pub fn begin_unticketed(&self, change: UserChange) -> Begun {
         // As a click hears of the other windows ([`Gate::clicked`]).
         self.hear_of_others();
-        self.begin_anyway(change)
+        let raises = self.is_a_raise(&change);
+        self.begin_anyway(change, raises)
     }
 
     /// [`Gate::set_settings`], also for what switches something on.

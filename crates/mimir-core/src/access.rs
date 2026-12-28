@@ -2233,9 +2233,9 @@ impl Gate {
     }
 
     /// Begins a change of the user's in the window. Never waits for the
-    /// audit log or a thread that does, and for the turn of all windows a few
-    /// seconds at most ([`Gate::all_windows`]): for the
-    /// window's own thread. Whatever takes a right away holds when this
+    /// audit log or a thread that does, and for the turn of all windows only a
+    /// moment ([`Gate::all_windows`]): for the window's own thread. A change
+    /// that writes a register waits for the turn there, a few seconds at most. Whatever takes a right away holds when this
     /// returns, in this run and after it: an isolation, a switch that goes
     /// off, a rule that is removed. Its entry is written here, with one
     /// write of the store, and where the vault is open its seal with one of
@@ -2259,16 +2259,28 @@ impl Gate {
                 refused: true,
             };
         }
-        self.begin_anyway(change)
+        self.begin_anyway(change, false)
+    }
+
+    /// Whether a change gives a pane or a client a higher level than it has.
+    /// Where the user said yes to it, it is no "no" for the other windows: two
+    /// that raise at the same time would void each other for ever. Not with the
+    /// state locked.
+    fn is_a_raise(&self, change: &UserChange) -> bool {
+        matches!(
+            change,
+            UserChange::PaneLevel { .. } | UserChange::ClientLevel { .. }
+        ) && self.widens(change)
     }
 
     /// [`Gate::begin`] without the question whether it gives an AI more.
-    fn begin_anyway(&self, change: UserChange) -> Begun {
+    /// `raises`: [`Gate::is_a_raise`].
+    fn begin_anyway(&self, change: UserChange, raises: bool) -> Begun {
         // In force before anything is waited for: a yes that waits for the turn
         // of all windows has the one at the disk in its hands (M1 of the review
         // of `2e04a65b..a121c498`).
         let change = self.as_meant(change);
-        let marked = self.mark(change, self.state());
+        let marked = self.mark(change, raises, self.state());
         self.ring();
         // One at the disk at a time: a write that gives is either done
         // before this, and then what this takes goes over it, or it comes
@@ -2303,8 +2315,8 @@ impl Gate {
     /// Has a change hold in memory as far as it takes, and tells the other
     /// windows. Waits for no lock but the state, which it is handed so that a
     /// yes can ask in the same look whether it is still the last word.
-    /// [`Gate::to_disk`] does the rest.
-    fn mark(&self, change: UserChange, mut state: MutexGuard<'_, State>) -> Marked {
+    /// [`Gate::to_disk`] does the rest. `raises`: [`Gate::is_a_raise`].
+    fn mark(&self, change: UserChange, raises: bool, mut state: MutexGuard<'_, State>) -> Marked {
         let mut dropped = false;
         let takes = match &change {
             UserChange::Isolated { pane, isolated } => {
@@ -2387,7 +2399,7 @@ impl Gate {
         let seen = state.seen();
         drop(state);
         match untold {
-            Some(untold) if is_the_windows => untold.stays_here(),
+            Some(untold) if is_the_windows || raises => untold.stays_here(),
             Some(untold) => self.tell(untold),
             None => {}
         }
