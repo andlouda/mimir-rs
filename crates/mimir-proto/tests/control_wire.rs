@@ -1095,6 +1095,7 @@ fn what_mimir_answers() {
             text: "$ ls\nCargo.toml".into(),
             complete: true,
             marker: None,
+            blanked: 0,
         },
         r#"{"type":"content","id":7,"pane":3,"text":"$ ls\nCargo.toml","complete":true}"#,
     );
@@ -1105,6 +1106,7 @@ fn what_mimir_answers() {
             text: String::new(),
             complete: false,
             marker: None,
+            blanked: 0,
         },
         r#"{"type":"content","id":9,"pane":3,"text":"","complete":false}"#,
     );
@@ -1116,6 +1118,7 @@ fn what_mimir_answers() {
             text: "b".into(),
             complete: false,
             marker: Some(17),
+            blanked: 0,
         },
         r#"{"type":"content","id":9,"pane":3,"text":"b","complete":false,"marker":17}"#,
     );
@@ -1429,6 +1432,7 @@ fn a_message_is_one_line_whatever_its_text() {
         id: 1,
         pane: 2,
         text: "a\nb\r\nc\u{2028}d\u{85}e\u{0}f".into(),
+        blanked: 0,
         complete: true,
         marker: None,
     };

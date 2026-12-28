@@ -1865,6 +1865,13 @@ pub enum ServerMessage {
         complete: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         marker: Option<u64>,
+        /// How many cells of what was read hold something that is not in
+        /// `text`, because the screen of the pane does not show it
+        /// (concealed text, text that cannot be told from what is behind
+        /// it, characters that do not show). The client reads what the
+        /// user sees, and is told that there is more; never what.
+        #[serde(default, skip_serializing_if = "blanked_is_zero")]
+        blanked: u32,
     },
     /// The answer to `Tool::OpenPane`, `Tool::ConnectProfile` and
     /// `Tool::OpenHostSession`: the new pane.
@@ -1957,4 +1964,8 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         level: Option<Level>,
     },
+}
+
+fn blanked_is_zero(blanked: &u32) -> bool {
+    *blanked == 0
 }

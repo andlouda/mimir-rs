@@ -47,6 +47,32 @@ pub fn is_hidden(character: char) -> bool {
         )
 }
 
+/// Whether a character that does not show ([`is_hidden`]) belongs to the
+/// text all the same, so that a copy of the text keeps it: it joins
+/// letters or keeps them apart (U+200C, U+200D: Persian, Indic scripts,
+/// emoji made of several), or it chooses the form of the character before
+/// it (the variation selectors: `❤️` is a heart and U+FE0F). Without them a
+/// copy is another text than the one on the screen. They change neither
+/// the order nor the lines of what is around them.
+pub fn shapes_text(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x200C | 0x200D | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF
+    )
+}
+
+/// Whether a character turns the direction of writing or belongs to the
+/// block of the tags: what a text that is handed on without being looked
+/// at must not carry (a write of a host to the clipboard). The marks of
+/// direction lay text out in another order than it is run; the tags are
+/// letters nobody sees.
+pub fn turns_or_tags(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069 | 0xE0000..=0xE007F
+    )
+}
+
 /// Whether a character is written as its code where the user decides about
 /// a text: in the question before a call of a client, and in the list of
 /// entries to confirm. Beside what [`is_hidden`] names (finding P15 of the

@@ -79,6 +79,7 @@ mod client_forwards;
 mod client_key;
 mod confirm_lift;
 mod connection_test;
+mod copy_notice;
 mod forwards;
 mod held_input;
 mod host_clipboard;
@@ -2963,6 +2964,11 @@ impl Workspace {
                     }
                 }
             }
+            Event::Mark { pane, mark } => {
+                if let Some(pane) = self.panes.get(&pane) {
+                    pane.view.update(cx, |view, cx| view.mark(mark, cx));
+                }
+            }
             Event::Resized {
                 pane,
                 columns,
@@ -3605,8 +3611,10 @@ impl Workspace {
             self.was_isolated.insert(id);
             self.set_isolated(id, true, cx);
         }
-        // The same settings as the grid in the core, so that both hold the
-        // same rows.
+        // The same rows as the grid in the core: the same scrollback (the
+        // core's is this default too), and nothing else of the options
+        // has a say in what a grid holds. Whether the host may write to
+        // the clipboard is the core's to know; this grid answers nothing.
         let terminal =
             Terminal::with_options(columns.into(), rows.into(), TerminalOptions::default());
         let view = cx.new(|cx| {
@@ -6835,6 +6843,10 @@ impl Workspace {
                     cell_height: *cell_height,
                 }));
             }
+            TerminalViewEvent::CopyLeftOut { blanked, frame } => {
+                self.notice = Some(copy_notice::copy_left_out(*blanked, *frame));
+                cx.notify();
+            }
             TerminalViewEvent::OutputIncomplete => {
                 self.notice = Some(t!("notice.output_incomplete").into_owned());
                 cx.notify();
@@ -7863,11 +7875,12 @@ impl Workspace {
             .truncate()
             .child(self.pane_heading(id).unwrap_or_default())
             .into_any_element();
+        // As the caption shows a title: it comes from a program and is data.
         let title = pane
             .title
             .as_deref()
-            .map(str::trim)
-            .filter(|title| !title.is_empty() && self.names.contains_key(&id));
+            .and_then(shown_title)
+            .filter(|_| self.names.contains_key(&id));
         let mut shown = vec![heading];
         if let Some(title) = title {
             shown.push(
@@ -7879,7 +7892,7 @@ impl Workspace {
                     .truncate()
                     .ml(theme::m(theme::PAD))
                     .text_color(rgb(theme::TEXT_FAINT))
-                    .child(title.to_owned())
+                    .child(title)
                     .into_any_element(),
             );
         }

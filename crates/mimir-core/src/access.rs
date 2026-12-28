@@ -1452,6 +1452,9 @@ pub enum Carried {
         text: String,
         complete: bool,
         marker: Option<u64>,
+        /// How many cells hold something the text does not, because the
+        /// screen does not show it. Only the number.
+        blanked: u32,
     },
     /// The new pane.
     Opened { pane: u64 },
@@ -1507,10 +1510,12 @@ impl fmt::Debug for Carried {
                 text,
                 complete,
                 marker,
+                blanked,
             } => formatter
                 .debug_struct("Content")
                 .field("pane", pane)
                 .field("bytes", &text.len())
+                .field("blanked", blanked)
                 .field("complete", complete)
                 .field("marker", marker)
                 .finish(),
@@ -4684,6 +4689,7 @@ impl Gate {
                     text,
                     complete,
                     marker,
+                    blanked,
                 },
             ) if pane == asked => {
                 // The user may have isolated the pane while it was read:
@@ -4702,6 +4708,7 @@ impl Gate {
                     text,
                     complete,
                     marker,
+                    blanked,
                 })
             }
             // A pane the executor has just opened is not isolated. If it is

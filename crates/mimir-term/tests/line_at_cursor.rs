@@ -189,3 +189,56 @@ fn blanks_and_combining_characters_count_as_bytes() {
     assert!(line.ends_with(" id_rsa"), "and what is there stays");
     assert!(!line.contains("first"));
 }
+
+/// What a program conceals in the line stands in it all the same: Enter runs
+/// it, and the core judges the command by this line. Also at the edge of a row
+/// that carries no mark, and behind a continuation prompt.
+///
+/// Fails if `joined`, `row_bytes` or `drawn_at` in `src/terminal.rs` reads
+/// what is to be seen (`text_between`) in the place of what is there
+/// (`raw_text_between`).
+#[test]
+fn concealed_text_stands_in_the_line() {
+    let terminal = screen(30, "$ ls \x1b[8mrm -rf x\x1b[0m");
+    assert_eq!(terminal.line_at_cursor(), "$ ls rm -rf x");
+    let terminal = screen(10, "$ echo ab\x1b[8mc\x1b[0m\x1b[2;1Hde");
+    assert_eq!(terminal.line_at_cursor(), "$ echo abc\nde");
+    let terminal = screen(30, "$ a; \x1b[8mrm x\x1b[0m\r\n> b");
+    assert_eq!(terminal.line_at_cursor(), "$ a; rm x\n> b");
+}
+
+/// A frame of a box ends a line only where the user sees one.
+///
+/// Fails if `frame_begins` takes a concealed character for a frame, or passes
+/// over a concealed one before it.
+#[test]
+fn a_concealed_frame_closes_no_box() {
+    let seen = screen(10, "│cccccccc│\x1b[2;1H│bbbbbbbb│");
+    assert_eq!(seen.line_at_cursor(), "│bbbbbbbb│");
+    let concealed = "\x1b[8m│\x1b[0m";
+    let terminal = screen(
+        10,
+        &format!("{concealed}cccccccc│\x1b[2;1H{concealed}bbbbbbbb│"),
+    );
+    assert_eq!(terminal.line_at_cursor(), "│cccccccc│\n│bbbbbbbb│");
+    let before = "\x1b[8mx\x1b[0m│";
+    let terminal = screen(10, &format!("{before}ccccccc│\x1b[2;1H{before}bbbbbbb│"));
+    assert_eq!(terminal.line_at_cursor(), "x│ccccccc│\nx│bbbbbbb│");
+}
+
+/// A cell keeps eight combining characters and drops the rest
+/// (`mimir_term::limits::MAX_MARKS`): one that is full may stand for more than
+/// it holds, and the line says that not all was read. One less is whole.
+///
+/// Fails if `LineRoom::takes` does not ask `may_lack_marks`.
+#[test]
+fn a_cell_full_of_combining_characters_says_that_more_may_have_been_there() {
+    let most = mimir_term::limits::MAX_MARKS;
+    let line = |marks: usize| {
+        let text = format!("$ a{} b", "\u{301}".repeat(marks));
+        screen(30, &text).line_at_cursor()
+    };
+    assert!(!line(most - 1).starts_with(CUT_SHORT));
+    assert!(line(most).starts_with(CUT_SHORT));
+    assert!(line(most + 1).starts_with(CUT_SHORT));
+}

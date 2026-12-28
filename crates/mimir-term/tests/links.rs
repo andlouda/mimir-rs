@@ -298,9 +298,11 @@ fn text_in_the_colour_of_its_background_is_not_part_of_an_address() {
 
 #[test]
 fn a_program_that_names_another_background_hides_nothing_behind_that() {
-    // The program says the background is grey (OSC 11). Whether a pane
-    // paints that grey or keeps its black is the pane's business, so text
-    // has to show on both. Black text would not show on the black ...
+    // The program says the background is grey (OSC 11). The pane paints
+    // its ground in its own colour all the same, and what is seen goes by
+    // the ground that is painted, for links as for copying (decided on 25
+    // December 2026: one rule, and nothing else). Black text does not show
+    // on the black ...
     let grey = "\x1b]11;#808080\x07";
     let term = terminal(
         80,
@@ -309,13 +311,21 @@ fn a_program_that_names_another_background_hides_nothing_behind_that() {
     );
     assert_eq!(all(&term), [link((0, 0), (0, 18), "https://example.org")]);
 
-    // ... and grey text not on the grey.
+    // ... and grey text does: the user sees all of the address, and all
+    // of it is the link.
     let term = terminal(
         80,
         4,
         &format!("{grey}https://example.org\x1b[38;2;128;128;128m.other.example\x1b[0m/login"),
     );
-    assert_eq!(all(&term), [link((0, 0), (0, 18), "https://example.org")]);
+    assert_eq!(
+        all(&term),
+        [link(
+            (0, 0),
+            (0, 38),
+            "https://example.org.other.example/login"
+        )]
+    );
 }
 
 #[test]

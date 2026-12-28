@@ -99,6 +99,7 @@ impl Executor for Window {
                     text: content,
                     complete: true,
                     marker: None,
+                    blanked: 0,
                 },
                 Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
                     Carried::Opened { pane: 9 }

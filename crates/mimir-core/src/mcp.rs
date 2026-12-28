@@ -2627,6 +2627,14 @@ fn output_schema(tool: &Tool) -> Value {
                     "description": "Give it as since to read only what comes after this \
                         answer. Missing for last_output and for a full-screen program.",
                 },
+                "blanked": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "How many cells of what was read hold something that is \
+                        not in the text, because the screen of the pane does not show it \
+                        (concealed text, text in the colour of its background, characters \
+                        without width). You read what the user sees. Left out when none.",
+                },
                 "note": text,
             }),
             &["pane", "text", "complete", "note"],
@@ -3029,6 +3037,7 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
                 text,
                 complete,
                 marker,
+                blanked,
                 ..
             },
         ) if *pane == shown => {
@@ -3041,6 +3050,11 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
             });
             if let Some(marker) = marker {
                 structured["marker"] = json!(marker);
+            }
+            // The number alone: that there is more on the pane than the
+            // user sees, never what.
+            if blanked > 0 {
+                structured["blanked"] = json!(blanked);
             }
             Some((structured, wrapped))
         }

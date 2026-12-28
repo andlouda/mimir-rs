@@ -1240,6 +1240,7 @@ fn what_a_pane_shows_is_read_from_the_core_for_a_client(cx: &mut TestAppContext)
         text: "$ ls\nCargo.toml".to_owned(),
         complete: true,
         marker: None,
+        blanked: 0,
     });
     assert_eq!(screen, content);
     assert_eq!(all, content);

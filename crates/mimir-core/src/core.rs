@@ -273,7 +273,8 @@ impl Default for CoreOptions {
     fn default() -> Self {
         Self {
             shell: PathBuf::from("/bin/sh"),
-            scrollback: 10_000,
+            // One number for the grid of the core and for every copy of it.
+            scrollback: TerminalOptions::default().scrollback,
             environment: Vec::new(),
             tmux: TmuxServer::default(),
             data: None,
