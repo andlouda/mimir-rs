@@ -97,6 +97,9 @@ impl Drop for Knocking {
 }
 
 #[cfg(test)]
+mod crowd_tests;
+
+#[cfg(test)]
 mod heard_tests;
 
 #[cfg(test)]

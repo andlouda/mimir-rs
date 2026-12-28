@@ -44,6 +44,8 @@ enum Tmux {
     Refuses,
     /// It cannot be started, or does not answer.
     Fails,
+    /// It was started and says nothing as long as anybody waits.
+    Waits,
 }
 
 /// A host with a scripted tmux. See the top of this file.
@@ -53,6 +55,8 @@ struct Scripted {
     kills: Mutex<bool>,
     /// What keeps the panes it opened open, the newest last.
     panes: Mutex<Vec<(Stages, mpsc::Sender<PtyEvent>)>>,
+    /// One more than there are questions for the sessions under way.
+    asked: Arc<()>,
 }
 
 impl Scripted {
@@ -61,7 +65,18 @@ impl Scripted {
             tmux: Mutex::new(tmux),
             kills: Mutex::new(true),
             panes: Mutex::new(Vec::new()),
+            asked: Arc::default(),
         })
+    }
+
+    /// Waits until this many questions for the sessions are under way.
+    async fn is_asked(&self, times: usize) {
+        let becomes = async {
+            while Arc::strong_count(&self.asked) != times + 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(PATIENCE, becomes).await.expect("in time");
     }
 
     /// From now on tmux answers this.
@@ -126,9 +141,12 @@ impl Host for Scripted {
         Box::pin(async move {
             match self.says() {
                 Tmux::Lists(sessions) => sessions.into_iter().map(|one| one.name).collect(),
-                Tmux::Partial | Tmux::NoServer | Tmux::NoSocket | Tmux::Refuses | Tmux::Fails => {
-                    Vec::new()
-                }
+                Tmux::Partial
+                | Tmux::NoServer
+                | Tmux::NoSocket
+                | Tmux::Refuses
+                | Tmux::Fails
+                | Tmux::Waits => Vec::new(),
             }
         })
     }
@@ -143,7 +161,9 @@ impl Host for Scripted {
 
     fn sessions_listed(&self) -> Answer<'_, Result<Listed, HostError>> {
         Box::pin(async move {
+            let _asked = Arc::clone(&self.asked);
             match self.says() {
+                Tmux::Waits => std::future::pending().await,
                 Tmux::Lists(sessions) => Ok(Listed::Whole(sessions)),
                 Tmux::Partial => Ok(Listed::Partial),
                 Tmux::NoServer => Ok(Listed::NoServer),
@@ -680,6 +700,34 @@ async fn only_tmuxs_own_word_that_no_server_runs_ends_the_look_at_a_session_left
         };
         assert_eq!(said, wanted, "{tmux:?}");
     }
+}
+
+/// Finding N8 of the second review of that day: whoever asks can go before
+/// tmux has answered (too many were asked about at once), and its question
+/// ran on for its five seconds: the bound on the looks would have been none
+/// on the programs they start. Fails if the look goes on without anybody who
+/// waits for it (`State::is_process_of_isolated_pane` without the look at
+/// `reply.closed()`), or if tmux is asked about a process nobody named.
+#[tokio::test]
+async fn a_look_ends_with_whoever_asked_and_one_at_nobody_asks_no_tmux() {
+    let (core, host, _events) = left_isolated().await;
+    host.now(Tmux::Waits);
+    let pid = std::process::id();
+    let asking = {
+        let core = core.clone();
+        tokio::spawn(async move { core.request(Request::FromIsolatedPane { pid }).await })
+    };
+    host.is_asked(1).await;
+    asking.abort();
+    host.is_asked(0).await;
+
+    let nobody = core.request(Request::FromIsolatedPane { pid: 0 });
+    let said = timeout(PATIENCE, nobody).await.expect("answered at once");
+    let wanted = Response::FromIsolatedPane {
+        isolated: true,
+        placed: false,
+    };
+    assert_eq!(said, wanted);
 }
 
 /// Fails if the core lifts the isolation of a pane that came back from
