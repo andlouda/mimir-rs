@@ -119,7 +119,10 @@ fn connect_in_sidebar(setup: &mut Setup, profile: &str) {
 fn resume_on(setup: &mut Setup, machine: usize) {
     setup.cx.simulate_keystrokes("ctrl-shift-g");
     setup.cx.run_until_parked();
-    press(setup, &format!("sessions-machine-{machine}"));
+    // The machine the page opens at is chosen already.
+    if painted_at(setup, &format!("sessions-machine-chosen-{machine}")).is_none() {
+        press(setup, &format!("sessions-machine-{machine}"));
+    }
     setup.core.take();
     press(setup, "sessions-resume-0");
 }
@@ -410,6 +413,8 @@ fn the_wish_goes_with_the_users_yes_to_the_pane_that_answer_opens(cx: &mut TestA
 #[gpui::test]
 fn the_wish_goes_on_through_two_questions_in_a_row(cx: &mut TestAppContext) {
     let mut setup = resumed_in_a_pane_that_will_ask(cx);
+    // In a small pane the longer question scrolls: room for all its answers.
+    setup.cx.simulate_resize(size(px(1800.), px(1400.)));
     asks_about_its_way(&mut setup, 4);
     pass(&mut setup, Duration::from_secs(5));
     answer(&mut setup, "way-answer-connect");
@@ -422,7 +427,10 @@ fn the_wish_goes_on_through_two_questions_in_a_row(cx: &mut TestAppContext) {
 
     answer(&mut setup, "keys-answer-as-configured");
 
-    assert_eq!(typings(&mut setup), [typing_of(6, NEWEST)]);
+    let requests = setup.core.take();
+    let typed = |request: &&Request| matches!(request, Request::TypeResume { .. });
+    let typed: Vec<_> = requests.iter().filter(typed).collect();
+    assert_eq!(typed, [&typing_of(6, NEWEST)], "{requests:?}");
     setup.announce(6);
     pass(&mut setup, Duration::from_secs(300));
     assert!(typings(&mut setup).is_empty());

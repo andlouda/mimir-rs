@@ -366,6 +366,12 @@ impl Terminal {
         });
     }
 
+    /// Whether something of this terminal was ever closed to clients
+    /// ([`Terminal::close_to_clients`]), also before it held anything.
+    pub fn was_closed_to_clients(&self) -> bool {
+        self.closed.is_some()
+    }
+
     /// The lasting number of the first row a client may read; `None` if it
     /// may read nothing right now: the picture of the pane is being
     /// rebuilt, or the alternate screen is one it must not see.

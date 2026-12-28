@@ -377,6 +377,31 @@ impl Store {
         self.mark_deleted(&directory, &file, id)
     }
 
+    /// Takes the file of an entry away and leaves no mark: what it said does
+    /// not hold any more, and saying so must work on a disk that is full,
+    /// where neither a new value nor a mark can be written. For an entry
+    /// that is about other entries of its kind, never for data of the
+    /// user's. One that is not there is gone already.
+    pub(crate) fn withdraw(&self, kind: &str, id: &str) -> Result<(), StoreError> {
+        let (directory, file) = self.place(kind, id)?;
+        match std::fs::remove_file(&file) {
+            Ok(()) => {
+                sync_directory(&directory);
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(StoreError::Io { path: file, source }),
+        }
+    }
+
+    /// Whether anything of this kind was ever begun here: its directory is
+    /// there, with or without an entry in it. `true` where that cannot be
+    /// told.
+    pub(crate) fn has_kind(&self, kind: &str) -> bool {
+        let looked = self.kind_directory(kind).map(std::fs::symlink_metadata);
+        !matches!(looked, Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound)
+    }
+
     /// Writes the mark of a deletion in the place of this file.
     fn mark_deleted(&self, directory: &Path, file: &Path, id: &str) -> Result<(), StoreError> {
         let now = (self.clock)();

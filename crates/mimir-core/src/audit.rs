@@ -456,6 +456,13 @@ pub const VAULT_ACTIONS: [&str; 44] = [
     "vault_secret_stored",
     "vault_secret_forgotten",
 ];
+/// The words of the entries Mimir writes when it turns a program away
+/// that connected to the socket of the control interface, before it is
+/// greeted (`crate::peer_lineage`; `docs/SPEC.md`, "Isolation: was über ein
+/// Terminal hinaus gilt", T10): it runs inside an isolated pane, or nobody
+/// could say where it runs. They belong to the role [`USER`] alone and
+/// name nothing: no program, no pane.
+pub const PEER_ACTIONS: [&str; 2] = ["peer_in_isolated_pane", "peer_not_placed"];
 /// The words of the entries the window writes when the user confirmed an
 /// entry without its seal on the page "AI", or took it away there
 /// (`crate::access::Gate::confirm`, `crate::access::Gate::discard`;
@@ -964,6 +971,31 @@ impl AuditLog {
         let line = encode_core_lines_lost(time, count).ok_or(AuditError)?;
         self.write_line(&line)
     }
+}
+
+impl AuditLog {
+    /// Writes the entry for `count` more programs that were turned away for
+    /// this reason, one of [`PEER_ACTIONS`]. Fails, and writes nothing, for
+    /// none and for any other word.
+    pub(crate) fn peers_turned_away(
+        &self,
+        time: u64,
+        word: &str,
+        count: u64,
+    ) -> Result<(), AuditError> {
+        let line = encode_peers(time, word, count).ok_or(AuditError)?;
+        self.write_line(&line)
+    }
+}
+
+/// The line of a number of programs that were turned away.
+fn encode_peers(time: u64, word: &str, count: u64) -> Option<String> {
+    (count > 0 && PEER_ACTIONS.contains(&word)).then(|| {
+        let window = crate::access::WINDOW;
+        format!(
+            "{{\"time\":{time},\"role\":\"{USER}\",\"client\":\"{window}\",\"tool\":\"{word}\",\"count\":{count},\"outcome\":\"done\"}}\n"
+        )
+    })
 }
 
 /// The line of a number of lines of the core's own log that an earlier run
@@ -1586,6 +1618,7 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
             || HOOK_PROGRAM_EVENTS.contains(&tool)
             || RECORD_ACTIONS.contains(&tool)
             || VAULT_ACTIONS.contains(&tool)
+            || PEER_ACTIONS.contains(&tool)
             || SEAL_ACTIONS.contains(&tool)
             || KEYRING_ACTIONS.contains(&tool)
     } else if by_hook {
@@ -1885,7 +1918,9 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
     // stands nowhere else.
     // The same for lines of the core's own log that were never written.
     let is_dropped = (role == HOOK && tool == crate::record::DROPPED_WORD)
-        || (role == CORE && tool == CORE_LINES_LOST && pane.is_none());
+        || (role == CORE && tool == CORE_LINES_LOST && pane.is_none())
+        // And for programs that were turned away in one minute.
+        || (role == USER && PEER_ACTIONS.contains(&tool.as_str()) && pane.is_none());
     let count = match fields.remove("count") {
         Some(count) if is_dropped && profile.is_none() => {
             Some(count.as_u64().filter(|count| *count > 0)?)

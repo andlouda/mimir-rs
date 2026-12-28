@@ -449,24 +449,23 @@ fn each_level_names_the_tools_it_covers() {
     assert!(mimir_ui::text("ai.tool_name_pane", "de").contains("jedes Mal"));
     let writing = level_tools(Level::Write);
     let running = level_tools(Level::Run);
-    let (plain, with_keys) = (&writing[0], &running[6]);
+    let of = |name: &str| {
+        let line = running.iter().find(|line| line.name == name);
+        line.unwrap_or_else(|| panic!("no line for {name}"))
+    };
+    let (plain, with_keys) = (&writing[0], of("write_text"));
+    assert_eq!(plain.name, "write_text");
     // What ends a program on another machine says that it cannot be
     // taken back.
-    assert!(
-        running[4].words.contains("cannot be taken back"),
-        "{:?}",
-        running[4]
-    );
-    assert!(
-        running[2].words.contains("another machine"),
-        "{:?}",
-        running[2]
-    );
+    let ends = of("end_host_session");
+    assert!(ends.words.contains("cannot be taken back"), "{ends:?}");
+    let opens = of("connect_profile");
+    assert!(opens.words.contains("another machine"), "{opens:?}");
     assert_ne!(plain.words, with_keys.words);
     assert!(with_keys.words.contains("line break"), "{with_keys:?}");
 
     // The same tool says, at each level, which keys it covers there.
-    let (moving, triggering) = (&writing[1], &running[7]);
+    let (moving, triggering) = (&writing[1], of("send_key"));
     assert_eq!((moving.name, triggering.name), ("send_key", "send_key"));
     assert_ne!(moving.words, triggering.words);
     assert!(moving.words.contains("arrow"), "{moving:?}");
@@ -808,6 +807,7 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         command: Some(COMMAND.to_owned()),
         client_commands: Default::default(),
         clients_in_doubt: false,
+        presets: None,
         // Clients the user made, with name, level and program: no entry of
         // the log and no key.
         ai_clients: Vec::new(),

@@ -78,10 +78,11 @@ impl PresetsState {
 
     /// Every preset that can be compared: those of Mimir, then the user's.
     pub fn choices(&self) -> Vec<PresetId> {
-        let own = self.own.iter().filter_map(|listed| {
-            matches!(listed.standing, OwnStanding::Counts(_))
-                .then(|| PresetId::Own(listed.id.clone()))
-        });
+        let own = self
+            .own
+            .iter()
+            .filter(|listed| matches!(listed.standing, OwnStanding::Counts(_)))
+            .map(|listed| PresetId::Own(listed.id.clone()));
         BuiltIn::ALL
             .into_iter()
             .map(PresetId::BuiltIn)

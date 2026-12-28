@@ -176,6 +176,8 @@ async fn run_to_end(events: &mut Receiver<PtyEvent>) -> (String, Exit) {
             Ok(Some(PtyEvent::Unreached(failure))) => {
                 panic!("a session said by itself that its connection was not made: {failure:?}")
             }
+            // Where the picture of the session begins and ends: no output.
+            Ok(Some(PtyEvent::Marked(_))) => {}
             // And that, for a login on a host.
             Ok(Some(PtyEvent::LoggedIn(key))) => {
                 panic!("a session said by itself which key logged in: {key:?}")

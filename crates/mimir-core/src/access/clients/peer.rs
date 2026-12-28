@@ -38,6 +38,11 @@ impl Peer {
         ProcessId::of(number).map(Self::seen)
     }
 
+    /// Its number, while it is still this process's; `None` once it ended.
+    pub(crate) fn number(&self) -> Option<u32> {
+        self.process.still_runs().then_some(self.process.number)
+    }
+
     fn seen(process: ProcessId) -> Self {
         Self {
             process,

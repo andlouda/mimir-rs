@@ -72,7 +72,7 @@ fn kind_of(request: &Request) -> Kind {
         | Request::Paste { pane, .. }
         | Request::PasteAsText { pane, .. }
         | Request::UploadToPane { pane, .. } => Kind::Text(*pane),
-        Request::SealRecord { pane, isolated } | Request::KeepIsolation { pane, isolated } => {
+        Request::SealRecord { pane, isolated, .. } | Request::KeepIsolation { pane, isolated } => {
             Kind::Isolation(*pane, *isolated)
         }
         Request::OpenPane { .. }
@@ -100,6 +100,7 @@ fn kind_of(request: &Request) -> Kind {
         | Request::DescribeSessionsOnHost { .. }
         | Request::AgentSessions { .. }
         | Request::IsolatedPaneRecords { .. }
+        | Request::FromIsolatedPane { .. }
         | Request::TypeResume { .. }
         | Request::HostConnected { .. }
         | Request::EndHostSession { .. }

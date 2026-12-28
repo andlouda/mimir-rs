@@ -1969,6 +1969,7 @@ async fn recording_over_ssh(tmux: bool) {
         .request(Request::SealRecord {
             pane,
             isolated: true,
+            how: mimir_proto::IsolatedHow::User,
         })
         .await;
     assert!(setup.record(pane, true).await.is_empty());

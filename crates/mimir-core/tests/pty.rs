@@ -34,6 +34,10 @@ async fn run_to_end(events: &mut Receiver<PtyEvent>) -> (String, Exit) {
             Ok(Some(PtyEvent::Unreached(failure))) => {
                 panic!("a terminal of its own said that its connection was not made: {failure:?}")
             }
+            // Only tmux hands back a picture.
+            Ok(Some(PtyEvent::Marked(mark))) => {
+                panic!("a terminal of its own marked its output: {mark:?}")
+            }
             // And that, for a login on a host.
             Ok(Some(PtyEvent::LoggedIn(key))) => {
                 panic!("a terminal of its own said which key logged in: {key:?}")

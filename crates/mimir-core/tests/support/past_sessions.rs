@@ -39,6 +39,8 @@ struct Scripted {
     gone: Mutex<Vec<String>>,
     /// What `ps` would print.
     processes: Mutex<String>,
+    /// The sessions its tmux has.
+    running: Mutex<Vec<String>>,
     /// What the host says the next times it is asked whether the shell
     /// waits, before it says `shell_waits` again.
     shell_next: Mutex<VecDeque<Option<bool>>>,
@@ -65,6 +67,7 @@ impl Scripted {
             shell_waits: Mutex::new(Ok(Some(true))),
             gone: Mutex::new(Vec::new()),
             processes: Mutex::new("40 1 -bash\n".to_owned()),
+            running: Mutex::new(Vec::new()),
             shell_next: Mutex::new(VecDeque::new()),
             read_takes: Mutex::new(Duration::ZERO),
             read_held: Mutex::new(None),
@@ -114,7 +117,7 @@ impl Host for Scripted {
     }
 
     fn sessions(&self) -> Answer<'_, Vec<String>> {
-        Box::pin(async { Vec::new() })
+        Box::pin(async move { self.running.lock().unwrap().clone() })
     }
 
     fn end_session<'a>(&'a self, _name: &'a str) -> Answer<'a, Result<(), HostError>> {
@@ -235,7 +238,13 @@ async fn open_pane_with(core: &Core, program: &str) -> PaneId {
 /// Tells the core that the pane is isolated, or not any more, as the
 /// window does.
 async fn isolate(core: &Core, pane: PaneId, isolated: bool) {
-    let told = core.request(Request::SealRecord { pane, isolated }).await;
+    let how = mimir_proto::IsolatedHow::User;
+    let request = Request::SealRecord {
+        pane,
+        isolated,
+        how,
+    };
+    let told = core.request(request).await;
     assert_eq!(told, Response::Done);
 }
 

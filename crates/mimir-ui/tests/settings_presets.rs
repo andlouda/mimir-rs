@@ -273,7 +273,7 @@ fn applying_hands_over_what_was_shown(cx: &mut TestAppContext) {
     let everyday = PresetId::BuiltIn(BuiltIn::Everyday);
     let shown = state.shown(&everyday).expect("one of Mimir's");
     let wanted = PresetRequest::Apply(Box::new(shown));
-    assert_eq!(*asked.borrow(), [wanted.clone()]);
+    assert_eq!(asked.borrow().as_slice(), std::slice::from_ref(&wanted));
     cx.update(|window, cx| page.focus_handle(cx).focus(window, cx));
     cx.simulate_keystrokes("tab tab enter");
     assert_eq!(*asked.borrow(), [wanted.clone(), wanted]);

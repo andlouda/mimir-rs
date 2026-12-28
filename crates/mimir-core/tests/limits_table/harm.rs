@@ -2,6 +2,7 @@
 //! what the model knows of it then.
 
 use mimir_core::seal::{BESIDE_KIND, HELD_KIND};
+use mimir_core::store::testing::RawStore;
 use serde_json::{json, Value};
 
 use crate::world::{World, A, B, FORGED, NOTE, WITNESS};

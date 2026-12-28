@@ -50,7 +50,11 @@ fn two_windows_that_write_beside_the_vault_at_once_lose_nothing() {
             move || {
                 let mut found = 0;
                 for highest in levels.iter().cycle().take(45) {
-                    assert!(window.gate.set_pane_level_unticketed(pane, *highest));
+                    // A raise is void where the other window restricted
+                    // something in the very same moment: the user clicks again.
+                    let said =
+                        (0..100).any(|_| window.gate.set_pane_level_unticketed(pane, *highest));
+                    assert!(said, "{highest:?} never came through");
                     assert_eq!(window.gate.pane_level(pane), *highest);
                     assert_eq!(window.gate.pane_level(3), Level::Run);
                     found += usize::from(window.seals.take_limits_lost());

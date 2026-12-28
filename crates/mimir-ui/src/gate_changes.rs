@@ -7,17 +7,20 @@
 //! carries the moment of the click along ([`GateWork::give`]): if the user
 //! took something away before its turn came, the gate does not write it.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use gpui::{App, AsyncApp, Entity, WindowHandle};
 use mimir_core::access::{BarStanding, Begun, Clicked, Gate, ListInForce, UserChange};
-use mimir_proto::PaneId;
+use mimir_core::Core;
+use mimir_proto::{ErrorCode, IsolatedHow, PaneId, Request, Response};
 use rust_i18n::t;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::access::GateWork;
 use crate::ai_page::AiPageEvent;
 use crate::hooks_page::BarChange;
+use crate::isolation_marks::{outcome, Outcome};
 use crate::workspace::Workspace;
 
 /// Makes, confirms, takes from a file or writes into one a set of approvals,
@@ -132,32 +135,110 @@ pub fn change_bars(
 }
 
 /// The user confirmed that the isolation of a pane ends
-/// (`WorkspaceEvent::LiftWanted`): the gate decides, and the window hears
-/// what came of it. Without a gate no client gets in, and there is nothing
-/// to decide. A gate that never answers has not let the pane go.
+/// (`WorkspaceEvent::LiftWanted`). First the core closes what the pane has
+/// shown until now and writes that down; only then the gate decides, and the
+/// window hears what came of it. So no client reads the pane before the mark
+/// of its isolated time is on the disk (`docs/SPEC.md`, "Isolation: was über
+/// ein Terminal hinaus gilt", I4). The moment of the yes is taken here: what
+/// the user takes away while the core writes is the later word.
+///
+/// Where the core could not write, nothing is lifted. Where the gate does
+/// not let the pane go, the window isolates it once more
+/// ([`Workspace::lift_decided`]) and says so as for every isolation
+/// (`WorkspaceEvent::Isolated`): the core writes it down, clients that were
+/// let in meanwhile are looked at again, and the user is told if the mark
+/// was not written. Nothing here tells the core beside that. Without a
+/// gate no client gets in, and there is nothing to decide. A gate that never
+/// answers has not let the pane go.
 pub fn lift(
-    work: &GateWork,
+    work: &Arc<GateWork>,
     gate: Option<&Arc<Gate>>,
+    core: &Core,
     workspace: &Entity<Workspace>,
     (pane, number): (PaneId, u64),
     cx: &mut App,
 ) {
-    let Some(gate) = gate else {
-        workspace.update(cx, |workspace, cx| {
-            workspace.lift_decided(pane, number, true, cx)
-        });
-        return;
-    };
-    let (tell, told) = oneshot::channel();
-    work.lift(gate, pane.0, move |lifted| {
-        let _ = tell.send(lifted);
+    let at_gate = gate.map(|gate| (Arc::clone(gate), gate.clicked()));
+    let written = core.send(Request::SealRecord {
+        pane,
+        isolated: false,
+        how: IsolatedHow::default(),
     });
+    let work = Arc::clone(work);
     let workspace = workspace.downgrade();
     cx.spawn(async move |cx| {
-        let lifted = told.await.unwrap_or(false);
-        let _ = workspace.update(cx, |workspace, cx| {
-            workspace.lift_decided(pane, number, lifted, cx)
+        let came = lift_in_order(&work, at_gate, pane, written).await;
+        let _ = workspace.update(cx, |workspace, cx| match came {
+            Lifted::NotWritten { code, message } => {
+                workspace.lift_not_written(pane, number, code, &message, cx)
+            }
+            Lifted::Yes => workspace.lift_decided(pane, number, true, cx),
+            Lifted::NotByTheGate => workspace.lift_decided(pane, number, false, cx),
         });
+    })
+    .detach();
+}
+
+/// What came of a lifting the user confirmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lifted {
+    /// The mark is written, and the gate has let the pane go.
+    Yes,
+    /// The core could not write the mark: the gate was not asked.
+    NotWritten { code: ErrorCode, message: String },
+    /// The mark is written, and the gate has not let the pane go: it is
+    /// isolated once more, and everybody has to hear that.
+    NotByTheGate,
+}
+
+/// The two steps of a lifting in their order: `written` is the core's answer
+/// to the mark, and the gate, with the moment of the yes, is asked only once
+/// that says that it is written. `None` for a run without a gate.
+pub async fn lift_in_order(
+    work: &GateWork,
+    at_gate: Option<(Arc<Gate>, Clicked)>,
+    pane: PaneId,
+    written: impl Future<Output = Response>,
+) -> Lifted {
+    if let Outcome::NotLifted { code, message } = outcome(false, true, &written.await) {
+        return Lifted::NotWritten { code, message };
+    }
+    let Some((gate, clicked)) = at_gate else {
+        return Lifted::Yes;
+    };
+    let (tell, told) = oneshot::channel();
+    work.lift_clicked(&gate, pane.0, clicked, move |lifted| {
+        let _ = tell.send(lifted);
+    });
+    if told.await.unwrap_or(false) {
+        Lifted::Yes
+    } else {
+        Lifted::NotByTheGate
+    }
+}
+
+/// Says at the bottom of the window whenever the user confirmed something and
+/// the gate did not do it (`GateWork::tell_void`): what they see on the page
+/// is then not what they said yes to.
+pub fn say_what_came_to_nothing(
+    work: &GateWork,
+    window: WindowHandle<Workspace>,
+    cx: &mut AsyncApp,
+) {
+    // Room for one: a second one says the same.
+    let (void, mut voids) = mpsc::channel::<()>(1);
+    work.tell_void(move || {
+        let _ = void.try_send(());
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        while voids.recv().await.is_some() {
+            let said = t!("notice.yes_void").into_owned();
+            let shown = cx
+                .update(|cx| window.update(cx, |workspace, _, cx| workspace.show_notice(said, cx)));
+            if shown.is_err() {
+                break;
+            }
+        }
     })
     .detach();
 }
@@ -187,32 +268,6 @@ pub fn say_what_is_not_logged(
             }
             before = now;
             if unwritten.changed().await.is_err() {
-                break;
-            }
-        }
-    })
-    .detach();
-}
-
-/// Says at the bottom of the window whenever the user confirmed something and
-/// the gate did not do it (`GateWork::tell_void`): what they see on the page
-/// is then not what they said yes to.
-pub fn say_what_came_to_nothing(
-    work: &GateWork,
-    window: WindowHandle<Workspace>,
-    cx: &mut AsyncApp,
-) {
-    // Room for one: a second one says the same.
-    let (void, mut voids) = mpsc::channel::<()>(1);
-    work.tell_void(move || {
-        let _ = void.try_send(());
-    });
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        while voids.recv().await.is_some() {
-            let said = t!("notice.yes_void").into_owned();
-            let shown = cx
-                .update(|cx| window.update(cx, |workspace, _, cx| workspace.show_notice(said, cx)));
-            if shown.is_err() {
                 break;
             }
         }

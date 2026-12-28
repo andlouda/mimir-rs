@@ -376,9 +376,11 @@ fn a_no_and_a_later_taking_leave_the_stricter_part_alone() {
         ("no", |_, run, ticket| run.gate.withdraw_widening(ticket)),
         ("here", |_, run, _| run.gate.taken_away()),
         ("there", |setup, _, _| {
+            // The level the question is about: one that is off already is no
+            // news to anybody.
             second(setup)
                 .gate
-                .take_on_machine(&[MachineItem::Level(Level::Navigate)]);
+                .take_on_machine(&[MachineItem::Level(Level::Run)]);
         }),
     ];
     for (case, meanwhile) in cases {

@@ -102,7 +102,8 @@ pub struct Running {
     pub pane: PaneId,
     /// The agent with the name of its pane, as the overview calls it.
     pub agent: String,
-    /// What the agent does, and what it waits for, in Mimir's words.
+    /// Whether the pane is isolated, what the agent does, and what it waits
+    /// for, in Mimir's words.
     pub state: String,
     /// Where it works: the folder of its pane or the last part of its
     /// directory, if either is known.

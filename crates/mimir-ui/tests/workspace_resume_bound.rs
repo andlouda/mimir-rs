@@ -75,7 +75,10 @@ fn pass(setup: &mut Setup, time: Duration) {
 fn resume_on(setup: &mut Setup, machine: usize) {
     setup.cx.simulate_keystrokes("ctrl-shift-g");
     setup.cx.run_until_parked();
-    press(setup, &format!("sessions-machine-{machine}"));
+    // The machine the page opens at is chosen already.
+    if painted_at(setup, &format!("sessions-machine-chosen-{machine}")).is_none() {
+        press(setup, &format!("sessions-machine-{machine}"));
+    }
     setup.core.take();
     press(setup, "sessions-resume-0");
 }
@@ -226,6 +229,8 @@ fn a_resume_while_the_records_cannot_be_kept_says_so(cx: &mut TestAppContext) {
         records: Vec::new(),
         more: false,
         usable: false,
+        known_since_ms: None,
+        unsealed: false,
     });
     resume_on(&mut setup, 0);
     setup.announce(4);
@@ -310,6 +315,8 @@ fn the_one_further_pane_is_the_last(cx: &mut TestAppContext) {
     setup.core.typing_held.set(true);
     resume_on(&mut setup, 1);
     setup.announce(4);
+    // The pane of the click itself.
+    assert_eq!(host_panes_asked(&setup.core.take()), 1);
     setup.cx.simulate_input("x");
     setup.cx.run_until_parked();
     // The core takes no line for pane 4 after that text.

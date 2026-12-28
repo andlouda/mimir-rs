@@ -907,6 +907,8 @@ impl CoreClient for FakeCore {
                     records: Vec::new(),
                     more: false,
                     usable: true,
+                    known_since_ms: None,
+                    unsealed: false,
                 },
             ),
             Request::InstallTmux { .. } => match self.install_fails.borrow().clone() {

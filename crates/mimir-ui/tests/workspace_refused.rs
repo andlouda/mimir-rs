@@ -159,6 +159,13 @@ fn let_go(events: &Rc<RefCell<Vec<WorkspaceEvent>>>) -> usize {
 /// window and in what is saved, and nobody is told otherwise; if the gate has
 /// not, it stays so and the user is told. Fails if `isolate_by_user` lets go
 /// at the yes.
+///
+/// Finding N1 of the review of 27 December 2026: the core has noted "lifted"
+/// by then, and a client was let in on that word. So the pane is isolated
+/// once more as every isolation is, with the event on which the owner tells
+/// the core, counts the isolation and hears whether it was written. Fails if
+/// `lift_decided` leaves out `isolate_by_user`, or takes the yes out of
+/// `lifts_waiting` before it.
 #[gpui::test]
 fn a_lift_the_gate_refuses_leaves_the_pane_isolated_and_saved_so(cx: &mut TestAppContext) {
     let mut setup = undecided(cx);
@@ -172,7 +179,20 @@ fn a_lift_the_gate_refuses_leaves_the_pane_isolated_and_saved_so(cx: &mut TestAp
     assert_eq!(layout_of(&mut setup).isolated, ["pane-1"]);
     assert_eq!(let_go(&events), 0);
 
+    let once_more = |events: &Rc<RefCell<Vec<WorkspaceEvent>>>| {
+        let again = WorkspaceEvent::Isolated {
+            pane: PaneId(1),
+            isolated: true,
+        };
+        events
+            .borrow()
+            .iter()
+            .filter(|event| **event == again)
+            .count()
+    };
+    let before = once_more(&events);
     decide(&mut setup, first, false);
+    assert_eq!(once_more(&events), before + 1, "everybody hears it, once");
     assert_eq!(isolated(&mut setup), [1]);
     assert_eq!(layout_of(&mut setup).isolated, ["pane-1"]);
     assert_eq!(let_go(&events), 0);
@@ -192,6 +212,48 @@ fn a_lift_the_gate_refuses_leaves_the_pane_isolated_and_saved_so(cx: &mut TestAp
     assert_eq!(isolated(&mut setup), Vec::<u64>::new());
     assert_eq!(layout_of(&mut setup).isolated, Vec::<String>::new());
     assert_eq!(let_go(&events), 1);
+}
+
+/// The core could not write the mark of the isolated time: the gate was not
+/// asked, the pane is isolated still, everybody hears that word once more,
+/// and the user is told why. An answer to an older yes changes nothing.
+/// Fails if `lift_not_written` lets the pane go, keeps the word to itself,
+/// says nothing, or does not look at the number of the yes.
+#[gpui::test]
+fn a_lift_the_core_cannot_write_down_leaves_the_pane_isolated(cx: &mut TestAppContext) {
+    let mut setup = undecided(cx);
+    let events = told(&mut setup);
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    confirm_lift(&mut setup);
+    let number = wanted(&events);
+    let refuse = |setup: &mut Setup, number: u64| {
+        setup.workspace.update(setup.cx, |workspace, cx| {
+            let code = mimir_proto::ErrorCode::Unavailable;
+            workspace.lift_not_written(PaneId(1), number, code, "the disk is full", cx)
+        });
+        setup.cx.run_until_parked();
+    };
+    let kept = WorkspaceEvent::Isolated {
+        pane: PaneId(1),
+        isolated: true,
+    };
+
+    refuse(&mut setup, number.wrapping_sub(1));
+    assert_ne!(events.borrow().last(), Some(&kept), "an older yes");
+
+    refuse(&mut setup, number);
+    assert_eq!(isolated(&mut setup), [1]);
+    assert_eq!(layout_of(&mut setup).isolated, ["pane-1"]);
+    assert_eq!(let_go(&events), 0);
+    assert_eq!(events.borrow().last(), Some(&kept));
+    let notice = notice_of(&mut setup).expect("the user is told");
+    assert!(notice.contains("was not lifted"), "{notice}");
+
+    // The gate's answer to that yes comes too late to let it go.
+    decide(&mut setup, number, true);
+    assert_eq!(isolated(&mut setup), [1]);
 }
 
 /// Isolated once more while the yes waits: the owner hears it, although the
@@ -265,4 +327,52 @@ fn the_bar_says_that_ssh_comes_with_the_mode_and_that_it_outlives_the_start(
         .workspace
         .read_with(setup.cx, |workspace, _| workspace.lift_asked());
     assert_eq!(asked, Some(Widening::DeveloperStays));
+}
+
+/// Lines the core's own log could not take are told as their number, in the
+/// fixed words of the window and nothing else: also those of before the
+/// window was there, and again whenever more are missing. Fails if
+/// `say_what_is_not_logged` waits for a change before it looks, tells
+/// nothing, or puts anything but the number into its words.
+#[gpui::test]
+fn lines_the_cores_log_could_not_take_are_told_as_their_number(cx: &mut TestAppContext) {
+    let mut setup = undecided(cx);
+    let window = setup
+        .cx
+        .update(|window, _| window.window_handle())
+        .downcast::<Workspace>()
+        .expect("the window of a workspace");
+    let (unwritten, heard) = tokio::sync::watch::channel(2_u64);
+    let mut app = setup.cx.to_async();
+    mimir_ui::gate_changes::say_what_is_not_logged(heard, window, &mut app);
+    let words = mimir_ui::text("notice.core_log_unwritten", "en");
+    assert!(words.contains("%{count}"), "{words}");
+    let said = |count: u64| Some(words.replace("%{count}", &count.to_string()));
+
+    setup.cx.run_until_parked();
+    assert_eq!(notice_of(&mut setup), said(2), "missing since before");
+    unwritten.send(5).expect("it listens");
+    setup.cx.run_until_parked();
+    assert_eq!(notice_of(&mut setup), said(5));
+    // Written after all: no news. The next one that is missing is.
+    unwritten.send(0).expect("it listens");
+    setup.cx.run_until_parked();
+    unwritten.send(1).expect("it listens");
+    setup.cx.run_until_parked();
+    assert_eq!(notice_of(&mut setup), said(1));
+}
+
+/// The program calls it, once, with the core's own log: a merge can drop the
+/// line, and nothing else would notice. Fails if `main.rs` does not.
+#[test]
+fn the_program_says_what_the_cores_log_could_not_take() {
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs");
+    let source = std::fs::read_to_string(source).expect("the source is there");
+    let calls = source
+        .lines()
+        .filter(|line| {
+            line.trim() == "say_what_is_not_logged(core_log.watch_unwritten(), window, cx);"
+        })
+        .count();
+    assert_eq!(calls, 1);
 }

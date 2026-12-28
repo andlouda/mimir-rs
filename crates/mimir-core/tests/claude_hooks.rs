@@ -1017,8 +1017,16 @@ fn no_tool_of_the_control_interface_reads_or_changes_hooks() {
             // the gate is given it.
             let of_the_place =
                 named == "data_place" && source.name == "mimir-core/src/access/place.rs";
+            // Whether the program at the other end runs inside an isolated
+            // pane: only the server asks, before the gate hears of a client,
+            // and all it can do with the answer is turn it away.
+            let of_the_peer =
+                named == "peer_lineage" && source.name == "mimir-core/src/access_server.rs";
             assert!(
-                of_the_bars || of_the_place || MODULES_OF_THE_GATE.contains(&named.as_str()),
+                of_the_bars
+                    || of_the_place
+                    || of_the_peer
+                    || MODULES_OF_THE_GATE.contains(&named.as_str()),
                 "{} names crate::{named}, which is not among the modules the control \
                  interface may use (a group `crate::{{…}}` is to be written out)",
                 source.name

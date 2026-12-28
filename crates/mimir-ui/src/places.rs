@@ -224,6 +224,12 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
         kept(crate::pane_folders::MEMBER_KIND),
     );
     place(PlaceKind::PaneNumbers, kept(mimir_core::pane_numbers::KIND));
+    // Which pane ran isolated (`docs/SPEC.md`, "Isolation: was über ein
+    // Terminal hinaus gilt").
+    place(
+        PlaceKind::IsolatedPanes,
+        kept(mimir_core::isolated_panes::pane_records::KIND),
+    );
     place(PlaceKind::OldProfiles, paths.old_profiles.clone());
     // The known hosts of the old Mimir lie beside its profiles; Mimir only
     // reads them. Its own file holds what was taken over from there.

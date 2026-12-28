@@ -3,83 +3,36 @@
 //! festgehalten wird").
 //!
 //! **This module writes nothing and defines no kind of entry.** The record
-//! that a pane runs or ran isolated is kept by the branch
-//! `w-isolation-keep`, which lands before this one. Until both are in,
-//! the core holds [`NotConnected`], which answers [`Unknown`]: every
-//! session then resumes isolated, and the page of sessions says that the
-//! records cannot be read.
+//! that a pane runs or ran isolated is `crate::isolated_panes`; its one read
+//! side ([`crate::isolated_panes::read_side`]) gives every entry or none.
+//! [`RunRecords`] hands that on, and nothing else reads the entries for a
+//! decision about an earlier session.
 //!
-//! # The one place to connect
+//! # What is decided here
 //!
-//! [`IsolationRecords`], a trait with one function. The core holds one
-//! `Arc<dyn IsolationRecords>` in its state, made in one line where the
-//! state is built (`core.rs`, the field `isolation`). Connecting is:
-//! implement the trait for the handle the other branch keeps in the
-//! core's state, and put that handle in the place of [`NotConnected`] in
-//! that one line. Nothing else here changes.
-//!
-//! What is needed of `w-isolation-keep`'s writer, exactly:
-//!
-//! ```text
-//! fn entries(&self) -> Result<Vec<Entry>, Unknown>
-//! ```
-//!
-//! on the handle of its record that the core's `State` holds (not a path:
-//! finding R5-M5 of the review of the earlier sessions), where an `Entry`
-//! has the id of its store entry and the fields `pane`, `held_in`,
-//! `profile`, `since_ms`, `until_ms`, `ended` (`"lifted"` or `"gone"`),
-//! `lifted_ms`, `how`. The conditions, because [`resume_isolated`] rests
-//! on them:
-//!
-//! - **Every entry**, of every run and every machine, and what this run
-//!   was told counts at once, from the memory of the run, whether or not
-//!   the disk took it. A pane isolated a moment ago whose entry was not
-//!   written is an entry.
-//! - **A failure closes.** A data place the run does not use (none, or one
-//!   it refused: `w-store-open`'s `DataPlace::Unusable`), a store that
-//!   does not open, a kind that cannot be listed, one file of the kind
-//!   that is no entry, a witness of that branch that says "unknown":
-//!   [`Unknown`], never an empty list and never the entries that did read.
-//! - **If entries are ever taken out** (a bound, a deletion mark), what
-//!   lay before the oldest one left is not known any more: [`Unknown`], or
-//!   step 5 of the rule has to go.
-//!
-//! As that branch stands today (read at its commit 1310cfc6) it has none
-//! of this yet: its entry is `closed_sessions::IsolatedPane { pane,
-//! held_in, profile, since_ms, until_ms, by }`, where **`by` says who
-//! lifted** the isolation (only with `until_ms`); it has no `ended`, no
-//! `lifted_ms`, no `how`, and no read of all entries (its reads are
-//! methods `begins_closed` and `begins_isolated` of `ClosedSessions`).
-//! Its `by` must never be mapped to [`mimir_proto::IsolatedBy`], which
-//! says how the isolation *began*.
-//!
-//! The fields fill `mimir_proto::IsolatedPaneRecord` like this:
-//!
-//! | here | from there |
-//! | --- | --- |
-//! | `id` | the id of the entry in the store |
-//! | `pane`, `held_in`, `profile`, `since_ms`, `until_ms` | the same |
-//! | `by` | `how`: isolated by the user -> `IsolatedBy::User`, began isolated -> `IsolatedBy::Began` |
-//! | `ended` | `"lifted"` -> `IsolationEnd::Lifted`, `"gone"` -> `IsolationEnd::PaneGone`, none -> `None` |
-//!
-//! `lifted_ms` has no field of its own here: where `ended` is `lifted` it
-//! is `until_ms`. If the two can differ there, the protocol type needs a
-//! field `lifted_ms: Option<u64>`.
-//!
-//! # What is decided here, not there
-//!
-//! Three things a connector could get wrong are pure functions of this
-//! module with tests of their own, so that connecting cannot open them:
-//!
-//! - **What counts as the end of an isolation** ([`interval_of`], finding
-//!   R5-M6): only a lift. A pane that went while it was isolated has ended
-//!   nothing if it was held in a session, which runs on.
+//! - **Whether the record may speak for "not isolated"** ([`Told::vouched`]).
+//!   The record is plain files. That a pane ran isolated is believed from
+//!   any of them; that none did is an owner's choice read from the disk, and
+//!   goes the way of all of these (`crate::seal`): while there is a vault,
+//!   only what carries a seal gives something, and the record carries none
+//!   yet. So with a vault, whether it is open, locked or gone, every session
+//!   resumes isolated; without one the record counts as it is stored, as
+//!   every other choice of the owner's does then.
+//! - **When an isolation has an end** is not decided here a second time:
+//!   [`ToldRecord::counts_until_ms`] is the one rule
+//!   (`crate::isolated_panes::pane_records::counted_ends`).
 //! - **Which entries are of one machine** ([`Machine`], [`intervals_on`],
 //!   finding R5-M7): a machine is where a login leads, not the id of a
 //!   profile.
-//! - **The rule itself** ([`resume_isolated`]).
+//! - **The rule itself** ([`resume_isolated`]): what is not known resumes
+//!   isolated. Not known is also every time before the record began
+//!   ([`Told::known_since_ms`]).
 
-use mimir_proto::{IsolatedPaneRecord, IsolationEnd};
+use mimir_proto::{IsolatedBy, IsolatedHow, IsolatedPaneRecord, IsolationEnd, PaneId};
+
+use crate::isolated_panes::pane_records::Ended;
+use crate::isolated_panes::read_side::{self, Record};
+use crate::isolated_panes::IsolatedPanes;
 
 /// How far apart two times have to be to count as one after the other:
 /// file times are coarse on some file systems.
@@ -89,27 +42,93 @@ pub const MAX_SHOWN: usize = 500;
 /// The port `ssh` takes where a profile names none.
 const SSH_PORT: u16 = 22;
 
-/// The records of the isolated panes cannot be read. Never a reason to
-/// take a session for one that did not run isolated.
+/// The records of the isolated panes cannot be read, or cannot be believed
+/// where they say that nothing ran isolated. Never a reason to take a
+/// session for one that did not run isolated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unknown;
 
-/// The record of the isolated panes as this branch reads it. See the top
-/// of this file for what an implementation has to keep to.
-pub trait IsolationRecords: Send + Sync + 'static {
-    /// Every record that a pane runs or ran isolated, in any order, the
-    /// ones this run was told of included. Reads the disk: not to be
-    /// called on the runtime.
-    fn entries(&self) -> Result<Vec<IsolatedPaneRecord>, Unknown>;
+/// A record as the page shows it, with the end that counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToldRecord {
+    pub record: IsolatedPaneRecord,
+    /// Until when its isolation counts; `None` while it does. Not always
+    /// `record.until_ms`: a pane that went has ended nothing where its
+    /// session runs on.
+    pub counts_until_ms: Option<u64>,
 }
 
-/// The record while the branch that keeps it is not in: nothing is known.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NotConnected;
+/// Every record, as it is told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    /// The newest first.
+    pub records: Vec<ToldRecord>,
+    /// Of the time up to this one the records are not all that was.
+    pub known_since_ms: u64,
+    /// Whether the records may say of a session that it did not run
+    /// isolated. See the top of this file.
+    pub vouched: bool,
+}
 
-impl IsolationRecords for NotConnected {
-    fn entries(&self) -> Result<Vec<IsolatedPaneRecord>, Unknown> {
-        Err(Unknown)
+/// The record of the isolated panes as this module reads it. An
+/// implementation tells every record, of every run and every machine, the
+/// ones this run was told of included, or [`Unknown`]: never a part.
+pub trait IsolationRecords: Send + Sync + 'static {
+    /// Reads the disk: not to be called on the runtime.
+    fn entries(&self) -> Result<Told, Unknown>;
+}
+
+/// The record of this run: the handle the core's state holds, not a path
+/// to open anew (finding R5-M5), and the seals.
+pub(crate) struct RunRecords(IsolatedPanes);
+
+impl RunRecords {
+    pub(crate) fn new(panes: IsolatedPanes) -> Self {
+        Self(panes)
+    }
+}
+
+impl IsolationRecords for RunRecords {
+    fn entries(&self) -> Result<Told, Unknown> {
+        let told = read_side::entries_of(&self.0).map_err(|_| Unknown)?;
+        Ok(Told {
+            known_since_ms: told.known_since_ms.ok_or(Unknown)?,
+            records: told.records.into_iter().map(told_record).collect(),
+            // Asked after the entries were read: a vault that was set up in
+            // between counts.
+            vouched: self.0.vouched(),
+        })
+    }
+}
+
+/// An entry as the page shows it.
+fn told_record(told: Record) -> ToldRecord {
+    let Record {
+        kept,
+        counts_until_ms,
+    } = told;
+    let entry = kept.entry;
+    ToldRecord {
+        record: IsolatedPaneRecord {
+            id: kept.id,
+            pane: PaneId(entry.pane),
+            held_in: entry.held_in,
+            profile: entry.profile,
+            since_ms: entry.since_ms,
+            until_ms: entry.until_ms,
+            by: match entry.how {
+                IsolatedHow::User => IsolatedBy::User,
+                IsolatedHow::Profile
+                | IsolatedHow::Carried
+                | IsolatedHow::Provisional
+                | IsolatedHow::PlaceUnusable => IsolatedBy::Began,
+            },
+            ended: entry.ended.map(|ended| match ended {
+                Ended::Lifted => IsolationEnd::Lifted,
+                Ended::Gone => IsolationEnd::PaneGone,
+            }),
+        },
+        counts_until_ms,
     }
 }
 
@@ -121,25 +140,12 @@ pub struct Interval {
     pub until_ms: Option<u64>,
 }
 
-/// The interval a record stands for (finding R5-M6).
-///
-/// Only a lift ends an isolation. A pane that went while it was isolated
-/// (`ended: gone`) has ended nothing where it was held in a session: the
-/// session runs on without its pane (window closed, pane detached,
-/// connection lost, Mimir ended), it stays isolated, and the agent in it
-/// goes on writing. Such an interval has no end. The one exception is a
-/// pane of this machine that was held in no session: its program ended
-/// with it. A record without an end, or with an end and no time, has none.
-pub fn interval_of(record: &IsolatedPaneRecord) -> Interval {
-    let ended = match record.ended {
-        Some(IsolationEnd::Lifted) => true,
-        Some(IsolationEnd::PaneGone) => record.held_in.is_none() && record.profile.is_none(),
-        None => false,
-    };
-    Interval {
-        since_ms: record.since_ms,
-        until_ms: record.until_ms.filter(|_| ended),
-    }
+/// What is known of the isolations on one machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Known {
+    pub intervals: Vec<Interval>,
+    /// [`Told::known_since_ms`].
+    pub since_ms: u64,
 }
 
 /// A machine: where a login leads (finding R5-M7). Two profiles that lead
@@ -205,17 +211,20 @@ impl Machine {
 /// leads nowhere that can be told (it was deleted, it cannot be read)
 /// counts for every machine: what is not known is not left out.
 pub fn intervals_on(
-    records: &[IsolatedPaneRecord],
+    records: &[ToldRecord],
     machine: &Machine,
     machine_of: impl Fn(&str) -> Option<Machine>,
 ) -> Vec<Interval> {
     records
         .iter()
-        .filter(|record| match record.profile.as_deref() {
+        .filter(|told| match told.record.profile.as_deref() {
             None => *machine == Machine::This,
             Some(profile) => machine_of(profile).is_none_or(|of_record| of_record == *machine),
         })
-        .map(interval_of)
+        .map(|told| Interval {
+            since_ms: told.record.since_ms,
+            until_ms: told.counts_until_ms,
+        })
         .collect()
 }
 
@@ -231,62 +240,49 @@ pub struct FileTimes {
 }
 
 /// Whether resuming a session opens its pane isolated (`docs/SPEC.md`,
-/// "Fortsetzen, isoliert"): a recorded isolation of a pane on its machine
-/// touches the lifetime of its file as far as Mimir can tell, or that
-/// cannot be decided. `intervals` are those of the machine of the session
-/// ([`intervals_on`]); `on_host` says that the machine is not this one;
-/// `file` is `None` where nothing is known of the file's times; `now_ms`
-/// is the clock of this machine.
+/// "Fortsetzen, isoliert"). **"Not isolated" needs positive and complete
+/// evidence; every other case is isolated**: the user lifts the isolation of
+/// the new pane as usual. The evidence is one sentence, and each part of it
+/// has to be known: the session began, by the clock of this machine, after
+/// the records are whole and after the last isolation on this machine had
+/// ended.
 ///
-/// It errs towards isolated; the user lifts the isolation of the new pane
-/// as usual. The steps are those of the specification, in their order.
+/// When its file was changed last is no evidence: an agent that was idle
+/// while its pane ran isolated writes nothing, and what it showed is in the
+/// file all the same (finding H1 of the review of 27 December 2026).
+///
+/// `known` is what is known of the machine of the session
+/// ([`intervals_on`]); `on_host` says that the machine is not this one;
+/// `file` is `None` where nothing is known of the file's times; `now_ms` is
+/// the clock of this machine.
 pub fn resume_isolated(
-    intervals: &Result<Vec<Interval>, Unknown>,
+    known: &Result<Known, Unknown>,
     on_host: bool,
     file: Option<FileTimes>,
     now_ms: u64,
 ) -> bool {
-    // 1. The records cannot be read: nothing is known.
-    let Ok(intervals) = intervals else {
-        return true;
+    let ran_after_all_of_it = || {
+        let known = known.as_ref().ok()?;
+        // A host's files carry the host's clock, the records this machine's.
+        let file = file.filter(|_| !on_host)?;
+        // `None` where not the whole file was read.
+        let began = file.began_ms?;
+        // `None` as soon as one still runs, or its end is not known.
+        let over = known
+            .intervals
+            .iter()
+            .try_fold(known.since_ms, |latest, interval| {
+                Some(latest.max(interval.since_ms).max(interval.until_ms?))
+            })?;
+        // Times that lie ahead of the clock, or a file changed before it
+        // began: a clock was set back, or a time was made up. Nothing says
+        // "after" any more (finding R5-L6).
+        let late = now_ms.saturating_add(MARGIN_MS);
+        let sound =
+            over <= late && began <= late && file.modified_ms.saturating_add(MARGIN_MS) >= began;
+        Some(sound && began > over.saturating_add(MARGIN_MS))
     };
-    // 2. No pane of that machine ever ran isolated.
-    if intervals.is_empty() {
-        return false;
-    }
-    // 3. A host's files carry the host's clock, the records this
-    // machine's: no comparison holds. And nothing is compared with times
-    // nobody read.
-    let (false, Some(file)) = (on_host, file) else {
-        return true;
-    };
-    // A record that began after now was written by another clock than
-    // the one that runs: the clock was set back since, and no time of
-    // this machine says "before" or "after" any more (finding R5-L6).
-    if intervals
-        .iter()
-        .any(|interval| interval.since_ms > now_ms.saturating_add(MARGIN_MS))
-    {
-        return true;
-    }
-    let earliest_since = intervals.iter().map(|interval| interval.since_ms).min();
-    // `None` as soon as one still runs, or its end is not known.
-    let latest_until = intervals.iter().try_fold(0, |latest: u64, interval| {
-        Some(latest.max(interval.until_ms?))
-    });
-    // 4. Last changed before the first isolation began.
-    if earliest_since.is_some_and(|since| file.modified_ms.saturating_add(MARGIN_MS) < since) {
-        return false;
-    }
-    // 5. Begun after the last isolation ended, where the whole file was
-    // read and every isolation has an end.
-    if let (Some(latest), Some(began)) = (latest_until, file.began_ms) {
-        if began > latest.saturating_add(MARGIN_MS) {
-            return false;
-        }
-    }
-    // 6. It cannot be decided.
-    true
+    ran_after_all_of_it() != Some(true)
 }
 
 #[cfg(test)]

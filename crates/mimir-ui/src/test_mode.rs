@@ -34,6 +34,7 @@ use mimir_proto::{
 use tokio::sync::{mpsc, oneshot};
 
 use crate::access::Access;
+use crate::test_gate::{self, Decision};
 use crate::test_interface::answer;
 use crate::workspace::Workspace;
 
@@ -179,14 +180,11 @@ fn control_handler(
                 }) => Some(*pane),
                 ControlRequest::Ui(_) => None,
             };
-            let is_isolated = || {
-                touched.is_some_and(|pane| {
-                    access
-                        .as_ref()
-                        .is_some_and(|access| access.gate.is_isolated(pane.0))
-                })
-            };
-            let isolated = is_isolated();
+            let isolated = touched.is_some_and(|pane| {
+                access
+                    .as_ref()
+                    .is_some_and(|access| access.gate.is_isolated(pane.0))
+            });
             // Every request is in the log with what came of it. One for an
             // isolated pane is refused before anything is done, and the
             // log says exactly that; any other is let in with the line
@@ -210,14 +208,40 @@ fn control_handler(
                         .to_owned(),
                 });
             }
-            // Asked once more: the log may have kept this waiting, and the user
-            // may have isolated the pane meanwhile (finding M9).
-            if let (true, Some(pane)) = (isolated || is_isolated(), touched) {
-                return ControlResponse::Core(Response::Error {
+            // One place decides for every request, those that would reach an
+            // isolated pane by another way than its number included
+            // (`crate::test_gate`). Asked after the line: the log may have
+            // kept this waiting, and the user may have isolated the pane
+            // meanwhile (finding M9).
+            let no_pane = |pane: PaneId| {
+                ControlResponse::Core(Response::Error {
                     code: ErrorCode::UnknownPane,
                     message: format!("there is no pane {pane}"),
-                });
+                })
+            };
+            if let (true, Some(pane)) = (isolated, touched) {
+                return no_pane(pane);
             }
+            let kept_away = |pane: PaneId| {
+                access
+                    .as_ref()
+                    .is_some_and(|access| access.gate.is_isolated(pane.0))
+            };
+            let ever = access
+                .as_ref()
+                .is_some_and(|access| access.isolation_seen.ever());
+            let request = match test_gate::decide(request, kept_away, ever) {
+                Decision::Pass(request) => *request,
+                Decision::NoPane(pane) => return no_pane(pane),
+                Decision::Refused(why) => {
+                    let refused = ControlResponse::Core(Response::Error {
+                        code: ErrorCode::Invalid,
+                        message: why.to_owned(),
+                    });
+                    note_failure(access.as_ref(), word, named, &refused).await;
+                    return refused;
+                }
+            };
             let request = match request {
                 ControlRequest::Core(request) => {
                     // The earlier sessions of an agent are not this

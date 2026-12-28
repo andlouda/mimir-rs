@@ -199,6 +199,38 @@ mod tests {
         assert_eq!(session_roots_on(&unnamed).await, None);
     }
 
+    /// The same mistake as finding N3 of the review of 27 December 2026, asked
+    /// of the real tmux: a socket it may not reach is no word about sessions,
+    /// one that is not there is.
+    ///
+    /// Would fail if: every "no" of tmux counted as "no session"
+    /// (`LocalHost::session_details`), and a keyring that runs in a pane were
+    /// used.
+    #[tokio::test]
+    async fn a_tmux_that_may_not_be_reached_does_not_say_that_there_is_no_session() {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(_) = mimir_testkit::programs::need("tmux") else {
+            return;
+        };
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let place = tempfile::tempdir().unwrap();
+        let shut = place.path().join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        let tmux = crate::TmuxServer {
+            socket: crate::TmuxSocket::Path(shut.join("tmux.socket")),
+            ..crate::TmuxServer::default()
+        };
+        let host = crate::host::LocalHost::new("/bin/sh".into(), tmux, Vec::new());
+        assert_eq!(session_roots_on(&host).await, Some(Vec::new()));
+        let mode = |mode| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode));
+        mode(0o000).unwrap();
+        let told = session_roots_on(&host).await;
+        mode(0o700).unwrap();
+        assert_eq!(told, None);
+    }
+
     /// A keyring that was not used is one entry with its program, however
     /// often a page asks; another owner is another entry.
     ///

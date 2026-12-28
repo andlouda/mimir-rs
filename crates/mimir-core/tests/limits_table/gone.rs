@@ -372,3 +372,40 @@ fn a_changed_file_in_the_vault_is_enough_to_doubt_a_copy() {
     world.say_gone(B);
     assert_eq!(world.levels(B)[0], Level::Read, "said");
 }
+
+/// The same with a window nobody asks: it sees the changed file in the look of
+/// every minute, before it is the older one again. Fails if a locked window
+/// reads nothing there (`Seals::take_limits_lost`, which looks twice).
+#[test]
+fn a_locked_window_nobody_asks_sees_the_changed_file_as_well() {
+    let mut world = World::new(true);
+    world.settle(A);
+    world.settle(B);
+    world.click(A, 1, Level::Write);
+    world.look();
+    world.lock(B);
+    world.click(A, 1, Level::Read);
+    world.wipe_notes();
+    assert!(world.take_witness());
+    let _ = world.windows[B].seals.take_limits_lost();
+    world.vanish();
+    world.say_gone(B);
+    assert_eq!(world.levels(B)[0], Level::Read);
+}
+
+/// A forged note says that the vault ended and left nothing, the register is
+/// damaged while the window has the vault open, and then the vault goes. The
+/// user says that it is gone. Fails if what a window could not read is nothing it knew of
+/// (`Held::ever_read`): every session would be at its highest level.
+#[test]
+fn a_register_that_did_not_read_gives_nothing_back_once_the_vault_is_gone() {
+    let mut world = one_level_in_the_vault();
+    assert!(world.harm(Harm::EndForged));
+    world.damage_register();
+    assert_eq!(world.levels(A), [Level::Read; 3], "it does not read");
+    world.vanish();
+    world.say_gone(A);
+    assert_eq!(world.levels(A), [Level::Read; 3]);
+    world.restart(A);
+    assert_eq!(world.levels(A), [Level::Read; 3], "restarted");
+}

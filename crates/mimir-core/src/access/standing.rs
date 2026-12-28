@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use super::sets::PaneSetsValue;
 use super::{called, stored_switches, Allows, Gate, PanePermission, PaneSite};
-use crate::seal::{Reading, PROFILE_KIND};
+use crate::seal::Reading;
 use crate::sets::{ApprovalSet, PANE_SETS_KIND};
 
 /// One thing that is allowed for good. Its texts came from files: data.
@@ -176,7 +176,9 @@ impl Gate {
     /// The hosts whose profile switches sets on in their panes. By the entry
     /// that counts, a server left out: no client reaches its panes.
     fn sets_of_hosts(&self, store: &crate::store::Store, reading: &Reading) -> Vec<Approval> {
-        let entries = reading.entries(store, PROFILE_KIND).unwrap_or_default();
+        let entries = reading
+            .entries(store, crate::seal::PROFILE_KIND)
+            .unwrap_or_default();
         let hosts = entries.iter().filter_map(|read| {
             read.counted()?;
             let sets = super::sets::profile_sets(store, reading, read.id());

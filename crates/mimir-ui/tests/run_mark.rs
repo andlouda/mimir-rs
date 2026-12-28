@@ -306,7 +306,7 @@ fn the_mark_is_the_first_thing_written_and_the_last_thing_taken_away() {
         found.unwrap_or_else(|| panic!("{what} is not in main.rs"))
     };
     let written = at("RunMark::write(");
-    assert!(written < at("Access::start("));
+    assert!(written < at("Access::start_with_core("));
     assert!(written < at("application().run("));
     assert!(written < at("tokio::runtime::Builder::new_multi_thread()"));
     let gone = main.code.rfind(".ended_cleanly()").unwrap();

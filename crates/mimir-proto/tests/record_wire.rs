@@ -51,11 +51,12 @@ fn the_requests_of_the_window_have_one_form() {
     let seal = Request::SealRecord {
         pane: PaneId(4),
         isolated: true,
+        how: mimir_proto::IsolatedHow::User,
     };
     let wire = serde_json::to_value(&seal).unwrap();
     assert_eq!(
         wire,
-        json!({"type": "seal_record", "pane": 4, "isolated": true})
+        json!({"type": "seal_record", "pane": 4, "isolated": true, "how": "user"})
     );
     assert_eq!(serde_json::from_value::<Request>(wire).unwrap(), seal);
     // Nothing beside the fields.
