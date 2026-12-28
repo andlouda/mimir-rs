@@ -241,7 +241,7 @@ fn without_the_turn_of_all_windows_a_no_counts_and_a_yes_does_not() {
         assert_eq!(most(), Level::Write, "ended: {ended}");
 
         let held = turn_is_taken(&two);
-        assert!(!says(&[raise.clone()]), "ended: {ended}");
+        assert!(!says(std::slice::from_ref(&raise)), "ended: {ended}");
         assert_eq!(most(), Level::Write, "ended: {ended}");
         assert!(!says(&[raise.clone(), lower]), "ended: {ended}");
         assert_eq!(most(), Level::Navigate, "ended: {ended}");
