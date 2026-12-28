@@ -42,7 +42,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::pane_records::{Entries, Horizon, PaneEntry, SessionKey};
+use super::by_made::ByMade;
+use super::pane_records::{Entries, Horizon, Made, PaneEntry, SessionKey};
 
 /// An isolation that stands in this run.
 #[derive(Debug, Clone)]
@@ -204,11 +205,15 @@ impl Known {
         self.here.insert(id, entry);
     }
 
-    /// A reading of the disk as it is told: with what marked a session
-    /// when this run first read it in the place of what the disk says of
-    /// it now, and what this run wrote over both.
-    pub(super) fn told(&self, disk: Entries) -> Entries {
-        disk.with(&self.marks).with(&self.here)
+    /// What a reading of the disk is told with ([`Entries::with`]): what
+    /// marked a session when this run first read it, in the place of what
+    /// the disk says of it now, and what this run wrote over both. A copy, so
+    /// that nobody waits for the lock while the entries are put together
+    /// (finding N10 of the review of 27 December 2026).
+    pub(super) fn over_the_disk(&self) -> BTreeMap<String, PaneEntry> {
+        let mut over = self.marks.clone();
+        over.extend(self.here.iter().map(|(id, one)| (id.clone(), one.clone())));
+        over
     }
 
     /// The entries that mark a session, each with its id.
@@ -232,8 +237,7 @@ impl Known {
 
     fn half_reads(&self, profile: Option<&str>, held_in: &str) -> bool {
         self.half
-            .iter()
-            .any(|(of, name)| of.as_deref() == profile && name == held_in)
+            .contains(&(profile.map(str::to_owned), held_in.to_owned()))
     }
 
     /// Whether a pane ran isolated in this session, as far as this run
@@ -269,49 +273,110 @@ impl Known {
     /// last, as far as the entries that read say it. See the top of this
     /// file for the rule.
     pub(super) fn stood(&self, profile: Option<&str>, held_in: &str) -> bool {
-        if self.half_reads(profile, held_in) {
-            return true;
+        let mut word = Word::default();
+        for (id, entry) in self.of(profile, held_in) {
+            word.take(self.written.get(id).copied(), entry);
         }
-        self.stands_in(&self.of(profile, held_in))
+        self.half_reads(profile, held_in) || word.stands()
     }
 
-    /// Whether the isolation of the session of this entry stands: of its
-    /// name ([`Known::stood`]), or of the session itself, by the entries
-    /// that could be of it. A name can be another session's by now: one that
-    /// was left isolated and renamed must not count as lifted because the
-    /// user lifted the isolation of a new session under its old name (finding
-    /// N5 of the review of 27 December 2026).
-    pub(super) fn stood_of(&self, entry: &PaneEntry) -> bool {
-        let Some(held_in) = entry.held_in.as_deref() else {
-            return entry.stood();
+    /// The entries that mark a session of this profile, each with whether
+    /// the isolation of its session stands: of its name ([`Known::stood`]), or
+    /// of the session itself, by the entries that could be of it. A name can
+    /// be another session's by now: one that was left isolated and renamed
+    /// must not count as lifted because the user lifted the isolation of a
+    /// new session under its old name (finding N5 of the review of 27
+    /// December 2026).
+    ///
+    /// The task of the core asks this, so each entry is looked at once for
+    /// all of them and not once for each (finding N10).
+    pub(super) fn standing(&self, profile: Option<&str>) -> Vec<(&PaneEntry, bool)> {
+        let of_it = move || {
+            self.marks
+                .iter()
+                .filter(move |(_, entry)| entry.profile.as_deref() == profile)
+                .filter_map(|(id, entry)| Some((id, entry.held_in.as_deref()?, entry)))
         };
-        let profile = entry.profile.as_deref();
-        let could_be_it = |other: &PaneEntry| match (entry.made(), other.made()) {
-            (Some(one), Some(another)) => one.could_be(another),
-            _ => true,
-        };
-        let mut its = self.of(profile, held_in);
-        its.retain(|(_, other)| could_be_it(other));
-        self.stood(profile, held_in) || self.stands_in(&its)
-    }
-
-    /// What these entries, of one session, say of its isolation: what this
-    /// run noted last; or, from the disk alone, one that stood, unless a
-    /// lifting began after it had ended. One without an end has none to
-    /// begin after.
-    fn stands_in(&self, its: &[(&String, &PaneEntry)]) -> bool {
-        let noted = its
+        let mut words: BTreeMap<&str, ByMade<Word>> = BTreeMap::new();
+        for (id, held_in, entry) in of_it() {
+            let turn = self.written.get(id).copied();
+            let its = words.entry(held_in).or_default();
+            its.add(entry.made(), |word| word.take(turn, entry));
+        }
+        let half: BTreeSet<&str> = self
+            .half
             .iter()
-            .filter_map(|(id, entry)| Some((*self.written.get(*id)?, *entry)))
-            .max_by_key(|(turn, _)| *turn);
-        if let Some((_, entry)) = noted {
-            return entry.stood();
+            .filter(|(of, _)| of.as_deref() == profile)
+            .map(|(_, held_in)| held_in.as_str())
+            .collect();
+        let says = |held_in: &str, made: Option<Made>| {
+            let mut word = Word::default();
+            let its = words.get(held_in).into_iter();
+            for part in its.flat_map(|its| its.could_be(made)) {
+                word.join(part);
+            }
+            word.stands()
+        };
+        of_it()
+            .map(|(_, held_in, entry)| {
+                // Without a time: what every entry of the name says.
+                let stood =
+                    half.contains(held_in) || says(held_in, None) || says(held_in, entry.made());
+                (entry, stood)
+            })
+            .collect()
+    }
+}
+
+/// What entries, of one session, say of its isolation: what this run noted
+/// last; or, from the disk alone, that one stood, unless a lifting began
+/// after it had ended.
+#[derive(Debug, Default)]
+struct Word {
+    /// The turn in which this run noted one of them last, and whether that
+    /// one stood.
+    noted: Option<(u64, bool)>,
+    /// When the last lifted one began.
+    lifted_since: Option<u64>,
+    /// When the last one that stood ended; the end of time for one without
+    /// an end, which has none to begin after.
+    stood_until: Option<u64>,
+}
+
+impl Word {
+    /// One more entry, and in which turn this run noted it, if it did.
+    fn take(&mut self, turn: Option<u64>, entry: &PaneEntry) {
+        let stood = entry.stood();
+        let one = if stood {
+            let until = entry.until_ms.unwrap_or(u64::MAX).max(entry.since_ms);
+            Word {
+                stood_until: Some(until),
+                ..Word::default()
+            }
+        } else {
+            Word {
+                lifted_since: Some(entry.since_ms),
+                ..Word::default()
+            }
+        };
+        self.join(&Word {
+            noted: turn.map(|turn| (turn, stood)),
+            ..one
+        });
+    }
+
+    /// What two sets of entries say together.
+    fn join(&mut self, other: &Word) {
+        self.noted = self.noted.max(other.noted);
+        self.lifted_since = self.lifted_since.max(other.lifted_since);
+        self.stood_until = self.stood_until.max(other.stood_until);
+    }
+
+    fn stands(&self) -> bool {
+        match (self.noted, self.stood_until) {
+            (Some((_, stood)), _) => stood,
+            (None, Some(until)) => self.lifted_since.is_none_or(|since| since <= until),
+            (None, None) => false,
         }
-        its.iter().any(|(_, stood)| {
-            stood.stood()
-                && !its.iter().any(|(_, lifted)| {
-                    !lifted.stood() && stood.until_ms.is_some_and(|until| lifted.since_ms > until)
-                })
-        })
     }
 }

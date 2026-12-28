@@ -36,6 +36,7 @@ use mimir_proto::IsolatedHow;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::by_made::ByMade;
 use crate::open_sessions::is_sound_key;
 use crate::store::{Store, StoreError};
 
@@ -315,21 +316,37 @@ pub fn interval_of(entry: &PaneEntry) -> Interval {
 ///   ended**. That entry says how it went on. (The times of the entries
 ///   never repeat and never go back, `known.rs`; an entry that began
 ///   before this one ended is no later one, whatever its place in a
-///   list.)
+///   list.) The same session is one of the same name that could be the
+///   same one ([`Made::could_be`]): a new session under the name of one that
+///   was left isolated ends nothing of it (finding N5 of the review of 27
+///   December 2026).
 /// - Otherwise it has no end: "only a lift ends it" alone would leave
 ///   every pane that was closed while isolated standing for good.
+///
+/// An end from a file that lies before the beginning counts as the
+/// beginning: an entry is never the later one of itself.
 pub fn counted_ends(kept: &[Kept]) -> Vec<Option<u64>> {
+    let mut entries: Vec<&PaneEntry> = kept.iter().map(|one| &one.entry).collect();
+    entries.sort_by_key(|entry| entry.since_ms);
+    // When the entries of each session begin, the earliest first.
+    let mut begins: BTreeMap<SessionKey, ByMade<Vec<u64>>> = BTreeMap::new();
+    for entry in entries {
+        if let Some(session) = entry.session() {
+            let its = begins.entry(session).or_default();
+            its.add(entry.made(), |times| times.push(entry.since_ms));
+        }
+    }
     kept.iter()
         .map(|one| {
             let entry = &one.entry;
             interval_of(entry).until_ms.or_else(|| {
-                let (session, went) = (entry.session()?, entry.until_ms?);
-                kept.iter()
-                    .map(|later| &later.entry)
-                    .filter(|later| later.since_ms > went)
-                    .filter(|later| later.session().as_ref() == Some(&session))
-                    .map(|later| later.since_ms)
+                let went = entry.until_ms?.max(entry.since_ms);
+                begins
+                    .get(&entry.session()?)?
+                    .could_be(entry.made())
+                    .filter_map(|times| times.get(times.partition_point(|time| *time <= went)))
                     .min()
+                    .copied()
             })
         })
         .collect()
@@ -478,17 +495,22 @@ impl Entries {
     /// with their ids, and added where there is none: what this run wrote
     /// counts whether or not the disk took it.
     pub(super) fn with(mut self, here: &BTreeMap<String, PaneEntry>) -> Self {
-        for (id, entry) in here {
-            match self.kept.iter_mut().find(|kept| kept.id == *id) {
-                Some(kept) => kept.entry = entry.clone(),
-                None => self.kept.push(Kept {
-                    id: id.clone(),
-                    modified: entry.until_ms.unwrap_or(entry.since_ms),
-                    device: String::new(),
-                    entry: entry.clone(),
-                }),
+        // Each is looked up once: there can be as many here as on the disk.
+        let mut new: BTreeMap<&str, &PaneEntry> = here
+            .iter()
+            .map(|(id, entry)| (id.as_str(), entry))
+            .collect();
+        for kept in &mut self.kept {
+            if let Some(entry) = new.remove(kept.id.as_str()) {
+                kept.entry = entry.clone();
             }
         }
+        self.kept.extend(new.into_iter().map(|(id, entry)| Kept {
+            id: id.to_owned(),
+            modified: entry.until_ms.unwrap_or(entry.since_ms),
+            device: String::new(),
+            entry: entry.clone(),
+        }));
         self
     }
 }

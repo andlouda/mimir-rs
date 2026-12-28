@@ -225,6 +225,83 @@ fn lifting_the_isolation_of_a_new_session_lifts_none_of_an_older_one_of_its_name
     );
 }
 
+/// An entry of a pane that was held in `pane-4`, for the tests of
+/// `pane_records::counted_ends` below.
+fn held(
+    number: usize,
+    made: Option<(u64, Option<u64>)>,
+    since_ms: u64,
+    end: Option<(Ended, u64)>,
+) -> Kept {
+    Kept {
+        id: format!("{number:032x}"),
+        modified: 0,
+        device: String::new(),
+        entry: PaneEntry {
+            pane: 4,
+            held_in: Some("pane-4".to_owned()),
+            profile: None,
+            session_made: made.map(|(at, _)| at),
+            session_id: made.and_then(|(_, id)| id),
+            since_ms,
+            until_ms: end.map(|(_, at)| at),
+            ended: end.map(|(how, _)| how),
+            lifted_ms: end.and_then(|(how, at)| (how == Ended::Lifted).then_some(at)),
+            how: IsolatedHow::User,
+            session_over_ms: None,
+        },
+    }
+}
+
+/// The rest of finding N5 of the review of 27 December 2026: the same for
+/// resuming. A session was left isolated and renamed, and a new one under its
+/// old name was isolated and lifted. Fails if that ends the isolation of the
+/// first (`counted_ends` looking at the name alone): a conversation begun in
+/// it afterwards would resume not isolated.
+#[test]
+fn a_new_session_of_the_name_ends_no_isolation_of_the_older_one() {
+    let left = |made| held(1, made, 1_000, Some((Ended::Gone, 2_000)));
+    let later = |made| held(2, made, 5_000, Some((Ended::Lifted, 6_000)));
+    let old = Some((100, Some(0)));
+    let first_end = |one, other| pane_records::counted_ends(&[left(one), later(other)])[0];
+    // Another second, and another id in the same second: another session.
+    assert_eq!(first_end(old, Some((200, Some(3)))), None);
+    assert_eq!(first_end(old, Some((200, None))), None);
+    assert_eq!(first_end(old, Some((100, Some(3)))), None);
+    // The same one, entered again; and where one of the two does not say
+    // which it is, the name is all there is.
+    for same in [old, Some((100, None)), None] {
+        assert_eq!(first_end(old, same), Some(5_000), "{same:?}");
+        assert_eq!(first_end(same, old), Some(5_000), "{same:?}");
+    }
+    // A later entry of the session itself, behind one of another.
+    let entered_again = held(3, old, 8_000, Some((Ended::Lifted, 9_000)));
+    let of = [left(old), later(Some((200, Some(3)))), entered_again];
+    assert_eq!(
+        pane_records::counted_ends(&of),
+        [Some(8_000), Some(6_000), Some(9_000)]
+    );
+}
+
+/// The times are a file's word. Fails if an entry whose end lies before its
+/// beginning is taken for the later pane that took its own session up
+/// (`counted_ends` without the look at `since_ms`): its isolation would have
+/// an end although nobody lifted it.
+#[test]
+fn an_end_before_the_beginning_ends_nothing() {
+    let turned = held(1, None, 5_000, Some((Ended::Gone, 1_000)));
+    assert_eq!(
+        pane_records::counted_ends(std::slice::from_ref(&turned)),
+        [None]
+    );
+    // Nor does an entry from between the two.
+    let between = held(2, None, 3_000, Some((Ended::Lifted, 4_000)));
+    assert_eq!(
+        pane_records::counted_ends(&[turned, between]),
+        [None, Some(4_000)]
+    );
+}
+
 /// The cases of the test this rule had before it moved here,`only_a_lift_
 /// ends_an_isolation_and_a_pane_that_went_ends_none_if_a_session_held_it`,
 /// that were left behind (finding N6 of the review of 27 December 2026).

@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mimir_core::audit::AuditLog;
-use mimir_core::peer_lineage::{IsolationSeen, LineageCheck, PeerCheck};
+use mimir_core::peer_lineage::{IsolationSeen, LineageCheck, PeerCheck, LOOKS_AT_ONCE};
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 use mimir_proto::{Event, IsolatedHow, PaneId, ReadScope, Request, Response};
 use tokio::sync::mpsc::Receiver;
@@ -232,6 +232,75 @@ async fn a_crowd_that_is_turned_away_is_two_lines_with_its_number() {
         said.contains(r#""tool":"peer_in_isolated_pane","count":39"#),
         "{said}"
     );
+    core.stop().await;
+}
+
+/// Finding N8 of the second review of that day: every connection that said a
+/// hello started a look of its own, without a bound, and a loop in any program
+/// could use up what Mimir may open. Nothing is isolated here, so a look that
+/// is carried out lets everybody in: whoever is turned away was one too many.
+/// Fails if there is no bound (`LineageCheck::looked_at` without its room),
+/// if the first one goes for the crowd (`Knocks::next_to_go` without the look
+/// at whose they are): that would be the user's client; and if those that go
+/// are not in the log, once with their number.
+///
+/// All of them ask before the core answers the first: one thread, and the
+/// core's task is woken behind them.
+#[tokio::test]
+async fn a_crowd_of_one_program_sends_away_only_its_own_and_is_told_once() {
+    let (core, events) = Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        ..CoreOptions::default()
+    });
+    let _seen = kept(events);
+    let place = tempfile::tempdir().unwrap();
+    let log = Arc::new(AuditLog::open(place.path()).expect("a log"));
+    let every = Duration::from_millis(500);
+    let check = Arc::new(LineageCheck::pausing(
+        core.clone(),
+        Arc::default(),
+        log,
+        every,
+    ));
+    let asks = |pid: u32| {
+        let check = Arc::clone(&check);
+        tokio::spawn(async move { check.turns_away(Some(pid)).await })
+    };
+    let own = std::process::id();
+    let client = asks(own);
+    let crowd: Vec<_> = (0..40).map(|_| asks(1)).collect();
+    assert!(!client.await.unwrap(), "the client goes for a crowd");
+    let mut away = 0;
+    for one in crowd {
+        away += usize::from(one.await.unwrap());
+    }
+    // One place is the client's.
+    assert_eq!(away, 40 - (LOOKS_AT_ONCE - 1));
+
+    let mut said = String::new();
+    for _ in 0..200 {
+        said = logged(place.path());
+        if said.matches("peer_not_placed").count() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let others = format!(r#""tool":"peer_not_placed","count":{}"#, away - 1);
+    assert!(said.contains(&others), "{said}");
+
+    // A client that was let in does not stand in that room: no crowd without
+    // a key ends its connection.
+    let admitted: Vec<_> = (0..40)
+        .map(|_| {
+            let check = Arc::clone(&check);
+            tokio::spawn(async move { check.turns_away_admitted(Some(own)).await })
+        })
+        .collect();
+    for one in admitted {
+        assert!(!one.await.unwrap());
+    }
+    // Everybody has left the room again.
+    assert!(!check.turns_away(Some(own)).await);
     core.stop().await;
 }
 

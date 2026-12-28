@@ -64,6 +64,7 @@ use crate::data_place::DataPlace;
 use crate::seal::{SealState, Seals};
 use crate::store::Store;
 
+mod by_made;
 mod known;
 pub mod pane_records;
 pub mod read_side;
@@ -324,22 +325,28 @@ impl IsolatedPanes {
     /// disk: blocking.
     pub(crate) fn records(&self) -> Result<Records, Unknown> {
         // Not between an entry that is written and its place in the count.
-        let _turn = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
         self.refresh();
-        let known = self.known();
-        let disk = match (&self.place, &known.disk) {
-            (Place::NoPlace, _) => return Err(Unknown::NoPlace),
-            (Place::Unusable, _) => return Err(Unknown::PlaceUnusable),
-            (Place::Open(_), None) => return Err(Unknown::Unread),
-            (Place::Open(_), Some(disk)) => disk,
+        let (disk, over) = {
+            let known = self.known();
+            let disk = match (&self.place, &known.disk) {
+                (Place::NoPlace, _) => return Err(Unknown::NoPlace),
+                (Place::Unusable, _) => return Err(Unknown::PlaceUnusable),
+                (Place::Open(_), None) => return Err(Unknown::Unread),
+                (Place::Open(_), Some(disk)) => disk,
+            };
+            if disk.unjudged > 0 || !disk.half_read.is_empty() {
+                return Err(Unknown::Unread);
+            }
+            if !disk.is_whole() {
+                return Err(Unknown::LetGo);
+            }
+            (disk.clone(), known.over_the_disk())
         };
-        if disk.unjudged > 0 || !disk.half_read.is_empty() {
-            return Err(Unknown::Unread);
-        }
-        if !disk.is_whole() {
-            return Err(Unknown::LetGo);
-        }
-        Ok(Records::of(known.told(disk.clone())))
+        drop(turn);
+        // Put together from that one look without either lock: the task of
+        // the core waits for the first (finding N10).
+        Ok(Records::of(disk.with(&over)))
     }
 
     /// Whether the place of the entries cannot be used in this run.
@@ -397,7 +404,7 @@ impl IsolatedPanes {
             unjudged: 1,
             ..Entries::default()
         });
-        known.told(disk)
+        disk.with(&known.over_the_disk())
     }
 
     /// Whether a pane that enters this session begins with everything up
@@ -431,14 +438,11 @@ impl IsolatedPanes {
     /// that name, or of that session, stood. From memory.
     pub(crate) fn marked(&self, profile: Option<&str>) -> Vec<Marked> {
         let known = self.known();
-        known
-            .marking()
-            .filter(|(_, entry)| entry.profile.as_deref() == profile)
-            .filter_map(|(_, entry)| {
-                let held_in = entry.held_in.clone()?;
-                let stood = known.stood_of(entry);
+        let standing = known.standing(profile).into_iter();
+        standing
+            .filter_map(|(entry, stood)| {
                 Some(Marked {
-                    held_in,
+                    held_in: entry.held_in.clone()?,
                     made: entry.made(),
                     stood,
                 })
@@ -715,6 +719,9 @@ impl IsolatedPanes {
         panes
     }
 }
+
+#[cfg(test)]
+mod many_tests;
 
 #[cfg(test)]
 #[path = "isolated_panes_tests.rs"]

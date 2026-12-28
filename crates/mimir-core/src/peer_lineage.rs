@@ -18,6 +18,9 @@
 //!   (`crate::audit::PEER_ACTIONS`): no connection is refused in silence.
 //!   At most one line a minute for each reason, with the number of those in
 //!   between ([`LINE_EVERY`]).
+//! - **At most [`LOOKS_AT_ONCE`] at once** for those that come. One more sends
+//!   one away, of the program that has the most there; it counts as one nobody
+//!   can place.
 //! - **A session without a pane counts.** One that was left isolated goes on
 //!   when its pane is closed, detached or not opened again after a restart,
 //!   and so does the agent in it (`core/closed.rs`).
@@ -46,6 +49,7 @@ use std::time::Duration;
 use mimir_proto::{Request, Response};
 use tokio::time::Instant;
 
+use crate::access_server::knocks::Knocks;
 use crate::audit::{AuditLog, AuditSink, PEER_ACTIONS};
 use crate::core::Core;
 use crate::lineage::{ancestry_below, seen_in_proc, ProcessId};
@@ -56,6 +60,15 @@ use crate::lineage::{ancestry_below, seen_in_proc, ProcessId};
 /// has shown any key, must not push the log out of its files (finding M4 of
 /// the review of 27 December 2026).
 pub const LINE_EVERY: Duration = Duration::from_secs(60);
+
+/// How many connections are looked at for the first time at once. Each look
+/// can start a tmux and read `/proc`, and any program of the user can connect
+/// in a loop (finding N8 of the second review of 27 December 2026). Nobody
+/// waits for a turn, which such a loop could keep from the user's client:
+/// one more is looked at at once, and one goes for it, turned away like
+/// everybody nobody can place. It is one of the program that has the most
+/// there ([`Knocks::enter_from`]).
+pub const LOOKS_AT_ONCE: usize = 16;
 
 /// Counts the isolations of a run. Whoever checked a peer against the
 /// isolated panes checks again when the count has changed.
@@ -92,6 +105,14 @@ pub trait PeerCheck: Send + Sync + 'static {
     /// isolated pane, or nobody can say that it does not. `pid` is `None`
     /// where the system did not name the process.
     fn turns_away(&self, pid: Option<u32>) -> Checked<'_>;
+
+    /// The same for a client the gate has let in, before a call of it. It has
+    /// shown its key and holds one of the few places, so whoever bounds how
+    /// many are looked at does not count it among those that come without
+    /// one.
+    fn turns_away_admitted(&self, pid: Option<u32>) -> Checked<'_> {
+        self.turns_away(pid)
+    }
 }
 
 /// The process `pid` and its parents, up to and without the first process of
@@ -120,6 +141,8 @@ pub struct LineageCheck {
     core: Core,
     seen: Arc<IsolationSeen>,
     lines: Arc<Lines>,
+    /// Those that are looked at for the first time ([`LOOKS_AT_ONCE`]).
+    room: Arc<Knocks>,
 }
 
 /// The lines of those that were turned away ([`LINE_EVERY`]).
@@ -151,8 +174,9 @@ impl Lines {
     /// number of the next one, which is written once the pause is over
     /// whether or not another comes. One whose line could not be written
     /// goes into that number as well (finding N7 of the second review of 27
-    /// December 2026: it was gone without a word).
-    async fn turned_away(self: &Arc<Self>, placed: bool) {
+    /// December 2026: it was gone without a word). Whether a line of its own
+    /// was due comes back.
+    async fn turned_away(self: &Arc<Self>, placed: bool) -> bool {
         let at = usize::from(!placed);
         let now = Instant::now();
         let has_its_own = {
@@ -174,7 +198,7 @@ impl Lines {
             })
             .await;
             if written.unwrap_or(false) {
-                return;
+                return true;
             }
         }
         let first = {
@@ -186,6 +210,7 @@ impl Lines {
         if first {
             tokio::spawn(Arc::clone(self).tells_the_number(placed));
         }
+        has_its_own
     }
 
     /// Writes how many have no line of their own, at most once in a pause,
@@ -243,8 +268,79 @@ impl LineageCheck {
             every,
             paced: Mutex::default(),
         });
-        Self { core, seen, lines }
+        Self {
+            core,
+            seen,
+            lines,
+            room: Arc::default(),
+        }
     }
+
+    /// What the core says of a process.
+    async fn asked(&self, pid: Option<u32>) -> Said {
+        // The core is asked also where no pane was isolated in this run:
+        // a session an earlier run left isolated goes on without a pane
+        // (finding M3 of the review of 27 December 2026). A peer the
+        // system does not name is asked about as 0: the core says of it
+        // that nobody can place it.
+        let asked = Request::FromIsolatedPane {
+            pid: pid.unwrap_or(0),
+        };
+        match self.core.request(asked).await {
+            Response::FromIsolatedPane { isolated, placed } => Said {
+                away: isolated,
+                placed,
+            },
+            // The core did not answer the question: nobody can say.
+            _ => Said {
+                away: true,
+                placed: false,
+            },
+        }
+    }
+
+    /// The same in the room of those that are looked at for the first time;
+    /// `None` for one that had to go for a newcomer. The question ends with
+    /// it: the core stops looking when nobody waits for the answer.
+    async fn looked_at(&self, pid: Option<u32>) -> Option<Said> {
+        let place = self.room.enter_from(pid, LOOKS_AT_ONCE);
+        tokio::select! {
+            biased;
+            () = place.sent_away() => None,
+            said = self.asked(pid) => Some(said),
+        }
+    }
+
+    /// Whether to turn away, by what the core said, with the line for it.
+    async fn told(&self, said: Said) -> bool {
+        if said.away {
+            self.lines.turned_away(said.placed).await;
+        }
+        said.away
+    }
+
+    /// One was turned away because too many were looked at: nobody can say
+    /// where it runs. It gets its line, or a place in the number of the next
+    /// one, and as often as a line is due the core tells the window. Beside
+    /// the connection, which ends at once.
+    fn not_looked_at(&self) {
+        let (core, lines) = (self.core.clone(), Arc::clone(&self.lines));
+        tokio::spawn(async move {
+            if lines.turned_away(false).await {
+                let nobody = Request::FromIsolatedPane { pid: 0 };
+                let _ = core.request(nobody).await;
+            }
+        });
+    }
+}
+
+/// What the core said of a process.
+#[derive(Debug, Clone, Copy)]
+struct Said {
+    /// It runs inside an isolated pane, or nobody can say that it does not.
+    away: bool,
+    /// It is known where it runs.
+    placed: bool,
 }
 
 impl PeerCheck for LineageCheck {
@@ -254,23 +350,20 @@ impl PeerCheck for LineageCheck {
 
     fn turns_away(&self, pid: Option<u32>) -> Checked<'_> {
         Box::pin(async move {
-            // The core is asked also where no pane was isolated in this run:
-            // a session an earlier run left isolated goes on without a pane
-            // (finding M3 of the review of 27 December 2026). A peer the
-            // system does not name is asked about as 0: the core says of it
-            // that nobody can place it.
-            let asked = Request::FromIsolatedPane {
-                pid: pid.unwrap_or(0),
-            };
-            let (away, placed) = match self.core.request(asked).await {
-                Response::FromIsolatedPane { isolated, placed } => (isolated, placed),
-                // The core did not answer the question: nobody can say.
-                _ => (true, false),
-            };
-            if away {
-                self.lines.turned_away(placed).await;
+            match self.looked_at(pid).await {
+                Some(said) => self.told(said).await,
+                None => {
+                    self.not_looked_at();
+                    true
+                }
             }
-            away
+        })
+    }
+
+    fn turns_away_admitted(&self, pid: Option<u32>) -> Checked<'_> {
+        Box::pin(async move {
+            let said = self.asked(pid).await;
+            self.told(said).await
         })
     }
 }
