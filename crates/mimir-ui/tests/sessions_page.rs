@@ -517,7 +517,15 @@ fn a_long_directory_is_cut_and_the_row_keeps_its_form_narrow_and_wide(cx: &mut T
         assert_eq!(row.size.height, other.size.height, "at {width}");
         assert!(row.right() <= whole.right() + px(0.5), "at {width}");
         assert!(resume.right() <= row.right() + px(0.5), "at {width}");
-        assert!(directory.right() <= resume.left(), "at {width}");
+        if width == NARROW {
+            // On a line of its own, as wide as the row: beside the time and the
+            // action three letters of it were left, and all rows looked alike.
+            assert!(directory.top() >= resume.bottom() - px(0.5), "at {width}");
+            assert!(directory.size.width > row.size.width * 0.9, "at {width}");
+            assert!(directory.right() <= row.right() + px(0.5), "at {width}");
+        } else {
+            assert!(directory.right() <= resume.left(), "at {width}");
+        }
         assert!(prompt.right() <= row.right() + px(0.5), "at {width}");
         // The action is whole: as wide as the one of the short row.
         assert_eq!(

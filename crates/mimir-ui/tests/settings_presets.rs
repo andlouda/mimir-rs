@@ -235,6 +235,31 @@ fn no_change_is_left_out_of_the_comparison() {
     }
 }
 
+/// The switches of a developer mode that is off do nothing, and applying sets
+/// them the way every preset has them. Fails if "stays" says the switch as it
+/// was before: the page said "ends at the next start: off", and "on" after the
+/// click.
+#[test]
+fn what_stays_of_a_developer_mode_that_is_off_is_still_true_after_applying() {
+    let everyday = BuiltIn::Everyday.preset();
+    let said = |off_at_start, ssh| {
+        let mode = DeveloperMode {
+            on: false,
+            ssh,
+            off_at_start,
+        };
+        let now = Posture {
+            developer: Some(mode),
+            ..production()
+        };
+        let groups = preset_view::groups(&everyday.plan(&now));
+        let stays = groups.iter().find(|(change, ..)| *change == Change::Same);
+        stays.expect("something stays").2.clone()
+    };
+    // The second is what applying leaves.
+    assert_eq!(said(false, true), said(true, false));
+}
+
 /// Looking at a preset shows what it would change and asks the owner for
 /// nothing. Fails if the button does more than compare.
 #[gpui::test]

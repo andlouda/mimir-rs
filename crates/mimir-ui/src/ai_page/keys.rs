@@ -323,7 +323,7 @@ impl AiPage {
                 stop: Stop::HideKey,
                 act: Act::HideKey,
                 selector: "ai-key-hide",
-                label: t!("ai.key_hide").into_owned(),
+                label: self.key_done_label(),
                 tone: Tone::Framed,
             },
             window,
@@ -337,6 +337,16 @@ impl AiPage {
             .children(show)
             .child(hide);
         self.push(blocks, actions);
+    }
+
+    /// What the button says that ends the showing of a client just made: there is
+    /// no key to put away as long as none is shown.
+    pub fn key_done_label(&self) -> String {
+        if self.made_shown {
+            t!("ai.key_hide").into_owned()
+        } else {
+            t!("ai.key_done").into_owned()
+        }
     }
 
     /// The four levels as a choice, the one that holds with a filled mark

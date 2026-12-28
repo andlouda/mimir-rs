@@ -728,6 +728,7 @@ pub fn role_text(role: &str) -> String {
         "hook" => t!("ai.role_hook").into_owned(),
         "login" => t!("ai.role_login").into_owned(),
         "core" => t!("ai.role_core").into_owned(),
+        "user" => t!("ai.role_user").into_owned(),
         other => as_data(other),
     }
 }

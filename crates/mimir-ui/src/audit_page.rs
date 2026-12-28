@@ -91,10 +91,10 @@
 //!   marks is what the eye runs down; there is no bar at the edge of a row
 //!   beside it.
 //! - **The notes** stand in the rail, or under the log in a window too
-//!   narrow for both: that Mimir keeps no other log and what that means,
+//!   narrow for both: that Mimir keeps no other log but the record of the agents and what that means,
 //!   what the log holds and never holds, where it is kept and what the
 //!   files are, and how an entry is read. The one loud thing is the
-//!   sentence that Mimir keeps no other log, because it is what the page
+//!   sentence that Mimir keeps no other log but the record of the agents, because it is what the page
 //!   vouches for: it is heavier than everything around it, and what it
 //!   means is as bright as text that is read.
 //! - **The actions** have frames. The one that is the next step where it
@@ -205,20 +205,25 @@ const ROW_INSET: f32 = (ROW_HEIGHT - TEXT_LINE) / 2.;
 const PROSE_WIDTH: f32 = INDENT * 32.;
 /// The column with the time of an entry: 8 cells, "23:59:59".
 const TIME_COLUMN: f32 = INDENT * 4.;
-/// The column with what became of a call: 30 cells, 2 for the mark and 28
-/// for the words, as many as "refused: you did not confirm" has. Longer
-/// words take another line.
-const RESULT_COLUMN: f32 = INDENT * 15.;
+/// The column with what became of a call: 24 cells, 2 for the mark and 22
+/// for the words. Longer ones take another line, between two words.
+const RESULT_COLUMN: f32 = INDENT * 12.;
+/// As wide as it gets where the row has room to spare: 30 cells, for "refused:
+/// you did not confirm" on one line.
+const RESULT_COLUMN_MOST: f32 = INDENT * 15.;
 /// The mark before the words, and the blank after it: 2 cells.
 const MARK_COLUMN: f32 = INDENT;
-/// The column with the name of a tool: 14 cells, the longest name has 13.
-const TOOL_COLUMN: f32 = INDENT * 7.;
+/// The column with the name of a tool: 22 cells, as many as the longest name
+/// has (`show_terminal_overview`). A name has no blank to break at, and one that
+/// goes on in the next line reads as two.
+const TOOL_COLUMN: f32 = INDENT * 11.;
 /// The columns with the pane and with the level of an entry: 8 cells each.
 const PANE_COLUMN: f32 = INDENT * 4.;
 const LEVEL_COLUMN: f32 = INDENT * 4.;
 /// The least the column with the role and the name of a client is wide: 22
 /// cells, as many as "MCP client claude-code" has. It takes the room the
-/// other columns leave.
+/// other columns leave, and a name that finds none beside its role stands under
+/// it.
 const WHO_MIN_WIDTH: f32 = INDENT * 11.;
 /// The cell at the end of a row that says how long ago: 12 cells, room for
 /// "59 min ago".
@@ -374,11 +379,14 @@ fn fits(entry: &LogRow, filter: AuditFilter, needle: &str) -> bool {
     kind && (needle.is_empty() || holds(entry, needle))
 }
 
-/// Whether the client, the tool or the number of the pane holds the text.
+/// Whether the client, the tool or the number of the pane holds the text: as the
+/// log has them, or in the words the row shows for them.
 /// `str::contains` with a text looks for that text and nothing else.
 fn holds(entry: &LogRow, needle: &str) -> bool {
     as_data(&entry.client).to_lowercase().contains(needle)
+        || client_text(entry).to_lowercase().contains(needle)
         || as_data(&entry.tool).to_lowercase().contains(needle)
+        || tool_text(entry).to_lowercase().contains(needle)
         || entry
             .pane
             .is_some_and(|pane| pane.to_string().contains(needle))
@@ -544,6 +552,12 @@ pub fn tool_text(entry: &LogRow) -> String {
         mimir_core::audit::WAY_CONFIRMED => "audit.tool_way_confirmed",
         "simple_commands_on" => "audit.tool_simple_commands_on",
         "simple_commands_off" => "audit.tool_simple_commands_off",
+        "developer_mode_on" => "audit.tool_developer_mode_on",
+        "developer_mode_off" => "audit.tool_developer_mode_off",
+        "developer_ssh_on" => "audit.tool_developer_ssh_on",
+        "developer_ssh_off" => "audit.tool_developer_ssh_off",
+        "developer_off_at_start_on" => "audit.tool_developer_off_at_start_on",
+        "developer_off_at_start_off" => "audit.tool_developer_off_at_start_off",
         "isolation_lifted" => "audit.tool_isolation_lifted",
         "simple_commands_confirmed" => "audit.tool_simple_commands_confirmed",
         "access_confirmed" => "audit.tool_access_confirmed",
@@ -685,6 +699,16 @@ fn way_text(way: &mimir_core::audit::WayDetails) -> String {
     .into_owned()
 }
 
+/// The name of whoever did it. What the user did in the window is said in words;
+/// any other name is data.
+fn client_text(entry: &LogRow) -> String {
+    if entry.role == mimir_core::audit::USER && entry.client == mimir_core::access::WINDOW {
+        t!("audit.in_the_window").into_owned()
+    } else {
+        as_data(&entry.client)
+    }
+}
+
 /// An entry as its row shows it, for whoever wants to know that without a
 /// window.
 pub fn line_of(entry: &LogRow, now: Option<u64>) -> LogLine {
@@ -701,7 +725,7 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
             .and_then(|now| span_text(entry.time, now))
             .map(|span| t!("audit.ago", span = span).into_owned()),
         role: role_text(&entry.role),
-        client: as_data(&entry.client),
+        client: client_text(entry),
         // A key that was sent stands beside the tool: a key is no secret.
         // So does a text size that was set, and that a client gave the
         // pane it opened a name (the name stands on the pane, not here).
@@ -845,6 +869,10 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                         None => match by.strip_prefix("client:") {
                             Some(client) => t!("audit.about_client", client = as_data(client)),
                             None => match mimir_core::presets::PresetId::read_named(by) {
+                                Some(mimir_core::presets::PresetId::BuiltIn(preset)) => {
+                                    let name = crate::preset_view::built_in_name(preset);
+                                    t!("audit.about_preset", preset = name)
+                                }
                                 Some(preset) => {
                                     t!("audit.about_preset", preset = as_data(preset.word()))
                                 }
@@ -1877,6 +1905,19 @@ fn rest_of_row() -> Div {
         .gap_x(m(PAD))
 }
 
+/// The cell of what became of a call. It takes the room that is over before the
+/// end of the row does. How much that is follows from the widths alone and not
+/// from what stands in the row, so it is the same in every row and in the names
+/// of the columns.
+fn result_cell() -> Div {
+    div()
+        .flex_basis(m(RESULT_COLUMN))
+        .flex_grow(1000.)
+        .flex_shrink(0.)
+        .min_w_0()
+        .max_w(m(RESULT_COLUMN_MOST))
+}
+
 /// The end of a row: who called and, once the owner has said what time it
 /// is, how long ago. It takes the room the columns before it leave. Where
 /// that is less than a role, a name and a duration need side by side, it
@@ -1902,7 +1943,7 @@ fn column_heads(with_ago: bool) -> Div {
     let head = |width: f32, name: String| page::cell(width).child(page::column_head(name));
     let client = page::column_head(t!("audit.column_client").into_owned());
     let rest = rest_of_row()
-        .child(head(RESULT_COLUMN, t!("audit.column_result").into_owned()))
+        .child(result_cell().child(page::column_head(t!("audit.column_result").into_owned())))
         .child(head(TOOL_COLUMN, t!("audit.column_tool").into_owned()))
         .child(head(PANE_COLUMN, t!("audit.column_pane").into_owned()))
         .child(head(LEVEL_COLUMN, t!("audit.column_level").into_owned()))
@@ -1962,7 +2003,7 @@ fn log_row(index: usize, line: &LogLine, mark: &'static str, with_ago: bool) -> 
         .min_w_0()
         .when(line.refused, |words| words.font_weight(FontWeight::BOLD))
         .child(line.outcome.clone());
-    let result = page::cell(RESULT_COLUMN)
+    let result = result_cell()
         .flex()
         .items_start()
         .when(line.refused, |result| result.text_color(rgb(TEXT)))

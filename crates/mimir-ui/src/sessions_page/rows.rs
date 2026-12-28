@@ -3,7 +3,7 @@
 //! sessions would, and the notes. The page itself (`super`) holds the
 //! state, the keyboard and the order of the stops; these only build.
 
-use gpui::{div, prelude::*, rgb, AnyElement, Context, Div, FontWeight, Stateful, Window};
+use gpui::{div, prelude::*, rgb, AnyElement, Context, Div, FontWeight, Rems, Stateful, Window};
 use mimir_proto::PastSession;
 use rust_i18n::t;
 
@@ -57,6 +57,23 @@ impl SessionsPage {
         choice
     }
 
+    /// Whether the directory of a session stands in the line of its time and its
+    /// action. In a narrow page those two leave it a few letters, all rows
+    /// looked alike, and it has a line of its own there.
+    fn directory_beside(&self, window: &Window) -> bool {
+        self.layout.step(window).cells_beside()
+    }
+
+    /// How far the lines under the first one of a session stand in: under its
+    /// directory, or where that has a line of its own at the edge.
+    fn under_directory(&self, window: &Window) -> Rems {
+        if self.directory_beside(window) {
+            m(WHEN_COLUMN + PANE_COLUMN + 2. * PAD)
+        } else {
+            m(0.)
+        }
+    }
+
     /// The names of the columns of the first line of a session.
     pub(super) fn column_heads() -> Div {
         block()
@@ -101,6 +118,8 @@ impl SessionsPage {
             Tone::Plain
         };
         let held = self.has_keyboard(Stop::Row(row), window);
+        let beside = self.directory_beside(window);
+        let indent = self.under_directory(window);
         let when = page::cell(WHEN_COLUMN)
             .debug_selector(move || format!("sessions-when-{row}"))
             .truncate()
@@ -124,9 +143,13 @@ impl SessionsPage {
                 .child(t!("sessions.directory_unread").into_owned()),
         }
         .debug_selector(move || format!("sessions-directory-{row}"))
-        .flex_1()
         .min_w_0()
         .truncate();
+        let (in_line, below) = if beside {
+            (directory.flex_1(), None)
+        } else {
+            (div().flex_1(), Some(directory.w_full()))
+        };
         let resume = self.button(
             (Stop::Row(row), Act::Resume(row)),
             format!("sessions-resume-{row}"),
@@ -142,7 +165,7 @@ impl SessionsPage {
             .gap(m(PAD))
             .child(when)
             .child(pane)
-            .child(directory)
+            .child(in_line)
             .child(resume);
         let prompt = match prompt_text(session) {
             Some(prompt) => div().child(prompt),
@@ -155,8 +178,8 @@ impl SessionsPage {
         .min_w_0()
         .truncate()
         // Under the directory: the two columns before it hold nothing here.
-        .pl(m(WHEN_COLUMN + PANE_COLUMN + 2. * PAD));
-        let line = self.line_of(row, session, held);
+        .pl(indent);
+        let line = self.line_of(row, session, held, indent);
         // Why the pane will begin isolated, in words under the line: the
         // label of the action alone would not say it. While the records of
         // isolated panes cannot be read or carry no seal, the reason is the same for every
@@ -170,7 +193,7 @@ impl SessionsPage {
                 .w_full()
                 .min_w_0()
                 .truncate()
-                .pl(m(WHEN_COLUMN + PANE_COLUMN + 2. * PAD))
+                .pl(indent)
                 .text_color(rgb(TEXT_FAINT))
                 .child(if said_above {
                     t!("sessions.opens_isolated").into_owned()
@@ -185,6 +208,7 @@ impl SessionsPage {
             .flex()
             .flex_col()
             .child(first)
+            .children(below)
             .child(prompt)
             .children(line)
             .children(why)
@@ -195,11 +219,10 @@ impl SessionsPage {
     /// the core gave it, behind the sign of a prompt, cut at the edge, and
     /// whole (wrapped) while the row has the keyboard. Where the core gave
     /// none, the words that the directory is read at that moment.
-    fn line_of(&self, row: usize, session: &PastSession, held: bool) -> Option<Div> {
+    fn line_of(&self, row: usize, session: &PastSession, held: bool, indent: Rems) -> Option<Div> {
         if session.pane.is_some() {
             return None;
         }
-        let indent = m(WHEN_COLUMN + PANE_COLUMN + 2. * PAD);
         let line = match line_text(session) {
             Some(line) => {
                 let shown = div()
@@ -256,7 +279,7 @@ impl SessionsPage {
                 .debug_selector(|| "sessions-ask".into())
                 .w_full()
                 .mt(m(PAD_SMALL))
-                .pl(m(WHEN_COLUMN + PANE_COLUMN + 2. * PAD))
+                .pl(self.under_directory(window))
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -336,7 +359,10 @@ impl SessionsPage {
         if sessions.is_empty() {
             return;
         }
-        self.push(blocks, Self::column_heads());
+        // The names stand above the cells of the one line; without it none does.
+        if self.directory_beside(window) {
+            self.push(blocks, Self::column_heads());
+        }
         for (row, session) in sessions.iter().enumerate() {
             // A session that runs stands once, in the section above.
             if !self.listed_below(session) {
