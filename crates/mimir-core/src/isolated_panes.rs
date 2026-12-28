@@ -64,6 +64,7 @@ use crate::data_place::DataPlace;
 use crate::seal::{SealState, Seals};
 use crate::store::Store;
 
+mod by_made;
 mod known;
 pub mod pane_records;
 pub mod read_side;
