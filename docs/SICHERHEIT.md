@@ -91,7 +91,8 @@ Was dir mehr gibt (Zugang einschalten, Stufe einschalten, Isolation aufheben), b
 - Desktop-Meldungen nennen nichts daraus.
 - Panes eines Server-Profils beginnen isoliert.
 - Isolieren wirkt sofort, Aufheben braucht deine Bestätigung. Danach bleibt das bis dahin Angezeigte für Clients verborgen.
-- **Grenze:** Nach einem Neustart weiß Mimir bei einer wieder aufgenommenen tmux-Sitzung nichts mehr von einer früher aufgehobenen Isolation. Der Verlauf, den tmux noch hat, ist dann wieder lesbar.
+- Mimir merkt sich über einen Neustart hinweg, welche tmux-Sitzungen isoliert waren. Steigst du wieder in eine ein, bleibt alles bis dahin für Clients verborgen, auch wenn du die Isolation aufgehoben hattest.
+- **Grenze:** Dieser Vermerk trägt noch kein eigenes Siegel. Ein Programm mit deinen Dateirechten kann ihn ändern.
 - **Grenze:** Ein Programm, das im Pane selbst läuft, ist davon nicht betroffen.
 - Die Aufzeichnung der Agenten läuft auch in isolierten Panes, für dich.
 

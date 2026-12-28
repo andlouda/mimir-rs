@@ -5442,7 +5442,7 @@ Tresor, Texte, R5e, Schlüssel der Clients, Protokoll des Tresors, Dokumente, Gr
 - **Frage:** Der Tresor hat noch kein Verzeichnis der Einschränkungen, ein Fenster wartet auf den Beweis zum Löschen, und das andere sagt ein Wort. Was gilt? **Entscheidung:** Der Tresor bleibt stehen, wie immer, wenn ein anderes Fenster inzwischen etwas gesagt hat; der Nutzer löscht ihn noch einmal. Wer den Entwurf leert, kann das Löschen damit aufhalten, aber nichts freigeben.
 - **Ein Wort für zwei Funde:** Wurde neben dem Tresor etwas geändert und dazu der Entwurf geleert, bevor ein Fenster hinsah, steht das einmal im Protokoll.
 
-## Nach der Prüfung von `9e941716` (28. Dezember 2026, Zweig `w-log1`; geschrieben, nicht gebaut, nicht getestet)
+## Nach der Prüfung von `9e941716` (28. Dezember 2026, Zweig `w-log1`; gebaut und geprüft in Lauf H)
 
 - **M1, Frage:** Was geschieht mit einer Zeile, deren Form das Protokoll nie nimmt? **Entscheidung:** An ihrer Stelle steht `core_lines_lost` mit der Zahl 1, und die Zeilen dahinter gehen weiter. Welches Wort es war, steht nicht dabei: Was keine erlaubte Form hat, kommt in kein Protokoll. Der Text auf der Seite sagt deshalb nicht mehr "ein früherer Lauf".
 - **L1, Frage:** Der Entwurf auf der Platte nennt die richtige Nummer, schränkt aber weniger ein, als das löschende Fenster schrieb. Ist das eine Zeile wert? **Entscheidung:** ja. **Folge:** Weiß das andere Fenster von einem Tresor ohne Verzeichnis weniger und fragt zugleich nach dem Ende, kann die Zeile einmal ohne Fremden dort stehen; verloren oder freigegeben wird dabei nichts.
@@ -5451,7 +5451,7 @@ Tresor, Texte, R5e, Schlüssel der Clients, Protokoll des Tresors, Dokumente, Gr
 - **L9, Frage:** Der Eintrag eines gesenkten Clients lässt sich gerade nicht öffnen. Geht sein Siegel? **Entscheidung:** nein. Die gesenkte Stufe bleibt gemerkt, und beim nächsten Mal wird wieder gefragt. Ein beschädigter oder fehlender Eintrag kostet das Siegel wie bisher.
 - **Offen (niedrig):** L4 (ein gesperrtes Fenster las "es gibt kein Verzeichnis", ein anderes legt eins an, und jemand nimmt genau diese Datei wieder weg, bevor das erste hinsieht): Dafür müsste sich jedes Fenster den Vermerk zur Zeit des Lesens merken, und das ändert, wann ein gesperrtes Fenster zweifelt; das braucht einen eigenen Durchgang durch die Tabelle.
 
-## Der Vermerk der isolierten Panes: N5 (Rest), N8 bis N11 (28. Dezember 2026, Zweig `w-keep4`; geschrieben, nicht gebaut, nicht getestet)
+## Der Vermerk der isolierten Panes: N5 (Rest), N8 bis N11 (28. Dezember 2026, Zweig `w-keep4`; gebaut und geprüft in Lauf H)
 
 Ersetzt die Punkte "N5, zum Teil" und "Offen gelassen: N8 bis N11" vom 27. Dezember und "L7, offen gelassen" aus `w-k1c`.
 
@@ -5483,7 +5483,7 @@ Ersetzt die Punkte "N5, zum Teil" und "Offen gelassen: N8 bis N11" vom 27. Dezem
 
 Nicht abdecken kann es: die Zeiten in einer Sitzungsdatei (N11), was tmux sagt, und eine Isolation, von der Mimir nie erfuhr.
 
-## Kein Ja ohne den Zug aller Fenster, zweiter Teil (28. Dezember 2026, Zweig `w-say1`; geschrieben, nicht gebaut, nicht getestet)
+## Kein Ja ohne den Zug aller Fenster, zweiter Teil (28. Dezember 2026, Zweig `w-say1`; gebaut und geprüft in Lauf H)
 
 - **Frage:** Ein anderes Programm hält die Sperre aller Fenster. Was gilt für das Register neben dem Tresor und das im Tresor? **Entscheidung:** dasselbe wie bei den Clients: Ein Nein gilt, ein Ja nicht. **Folge:** Wer die Sperre dauernd hält, verhindert jedes Anheben, das im Register steht, und "Siegel neu anlegen" für ein unlesbares Register, aber nie das Wegnehmen.
 - **Frage:** Der Tresor ist gelöscht, und die Sperre kommt nicht. Geht die Marke? **Entscheidung:** nein, wie bei einem Datenträger, der nichts nimmt (L2 oben). Der Entwurf gilt von seinem Platz aus, wird höchstens eine Minute später übernommen, und kommt es nicht dazu, fragt der nächste Start nach dem Tresor.
