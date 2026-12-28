@@ -129,11 +129,11 @@ async fn the_core_exports_only_an_open_vault_with_a_proof_and_logs_it_first() {
 async fn a_proof_against_a_head_that_was_put_there_exports_nothing() {
     let places = places();
     let file = places.exports.join("backup.mimir-export");
-    let core = start(&places, true);
     let vault = set_up(&places.vault, MASTER);
     vault.put(&id(ALPHA), &secret(FIRST)).unwrap();
-    vault.lock();
-    let unlock = || Request::UnlockVault {
+    drop(vault);
+    let core = start(&places, true);
+    let unlock =|| Request::UnlockVault {
         master: text(MASTER),
     };
     assert_eq!(ask(&core, unlock()).await, Response::Done);
