@@ -531,11 +531,15 @@ fn holding_row(index: usize, holding: Holding, inset: Rems) -> Div {
     };
     let name = named(sign, holding.name);
     let value = div()
-        .debug_selector(move || format!("settings-preset-now-{index}"))
         .pl(inset)
         .flex()
         .flex_col()
-        .child(div().text_color(rgb(TEXT)).child(holding.now))
+        .child(
+            div()
+                .debug_selector(move || format!("settings-preset-now-{index}"))
+                .text_color(rgb(TEXT))
+                .child(holding.now),
+        )
         .children(holding.preset.map(|wanted| {
             div()
                 .debug_selector(move || format!("settings-preset-differs-{index}"))
@@ -554,7 +558,13 @@ fn named(sign: &'static str, name: String) -> Div {
     div()
         .flex()
         .child(div().flex_none().w(m(SIGN_WIDTH)).child(sign))
-        .child(div().flex_1().min_w_0().child(name))
+        .child(
+            div()
+                .debug_selector(|| "settings-preset-name".into())
+                .flex_1()
+                .min_w_0()
+                .child(name),
+        )
 }
 
 /// The name of a part of the section.

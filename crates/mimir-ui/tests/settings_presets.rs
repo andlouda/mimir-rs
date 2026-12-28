@@ -260,6 +260,26 @@ fn what_stays_of_a_developer_mode_that_is_off_is_still_true_after_applying() {
     assert_eq!(said(false, true), said(true, false));
 }
 
+/// In a narrow page a value stands under its name. Fails if it starts at the
+/// place of the sign instead, further out than what it belongs to.
+#[gpui::test]
+fn a_value_under_its_name_starts_where_the_name_does(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    tell(&page, cx, state(is(BuiltIn::Production), production()));
+    for (width, beside) in [(WIDE_FROM + 1., true), (MEDIUM_FROM - 100., false)] {
+        cx.simulate_resize(size(px(width), px(TALL)));
+        cx.run_until_parked();
+        let name = painted(cx, "settings-preset-name").expect("a name");
+        let value = painted(cx, "settings-preset-now-0").expect("a value");
+        if beside {
+            assert!(value.left() >= name.right(), "{name:?}, {value:?}");
+        } else {
+            let apart = (value.left() - name.left()).abs();
+            assert!(apart < px(1.), "{name:?}, {value:?}");
+        }
+    }
+}
+
 /// Looking at a preset shows what it would change and asks the owner for
 /// nothing. Fails if the button does more than compare.
 #[gpui::test]
