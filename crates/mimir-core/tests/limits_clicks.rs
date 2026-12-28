@@ -13,8 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use mimir_core::access::{Gate, PaneSession, PaneSite, SealedKind, UserChange};
-use mimir_core::limits::register::LIMITS_NAME;
-use mimir_core::seal::PROFILE_KIND;
+use mimir_core::seal::{INDEX_NAME, PROFILE_KIND};
 use mimir_core::sets::{PANE_SETS_KIND, REVIEW};
 use mimir_core::store::Store;
 use mimir_proto::control::Level;
@@ -342,41 +341,48 @@ fn a_choice_without_its_seal_leaves_the_one_before() {
 
 /// A set was switched off while the vault was locked, and somebody put the old
 /// choice back, whose seal still stands: the register alone holds it off. The
-/// user switches it on, and the vault takes the yes of the register and nothing
-/// after it. Fails if `Gate::write_pane_sets` leaves the register lifted: the
-/// set is on then, although the click said that it is not.
+/// user switches it on, which writes the seal of the choice first and the
+/// register last, and the vault takes neither of the two, or only the
+/// first. Fails if `Gate::write_pane_sets` lifts the register before the
+/// choice has its seal, or leaves that seal in force where the register was not
+/// lifted: the set is on then, although the click said that it is not.
 #[test]
 fn a_set_whose_choice_gets_no_seal_stays_off_in_the_register() {
-    let mut setup = Setup::new(Vault::Open);
-    let gate = setup.start();
-    gate.settle_seals();
-    let own = gate.add_set(gate.clicked(), "own").expect("a set");
-    assert!(gate.set_pane_set_unticketed(1, &own, true));
-    let id = setup.live(PANE_SETS_KIND).remove(0);
-    let old = setup.on_disk(PANE_SETS_KIND, &id).unwrap();
-    setup.place.lock();
-    gate.set_pane_set_unticketed(1, &own, false);
-    drop(gate);
-    let gate = setup.restart_whole();
-    show_here(&gate, 1, takings::SESSION);
-    setup.plant(PANE_SETS_KIND, &id, &old);
-    setup.place.unlock();
-    gate.settle_seals();
-    assert!(!set_is_on(&gate, 1, &own), "by the register");
+    for sealed in [false, true] {
+        let mut setup = Setup::new(Vault::Open);
+        let gate = setup.start();
+        gate.settle_seals();
+        let own = gate.add_set(gate.clicked(), "own").expect("a set");
+        assert!(gate.set_pane_set_unticketed(1, &own, true));
+        let id = setup.live(PANE_SETS_KIND).remove(0);
+        let old = setup.on_disk(PANE_SETS_KIND, &id).unwrap();
+        setup.place.lock();
+        gate.set_pane_set_unticketed(1, &own, false);
+        drop(gate);
+        let gate = setup.restart_whole();
+        show_here(&gate, 1, takings::SESSION);
+        setup.plant(PANE_SETS_KIND, &id, &old);
+        setup.place.unlock();
+        gate.settle_seals();
+        assert!(!set_is_on(&gate, 1, &own), "by the register");
 
-    let place = setup.place.clone();
-    setup
-        .place
-        .after_put(LIMITS_NAME, move || place.set_refuse_writes(true));
-    assert!(!gate.set_pane_set_unticketed(1, &own, true));
-    assert!(!set_is_on(&gate, 1, &own), "in this run");
-    setup.place.set_refuse_writes(false);
-    let gate = setup.restart_whole();
-    show_here(&gate, 1, takings::SESSION);
-    assert!(!set_is_on(&gate, 1, &own), "after a start");
-    // The next yes, taken whole, is one.
-    assert!(gate.set_pane_set_unticketed(1, &own, true));
-    assert!(set_is_on(&gate, 1, &own));
+        let place = setup.place.clone();
+        let refuse = move || place.set_refuse_writes(true);
+        if sealed {
+            setup.place.after_put(INDEX_NAME, refuse);
+        } else {
+            refuse();
+        }
+        assert!(!gate.set_pane_set_unticketed(1, &own, true), "{sealed}");
+        assert!(!set_is_on(&gate, 1, &own), "{sealed}: in this run");
+        setup.place.set_refuse_writes(false);
+        let gate = setup.restart_whole();
+        show_here(&gate, 1, takings::SESSION);
+        assert!(!set_is_on(&gate, 1, &own), "{sealed}: after a start");
+        // The next yes, taken whole, is one.
+        assert!(gate.set_pane_set_unticketed(1, &own, true), "{sealed}");
+        assert!(set_is_on(&gate, 1, &own), "{sealed}");
+    }
 }
 
 /// Finding N4: a second entry for the session, put there by somebody else,

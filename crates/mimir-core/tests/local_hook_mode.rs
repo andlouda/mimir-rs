@@ -8,7 +8,7 @@ mod takings;
 use mimir_core::access::{Gate, SealedKind, UserChange, LOCAL_ASKS, LOCAL_ONLY_BAR};
 use mimir_core::bar_sets::{BAR_KIND, LOCAL_MODE_KIND};
 use mimir_core::limits::register::LIMITS_NAME;
-use mimir_core::seal::HowKept;
+use mimir_core::seal::{HowKept, INDEX_NAME};
 use serde_json::json;
 use takings::{Setup, Vault, EVERY_VAULT, PLANTED};
 
@@ -86,8 +86,8 @@ fn asking_again_while_locked_holds_after_a_restart() {
 /// The entry and its seal of before say "only bar", and the register alone says
 /// that the hook asks. The vault takes the yes of the register and nothing after
 /// it. Fails if the hook then only bars although the user was told that it does
-/// not: if `Gate::local_hook_only_bar_by` leaves the register lifted, or if
-/// `Gate::confirm` lifts it before the entry has its seal.
+/// not, or the other way round: if `Gate::local_hook_only_bar_by` or
+/// `Gate::confirm` lifts the register before the entry has its seal.
 #[test]
 fn a_yes_the_vault_takes_half_of_lifts_nothing() {
     for confirmed in [false, true] {
@@ -126,37 +126,50 @@ fn a_yes_the_vault_takes_half_of_lifts_nothing() {
 
 /// The same where nothing but the register holds an entry down whose seal still
 /// stands: the vault took the "no" of the register and refused the seal's end.
+/// The yes goes seal first, register last, and the vault takes only the first
+/// one or two of its writes: the end of the older seal, then the new one.
 /// Fails if a yes that comes to nothing leaves the register lifted
-/// (`Gate::local_hook_only_bar_by` without `restrict_hook`): the hook only
-/// barred then, and the user was told that it asks.
+/// (`Gate::local_hook_only_bar_by`), or its seal behind
+/// (`Gate::lift_hook_or_unseal`): the hook only barred then, and the user was
+/// told that it asks.
 #[test]
 fn a_yes_that_fails_gives_nothing_back_to_an_older_entry() {
-    let mut setup = Setup::new(Vault::Locked);
-    let gate = setup.start();
-    gate.settle_seals();
-    assert!(gate.local_hook_only_bar(gate.clicked(), None));
-    let id = setup.live(LOCAL_MODE_KIND).remove(0);
-    let old = setup.on_disk(LOCAL_MODE_KIND, &id).unwrap();
-    let vault = setup.place.clone();
-    let half = || {
-        let place = vault.clone();
-        vault.after_put(LIMITS_NAME, move || place.set_refuse_writes(true));
-    };
-    half();
-    let _ = gate.local_hook_asks();
-    drop(gate);
-    // The run ends before the vault takes writes again, so nobody remembers that
-    // the seal has to go.
-    setup.plant(LOCAL_MODE_KIND, &id, &old);
-    let gate = setup.restart();
-    assert!(!only_bars(&gate));
-    setup.place.set_refuse_writes(false);
+    for taken in [1, 2] {
+        let mut setup = Setup::new(Vault::Locked);
+        let gate = setup.start();
+        gate.settle_seals();
+        assert!(gate.local_hook_only_bar(gate.clicked(), None));
+        let id = setup.live(LOCAL_MODE_KIND).remove(0);
+        let old = setup.on_disk(LOCAL_MODE_KIND, &id).unwrap();
+        let place = setup.place.clone();
+        setup
+            .place
+            .after_put(LIMITS_NAME, move || place.set_refuse_writes(true));
+        let _ = gate.local_hook_asks();
+        drop(gate);
+        // The run ends before the vault takes writes again, so nobody remembers
+        // that the seal has to go.
+        setup.plant(LOCAL_MODE_KIND, &id, &old);
+        let gate = setup.restart();
+        assert!(!only_bars(&gate));
+        setup.place.set_refuse_writes(false);
 
-    half();
-    assert!(!gate.local_hook_only_bar(gate.clicked(), None));
-    assert!(!only_bars(&gate));
-    drop(gate);
-    assert!(!only_bars(&setup.restart()), "restarted");
+        let (next, full) = (setup.place.clone(), setup.place.clone());
+        let refuse = move || full.set_refuse_writes(true);
+        setup.place.after_put(INDEX_NAME, move || {
+            if taken == 1 {
+                refuse();
+            } else {
+                next.after_put(INDEX_NAME, refuse);
+            }
+        });
+        assert!(!gate.local_hook_only_bar(gate.clicked(), None), "{taken}");
+        assert!(!only_bars(&gate), "{taken}");
+        setup.place.set_refuse_writes(false);
+        assert!(!only_bars(&gate), "{taken}: the vault takes writes again");
+        drop(gate);
+        assert!(!only_bars(&setup.restart()), "{taken}: restarted");
+    }
 }
 
 /// The register and the entry have to name the same list. Fails if a sealed

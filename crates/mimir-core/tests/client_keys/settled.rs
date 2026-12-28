@@ -152,6 +152,28 @@ fn without_the_turn_of_all_windows_only_a_no_is_written() {
     setup.makes("two", Level::Read);
 }
 
+/// The same for the lowering itself: another window may be writing a lower level
+/// into the entry right now. Fails if `Gate::lower_client` writes the entry it
+/// read without the turn, or if the entry never follows the lower level.
+#[test]
+fn without_the_turn_of_all_windows_a_lowering_leaves_the_entry_to_later() {
+    let mut setup = setup();
+    let made = setup.makes("laptop", Level::Run);
+    let before = setup.on_disk(&made.id);
+    let held = File::open(setup.store.directory()).unwrap();
+    held.lock().unwrap();
+    assert!(setup.does(to(&made, Level::Read)));
+    assert_eq!(setup.on_disk(&made.id), before);
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+
+    held.unlock().unwrap();
+    setup.restart();
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+    setup.gate.settle_seals();
+    assert_eq!(setup.on_disk(&made.id)["highest"], json!(1));
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+}
+
 /// A client is lowered in the other window while its vault is open, so the
 /// entry and the seal say it, and a yes to more still waits here. The copy of
 /// the seals this window had would refuse that yes by accident: it is read anew
