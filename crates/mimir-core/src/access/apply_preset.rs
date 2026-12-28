@@ -29,7 +29,7 @@
 use super::machine::Look;
 use super::presets::unsaid_end;
 use super::{
-    stored_developer, AnswerWay, Begun, Clicked, DeveloperMode, DeveloperSwitch, Gate,
+    live_value, stored_developer, AnswerWay, Begun, Clicked, DeveloperMode, DeveloperSwitch, Gate,
     StandingList, Ticket, UserChange, Widening, WideningRefused, DEVELOPER_KIND,
 };
 use crate::limits::register::Moment;
@@ -37,7 +37,7 @@ use crate::limits::MachineItem;
 use crate::presets::apply::{narrow, open, Next, Opened, Question, Switches, Taken};
 use crate::presets::plan::{Gives, HookEntry, Narrowing, Opening, Plan, Posture};
 use crate::presets::{ActiveValue, Developer, Preset, PresetId, Standing, ACTIVE_KIND};
-use crate::seal::HowKept;
+use crate::seal::{HowKept, Reading};
 use crate::store::Store;
 use mimir_proto::control::Level;
 use mimir_proto::{RecordLevel, VaultAutoLock};
@@ -159,6 +159,15 @@ fn is_taken(mode: DeveloperMode, what: Narrowing) -> bool {
         Narrowing::DeveloperEndsAtStart => mode.off_at_start,
         _ => false,
     }
+}
+
+/// Every developer mode there can be.
+fn every_developer_mode() -> impl Iterator<Item = DeveloperMode> {
+    (0..8_u8).map(|bits| DeveloperMode {
+        on: bits & 1 != 0,
+        ssh: bits & 2 != 0,
+        off_at_start: bits & 4 != 0,
+    })
 }
 
 /// The mode without this; `None` for what is no switch of it.
@@ -405,16 +414,41 @@ impl Gate {
     }
 
     /// Whether a switch of the developer mode is off now, and at the next
-    /// start: the entry that is stored must not say otherwise.
+    /// start: neither the entry that is stored nor a seal that still stands
+    /// may say otherwise.
     fn developer_taken(&self, what: Narrowing) -> Taken {
         if !is_taken(self.developer_switches(), what) {
             return Taken::Not;
         }
-        let stored = self.store().and_then(|store| stored_developer(&store));
-        match stored {
+        let Some(store) = self.store() else {
+            return Taken::Kept;
+        };
+        match stored_developer(&store) {
             Some((_, mode)) if mode.on && !is_taken(mode, what) => Taken::ThisRunOnly,
+            _ if self.seal_gives_developer(&store, what) => Taken::ThisRunOnly,
             _ => Taken::Kept,
         }
+    }
+
+    /// Whether the open vault still has a seal over a developer mode that is on
+    /// after the next start without this taken: the vault did not take the
+    /// write, and the old file, put back, would count again (finding L6 of the
+    /// review of 28 December 2026).
+    fn seal_gives_developer(&self, store: &Store, what: Narrowing) -> bool {
+        let Reading::Open(opened) = self.seals().reading() else {
+            return false;
+        };
+        opened.sealed_ids(DEVELOPER_KIND).iter().any(|id| {
+            let fits = |entry: &serde_json::Value| opened.holds(DEVELOPER_KIND, id, entry);
+            if live_value(store, DEVELOPER_KIND, id).is_some_and(|entry| fits(&entry)) {
+                return false;
+            }
+            // Which one it was made over, by trying all there are. One that is
+            // none of them is not known to be harmless.
+            let sealed = every_developer_mode()
+                .find(|mode| serde_json::to_value(mode).is_ok_and(|entry| fits(&entry)));
+            sealed.is_none_or(|mode| mode.on && !mode.off_at_start && !is_taken(mode, what))
+        })
     }
 
     /// Writes the developer mode and has it hold, with the turn at the disk:

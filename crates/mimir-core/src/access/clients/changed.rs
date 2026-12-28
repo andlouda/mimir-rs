@@ -8,12 +8,12 @@ use std::sync::Arc;
 use mimir_proto::control::Level;
 
 use super::{
-    usable_client_name, ClientNotMade, ListedClient, MadeClient, CLIENT_LEVEL, CLIENT_MADE,
-    CLIENT_PINNED, CLIENT_REMOVED, CLIENT_UNPINNED,
+    usable_client_name, ClientNotMade, MadeClient, CLIENT_LEVEL, CLIENT_MADE, CLIENT_PINNED,
+    CLIENT_REMOVED, CLIENT_UNPINNED,
 };
 use crate::access::at_click::{Click, Seen};
 use crate::access::{live_value, Clicked, Gate, UserChange, Widening};
-use crate::audit::AuditEntry;
+use crate::audit::{is_profile_id, AuditEntry};
 use crate::client_keys::{
     is_shell, named_in_log, remove_key_file, write_key_file, ClientKey, ClientValue, CLIENT_KIND,
     MAX_CLIENTS,
@@ -57,14 +57,7 @@ impl Gate {
             return Err(ClientNotMade::VaultLocked);
         }
         let store = self.store().ok_or(ClientNotMade::NotKept)?;
-        let there = self.ai_clients();
-        if there.len() >= MAX_CLIENTS {
-            return Err(ClientNotMade::Full);
-        }
-        let same = |client: &ListedClient| client.name.to_lowercase() == name.to_lowercase();
-        if there.iter().any(same) {
-            return Err(ClientNotMade::NameTaken);
-        }
+        self.has_room_for(&store, &name)?;
         let id = Store::new_id().map_err(|_| ClientNotMade::NotKept)?;
         let key = ClientKey::make().ok_or(ClientNotMade::NotKept)?;
         let value = ClientValue::new(name.clone(), &key, highest, (self.clock)());
@@ -87,11 +80,29 @@ impl Gate {
             take_back();
             return Err(ClientNotMade::NotKept);
         }
-        let write = || {
-            store.put(CLIENT_KIND, &id, &value).is_ok() && self.sealed_now(CLIENT_KIND, &id, &value)
+        // In the turn of all windows, and looked at again in it: another one
+        // may have made a client of this name since (finding L3 of the review
+        // of 28 December 2026).
+        let write = |turn: &InTurn<'_>| {
+            if !turn.is_alone() {
+                return Err(ClientNotMade::NotKept);
+            }
+            if turn.overtaken() != clicked.seen.clients {
+                return Err(ClientNotMade::NotConfirmed);
+            }
+            self.has_room_for(&store, &name)?;
+            if store.put(CLIENT_KIND, &id, &value).is_ok()
+                && self.sealed_now(CLIENT_KIND, &id, &value)
+            {
+                return Ok(());
+            }
+            // Without its seal it lets nobody in, and nobody has its key:
+            // nothing of it stays.
+            let _ = store.delete(CLIENT_KIND, &id);
+            Err(ClientNotMade::NotKept)
         };
-        let why = match self.gives(clicked.seen, write) {
-            Some(true) => {
+        let why = match self.gives(clicked.seen, || self.client_nos.turn(write)) {
+            Some(Ok(())) => {
                 return Ok(MadeClient {
                     id,
                     name,
@@ -99,18 +110,37 @@ impl Gate {
                     file,
                 })
             }
-            Some(false) => {
-                // Without its seal it lets nobody in, and nobody has its
-                // key: nothing of it stays.
-                let _ = store.delete(CLIENT_KIND, &id);
-                ClientNotMade::NotKept
-            }
+            Some(Err(why)) => why,
             None => ClientNotMade::NotConfirmed,
         };
         take_back();
         // The log said it was made.
         let _ = self.note_client(CLIENT_REMOVED, &id, None);
         Err(why)
+    }
+
+    /// Whether one more client of this name can be made, by the entries as
+    /// they stand on the disk, also those that do not count. Asked inside the
+    /// turn of all windows as well, so it looks at nothing that takes it.
+    fn has_room_for(&self, store: &Store, name: &str) -> Result<(), ClientNotMade> {
+        let there = self
+            .seals()
+            .reading()
+            .entries(store, CLIENT_KIND)
+            .map_err(|_| ClientNotMade::NotKept)?;
+        if there.len() >= MAX_CLIENTS {
+            return Err(ClientNotMade::Full);
+        }
+        let name = name.to_lowercase();
+        let is_taken = there.iter().any(|read| {
+            read.shown_as::<ClientValue>()
+                .filter(ClientValue::is_sound)
+                .is_some_and(|value| value.name.to_lowercase() == name)
+        });
+        if is_taken {
+            return Err(ClientNotMade::NameTaken);
+        }
+        Ok(())
     }
 
     /// Removes a client, as the user did on the page "AI": whole when the
@@ -166,37 +196,46 @@ impl Gate {
         });
     }
 
-    /// The click that takes something from a client: `change` makes the
-    /// entry say less, or says that there is nothing to do. It gets its seal
-    /// by the rule of the window's writes: only if what it held before
-    /// carried one ([`Gate::lower_entry`]). In the turn of all windows.
+    /// The click that gives a client no more than this level; nothing where
+    /// its entry says no more already. The entry gets its seal by the rule of
+    /// the window's writes: only if what it held before carried one
+    /// ([`Gate::lower_entry`]). In the turn of all windows.
     pub(in crate::access) fn lower_client(
         &self,
         store: &Arc<Store>,
         client: &str,
+        highest: Level,
         click: &mut Click,
-        change: impl FnOnce(&mut ClientValue) -> bool,
     ) {
+        if !is_profile_id(client) {
+            click.failed = true;
+            return;
+        }
         self.client_nos.turn(|turn| {
-            let stored = live_value(store, CLIENT_KIND, client);
-            let read = stored
-                .as_ref()
-                .and_then(|value| serde_json::from_value::<ClientValue>(value.clone()).ok())
-                .filter(ClientValue::is_sound);
-            let Some(mut value) = read else {
-                click.failed = true;
-                return;
-            };
-            if !change(&mut value) {
-                return;
-            }
-            let highest = value.highest;
             let keep_beside = || {
                 turn.say(|nos| {
                     let highest = nos.at_most(client, highest);
                     nos.highest.insert(client.to_owned(), highest);
                 })
             };
+            let stored = live_value(store, CLIENT_KIND, client);
+            let read = stored
+                .as_ref()
+                .and_then(|value| serde_json::from_value::<ClientValue>(value.clone()).ok())
+                .filter(ClientValue::is_sound);
+            let Some(mut value) = read else {
+                // Nothing to write it into, but the one of before can be put
+                // back: the level is kept beside the vault, and the seal goes
+                // when that is settled (finding M1 of the review of 28
+                // December 2026).
+                click.failed = true;
+                let _ = keep_beside();
+                return;
+            };
+            if highest >= value.highest {
+                return;
+            }
+            value.highest = highest;
             let counted = match self.seals().reading() {
                 Reading::Withheld(_) => {
                     // Its seal cannot follow now: kept beside the vault, first.
@@ -213,12 +252,16 @@ impl Gate {
             let before = stored.as_ref();
             let _ = self.lower_entry(store, CLIENT_KIND, client, before, &value, true, click);
             // The vault is open and did not take the seal: the old one would
-            // make the old entry count again. Kept beside it until the seals
-            // are settled, and not said to be done (finding N6).
-            let followed = match (counted, self.seals().reading()) {
-                (true, Reading::Open(opened)) => serde_json::to_value(&value)
-                    .is_ok_and(|value| opened.holds(CLIENT_KIND, client, &value)),
-                (counted, _) => !counted,
+            // make the old entry count again, also where the one that was
+            // lowered did not count. Kept beside it until the seals are
+            // settled, and not said to be done (finding N6).
+            let followed = match self.seals().reading() {
+                Reading::Open(opened) => {
+                    !opened.has_seal(CLIENT_KIND, client)
+                        || serde_json::to_value(&value)
+                            .is_ok_and(|value| opened.holds(CLIENT_KIND, client, &value))
+                }
+                _ => !counted,
             };
             if followed {
                 turn.took();
@@ -332,25 +375,22 @@ impl Gate {
             let there = self.seals().reading().entry(&store, CLIENT_KIND, client);
             let is_the_same = matches!(there, Ok(Some(read))
                 if read.counted_as::<ClientValue>().as_ref() == Some(&before));
-            if turn.overtaken() != seen.clients || !is_the_same {
+            if !turn.is_alone() || turn.overtaken() != seen.clients || !is_the_same {
                 return false;
             }
-            // A lower level that is still kept beside the vault is lifted by
-            // this click with the rest.
-            // Nothing else lifts it, not a pin (finding N5).
             let raised = value.highest;
-            let nos = turn.now();
+            let kept = turn.now().at_most(client, raised);
             if action != CLIENT_LEVEL {
-                value.highest = nos.at_most(client, raised);
+                value.highest = kept;
             }
-            let lifted = action != CLIENT_LEVEL
-                || nos.at_most(client, raised) == raised
-                || turn.say(|nos| {
-                    nos.highest.remove(client);
-                });
-            lifted
-                && store.put(CLIENT_KIND, client, &value).is_ok()
+            // A lower level that is still kept beside the vault is lifted by
+            // this click with the rest, and by nothing else, not by a pin
+            // (finding N5). Last: until the new entry has its seal the old one
+            // may count, and the lower level is what holds it down (finding L2
+            // of the review of 28 December 2026).
+            store.put(CLIENT_KIND, client, &value).is_ok()
                 && self.sealed_now(CLIENT_KIND, client, &value)
+                && (action != CLIENT_LEVEL || kept == raised || turn.lift(client))
         };
         let done = self.note_client(action, client, level)
             && self.gives(seen, || self.client_nos.turn(&mut write)) == Some(true);

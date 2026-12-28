@@ -444,7 +444,7 @@ async fn every_client_gets_a_key_file_of_its_own_and_it_goes_with_it() {
 }
 
 /// Another window over the same vault and the same files, open.
-fn another_window(setup: &Setup) -> (Arc<MemorySeals>, Arc<Gate>) {
+pub(super) fn another_window(setup: &Setup) -> (Arc<MemorySeals>, Arc<Gate>) {
     let place = setup.place.another_window();
     place.unlock();
     let store = Arc::new(Store::open(setup.directory.path()).unwrap());
@@ -462,8 +462,8 @@ fn another_window(setup: &Setup) -> (Arc<MemorySeals>, Arc<Gate>) {
 
 /// Block K1b. The user says yes to more in one window; before that is
 /// written they lower the client in another one, or remove it. Fails if the
-/// older yes writes over the later no: at a raise and at a pin, with the vault
-/// open in the other window and locked there.
+/// older yes writes over the later no, with the vault open in the other window
+/// and locked there. The same at a pin: `pinned.rs`.
 #[tokio::test]
 async fn a_yes_never_writes_over_a_later_no_of_another_window() {
     for locked in [false, true] {

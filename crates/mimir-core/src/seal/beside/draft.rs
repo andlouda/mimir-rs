@@ -69,6 +69,11 @@ impl Beside {
         });
     }
 
+    /// Whether what this window wrote for an end is still what is there.
+    pub(in crate::seal) fn is_there(&self, draft: &Draft) -> bool {
+        self.stands(draft.write)
+    }
+
     /// Whether this write of this run is what is there, on the disk or not.
     fn stands(&self, write: u64) -> bool {
         let disk = self.on_disk();

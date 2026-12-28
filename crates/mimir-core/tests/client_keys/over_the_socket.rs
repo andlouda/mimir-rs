@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mimir_core::access_server::AccessServer;
-use mimir_core::audit::ReadOutcome;
+use mimir_core::audit::{ReadEntry, ReadOutcome};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixStream;
@@ -222,6 +222,60 @@ fn contents(directory: &Path, found: &mut Vec<u8>) {
             found.extend(std::fs::read(&path).unwrap());
         }
     }
+}
+
+/// Finding L4: a program says its key where a name belongs, and one puts it
+/// into the address of a link. Both are texts the log takes. Fails if a line on
+/// the disk has the key or a part of it, or if the line is damaged for it.
+#[tokio::test]
+async fn a_key_said_as_a_name_or_in_an_address_is_not_in_the_log() {
+    let setup = setup();
+    let logs = tempfile::tempdir().unwrap();
+    let log = Arc::new(AuditLog::open(&logs.path().join("audit")).unwrap());
+    let gate = Gate::new(setup.window.clone(), log.clone());
+    gate.use_seals(Seals::new(setup.place.clone()));
+    gate.use_store(setup.store.clone(), setup.directory.path().to_owned());
+    gate.set_settings_unticketed(AccessSettings {
+        enabled: true,
+        levels: ALL,
+    });
+    let made = gate.make_client_unticketed("laptop", Level::Run).unwrap();
+    let key = made.key.reveal();
+    fn knock<'a>(name: &'a str, key: Option<&'a HelloKey>) -> Knock<'a> {
+        Knock {
+            connection: 1,
+            peer: None,
+            protocol: PROTOCOL,
+            role: "mcp",
+            name,
+            key,
+        }
+    }
+    // A name that begins like Mimir's own is none; this one is written.
+    let name = format!("agent {key}");
+    assert!(gate.hello_from(&knock(&name, None)).await.is_err());
+    let said = made.key.for_hello();
+    let (client, _) = gate
+        .hello_from(&knock("claude-code", Some(&said)))
+        .await
+        .expect("let in");
+    let url = format!("https://example.com/?key={key}&next=1");
+    let _ = gate.call_from(1, &client, 1, Tool::OpenLink { url }).await;
+
+    let read = log.recent(100).unwrap();
+    assert_eq!(read.damaged, 0);
+    let hidden = "[key hidden by Mimir]";
+    // Refused, and by the name it gave itself.
+    let mut names = read.entries.iter().map(|entry| entry.client.as_str());
+    let shown = format!("agent {hidden}");
+    assert!(names.any(|name| name.starts_with(&shown)), "{read:?}");
+    let link = format!("https://example.com/?key={hidden}&next=1");
+    let has_link = |entry: &ReadEntry| entry.address.as_deref() == Some(link.as_str());
+    assert!(read.entries.iter().any(has_link), "the rest of it stays");
+    let mut all = Vec::new();
+    contents(logs.path(), &mut all);
+    let all = String::from_utf8_lossy(&all);
+    assert!(!all.contains(&key[..20]), "{all}");
 }
 
 /// Fails if a key, right or wrong, stands in the log on the disk or beside

@@ -1510,8 +1510,8 @@ fn a_damaged_line_is_counted_and_does_not_hide_the_others() {
         ),
         ("an empty role", changed(|entry| entry["role"] = json!(""))),
         (
-            "a role of 33 characters",
-            changed(|entry| entry["role"] = json!("r".repeat(33))),
+            "a role of 49 characters",
+            changed(|entry| entry["role"] = json!("r".repeat(49))),
         ),
         (
             "a tool that is a sentence",
