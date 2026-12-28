@@ -3,18 +3,26 @@
 //! compared once more right before the files go ([`Seals::limits_end_holds`]),
 //! and holds from then on beside the vault that is no more.
 
-use super::super::beside::{Beside, NoWitness, Now, Said};
+use super::super::beside::{Beside, Draft, NoWitness, Now, Said};
 use super::super::{lock, Inner, Reading, SealState, Seals, LEVEL_KIND};
 use super::{stamp_of, InForce};
 use crate::limits::moved::Old;
 use crate::limits::{Limits, Take};
 
+/// The end this window asked for, until it happens or does not.
+pub(super) struct Drafted {
+    from: MadeFrom,
+    /// What was written for it. The place on the disk is shared by all
+    /// windows, and this is not.
+    draft: Draft,
+}
+
 /// What the draft of an end was made from.
-pub(super) enum Drafted {
+enum MadeFrom {
     /// Nobody knew: the strictest, whatever is written meanwhile.
     Lost,
     /// The file with this stamp.
-    From(Option<String>),
+    File(Option<String>),
 }
 
 /// Whether what is kept in these places restricts all of this copy as well:
@@ -41,7 +49,7 @@ impl Seals {
     /// which the register was written again is not all it said. `false` if it
     /// goes on counting as the draft.
     pub(in crate::seal) fn limits_from_draft(&self, inner: &Inner) -> bool {
-        inner.limits.beside.take_draft(&inner.limits.draft)
+        inner.limits.beside.take_draft(&inner.limits.draft, None)
     }
 
     /// The vault is about to end: what its register and the seals of before
@@ -119,36 +127,43 @@ impl Seals {
             known.take(&left).ok().map(|()| known)
         });
         let unsaid = adds || known.is_none();
-        *lock(&held.broke_off) = broke_off;
-        *lock(&held.drafted) = Some(match known {
-            Some(_) => Drafted::From(stamp),
-            None => Drafted::Lost,
-        });
+        let from = match known {
+            Some(_) => MadeFrom::File(stamp),
+            None => MadeFrom::Lost,
+        };
         let last = held.last_write();
         let limits = known.unwrap_or_else(|| held.all_lost());
-        held.beside
-            .alone(|alone| held.beside.bear_witness(last, alone));
-        held.draft.replace(Said {
+        let said = Said {
             limits: limits.says_something().then_some(limits),
             of: Some(last.sessions),
             unsaid,
-        })
+        };
+        let earlier = lock(&held.drafted)
+            .as_ref()
+            .map(|drafted| drafted.draft.clone());
+        let (draft, written) = held.draft.write_draft(said, last, earlier);
+        *lock(&held.drafted) = Some(Drafted { from, draft });
+        written
     }
 
     /// Asked right before the vault is deleted, with its files held: whether
-    /// the draft still says what the register does. If not, another window said
-    /// a word since, and the vault has to stay.
+    /// what this window wrote for the end still is what the register says. If
+    /// not, another window said a word since, and the vault has to stay. What
+    /// lies in the place of the draft by now does not matter: at the end the
+    /// memory of this window counts ([`Seals::limits_leave`]).
     pub fn limits_end_holds(&self) -> bool {
-        self.inner
-            .as_ref()
-            .is_none_or(|inner| match lock(&inner.limits.drafted).as_ref() {
-                Some(Drafted::From(stamp)) => *stamp == stamp_of(inner.vault.as_ref()),
-                Some(Drafted::Lost) | None => true,
-            })
+        self.inner.as_ref().is_none_or(|inner| {
+            let drafted = lock(&inner.limits.drafted);
+            match drafted.as_ref().map(|drafted| &drafted.from) {
+                Some(MadeFrom::File(stamp)) => *stamp == stamp_of(inner.vault.as_ref()),
+                Some(MadeFrom::Lost) | None => true,
+            }
+        })
     }
 
-    /// The vault is gone, at the user's word: its register goes, and the draft
-    /// takes its place.
+    /// The vault is gone, at the user's word: its register goes, and what this
+    /// window wrote for the end takes its place, whatever became of the draft
+    /// on the disk meanwhile.
     pub(in crate::seal) fn limits_leave(&self) {
         let Some(inner) = self.inner.as_ref() else {
             return;
@@ -156,30 +171,30 @@ impl Seals {
         if matches!(self.reading(), Reading::Unsealed | Reading::Held(_)) {
             return;
         }
-        if lock(&inner.limits.drafted).take().is_none() {
+        let held = &inner.limits;
+        let mut drafted = lock(&held.drafted).take();
+        if drafted.is_none() {
             let _ = self.limits_draft();
-            *lock(&inner.limits.drafted) = None;
+            drafted = lock(&held.drafted).take();
         }
-        let _ = self.limits_from_draft(inner);
+        let mine = drafted.as_ref().map(|drafted| &drafted.draft);
+        let _ = held.beside.take_draft(&held.draft, mine);
     }
 
     /// The vault did not end after all (a wrong proof, a log that took
     /// nothing): the draft of this end goes again. It never counted. One this
     /// run did not write may be the only place that says what a vault
-    /// restricted whose end broke off: it stays, or is put back (finding L3 of
-    /// the review of `0e331409..e6c2b5b2`).
+    /// restricted whose end broke off, or is about to happen in another
+    /// window: it stays, or is put back (finding L3 of the review of
+    /// `0e331409..e6c2b5b2`, H1 of the one of `ea61f7d0`).
     pub fn end_not_done(&self) {
         let Some(inner) = self.inner.as_ref() else {
             return;
         };
         let held = &inner.limits;
-        let broke_off = lock(&held.broke_off).take();
-        if lock(&held.drafted).take().is_none() {
-            return;
+        let drafted = lock(&held.drafted).take();
+        if let Some(drafted) = drafted {
+            held.draft.undo_draft(drafted.draft);
         }
-        let _ = match broke_off {
-            Some(said) => held.draft.replace(said),
-            None => held.draft.clear(),
-        };
     }
 }

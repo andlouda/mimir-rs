@@ -32,6 +32,9 @@ pub enum Harm {
     /// That, and a note that a vault ended with that very write and left
     /// nothing.
     EndForged,
+    /// While an end waits for its proof: a draft that fits and says that
+    /// nothing was restricted.
+    DraftEmptied,
 }
 
 impl World {
@@ -137,6 +140,10 @@ impl World {
                 self.owner.forged = self.owner.witness;
                 self.writer = None;
                 return self.told_harm(harm, true);
+            }
+            (Harm::DraftEmptied, ..) => {
+                let done = self.empty_the_draft();
+                return self.told_harm(harm, done);
             }
             (Harm::WitnessAhead, ..) => {
                 let done = self.note_one_more().is_some();

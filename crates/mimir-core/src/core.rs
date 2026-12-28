@@ -3683,15 +3683,22 @@ impl State {
                     // sealed entries go (nothing opens them now), so that
                     // the next start does not take them for a vault.
                     if done.is_ok() {
-                        // The markers go with the vault (finding H5): the
-                        // next start does not ask after it. One that
-                        // cannot be removed makes the next start ask; the
-                        // user answers it there.
-                        let _ = markers.remove();
                         if let Some((store, before)) = waiting {
                             let _ = seals.end_with(&store, before);
                         }
-                        seals.vault_ended();
+                        // The markers go with the vault (finding H5): the
+                        // next start does not ask after it. One that
+                        // cannot be removed makes the next start ask; the
+                        // user answers it there. Only once what was
+                        // restricted stands beside the vault: a start after a
+                        // break before that finds a missing vault, and the
+                        // strictest, also where the draft of the end was
+                        // tampered with (finding H1 of the review of
+                        // `ea61f7d0`). And before a new vault can be set up,
+                        // whose markers these would be.
+                        seals.vault_ended_with(|| {
+                            let _ = markers.remove();
+                        });
                         if let Some(record) = record.as_deref() {
                             let _ = record.vault_ended();
                         }
