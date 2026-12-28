@@ -24,8 +24,13 @@ impl State {
     /// process the system did not name (`pid` 0), a line of parents that
     /// does not read, an isolated pane whose first process tmux did not
     /// name. The window is told of every program that is turned away. Away
-    /// from the core: `/proc` and tmux are asked.
-    pub(super) fn is_process_of_isolated_pane(&self, pid: u32, reply: oneshot::Sender<Response>) {
+    /// from the core: `/proc` and tmux are asked, for as long as somebody
+    /// waits for the answer.
+    pub(super) fn is_process_of_isolated_pane(
+        &self,
+        pid: u32,
+        mut reply: oneshot::Sender<Response>,
+    ) {
         // The panes of this machine that are isolated now, each with where
         // its first process is found. One whose program has ended has none.
         let roots: Vec<Root> = self
@@ -56,19 +61,15 @@ impl State {
         let events = self.events.clone();
         let told_away = Arc::clone(&self.told_away);
         tokio::spawn(async move {
-            let (first_processes, all_known) = first_processes(&*host, roots, &left).await;
-            let lineage = match pid {
-                0 => None,
-                pid => tokio::task::spawn_blocking(move || peer_lineage::lineage(pid))
-                    .await
-                    .ok()
-                    .flatten(),
+            let (isolated, placed) = tokio::select! {
+                biased;
+                // The connection has gone, or had to go for another one: the
+                // bound on the looks is one on the programs they start only
+                // if these end with it (finding N8 of the second review of 27
+                // December 2026).
+                () = reply.closed() => return,
+                said = placed_in(&*host, roots, &left, pid) => said,
             };
-            let inside = lineage
-                .as_ref()
-                .map(|lineage| peer_lineage::comes_from(lineage, &first_processes));
-            let isolated = !(all_known && inside == Some(false));
-            let placed = inside == Some(true);
             // As often as the log gets a line of it, and no more.
             let told = || {
                 let mut told = told_away.lock().unwrap_or_else(PoisonError::into_inner);
@@ -85,6 +86,23 @@ impl State {
             let _ = reply.send(Response::FromIsolatedPane { isolated, placed });
         });
     }
+}
+
+/// Whether a process counts as one that runs inside one of these panes or
+/// sessions, and whether it is known to. One the system did not name (0) does,
+/// and nothing is asked about it.
+async fn placed_in(host: &dyn Host, roots: Vec<Root>, left: &[Marked], pid: u32) -> (bool, bool) {
+    if pid == 0 {
+        return (true, false);
+    }
+    let (first_processes, all_known) = first_processes(host, roots, left).await;
+    let read = tokio::task::spawn_blocking(move || peer_lineage::lineage(pid));
+    let inside = match read.await {
+        Ok(Some(lineage)) => Some(peer_lineage::comes_from(&lineage, &first_processes)),
+        Ok(None) | Err(_) => None,
+    };
+    let beside = all_known && inside == Some(false);
+    (!beside, inside == Some(true))
 }
 
 /// The first processes of these panes, and whether every one of them is

@@ -124,7 +124,7 @@ use tokio::time::timeout;
 use crate::access::{ClientInfo, Knock, Peer, Service};
 use crate::peer_lineage::PeerCheck;
 
-mod knocks;
+pub(crate) mod knocks;
 mod seats;
 
 #[derive(Debug, thiserror::Error)]
@@ -660,7 +660,11 @@ impl<'a> Inside<'a> {
         // one that has ended is one the system does not name.
         // And one that ended while it was looked at was not looked at.
         let process = self.peer.as_ref().and_then(Peer::number);
-        let away = check.turns_away(process).await;
+        let away = if first {
+            check.turns_away(process).await
+        } else {
+            check.turns_away_admitted(process).await
+        };
         away || self.peer.as_ref().and_then(Peer::number) != process
     }
 }
@@ -711,7 +715,6 @@ async fn attend(
                 return;
             }
         };
-        seat.heard();
         let (id, tool) = match next {
             Ok(Incoming::Message(ClientMessage::Call { id, tool })) => (id, tool),
             Ok(Incoming::Message(ClientMessage::Hello { .. })) => {
@@ -726,10 +729,22 @@ async fn attend(
             // The client is gone, or silent for too long.
             Ok(Incoming::End) | Err(_) => return,
         };
-        // Its pane may have been isolated since the client was greeted.
-        if inside.is_turned_away(false).await {
+        // Its pane may have been isolated since the client was greeted. Until
+        // that is known no call of it is under way: it holds its place as a
+        // silent client does, and no longer (finding N9 of the second review
+        // of 27 December 2026).
+        let away = tokio::select! {
+            biased;
+            away = inside.is_turned_away(false) => away,
+            () = seat.asked_to_leave() => {
+                shared.service.gave_way(listed.connection, &listed.client);
+                return;
+            }
+        };
+        if away {
             return;
         }
+        seat.heard();
         if last.is_some_and(|last| id <= last) {
             let refusal = refused(Some(id), RefusalCode::Protocol, ID_ORDER);
             if !send(stream, &refusal).await {

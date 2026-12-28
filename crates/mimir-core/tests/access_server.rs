@@ -2077,3 +2077,87 @@ async fn a_client_that_is_being_looked_at_is_not_sent_away_by_a_crowd() {
     slow.0.add_permits(1);
     assert_eq!(client.line().await.as_deref(), Some(WELCOME));
 }
+
+/// Lets everybody in, and says of a client that is in already what the test
+/// lets it say, once it does.
+#[derive(Default)]
+struct Later {
+    isolations: AtomicU64,
+    /// Whether the client is to go; `None` while nobody can say yet.
+    away: watch::Sender<Option<bool>>,
+}
+
+impl mimir_core::peer_lineage::PeerCheck for Later {
+    fn isolations(&self) -> u64 {
+        self.isolations.load(Ordering::SeqCst)
+    }
+
+    fn turns_away(&self, _pid: Option<u32>) -> mimir_core::peer_lineage::Checked<'_> {
+        Box::pin(async { false })
+    }
+
+    fn turns_away_admitted(&self, _pid: Option<u32>) -> mimir_core::peer_lineage::Checked<'_> {
+        let mut away = self.away.subscribe();
+        Box::pin(async move {
+            let said = away.wait_for(Option::is_some).await;
+            !said.is_ok_and(|away| *away == Some(false))
+        })
+    }
+}
+
+/// Finding N8 of the second review of 27 December 2026: those that are looked
+/// at for the first time have a bound, and whoever comes too much goes. A
+/// client that is in has shown its key and must not go for them. Fails if the
+/// server asks for it as for a newcomer (`turns_away` in the look before a
+/// call).
+#[tokio::test]
+async fn a_client_that_is_in_is_looked_at_as_one() {
+    let later = Arc::new(Later::default());
+    let setup = serve_with(Limits {
+        peers: Some(later.clone()),
+        ..Limits::default()
+    });
+    let mut client = Client::admitted(&setup.path).await;
+    later.away.send_replace(Some(true));
+    // Nothing was isolated since: nobody looks.
+    assert_eq!(client.ask(&call(1, LIST)).await, done(1));
+    later.isolations.fetch_add(1, Ordering::SeqCst);
+    client.send_line(&call(2, LIST)).await;
+    assert!(client.is_closed().await);
+    assert_eq!(setup.gate.calls(), [1]);
+}
+
+/// Finding N9 of the same review: a client kept its place for as long as the
+/// look before its call took, however long it had been silent, and a client
+/// with a key found no place. Fails if the client counts as inside a call
+/// from the line on (`seat.heard()` before the look in `attend`), or if
+/// nobody can ask it for its place while it is looked at.
+#[tokio::test]
+async fn a_client_that_is_looked_at_before_its_call_gives_its_place_like_a_silent_one() {
+    let later = Arc::new(Later::default());
+    let setup = serve_with(Limits {
+        connections: 1,
+        yield_after_calls: Duration::ZERO,
+        peers: Some(later.clone()),
+        ..yielding_at_once()
+    });
+    let mut waiting = Client::admitted(&setup.path).await;
+    assert_eq!(waiting.ask(&call(1, LIST)).await, done(1));
+    later.isolations.fetch_add(1, Ordering::SeqCst);
+    waiting.send_line(&call(2, LIST)).await;
+    // The line is read, and the look has begun.
+    sleep(A_WHILE).await;
+
+    let mut newcomer = Client::admitted(&setup.path).await;
+    assert!(waiting.is_closed().await);
+    assert_eq!(setup.gate.gave_way(), [1], "and the gate hears of it");
+    assert_eq!(setup.gate.calls(), [1], "its call was not carried out");
+    assert_eq!(newcomer.ask(&call(1, LIST)).await, done(1));
+
+    // A look that ends lets the call through as ever.
+    later.isolations.fetch_add(1, Ordering::SeqCst);
+    newcomer.send_line(&call(2, LIST)).await;
+    sleep(A_WHILE).await;
+    later.away.send_replace(Some(false));
+    assert_eq!(newcomer.answer().await, done(2));
+}
