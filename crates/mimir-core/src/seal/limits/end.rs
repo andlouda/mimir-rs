@@ -200,7 +200,8 @@ impl Seals {
             drafted = lock(&held.drafted).take();
         }
         let mine = drafted.as_ref().map(|drafted| &drafted.draft);
-        held.beside.take_draft(&held.draft, mine)
+        let written = held.beside.take_draft(&held.draft, mine);
+        written || held.beside.has_no_place()
     }
 
     /// The vault did not end after all (a wrong proof, a log that took

@@ -69,6 +69,12 @@ impl Beside {
         });
     }
 
+    /// Whether this run has no place for files at all (no data directory): then
+    /// nothing is ever written, and no start waits for it.
+    pub(in crate::seal) fn has_no_place(&self) -> bool {
+        self.store().is_none()
+    }
+
     /// Whether what this window wrote for an end is still what is there, or is
     /// there again: another window whose own end did not happen puts it back
     /// under a number of its own ([`Beside::undo_draft`]; finding L3 of the
@@ -84,7 +90,7 @@ impl Beside {
     /// `9e941716`). What could not be written, or cannot be opened right now,
     /// is nobody's doing.
     fn is_untouched(&self, draft: &Draft, disk: &OnDisk) -> bool {
-        let has_files = self.store().is_some();
+        let has_files = !self.has_no_place();
         let memory = lock(&self.memory);
         memory.as_ref().is_some_and(|wrote| {
             let to_the_letter =
