@@ -1527,8 +1527,8 @@ fn markers_after_opening(markers: &crate::vault_marker::VaultMarkers, vault: Opt
 /// vault first, then the markers go; if one of the two does not work, the vault
 /// stays missing and the core says so. Then the vault ends as when the user
 /// deletes it in the window, but every rights entry of now waits for the user's
-/// confirmation (`Seals::hold`); the record is plain again and what was sealed with the vault goes (no key
-/// opens it now). Written into the core's own log (`vault_gone_confirmed`,
+/// confirmation (`Seals::hold`); the record is plain again and what was sealed
+/// with the vault goes (no key opens it now). Written into the core's own log (`vault_gone_confirmed`,
 /// nothing beside it). No tool of the control interface asks for this.
 fn confirm_vault_gone(
     vault: Option<&Vault>,
