@@ -1,0 +1,217 @@
+//! What was taken from a client is forgotten beside the vault only once the
+//! seals say it, and a yes is written only in the turn of all windows (review
+//! of 28 December 2026, findings M1 and L1 to L3).
+
+use std::fs::File;
+
+use mimir_core::seal::BESIDE_KIND;
+use serde_json::json;
+
+use super::kept::another_window;
+use super::*;
+
+/// The file of the entry of a client.
+fn file_of(setup: &Setup, id: &str) -> std::path::PathBuf {
+    let place = setup.directory.path().join(CLIENT_KIND);
+    let named = |path: &std::path::PathBuf| {
+        let name = path.file_name().and_then(|name| name.to_str());
+        name.is_some_and(|name| name.starts_with(id))
+    };
+    std::fs::read_dir(place)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(named)
+        .expect("the file of the entry")
+}
+
+fn to(made: &MadeClient, highest: Level) -> UserChange {
+    UserChange::ClientLevel {
+        client: made.id.clone(),
+        highest,
+    }
+}
+
+/// How a program changes the entry of a client.
+#[derive(Debug, Clone, Copy)]
+enum Altered {
+    /// Another time in it: it reads, and fits no seal.
+    Time,
+    Garbage,
+    Gone,
+}
+
+/// Finding M1: a client is lowered while the vault is locked, Mimir starts
+/// anew, and its entry is altered while the seals are settled. Fails if the
+/// lower level is forgotten although the seal over the higher one stands: the
+/// old file, put back, would have the old level without a yes.
+#[tokio::test]
+async fn an_entry_altered_while_it_is_settled_does_not_bring_the_old_level_back() {
+    for altered in [Altered::Time, Altered::Garbage, Altered::Gone] {
+        let mut setup = setup();
+        let made = setup.makes("laptop", Level::Run);
+        let kept = setup.makes("kept", Level::Read);
+        let old = setup.on_disk(&made.id);
+        setup.place.lock();
+        assert!(setup.does(to(&made, Level::Read)));
+        setup.restart();
+        match altered {
+            Altered::Time => {
+                let mut other = setup.on_disk(&made.id);
+                other["made"] = json!(7);
+                setup.store.put(CLIENT_KIND, &made.id, &other).unwrap();
+            }
+            Altered::Garbage => std::fs::write(file_of(&setup, &made.id), b"{").unwrap(),
+            Altered::Gone => std::fs::remove_file(file_of(&setup, &made.id)).unwrap(),
+        }
+        setup.place.unlock();
+        setup.gate.settle_seals();
+
+        setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
+        for step in 0..2 {
+            let answer = setup.hello(1, Some(&made.key.for_hello())).await;
+            assert_eq!(
+                refused(&answer),
+                Some(RefusalCode::Key),
+                "{altered:?} {step}"
+            );
+            setup.restart();
+            setup.gate.settle_seals();
+        }
+        assert!(!setup.gate.clients_in_doubt(), "{altered:?}");
+        setup.enters(2, &kept).await;
+    }
+}
+
+/// The entry does not read at the moment the user lowers the client. Fails if
+/// nothing is kept of it: the old file, put back, has the old level then.
+#[tokio::test]
+async fn a_client_whose_entry_does_not_read_is_lowered_all_the_same() {
+    for locked in [false, true] {
+        let setup = setup();
+        let made = setup.makes("laptop", Level::Run);
+        setup.enters(1, &made).await;
+        let old = setup.on_disk(&made.id);
+        if locked {
+            setup.place.lock();
+        }
+        std::fs::write(file_of(&setup, &made.id), b"{").unwrap();
+        assert!(!setup.does(to(&made, Level::Read)), "not said to be done");
+        setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
+        let answer = setup.code_of(1, Tool::MinimizePane { pane: 1 }).await;
+        assert_eq!(answer, Some(RefusalCode::Level), "locked {locked}");
+    }
+}
+
+/// Finding L1: another program holds the lock of all windows. Fails if a yes is
+/// written all the same, or if a no waits for it.
+#[test]
+fn without_the_turn_of_all_windows_only_a_no_is_written() {
+    let setup = setup();
+    let made = setup.makes("laptop", Level::Write);
+    let gate = &setup.gate;
+    let held = File::open(setup.store.directory()).unwrap();
+    held.lock().unwrap();
+
+    assert!(!gate.finish(gate.begin_unticketed(to(&made, Level::Run))));
+    assert_eq!(setup.on_disk(&made.id)["highest"], json!(3));
+    assert!(gate.make_client_unticketed("two", Level::Read).is_none());
+    assert_eq!(gate.ai_clients().len(), 1);
+    assert!(setup.does(to(&made, Level::Navigate)), "a no is a no");
+    assert_eq!(gate.ai_clients()[0].highest, Level::Navigate);
+
+    held.unlock().unwrap();
+    assert!(gate.finish(gate.begin_unticketed(to(&made, Level::Run))));
+    assert_eq!(gate.ai_clients()[0].highest, Level::Run);
+    setup.makes("two", Level::Read);
+}
+
+/// Finding L2: a lower level is kept beside the vault, and the vault still
+/// takes no write when the user raises the client again. Fails if the lower
+/// level is lifted before the new entry has its seal.
+#[test]
+fn a_raise_that_gets_no_seal_lifts_nothing() {
+    let setup = setup();
+    let made = setup.makes("laptop", Level::Run);
+    let old = setup.on_disk(&made.id);
+    let gate = &setup.gate;
+    setup.place.set_refuse_writes(true);
+    assert!(!setup.does(to(&made, Level::Read)));
+    setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
+
+    assert!(!gate.finish(gate.begin_unticketed(to(&made, Level::Run))));
+    setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
+    assert_eq!(gate.ai_clients()[0].highest, Level::Read);
+
+    // With the vault taking it the raise is one.
+    setup.place.set_refuse_writes(false);
+    assert!(gate.finish(gate.begin_unticketed(to(&made, Level::Run))));
+    assert_eq!(gate.ai_clients()[0].highest, Level::Run);
+}
+
+/// The same where the list itself cannot be written. Fails if the lower level
+/// is gone from the memory of this run although it could not be lifted. Not as
+/// root.
+#[test]
+fn a_level_that_could_not_be_lifted_holds_on() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let setup = setup();
+    let made = setup.makes("laptop", Level::Run);
+    let old = setup.on_disk(&made.id);
+    let gate = &setup.gate;
+    setup.place.set_refuse_writes(true);
+    assert!(!setup.does(to(&made, Level::Read)));
+    setup.place.set_refuse_writes(false);
+    setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
+    // The note goes on, and the list it is about cannot be taken away.
+    let lists = setup.directory.path().join(BESIDE_KIND);
+    let mode = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&lists, mode).unwrap();
+    };
+    mode(0o500);
+    let done = gate.finish(gate.begin_unticketed(to(&made, Level::Run)));
+    let highest = gate.ai_clients()[0].highest;
+    mode(0o700);
+    assert!(!done);
+    assert_eq!(highest, Level::Read);
+}
+
+/// Takes every entry, and does something once when a client is made: after the
+/// name was looked at, and before the client is written.
+struct Between(Mutex<Option<Step>>);
+
+impl AuditSink for Between {
+    fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
+        if entry.tool == "ai_client_made" {
+            let step = self.0.lock().unwrap().take();
+            if let Some(step) = step {
+                step();
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Finding L3: two windows make a client of the same name at the same time.
+/// Fails if the name is looked at only before the turn of all windows: the two
+/// would share their limits and their name in the log.
+#[test]
+fn two_windows_never_make_two_clients_of_one_name() {
+    let setup = setup();
+    let (_place, other) = another_window(&setup);
+    let step: Step = Box::new(move || {
+        other
+            .make_client_unticketed("Laptop", Level::Read)
+            .expect("the other window is first");
+    });
+    let log = Arc::new(Between(Mutex::new(Some(step))));
+    let gate = Gate::new(setup.window.clone(), log);
+    gate.use_seals(Seals::new(setup.place.clone()));
+    gate.use_store(setup.store.clone(), setup.directory.path().to_owned());
+
+    assert!(gate.make_client_unticketed("laptop", Level::Run).is_none());
+
+    let listed = gate.ai_clients();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "Laptop");
+}

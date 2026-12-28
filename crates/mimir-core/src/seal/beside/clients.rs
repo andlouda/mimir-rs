@@ -147,10 +147,48 @@ impl InTurn<'_> {
     /// any more. Nothing if another window said a word since: the next look
     /// settles that. The note stays, so that no older file is ever the latest.
     pub(crate) fn clear_settled(&self, settled: &ClientNos) -> bool {
-        match self.beside.look() {
-            Now::Is(nos) if nos == *settled => self.beside.write(ClientNos::default()),
-            _ => false,
+        self.give_back(|nos| {
+            let same = nos == settled;
+            same.then(ClientNos::default)
+        })
+    }
+
+    /// The user gave this client a higher level, and its entry has the seal
+    /// over it: what is kept here goes.
+    pub(crate) fn lift(&self, client: &str) -> bool {
+        self.give_back(|nos| {
+            let mut left = nos.clone();
+            left.highest.remove(client);
+            Some(left)
+        })
+    }
+
+    /// Whether every other window waits: without that nothing is given, for
+    /// another one may be writing down a "no" (finding L1 of the review of 28
+    /// December 2026).
+    pub(crate) fn is_alone(&self) -> bool {
+        self.alone
+    }
+
+    /// The one way to make less of what was taken: only alone, only over a
+    /// list that reads, and only where it could be written. Else all of it
+    /// goes on, for this run as well.
+    fn give_back(&self, left: impl FnOnce(&ClientNos) -> Option<ClientNos>) -> bool {
+        if !self.alone {
+            return false;
         }
+        let Now::Is(before) = self.beside.look() else {
+            return false;
+        };
+        let Some(left) = left(&before) else {
+            return false;
+        };
+        if self.beside.write(left) {
+            return true;
+        }
+        let mut known = lock(&self.beside.known);
+        known.nos = std::mem::take(&mut known.nos).joined(&before);
+        false
     }
 }
 
@@ -185,7 +223,7 @@ impl ClientsBeside {
     /// The turn of all windows at the file. Never taken twice by one thread.
     /// One that does not get it in time goes on without (`false`): a "no" is
     /// never dropped for a program that stands still. Nothing may be called a
-    /// loss for good then.
+    /// loss for good then, and nothing may be given ([`InTurn::is_alone`]).
     /// Nothing that takes it again may be called in it ([`Self::now`]).
     pub(crate) fn turn<T>(&self, step: impl FnOnce(&InTurn<'_>) -> T) -> T {
         let directory = self

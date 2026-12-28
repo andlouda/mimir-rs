@@ -316,11 +316,7 @@ impl Gate {
             }
             // Raising it is the finishing thread's.
             UserChange::ClientLevel { client, highest } => {
-                self.lower_client(&store, client, &mut click, |value| {
-                    let lowers = *highest < value.highest;
-                    value.highest = value.highest.min(*highest);
-                    lowers
-                });
+                self.lower_client(&store, client, *highest, &mut click);
             }
             // `begin` made one of the mode of a switch.
             UserChange::DeveloperSwitch(..)

@@ -32,6 +32,8 @@ mod kept;
 mod over_the_socket;
 #[path = "client_keys/pinned.rs"]
 mod pinned;
+#[path = "client_keys/settled.rs"]
+mod settled;
 
 const ALL: Levels = Levels {
     read: true,
