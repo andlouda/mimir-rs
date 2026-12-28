@@ -152,8 +152,8 @@ impl Seat<'_> {
         }
     }
 
-    /// A message of the client came: it is not silent while it is served,
-    /// and it is one that has called.
+    /// A call of the client begins, once it was looked at where it runs: it
+    /// is not silent while it is served, and it is one that has called.
     pub(super) fn heard(&self) {
         if let Some(taken) = self.seats.held().seats.get_mut(&self.connection) {
             taken.silent_since = None;
