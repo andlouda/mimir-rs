@@ -104,6 +104,8 @@ use crate::theme::{
     SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
 };
 
+mod limits;
+
 actions!(
     settings_page,
     [
@@ -1321,6 +1323,8 @@ impl SettingsPage {
                 t!("settings.built_from"),
                 crate::built_from::summary(self.built_from_button(cx)),
             ),
+            // Last, below everything the page says Mimir does.
+            (t!("settings.limits"), limits::rows()),
         ];
         self.layout.begin();
         let mut blocks = Vec::new();

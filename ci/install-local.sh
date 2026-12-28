@@ -172,7 +172,7 @@ install_files() { # <program> <words...>
 # Whether this program knows the words this script uses. One from before
 # them says how it is used, and ends.
 knows_the_words() { # <program>
-  [ "$(install_files "$1" form 2>/dev/null </dev/null)" = 1 ]
+  [ "$(install_files "$1" form 2>/dev/null </dev/null)" = 2 ]
 }
 
 # Runs it and does not end in the middle of a change: a signal that ends the
@@ -213,7 +213,7 @@ find_program() {
 
 # --- What a commit has to have shown ---------------------------------------
 
-NEW_COMMIT='' BUILT_COMMIT='' BUILT_MIMIR='' BUILT_HOOK=''
+NEW_COMMIT='' BUILT_COMMIT='' BUILT_MIMIR='' BUILT_HOOK='' BUILT_TEXTS=''
 
 # Which commit the programs are of, and their checksums: always from the
 # stamp ci/build-release.sh wrote in this checkout, also with --from. A
@@ -231,20 +231,24 @@ read_build_stamp() {
       commit) BUILT_COMMIT="$value" ;;
       mimir) BUILT_MIMIR="$value" ;;
       mimir-hook) BUILT_HOOK="$value" ;;
+      third-party-licenses) BUILT_TEXTS="$value" ;;
     esac
   done <"$stamp"
   if ! [[ "$BUILT_MIMIR" =~ $of_hash && "$BUILT_HOOK" =~ $of_hash ]]; then
     die "$stamp ist unvollständig. Erst: ci/build-release.sh"
   fi
+  if ! [[ "$BUILT_TEXTS" =~ $of_hash ]]; then
+    die "$stamp nennt keine Lizenztexte der Bausteine; ohne sie wird nicht installiert. Erst: ci/build-release.sh"
+  fi
 }
 
-# Copies a program into the directory only this user may enter ($DRAFT) and
-# compares the copy. From here on nothing looks at the place it came from:
+# Copies a program, or the licence texts built with the programs, into the
+# directory only this user may enter ($DRAFT) and compares the copy. From here on nothing looks at the place it came from:
 # what was compared, what is asked whether it knows the words, what puts the
 # files in place and what is installed are one file (finding H5 of the review
 # of 25 December 2026; before, the path was read again each time, and whoever
 # may write to the directory of --from could exchange it in between).
-stage_program() { # <name> <sha256>
+stage_built() { # <name> <sha256>
   local from="$FROM/$1" staged="$DRAFT/$1"
   if [ -L "$from" ] || [ ! -f "$from" ]; then
     die "$from fehlt oder ist keine gewöhnliche Datei. Erst: ci/build-release.sh"
@@ -252,7 +256,7 @@ stage_program() { # <name> <sha256>
   cp -- "$from" "$staged" || die "$from lässt sich nicht kopieren."
   chmod 0700 -- "$staged"
   if [ "$(hash_of "$staged")" != "$2" ]; then
-    die "$from ist nicht das Programm, das ci/build-release.sh gebaut hat (Prüfsumme anders). Erst: ci/build-release.sh"
+    die "$from ist nicht die Datei, die ci/build-release.sh gebaut hat (Prüfsumme anders). Erst: ci/build-release.sh"
   fi
 }
 
@@ -288,8 +292,9 @@ require_checked_commit() {
     die "die hier gebauten Programme (target/release/mimir-build.txt) sind aus dem Commit '$BUILT_COMMIT', nicht aus $NEW_COMMIT. Erst: ci/build-release.sh"
   fi
   DRAFT="$(mktemp -d -- "$ROOT/target/install.XXXXXXXX")"
-  stage_program mimir "$BUILT_MIMIR"
-  stage_program mimir-hook "$BUILT_HOOK"
+  stage_built mimir "$BUILT_MIMIR"
+  stage_built mimir-hook "$BUILT_HOOK"
+  stage_built mimir-third-party-licenses.txt "$BUILT_TEXTS"
 }
 
 # The path as the value of `Exec`: quoted as the Desktop Entry Specification
@@ -405,7 +410,9 @@ command_install() {
   change_files "$DRAFT/mimir" install "${force[@]}" --commit "$NEW_COMMIT" \
     --mimir "$DRAFT/mimir" "$BUILT_MIMIR" --hook "$DRAFT/mimir-hook" "$BUILT_HOOK" \
     --entry "$entry" --icon "$ROOT/ci/install/$APP_ID.svg" \
-    --about "$ROOT/ci/install/$APP_ID.metainfo.xml" || exit $?
+    --about "$ROOT/ci/install/$APP_ID.metainfo.xml" \
+    --license "$ROOT/LICENSE" --notice "$ROOT/NOTICE" \
+    --third-party "$DRAFT/mimir-third-party-licenses.txt" "$BUILT_TEXTS" || exit $?
   refresh_caches
   warn_about_path
 }

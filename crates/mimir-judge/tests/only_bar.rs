@@ -81,3 +81,47 @@ fn the_strongest_question_of_all_fields_of_a_file_tool_is_the_one_asked() {
         Decision::None
     );
 }
+
+/// The owner on 24 December 2026: "komplett / oder ~ soll auf jeden fall
+/// nachgefragt wreden". `rm` of the whole of either is asked about in every
+/// mode of the hook: at the usual entry, and at one that decides only a bar
+/// list the user took `rm` from; where nobody is there to answer it is
+/// denied. (The scripts: the shared list `only_bar`. The control interface:
+/// `mimir-core/tests/rm_always_asks.rs`.)
+///
+/// The production change this fails for: `whole_home` no longer reading `rm`,
+/// or taking everything in a home (`~/*`) for less than the home.
+#[test]
+fn rm_of_the_whole_of_the_root_or_a_home_is_never_without_a_decision() {
+    let without_rm = [
+        vec![vec!["terraform".to_owned()]],
+        vec![vec!["dd".to_owned()], vec!["sudo".to_owned()]],
+    ];
+    for command in [
+        "rm -rf /",
+        "rm -rf /*",
+        "/bin/rm -r -f --no-preserve-root /",
+        "rm -rf ~",
+        "rm -rf ~/",
+        "rm -rf $HOME",
+        "rm -rf ~/*",
+        "rm -f ~/*",
+        "rm -rf ~/{*,.*}",
+        "rm -rf /home/dev/*",
+        "cd / && rm -rf .",
+        "cd ~ && rm -rf *",
+    ] {
+        let call = Call {
+            tool: "Bash",
+            fields: vec![("command", command.to_owned())],
+        }
+        .in_directory(Some("/srv/project"));
+        assert_eq!(verdict(&call, &[]).decision, Decision::Ask, "{command}");
+        for bar in &without_rm {
+            for (alone, wanted) in [(false, Decision::Ask), (true, Decision::Deny)] {
+                let told = verdict_only_bar(&call, bar, alone);
+                assert_eq!(told.decision, wanted, "{command}, alone: {alone}");
+            }
+        }
+    }
+}

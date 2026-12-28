@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use super::message::{Code, Message, Said};
 use super::way::{random_name, Directory};
-use crate::installed::{is_sum, parse, Layout, Manifest, Target, MANIFEST};
+use crate::installed::{is_form, is_sum, parse, Layout, Manifest, Target, MANIFEST};
 use crate::run_lock::{lock_by, START_WAIT};
 
 /// A change that is under way, or was when a run was cut off.
@@ -93,11 +93,12 @@ pub(super) fn journal_text(targets: &[Target], entries: &[Entry]) -> String {
 }
 
 /// Reads a journal; `None` unless every line has its form and names the
-/// target of its place.
+/// target of its place. A run of before the licence texts wrote fewer lines
+/// ([`is_form`]).
 pub(super) fn read_journal(bytes: &[u8], targets: &[Target]) -> Option<Vec<Entry>> {
     let text = std::str::from_utf8(bytes).ok()?.strip_suffix('\n')?;
     let lines: Vec<&str> = text.split('\n').collect();
-    if lines.len() != targets.len() {
+    if !is_form(lines.len(), targets.len()) {
         return None;
     }
     let entry = |(line, target): (&str, &Target)| {
@@ -269,7 +270,8 @@ impl Site {
             .map(|file| file.sha256.clone())
             .collect();
         let expected = Manifest::of(&self.layout, &manifest.commit, manifest.installed_at, &sums);
-        if manifest != expected || manifest.text().as_bytes() != bytes {
+        let count = is_form(sums.len(), self.layout.targets().len());
+        if !count || manifest != expected || manifest.text().as_bytes() != bytes {
             return Err(refused());
         }
         Ok(Some(manifest))
@@ -440,6 +442,26 @@ fn take_away<'a>(home: &Directory, directories: impl Iterator<Item = &'a PathBuf
         };
         if let Ok(Some(above)) = home.find(above) {
             above.remove_if_empty(name);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fails if a change that an installer of before broke off, whose journal
+    /// has five lines, could not be put back.
+    #[test]
+    fn a_journal_of_before_the_licence_texts_is_read() {
+        let variable = |name: &str| (name == "HOME").then(|| "/home/dev".to_owned());
+        let targets = Layout::of(variable).unwrap().targets();
+        let line =
+            |target: &Target| format!("-\t-\t{}\t{}\n", "a".repeat(64), target.path.display());
+        for (count, taken) in [(5, true), (6, false), (7, false), (8, true)] {
+            let journal: String = targets.iter().take(count).map(line).collect();
+            let read = read_journal(journal.as_bytes(), &targets);
+            assert_eq!(read.map(|entries| entries.len()), taken.then_some(count));
         }
     }
 }

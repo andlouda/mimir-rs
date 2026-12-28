@@ -48,8 +48,8 @@ pub struct Order {
     pub at: u64,
     /// The files, in the order of [`Layout::targets`], each with the
     /// checksum it has to have if the script knows it: that of the build
-    /// for the programs.
-    pub sources: [(PathBuf, Option<String>); 5],
+    /// for the programs and for the licence texts of what they are made of.
+    pub sources: [(PathBuf, Option<String>); 8],
     /// Whether installed files that were changed are replaced as well.
     pub force: bool,
 }
@@ -273,6 +273,11 @@ pub fn roll_back(layout: &Layout, at: u64, force: bool) -> Told<Version> {
         let mut manifest = site
             .manifest_in(&previous, Code::PreviousDamaged)?
             .ok_or_else(|| Message::about(Code::PreviousDamaged, &previous.path))?;
+        // A change puts files in place and takes none away: there is no way
+        // back to a version that had fewer.
+        if manifest.files.len() != site.layout.targets().len() {
+            return Err(Message::of(Code::NoPrevious));
+        }
         manifest.installed_at = at;
         let was = look_at(site)?;
         require_own(site, &was, Some(&old), &manifest, force)?;
