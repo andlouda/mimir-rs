@@ -503,6 +503,9 @@ impl World {
     pub fn finish_end(&mut self, who: usize, knew: bool) -> bool {
         let emptied = std::mem::replace(&mut self.draft_emptied, false);
         let unseen = self.unseen;
+        // After a loss that was said the strictest holds beside the vault for
+        // all of it: an emptied draft takes nothing away, and is no news.
+        let all_lost = self.owner.lost == [true; 3] && self.owner.all_beside();
         let beside = self.beside();
         let window = &self.windows[who];
         window.place.lock();
@@ -523,7 +526,7 @@ impl World {
         self.wrote(who, &beside);
         if !knew {
             self.lose();
-        } else if emptied && !unseen {
+        } else if emptied && !unseen && !all_lost {
             // This window knows what was in it: nothing is lost, and it says
             // that somebody was there. Once with what somebody did beside the
             // vault, if no window looked since.
