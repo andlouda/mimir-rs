@@ -488,6 +488,28 @@ fn nothing_opens_beside_a_restriction_that_does_not_last() {
     assert!(run.nothing_is_open());
 }
 
+/// Finding L6: the vault is open and takes no write, and the developer mode
+/// is sealed as "on, and stays on". The entry says "off", but the old file put
+/// back would count again. Fails if the preset says that this part is kept, or
+/// asks for something to open beside it.
+#[test]
+fn a_developer_mode_whose_seal_did_not_follow_is_not_called_kept() {
+    for (preset, what) in [
+        (BuiltIn::Production, Narrowing::DeveloperOff),
+        (BuiltIn::OpenDevelopment, Narrowing::DeveloperEndsAtStart),
+    ] {
+        let mut setup = Setup::new(Vault::Open);
+        let run = begin(&mut setup);
+        open_everything(&run);
+        setup.place.set_refuse_writes(true);
+        let narrowed = run.apply(preset);
+        setup.place.set_refuse_writes(false);
+        let only_now = (what, Taken::ThisRunOnly);
+        assert!(narrowed.taken.contains(&only_now), "{:?}", narrowed.taken);
+        assert_eq!(narrowed.next, PresetNext::NotAllTaken, "{preset:?}");
+    }
+}
+
 /// Everything stricter has its line and every opening too, the preset before
 /// all of them. Fails if a word is missing, or if the name of one gets there.
 #[test]

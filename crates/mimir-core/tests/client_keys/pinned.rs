@@ -237,6 +237,58 @@ async fn a_pin_lifts_no_level() {
     assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
 }
 
+/// Block K1b, at a pin: the user clicks "pin" in one window, and before that is
+/// written they lower the client in another one, or remove it. Fails if the pin
+/// writes the entry as it was over it.
+#[tokio::test]
+async fn a_pin_never_writes_over_a_later_no_of_another_window() {
+    let place = tempfile::tempdir().unwrap();
+    let running = Running::of(&agent(&place));
+    let peer = running.peer();
+    for locked in [false, true] {
+        for removes in [false, true] {
+            let case = format!("locked {locked}, removes {removes}");
+            let setup = setup();
+            let made = setup.makes("laptop", Level::Run);
+            let key = made.key.for_hello();
+            let answer = setup.hello_of(1, Some(&key), Some(&peer), "x").await;
+            answer.unwrap();
+            let (vault, other) = super::kept::another_window(&setup);
+            assert_eq!(other.ai_clients().len(), 1, "{case}");
+            let clicked = setup.gate.clicked();
+
+            if locked {
+                vault.lock();
+            }
+            let no = if removes {
+                UserChange::ClientRemoved(made.id.clone())
+            } else {
+                UserChange::ClientLevel {
+                    client: made.id.clone(),
+                    highest: Level::Read,
+                }
+            };
+            let _ = other.finish(other.begin(no));
+
+            let program = running.program();
+            let gate = &setup.gate;
+            assert!(!gate.pin_client(clicked, &made.id, &program), "{case}");
+            gate.settle_seals();
+            if removes {
+                let answer = setup.hello_of(2, Some(&key), Some(&peer), "x").await;
+                assert_eq!(refused(&answer), Some(RefusalCode::Key), "{case}");
+            } else {
+                let listed = gate.ai_clients();
+                assert_eq!(listed[0].highest, Level::Read, "{case}");
+                assert_eq!(listed[0].program, None, "{case}");
+                // Clicked with that known, it is pinned, at the lower level.
+                assert!(gate.pin_client(gate.clicked(), &made.id, &program));
+                assert_eq!(gate.ai_clients()[0].highest, Level::Read, "{case}");
+            }
+        }
+    }
+}
+
 /// A shell says nothing about the agent it started. Fails if a client can be
 /// pinned to one.
 #[tokio::test]

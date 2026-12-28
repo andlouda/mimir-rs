@@ -4,15 +4,19 @@
 //!
 //! The seal of a removed client goes, and a lowered one gets a seal over what
 //! it has now. None of it gives: a client is sealed anew only where its seal
-//! was made over the very same entry with a higher level.
+//! was made over the very same entry with a higher level. A lowered one whose
+//! entry fits no seal loses its seal, and has to be made anew.
+
+use std::collections::BTreeSet;
 
 use mimir_proto::control::Level;
 use serde_json::Value;
 
-use crate::access::{Clicked, Gate, Widening};
+use crate::access::{live_value, Clicked, Gate, Widening};
 use crate::client_keys::{ClientValue, CLIENT_KIND};
 use crate::seal::beside::clients::ClientNos;
 use crate::seal::{Opened, Reading};
+use crate::store::Store;
 
 /// The word of the log for the user having looked at the list.
 const CLIENTS_CHECKED: &str = "ai_clients_checked";
@@ -34,6 +38,19 @@ fn sealed_level(opened: &Opened, id: &str, entry: &Value) -> Option<Level> {
         })
 }
 
+/// Whether the seal of this client stands over a level that is no higher than
+/// `lower`: told by its entry, which has to fit the seal as it is.
+fn sealed_at_most(reading: &Reading, store: &Store, client: &str, lower: Level) -> bool {
+    let Reading::Open(opened) = reading else {
+        return false;
+    };
+    live_value(store, CLIENT_KIND, client).is_some_and(|entry| {
+        opened.holds(CLIENT_KIND, client, &entry)
+            && serde_json::from_value::<ClientValue>(entry)
+                .is_ok_and(|value| value.highest <= lower)
+    })
+}
+
 impl Gate {
     /// Brings the seals of clients in line with what the user took away.
     /// Nothing while the vault is not open. Part of [`Gate::settle_seals`].
@@ -49,6 +66,9 @@ impl Gate {
         self.client_nos.turn(|turn| {
             let nos = turn.now();
             let mut settled = true;
+            // Lowered, and the vault did not take the seal: tried again at the
+            // next opening, and not unsealed for it.
+            let mut waits = BTreeSet::new();
             for id in &nos.removed {
                 // The entry goes with its seal; without the seal one that stays
                 // lets nobody in.
@@ -72,11 +92,27 @@ impl Gate {
                 };
                 value.highest = nos.at_most(&entry.id, value.highest);
                 if value.highest < sealed {
-                    settled &= store.put(CLIENT_KIND, &entry.id, &value).is_ok()
+                    let followed = store.put(CLIENT_KIND, &entry.id, &value).is_ok()
                         && serde_json::to_value(&value).is_ok_and(|content| {
                             seals.seal_written(CLIENT_KIND, &entry.id, &content)
                         });
+                    if !followed {
+                        settled = false;
+                        waits.insert(entry.id.clone());
+                    }
                 }
+            }
+            // By the list and not by the files: an entry somebody changed, or
+            // one that does not read, was passed over above, and the seal over
+            // the higher level still stands. Forgetting the lower one then
+            // would have the old file count again (finding M1 of the review of
+            // 28 December 2026). Such an entry is nobody's word: its seal goes.
+            for (client, lower) in &nos.highest {
+                if waits.contains(client) || nos.removed.contains(client) {
+                    continue;
+                }
+                settled &= sealed_at_most(&seals.reading(), &store, client, *lower)
+                    || seals.unseal(CLIENT_KIND, client);
             }
             // While it is in doubt the user has the word.
             if settled && !nos.doubt && !nos.is_empty() {

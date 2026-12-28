@@ -34,9 +34,11 @@ use crate::plain_file;
 use crate::secrets;
 
 mod file;
+mod hidden;
 
 pub use file::{key_file_of, KEY_DIRECTORY};
 pub(crate) use file::{remove_key_file, write_key_file};
+pub use hidden::hide_keys;
 
 /// The kind of the entries of clients in the store.
 pub const CLIENT_KIND: &str = "ai_client";
@@ -175,41 +177,6 @@ const SHELLS: [&str; 10] = [
 pub fn is_shell(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     SHELLS.contains(&name)
-}
-
-/// From how many digits on the beginning of a key is hidden like a whole one:
-/// a text may have been cut in the middle of it.
-const PART_OF_KEY: usize = 16;
-
-/// Text without the keys of clients in it: a key that a client reads would let
-/// it in as another. Every way out goes through this one function: what is
-/// recorded of an agent (`crate::record`), and every line the control
-/// interface sends (`crate::access_server`), whatever the tool. A key that a
-/// line break cuts in two is not found behind the break.
-pub fn hide_keys(text: &str) -> std::borrow::Cow<'_, str> {
-    let mut found = Vec::new();
-    for (at, _) in text.match_indices(KEY_START) {
-        let digits = at + KEY_START.len();
-        let length = text[digits..]
-            .bytes()
-            .take_while(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-            .count();
-        if length >= PART_OF_KEY {
-            found.push((at, digits + length));
-        }
-    }
-    if found.is_empty() {
-        return text.into();
-    }
-    let mut shown = String::with_capacity(text.len());
-    let mut from = 0;
-    for (at, end) in found {
-        shown.push_str(&text[from..at]);
-        shown.push_str("[key hidden by Mimir]");
-        from = end;
-    }
-    shown.push_str(&text[from..]);
-    shown.into()
 }
 
 /// What an entry of kind [`CLIENT_KIND`] holds. Not the key.

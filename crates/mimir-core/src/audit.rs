@@ -1424,7 +1424,12 @@ impl AuditLog {
 
     /// Adds a line and brings it to the disk, or gives up after
     /// [`RECORD_PATIENCE`] if the log is somebody else's for that long.
+    ///
+    /// The one way into the file for every entry of every kind, so the key of
+    /// a client is hidden here: a program can say one as its name, or in an
+    /// address (finding L4 of the review of 28 December 2026).
     fn write_line(&self, line: &str) -> Result<(), AuditError> {
+        let line = crate::client_keys::hide_keys(line);
         let deadline = Deadline::after(RECORD_PATIENCE);
         // One entry after the other, in the order they came.
         let _turn = self.turns.wait(deadline).map_err(|_| AuditError)?;
