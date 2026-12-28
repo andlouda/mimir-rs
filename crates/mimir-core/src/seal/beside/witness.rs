@@ -62,7 +62,7 @@ impl Beside {
     pub(in crate::seal) fn bear_witness(&self, last: Revisions, alone: Option<Alone<'_>>) {
         let noted = self.witness();
         let last = match noted {
-            Ok(noted) if alone.is_none() =>last.or_later(noted),
+            Ok(noted) if alone.is_none() => last.or_later(noted),
             _ => last,
         };
         if noted == Ok(last) {

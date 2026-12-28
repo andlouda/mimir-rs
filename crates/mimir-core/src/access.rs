@@ -3738,16 +3738,14 @@ impl Gate {
             SealedKind::BarList => seals.seal_written(BAR_KIND, id, &now.content),
             // The seal first: the register is what holds an older one down. If
             // that may not be lifted any more, the seal goes again.
-            SealedKind::LocalHookMode => {
-                limits::list_of_mode(&now.content).is_some_and(|list| {
-                    let sealed = seals.seal_written(LOCAL_MODE_KIND, id, &now.content);
-                    let lifted = sealed && self.lift_hook(list.as_deref(), clicked.seen);
-                    if sealed && !lifted {
-                        let _ = seals.unseal(LOCAL_MODE_KIND, id);
-                    }
-                    lifted
-                })
-            }
+            SealedKind::LocalHookMode => limits::list_of_mode(&now.content).is_some_and(|list| {
+                let sealed = seals.seal_written(LOCAL_MODE_KIND, id, &now.content);
+                let lifted = sealed && self.lift_hook(list.as_deref(), clicked.seen);
+                if sealed && !lifted {
+                    let _ = seals.unseal(LOCAL_MODE_KIND, id);
+                }
+                lifted
+            }),
             // The user says the change was theirs: the entry as the page
             // showed it is sealed, or the seal of one that is gone goes.
             SealedKind::PaneLevelRemoved => {
