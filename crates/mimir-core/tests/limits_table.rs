@@ -249,7 +249,13 @@ impl World {
 
     /// Invariant 1, as the windows answer right now.
     fn check_levels(&mut self, when: &str) {
-        let (levels, chosen) = ([A, B].map(|who| self.levels(who)), self.owner.chosen);
+        let levels = [A, B].map(|who| {
+            let beside = self.beside();
+            let levels = self.levels(who);
+            self.wrote(who, &beside);
+            levels
+        });
+        let chosen = self.owner.chosen;
         for (who, levels) in levels.iter().enumerate() {
             if levels.iter().zip(chosen).any(|(now, chosen)| *now > chosen) {
                 let what = format!("window {who}, {when}: {levels:?}, not {chosen:?}");

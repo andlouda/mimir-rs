@@ -570,7 +570,7 @@ pub const MAX_READ: usize = 1000;
 const MAX_LINE_BYTES: usize = 4096;
 /// The most bytes of a fixed word (role, tool, code of a refusal) in a line
 /// that is read.
-const MAX_WORD_BYTES: usize = 32;
+const MAX_WORD_BYTES: usize = 48;
 /// The largest limit for one file that is taken. As much is read into
 /// memory at once.
 const MAX_FILE_BYTES: u64 = 16 << 20;
@@ -2150,7 +2150,7 @@ fn word(value: Value) -> Option<String> {
     }
 }
 
-/// The form of the fixed words: 1 to 32 characters of a-z, 0-9 and `_`.
+/// The form of the fixed words: 1 to [`MAX_WORD_BYTES`] characters of a-z, 0-9 and `_`.
 fn is_word(text: &str) -> bool {
     (1..=MAX_WORD_BYTES).contains(&text.len())
         && text
@@ -2341,3 +2341,7 @@ fn move_up(from: &Path, to: &Path) -> Result<(), AuditOpenError> {
         }),
     }
 }
+
+#[cfg(test)]
+#[path = "audit_words_tests.rs"]
+mod words_tests;

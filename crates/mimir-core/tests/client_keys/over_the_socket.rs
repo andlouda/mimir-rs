@@ -251,7 +251,9 @@ async fn a_key_said_as_a_name_or_in_an_address_is_not_in_the_log() {
             key,
         }
     }
-    assert!(gate.hello_from(&knock(key, None)).await.is_err());
+    // A name that begins like Mimir's own is none; this one is written.
+    let name = format!("agent {key}");
+    assert!(gate.hello_from(&knock(&name, None)).await.is_err());
     let said = made.key.for_hello();
     let (client, _) = gate
         .hello_from(&knock("claude-code", Some(&said)))
@@ -263,9 +265,10 @@ async fn a_key_said_as_a_name_or_in_an_address_is_not_in_the_log() {
     let read = log.recent(100).unwrap();
     assert_eq!(read.damaged, 0);
     let hidden = "[key hidden by Mimir]";
-    // The name was cut before it came to the log.
+    // Refused, and by the name it gave itself.
     let mut names = read.entries.iter().map(|entry| entry.client.as_str());
-    assert!(names.any(|name| name.starts_with(hidden)));
+    let shown = format!("agent {hidden}");
+    assert!(names.any(|name| name.starts_with(&shown)), "{read:?}");
     let link = format!("https://example.com/?key={hidden}&next=1");
     let has_link = |entry: &ReadEntry| entry.address.as_deref() == Some(link.as_str());
     assert!(read.entries.iter().any(has_link), "the rest of it stays");

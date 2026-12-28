@@ -323,8 +323,9 @@ impl World {
     /// minute at what is to be said in the log.
     pub fn look(&mut self) {
         for who in [self.first, 1 - self.first] {
-            let _ = self.levels(who);
+            // Already an answer may write: a draft that is taken over.
             let beside = self.beside();
+            let _ = self.levels(who);
             self.said += usize::from(self.windows[who].seals.take_limits_lost());
             self.wrote(who, &beside);
         }
@@ -407,7 +408,7 @@ impl World {
         assert_eq!(self.said, 0);
     }
 
-    fn wrote(&mut self, who: usize, before: &[Option<Vec<u8>>; 2]) {
+    pub fn wrote(&mut self, who: usize, before: &[Option<Vec<u8>>; 2]) {
         if self.beside() != *before {
             self.writer = Some(who);
             self.older = Some(before.clone());
@@ -477,6 +478,7 @@ impl World {
     }
 
     pub fn restart(&mut self, who: usize) {
+        let beside = self.beside();
         let place = self.windows[who].place.another_window();
         self.windows[who] = window(place, self.directory.path(), self.marker, self.ended);
         self.owner.current[who] = false;
@@ -484,6 +486,7 @@ impl World {
         if self.writer == Some(who) {
             self.writer = None;
         }
+        self.wrote(who, &beside);
     }
 
     /// The first half of an end, as the core does it: before the proof.
@@ -499,6 +502,7 @@ impl World {
     /// restricted something meanwhile.
     pub fn finish_end(&mut self, who: usize, knew: bool) -> bool {
         let emptied = std::mem::replace(&mut self.draft_emptied, false);
+        let unseen = self.unseen;
         let beside = self.beside();
         let window = &self.windows[who];
         window.place.lock();
@@ -519,9 +523,10 @@ impl World {
         self.wrote(who, &beside);
         if !knew {
             self.lose();
-        } else if emptied {
+        } else if emptied && !unseen {
             // This window knows what was in it: nothing is lost, and it says
-            // that somebody was there.
+            // that somebody was there. Once with what somebody did beside the
+            // vault, if no window looked since.
             self.owner.words += 1;
         }
         true

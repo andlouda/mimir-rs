@@ -151,12 +151,23 @@ impl Seals {
     /// not, another window said a word since, and the vault has to stay. What
     /// lies in the place of the draft by now does not matter: at the end the
     /// memory of this window counts ([`Seals::limits_leave`]).
+    ///
+    /// But for a vault that has no register yet: there another window that says
+    /// a word takes the draft over first ([`Seals::limits_from_draft`]) and
+    /// says its word beside the vault, and that the draft is gone is all there
+    /// is to see of it. The vault stays then, whoever took the draft.
     pub fn limits_end_holds(&self) -> bool {
         self.inner.as_ref().is_none_or(|inner| {
             let drafted = lock(&inner.limits.drafted);
-            match drafted.as_ref().map(|drafted| &drafted.from) {
-                Some(MadeFrom::File(stamp)) => *stamp == stamp_of(inner.vault.as_ref()),
-                Some(MadeFrom::Lost) | None => true,
+            let Some(drafted) = drafted.as_ref() else {
+                return true;
+            };
+            match &drafted.from {
+                MadeFrom::File(stamp) => {
+                    *stamp == stamp_of(inner.vault.as_ref())
+                        && (stamp.is_some() || inner.limits.draft.is_there(&drafted.draft))
+                }
+                MadeFrom::Lost => true,
             }
         })
     }
