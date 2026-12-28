@@ -74,11 +74,12 @@ pub(crate) fn around(
         }
         // The new key itself says what it was made over: it had the key of
         // the vault in hand, also where the vault was locked (review of the
-        // branch, M1 and L5). What an earlier one said is not this one's.
+        // branch, M1 and L5). Two requests may run at once, so what is there
+        // may be another one's: whoever comes first writes it, and nobody
+        // drops it (finding L1 of the review of `ea61f7d0`).
         Act::NewKey => {
-            let _ = vault.take_new_key_note();
             let answer = change();
-            if let Some(note) = vault.take_new_key_note() {
+            while let Some(note) = vault.take_new_key_note() {
                 write_all(log, note.given_up.iter().map(|kind| kind.word()));
                 write_all(log, word_of(Some(note.stand), act));
             }

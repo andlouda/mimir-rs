@@ -39,6 +39,8 @@ mod gone;
 mod harm;
 #[path = "limits_table/moments.rs"]
 mod moments;
+#[path = "limits_table/two_ends.rs"]
+mod two_ends;
 #[path = "limits_table/world.rs"]
 mod world;
 
@@ -138,10 +140,11 @@ enum Step {
 }
 
 /// The steps the table takes from every state. Those after them are for the
-/// long ways alone: what is harmed is a state of the table.
-const OF_THE_TABLE: usize = 28;
+/// long ways alone: what is harmed is a state of the table, but for the draft,
+/// which is there only while an end waits.
+const OF_THE_TABLE: usize = 31;
 
-const STEPS: [Step; 43] = [
+const STEPS: [Step; 46] = [
     Step::Lock(A),
     Step::Lock(B),
     Step::Unlock(A),
@@ -170,6 +173,12 @@ const STEPS: [Step; 43] = [
     Step::Take(B),
     Step::Give(A),
     Step::Give(B),
+    // While window A waits for its proof: the other one's end that does not
+    // happen, or happens and breaks off, and somebody at the draft (finding H1
+    // of the review of `ea61f7d0`).
+    Step::EndNot(B),
+    Step::EndBreaksOff(B),
+    Step::Harm(Harm::DraftEmptied, A),
     // The end of a vault while the other window acts, twice as likely in a
     // walk as any other.
     Step::End(A),

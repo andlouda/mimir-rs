@@ -21,11 +21,9 @@ pub(in crate::seal) struct Held {
     pub(super) beside: Beside,
     /// What a vault that is about to end restricts.
     pub(super) draft: Beside,
-    /// The draft of this end is written ([`super::Seals::limits_draft`]).
+    /// The draft of this end is written ([`super::Seals::limits_draft`]), and
+    /// this is what this window wrote.
     pub(super) drafted: Mutex<Option<Drafted>>,
-    /// The draft of an end that broke off, which this one was written over: it
-    /// is put back if this end does not happen either.
-    pub(super) broke_off: Mutex<Option<Said>>,
     pub(super) last: Mutex<Last>,
     /// The words of this run beside the vault.
     pub(super) own: Own,
@@ -44,8 +42,10 @@ pub(super) struct Last {
     pub(super) stamp: Option<String>,
     /// Which write of each part of it was read.
     pub(super) write: Revisions,
-    /// Another window wrote since, and this run has seen that: whoever takes
-    /// the note of it away does not make this copy the last word again.
+    /// Another window wrote since, and this run has seen that. It stays so
+    /// until the register is read with the key: whoever takes the note of it
+    /// away, or puts the older file back, does not make this copy the last word
+    /// again.
     pub(super) overtaken: bool,
     /// While the vault is gone: what lies beside it restricted all of this
     /// copy once, so the clicks since are there and not here.
@@ -66,9 +66,10 @@ impl Last {
         }
     }
 
-    /// While the vault is not open: what was read, if it is `current`.
+    /// While the vault is not open: what was read, if it is `current` and
+    /// nothing overtook it before.
     pub(super) fn holds_on(&self, current: bool) -> (InForce, bool) {
-        if self.told && !current {
+        if self.told && (!current || self.overtaken) {
             (InForce::Unreadable, true)
         } else {
             (self.said.clone(), self.told)
@@ -83,7 +84,6 @@ impl Held {
             beside: Beside::new(),
             draft: Beside::of_the_end(),
             drafted: Mutex::default(),
-            broke_off: Mutex::default(),
             last: Mutex::new(Last::never()),
             own: Own::default(),
         }
@@ -98,7 +98,7 @@ impl Held {
     /// The user ended the vault, and the register with it.
     pub(in crate::seal) fn ended(&self) {
         self.register.forget();
-        *lock(&self.broke_off) = None;
+        *lock(&self.drafted) = None;
         *lock(&self.last) = Last::never();
     }
 
@@ -133,13 +133,22 @@ impl Held {
     }
 
     /// The vault is locked, or its seals do not read: what this run read
-    /// holds, if the secret is the one it was read from. Another one overtook
-    /// it, whatever the note says of that: somebody may have taken it away.
+    /// holds, if the secret is the one it was read from and the note knows of no
+    /// later write. Either of the two is enough to doubt it, for somebody may
+    /// have put the older file back, or taken the note away; and once it was
+    /// overtaken it stays so until the register is read with the key (finding
+    /// M1 of the review of `ea61f7d0`). A file that cannot be looked at for a
+    /// moment is doubted for that moment alone.
     pub(super) fn when_withheld(&self, stamp: Option<String>) -> (InForce, bool) {
+        let noted = self.beside.witness();
         let mut last = lock(&self.last);
         let current = last.stamp == stamp;
+        let changed = stamp.is_some() && !current;
+        // Where there was no register, the note is about the vault before.
+        let later = last.said != InForce::Nothing
+            && matches!(noted, Ok(noted) if noted.is_after(last.write));
         last.handed = false;
-        last.overtaken = !current;
+        last.overtaken |= last.told && (changed || later);
         last.holds_on(current)
     }
 

@@ -46,6 +46,7 @@
 //! the same rule ([`clients`]).
 
 pub(crate) mod clients;
+mod draft;
 mod heard;
 mod note;
 mod witness;
@@ -65,6 +66,7 @@ use crate::limits::{Limits, Take};
 use crate::line_file;
 use crate::patience::Deadline;
 use crate::store::{Store, StoreError};
+pub(super) use draft::Draft;
 use note::{digest_of, is_digest, note_of, read_note, NONE};
 pub(super) use witness::NoWitness;
 
@@ -588,52 +590,6 @@ impl Beside {
         })
     }
 
-    /// The vault is gone, and the draft is what it restricted: it holds from
-    /// now on, with what is here already, and the draft goes. A draft that does
-    /// not read, or after which the register was written again, is a loss. All
-    /// in one turn: another window may be in the middle of such a write that
-    /// the vault does not take any more, or take the same draft. `false` if the
-    /// draft goes on counting as one.
-    pub(super) fn take_draft(&self, draft: &Self) -> bool {
-        let nothing = |now: &Now| *now == Now::Is(Said::default());
-        if nothing(&draft.with(&draft.on_disk())) {
-            return true;
-        }
-        self.alone(|alone| {
-            let now = draft.with(&draft.on_disk());
-            if nothing(&now) {
-                return true;
-            }
-            let mut left = match now {
-                Now::Is(said) if said.of.is_some_and(|of| self.was_the_end(of)) => said,
-                Now::Unread => return false,
-                Now::Is(_) | Now::Lost => {
-                    if !alone || self.witness() == Err(NoWitness::Unread) {
-                        return false;
-                    }
-                    Said::lost(Some(self.noted()))
-                }
-            };
-            let now = self.with(&self.on_disk());
-            if now == Now::Lost && !alone {
-                return false;
-            }
-            let Some(before) = now.written_down() else {
-                return false;
-            };
-            if let Some(limits) = &before.limits {
-                left.as_well(limits);
-            }
-            left.unsaid |= before.unsaid;
-            self.write(left) && draft.write(Said::default())
-        })
-    }
-
-    /// Writes it whole; `false` if it is only in memory.
-    pub(super) fn replace(&self, said: Said) -> bool {
-        self.alone(|_| self.write(said))
-    }
-
     /// What was `seen` here is in the vault now, but for the `rest`. Nothing
     /// if another window said a word since, or without the turn, where one could
     /// say it right now: the next opening asks again.
@@ -647,18 +603,6 @@ impl Beside {
                 });
             }
         });
-    }
-
-    /// Nothing is restricted here any more.
-    pub(super) fn clear(&self) -> bool {
-        self.alone(|_| {
-            let disk = self.on_disk();
-            let nothing = Now::Is(Said::default());
-            if self.with(&disk) == nothing && disk.now == nothing {
-                return true;
-            }
-            self.write(Said::default())
-        })
     }
 
     /// Makes the files say what holds: what this run could not write is tried

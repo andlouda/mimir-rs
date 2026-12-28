@@ -120,6 +120,58 @@ async fn the_core_exports_only_an_open_vault_with_a_proof_and_logs_it_first() {
     core.stop().await;
 }
 
+/// Finding H2 of the review of `ea61f7d0`. The vault is open, and whoever can
+/// write its files puts a head of their own in the place of the real one, whose
+/// master password they know. Fails if `Vault::proves_master` takes that for a
+/// proof, or leaves the vault open: with the real head back in its place, every
+/// password would be exported at the next request.
+#[tokio::test]
+async fn a_proof_against_a_head_that_was_put_there_exports_nothing() {
+    let places = places();
+    let file = places.exports.join("backup.mimir-export");
+    let vault = set_up(&places.vault, MASTER);
+    vault.put(&id(ALPHA), &secret(FIRST)).unwrap();
+    drop(vault);
+    let core = start(&places, true);
+    let unlock =|| Request::UnlockVault {
+        master: text(MASTER),
+    };
+    assert_eq!(ask(&core, unlock()).await, Response::Done);
+    let head = places.vault.join("vault.json");
+    let real = std::fs::read(&head).unwrap();
+    let theirs = places.root.join("theirs");
+    drop(set_up(&theirs, OTHER_MASTER));
+
+    std::fs::copy(theirs.join("vault.json"), &head).unwrap();
+    let foreign = ask(&core, export(by_master(OTHER_MASTER), &file, PASSPHRASE)).await;
+    assert!(is_error(&foreign, ErrorCode::Locked), "{foreign:?}");
+    std::fs::write(&head, &real).unwrap();
+    // Not even with the right master password, before the vault is opened.
+    let locked = ask(&core, export(by_master(MASTER), &file, PASSPHRASE)).await;
+    assert!(is_error(&locked, ErrorCode::Locked), "{locked:?}");
+    assert!(!file.exists());
+
+    // Said once, and the vault opens again as it was.
+    let said = || {
+        let logged = logged_by_user(&places);
+        assert!(!logged.iter().any(|word| word == "vault_exported"));
+        let locks = logged.iter();
+        locks
+            .filter(|word| *word == "vault_locked_key_replaced")
+            .count()
+    };
+    let patience = std::time::Instant::now() + PATIENCE;
+    while said() == 0 {
+        assert!(std::time::Instant::now() < patience, "it is never said");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(ask(&core, unlock()).await, Response::Done);
+    assert_eq!(said(), 1);
+    let done = ask(&core, export(by_master(MASTER), &file, PASSPHRASE)).await;
+    assert_eq!(done, Response::VaultExported { secrets: 1 });
+    core.stop().await;
+}
+
 #[tokio::test]
 async fn the_core_shows_what_an_import_would_do_and_replaces_only_what_was_chosen() {
     let places = places();

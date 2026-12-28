@@ -721,6 +721,20 @@ impl MemorySeals {
         lock(&self.files.listed).insert(name.to_owned());
     }
 
+    /// The file of a value with what tells it from another one
+    /// ([`SealVault::stamp`]), as whoever moves the directory of the entries
+    /// away has it.
+    pub fn file_of(&self, name: &str) -> Option<(Vec<u8>, usize)> {
+        let stamp = lock(&self.files.stamps).get(name).copied()?;
+        Some((self.get_raw(name)?, stamp))
+    }
+
+    /// The very same file is there again, in the place of the one that is.
+    pub fn put_file_back(&self, name: &str, (value, stamp): (Vec<u8>, usize)) {
+        lock(&self.files.values).insert(name.to_owned(), value);
+        lock(&self.files.stamps).insert(name.to_owned(), stamp);
+    }
+
     fn read(&self, name: &str) -> Result<Option<Zeroizing<Vec<u8>>>, VaultUnreadable> {
         crate::turns::taking("the turn of the vault");
         if !self.is_open() {
@@ -1916,8 +1930,16 @@ impl Seals {
     /// The user ended the vault in the window: from now on there is no
     /// vault, and entries count as stored (as at a start without one).
     pub fn vault_ended(&self) {
+        self.vault_ended_with(|| {});
+    }
+
+    /// The same. `leaves` takes away what else says that there is a vault: it
+    /// is done once what was restricted stands beside the vault, and while the
+    /// vault still counts as missing, so that none is set up in between.
+    pub fn vault_ended_with(&self, leaves: impl FnOnce()) {
+        self.limits_leave();
+        leaves();
         if let Some(inner) = self.inner.as_ref() {
-            self.limits_leave();
             inner.end();
             inner.limits.ended();
             inner.seen.ended();

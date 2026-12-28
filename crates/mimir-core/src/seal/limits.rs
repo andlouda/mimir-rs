@@ -19,8 +19,10 @@
 //!
 //! - **Vault open:** both files are the ones it was read from ([`stamp_of`]),
 //!   or it is read again.
-//! - **Locked:** the same. A file another window wrote since cannot be read,
-//!   and the strictest holds.
+//! - **Locked:** the same, and the note of the last write knows of no later
+//!   one. A file another window wrote since cannot be read, and the strictest
+//!   holds until the register is read again, also where the older file comes
+//!   back ([`Held::when_withheld`]).
 //! - **Gone:** there is no file to compare. A note bears witness which write
 //!   was the last ([`Seals::write_register`]). It has no key, so it can only
 //!   end a copy, and what lies beside, a vault that ended in another window or

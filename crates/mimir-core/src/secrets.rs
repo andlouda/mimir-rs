@@ -1748,9 +1748,9 @@ pub struct Vault {
     /// made or the vault is locked ([`Vault::keep_answer`]). Its lock is
     /// never held while another lock of the vault is taken.
     answers: Mutex<Vec<KeyAnswer>>,
-    /// What the last new key of the vault gave up, until somebody writes it
-    /// into the log ([`Vault::take_new_key_note`]).
-    new_key_note: Mutex<Option<NewKeyNote>>,
+    /// What each new key of the vault gave up, the oldest first, until
+    /// somebody writes it into the log ([`Vault::take_new_key_note`]).
+    new_key_notes: Mutex<std::collections::VecDeque<NewKeyNote>>,
     /// When the open vault was last used, by the clock that only runs
     /// while the machine does; `None` while it is locked.
     used: Mutex<Option<Instant>>,
@@ -1836,7 +1836,7 @@ impl Vault {
             key: Mutex::new(None),
             turn: Mutex::new(()),
             answers: Mutex::new(Vec::new()),
-            new_key_note: Mutex::new(None),
+            new_key_notes: Mutex::default(),
             used: Mutex::new(None),
             closed_for_good: std::sync::atomic::AtomicBool::new(false),
             copies: Mutex::new(Vec::new()),
@@ -1880,17 +1880,18 @@ impl Vault {
         self.answers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn new_key_note(&self) -> MutexGuard<'_, Option<NewKeyNote>> {
-        self.new_key_note
+    fn new_key_notes(&self) -> MutexGuard<'_, std::collections::VecDeque<NewKeyNote>> {
+        self.new_key_notes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What the last new key of the vault gave up, and how its ways stood:
-    /// said once, by the new key itself, also where the vault was locked
-    /// and nobody could look before. `None` if none was made since.
+    /// What a new key of the vault gave up, and how its ways stood: said
+    /// once, by the new key itself, also where the vault was locked and
+    /// nobody could look before. The oldest that was not taken yet; `None`
+    /// if none was made since.
     pub(crate) fn take_new_key_note(&self) -> Option<NewKeyNote> {
-        self.new_key_note().take()
+        self.new_key_notes().pop_front()
     }
 
     fn used(&self) -> MutexGuard<'_, Option<Instant>> {
@@ -2621,6 +2622,9 @@ impl Vault {
     /// not moved over. A wrong master password costs the work of a right
     /// one: the key is made from it either way, even for a vault that has
     /// no master password at all.
+    ///
+    /// Under an open vault only the head its key proves counts
+    /// ([`Vault::head_to_prove`]).
     pub fn proves_master(&self, master: &Secret) -> Result<(), SecretError> {
         self.after_deriving(
             |found, made| match found {
@@ -2635,10 +2639,11 @@ impl Vault {
                     }
                 }
             },
-            // Under the lock only for the count of wrong master passwords,
-            // which another window may be counting as well.
+            // Under the lock for the head it is proved against, and for the
+            // count of wrong master passwords, which another window may be
+            // counting as well.
             |turn, found, made| {
-                let found = found.ok_or(SecretError::NotSetUp)?;
+                let found = self.head_to_prove(turn, found)?;
                 let held = turn.held()?;
                 match found {
                     HeadOnDisk::First(first) => self
@@ -2652,6 +2657,29 @@ impl Vault {
                 }
             },
         )
+    }
+
+    /// The head a proof counts against, in this turn. Of an open vault that
+    /// is the one its key proves ([`Vault::key_and_head`]), never one that is
+    /// only sound in itself: whoever can write the files puts a head of their
+    /// own there, proves with their own password, and puts the real one back
+    /// (finding H2 of the review of `ea61f7d0`). It may also be an older
+    /// state of this vault (review of the branch, L2). The vault locks then,
+    /// as for any other access, which is what the log hears.
+    ///
+    /// `found`: the head as it was read in this turn. For a locked vault that
+    /// is all there is, so whatever needs the vault open must not go by a
+    /// proof that was made while it was locked.
+    fn head_to_prove(
+        &self,
+        turn: &Turn<'_>,
+        found: Option<HeadOnDisk>,
+    ) -> Result<HeadOnDisk, SecretError> {
+        if self.is_open() {
+            Ok(self.key_and_head(turn, Use::Quiet)?.1)
+        } else {
+            found.ok_or(SecretError::NotSetUp)
+        }
     }
 
     /// Gives the vault another master password. The old one is checked by
@@ -2720,14 +2748,8 @@ impl Vault {
         made: &mut Derivations<'a>,
     ) -> Result<(), SecretError> {
         // An open vault is changed under the head its key proves, never under
-        // one that only opens with the same master password: that may be an
-        // older state of this vault, put there while the key was made (review
-        // of the branch, L2). It locks then, as for any other access.
-        let found = if self.is_open() {
-            self.key_and_head(turn, Use::Quiet)?.1
-        } else {
-            found.ok_or(SecretError::NotSetUp)?
-        };
+        // one that only opens with the same master password.
+        let found = self.head_to_prove(turn, found)?;
         let held = turn.held()?;
         let head = match found {
             HeadOnDisk::First(first) => {
@@ -2842,9 +2864,13 @@ impl Vault {
 
     /// Whether this is what the hardware key of this way answers, found
     /// out by doing what opening does: the key of the vault is unwrapped
-    /// with it and thrown away. Changes nothing and opens nothing.
+    /// with it and thrown away. Changes nothing and opens nothing. Under an
+    /// open vault only the head its key proves counts
+    /// ([`Vault::head_to_prove`]).
     pub fn proves_key(&self, way: &str, answer: &Secret) -> Result<(), SecretError> {
-        match self.head()?.ok_or(SecretError::NotSetUp)? {
+        let turn = self.turn()?;
+        let found = self.head()?;
+        match self.head_to_prove(&turn, found)? {
             // A vault in the first format has its master password and no
             // other way in.
             HeadOnDisk::First(_) => Err(SecretError::NoSuchWay),
@@ -4180,7 +4206,8 @@ impl Vault {
             return Err(SecretError::TooLarge);
         }
         let renewed = self.rewrite(held, head, &carried, next, &ways, new_key)?;
-        *self.new_key_note() = Some(NewKeyNote { given_up, stand });
+        self.new_key_notes()
+            .push_back(NewKeyNote { given_up, stand });
         Ok(renewed)
     }
 

@@ -50,6 +50,44 @@ fn a_key_that_was_held_or_refused_changed_nothing() {
     assert!(!is_refusal(&Response::Done));
 }
 
+// Finding L1 of the review of `ea61f7d0`. Two requests give the vault a new key,
+// and the second one begins before the first has read what its key gave up.
+// Fails if `around` drops what is there when it begins (`take_new_key_note`
+// before the change), or if a second note takes the place of the first
+// (`Vault::new_key_notes`): the word was never written.
+#[test]
+fn what_another_new_key_said_is_written_by_whoever_comes_first() {
+    use crate::secrets::Secret;
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Vault::open(&directory);
+    let master = Secret::new(b"not-a-real-master-password".to_vec());
+    let next = Secret::new(b"not-another-real-master-password".to_vec());
+    vault.set_up(&master).unwrap();
+    let answer = Secret::new(vec![1; 32]);
+    vault
+        .add_hardware_key("Key", &[0xC0, 1], [1; 32], &answer)
+        .unwrap();
+    // Somebody strikes the key out of the head.
+    let head = directory.join("vault.json");
+    let text = std::fs::read_to_string(&head).unwrap();
+    let mut struck: serde_json::Value = serde_json::from_str(&text).unwrap();
+    struck["ways"].as_array_mut().unwrap().pop();
+    std::fs::write(&head, struck.to_string()).unwrap();
+    assert_eq!(vault.ways_stand(), Ok(WaysStand::Changed));
+
+    let log = SecurityLog::open(&place.path().join("audit"));
+    vault.change_master_password(&master, &next, &[]).unwrap();
+    around(Some(&vault), &log, Act::NewKey, || {
+        vault.change_master_password(&next, &master, &[]).unwrap();
+        Response::Done
+    });
+    let read = log.log().unwrap().recent(10).unwrap();
+    let words: Vec<_> = read.entries.into_iter().map(|entry| entry.tool).collect();
+    assert_eq!(words, [CHANGED_WHILE_DIFFERING]);
+    assert!(vault.take_new_key_note().is_none(), "told once");
+}
+
 // Fails if a key that was refused while the ways read "changed" is logged as
 // the user's confirmation of the list, or if one that was added is not.
 #[test]

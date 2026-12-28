@@ -30,8 +30,9 @@ pub const ON_MACHINE: [MachineItem; 2] = [MachineItem::Level(Level::Run), Machin
 /// The ids of the register beside the vault and of its note.
 const FILE: &str = "11a1750be51de07e11a1750be51de07e";
 pub const NOTE: &str = "11a1750be51de07e11a1750be51de07f";
-/// The note of the draft for an end, and the one that says which write into
-/// the register of the vault was the last.
+/// The draft for an end, its note, and the one that says which write into the
+/// register of the vault was the last.
+const DRAFT: &str = "11a1750be51de07e11a1750be51de080";
 pub const DRAFT_NOTE: &str = "11a1750be51de07e11a1750be51de081";
 pub const WITNESS: &str = "11a1750be51de07e11a1750be51de082";
 /// What somebody writes there who wants Mimir to count on from it: the next
@@ -92,7 +93,8 @@ pub struct Owner {
     /// What the user had chosen when this window last read all of it; `None`
     /// if it never did.
     pub knew: [Option<Knew>; 2],
-    /// While the vault is gone: this window was told of a write it never saw.
+    /// While the vault is gone or locked: this window was told of a write it
+    /// never saw.
     pub doubts: [bool; 2],
     /// Somebody wrote beside the vault that it ended with this write and left
     /// nothing.
@@ -171,6 +173,9 @@ pub struct World {
     pub first: usize,
     /// Somebody harmed the two files, and no window looked since.
     pub unseen: bool,
+    /// Somebody put an empty draft in the place of the one of the end that is
+    /// about to happen.
+    pub draft_emptied: bool,
     /// What happened, for the message of a failure.
     pub story: Vec<String>,
     /// Each invariant that was broken, and how at first.
@@ -258,6 +263,7 @@ impl World {
             older: None,
             first: A,
             unseen: false,
+            draft_emptied: false,
             story: Vec::new(),
             wrong: BTreeMap::new(),
         }
@@ -336,7 +342,8 @@ impl World {
         let ahead = |owner: &Owner| owner.witness.is_some_and(|last| last > owner.writes);
         for who in [A, B] {
             let doubts = self.owner.doubts[who] || ahead(&self.owner);
-            self.owner.doubts[who] = self.missing(who) && doubts;
+            let locked = self.has_vault() && !self.is_open(who);
+            self.owner.doubts[who] = (self.missing(who) || locked) && doubts;
             let owner = &self.owner;
             let left = owner.handed[who] || (owner.knows_the_last(who) && owner.all_beside());
             self.owner.handed[who] = self.missing(who) && left;
@@ -481,6 +488,7 @@ impl World {
 
     /// The first half of an end, as the core does it: before the proof.
     pub fn begin_end(&mut self, who: usize) {
+        self.draft_emptied = false;
         let window = &self.windows[who];
         assert!(window.seals.note_end(&window.store));
         // The draft says of which write it is, and so does the note.
@@ -490,6 +498,7 @@ impl World {
     /// The proof is right. `false` if the vault stays because another window
     /// restricted something meanwhile.
     pub fn finish_end(&mut self, who: usize, knew: bool) -> bool {
+        let emptied = std::mem::replace(&mut self.draft_emptied, false);
         let beside = self.beside();
         let window = &self.windows[who];
         window.place.lock();
@@ -510,13 +519,19 @@ impl World {
         self.wrote(who, &beside);
         if !knew {
             self.lose();
+        } else if emptied {
+            // This window knows what was in it: nothing is lost, and it says
+            // that somebody was there.
+            self.owner.words += 1;
         }
         true
     }
 
-    /// Whether this window can say what the register of the vault says now.
+    /// Whether this window can say what the register of the vault says now. A
+    /// locked one goes by what it read, unless it was told of a later write.
     pub fn knows(&self, who: usize) -> bool {
-        self.owner.current[who] && !self.owner.damaged
+        let told = !self.is_open(who) && self.owner.doubts[who];
+        self.owner.current[who] && !self.owner.damaged && !told
     }
 
     /// The user deletes the vault in this window.
@@ -712,6 +727,21 @@ impl World {
         };
         let note = json!({"kind": about, "entry": text});
         self.windows[A].store.put(HELD_KIND, id, &note).unwrap();
+    }
+
+    /// Puts a draft that fits, with a higher number, and says that nothing was
+    /// restricted in the place of the one that is there. `false` if there is
+    /// none that speaks of an end.
+    pub fn empty_the_draft(&mut self) -> bool {
+        let Some(text) = self.note(DRAFT_NOTE).filter(|text| text.contains(" of=")) else {
+            return false;
+        };
+        let number = text.split(' ').next().and_then(|last| last.parse().ok());
+        let last: u64 = number.expect("a note begins with its number");
+        let _ = self.windows[A].store.delete(BESIDE_KIND, DRAFT).unwrap();
+        self.plant_note(DRAFT_NOTE, &format!("{} -", last + 1));
+        self.draft_emptied = true;
+        true
     }
 
     /// Takes the note of the last write into the register away.

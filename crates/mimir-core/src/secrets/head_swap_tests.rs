@@ -465,6 +465,54 @@ fn a_head_taken_away_under_an_open_vault_locks_it() {
     assert_eq!(all_but_the_head(&directory), before);
 }
 
+// Finding H2 of the review of `ea61f7d0`. Fails if `proves_master` or
+// `proves_key` takes the head on disk as it is under an open vault
+// (`Vault::head_to_prove`): a foreign head with its own way in was a proof,
+// and with the real head put back the vault was still open.
+#[test]
+fn a_proof_under_an_open_vault_counts_only_against_the_head_of_its_key() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let vault = Vault::open(&directory);
+    vault.set_up(&secret(MASTER)).unwrap();
+    vault.put(&id(LOGIN), &secret("made-up-login")).unwrap();
+    let real_head = std::fs::read_to_string(directory.join(HEAD)).unwrap();
+
+    // A vault of somebody else, with ways of their own.
+    let theirs = place.path().join("theirs");
+    let other = Vault::open(&theirs);
+    let password = secret("not-the-password-of-this-vault");
+    let answer = Secret::new(vec![9; KEY_LENGTH]);
+    other.set_up(&password).unwrap();
+    let way = other
+        .add_hardware_key("Theirs", &[0xC0, 9], [9; KEY_LENGTH], &answer)
+        .unwrap();
+    let their_head = std::fs::read_to_string(theirs.join(HEAD)).unwrap();
+
+    type Proof<'a> = (&'a str, Box<dyn Fn() -> Result<(), SecretError> + 'a>);
+    let proofs: Vec<Proof<'_>> = vec![
+        ("master", Box::new(|| vault.proves_master(&password))),
+        ("key", Box::new(|| vault.proves_key(&way.id, &answer))),
+    ];
+    for (what, proof) in &proofs {
+        write_head_text(&directory, &their_head);
+        assert_eq!(proof(), Err(SecretError::Locked), "{what}");
+        write_head_text(&directory, &real_head);
+        assert!(!vault.is_open(), "{what}");
+        assert_eq!(
+            vault.room_for_key("Theirs"),
+            Err(SecretError::Locked),
+            "{what}"
+        );
+        // Their ways are none into this vault, and the own one still is.
+        assert!(proof().is_err(), "{what}");
+        vault.unlock(&secret(MASTER)).unwrap();
+        assert!(proof().is_err(), "{what}");
+        assert!(vault.is_open(), "{what}: a wrong proof locks nothing");
+        assert_eq!(vault.proves_master(&secret(MASTER)), Ok(()), "{what}");
+    }
+}
+
 #[test]
 fn a_new_key_made_by_this_run_leaves_the_vault_open_under_its_new_head() {
     // The other side of the rule: what the key in memory opened is renewed
