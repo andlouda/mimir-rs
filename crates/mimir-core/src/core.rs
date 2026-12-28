@@ -8013,7 +8013,7 @@ fn start_seals_anew(
     log: Option<&AuditLog>,
     proof: &VaultProof,
 ) -> Result<Response, Response> {
-    let vault = proved_open(memory, vault, key, proof)?;
+    proved_open(memory, vault, key, proof)?;
     // Said before the log is written: seals that read are not made anew.
     if seals.state() != crate::seal::SealState::Unreadable {
         return Err(error(
@@ -8046,7 +8046,7 @@ fn make_record_key_anew(
     log: Option<&AuditLog>,
     proof: &VaultProof,
 ) -> Result<Response, Response> {
-    let vault = proved_open(memory, vault, key, proof)?;
+    proved_open(memory, vault, key, proof)?;
     // Offered as well while its last step is still to do (the key is
     // made, old files of isolation are not set aside yet).
     let waits = |record: &&RecordStore| record.key_is_orphaned() || record.anew_unfinished();
