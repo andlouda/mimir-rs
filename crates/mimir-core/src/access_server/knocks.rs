@@ -10,9 +10,12 @@
 //! no number of silent connections keeps it out.
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::Notify;
+use tokio::time::timeout;
 
 /// Those that stand there, the oldest first.
 #[derive(Default)]
@@ -64,6 +67,26 @@ impl Knocking {
     }
 }
 
+/// How long a connection that has to go for a newcomer is still listened to.
+/// Short: each of a flood stays open for as long.
+const LAST_MOMENT: Duration = Duration::from_millis(20);
+
+/// What was `said`, or `None` for one that has to `leave` before it said
+/// anything. Who has said it already is not sent away unheard (finding N9):
+/// the hello can lie there without its task having looked, so one that has to
+/// leave is listened to for [`LAST_MOMENT`] more.
+pub(super) async fn heard_or_sent_away<T>(
+    said: impl Future<Output = T>,
+    leave: impl Future<Output = ()>,
+) -> Option<T> {
+    tokio::pin!(said);
+    tokio::select! {
+        biased;
+        first = &mut said => Some(first),
+        () = leave => timeout(LAST_MOMENT, said).await.ok(),
+    }
+}
+
 impl Drop for Knocking {
     fn drop(&mut self) {
         let mut standing = self.knocks.standing();
@@ -74,11 +97,10 @@ impl Drop for Knocking {
 }
 
 #[cfg(test)]
+mod heard_tests;
+
+#[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use tokio::time::timeout;
-
     use super::*;
 
     /// Fails if the newcomer or the one before it goes: a client that is just

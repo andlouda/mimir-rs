@@ -179,9 +179,6 @@ const NO_ANSWER: &str =
     "Mimir has no answer that belongs to this call; whether it was carried out is not known";
 const ANSWER_TOO_LONG: &str =
     "the answer to this call is longer than a message may be and was not sent";
-/// How long a connection that has to go for a newcomer is still listened to.
-/// Short: each of a flood stays open for as long.
-const LAST_MOMENT: Duration = Duration::from_millis(20);
 const NOT_ADMITTED: &str = "Mimir cannot admit a client right now";
 
 /// Tells the time in milliseconds since the Unix epoch.
@@ -777,22 +774,10 @@ async fn greet<'a>(
 ) -> Option<Listed<'a>> {
     // Nothing in time, or somebody else needs the room: closed without a
     // word. The log hears of it once in a while.
-    let first = {
-        let said = timeout(shared.limits.hello_patience, next_message(stream));
-        tokio::pin!(said);
-        tokio::select! {
-            biased;
-            first = &mut said => first.ok(),
-            // Who has said it already is not sent away unheard (finding N9):
-            // the hello can lie there without this task having looked.
-            () = knocking.sent_away() => timeout(LAST_MOMENT, said)
-                .await
-                .ok()
-                .and_then(Result::ok),
-        }
-    };
+    let said = timeout(shared.limits.hello_patience, next_message(stream));
+    let first = knocks::heard_or_sent_away(said, knocking.sent_away()).await;
     drop(knocking);
-    let first = first.unwrap_or(Incoming::End);
+    let first = first.and_then(Result::ok).unwrap_or(Incoming::End);
     if !matches!(first, Incoming::Message(ClientMessage::Hello { .. })) {
         shared.service.no_hello();
     }
