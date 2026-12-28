@@ -329,6 +329,7 @@ notice.secret_vault_closed: "The profile is saved. What you typed as its passwor
 notice.secret_not_forgotten: "The secret was not deleted: %{reason}"
 notice.vault_failed: "The vault did not do this: %{reason}"
 notice.profile_not_saved: "The profile was not saved: %{reason}"
+notice.profile_changed_since: "The profile was not saved: it was changed since you opened it here. Close it, open it again and make your change to what it says now."
 settings.instance: "Instance"
 settings.instance_own: "your own Mimir"
 settings.instance_named: "%{name}: separate from your own Mimir. Its own data, vault, connections and sessions."

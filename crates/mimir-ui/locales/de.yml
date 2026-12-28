@@ -329,6 +329,7 @@ notice.secret_vault_closed: "Das Profil ist gespeichert. Was du als Passwort ode
 notice.secret_not_forgotten: "Das Geheimnis wurde nicht gelöscht: %{reason}"
 notice.vault_failed: "Der Tresor hat das nicht getan: %{reason}"
 notice.profile_not_saved: "Das Profil wurde nicht gespeichert: %{reason}"
+notice.profile_changed_since: "Das Profil wurde nicht gespeichert: Es wurde geändert, seit du es hier geöffnet hast. Schließ es, öffne es noch einmal und mach deine Änderung an dem, was dort jetzt steht."
 settings.instance: "Instanz"
 settings.instance_own: "dein eigenes Mimir"
 settings.instance_named: "%{name}: getrennt von deinem eigenen Mimir. Eigene Daten, eigener Tresor, eigene Verbindungen und Sitzungen."

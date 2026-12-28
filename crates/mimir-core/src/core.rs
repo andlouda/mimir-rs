@@ -3040,7 +3040,7 @@ impl State {
             }
             Request::ListProfiles {} => {
                 let profiles = self.profiles.clone();
-                answer_later(reply, move || profiles.list());
+                answer_later(reply, move || profiles.list_for_window());
                 return;
             }
             Request::SaveProfile { profile } => {
@@ -3084,8 +3084,8 @@ impl State {
                         // that cannot be made sure, nothing is saved
                         // (`crate::hop_secrets`).
                         // Asked only of a profile that would be saved.
-                        let left = crate::ssh_profile::check(&profile)
-                            .is_ok()
+                        let overtaken = profiles.is_overtaken(&profile);
+                        let left = (!overtaken && crate::ssh_profile::check(&profile).is_ok())
                             .then(|| {
                                 let cleared = sources_to_clear(&profiles, &sources, &profile.id);
                                 crate::hop_secrets::clear_for_changed_hops(
@@ -3105,7 +3105,7 @@ impl State {
                                      about ({left:?})"
                                 ),
                             ),
-                            None => profiles.save(&profile),
+                            None => profiles.save_from_window(&profile),
                         };
                         // A jump host that is gone takes its secret along,
                         // before the window hears of the save: what it
