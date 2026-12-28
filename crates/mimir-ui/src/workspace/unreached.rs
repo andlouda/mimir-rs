@@ -203,6 +203,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(answer) = answer else {
+            // No pane follows this one: a session that was to be resumed
+            // in it is not.
+            self.past.end_wish(pane);
             cx.notify();
             return;
         };
@@ -244,6 +247,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !connect {
+            // No pane follows this one: a session that was to be resumed
+            // in it is not.
+            self.past.end_wish(pane);
+        }
         let id = self.pane_profiles.get(&pane).cloned();
         match id.filter(|_| connect) {
             Some(id) => self.log_in_answered(id, pane, LoginAnswer::Way, window, cx),

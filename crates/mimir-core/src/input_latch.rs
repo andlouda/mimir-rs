@@ -122,6 +122,23 @@ fn is_mouse_report(bytes: &[u8]) -> bool {
 pub(crate) struct Stamp {
     source: InputSource,
     at: Instant,
+    /// The input is a line of the core's that it sends with Enter, and
+    /// that may only be the first text of its pane ([`FirstLine`]).
+    first: Option<FirstLine>,
+}
+
+/// What a line that the core sends with Enter carries with it to the
+/// place where the core takes it up (`core/typed_into.rs`): that very
+/// input is judged there, in the order of the core's queue, and no other
+/// input can be taken for it (finding R3-L1 of the review of 25 December
+/// 2026). Only [`Stamp::first_line`] makes one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FirstLine {
+    /// The line starts a session that resumes isolated: it goes only into
+    /// a pane the core was told is isolated, and is still told so when it
+    /// takes the line up (finding R5-M2 of the review of the earlier
+    /// sessions).
+    pub(crate) must_be_isolated: bool,
 }
 
 impl Stamp {
@@ -130,7 +147,25 @@ impl Stamp {
         Self {
             source,
             at: Instant::now(),
+            first: None,
         }
+    }
+
+    /// The stamp of a line the core types itself on the user's word and
+    /// sends with Enter: it stands alone like everything the core types
+    /// ([`InputSource::OnBehalf`]), and it says of itself that it may only
+    /// be the first text of its pane.
+    pub(crate) fn first_line(first: FirstLine) -> Self {
+        Self {
+            source: InputSource::OnBehalf,
+            at: Instant::now(),
+            first: Some(first),
+        }
+    }
+
+    /// What it carries if it stamps such a line.
+    pub(crate) fn first(&self) -> Option<FirstLine> {
+        self.first
     }
 }
 
@@ -138,6 +173,17 @@ impl Stamp {
     /// Whether it was a client that asked.
     pub(crate) fn is_client(&self) -> bool {
         self.source == InputSource::Client
+    }
+
+    /// Whether what it stamps may leave text in the input line of a
+    /// program: what the user or a client typed or pasted, and what the
+    /// core types on the user's word. An answer of the terminal and a
+    /// report of the mouse are no text of anybody's.
+    pub(crate) fn leaves_text(&self) -> bool {
+        matches!(
+            self.source,
+            InputSource::User | InputSource::Client | InputSource::OnBehalf
+        )
     }
 }
 
@@ -231,6 +277,7 @@ mod tests {
         Stamp {
             source,
             at: start + Duration::from_millis(ms),
+            first: None,
         }
     }
 

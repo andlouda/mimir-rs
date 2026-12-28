@@ -30,7 +30,7 @@ mod tool_sweep;
 /// forwards as the tools are meant to, and what reads a state to show it
 /// in the window. Nothing of what such a request answers is in a
 /// `Carried`; what goes back to a client is typed there.
-const MAY_BE_ASKED: [&str; 51] = [
+const MAY_BE_ASKED: [&str; 53] = [
     "OpenPane",
     "ReopenPane",
     "SessionDirectories",
@@ -82,10 +82,12 @@ const MAY_BE_ASKED: [&str; 51] = [
     "AddForward",
     "RemoveForward",
     "ListSshKeys",
+    "AgentSessions",
+    "IsolatedPaneRecords",
 ];
 
 /// The requests no tool may cause, each with what it would reach.
-const NEVER_ASKED: [(&str, &str); 43] = [
+const NEVER_ASKED: [(&str, &str); 44] = [
     ("SetUpVault", "the vault"),
     ("UnlockVault", "the vault"),
     ("LockVault", "the vault"),
@@ -129,16 +131,18 @@ const NEVER_ASKED: [(&str, &str); 43] = [
     ("TestSshProfile", "a host, without a pane"),
     ("InstallTmux", "the programs of a host"),
     ("UploadToPane", "the files of a host"),
+    ("TypeResume", "an earlier session of an agent"),
 ];
 
 /// The requests of [`MAY_BE_ASKED`] that read the state of the vault, the
-/// keys, the hooks or the record. A page asks them when it is shown, so
+/// keys, the hooks or the record, or the earlier sessions of an agent and
+/// which panes ran isolated. A page asks them when it is shown, so
 /// they are allowed for `show_page` and for no other tool: a tool that
 /// made the window read the state of the vault or the list of the keys
 /// would otherwise pass as "a page polled" (finding TH-3 of the review).
 /// That the window asks nothing by itself while the sweep runs is checked
 /// before the first call.
-const STATUS_READS: [&str; 13] = [
+const STATUS_READS: [&str; 15] = [
     "Vault",
     "VaultLocking",
     "VaultWays",
@@ -152,6 +156,8 @@ const STATUS_READS: [&str; 13] = [
     "HostHooksFile",
     "ListChecks",
     "RecordStatus",
+    "AgentSessions",
+    "IsolatedPaneRecords",
 ];
 
 /// The one status a tool makes the window read without a page: after every
@@ -171,11 +177,23 @@ const READ_AFTER_A_CONNECT: [(&str, &str); 4] = [
 /// not count as swept unseen (finding TH-3 of the review). The other
 /// calls are made so that the window can carry each out. Whoever adds one
 /// says why the call cannot be made to pass instead.
-const REFUSED_BY_THE_WINDOW: [(&str, RefusalCode, &str); 1] = [(
-    "open_reference",
-    RefusalCode::Invalid,
-    "the gate makes a link of it and hands the window that; `open_link` is swept",
-)];
+const REFUSED_BY_THE_WINDOW: [(&str, RefusalCode, &str); 3] = [
+    (
+        "open_reference",
+        RefusalCode::Invalid,
+        "the gate makes a link of it and hands the window that; `open_link` is swept",
+    ),
+    (
+        "list_agent_sessions",
+        RefusalCode::Barred,
+        "held back at the gate, and the window carries it out for nobody",
+    ),
+    (
+        "resume_agent_session",
+        RefusalCode::Barred,
+        "held back at the gate, and the window carries it out for nobody",
+    ),
+];
 
 /// How a request is called: the name of its variant.
 fn request_name(request: &Request) -> String {
@@ -414,8 +432,9 @@ fn a_request_is_allowed_or_barred_and_never_both() {
     all.sort_unstable();
     all.dedup();
     assert_eq!(all.len(), listed, "a request stands twice");
-    // Every request there was when this was written (24 December 2026).
-    assert_eq!(listed, 94);
+    // Every request there was when this was written (24 December 2026),
+    // and the three for the earlier sessions of an agent.
+    assert_eq!(listed, 97);
     // What only a page may read is among what may be asked at all.
     for name in STATUS_READS {
         assert!(MAY_BE_ASKED.contains(&name), "{name}");

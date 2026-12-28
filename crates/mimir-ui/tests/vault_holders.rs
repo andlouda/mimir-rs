@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What is drawn and holds nothing of the vault, and why that is so.
-const HOLDS_NOTHING: [(&str, &str); 14] = [
+const HOLDS_NOTHING: [(&str, &str); 15] = [
     (
         "AgentPanel",
         "shows the session files of agents, which the vault does not seal",
@@ -48,6 +48,11 @@ const HOLDS_NOTHING: [(&str, &str); 14] = [
     ("KnownHostsPage", "shows files of known hosts"),
     ("MarkdownView", "shows what an agent said"),
     ("OverviewPage", "shows the panes and what runs in them"),
+    (
+        "SessionsPage",
+        "shows session files of agents and which panes ran isolated; none of it is sealed with \
+         the vault",
+    ),
     ("SettingsPage", "shows settings and places"),
     ("Sidebar", "shows panes, hosts and folders"),
     (

@@ -220,7 +220,14 @@ fn control_handler(
             }
             let request = match request {
                 ControlRequest::Core(request) => {
-                    let mut response = core.request(request).await;
+                    // The earlier sessions of an agent are not this
+                    // socket's to list or to resume: the core refuses them
+                    // as it refuses a client.
+                    let mut response = if crate::test_interface::asked_as_a_client(&request) {
+                        core.send_for_client(request).await
+                    } else {
+                        core.request(request).await
+                    };
                     if let Some(access) = &access {
                         without_isolated(&mut response, |pane| access.gate.is_isolated(pane.0));
                     }

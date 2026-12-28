@@ -72,6 +72,11 @@ pub trait Adapter: Sync {
     /// them runs. An entry that stands in such a file does nothing.
     fn hooks_switched_off(&self, hook_file: &[u8]) -> bool;
 
+    /// The command that goes on with the earlier session of this id, as
+    /// single words and never as text for a shell. `None` where the agent
+    /// cannot ([`Abilities::resumes`]) or the id has not the form of one.
+    fn resume(&self, session: &str) -> Option<Vec<String>>;
+
     /// What these bytes, typed into its pane at once, answer.
     fn answer_keys(&self, bytes: &[u8]) -> AnswerKeys;
 }

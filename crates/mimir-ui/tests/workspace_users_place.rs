@@ -148,6 +148,13 @@ fn sample(name: &str) -> Tool {
             side: PaneSide::Below,
         },
         "list_pane_rights" => Tool::ListPaneRights {},
+        "list_agent_sessions" => Tool::ListAgentSessions { profile },
+        "resume_agent_session" => Tool::ResumeAgentSession {
+            profile,
+            project: "-home-u-proj".into(),
+            session: "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e".into(),
+            name: None,
+        },
         other => panic!(
             "the tool {other} has no call in this walk: add one, so that the rule \
              \"a client never takes the keyboard\" is tried for it"
@@ -170,6 +177,9 @@ enum Answered {
     /// Refused as not for the window to do, or for what the call names
     /// that is not there (`invalid`).
     NotHere,
+    /// Held back at the gate, and refused by the window in the same words
+    /// (`barred`).
+    HeldBack,
 }
 
 /// The seven tools of finding H1 are carried out here, every one: a walk
@@ -215,6 +225,7 @@ fn expected(name: &str) -> Answered {
         "list_panes" | "wait_for" | "current_access" | "list_pane_rights" | "open_reference" => {
             Answered::NotHere
         }
+        "list_agent_sessions" | "resume_agent_session" => Answered::HeldBack,
         other => panic!("the walk does not say what {other} is answered with"),
     }
 }
@@ -279,6 +290,7 @@ fn call(setup: &mut Setup, name: &str) {
     match expected(name) {
         Answered::Carried => assert_eq!(code, None, "{name} was refused: {answer:?}"),
         Answered::NotHere => assert_eq!(code, Some(RefusalCode::Invalid), "{name}: {answer:?}"),
+        Answered::HeldBack => assert_eq!(code, Some(RefusalCode::Barred), "{name}: {answer:?}"),
     }
 }
 

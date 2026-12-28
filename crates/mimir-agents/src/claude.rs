@@ -32,6 +32,7 @@
 //! screen to tell two sessions in one directory apart. That is not here.
 
 mod hook_event;
+mod past;
 
 use mimir_proto::{AgentEvent, AgentKind};
 use serde_json::{Map, Value};
@@ -176,6 +177,10 @@ pub fn names_working_directory(head: &[u8], working_directory: &str) -> bool {
 }
 
 pub use hook_event::{event_from, is_session_id, HookEvent, HookEventName};
+pub use past::{
+    is_resumable_directory, resume_directory, session_file_name, session_id, summary, PastSummary,
+    MAX_RESUME_DIRECTORY_BYTES,
+};
 
 /// What a host sends of an event, put together by a program every host has:
 /// the sender in perl and in Python that Mimir's reporting command starts
@@ -198,8 +203,7 @@ impl Adapter for ClaudeCode {
             checks: true,
             records: true,
             session_files: true,
-            // It can; Mimir does not offer it yet.
-            resumes: false,
+            resumes: true,
         }
     }
 
@@ -224,6 +228,13 @@ impl Adapter for ClaudeCode {
                 .is_some_and(|value| *value != Value::Bool(false)),
             _ => false,
         }
+    }
+
+    /// Only an id in the narrow form of [`session_file_name`]: no character
+    /// of it means anything to a shell, and it is never read as an option.
+    fn resume(&self, session: &str) -> Option<Vec<String>> {
+        session_file_name(session)?;
+        Some(["claude", "--resume", session].map(str::to_owned).to_vec())
     }
 
     /// Narrow on purpose (review finding AS-5): a key counts only if it

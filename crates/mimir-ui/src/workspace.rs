@@ -88,6 +88,7 @@ mod hosts_without_pane;
 mod known_hosts;
 mod overview;
 mod pane_rights;
+mod past_sessions;
 mod reads;
 mod record;
 mod restarted;
@@ -114,6 +115,7 @@ pub use access::{
 };
 pub use branch::BRANCHES_EVERY;
 pub use hosts_without_pane::HOSTS_WITHOUT_PANE_EVERY;
+pub use past_sessions::{Patience as ResumePatience, HELD_BACK};
 pub use ssh_keys::{switch_offer_words, switched_words};
 
 actions!(
@@ -147,6 +149,9 @@ actions!(
         OpenAudit,
         /// Shows the page with the vault in the place of the panes.
         OpenVault,
+        /// Shows the page with the earlier sessions of Claude Code in the
+        /// place of the panes.
+        OpenSessions,
         /// Isolates the active pane from AI clients, or ends its isolation.
         ToggleIsolation,
         /// Asks the core to let simple AI commands run unasked in the
@@ -270,6 +275,7 @@ pub fn init(cx: &mut App) {
     audit_page::init(cx);
     record_page::init(cx);
     known_hosts_page::init(cx);
+    crate::sessions_page::init(cx);
     hooks_page::init(cx);
     overview_page::init(cx);
     ssh_page::init(cx);
@@ -281,6 +287,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-s", OpenSsh, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-k", OpenVault, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-l", OpenAudit, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-shift-g", OpenSessions, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-i", ToggleIsolation, Some(KEY_CONTEXT)),
         // The pane menu shows these keys beside its entries.
         KeyBinding::new(
@@ -874,6 +881,9 @@ pub struct Workspace {
     /// The page "Known hosts", while it stands in the place of the panes,
     /// and the pane whose host sent another key, if it is about one.
     known_hosts: Option<(Entity<KnownHostsPage>, Subscription)>,
+    /// The page "Sessions", and what is held for resuming an earlier
+    /// session of Claude Code (`past_sessions`).
+    past: past_sessions::Past,
     changed_key_of: Option<PaneId>,
     /// How many times the vault was locked while this window ran. A read
     /// of something sealed with the vault that was asked for before a lock
@@ -1281,6 +1291,7 @@ impl Workspace {
             audit_shown: false,
             record: None,
             known_hosts: None,
+            past: past_sessions::Past::default(),
             changed_key_of: None,
             vault_locks: 0,
             vault_clipboard: cx.new(|_| VaultClipboard::default()),
@@ -3404,7 +3415,7 @@ impl Workspace {
     fn open_pane_for(
         &mut self,
         placement: Option<(PaneId, Edge)>,
-        opened: Option<access::Answer>,
+        opened: Option<access::Opened>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3425,12 +3436,13 @@ impl Workspace {
         &mut self,
         placement: Option<(PaneId, Edge)>,
         session: Option<String>,
-        opened: Option<access::Answer>,
+        opened: Option<access::Opened>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let name = session.clone();
-        let by_client = opened.is_some();
+        // The user's own resume of a session listens for its pane too.
+        let by_client = matches!(opened, Some((access::Opener::Client, _)));
         if by_client {
             self.client_pane_coming();
         }
@@ -3473,7 +3485,7 @@ impl Workspace {
                             this.in_session_here(pane, name, cx);
                         }
                         this.place(pane, placement, cx);
-                        if let Some(opened) = opened {
+                        if let Some((_, opened)) = opened {
                             let _ = opened.send(Ok(Carried::Opened { pane: pane.0 }));
                         }
                     }
@@ -3492,7 +3504,7 @@ impl Workspace {
                     }
                     Response::Error { message, .. } => {
                         this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
-                        if let Some(opened) = opened {
+                        if let Some((_, opened)) = opened {
                             let _ = opened.send(Err(Refusal {
                                 code: RefusalCode::Busy,
                                 message: "The pane could not be opened.".to_owned(),
@@ -3899,6 +3911,7 @@ impl Workspace {
             self.overview = None;
             self.record = None;
             self.known_hosts = None;
+            self.past.page = None;
             // The user chose a pane: an overview or a page a client asked
             // for while a page was open does not come any more.
             self.overview_pending = None;
@@ -3921,6 +3934,7 @@ impl Workspace {
     /// programs run on behind it.
     fn show_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.known_hosts = None;
+        self.past.page = None;
         self.ai = None;
         self.vault = None;
         self.hooks = None;
@@ -3997,6 +4011,7 @@ impl Workspace {
     /// Shows the page about AI in the place of the panes.
     fn show_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.known_hosts = None;
+        self.past.page = None;
         self.settings = None;
         self.vault = None;
         self.hooks = None;
@@ -4088,8 +4103,9 @@ impl Workspace {
         let settings = self.settings.take().is_some();
         let ai = self.ai.take().is_some();
         let known = self.known_hosts.take().is_some();
+        let sessions = self.past.page.take().is_some();
         if ![
-            settings, ai, ssh, audit, vault, hooks, overview, record, known,
+            settings, ai, ssh, audit, vault, hooks, overview, record, known, sessions,
         ]
         .contains(&true)
         {
@@ -4104,6 +4120,7 @@ impl Workspace {
             mimir_proto::control::Page::Settings => settings,
             mimir_proto::control::Page::Ssh => ssh,
             mimir_proto::control::Page::Log => audit,
+            mimir_proto::control::Page::Sessions => sessions,
         };
         match (pending, page_pending) {
             // Not the overview itself: it was what the user just left.
@@ -4125,6 +4142,8 @@ impl Workspace {
             Some(PageKind::Vault)
         } else if self.hooks.is_some() {
             Some(PageKind::Hooks)
+        } else if self.past.page.is_some() {
+            Some(PageKind::Sessions)
         } else if self.overview.is_some() {
             Some(PageKind::Overview)
         } else if self.ssh_shown || self.known_hosts.is_some() {
@@ -4155,10 +4174,15 @@ impl Workspace {
         self.show_vault(window, cx);
     }
 
+    fn open_sessions(&mut self, _: &OpenSessions, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_sessions(window, cx);
+    }
+
     /// Shows the page with the hooks of Claude Code in the place of the
     /// panes. It reads the files as they are now.
     fn show_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.known_hosts = None;
+        self.past.page = None;
         self.settings = None;
         self.ai = None;
         self.vault = None;
@@ -4223,6 +4247,7 @@ impl Workspace {
     /// the core how the vault stands: that is the core's to say.
     fn show_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.known_hosts = None;
+        self.past.page = None;
         self.settings = None;
         self.ai = None;
         self.hooks = None;
@@ -4679,6 +4704,7 @@ impl Workspace {
     /// owner to read the log.
     fn show_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.known_hosts = None;
+        self.past.page = None;
         self.settings = None;
         self.ai = None;
         self.vault = None;
@@ -4722,6 +4748,7 @@ impl Workspace {
     /// asks the core for them: the list is the core's.
     fn show_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.known_hosts = None;
+        self.past.page = None;
         self.settings = None;
         self.ai = None;
         self.vault = None;
@@ -5156,6 +5183,10 @@ impl Workspace {
             );
         }
         let by_client = asked.is_some();
+        // An earlier session the user wants resumed with this connect.
+        let resume = self
+            .past
+            .wish_for_connect(answered.map(|(pane, _)| pane), by_client);
         let placement = asked
             .as_ref()
             .and_then(|_| self.beside_for_client())
@@ -5227,6 +5258,9 @@ impl Workspace {
                         }
                         this.pane_hosts.insert(pane, label);
                         this.note_pane_profile(pane, id.clone(), cx);
+                        if let Some(resume) = resume {
+                            this.type_resume(pane, resume, cx);
+                        }
                         // A connect: how the hooks of the host stand now.
                         this.ask_host_hooks(cx);
                         // The host may have named the session before this
@@ -5255,6 +5289,7 @@ impl Workspace {
                         } else if !this.secret_page_open() {
                             this.ssh_shown = false;
                             this.known_hosts = None;
+                            this.past.page = None;
                         }
                         this.update_sidebar(cx);
                     }
@@ -6266,10 +6301,8 @@ impl Workspace {
             }
             SidebarEvent::PaneChosen(pane) => self.activate(*pane, window, cx),
             SidebarEvent::InboxRequested => self.show_inbox(window, cx),
-            SidebarEvent::OverviewRequested => {
-                let view = self.overview_view(cx);
-                self.show_overview(view, true, window, cx);
-            }
+            SidebarEvent::OverviewRequested => self.show_overview_again(window, cx),
+            SidebarEvent::SessionsRequested => self.show_sessions(window, cx),
             SidebarEvent::SettingsRequested => self.show_settings(window, cx),
             SidebarEvent::AiRequested => self.show_ai(window, cx),
             SidebarEvent::HooksRequested => self.show_hooks(window, cx),
@@ -6760,7 +6793,13 @@ impl Workspace {
         // The user sees that a client did this.
         self.note =
             Some(t!("notice.ai_opened_local_session", session = session.as_str()).into_owned());
-        self.request_pane(None, Some(session), Some(asked), window, cx);
+        self.request_pane(
+            None,
+            Some(session),
+            Some((access::Opener::Client, asked)),
+            window,
+            cx,
+        );
         self.update_sidebar(cx);
     }
 
@@ -6916,6 +6955,7 @@ impl Workspace {
                 self.take_picture(pane, bytes, *format, cx)
             }
             TerminalViewEvent::Paste { text, confirmed } => {
+                self.user_typed_into(pane, cx);
                 let number = self.next_input_number();
                 let response = self.client.send(Request::Paste {
                     pane,
@@ -7192,6 +7232,7 @@ impl Workspace {
             || self.overview.is_some()
             || self.record.is_some()
             || self.known_hosts.is_some()
+            || self.past.page.is_some()
             || self.ssh_shown
             || self.audit_shown
     }
@@ -8310,6 +8351,8 @@ impl Render for Workspace {
             Some(page.clone().into_any_element())
         } else if let Some((page, _)) = &self.known_hosts {
             Some(page.clone().into_any_element())
+        } else if let Some((page, _)) = &self.past.page {
+            Some(page.clone().into_any_element())
         } else if self.ssh_shown {
             kept(&self.ssh)
         } else if self.audit_shown {
@@ -8371,6 +8414,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_ssh))
             .on_action(cx.listener(Self::open_audit))
             .on_action(cx.listener(Self::open_vault))
+            .on_action(cx.listener(Self::open_sessions))
             .on_action(cx.listener(Self::toggle_isolation))
             .on_action(cx.listener(Self::toggle_simple_commands))
             .on_action(cx.listener(Self::show_active_record))

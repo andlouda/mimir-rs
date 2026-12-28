@@ -69,6 +69,9 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_of_the_sidebar_and_of_th
             "ctrl-shift-s",
             "ctrl-shift-k",
             "ctrl-shift-l",
+            // The page "Sessions": the earlier sessions of Claude Code (24
+            // December 2026).
+            "ctrl-shift-g",
             "ctrl-,",
             "escape",
         ]
