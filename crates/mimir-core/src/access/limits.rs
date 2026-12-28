@@ -232,6 +232,22 @@ impl Gate {
         });
     }
 
+    /// The sets the registers leave of those that can be on in a session;
+    /// `None` where none of them bounds it.
+    pub(super) fn sets_bound(&self, session: &PaneSession) -> Option<BTreeSet<String>> {
+        let place = place_shown(session);
+        let mut most: Option<BTreeSet<String>> = None;
+        for kept in self.kept_registers() {
+            if let Some(sets) = kept.sets_at_most(&place) {
+                most = Some(match most {
+                    Some(both) => both.intersection(sets).cloned().collect(),
+                    None => sets.clone(),
+                });
+            }
+        }
+        most
+    }
+
     /// These sets are on in a session by the user's choice and no others,
     /// said inside [`Gate::gives`]. `false` if it may not be said any more.
     pub(super) fn lift_sets(

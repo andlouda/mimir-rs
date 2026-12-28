@@ -1,10 +1,11 @@
 //! One reading of the registers, with something that moves in the middle of
 //! it. What a decision makes of it is `tests/limits_table.rs`.
 
+use std::fs::File;
 use std::sync::Arc;
 
 use super::*;
-use crate::limits::Shown;
+use crate::limits::{Give, MachineItem, Shown};
 use crate::seal::MemorySeals;
 
 fn place() -> Place {
@@ -171,6 +172,13 @@ fn an_end_whose_draft_was_taken_back_does_not_happen() {
     // Asked again it goes.
     assert!(two.seals[0].note_end(&store));
     assert!(two.seals[0].limits_end_holds());
+    // What was taken back is nothing to a later one that has no draft: there is
+    // no vault here any more.
+    two.seals[0].end_not_done();
+    two.places[0].remove();
+    two.seals[0].vault_ended_with(|| {});
+    assert!(two.seals[0].note_end(&store));
+    assert!(two.seals[0].limits_end_holds());
 }
 
 /// Finding L5 of the same review. A write is noted before the vault is asked to
@@ -190,7 +198,7 @@ fn a_write_the_vault_did_not_take_overtakes_nobody() {
     let before = beside.witness().unwrap();
     let next = before.after(&at_most(Level::Read));
     beside.alone(|alone| {
-        assert!(alone);
+        assert!(alone.is_some());
         beside.bear_witness(next, alone);
         // Another thread, as another window is: it waits for the turn, and
         // gives up.
@@ -205,4 +213,153 @@ fn a_write_the_vault_did_not_take_overtakes_nobody() {
     assert_eq!(most(&two.seals[1]), Level::Read);
     beside.alone(|alone| beside.bear_witness(before, alone));
     assert_eq!(most(&two.seals[1]), Level::Read);
+}
+
+/// Another program holds the turn of all windows until this is dropped.
+fn turn_is_taken(two: &Two) -> File {
+    let directory = File::open(two._directory.path()).unwrap();
+    directory.lock().unwrap();
+    directory
+}
+
+fn end_the_vault(two: &Two) {
+    let store = Arc::new(Store::open(two._directory.path()).unwrap());
+    assert!(two.seals[0].note_end(&store));
+    two.places[0].remove();
+    two.seals[0].vault_ended();
+}
+
+/// Another program holds the turn of all windows: a window may be writing down
+/// a "no" in it. Fails if a level is raised all the same, beside the vault
+/// (`Beside::say`) or in it (`Seals::write_register`), if what restricts among
+/// the same words is dropped with it, or if the yes never counts again.
+#[test]
+fn without_the_turn_of_all_windows_a_no_counts_and_a_yes_does_not() {
+    for ended in [false, true] {
+        let two = two();
+        if ended {
+            end_the_vault(&two);
+        }
+        let seals = &two.seals[0];
+        let most = || seals.registers().most(&place());
+        let says = |words: &[Word]| seals.limits_say(words, seals.limits_moment());
+        let raise = Word::Give(Give::Level(place(), Level::Run));
+        let [lower] = at_most(Level::Navigate);
+        assert_eq!(most(), Level::Write, "ended: {ended}");
+
+        let held = turn_is_taken(&two);
+        assert!(!says(std::slice::from_ref(&raise)), "ended: {ended}");
+        assert_eq!(most(), Level::Write, "ended: {ended}");
+        assert!(!says(&[raise.clone(), lower]), "ended: {ended}");
+        assert_eq!(most(), Level::Navigate, "ended: {ended}");
+        drop(held);
+
+        assert!(says(&[raise]), "ended: {ended}");
+        assert_eq!(most(), Level::Run, "ended: {ended}");
+    }
+}
+
+/// The vault stays, and another window may be writing its own draft right now.
+/// Fails if `Beside::undo_draft` clears the place without the turn.
+#[test]
+fn without_the_turn_a_draft_is_not_taken_back() {
+    let two = two();
+    let store = Arc::new(Store::open(two._directory.path()).unwrap());
+    assert!(two.seals[0].note_end(&store));
+    let draft = &two.seals[0].inner.as_ref().unwrap().limits.draft;
+    let before = draft.now();
+    let held = turn_is_taken(&two);
+    two.seals[0].end_not_done();
+    drop(held);
+    assert_eq!(draft.now(), before);
+    // It counts for nothing while there is a vault.
+    let most = two.seals[1].registers().most(&place());
+    assert_eq!(most, Level::Write);
+}
+
+/// The vault is gone while another program holds the turn. Fails if
+/// `Beside::take_draft` empties the draft then, if what says that there was a
+/// vault goes, or if the draft is not taken over once the turn is free.
+#[test]
+fn without_the_turn_a_draft_is_not_taken_over() {
+    let two = two();
+    let store = Arc::new(Store::open(two._directory.path()).unwrap());
+    let seals = &two.seals[0];
+    let most = || seals.registers().most(&place());
+    assert!(seals.note_end(&store));
+    two.places[0].remove();
+    let held = turn_is_taken(&two);
+    let mut left = false;
+    seals.vault_ended_with(|| left = true);
+    assert!(!left);
+    assert_eq!(most(), Level::Write);
+    drop(held);
+    assert!(!seals.take_limits_lost(), "nothing was lost");
+    let draft = &seals.inner.as_ref().unwrap().limits.draft;
+    assert_eq!(draft.now(), Now::Is(Said::default()), "taken over");
+    assert_eq!(most(), Level::Write);
+}
+
+/// The log did not take the word for a loss, and another window is writing.
+/// Fails if `Beside::give_back_found` writes over that one without the turn, or
+/// if the loss is not said exactly once afterwards.
+#[test]
+fn a_loss_the_log_refused_is_owed_until_the_turn_is_free() {
+    let two = two();
+    end_the_vault(&two);
+    let seals = &two.seals[0];
+    let beside = &seals.inner.as_ref().unwrap().limits.beside;
+    let before = beside.now();
+    let held = turn_is_taken(&two);
+    seals.give_back_limits_lost();
+    assert_eq!(beside.now(), before, "nothing was written");
+    drop(held);
+    assert!(seals.take_limits_lost());
+    assert!(!seals.take_limits_lost(), "once");
+}
+
+/// Fails if a register that does not read is written over without the turn
+/// (`Seals::limits_anew`): another window may be saying a word to it.
+#[test]
+fn without_the_turn_no_register_is_made_anew() {
+    let two = two();
+    let seals = &two.seals[0];
+    two.places[0].put_raw(LIMITS_NAME, b"nonsense");
+    assert_eq!(seals.limits(), InForce::Unreadable);
+    let held = turn_is_taken(&two);
+    assert!(!seals.start_anew());
+    assert_eq!(seals.limits(), InForce::Unreadable);
+    drop(held);
+    assert!(seals.start_anew());
+    assert_eq!(seals.registers().most(&place()), Level::Read);
+}
+
+/// The user gives level 1 back in one window, and takes it away in the other
+/// one right after the register has the yes, before the note about it is
+/// written. Fails if the note says "on" then (`Seals::limits_note_level_1_on`
+/// without a look inside the turn): a vault that locks would let level 1 back
+/// in.
+#[test]
+fn the_note_about_level_1_does_not_outrun_a_later_no() {
+    let two = two();
+    let item = MachineItem::Level(Level::Read);
+    let [seals, other] = &two.seals;
+    let noted_off = || {
+        let inner = seals.inner.as_ref().unwrap();
+        inner.limits.beside.level_1_is_noted_off()
+    };
+    let gives = || seals.limits_say(&[Word::Give(item.give())], seals.limits_moment());
+    let _ = seals.limits_take(&[item.take()]);
+    assert!(noted_off());
+    let other = other.clone();
+    two.places[0].after_put(LIMITS_NAME, move || {
+        let _ = other.limits_take(&[item.take()]);
+    });
+    let _ = gives();
+    assert!(seals.registers().machine().is_taken(item));
+    assert!(noted_off());
+    // Clicked with that known, it goes with the yes.
+    assert!(gives());
+    assert!(!seals.registers().machine().is_taken(item));
+    assert!(!noted_off());
 }

@@ -246,6 +246,7 @@ impl Gate {
             return false;
         }
         let put = || {
+            let bound = given.and_then(|_| self.sets_bound(session));
             match given {
                 Some(seen) if !self.lift_sets(session, chosen, seen) => return false,
                 Some(_) => {}
@@ -265,6 +266,11 @@ impl Gate {
             if !(stored && sealed) {
                 if given.is_some() && stored {
                     let _ = store.delete(PANE_SETS_KIND, &id);
+                }
+                // Nor in the register: an older choice whose seal still stands
+                // may say more than the user left.
+                if let Some(bound) = &bound {
+                    self.restrict_sets(session, bound);
                 }
                 return false;
             }

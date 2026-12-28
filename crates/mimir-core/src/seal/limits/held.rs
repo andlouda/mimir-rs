@@ -172,7 +172,7 @@ impl Held {
     fn is_overtaken(&self, write: Revisions) -> Option<bool> {
         let noted = self
             .beside
-            .alone(|alone| alone.then(|| self.beside.witness()))?;
+            .alone(|alone| alone.map(|_| self.beside.witness()))?;
         if noted == Err(NoWitness::Unread) {
             return None;
         }

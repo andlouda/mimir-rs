@@ -121,13 +121,18 @@ impl Gate {
                 return false;
             }
             // One entry says it: any other goes first.
-            for old in self.local_mode_entries(&store) {
-                if !self.delete_with_seal(&store, LOCAL_MODE_KIND, &old) {
-                    return false;
-                }
+            let others = self.local_mode_entries(&store);
+            let written = others
+                .iter()
+                .all(|old| self.delete_with_seal(&store, LOCAL_MODE_KIND, old))
+                && store.put(LOCAL_MODE_KIND, &id, &mode).is_ok()
+                && self.sealed_now(LOCAL_MODE_KIND, &id, &mode);
+            if !written {
+                // The yes is none, so the register holds back again: an older
+                // entry whose seal still stands would count otherwise.
+                let _ = self.restrict_hook();
             }
-            store.put(LOCAL_MODE_KIND, &id, &mode).is_ok()
-                && self.sealed_now(LOCAL_MODE_KIND, &id, &mode)
+            written
         };
         let done = self.gives(clicked.seen, write) == Some(true);
         if !done {

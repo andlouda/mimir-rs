@@ -6,10 +6,11 @@ use std::sync::Mutex;
 
 use mimir_proto::control::Level;
 
+use super::super::beside::{Alone, Now};
 use super::super::{lock, Inner, Reading, Seals};
 use super::Held;
-use crate::limits::register::{Moment, NotKept, Word};
-use crate::limits::{Give, Known, Limits, MachineItem, Take};
+use crate::limits::register::{Kept, Moment, NotKept, Word};
+use crate::limits::{Give, Known, Limits, MachineInForce, MachineItem, Take};
 
 /// Where a "no" stands. The lowest is the weakest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -165,6 +166,37 @@ impl Held {
             kept: HowKept::ThisRunOnly,
         }
     }
+
+    /// Whether nothing takes level 1 away, read in this turn: neither the
+    /// register of the vault, nor what lies beside it, nor what waits in this
+    /// run. What cannot be read says no. The draft of an end says something only
+    /// where the vault has no register.
+    fn level_1_is_free(&self, reading: &Reading, alone: Alone<'_>) -> bool {
+        let vault = match reading {
+            Reading::Unsealed | Reading::Held(_) => None,
+            Reading::Withheld(_) => return false,
+            Reading::Open(opened) => {
+                let made = opened.limits_were_made();
+                match self.register.read(made) {
+                    Kept::Is(limits) => Some(limits),
+                    Kept::Never => None,
+                    Kept::Unreadable if self.register.is_not_made(made) => None,
+                    Kept::Unreadable => return false,
+                }
+            }
+        };
+        let draft = vault.is_none().then_some(&self.draft);
+        let mut all: Vec<Limits> = vault.into_iter().chain(self.own.waiting()).collect();
+        for place in draft.into_iter().chain([&self.beside]) {
+            match place.now_in_turn(alone) {
+                Now::Is(said) => all.extend(said.limits),
+                Now::Lost | Now::Unread => return false,
+            }
+        }
+        let item = MachineItem::Level(Level::Read);
+        !all.iter()
+            .any(|limits| MachineInForce::of(Some(limits)).is_taken(item))
+    }
 }
 
 impl Seals {
@@ -173,14 +205,14 @@ impl Seals {
     /// said nowhere if another window restricted something beside the vault
     /// since it was `clicked`.
     pub(super) fn limits_say_where(&self, words: &[Word], clicked: Moment, beside: bool) -> Answer {
-        let note = |off| {
+        let note_off = || {
             if let Some(inner) = self.inner.as_ref() {
-                inner.limits.beside.note_level_1(off);
+                inner.limits.beside.note_level_1_off();
             }
         };
         let level_1 = level_1_said(words);
         if level_1 == Some(true) {
-            note(true);
+            note_off();
         }
         if let Some(inner) = self.inner.as_ref() {
             let lifts = |word: &Word| matches!(word, Word::Give(_));
@@ -195,12 +227,32 @@ impl Seals {
             }
         }
         let said = self.limits_say_there(words, clicked, beside);
-        // While the vault is locked nothing is given, whatever is answered.
-        let can_give = !matches!(self.reading(), Reading::Withheld(_));
-        if said.done && can_give && level_1 == Some(false) {
-            note(false);
+        match (level_1, self.inner.as_ref()) {
+            // Once more: another window may have noted that it is on after the
+            // first time and before the word was there.
+            (Some(true), _) => note_off(),
+            (Some(false), Some(inner)) if said.done => self.limits_note_level_1_on(inner),
+            _ => {}
         }
         said
+    }
+
+    /// Has the note about level 1 say that it is on, if no register takes it:
+    /// looked at and written in one turn of all windows, so that no "no" of
+    /// another one comes in between. Without the turn, and while the vault is
+    /// locked, the note stays, which can only bar, and it is tried again every
+    /// minute ([`Seals::take_limits_lost`]).
+    fn limits_note_level_1_on(&self, inner: &Inner) {
+        let held = &inner.limits;
+        if !held.beside.level_1_is_noted_off() {
+            return;
+        }
+        let reading = self.reading();
+        held.beside.alone(|alone| {
+            if let Some(alone) = alone.filter(|alone| held.level_1_is_free(&reading, *alone)) {
+                held.beside.note_level_1_on(alone);
+            }
+        });
     }
 
     /// Has the note about level 1 say what the registers say, where they were
@@ -209,8 +261,11 @@ impl Seals {
         let registers = self.registers();
         if registers.is_sure() {
             let item = MachineItem::Level(Level::Read);
-            let off = registers.machine().is_taken(item);
-            inner.limits.beside.note_level_1(off);
+            if registers.machine().is_taken(item) {
+                inner.limits.beside.note_level_1_off();
+            } else {
+                self.limits_note_level_1_on(inner);
+            }
         }
     }
 
