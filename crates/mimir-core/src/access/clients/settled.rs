@@ -61,7 +61,8 @@ fn sealed_at_most(reading: &Reading, store: &Store, client: &str, lower: Level) 
 
 impl Gate {
     /// Brings the seals of clients in line with what the user took away.
-    /// Nothing while the vault is not open. Part of [`Gate::settle_seals`].
+    /// Nothing while the vault is not open, nor without the turn of all
+    /// windows. Part of [`Gate::settle_seals`].
     /// What of the list is in the seals now; `None` if not all of it is.
     pub(in crate::access) fn settle_clients(&self) -> Option<ClientNos> {
         // One step against a click.
@@ -72,6 +73,12 @@ impl Gate {
             return None;
         };
         self.client_nos.turn(|turn| {
+            // Another window may be lowering one of them right now, and what is
+            // sealed here from its entry would be more than the user left. The
+            // list holds on until the next time.
+            if !turn.is_alone() {
+                return None;
+            }
             let nos = turn.now();
             let mut settled = true;
             // Lowered, and the vault did not take the seal: tried again at the
