@@ -44,7 +44,7 @@ impl Beside {
                 },
             };
             self.bear_witness(last, alone);
-            let written = self.write(said.clone());
+            let written = self.write_by(said.clone(), alone);
             // As it is remembered, and read back.
             let (write, said) = lock(&self.memory)
                 .as_ref()
@@ -60,11 +60,16 @@ impl Beside {
 
     /// The end this was written for does not happen: what was there before is
     /// there again. If another window wrote since, it is not this one's any
-    /// more, and stays.
+    /// more, and stays. So does this one without the turn, where another window
+    /// may be writing its own right now: it counts for nothing while there is a
+    /// vault, and for what the vault restricted once there is none.
     pub(in crate::seal) fn undo_draft(&self, draft: Draft) {
-        self.alone(|_| {
+        self.alone(|alone| {
+            let Some(alone) = alone else {
+                return;
+            };
             if self.stands(draft.write) {
-                let _ = self.write(draft.before.unwrap_or_default());
+                let _ = self.write(draft.before.unwrap_or_default(), alone);
             }
         });
     }
@@ -134,7 +139,8 @@ impl Beside {
     /// not read, or after which the register was written again, is a loss. All
     /// in one turn: another window may be in the middle of such a write that
     /// the vault does not take any more, or take the same draft. `false` if the
-    /// draft goes on counting as one.
+    /// draft goes on counting as one, as it does without the turn: it holds from
+    /// its own place until somebody has it.
     ///
     /// `mine`: what this window wrote for this very end. It read that from the
     /// register, so where something else is in the draft's place, or nothing,
@@ -161,13 +167,13 @@ impl Beside {
                             self.is_of_the_end(there) && limits.restricts_no_less_than(&all)
                         }
                         // Without the turn it may be half a write.
-                        Now::Lost => !alone,
+                        Now::Lost => alone.is_none(),
                         Now::Unread => true,
                     };
                     let mut said = mine.said.clone();
                     said.unsaid |= !left_so;
                     // Whatever comes in between, the next start finds it.
-                    let _ = draft.write(said.clone());
+                    let _ = draft.write_by(said.clone(), alone);
                     Now::Is(said)
                 }
                 _ => draft.with(&disk),
@@ -175,28 +181,27 @@ impl Beside {
             if nothing(&now) {
                 return true;
             }
+            let Some(alone) = alone else {
+                return false;
+            };
             let mut left = match now {
                 Now::Is(said) if self.is_of_the_end(&said) => said,
                 Now::Unread => return false,
                 Now::Is(_) | Now::Lost => {
-                    if !alone || self.witness() == Err(NoWitness::Unread) {
+                    if self.witness() == Err(NoWitness::Unread) {
                         return false;
                     }
                     Said::lost(Some(self.noted()))
                 }
             };
-            let now = self.with(&self.on_disk());
-            if now == Now::Lost && !alone {
-                return false;
-            }
-            let Some(before) = now.written_down() else {
+            let Some(before) = self.now_in_turn(alone).written_down() else {
                 return false;
             };
             if let Some(limits) = &before.limits {
                 left.as_well(limits);
             }
             left.unsaid |= before.unsaid;
-            self.write(left) && draft.write(Said::default())
+            self.write(left, alone) && draft.write(Said::default(), alone)
         })
     }
 }

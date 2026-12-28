@@ -9,7 +9,7 @@
 //! the user switched it off (finding M3 of the same review).
 
 use super::super::{lock, HeldNote, HELD_KIND};
-use super::{Beside, Now, OnDisk};
+use super::{Alone, Beside, Now, OnDisk};
 use crate::limits::{machine_taken, Limits, MachineItem};
 
 /// The id of the note about level 1, and what it is about.
@@ -125,8 +125,18 @@ impl Beside {
         Some(note.kind != LEVEL_1_ABOUT || note.entry != ON)
     }
 
-    /// Notes whether level 1 is switched off; no note where it never was.
-    pub(in crate::seal) fn note_level_1(&self, off: bool) {
+    /// Notes that level 1 is switched off: a "no", with the turn or without.
+    pub(in crate::seal) fn note_level_1_off(&self) {
+        self.note_level_1(true);
+    }
+
+    /// Notes that it is on again, for whoever looked in this very turn whether
+    /// anything takes it still. No note where it never was off.
+    pub(in crate::seal) fn note_level_1_on(&self, _turn: Alone<'_>) {
+        self.note_level_1(false);
+    }
+
+    fn note_level_1(&self, off: bool) {
         if self.level_1_note().unwrap_or(false) == off {
             return;
         }

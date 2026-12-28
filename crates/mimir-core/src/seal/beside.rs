@@ -49,9 +49,9 @@ pub(crate) mod clients;
 mod draft;
 mod heard;
 mod note;
+mod turn;
 mod witness;
 
-use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -63,11 +63,10 @@ use crate::audit::is_profile_id;
 use crate::limits::register::{beside_as_written, beside_read, NotKept, Word};
 use crate::limits::writes::{count_begins, write_after, MOST_BELIEVED};
 use crate::limits::{Limits, Take};
-use crate::line_file;
-use crate::patience::Deadline;
 use crate::store::{Store, StoreError};
 pub(super) use draft::Draft;
 use note::{digest_of, is_digest, note_of, read_note, NONE};
+pub(super) use turn::Alone;
 pub(super) use witness::NoWitness;
 
 /// The kind of the register beside the vault, one entry.
@@ -220,6 +219,9 @@ pub(super) struct Beside {
     fitted: Mutex<Option<(u64, Said)>>,
     /// It was said that the files cannot be opened, and they still cannot.
     unread_said: AtomicBool,
+    /// The log did not take the word for a loss, and that could not be written
+    /// down: this run says it again ([`Beside::give_back_found`]).
+    owed: AtomicBool,
     /// When this last waited for the lock of the windows for nothing.
     gave_up: Mutex<Option<Instant>>,
     /// What other windows wrote here, as far as this run has looked.
@@ -244,6 +246,7 @@ impl Beside {
             seen: AtomicU64::new(0),
             fitted: Mutex::default(),
             unread_said: AtomicBool::new(false),
+            owed: AtomicBool::new(false),
             gave_up: Mutex::default(),
             heard: Mutex::default(),
         }
@@ -255,26 +258,6 @@ impl Beside {
 
     fn store(&self) -> Option<Arc<Store>> {
         lock(&self.store).clone()
-    }
-
-    /// The turn of all windows at the files beside the vault. Never taken
-    /// twice by one thread. One that does not get it in time goes on without
-    /// (`false`): a "no" is never dropped for a program that stands still.
-    /// Nothing may be called a loss then.
-    pub(super) fn alone<T>(&self, step: impl FnOnce(bool) -> T) -> T {
-        crate::turns::taking("the turn at the files beside the vault");
-        let Some(store) = self.store() else {
-            // There are no files, and nobody to wait for.
-            return step(true);
-        };
-        let directory = File::open(store.directory()).ok();
-        let deadline = Deadline::after(crate::audit::RECORD_PATIENCE);
-        let mut gave_up = *lock(&self.gave_up);
-        let alone = directory
-            .as_ref()
-            .and_then(|directory| line_file::alone(directory, deadline, &mut gave_up).ok());
-        *lock(&self.gave_up) = gave_up;
-        step(alone.is_some())
     }
 
     /// The files as they are now. A pair with a lower number than this run has
@@ -394,7 +377,7 @@ impl Beside {
             // Perhaps in the middle of a write of another window.
             Now::Lost => self.alone(|alone| {
                 let now = self.with(&self.on_disk());
-                if alone && now == Now::Lost {
+                if alone.is_some() && now == Now::Lost {
                     self.hear_loss();
                 }
                 now
@@ -427,8 +410,9 @@ impl Beside {
 
     /// Writes this, with a number above every one before: the numbers go on
     /// for good, and the note stays also where there is no file any more, so
-    /// that no older copy is ever the latest. Called with the turn. `false` if
-    /// it is only in memory.
+    /// that no older copy is ever the latest. For [`Beside::write`] and
+    /// [`Beside::write_no`] alone, which know whether that may make less of
+    /// what is there. `false` if it is only in memory.
     ///
     /// Where somebody forged a pair that fits with the last number there is, the
     /// count begins anew. A window that has seen the high one finds a lower one
@@ -436,7 +420,7 @@ impl Beside {
     /// note that does not fit is no such pair: the count begins above every one
     /// a window may have read before, or that loss would be found twice
     /// (finding L2 of the review of `0e331409..e6c2b5b2`).
-    fn write(&self, mut said: Said) -> bool {
+    fn put_down(&self, mut said: Said) -> bool {
         // What is remembered has to be what is read back, or every look finds a
         // change.
         said.limits = said.limits.map(Limits::kept_beside);
@@ -537,12 +521,18 @@ impl Beside {
     ///
     /// `heard`: what this window had heard of the others at the click. If one
     /// of them restricted something since, what lifts is not done
-    /// (`Overtaken`): asked here, in the one turn with the write.
+    /// (`Overtaken`): asked here, in the one turn with the write. Without the
+    /// turn nobody can say whether one is doing so right now, and nothing is
+    /// lifted either.
     pub(super) fn say(&self, words: &[Word], heard: u64) -> Result<(), NotKept> {
+        let gives = |word: &Word| matches!(word, Word::Give(_));
         self.alone(|alone| {
+            if alone.is_none() && words.iter().all(gives) {
+                return Err(NotKept::Overtaken);
+            }
             let now = self.with(&self.on_disk());
             let lost = now == Now::Lost;
-            if lost && !alone {
+            if lost && alone.is_none() {
                 return Err(NotKept::Vault);
             }
             if lost {
@@ -551,8 +541,8 @@ impl Beside {
             let Some(before) = now.written_down() else {
                 return Err(NotKept::Vault);
             };
-            let gives = |word: &Word| matches!(word, Word::Give(_));
-            let late = words.iter().any(gives) && self.overtaken() != heard;
+            let overtaken = alone.is_none() || self.overtaken() != heard;
+            let late = words.iter().any(gives) && overtaken;
             let apply = |only: fn(&Word) -> bool| {
                 let mut limits = before.limits.clone().unwrap_or_default();
                 let mut answer = Ok(());
@@ -577,14 +567,14 @@ impl Beside {
             if said == before && !lost && self.is_written() {
                 return answer;
             }
-            if self.write(said) {
+            if self.write_by(said, alone) {
                 return answer;
             }
             // A lift that is not written down is none. Tried once more: the
             // note may be there already without its file.
             let (taken, _) = apply(|word| matches!(word, Word::Take(_)));
-            if words.iter().any(|word| matches!(word, Word::Give(_))) {
-                let _ = self.write(taken);
+            if words.iter().any(gives) {
+                let _ = self.write_by(taken, alone);
             }
             Err(NotKept::Vault)
         })
@@ -595,12 +585,16 @@ impl Beside {
     /// say it right now: the next opening asks again.
     pub(super) fn only_rest(&self, seen: &Said, rest: Option<Limits>) {
         self.alone(|alone| {
-            if alone && self.with(&self.on_disk()) == Now::Is(seen.clone()) {
-                let _ = self.write(Said {
+            let Some(alone) = alone else {
+                return;
+            };
+            if self.now_in_turn(alone) == Now::Is(seen.clone()) {
+                let left = Said {
                     limits: rest,
                     of: None,
                     unsaid: seen.unsaid,
-                });
+                };
+                let _ = self.write(left, alone);
             }
         });
     }
@@ -629,9 +623,9 @@ impl Beside {
             return true;
         }
         self.alone(|alone| {
-            if !alone {
+            let Some(alone) = alone else {
                 return false;
-            }
+            };
             let disk = self.on_disk();
             if as_it_holds(&disk) {
                 return true;
@@ -651,7 +645,7 @@ impl Beside {
             if lost {
                 said.of = Some(self.noted());
             }
-            self.write(said)
+            self.write(said, alone)
         })
     }
 
@@ -666,35 +660,44 @@ impl Beside {
             Now::Unread => return !self.unread_said.swap(true, Ordering::SeqCst),
             now => {
                 self.unread_said.store(false, Ordering::SeqCst);
-                if !unsaid(&now) {
+                if !unsaid(&now) && !self.owed.load(Ordering::SeqCst) {
                     return false;
                 }
             }
         }
         self.alone(|alone| {
-            if !alone {
+            let Some(alone) = alone else {
                 return false;
-            }
-            let now = self.with(&self.on_disk());
+            };
+            let now = self.now_in_turn(alone);
+            let owed = self.owed.swap(false, Ordering::SeqCst);
             let found = unsaid(&now);
             if let (true, Now::Is(said)) = (found, now) {
-                let _ = self.write(Said {
+                let heard = Said {
                     unsaid: false,
                     ..said
-                });
+                };
+                let _ = self.write(heard, alone);
             }
-            found
+            found || owed
         })
     }
 
+    /// The log did not take the word. Without the turn that is only remembered:
+    /// writing it down could write over a "no" of another window.
     pub(super) fn give_back_found(&self) {
         self.unread_said.store(false, Ordering::SeqCst);
-        self.alone(|_| {
-            if let Now::Is(said) = self.with(&self.on_disk()) {
-                let _ = self.write(Said {
+        self.alone(|alone| {
+            let Some(alone) = alone else {
+                self.owed.store(true, Ordering::SeqCst);
+                return;
+            };
+            if let Now::Is(said) = self.now_in_turn(alone) {
+                let again = Said {
                     unsaid: true,
                     ..said
-                });
+                };
+                let _ = self.write(again, alone);
             }
         });
     }

@@ -370,7 +370,8 @@ impl Seals {
     /// between leaves copies that do not count, never an old one that does.
     ///
     /// Nothing here may break off by itself: it stands between the user's
-    /// click and what keeps it.
+    /// click and what keeps it. Without the turn of all windows only what
+    /// restricts among the words is said (`Overtaken` if there was more).
     fn write_register(
         &self,
         inner: &Inner,
@@ -388,7 +389,24 @@ impl Seals {
             }
             _ => true,
         };
+        let gives = words.iter().any(|word| matches!(word, Word::Give(_)));
         let said = beside.alone(|alone| {
+            if alone.is_none() && gives {
+                let noes = words.iter().filter(|word| matches!(word, Word::Take(_)));
+                let noes: Vec<Word> = noes.cloned().collect();
+                if noes.is_empty() {
+                    return Err(NotKept::Overtaken);
+                }
+                if beside.witness().is_ok() {
+                    let next = held.register.revisions().after(&noes);
+                    beside.bear_witness(next, alone);
+                }
+                return match held.register.say(&noes, clicked) {
+                    Ok(()) | Err(NotKept::Overtaken) => Err(NotKept::Overtaken),
+                    // Kept beside the vault then.
+                    Err(NotKept::Vault | NotKept::Refused(_)) => Err(NotKept::Vault),
+                };
+            }
             if !changes {
                 return held.register.say(words, clicked);
             }
@@ -503,7 +521,7 @@ impl Seals {
         }
         held.beside.alone(|alone| {
             // Read in the turn: nobody is in the middle of a word.
-            if alone && matches!(held.register.read(true), Kept::Is(_)) {
+            if alone.is_some() && matches!(held.register.read(true), Kept::Is(_)) {
                 held.beside.bear_witness(held.register.revisions(), alone);
             }
         });
@@ -670,19 +688,26 @@ impl Seals {
     /// may a seal of before; what is written here is sealed, so nothing of
     /// theirs is believed (finding M1 of the review of `0ff8ebee..cbf46a5f`).
     /// Bar lists only bar: there everything anybody knows is taken together.
+    ///
+    /// Read and written in one turn of all windows, and not at all without it:
+    /// a word another window says in between would be written over.
     pub(super) fn limits_anew(&self, inner: &Inner) -> bool {
         let Reading::Open(opened) = self.reading() else {
             return false;
         };
         let held = &inner.limits;
         let known = lock(&held.last).bars.clone();
-        let (sessions, bars) = held.register.what_reads();
-        let bars = bars
-            .unwrap_or_else(|| crate::access::sealed_limits(&opened).bars_with(known.as_deref()));
-        let limits = sessions
-            .unwrap_or_else(|| Limits::after_a_loss().counting_from(count_begins()))
-            .with_bars_of(bars);
         let made = held.beside.alone(|alone| {
+            if alone.is_none() {
+                return false;
+            }
+            let (sessions, bars) = held.register.what_reads();
+            let bars = bars.unwrap_or_else(|| {
+                crate::access::sealed_limits(&opened).bars_with(known.as_deref())
+            });
+            let limits = sessions
+                .unwrap_or_else(|| Limits::after_a_loss().counting_from(count_begins()))
+                .with_bars_of(bars);
             let begins = held.begins_after();
             held.register.goes_on_after(begins);
             let next = Revisions {
