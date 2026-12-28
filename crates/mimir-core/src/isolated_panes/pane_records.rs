@@ -495,17 +495,22 @@ impl Entries {
     /// with their ids, and added where there is none: what this run wrote
     /// counts whether or not the disk took it.
     pub(super) fn with(mut self, here: &BTreeMap<String, PaneEntry>) -> Self {
-        for (id, entry) in here {
-            match self.kept.iter_mut().find(|kept| kept.id == *id) {
-                Some(kept) => kept.entry = entry.clone(),
-                None => self.kept.push(Kept {
-                    id: id.clone(),
-                    modified: entry.until_ms.unwrap_or(entry.since_ms),
-                    device: String::new(),
-                    entry: entry.clone(),
-                }),
+        // Each is looked up once: there can be as many here as on the disk.
+        let mut new: BTreeMap<&str, &PaneEntry> = here
+            .iter()
+            .map(|(id, entry)| (id.as_str(), entry))
+            .collect();
+        for kept in &mut self.kept {
+            if let Some(entry) = new.remove(kept.id.as_str()) {
+                kept.entry = entry.clone();
             }
         }
+        self.kept.extend(new.into_iter().map(|(id, entry)| Kept {
+            id: id.to_owned(),
+            modified: entry.until_ms.unwrap_or(entry.since_ms),
+            device: String::new(),
+            entry: entry.clone(),
+        }));
         self
     }
 }
