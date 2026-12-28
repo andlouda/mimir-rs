@@ -1267,7 +1267,9 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // files with their keys.
     // One came with the port of the audit of the vault: the note that seals
     // were made for it.
-    assert_eq!(PlaceKind::ALL.len(), 52);
+    // Two came with the core's own log: the log, and how much of it is
+    // missing.
+    assert_eq!(PlaceKind::ALL.len(), 54);
     let keys = place(PlaceKind::AiClientKeys, "/c/mimir-rs/client-keys");
     assert!(keys.holds(Path::new("/c/mimir-rs/client-keys/ab.key")));
     let clients = place(PlaceKind::AiClients, "/d/mimir-rs/ai_client");
@@ -1275,6 +1277,11 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     let sealed = place(PlaceKind::SealsMade, "/d/mimir-rs/seals-made");
     assert!(sealed.holds(Path::new("/d/mimir-rs/seals-made")));
     assert!(!sealed.holds(Path::new("/d/mimir-rs/vault-ended")));
+    let core = place(PlaceKind::CoreLog, "/s/mimir-rs/audit/core");
+    assert!(core.holds(Path::new("/s/mimir-rs/audit/core/audit.log")));
+    assert!(!audit.holds(Path::new("/s/mimir-rs/audit/core/audit.log")));
+    let missing = place(PlaceKind::CoreUnwritten, "/s/mimir-rs/audit/core-unwritten");
+    assert!(missing.holds(Path::new("/s/mimir-rs/audit/core-unwritten")));
     let limits = place(PlaceKind::LimitsBeside, "/d/mimir-rs/limits_beside_vault");
     assert!(limits.holds(Path::new("/d/mimir-rs/limits_beside_vault/ab.json")));
     assert!(!limits.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));
