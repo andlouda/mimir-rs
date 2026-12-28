@@ -94,10 +94,7 @@ impl Beside {
         !end.unsaid
             && here.of.is_some()
             && here.of == end.of
-            && here
-                .limits
-                .unwrap_or_default()
-                .restricts_no_less_than(&all)
+            && here.limits.unwrap_or_default().restricts_no_less_than(&all)
     }
 
     /// The vault is gone, and the draft is what it restricted: it holds from

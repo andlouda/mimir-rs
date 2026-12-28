@@ -133,7 +133,7 @@ async fn a_proof_against_a_head_that_was_put_there_exports_nothing() {
     vault.put(&id(ALPHA), &secret(FIRST)).unwrap();
     drop(vault);
     let core = start(&places, true);
-    let unlock =|| Request::UnlockVault {
+    let unlock = || Request::UnlockVault {
         master: text(MASTER),
     };
     assert_eq!(ask(&core, unlock()).await, Response::Done);
