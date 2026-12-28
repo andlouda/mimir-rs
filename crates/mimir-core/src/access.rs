@@ -2274,13 +2274,13 @@ impl Gate {
         // before this, and then what this takes goes over it, or it comes
         // after and sees that something was taken.
         let turn = self.kept_turn();
-        let begun = self.carry(marked);
+        let begun = self.to_disk(marked);
         drop(turn);
         self.has_begun(&begun);
         begun
     }
 
-    /// Whoever waits looks again. For the caller of [`Gate::carry`], with no
+    /// Whoever waits looks again. For the caller of [`Gate::to_disk`], with no
     /// turn in its hands any more.
     fn has_begun(&self, begun: &Begun) {
         self.ring();
@@ -2303,7 +2303,7 @@ impl Gate {
     /// Has a change hold in memory as far as it takes, and tells the other
     /// windows. Waits for no lock but the state, which it is handed so that a
     /// yes can ask in the same look whether it is still the last word.
-    /// [`Gate::carry`] does the rest.
+    /// [`Gate::to_disk`] does the rest.
     fn mark(&self, change: UserChange, mut state: MutexGuard<'_, State>) -> Marked {
         let mut dropped = false;
         let takes = match &change {
@@ -2403,7 +2403,7 @@ impl Gate {
     /// the entry, and its seal as far as the vault lets it, before the page says
     /// it. Never the log. What gives nothing and takes nothing keeps no other
     /// window waiting. The caller calls [`Gate::has_begun`] once it let go.
-    fn carry(&self, marked: Marked) -> Begun {
+    fn to_disk(&self, marked: Marked) -> Begun {
         let Marked {
             change,
             taken,

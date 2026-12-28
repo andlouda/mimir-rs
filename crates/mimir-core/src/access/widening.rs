@@ -505,7 +505,7 @@ impl Gate {
                     state.widenings.unclaimed.remove(pane);
                 }
             }
-            Some(self.carry(self.mark(change, state)))
+            Some(self.to_disk(self.mark(change, state)))
         });
         let begun = begun.flatten();
         drop(turn);
