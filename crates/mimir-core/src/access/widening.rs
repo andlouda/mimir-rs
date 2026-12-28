@@ -208,6 +208,11 @@ pub(super) struct Widenings {
 }
 
 impl Widenings {
+    /// Whether the window isolated this pane itself.
+    pub(super) fn is_the_windows_own(&self, pane: u64) -> bool {
+        self.unclaimed.contains(&pane)
+    }
+
     /// Uses up the grant for this widening, if there is one that still
     /// counts at `now`.
     fn take(&mut self, what: &Widening, now: u64) -> bool {
@@ -485,16 +490,24 @@ impl Gate {
         }
         // The question and the change are one step against a click.
         let turn = self.kept_turn();
-        let begun = self.yes_in_turn(clicked.seen, |_| {
+        let begun = self.yes_in_turn(clicked.seen, |yes| {
+            let change = self.as_meant(change);
+            let mut state = self.state();
+            // An isolation that came in this very moment is not lifted by an
+            // older yes: one look with the mark.
+            if !yes.is_last_in(&state) {
+                return None;
+            }
             // An isolation that is let go is nobody's any more, and one that
             // the user makes is the user's.
             if let UserChange::Isolated { pane, isolated } = &change {
                 if !*isolated {
-                    self.state().widenings.unclaimed.remove(pane);
+                    state.widenings.unclaimed.remove(pane);
                 }
             }
-            self.begin_in_turn(change)
+            Some(self.carry(self.mark(change, state)))
         });
+        let begun = begun.flatten();
         drop(turn);
         if let Some(begun) = &begun {
             self.has_begun(begun);
@@ -540,7 +553,9 @@ impl Gate {
             return false;
         }
         let turn = self.kept_turn();
-        let done = self.yes_in_turn(clicked.seen, |_| self.set_settings_in_turn(settings, &turn));
+        let done = self.yes_in_turn(clicked.seen, |yes| {
+            self.set_settings_in_turn(settings, &turn, Some(yes))
+        });
         drop(turn);
         let Some(done) = done else {
             return false;

@@ -334,8 +334,8 @@ impl Gate {
         };
         let mut click = Click::default();
         {
-            let _turn = self.kept_turn();
             self.say_no();
+            let _turn = self.kept_turn();
             self.all_windows(|_| {
                 if unread(&store).iter().any(|unread| unread == id) {
                     self.seals().dropped(PRESET_KIND, id);

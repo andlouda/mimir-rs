@@ -181,7 +181,6 @@ impl Gate {
         if gives_when_discarded(shown.kind) {
             return self.clicked();
         }
-        let _turn = self.kept_turn();
         self.say_no();
         let seen = self.state().seen();
         Clicked { seen }

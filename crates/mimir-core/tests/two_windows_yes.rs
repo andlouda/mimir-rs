@@ -14,20 +14,23 @@ mod takings;
 use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use mimir_core::access::{
     AccessSettings, Allows, Gate, PaneSession, PaneSite, UserChange, DEVELOPER_KIND, PRESET_SAVED,
     SET_SAVED, SWITCH_KIND,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
+use mimir_core::bar_sets::LOCAL_MODE_KIND;
+use mimir_core::limits::MachineItem;
 use mimir_core::presets::plan::HookEntry;
 use mimir_core::presets::PRESET_KIND;
-use mimir_core::seal::{MemorySeals, Seals, INDEX_NAME};
+use mimir_core::seal::{MemorySeals, Seals, HELD_KIND, INDEX_NAME};
 use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{Level, Levels};
-use serde_json::Value;
-use takings::{words, Window, DEVELOPER_ON, MADE, SESSION};
+use serde_json::{json, Value};
+use takings::{words, Window, DEVELOPER_ON, MADE, PLANTED, SESSION};
 
 type Step = Box<dyn FnOnce() + Send>;
 
@@ -61,10 +64,19 @@ struct Two {
     place: Arc<MemorySeals>,
     one: Arc<Gate>,
     other: Arc<Gate>,
+    /// Done by the store of the first window at one of its next writes: after
+    /// this many of them.
+    at_write: Arc<Mutex<Option<(usize, Step)>>>,
 }
 
-fn window(directory: &Path, place: &Arc<MemorySeals>, vault: bool, log: &Arc<Log>) -> Arc<Gate> {
-    let store = Arc::new(Store::open(directory).unwrap());
+fn window(
+    directory: &Path,
+    store: Store,
+    place: &Arc<MemorySeals>,
+    vault: bool,
+    log: &Arc<Log>,
+) -> Arc<Gate> {
+    let store = Arc::new(store);
     let seals = Seals::new(place.clone());
     if !vault {
         seals.load_held(&store, false);
@@ -105,9 +117,30 @@ impl Two {
             others.unlock();
         }
         let log = Arc::new(Log::default());
-        let one = window(directory.path(), &place, vault, &log);
-        let other = window(directory.path(), &others, vault, &Arc::default());
+        let at_write: Arc<Mutex<Option<(usize, Step)>>> = Arc::default();
+        let waiting = at_write.clone();
+        // A store asks for the time right before it writes.
+        let store = Store::open_with_clock(directory.path(), move || {
+            let step = {
+                let mut waiting = waiting.lock().unwrap();
+                let now = waiting.as_mut().is_some_and(|(left, _)| {
+                    let now = *left == 0;
+                    *left = left.saturating_sub(1);
+                    now
+                });
+                now.then(|| waiting.take()).flatten()
+            };
+            if let Some((_, step)) = step {
+                step();
+            }
+            1_000_000
+        });
+        let path = directory.path();
+        let one = window(path, store.unwrap(), &place, vault, &log);
+        let store = Store::open(path).unwrap();
+        let other = window(path, store, &others, vault, &Arc::default());
         Self {
+            at_write,
             store: Arc::new(Store::open(directory.path()).unwrap()),
             directory,
             log,
@@ -121,6 +154,16 @@ impl Two {
     fn while_logging(&self, at: &'static str, no: impl FnOnce(&Gate) + Send + 'static) {
         let other = self.other.clone();
         *self.log.step.lock().unwrap() = Some((at, Box::new(move || no(&other))));
+    }
+
+    /// The other window isolates a pane when the first one is about to write
+    /// for the time after `writes` more.
+    fn at_write(&self, writes: usize) {
+        let other = self.other.clone();
+        let no = move || {
+            other.finish(other.begin(isolated(9)));
+        };
+        *self.at_write.lock().unwrap() = Some((writes, Box::new(no)));
     }
 
     fn the_no_came(&self) {
@@ -138,6 +181,13 @@ impl Two {
     fn times_said(&self, word: &str) -> usize {
         let said = self.log.said.lock().unwrap();
         said.iter().filter(|said| **said == word).count()
+    }
+}
+
+fn isolated(pane: u64) -> UserChange {
+    UserChange::Isolated {
+        pane,
+        isolated: true,
     }
 }
 
@@ -305,15 +355,125 @@ fn a_no_that_comes_in_the_middle_of_a_yes_takes_it_back() {
     // The index is made by the first look.
     assert!(two.one.rules().is_empty());
     two.place.after_put(INDEX_NAME, move || {
-        other.finish(other.begin(UserChange::Isolated {
-            pane: 9,
-            isolated: true,
-        }));
+        other.finish(other.begin(isolated(9)));
     });
     assert!(!two.one.add_rule(&a_tool()));
     assert!(two.one.rules().is_empty());
     assert!(two.one.add_rule(&a_tool()));
     assert_eq!(two.one.rules().len(), 1);
+}
+
+/// The same without a vault, where a note stands for the seal: the no comes
+/// when that note is about to be written. Fails if `Gate::seal_yes` leaves the
+/// note, or throws away what the user can still confirm. The hook is the kind
+/// that was not taken back at all.
+#[test]
+fn a_yes_that_is_taken_back_without_a_vault_waits_to_be_confirmed() {
+    let two = Two::new(false);
+    // The mark of a no is made by the first yes.
+    assert!(two.one.add_rule(&Allows::Host("example.org".to_owned())));
+    // The mark is tried, then the entry, then its note.
+    two.at_write(2);
+    assert!(!two.one.add_rule(&a_tool()));
+    assert!(two.at_write.lock().unwrap().is_none(), "the no came");
+    assert_eq!(two.one.rules().len(), 1);
+    let listed = two.one.unconfirmed();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(two.one.confirm(two.one.clicked(), &listed[0]));
+    assert_eq!(two.one.rules().len(), 2);
+
+    let mode = json!({"hooks_mode": "only_bar"});
+    two.store.put(LOCAL_MODE_KIND, PLANTED, &mode).unwrap();
+    let listed = two.one.unconfirmed();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    two.at_write(1);
+    assert!(!two.one.confirm(two.one.clicked(), &listed[0]));
+    assert!(two.at_write.lock().unwrap().is_none(), "the no came");
+    assert!(!two.one.local_hook_mode().counts);
+    assert_eq!(two.one.unconfirmed().len(), 1);
+    assert!(two.one.confirm(two.one.clicked(), &listed[0]));
+    assert!(two.one.local_hook_mode().counts);
+}
+
+/// A yes waits for a program that holds the turn of all windows, and the user
+/// says no in the same window. Fails if `Gate::begin`, `Gate::set_settings` or
+/// `Gate::take_on_machine` wait for that yes before the no is in force.
+#[test]
+fn a_no_is_in_force_while_a_yes_of_its_own_window_waits() {
+    type No = fn(&Gate);
+    type Holds = fn(&Gate) -> bool;
+    let nos: [(&str, No, Holds); 3] = [
+        (
+            "isolated",
+            |gate| {
+                gate.finish(gate.begin(isolated(9)));
+            },
+            |gate| gate.is_isolated(9),
+        ),
+        (
+            "access off",
+            |gate| {
+                gate.set_settings(AccessSettings {
+                    enabled: false,
+                    ..gate.settings()
+                });
+            },
+            |gate| !gate.settings().enabled,
+        ),
+        (
+            "level off",
+            |gate| {
+                gate.take_on_machine(&[MachineItem::Level(Level::Run)]);
+            },
+            |gate| !gate.settings().levels.run,
+        ),
+    ];
+    for (what, no, holds) in nos {
+        let two = Two::new(true);
+        let held = File::open(two.directory.path()).unwrap();
+        held.lock().unwrap();
+        std::thread::scope(|scope| {
+            let yes = scope.spawn(|| two.one.add_rule(&a_tool()));
+            std::thread::sleep(Duration::from_millis(300));
+            scope.spawn(|| no(&two.one));
+            let until = Instant::now() + Duration::from_secs(1);
+            while !holds(&two.one) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(holds(&two.one), "{what}");
+            assert!(!yes.is_finished(), "{what}: the yes waits still");
+            assert!(!yes.join().unwrap(), "{what}");
+        });
+        held.unlock().unwrap();
+        assert!(two.one.rules().is_empty(), "{what}");
+    }
+}
+
+/// The directory with the marks takes no file any more, so the no of the other
+/// window is told to nobody. Fails if an older yes goes through all the same
+/// (`LaterNo::works`), or if nobody is told. Not as root.
+#[test]
+fn a_no_that_cannot_be_told_still_wins() {
+    use std::os::unix::fs::PermissionsExt;
+    let two = Two::new(true);
+    assert!(two.one.add_rule(&a_tool()));
+    let id = two.one.rules()[0].id.clone();
+    let yes = two.one.clicked();
+    let place = two.directory.path().join(HELD_KIND);
+    let mode = |mode| {
+        std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o500);
+    assert!(two.other.remove_rule(&id));
+    assert!(two.other.limits_not_kept(), "the page says it");
+    assert!(!two.one.add_rule_at(yes, &a_tool()));
+    assert!(two.one.take_turn_missed());
+    assert!(two.one.rules().is_empty());
+
+    mode(0o700);
+    assert!(!two.other.limits_not_kept(), "told late");
+    assert!(!two.one.add_rule_at(yes, &a_tool()), "and heard");
+    assert!(two.one.add_rule(&a_tool()));
 }
 
 /// The vault takes no seal. Fails if the developer mode is on in memory before

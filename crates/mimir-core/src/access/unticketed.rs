@@ -27,17 +27,13 @@ impl Gate {
     pub fn begin_unticketed(&self, change: UserChange) -> Begun {
         // As a click hears of the other windows ([`Gate::clicked`]).
         self.hear_of_others();
-        let turn = self.kept_turn();
-        let begun = self.begin_in_turn(change);
-        drop(turn);
-        self.has_begun(&begun);
-        begun
+        self.begin_anyway(change)
     }
 
     /// [`Gate::set_settings`], also for what switches something on.
     pub fn set_settings_unticketed(&self, settings: AccessSettings) {
         let turn = self.kept_turn();
-        self.set_settings_in_turn(settings, &turn);
+        self.set_settings_in_turn(settings, &turn, None);
     }
 
     /// [`Gate::set_isolated`], also for letting the user's isolation go.

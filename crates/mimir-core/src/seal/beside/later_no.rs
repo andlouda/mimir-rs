@@ -24,8 +24,11 @@ use crate::store::{Store, StoreError};
 /// The id of the mark, and what it is about.
 const LATER_NO: &str = "11a1750be51de07e11a1750be51de092";
 pub(super) const LATER_NO_ABOUT: &str = "later_no";
-/// What a file that is no mark says. Another "no" writes over it.
+/// What a file that is no mark says. The next "no" or yes writes over it.
 const NO_MARK: &str = "?";
+/// The file that shows that a mark could be written, and all it says.
+const PROBE: &str = "11a1750be51de07e11a1750be51de093";
+const PROBE_WORD: &str = "written";
 
 /// What stands there.
 #[derive(Debug, PartialEq, Eq)]
@@ -78,8 +81,43 @@ impl LaterNo {
         known.heard
     }
 
+    /// Whether a "no" of another window could be told here at all: asked before
+    /// every yes. A mark that is missing or is none is written anew, and beside
+    /// it a file of the same kind, for a directory that takes none kept the
+    /// "no" of the other window from this one. The word that stands is never
+    /// written again: it may be another one by now.
+    pub(crate) fn works(&self, store: Option<&Store>, _turn: Alone<'_>) -> bool {
+        let Some(store) = store else {
+            return true;
+        };
+        let mut known = lock(&self.known);
+        known.look(store);
+        let stands = known.last.as_ref().and_then(Option::as_deref);
+        if known.owed || stands.is_none_or(|word| word == NO_MARK) {
+            known.write(store);
+        }
+        let probe = HeldNote {
+            kind: LATER_NO_ABOUT.to_owned(),
+            entry: PROBE_WORD.to_owned(),
+        };
+        !known.owed
+            && stands_as(store) != Stands::Unread
+            && store.put(HELD_KIND, PROBE, &probe).is_ok()
+    }
+
+    /// Whether a "no" of this window is told nowhere yet. It is tried again.
+    pub(crate) fn is_owed(&self, store: Option<&Store>) -> bool {
+        let mut known = lock(&self.known);
+        if let Some(store) = store.filter(|_| known.owed) {
+            known.look(store);
+            known.write(store);
+        }
+        known.owed
+    }
+
     /// This window says no. Not a word of its own that is heard afterwards:
-    /// what it voids here is counted in memory.
+    /// what it voids here is counted in memory. Where it cannot be written, no
+    /// other window can write a yes either ([`Self::works`]).
     pub(crate) fn say(&self, store: Option<&Store>) {
         let Some(store) = store else {
             return;
@@ -93,7 +131,7 @@ impl LaterNo {
 
 impl Known {
     fn look(&mut self, store: &Store) {
-        match stands(store) {
+        match stands_as(store) {
             Stands::Unread => self.heard = self.heard.wrapping_add(1),
             Stands::Is(now) => {
                 if self.last.as_ref().is_some_and(|last| *last != now) {
@@ -120,7 +158,7 @@ impl Known {
     }
 }
 
-fn stands(store: &Store) -> Stands {
+fn stands_as(store: &Store) -> Stands {
     match store.get::<HeldNote>(HELD_KIND, LATER_NO) {
         Ok(entry) => Stands::Is(entry.and_then(|entry| entry.value).map(|note| note.entry)),
         Err(StoreError::Damaged { .. }) => Stands::Is(Some(NO_MARK.to_owned())),
@@ -175,6 +213,34 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert_eq!(window.heard(Some(&store)), 2);
         assert_eq!(window.heard(Some(&store)), 2);
+    }
+
+    /// The directory takes no file, so nobody can say no in it. Fails if a yes
+    /// is told that the mark works, or if the "no" is forgotten. Not as root.
+    #[test]
+    fn a_mark_that_cannot_be_written_works_for_nobody() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let store = store(&directory);
+        let (one, other) = (LaterNo::default(), LaterNo::default());
+        let works = |window: &LaterNo| {
+            window.turn(Some(&store), |alone| {
+                window.works(Some(&store), alone.expect("the turn"))
+            })
+        };
+        assert!(works(&one) && works(&other));
+        let place = directory.path().join(HELD_KIND);
+        let mode = |mode| {
+            std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o500);
+        other.say(Some(&store));
+        assert!(!works(&one) && !works(&other));
+        assert!(other.is_owed(Some(&store)));
+        mode(0o700);
+        let before = one.heard(Some(&store));
+        assert!(!other.is_owed(Some(&store)), "said late");
+        assert!(works(&one) && one.heard(Some(&store)) > before);
     }
 
     /// A step inside a turn has the turn, and another window does not. Fails if

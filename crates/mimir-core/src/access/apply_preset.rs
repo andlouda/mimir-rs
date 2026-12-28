@@ -649,6 +649,6 @@ impl Switches for Opener<'_> {
         done && (self.left > 0
             || self
                 .gate
-                .levels_on_in_turn(&self.levels, &self.also, &self.look, self.clicked))
+                .levels_on_in_turn(&self.levels, &self.also, &self.look, self.clicked, Some(self.yes)))
     }
 }

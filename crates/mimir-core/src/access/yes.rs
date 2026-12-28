@@ -9,9 +9,15 @@
 //!
 //! **A "no"** never needs the turn. [`State::took_away`] counts it and hands an
 //! [`Untold`], which only [`Gate::tell`] takes: so no "no" stays unknown to the
-//! other windows. It is told before anything is written for it. A window that
-//! waited in vain for the turn may say one in the middle of a yes; that yes
-//! looks once more when its seal is made, and takes it back.
+//! other windows. It is counted, in force in memory and told before anything
+//! waits for a lock (`Gate::mark`), so it never stands behind a yes of its own
+//! window. It may therefore come in the middle of a yes, from here or from a
+//! window that waited in vain for the turn; that yes looks once more when its
+//! seal is made, and takes it back.
+//!
+//! Where the mark of a "no" cannot be written, no yes is ([`LaterNo::works`]).
+//!
+//! [`LaterNo::works`]: crate::seal::beside::later_no::LaterNo::works
 //!
 //! The order of the locks: `switching`, `kept`, the turn of all windows, then
 //! what the vault and the logs have (`crate::turns`). Never with `state` locked.
@@ -31,9 +37,9 @@ use crate::seal::Reading;
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
 
-/// What allows something by its entry alone where there is no vault. An entry
-/// of these goes if a "no" came while it was written; a profile or a remembered
-/// session is more than what it allows, and stays.
+/// What allows something by its entry alone where the gate has no seals at all.
+/// An entry of these goes then if a "no" came while it was written; with a
+/// vault, or with the notes of a run without one, it only waits.
 const GIVES_BY_ITSELF: [&str; 6] = [
     RULE_KIND,
     DEVELOPER_KIND,
@@ -54,12 +60,28 @@ pub(super) struct Yes<'a> {
     _alone: Alone<'a>,
     /// What this window had heard of the others ([`Seen::nos`]).
     nos: u64,
+    /// And how often the user had taken something away in this one.
+    takes: u64,
+}
+
+impl Yes<'_> {
+    /// Whether the user took nothing away in this window since. Asked with the
+    /// state locked, in the one look with whatever of it the yes changes: a
+    /// "no" waits for no yes, so it may come at any moment.
+    pub(super) fn is_last_in(self, state: &State) -> bool {
+        state.takes == self.takes
+    }
 }
 
 /// A "no" that is counted here and that no other window knows of yet.
 #[derive(Debug)]
 #[must_use = "the other windows have to hear of it: Gate::tell"]
 pub(super) struct Untold(());
+
+impl Untold {
+    /// It is about nothing but this window: no other one hears of it.
+    pub(super) fn stays_here(self) {}
+}
 
 impl State {
     /// The user took something away, whatever it is and also where nothing
@@ -128,7 +150,9 @@ impl Gate {
         step: impl FnOnce(Yes<'_>) -> T,
     ) -> Option<T> {
         self.all_windows(|alone| {
-            let Some(alone) = alone else {
+            // Where no "no" could be told, nobody knows whether there was one.
+            let works = |alone| self.later_no.works(self.store().as_deref(), alone);
+            let Some(alone) = alone.filter(|alone| works(*alone)) else {
                 self.turn_missed.store(true, Ordering::SeqCst);
                 return None;
             };
@@ -138,6 +162,7 @@ impl Gate {
             Some(step(Yes {
                 _alone: alone,
                 nos: seen.nos,
+                takes: seen.takes,
             }))
         })
     }
@@ -170,7 +195,8 @@ impl Gate {
     }
 
     /// Whether a yes came to nothing since this was last asked because another
-    /// program held the turn of all windows: the user can say it once more.
+    /// program held the turn of all windows, or because the mark of a "no"
+    /// cannot be written: the user can say it once more.
     pub fn take_turn_missed(&self) -> bool {
         self.turn_missed.swap(false, Ordering::SeqCst)
     }
@@ -192,9 +218,10 @@ impl Gate {
     /// (`Seals::seal_written`). `true` if it counts now. Without a vault every
     /// entry counts as stored.
     ///
-    /// If another window said no meanwhile, which it may without the turn, the
-    /// seal goes again: the entry is left for the page "AI" then, and without an
-    /// open vault it goes itself.
+    /// If the user said no meanwhile, here or without the turn in another
+    /// window, the seal goes again, or without a vault the note that stands for
+    /// it: the entry waits on the page "AI" then. Where entries count without
+    /// either it goes itself.
     pub(super) fn seal_yes<T: Serialize>(
         &self,
         yes: Yes<'_>,
@@ -205,19 +232,33 @@ impl Gate {
         if !self.make_seal(kind, id, written) {
             return false;
         }
-        self.hear_of_others();
-        if self.state().nos_heard == yes.nos || HOLDS_BACK_BY_ITS_SEAL.contains(&kind) {
+        if self.stands(yes) || HOLDS_BACK_BY_ITS_SEAL.contains(&kind) {
             return true;
         }
+        let Some(store) = self.store() else {
+            return false;
+        };
         let seals = self.seals();
-        if matches!(seals.reading(), Reading::Unsealed | Reading::Held(_)) {
-            if let Some(store) = self.store().filter(|_| GIVES_BY_ITSELF.contains(&kind)) {
+        match seals.reading() {
+            Reading::Held(_) => {
+                seals.dropped(kind, id);
+                let _ = seals.hold(&store, vec![(kind.to_owned(), id.to_owned())]);
+            }
+            Reading::Unsealed if GIVES_BY_ITSELF.contains(&kind) => {
                 let _ = store.delete(kind, id);
             }
-        } else {
-            seals.dropped(kind, id);
+            Reading::Unsealed => {}
+            Reading::Open(_) | Reading::Withheld(_) => seals.dropped(kind, id),
         }
         false
+    }
+
+    /// Whether nobody said no since this yes began, in any window. For what
+    /// gives without a seal: asked right before it.
+    pub(super) fn stands(&self, yes: Yes<'_>) -> bool {
+        self.hear_of_others();
+        let state = self.state();
+        state.nos_heard == yes.nos && yes.is_last_in(&state)
     }
 
     /// Seals an entry that gives nothing: one that takes, one that says what

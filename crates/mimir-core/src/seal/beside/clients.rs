@@ -39,6 +39,19 @@ const CLIENTS: Ids = (
     "11a1750be51de07e11a1750be51de091",
 );
 
+/// What the files are about that say a lower level without the turn of all
+/// windows, one for each client and level ([`ClientsBeside::say_alone`]).
+pub(super) const LOWERED_ABOUT: &str = "client_lowered";
+
+/// The id of such a file: whoever says the same writes the same file, and
+/// nobody writes over what another one said.
+fn place_alone(client: &str, highest: Level) -> String {
+    let said = format!("{LOWERED_ABOUT} {client} {}", highest.number());
+    let mut place = digest_of(Some(said.as_bytes()));
+    place.truncate(CLIENTS.0.len());
+    place
+}
+
 /// What was taken from clients, by their ids.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -125,10 +138,15 @@ impl InTurn<'_> {
     }
 
     /// Changes it. What is taken holds for this run also where it could not
-    /// be written (`false`).
+    /// be written (`false`). Without the turn a list that is not what its note
+    /// says may be half a write of another window: nothing is written over it.
     pub(crate) fn say(&self, change: impl FnOnce(&mut ClientNos)) -> bool {
         let mut nos = match self.beside.look() {
             Now::Is(nos) => nos,
+            Now::Lost | Now::Unread if !self.alone => {
+                change(&mut lock(&self.beside.known).nos);
+                return false;
+            }
             Now::Lost | Now::Unread => self.beside.in_doubt(),
         };
         change(&mut nos);
@@ -136,9 +154,52 @@ impl InTurn<'_> {
     }
 
     /// Something was taken where the entry and the seal say it themselves: the
-    /// number goes on, and the other windows hear of it.
+    /// number goes on, and the other windows hear of it. Not without the turn:
+    /// there is nothing to add to the list, and the mark of the "no" says it
+    /// ([`super::later_no`]).
     pub(crate) fn took(&self) {
-        let _ = self.say(|_| {});
+        if self.alone {
+            let _ = self.say(|_| {});
+        }
+    }
+
+    /// The list with every lower level that was said without the turn. `None`
+    /// if those cannot be read.
+    pub(crate) fn with_those_alone(&self, listed: &ClientNos) -> Option<ClientNos> {
+        let Some(store) = self.beside.store() else {
+            return Some(listed.clone());
+        };
+        let mut said = ClientNos::default();
+        for entry in store.list::<HeldNote>(HELD_KIND).ok()?.live() {
+            let Some(note) = entry.value.as_ref() else {
+                continue;
+            };
+            let words = note.entry.split_once(' ');
+            let Some((client, number)) = words.filter(|_| note.kind == LOWERED_ABOUT) else {
+                continue;
+            };
+            // One that names no level is none Mimir wrote: the lowest.
+            let level = Level::ALL
+                .into_iter()
+                .find(|level| level.number().to_string() == number)
+                .unwrap_or(Level::Read);
+            let kept = said.highest.entry(client.to_owned()).or_insert(level);
+            *kept = (*kept).min(level);
+        }
+        Some(listed.clone().joined(&said))
+    }
+
+    /// What was said of this client without the turn is in its entry and under
+    /// its seal, or the user raised it. Only alone.
+    pub(crate) fn forget_alone(&self, client: &str) -> bool {
+        let Some(store) = self.beside.store().filter(|_| self.alone) else {
+            return false;
+        };
+        Level::ALL.into_iter().all(|level| {
+            store
+                .delete(HELD_KIND, &place_alone(client, level))
+                .is_ok()
+        })
     }
 
     /// What was `settled` with the open vault is not taken beside the entries
@@ -158,7 +219,7 @@ impl InTurn<'_> {
             let mut left = nos.clone();
             left.highest.remove(client);
             Some(left)
-        })
+        }) && self.forget_alone(client)
     }
 
     /// Whether every other window waits: without that nothing is given, for
@@ -216,6 +277,44 @@ impl ClientsBeside {
 
     fn store(&self) -> Option<Arc<Store>> {
         lock(&self.store).clone()
+    }
+
+    /// Says that a client has at most this level, without the turn: in a file of
+    /// its own, for the list is written as a whole, and another window that
+    /// writes it at the same moment would write over this (M3 of the review of
+    /// `2e04a65b..a121c498`). It holds until the entry follows or the user
+    /// raises the client. `false` if it could not be written.
+    pub(crate) fn say_alone(&self, client: &str, highest: Level) -> bool {
+        let note = HeldNote {
+            kind: LOWERED_ABOUT.to_owned(),
+            entry: format!("{client} {}", highest.number()),
+        };
+        self.store().is_some_and(|store| {
+            store
+                .put(HELD_KIND, &place_alone(client, highest), &note)
+                .is_ok()
+        })
+    }
+
+    /// The level a client has of the one its entry says, by the list and by what
+    /// was said beside it. A file that is there and does not read counts.
+    pub(crate) fn at_most(&self, nos: &ClientNos, client: &str, highest: Level) -> Level {
+        let highest = nos.at_most(client, highest);
+        let Some(store) = self.store() else {
+            return highest;
+        };
+        let is_said = |level: &Level| {
+            let place = place_alone(client, *level);
+            match store.get::<HeldNote>(HELD_KIND, &place) {
+                Ok(entry) => entry.is_some_and(|entry| entry.value.is_some()),
+                Err(_) => true,
+            }
+        };
+        Level::ALL
+            .into_iter()
+            .filter(|level| *level < highest)
+            .find(is_said)
+            .unwrap_or(highest)
     }
 
     /// The turn of all windows at the file ([`of_all_windows`]). One that does

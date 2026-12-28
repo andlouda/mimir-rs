@@ -604,6 +604,23 @@ impl GateWork {
         });
     }
 
+    /// The same for a yes whose answer nobody waits for: where `change` says
+    /// that nothing came of it, the user hears that they can say it once more.
+    pub fn give_or_tell(
+        &self,
+        gate: &Arc<Gate>,
+        change: impl FnOnce(&Gate, Clicked) -> bool + Send + 'static,
+    ) {
+        let clicked = gate.clicked();
+        let gate = Arc::clone(gate);
+        let void = Arc::clone(&self.void);
+        self.push(move || {
+            if !change(&gate, clicked) {
+                came_to_nothing(&void);
+            }
+        });
+    }
+
     /// The same for an entry of the page "AI" the user takes away: a taking
     /// from this moment on, where it is one (`Gate::clicked_away`).
     pub fn take_away(

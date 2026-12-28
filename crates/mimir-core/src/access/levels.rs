@@ -582,7 +582,14 @@ impl Gate {
                         }
                         Some(id)
                     }
-                    _ => return false,
+                    _ => {
+                        // Lifted, and nothing says the new level: what held
+                        // before holds again.
+                        if let Some(before) = before {
+                            self.restrict_level(place, before);
+                        }
+                        return false;
+                    }
                 }
             };
             // The seal first, so that a level never ends while its seal

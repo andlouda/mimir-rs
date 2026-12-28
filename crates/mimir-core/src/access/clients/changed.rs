@@ -165,7 +165,7 @@ impl Gate {
         };
         let mut value = value.filter(ClientValue::is_sound)?;
         // An entry that was put back says more than the user left it.
-        value.highest = self.client_nos.now().at_most(client, value.highest);
+        value.highest = self.client_level(&self.client_nos.now(), client, value.highest);
         Some(value)
     }
 
@@ -213,11 +213,19 @@ impl Gate {
             return;
         }
         self.client_nos.turn(|turn| {
+            // Without the turn in a file of its own as well: the list may be
+            // written over by whoever writes it at the same moment.
             let keep_beside = || {
-                turn.say(|nos| {
+                let alone = !turn.is_alone() && self.client_nos.say_alone(client, highest);
+                let listed = turn.say(|nos| {
                     let highest = nos.at_most(client, highest);
                     nos.highest.insert(client.to_owned(), highest);
-                })
+                });
+                if turn.is_alone() {
+                    listed
+                } else {
+                    alone
+                }
             };
             let stored = live_value(store, CLIENT_KIND, client);
             let read = stored
@@ -237,9 +245,9 @@ impl Gate {
                 return;
             }
             // Another window may be lowering it in this very moment, and the
-            // entry that was read here would be written over that. The list
-            // takes the lower of both and holds the client down, whatever its
-            // entry says; the entry follows once the seals are settled.
+            // entry that was read here would be written over that. What is kept
+            // beside holds the client down, whatever its entry says; the entry
+            // follows once the seals are settled.
             if !turn.is_alone() {
                 click.lowered = keep_beside();
                 click.failed |= !click.lowered;
@@ -389,7 +397,7 @@ impl Gate {
                 return false;
             }
             let raised = value.highest;
-            let kept = turn.now().at_most(client, raised);
+            let kept = self.client_nos.at_most(&turn.now(), client, raised);
             if action != CLIENT_LEVEL {
                 value.highest = kept;
             }

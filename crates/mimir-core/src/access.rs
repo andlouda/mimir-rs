@@ -1438,16 +1438,6 @@ pub struct AccessSettings {
     pub levels: Levels,
 }
 
-/// The levels that are on in both.
-fn levels_in_both(one: Levels, other: Levels) -> Levels {
-    Levels {
-        read: one.read && other.read,
-        navigate: one.navigate && other.navigate,
-        write: one.write && other.write,
-        run: one.run && other.run,
-    }
-}
-
 // Written out although it could be derived: that access is off until the
 // user switches it on is a decision, and it should stand where it is read.
 #[allow(clippy::derivable_impls)]
@@ -1822,9 +1812,31 @@ enum Taken {
     Set(String),
     /// The rule with this word in this set allows nothing.
     SetRule(String, String),
+    /// This client has at most this level.
+    ClientLevel(String, Level),
+}
+
+/// A change that holds in memory as far as it takes something away, and is not
+/// on the disk yet ([`Gate::mark`]).
+struct Marked {
+    change: UserChange,
+    taken: Option<u64>,
+    dropped: bool,
+    seen: Seen,
 }
 
 impl State {
+    /// The level a client has of this one, by what the user has just taken.
+    fn client_at_most(&self, client: &str, highest: Level) -> Level {
+        self.taken
+            .values()
+            .filter_map(|taken| match taken {
+                Taken::ClientLevel(of, level) if of == client => Some(*level),
+                _ => None,
+            })
+            .fold(highest, Level::min)
+    }
+
     fn takes_simple(&self, pane: u64) -> bool {
         self.taken
             .values()
@@ -2170,21 +2182,29 @@ impl Gate {
     /// for the user's answer. What goes off stays off after a restart
     /// (`machine`).
     pub fn set_settings(&self, settings: AccessSettings) {
-        let turn = self.kept_turn();
         // Something that goes on needs its ticket
         // ([`Gate::set_settings_ticketed`]); what goes off with it does.
         // Access off is a word of its own, also where it is off already: a
         // yes that would switch it on may still wait for its turn (finding
-        // C2, and M2 of the review of 26 December 2026).
+        // C2, and M2 of the review of 26 December 2026). It is in memory alone,
+        // and waits for nothing.
         if !settings.enabled {
-            self.say_no();
+            let untold = {
+                let mut state = self.state();
+                state.settings.enabled = false;
+                state.took_away()
+            };
+            self.tell(untold);
         }
         let before = self.settings();
-        let settings = AccessSettings {
-            enabled: settings.enabled && before.enabled,
-            levels: levels_in_both(settings.levels, before.levels),
-        };
-        self.set_settings_in_turn(settings, &turn);
+        let goes_off = Level::ALL
+            .into_iter()
+            .filter(|level| before.levels.allows(*level) && !settings.levels.allows(*level));
+        let goes_off: Vec<MachineItem> = goes_off.map(MachineItem::Level).collect();
+        if !goes_off.is_empty() {
+            self.take_on_machine(&goes_off);
+        }
+        self.ring();
     }
 
     /// The same for a caller that has the turn at the disk already, and that of
@@ -2194,9 +2214,10 @@ impl Gate {
         &self,
         settings: AccessSettings,
         _: &std::sync::MutexGuard<'_, ()>,
+        yes: Option<Yes<'_>>,
     ) -> bool {
         let clicked = self.state().seen().elsewhere;
-        let done = self.put_settings_in_turn(settings, clicked);
+        let done = self.put_settings_in_turn(settings, clicked, yes);
         self.ring();
         done
     }
@@ -2225,10 +2246,6 @@ impl Gate {
     /// gives a right holds once the change is finished, after its entry in
     /// the log.
     pub fn begin(&self, change: UserChange) -> Begun {
-        // One at the disk at a time: a write that gives is either done
-        // before this, and then what this takes goes over it, or it comes
-        // after and sees that something was taken.
-        let turn = self.kept_turn();
         // What gives an AI more needs its ticket ([`Gate::begin_ticketed`]).
         // Refused here, whoever calls: nothing changes, and finishing it
         // says that nothing came of it.
@@ -2242,14 +2259,29 @@ impl Gate {
                 refused: true,
             };
         }
-        let begun = self.begin_in_turn(change);
+        self.begin_anyway(change)
+    }
+
+    /// [`Gate::begin`] without the question whether it gives an AI more.
+    fn begin_anyway(&self, change: UserChange) -> Begun {
+        // In force before anything is waited for: a yes that waits for the turn
+        // of all windows has the one at the disk in its hands (M1 of the review
+        // of `2e04a65b..a121c498`).
+        let change = self.as_meant(change);
+        let marked = self.mark(change, self.state());
+        self.ring();
+        // One at the disk at a time: a write that gives is either done
+        // before this, and then what this takes goes over it, or it comes
+        // after and sees that something was taken.
+        let turn = self.kept_turn();
+        let begun = self.carry(marked);
         drop(turn);
         self.has_begun(&begun);
         begun
     }
 
-    /// Whoever waits looks again. For the caller of [`Gate::begin_in_turn`],
-    /// with no turn in its hands any more.
+    /// Whoever waits looks again. For the caller of [`Gate::carry`], with no
+    /// turn in its hands any more.
     fn has_begun(&self, begun: &Begun) {
         self.ring();
         // A connection of a client that is gone ends now.
@@ -2258,17 +2290,22 @@ impl Gate {
         }
     }
 
-    /// [`Gate::begin`] for a caller that has the turn at the disk already, and
-    /// that calls [`Gate::has_begun`] once it let go of it.
-    fn begin_in_turn(&self, change: UserChange) -> Begun {
-        let mut dropped = false;
-        let change = match change {
+    /// A switch of the developer mode put to the others as they count now.
+    fn as_meant(&self, change: UserChange) -> UserChange {
+        match change {
             UserChange::DeveloperSwitch(switch, on) => {
                 UserChange::Developer(self.developer_switches().with(switch, on))
             }
             change => change,
-        };
-        let mut state = self.state();
+        }
+    }
+
+    /// Has a change hold in memory as far as it takes, and tells the other
+    /// windows. Waits for no lock but the state, which it is handed so that a
+    /// yes can ask in the same look whether it is still the last word.
+    /// [`Gate::carry`] does the rest.
+    fn mark(&self, change: UserChange, mut state: MutexGuard<'_, State>) -> Marked {
+        let mut dropped = false;
         let takes = match &change {
             UserChange::Isolated { pane, isolated } => {
                 state.lacking.heard(*pane, *isolated);
@@ -2316,10 +2353,13 @@ impl Gate {
             UserChange::SetRuleRemoved { set, rule } => {
                 Some(Taken::SetRule(set.clone(), rule.clone()))
             }
+            // As with a pane: of this one and what is written the lower holds.
+            UserChange::ClientLevel { client, highest } => {
+                Some(Taken::ClientLevel(client.clone(), *highest))
+            }
             // The click writes it, and every check reads the entry anew.
             UserChange::BarRuleAdded { .. }
             | UserChange::LocalHookAsks
-            | UserChange::ClientLevel { .. }
             | UserChange::ClientUnpinned(_) => None,
             // Gone for this run, also where its entry cannot be deleted.
             UserChange::ClientRemoved(client) => {
@@ -2337,21 +2377,43 @@ impl Gate {
             state.taken.insert(number, takes);
             number
         });
+        // The window isolates a pane by itself until it knows whose it is: that
+        // is no word of the user's for the other windows.
+        let is_the_windows = matches!(&change, UserChange::Isolated { pane, .. }
+            if state.widenings.is_the_windows_own(*pane));
         let untold = change.takes().then(|| state.took_away());
         // Before the click writes anything: what it finds of another window
         // the user has not seen.
         let seen = state.seen();
         drop(state);
-        // On the disk before the page says it: the entry, and its seal as
-        // far as the vault lets it. Never the log. What takes is told to the
-        // other windows first, and what gives nothing and takes nothing keeps
-        // none of them waiting.
-        let click = match untold {
-            Some(untold) => {
-                self.tell(untold);
-                self.all_windows(|_| self.take_at_click(&change))
-            }
-            None => self.take_at_click(&change),
+        match untold {
+            Some(untold) if is_the_windows => untold.stays_here(),
+            Some(untold) => self.tell(untold),
+            None => {}
+        }
+        Marked {
+            change,
+            taken,
+            dropped,
+            seen,
+        }
+    }
+
+    /// The disk's part of a change that was marked, with the turn at the disk:
+    /// the entry, and its seal as far as the vault lets it, before the page says
+    /// it. Never the log. What gives nothing and takes nothing keeps no other
+    /// window waiting. The caller calls [`Gate::has_begun`] once it let go.
+    fn carry(&self, marked: Marked) -> Begun {
+        let Marked {
+            change,
+            taken,
+            dropped,
+            seen,
+        } = marked;
+        let click = if change.takes() {
+            self.all_windows(|_| self.take_at_click(&change))
+        } else {
+            self.take_at_click(&change)
         };
         Begun {
             change,
@@ -3489,10 +3551,13 @@ impl Gate {
         if !command::is_pattern_words(words) {
             return false;
         }
-        let _turn = self.kept_turn();
         self.say_no();
-        self.all_windows(|_| {
-            if self.own_patterns().iter().any(|own| own.words == words) {
+        let _turn = self.kept_turn();
+        self.all_windows(|alone| {
+            // Without the turn another window may be removing the one that is
+            // there: then this word gets an entry of its own.
+            let is_there = self.own_patterns().iter().any(|own| own.words == words);
+            if is_there && alone.is_some() {
                 return true;
             }
             let Some(store) = self.store() else {
@@ -3529,9 +3594,10 @@ impl Gate {
         self.gives(clicked.seen, |yes| self.drop_own_pattern(yes, id)) == Some(true)
     }
 
-    /// The write of it, for who has the turn.
-    fn drop_own_pattern(&self, _: Yes<'_>, id: &str) -> bool {
-        if self.rights_wait_for_vault() {
+    /// The write of it, for who has the turn. No seal is made here that could
+    /// be taken back, so it looks once more right before.
+    fn drop_own_pattern(&self, yes: Yes<'_>, id: &str) -> bool {
+        if self.rights_wait_for_vault() || !self.stands(yes) {
             return false;
         }
         self.store()
@@ -3807,19 +3873,23 @@ impl Gate {
                 }
             }
         };
-        let done = self.gives(clicked.seen, seal) == Some(true);
+        let done = self.gives(clicked.seen, |yes| {
+            let done = seal(yes);
+            if done && now.kind == SealedKind::Developer {
+                // What the user confirmed is what holds now, once it has its
+                // seal, and in the same step.
+                if let Ok(mode) = serde_json::from_value::<DeveloperMode>(now.content.clone()) {
+                    self.state().developer = mode;
+                }
+            }
+            done
+        }) == Some(true);
         if !done {
             // The log said that it goes on, and it did not.
             match now.kind {
                 SealedKind::PaneSets => self.note_sets_not_confirmed(&now.content),
                 SealedKind::LocalHookMode => self.note_only_bar_not_given(),
                 _ => {}
-            }
-        }
-        if done && now.kind == SealedKind::Developer {
-            // What the user confirmed is what holds now.
-            if let Ok(mode) = serde_json::from_value::<DeveloperMode>(now.content.clone()) {
-                self.state().developer = mode;
             }
         }
         self.ring();

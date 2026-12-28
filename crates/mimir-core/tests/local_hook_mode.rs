@@ -84,10 +84,11 @@ fn asking_again_while_locked_holds_after_a_restart() {
 }
 
 /// The entry and its seal of before say "only bar", and the register alone says
-/// that the hook asks. The vault takes the yes of the register and nothing after
-/// it. Fails if the hook then only bars although the user was told that it does
-/// not, or the other way round: if `Gate::local_hook_only_bar_by` or
-/// `Gate::confirm` lifts the register before the entry has its seal.
+/// that the hook asks. The vault takes the first write of the index for the yes
+/// and nothing after it, so not the register, which comes last. Fails if the hook
+/// then only bars: if `Gate::confirm` says yes although `Gate::lift_hook_or_unseal`
+/// lifted nothing, or if that one or `Gate::local_hook_only_bar_by` lifts the
+/// register first.
 #[test]
 fn a_yes_the_vault_takes_half_of_lifts_nothing() {
     for confirmed in [false, true] {
@@ -111,16 +112,21 @@ fn a_yes_the_vault_takes_half_of_lifts_nothing() {
         let place = setup.place.clone();
         setup
             .place
-            .after_put(LIMITS_NAME, move || place.set_refuse_writes(true));
+            .after_put(INDEX_NAME, move || place.set_refuse_writes(true));
         let done = if confirmed {
             gate.confirm(gate.clicked(), &listed[0])
         } else {
             gate.local_hook_only_bar(gate.clicked(), None)
         };
-        assert_eq!(only_bars(&gate), done, "confirmed: {confirmed}");
+        assert!(!done, "confirmed: {confirmed}");
+        assert!(!only_bars(&gate), "confirmed: {confirmed}");
         setup.place.set_refuse_writes(false);
-        assert_eq!(only_bars(&gate), done, "confirmed: {confirmed}");
-        assert_eq!(only_bars(&setup.restart()), done, "restarted");
+        assert!(!only_bars(&gate), "confirmed: {confirmed}");
+        let gate = setup.restart();
+        assert!(!only_bars(&gate), "confirmed: {confirmed}, restarted");
+        // The next yes, taken whole, is one.
+        assert!(gate.local_hook_only_bar(gate.clicked(), None));
+        assert!(only_bars(&gate));
     }
 }
 

@@ -76,7 +76,7 @@ impl Gate {
             sessions: self.kept_limits(),
             bars: self.kept_bars(),
             lost: registers.lost(),
-            this_run_only: seals.limits_not_kept(),
+            this_run_only: self.limits_not_kept(),
         }
     }
 
