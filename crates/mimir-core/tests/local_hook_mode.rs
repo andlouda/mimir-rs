@@ -7,6 +7,7 @@ mod takings;
 
 use mimir_core::access::{Gate, SealedKind, UserChange, LOCAL_ASKS, LOCAL_ONLY_BAR};
 use mimir_core::bar_sets::{BAR_KIND, LOCAL_MODE_KIND};
+use mimir_core::limits::register::LIMITS_NAME;
 use mimir_core::seal::HowKept;
 use serde_json::json;
 use takings::{Setup, Vault, EVERY_VAULT, PLANTED};
@@ -79,6 +80,47 @@ fn asking_again_while_locked_holds_after_a_restart() {
         assert!(only_bars(&gate));
         assert!(gate.unconfirmed().is_empty());
         assert!(only_bars(&setup.restart()));
+    }
+}
+
+/// The entry and its seal of before say "only bar", and the register alone says
+/// that the hook asks. The vault takes the yes of the register and nothing after
+/// it. Fails if the hook then only bars although the user was told that it does
+/// not: if `Gate::local_hook_only_bar_by` leaves the register lifted, or if
+/// `Gate::confirm` lifts it before the entry has its seal.
+#[test]
+fn a_yes_the_vault_takes_half_of_lifts_nothing() {
+    for confirmed in [false, true] {
+        let mut setup = Setup::new(Vault::Locked);
+        let gate = setup.start();
+        gate.settle_seals();
+        assert!(gate.local_hook_only_bar(gate.clicked(), None));
+        let id = setup.live(LOCAL_MODE_KIND).remove(0);
+        let old = setup.on_disk(LOCAL_MODE_KIND, &id).unwrap();
+        setup.place.lock();
+        assert_eq!(gate.local_hook_asks(), HowKept::Noted);
+        drop(gate);
+        setup.plant(LOCAL_MODE_KIND, &id, &old);
+        let gate = setup.restart();
+        setup.place.unlock();
+        gate.settle_seals();
+        let listed = gate.unconfirmed();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert!(!only_bars(&gate));
+
+        let place = setup.place.clone();
+        setup
+            .place
+            .after_put(LIMITS_NAME, move || place.set_refuse_writes(true));
+        let done = if confirmed {
+            gate.confirm(gate.clicked(), &listed[0])
+        } else {
+            gate.local_hook_only_bar(gate.clicked(), None)
+        };
+        assert_eq!(only_bars(&gate), done, "confirmed: {confirmed}");
+        setup.place.set_refuse_writes(false);
+        assert_eq!(only_bars(&gate), done, "confirmed: {confirmed}");
+        assert_eq!(only_bars(&setup.restart()), done, "restarted");
     }
 }
 

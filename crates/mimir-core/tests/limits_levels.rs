@@ -161,6 +161,29 @@ fn a_level_is_raised_only_with_a_click_nothing_overtook() {
     assert_eq!(restart(&mut setup).pane_level(1), Level::Run);
 }
 
+/// An entry does not say whose level it holds, so every session is at level 1.
+/// The user raises one and takes something away before that is written. Fails if
+/// the void yes has the entry go all the same (`settle_unreadable_levels`
+/// outside `Gate::gives`): it was what held the other sessions down.
+#[test]
+fn a_void_yes_leaves_an_entry_that_does_not_say_whose_it_is() {
+    let (setup, gate) = settled();
+    setup.plant(PANE_LEVEL_KIND, PLANTED, &json!({"highest": 1}));
+    assert_eq!(gate.pane_level(1), Level::Read);
+    let begun = gate.begin_unticketed(mimir_core::access::UserChange::PaneLevel {
+        pane: 1,
+        highest: Level::Run,
+    });
+    gate.taken_away();
+    assert!(!gate.finish(begun));
+    assert_eq!(setup.live(PANE_LEVEL_KIND), [PLANTED]);
+    assert_eq!(gate.pane_level(1), Level::Read);
+
+    assert!(gate.set_pane_level_unticketed(1, Level::Run));
+    assert!(setup.live(PANE_LEVEL_KIND).is_empty());
+    assert_eq!(gate.pane_level(1), Level::Run);
+}
+
 /// The directory of the entries takes no change while the user raises a
 /// session that a note holds back. Fails if the register stays lifted: the
 /// file alone would hold it then, and whoever takes the file lifts it.
