@@ -123,11 +123,7 @@ fn entries() -> Vec<AuditEntry> {
         })));
     }
     for role in ROLES {
-        for word in Tool::NAMES
-            .into_iter()
-            .chain(CLIENT_EVENTS)
-            .chain([HELLO])
-        {
+        for word in Tool::NAMES.into_iter().chain(CLIENT_EVENTS).chain([HELLO]) {
             entries.push(plain(role, "a client", word));
         }
     }
