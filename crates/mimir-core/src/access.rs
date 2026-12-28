@@ -2786,7 +2786,9 @@ impl Gate {
             Ok(id) => id,
             Err(_) => return false,
         };
-        let written = self.gives(seen, |yes| self.put_yes(yes, store, SWITCH_KIND, &id, &value));
+        let written = self.gives(seen, |yes| {
+            self.put_yes(yes, store, SWITCH_KIND, &id, &value)
+        });
         if written == Some(true) {
             self.state().ended_switches.remove(&id);
             return true;

@@ -195,11 +195,9 @@ impl InTurn<'_> {
         let Some(store) = self.beside.store().filter(|_| self.alone) else {
             return false;
         };
-        Level::ALL.into_iter().all(|level| {
-            store
-                .delete(HELD_KIND, &place_alone(client, level))
-                .is_ok()
-        })
+        Level::ALL
+            .into_iter()
+            .all(|level| store.delete(HELD_KIND, &place_alone(client, level)).is_ok())
     }
 
     /// What was `settled` with the open vault is not taken beside the entries

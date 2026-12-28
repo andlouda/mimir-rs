@@ -410,9 +410,7 @@ impl Gate {
                 && (action != CLIENT_LEVEL || kept == raised || turn.lift(client))
         };
         let done = self.note_client(action, client, level)
-            && self.gives(seen, |yes| {
-                self.client_nos.turn(|turn| write(turn, yes))
-            }) == Some(true);
+            && self.gives(seen, |yes| self.client_nos.turn(|turn| write(turn, yes))) == Some(true);
         self.look_at_clients();
         done
     }

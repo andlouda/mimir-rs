@@ -206,7 +206,14 @@ async fn a_save_on_top_of_an_older_profile_takes_back_nothing() {
     assert!(is_error(&refused, ErrorCode::Invalid), "{refused:?}");
     assert_eq!(list(&one).await, std::slice::from_ref(&server));
     // What makes it stricter is never too old.
-    save(&other, SshProfile { port: 23, ..old.clone() }).await;
+    save(
+        &other,
+        SshProfile {
+            port: 23,
+            ..old.clone()
+        },
+    )
+    .await;
     let strict = save(&one, later(&server)).await;
     assert_eq!(list(&other).await, [strict]);
 }

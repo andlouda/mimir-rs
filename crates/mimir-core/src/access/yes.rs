@@ -27,9 +27,7 @@ use std::sync::atomic::Ordering;
 use serde::Serialize;
 
 use super::at_click::Seen;
-use super::{
-    Gate, State, DANGER_KIND, DEVELOPER_KIND, PANE_LEVEL_KIND, RULE_KIND, SWITCH_KIND,
-};
+use super::{Gate, State, DANGER_KIND, DEVELOPER_KIND, PANE_LEVEL_KIND, RULE_KIND, SWITCH_KIND};
 use crate::bar_sets::BAR_KIND;
 use crate::client_keys::CLIENT_KIND;
 use crate::seal::beside::Alone;
@@ -144,11 +142,7 @@ impl Gate {
     /// took nothing away since `seen`. `None`, and nothing done, otherwise, and
     /// where another program holds that turn ([`Gate::take_turn_missed`]).
     /// Called with the turn at the disk ([`Gate::kept_turn`]).
-    pub(super) fn yes_in_turn<T>(
-        &self,
-        seen: Seen,
-        step: impl FnOnce(Yes<'_>) -> T,
-    ) -> Option<T> {
+    pub(super) fn yes_in_turn<T>(&self, seen: Seen, step: impl FnOnce(Yes<'_>) -> T) -> Option<T> {
         self.all_windows(|alone| {
             // Where no "no" could be told, nobody knows whether there was one.
             let works = |alone| self.later_no.works(self.store().as_deref(), alone);

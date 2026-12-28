@@ -647,8 +647,12 @@ impl Switches for Opener<'_> {
         };
         // The last one: now the register, in one write, and the run.
         done && (self.left > 0
-            || self
-                .gate
-                .levels_on_in_turn(&self.levels, &self.also, &self.look, self.clicked, Some(self.yes)))
+            || self.gate.levels_on_in_turn(
+                &self.levels,
+                &self.also,
+                &self.look,
+                self.clicked,
+                Some(self.yes),
+            ))
     }
 }
