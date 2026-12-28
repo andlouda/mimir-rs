@@ -49,6 +49,8 @@ use crate::theme::{m, INDENT, PAD, PAD_SMALL, SURFACE_RAISED, TEXT, TEXT_MUTED};
 
 /// How wide the fields for the name and the note are.
 const FIELD_WIDTH: f32 = 420.;
+/// The room for the sign before the name of a line of what holds.
+const SIGN_WIDTH: f32 = 17.;
 
 /// What the user asks about presets. The owner of the gate carries it out and
 /// says what came of it ([`SettingsPage::say_of_presets`]).
@@ -272,7 +274,7 @@ impl SettingsPage {
             t!("preset.access_off")
         };
         rows.push(value_row(
-            unmarked(t!("preset.item_access").into_owned()),
+            named("", t!("preset.item_access").into_owned()),
             access.into_owned(),
             TEXT,
         ));
@@ -516,11 +518,12 @@ fn actions(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
 /// One line of what holds. What differs from the preset has a sign before
 /// its name and what the preset says under it.
 fn holding_row(index: usize, holding: Holding) -> Div {
-    let name = if holding.preset.is_some() {
-        format!("\u{2260} {}", holding.name)
+    let sign = if holding.preset.is_some() {
+        "\u{2260}"
     } else {
-        unmarked(holding.name)
+        ""
     };
+    let name = named(sign, holding.name);
     let value = div()
         .flex()
         .flex_col()
@@ -537,9 +540,13 @@ fn holding_row(index: usize, holding: Holding) -> Div {
         .py(m(LINE_GAP))
 }
 
-/// A name without the sign, starting where the marked ones start.
-fn unmarked(name: String) -> String {
-    format!("\u{a0}\u{a0}{name}")
+/// A name behind the room for its sign: also its further lines start where the
+/// first one does.
+fn named(sign: &'static str, name: String) -> Div {
+    div()
+        .flex()
+        .child(div().flex_none().w(m(SIGN_WIDTH)).child(sign))
+        .child(div().flex_1().min_w_0().child(name))
 }
 
 /// The name of a part of the section.
