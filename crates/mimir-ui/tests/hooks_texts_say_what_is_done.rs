@@ -27,16 +27,37 @@ fn without_mimir_a_personal_host_in_only_bar_is_not_said_to_ask_about_every_call
         agents_text_in(HostAgents::Personal, HookMode::OnlyBar),
         agents_text_in(HostAgents::Autonomous, HookMode::OnlyBar)
     );
-    let english = mimir_ui::text("hooks.agents_personal_only_bar", "en");
-    assert!(
-        english.contains("does not ask about every checked call"),
-        "{english}"
-    );
-    let german = mimir_ui::text("hooks.agents_personal_only_bar", "de");
-    assert!(
-        german.contains("fragt der Hook nicht bei jedem"),
-        "{german}"
-    );
+    // What holds while no Mimir is connected, and that an agent outside a
+    // pane is asked while one is: the two were one case in the text of
+    // before, and the second was wrong.
+    for (locale, words) in [
+        (
+            "en",
+            [
+                "while no Mimir is connected to the host",
+                "Claude Code's own rules decide the rest",
+                "outside a pane is asked about every other checked call",
+            ],
+        ),
+        (
+            "de",
+            [
+                "Solange kein Mimir mit dem Host verbunden ist",
+                "Den Rest entscheiden Claude Codes eigene Regeln",
+                "Außerhalb eines Panes fragt jeder andere geprüfte Aufruf",
+            ],
+        ),
+    ] {
+        for key in [
+            "hooks.agents_personal_only_bar",
+            "hooks.agents_autonomous_only_bar",
+        ] {
+            let text = mimir_ui::text(key, locale);
+            for word in words {
+                assert!(text.contains(word), "{locale} {key}, {word}: {text}");
+            }
+        }
+    }
 }
 
 /// The help of "only bar" said "about everything else it says nothing"; it

@@ -1183,7 +1183,12 @@ fn a_switched_on_host_without_events_says_why_and_that_the_session_files_are_rea
         );
         assert!(text.contains(why), "{hooks:?}: {text}");
         assert!(
-            text.ends_with(". Until then Mimir reads the session files of the agents."),
+            // Nothing is read without a connection, nor where the profile
+            // does not look for agents.
+            text.ends_with(
+                ". While there is a connection, Mimir reads the session files of the agents \
+                 instead, if “Look for coding agents on this host” is on in the profile."
+            ),
             "{hooks:?}: {text}"
         );
         // It stands in the section of the host.
@@ -1203,7 +1208,9 @@ fn a_switched_on_host_without_events_says_why_and_that_the_session_files_are_rea
     );
     assert_eq!(
         mimir_ui::text("hooks.host_on_without_events", "de"),
-        "Hooks an, aber keine Ereignisse: %{why}. Bis dahin liest Mimir die Sitzungsdateien der Agenten."
+        "Hooks an, aber keine Ereignisse: %{why}. Solange eine Verbindung steht, liest Mimir \
+         stattdessen die Sitzungsdateien der Agenten, wenn im Profil „Auf diesem Host nach \
+         Coding-Agenten suchen“ an ist."
     );
     // Events that reach Mimir, and a switch that is off, say nothing of
     // the session files.
@@ -1302,9 +1309,8 @@ fn a_removal_plan_says_the_directory_goes_only_if_nothing_else_is_in_it(cx: &mut
     assert!(removal.starts_with("/home/dev/.mimir-rs"), "{removal}");
     for words in [
         "this device",
-        "that nobody listens on any more",
+        "Others of Mimir's go where the list below says so",
         "goes if nothing is left in it",
-        "what stays",
     ] {
         assert!(removal.contains(words), "{words:?} in {removal}");
     }

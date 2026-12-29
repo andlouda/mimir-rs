@@ -3370,7 +3370,9 @@ fn a_pane_gone_with_the_machine_comes_back_in_its_place_and_directory_said_to_be
         "{words:?}"
     );
     assert!(
-        words.iter().any(|line| line.contains("no history")),
+        words
+            .iter()
+            .any(|line| line.contains("its output was not kept")),
         "{words:?}"
     );
     assert_eq!(restarted_words_of(&mut setup, 1), None);
