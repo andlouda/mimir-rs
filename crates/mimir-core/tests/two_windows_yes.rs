@@ -19,7 +19,13 @@ mod entry_table;
 mod held_up;
 #[path = "two_windows_yes/last_word.rs"]
 mod last_word;
+#[path = "two_windows_yes/on_a_host.rs"]
+mod on_a_host;
+#[path = "two_windows_yes/seal_again.rs"]
+mod seal_again;
 mod takings;
+#[path = "two_windows_yes/two_entries.rs"]
+mod two_entries;
 
 use std::fs::File;
 use std::path::Path;
@@ -66,6 +72,13 @@ impl AuditSink for Log {
     }
 }
 
+impl Log {
+    fn times_said(&self, word: &str) -> usize {
+        let said = self.said.lock().unwrap();
+        said.iter().filter(|said| **said == word).count()
+    }
+}
+
 /// What says whether an entry counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Counts {
@@ -83,6 +96,8 @@ struct Two {
     directory: tempfile::TempDir,
     store: Arc<Store>,
     log: Arc<Log>,
+    /// The log of the other window.
+    log_of_other: Arc<Log>,
     place: Arc<MemorySeals>,
     one: Arc<Gate>,
     other: Arc<Gate>,
@@ -170,13 +185,15 @@ impl Two {
         let path = directory.path();
         let one = window(path, store.unwrap(), &place, counts, &log);
         let store = Store::open(path).unwrap();
-        let other = window(path, store, &others, counts, &Arc::default());
+        let log_of_other = Arc::new(Log::default());
+        let other = window(path, store, &others, counts, &log_of_other);
         Self {
             counts,
             at_write,
             store: Arc::new(Store::open(directory.path()).unwrap()),
             directory,
             log,
+            log_of_other,
             place,
             one,
             other,
@@ -185,13 +202,18 @@ impl Two {
 
     /// A new run: it knows what is on the disk and in the vault, and no more.
     fn starts_anew(&self) -> Arc<Gate> {
+        self.starts_anew_with(&Arc::default())
+    }
+
+    /// The same with this log.
+    fn starts_anew_with(&self, log: &Arc<Log>) -> Arc<Gate> {
         let place = self.place.another_window();
         if self.counts == Counts::Sealed {
             place.unlock();
         }
         let store = Store::open(self.directory.path()).unwrap();
         let path = self.directory.path();
-        window(path, store, &place, self.counts, &Arc::default())
+        window(path, store, &place, self.counts, log)
     }
 
     /// The first window does this, and is ended in the middle of it if a step
@@ -241,8 +263,7 @@ impl Two {
     }
 
     fn times_said(&self, word: &str) -> usize {
-        let said = self.log.said.lock().unwrap();
-        said.iter().filter(|said| **said == word).count()
+        self.log.times_said(word)
     }
 }
 

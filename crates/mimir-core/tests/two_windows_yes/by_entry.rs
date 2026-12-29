@@ -2,6 +2,11 @@
 //! rule of a bar list: the entry does, and beside it, where the turn of all
 //! windows did not come, the register beside the vault.
 
+use std::path::PathBuf;
+
+use mimir_core::seal::KNOWN_KIND;
+use mimir_core::sets::PANE_SETS_KIND;
+
 use super::*;
 
 /// The yes of the first window is in the middle of writing the entry when the no
@@ -131,7 +136,91 @@ fn without_a_vault_a_no_waits_a_moment_and_is_kept_beside_the_entry() {
 
     // With the turn the entry says it, and nothing is kept beside it.
     let two = Two::new(false);
-    two.one.finish(two.one.begin(level(&two)));
+    for change in changes {
+        let change = change(&two);
+        two.one.finish(two.one.begin(change));
+    }
     assert_eq!(two.other.pane_level(1), Level::Read);
     assert!(!two.directory.path().join(BESIDE_KIND).exists());
+}
+
+/// What stands in the choices of sets and in the notes that vouch for them.
+pub(super) fn choices_on_disk(two: &Two) -> Vec<(PathBuf, Vec<u8>)> {
+    let kinds = [PANE_SETS_KIND, KNOWN_KIND];
+    let files = kinds.into_iter().flat_map(|kind| {
+        let directory = two.directory.path().join(kind);
+        std::fs::read_dir(directory).unwrap()
+    });
+    files
+        .map(|file| {
+            let file = file.unwrap().path();
+            let bytes = std::fs::read(&file).unwrap();
+            (file, bytes)
+        })
+        .collect()
+}
+
+/// Two sets with a rule each, the first one on in pane 1.
+fn one_set_on(two: &Two) -> (String, String) {
+    let set = |name| two.one.add_set(two.one.clicked(), name).expect("a set");
+    let (off, on) = (set("Off"), set("On"));
+    assert!(two.one.add_set_rule(&off, &words("git diff")));
+    assert!(two.one.add_set_rule(&on, &words("git status")));
+    assert!(two.one.set_pane_set_unticketed(1, &off, true));
+    (off, on)
+}
+
+fn is_off_everywhere(two: &Two, set: &str, when: &str) {
+    for window in [&two.one, &two.other, &two.starts_anew()] {
+        assert!(!takings::set_is_on(window, 1, set), "{when}");
+    }
+}
+
+/// The first window is in the middle of a yes about the sets of the session when
+/// the other one switches a set off: that one has no turn. Then somebody who read
+/// the entry before writes it back. Fails if the word is in the entry alone
+/// (`goes_without_the_turn` in `Gate::restrict_set`).
+#[test]
+fn without_a_vault_a_set_switched_off_without_the_turn_is_kept_beside_the_entry() {
+    let two = Two::new(false);
+    let (off, on) = one_set_on(&two);
+    let before = choices_on_disk(&two);
+
+    // The mark is tried, then the draft is written: the no comes there.
+    two.no_at_write(
+        1,
+        UserChange::PaneSet {
+            pane: 1,
+            set: off.clone(),
+            on: false,
+        },
+    );
+    assert!(!two.one.set_pane_set_unticketed(1, &on, true));
+    assert!(two.came_at_write());
+    assert!(two.directory.path().join(BESIDE_KIND).exists());
+    is_off_everywhere(&two, &off, "the yes is over");
+    for (file, bytes) in before {
+        std::fs::write(file, bytes).unwrap();
+    }
+    is_off_everywhere(&two, &off, "the entry of before is back");
+}
+
+/// The same for a pane that is isolated while another program has the turn, and
+/// let go again. Fails if an isolation is not among the changes whose word is
+/// kept beside the entry (`Gate::all_windows_for`).
+#[test]
+fn without_a_vault_the_sets_of_an_isolated_pane_are_off_beside_the_entry() {
+    let two = Two::new(false);
+    let (off, _) = one_set_on(&two);
+    let before = choices_on_disk(&two);
+    let held = File::open(two.directory.path()).unwrap();
+    held.lock().unwrap();
+    two.one.finish(two.one.begin(isolated(1)));
+    held.unlock().unwrap();
+    two.one.set_isolated_unticketed(1, false);
+    is_off_everywhere(&two, &off, "isolated");
+    for (file, bytes) in before {
+        std::fs::write(file, bytes).unwrap();
+    }
+    is_off_everywhere(&two, &off, "the entry of before is back");
 }
