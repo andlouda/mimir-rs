@@ -187,6 +187,9 @@ struct Section {
     block: usize,
 }
 
+/// How large a page is, and for which step it was built.
+type LaidOutAs = (Size<Pixels>, WidthStep);
+
 /// What a page keeps about its layout.
 pub struct PageLayout {
     /// The part of the page that scrolls.
@@ -198,7 +201,7 @@ pub struct PageLayout {
     beside: Rc<Cell<Option<f32>>>,
     /// How large the page was, and for which step it was built, when it was
     /// last laid out.
-    laid_out: Rc<Cell<Option<(Size<Pixels>, WidthStep)>>>,
+    laid_out: Rc<Cell<Option<LaidOutAs>>>,
     sections: Vec<Section>,
     /// The section the user went to last, and where the content was
     /// scrolled then. At the end of a page several short sections are in

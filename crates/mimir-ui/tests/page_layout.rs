@@ -316,7 +316,7 @@ fn the_section_the_user_went_to_stays_when_the_window_changes(cx: &mut TestAppCo
     // Who scrolled reads another place: that is not taken from them, and the
     // bar names what is read there at once.
     let main = bounds(cx, "settings-main");
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position: main.center(),
         delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(20000.))),
         ..Default::default()

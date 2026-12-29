@@ -347,7 +347,9 @@ fn each_language_has_one_kind_of_quotes_and_one_word_for_the_log() {
             }
             let parts: Vec<&str> = text.split('"').collect();
             let quoted = parts.iter().skip(1).step_by(2);
-            if parts.len() % 2 == 0 || quoted.into_iter().any(|word| !IN_A_FILE.contains(word)) {
+            if parts.len().is_multiple_of(2)
+                || quoted.into_iter().any(|word| !IN_A_FILE.contains(word))
+            {
                 wrong.push(format!("{locale} {key}: straight quotes"));
             }
             let mut open = false;
