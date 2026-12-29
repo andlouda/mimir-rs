@@ -46,7 +46,8 @@
 //! a sync, writes into the same directory is seen. It takes no lock either.
 //! A write goes into a file beside the target first and then over it, so a
 //! file is always one whole entry; of two writers at the same time the one
-//! that renames last wins.
+//! that renames last wins. What must not win over a later word of the user's
+//! goes in two steps instead (`prepared`).
 //!
 //! Kinds and ids become names of directories and files. Nothing but the
 //! check in this module stands between such a string and the file system,
@@ -62,6 +63,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
+
+mod prepared;
+
+pub(crate) use prepared::Prepared;
 
 /// The largest file that is read as an entry, and the largest that is
 /// written.
@@ -987,21 +992,25 @@ fn replace(directory: &Path, file: &Path, bytes: &[u8]) -> Result<(), StoreError
     crate::writing::file(|| replace_uncounted(directory, file, bytes))
 }
 
-fn replace_uncounted(directory: &Path, file: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+/// Makes the directory of a kind if it is not there.
+fn make_directory(directory: &Path) -> Result<(), StoreError> {
     match DirBuilder::new().mode(0o700).create(directory) {
         Ok(()) => {
             if let Some(above) = directory.parent() {
                 sync_directory(above);
             }
+            Ok(())
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && directory.is_dir() => {}
-        Err(source) => {
-            return Err(StoreError::Io {
-                path: directory.to_owned(),
-                source,
-            })
-        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && directory.is_dir() => Ok(()),
+        Err(source) => Err(StoreError::Io {
+            path: directory.to_owned(),
+            source,
+        }),
     }
+}
+
+fn replace_uncounted(directory: &Path, file: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    make_directory(directory)?;
     let failed = |source| StoreError::Io {
         path: file.to_owned(),
         source,

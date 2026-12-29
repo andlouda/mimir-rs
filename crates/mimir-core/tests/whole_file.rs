@@ -139,9 +139,12 @@ fn what_a_killed_run_left_goes_and_nothing_else() {
 #[test]
 fn no_source_writes_beside_and_renames_in_a_way_of_its_own() {
     use mimir_testkit::sources::{production_sources, program_crates, AtLeast};
-    const RENAME_FOR_A_REASON: [&str; 7] = [
+    const RENAME_FOR_A_REASON: [&str; 8] = [
         // The way itself.
         "mimir-core/src/whole_file",
+        // Puts the draft of a yes in the place of its entry: the rename has to
+        // fail if a "no" took the draft away.
+        "mimir-core/src/store/prepared",
         // Rotates its files.
         "mimir-core/src/audit",
         "mimir-core/src/record",
