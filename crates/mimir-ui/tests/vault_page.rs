@@ -4497,7 +4497,8 @@ fn what_was_said_to_an_attempt_at_the_key_is_shown_in_its_own_words_with_the_tri
         ),
         (
             refused(KeyRefusal::NotSupported, None),
-            "This key cannot do what the vault needs.",
+            "This key cannot do what the vault needs, or it has no PIN yet. Set a PIN with the \
+             maker's tool, then try again.",
         ),
         (
             refused(KeyRefusal::NoKey, None),

@@ -259,7 +259,7 @@ fn a_changed_host_key_says_how_to_check_and_shows_only_the_fingerprint() {
         assert!(!shown.contains("erminal"), "{locale}: {shown}");
         // How to check, and the tool named, never a command to run.
         assert!(
-            with.todo.contains("ssh-keygen -R"),
+            with.todo.contains("ssh-keygen -lf"),
             "{locale}: {}",
             with.todo
         );

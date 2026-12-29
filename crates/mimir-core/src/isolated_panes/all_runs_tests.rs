@@ -54,7 +54,7 @@ fn begins_anew(place: &Path, before: u64) -> u64 {
 
 /// Finding M2: Mimir is killed between an isolation in memory and its entry.
 /// The record said that it is whole, and the isolation was nowhere. Fails if
-/// a run does not leave a file of its own from its start (`RunMark::is_open`
+/// a run does not leave a file of its own from its start (`ThisRun::is_open`
 /// taken out of `starts`), or if a start does not look for one
 /// (`Turn::others`).
 #[test]
@@ -87,7 +87,7 @@ fn a_run_that_is_killed_is_not_known_whatever_it_had_written() {
     assert!(opened(place.path()).begins_isolated(None, "pane-3"));
 }
 
-/// Fails if a quit in order is taken for a crash (`RunMark::ends` leaving the
+/// Fails if a quit in order is taken for a crash (`ThisRun::ends_in_order` leaving the
 /// file), or leaves something out (`IsolatedPanes::ends` without its write).
 #[test]
 fn a_run_that_ends_in_order_is_never_said_to_have_ended_without_a_word() {
@@ -107,7 +107,7 @@ fn a_run_that_ends_in_order_is_never_said_to_have_ended_without_a_word() {
 }
 
 /// A core that goes without its end, but with everything on the disk, leaves
-/// no loss; one that owes something does. Fails if `RunMark` removes its file
+/// no loss; one that owes something does. Fails if `ThisRun` removes its file
 /// without a look at `Known::owes_the_disk`.
 #[test]
 fn what_is_dropped_with_something_unwritten_counts_as_killed() {
@@ -375,7 +375,7 @@ fn a_reading_beside_a_write_does_not_count_the_entry() {
 /// The word does not come back until the run ends in order: the next start
 /// says that not everything was written, once, and neither that the run ended
 /// without a word nor that somebody changed something. Fails if
-/// `RunMark::ends_in_order` leaves the file as it is, or removes it.
+/// `ThisRun::ends_in_order` leaves the file as it is, or removes it.
 #[test]
 fn a_run_that_ends_in_order_and_owes_something_says_just_that() {
     let place = tempfile::tempdir().unwrap();

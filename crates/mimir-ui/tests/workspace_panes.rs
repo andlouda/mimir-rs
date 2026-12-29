@@ -1377,7 +1377,7 @@ fn a_way_is_removed_with_a_proof_and_a_way_the_core_keeps_is_said_to_stay(cx: &m
     assert_eq!(setup.core.take(), [remove()]);
     let said = vault_problem(&mut setup).unwrap_or_default();
     assert!(said.contains("the master password"), "{said}");
-    assert!(said.contains("at least two other ways in"), "{said}");
+    assert!(said.contains("at least two hardware keys"), "{said}");
     assert_eq!(notice_of(&mut setup), None);
     assert_eq!(setup.core.ways.borrow().len(), 2);
     assert!(painted(&mut setup, "vault-form-remove"));

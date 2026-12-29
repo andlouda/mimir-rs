@@ -279,12 +279,12 @@ enum Mark {
 /// That this run has the record open. Dropped with the last handle of the
 /// record: a core that goes without its end in order but owes nothing leaves
 /// no loss behind either.
-pub(super) struct RunMark {
+pub(super) struct ThisRun {
     known: Arc<Mutex<Known>>,
     mark: Mutex<Mark>,
 }
 
-impl RunMark {
+impl ThisRun {
     pub(super) fn new(known: Arc<Mutex<Known>>) -> Self {
         Self {
             known,
@@ -342,7 +342,7 @@ impl RunMark {
     }
 }
 
-impl Drop for RunMark {
+impl Drop for ThisRun {
     fn drop(&mut self) {
         // Else the file stays as it is: nobody ended this run.
         if !self.owes() {

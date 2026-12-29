@@ -140,7 +140,7 @@ pub(crate) struct Marked {
 pub(crate) struct IsolatedPanes {
     place: Place,
     /// That this run has the record open.
-    run: Arc<all_runs::RunMark>,
+    run: Arc<all_runs::ThisRun>,
     known: Arc<Mutex<Known>>,
     /// Held while an entry is taken from memory and put on the disk: of two
     /// writes of one entry the later state is the one that stays there.

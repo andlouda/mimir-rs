@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use mimir_proto::RecordIncomplete;
 
-use super::all_runs::{RunMark, Turn};
+use super::all_runs::{ThisRun, Turn};
 use super::known::Known;
 use super::pane_records::{Ended, Horizon, HORIZON_ID, KIND};
 use super::{IsolatedPanes, Place};
@@ -24,7 +24,7 @@ impl IsolatedPanes {
         let known = Arc::new(Mutex::new(Known::new()));
         let panes = Self {
             place,
-            run: Arc::new(RunMark::new(Arc::clone(&known))),
+            run: Arc::new(ThisRun::new(Arc::clone(&known))),
             known,
             writing: Arc::default(),
             seals: Seals::none(),
