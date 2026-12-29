@@ -499,6 +499,96 @@ fn texts_that_said_what_the_program_does_not_do_stay_corrected() {
     }
 }
 
+/// The same for the texts of the vault, the log, the record, the settings
+/// and SSH, read against the code on 29 December 2026: for each language
+/// what the text said and what it has to say now.
+#[test]
+fn what_the_pages_claimed_too_much_stays_corrected() {
+    type Words = [&'static str; 2];
+    let corrected: [(&str, Words, Words); 13] = [
+        // A login is no use of the vault, and a locker may be silent.
+        (
+            "vault.auto_lock_about",
+            ["eine Anmeldung, die ein Geheimnis liest, oder", "ist keine"],
+            ["a login reading a secret", "is no use"],
+        ),
+        (
+            "vault.auto_lock_screen_noticed",
+            ["Dann sperren nur", "wähle eine Zeit"],
+            ["then only the time", "choose a time"],
+        ),
+        // What stays beside the vault, and what goes with it.
+        (
+            "vault.old_copies",
+            ["überschrieben. Kann", "neben dem Tresor"],
+            ["overwritten. If the old", "beside the vault"],
+        ),
+        (
+            "vault.delete_vault_about",
+            ["Geheimnis darin und jeden Zugang", "unverschlüsselt"],
+            ["secret in it and every way", "unencrypted"],
+        ),
+        // The record keeps prompts at one level, and is a file.
+        (
+            "record.what",
+            ["nie, was du tippst", "Stufe mit Prompts"],
+            ["never what you type", "level with prompts"],
+        ),
+        (
+            "record.trust",
+            ["keine KI liest", "Ohne Tresor"],
+            ["no AI reads", "Without a vault"],
+        ),
+        // An agent asks only where the checking hook is set up.
+        (
+            "notice.data_unusable",
+            ["eines Agenten oder KI-Clients", "der prüfende Hook"],
+            ["of an agent or an AI client", "the checking hook"],
+        ),
+        (
+            "settings.place_hook",
+            ["nie, was ein Agent", "Befehl oder Pfad"],
+            ["never what an agent", "command or path"],
+        ),
+        (
+            "settings.places_note",
+            ["zu drei Diensten", "zum Fenstersystem"],
+            ["to three services", "the window system"],
+        ),
+        // The records of isolation do decide something.
+        (
+            "sessions.records_what",
+            ["es entscheidet nichts", "hebt es nie auf"],
+            ["it decides nothing", "never lifts an isolation"],
+        ),
+        // The login shell of the host runs before the clean one, and ssh
+        // writes the user's files of known hosts.
+        (
+            "ssh.shell_clean",
+            ["liest keine Einstellungsdateien auf", "Login-Shell"],
+            ["reads no settings files on", "login shell"],
+        ),
+        (
+            "known_hosts.others_what",
+            ["Mimir ändert", "ssh trägt"],
+            ["Mimir never changes", "ssh adds"],
+        ),
+        // ssh does not always run.
+        (
+            "connect_failure.below",
+            ["Was ssh selbst sagt", "Lief ssh"],
+            ["What ssh itself says", "If ssh ran"],
+        ),
+    ];
+    for (key, german, english) in corrected {
+        for (locale, [gone, said]) in [("de", german), ("en", english)] {
+            let text = mimir_ui::text(key, locale);
+            assert!(!text.contains(gone), "{locale} {key}, {gone}: {text}");
+            assert!(text.contains(said), "{locale} {key}, {said}: {text}");
+        }
+    }
+}
+
 /// The source of a file as the program has it: without its comments on lines
 /// of their own and without a module of tests inside it, so that neither
 /// keeps a text alive.
