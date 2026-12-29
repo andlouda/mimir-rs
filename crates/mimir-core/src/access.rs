@@ -2423,7 +2423,7 @@ impl Gate {
             seen,
         } = marked;
         let click = if change.takes() {
-            self.all_windows(|_| self.take_at_click(&change))
+            self.all_windows_for(&change, |_| self.take_at_click(&change))
         } else {
             self.take_at_click(&change)
         };

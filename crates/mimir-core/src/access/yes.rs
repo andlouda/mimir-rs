@@ -24,13 +24,17 @@
 
 use std::sync::atomic::Ordering;
 
+use mimir_proto::control::Level;
 use serde::Serialize;
 
 use super::at_click::Seen;
-use super::{Gate, State, DANGER_KIND, DEVELOPER_KIND, PANE_LEVEL_KIND, RULE_KIND, SWITCH_KIND};
+use super::{
+    Gate, State, UserChange, DANGER_KIND, DEVELOPER_KIND, PANE_LEVEL_KIND, RULE_KIND, SWITCH_KIND,
+};
 use crate::bar_sets::BAR_KIND;
 use crate::client_keys::CLIENT_KIND;
 use crate::seal::beside::{Alone, Waits};
+use crate::seal::limits::InForce;
 use crate::seal::Reading;
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
 use crate::store::Store;
@@ -48,7 +52,8 @@ const GIVES_BY_ITSELF: [&str; 6] = [
 ];
 
 /// What a seal only ever restricts by: taking it back would give. A "no" to one
-/// of these stands in the entry or in a register by itself.
+/// of these stands in a register, or in the entry if it was written in the turn
+/// ([`Gate::all_windows_for`]); a pattern gets an entry of its own.
 const HOLDS_BACK_BY_ITS_SEAL: [&str; 3] = [BAR_KIND, DANGER_KIND, PANE_LEVEL_KIND];
 
 /// A yes of the user's that may be written now: every other window waits, and
@@ -113,6 +118,29 @@ impl Gate {
     /// ([`Gate::kept_turn`]).
     pub(super) fn all_windows<T>(&self, step: impl FnOnce(Option<Alone<'_>>) -> T) -> T {
         self.waiting_for_all(Waits::Briefly, step)
+    }
+
+    /// The same for the click of a change. What a yes of another window could
+    /// write over without looking again waits a whole patience, as it does where
+    /// a register takes the word: that one asks for the turn itself. If the turn
+    /// does not come even then, the word is kept beside the vault as well
+    /// (`Gate::restrict`).
+    pub(super) fn all_windows_for<T>(
+        &self,
+        change: &UserChange,
+        step: impl FnOnce(Option<Alone<'_>>) -> T,
+    ) -> T {
+        let by_its_entry = match change {
+            UserChange::PaneLevel { highest, .. } => *highest < Level::Run,
+            UserChange::PaneSet { .. } | UserChange::BarRuleAdded { .. } => true,
+            _ => false,
+        };
+        let waits = if by_its_entry && self.seals().limits() == InForce::Nothing {
+            Waits::Whole
+        } else {
+            Waits::Briefly
+        };
+        self.waiting_for_all(waits, step)
     }
 
     /// The same for what waits for a few seconds, but no longer than nobody in
