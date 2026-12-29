@@ -69,7 +69,13 @@ impl Server {
 
     /// A core that keeps its data in `data`.
     fn core(&self, data: &Path) -> (Core, Receiver<Event>) {
+        self.core_beside(data, None)
+    }
+
+    /// The same with a place for a vault.
+    fn core_beside(&self, data: &Path, vault: Option<PathBuf>) -> (Core, Receiver<Event>) {
         Core::start(CoreOptions {
+            vault,
             shell: "/bin/sh".into(),
             tmux: TmuxServer {
                 socket: TmuxSocket::Path(self.socket()),
@@ -562,6 +568,114 @@ async fn an_ai_client_reads_nothing_of_a_session_that_is_resumed_isolated() {
     let answer = format!("{:?}", gate.call(&client, 2, read()).await);
     assert!(!answer.contains(SECRET), "{answer}");
     assert!(!answer.contains("then:after."), "{answer}");
+}
+
+/// Rewrites the entry of the pane that ran isolated in this session, as any
+/// program of the user can. Where `change` says `false`, the entry is removed
+/// instead and the count of the entries corrected.
+fn forge(data: &Path, session: &str, change: impl Fn(&mut serde_json::Value) -> bool) {
+    let folder = data.join("isolated_pane");
+    let read = |file: &Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+    };
+    let write = |file: &Path, entry: &serde_json::Value| {
+        std::fs::write(file, serde_json::to_vec(entry).unwrap()).unwrap();
+    };
+    let mut forged = 0;
+    for found in std::fs::read_dir(&folder).unwrap() {
+        let file = found.unwrap().path();
+        if file.extension().is_none_or(|ending| ending != "json") {
+            continue;
+        }
+        let mut entry = read(&file);
+        if entry["value"]["held_in"] != session {
+            continue;
+        }
+        forged += 1;
+        if change(&mut entry["value"]) {
+            write(&file, &entry);
+            continue;
+        }
+        std::fs::remove_file(&file).unwrap();
+        let count = folder.join(format!("{}.json", "0".repeat(32)));
+        let mut whole = read(&count);
+        let entries = whole["value"]["entries"].as_u64().unwrap();
+        whole["value"]["entries"] = (entries - 1).into();
+        write(&count, &whole);
+    }
+    assert_eq!(forged, 1, "the entry of {session}");
+}
+
+/// Finding M1 of the review of 28 December 2026: three sessions are left
+/// isolated, and before the next start a program with the user's rights makes
+/// that unsaid in each way there is. Beside a vault all three are entered
+/// isolated all the same, and the user hears why, once; what the user lifts
+/// in the run holds in the run, and a new session is new. Without a vault the
+/// entries count as they stand. Fails if `entered::judged` isolates nothing
+/// for a record nobody vouches for, or does not ask what this run noted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn beside_a_vault_a_forged_record_frees_no_session_that_was_left_isolated() {
+    const FORGED: [&str; 3] = ["pane-5", "pane-6", "pane-7"];
+    for has_vault in [true, false] {
+        let Some(server) = Server::start() else {
+            return;
+        };
+        let place = tempfile::tempdir().unwrap();
+        let data = place.path().join("data");
+        let vault = || has_vault.then(|| place.path().join("vault"));
+        let (core, events) = server.core_beside(&data, vault());
+        let _seen = kept(events);
+        if has_vault {
+            let master = mimir_proto::SecretText::new("a master password of the test".to_owned());
+            let set_up = core.request(Request::SetUpVault { master }).await;
+            assert_eq!(set_up, Response::Done);
+        }
+        for session in FORGED {
+            let pane = open(&core, session).await;
+            shows(&core, pane, "before").await;
+            isolation(&core, pane, true).await;
+        }
+        timeout(PATIENCE, core.stop()).await.expect("stops in time");
+        forge(&data, "pane-5", |entry| {
+            entry["ended"] = "lifted".into();
+            entry["lifted_ms"] = entry["until_ms"].clone();
+            true
+        });
+        forge(&data, "pane-6", |entry| {
+            entry["session_over_ms"] = entry["until_ms"].clone();
+            true
+        });
+        forge(&data, "pane-7", |_| false);
+
+        let (core, events) = server.core_beside(&data, vault());
+        let seen = kept(events);
+        let mut last = None;
+        for session in FORGED {
+            let pane = open(&core, session).await;
+            let (isolated, _) = began(&seen, pane).await;
+            assert_eq!(isolated, has_vault, "{session}, a vault: {has_vault}");
+            last = Some(pane);
+        }
+        let why = mimir_proto::RecordIncomplete::Unsealed;
+        let told = Event::IsolatedRecordIncomplete { why };
+        let said = {
+            let seen = seen.lock().unwrap();
+            seen.iter().filter(|event| **event == told).count()
+        };
+        assert_eq!(said, usize::from(has_vault));
+
+        // Lifted in this run, and entered again in it.
+        let pane = last.expect("a pane");
+        isolation(&core, pane, true).await;
+        isolation(&core, pane, false).await;
+        let detached = timeout(PATIENCE, core.request(Request::DetachPane { pane })).await;
+        assert_eq!(detached.expect("detaches in time"), Response::Done);
+        let again = open(&core, "pane-7").await;
+        assert_eq!(began(&seen, again).await, (false, true));
+        let new = open(&core, "pane-20").await;
+        assert_eq!(began(&seen, new).await, (false, false));
+        timeout(PATIENCE, core.stop()).await.expect("stops in time");
+    }
 }
 
 /// Finding M1 of the review of 27 December 2026: isolated, worked in, lifted;
