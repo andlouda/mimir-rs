@@ -1,28 +1,23 @@
 //! What the page "Vault" recommends about the ways in (`docs/SPEC.md`,
 //! "Empfehlung unter der Liste der Zugänge"): a hardware key where there is
-//! none, and a second one beside the first. With two of them it recommends
-//! nothing and says why the master password stays.
+//! none, a second one beside the first, and the removal of the master
+//! password once two of them are there.
 //!
 //! It stands under the list of ways, one at a time, and can be passed over:
 //! nothing here happens by itself. It has no action of its own: what it
-//! recommends is done in the list right above it.
+//! recommends is done in the list right above it, with the proof and the
+//! warning of that form.
 //!
-//! The owner wants the removal of the master password recommended once two
-//! keys are in. That waits until keys can be swapped: a vault without a
-//! master password takes no further key, so whoever followed the advice and
-//! lost one of two keys would be left on the other for good
-//! (`docs/BLOCKED.md`, "Schlüssel tauschen"). The page says so where the
-//! core knows the keys to be different devices (`VaultHealth::keys_apart`;
-//! decision 20 of the owner). Where it does not know, the page says that and
-//! what to do; it never guesses.
-//!
-//! The master password can still be removed from its row, with the warning
-//! of that form.
+//! The removal of the master password is recommended only where the core
+//! says that the keys are different devices (`VaultHealth::keys_apart`;
+//! decision 20 of the owner). Whoever removed it over one device that was
+//! added twice would lose every secret with that device. With one key left
+//! a new master password can be set and another key added (`super::by_key`),
+//! so nobody is left on it. Where the core does not know the keys to be
+//! different devices, the page says so and what to do; it never guesses.
 
 use gpui::{div, prelude::*, rgb, AnyElement};
-use mimir_proto::{
-    ErrorCode, VaultLayout, VaultStatus, VaultWay, VaultWayKind, KEY_ALREADY_A_WAY,
-};
+use mimir_proto::{ErrorCode, VaultLayout, VaultWay, VaultWayKind, KEY_ALREADY_A_WAY};
 use rust_i18n::t;
 
 use super::{block, form_row, form_sentence, said, value_column, Form, VaultPage};
@@ -36,9 +31,8 @@ enum Advice {
     FirstKey,
     /// A second hardware key beside the only one.
     SecondKey,
-    /// None: the keys are different devices, and the master password stays
-    /// all the same, because without it no key can be added or replaced.
-    MasterStays,
+    /// The removal of the master password: the keys are different devices.
+    RemoveMaster,
     /// None: these keys are not known to be different devices.
     KeysNotApart(Vec<VaultWay>),
 }
@@ -84,7 +78,7 @@ impl VaultPage {
         // says that above, and a key named there may not open it.
         let doubtful =
             health.ways_changed || health.ways_unvouched || !health.keys_pin_changed.is_empty();
-        (!doubtful).then_some(Advice::MasterStays)
+        (!doubtful).then_some(Advice::RemoveMaster)
     }
 
     /// The hardware keys that are not known to be another device than each
@@ -116,10 +110,10 @@ impl VaultPage {
                 t!("vault.advice_second_key").into_owned(),
                 Some(t!("vault.advice_second_key_why").into_owned()),
             ),
-            Advice::MasterStays => (
-                "vault-advice-master-stays",
-                t!("vault.master_stays").into_owned(),
-                Some(t!("vault.master_stays_why").into_owned()),
+            Advice::RemoveMaster => (
+                "vault-advice-remove-master",
+                t!("vault.advice_remove_master").into_owned(),
+                Some(t!("vault.advice_remove_master_why").into_owned()),
             ),
             Advice::KeysNotApart(keys) => (
                 "vault-advice-keys-not-apart",
@@ -135,19 +129,6 @@ impl VaultPage {
             .child(said(what).text_color(rgb(TEXT)))
             .children(why.map(said));
         self.push(blocks, block().mt(m(PAD)).child(words));
-    }
-
-    /// In the place of the action that adds a key, where an open vault has
-    /// no master password: that none can be added, and why. Nobody plugs a
-    /// key in or touches one to find that out.
-    pub(super) fn no_further_key_block(&mut self, blocks: &mut Vec<AnyElement>) {
-        let open = self.view.status == Some(VaultStatus::Unlocked);
-        if !open || self.view.ways.is_empty() || self.has_master() {
-            return;
-        }
-        let line = said(t!("vault.no_further_key").into_owned())
-            .debug_selector(|| "vault-no-further-key".into());
-        self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
     }
 
     /// In the form that removes the master password: what is left opens
@@ -214,7 +195,12 @@ impl VaultPage {
     /// What the page says where the key is a way in already, with its name
     /// where the core gave one.
     pub(super) fn key_already_text(&self) -> String {
-        let said = t!("vault.key_already").into_owned();
+        let said = if matches!(self.shown_form(), Some(Form::SwapKey)) {
+            // Most likely the proving key is still plugged in.
+            t!("vault.key_not_swapped").into_owned()
+        } else {
+            t!("vault.key_already").into_owned()
+        };
         match self.already.as_deref().filter(|name| !name.is_empty()) {
             Some(name) => format!("{} {said}", t!("vault.key_already_name", name = name)),
             None => said,

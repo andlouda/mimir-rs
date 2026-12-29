@@ -338,7 +338,10 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                     inside(cx, "vault-remove-not-apart");
                     continue;
                 }
-                inside(cx, "vault-advice-master-stays");
+                inside(cx, "vault-advice-remove-master");
+                for index in 0..3 {
+                    inside(cx, &format!("vault-way-says-{index}"));
+                }
                 click(cx, "vault-way-remove-0");
                 inside(cx, "vault-remove-key-lost");
                 assert_fits(
@@ -349,6 +352,78 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                     &[
                         ("vault-remove-yes", "vault.remove_yes"),
                         ("vault-remove-no", "vault.keep"),
+                    ],
+                );
+            }
+
+            // A vault with keys only: a key in two steps, and a master
+            // password, both on the proof of a key.
+            {
+                let mut view = vault(VaultStatus::Unlocked);
+                view.ways = ["Desk key", "Spare key"]
+                    .map(|name| VaultWay {
+                        id: format!("w-{name}"),
+                        kind: VaultWayKind::HardwareKey,
+                        name: name.to_owned(),
+                    })
+                    .to_vec();
+                let ready = view.key;
+                let (page, cx) = open_narrow(cx, view, text_size);
+                let key_answers = |page: &Entity<VaultPage>, cx: &mut VisualTestContext| {
+                    page.update(cx, |page, cx| {
+                        let view = VaultView {
+                            key: ready,
+                            ..page.view().clone()
+                        };
+                        page.set_view(view, cx);
+                    });
+                    cx.run_until_parked();
+                };
+                assert_fits(
+                    cx,
+                    &at("keys only"),
+                    locale,
+                    &[],
+                    &[
+                        ("vault-add-key", "vault.add_key"),
+                        ("vault-set-master", "vault.set_master"),
+                    ],
+                );
+                click(cx, "vault-set-master");
+                key_answers(&page, cx);
+                assert_fits(
+                    cx,
+                    &at("set a master password"),
+                    locale,
+                    &["vault-proof-pin", "vault-new", "vault-new-again"],
+                    &[
+                        ("vault-change", "vault.set_master"),
+                        ("vault-cancel", "vault.cancel"),
+                    ],
+                );
+                click(cx, "vault-cancel");
+                click(cx, "vault-add-key");
+                key_answers(&page, cx);
+                assert_fits(
+                    cx,
+                    &at("a new key, first step"),
+                    locale,
+                    &["vault-proof-pin"],
+                    &[
+                        ("vault-prove-key", "vault.prove_key"),
+                        ("vault-cancel", "vault.cancel"),
+                    ],
+                );
+                page.update(cx, |page, cx| page.proof_kept(cx));
+                key_answers(&page, cx);
+                assert_fits(
+                    cx,
+                    &at("a new key, second step"),
+                    locale,
+                    &["vault-key-name", "vault-pin"],
+                    &[
+                        ("vault-add-this-key", "vault.add_this_key"),
+                        ("vault-cancel", "vault.cancel"),
                     ],
                 );
             }

@@ -155,11 +155,11 @@ fn type_into(cx: &mut VisualTestContext, field: &str, text: &str) {
     cx.simulate_input(text);
 }
 
-/// The two recommendations, and why there is none.
+/// The three recommendations, and why there is none.
 const ADVICE: [&str; 4] = [
     "vault-advice-first-key",
     "vault-advice-second-key",
-    "vault-advice-master-stays",
+    "vault-advice-remove-master",
     "vault-advice-keys-not-apart",
 ];
 
@@ -174,16 +174,16 @@ fn assert_advice(cx: &mut VisualTestContext, name: &str, expected: Option<&str>)
     }
 }
 
-/// Also with two keys that are different devices the removal of the master
-/// password is not recommended: without it no key can be added, so whoever
-/// lost one of the two would be left on the other for good.
+/// With two keys that are different devices the removal of the master
+/// password is recommended (decisions 7 and 20 of the owner): with one key
+/// left a new master password can be set and another key added.
 ///
-/// Fails if the page does not say that the master password stays and why, if
-/// the row does not remove it all the same, with its warning and its proof,
-/// or if the page then offers to add a key, or does not say that none can
-/// be added.
+/// Fails if the removal is not recommended for two keys known apart, if the
+/// advice does anything by itself, if the row removes the master password
+/// without its warning and its proof, or if the page then offers no key and
+/// no master password.
 #[gpui::test]
-fn with_two_keys_known_apart_the_page_says_why_the_master_password_stays(
+fn with_two_keys_known_apart_the_removal_is_recommended_and_done_in_the_row(
     cx: &mut TestAppContext,
 ) {
     let (page, cx, events) = open(cx, open_with(all_three()));
@@ -195,15 +195,15 @@ fn with_two_keys_known_apart_the_page_says_why_the_master_password_stays(
             health(VaultLayout::Current, Vec::new(), &[DESK, SPARE]),
         ),
     );
-    assert_advice(cx, "two keys", Some("vault-advice-master-stays"));
-    assert!(shown(cx, "vault-add-key") && !shown(cx, "vault-no-further-key"));
+    assert_advice(cx, "two keys", Some("vault-advice-remove-master"));
+    assert!(shown(cx, "vault-add-key") && !shown(cx, "vault-set-master"));
     // It stands under the list, and is words: a click on it does nothing.
     let place = |cx: &mut VisualTestContext, part: &str| {
         bounds_if_any(cx, part).unwrap_or_else(|| panic!("the page shows no {part}"))
     };
     let list = place(cx, "vault-way-2");
-    assert!(list.bottom() <= place(cx, "vault-advice-master-stays").top());
-    click(cx, "vault-advice-master-stays");
+    assert!(list.bottom() <= place(cx, "vault-advice-remove-master").top());
+    click(cx, "vault-advice-remove-master");
     assert!(events.borrow().is_empty(), "{:?}", events.borrow());
     assert!(!shown(cx, "vault-form-remove"));
 
@@ -233,13 +233,13 @@ fn with_two_keys_known_apart_the_page_says_why_the_master_password_stays(
         }]
     );
 
-    // The master password is gone: there is nothing left to recommend, and
-    // no key can be added any more. The page says so where the action was.
+    // The master password is gone: there is nothing left to recommend. A key
+    // and a master password can still be set, by any key that is a way in.
     let view = open_with(vec![desk_key(), spare_key()]);
     page.update(cx, |page, cx| page.set_view(view, cx));
     assert!(!shown(cx, "vault-form-remove"));
     assert_advice(cx, "removed", None);
-    assert!(!shown(cx, "vault-add-key") && shown(cx, "vault-no-further-key"));
+    assert!(shown(cx, "vault-add-key") && shown(cx, "vault-set-master"));
 }
 
 /// Fails if the page recommends the removal over keys the core does not know
@@ -353,7 +353,7 @@ fn the_page_recommends_nothing_that_is_done_or_cannot_be_done(cx: &mut TestAppCo
     let (page, cx, _events) = open(cx, VaultView::default());
     let first = Some("vault-advice-first-key");
     let second = Some("vault-advice-second-key");
-    let stays = Some("vault-advice-master-stays");
+    let remove = Some("vault-advice-remove-master");
     // The keys are known to be different devices all through.
     let current = health(VaultLayout::Current, Vec::new(), &[DESK, SPARE]);
     set_health(&page, cx, told_apart(&[DESK, SPARE], current));
@@ -368,7 +368,7 @@ fn the_page_recommends_nothing_that_is_done_or_cannot_be_done(cx: &mut TestAppCo
     let cases: Vec<(&str, VaultView, Option<&str>)> = vec![
         ("no key", open_with(vec![master_way()]), first),
         ("one key", open_with(vec![master_way(), desk_key()]), second),
-        ("two keys", open_with(all_three()), stays),
+        ("two keys", open_with(all_three()), remove),
         // The master password is no way in any more.
         (
             "two keys alone",
@@ -432,7 +432,7 @@ fn keys_that_still_have_to_answer_are_said_in_the_form(cx: &mut TestAppContext) 
             health(VaultLayout::Current, vec![spare_key()], &[DESK]),
         ),
     );
-    assert_advice(cx, "a key is missing", Some("vault-advice-master-stays"));
+    assert_advice(cx, "a key is missing", Some("vault-advice-remove-master"));
     click(cx, "vault-way-remove-0");
     assert!(shown(cx, "vault-form-remove") && shown(cx, "vault-keys-waiting"));
     assert!(!shown(cx, "vault-remove-yes"));
@@ -461,7 +461,7 @@ fn the_warning_says_what_is_lost_and_that_the_keys_belong_in_different_places() 
         "für immer verloren",
         "Export",
         "an verschiedenen Orten",
-        "kein weiterer Schlüssel",
+        "neues Master-Passwort setzen oder einen Schlüssel hinzufügen",
     ] {
         assert!(german.contains(part), "{part}: {german}");
     }
@@ -471,21 +471,39 @@ fn the_warning_says_what_is_lost_and_that_the_keys_belong_in_different_places() 
         "lost for good",
         "export",
         "in different places",
-        "no further key",
+        "set a new master password or add another key",
     ] {
         assert!(english.contains(part), "{part}: {english}");
     }
-    // Why the master password stays with two keys as well.
-    let why = mimir_ui::text("vault.master_stays_why", "de");
-    assert!(why.contains("hinzufügen oder ersetzen"), "{why}");
-    let why = mimir_ui::text("vault.master_stays_why", "en");
-    assert!(why.contains("added or replaced"), "{why}");
+    // The recommendation says the same before the form is opened.
+    let why = mimir_ui::text("vault.advice_remove_master_why", "de");
+    for part in [
+        "Schlüssel weg = Daten weg",
+        "neues Master-Passwort setzen",
+        "Export",
+        "Von selbst entfernt Mimir nichts",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    let why = mimir_ui::text("vault.advice_remove_master_why", "en");
+    for part in [
+        "key lost = data lost",
+        "set a new master password",
+        "export",
+        "removes nothing by itself",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
     // Where it is not known, what to do is said.
     let why = mimir_ui::text("vault.keys_not_apart_why", "de");
     assert!(why.contains("füge sie wieder hinzu"), "{why}");
     let why = mimir_ui::text("vault.keys_not_apart_why", "en");
     assert!(why.contains("add them again"), "{why}");
-    for key in ["vault.advice_first_key", "vault.advice_second_key"] {
+    for key in [
+        "vault.advice_first_key",
+        "vault.advice_second_key",
+        "vault.advice_remove_master",
+    ] {
         assert!(
             mimir_ui::text(key, "de").starts_with("Empfohlen: "),
             "{key}"
@@ -497,16 +515,15 @@ fn the_warning_says_what_is_lost_and_that_the_keys_belong_in_different_places() 
     }
 }
 
-/// While a vault without a master password takes no key, no text of the page
-/// recommends to remove it. Read from the locale files, so that a new text
-/// under another name is found as well.
+/// One text of the page recommends to remove something, the one that is shown
+/// only for keys known apart. Read from the locale files, so that a new text
+/// under another name is found as well. (Until any way in could set a
+/// further one, no text was allowed to.)
 ///
-/// Fails if a recommendation of the page speaks of removing something. The
-/// day keys can be swapped (`docs/BLOCKED.md`, "Schlüssel tauschen") the
-/// page offers to add a key without a master password too, and this test and
-/// the one above are changed together.
+/// Fails if a second recommendation speaks of removing something: it would
+/// stand on the page without the conditions of this one.
 #[test]
-fn no_text_of_the_page_recommends_to_remove_the_master_password() {
+fn one_text_of_the_page_recommends_to_remove_something() {
     for (locale, recommended, remove) in
         [("de", "Empfohlen", "entfern"), ("en", "Recommended", "remov")]
     {
@@ -516,9 +533,12 @@ fn no_text_of_the_page_recommends_to_remove_the_master_password() {
             .lines()
             .filter(|line| line.starts_with("vault.") && line.contains(recommended))
             .collect();
-        assert!(recommendations.len() >= 2, "{locale}: the two for the keys");
-        for line in recommendations {
-            assert!(!line.to_lowercase().contains(remove), "{locale}: {line}");
-        }
+        assert!(recommendations.len() >= 3, "{locale}: two for the keys, one");
+        let removing: Vec<&str> = recommendations
+            .into_iter()
+            .filter(|line| line.to_lowercase().contains(remove))
+            .collect();
+        assert_eq!(removing.len(), 1, "{locale}: {removing:?}");
+        assert!(removing[0].starts_with("vault.advice_remove_master:"));
     }
 }

@@ -4533,6 +4533,35 @@ impl Workspace {
                 pin: pin.clone(),
                 confirmed: *confirmed,
             },
+            VaultPageEvent::ProveForNewKeyRequested {
+                way,
+                pin,
+                confirmed,
+            } => Request::ProveForVaultKey {
+                way: way.clone(),
+                pin: pin.clone(),
+                confirmed: *confirmed,
+            },
+            VaultPageEvent::ProofForgotten => {
+                // Nothing to wait for and nothing to show.
+                let forgotten = self.client.send(Request::ForgetVaultProof {});
+                cx.spawn_in(window, async move |_, _| {
+                    forgotten.await;
+                })
+                .detach();
+                return;
+            }
+            VaultPageEvent::SetMasterByKeyRequested {
+                way,
+                pin,
+                confirmed,
+                new,
+            } => Request::SetMasterByKey {
+                way: way.clone(),
+                pin: pin.clone(),
+                confirmed: *confirmed,
+                new: new.clone(),
+            },
             VaultPageEvent::AddKeyRequested {
                 proof,
                 name,
@@ -4625,6 +4654,20 @@ impl Workspace {
                     Response::VaultLocking { locking } => {
                         if let Some((page, _)) = &this.vault {
                             page.update(cx, |page, cx| page.set_locking(locking, cx));
+                        }
+                        None
+                    }
+                    // A key proved itself: the form goes on to the new one.
+                    Response::VaultProofKept { .. } => {
+                        if let Some((page, _)) = &this.vault {
+                            page.update(cx, |page, cx| page.proof_kept(cx));
+                        } else {
+                            // The page is gone: nobody will use the proof.
+                            let forgotten = this.client.send(Request::ForgetVaultProof {});
+                            cx.spawn_in(window, async move |_, _| {
+                                forgotten.await;
+                            })
+                            .detach();
                         }
                         None
                     }

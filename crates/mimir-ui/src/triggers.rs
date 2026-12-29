@@ -1002,6 +1002,11 @@ const ALL: &[Trigger] = &[
     entry("event:VaultPageEvent.ForgetRequested", VAULT),
     entry("event:VaultPageEvent.KeyStatusRequested", VAULT),
     entry("event:VaultPageEvent.UnlockWithKeyRequested", VAULT),
+    // Any way in may set a further one (docs/SPEC.md, "Jeder Zugang
+    // berechtigt"): by the user's hand and key alone.
+    entry("event:VaultPageEvent.ProveForNewKeyRequested", VAULT),
+    entry("event:VaultPageEvent.ProofForgotten", VAULT),
+    entry("event:VaultPageEvent.SetMasterByKeyRequested", VAULT),
     entry("event:VaultPageEvent.AddKeyRequested", VAULT),
     entry("event:VaultPageEvent.RemoveWayRequested", VAULT),
     entry("event:VaultPageEvent.ChangePasswordRequested", VAULT),
@@ -1531,6 +1536,13 @@ pub fn vault_page_event(event: &VaultPageEvent) -> &'static str {
         VaultPageEvent::KeyStatusRequested => on_list!("event:VaultPageEvent.KeyStatusRequested"),
         VaultPageEvent::UnlockWithKeyRequested { .. } => {
             on_list!("event:VaultPageEvent.UnlockWithKeyRequested")
+        }
+        VaultPageEvent::ProveForNewKeyRequested { .. } => {
+            on_list!("event:VaultPageEvent.ProveForNewKeyRequested")
+        }
+        VaultPageEvent::ProofForgotten => on_list!("event:VaultPageEvent.ProofForgotten"),
+        VaultPageEvent::SetMasterByKeyRequested { .. } => {
+            on_list!("event:VaultPageEvent.SetMasterByKeyRequested")
         }
         VaultPageEvent::AddKeyRequested { .. } => on_list!("event:VaultPageEvent.AddKeyRequested"),
         VaultPageEvent::RemoveWayRequested { .. } => {

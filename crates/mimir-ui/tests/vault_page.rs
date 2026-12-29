@@ -2942,6 +2942,23 @@ fn printing_an_event_shows_no_pin_no_password_and_nothing_typed_for_a_proof() {
             proof: by_key,
             name: VAULT.to_owned(),
         },
+        VaultPageEvent::ProveForNewKeyRequested {
+            way: DESK.to_owned(),
+            pin: secret(PIN),
+            confirmed: true,
+        },
+        VaultPageEvent::SetMasterByKeyRequested {
+            way: DESK.to_owned(),
+            pin: secret(PIN),
+            confirmed: false,
+            new: secret(OTHER),
+        },
+        VaultPageEvent::AddKeyRequested {
+            proof: VaultProof::Before {},
+            name: "Third key".to_owned(),
+            pin: secret(PIN),
+            confirmed: false,
+        },
     ];
     for event in &events {
         for printed in [format!("{event:?}"), format!("{event:#?}")] {
@@ -3631,13 +3648,11 @@ fn each_action_is_there_exactly_when_it_can_be_used(cx: &mut TestAppContext) {
         ),
         // Without a master password there is none to change, and a key
         // proves what is asked for once more. Of two keys neither can go:
-        // one key alone would be left. (Since 29 December 2026 no key can be
-        // added there either: the proving key and the new one would have to
-        // be at the port in one request.)
+        // one key alone would be left.
         (
             "open, keys only",
             open_with(keys(), Some(READY)),
-            vec!["vault-delete-vault"],
+            vec!["vault-add-key", "vault-delete-vault"],
         ),
         // What needs no hardware key stays while this run cannot talk to
         // them.
@@ -5043,33 +5058,39 @@ fn without_a_master_password_a_hardware_key_is_the_proof(cx: &mut TestAppContext
         Some("This key did not prove a way into the vault. Nothing was changed.")
     );
 
-    // No key can be added there: the page says so instead of offering it.
-    // (Before 29 December 2026 it offered a form with the PIN of the key
-    // that proves and the PIN of the new one; the two would have had to be
-    // at the port in one request.) Fails if `has_place_for` offers the form
-    // without a master password.
+    // Adding a key there begins with the key that proves, alone. (Before 29
+    // December 2026 one form asked for the PIN of the proving key and that
+    // of the new one; the two would have had to be at the port in one
+    // request.) What follows is in `vault_page_by_key.rs`.
     click(cx, "vault-remove-no");
-    assert!(!shown(cx, "vault-add-key") && !shown(cx, "vault-form-add-key"));
-    assert!(shown(cx, "vault-no-further-key"));
-    // Should the core say it all the same (the master password went
-    // meanwhile), the page has its words.
-    let add = VaultPageEvent::AddKeyRequested {
-        proof: VaultProof::Master {
-            master: secret(MASTER),
-        },
-        name: "Fourth key".to_owned(),
-        pin: secret(PIN),
-        confirmed: false,
-    };
-    assert_eq!(
-        add.refusals().of(ErrorCode::NoFurtherKey),
-        VaultRefusal::NoFurtherKey
+    click(cx, "vault-add-key");
+    key_answers(&page, cx, READY);
+    assert_in_order(
+        cx,
+        &[
+            "vault-form-add-key",
+            "vault-swap-first",
+            "vault-why-proof",
+            "vault-proof-key-0",
+            "vault-tries",
+            "vault-proof-pin",
+            "vault-prove-key",
+        ],
     );
-    refuse(&page, cx, VaultRefusal::NoFurtherKey);
+    for later in ["vault-key-name", "vault-pin", "vault-add-this-key"] {
+        assert!(!shown(cx, later), "{later}");
+    }
+    type_into(cx, "vault-proof-pin", PIN);
+    click(cx, "vault-prove-key");
     assert_eq!(
-        problem(&page, cx),
-        Some(mimir_ui::text("vault.no_further_key", "en"))
+        events.borrow().last(),
+        Some(&VaultPageEvent::ProveForNewKeyRequested {
+            way: SPARE.to_owned(),
+            pin: secret(PIN),
+            confirmed: false,
+        })
     );
+    assert_eq!(typed_all(&page, cx), Typed::default());
 }
 
 // Changing the master password.
@@ -5699,8 +5720,14 @@ fn tab_walks_a_form_in_the_order_it_is_read(cx: &mut TestAppContext) {
 
     // The keyboard starts in the first field of the form, then goes down
     // the form: the proof, the PIN, the extra yes, the action, the way
-    // out. What a field holds is selected when Tab comes to it.
+    // out. What a field holds is selected when Tab comes to it. (Since 29
+    // December 2026 what to prove with is chosen before the field of the
+    // proof: the master password, or the key that is a way in.)
     cx.simulate_input("ab");
+    for choice in ["vault-proof-by-master", "vault-proof-key-0"] {
+        cx.simulate_keystrokes("tab");
+        assert!(outlined(cx, choice), "{choice}");
+    }
     cx.simulate_keystrokes("tab");
     cx.simulate_input("cde");
     cx.simulate_keystrokes("tab");

@@ -204,6 +204,35 @@ async fn every_action_on_the_vault_is_one_entry_without_a_secret() {
         .expect("the key is a way in")
         .id
         .clone();
+    // The key as the proof for a new master password (here the same one).
+    let answers = Request::AnswerForNewVaultKey {
+        way: key.clone(),
+        pin: text(PIN),
+        confirmed: true,
+    };
+    done!(answers, true, []);
+    let by_key = Request::SetMasterByKey {
+        way: key.clone(),
+        pin: text(PIN),
+        confirmed: true,
+        new: text(NEW_MASTER),
+    };
+    done!(by_key, true, ["vault_master_changed_by_key"]);
+    // A key proved for the next one is no change of the vault, and an add
+    // that is refused after it is none either.
+    let prove = Request::ProveForVaultKey {
+        way: key.clone(),
+        pin: text(PIN),
+        confirmed: true,
+    };
+    done!(prove, true, []);
+    let not_swapped = Request::AddVaultKey {
+        proof: VaultProof::Before {},
+        name: KEY_NAME.to_owned(),
+        pin: text(PIN),
+        confirmed: true,
+    };
+    done!(not_swapped, false, []);
     done!(Request::LockVault {}, true, ["vault_locked_asked"]);
     done!(unlock_with(&key, PIN), true, ["vault_opened_key"]);
     done!(Request::LockVault {}, true, ["vault_locked_asked"]);
