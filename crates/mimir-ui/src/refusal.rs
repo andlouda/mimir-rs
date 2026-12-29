@@ -45,6 +45,7 @@ pub fn key(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::TooFewWays
         | ErrorCode::KeyAlreadyAWay
         | ErrorCode::KeysNotApart
+        | ErrorCode::NoFurtherKey
         | ErrorCode::KeysNeeded
         | ErrorCode::MasterNeeded
         | ErrorCode::Inconsistent

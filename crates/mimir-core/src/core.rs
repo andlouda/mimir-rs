@@ -7203,6 +7203,7 @@ fn vault_refusal(failure: SecretError) -> Response {
         SecretError::TooFewWays => ErrorCode::TooFewWays,
         SecretError::KeyAlreadyAWay { .. } => ErrorCode::KeyAlreadyAWay,
         SecretError::KeysNotApart => ErrorCode::KeysNotApart,
+        SecretError::NoFurtherKey => ErrorCode::NoFurtherKey,
         SecretError::AlreadySetUp
         | SecretError::WeakMasterPassword
         | SecretError::TooLarge
@@ -7389,7 +7390,8 @@ impl State {
 //   holds nothing is changed and nothing else about the request is judged:
 //   a wrong proof with a wrong name is a wrong proof. Only what anybody
 //   may know without a proof is said before it: that there is no vault,
-//   and that the hardware key is not to be had right now.
+//   that one without a master password takes no further key, and that the
+//   hardware key is not to be had right now.
 // - A PIN reaches the key through the one guard of the run and by no other
 //   way. A request that carries a PIN never waits for the key: if another
 //   request is there, it is answered as busy at once, so that no PIN is
@@ -7784,6 +7786,11 @@ fn add_key(
     // Before the turn at the key is taken.
     memory.lets_open()?;
     let vault = vault_there(vault)?;
+    // Without a master password the proof would have to come from a key that
+    // is a way, and the new key from the same port in the same request. That
+    // the vault has none anybody can read in its head, so it is said before
+    // the proof: nobody touches a key to hear that it was for nothing.
+    vault.takes_a_key().map_err(vault_refusal)?;
     // The key is this request's from here to its end, also where the
     // proof is the master password: whether the key is to be had says
     // nothing about the vault, and is known before a second is spent on

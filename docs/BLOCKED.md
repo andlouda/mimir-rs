@@ -27,7 +27,7 @@ Vorgabe des Eigentümers: "ja genau empfehlung master passwort zu loeschen nachd
 5. *Die Warnung "Key weg = Daten weg" steht auch im Formular,* gleich welche Schaltfläche es geöffnet hat.
 6. *Log:* Beim Schreiben gefunden: Das Entfernen eines Zugangs stand bisher nicht im Log, obwohl die Entscheidung davon ausging. Neu: `vault_way_removed`, geschrieben nach dem Entfernen. Hinzufügen eines Schlüssels, neues Master-Passwort und Löschen des Tresors stehen weiterhin nicht im Log. **Frage an den Eigentümer:** Sollen sie es?
 
-**Vom 25. bis 29. Dezember 2026 ausgesetzt** (Entscheidung 20), solange zwei Einträge ein Gerät sein konnten. **Entscheidung 20 ist umgesetzt** (Zweig `w-vault3`, geschrieben, nicht gebaut, nicht getestet): Dasselbe Gerät wird abgelehnt. Der Rat, das Master-Passwort zu entfernen, wartet weiter, jetzt aus einem anderen Grund; siehe "Derselbe Hardware-Schlüssel, zweimal" am Ende.
+**Seit dem 25. Dezember 2026 ausgesetzt**, zuerst weil zwei Einträge ein Gerät sein konnten. **Entscheidung 20 ist umgesetzt** (Zweig `w-vault3`, geschrieben, nicht gebaut, nicht getestet): Dasselbe Gerät wird abgelehnt. Der Rat, das Master-Passwort zu entfernen, wartet weiter, jetzt aus einem anderen Grund; siehe "Derselbe Hardware-Schlüssel, zweimal" am Ende.
 
 ## Sperrlisten, Modus des Agenten, "Nur sperren" auf diesem Rechner: Entscheidungen beim Bau (24. Dezember 2026)
 

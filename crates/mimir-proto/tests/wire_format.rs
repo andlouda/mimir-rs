@@ -1420,6 +1420,7 @@ fn the_requests_about_the_vault_and_their_answers() {
         json!("key_already_a_way")
     );
     assert_eq!(as_json(&ErrorCode::KeysNotApart), json!("keys_not_apart"));
+    assert_eq!(as_json(&ErrorCode::NoFurtherKey), json!("no_further_key"));
     assert_eq!(
         as_json(&ErrorCode::MemoryUnprotected),
         json!("memory_unprotected")

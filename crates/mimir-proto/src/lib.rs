@@ -2721,6 +2721,9 @@ pub enum ErrorCode {
     /// The master password stays: the hardware keys that would be left are
     /// not known to be different devices (`VaultHealth::keys_apart`).
     KeysNotApart,
+    /// The vault has no master password, and without one no further hardware
+    /// key can be added. No key was asked for anything.
+    NoFurtherKey,
     /// The vault gets a new key with this, and a hardware key that stays
     /// has not answered for it yet (`AnswerForNewVaultKey`).
     KeysNeeded,

@@ -170,7 +170,8 @@ pub use key_material::{key_memory, KeyMemory, VaultKey};
 use open_key::{proved_by, OpenKey, OpenedFrom};
 pub use own::{
     given_up, is_own, on_new_key, retired_number, when_gone, GivenUp, OnNewKey, OwnFamily,
-    OwnSecret, WhenGone, GONE, MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS, RECORD_KEY_RETIRED,
+    OwnSecret, WhenBegun, WhenGone, GONE, MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS,
+    RECORD_KEY_RETIRED,
 };
 pub use way_pins::{WaysStand, WAY_PINS};
 
@@ -560,6 +561,11 @@ pub enum SecretError {
     /// them. Nothing was written.
     #[error("the hardware keys are not known to be different devices, so the master password stays")]
     KeysNotApart,
+    /// The vault has no master password, so no key can be added: the proof
+    /// would need a key that is a way already, and the same request the new
+    /// one. No key was asked for anything.
+    #[error("without a master password no further hardware key can be added")]
+    NoFurtherKey,
     /// Nothing is left of what a hardware key was called once that is one
     /// plain line: a key without a name could not be told from another.
     #[error("the hardware key has no name")]
@@ -2890,13 +2896,28 @@ impl Vault {
         }
     }
 
+    /// Whether the vault takes a further hardware key at all: not without a
+    /// master password ([`SecretError::NoFurtherKey`]). No key of the vault
+    /// is needed to know, so it is said before a proof is asked for. A head
+    /// that does not read is for the proof to judge.
+    pub fn takes_a_key(&self) -> Result<(), SecretError> {
+        match self.head_with_ways() {
+            Ok(Some(head)) if !has_master_way(&head) => Err(SecretError::NoFurtherKey),
+            Ok(_) | Err(_) => Ok(()),
+        }
+    }
+
     /// Whether a hardware key could become a way in right now under this
-    /// name: the vault is open, has room for one more way, and the name is
-    /// one. Asked before the key is, so that nobody touches a key twice to
+    /// name: the vault is open, has a master password and room for one more
+    /// way, and the name is one. Asked before the key is, so that nobody touches a key twice to
     /// hear that it was for nothing.
     pub fn room_for_key(&self, name: &str) -> Result<(), SecretError> {
         let turn = self.turn()?;
         let (_key, head) = self.ways_to_change(&turn)?;
+        // Once more under the head the key proves.
+        if !has_master_way(&head) {
+            return Err(SecretError::NoFurtherKey);
+        }
         if head.ways.len() >= MAX_WAYS {
             return Err(SecretError::TooManyWays);
         }
@@ -3940,8 +3961,9 @@ impl Vault {
         let written = private_directory(entries).and_then(|()| write_whole(&file, &text));
         if let Err(failure) = written {
             // The first write of this secret, and no file came of it: it
-            // goes from the index again, or one of Mimir's own would read as
-            // gone from now on ([`judge`]) although this run knows better.
+            // goes from the index again, or one of Mimir's own could read as
+            // gone from now on (`own::WhenBegun`) although this run knows
+            // better.
             let no_file = fs::symlink_metadata(&file)
                 .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
             if known.is_none() && no_file {
@@ -4800,11 +4822,11 @@ fn judge(
     Ok(match found {
         // A first write that was begun. Its file may have been there: the
         // index says the same of a write whose last step failed. For one of
-        // Mimir's own that is `Missing`, or whoever deletes the file makes
-        // it "never there" (finding L3 of the review of `ea61f7d0`: the
-        // marks of isolation have no other witness). A crash between the
-        // index and the file reads the same, on the strict side.
-        None if listed.version == 0 && !is_own(id) => Judged::Absent,
+        // Mimir's own that nothing else tells of, like the marks of
+        // isolation, that is `Missing`, or whoever deletes the file makes it
+        // "never there" (finding L3 of the review of `ea61f7d0`; the table
+        // says which, `own::WhenBegun`).
+        None if listed.version == 0 && !own::begun_is_missing(id) => Judged::Absent,
         None => Judged::Missing,
         Some(None) => Judged::Foreign,
         Some(Some((secret, version))) => {
@@ -4859,9 +4881,8 @@ fn opened_entry(key: &VaultKey, id: &SecretId, text: &str) -> Option<(Secret, u6
 
 /// Takes into the index what crashes and deletions while locked left
 /// behind: a write that was begun takes the number its file has, one that
-/// never got to its file goes (not of one of [`OWN_SECRETS`], see
-/// [`judge`]); a deletion that was begun is finished; a
-/// secret with a note of a deletion while locked goes. Says whether the
+/// never got to its file goes (but for what [`judge`] calls missing then);
+/// a deletion that was begun is finished; a secret with a note of a deletion while locked goes. Says whether the
 /// index changed, and the notes that may go once it is written. A note for
 /// one of [`OWN_SECRETS`] is left as it is and changes nothing.
 fn settle(

@@ -536,6 +536,8 @@ pub enum VaultRefusal {
     /// The master password stays: the keys that would be left are not known
     /// to be different devices.
     KeysNotApart,
+    /// The vault has no master password, so no key can be added.
+    NoFurtherKey,
     /// The key cannot be added under this name, or the vault holds as many
     /// ways as it can.
     NameRefused,
@@ -849,6 +851,7 @@ impl Refusals {
             ErrorCode::TooFewWays => VaultRefusal::TooFewWays,
             ErrorCode::KeyAlreadyAWay => VaultRefusal::KeyAlreadyAWay,
             ErrorCode::KeysNotApart => VaultRefusal::KeysNotApart,
+            ErrorCode::NoFurtherKey => VaultRefusal::NoFurtherKey,
             ErrorCode::Busy => VaultRefusal::Busy,
             ErrorCode::KeysNeeded => VaultRefusal::KeysNeeded,
             ErrorCode::MasterNeeded => VaultRefusal::MasterNeeded,
@@ -1333,6 +1336,8 @@ enum Problem {
     KeyAlready,
     /// The keys that would be left may be one device.
     KeysNotApart,
+    /// Without a master password the vault takes no further key.
+    NoFurtherKey,
     /// The core did not take the name of the key.
     NameRefused,
     /// The key is no key of this vault.
@@ -2545,7 +2550,8 @@ impl VaultPage {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => Some(1),
             // And before that once for each hardware key that is a way in
             // already: is it this one?
-            Form::AddKey => Some(self.asked_first().saturating_add(3 + proof)),
+            // (The proof is the master password there, no touch.)
+            Form::AddKey => Some(self.asked_first().saturating_add(3)),
             Form::RemoveWay { .. }
             | Form::DeleteVault
             | Form::Export
@@ -2795,7 +2801,9 @@ impl VaultPage {
             Form::SealsAnew => open && !self.view.ways.is_empty(),
             // Only while the owner says that the record is orphaned.
             Form::RecordKeyAnew => open && !self.view.ways.is_empty() && self.record_orphaned(),
-            Form::AddKey => open && !self.view.ways.is_empty(),
+            // Only with a master password to prove it by: a key as the proof
+            // and the new key would have to be at the port in one request.
+            Form::AddKey => open && self.has_master(),
             // Only a way whose removal leaves enough ways in: the core
             // would refuse any other, always.
             Form::RemoveWay { way } => open && self.way(way).is_some() && self.may_remove(way),
@@ -2980,6 +2988,7 @@ impl VaultPage {
                 VaultRefusal::TooFewWays => Problem::TooFewWays,
                 VaultRefusal::KeyAlreadyAWay => Problem::KeyAlready,
                 VaultRefusal::KeysNotApart => Problem::KeysNotApart,
+                VaultRefusal::NoFurtherKey => Problem::NoFurtherKey,
                 VaultRefusal::NameRefused => Problem::NameRefused,
                 VaultRefusal::NotThisKey => Problem::NotThisKey,
                 VaultRefusal::Busy => Problem::Busy,
@@ -3026,6 +3035,7 @@ impl VaultPage {
             }
             Problem::KeyAlready => self.key_already_text(),
             Problem::KeysNotApart => t!("vault.keys_not_apart_refused").into_owned(),
+            Problem::NoFurtherKey => t!("vault.no_further_key").into_owned(),
             Problem::NameRefused => t!("vault.name_refused").into_owned(),
             Problem::NotThisKey => t!("vault.not_this_key").into_owned(),
             Problem::Busy => t!("vault.busy").into_owned(),
@@ -3136,6 +3146,7 @@ impl VaultPage {
             | Problem::MasterNeeded
             | Problem::Inconsistent => Place::Answers,
             Problem::NotThisKey
+            | Problem::NoFurtherKey
             | Problem::KeyAlready
             | Problem::Busy
             | Problem::Held(..)
@@ -6356,6 +6367,7 @@ impl VaultPage {
             let line = said(keys_unavailable()).debug_selector(|| "vault-keys-unavailable".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
+        self.no_further_key_block(blocks);
         self.advice_blocks(blocks);
     }
 
