@@ -148,6 +148,8 @@ impl Gate {
             UserChange::RuleRemoved(_) | UserChange::SimpleCommands { .. } => return step(None),
             UserChange::PaneLevel { highest, .. } => *highest < Level::Run,
             UserChange::PaneSet { .. } | UserChange::BarRuleAdded { .. } => true,
+            // Its choice of sets is made empty.
+            UserChange::Isolated { .. } => true,
             _ => false,
         };
         let waits = if by_its_entry && self.seals().limits() == InForce::Nothing {
@@ -271,6 +273,21 @@ impl Gate {
         done == Some(true)
     }
 
+    /// What an entry says, if it counts right now.
+    pub(super) fn counting(&self, store: &Store, kind: &str, id: &str) -> Option<Value> {
+        let there = self.seals().reading().entry(store, kind, id);
+        there.ok().flatten()?.counted().cloned()
+    }
+
+    /// Whether an entry still says and counts as it did (`read`,
+    /// [`Gate::counting`]) when a yes made something new from it. Asked in the
+    /// turn of all windows, before the write: a "no" whose mark was there at the
+    /// click may have changed the entry only after it was read, and the yes
+    /// would bring back what it took (finding A1 of the review of `w-gv4`).
+    pub(super) fn still_says(&self, store: &Store, kind: &str, id: &str, read: &Value) -> bool {
+        self.counting(store, kind, id).as_ref() == Some(read)
+    }
+
     /// Writes an entry that gives, with its seal: the draft, a look at the mark,
     /// the seal, and the draft in the place of the entry. `true` if it counts
     /// now. Otherwise what stood there stands as it was and counts as it did,
@@ -286,9 +303,7 @@ impl Gate {
         let Ok(content) = serde_json::to_value(written) else {
             return false;
         };
-        let there = self.seals().reading().entry(store, kind, id);
-        let before = there.ok().flatten();
-        let before = before.and_then(|read| read.counted().cloned());
+        let before = self.counting(store, kind, id);
         let Ok(ready) = store.prepare(kind, id, Some(&content)) else {
             return false;
         };
@@ -339,9 +354,7 @@ impl Gate {
         ready.is_ok_and(|ready| self.place_draft(yes, store, &ready))
     }
 
-    /// The same with its seal, which goes first: one that stayed behind would
-    /// make a copy put back count again. `true` if the entry was there and is
-    /// gone now.
+    /// The same with its seal. `true` if the entry was there and is gone now.
     pub(super) fn end_yes_with_seal(
         &self,
         yes: Yes<'_>,
@@ -350,10 +363,55 @@ impl Gate {
         id: &str,
     ) -> bool {
         let was_there = is_entry(store, kind, id);
-        self.stands(yes)
-            && self.seals().unseal(kind, id)
-            && self.end_yes(yes, store, kind, id)
-            && was_there
+        self.is_gone_with_seal(yes, store, kind, id) && was_there
+    }
+
+    /// The same, `true` if both are gone, whatever was there. The seal goes
+    /// before the entry: one that stayed behind would make a copy put back count
+    /// again. But only after the look at the mark, with the draft in place; and
+    /// where a "no" takes that draft away, the entry gets the seal of before
+    /// again, or waits again if it did (finding B3 of the review of `w-gv4`: it
+    /// was left without its seal, unsaid).
+    pub(super) fn is_gone_with_seal(
+        &self,
+        yes: Yes<'_>,
+        store: &Store,
+        kind: &str,
+        id: &str,
+    ) -> bool {
+        let seals = self.seals();
+        if !is_entry(store, kind, id) {
+            return self.stands(yes) && seals.unseal(kind, id);
+        }
+        let reading = seals.reading();
+        // What the seal keeps holds, whatever the entry says by now.
+        let kept = match &reading {
+            Reading::Open(opened) => opened.kept_of(kind, id),
+            _ => None,
+        };
+        let before = kept.or_else(|| self.counting(store, kind, id));
+        let waited = matches!(&reading, Reading::Held(held) if held.has(kind, id));
+        let Ok(ready) = store.prepare(kind, id, None) else {
+            return false;
+        };
+        if !self.stands(yes) || !seals.unseal(kind, id) {
+            store.forget_prepared(&ready);
+            return false;
+        }
+        if self.put_draft(yes, store, &ready) {
+            return true;
+        }
+        store.forget_prepared(&ready);
+        if waited {
+            // In this run in any case.
+            let entry = vec![(kind.to_owned(), id.to_owned())];
+            let _ = self.store().is_some_and(|store| seals.hold(&store, entry));
+        } else {
+            // One the vault does not take waits on the page "AI", and the entry
+            // holds until then.
+            self.seal_as_before(store, kind, id, before.as_ref());
+        }
+        false
     }
 
     fn place_draft(&self, yes: Yes<'_>, store: &Store, ready: &Prepared) -> bool {

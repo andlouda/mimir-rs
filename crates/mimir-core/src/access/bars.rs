@@ -354,6 +354,10 @@ impl Gate {
         // The register last: it bars on by itself until then, also where the run
         // breaks off, and the page offers the rule once more.
         let write = |yes: Yes<'_>| {
+            let is_the_same = |from: &Value| self.still_says(&store, BAR_KIND, id, from);
+            if !read.counted().is_some_and(is_the_same) {
+                return false;
+            }
             if !self.put_yes(yes, &store, BAR_KIND, id, &list) {
                 return false;
             }

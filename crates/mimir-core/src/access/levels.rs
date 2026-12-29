@@ -16,13 +16,15 @@ use mimir_proto::control::Level;
 use serde::Serialize;
 
 use super::at_click::Seen;
-use super::limits::{place_of, says_once_given};
+use super::limits::place_of;
 use super::{live_value, Begun, Gate, Taken, UserChange, Yes, PANE_LEVEL_KIND};
 use crate::audit::is_profile_id;
 use crate::limits::Limits;
 use crate::seal::limits::{InForce, Registers};
 use crate::seal::{self, Reading, Seals};
 use crate::store::Store;
+
+mod raised;
 
 /// The session a pane shows, by the profile of its host (`None` on this
 /// machine) and its name: what the highest level of a pane is kept for
@@ -425,27 +427,6 @@ impl Gate {
         self.level_ids_where(store, |level| level.is_for(place))
     }
 
-    /// Takes entries away that name this session while their seal was made
-    /// for another one: the user raises the level of this session, and what
-    /// the seal keeps for the other holds on. Called where a level is given.
-    pub(super) fn free_from_other_levels(&self, store: &Store, place: &SessionPlace) {
-        let Reading::Open(opened) = self.seals().reading() else {
-            return;
-        };
-        let Ok(listing) = store.list::<serde_json::Value>(PANE_LEVEL_KIND) else {
-            return;
-        };
-        for entry in listing.live() {
-            let of_other = entry.value.as_ref().is_some_and(|value| {
-                LevelValue::read(value).is_some_and(|level| level.is_for(place))
-                    && opened.seals_other_session(PANE_LEVEL_KIND, &entry.id, value)
-            });
-            if of_other {
-                let _ = store.delete(PANE_LEVEL_KIND, &entry.id);
-            }
-        }
-    }
-
     /// The ids of the entries and seals of the levels `wanted` names. An
     /// entry whose seal was made for another session is not among them: what
     /// is done to these ids is done to their seals.
@@ -563,111 +544,6 @@ impl Gate {
                 if kept
                     .level_at_most(&place_of(place))
                     .is_some_and(|kept| kept <= highest))
-    }
-
-    /// Gives a session a higher level than it had, as the user clicked it:
-    /// every entry and seal of before that says less goes, or says the new
-    /// level where there is no vault, and the register is lifted. `false` if it
-    /// is not so afterwards, also because the user took something away since
-    /// ([`Gate::gives`]) or the level is not the one they saw any more; then
-    /// what held holds on. Called with the turn at the switches.
-    ///
-    /// The register comes last: until then it holds the session down, also if
-    /// the run breaks off.
-    fn raise_level(&self, store: &Arc<Store>, raise: &Raise<'_>) -> bool {
-        let Raise { place, highest, .. } = *raise;
-        self.gives_whole(raise.seen, |yes| {
-            if self.level_as_written(raise.pane) != raise.from {
-                return false;
-            }
-            let before = read_levels(store, &self.seals()).known_for(place);
-            let ids = self.level_ids(store, place);
-            let were: Vec<(String, serde_json::Value)> = ids
-                .iter()
-                .filter_map(|id| Some((id.clone(), live_value(store, PANE_LEVEL_KIND, id)?)))
-                .collect();
-            // The entry that says it, where there is no register or no room.
-            let by_register = self.register_would_say(place, highest);
-            let own = if highest == Level::Run || by_register {
-                None
-            } else {
-                let id = ids.first().cloned().map_or_else(Store::new_id, Ok);
-                let raised = serde_json::to_value(LevelValue::of(place, highest));
-                match (id, raised) {
-                    (Ok(id), Ok(raised)) => Some((id, raised)),
-                    _ => return false,
-                }
-            };
-            let entries_say_it = || {
-                let written = own.as_ref().is_none_or(|(id, raised)| {
-                    if self.kept_by_entries() {
-                        self.put_yes(yes, store, PANE_LEVEL_KIND, id, raised)
-                    } else {
-                        self.place_yes(yes, store, PANE_LEVEL_KIND, id, raised)
-                    }
-                });
-                // The seal first: a level never ends while its seal stands.
-                let own = own.as_ref().map(|(id, _)| id);
-                let mut others = ids.iter().filter(|id| Some(*id) != own);
-                written
-                    && others.all(|id| {
-                        self.seals().unseal(PANE_LEVEL_KIND, id)
-                            && self.end_yes(yes, store, PANE_LEVEL_KIND, id)
-                    })
-            };
-            let done = entries_say_it()
-                && self.lift_level(place, highest, yes)
-                && (!by_register || highest == Level::Run || self.register_has(place, highest));
-            if done {
-                self.free_from_other_levels(store, place);
-                return true;
-            }
-            self.put_levels_back(store, &were, own.as_ref());
-            // The registers as well, so that nobody lifts it by taking a file.
-            if let Some(before) = before.filter(|_| !were.is_empty() || own.is_some()) {
-                self.restrict_level(place, before);
-            }
-            false
-        })
-    }
-
-    /// Whether the register of an open vault will say `highest` of this session
-    /// once that is given: not where it has no room for one more.
-    fn register_would_say(&self, place: &SessionPlace, highest: Level) -> bool {
-        let seals = self.seals();
-        let InForce::Is(kept) = seals.limits() else {
-            return false;
-        };
-        matches!(seals.reading(), Reading::Open(_)) && says_once_given(&kept, place, highest)
-    }
-
-    /// A raise was not done after all: the entries it changed are there again as
-    /// they were, and the one it made (`own`, with what it wrote) goes. One that
-    /// says something else is a "no" since, or was never changed, and stays.
-    fn put_levels_back(
-        &self,
-        store: &Arc<Store>,
-        were: &[(String, serde_json::Value)],
-        own: Option<&(String, serde_json::Value)>,
-    ) {
-        let is_raised = |id: &String, there: &Option<serde_json::Value>| {
-            own.is_some_and(|(own, raised)| own == id && there.as_ref() == Some(raised))
-        };
-        if let Some((own, _)) = own.filter(|(own, _)| were.iter().all(|(id, _)| id != own)) {
-            let there = live_value(store, PANE_LEVEL_KIND, own);
-            if there.is_none() || is_raised(own, &there) {
-                self.end_level(store, own);
-            }
-        }
-        for (id, value) in were {
-            let there = live_value(store, PANE_LEVEL_KIND, id);
-            if there.is_some() && !is_raised(id, &there) {
-                continue;
-            }
-            if store.put(PANE_LEVEL_KIND, id, value).is_ok() && self.kept_by_entries() {
-                let _ = self.seal_no(PANE_LEVEL_KIND, id, value);
-            }
-        }
     }
 
     /// Takes the notes of levels into the register, at every opening of the
