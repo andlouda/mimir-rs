@@ -2097,6 +2097,7 @@ unconfirmed_way.last_known_hosts_differ: "Mimir's own list of known hosts is ano
 unconfirmed_way.connect: "Connect"
 unconfirmed_way.cancel: "Cancel"
 unconfirmed_way.connect_letter: "C"
+unconfirmed_way.keys_shell: "Connect: Shift+C and Enter right after it, or the mouse. Enter alone and Esc cancel. The yes holds until the file changes; if the vault cannot keep it, until Mimir ends."
 unconfirmed_way.keys: "Connect: Shift+C and Enter right after it, or the mouse. Enter alone and Esc cancel. The yes holds for this way until Mimir ends."
 unconfirmed_way.test_waits: "Connection test for %{profile}: Mimir asks in the pane whether it leads to the right host."
 vault.auto_lock_title: "Locks itself"

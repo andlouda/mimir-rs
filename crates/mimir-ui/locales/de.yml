@@ -2097,6 +2097,7 @@ unconfirmed_way.last_known_hosts_differ: "Mimirs eigene Liste bekannter Hosts is
 unconfirmed_way.connect: "Verbinden"
 unconfirmed_way.cancel: "Abbrechen"
 unconfirmed_way.connect_letter: "V"
+unconfirmed_way.keys_shell: "Verbinden: Umschalt+V, direkt danach Enter, oder die Maus. Enter allein und Esc brechen ab. Das Ja gilt, bis sich die Datei ändert; kann der Tresor es nicht behalten, bis Mimir endet."
 unconfirmed_way.keys: "Verbinden: Umschalt+V, direkt danach Enter, oder die Maus. Enter allein und Esc brechen ab. Das Ja gilt für diesen Weg, bis Mimir endet."
 unconfirmed_way.test_waits: "Verbindungstest für %{profile}: Mimir fragt im Pane, ob es zum richtigen Host führt."
 vault.auto_lock_title: "Selbstsperre"
