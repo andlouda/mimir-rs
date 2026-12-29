@@ -167,7 +167,17 @@ Jeder Zugang öffnet den Tresor für sich. Mit **Hardware-Schlüssel hinzufügen
 
 **Empfehlung:** Richte zwei Hardware-Schlüssel ein, zwei verschiedene Geräte, an verschiedenen Orten.
 
-Das Master-Passwort lässt sich entfernen, sobald zwei andere Zugänge bestehen. Mimir empfiehlt das zurzeit nicht: Es zählt Einträge, nicht Geräte. Derselbe Schlüssel, zweimal hinzugefügt, zählt als zwei. Entfernst du das Master-Passwort trotzdem, gilt: **Schlüssel weg = Daten weg.**
+Dasselbe Gerät lässt sich nicht zweimal eintragen: Beim Hinzufügen fragt Mimir den Schlüssel zuerst für jeden Hardware-Schlüssel, der schon ein Zugang ist. Er kann dabei jedes Mal eine Berührung verlangen. Danach folgen die Berührungen, mit denen er ein Zugang wird.
+
+Sind zwei verschiedene Hardware-Schlüssel eingetragen, empfiehlt Mimir, das Master-Passwort zu entfernen. Du entscheidest das selbst, in der Zeile des Master-Passworts. Vorher:
+
+1. Lege einen Export an (**Tresor exportieren**).
+2. Halte beide Schlüssel bereit; jeder muss einmal antworten.
+3. Verwahre sie danach an verschiedenen Orten.
+
+Danach öffnen nur noch die Schlüssel den Tresor. Sind alle verloren oder gesperrt, sind die Geheimnisse für immer verloren: **Schlüssel weg = Daten weg.** Ohne Master-Passwort lässt sich zurzeit auch kein weiterer Schlüssel hinzufügen. Willst du einen dritten, trage ihn vorher ein.
+
+Steht auf der Seite, dass Mimir von deinen Schlüsseln nicht weiß, ob sie verschiedene Geräte sind, wurden sie vor dieser Prüfung hinzugefügt. Entferne sie bis auf einen und füge sie wieder hinzu. Bis dahin bleibt das Master-Passwort.
 
 **Es gibt im MVP keine Sicherung des ganzen Tresors.** **Tresor exportieren** schreibt nur die Passwörter und Passphrasen der SSH-Profile in eine verschlüsselte Datei. Schlüssel, Zugänge und Profile sind nicht darin. **Export importieren** liest so eine Datei und zeigt vorher, was sich ändert.
 
