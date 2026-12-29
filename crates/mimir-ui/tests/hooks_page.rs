@@ -1316,6 +1316,31 @@ fn a_removal_plan_says_the_directory_goes_only_if_nothing_else_is_in_it(cx: &mut
     }
 }
 
+/// Where `~/.claude` on the host is a link, the core does not look at the
+/// file: the page said "valid" about it all the same.
+///
+/// Fails if every file without a problem is called valid.
+#[test]
+fn a_file_nobody_looked_at_is_not_called_valid() {
+    use mimir_proto::HostFileReadOnly;
+    let link = mimir_ui::text("hooks.state_link", "en");
+    let valid = mimir_ui::text("hooks.state_valid", "en");
+    let unseen = HostSettingsFile {
+        read_only: Some(HostFileReadOnly::Link),
+        hooks: None,
+        ..vm_file()
+    };
+    let (mark, said) = hooks_page::host_file_text(&unseen);
+    assert_eq!((mark, said), (MISSING_MARK, link.clone()));
+    // A link to a file that was read says both.
+    let seen = HostSettingsFile {
+        read_only: Some(HostFileReadOnly::Link),
+        ..vm_file()
+    };
+    let (_, said) = hooks_page::host_file_text(&seen);
+    assert!(said.contains(&valid) && said.contains(&link), "{said}");
+}
+
 /// How the hook decides stood as a plain fact on a host whose profile does
 /// not check and which has no entry: nothing checks there.
 ///
