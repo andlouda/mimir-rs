@@ -327,6 +327,32 @@ fn the_section_the_user_went_to_stays_when_the_window_changes(cx: &mut TestAppCo
     assert_eq!(named_by_the_bar(cx), [0]);
 }
 
+/// Seen on 29 December 2026 in the built program, 640 wide with the largest
+/// text: the words "Text size" stood over the sidebar, the bar named a section
+/// "…", and what a shortcut does ran down the page one letter in each line.
+#[gpui::test]
+fn a_narrow_page_with_a_large_text_cuts_nothing(cx: &mut TestAppContext) {
+    let (_page, cx) = open_settings(cx);
+    let scale = set_text_size(cx, 20);
+    resize(cx, 375., LOW);
+    let band = bounds(cx, "settings-band");
+    let sizes = bounds(cx, "settings-text-size");
+    assert!(
+        sizes.left() >= band.left() && sizes.right() <= band.right(),
+        "{sizes:?} in {band:?}"
+    );
+    let first = bounds(cx, "settings-text-size-12");
+    assert!(first.left() >= band.left(), "{first:?} in {band:?}");
+    // Ten letters of the name of a section at least.
+    let name = bounds(cx, "settings-section-bar-names-0");
+    let letter = theme::INDENT * scale / 2.;
+    assert!(f32::from(name.size.width) > 10. * letter, "{name:?}");
+    let main = bounds(cx, "settings-main");
+    let words = bounds(cx, "settings-shortcut-0-words");
+    assert!(f32::from(words.size.width) > 10. * letter, "{words:?}");
+    assert!(words.right() <= main.right(), "{words:?} in {main:?}");
+}
+
 /// After a jump Tab goes on from there, not from where the keyboard was.
 #[gpui::test]
 fn tab_goes_on_in_the_section_the_user_went_to(cx: &mut TestAppContext) {

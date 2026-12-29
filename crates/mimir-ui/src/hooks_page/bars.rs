@@ -678,7 +678,7 @@ fn rules_line(rules: &[Vec<String>]) -> Div {
         .min_w_0()
         .max_w(m(super::PROSE_WIDTH))
         .text_color(rgb(TEXT_MUTED))
-        .child(rules.join(", "))
+        .child(page::whole_options(&rules.join(", ")))
 }
 
 /// What belongs to the open list stands behind one line, as the form of a

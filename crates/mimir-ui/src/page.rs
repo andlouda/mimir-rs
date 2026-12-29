@@ -194,7 +194,12 @@ pub fn button_look<E: Styled>(element: E, tone: Tone, focused: bool) -> E {
 /// take another line. They are never cut and never run past the edge. The row
 /// it stands in has to wrap, or it has to be the only thing in it.
 pub fn long_button_look<E: Styled>(element: E, tone: Tone, focused: bool) -> E {
-    button_look(element, tone, focused)
+    may_wrap(button_look(element, tone, focused))
+}
+
+/// The same for an action that has its look already.
+pub fn may_wrap<E: Styled>(element: E) -> E {
+    element
         .h(gpui::Length::Auto)
         .min_h(m(ROW_HEIGHT))
         .max_w_full()
@@ -377,5 +382,5 @@ pub fn note(text: String) -> Div {
         .text_size(m(PROSE_SIZE))
         .line_height(m(PROSE_LINE))
         .text_color(rgb(TEXT_MUTED))
-        .child(text)
+        .child(whole_options(&text))
 }

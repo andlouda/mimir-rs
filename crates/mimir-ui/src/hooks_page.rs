@@ -2251,7 +2251,7 @@ fn prose_row(text: String) -> Div {
         .min_h(m(ROW_HEIGHT))
         .py(m(ROW_INSET))
         .max_w(m(PROSE_WIDTH))
-        .child(text)
+        .child(page::whole_options(&text))
 }
 
 /// A text behind its mark.

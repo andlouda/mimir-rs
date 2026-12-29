@@ -553,6 +553,13 @@ fn above_the_table_each_host_says_whether_its_hooks_are_on_on_without_events_or_
     // It stands above the names of the columns.
     let head = bounds(cx, "overview-head").expect("the names of the columns");
     assert!(row.bottom() <= head.top() + px(1.));
+    // A narrow page: the sentence of a host takes another line and is not cut at
+    // the edge, as seen on 29 December 2026.
+    cx.simulate_resize(size(px(150.), px(900.)));
+    cx.run_until_parked();
+    let row = bounds(cx, "overview-host-hooks").expect("the row of the hosts");
+    let tag = bounds(cx, "overview-host-hooks-1").expect("the tag");
+    assert!(tag.right() <= row.right() + px(1.), "{tag:?} in {row:?}");
 
     page.update(cx, |page, cx| page.set_host_hooks(Vec::new(), cx));
     cx.run_until_parked();

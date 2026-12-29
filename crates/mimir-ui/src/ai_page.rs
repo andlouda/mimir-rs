@@ -3391,7 +3391,7 @@ fn prose(text: String) -> Div {
         .font_family(PROSE_FONT)
         .text_size(m(PROSE_SIZE))
         .line_height(m(PROSE_LINE))
-        .child(text)
+        .child(crate::page::whole_options(&text))
 }
 
 /// A cell of a row that is as wide as its column, whatever stands in it.
