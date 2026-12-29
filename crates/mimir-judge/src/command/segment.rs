@@ -333,6 +333,10 @@ fn judge_program(words: &[String], own: &[Vec<String>], depth: usize, found: &mu
     }
     if takes_code(program, arguments) {
         found.inline_code = true;
+        // Only as a shell hands it on: without its quotes code is in pieces.
+        if !found.flat && code::reaches_a_terminal(program, arguments) {
+            found.dangers.push(Danger::Pattern(Pattern::OtherTerminal));
+        }
     }
     match program {
         "rm" => found.dangers.push(Danger::Remove),
@@ -510,7 +514,11 @@ fn takes_code(program: &str, arguments: &[String]) -> bool {
         return option(&['r'], &[]);
     }
     match program {
-        "node" | "nodejs" | "deno" | "bun" => option(&['e', 'p'], &["--eval", "--print"]),
+        "node" | "nodejs" | "deno" | "bun" => {
+            option(&['e', 'p'], &["--eval", "--print"])
+                || arguments.first().is_some_and(|word| word == "eval")
+        }
+        "expect" => option(&['c'], &[]),
         "awk" | "gawk" | "mawk" | "nawk" | "sed" | "gsed" => true,
         "vim" | "vi" | "nvim" | "view" | "ex" | "gvim" => {
             option(&['c', 'S', 's'], &["--cmd"])

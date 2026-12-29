@@ -43,6 +43,7 @@ use crate::limits::Limit;
 use crate::names;
 
 mod built;
+mod code;
 mod dot_globs;
 mod environment;
 mod escapes;
@@ -532,7 +533,10 @@ fn judge_as(command: &str, own: &[Vec<String>], place: &Place, programs: bool) -
     if dot_globs::lets_globs_take_dots(command) {
         found.dangers.push(Danger::Pattern(Pattern::DotGlobs));
     }
-    if reach::names_another_terminal(command) {
+    if reach::names_another_terminal(command)
+        || code::script_reaches_a_terminal(command)
+        || (unreadable && reach::names_a_program(command))
+    {
         found.dangers.push(Danger::Pattern(Pattern::OtherTerminal));
     }
     if has_fork_bomb(command) {

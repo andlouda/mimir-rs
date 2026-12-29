@@ -96,7 +96,11 @@ fn a_path_put_together_is_asked_about_by_the_shared_list_and_everyday_variables_
 /// terminal taken off the list (`reach::TERMINAL_PROGRAMS`), such a command
 /// counting as simple (so that a rule or a switch of a pane lets it run),
 /// or the paths of another terminal and another process no longer read in
-/// every form (globs, braces, `..`).
+/// every form (globs, braces, `..`). And, since 30 December 2026: code of an
+/// interpreter not looked through (`code::reaches_a_terminal`,
+/// `code::script_reaches_a_terminal`), the socket of tmux no path of the net
+/// (`reach::names_the_socket_of_tmux`), or either asking for a word that is
+/// only looked for or replaced.
 #[test]
 fn what_reaches_another_terminal_is_asked_about_every_time_and_is_never_simple() {
     asked_for("other_terminal", Pattern::OtherTerminal);
@@ -117,10 +121,28 @@ fn what_reaches_another_terminal_is_asked_about_every_time_and_is_never_simple()
         // out there (finding J17 of the review of 24 December 2026).
         "echo \"$(tmux capture-pane -p)\"",
         "echo \"`screen -ls`\" | sh -c 'wall hello'",
+        // As another user, and the socket by its variables.
+        "sudo -u dev tmux ls",
+        "cat \"$TMUX_TMPDIR/default\"",
+        "cat /tmp/tmux-$UID/default",
+        "cat /tmp/tmux-$(id -u)/default",
+        "socat - \"UNIX-CONNECT:${TMUX%%,*}\"",
+        "nc -U ${TMUX%%,*}",
     ] {
         let judgment = judge(command, &[]);
         assert!(judgment.dangers.contains(&wanted), "{command}");
         assert!(!judgment.may_be_ruled(), "{command}");
+    }
+    // The name is in the line, and the program is not written out: Mimir says
+    // which of the two it asks about.
+    asked_for("other_terminal_unread", Pattern::OtherTerminal);
+    // To look whether tmux runs reaches nothing.
+    for command in [
+        "echo $TMUX",
+        "[ -n \"$TMUX\" ] && echo inside",
+        "awk '$1 == \"tmux\" || $2 == \"screen\"' packages",
+    ] {
+        assert!(!judge(command, &[]).dangers.contains(&wanted), "{command}");
     }
     // A command of one's own processes is none.
     for command in [
