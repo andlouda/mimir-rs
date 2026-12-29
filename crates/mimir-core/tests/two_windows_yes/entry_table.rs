@@ -12,7 +12,9 @@
 //! 2. Nothing is wider than the user's last word: a yes that says it came to
 //!    nothing gave nothing, and one that says it did is whole.
 //! 3. A run that is ended leaves what stood there or what the yes said, and never
-//!    less than both; and no "no" is lost with it.
+//!    less than both; and no "no" is lost with it. But for the hook of this
+//!    machine: where it leaves two lists to choose from, the hook asks
+//!    (`two_entries.rs`).
 //! 4. A "no" about something else takes nothing of what stood there, and nothing
 //!    is said to be lost.
 //!
@@ -334,10 +336,16 @@ fn holds_at(row: &'static Row, counts: Counts, happens: Happens, at: At) -> bool
             assert!(!(row.gained)(window, &id), "{case}: said to be nothing");
         }
     }
+    let is_disputed = two.live(LOCAL_MODE_KIND).len() > 1;
     next.settle_seals();
     windows.push(two.starts_anew());
     taken(&windows, "settled");
-    if !the_no {
+    if is_disputed {
+        assert_eq!(happens, Happens::TheEnd, "{case}: two words are left");
+        for window in &windows {
+            assert!(!(row.holds)(window, &id), "{case}: it asks");
+        }
+    } else if !the_no {
         let last = windows.last().expect("one");
         assert!((row.stands)(last, &id), "{case}: what stood there");
         if let Some(done) = done {

@@ -239,8 +239,8 @@ pub(crate) fn local_entries(store: &Store, reading: &Reading) -> Vec<(Verified, 
 /// The entry about the hook of this machine: the newest. Mimir keeps one. Where
 /// two count and do not say the same, a yes broke off between them or somebody
 /// put one back, and nobody can tell which is the user's last word: neither
-/// holds ([`local_mode_holds`]; finding C1 of the review of `w-gv4`), until
-/// `Gate::settle_drafts` ends one.
+/// holds ([`local_mode_holds`]; finding C1 of the review of `w-gv4`), and
+/// `Gate::settle_drafts` ends both: the hook asks until the user chooses anew.
 pub(crate) fn read_local(store: &Store, reading: &Reading) -> Option<LocalRead> {
     let entries = local_entries(store, reading);
     let mut counting = entries.iter().filter(|(read, _)| read.counts());

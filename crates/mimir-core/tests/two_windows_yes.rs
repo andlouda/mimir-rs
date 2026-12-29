@@ -216,6 +216,20 @@ impl Two {
         window(path, store, &place, self.counts, log)
     }
 
+    /// The seals or notes of a run beside the two windows, for what somebody
+    /// does without a gate.
+    fn seals(&self) -> Seals {
+        let place = self.place.another_window();
+        if self.counts == Counts::Sealed {
+            place.unlock();
+        }
+        let seals = Seals::new(place);
+        if self.counts == Counts::Noted {
+            seals.load_held(&self.store, false);
+        }
+        seals
+    }
+
     /// The first window does this, and is ended in the middle of it if a step
     /// that was put there panics: as with a process that is killed, no line of it
     /// is done any more, and its locks are free. `None` then.

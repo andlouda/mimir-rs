@@ -23,14 +23,15 @@ use crate::store::{Prepared, Store};
 impl Gate {
     /// Settles the drafts of yeses that broke off: every one is gone
     /// afterwards. And where one broke off after its last draft, a second choice
-    /// of sets for one session, and a second word about the hook of this
-    /// machine; that one is said in the log. Only in the turn of all windows,
+    /// of sets for one session, and every word about the hook of this machine
+    /// where they do not say the same: it asks then, and the log says so. Only in
+    /// the turn of all windows,
     /// for then nobody is in the middle of a yes; and not while the vault is
     /// locked, for then nobody can tell. Part of [`Gate::settle_seals`].
     pub(super) fn settle_drafts(&self, store: &Store) {
         if store.prepared().is_empty()
             && self.second_choices(store).is_empty()
-            && self.second_local_modes(store).is_empty()
+            && self.second_local_modes(store).0.is_empty()
         {
             return;
         }

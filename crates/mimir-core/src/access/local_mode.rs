@@ -24,7 +24,7 @@ use crate::bar_sets::{
     local_entries, local_mode_holds, named_in_log, read_bar, read_local, LocalMode, LOCAL_MODE_KIND,
 };
 use crate::limits::Take;
-use crate::seal::{HowKept, Reading, Seals, Verified};
+use crate::seal::{HowKept, Reading, Seals};
 use crate::store::Store;
 
 /// The words of the log for this choice (`crate::audit::BAR_ACTIONS`).
@@ -217,8 +217,8 @@ impl Gate {
     }
 
     /// Ends these entries of the kind, with their seals. The entry first: one
-    /// without its seal could be read in the place of the one that stays.
-    /// `false` if something of one is left.
+    /// without its seal could be read in the place of one that stays. `false` if
+    /// something of one is left.
     fn end_local_modes(&self, store: &Store, ids: &[String]) -> bool {
         ids.iter().all(|id| {
             store.delete(LOCAL_MODE_KIND, id).is_ok() && self.seals().unseal(LOCAL_MODE_KIND, id)
@@ -250,47 +250,44 @@ impl Gate {
         false
     }
 
-    /// The entries that go where two that count do not say the same, for
-    /// [`Gate::settle_drafts`]: a yes broke off before it ended the older one.
-    /// The newest that every register allows stays, else the newest: the
-    /// register is lifted last, so it may still say what held before that yes.
-    pub(super) fn second_local_modes(&self, store: &Store) -> Vec<String> {
-        let seals = self.seals();
-        let mut counting = local_entries(store, &seals.reading());
+    /// The entries that go where several count, for [`Gate::settle_drafts`],
+    /// and whether they are in dispute. A yes broke off before it ended the
+    /// older one, or somebody put one back.
+    ///
+    /// - **They do not say the same:** all of them. Nobody can tell which is the
+    ///   user's last word: the register is lifted last, so it may still name the
+    ///   list of before, and the time in an entry is anybody's to write (finding
+    ///   C-1 of the review of `w-gv4b`).
+    /// - **They say the very same:** all but the newest.
+    pub(super) fn second_local_modes(&self, store: &Store) -> (Vec<String>, bool) {
+        let mut counting = local_entries(store, &self.seals().reading());
         counting.retain(|(read, _)| read.counts());
-        let differs = |(_, mode): &(Verified, LocalMode)| *mode != counting[0].1;
-        if !counting.iter().any(differs) {
-            return Vec::new();
-        }
-        let registers = seals.registers();
-        let is_allowed = |(_, mode): &(Verified, LocalMode)| {
-            registers.hook_may_only_bar(mode.bar_set.as_deref())
-        };
-        let stays = counting.iter().position(is_allowed).unwrap_or(0);
-        counting.remove(stays);
-        let ids = counting.iter().map(|(read, _)| read.id().to_owned());
-        ids.collect()
+        let is_disputed = counting.iter().any(|(_, mode)| *mode != counting[0].1);
+        let stay = usize::from(!is_disputed);
+        let go = counting.iter().skip(stay);
+        let ids: Vec<String> = go.map(|(read, _)| read.id().to_owned()).collect();
+        (ids, is_disputed)
     }
 
-    /// Ends those. `true` if there were some and one word is left. Only in the
-    /// turn of all windows.
+    /// Ends those. In a dispute the hook asks from then on, by the register
+    /// first: with that an entry of before counts for nothing, whoever puts it
+    /// back with its seal. `true` if one is over by this. Only in the turn of all
+    /// windows.
     pub(super) fn settle_local_modes(&self, store: &Store) -> bool {
-        let second = self.second_local_modes(store);
-        if second.is_empty() {
-            return false;
+        let (ids, is_disputed) = self.second_local_modes(store);
+        if is_disputed {
+            let _ = self.seals().limits_take(&[Take::HookAsks]);
         }
-        let _ = self.end_local_modes(store, &second);
-        self.second_local_modes(store).is_empty()
+        for id in &ids {
+            let _ = self.end_local_modes(store, std::slice::from_ref(id));
+        }
+        is_disputed && !self.second_local_modes(store).1
     }
 
-    /// Writes what the hook does since then: it asked in between, and the last
-    /// word of the log about it may be the one that went.
+    /// Writes that the hook asks, once a dispute is over: the last word of the
+    /// log about it is one of those that went.
     pub(super) fn note_local_mode_settled(&self) {
-        let now = self.local_hook_mode();
-        let _ = match now.says.filter(|_| now.counts) {
-            Some(mode) => self.note_local_only_bar(mode.bar_set.as_deref()),
-            None => self.note_user(LOCAL_ASKS),
-        };
+        let _ = self.note_user(LOCAL_ASKS);
     }
 
     /// The ids of every live entry of the kind, whatever it says.
