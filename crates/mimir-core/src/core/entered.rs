@@ -62,8 +62,9 @@ pub(super) struct Arrived {
     /// Since when the record says of a session that it did not run isolated
     /// ([`IsolatedPanes::speaks`]).
     pub(super) speaks_since: Option<u64>,
-    /// Whether the record may say so at all: not while there is a vault and
-    /// it carries no seal.
+    /// Whether what the record says or lacks of this session proves anything:
+    /// not while there is a vault and it carries no seal, and not of the time
+    /// of a run that ended without a word or owed something.
     pub(super) vouched: bool,
 }
 
@@ -77,7 +78,8 @@ impl Look {
     pub(super) async fn at(self, entered: watch::Receiver<Option<Entered>>) -> Arrived {
         let came = self.came(entered).await;
         let panes = self.panes;
-        let speaks = tokio::task::spawn_blocking(move || panes.speaks());
+        let made = came.made();
+        let speaks = tokio::task::spawn_blocking(move || panes.speaks(made));
         // A look that was cut off says nothing.
         let (speaks_since, vouched) = speaks.await.unwrap_or((None, false));
         Arrived {
@@ -124,8 +126,9 @@ impl Look {
 /// - One nothing is known of is closed: only a record that is whole since
 ///   before it was made, or that it was made in this run, says that no pane
 ///   ran isolated in it.
-/// - **While nobody vouches for the record** (there is a vault, and it
-///   carries no seal) one that was there before is isolated as well, whatever
+/// - **Where the record proves nothing of it** (there is a vault, and it
+///   carries no seal; or a run of its time ended without a word, or owed
+///   something) one that was there before is isolated as well, whatever
 ///   the record says or lacks: a lifting, an end of the session and a missing
 ///   entry are then only a plain file's word (finding M1 of the review of 28
 ///   December 2026). Only what this run knows itself counts: that a pane of

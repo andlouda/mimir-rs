@@ -24,7 +24,7 @@
 //! one.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -70,6 +70,42 @@ fn sync_folder(folder: &Path) {
     }
 }
 
+fn began_in(folder: &Path) -> io::Result<Option<u64>> {
+    let file = match open_private(OpenOptions::new().read(true), &folder.join(BEGAN_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut text = String::new();
+    file.take(MAX_TIME_BYTES).read_to_string(&mut text)?;
+    text.trim()
+        .parse::<u64>()
+        .map(Some)
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+}
+
+/// Always the old time or the new one, never half of either.
+fn begins_in(folder: &Path, known_since_ms: u64) -> bool {
+    let text = format!("{known_since_ms}\n");
+    crate::whole_file::write(&folder.join(BEGAN_FILE), text.as_bytes()).is_ok()
+}
+
+/// [`Turn::began`] for whoever only reads.
+pub(super) fn began_of(store: &Store) -> io::Result<Option<u64>> {
+    began_in(&folder_of(store))
+}
+
+/// Whether this time stays although the entry that names it is taken away:
+/// it is written down if it is not. One that does not read stays as it is,
+/// and nobody begins the record over it.
+pub(super) fn keeps_the_time(store: &Store, known_since_ms: u64) -> bool {
+    match began_of(store) {
+        Ok(Some(began)) if began >= known_since_ms => true,
+        Ok(_) => begins_in(&folder_of(store), known_since_ms),
+        Err(_) => true,
+    }
+}
+
 /// The turn of all runs at the record, until it is dropped. Never taken
 /// twice by one thread.
 pub(super) struct Turn {
@@ -104,33 +140,12 @@ impl Turn {
     /// When the record began last, as far as a run wrote that down: `None`
     /// where none did, an error where it does not read.
     pub(super) fn began(&self) -> io::Result<Option<u64>> {
-        let file = match open_private(
-            OpenOptions::new().read(true),
-            &self.folder.join(BEGAN_FILE),
-        ) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let mut text = String::new();
-        file.take(MAX_TIME_BYTES).read_to_string(&mut text)?;
-        text.trim()
-            .parse::<u64>()
-            .map(Some)
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
+        began_in(&self.folder)
     }
 
     /// Writes that down. To be done before the entry itself is written.
     pub(super) fn begins(&self, known_since_ms: u64) -> bool {
-        let file = self.folder.join(BEGAN_FILE);
-        let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        open_private(&mut options, &file)
-            .and_then(|mut file| {
-                file.write_all(format!("{known_since_ms}\n").as_bytes())?;
-                file.sync_all()
-            })
-            .is_ok()
+        begins_in(&self.folder, known_since_ms)
     }
 
     /// Whether nobody began the record anew since it was whole from this
@@ -149,15 +164,29 @@ impl Turn {
             without_a_word: false,
         };
         let Ok(found) = std::fs::read_dir(&self.folder) else {
+            others.without_a_word = true;
             return others;
         };
-        for item in found.flatten() {
+        for item in found {
+            let Ok(item) = item else {
+                others.without_a_word = true;
+                continue;
+            };
             let name = item.file_name();
             let name = name.to_str().filter(|name| name.starts_with(RUN_PREFIX));
             let is_open = name.is_some_and(|name| name.ends_with(RUN_ENDING));
             let owes = name.is_some_and(|name| name.ends_with(OWES_ENDING));
-            if !(is_open || owes) || !item.file_type().is_ok_and(|kind| kind.is_file()) {
+            if !(is_open || owes) {
                 continue;
+            }
+            match item.file_type() {
+                Ok(kind) if kind.is_file() => {}
+                // None of Mimir's.
+                Ok(_) => continue,
+                Err(_) => {
+                    others.without_a_word = true;
+                    continue;
+                }
             }
             let path = item.path();
             let held = match open_private(OpenOptions::new().read(true), &path) {
@@ -194,19 +223,28 @@ struct OpenRun {
 }
 
 impl OpenRun {
-    /// Makes it, holds it and brings it to the disk.
-    fn begin(store: &Store) -> Option<Self> {
-        let folder = folder_of(store);
-        let id = Store::new_id().ok()?;
-        let path = folder.join(format!("{RUN_PREFIX}{id}{RUN_ENDING}"));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        let file = open_private(&mut options, &path).ok()?;
-        if file.try_lock().is_err() || file.sync_all().is_err() {
-            let _ = std::fs::remove_file(&path);
+    /// Makes it, holds it and brings it to the disk. In the turn of all runs:
+    /// a start of another run must not find it before it is held.
+    fn begin(turn: &Turn) -> Option<Self> {
+        #[cfg(test)]
+        if tests::NO_RUN_FILE.get() {
             return None;
         }
-        sync_folder(&folder);
+        let id = Store::new_id().ok()?;
+        let path = turn.folder.join(format!("{RUN_PREFIX}{id}{RUN_ENDING}"));
+        let made = crate::writing::file(|| {
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            let file = open_private(&mut options, &path)?;
+            let is_held = file.try_lock().is_ok();
+            if !is_held || file.sync_all().is_err() {
+                let _ = std::fs::remove_file(&path);
+                return Err(io::Error::other("the file of the run is not held"));
+            }
+            Ok(file)
+        });
+        let file = made.ok()?;
+        sync_folder(&turn.folder);
         Some(Self { path, _file: file })
     }
 
@@ -222,7 +260,8 @@ impl OpenRun {
     /// order. Where it cannot be renamed it stays as that of a run that ended
     /// without a word.
     fn end_owing(self) {
-        let _ = std::fs::rename(&self.path, self.path.with_extension(&OWES_ENDING[1..]));
+        let owing = self.path.with_extension(&OWES_ENDING[1..]);
+        let _ = crate::writing::file(|| std::fs::rename(&self.path, &owing));
         if let Some(folder) = self.path.parent() {
             sync_folder(folder);
         }
@@ -258,11 +297,12 @@ impl RunMark {
     }
 
     /// Whether the next start will know of this run if it ends without a
-    /// word. Tries again to see to that. Writes to the disk.
-    pub(super) fn is_open(&self, store: &Store) -> bool {
+    /// word. Tries again to see to that, with the turn of all runs alone.
+    /// Writes to the disk.
+    pub(super) fn is_open(&self, turn: Option<&Turn>) -> bool {
         let mut mark = self.mark();
-        if matches!(*mark, Mark::Missing) {
-            if let Some(run) = OpenRun::begin(store) {
+        if let (Mark::Missing, Some(turn)) = (&*mark, turn) {
+            if let Some(run) = OpenRun::begin(turn) {
                 *mark = Mark::Open(run);
             }
         }

@@ -126,7 +126,7 @@ fn a_vault_made_during_the_run_counts_from_the_next_question_on() {
     let ask = |which: usize, panes: &IsolatedPanes| match which {
         0 => !panes.left_here(Vec::new()).could_be("pane-3", Some(OLD)),
         1 => !panes.begins_isolated_on_host(PROFILE, ON_HOST),
-        _ => panes.speaks().1,
+        _ => panes.speaks(Some(OLD)).1,
     };
     for which in 0..3 {
         let place = tempfile::tempdir().unwrap();
@@ -136,6 +136,78 @@ fn a_vault_made_during_the_run_counts_from_the_next_question_on() {
         assert!(ask(which, &panes), "{which}: no vault");
         vault.unlock();
         assert!(!ask(which, &panes), "{which}: a vault since");
+    }
+}
+
+/// A run left something unsaid: what ran isolated in it is not known, so any
+/// session of its time may have, also where there never was a vault. Fails if
+/// `known::is_unproven` leaves the lost run out, if `left_here` or
+/// `begins_isolated_on_host` do not ask it, if `begin_the_record` does not
+/// note the run, or if what this run knows itself does not count.
+#[test]
+fn a_session_of_the_time_of_a_run_nobody_knows_everything_of_counts_as_left_isolated() {
+    let now_s = crate::record_clock::now_ms() / 1_000;
+    let later = Some(Made {
+        at: now_s + 1_000,
+        id: Some(9),
+    });
+    for owes in [false, true] {
+        let place = tempfile::tempdir().unwrap();
+        let vault = MemorySeals::not_set_up();
+        let lost = run(place.path(), &vault);
+        if owes {
+            // It ended in order, but something is owed.
+            let store = Store::open(place.path()).unwrap();
+            lost.known().withdrawn = pane_records::horizon_of(&store);
+            lost.run.ends_in_order();
+        } else {
+            lost.run.is_killed();
+        }
+        drop(lost);
+
+        let panes = run(place.path(), &vault);
+        assert!(panes.lost_a_run(), "{owes}");
+        assert!(!panes.speaks(Some(OLD)).1, "entered isolated");
+        assert!(!panes.speaks(None).1, "nobody can say that it came later");
+        assert!(panes.speaks(later).1, "made since");
+        assert!(panes.begins_isolated_on_host("a profile", "a session"));
+        let left = panes.left_here(Vec::new());
+        assert!(!left.is_empty());
+        assert!(left.could_be("pane-3", Some(OLD)) && left.could_be("pane-3", None));
+        assert!(!left.could_be("pane-3", later));
+        assert!(!panes.left_here(vec![OLD]).could_be("pane-3", Some(OLD)));
+        drop(panes);
+
+        // Nothing of that where the runs before ended as they should.
+        let panes = run(place.path(), &vault);
+        assert!(!panes.lost_a_run() && panes.speaks(Some(OLD)).1);
+        assert!(panes.left_here(Vec::new()).is_empty());
+    }
+}
+
+/// Two runs on one directory: the second isolates a session the first knows
+/// nothing of. Fails if the looks go by what the run read at its start
+/// (`refresh` taken out of `speaks` or of `left_here`).
+#[test]
+fn a_run_learns_what_another_isolated_before_it_opens_anything() {
+    for looks_for_a_client in [true, false] {
+        let place = tempfile::tempdir().unwrap();
+        let vault = MemorySeals::not_set_up();
+        let one = run(place.path(), &vault);
+        let other = run(place.path(), &vault);
+        let how = Some(IsolatedHow::User);
+        let ids = other.note(3, Some("pane-3".to_owned()), None, how, 1_000);
+        assert!(other.write(&ids));
+        assert!(other.write(&other.set_made(3, OLD)));
+        assert!(!one.begins_isolated(None, "pane-3"), "not read yet");
+        if looks_for_a_client {
+            assert!(one.left_here(Vec::new()).could_be("pane-3", Some(OLD)));
+        } else {
+            // The look behind the start of a pane; then the core asks.
+            let _ = one.speaks(Some(OLD));
+            assert!(one.begins_isolated(None, "pane-3"));
+            assert!(one.marked(None).iter().any(|mark| mark.stood));
+        }
     }
 }
 

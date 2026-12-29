@@ -93,7 +93,7 @@ fn beside_a_vault_no_forged_entry_ends_an_isolation_and_without_one_nothing_chan
             let panes = next_run(place.path(), has_vault);
             let what = format!("{forgery:?}, a vault: {has_vault}");
             assert_eq!(panes.why_begun_anew(), None, "unnoticed: {what}");
-            let (since, vouched) = panes.speaks();
+            let (since, vouched) = panes.speaks(Some(MADE));
             assert_eq!((since.is_some(), vouched), (!has_vault, !has_vault));
             assert_eq!(
                 panes.begins_isolated_on_host(PROFILE, ON_HOST),

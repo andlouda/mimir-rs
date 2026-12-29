@@ -119,6 +119,10 @@ pub(super) struct Known {
     /// This run could not look at what the runs before it left, so nothing
     /// says that the record is whole.
     pub(super) unsure: bool,
+    /// This start found a run that ended without a word or owed something, and
+    /// began the record anew over it: before this time a pane may have run
+    /// isolated that nobody knows of ([`is_lost`]).
+    pub(super) lost_before: Option<u64>,
     /// Since when the record was whole as this run found it at its start;
     /// `None` where it was not. Nothing on the disk changes it later.
     pub(super) speaks_since: Option<u64>,
@@ -152,6 +156,7 @@ impl Known {
             owed: BTreeSet::new(),
             withdrawn: None,
             unsure: false,
+            lost_before: None,
             speaks_since: None,
             begun_anew: None,
         }
@@ -248,8 +253,11 @@ impl Known {
             self.heed(entries);
             for kept in &entries.kept {
                 // One this run did not write is in the count, or is to be
-                // missed there: whoever put it there answers for that.
-                if self.there.insert(kept.id.clone()) {
+                // missed there: whoever put it there answers for that. Its
+                // own is in it only once it was counted, also if this reading
+                // comes between its file and the word that it is written.
+                let is_new = self.there.insert(kept.id.clone());
+                if is_new && !self.here.contains_key(&kept.id) {
                     self.counted.insert(kept.id.clone());
                 }
                 // What this run wrote, retired or knows already is not the
@@ -486,6 +494,21 @@ impl Known {
             })
             .collect()
     }
+}
+
+/// **The one rule of when what the record says or lacks of a session of before
+/// is no word at all**, so that it counts as isolated unless this run knows it
+/// itself: nobody vouches for the record (`super::vouched`), or the session
+/// is of the time of a run nobody knows everything of ([`is_lost`]). `made` is
+/// what tells the session from every other; without it nobody can say that it
+/// came later.
+pub(super) fn is_unproven(vouched: bool, lost_before: Option<u64>, made: Option<Made>) -> bool {
+    !vouched || is_lost(lost_before, made)
+}
+
+/// The second half of [`is_unproven`].
+pub(super) fn is_lost(lost_before: Option<u64>, made: Option<Made>) -> bool {
+    lost_before.is_some_and(|lost| made.is_none_or(|made| made.at.saturating_mul(1000) < lost))
 }
 
 /// What entries, of one session, say of its isolation: what this run noted

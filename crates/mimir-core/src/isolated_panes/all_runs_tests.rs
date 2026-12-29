@@ -2,6 +2,7 @@
 //! `super::super::starting`, `super::super::writing`; findings M2, M3, L1
 //! and L2 of the review of 28 December 2026).
 
+use std::cell::Cell;
 use std::path::Path;
 use std::time::Duration;
 
@@ -11,6 +12,11 @@ use super::Turn;
 use crate::isolated_panes::pane_records::{horizon_of, Ended, Horizon, AHEAD_MS, HORIZON_ID, KIND};
 use crate::isolated_panes::{IsolatedPanes, Place, Unknown};
 use crate::store::Store;
+
+thread_local! {
+    /// No file of a run can be made on this thread, as on a full disk.
+    pub(super) static NO_RUN_FILE: Cell<bool> = const { Cell::new(false) };
+}
 
 fn opened(directory: &Path) -> IsolatedPanes {
     IsolatedPanes::of(Place::of_directory(Some(directory)))
@@ -228,6 +234,142 @@ fn without_the_turn_of_all_runs_the_record_does_not_say_that_it_is_whole() {
     let again = horizon_of(&store).expect("whole again");
     assert_eq!(again.known_since_ms, before.known_since_ms);
     assert_eq!(again.entries, 1);
+}
+
+/// A start that does not get the turn has no file of its own, and one whose
+/// file cannot be made neither. Killed before its first write, nothing would
+/// say that it was there. Fails if `starts` leaves the word that the record
+/// is whole in either case (`withdraw` taken out of it), or if a run makes its
+/// file without the turn.
+#[test]
+fn a_run_without_a_file_of_its_own_leaves_no_record_that_says_it_is_whole() {
+    for without_the_turn in [true, false] {
+        let place = tempfile::tempdir().unwrap();
+        let store = Store::open(place.path()).unwrap();
+        drop(opened(place.path()));
+        let before = horizon_of(&store).expect("whole");
+
+        let held = without_the_turn.then(|| Turn::take(&store).expect("nobody has it"));
+        NO_RUN_FILE.set(!without_the_turn);
+        let panes = opened(place.path());
+        assert!(!panes.run.is_open(None), "{without_the_turn}");
+        assert_eq!(panes.speaks_since(), None);
+        isolated(&panes, 3, Some("pane-3"));
+        killed(panes);
+        NO_RUN_FILE.set(false);
+        drop(held);
+        assert_eq!(horizon_of(&store), None, "{without_the_turn}");
+        let next = opened(place.path());
+        assert!(next.why_begun_anew().is_some());
+        assert!(next.speaks_since() > Some(before.known_since_ms));
+    }
+}
+
+/// The same start, not killed: with its first write in the turn it has its
+/// file, and the record is whole again. Fails if what the start took away
+/// does not come back.
+#[test]
+fn a_start_without_the_turn_makes_good_for_it_with_its_first_write() {
+    let place = tempfile::tempdir().unwrap();
+    let store = Store::open(place.path()).unwrap();
+    drop(opened(place.path()));
+    let before = horizon_of(&store).expect("whole");
+    let held = Turn::take(&store).expect("nobody has it");
+    let panes = opened(place.path());
+    drop(held);
+    assert!(panes.write(&isolated(&panes, 3, None)));
+    assert!(panes.run.is_open(None));
+    let again = horizon_of(&store).expect("whole again");
+    assert_eq!(again.known_since_ms, before.known_since_ms);
+    assert_eq!(again.entries, 1);
+    panes.ends();
+    drop(panes);
+    assert_eq!(opened(place.path()).why_begun_anew(), None);
+}
+
+/// When the record began last does not read, or lies ahead of the clock.
+/// Fails if that is taken for "it never began" (`pane_records::read` not
+/// asking `began_of`): with a clock that was set back the record would begin
+/// earlier than it did.
+#[test]
+fn a_time_of_the_last_beginning_that_does_not_count_begins_nothing_and_is_told() {
+    let ahead = format!("{}\n", crate::record_clock::now_ms() + 2 * AHEAD_MS);
+    for text in ["", "yesterday", &ahead] {
+        let place = tempfile::tempdir().unwrap();
+        let store = Store::open(place.path()).unwrap();
+        drop(opened(place.path()));
+        let began = place.path().join(KIND).join("began");
+        std::fs::write(&began, text).unwrap();
+        store.withdraw(KIND, HORIZON_ID).unwrap();
+
+        let panes = opened(place.path());
+        assert_eq!(horizon_of(&store), None, "{text:?}");
+        assert_eq!(std::fs::read_to_string(&began).unwrap(), text);
+        assert_eq!(panes.speaks_since(), None);
+        assert_eq!(panes.unread_to_say(), Some(1), "{text:?}");
+        assert!(panes.begins_isolated(None, "pane-3"), "nobody can say");
+    }
+}
+
+/// Fails if `withdraw` removes an entry from ahead of the clock and its time
+/// with it.
+#[test]
+fn what_is_taken_away_from_ahead_of_the_clock_leaves_its_time() {
+    let place = tempfile::tempdir().unwrap();
+    let store = Store::open(place.path()).unwrap();
+    let time = crate::record_clock::now_ms() + 2 * AHEAD_MS;
+    let ahead = Horizon {
+        known_since_ms: time,
+        accounted_ms: 0,
+        entries: 0,
+    };
+    store.put(KIND, HORIZON_ID, &ahead).unwrap();
+    let panes = opened(place.path());
+    panes.withdraw(&store);
+    assert!(store.get::<Horizon>(KIND, HORIZON_ID).unwrap().is_none());
+    assert_eq!(super::began_of(&store).unwrap(), Some(time));
+}
+
+/// Fails if a note of a removal from ahead of the clock explains every later
+/// one (`pane_records::read` taking the latest of all notes), or is passed
+/// over without a word.
+#[test]
+fn a_note_of_a_removal_from_ahead_of_the_clock_explains_nothing_and_is_told() {
+    let place = tempfile::tempdir().unwrap();
+    let data = Store::open(place.path()).unwrap();
+    drop(opened(place.path()));
+    // The same store with a clock two days ahead leaves the note.
+    let time = crate::record_clock::now_ms() + 2 * AHEAD_MS;
+    let ahead = Store::open_with_clock(place.path(), move || time).unwrap();
+    let id = Store::new_id().unwrap();
+    let entry = serde_json::json!({"pane": 9, "since_ms": 5});
+    data.put(KIND, &id, &entry).unwrap();
+    assert!(ahead.delete(KIND, &id).unwrap());
+
+    let panes = opened(place.path());
+    assert_eq!(panes.unread_to_say(), Some(1), "told");
+    let horizon = horizon_of(&data).expect("begun anew");
+    assert!(horizon.accounted_ms < time, "it would explain every later one");
+}
+
+/// A reading between the file of an entry and the word that it is written.
+/// Fails if `Known::read` puts this run's own entry into the count although
+/// nobody has counted it: the next start would say that somebody changed
+/// something.
+#[test]
+fn a_reading_beside_a_write_does_not_count_the_entry() {
+    let place = tempfile::tempdir().unwrap();
+    let store = Store::open(place.path()).unwrap();
+    let panes = opened(place.path());
+    // The word that the record is whole is away: nothing is counted now.
+    panes.withdraw(&store);
+    let ids = isolated(&panes, 3, None);
+    let entry = panes.known().to_write(&ids[0]).expect("noted");
+    store.put(KIND, &ids[0], &entry).unwrap();
+    panes.refresh();
+    panes.known().was_written(&ids[0], true);
+    assert!(panes.write(&[]));
+    assert_eq!(horizon_of(&store).expect("back").entries, 1);
 }
 
 /// The word does not come back until the run ends in order: the next start

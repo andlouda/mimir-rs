@@ -210,18 +210,28 @@ impl IsolatedPanes {
     /// the disk.
     #[cfg(test)]
     pub(crate) fn speaks_since(&self) -> Option<u64> {
-        self.speaks().0
+        self.speaks(None).0
     }
 
-    /// The time since when the record says of a session of before this run
-    /// that none of its panes ran isolated, `None` where it cannot say that
-    /// (it was not whole when this run began, or nobody vouches for it); and
-    /// whether somebody vouches for it, by the same look. May look at the
-    /// disk.
-    pub(crate) fn speaks(&self) -> (Option<u64>, bool) {
+    /// The look at the record behind the start of a pane that has entered the
+    /// session `made`. What another run wrote since counts from here on. Back
+    /// comes since when the record says of a session of before this run that
+    /// none of its panes ran isolated, `None` where it cannot say that (it was
+    /// not whole when this run began, or nobody vouches for it); and whether
+    /// anything it says or lacks of this session proves something
+    /// (`known::is_unproven`). Reads the disk.
+    pub(crate) fn speaks(&self, made: Option<Made>) -> (Option<u64>, bool) {
+        self.refresh();
         let vouched = self.vouched();
-        let since = self.known().speaks_since;
-        (since.filter(|_| vouched), vouched)
+        let known = self.known();
+        let since = known.speaks_since.filter(|_| vouched);
+        let proves = !known::is_unproven(vouched, known.lost_before, made);
+        (since, proves)
+    }
+
+    /// Whether this start found a run nobody knows everything of.
+    pub(crate) fn lost_a_run(&self) -> bool {
+        self.known().lost_before.is_some()
     }
 
     /// Whether this start began the record anew, and why. Said once.
@@ -355,7 +365,8 @@ impl IsolatedPanes {
     }
 
     /// The same for a session on a host that is taken up again. While nobody
-    /// vouches for the record, neither a lifting nor a missing entry on the
+    /// vouches for the record, or after a run nobody knows everything of
+    /// (`known::is_unproven`), neither a lifting nor a missing entry on the
     /// disk says "not isolated": only that this run made the session, or what
     /// it noted of it last itself. May look at the disk.
     pub(crate) fn begins_isolated_on_host(&self, profile: &str, session: &str) -> bool {
@@ -365,7 +376,9 @@ impl IsolatedPanes {
         let known = self.known();
         let known_here = known.made_on_hosts.contains(session)
             || known.noted_here(Some(profile), held).is_some();
-        known.left_isolated(Some(profile), held) || (keeps && !vouched && !known_here)
+        // Its time is by the clock of the host, so nothing is made of it.
+        let is_unproven = known::is_unproven(vouched, known.lost_before, None);
+        known.left_isolated(Some(profile), held) || (keeps && is_unproven && !known_here)
     }
 
     /// This run made a session of this name on a host.

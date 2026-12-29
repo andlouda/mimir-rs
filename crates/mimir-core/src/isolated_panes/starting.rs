@@ -42,7 +42,10 @@ impl IsolatedPanes {
         // Asked before the turn is taken, which makes the folder.
         let is_first = !store.has_kind(KIND);
         let Some(turn) = Turn::take(store) else {
+            // Nor does the next start know of this run until its first write:
+            // until then the record does not say that it is whole.
             self.known().unsure = true;
+            self.withdraw(store);
             return;
         };
         let others = turn.others();
@@ -58,13 +61,16 @@ impl IsolatedPanes {
         if self.begin_the_record(store, &turn, left_by_a_run, otherwise) {
             turn.forgets(&others.dead);
         } else {
-            // They are found again by the next start.
-            self.known().unsure |= left_by_a_run.is_some();
+            // They are found again by the next start. In this run nothing says
+            // of any session of before that no pane ran isolated in it.
+            let mut known = self.known();
+            known.unsure |= left_by_a_run.is_some();
+            known.lost_before = left_by_a_run.map(|_| u64::MAX);
         }
         self.prune(store, &turn, most);
         // Before this run notes anything. Where the next start would not know
         // of it, the record does not say that it is whole.
-        if !self.run.is_open(store) {
+        if !self.run.is_open(Some(&turn)) {
             self.withdraw(store);
         }
     }
@@ -124,9 +130,10 @@ impl IsolatedPanes {
         let Some(entries) = self.on_disk() else {
             return false;
         };
-        // The clock may have been set back: a time of now would then be
-        // earlier than the one that is there. Said as a file that does not
-        // read, until the clock is right or the file is gone.
+        // The clock may have been set back, or nobody can say when the record
+        // began last: a time of now could be earlier than the one that is
+        // there. Said as a file that does not read, until the clock is right
+        // or the file is gone.
         if entries.ahead {
             return false;
         }
@@ -140,7 +147,11 @@ impl IsolatedPanes {
         let now_ms = crate::record_clock::now_ms();
         // Later than every beginning before it, whatever the clock says: by
         // that time another run tells that the count was made anew.
-        let before = entries.known_since_ms.max(turn.began().ok().flatten());
+        // Where that does not read, nothing begins (`ahead`).
+        let Ok(began) = turn.began() else {
+            return false;
+        };
+        let before = entries.known_since_ms.max(began);
         let since = before.map_or(now_ms, |before| now_ms.max(before.saturating_add(1)));
         let mut horizon = Horizon {
             known_since_ms: since,
@@ -162,6 +173,7 @@ impl IsolatedPanes {
             let _ = store.withdraw(KIND, HORIZON_ID);
             return false;
         }
+        self.known().lost_before = left_by_a_run.map(|_| since);
         true
     }
 
@@ -174,6 +186,9 @@ impl IsolatedPanes {
         let Some(entries) = self.on_disk() else {
             return;
         };
+        if entries.ahead {
+            return;
+        }
         let going = entries.to_prune(most);
         let Some(latest) = going.iter().map(|(_, over_at)| *over_at).max() else {
             return;

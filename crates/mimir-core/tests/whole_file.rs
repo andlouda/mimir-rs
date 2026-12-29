@@ -139,7 +139,7 @@ fn what_a_killed_run_left_goes_and_nothing_else() {
 #[test]
 fn no_source_writes_beside_and_renames_in_a_way_of_its_own() {
     use mimir_testkit::sources::{production_sources, program_crates, AtLeast};
-    const RENAME_FOR_A_REASON: [&str; 7] = [
+    const RENAME_FOR_A_REASON: [&str; 8] = [
         // The way itself.
         "mimir-core/src/whole_file",
         // Rotates its files.
@@ -151,6 +151,9 @@ fn no_source_writes_beside_and_renames_in_a_way_of_its_own() {
         "mimir-core/src/secrets",
         // Puts a file of before aside once it was taken over.
         "mimir-ui/src/session_list",
+        // The empty file of a run, whose name is all it says: renamed while
+        // it is held, also on a disk that is full.
+        "mimir-core/src/isolated_panes/all_runs",
         // The installer: between directories that are held open, several
         // files in one change.
         "mimir-core/src/installer/way",

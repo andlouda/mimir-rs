@@ -161,7 +161,9 @@ pub(crate) async fn list(
 
 /// When the files of these sessions were made, for those whose lines say when
 /// they began: the others resume isolated whatever this says. All of it
-/// within [`SUMMARIES_PATIENCE`]; what is not told is `None`.
+/// within [`SUMMARIES_PATIENCE`]. `None` only where the host says that it does
+/// not know: a question that failed counts as "before everything"
+/// ([`NOT_TOLD`]).
 async fn births(
     host: &dyn Host,
     sessions: &[PastSession],
@@ -174,12 +176,15 @@ async fn births(
         let (Some(_), Some(file)) = (began, file) else {
             continue;
         };
-        if let Ok(Ok(told)) = timeout_at(until, host.file_born_ms(&file)).await {
-            *born = told;
-        }
+        let told = timeout_at(until, host.file_born_ms(&file)).await;
+        *born = told.unwrap_or(Ok(NOT_TOLD)).unwrap_or(NOT_TOLD);
     }
     born_ms
 }
+
+/// When a file was made whose host failed to say it, or did not in time: at
+/// the beginning of time, so that its session resumes isolated.
+const NOT_TOLD: Option<u64> = Some(0);
 
 /// The sessions among the files of a listing, the one changed last first,
 /// at most [`MAX_PAST_SESSIONS`], and how many more there were. Sessions
@@ -322,7 +327,7 @@ async fn times_of(
     Some(FileTimes {
         modified_ms: file.modified_ms,
         began_ms,
-        born_ms: host.file_born_ms(&place).await.ok().flatten(),
+        born_ms: host.file_born_ms(&place).await.unwrap_or(NOT_TOLD),
     })
 }
 
@@ -432,6 +437,9 @@ pub(crate) fn line_for(directory: &str, session: &str) -> Option<String> {
     let line = format!("cd {word} && {}", command.join(" "));
     (!line.chars().any(char::is_control)).then_some(line)
 }
+
+#[cfg(test)]
+mod births_tests;
 
 #[cfg(test)]
 #[path = "past_sessions_tests.rs"]

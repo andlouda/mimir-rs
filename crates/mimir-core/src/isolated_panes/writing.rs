@@ -30,8 +30,8 @@
 use std::collections::BTreeSet;
 use std::sync::PoisonError;
 
-use super::all_runs::Turn;
-use super::pane_records::{horizon_of, HORIZON_ID, KIND};
+use super::all_runs::{keeps_the_time, Turn};
+use super::pane_records::{horizon_of, horizon_there, HORIZON_ID, KIND};
 use super::{IsolatedPanes, Place};
 use crate::store::Store;
 
@@ -60,9 +60,10 @@ impl IsolatedPanes {
             known.owed.iter().chain(ids).cloned().collect()
         };
         let all_runs = Turn::take(store);
-        if all_runs.is_some() || self.known().uncounted(ids).is_empty() {
+        if all_runs.is_some() {
             self.count_first(store, ids);
-        } else {
+        } else if self.is_uncounted(store, ids) {
+            // Nobody changes the count without the turn.
             self.withdraw(store);
         }
         let mut written = true;
@@ -77,6 +78,16 @@ impl IsolatedPanes {
         }
         self.settle(store, all_runs.as_ref());
         written
+    }
+
+    /// Whether the count the disk has now lacks one of these entries, or one
+    /// of this run's from before.
+    fn is_uncounted(&self, store: &Store, ids: &[String]) -> bool {
+        horizon_of(store).is_some_and(|horizon| {
+            let mut known = self.known();
+            known.sees(&horizon);
+            !known.uncounted(ids).is_empty()
+        })
     }
 
     /// Puts the entries that are new into the count, before any of them is
@@ -112,7 +123,7 @@ impl IsolatedPanes {
     /// word away while anything is owed, or while the next start would not
     /// know of this run, and gives it back once neither is so.
     fn settle(&self, store: &Store, all_runs: Option<&Turn>) {
-        let is_open = self.run.is_open(store);
+        let is_open = self.run.is_open(all_runs);
         let (owes, withdrawn) = {
             let known = self.known();
             (!known.owed.is_empty(), known.withdrawn)
@@ -151,12 +162,19 @@ impl IsolatedPanes {
 
     /// Takes away the entry that says since when the record is whole, and
     /// keeps what it said. Tried again with every write while something is
-    /// owed. The one change of it that needs no turn: it gives nothing.
+    /// owed. The one change of it that needs no turn: it gives nothing. One
+    /// that lies ahead of the clock only goes if its time stays
+    /// ([`keeps_the_time`]): the clock may have been set back, and the record
+    /// must not begin earlier for it.
     pub(super) fn withdraw(&self, store: &Store) {
         if let Some(horizon) = horizon_of(store) {
             let mut known = self.known();
             known.sees(&horizon);
             known.withdrawn = Some(horizon);
+        } else if let Some(ahead) = horizon_there(store) {
+            if !keeps_the_time(store, ahead.known_since_ms) {
+                return;
+            }
         }
         let _ = store.withdraw(KIND, HORIZON_ID);
     }

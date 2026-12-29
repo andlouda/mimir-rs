@@ -2290,6 +2290,70 @@ async fn a_session_on_a_host_is_remembered_and_taken_up_by_the_next_run() {
     timeout(PATIENCE, core.stop()).await.expect("stops in time");
 }
 
+/// A session on a host that was never isolated is taken up isolated where the
+/// record proves nothing: beside a vault (it carries no seal), and after a run
+/// that ended without a word. Without either it comes back as it was. Fails if
+/// the core asks `IsolatedPanes::begins_isolated` for a session on a host and
+/// not `begins_isolated_on_host`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_on_a_host_comes_back_isolated_where_the_record_proves_nothing() {
+    for (has_vault, is_lost) in [(false, false), (true, false), (false, true)] {
+        let Some(server) = Server::start() else {
+            return;
+        };
+        if !tmux_is_installed() {
+            return;
+        }
+        let place = tempfile::tempdir().unwrap();
+        let data = place.path().join("data");
+        let (core, mut events) = core_for(&server, &data);
+        let profile = stored(&core, &server, true).await;
+        let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
+            panic!("no pane");
+        };
+        let (name, _) = kept_in(&mut events, pane).await.expect("kept");
+        timeout(PATIENCE, core.stop()).await.expect("stops in time");
+        if is_lost {
+            // What a run leaves that was killed.
+            let left = data.join("isolated_pane").join(format!("run-{}.open", "0a".repeat(16)));
+            std::fs::write(left, b"").unwrap();
+        }
+
+        let (core, mut events) = Core::start(CoreOptions {
+            shell: "/bin/sh".into(),
+            data: Some(data),
+            vault: Some(place.path().join("vault")),
+            ssh: Some(server.client()),
+            ..CoreOptions::default()
+        });
+        if has_vault {
+            let master = mimir_proto::SecretText::new("a master password of the test".to_owned());
+            let set_up = core.request(Request::SetUpVault { master }).await;
+            assert_eq!(set_up, Response::Done);
+        }
+        let Response::PaneOpened { pane } = take_up(&core, &profile.id, &name).await else {
+            panic!("no pane");
+        };
+        let mut is_isolated = false;
+        loop {
+            match timeout(PATIENCE, events.recv()).await {
+                Ok(Some(Event::PaneWasIsolated { pane: of })) if of == pane => is_isolated = true,
+                Ok(Some(Event::PaneKept { pane: of, .. })) if of == pane => break,
+                Ok(Some(_)) => {}
+                other => panic!("the pane was never kept: {other:?}"),
+            }
+        }
+        assert_eq!(
+            is_isolated,
+            has_vault || is_lost,
+            "a vault: {has_vault}, a lost run: {is_lost}"
+        );
+        let closed = core.request(Request::ClosePane { pane }).await;
+        assert_eq!(closed, Response::Done);
+        timeout(PATIENCE, core.stop()).await.expect("stops in time");
+    }
+}
+
 #[tokio::test]
 async fn a_remembered_session_that_is_gone_starts_anew_and_says_so() {
     let Some(server) = Server::start() else {

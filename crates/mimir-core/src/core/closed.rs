@@ -703,6 +703,9 @@ impl State {
         let is_before = self.begins_closed == Some(mimir_proto::ClosedWhy::BeforeTheRecord);
         let why = if self.begins_isolated && !self.isolated_panes.was_vouched() {
             RecordIncomplete::Unsealed
+        } else if self.begins_isolated && self.isolated_panes.lost_a_run() {
+            // Said by the start, with why.
+            return;
         } else if is_before {
             RecordIncomplete::BeforeTheRecord
         } else {

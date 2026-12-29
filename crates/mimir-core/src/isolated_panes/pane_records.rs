@@ -261,7 +261,8 @@ pub struct Entries {
     /// How many entries there have to be ([`Horizon::entries`]).
     pub entries: u64,
     /// The entry that says since when lies ahead of the clock
-    /// ([`AHEAD_MS`]). It is in `unjudged`, and nobody begins the record
+    /// ([`AHEAD_MS`]), or the file that says when the record began last does,
+    /// or does not read. It is in `unjudged`, and nobody begins the record
     /// anew over it: the clock may have been set back, and that time would
     /// go back with it.
     pub ahead: bool,
@@ -393,8 +394,13 @@ fn is_ahead(horizon: &Horizon, latest: u64) -> bool {
 /// now; `None` where there is none that counts. For whoever changes it, in
 /// the turn of all runs (`super::all_runs`).
 pub(super) fn horizon_of(store: &Store) -> Option<Horizon> {
+    horizon_there(store).filter(|horizon| !is_ahead(horizon, latest_time()))
+}
+
+/// The same with one that does not count because it lies ahead of the clock.
+pub(super) fn horizon_there(store: &Store) -> Option<Horizon> {
     let found = store.get::<Value>(KIND, HORIZON_ID).ok()??;
-    horizon_in(&found.value?).filter(|horizon| !is_ahead(horizon, latest_time()))
+    horizon_in(&found.value?)
 }
 
 /// Reads the entries of a store. An error only where the kind cannot be
@@ -448,6 +454,13 @@ pub fn read(store: &Store) -> Result<Entries, StoreError> {
                 None => entries.unjudged = entries.unjudged.saturating_add(1),
             },
         }
+    }
+    // When the record began last does not read, or lies ahead of the clock:
+    // the same as for the entry that says so.
+    let began = super::all_runs::began_of(store);
+    if !began.is_ok_and(|began| began.is_none_or(|began| began <= latest)) {
+        entries.ahead = true;
+        entries.unjudged = entries.unjudged.saturating_add(1);
     }
     Ok(entries)
 }
