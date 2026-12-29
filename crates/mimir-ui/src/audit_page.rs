@@ -715,9 +715,14 @@ fn way_text(way: &mimir_core::audit::WayDetails) -> String {
 /// (`mimir_core::access`). No client of the user's can be called so.
 const NAMELESS: &str = "unnamed";
 
+/// Whether the name the core gives for a client is none.
+pub(crate) fn is_no_name(name: &str) -> bool {
+    name.is_empty() || name == NAMELESS
+}
+
 /// Whether an entry names nobody.
 fn is_nameless(entry: &LogRow) -> bool {
-    entry.client.is_empty() || entry.client == NAMELESS
+    is_no_name(&entry.client)
 }
 
 /// The name of whoever did it. What the user did in the window is said in words;

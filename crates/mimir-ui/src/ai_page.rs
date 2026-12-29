@@ -1578,7 +1578,12 @@ impl AiPage {
                 let time = utc_time(client.since);
                 ClientLine {
                     role: role_text(&client.role),
-                    name: as_data(&client.name),
+                    // The row says in words of its own that there is none.
+                    name: if crate::audit_page::is_no_name(&client.name) {
+                        String::new()
+                    } else {
+                        as_data(&client.name)
+                    },
                     since: t!("ai.client_since", day = day, time = time).into_owned(),
                     duration: self
                         .now
@@ -3455,7 +3460,7 @@ fn client_row(index: usize, line: &ClientLine) -> Div {
     let name = if line.name.is_empty() {
         div()
             .text_color(rgb(TEXT_FAINT))
-            .child(t!("ai.client_unnamed").into_owned())
+            .child(t!("audit.unnamed").into_owned())
     } else {
         div().text_color(rgb(TEXT)).child(line.name.clone())
     };

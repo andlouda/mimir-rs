@@ -1185,6 +1185,22 @@ fn without_a_command_the_page_says_that_the_path_is_not_known(cx: &mut TestAppCo
 
 // The clients.
 
+/// A client without a usable name comes from the core as "unnamed"
+/// (`access::clean_name`): the page says that there is none, in the words of
+/// the page "Log", and does not show the code as a name.
+///
+/// Fails if `client_lines` hands the word on.
+#[gpui::test]
+fn a_connected_client_without_a_usable_name_is_not_called_unnamed(cx: &mut TestAppContext) {
+    let state = AiState {
+        enabled: true,
+        clients: vec![client("test", "unnamed", at(14, 1, 12))],
+        ..ready()
+    };
+    let (page, cx, _events) = open(cx, state);
+    assert_eq!(client_lines(&page, cx)[0].name, "");
+}
+
 #[gpui::test]
 fn clients_are_listed_in_the_order_they_came_with_role_name_and_time(cx: &mut TestAppContext) {
     let state = AiState {
