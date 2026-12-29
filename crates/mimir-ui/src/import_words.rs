@@ -256,7 +256,7 @@ mod tests {
             hosts_said(hosts, "en").as_deref(),
             Some(
                 "Known hosts of the old Mimir: 3 taken over, 4 known already, \
-                 2 not taken over (Mimir knows other keys for those hosts), \
+                 2 not taken over (another key is known for those hosts, or Mimir cannot tell), \
                  1 with @cert-authority or @revoked not taken over, \
                  2 lines without a usable entry. \
                  Taken over: [10.0.0.6]:2222, build.example.org. \
@@ -269,7 +269,8 @@ mod tests {
         assert!(
             german.starts_with(
                 "Bekannte Hosts des alten Mimir: 3 übernommen, 4 schon bekannt, \
-                 2 nicht übernommen (Mimir kennt für diese Hosts andere Schlüssel), \
+                 2 nicht übernommen (für diese Hosts ist ein anderer Schlüssel bekannt, oder \
+                 Mimir kann es nicht sagen), \
                  1 mit @cert-authority oder @revoked nicht übernommen, \
                  2 Zeilen ohne brauchbaren Eintrag."
             ),

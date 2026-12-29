@@ -450,7 +450,7 @@ fn a_problem_is_said_in_words() {
     );
     assert_eq!(
         problem_text(invalid(SshField::Host)),
-        "Only letters, digits, dots and dashes, or an IP address"
+        "Only letters, digits, dots, dashes and underscores, or an IP address"
     );
 }
 

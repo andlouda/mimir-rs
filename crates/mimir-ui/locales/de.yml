@@ -1161,7 +1161,7 @@ inbox.command_more_cut: "(mehr als %{count} weitere Bytes nicht gezeigt: Der Bef
 desktop_notice.waits: "%{agent} wartet auf dich"
 desktop_notice.done: "%{agent} ist fertig"
 desktop_notice.body: "%{host}, Pane %{pane} in der Sidebar"
-desktop_notice.this_machine: "diesem Rechner"
+desktop_notice.this_machine: "dieser Rechner"
 settings.notices: "Desktop-Meldungen"
 settings.notices_when: "Wann"
 settings.notices_when_value: "Ein Agent wartet auf dich oder ist fertig, und sein Pane liegt nicht vorne: Das Fenster ist nicht das aktive, das Pane ist nicht das aktive oder minimiert, oder eine Seite verdeckt die Panes. Außerdem, wenn ein KI-Client dich etwas fragt, während das Fenster nicht das aktive ist, und wenn Mimir nicht starten kann, weil ihm ein privates Verzeichnis fehlt."

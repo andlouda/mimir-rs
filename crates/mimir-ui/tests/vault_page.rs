@@ -908,7 +908,7 @@ fn the_notes_promise_what_the_vault_does_and_no_more() {
     let master = mimir_ui::text("vault.note_master", "en");
     for part in [
         "kept nowhere",
-        "does not store it",
+        "holds that key only sealed",
         "cannot be recovered",
         "If you forget it, the secrets in the vault are lost.",
     ] {
@@ -917,7 +917,7 @@ fn the_notes_promise_what_the_vault_does_and_no_more() {
     let master = mimir_ui::text("vault.note_master", "de");
     for part in [
         "nirgends aufbewahrt",
-        "speichert es nicht",
+        "nur versiegelt im Tresor",
         "lässt sich nicht wiederherstellen",
         "Vergisst du es, sind die Geheimnisse im Tresor verloren.",
     ] {
@@ -1926,8 +1926,9 @@ fn an_empty_vault_says_that_nothing_is_kept(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, in_state(VaultStatus::Unlocked, Vec::new()));
 
     assert_shows(cx, &["vault-lock", "vault-kept", "vault-empty"]);
-    assert!(mimir_ui::text("vault.empty", "en").starts_with("Nothing is kept."));
-    assert!(mimir_ui::text("vault.empty", "de").starts_with("Nichts wird aufbewahrt."));
+    // No secret of a profile and no key; Mimir's own are there all the same.
+    assert!(mimir_ui::text("vault.empty", "en").starts_with("No password, no passphrase"));
+    assert!(mimir_ui::text("vault.empty", "de").starts_with("Kein Passwort, keine Passphrase"));
     // The sentence stands where the table would: under the name of the
     // list, in the main part.
     let empty = bounds(cx, "vault-empty");
@@ -3286,12 +3287,14 @@ fn the_texts_of_the_ways_say_what_happens_in_both_languages() {
     // What is needed where too few ways would be left.
     let few = mimir_ui::text("vault.too_few_ways", "en");
     assert!(
-        few.contains("a master password, or at least two other ways in"),
+        few.contains("a master password, or at least two hardware keys")
+            && few.contains("different devices"),
         "{few}"
     );
     let few = mimir_ui::text("vault.too_few_ways", "de");
     assert!(
-        few.contains("ein Master-Passwort oder mindestens zwei andere Zugänge"),
+        few.contains("ein Master-Passwort oder mindestens zwei Hardware-Schlüssel")
+            && few.contains("verschiedene Geräte"),
         "{few}"
     );
 
@@ -3958,14 +3961,15 @@ fn what_the_page_says_of_a_pin_is_what_mimir_does_with_it() {
     let english = mimir_ui::text("vault.pin_kept_nowhere", "en");
     assert_eq!(
         english,
-        "Mimir hands the PIN to the key once and keeps it nowhere: no file, no log. \
-         This field is emptied as soon as the PIN is sent."
+        "Mimir hands the PIN to the key for this one action only and keeps it nowhere: no file, \
+         no log. After a wrong PIN nothing more is sent. This field is emptied as soon as the PIN is sent."
     );
     let german = mimir_ui::text("vault.pin_kept_nowhere", "de");
     assert_eq!(
         german,
-        "Mimir reicht die PIN einmal an den Schlüssel weiter und bewahrt sie nirgends auf: \
-         keine Datei, kein Protokoll. Dieses Feld wird geleert, sobald die PIN abgeschickt ist."
+        "Mimir reicht die PIN nur für diese eine Handlung an den Schlüssel weiter und bewahrt \
+         sie nirgends auf: keine Datei, kein Protokoll. Nach einer falschen PIN wird nichts mehr \
+         gesendet. Dieses Feld wird geleert, sobald die PIN abgeschickt ist."
     );
     // No more is promised than is so: the library that talks to the key
     // copies the PIN while it works and does not wipe those copies, so
@@ -4143,8 +4147,9 @@ fn what_the_key_says_decides_whether_there_is_a_field_for_the_pin(cx: &mut TestA
     assert_eq!(
         key_says(&page, cx),
         [
-            "This key cannot do what the vault needs, or it does not say how many tries are left. \
-          Mimir sends it no PIN."
+            "Mimir cannot use a key right now. Is more than one plugged in? Leave only one. \
+             Otherwise this key cannot do what the vault needs, or does not say how many tries \
+             are left. Mimir sends it no PIN."
         ]
     );
 
@@ -4405,8 +4410,8 @@ fn what_was_said_to_an_attempt_at_the_key_is_shown_in_its_own_words_with_the_tri
         ),
         (
             held(KeyHeld::RunLimit, Some(6)),
-            "Mimir sent no PIN: too many wrong ones went to this key in this run. No try is \
-             gone. Tries left on the key: 6.",
+            "Mimir sent no PIN: too many wrong ones were sent to hardware keys in this run. No \
+             try is gone. Tries left on the key: 6.",
         ),
         (
             held(KeyHeld::NotAPin, Some(8)),
@@ -4453,8 +4458,8 @@ fn what_was_said_to_an_attempt_at_the_key_is_shown_in_its_own_words_with_the_tri
         ),
         (
             refused(KeyRefusal::Other, None),
-            "The key refused, for a reason Mimir does not know. How many tries are left on the \
-             key could not be read.",
+            "That did not work at the hardware key, and Mimir does not know why. If more than one \
+             is plugged in, leave only one. How many tries are left on the key could not be read.",
         ),
     ];
     let mut said_so_far = BTreeSet::new();
@@ -4844,7 +4849,8 @@ fn removing_a_way_asks_for_a_proof_and_then_whether_this_way_is_meant(cx: &mut T
         problem(&page, cx).as_deref(),
         Some(
             "This way in stays. Without it these would be left: the master password. A vault \
-             needs a master password, or at least two other ways in."
+             needs a master password, or at least two hardware keys in this list. They must be \
+             different devices; Mimir cannot check that."
         )
     );
     // It is said at the answers, and the form is as it was.
@@ -5396,7 +5402,10 @@ fn deleting_the_vault_needs_a_proof_and_its_name_typed_out(cx: &mut TestAppConte
     assert_eq!(state(&page, cx), "There is no vault yet.");
     assert_eq!(
         done(&page, cx).as_deref(),
-        Some("The vault is deleted, with everything that was in it.")
+        Some(
+            "The vault is deleted. Its key is gone, so nothing that was in it can be opened any \
+             more."
+        )
     );
     assert!(shown(cx, "vault-done") && shown(cx, "vault-set-up"));
     assert!(!shown(cx, "vault-form-delete") && !shown(cx, "vault-ways"));
@@ -6126,7 +6135,8 @@ fn the_notes_say_what_a_way_in_is_and_how_a_hardware_key_is_kept_from_locking(
     for part in [
         "opens the vault on its own",
         "removed on its own",
-        "a master password, or at least two other ways in",
+        "a master password, or at least two entries for hardware keys",
+        "cannot tell whether both are the same device",
         "asks for a way in once more",
     ] {
         assert!(ways.contains(part), "{part}: {ways}");
@@ -6135,7 +6145,8 @@ fn the_notes_say_what_a_way_in_is_and_how_a_hardware_key_is_kept_from_locking(
     for part in [
         "öffnet den Tresor für sich",
         "für sich entfernen",
-        "ein Master-Passwort oder mindestens zwei andere Zugänge",
+        "ein Master-Passwort oder mindestens zwei Einträge für Hardware-Schlüssel",
+        "Ob beide dasselbe Gerät sind, erkennt Mimir nicht",
         "noch einmal einen Zugang",
     ] {
         assert!(ways.contains(part), "{part}: {ways}");
@@ -6146,7 +6157,7 @@ fn the_notes_say_what_a_way_in_is_and_how_a_hardware_key_is_kept_from_locking(
         "reads the count before every attempt",
         "sends no PIN when only a reserve is left",
         "keeps no PIN",
-        "never tries one a second time",
+        "never sends one again that the key refused as wrong",
     ] {
         assert!(keys.contains(part), "{part}: {keys}");
     }
@@ -6156,7 +6167,7 @@ fn the_notes_say_what_a_way_in_is_and_how_a_hardware_key_is_kept_from_locking(
         "liest Mimir vor jedem Versuch",
         "sendet keine PIN, wenn nur noch eine Reserve übrig ist",
         "merkt sich keine PIN",
-        "versucht keine ein zweites Mal",
+        "sendet keine noch einmal, die der Schlüssel als falsch abgelehnt hat",
     ] {
         assert!(keys.contains(part), "{part}: {keys}");
     }

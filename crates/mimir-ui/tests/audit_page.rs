@@ -574,28 +574,28 @@ fn the_text_is_plain_text_and_never_a_pattern() {
 fn the_count_says_shown_total_and_refused_in_words() {
     assert_eq!(
         count_text(200, 450, 12),
-        "The list shows 200 of 450 entries. 12 of all entries were refused."
+        "The list shows 200 of the 450 entries read. 12 of the entries read were refused."
     );
     assert_eq!(
         count_text(8, 8, 1),
-        "The list shows 8 of 8 entries. 1 of all entries was refused."
+        "The list shows 8 of the 8 entries read. 1 of the entries read was refused."
     );
     assert_eq!(
         count_text(0, 8, 0),
-        "The list shows 0 of 8 entries. None of the entries was refused."
+        "The list shows 0 of the 8 entries read. None of the entries read was refused."
     );
     assert_eq!(
         count_text(1, 1, 1),
-        "The list shows 1 of 1 entry. 1 of all entries was refused."
+        "The list shows 1 of 1 entry. 1 of the entries read was refused."
     );
 
     assert_eq!(
         mimir_ui::text("audit.count_many", "de"),
-        "Die Liste zeigt %{shown} von %{total} Einträgen."
+        "Die Liste zeigt %{shown} von %{total} gelesenen Einträgen."
     );
     assert_eq!(
         mimir_ui::text("audit.count_refused_many", "de"),
-        "Von allen Einträgen wurden %{count} abgelehnt."
+        "Von den gelesenen Einträgen wurden %{count} abgelehnt."
     );
 }
 
@@ -741,10 +741,13 @@ fn the_texts_say_what_the_log_holds_and_what_it_never_holds() {
     ] {
         assert!(what.contains(part), "{part}: {what}");
     }
-    assert!(
-        what.ends_with("It never holds the text of a call or anything a pane shows."),
-        "{what}"
-    );
+    // What it never holds, and the one text of a call that it does hold.
+    for part in [
+        "It never holds what a client typed or ran, nor anything a pane shows.",
+        "Exception: the address a client opened or wanted to open",
+    ] {
+        assert!(what.contains(part), "{part}: {what}");
+    }
 
     // The statement of its own.
     assert_eq!(
@@ -758,8 +761,8 @@ fn the_texts_say_what_the_log_holds_and_what_it_never_holds() {
     let means = mimir_ui::text("audit.no_other_log_means", "en");
     assert!(
         means.starts_with(
-            "Mimir does not write down what a pane shows or what you type. What agents did \
-             stands in the record"
+            "Mimir does not write down what a pane shows or what you type. What Claude Code did \
+             stands in the record once Mimir's hooks are set up"
         ),
         "{means}"
     );
@@ -769,12 +772,13 @@ fn the_texts_say_what_the_log_holds_and_what_it_never_holds() {
     for part in [
         "plain text",
         "one line per entry",
-        "only your own user",
-        "the oldest is removed",
+        "closed to other users",
+        "Programs that run as you can change them",
+        "the oldest goes",
+        "at most %{count}",
     ] {
         assert!(files.contains(part), "{part}: {files}");
     }
-    assert!(files.ends_with("at most %{count}."), "{files}");
 
     // How an entry is read: the word in a row for a call that passed the
     // checks, and the name the log gives a request to be let in.
@@ -1893,7 +1897,7 @@ fn a_refused_row_says_why_and_an_unknown_code_is_shown_as_itself(cx: &mut TestAp
     // The count beside the controls says the same.
     assert_eq!(
         count(&page, cx),
-        "The list shows 7 of 7 entries. 6 of all entries were refused."
+        "The list shows 7 of the 7 entries read. 6 of the entries read were refused."
     );
     // In German a refusal has its words as well.
     assert_eq!(
@@ -2041,7 +2045,7 @@ fn the_count_beside_the_controls_says_shown_total_and_refused(cx: &mut TestAppCo
 
     assert_eq!(
         count(&page, cx),
-        "The list shows 8 of 8 entries. 2 of all entries were refused."
+        "The list shows 8 of the 8 entries read. 2 of the entries read were refused."
     );
     // It stands right under the controls and above the list.
     let said = bounds(cx, "audit-count");
@@ -2053,14 +2057,14 @@ fn the_count_beside_the_controls_says_shown_total_and_refused(cx: &mut TestAppCo
     click(cx, "audit-filter-done");
     assert_eq!(
         count(&page, cx),
-        "The list shows 2 of 8 entries. 2 of all entries were refused."
+        "The list shows 2 of the 8 entries read. 2 of the entries read were refused."
     );
 
     // A long log: the list does not show all of it, and says so.
     set(&page, cx, with(many(450)));
     assert_eq!(
         count(&page, cx),
-        "The list shows 200 of 450 entries. None of the entries was refused."
+        "The list shows 200 of the 450 entries read. None of the entries read was refused."
     );
 }
 
@@ -2082,7 +2086,7 @@ fn each_option_of_the_filter_carries_the_number_of_its_entries(cx: &mut TestAppC
     assert_eq!(numbers(&page, cx), [8, 2, 2]);
     assert_eq!(
         count(&page, cx),
-        "The list shows 1 of 8 entries. 2 of all entries were refused."
+        "The list shows 1 of the 8 entries read. 2 of the entries read were refused."
     );
     type_into_the_field(cx, "zzz");
     assert!(shown(cx, "audit-none-match"));
@@ -2170,7 +2174,7 @@ fn the_text_narrows_by_client_by_tool_and_by_pane_number(cx: &mut TestAppContext
     assert!(rows.iter().all(|line| line.client == "Reviewer"));
     assert_eq!(
         count(&page, cx),
-        "The list shows 2 of 8 entries. 2 of all entries were refused."
+        "The list shows 2 of the 8 entries read. 2 of the entries read were refused."
     );
 
     // By the tool, typed in capitals.
@@ -2290,7 +2294,7 @@ fn when_nothing_passes_the_page_says_so_and_one_action_brings_everything_back(
     // The log is not empty, and the page does not say that it is.
     assert_eq!(
         count(&page, cx),
-        "The list shows 0 of 8 entries. 2 of all entries were refused."
+        "The list shows 0 of the 8 entries read. 2 of the entries read were refused."
     );
 
     click(cx, "audit-clear");
@@ -2373,7 +2377,7 @@ fn the_list_shows_200_entries_and_older_ones_200_at_a_time(cx: &mut TestAppConte
     assert_eq!(matching(&page, cx), 450);
     assert_eq!(
         count(&page, cx),
-        "The list shows 200 of 450 entries. None of the entries was refused."
+        "The list shows 200 of the 450 entries read. None of the entries read was refused."
     );
 
     // The action is the last stop of the page: from the way back, back
@@ -2394,7 +2398,7 @@ fn the_list_shows_200_entries_and_older_ones_200_at_a_time(cx: &mut TestAppConte
     assert!(shown(cx, "audit-more") && shown(cx, "audit-left"));
     assert_eq!(
         count(&page, cx),
-        "The list shows 400 of 450 entries. None of the entries was refused."
+        "The list shows 400 of the 450 entries read. None of the entries read was refused."
     );
 
     // The keyboard stayed on the action; the rest is less than 200.
@@ -2409,7 +2413,7 @@ fn the_list_shows_200_entries_and_older_ones_200_at_a_time(cx: &mut TestAppConte
     assert!(!shown(cx, "audit-more") && !shown(cx, "audit-left"));
     assert_eq!(
         count(&page, cx),
-        "The list shows 450 of 450 entries. None of the entries was refused."
+        "The list shows 450 of the 450 entries read. None of the entries read was refused."
     );
 
     // The keyboard is not left on an action that is not there.
@@ -2514,7 +2518,7 @@ fn the_page_takes_at_most_the_newest_1000_entries(cx: &mut TestAppContext) {
     assert_eq!(matching(&page, cx), 1000);
     assert_eq!(
         count(&page, cx),
-        "The list shows 200 of 1000 entries. None of the entries was refused."
+        "The list shows 200 of the 1000 entries read. None of the entries read was refused."
     );
     // They are the newest: the very newest stands first, so the five that
     // are left out are the five oldest.
@@ -2532,7 +2536,7 @@ fn the_page_takes_at_most_the_newest_1000_entries(cx: &mut TestAppContext) {
     assert_eq!(page.read_with(cx, |page, _| page.refused()), 1);
     assert_eq!(
         count(&page, cx),
-        "The list shows 200 of 1000 entries. 1 of all entries was refused."
+        "The list shows 200 of the 1000 entries read. 1 of the entries read was refused."
     );
 }
 
