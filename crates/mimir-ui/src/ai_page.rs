@@ -2156,14 +2156,15 @@ impl AiPage {
             cx,
         );
         div()
+            .max_w_full()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(m(PAD_SMALL))
             .child(
                 div()
                     .debug_selector(|| "ai-disconnect-question".into())
                     .pr(m(PAD_SMALL))
-                    .whitespace_nowrap()
                     .text_color(rgb(TEXT))
                     .child(text),
             )

@@ -189,6 +189,18 @@ pub fn button_look<E: Styled>(element: E, tone: Tone, focused: bool) -> E {
     }
 }
 
+/// The look of an action whose words are a whole phrase, or a name of the
+/// user's: where the row is narrower than they are, as at a large text, they
+/// take another line. They are never cut and never run past the edge. The row
+/// it stands in has to wrap, or it has to be the only thing in it.
+pub fn long_button_look<E: Styled>(element: E, tone: Tone, focused: bool) -> E {
+    button_look(element, tone, focused)
+        .h(gpui::Length::Auto)
+        .min_h(m(ROW_HEIGHT))
+        .max_w_full()
+        .whitespace_normal()
+}
+
 /// The keys of a shortcut as they are named, one for each cap: "Ctrl+Shift+D"
 /// is Ctrl, Shift and D. A plus that stands where a key is expected is the
 /// plus key itself.
