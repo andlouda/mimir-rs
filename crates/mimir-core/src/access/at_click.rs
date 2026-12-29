@@ -104,6 +104,9 @@ pub(super) struct Click {
     /// The level the pane or the client had, as it was written, before a
     /// change of it.
     pub(super) level_before: Option<Level>,
+    /// The level the user saw when they were asked whether to raise it
+    /// ([`Gate::begin_ticketed`]): only from there it is raised.
+    pub(super) asked_from: Option<Level>,
     /// The switches of the developer mode as the page showed them before a
     /// change of them ([`Gate::developer_switches`]).
     pub(super) developer_before: Option<DeveloperMode>,

@@ -128,8 +128,8 @@ impl Gate {
         if self.audit.record(&entry).is_err() {
             return false;
         }
-        self.gives(clicked.seen, |_| {
-            still() && self.lift_bar_list(&shown.list, clicked.seen)
+        self.gives(clicked.seen, |yes| {
+            still() && self.lift_bar_list(&shown.list, yes)
         }) == Some(true)
     }
 }

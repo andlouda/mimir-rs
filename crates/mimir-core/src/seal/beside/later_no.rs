@@ -43,6 +43,9 @@ const TRIED_EVERY: Duration = Duration::from_secs(1);
 /// How often, and how far apart, a window tries for the lock that holds every
 /// yes back: one that is about to write a yes has it for a moment.
 const TRIES: u32 = 5;
+/// The same for one that writes its mark, while another one writes its own: a
+/// write to the disk long.
+const TRIES_TO_WRITE: u32 = 15;
 const BETWEEN_TRIES: Duration = Duration::from_millis(2);
 
 /// What stands there.
@@ -152,7 +155,6 @@ impl LaterNo {
     pub(crate) fn is_owed(&self, store: Option<&Arc<Store>>) -> bool {
         let mut known = lock(&self.known);
         if let Some(store) = store.filter(|_| known.owed) {
-            known.look(store);
             self.write(&mut known, store);
         }
         known.owed
@@ -165,10 +167,7 @@ impl LaterNo {
         let Some(store) = store else {
             return;
         };
-        let mut known = lock(&self.known);
-        // One of another window that is written over here is heard first.
-        known.look(store);
-        self.write(&mut known, store);
+        self.write(&mut lock(&self.known), store);
     }
 
     /// Writes the mark, and has a thread try again where that fails.
@@ -189,7 +188,6 @@ impl LaterNo {
             };
             let mut known = lock(&known);
             if known.owed {
-                known.look(&store);
                 known.write(&store);
             }
             if !known.owed {
@@ -215,9 +213,16 @@ impl Known {
         }
     }
 
-    /// For [`LaterNo::write`], and for the thread that tries again.
+    /// For [`LaterNo::write`], and for the thread that tries again. Looked at
+    /// and written in one step against the other windows: a word of theirs that
+    /// came in between would be written over unheard (L1 of the review of
+    /// `2e04a65b..a121c498`).
     fn write(&mut self, store: &Store) {
+        let one_by_one = self.others_wait(store);
+        self.look(store);
         self.owed = !self.is_written(store);
+        // Not with the lock in hand: the one below is another one.
+        drop(one_by_one);
         if self.owed {
             self.hold_back(store);
         } else if let Some(directory) = self.holds_back.take() {
@@ -238,6 +243,26 @@ impl Known {
             self.last = Some(Some(word));
         }
         written
+    }
+
+    /// The directory of the marks with the lock on it, so that no other window
+    /// writes one, until the file is dropped. A "no" does not wait for a program
+    /// that stands still with it: `None` after a moment, and it is written all
+    /// the same. No yes is written meanwhile, and none should be
+    /// ([`LaterNo::is_held_back`]). None where this window has that lock
+    /// already, for what it owes.
+    fn others_wait(&self, store: &Store) -> Option<File> {
+        if self.holds_back.is_some() {
+            return None;
+        }
+        let directory = marks(store).ok()?;
+        for _ in 0..TRIES_TO_WRITE {
+            if directory.try_lock().is_ok() {
+                return Some(directory);
+            }
+            std::thread::sleep(BETWEEN_TRIES);
+        }
+        None
     }
 
     /// Holds every yes back, in every window ([`LaterNo::is_held_back`]). Shared,
@@ -319,6 +344,35 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert_eq!(window.heard(Some(&store)), 2);
         assert_eq!(window.heard(Some(&store)), 2);
+    }
+
+    /// Two windows say no at the same time, and the first one is between its look
+    /// and its write when the other one comes. Fails if that one can write its
+    /// word there and then (`Known::others_wait`): it was written over, and the
+    /// first window never heard of it.
+    #[test]
+    fn a_mark_is_looked_at_and_written_in_one_step() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let directory = tempfile::tempdir().unwrap();
+        // The directory of the marks is there.
+        LaterNo::default().say(Some(&store(&directory)));
+        let marks = directory.path().join(HELD_KIND);
+        // 1 for a write with the lock on it, 100 for one without.
+        let writes = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&writes);
+        // A store asks for the time right before it writes.
+        let mine = Store::open_with_clock(directory.path(), move || {
+            let is_free = File::open(&marks).unwrap().try_lock().is_ok();
+            counted.fetch_add(if is_free { 100 } else { 1 }, Ordering::SeqCst);
+            1_000_000
+        });
+        let mine = Arc::new(mine.unwrap());
+        let (one, other) = (LaterNo::default(), LaterNo::default());
+        one.say(Some(&mine));
+        let writes = writes.load(Ordering::SeqCst);
+        assert!((1..100).contains(&writes), "{writes}");
+        other.say(Some(&store(&directory)));
+        assert_eq!(one.heard(Some(&mine)), 1);
     }
 
     /// While the mark cannot be read there may be a "no" in it. Fails if a look

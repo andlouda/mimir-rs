@@ -21,9 +21,8 @@ use std::sync::Arc;
 use mimir_proto::control::Level;
 use serde_json::Value;
 
-use super::at_click::Seen;
 use super::sets::PaneSetsValue;
-use super::{Gate, LevelValue, PaneSession, SessionPlace, PANE_LEVEL_KIND};
+use super::{Gate, LevelValue, PaneSession, SessionPlace, Yes, PANE_LEVEL_KIND};
 use crate::bar_sets::{rules_known_in, BAR_KIND};
 use crate::limits::moved::{no_others, shown, switched_on, Choice, Old};
 use crate::limits::register::{Moment, Word};
@@ -195,17 +194,23 @@ impl Gate {
         }
     }
 
-    /// The user raises the level of a session: said inside [`Gate::gives`]
-    /// before the entry is written, so that nothing is written where another
-    /// window said no meanwhile. `false` then.
-    pub(super) fn lift_level(&self, place: &SessionPlace, highest: Level, seen: Seen) -> bool {
+    /// The user raises the level of a session: said as the last step, once the
+    /// entries say it. `false` if another window said no meanwhile, or if it
+    /// could not be written.
+    pub(super) fn lift_level(&self, place: &SessionPlace, highest: Level, yes: Yes<'_>) -> bool {
         let give = Give::Level(place_of(place), highest);
-        self.seals().limits_say(&[Word::Give(give)], seen.elsewhere)
+        self.seals()
+            .limits_say(&[Word::Give(give)], yes.clicked())
     }
 
     /// No other sets than these are on in a session.
     pub(super) fn restrict_sets(&self, session: &PaneSession, sets: &BTreeSet<String>) {
         self.restrict(no_others(&place_shown(session), sets));
+    }
+
+    /// The same for a session no open pane shows.
+    pub(super) fn restrict_sets_at(&self, place: &SessionPlace, sets: &BTreeSet<String>) {
+        self.restrict(no_others(&place_of(place), sets));
     }
 
     /// The same for the session a stored choice names.
@@ -270,7 +275,7 @@ impl Gate {
         &self,
         session: &PaneSession,
         sets: &BTreeSet<String>,
-        seen: Seen,
+        yes: Yes<'_>,
     ) -> bool {
         let place = place_shown(session);
         let choice = Choice {
@@ -282,7 +287,7 @@ impl Gate {
             .map(Word::Give)
             .collect();
         words.push(Word::Take(no_others(&place, &choice.sets)));
-        self.seals().limits_say(&words, seen.elsewhere)
+        self.seals().limits_say(&words, yes.clicked())
     }
 
     /// The user confirmed a choice on the page "AI", inside [`Gate::gives`]:
@@ -290,7 +295,7 @@ impl Gate {
     /// says it, and the register follows ([`Gate::lift_with`]); a register beside
     /// it that bounds the session is told every set here, for it knows only what
     /// was switched off.
-    pub(super) fn lift_confirmed_sets(&self, content: &Value, seen: Seen) -> bool {
+    pub(super) fn lift_confirmed_sets(&self, content: &Value, yes: Yes<'_>) -> bool {
         let Ok(choice) = serde_json::from_value::<PaneSetsValue>(content.clone()) else {
             return false;
         };
@@ -305,7 +310,7 @@ impl Gate {
             .into_iter()
             .map(Word::Give)
             .collect();
-        seals.limits_say(&words, seen.elsewhere)
+        seals.limits_say(&words, yes.clicked())
     }
 
     /// The pane of a session is gone: what was switched on there ends.
@@ -324,11 +329,11 @@ impl Gate {
         self.restrict_as_before();
     }
 
-    /// The user lifts everything that is kept for a session, inside
-    /// [`Gate::gives`].
-    pub(super) fn lift_session(&self, place: &SessionPlace, seen: Seen) -> bool {
+    /// The user lifts everything that is kept for a session, as the last step:
+    /// its entries and seals are gone.
+    pub(super) fn lift_session(&self, place: &SessionPlace, yes: Yes<'_>) -> bool {
         self.seals()
-            .limits_say(&[Word::Give(Give::Lifted(place_of(place)))], seen.elsewhere)
+            .limits_say(&[Word::Give(Give::Lifted(place_of(place)))], yes.clicked())
     }
 
     /// Forgets the sessions of this machine that are gone, as tmux itself
@@ -375,21 +380,23 @@ impl Gate {
         self.seals().registers().bars(list).contains(rule)
     }
 
-    /// The user takes a rule out of a bar list, inside [`Gate::gives`] and
-    /// before the entry is written. `false` if it may not be said any more.
-    pub(super) fn lift_bar(&self, list: &str, rule: &[String], seen: Seen) -> bool {
+    /// The user takes a rule out of a bar list, as the last step: the shorter
+    /// entry has its seal. `false` if it may not be said any more.
+    pub(super) fn lift_bar(&self, list: &str, rule: &[String], yes: Yes<'_>) -> bool {
         let give = Give::Unbar {
             list: list.to_owned(),
             rules: BTreeSet::from([rule.to_vec()]),
         };
-        self.seals().limits_say(&[Word::Give(give)], seen.elsewhere)
+        self.seals()
+            .limits_say(&[Word::Give(give)], yes.clicked())
     }
 
-    /// The user deletes a bar list, or says that it was theirs to go, inside
-    /// [`Gate::gives`]: no register keeps a rule of it.
-    pub(super) fn lift_bar_list(&self, list: &str, seen: Seen) -> bool {
+    /// The user deletes a bar list, or says that it was theirs to go, as the
+    /// last step: no register keeps a rule of it.
+    pub(super) fn lift_bar_list(&self, list: &str, yes: Yes<'_>) -> bool {
         let give = Give::BarGone(list.to_owned());
-        self.seals().limits_say(&[Word::Give(give)], seen.elsewhere)
+        self.seals()
+            .limits_say(&[Word::Give(give)], yes.clicked())
     }
 
     /// The hook of this machine asks from now on.
@@ -399,9 +406,10 @@ impl Gate {
 
     /// The hook of this machine decides nothing but this list, inside
     /// [`Gate::gives`].
-    pub(super) fn lift_hook(&self, list: Option<&str>, seen: Seen) -> bool {
+    pub(super) fn lift_hook(&self, list: Option<&str>, yes: Yes<'_>) -> bool {
         let give = Give::HookOnlyBar(list.map(str::to_owned));
-        self.seals().limits_say(&[Word::Give(give)], seen.elsewhere)
+        self.seals()
+            .limits_say(&[Word::Give(give)], yes.clicked())
     }
 
     /// Whether what the user restricted in sessions was lost: then every
@@ -432,6 +440,14 @@ impl Gate {
     pub(super) fn kept_registers(&self) -> Vec<Arc<Limits>> {
         self.seals().registers().all().cloned().collect()
     }
+}
+
+/// Whether this state says `highest` of a session once that is given.
+pub(super) fn says_once_given(kept: &Limits, place: &SessionPlace, highest: Level) -> bool {
+    let place = place_of(place);
+    let mut after = kept.clone();
+    let given = after.give(&Give::Level(place.clone(), highest)).is_ok();
+    given && after.level_at_most(&place) == Some(highest)
 }
 
 /// What the register leaves of the sets that are on in a session.

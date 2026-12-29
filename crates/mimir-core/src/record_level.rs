@@ -40,6 +40,8 @@ use serde_json::Value;
 
 use crate::data_place::DataPlace;
 use crate::record::LEVEL_KIND;
+use crate::seal::beside::later_no::LaterNo;
+use crate::seal::beside::Waits;
 use crate::seal::{Reading, Seals};
 use crate::store::{Store, StoreError};
 
@@ -172,6 +174,47 @@ fn kept_levels(reading: &Reading, seals: &Seals, counted: &[String]) -> Option<R
             .filter(|(id, _)| !counted.contains(id))
             .filter_map(|(_, kept)| level_of(kept)),
     )
+}
+
+/// Why the user's choice was not kept ([`choose`]).
+#[derive(Debug)]
+pub enum NotChosen {
+    /// Another window chose to record less since this one read it: read it
+    /// again ([`Local::after_opening`]).
+    LessElsewhere,
+    /// Another program holds the turn of all windows, and the choice records
+    /// more than what is kept.
+    NotAlone,
+    NotKept(StoreError),
+}
+
+/// Keeps what the user chose in the window ([`save`]), its entry and its seal
+/// in one turn of all windows. A level that records less than the kept one is
+/// written in any case; one that records more only in that turn, and not past a
+/// lower one of another window the user has not seen here (`known` is what this
+/// one goes by; finding L13 of the review of `2e04a65b..a121c498`). Waits for
+/// that turn a moment only: the core's own task calls it.
+///
+/// While the seals cannot be read nobody can tell what another window sealed,
+/// and this choice waits for its own seal anyway: then it is not compared.
+pub fn choose(
+    store: &Arc<Store>,
+    seals: &Seals,
+    known: RecordLevel,
+    level: RecordLevel,
+) -> Result<(), NotChosen> {
+    LaterNo::default().turn(Some(store), Waits::Briefly, |alone| {
+        seals.look_again();
+        let now = standing_in(store, seals).level;
+        let told = !matches!(seals.reading(), Reading::Withheld(_));
+        if told && now < known && now < level {
+            return Err(NotChosen::LessElsewhere);
+        }
+        if alone.is_none() && level > now {
+            return Err(NotChosen::NotAlone);
+        }
+        save(store, seals, level).map_err(NotChosen::NotKept)
+    })
 }
 
 /// Keeps the user's choice: in the entry there is, or a new one, sealed as

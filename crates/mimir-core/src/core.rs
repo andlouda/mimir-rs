@@ -3089,31 +3089,30 @@ impl State {
                         // secret that was kept for the one before: where
                         // that cannot be made sure, nothing is saved
                         // (`crate::hop_secrets`).
-                        // Asked only of a profile that would be saved.
-                        let opened = opened.as_deref();
-                        let overtaken = profiles.is_overtaken(&profile, opened);
-                        let left = (!overtaken && crate::ssh_profile::check(&profile).is_ok())
-                            .then(|| {
-                                let cleared = sources_to_clear(&profiles, &sources, &profile.id);
-                                crate::hop_secrets::clear_for_changed_hops(
-                                    &cleared,
-                                    before.as_ref(),
-                                    &profile,
-                                )
-                                .err()
-                            })
-                            .flatten();
-                        let saved = match left {
-                            Some(left) => error(
+                        // Asked only of a profile that would be saved, in the
+                        // one turn with the save: a form that is too old costs
+                        // no secret.
+                        let clear = || {
+                            if crate::ssh_profile::check(&profile).is_err() {
+                                return None;
+                            }
+                            let cleared = sources_to_clear(&profiles, &sources, &profile.id);
+                            let left = crate::hop_secrets::clear_for_changed_hops(
+                                &cleared,
+                                before.as_ref(),
+                                &profile,
+                            )
+                            .err()?;
+                            Some(error(
                                 ErrorCode::StoredSecretLeft,
                                 format!(
                                     "the profile was not saved: the secret kept for the login \
                                      that stood there before could not be removed or asked \
                                      about ({left:?})"
                                 ),
-                            ),
-                            None => profiles.save_from_window(&profile, opened),
+                            ))
                         };
+                        let saved = profiles.save_from_window(&profile, opened.as_deref(), clear);
                         // A jump host that is gone takes its secret along,
                         // before the window hears of the save: what it
                         // keeps next is that of a hop the profile has.
@@ -3363,21 +3362,38 @@ impl State {
                 let seals = self.profiles.seals().clone();
                 let (watch, memory) = (self.watch(), self.memory.clone());
                 answer_later(reply, move || {
+                    use crate::vault_lock::NotChosen;
                     let Some(store) = store else {
                         return no_data();
+                    };
+                    let known = *auto_lock
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let not_chosen = |why: NotChosen| {
+                        let message = match why {
+                            // The shorter time holds here from now on as well.
+                            NotChosen::ShorterElsewhere(now) => {
+                                *auto_lock
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = now;
+                                "another window chose a shorter time meanwhile, and that holds \
+                                 here now: choose once more"
+                            }
+                            NotChosen::NotAlone => {
+                                "another program holds the data just now: choose once more"
+                            }
+                            NotChosen::NotKept(_) => {
+                                "the setting could not be kept: nothing was changed"
+                            }
+                        };
+                        error(ErrorCode::Unavailable, message)
                     };
                     // In the log first, as every change of how the vault
                     // is guarded; without that entry nothing changes.
                     vault_logged(log.as_deref(), "vault_auto_lock_changed")
                         .and_then(|()| {
-                            crate::vault_lock::save_auto_lock(&store, &seals, choice).map_err(
-                                |_| {
-                                    error(
-                                        ErrorCode::Unavailable,
-                                        "the setting could not be kept: nothing was changed",
-                                    )
-                                },
-                            )
+                            crate::vault_lock::choose_auto_lock(&store, &seals, known, choice)
+                                .map_err(not_chosen)
                         })
                         .map(|()| {
                             // The user's word in the window: it holds for
@@ -5285,8 +5301,22 @@ impl State {
                 // Sealed as the user's word, now or at the next opening of
                 // the vault in this run (`crate::record_level`).
                 let seals = self.profiles.seals().clone();
-                if let Err(failure) = crate::record_level::save(&data, &seals, level) {
-                    let _ = reply.send(error(ErrorCode::Unavailable, failure.to_string()));
+                use crate::record_level::NotChosen;
+                let known = self.record_local.get().level;
+                if let Err(why) = crate::record_level::choose(&data, &seals, known, level) {
+                    let message = match why {
+                        NotChosen::LessElsewhere => {
+                            self.record_local.after_opening(Some(&*data), &seals);
+                            "another window chose to record less meanwhile, and that holds here \
+                             now: choose once more"
+                                .to_owned()
+                        }
+                        NotChosen::NotAlone => {
+                            "another program holds the data just now: choose once more".to_owned()
+                        }
+                        NotChosen::NotKept(failure) => failure.to_string(),
+                    };
+                    let _ = reply.send(error(ErrorCode::Unavailable, message));
                     return;
                 }
                 self.record_local.chosen(level);

@@ -170,22 +170,45 @@ impl Gate {
             return false;
         }
         let place = shown.place();
-        let lifted = self.gives(clicked.seen, |_| {
-            if !still() || !self.lift_session(&place, clicked.seen) {
+        // The register last: it holds the session down until then, also where
+        // the run breaks off.
+        let lifted = self.gives_whole(clicked.seen, |yes| {
+            if !still() {
                 return false;
             }
+            let entries = || {
+                let seals = self.seals();
+                let levels = read_levels(&store, &seals);
+                let sets = choices(&store, &seals.reading()).remove(&place);
+                (levels, sets)
+            };
+            let (levels, sets) = entries();
+            let highest = levels.known_for(&place);
             self.free_from_other_levels(&store, &place);
-            let levels: Vec<String> =
+            let ids: Vec<String> =
                 self.level_ids_where(&store, |level: &LevelValue| level.is_for(&place));
-            for id in levels {
+            for id in ids {
                 self.end_level(&store, &id);
             }
             self.end_pane_sets(&store, |_, sets| {
                 sets.profile == place.profile && sets.session == place.session
             });
-            !self.kept_limits().iter().any(|kept| kept.place() == place)
+            let (left, left_sets) = entries();
+            let is_gone =
+                left_sets.is_none() && !left.known.iter().any(|level| level.is_for(&place));
+            if is_gone && self.lift_session(&place, yes) {
+                return !self.kept_limits().iter().any(|kept| kept.place() == place);
+            }
+            // Not done: whatever went is in the register, as strict as it was.
+            if let Some(highest) = highest {
+                self.restrict_level(&place, highest);
+            }
+            if let Some(sets) = &sets {
+                self.restrict_sets_at(&place, sets);
+            }
+            false
         });
         self.ring();
-        lifted == Some(true)
+        lifted
     }
 }
