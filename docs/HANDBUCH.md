@@ -186,7 +186,17 @@ Ein Master-Passwort mit einem Schlüssel setzen: **Master-Passwort setzen** (wen
 
 Danach öffnen nur noch die Schlüssel den Tresor. Sind alle verloren oder gesperrt, sind die Geheimnisse für immer verloren: **Schlüssel weg = Daten weg.** Ist noch einer übrig, setze gleich ein neues Master-Passwort oder füge einen neuen Schlüssel hinzu, und entferne dann den verlorenen.
 
-**Eine Grenze:** Hast du das Master-Passwort vergessen und zugleich einen Schlüssel verloren, kannst du mit dem übrigen Schlüssel öffnen, exportieren und einen Schlüssel hinzufügen. Das vergessene Passwort ersetzen oder den verlorenen Schlüssel entfernen kannst du dann nicht. Exportiere, lösche den Tresor und richte ihn neu ein.
+**Master-Passwort vergessen, alle Schlüssel noch da:** Öffne den Tresor mit einem Schlüssel. Lass unter **Ein neuer Schlüssel für den Tresor** jeden Schlüssel einmal antworten. Wähle dann beim Master-Passwort **Ändern** und als Beweis einen Schlüssel.
+
+**Schlüssel verloren, Master-Passwort bekannt:** Lass die übrigen Schlüssel antworten und wähle **Entfernen** in der Zeile des verlorenen.
+
+**Beides zugleich**, oder mehrere Schlüssel verloren: **Nur behalten, was da ist.**
+
+1. Öffne den Tresor mit einem Zugang, den du noch hast.
+2. Lass unter **Ein neuer Schlüssel für den Tresor** jeden Schlüssel antworten, den du noch hast. Was nicht antwortet, wird entfernt.
+3. Wähle **Nur behalten, was da ist** und den Beweis. Setze ein neues Master-Passwort, wenn nur ein Schlüssel bliebe; die Seite sagt, ob es nötig ist.
+4. Lies, welche Zugänge entfernt werden, und bestätige. Das lässt sich nicht rückgängig machen.
+5. Füge gleich einen zweiten Schlüssel hinzu, wenn du weniger als zwei hast.
 
 Steht auf der Seite, dass Mimir von deinen Schlüsseln nicht weiß, ob sie verschiedene Geräte sind, wurden sie vor dieser Prüfung hinzugefügt. Entferne sie bis auf einen und füge sie wieder hinzu. Bis dahin bleibt das Master-Passwort.
 
