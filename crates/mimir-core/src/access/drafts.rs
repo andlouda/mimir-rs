@@ -22,11 +22,12 @@ use crate::store::{Prepared, Store};
 
 impl Gate {
     /// Settles the drafts of yeses that broke off: every one is gone
-    /// afterwards. Only in the turn of all windows, for then nobody is in the
-    /// middle of a yes; and not while the vault is locked, for then nobody can
-    /// tell. Part of [`Gate::settle_seals`].
+    /// afterwards. And where one broke off after its last draft, a second choice
+    /// of sets for one session. Only in the turn of all windows, for then nobody
+    /// is in the middle of a yes; and not while the vault is locked, for then
+    /// nobody can tell. Part of [`Gate::settle_seals`].
     pub(super) fn settle_drafts(&self, store: &Store) {
-        if store.prepared().is_empty() {
+        if store.prepared().is_empty() && self.second_choices(store).is_empty() {
             return;
         }
         let _turn = self.kept_turn();
@@ -39,6 +40,10 @@ impl Gate {
             for ready in store.prepared() {
                 self.settle_draft(store, &reading, &ready);
                 store.forget_prepared(&ready);
+            }
+            let second = self.second_choices(store);
+            if !second.is_empty() {
+                self.end_pane_sets(store, |id, _| second.contains(id));
             }
         });
     }

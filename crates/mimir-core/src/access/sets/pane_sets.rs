@@ -294,6 +294,29 @@ impl Gate {
         self.gives(seen, put) == Some(true)
     }
 
+    /// A yes to a set in a pane broke off between its choice and the end of the
+    /// one before ([`Gate::write_pane_sets`]): two that count stand for one
+    /// session, and while they do nothing is on there. The one that switches on
+    /// more goes, so it is as it was before that yes. Where neither is a part of
+    /// the other nobody can tell, and both stay. These are the ids of those that
+    /// go, for [`Gate::settle_drafts`].
+    pub(in crate::access) fn second_choices(&self, store: &Store) -> BTreeSet<String> {
+        let reading = self.seals().reading();
+        let counting: Vec<(String, PaneSetsValue)> = reading
+            .entries(store, PANE_SETS_KIND)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|read| Some((read.id().to_owned(), read.counted_as::<PaneSetsValue>()?)))
+            .collect();
+        let is_more = |(id, value): &(String, PaneSetsValue)| {
+            counting.iter().any(|(other, less)| {
+                other != id && less.is_no_more_than(value) && less.sets.len() < value.sets.len()
+            })
+        };
+        let more = counting.iter().filter(|choice| is_more(choice));
+        more.map(|(id, _)| id.clone()).collect()
+    }
+
     /// Ends every kept choice `ends` names by its id and what it holds,
     /// sealed or not. An entry whose seal was made for another session goes,
     /// and its seal stays: it keeps the choice for that one. Called with the

@@ -586,8 +586,7 @@ impl Gate {
                 .iter()
                 .filter_map(|id| Some((id.clone(), live_value(store, PANE_LEVEL_KIND, id)?)))
                 .collect();
-            // The entry that is to say it, where the register will not: there
-            // is none, or it has no room for one more session.
+            // The entry that says it, where there is no register or no room.
             let by_register = self.register_would_say(place, highest);
             let own = if highest == Level::Run || by_register {
                 None
@@ -607,8 +606,7 @@ impl Gate {
                         self.place_yes(yes, store, PANE_LEVEL_KIND, id, raised)
                     }
                 });
-                // The seal first, so that a level never ends while its seal
-                // stands.
+                // The seal first: a level never ends while its seal stands.
                 let own = own.as_ref().map(|(id, _)| id);
                 let mut others = ids.iter().filter(|id| Some(*id) != own);
                 written
@@ -643,10 +641,9 @@ impl Gate {
         matches!(seals.reading(), Reading::Open(_)) && says_once_given(&kept, place, highest)
     }
 
-    /// A raise was not done after all: the entries it changed are there again
-    /// as they were, and the one it made (`own`, with what it wrote there) goes.
-    /// One that says something else by now is a "no" that came since, or was
-    /// never changed, and is left alone.
+    /// A raise was not done after all: the entries it changed are there again as
+    /// they were, and the one it made (`own`, with what it wrote) goes. One that
+    /// says something else is a "no" since, or was never changed, and stays.
     fn put_levels_back(
         &self,
         store: &Arc<Store>,

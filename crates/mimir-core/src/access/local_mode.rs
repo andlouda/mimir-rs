@@ -124,9 +124,13 @@ impl Gate {
             if !self.put_yes(yes, &store, LOCAL_MODE_KIND, &id, &mode) {
                 return false;
             }
-            let is_alone = others
-                .iter()
-                .all(|old| self.end_yes_with_seal(yes, &store, LOCAL_MODE_KIND, old));
+            // The yes is written: these go whatever comes now. A "no" to it
+            // deletes every entry of the kind itself. The entry first: one
+            // without its seal could be read in the place of the new one.
+            let is_alone = others.iter().all(|old| {
+                store.delete(LOCAL_MODE_KIND, old).is_ok()
+                    && self.seals().unseal(LOCAL_MODE_KIND, old)
+            });
             if is_alone && self.lift_hook_or_unseal(&id, list, yes) {
                 return true;
             }

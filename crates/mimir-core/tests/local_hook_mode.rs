@@ -146,7 +146,7 @@ fn a_yes_the_vault_takes_half_of_lifts_nothing() {
 /// The same where nothing but the register holds an entry down whose seal still
 /// stands: the vault took the "no" of the register and refused the seal's end.
 /// The yes goes seal first, register last, and the vault takes only the first
-/// one or two of its writes: the end of the older seal, then the new one.
+/// one or two of its writes: the new seal, then the end of the older one.
 /// Fails if a yes that comes to nothing leaves the register lifted
 /// (`Gate::local_hook_only_bar_by`), or its seal behind
 /// (`Gate::lift_hook_or_unseal`): the hook only barred then, and the user was
