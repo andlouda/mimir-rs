@@ -18,7 +18,7 @@ use crate::client_keys::{
     is_shell, named_in_log, remove_key_file, write_key_file, ClientKey, ClientValue, CLIENT_KIND,
     MAX_CLIENTS,
 };
-use crate::seal::beside::clients::InTurn;
+use crate::seal::beside::clients::{ClientNo, InTurn};
 use crate::seal::Reading;
 use crate::store::Store;
 
@@ -156,6 +156,8 @@ impl Gate {
     /// the entry as it is written: nothing is given then anyway.
     pub(in crate::access) fn client_to_change(&self, client: &str) -> Option<ClientValue> {
         let store = self.store()?;
+        // One that another window changed does not fit the copy of its seal.
+        self.seals().look_again();
         let reading = self.seals().reading();
         let read = reading.entry(&store, CLIENT_KIND, client).ok()??;
         let value = if matches!(reading, Reading::Withheld(_)) {
@@ -175,14 +177,12 @@ impl Gate {
     /// hear of it either way ([`crate::seal::beside::clients::InTurn::took`]).
     pub(in crate::access) fn drop_client(&self, store: &Store, client: &str, click: &mut Click) {
         self.client_nos.turn(|turn| {
-            let remove = || {
-                turn.say(|nos| {
-                    nos.removed.insert(client.to_owned());
-                    nos.highest.remove(client);
-                })
-            };
+            let remove = || turn.keep(client, ClientNo::Removed);
             let withheld = matches!(self.seals().reading(), Reading::Withheld(_));
-            if withheld && !remove() {
+            // Without the turn in any case: another window may be in the middle
+            // of a yes that writes the entry once more.
+            let kept = (withheld || !turn.is_alone()) && remove();
+            if withheld && !kept {
                 click.failed = true;
             }
             self.drop_and_delete(store, CLIENT_KIND, client, click);
@@ -191,7 +191,7 @@ impl Gate {
             }
             if !click.seal_left {
                 turn.took();
-            } else if !remove() {
+            } else if !kept && !remove() {
                 click.failed = true;
             }
         });
@@ -213,20 +213,7 @@ impl Gate {
             return;
         }
         self.client_nos.turn(|turn| {
-            // Without the turn in a file of its own as well: the list may be
-            // written over by whoever writes it at the same moment.
-            let keep_beside = || {
-                let alone = !turn.is_alone() && self.client_nos.say_alone(client, highest);
-                let listed = turn.say(|nos| {
-                    let highest = nos.at_most(client, highest);
-                    nos.highest.insert(client.to_owned(), highest);
-                });
-                if turn.is_alone() {
-                    listed
-                } else {
-                    alone
-                }
-            };
+            let keep_beside = || turn.keep(client, ClientNo::AtMost(highest));
             let stored = live_value(store, CLIENT_KIND, client);
             let read = stored
                 .as_ref()
@@ -315,7 +302,8 @@ impl Gate {
             return false;
         };
         if highest > before {
-            return self.give_client(client, CLIENT_LEVEL, Some(highest), seen, |value| {
+            let levels = (click.asked_from.or(Some(before)), Some(highest));
+            return self.give_client(client, CLIENT_LEVEL, levels, seen, |value| {
                 value.highest = highest;
                 true
             });
@@ -329,7 +317,7 @@ impl Gate {
     /// The user let go of the program a client is pinned to, which came with
     /// its ticket.
     pub(in crate::access) fn finish_client_unpinned(&self, client: &str, seen: Seen) -> bool {
-        self.give_client(client, CLIENT_UNPINNED, None, seen, |value| {
+        self.give_client(client, CLIENT_UNPINNED, (None, None), seen, |value| {
             value.program.take().is_some()
         })
     }
@@ -349,7 +337,7 @@ impl Gate {
         else {
             return false;
         };
-        self.give_client(client, CLIENT_PINNED, None, clicked.seen, |value| {
+        self.give_client(client, CLIENT_PINNED, (None, None), clicked.seen, |value| {
             let is_free = value.program.is_none();
             value.program.get_or_insert(pin);
             is_free
@@ -357,13 +345,14 @@ impl Gate {
     }
 
     /// Changes a client that counts, with its entry in the log first, and not
-    /// if the user took something away since. `change` says whether there is
-    /// anything to do.
+    /// if the user took something away since. `level` is the one it goes to and
+    /// `from` the one the user saw it at, where its level is what changes.
+    /// `change` says whether there is anything to do.
     fn give_client(
         &self,
         client: &str,
         action: &'static str,
-        level: Option<Level>,
+        (from, level): (Option<Level>, Option<Level>),
         seen: Seen,
         change: impl FnOnce(&mut ClientValue) -> bool,
     ) -> bool {
@@ -396,8 +385,18 @@ impl Gate {
             if !turn.is_alone() || turn.overtaken() != seen.clients || !is_the_same {
                 return false;
             }
+            let nos = turn.now();
+            if self.client_nos.is_removed(&nos, client) {
+                return false;
+            }
+            // Another window raised it since the user was asked: this older yes
+            // does not go past that (L1 of the review of `9f0e38b7`).
+            let now = self.client_nos.at_most(&nos, client, before.highest);
+            if from.is_some_and(|from| from != now) {
+                return false;
+            }
             let raised = value.highest;
-            let kept = self.client_nos.at_most(&turn.now(), client, raised);
+            let kept = self.client_nos.at_most(&nos, client, raised);
             if action != CLIENT_LEVEL {
                 value.highest = kept;
             }
@@ -407,7 +406,7 @@ impl Gate {
             // may count, and the lower level is what holds it down (finding L2
             // of the review of 28 December 2026).
             self.put_yes(yes, &store, CLIENT_KIND, client, &value)
-                && (action != CLIENT_LEVEL || kept == raised || turn.lift(client))
+                && (action != CLIENT_LEVEL || kept == raised || turn.lift(client, kept))
         };
         let done = self.note_client(action, client, level)
             && self.gives(seen, |yes| self.client_nos.turn(|turn| write(turn, yes))) == Some(true);

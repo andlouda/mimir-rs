@@ -16,7 +16,7 @@
 //! Only the window calls the functions that change anything here: there is
 //! no tool for one, and there must never be one.
 
-use super::at_click::{Click, Seen};
+use super::at_click::Click;
 use super::named_list::{ListInForce, NamedList};
 use super::{Clicked, Gate, SealedKind, Unconfirmed, UserChange, Yes};
 use crate::audit::AuditEntry;
@@ -125,7 +125,7 @@ impl Gate {
                 .iter()
                 .all(|old| self.delete_with_seal(&store, LOCAL_MODE_KIND, old))
                 && self.put_yes(yes, &store, LOCAL_MODE_KIND, &id, &mode);
-            if counts && self.lift_hook_or_unseal(&id, list, clicked.seen) {
+            if counts && self.lift_hook_or_unseal(&id, list, yes) {
                 return true;
             }
             // Nothing of a yes that is none stays.
@@ -142,8 +142,8 @@ impl Gate {
     /// The last step of a yes to "only bar", once its entry `id` has its seal:
     /// the register allows it. If that cannot be, the seal goes again, and the
     /// register holds back whatever of it was lifted.
-    pub(super) fn lift_hook_or_unseal(&self, id: &str, list: Option<&str>, seen: Seen) -> bool {
-        if self.lift_hook(list, seen) {
+    pub(super) fn lift_hook_or_unseal(&self, id: &str, list: Option<&str>, yes: Yes<'_>) -> bool {
+        if self.lift_hook(list, yes) {
             return true;
         }
         let _ = self.restrict_hook();

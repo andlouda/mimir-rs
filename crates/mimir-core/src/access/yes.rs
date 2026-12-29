@@ -33,6 +33,7 @@ use super::{
 };
 use crate::bar_sets::BAR_KIND;
 use crate::client_keys::CLIENT_KIND;
+use crate::limits::register::Moment;
 use crate::seal::beside::{Alone, Waits};
 use crate::seal::limits::InForce;
 use crate::seal::Reading;
@@ -61,10 +62,8 @@ const HOLDS_BACK_BY_ITS_SEAL: [&str; 3] = [BAR_KIND, DANGER_KIND, PANE_LEVEL_KIN
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Yes<'a> {
     alone: Alone<'a>,
-    /// What this window had heard of the others ([`Seen::nos`]).
-    nos: u64,
-    /// And how often the user had taken something away in this one.
-    takes: u64,
+    /// What the user had taken away when they clicked, here and elsewhere.
+    seen: Seen,
 }
 
 impl Yes<'_> {
@@ -72,7 +71,13 @@ impl Yes<'_> {
     /// state locked, in the one look with whatever of it the yes changes: a
     /// "no" waits for no yes, so it may come at any moment.
     pub(super) fn is_last_in(self, state: &State) -> bool {
-        state.takes == self.takes
+        state.takes == self.seen.takes
+    }
+
+    /// The moment of the click, for a word that lifts something in a register:
+    /// whoever says one has a yes.
+    pub(super) fn clicked(self) -> Moment {
+        self.seen.elsewhere
     }
 }
 
@@ -197,11 +202,7 @@ impl Gate {
             if self.was_overtaken(seen) {
                 return None;
             }
-            Some(step(Yes {
-                alone,
-                nos: seen.nos,
-                takes: seen.takes,
-            }))
+            Some(step(Yes { alone, seen }))
         })
     }
 
@@ -230,6 +231,22 @@ impl Gate {
             self.lift_with(before, seen.elsewhere);
             written
         })
+    }
+
+    /// The same for a yes of several steps that puts back what it changed where
+    /// one of them fails (`false`): then nothing is lifted in the register
+    /// either, also where a seal of before went on the way.
+    pub(super) fn gives_whole(&self, seen: Seen, write: impl FnOnce(Yes<'_>) -> bool) -> bool {
+        let _turn = self.kept_turn();
+        let done = self.yes_in_turn(seen, |yes| {
+            let before = self.old_limits();
+            let done = write(yes);
+            if done {
+                self.lift_with(before, seen.elsewhere);
+            }
+            done
+        });
+        done == Some(true)
     }
 
     /// Whether a yes came to nothing since this was last asked because another
@@ -300,7 +317,7 @@ impl Gate {
             return false;
         }
         let state = self.state();
-        state.nos_heard == yes.nos && yes.is_last_in(&state)
+        state.nos_heard == yes.seen.nos && yes.is_last_in(&state)
     }
 
     /// Seals an entry that gives nothing: one that takes, one that says what

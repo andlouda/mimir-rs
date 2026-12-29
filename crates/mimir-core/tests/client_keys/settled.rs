@@ -174,8 +174,9 @@ fn without_the_turn_of_all_windows_a_lowering_leaves_the_entry_to_later() {
     assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
 }
 
-/// The same, and another window that has no turn either writes the list as it
-/// knew it a moment before. Fails if the lower level stands in that list alone
+/// The list is written as a whole, and whoever has the turn may be writing it
+/// right now. Fails if a lowering without the turn writes it as well
+/// (`InTurn::say`), if the lower level is kept nowhere else
 /// (`ClientsBeside::say_alone`), or if it outlives the user's next yes.
 #[test]
 fn a_lowering_without_the_turn_survives_a_list_written_over() {
@@ -185,7 +186,7 @@ fn a_lowering_without_the_turn_survives_a_list_written_over() {
     held.lock().unwrap();
     assert!(setup.does(to(&made, Level::Read)));
     held.unlock().unwrap();
-    // As it was before: there was none yet.
+    // There was none yet, and there is none now.
     for (kind, id) in [
         (BESIDE_KIND, "11a1750be51de07e11a1750be51de090"),
         (HELD_KIND, "11a1750be51de07e11a1750be51de091"),
@@ -195,7 +196,7 @@ fn a_lowering_without_the_turn_survives_a_list_written_over() {
             .directory()
             .join(kind)
             .join(format!("{id}.json"));
-        std::fs::remove_file(file).unwrap();
+        assert!(!file.exists(), "{kind}");
     }
     setup.restart();
     assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
@@ -205,6 +206,107 @@ fn a_lowering_without_the_turn_survives_a_list_written_over() {
     setup.restart();
     setup.gate.settle_seals();
     assert_eq!(setup.gate.ai_clients()[0].highest, Level::Run);
+}
+
+/// Finding L1: both windows show a client at level 1, and the user raises it in
+/// each, to level 4 and to level 3. Fails if the older of the two goes past the
+/// smaller one (`from` in `Gate::give_client`), whichever is written first
+/// (`Gate::lowers_after_all`), or if a ticket goes by the level the client has
+/// when its turn comes and not by the one the user was asked at.
+#[test]
+fn of_two_raises_of_a_client_the_smaller_one_stands() {
+    for smaller_first in [true, false] {
+        for ticketed in [false, true] {
+            let case = format!("smaller first {smaller_first}, ticketed {ticketed}");
+            let setup = setup();
+            let made = setup.makes("laptop", Level::Read);
+            let (_place, other) = another_window(&setup);
+            let gate = &setup.gate;
+            let most = to(&made, Level::Run);
+            let less = other.begin_unticketed(to(&made, Level::Write));
+            if ticketed {
+                let raised = Widening::ClientLevelRaised {
+                    client: made.id.clone(),
+                    highest: Level::Run,
+                };
+                assert!(gate.ask_to_widen(Ticket(1), raised));
+                if smaller_first {
+                    assert!(other.finish(less), "{case}");
+                    setup.now.fetch_add(WIDENING_REST_MS, Ordering::SeqCst);
+                    let yes = gate.confirm_widening(Ticket(1), AnswerWay::Click);
+                    assert!(yes.is_ok(), "{case}: {yes:?}");
+                    let begun = gate.begin_ticketed(most, gate.clicked());
+                    assert!(!gate.finish(begun.expect("asked")), "{case}");
+                } else {
+                    setup.now.fetch_add(WIDENING_REST_MS, Ordering::SeqCst);
+                    let yes = gate.confirm_widening(Ticket(1), AnswerWay::Click);
+                    assert!(yes.is_ok(), "{case}: {yes:?}");
+                    let begun = gate.begin_ticketed(most, gate.clicked());
+                    assert!(gate.finish(begun.expect("asked")), "{case}");
+                    assert!(other.finish(less), "{case}");
+                }
+            } else {
+                let most = gate.begin_unticketed(most);
+                if smaller_first {
+                    assert!(other.finish(less), "{case}");
+                    assert!(!gate.finish(most), "{case}");
+                } else {
+                    assert!(gate.finish(most), "{case}");
+                    assert!(other.finish(less), "{case}");
+                }
+            }
+            for window in [gate, &other] {
+                window.settle_seals();
+                assert_eq!(window.ai_clients()[0].highest, Level::Write, "{case}");
+            }
+            // Asked again, with that seen, it goes up.
+            let again = gate.begin_unticketed(to(&made, Level::Run));
+            assert!(gate.finish(again), "{case}");
+        }
+    }
+}
+
+/// Finding L8: a client is removed while another program holds the turn of all
+/// windows, with the vault open or locked, and somebody puts its entry back.
+/// Fails if the removal stands in the shared list alone, or nowhere
+/// (`InTurn::keep` in `Gate::drop_client`): the client is let in again, or the
+/// user can raise it; or if it does not go into the seals at the next settling.
+#[tokio::test]
+async fn a_removal_without_the_turn_sticks() {
+    for locked in [false, true] {
+        let mut setup = setup();
+        let made = setup.makes("laptop", Level::Read);
+        let old = setup.on_disk(&made.id);
+        // Still sealed in the open vault: it takes no write either.
+        setup.place.set_refuse_writes(!locked);
+        if locked {
+            setup.place.lock();
+        }
+        let held = File::open(setup.store.directory()).unwrap();
+        held.lock().unwrap();
+        setup.gate.remove_client(&made.id);
+        held.unlock().unwrap();
+        setup.place.set_refuse_writes(false);
+        setup.place.unlock();
+
+        setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
+        for settled in [false, true] {
+            // Another run, which knows only what is on the disk.
+            setup.restart();
+            if settled {
+                setup.gate.settle_seals();
+                setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
+            }
+            let case = format!("locked {locked}, settled {settled}");
+            let gate = setup.gate.clone();
+            assert!(gate.ai_clients().iter().all(|one| !one.counts), "{case}");
+            let raised = gate.finish(gate.begin_unticketed(to(&made, Level::Run)));
+            assert!(!raised, "{case}");
+            let answer = setup.hello(1, Some(&made.key.for_hello())).await;
+            assert_eq!(refused(&answer), Some(RefusalCode::Key), "{case}");
+            assert!(!gate.clients_in_doubt(), "{case}");
+        }
+    }
 }
 
 /// A client is lowered in the other window while its vault is open, so the

@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::access::{Clicked, Gate, Widening};
 use crate::client_keys::{ClientValue, CLIENT_KIND};
-use crate::seal::beside::clients::ClientNos;
+use crate::seal::beside::clients::{ClientNo, ClientNos};
 use crate::seal::{Opened, Reading};
 use crate::store::{Store, StoreError};
 
@@ -137,8 +137,11 @@ impl Gate {
                 return None;
             }
             // What was said without the turn is in the entries and seals now.
-            for client in nos.highest.keys() {
-                let _ = turn.forget_alone(client);
+            for (client, lower) in &nos.highest {
+                let _ = turn.forget_alone(client, ClientNo::AtMost(*lower));
+            }
+            for client in &nos.removed {
+                let _ = turn.forget_alone(client, ClientNo::Removed);
             }
             // While it is in doubt the user has the word.
             if !listed.doubt && !listed.is_empty() {
