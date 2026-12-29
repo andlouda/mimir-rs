@@ -26,7 +26,7 @@ Mimir ist neu. Eine unabhängige Prüfung von außen hat es nicht gegeben.
 - **Befehle, die ihr Ziel verbergen.** Die Listen gefährlicher Befehle und die Sperre für SSH-Dateien prüfen Text. Wer einen Namen hinter Variablen oder Skripten versteckt, kommt vorbei. Echte Grenzen setzen die Berechtigungen und die Sandbox von Claude Code.
 - **Den prüfenden Hook entfernen.** Wer die Rechte des Agenten hat, kann ihn abschalten. Seine Wirkung in einem echten Claude Code ist außerdem noch nicht erprobt.
 - **Alte Kopien des Tresors.** Eine frühere Kopie öffnet sich weiter mit den Zugängen von damals. Legt jemand einen alten Stand zurück, erkennt Mimir das nicht. War ein Zugang in fremden Händen, ändere die gespeicherten Passwörter selbst.
-- **Verlust aller Zugänge.** Es gibt keine Hintertür und im MVP keine Sicherung des ganzen Tresors. Das letzte Master-Passwort lässt sich deshalb nur entfernen, wenn mindestens zwei Hardware-Schlüssel bleiben, die sich beim Hinzufügen als verschiedene Geräte gezeigt haben.
+- **Verlust aller Zugänge.** Es gibt keine Hintertür und im MVP keine Sicherung des ganzen Tresors. Das letzte Master-Passwort lässt sich deshalb nur entfernen, wenn mindestens zwei Hardware-Schlüssel bleiben, die sich beim Hinzufügen als verschiedene Geräte gezeigt haben. Behalte es vorerst: Ohne Master-Passwort lässt sich kein verlorener Schlüssel ersetzen.
 - **Ein Hardware-Schlüssel, der über sich selbst lügt.** Mimir erkennt dasselbe Gerät daran, dass es für seinen Zugang antwortet. Ein manipuliertes Gerät kann das verschweigen. Zwei Geräte aus demselben Seed hält Mimir für eines und lehnt das zweite ab; ein zurückgesetztes hält es für ein neues.
 
 ## Was wo gespeichert wird

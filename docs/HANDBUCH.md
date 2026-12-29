@@ -169,13 +169,15 @@ Jeder Zugang öffnet den Tresor für sich. Mit **Hardware-Schlüssel hinzufügen
 
 Dasselbe Gerät lässt sich nicht zweimal eintragen: Beim Hinzufügen fragt Mimir den Schlüssel zuerst für jeden Hardware-Schlüssel, der schon ein Zugang ist. Er kann dabei jedes Mal eine Berührung verlangen. Danach folgen die Berührungen, mit denen er ein Zugang wird.
 
-Sind zwei verschiedene Hardware-Schlüssel eingetragen, empfiehlt Mimir, das Master-Passwort zu entfernen. Du entscheidest das selbst, in der Zeile des Master-Passworts. Vorher:
+**Behalte das Master-Passwort vorerst**, auch mit zwei Hardware-Schlüsseln. Ohne es lässt sich kein Schlüssel hinzufügen oder ersetzen: Geht dann einer von zweien verloren, hängt der Tresor für immer am anderen. Mimir empfiehlt das Entfernen erst, wenn sich Schlüssel tauschen lassen.
+
+Entfernen kannst du es trotzdem, in der Zeile des Master-Passworts. Vorher:
 
 1. Lege einen Export an (**Tresor exportieren**).
 2. Halte beide Schlüssel bereit; jeder muss einmal antworten.
 3. Verwahre sie danach an verschiedenen Orten.
 
-Danach öffnen nur noch die Schlüssel den Tresor. Sind alle verloren oder gesperrt, sind die Geheimnisse für immer verloren: **Schlüssel weg = Daten weg.** Ohne Master-Passwort lässt sich zurzeit auch kein weiterer Schlüssel hinzufügen. Willst du einen dritten, trage ihn vorher ein.
+Danach öffnen nur noch die Schlüssel den Tresor. Sind alle verloren oder gesperrt, sind die Geheimnisse für immer verloren: **Schlüssel weg = Daten weg.** Willst du einen dritten Schlüssel, trage ihn vorher ein.
 
 Steht auf der Seite, dass Mimir von deinen Schlüsseln nicht weiß, ob sie verschiedene Geräte sind, wurden sie vor dieser Prüfung hinzugefügt. Entferne sie bis auf einen und füge sie wieder hinzu. Bis dahin bleibt das Master-Passwort.
 
