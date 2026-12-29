@@ -2063,10 +2063,9 @@ impl AiPage {
         let action = match tone {
             Tone::Main => own_look(action, TEXT, rgb(LINE).into(), focused),
             Tone::Quiet => own_look(action, TEXT_MUTED, transparent_black(), focused),
-            // The look all pages share. Its frame takes the room the
-            // outline of this page's own actions takes, so that the label
-            // stands where theirs stands: at the edge of the text when the
-            // frame starts at the edge of the column.
+            // The look all pages share. Whatever has a frame that is seen
+            // starts with the frame at the edge of the text, so it stands in
+            // a `block`; a quiet label starts there itself.
             Tone::Framed => {
                 page::button_look(action, page::Tone::Plain, focused).px(m(PAD - OUTLINE))
             }
@@ -2938,9 +2937,10 @@ impl AiPage {
             });
             self.push(
                 blocks,
-                bare_block()
+                block()
                     .mt(m(PAD))
                     .flex()
+                    .flex_wrap()
                     .gap(m(PAD))
                     .child(open)
                     .children(gone),
@@ -2966,7 +2966,7 @@ impl AiPage {
                 window,
                 cx,
             );
-            self.push(blocks, bare_block().mt(m(PAD)).flex().child(action));
+            self.push(blocks, block().mt(m(PAD)).flex().child(action));
         }
         // Without a vault the entries that wait since one ended
         // (`Reading::Held`): said why, then listed like the others.
@@ -3008,7 +3008,7 @@ impl AiPage {
                 window,
                 cx,
             );
-            self.push(blocks, bare_block().mt(m(PAD)).flex().child(all));
+            self.push(blocks, block().mt(m(PAD)).flex().child(all));
         }
         for (row, entry) in listed.iter().enumerate() {
             let words = unconfirmed_text(entry);
@@ -3151,7 +3151,7 @@ impl AiPage {
                     .border_color(rgb(LINE))
                     .text_color(rgb(TEXT))
                     .child(command);
-                let row = bare_block()
+                let row = block()
                     .mt(m(PARAGRAPH_GAP))
                     .flex()
                     .items_start()
@@ -3272,7 +3272,7 @@ impl AiPage {
             window,
             cx,
         );
-        self.push(blocks, bare_block().mt(m(PAD)).flex().child(open));
+        self.push(blocks, block().mt(m(PAD)).flex().child(open));
     }
 
     /// The way to the log, where its entries stood: one sentence that says
@@ -3303,10 +3303,9 @@ impl AiPage {
         );
         let keys =
             log_keys().map(|keys| page::keys(&keys).debug_selector(|| "ai-open-log-keys".into()));
-        // The frame of the action reaches to the edge of the column, like
-        // the frame of the command. Where the row is too narrow for both,
-        // the keys go under the action.
-        let way = bare_block()
+        // Where the row is too narrow for both, the keys go under the
+        // action.
+        let way = block()
             .mt(m(PAD))
             .flex()
             .flex_wrap()

@@ -1439,11 +1439,11 @@ fn the_way_to_the_log_stands_where_the_entries_stood(cx: &mut TestAppContext) {
     let keys = bounds(cx, "ai-open-log-keys");
     assert!(before(action, keys), "{action:?}, {keys:?}");
 
-    // The label of the action starts where the sentence starts: its frame
-    // stands in the margin, the way the frame of the command does.
+    // Its frame starts where the sentence starts, the way the frame of the
+    // command does.
     let command = bounds(cx, "ai-command");
     assert_eq!(action.left(), command.left());
-    assert!(action.left() < sentence.left(), "{action:?}, {sentence:?}");
+    assert_eq!(action.left(), sentence.left());
 
     // Nothing of the page follows the action but the note about the test
     // interface, while that is open.
@@ -3118,6 +3118,39 @@ fn the_sets_are_shown_with_their_rules_and_switched_at_the_panes(cx: &mut TestAp
             AiPageEvent::SetRemoved(OWN_SET.to_owned()),
         ]
     );
+}
+
+/// Seen on 28 December 2026: some buttons stood 8 pixels further out than the
+/// others. Fails when a frame that is seen starts in the margin and not at the
+/// edge of the text above it.
+#[gpui::test]
+fn every_frame_starts_at_the_edge_of_the_text(cx: &mut TestAppContext) {
+    use mimir_core::seal::SealState;
+    let (page, cx, _events) = open(cx, with_sets(true, VAULT_OPEN));
+    let gone = with_seals(SealState::Gone);
+    let unreadable = with_seals(SealState::Unreadable);
+    for (state, pairs) in [
+        (
+            with_sets(true, VAULT_OPEN),
+            vec![
+                ("ai-set-confirm-1", "ai-set-1-says"),
+                ("ai-command", "ai-log-where"),
+                ("ai-open-hooks", "ai-hooks-where"),
+                ("ai-open-log", "ai-log-where"),
+            ],
+        ),
+        (gone, vec![("ai-seals-vault", "ai-seals-now")]),
+        (unreadable, vec![("ai-seals-anew", "ai-seals-anew-what")]),
+    ] {
+        set(&page, cx, state);
+        for width in [NARROW, USUAL] {
+            cx.simulate_resize(size(px(width), px(30000.)));
+            for (button, text) in &pairs {
+                let apart = bounds(cx, button).left() - bounds(cx, text).left();
+                assert!(f32::from(apart).abs() < 1., "{button} at {width}: {apart}");
+            }
+        }
+    }
 }
 
 #[gpui::test]
