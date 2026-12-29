@@ -29,9 +29,7 @@ use super::at_click::Click;
 use super::named_list::under_its_seal;
 use super::{live_value, Clicked, Gate, SealedKind, Unconfirmed, UserChange, Yes};
 use crate::audit::AuditEntry;
-use crate::bar_sets::{
-    named_in_log, read_bar, rules_known_in, BarValue, BAR_KIND, MAX_BAR_LISTS,
-};
+use crate::bar_sets::{named_in_log, read_bar, rules_known_in, BarValue, BAR_KIND, MAX_BAR_LISTS};
 use crate::seal::{Opened, Reading};
 use crate::sets::{one_line, MAX_NAME};
 use crate::store::Store;

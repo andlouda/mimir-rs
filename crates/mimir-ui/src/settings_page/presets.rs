@@ -451,7 +451,6 @@ impl SettingsPage {
             let button = div()
                 .id(("settings-preset", index))
                 .debug_selector(move || format!("settings-preset-{index}"))
-                .max_w_full()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| this.compare_with(id.clone(), cx)),
@@ -462,9 +461,9 @@ impl SettingsPage {
                 Tone::Plain
             };
             row = row.child(
-                page::button_look(button, tone, focused && has_frame)
+                page::long_button_look(button, tone, focused && has_frame)
                     .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
-                    .child(div().min_w_0().truncate().child(label)),
+                    .child(div().min_w_0().child(label)),
             );
         }
         row
@@ -505,10 +504,9 @@ fn action(name: &'static str, label: String, tone: Tone) -> Stateful<Div> {
     let button = div()
         .id(name)
         .debug_selector(move || name.into())
-        .max_w_full()
         .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
-        .child(div().min_w_0().truncate().child(label));
-    page::button_look(button, tone, false)
+        .child(div().min_w_0().child(label));
+    page::long_button_look(button, tone, false)
 }
 
 /// Buttons side by side, wrapping where there is no room.

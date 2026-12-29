@@ -726,7 +726,7 @@ fn the_way_to_the_log_says_where_it_leads_in_both_languages() {
     assert_eq!(
         mimir_ui::text("ai.log_where", "en"),
         "Everything an AI client did through Mimir, and everything it was refused, is on the \
-         page \"Log\": each call with its time, tool, pane and result."
+         page “Log”: each call with its time, tool, pane and result."
     );
     assert_eq!(
         mimir_ui::text("ai.log_where", "de"),
@@ -1439,11 +1439,11 @@ fn the_way_to_the_log_stands_where_the_entries_stood(cx: &mut TestAppContext) {
     let keys = bounds(cx, "ai-open-log-keys");
     assert!(before(action, keys), "{action:?}, {keys:?}");
 
-    // The label of the action starts where the sentence starts: its frame
-    // stands in the margin, the way the frame of the command does.
+    // Its frame starts where the sentence starts, the way the frame of the
+    // command does.
     let command = bounds(cx, "ai-command");
     assert_eq!(action.left(), command.left());
-    assert!(action.left() < sentence.left(), "{action:?}, {sentence:?}");
+    assert_eq!(action.left(), sentence.left());
 
     // Nothing of the page follows the action but the note about the test
     // interface, while that is open.
@@ -3120,6 +3120,39 @@ fn the_sets_are_shown_with_their_rules_and_switched_at_the_panes(cx: &mut TestAp
     );
 }
 
+/// Seen on 28 December 2026: some buttons stood 8 pixels further out than the
+/// others. Fails when a frame that is seen starts in the margin and not at the
+/// edge of the text above it.
+#[gpui::test]
+fn every_frame_starts_at_the_edge_of_the_text(cx: &mut TestAppContext) {
+    use mimir_core::seal::SealState;
+    let (page, cx, _events) = open(cx, with_sets(true, VAULT_OPEN));
+    let gone = with_seals(SealState::Gone);
+    let unreadable = with_seals(SealState::Unreadable);
+    for (state, pairs) in [
+        (
+            with_sets(true, VAULT_OPEN),
+            vec![
+                ("ai-set-confirm-1", "ai-set-1-says"),
+                ("ai-command", "ai-log-where"),
+                ("ai-open-hooks", "ai-hooks-where"),
+                ("ai-open-log", "ai-log-where"),
+            ],
+        ),
+        (gone, vec![("ai-seals-vault", "ai-seals-now")]),
+        (unreadable, vec![("ai-seals-anew", "ai-seals-anew-what")]),
+    ] {
+        set(&page, cx, state);
+        for width in [NARROW, USUAL] {
+            cx.simulate_resize(size(px(width), px(30000.)));
+            for (button, text) in &pairs {
+                let apart = bounds(cx, button).left() - bounds(cx, text).left();
+                assert!(f32::from(apart).abs() < 1., "{button} at {width}: {apart}");
+            }
+        }
+    }
+}
+
 #[gpui::test]
 fn a_new_set_gets_the_name_that_was_typed_and_one_from_a_file_waits_for_a_yes(
     cx: &mut TestAppContext,
@@ -3190,4 +3223,34 @@ fn a_choice_of_sets_to_confirm_says_which_sets_and_on_which_host() {
         assert!(!said.contains(mimir_core::sets::REVIEW), "{said}");
         assert_eq!(said.contains("Build box"), host.is_some(), "{said}");
     }
+}
+
+/// Seen on 28 December 2026: the list of options of a rule broke as "-o -"
+/// and "H" on the next line. Asked of GPUI's own wrapping, at every width.
+#[gpui::test]
+fn no_line_ends_inside_an_option(cx: &mut TestAppContext) {
+    use gpui::{font, IndentAdjustment, LineFragment};
+    use mimir_ui::page::whole_options;
+
+    let said = "git log, only with these options: -o -H --name-only --key-file";
+    let breaks = |text: &str, cx: &mut TestAppContext| {
+        let system = cx.update(|cx| cx.text_system().clone());
+        let mut wrapper = system.line_wrapper(font("DejaVu Sans Mono"), px(14.));
+        let mut inside = 0;
+        for width in 20..60 {
+            let width = px(width as f32 * 10.);
+            let fragments = [LineFragment::text(text)];
+            let lines = wrapper.wrap_line(&fragments, width, IndentAdjustment::default());
+            for line in lines {
+                let (before, after) = text.split_at(line.ix);
+                let word = before.rsplit(' ').next().unwrap_or_default();
+                inside += usize::from(word.starts_with('-') && !after.starts_with(' '));
+            }
+        }
+        inside
+    };
+    assert_ne!(breaks(said, cx), 0, "GPUI breaks after a hyphen");
+    assert_eq!(breaks(&whole_options(said), cx), 0);
+    assert_eq!(whole_options(said).replace('\u{2060}', ""), said);
+    assert_eq!(whole_options("a well-known  word"), "a well-known  word");
 }

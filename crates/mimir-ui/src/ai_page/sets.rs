@@ -304,7 +304,12 @@ impl AiPage {
                 .items_start()
                 .justify_between()
                 .gap(m(PAD))
-                .child(div().flex_1().min_w_0().child(rule_text(rule)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(crate::page::whole_options(&rule_text(rule))),
+                )
                 .children(remove);
             self.push(blocks, line);
         }
@@ -358,8 +363,9 @@ impl AiPage {
             .collect();
         let line = block().child(
             div()
-                // The labels stand at the edge of the text.
-                .ml(m(-PAD))
+                // The labels stand at the edge of the text, and where the
+                // first action has a frame that is seen, the frame does.
+                .when(!set.unconfirmed, |row| row.ml(m(-PAD)))
                 .flex()
                 .flex_wrap()
                 .gap_x(m(PAD_SMALL))

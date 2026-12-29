@@ -996,9 +996,13 @@ impl SettingsPage {
             .on_click(cx.listener(|_, _, _, cx| {
                 cx.emit(SettingsPageEvent::CopyProfilesRequested);
             }))
-            .child(t!("settings.copy_profiles_button").into_owned());
+            .child(
+                div()
+                    .min_w_0()
+                    .child(t!("settings.copy_profiles_button").into_owned()),
+            );
         let focused = self.copy_focus.is_focused(window);
-        let button = page::button_look(button, Tone::Plain, focused);
+        let button = page::long_button_look(button, Tone::Plain, focused);
         let what = t!(
             "settings.copy_profiles_what",
             place = from.display().to_string()

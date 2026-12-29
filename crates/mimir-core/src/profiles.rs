@@ -866,10 +866,8 @@ impl Profiles {
             Ok(store) => store,
             Err(reason) => return unavailable(reason.clone()),
         };
-        self.turn.turn(
-            Some(store),
-            Waits::Whole,
-            |_| match store.delete(KIND, id) {
+        self.turn.turn(Some(store), Waits::Whole, |_| {
+            match store.delete(KIND, id) {
                 Ok(_) => {
                     // A copy of the file put back counts for nothing.
                     self.seals.dropped(KIND, id);
@@ -877,8 +875,8 @@ impl Profiles {
                 }
                 Err(StoreError::InvalidId) => invalid("this is no id of a profile"),
                 Err(failure) => unavailable(failure.to_string()),
-            },
-        )
+            }
+        })
     }
 }
 

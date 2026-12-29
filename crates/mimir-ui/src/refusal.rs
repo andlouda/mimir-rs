@@ -53,6 +53,16 @@ pub fn key(code: ErrorCode) -> Option<&'static str> {
     })
 }
 
+/// The reason to show where the core did not save a profile: what stands behind
+/// "The profile was not saved". What a profile is for and where it leads is kept
+/// with a seal of the vault, so a locked vault is one of them.
+pub fn profile_not_saved(code: ErrorCode, message: &str) -> String {
+    match code {
+        ErrorCode::Locked => t!("seal.profile_needs_vault").into_owned(),
+        code => reason(code, message),
+    }
+}
+
 /// The reason to show for an answer of the core.
 pub fn reason(code: ErrorCode, message: &str) -> String {
     match key(code) {

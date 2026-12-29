@@ -189,6 +189,18 @@ pub fn button_look<E: Styled>(element: E, tone: Tone, focused: bool) -> E {
     }
 }
 
+/// The look of an action whose words are a whole phrase, or a name of the
+/// user's: where the row is narrower than they are, as at a large text, they
+/// take another line. They are never cut and never run past the edge. The row
+/// it stands in has to wrap, or it has to be the only thing in it.
+pub fn long_button_look<E: Styled>(element: E, tone: Tone, focused: bool) -> E {
+    button_look(element, tone, focused)
+        .h(gpui::Length::Auto)
+        .min_h(m(ROW_HEIGHT))
+        .max_w_full()
+        .whitespace_normal()
+}
+
 /// The keys of a shortcut as they are named, one for each cap: "Ctrl+Shift+D"
 /// is Ctrl, Shift and D. A plus that stands where a key is expected is the
 /// plus key itself.
@@ -338,6 +350,18 @@ pub fn rail(name: &'static str) -> Stateful<Div> {
         .border_l_1()
         .border_color(rgb(LINE))
         .overflow_y_scroll()
+}
+
+/// The same text for the screen, where no line ends inside an option of a
+/// command: GPUI may break after a hyphen, and "-o -" over "H" reads as two
+/// other options. Only for what is painted, never for what is compared,
+/// copied or run: it holds a character nobody sees (U+2060).
+pub fn whole_options(text: &str) -> String {
+    let words = text.split(' ').map(|word| match word.starts_with('-') {
+        true => word.replace('-', "-\u{2060}"),
+        false => word.to_owned(),
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// The name of a note in the rail.

@@ -337,10 +337,11 @@ fn a_lowering_with_the_vault_open_is_told_to_the_other_window() {
 /// A client is lowered or removed in the other one, and then somebody puts the
 /// old file back. Fails if the first window goes by its copy, in which the old
 /// seal still stands (`Seals::look_again`), for a connection it has or for a new
-/// one.
+/// one. Each of the two is asked first once: the first look brings the copy up
+/// to date for the one after it.
 #[tokio::test]
 async fn a_seal_taken_away_in_the_other_window_does_not_count_in_this_one() {
-    for removes in [false, true] {
+    for (removes, door_first) in [(false, false), (true, false), (false, true), (true, true)] {
         let setup = setup();
         let made = setup.makes("laptop", Level::Run);
         let (_place, other) = another_window(&setup);
@@ -358,6 +359,10 @@ async fn a_seal_taken_away_in_the_other_window_does_not_count_in_this_one() {
         assert!(other.finish(other.begin(no)));
         setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
 
+        if door_first {
+            let answer = setup.hello(3, Some(&made.key.for_hello())).await;
+            assert_eq!(refused(&answer), Some(RefusalCode::Key), "{removes}");
+        }
         let answer = setup.code_of(1, call).await;
         assert_eq!(answer, Some(RefusalCode::Key), "removes {removes}");
         let answer = setup.hello(2, Some(&made.key.for_hello())).await;
