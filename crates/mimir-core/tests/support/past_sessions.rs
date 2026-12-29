@@ -158,6 +158,13 @@ impl Host for Scripted {
         self.machine.list_files(directory)
     }
 
+    fn file_born_ms<'a>(
+        &'a self,
+        file: &'a HomePath,
+    ) -> Answer<'a, Result<Option<u64>, HostError>> {
+        self.machine.file_born_ms(file)
+    }
+
     fn list_files_one_below<'a>(
         &'a self,
         directory: &'a HomePath,

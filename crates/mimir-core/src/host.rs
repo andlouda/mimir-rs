@@ -480,6 +480,18 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(HostError::NotSupported("read files")) })
     }
 
+    /// When the file system says a regular file below the home of the user
+    /// was made, in milliseconds since the Unix epoch by the clock of the
+    /// host: a time no program sets, unlike the one of the last change.
+    /// `None` if there is no such file, or where the host or its file system
+    /// does not say. A link is not followed.
+    fn file_born_ms<'a>(
+        &'a self,
+        _file: &'a HomePath,
+    ) -> Answer<'a, Result<Option<u64>, HostError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Whether a shell waits at its prompt in the terminal of the process:
     /// the process is a shell, its terminal has the group of the process in
     /// the foreground, no other process is in that group (a child or not),
@@ -1270,6 +1282,23 @@ impl Host for LocalHost {
             on_disk(move || read_end_below(&home, &names, most)).await
         })
     }
+
+    fn file_born_ms<'a>(
+        &'a self,
+        file: &'a HomePath,
+    ) -> Answer<'a, Result<Option<u64>, HostError>> {
+        Box::pin(async move {
+            let Some(home) = self.home.clone() else {
+                return Ok(None);
+            };
+            let names = file.names().to_vec();
+            on_disk(move || {
+                let found = below(&home, &names)?;
+                Ok(found.and_then(|(_, metadata)| born_ms(&metadata)))
+            })
+            .await
+        })
+    }
 }
 
 /// How long `git` gets to say where a directory has its remote.
@@ -1793,6 +1822,17 @@ fn modified_ms(metadata: &std::fs::Metadata) -> u64 {
         .map_or(0, |since| {
             u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+/// When a regular file was made, in milliseconds since the Unix epoch.
+/// `None` if the file system does not say: also where it names the beginning
+/// of the epoch, as one does that keeps no such time.
+fn born_ms(metadata: &std::fs::Metadata) -> Option<u64> {
+    let made = metadata.is_file().then(|| metadata.created().ok())??;
+    let since = made.duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_millis())
+        .ok()
+        .filter(|time| *time > 0)
 }
 
 /// The last `most` bytes of the regular file at the end of a path below

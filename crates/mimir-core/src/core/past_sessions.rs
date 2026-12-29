@@ -184,6 +184,7 @@ async fn listed(host: &dyn Host, asking: Asking) -> Response {
         let file = FileTimes {
             modified_ms: session.modified_ms,
             began_ms: listed.began_ms.get(at).copied().flatten(),
+            born_ms: listed.born_ms.get(at).copied().flatten(),
         };
         session.resume_isolated =
             isolation_read::resume_isolated(&known, on_host, Some(file), now_ms);

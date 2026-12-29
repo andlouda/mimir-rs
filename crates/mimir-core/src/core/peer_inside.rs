@@ -11,8 +11,7 @@ use super::closed::{list, made_of};
 use super::State;
 use crate::agent::Root;
 use crate::host::Host;
-use crate::isolated_panes::pane_records::held_as;
-use crate::isolated_panes::Marked;
+use crate::isolated_panes::left_here::LeftHere;
 use crate::peer_lineage;
 use crate::sessions_listed::{Listed, ListedSession};
 
@@ -43,24 +42,24 @@ impl State {
             .collect();
         // And the sessions that were left isolated and have no pane now: they
         // go on, with the agent in them (finding M3 of the review of 27
-        // December 2026).
-        let left: Vec<Marked> = self
-            .isolated_panes
-            .marked(None)
-            .into_iter()
-            .filter(|mark| mark.stood)
-            .collect();
-        if roots.is_empty() && left.is_empty() {
-            let _ = reply.send(Response::FromIsolatedPane {
-                isolated: false,
-                placed: false,
-            });
-            return;
-        }
+        // December 2026). Away from here: whether the record is vouched for
+        // is looked up, and that can read the disk.
+        let (panes, made_here) = (self.isolated_panes.clone(), self.made_here.clone());
+        let look = async move {
+            tokio::task::spawn_blocking(move || panes.left_here(made_here)).await
+        };
         let host = Arc::clone(&self.host);
         let events = self.events.clone();
         let told_away = Arc::clone(&self.told_away);
         tokio::spawn(async move {
+            let asked = async {
+                match look.await {
+                    Ok(left) if roots.is_empty() && left.is_empty() => (false, false),
+                    Ok(left) => placed_in(&*host, roots, &left, pid).await,
+                    // The look was cut off: nobody can say.
+                    Err(_) => (true, false),
+                }
+            };
             let (isolated, placed) = tokio::select! {
                 biased;
                 // The connection has gone, or had to go for another one: the
@@ -68,7 +67,7 @@ impl State {
                 // if these end with it (finding N8 of the second review of 27
                 // December 2026).
                 () = reply.closed() => return,
-                said = placed_in(&*host, roots, &left, pid) => said,
+                said = asked => said,
             };
             // As often as the log gets a line of it, and no more.
             let told = || {
@@ -91,7 +90,7 @@ impl State {
 /// Whether a process counts as one that runs inside one of these panes or
 /// sessions, and whether it is known to. One the system did not name (0) does,
 /// and nothing is asked about it.
-async fn placed_in(host: &dyn Host, roots: Vec<Root>, left: &[Marked], pid: u32) -> (bool, bool) {
+async fn placed_in(host: &dyn Host, roots: Vec<Root>, left: &LeftHere, pid: u32) -> (bool, bool) {
     if pid == 0 {
         return (true, false);
     }
@@ -117,7 +116,7 @@ async fn placed_in(host: &dyn Host, roots: Vec<Root>, left: &[Marked], pid: u32)
 /// other "no" says nothing of them (finding N3 of the review of 27 December
 /// 2026: a server of another version, or one whose socket was removed, goes
 /// on with the agent in it).
-async fn first_processes(host: &dyn Host, roots: Vec<Root>, left: &[Marked]) -> (Vec<u32>, bool) {
+async fn first_processes(host: &dyn Host, roots: Vec<Root>, left: &LeftHere) -> (Vec<u32>, bool) {
     let mut processes = Vec::new();
     let mut all_known = true;
     let mut sessions = Vec::new();
@@ -140,14 +139,7 @@ async fn first_processes(host: &dyn Host, roots: Vec<Root>, left: &[Marked]) -> 
             return (processes, false)
         }
     };
-    let was_left = |one: &ListedSession| {
-        left.iter().any(|mark| match (mark.made, made_of(one)) {
-            (Some(marked), Some(made)) => marked.could_be(made),
-            // Nothing tells the two apart.
-            (Some(_), None) => true,
-            (None, _) => mark.held_in == held_as(&one.name),
-        })
-    };
+    let was_left = |one: &ListedSession| left.could_be(&one.name, made_of(one));
     // A session that is not listed is over: nothing runs in it.
     for one in &listed {
         if sessions.contains(&one.name) || was_left(one) {

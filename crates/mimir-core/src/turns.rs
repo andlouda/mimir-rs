@@ -9,6 +9,12 @@
 //! The lock on Mimir's file of known hosts and the one on the directory of
 //! the entries (`crate::seal::beside`) come before all three.
 //!
+//! The turn of all runs at the record of the isolated panes
+//! (`isolated_panes::all_runs::Turn`) stands by itself: whoever has it takes
+//! none of these, and nobody takes it holding one of them. Within that
+//! record the turn of the writers of this run comes before it, and the file
+//! of the run after it.
+//!
 //! Whoever holds one may take one further down, never one further up. The
 //! read of a sealed record holds the first and asks the vault for its key.
 //! The one place where somebody else's code runs in the turn of the vault is
