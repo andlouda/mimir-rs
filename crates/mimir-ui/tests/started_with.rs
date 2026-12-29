@@ -255,6 +255,17 @@ fn value_of<'a>(rows: &'a [Row], name: &str) -> &'a Row {
         .unwrap_or_else(|| panic!("no row {name}"))
 }
 
+/// A program without the hardware key is not called like a release program:
+/// the row said nothing of it. Whichever way this test is built, the page
+/// says how.
+///
+/// Fails if `features` leaves the missing feature out.
+#[test]
+fn a_build_without_the_hardware_key_says_so() {
+    let without = mimir_ui::started_with::features().contains(&"--no-default-features");
+    assert_eq!(without, !cfg!(feature = "hardware-key"));
+}
+
 /// The settings page says what the run was started with: the program and
 /// whose it is, the arguments, the features, why the vault stays shut, and
 /// every variable of the list, set or not.
