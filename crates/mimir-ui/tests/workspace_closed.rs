@@ -10,7 +10,7 @@
 
 include!("support/workspace.rs");
 
-use mimir_proto::{ClosedWhy, IsolatedHow};
+use mimir_proto::{ClosedWhy, IsolatedHow, RecordIncomplete};
 
 /// The title a program set while its pane was isolated, as the gate is
 /// told it.
@@ -315,10 +315,29 @@ fn the_user_is_told_that_the_record_is_not_complete(cx: &mut TestAppContext) {
         why: ClosedWhy::BeforeTheRecord,
     });
     assert_eq!(notice(&mut setup), before);
-    setup.event(Event::IsolatedRecordIncomplete { begun_anew: false });
-    let said = notice(&mut setup).expect("a word");
-    assert_eq!(said, mimir_ui::text("notice.isolated_record_before", "en"));
-    setup.event(Event::IsolatedRecordIncomplete { begun_anew: true });
-    let failure = failure_said(&mut setup);
-    assert_eq!(failure, mimir_ui::text("notice.isolated_record_anew", "en"));
+    for (why, key) in [
+        (
+            RecordIncomplete::BeforeTheRecord,
+            "notice.isolated_record_before",
+        ),
+        (
+            RecordIncomplete::Unsealed,
+            "notice.isolated_record_unsealed",
+        ),
+    ] {
+        setup.event(Event::IsolatedRecordIncomplete { why });
+        let said = notice(&mut setup).expect("a word");
+        assert_eq!(said, mimir_ui::text(key, "en"));
+    }
+    for (why, key) in [
+        (RecordIncomplete::Changed, "notice.isolated_record_anew"),
+        (
+            RecordIncomplete::EndedWithoutAWord,
+            "notice.isolated_record_unfinished",
+        ),
+    ] {
+        setup.event(Event::IsolatedRecordIncomplete { why });
+        let failure = failure_said(&mut setup);
+        assert_eq!(failure, mimir_ui::text(key, "en"));
+    }
 }

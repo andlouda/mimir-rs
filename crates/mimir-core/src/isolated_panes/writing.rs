@@ -1,7 +1,7 @@
 //! How the entries of the panes that ran isolated get onto the disk
 //! (`docs/SPEC.md`, "Isolation: was über ein Terminal hinaus gilt", "Seit
 //! wann die Einträge vollständig sind"; finding N2 of the review of 27
-//! December 2026).
+//! December 2026, M2 and M3 of the one of the day after).
 //!
 //! An entry that could not be written used to leave the record as it was:
 //! whole, by its own word, and without the isolation. If Mimir then ended
@@ -15,15 +15,23 @@
 //!    from a disk that is full.
 //! 3. What failed is owed, and tried again with every later write and at
 //!    the end of the core. Only once nothing is owed that entry comes back.
+//! 4. A run that ends before any of this leaves its file behind
+//!    (`super::all_runs`).
+//!
+//! That entry is one for all runs on the directory. Each reads it, adds what
+//! it writes itself and puts it back, all in the turn of all runs; no run
+//! keeps a count of its own. Without that turn nothing is added and nothing
+//! comes back: then the word that the record is whole goes.
 //!
 //! So the next start finds a record that is not whole, begins it anew, and
-//! says so once (`IsolatedPanes::begin_the_record`). The limit: a disk that
-//! lets nothing be removed either keeps the old word.
+//! says so once (`super::starting`). The limit: a disk that lets nothing be
+//! removed either keeps the old word.
 
 use std::collections::BTreeSet;
 use std::sync::PoisonError;
 
-use super::pane_records::{HORIZON_ID, KIND};
+use super::all_runs::Turn;
+use super::pane_records::{horizon_of, HORIZON_ID, KIND};
 use super::{IsolatedPanes, Place};
 use crate::store::Store;
 
@@ -39,91 +47,127 @@ impl IsolatedPanes {
             return true;
         };
         let _turn = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        let counted = self.count_first(store, ids);
         let due: BTreeSet<String> = {
             let known = self.known();
+            if ids.is_empty() && !known.owes_the_disk() {
+                return true;
+            }
             known.owed.iter().chain(ids).cloned().collect()
+        };
+        let all_runs = Turn::take(store);
+        let counted = if all_runs.is_some() || self.known().uncounted(ids).is_empty() {
+            self.count_first(store, ids)
+        } else {
+            self.withdraw(store);
+            false
         };
         let mut written = true;
         for id in &due {
-            let entry = self.known().here.get(id).cloned();
+            let entry = self.known().to_write(id);
             let Some(entry) = entry else {
                 continue;
             };
-            if store.put(KIND, id, &entry).is_ok() {
-                self.known().owed.remove(id);
-            } else {
-                self.known().owed.insert(id.clone());
-                written &= !ids.contains(id);
-            }
+            let is_written = store.put(KIND, id, &entry).is_ok();
+            self.known().was_written(id, is_written);
+            written &= is_written || !ids.contains(id);
         }
-        let whole = self.settle(store);
+        let whole = self.settle(store, all_runs.as_ref());
         written && (counted || whole)
     }
 
     /// Puts the entries that are new into the count, before any of them is
     /// written. `false` where the count could not be written: then the
-    /// record says no more that it is whole.
+    /// record says no more that it is whole. While nothing says that it is,
+    /// there is no count: they go into it when that comes back. In the turn
+    /// of all runs, if there is anything to add.
     pub(super) fn count_first(&self, store: &Store, ids: &[String]) -> bool {
-        let horizon = {
-            let mut known = self.known();
-            let new: BTreeSet<String> = ids
-                .iter()
-                .filter(|id| known.here.contains_key(*id) && !known.counted.contains(*id))
-                .cloned()
-                .collect();
-            if new.is_empty() {
-                return true;
-            }
-            let more = u64::try_from(new.len()).unwrap_or(u64::MAX);
-            known.counted.extend(new);
-            // The number is one a file gave: never past what fits.
-            if let Some(horizon) = known.horizon.as_mut() {
-                horizon.entries = horizon.entries.saturating_add(more);
-            }
-            // While it is withdrawn it comes back with everything that is
-            // owed, or not at all.
-            known.horizon.filter(|_| !known.withdrawn)
-        };
-        let Some(horizon) = horizon else {
+        let Some(mut horizon) = horizon_of(store) else {
             return true;
         };
+        let new = {
+            let mut known = self.known();
+            known.sees(&horizon);
+            known.uncounted(ids)
+        };
+        if new.is_empty() {
+            return true;
+        }
+        // The number is one a file gave: never past what fits.
+        let more = u64::try_from(new.len()).unwrap_or(u64::MAX);
+        horizon.entries = horizon.entries.saturating_add(more);
         let put = store.put(KIND, HORIZON_ID, &horizon).is_ok();
-        if !put {
+        if put {
+            self.known().are_counted(new);
+        } else {
             self.withdraw(store);
         }
         put
     }
 
     /// Whether the record says that it is whole exactly if it is: takes that
-    /// word away while anything is owed, and gives it back once nothing is.
-    /// `false` while it is taken away.
-    fn settle(&self, store: &Store) -> bool {
-        let (owes, withdrawn, horizon) = {
+    /// word away while anything is owed, or while the next start would not
+    /// know of this run, and gives it back once neither is so. `false` while
+    /// it is taken away.
+    fn settle(&self, store: &Store, all_runs: Option<&Turn>) -> bool {
+        let is_open = self.run.is_open(store);
+        let (owes, withdrawn) = {
             let known = self.known();
-            (!known.owed.is_empty(), known.withdrawn, known.horizon)
+            (!known.owed.is_empty(), known.withdrawn)
         };
-        if owes {
+        if owes || !is_open {
             self.withdraw(store);
             return false;
         }
-        if !withdrawn {
+        let Some(mut horizon) = withdrawn else {
             return true;
+        };
+        let Some(all_runs) = all_runs else {
+            return false;
+        };
+        // It is there: another run began the record anew, or it could not be
+        // taken away.
+        if horizon_of(store).is_some() {
+            self.known().withdrawn = None;
+            return self.count_first(store, &[]);
         }
-        let back = horizon.is_some_and(|horizon| store.put(KIND, HORIZON_ID, &horizon).is_ok());
+        if !all_runs.is_still_of(horizon.known_since_ms) {
+            // Another run began it anew since and took that away itself: the
+            // older word is nobody's to give back.
+            self.known().withdrawn = None;
+            return false;
+        }
+        let new = self.known().uncounted(&[]);
+        let more = u64::try_from(new.len()).unwrap_or(u64::MAX);
+        horizon.entries = horizon.entries.saturating_add(more);
+        let back = store.put(KIND, HORIZON_ID, &horizon).is_ok();
         if back {
-            self.known().withdrawn = false;
+            let mut known = self.known();
+            known.are_counted(new);
+            known.withdrawn = None;
         } else {
-            self.withdraw(store);
+            let _ = store.withdraw(KIND, HORIZON_ID);
         }
         back
     }
 
-    /// Takes away the entry that says since when the record is whole. Tried
-    /// again with every write while something is owed.
-    fn withdraw(&self, store: &Store) {
-        self.known().withdrawn = true;
+    /// Takes away the entry that says since when the record is whole, and
+    /// keeps what it said. Tried again with every write while something is
+    /// owed. The one change of it that needs no turn: it gives nothing.
+    pub(super) fn withdraw(&self, store: &Store) {
+        if let Some(horizon) = horizon_of(store) {
+            let mut known = self.known();
+            known.sees(&horizon);
+            known.withdrawn = Some(horizon);
+        }
         let _ = store.withdraw(KIND, HORIZON_ID);
+    }
+
+    /// The run ends in order: everything it noted is written, and then the
+    /// next start does not have to ask what became of it. Blocking.
+    pub(crate) fn ends(&self) {
+        let unwritten: Vec<String> = self.known().unwritten.iter().cloned().collect();
+        let _ = self.write(&unwritten);
+        self.run.ends();
     }
 }
 

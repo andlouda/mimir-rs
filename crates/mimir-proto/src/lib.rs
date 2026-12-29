@@ -156,6 +156,25 @@ pub enum ClosedWhy {
     BeforeTheRecord,
 }
 
+/// Why Mimir's record of the panes that ran isolated does not speak for
+/// every session (`Event::IsolatedRecordIncomplete`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordIncomplete {
+    /// A session of before this run was entered closed to clients: the
+    /// record does not reach back to it ([`ClosedWhy::BeforeTheRecord`]).
+    BeforeTheRecord,
+    /// There is a vault, and the record carries no seal: every session of
+    /// before this run begins isolated.
+    Unsealed,
+    /// Entries were missing or changed when Mimir started, and the record
+    /// begins there.
+    Changed,
+    /// An earlier run ended without a word (a crash, a power cut): what ran
+    /// isolated in it is not known, and the record begins with this start.
+    EndedWithoutAWord,
+}
+
 impl Request {
     /// The pane a request touches, if it names one. Whoever lets requests
     /// in from outside the window refuses the ones for an isolated pane.
@@ -3366,13 +3385,11 @@ pub enum Event {
         files: u32,
     },
     /// Mimir's record of the panes that ran isolated does not say of every
-    /// session that no pane ran isolated in it. `begun_anew`: entries were
-    /// missing or changed when Mimir started, and the record begins there.
-    /// Otherwise a session of before this run was entered closed for it
-    /// ([`ClosedWhy::BeforeTheRecord`]). Each at most once in a run. Goes to
-    /// the window only.
+    /// session that no pane ran isolated in it, and why. What a session that
+    /// was entered brought up, and what the start found, each at most once
+    /// in a run. Goes to the window only.
     IsolatedRecordIncomplete {
-        begun_anew: bool,
+        why: RecordIncomplete,
     },
     /// A program that connected to the socket of the control interface
     /// was turned away before it was greeted: it runs inside an isolated

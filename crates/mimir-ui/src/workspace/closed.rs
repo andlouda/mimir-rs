@@ -28,7 +28,7 @@
 
 use mimir_core::CLOSED_TAIL;
 use mimir_proto::control::PaneInfo;
-use mimir_proto::{ClosedWhy, ErrorCode, IsolatedHow, PaneId};
+use mimir_proto::{ClosedWhy, ErrorCode, IsolatedHow, PaneId, RecordIncomplete};
 use rust_i18n::t;
 
 use super::Workspace;
@@ -128,17 +128,26 @@ impl Workspace {
     }
 
     /// The record of the panes that ran isolated does not say of every
-    /// session that none ran in it: the user is told what follows, as a
-    /// failure where entries were missing or changed.
+    /// session that none ran in it: the user is told why and what follows, as
+    /// a failure where entries were missing or changed, or a run ended
+    /// without a word.
     pub(super) fn isolated_record_incomplete(
         &mut self,
-        begun_anew: bool,
+        why: RecordIncomplete,
         cx: &mut gpui::Context<Self>,
     ) {
-        if begun_anew {
-            self.show_notice(t!("notice.isolated_record_anew").into_owned(), cx);
+        let (said, is_failure) = match why {
+            RecordIncomplete::BeforeTheRecord => (t!("notice.isolated_record_before"), false),
+            RecordIncomplete::Unsealed => (t!("notice.isolated_record_unsealed"), false),
+            RecordIncomplete::Changed => (t!("notice.isolated_record_anew"), true),
+            RecordIncomplete::EndedWithoutAWord => {
+                (t!("notice.isolated_record_unfinished"), true)
+            }
+        };
+        if is_failure {
+            self.show_notice(said.into_owned(), cx);
         } else {
-            self.note = Some(t!("notice.isolated_record_before").into_owned());
+            self.note = Some(said.into_owned());
             cx.notify();
         }
     }

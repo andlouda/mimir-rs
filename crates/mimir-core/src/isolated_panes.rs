@@ -47,6 +47,12 @@
 //!   beside them, never in their place. And it says since when it is whole
 //!   ([`pane_records::Horizon`]), so that a folder that is empty or was
 //!   emptied never reads as "no pane ran isolated".
+//! - **Beside a vault nothing the disk alone says loosens anything**
+//!   ([`vouched`]): not a lifting, not the end of a session, not a missing
+//!   entry. A session of before then begins isolated, unless this run made
+//!   it or noted itself that it was lifted.
+//! - **A run that ends without a word is noticed**, and several runs on one
+//!   data directory share one count (`all_runs`, `starting`, `writing`).
 //! - **A place that cannot be used** keeps nothing: what this run is told
 //!   holds in memory, and the window is told that it ends with the run.
 //!
@@ -54,24 +60,29 @@
 //! disk took it. And what marked a session when this run read it marks it
 //! until this run retires it, whatever the disk says later (`known`).
 
+use std::collections::BTreeMap;
 #[cfg(test)]
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use mimir_proto::{ClosedWhy, IsolatedHow};
+use mimir_proto::{ClosedWhy, IsolatedHow, RecordIncomplete};
 
 use crate::data_place::DataPlace;
 use crate::seal::{SealState, Seals};
 use crate::store::Store;
 
+mod all_runs;
 mod by_made;
 mod known;
 pub mod pane_records;
 pub mod read_side;
+mod starting;
 mod writing;
 
 use known::{Known, Period};
-use pane_records::{Ended, Entries, Horizon, Made, PaneEntry, HORIZON_ID, KIND, MAX_ENTRIES};
+#[cfg(test)]
+use pane_records::KIND;
+use pane_records::{Ended, Entries, Made, PaneEntry, MAX_ENTRIES};
 pub use read_side::{Records, Unknown};
 
 /// Where the entries are kept.
@@ -127,6 +138,8 @@ pub(crate) struct Marked {
 #[derive(Clone)]
 pub(crate) struct IsolatedPanes {
     place: Place,
+    /// That this run has the record open.
+    run: Arc<all_runs::RunMark>,
     known: Arc<Mutex<Known>>,
     /// Held while an entry is taken from memory and put on the disk: of two
     /// writes of one entry the later state is the one that stays there.
@@ -156,36 +169,29 @@ impl IsolatedPanes {
         Self::keeping(place, MAX_ENTRIES)
     }
 
-    /// The same with another bound on how many entries are kept: the
-    /// bound itself is too many files for a test.
-    fn keeping(place: Place, most: usize) -> Self {
-        let panes = Self {
-            place,
-            known: Arc::new(Mutex::new(Known::new())),
-            writing: Arc::default(),
-            seals: Seals::none(),
-        };
-        // Before anything is taken into the memory of the run: an entry
-        // an earlier run left without an end gets one, and the oldest go.
-        panes.end_what_stood();
-        panes.begin_the_record();
-        panes.prune(most);
-        panes.refresh();
-        panes.known().whole_at_the_start();
-        panes
-    }
-
     /// With the seals of the run. Until then the record counts as one of a
     /// run without a vault.
     pub(crate) fn beside(self, seals: Seals) -> Self {
-        Self { seals, ..self }
+        let panes = Self { seals, ..self };
+        panes.vouched();
+        panes
     }
 
     /// Whether the record may say that something did not run isolated:
     /// while there is a vault, what carries no seal says no such thing, and
-    /// the record carries none yet. May look at the disk.
+    /// the record carries none yet. May look at the disk; what it found is
+    /// what the task of the core goes by until somebody looks again
+    /// ([`IsolatedPanes::was_vouched`]).
     pub(crate) fn vouched(&self) -> bool {
-        vouched(self.seals.state())
+        let vouched = vouched(self.seals.state());
+        self.known().vouched = vouched;
+        vouched
+    }
+
+    /// The same as it was at the last look: the start of the run, the start
+    /// of a pane in a session, a pane on a host. From memory.
+    pub(crate) fn was_vouched(&self) -> bool {
+        self.known().vouched
     }
 
     /// Whether this run keeps a record at all: a core without a place for
@@ -198,20 +204,35 @@ impl IsolatedPanes {
     /// of its panes ran isolated; `None` where it cannot say that: it was
     /// not whole when this run began, or nobody vouches for it. May look at
     /// the disk.
+    #[cfg(test)]
     pub(crate) fn speaks_since(&self) -> Option<u64> {
-        let since = self.known().speaks_since;
-        since.filter(|_| self.vouched())
+        self.speaks().0
     }
 
-    /// Whether this start found a record that was not whole, and began it
-    /// anew: entries were removed or changed outside Mimir. Said once.
-    pub(crate) fn begun_anew_to_say(&self) -> bool {
+    /// The time since when the record says of a session of before this run
+    /// that none of its panes ran isolated, `None` where it cannot say that
+    /// (it was not whole when this run began, or nobody vouches for it); and
+    /// whether somebody vouches for it, by the same look. May look at the
+    /// disk.
+    pub(crate) fn speaks(&self) -> (Option<u64>, bool) {
+        let vouched = self.vouched();
+        let since = self.known().speaks_since;
+        (since.filter(|_| vouched), vouched)
+    }
+
+    /// Whether this start began the record anew, and why. Said once.
+    pub(crate) fn why_begun_anew(&self) -> Option<RecordIncomplete> {
         self.known().begun_anew
+    }
+
+    #[cfg(test)]
+    pub(crate) fn begun_anew_to_say(&self) -> bool {
+        self.why_begun_anew().is_some()
     }
 
     /// The window took that word.
     pub(crate) fn said_begun_anew(&self) {
-        self.known().begun_anew = false;
+        self.known().begun_anew = None;
     }
 
     fn known(&self) -> MutexGuard<'_, Known> {
@@ -234,86 +255,6 @@ impl IsolatedPanes {
         self.known().read(disk);
     }
 
-    /// An entry of an earlier run without an end: that run ended without a
-    /// word (a crash, a kill). Its pane is gone, so the entry gets the end
-    /// "the pane went", at the time of this start. The isolation of its
-    /// session stood, and counts as standing on. Without this an entry of
-    /// a pane without a session would say "still isolated" for good.
-    fn end_what_stood(&self) {
-        let Place::Open(store) = &self.place else {
-            return;
-        };
-        let Some(entries) = self.on_disk() else {
-            return;
-        };
-        if entries
-            .kept
-            .iter()
-            .all(|kept| kept.entry.until_ms.is_some())
-        {
-            return;
-        }
-        // Not earlier than any time an entry names: also where the clock
-        // of this machine was set back since.
-        let now_ms = {
-            let mut known = self.known();
-            known.heed(&entries);
-            known.tick(crate::record_clock::now_ms())
-        };
-        for kept in entries.kept {
-            if kept.entry.until_ms.is_some() {
-                continue;
-            }
-            let mut entry = kept.entry;
-            entry.until_ms = Some(now_ms.max(entry.since_ms));
-            entry.ended = Some(Ended::Gone);
-            let _ = store.put(KIND, &kept.id, &entry);
-        }
-    }
-
-    /// Writes down since when the entries are whole ([`Horizon`]), where
-    /// nothing says it: at the first start that keeps entries, after all of
-    /// them were removed, and where one went that Mimir did not let go
-    /// itself. What was before this start is not known then, and counts as
-    /// isolated; what begins after it is judged. An empty folder is never
-    /// taken for "no pane ever ran isolated".
-    fn begin_the_record(&self) {
-        let Place::Open(store) = &self.place else {
-            return;
-        };
-        let Some(entries) = self.on_disk() else {
-            return;
-        };
-        if entries.is_whole() {
-            return;
-        }
-        // No folder at all is that of the first start; anything else is a
-        // record that is not as it has to be, also an empty folder: the one
-        // entry of it could not be written (`writing`, finding N2).
-        self.known().begun_anew = entries.known_since_ms.is_some()
-            || entries.removed_ms.is_some()
-            || entries.files() > 0
-            || store.has_kind(KIND);
-        let now_ms = crate::record_clock::now_ms();
-        let mut horizon = Horizon {
-            known_since_ms: now_ms.max(entries.known_since_ms.unwrap_or(0)),
-            accounted_ms: now_ms.max(entries.removed_ms.unwrap_or(0)),
-            entries: 0,
-        };
-        // If it cannot be written, the entries stay "not known". Counted
-        // once it is there: the file it replaces may have been a damaged one.
-        // An old one whose count does not fit must not stay either: the
-        // entries of this run could make it fit.
-        if store.put(KIND, HORIZON_ID, &horizon).is_err() {
-            let _ = store.withdraw(KIND, HORIZON_ID);
-            return;
-        }
-        horizon.entries = self.on_disk().map_or(0, |entries| entries.files());
-        if horizon.entries > 0 && store.put(KIND, HORIZON_ID, &horizon).is_err() {
-            let _ = store.withdraw(KIND, HORIZON_ID);
-        }
-    }
-
     /// Every entry as it is told (`read_side`), or that they are not known:
     /// the place cannot be used or is none, the entries cannot be listed,
     /// one of them does not read, or nothing says since when they are whole
@@ -326,70 +267,43 @@ impl IsolatedPanes {
     pub(crate) fn records(&self) -> Result<Records, Unknown> {
         // Not between an entry that is written and its place in the count.
         let turn = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        self.refresh();
-        let (disk, over) = {
-            let known = self.known();
-            let disk = match (&self.place, &known.disk) {
-                (Place::NoPlace, _) => return Err(Unknown::NoPlace),
-                (Place::Unusable, _) => return Err(Unknown::PlaceUnusable),
-                (Place::Open(_), None) => return Err(Unknown::Unread),
-                (Place::Open(_), Some(disk)) => disk,
-            };
-            if disk.unjudged > 0 || !disk.half_read.is_empty() {
-                return Err(Unknown::Unread);
+        let mut looked = self.look();
+        let is_let_go = matches!(looked, Err(Unknown::LetGo));
+        if let (true, Place::Open(store)) = (is_let_go, &self.place) {
+            // Another run may stand between the two just now.
+            if let Some(_all_runs) = all_runs::Turn::take(store) {
+                looked = self.look();
             }
-            if !disk.is_whole() {
-                return Err(Unknown::LetGo);
-            }
-            (disk.clone(), known.over_the_disk())
-        };
+        }
         drop(turn);
         // Put together from that one look without either lock: the task of
         // the core waits for the first (finding N10).
-        Ok(Records::of(disk.with(&over)))
+        looked.map(|(disk, over)| Records::of(disk.with(&over)))
+    }
+
+    /// One look for [`IsolatedPanes::records`]: what the disk says, and what
+    /// goes over it.
+    fn look(&self) -> Result<(Entries, BTreeMap<String, PaneEntry>), Unknown> {
+        self.refresh();
+        let known = self.known();
+        let disk = match (&self.place, &known.disk) {
+            (Place::NoPlace, _) => return Err(Unknown::NoPlace),
+            (Place::Unusable, _) => return Err(Unknown::PlaceUnusable),
+            (Place::Open(_), None) => return Err(Unknown::Unread),
+            (Place::Open(_), Some(disk)) => disk,
+        };
+        if disk.unjudged > 0 || !disk.half_read.is_empty() {
+            return Err(Unknown::Unread);
+        }
+        if known.unsure || !disk.is_whole() {
+            return Err(Unknown::LetGo);
+        }
+        Ok((disk.clone(), known.over_the_disk()))
     }
 
     /// Whether the place of the entries cannot be used in this run.
     pub(crate) fn place_unusable(&self) -> bool {
         matches!(self.place, Place::Unusable)
-    }
-
-    /// Lets entries go that have ended and mark no session, where there
-    /// are more than `most` ([`MAX_ENTRIES`]), the ones that were over
-    /// longest ago first, and the notes of entries that went long ago.
-    /// Before any goes, the one entry that says up to when entries were
-    /// let go is written ([`Horizon`]); if it cannot be, none goes.
-    fn prune(&self, most: usize) {
-        let Place::Open(store) = &self.place else {
-            return;
-        };
-        let Some(entries) = self.on_disk() else {
-            return;
-        };
-        let going = entries.to_prune(most);
-        let Some(latest) = going.iter().map(|(_, over_at)| *over_at).max() else {
-            return;
-        };
-        let mut horizon = Horizon {
-            known_since_ms: latest.max(entries.known_since_ms.unwrap_or(0)),
-            accounted_ms: entries.accounted_ms,
-            entries: entries.entries,
-        };
-        if store.put(KIND, HORIZON_ID, &horizon).is_err() {
-            return;
-        }
-        for (id, _) in &going {
-            let _ = store.delete(KIND, id);
-        }
-        // The notes these left are Mimir's own doing. If this is not
-        // written, the next start begins the record anew: nothing is taken
-        // for whole that is not.
-        if let Some(left) = self.on_disk() {
-            horizon.accounted_ms = horizon.accounted_ms.max(left.removed_ms.unwrap_or(0));
-            horizon.entries = left.files();
-            let _ = store.put(KIND, HORIZON_ID, &horizon);
-        }
-        let _ = store.purge_marks(KIND, crate::store::MARK_AGE_MS);
     }
 
     /// The entries as they are told: what the disk said last, with what
@@ -426,16 +340,55 @@ impl IsolatedPanes {
     /// isolation of the pane that showed it last was never lifted, or
     /// nobody can say that because entries do not read. What does not read
     /// never opens anything; only the user lifts, and what they lifted in
-    /// this run is known without the disk. From memory: never waits.
+    /// this run is known without the disk. As the entries have it, vouched
+    /// for or not: what follows where they are not is said once it is known
+    /// that the session was there before (`core/entered.rs`), and for a host
+    /// by [`IsolatedPanes::begins_isolated_on_host`]. From memory: never
+    /// waits.
     pub(crate) fn begins_isolated(&self, profile: Option<&str>, session: &str) -> bool {
         self.known()
-            .left_isolated(profile, &pane_records::held_as(session))
+            .said_isolated(profile, &pane_records::held_as(session))
+    }
+
+    /// The same for a session on a host that is taken up again. While nobody
+    /// vouches for the record, neither a lifting nor a missing entry on the
+    /// disk says "not isolated": only that this run made the session, or what
+    /// it noted of it last itself. May look at the disk.
+    pub(crate) fn begins_isolated_on_host(&self, profile: &str, session: &str) -> bool {
+        let vouched = self.vouched();
+        let keeps = self.keeps();
+        let held = &pane_records::held_as(session);
+        let known = self.known();
+        let known_here = known.made_on_hosts.contains(session)
+            || known.noted_here(Some(profile), held).is_some();
+        known.left_isolated(Some(profile), held) || (keeps && !vouched && !known_here)
+    }
+
+    /// This run made a session of this name on a host.
+    pub(crate) fn made_on_host(&self, session: &str) {
+        self.known().made_on_hosts.insert(session.to_owned());
+    }
+
+    /// Whether it did.
+    pub(crate) fn is_made_on_host(&self, session: &str) -> bool {
+        self.known().made_on_hosts.contains(session)
+    }
+
+    /// Whether this run itself noted last how it stands with a session of
+    /// this machine that a pane has entered: by what tells it from every
+    /// other, or, where its entry has none of that, by its name. Only that
+    /// counts for "not isolated" while nobody vouches for the record. From
+    /// memory.
+    pub(crate) fn spoke_of(&self, session: &str, made: Option<Made>) -> bool {
+        self.known()
+            .spoke_of(None, &pane_records::held_as(session), made)
     }
 
     /// The sessions of one profile (`None`: this machine) that a pane ran
     /// isolated in, one for each entry that marks: under which name, what
     /// tells the session from every other, and whether the isolation of
-    /// that name, or of that session, stood. From memory.
+    /// that name, or of that session, stood. While nobody vouches for the
+    /// record, one that only the disk says was lifted stands. From memory.
     pub(crate) fn marked(&self, profile: Option<&str>) -> Vec<Marked> {
         let known = self.known();
         let standing = known.standing(profile).into_iter();
@@ -457,7 +410,7 @@ impl IsolatedPanes {
     /// of those, renamed?). From memory.
     pub(crate) fn asks_first(&self, profile: Option<&str>, session: &str) -> bool {
         let known = self.known();
-        known.left_isolated(profile, &pane_records::held_as(session))
+        known.said_isolated(profile, &pane_records::held_as(session))
             || known
                 .marking()
                 .any(|(_, entry)| entry.profile.as_deref() == profile && entry.made().is_some())

@@ -3345,9 +3345,7 @@ impl Workspace {
             // a pane begins closed.
             Event::PaneClosedToClients { pane, why } => self.closed_to_clients(pane, why, cx),
             Event::IsolatedEntriesUnread { files } => self.isolated_entries_unread(files, cx),
-            Event::IsolatedRecordIncomplete { begun_anew } => {
-                self.isolated_record_incomplete(begun_anew, cx)
-            }
+            Event::IsolatedRecordIncomplete { why } => self.isolated_record_incomplete(why, cx),
             Event::ClientTurnedAway { placed } => self.client_turned_away(placed, cx),
             // `ssh-keygen` for a key on the hardware key has ended.
             Event::SshKeyMade { pane, outcome } => self.keygen_ended(pane, outcome, window, cx),

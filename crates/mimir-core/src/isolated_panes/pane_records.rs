@@ -24,11 +24,14 @@
 //! - **Plain files.** No seal is over them on this branch (the seals of
 //!   the store hold 300 entries in all, `crate::seal::MAX_SEALS`; these
 //!   entries are more; a seal over the list of the marks is a branch of
-//!   its own). An entry that somebody puts there closes more, with the one
-//!   exception the specification names (a planted lifting, across a
-//!   restart). One that somebody removes or rewrites between two runs
-//!   takes its mark with it: the stated limit. During a run the disk can
-//!   take nothing (`super::known`).
+//!   its own). **Beside a vault they can only make things stricter**
+//!   ([`super::vouched`]). Without one, an entry that somebody puts there
+//!   closes more, with the one exception the specification names (a planted
+//!   lifting, across a restart), and one that somebody removes or rewrites
+//!   between two runs takes its mark with it: the stated limit. During a run
+//!   the disk can take nothing (`super::known`).
+//! - **Beside the entries** lie the files of the runs themselves
+//!   (`super::all_runs`); none ends in `.json`, so none is read as an entry.
 
 use std::collections::BTreeMap;
 
@@ -51,6 +54,12 @@ pub const MAX_ENTRIES: usize = 20_000;
 /// The id of the one entry that says since when the entries are whole
 /// ([`Horizon`]).
 pub const HORIZON_ID: &str = "00000000000000000000000000000000";
+/// How far ahead of the clock a time in a file may lie. One beyond that is
+/// no time this machine gave, or its clock was set back by more than anybody
+/// can judge by: the file counts as one that does not read. Without a bound a
+/// single file holds the clock of the entries up for good, and no isolation
+/// after it ever ends (finding L1 of the review of 28 December 2026).
+pub const AHEAD_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The one entry of the kind that is no pane's: of the time up to
 /// `known_since_ms` the entries are not all that was (the record began
@@ -200,6 +209,11 @@ impl PaneEntry {
             (None, None) => true,
         }
     }
+
+    /// Whether it names a time after `latest`.
+    fn names_a_time_after(&self, latest: u64) -> bool {
+        Entries::over_at(self) > latest
+    }
 }
 
 /// An entry as the store keeps it.
@@ -246,6 +260,11 @@ pub struct Entries {
     pub accounted_ms: u64,
     /// How many entries there have to be ([`Horizon::entries`]).
     pub entries: u64,
+    /// The entry that says since when lies ahead of the clock
+    /// ([`AHEAD_MS`]). It is in `unjudged`, and nobody begins the record
+    /// anew over it: the clock may have been set back, and that time would
+    /// go back with it.
+    pub ahead: bool,
 }
 
 /// What a session is called in an entry: its name, if the name is of
@@ -361,18 +380,39 @@ fn horizon_in(value: &Value) -> Option<Horizon> {
     serde_json::from_value::<Horizon>(value.clone()).ok()
 }
 
+/// The latest time a file may name now ([`AHEAD_MS`]).
+fn latest_time() -> u64 {
+    crate::record_clock::now_ms().saturating_add(AHEAD_MS)
+}
+
+fn is_ahead(horizon: &Horizon, latest: u64) -> bool {
+    horizon.known_since_ms > latest || horizon.accounted_ms > latest
+}
+
+/// The entry that says since when the entries are whole, as the disk has it
+/// now; `None` where there is none that counts. For whoever changes it, in
+/// the turn of all runs (`super::all_runs`).
+pub(super) fn horizon_of(store: &Store) -> Option<Horizon> {
+    let found = store.get::<Value>(KIND, HORIZON_ID).ok()??;
+    horizon_in(&found.value?).filter(|horizon| !is_ahead(horizon, latest_time()))
+}
+
 /// Reads the entries of a store. An error only where the kind cannot be
 /// listed at all.
 pub fn read(store: &Store) -> Result<Entries, StoreError> {
     let listing = store.list::<Value>(KIND)?;
+    let latest = latest_time();
+    // An entry that went left its note. One from ahead of the clock would
+    // explain every later one, and counts as a file that does not read.
+    let (notes, notes_ahead): (Vec<u64>, Vec<u64>) = listing
+        .entries
+        .iter()
+        .filter_map(|found| found.deleted)
+        .partition(|time| *time <= latest);
+    let unread = listing.damaged.len().saturating_add(notes_ahead.len());
     let mut entries = Entries {
-        unjudged: u32::try_from(listing.damaged.len()).unwrap_or(u32::MAX),
-        // An entry that went left its note.
-        removed_ms: listing
-            .entries
-            .iter()
-            .filter_map(|found| found.deleted)
-            .max(),
+        unjudged: u32::try_from(unread).unwrap_or(u32::MAX),
+        removed_ms: notes.into_iter().max(),
         ..Entries::default()
     };
     for found in listing.live() {
@@ -380,6 +420,11 @@ pub fn read(store: &Store) -> Result<Entries, StoreError> {
             continue;
         };
         if let Some(horizon) = horizon_in(value) {
+            if is_ahead(&horizon, latest) {
+                entries.ahead = true;
+                entries.unjudged = entries.unjudged.saturating_add(1);
+                continue;
+            }
             let since = entries.known_since_ms.unwrap_or(0);
             entries.known_since_ms = Some(since.max(horizon.known_since_ms));
             entries.accounted_ms = entries.accounted_ms.max(horizon.accounted_ms);
@@ -387,14 +432,17 @@ pub fn read(store: &Store) -> Result<Entries, StoreError> {
             continue;
         }
         match serde_json::from_value::<PaneEntry>(value.clone()) {
-            Ok(entry) if entry.is_sound() => entries.kept.push(Kept {
-                id: found.id.clone(),
-                modified: found.modified,
-                device: found.device.clone(),
-                entry,
-            }),
-            // It does not read, or its names are none of Mimir's: what it
-            // names is still closed, if it names a session at all.
+            Ok(entry) if entry.is_sound() && !entry.names_a_time_after(latest) => {
+                entries.kept.push(Kept {
+                    id: found.id.clone(),
+                    modified: found.modified,
+                    device: found.device.clone(),
+                    entry,
+                });
+            }
+            // It does not read, its names are none of Mimir's, or it names a
+            // time ahead of the clock: what it names is still closed, if it
+            // names a session at all.
             _ => match named_in(value) {
                 Some(session) => entries.half_read.push(session),
                 None => entries.unjudged = entries.unjudged.saturating_add(1),
@@ -421,15 +469,6 @@ impl Entries {
         u64::try_from(read)
             .unwrap_or(u64::MAX)
             .saturating_add(u64::from(self.unjudged))
-    }
-
-    /// The entry that says since when the entries are whole, as it was read.
-    pub fn horizon(&self) -> Option<Horizon> {
-        Some(Horizon {
-            known_since_ms: self.known_since_ms?,
-            accounted_ms: self.accounted_ms,
-            entries: self.entries,
-        })
     }
 
     /// Whether the entries are all that was since
@@ -463,8 +502,8 @@ impl Entries {
         intervals
     }
 
-    /// When an entry that has ended and marks nothing was over for good:
-    /// the latest time it names.
+    /// The latest time an entry names: when one that has ended and marks
+    /// nothing was over for good.
     fn over_at(entry: &PaneEntry) -> u64 {
         let times = [entry.until_ms, entry.lifted_ms, entry.session_over_ms];
         times

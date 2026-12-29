@@ -1087,7 +1087,6 @@ impl Core {
             begins_closed: None,
             enters_new: false,
             made_here: Vec::new(),
-            made_on_hosts: HashSet::new(),
             pane_made: HashMap::new(),
             said_unproven: false,
             told_away: Arc::default(),
@@ -1736,10 +1735,9 @@ struct State {
     /// is not there yet: a pane of this run, not one that came back.
     enters_new: bool,
     /// The sessions of this machine that panes of this run made
-    /// ([`entered`]): of these it is known what ran in them.
+    /// ([`entered`]): of these it is known what ran in them. The same for
+    /// hosts is kept with the record (`IsolatedPanes::made_on_host`).
     made_here: Vec<crate::isolated_panes::pane_records::Made>,
-    /// The same for hosts, by the names this run gave them.
-    made_on_hosts: HashSet<String>,
     /// What tells the session of a pane of this machine from every other, by
     /// the word of the pane's own client of tmux.
     pane_made: HashMap<PaneId, crate::isolated_panes::pane_records::Made>,
@@ -6162,10 +6160,11 @@ impl State {
                         // Also where the entries cannot be read. And
                         // where the entry of the pane that showed the
                         // session last says that its isolation stood
-                        // (`crate::isolated_panes`), read now.
+                        // (`crate::isolated_panes`), read now; beside a
+                        // vault, unless this run knows it itself.
                         closed.refresh();
                         let was_isolated = remembered.was_isolated(name)
-                            || closed.begins_isolated(Some(id.as_str()), name);
+                            || closed.begins_isolated_on_host(id.as_str(), name);
                         Ok((profile, known, was_isolated, seen))
                     }
                     None => Ok((profile, false, false, seen)),
@@ -6512,7 +6511,7 @@ impl State {
             // ran isolated in it.
             let unproven = self.unproven_on_host(&session);
             if !taken {
-                self.made_on_hosts.insert(session.clone());
+                self.isolated_panes.made_on_host(&session);
             }
             self.begins_closed = self
                 .isolated_panes

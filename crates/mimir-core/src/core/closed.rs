@@ -36,7 +36,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use mimir_proto::{Event, IsolatedHow, PaneId, Response};
+use mimir_proto::{Event, IsolatedHow, PaneId, RecordIncomplete, Response};
 use tokio::sync::oneshot;
 
 use super::entered::{self, Arrived, Came};
@@ -70,6 +70,9 @@ pub(super) struct Entering {
     /// When the pane was asked for, in seconds since 1970 by the clock of
     /// this machine.
     pub(super) asked_s: u64,
+    /// This run itself noted last how it stands with the session the pane
+    /// has entered ([`IsolatedPanes::spoke_of`]): known once it has.
+    pub(super) spoken: bool,
 }
 
 impl Entering {
@@ -533,15 +536,15 @@ impl State {
     }
 
     /// The core stops: every isolation that stands ends as one whose pane
-    /// went, so that no entry is left without an end by a quit in order.
-    /// Blocking: for the end of the core.
+    /// went, so that no entry is left without an end by a quit in order, and
+    /// the record hears that this run is over. Blocking: for the end of the
+    /// core.
     pub(super) fn isolations_end_with_the_core(panes: &IsolatedPanes) {
         let now_ms = crate::record_clock::now_ms();
-        let mut ids = Vec::new();
         for pane in panes.isolated_now() {
-            ids.extend(panes.gone(pane, now_ms));
+            let _ = panes.gone(pane, now_ms);
         }
-        let _ = panes.write(&ids);
+        panes.ends();
     }
 
     /// Whether tmux is asked about a session of this machine before a pane
@@ -645,6 +648,7 @@ impl State {
             isolated: self.begins_isolated,
             new: self.enters_new,
             asked_s: crate::hook_server::now_ms() / 1000,
+            spoken: false,
         };
         self.not_entering();
         entering
@@ -677,6 +681,8 @@ impl State {
         if let Some(arrived) = arrived {
             let marks = self.isolated_panes.marked(None);
             let keeps = self.isolated_panes.keeps();
+            entering.spoken = session
+                .is_some_and(|name| self.isolated_panes.spoke_of(name, arrived.came.made()));
             entering = entered::judged(entering, arrived, &marks, &self.made_here, keeps);
             if let Came::Made(Some(made)) = arrived.came {
                 self.made_here.push(made);
@@ -689,13 +695,21 @@ impl State {
     }
 
     /// Tells the window once in a run that sessions of before begin closed
-    /// because the record does not say that no pane ran isolated in them.
-    /// Each such pane alone would be one word too many: after a restart it
-    /// can be all of them.
+    /// because the record does not say that no pane ran isolated in them, or,
+    /// beside a vault, isolated as well because it carries no seal. Each such
+    /// pane alone would be one word too many: after a restart it can be all
+    /// of them.
     pub(super) fn say_unproven(&mut self) {
-        let before = Some(mimir_proto::ClosedWhy::BeforeTheRecord);
-        if self.begins_closed == before && !self.said_unproven {
-            let told = Event::IsolatedRecordIncomplete { begun_anew: false };
+        let is_before = self.begins_closed == Some(mimir_proto::ClosedWhy::BeforeTheRecord);
+        let why = if self.begins_isolated && !self.isolated_panes.was_vouched() {
+            RecordIncomplete::Unsealed
+        } else if is_before {
+            RecordIncomplete::BeforeTheRecord
+        } else {
+            return;
+        };
+        if !self.said_unproven {
+            let told = Event::IsolatedRecordIncomplete { why };
             self.said_unproven = self.events.try_send(told).is_ok();
         }
     }
@@ -703,8 +717,11 @@ impl State {
     /// For a pane that takes up a session on a host: closed, unless this run
     /// made that session. The host's clock is not this machine's, so nothing
     /// compares the session with the time since which the record is whole.
+    /// Whether it begins isolated as well was said with the request
+    /// ([`IsolatedPanes::begins_isolated_on_host`]).
     pub(super) fn unproven_on_host(&self, session: &str) -> Option<mimir_proto::ClosedWhy> {
-        let proven = !self.isolated_panes.keeps() || self.made_on_hosts.contains(session);
+        let panes = &self.isolated_panes;
+        let proven = !panes.keeps() || panes.is_made_on_host(session);
         (!proven).then_some(mimir_proto::ClosedWhy::BeforeTheRecord)
     }
 
@@ -728,9 +745,10 @@ impl State {
                 self.isolated_panes.said_unread(files);
             }
         }
-        // The record was not as Mimir left it: said once.
-        if self.isolated_panes.begun_anew_to_say() {
-            let told = Event::IsolatedRecordIncomplete { begun_anew: true };
+        // The record was not as Mimir left it, or an earlier run ended
+        // without a word: said once.
+        if let Some(why) = self.isolated_panes.why_begun_anew() {
+            let told = Event::IsolatedRecordIncomplete { why };
             if self.events.try_send(told).is_ok() {
                 self.isolated_panes.said_begun_anew();
             }
