@@ -1316,6 +1316,45 @@ fn a_removal_plan_says_the_directory_goes_only_if_nothing_else_is_in_it(cx: &mut
     }
 }
 
+/// How the hook decides stood as a plain fact on a host whose profile does
+/// not check and which has no entry: nothing checks there.
+///
+/// Fails if the rows are built for every host that was asked about, or if
+/// they go although an entry still runs on the host.
+#[gpui::test]
+fn how_the_hook_decides_is_said_only_where_one_checks(cx: &mut TestAppContext) {
+    use mimir_proto::ssh::{HookMode, HostAgents};
+    use mimir_proto::{CheckState, HostCheckEntry, HostChecking, HostStanding};
+    let home = Home::new();
+    let (page, cx, _events) = open(cx, home.setup());
+    for (state, entry, said) in [
+        (CheckState::On, HostCheckEntry::AsProfile, true),
+        (CheckState::Off, HostCheckEntry::Other, true),
+        (CheckState::Off, HostCheckEntry::AsProfile, false),
+    ] {
+        let mut view = vm(HostHooksForward::Up);
+        view.bypassing = 1;
+        view.checking = Some(HostChecking {
+            profile: "p-vm".into(),
+            state,
+            problem: None,
+            connected: true,
+            checker: None,
+            agents: HostAgents::Personal,
+            mode: HookMode::OnlyBar,
+            entry,
+            standing: HostStanding::default(),
+        });
+        with_hosts(&page, cx, vec![view]);
+        assert!(shown(cx, "hooks-host-0-checking"), "{state:?}");
+        assert!(shown(cx, "hooks-host-0-entry"), "{state:?}");
+        for part in ["mode", "agents", "bypass"] {
+            let row = format!("hooks-host-0-{part}");
+            assert_eq!(shown(cx, &row), said, "{part}: {state:?}, {entry:?}");
+        }
+    }
+}
+
 #[gpui::test]
 fn a_host_without_a_connection_offers_nothing_to_write(cx: &mut TestAppContext) {
     let home = Home::new();

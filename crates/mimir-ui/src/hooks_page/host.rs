@@ -691,6 +691,12 @@ impl HooksPage {
                     marked(mark, state).debug_selector(move || selector),
                 ),
             );
+        }
+        let decides = host
+            .checking
+            .as_ref()
+            .filter(|checking| super::check_entry::has_a_say(checking));
+        if let Some(checking) = decides {
             // What the hook does at all.
             let selector = name("mode");
             let mode = super::check_entry::as_wish(checking.entry, mode_text(checking.mode));
