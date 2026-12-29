@@ -551,8 +551,11 @@ fn a_no_at_a_click_does_not_wait_for_another_program() {
 }
 
 /// The directory with the marks takes no file any more, so the no of the other
-/// window is told to nobody. Fails if an older yes goes through all the same
-/// (`LaterNo::works`), or if nobody is told. Not as root.
+/// window is told to nobody. Then it takes them again, and nobody asks the
+/// window with the no for anything. Fails if an older yes goes through all the
+/// same (`LaterNo::works`), also in the moment before the no is told
+/// (`LaterNo::is_held_back`), or if Mimir does not tell it by itself
+/// (`LaterNo::try_again`): no yes is ever written then. Not as root.
 #[test]
 fn a_no_that_cannot_be_told_still_wins() {
     use std::os::unix::fs::PermissionsExt;
@@ -572,8 +575,17 @@ fn a_no_that_cannot_be_told_still_wins() {
     assert!(two.one.rules().is_empty());
 
     mode(0o700);
-    assert!(!two.other.limits_not_kept(), "told late");
+    assert!(!two.one.add_rule_at(yes, &a_tool()), "not told yet");
+    // The other window is not touched from here on: it tells it by itself, and
+    // only then a new yes is one.
+    let host = Allows::Host("example.org".to_owned());
+    let until = Instant::now() + Duration::from_secs(20);
+    while !two.one.add_rule(&host) {
+        assert!(Instant::now() < until, "nobody tried again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert!(!two.one.add_rule_at(yes, &a_tool()), "and heard");
+    assert!(!two.other.limits_not_kept(), "told late");
     assert!(two.one.add_rule(&a_tool()));
 }
 

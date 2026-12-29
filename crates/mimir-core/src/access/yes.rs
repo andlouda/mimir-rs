@@ -60,7 +60,7 @@ const HOLDS_BACK_BY_ITS_SEAL: [&str; 3] = [BAR_KIND, DANGER_KIND, PANE_LEVEL_KIN
 /// nobody took anything away since the click.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Yes<'a> {
-    _alone: Alone<'a>,
+    alone: Alone<'a>,
     /// What this window had heard of the others ([`Seen::nos`]).
     nos: u64,
     /// And how often the user had taken something away in this one.
@@ -108,7 +108,7 @@ impl Gate {
     /// the state locked.
     pub(super) fn tell(&self, _: Untold) {
         let store = self.store();
-        self.later_no.say(store.as_deref());
+        self.later_no.say(store.as_ref());
     }
 
     /// The turn of all windows at what the store keeps
@@ -163,7 +163,7 @@ impl Gate {
     /// the state locked: it reads three small files.
     pub(super) fn hear_of_others(&self) {
         let clients = self.client_nos.overtaken();
-        let nos = self.later_no.heard(self.store().as_deref());
+        let nos = self.later_no.heard(self.store().as_ref());
         let mut state = self.state();
         // Another thread may have looked later and be here first.
         state.clients_heard = state.clients_heard.max(clients);
@@ -189,7 +189,7 @@ impl Gate {
     pub(super) fn yes_in_turn<T>(&self, seen: Seen, step: impl FnOnce(Yes<'_>) -> T) -> Option<T> {
         self.all_windows_unless_a_no(seen.takes, |alone| {
             // Where no "no" could be told, nobody knows whether there was one.
-            let works = |alone| self.later_no.works(self.store().as_deref(), alone);
+            let works = |alone| self.later_no.works(self.store().as_ref(), alone);
             let Some(alone) = alone.filter(|alone| works(*alone)) else {
                 self.turn_missed.store(true, Ordering::SeqCst);
                 return None;
@@ -198,7 +198,7 @@ impl Gate {
                 return None;
             }
             Some(step(Yes {
-                _alone: alone,
+                alone,
                 nos: seen.nos,
                 takes: seen.takes,
             }))
@@ -291,10 +291,14 @@ impl Gate {
         false
     }
 
-    /// Whether nobody said no since this yes began, in any window. For what
-    /// gives without a seal: asked right before it.
+    /// Whether nobody said no since this yes began, in any window, nor has one
+    /// that could not be told. For what gives without a seal: asked right before
+    /// it.
     pub(super) fn stands(&self, yes: Yes<'_>) -> bool {
         self.hear_of_others();
+        if self.later_no.is_held_back(self.store().as_ref(), yes.alone) {
+            return false;
+        }
         let state = self.state();
         state.nos_heard == yes.nos && yes.is_last_in(&state)
     }

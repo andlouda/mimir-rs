@@ -13,9 +13,18 @@
 //! it ever does. It has no key; whoever writes it can only void a yes. Whoever
 //! puts the very word of before back, before the other window looks, hides that
 //! "no" from a yes that waits at that moment.
+//!
+//! # A "no" that cannot be written
+//!
+//! The window that says it holds a lock on the directory of the marks until it
+//! is written, which needs no write: while it stands, no window writes a yes,
+//! also once the directory takes files again. A thread tries again every second,
+//! whoever asks or does not (finding N2 of the review of `9f0e38b7`).
 
+use std::fs::File;
+use std::io::ErrorKind;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::super::{lock, HeldNote, HELD_KIND};
 use super::turn::{of_all_windows, Alone, Waits};
@@ -29,6 +38,12 @@ const NO_MARK: &str = "?";
 /// The file that shows that a mark could be written, and all it says.
 const PROBE: &str = "11a1750be51de07e11a1750be51de093";
 const PROBE_WORD: &str = "written";
+/// How often a "no" that could not be written is tried again.
+const TRIED_EVERY: Duration = Duration::from_secs(1);
+/// How often, and how far apart, a window tries for the lock that holds every
+/// yes back: one that is about to write a yes has it for a moment.
+const TRIES: u32 = 5;
+const BETWEEN_TRIES: Duration = Duration::from_millis(2);
 
 /// What stands there.
 #[derive(Debug, PartialEq, Eq)]
@@ -47,12 +62,16 @@ struct Known {
     heard: u64,
     /// A "no" of this window that could not be written down.
     owed: bool,
+    /// The directory of the marks, locked while one is owed.
+    holds_back: Option<File>,
+    /// A thread tries again.
+    tried_again: bool,
 }
 
 /// The mark, and what this run knows of it.
 #[derive(Default)]
 pub(crate) struct LaterNo {
-    known: Mutex<Known>,
+    known: Arc<Mutex<Known>>,
     /// When this window last waited for the turn of all windows for nothing.
     gave_up: Mutex<Option<Instant>>,
 }
@@ -70,14 +89,14 @@ impl LaterNo {
 
     /// Looks, and says how often another window said no. While nobody can tell
     /// it is one more each time, so that no yes from before the look is written.
-    pub(crate) fn heard(&self, store: Option<&Store>) -> u64 {
+    pub(crate) fn heard(&self, store: Option<&Arc<Store>>) -> u64 {
         let mut known = lock(&self.known);
         let Some(store) = store else {
             return known.heard;
         };
         known.look(store);
         if known.owed {
-            known.write(store);
+            self.write(&mut known, store);
         }
         known.heard
     }
@@ -86,8 +105,9 @@ impl LaterNo {
     /// every yes. A mark that is missing or is none is written anew, and beside
     /// it a file of the same kind, for a directory that takes none kept the
     /// "no" of the other window from this one. The word that stands is never
-    /// written again: it may be another one by now.
-    pub(crate) fn works(&self, store: Option<&Store>, _turn: Alone<'_>) -> bool {
+    /// written again: it may be another one by now. And no window may have one it
+    /// could not write yet ([`Self::is_held_back`]).
+    pub(crate) fn works(&self, store: Option<&Arc<Store>>, turn: Alone<'_>) -> bool {
         let Some(store) = store else {
             return true;
         };
@@ -95,7 +115,7 @@ impl LaterNo {
         known.look(store);
         let stands = known.last.as_ref().and_then(Option::as_deref);
         if known.owed || stands.is_none_or(|word| word == NO_MARK) {
-            known.write(store);
+            self.write(&mut known, store);
         }
         let probe = HeldNote {
             kind: LATER_NO_ABOUT.to_owned(),
@@ -104,14 +124,36 @@ impl LaterNo {
         !known.owed
             && stands_as(store) != Stands::Unread
             && store.put(HELD_KIND, PROBE, &probe).is_ok()
+            && !self.is_held_back(Some(store), turn)
     }
 
-    /// Whether a "no" of this window is told nowhere yet. It is tried again.
-    pub(crate) fn is_owed(&self, store: Option<&Store>) -> bool {
+    /// Whether some window has a "no" it could not write yet, this one or
+    /// another. Asked in the turn, so that no two that ask are in each other's
+    /// way: before a yes is written, and once more after it.
+    pub(crate) fn is_held_back(&self, store: Option<&Arc<Store>>, _turn: Alone<'_>) -> bool {
+        let Some(store) = store else {
+            return false;
+        };
+        match marks(store) {
+            Ok(directory) => {
+                let is_free = directory.try_lock().is_ok();
+                if is_free {
+                    let _ = directory.unlock();
+                }
+                !is_free
+            }
+            // Nobody wrote a mark here yet, and nobody could hold it.
+            Err(source) => source.kind() != ErrorKind::NotFound,
+        }
+    }
+
+    /// Whether a "no" of this window is told nowhere yet. It is tried again
+    /// here, and every second by itself.
+    pub(crate) fn is_owed(&self, store: Option<&Arc<Store>>) -> bool {
         let mut known = lock(&self.known);
         if let Some(store) = store.filter(|_| known.owed) {
             known.look(store);
-            known.write(store);
+            self.write(&mut known, store);
         }
         known.owed
     }
@@ -119,14 +161,44 @@ impl LaterNo {
     /// This window says no. Not a word of its own that is heard afterwards:
     /// what it voids here is counted in memory. Where it cannot be written, no
     /// other window can write a yes either ([`Self::works`]).
-    pub(crate) fn say(&self, store: Option<&Store>) {
+    pub(crate) fn say(&self, store: Option<&Arc<Store>>) {
         let Some(store) = store else {
             return;
         };
         let mut known = lock(&self.known);
         // One of another window that is written over here is heard first.
         known.look(store);
+        self.write(&mut known, store);
+    }
+
+    /// Writes the mark, and has a thread try again where that fails.
+    fn write(&self, known: &mut Known, store: &Arc<Store>) {
         known.write(store);
+        if known.owed && !known.tried_again {
+            known.tried_again = self.try_again(store).is_ok();
+        }
+    }
+
+    /// Tries every second until it is written, or the window is gone.
+    fn try_again(&self, store: &Arc<Store>) -> std::io::Result<()> {
+        let (known, store) = (Arc::downgrade(&self.known), Arc::downgrade(store));
+        let again = move || loop {
+            std::thread::sleep(TRIED_EVERY);
+            let (Some(known), Some(store)) = (known.upgrade(), store.upgrade()) else {
+                return;
+            };
+            let mut known = lock(&known);
+            if known.owed {
+                known.look(&store);
+                known.write(&store);
+            }
+            if !known.owed {
+                known.tried_again = false;
+                return;
+            }
+        };
+        let thread = std::thread::Builder::new().name("mimir-later-no".to_owned());
+        thread.spawn(again).map(drop)
     }
 }
 
@@ -143,20 +215,53 @@ impl Known {
         }
     }
 
+    /// For [`LaterNo::write`], and for the thread that tries again.
     fn write(&mut self, store: &Store) {
-        self.owed = true;
+        self.owed = !self.is_written(store);
+        if self.owed {
+            self.hold_back(store);
+        } else if let Some(directory) = self.holds_back.take() {
+            let _ = directory.unlock();
+        }
+    }
+
+    fn is_written(&mut self, store: &Store) -> bool {
         let Ok(word) = Store::new_id() else {
-            return;
+            return false;
         };
         let note = HeldNote {
             kind: LATER_NO_ABOUT.to_owned(),
             entry: word.clone(),
         };
-        if store.put(HELD_KIND, LATER_NO, &note).is_ok() {
+        let written = store.put(HELD_KIND, LATER_NO, &note).is_ok();
+        if written {
             self.last = Some(Some(word));
-            self.owed = false;
+        }
+        written
+    }
+
+    /// Holds every yes back, in every window ([`LaterNo::is_held_back`]). Shared,
+    /// for another window may have a "no" to tell as well.
+    fn hold_back(&mut self, store: &Store) {
+        if self.holds_back.is_some() {
+            return;
+        }
+        let Ok(directory) = marks(store) else {
+            return;
+        };
+        for _ in 0..TRIES {
+            if directory.try_lock_shared().is_ok() {
+                self.holds_back = Some(directory);
+                return;
+            }
+            std::thread::sleep(BETWEEN_TRIES);
         }
     }
+}
+
+/// The directory of the marks, for its lock.
+fn marks(store: &Store) -> std::io::Result<File> {
+    File::open(store.directory().join(HELD_KIND))
 }
 
 fn stands_as(store: &Store) -> Stands {
@@ -258,8 +363,9 @@ mod tests {
         other.say(Some(&store));
         assert!(!works(&one) && !works(&other));
         assert!(other.is_owed(Some(&store)));
-        mode(0o700);
+        // Before it can be written: from then on it may be at any moment.
         let before = one.heard(Some(&store));
+        mode(0o700);
         assert!(!other.is_owed(Some(&store)), "said late");
         assert!(works(&one) && one.heard(Some(&store)) > before);
     }

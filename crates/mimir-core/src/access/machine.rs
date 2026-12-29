@@ -350,10 +350,11 @@ impl Gate {
     }
 
     /// Whether something the user took away is written nowhere and ends with
-    /// this run. It is tried again every minute until it is written.
-    /// So is a "no" no other window could be told of.
+    /// this run. It is tried again every minute until it is written. Or a "no"
+    /// no other window could be told of: that one is tried every second, and
+    /// until then no window writes a yes. For the page "AI" to say.
     pub fn limits_not_kept(&self) -> bool {
-        let untold = self.later_no.is_owed(self.store().as_deref());
+        let untold = self.later_no.is_owed(self.store().as_ref());
         self.seals().limits_not_kept() || untold
     }
 }
