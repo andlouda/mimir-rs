@@ -245,7 +245,7 @@ Auf der Seite **Einstellungen** wählst du mit einer Vorlage, was KI-Clients auf
 - **Nur zusehen:** Eine KI liest, was du nicht isolierst.
 - **Produktion: alles fragt:** Jede Handlung wartet auf dein Ja, auch was du früher erlaubt hast.
 - **Alltag:** Befehle fragen, außer denen, die du schon erlaubt hast.
-- **Offene Entwicklung:** so wenige Fragen, wie Mimir zulässt, bis zum nächsten Start.
+- **Offene Entwicklung:** wie „Alltag“, und das Verbinden mit deinen Hosts und ein schlichtes ssh dorthin fragen nicht mehr, bis zum nächsten Start.
 
 Mimir zeigt vorher, was sich ändert. Strengeres gilt mit dem Klick. Was öffnet, braucht ein Ja zur ganzen Liste und, wenn du einen Tresor hast, den offenen Tresor. Den KI-Zugang schaltet keine Vorlage ein. Du kannst den aktuellen Stand als eigene Vorlage speichern.
 
