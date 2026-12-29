@@ -88,6 +88,68 @@ fn what_another_new_key_said_is_written_by_whoever_comes_first() {
     assert!(vault.take_new_key_note().is_none(), "told once");
 }
 
+// Finding L2 of the review of `ea61f7d0`: the run ends between the new key
+// and the log. Fails if the next opening does not write what was given up
+// (`left_unsaid`, called by `vault_changes::opened`), writes it twice, or if
+// `around` leaves behind what it has written.
+#[test]
+fn what_a_new_key_gave_up_is_said_by_the_next_opening_and_once() {
+    use crate::secrets::{Secret, SecretId, SecretSource};
+    use crate::vault_changes::{opened, VaultChange};
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let master = Secret::new(b"not-a-real-master-password".to_vec());
+    let next = Secret::new(b"not-another-real-master-password".to_vec());
+    let marks = SecretId::new(crate::record::ISOLATION_MARKS).unwrap();
+    let log = SecurityLog::open(&place.path().join("audit"));
+    let words = || {
+        let read = log.log().unwrap().recent(20).unwrap();
+        let words = read.entries.into_iter().map(|entry| entry.tool);
+        words.collect::<Vec<_>>()
+    };
+    let lose_the_marks = |vault: &Vault| {
+        vault
+            .put(&marks, &Secret::new(b"made up".to_vec()))
+            .unwrap();
+        let text = std::fs::read_to_string(directory.join("vault.json")).unwrap();
+        let head: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let entries = directory.join(head["entries"].as_str().unwrap());
+        std::fs::remove_file(entries.join("record.isolation.json")).unwrap();
+    };
+    let vault = Vault::open(&directory);
+    vault.set_up(&master).unwrap();
+    lose_the_marks(&vault);
+    vault.change_master_password(&master, &next, &[]).unwrap();
+    // The program ends here.
+    drop(vault);
+    assert_eq!(words(), Vec::<String>::new());
+
+    let vault = Vault::open(&directory);
+    let open = |vault: &Vault| {
+        opened(&log, Some(vault), VaultChange::OpenedByMaster, || {
+            vault.unlock(&next).unwrap();
+            Response::Done
+        })
+    };
+    let said = "vault_given_up_isolation_marks";
+    open(&vault);
+    assert_eq!(words(), ["vault_opened_master", said]);
+    vault.lock();
+    open(&vault);
+    let once = ["vault_opened_master", said, "vault_opened_master"];
+    assert_eq!(words(), once);
+
+    // Where the run goes on, it is written after the new key, and nothing is
+    // left for the next opening.
+    lose_the_marks(&vault);
+    around(Some(&vault), &log, Act::NewKey, || {
+        vault.change_master_password(&next, &next, &[]).unwrap();
+        Response::Done
+    });
+    assert_eq!(words().last().map(String::as_str), Some(said));
+    assert!(vault.given_up_unsaid().unwrap().is_empty());
+}
+
 // Fails if a key that was refused while the ways read "changed" is logged as
 // the user's confirmation of the list, or if one that was added is not.
 #[test]

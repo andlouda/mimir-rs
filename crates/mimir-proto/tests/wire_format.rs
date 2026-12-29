@@ -1416,6 +1416,11 @@ fn the_requests_about_the_vault_and_their_answers() {
     );
     assert_eq!(as_json(&ErrorCode::NoHardLinks), json!("no_hard_links"));
     assert_eq!(
+        as_json(&ErrorCode::KeyAlreadyAWay),
+        json!("key_already_a_way")
+    );
+    assert_eq!(as_json(&ErrorCode::KeysNotApart), json!("keys_not_apart"));
+    assert_eq!(
         as_json(&ErrorCode::MemoryUnprotected),
         json!("memory_unprotected")
     );
@@ -2341,4 +2346,32 @@ fn the_question_about_the_load_of_the_hosts_of_all_panes_and_its_answer() {
             "{odd}"
         );
     }
+}
+
+// Fails if an answer without the field is refused, or read as "the keys are
+// different devices": that is what the page recommends to remove the master
+// password on.
+#[test]
+fn an_answer_that_does_not_name_the_keys_apart_reads_as_not_known() {
+    let health = |more: Value| {
+        let mut health = json!({
+            "layout": "current", "missing": [], "rolled_back": [], "foreign": [],
+            "deleted_while_locked": [], "keys_to_ask": [], "keys_answered": [],
+            "keys_without_pin": [], "keys_pin_changed": [], "keys_pin_claimed": [],
+            "record_orphaned": false, "ways_changed": false, "ways_interrupted": false,
+            "ways_unvouched": false, "ways_differing": [], "record_set_aside": 0,
+            "new_key_gives_up": [],
+        });
+        if !more.is_null() {
+            health["keys_apart"] = more;
+        }
+        health
+    };
+    let read = |sent: Value| serde_json::from_value::<mimir_proto::VaultHealth>(sent).unwrap();
+    let without = read(health(Value::Null));
+    assert!(without.keys_apart.is_empty());
+    assert_eq!(as_json(&without), health(Value::Null), "nothing is added");
+    let with = read(health(json!(["w-1", "w-2"])));
+    assert_eq!(with.keys_apart, ["w-1", "w-2"]);
+    assert_eq!(as_json(&with), health(json!(["w-1", "w-2"])));
 }

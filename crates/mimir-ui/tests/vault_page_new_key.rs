@@ -90,6 +90,7 @@ fn health(layout: VaultLayout, to_ask: Vec<VaultWay>, answered: &[&str]) -> Vaul
         keys_without_pin: Vec::new(),
         keys_pin_changed: Vec::new(),
         keys_pin_claimed: Vec::new(),
+        keys_apart: Vec::new(),
         record_orphaned: false,
         ways_changed: false,
         ways_interrupted: false,
