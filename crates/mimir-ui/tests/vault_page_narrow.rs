@@ -428,6 +428,48 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                 );
             }
 
+            // Keeping only the ways that are here: the master password
+            // stays, a key with a long name goes.
+            {
+                let mut view = vault(VaultStatus::Unlocked);
+                view.ways.push(VaultWay {
+                    id: "w-lost".to_owned(),
+                    kind: VaultWayKind::HardwareKey,
+                    name: "The key that was lost on the way home".to_owned(),
+                });
+                let (page, cx) = open_narrow(cx, view, text_size);
+                page.update(cx, |page, cx| page.set_health(health(Vec::new()), cx));
+                cx.run_until_parked();
+                click(cx, "vault-keep-only");
+                assert_fits(
+                    cx,
+                    &at("keep only"),
+                    locale,
+                    &["vault-proof-master", "vault-new", "vault-new-again"],
+                    &[
+                        ("vault-keep-only-yes", "vault.keep_only_yes"),
+                        ("vault-cancel", "vault.cancel"),
+                    ],
+                );
+                for part in [
+                    "vault-keep-only-about",
+                    "vault-keep-only-way-0",
+                    "vault-keep-only-way-1",
+                    "vault-keep-only-warning",
+                ] {
+                    let painted = bounds(cx, part);
+                    assert!(
+                        painted.left() >= px(0.) && painted.right() <= px(ROOM) + px(0.5),
+                        "{}: {part}: {painted:?}",
+                        at("keep only")
+                    );
+                }
+                let said = page
+                    .read_with(cx, |page, cx| page.keep_only_warning(cx))
+                    .expect("a key goes");
+                assert!(said.contains("lost on the way home"), "{locale}: {said}");
+            }
+
             // Deleting the vault, with what arms it typed.
             {
                 let (_page, cx) = open_narrow(cx, vault(VaultStatus::Unlocked), text_size);

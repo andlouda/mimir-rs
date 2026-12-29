@@ -4573,6 +4573,11 @@ impl Workspace {
                 pin: pin.clone(),
                 confirmed: *confirmed,
             },
+            VaultPageEvent::KeepOnlyRequested { proof, drop, new } => Request::KeepOnlyVaultWays {
+                proof: proof.clone(),
+                drop: drop.clone(),
+                new: new.clone(),
+            },
             VaultPageEvent::RemoveWayRequested { proof, way } => Request::RemoveVaultWay {
                 proof: proof.clone(),
                 way: way.clone(),

@@ -339,6 +339,45 @@ fn keeping_only_some_ways_survives_a_stop_at_every_step() {
     );
 }
 
+// The head of somebody else's vault, or the one of before a new key, is put
+// in the place of the real one while the vault is open. Fails if the act goes
+// by the head as it lies there (`found`) and not by the one its key proves.
+#[test]
+fn under_a_head_that_is_not_its_own_the_open_vault_locks_and_keeps_all() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let (vault, ids) = vault_with_two_keys(&directory);
+    let rolled_back = head(&directory);
+    let answers = new_key_answers(&vault, None);
+    let same = secret(MASTER);
+    vault
+        .change_master_password(&same, &same, &answers)
+        .unwrap();
+    let real = head(&directory);
+
+    let theirs = place.path().join("theirs");
+    let (_, their_ids) = vault_with_two_keys(&theirs);
+    let foreign = head(&theirs);
+
+    for (what, swapped, lost) in [
+        ("rolled back", &rolled_back, &ids.lost),
+        ("foreign", &foreign, &their_ids.lost),
+    ] {
+        fs::write(directory.join(HEAD), swapped).unwrap();
+        // The master password is right for that head, too.
+        let gone = [lost.clone()];
+        let new = secret(NEW_MASTER);
+        let said = vault.keep_only_ways(&gone, By::Master(&same), Some(&new), &[]);
+        assert_eq!(said, Err(SecretError::Locked), "{what}");
+        assert!(!vault.is_open(), "{what}");
+        assert_eq!(&head(&directory), swapped, "{what}");
+        fs::write(directory.join(HEAD), &real).unwrap();
+        vault.unlock(&same).unwrap();
+        assert_eq!(vault.ways().unwrap().len(), 3, "{what}");
+        assert!(vault.findings().unwrap().is_clean(), "{what}");
+    }
+}
+
 // Fails if a vault of the older format gets a new key here: its takeover is
 // the owner's word alone.
 #[test]

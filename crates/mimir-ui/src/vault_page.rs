@@ -318,6 +318,7 @@ use crate::vault_content::HoldsVaultContent;
 
 mod advice;
 mod by_key;
+mod keep_only;
 mod ways;
 
 actions!(
@@ -666,6 +667,13 @@ pub enum VaultPageEvent {
     },
     /// Remove this way into the vault. The user was asked and said yes.
     RemoveWayRequested { proof: VaultProof, way: String },
+    /// Remove exactly these ways in one step, each of them named to the
+    /// user, and set this master password with it if there is one.
+    KeepOnlyRequested {
+        proof: VaultProof,
+        drop: Vec<String>,
+        new: Option<SecretText>,
+    },
     /// Give the vault another master password.
     ChangePasswordRequested { old: SecretText, new: SecretText },
     /// Delete the vault. `name` is its name as the user typed it out.
@@ -805,6 +813,12 @@ impl fmt::Debug for VaultPageEvent {
                 .field("pin", &Hidden)
                 .field("confirmed", confirmed)
                 .finish(),
+            Self::KeepOnlyRequested { proof, drop, new } => formatter
+                .debug_struct("KeepOnlyRequested")
+                .field("proof", &ProofShown(proof))
+                .field("drop", drop)
+                .field("new", &new.as_ref().map(|_| Hidden))
+                .finish(),
             Self::RemoveWayRequested { proof, way } => formatter
                 .debug_struct("RemoveWayRequested")
                 .field("proof", &ProofShown(proof))
@@ -924,6 +938,7 @@ impl VaultPageEvent {
             Self::TakeOverRequested { .. }
             | Self::ProveForNewKeyRequested { .. }
             | Self::SetMasterByKeyRequested { .. }
+            | Self::KeepOnlyRequested { .. }
             | Self::SealsAnewRequested { .. }
             | Self::RecordKeyAnewRequested { .. } => (WrongProof, Failed),
             // A way in was asked for once more: the proof is wrong.
@@ -1187,6 +1202,8 @@ enum Stop {
     WayRemove(usize),
     /// The action under the ways that adds a hardware key.
     AddKey,
+    /// The action under them that keeps only the ways that are here.
+    KeepOnly,
     /// The action of a secret's row, by its place: it asks whether to
     /// delete.
     Delete(usize),
@@ -1257,6 +1274,9 @@ enum Form {
     SwapKey,
     /// Remove this way.
     RemoveWay { way: String },
+    /// Remove every way that does not prove itself now, and maybe set a new
+    /// master password with it.
+    KeepOnly,
     /// Give the vault another master password, or the one it has none of.
     ChangePassword,
     /// Delete the vault.
@@ -1445,6 +1465,8 @@ enum Done {
     Changed,
     /// The vault that had no master password has one.
     MasterSet,
+    /// Only the ways that were here are left: so many.
+    KeptOnly(usize),
     Deleted,
     /// So many secrets went into the export file.
     Exported(u32),
@@ -1474,6 +1496,7 @@ impl Done {
             Done::Removed => t!("vault.done_removed").into_owned(),
             Done::Changed => t!("vault.done_changed").into_owned(),
             Done::MasterSet => t!("vault.done_master_set").into_owned(),
+            Done::KeptOnly(count) => t!("vault.done_keep_only", count = count).into_owned(),
             Done::Deleted => t!("vault.done_deleted").into_owned(),
             Done::Exported(count) => t!("vault.done_exported", count = count).into_owned(),
             Done::Imported {
@@ -1861,6 +1884,7 @@ impl VaultPage {
                 self.done = match opened.form {
                     Form::AddKey | Form::SwapKey => Some(Done::Added),
                     Form::RemoveWay { .. } => Some(Done::Removed),
+                    Form::KeepOnly => Some(Done::KeptOnly(self.view.ways.len())),
                     Form::ChangePassword if !had_master => Some(Done::MasterSet),
                     Form::ChangePassword => Some(Done::Changed),
                     Form::SealsAnew => Some(Done::SealsAnew),
@@ -2615,7 +2639,7 @@ impl VaultPage {
             // And before that once for each hardware key that is a way in
             // already: is it this one?
             Form::AddKey | Form::SwapKey => Some(self.asked_first().saturating_add(3)),
-            Form::ChangePassword => (proof == 1).then_some(1),
+            Form::ChangePassword | Form::KeepOnly => (proof == 1).then_some(1),
             Form::RemoveWay { .. }
             | Form::DeleteVault
             | Form::Export
@@ -2770,11 +2794,12 @@ impl VaultPage {
     }
 
     /// The key that is the proof: the one the user chose, if it is still a
-    /// way in, else the first.
+    /// way in, else the first (of those that stay, where others go).
     fn proving_key(&self) -> Option<&VaultWay> {
         let chosen = self.proves_with.as_deref();
         self.key_ways()
             .find(|way| Some(way.id.as_str()) == chosen)
+            .or_else(|| self.first_that_answered())
             .or_else(|| self.key_ways().next())
     }
 
@@ -2819,6 +2844,7 @@ impl VaultPage {
             | Form::SwapKey
             | Form::NewKeyAnswer { .. } => true,
             Form::RemoveWay { .. }
+            | Form::KeepOnly
             | Form::ChangePassword
             | Form::DeleteVault
             | Form::Export
@@ -2894,6 +2920,7 @@ impl VaultPage {
                 let by_key = open && self.key_ways().next().is_some();
                 self.lists() && (self.has_master() || by_key) && !self.memory_shut()
             }
+            Form::KeepOnly => self.can_keep_only(open),
             Form::DeleteVault => self.lists() && !self.view.ways.is_empty(),
             // Only out of an open vault, with a way in to prove it by.
             Form::Export => open && !self.view.ways.is_empty(),
@@ -2933,6 +2960,7 @@ impl VaultPage {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => self.keys_usable(),
             Form::AddKey => self.keys_usable() && self.can_prove(),
             Form::RemoveWay { .. }
+            | Form::KeepOnly
             | Form::DeleteVault
             | Form::TakeOver
             | Form::SealsAnew
@@ -3015,6 +3043,21 @@ impl VaultPage {
                 }
             }
             Form::RemoveWay { .. } => self.proof_missing(cx).then_some(Problem::ProofEmpty),
+            // A new master password is the user's choice, and then it is one
+            // like any other.
+            Form::KeepOnly => {
+                let new = self.new_master.read(cx).text();
+                let again = self.again.read(cx).text();
+                if self.proof_missing(cx) {
+                    Some(Problem::ProofEmpty)
+                } else if !new.is_empty() && new.chars().count() < MIN_MASTER {
+                    Some(Problem::Short)
+                } else if new != again {
+                    Some(Problem::Differ)
+                } else {
+                    None
+                }
+            }
             Form::ChangePassword => {
                 let new = self.new_master.read(cx).text();
                 let by_key = self.proof_by_for(form) == Some(ProofBy::Key);
@@ -3213,13 +3256,14 @@ impl VaultPage {
     /// frame shows that place is found out while the frame is built.
     fn place_of(&self, problem: Problem) -> Option<Place> {
         let changing = matches!(self.shown_form(), Some(Form::ChangePassword));
+        let keeping = matches!(self.shown_form(), Some(Form::KeepOnly));
         let proof = match self.proof_by() {
             Some(ProofBy::Key) => Stop::ProofPin,
             _ => Stop::Proof,
         };
         let place = match problem {
-            Problem::Short if changing => Place::Field(Stop::New),
-            Problem::Differ if changing => Place::Field(Stop::NewAgain),
+            Problem::Short if changing || keeping => Place::Field(Stop::New),
+            Problem::Differ if changing || keeping => Place::Field(Stop::NewAgain),
             Problem::Wrong if changing => Place::Field(Stop::Old),
             // A master password that was not tried: at the field it was
             // typed in, the old one where it is changed, the proof in a
@@ -3608,6 +3652,11 @@ impl VaultPage {
         if self.sent || !self.has_place_for(&form) || !self.sendable(&form) {
             return;
         }
+        // Nor is what the core would refuse: the form says what is missing
+        // in the place of its action.
+        if form == Form::KeepOnly && !self.keep_plan(cx).can_be_done() {
+            return;
+        }
         if let Some(problem) = self.form_problem(&form, cx) {
             self.said = Some(Said::Tried);
             match self.place_of(problem) {
@@ -3695,6 +3744,18 @@ impl VaultPage {
                     return;
                 };
                 VaultPageEvent::RemoveWayRequested { proof, way }
+            }
+            Form::KeepOnly => {
+                let Some(proof) = self.proof(confirmed, cx) else {
+                    return;
+                };
+                let typed = !self.new_master.read(cx).text().is_empty();
+                VaultPageEvent::KeepOnlyRequested {
+                    proof,
+                    // The very ways the warning named.
+                    drop: self.keep_plan(cx).drop,
+                    new: typed.then(|| secret_in(&self.new_master, cx)),
+                }
             }
             Form::ChangePassword => match self.proof(confirmed, cx) {
                 Some(VaultProof::Key {
@@ -3824,6 +3885,7 @@ impl VaultPage {
                 self.shown_form(),
                 Some(
                     Form::RemoveWay { .. }
+                        | Form::KeepOnly
                         | Form::DeleteVault
                         | Form::TakeOver
                         | Form::SealsAnew
@@ -4734,6 +4796,7 @@ impl VaultPage {
             Form::KeyUnlock { way } => self.key_unlock_blocks(blocks, way, problem, window, cx),
             Form::AddKey | Form::SwapKey => self.add_key_blocks(blocks, problem, window, cx),
             Form::RemoveWay { way } => self.remove_blocks(blocks, way, problem, window, cx),
+            Form::KeepOnly => self.keep_only_blocks(blocks, problem, window, cx),
             Form::ChangePassword => self.change_blocks(blocks, problem, window, cx),
             Form::DeleteVault => self.delete_vault_blocks(blocks, problem, window, cx),
             Form::Export => self.export_blocks(blocks, problem, window, cx),
@@ -6513,6 +6576,7 @@ impl VaultPage {
             self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
         self.set_master_block(blocks, window, cx);
+        self.keep_only_block(blocks, window, cx);
         self.advice_blocks(blocks);
     }
 

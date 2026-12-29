@@ -1009,6 +1009,7 @@ const ALL: &[Trigger] = &[
     entry("event:VaultPageEvent.SetMasterByKeyRequested", VAULT),
     entry("event:VaultPageEvent.AddKeyRequested", VAULT),
     entry("event:VaultPageEvent.RemoveWayRequested", VAULT),
+    entry("event:VaultPageEvent.KeepOnlyRequested", VAULT),
     entry("event:VaultPageEvent.ChangePasswordRequested", VAULT),
     entry("event:VaultPageEvent.DeleteVaultRequested", VAULT),
     entry("event:VaultPageEvent.ExportRequested", VAULT),
@@ -1545,6 +1546,9 @@ pub fn vault_page_event(event: &VaultPageEvent) -> &'static str {
             on_list!("event:VaultPageEvent.SetMasterByKeyRequested")
         }
         VaultPageEvent::AddKeyRequested { .. } => on_list!("event:VaultPageEvent.AddKeyRequested"),
+        VaultPageEvent::KeepOnlyRequested { .. } => {
+            on_list!("event:VaultPageEvent.KeepOnlyRequested")
+        }
         VaultPageEvent::RemoveWayRequested { .. } => {
             on_list!("event:VaultPageEvent.RemoveWayRequested")
         }

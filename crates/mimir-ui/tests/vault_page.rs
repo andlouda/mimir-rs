@@ -2953,6 +2953,13 @@ fn printing_an_event_shows_no_pin_no_password_and_nothing_typed_for_a_proof() {
             confirmed: false,
             new: secret(OTHER),
         },
+        VaultPageEvent::KeepOnlyRequested {
+            proof: VaultProof::Master {
+                master: secret(MASTER),
+            },
+            drop: vec![SPARE.to_owned()],
+            new: Some(secret(OTHER)),
+        },
         VaultPageEvent::AddKeyRequested {
             proof: VaultProof::Before {},
             name: "Third key".to_owned(),

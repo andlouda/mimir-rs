@@ -37,7 +37,7 @@ impl VaultPage {
     /// the key is asked the choice stays), and the vault is open (a key sets
     /// nothing in a locked one).
     fn has_a_choice(&self, form: &Form) -> bool {
-        matches!(form, Form::AddKey | Form::ChangePassword)
+        matches!(form, Form::AddKey | Form::ChangePassword | Form::KeepOnly)
             && self.has_master()
             && self.key_ways().next().is_some()
             && self.view.key != Some(KeyStatus::Unavailable)

@@ -353,6 +353,170 @@ fn a_master_password_is_set_and_changed_with_a_key(cx: &mut TestAppContext) {
     assert_eq!(asked(&events), [by_key()]);
 }
 
+fn warning(page: &Entity<VaultPage>, cx: &mut VisualTestContext) -> Option<String> {
+    page.read_with(cx, |page, cx| page.keep_only_warning(cx))
+}
+
+/// How a vault stands in which these keys have answered for a new key, and
+/// all are known apart.
+fn answered(keys: &[&str]) -> VaultHealth {
+    VaultHealth {
+        keys_answered: keys.iter().map(|id| (*id).to_owned()).collect(),
+        keys_apart: vec![DESK.to_owned(), SPARE.to_owned()],
+        ..health()
+    }
+}
+
+/// An open vault with a master password and two keys, of which these have
+/// answered.
+fn open_after(
+    cx: &mut TestAppContext,
+    keys: &[&str],
+) -> (Entity<VaultPage>, &mut VisualTestContext, Events) {
+    let ways = vec![master_way(), desk_key(), spare_key()];
+    let (page, cx, events) = open(cx, vault(VaultStatus::Unlocked, ways));
+    let health = answered(keys);
+    page.update(cx, |page, cx| page.set_health(health, cx));
+    cx.run_until_parked();
+    (page, cx, events)
+}
+
+/// The master password is forgotten and the spare key lost. Fails if the
+/// warning does not name both, if the action is there while one key alone
+/// would be left, if something else is sent than what was named, or if the
+/// page does not recommend a second key afterwards.
+#[gpui::test]
+fn what_is_not_here_goes_by_name_and_one_key_wants_a_new_password(cx: &mut TestAppContext) {
+    let (page, cx, events) = open_after(cx, &[DESK]);
+    click(cx, "vault-keep-only");
+    click(cx, "vault-proof-key-0");
+    key_ready(&page, cx);
+    for row in 0..3 {
+        assert!(shown(cx, &format!("vault-keep-only-way-{row}")), "{row}");
+    }
+    let said = warning(&page, cx).expect("two ways go");
+    assert!(
+        said.contains("Master password, “Spare key”") && !said.contains("Desk key"),
+        "{said}"
+    );
+    assert!(shown(cx, "vault-keep-only-warning"));
+    // One key alone: what is missing stands in the place of the action.
+    assert!(shown(cx, "vault-keep-only-lack") && !shown(cx, "vault-keep-only-yes"));
+
+    type_into(cx, "vault-proof-pin", PIN);
+    type_into(cx, "vault-new", OTHER);
+    // The way of the master password stays, with the new one in it.
+    let said = warning(&page, cx).expect("one way goes");
+    assert!(said.contains(": “Spare key”."), "{said}");
+    assert!(
+        said.contains(&mimir_ui::text("vault.keep_only_old_master", "en")),
+        "{said}"
+    );
+    assert!(!shown(cx, "vault-keep-only-lack"));
+    click(cx, "vault-keep-only-yes");
+    assert_eq!(asked(&events), [], "it was typed once");
+    type_into(cx, "vault-new-again", OTHER);
+    click(cx, "vault-keep-only-yes");
+    assert_eq!(
+        asked(&events),
+        [VaultPageEvent::KeepOnlyRequested {
+            proof: VaultProof::Key {
+                way: DESK.to_owned(),
+                pin: secret(PIN),
+                confirmed: false,
+            },
+            drop: vec![SPARE.to_owned()],
+            new: Some(secret(OTHER)),
+        }]
+    );
+
+    let view = vault(VaultStatus::Unlocked, vec![master_way(), desk_key()]);
+    page.update(cx, |page, cx| {
+        page.set_view(view, cx);
+        page.set_health(answered(&[]), cx);
+    });
+    cx.run_until_parked();
+    let said = done(&page, cx).expect("the page says what was done");
+    assert!(said.contains("Ways in now: 2"), "{said}");
+    assert!(shown(cx, "vault-advice-second-key"));
+}
+
+/// Fails if the page offers the act where the core would refuse it, or does
+/// not say what is missing; and if a master password that is typed does not
+/// stay by itself.
+#[gpui::test]
+fn the_action_is_there_only_while_enough_would_be_left(cx: &mut TestAppContext) {
+    // Nobody answered: the key that is to prove would go itself.
+    let (page, cx, events) = open_after(cx, &[]);
+    click(cx, "vault-keep-only");
+    // By the master password both keys go, and that is enough.
+    let said = warning(&page, cx).expect("two keys go");
+    assert!(said.contains("“Desk key”, “Spare key”"), "{said}");
+    assert!(shown(cx, "vault-keep-only-yes") && shown(cx, "vault-keep-only-answer-first"));
+    click(cx, "vault-proof-key-0");
+    key_ready(&page, cx);
+    assert!(shown(cx, "vault-keep-only-lack") && !shown(cx, "vault-keep-only-yes"));
+
+    // Two keys that are here and known apart are enough alone.
+    let health = answered(&[DESK, SPARE]);
+    page.update(cx, |page, cx| page.set_health(health, cx));
+    cx.run_until_parked();
+    let said = warning(&page, cx).expect("the master password goes");
+    assert!(said.contains(": Master password."), "{said}");
+    assert!(shown(cx, "vault-keep-only-yes") && !shown(cx, "vault-keep-only-lack"));
+    // Not known apart, they are not.
+    let unknown = VaultHealth {
+        keys_apart: Vec::new(),
+        ..answered(&[DESK, SPARE])
+    };
+    page.update(cx, |page, cx| page.set_health(unknown, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "vault-keep-only-lack") && !shown(cx, "vault-keep-only-yes"));
+
+    // By the master password every way stays: nothing to do.
+    click(cx, "vault-proof-by-master");
+    assert_eq!(warning(&page, cx), None);
+    assert!(shown(cx, "vault-keep-only-lack") && !shown(cx, "vault-keep-only-yes"));
+    assert_eq!(asked(&events), []);
+}
+
+/// Fails if the act is offered for a locked vault, for one of the older
+/// format, or where there is only one way in.
+#[gpui::test]
+fn keeping_only_some_ways_is_offered_where_there_are_some_to_leave(cx: &mut TestAppContext) {
+    let two = || vec![master_way(), desk_key()];
+    let (page, cx, _events) = open(cx, vault(VaultStatus::Unlocked, two()));
+    let old = VaultHealth {
+        layout: VaultLayout::Old,
+        ..health()
+    };
+    let cases = [
+        ("open", VaultStatus::Unlocked, two(), health(), true),
+        ("locked", VaultStatus::Locked, two(), health(), false),
+        ("older", VaultStatus::Unlocked, two(), old, false),
+        (
+            "one way",
+            VaultStatus::Unlocked,
+            vec![master_way()],
+            health(),
+            false,
+        ),
+    ];
+    for (what, status, ways, health, offered) in cases {
+        let view = vault(status, ways);
+        page.update(cx, |page, cx| {
+            page.set_view(view, cx);
+            page.set_health(health, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx, "vault-keep-only"), offered, "{what}");
+    }
+    for locale in ["de", "en"] {
+        let words = mimir_ui::text("vault.keep_only_warning", locale);
+        assert!(words.contains("%{names}"), "{locale}: {words}");
+    }
+}
+
 /// What the page says under the row of this way.
 fn says(page: &Entity<VaultPage>, cx: &mut VisualTestContext, way: &VaultWay) -> Vec<String> {
     page.read_with(cx, |page, _| page.way_says(way))

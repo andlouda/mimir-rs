@@ -606,6 +606,11 @@ impl CoreClient for FakeCore {
                     self.vault_ways()
                 })
             }
+            Request::KeepOnlyVaultWays { proof, .. } if !self.proves(proof) => Self::wrong_proof(),
+            Request::KeepOnlyVaultWays { drop, .. } => {
+                self.ways.borrow_mut().retain(|way| !drop.contains(&way.id));
+                self.vault_ways()
+            }
             Request::RemoveVaultWay { proof, .. } if !self.proves(proof) => Self::wrong_proof(),
             Request::RemoveVaultWay { .. } if self.too_few_ways.get() => Response::Error {
                 code: ErrorCode::TooFewWays,
