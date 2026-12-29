@@ -699,6 +699,14 @@ pub struct VaultHealth {
     /// itself: when they were added, asking the key without the PIN could
     /// not be tried (nobody touched it a third time), so it is a claim.
     pub keys_pin_claimed: Vec<VaultWay>,
+    /// The ids of the hardware keys that are known to be another device
+    /// than every other hardware key of the vault: each was asked for the
+    /// others when it was added, and denied them. One that is not in it was
+    /// added before Mimir asked, or what the vault keeps of its ways is
+    /// lost or says something else. Known only while the vault is open; left
+    /// out where there is none, which reads as "not known".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys_apart: Vec<String>,
     /// The record of the agents has a public key beside it and the open
     /// vault has no key for it: nothing is recorded to disk and nothing is
     /// read until the vault it belongs to is back, or the user makes the
@@ -2677,6 +2685,10 @@ pub enum Request {
     DeleteSshKey { id: String },
 }
 
+/// What the message of [`ErrorCode::KeyAlreadyAWay`] begins with. The rest
+/// of it is the name of the way, as the user gave it: data, one plain line.
+pub const KEY_ALREADY_A_WAY: &str = "this hardware key is a way into the vault already: ";
+
 /// Why a request was not carried out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2702,6 +2714,13 @@ pub enum ErrorCode {
     /// The way cannot be removed: too few ways into the vault would be
     /// left.
     TooFewWays,
+    /// The hardware key that was to be added is a way into the vault
+    /// already: it answered for it. The message is [`KEY_ALREADY_A_WAY`]
+    /// and what the user called it. Nothing was made or written.
+    KeyAlreadyAWay,
+    /// The master password stays: the hardware keys that would be left are
+    /// not known to be different devices (`VaultHealth::keys_apart`).
+    KeysNotApart,
     /// The vault gets a new key with this, and a hardware key that stays
     /// has not answered for it yet (`AnswerForNewVaultKey`).
     KeysNeeded,

@@ -530,6 +530,12 @@ pub enum VaultRefusal {
     WrongName,
     /// The way stays: too few ways into the vault would be left.
     TooFewWays,
+    /// The key that was to be added is a way in already: nothing was added.
+    /// Which one it is comes with [`VaultPage::refused_with`].
+    KeyAlreadyAWay,
+    /// The master password stays: the keys that would be left are not known
+    /// to be different devices.
+    KeysNotApart,
     /// The key cannot be added under this name, or the vault holds as many
     /// ways as it can.
     NameRefused,
@@ -591,7 +597,10 @@ impl VaultRefusal {
     fn is_of_the_key(self) -> bool {
         matches!(
             self,
-            Self::KeyHeld { .. } | Self::KeyRefused { .. } | Self::NotThisKey
+            Self::KeyHeld { .. }
+                | Self::KeyRefused { .. }
+                | Self::NotThisKey
+                | Self::KeyAlreadyAWay
         )
     }
 }
@@ -838,6 +847,8 @@ impl Refusals {
             ErrorCode::WrongSecret => self.wrong_secret,
             ErrorCode::Invalid => self.invalid,
             ErrorCode::TooFewWays => VaultRefusal::TooFewWays,
+            ErrorCode::KeyAlreadyAWay => VaultRefusal::KeyAlreadyAWay,
+            ErrorCode::KeysNotApart => VaultRefusal::KeysNotApart,
             ErrorCode::Busy => VaultRefusal::Busy,
             ErrorCode::KeysNeeded => VaultRefusal::KeysNeeded,
             ErrorCode::MasterNeeded => VaultRefusal::MasterNeeded,
@@ -1318,6 +1329,10 @@ enum Problem {
     WrongName,
     /// The core keeps the way: too few would be left.
     TooFewWays,
+    /// The key is a way in already.
+    KeyAlready,
+    /// The keys that would be left may be one device.
+    KeysNotApart,
     /// The core did not take the name of the key.
     NameRefused,
     /// The key is no key of this vault.
@@ -1522,6 +1537,9 @@ pub struct VaultPage {
     /// request that is on its way left: each time the key waits to be
     /// touched. It says which touch the page asks for, and nothing else.
     touches: u8,
+    /// What the way is called that the key which was to be added is
+    /// already, as the core said with its refusal; data, fit to be shown.
+    already: Option<String>,
     asked: Option<Asked>,
     /// How the vault stands as a whole, as the owner last said: its
     /// format, what its index found, and which hardware keys have answered
@@ -1638,6 +1656,7 @@ impl VaultPage {
             problem_placed: false,
             sent: false,
             touches: 0,
+            already: None,
             asked: None,
             health: None,
             locking: None,
@@ -2524,7 +2543,9 @@ impl VaultPage {
         let proof = u8::from(self.proof_by() == Some(ProofBy::Key));
         match self.shown_form()? {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => Some(1),
-            Form::AddKey => Some(3 + proof),
+            // And before that once for each hardware key that is a way in
+            // already: is it this one?
+            Form::AddKey => Some(self.asked_first().saturating_add(3 + proof)),
             Form::RemoveWay { .. }
             | Form::DeleteVault
             | Form::Export
@@ -2957,6 +2978,8 @@ impl VaultPage {
                 VaultRefusal::WrongProof => Problem::WrongProof,
                 VaultRefusal::WrongName => Problem::WrongName,
                 VaultRefusal::TooFewWays => Problem::TooFewWays,
+                VaultRefusal::KeyAlreadyAWay => Problem::KeyAlready,
+                VaultRefusal::KeysNotApart => Problem::KeysNotApart,
                 VaultRefusal::NameRefused => Problem::NameRefused,
                 VaultRefusal::NotThisKey => Problem::NotThisKey,
                 VaultRefusal::Busy => Problem::Busy,
@@ -3001,6 +3024,8 @@ impl VaultPage {
                 let left = self.left_without();
                 t!("vault.too_few_ways", left = left).into_owned()
             }
+            Problem::KeyAlready => self.key_already_text(),
+            Problem::KeysNotApart => t!("vault.keys_not_apart_refused").into_owned(),
             Problem::NameRefused => t!("vault.name_refused").into_owned(),
             Problem::NotThisKey => t!("vault.not_this_key").into_owned(),
             Problem::Busy => t!("vault.busy").into_owned(),
@@ -3106,12 +3131,15 @@ impl VaultPage {
             Problem::NameDiffers | Problem::WrongName => Place::Field(Stop::DeleteName),
             Problem::NoYes => Place::Yes,
             Problem::TooFewWays
+            | Problem::KeysNotApart
             | Problem::KeysNeeded
             | Problem::MasterNeeded
             | Problem::Inconsistent => Place::Answers,
-            Problem::NotThisKey | Problem::Busy | Problem::Held(..) | Problem::Refused(..) => {
-                Place::Key
-            }
+            Problem::NotThisKey
+            | Problem::KeyAlready
+            | Problem::Busy
+            | Problem::Held(..)
+            | Problem::Refused(..) => Place::Key,
             // After the file was read its path is no field any more: what
             // is said of it stands under the band.
             Problem::FileEmpty | Problem::NoPlace | Problem::NotAnExport => {
@@ -4947,7 +4975,10 @@ impl VaultPage {
                 let line = form_sentence("vault-ways-confirm", confirm);
                 self.push(blocks, line.mt(m(PAD)));
             }
-            // Said before the first touch: there will be two, and why.
+            // Said before the first touch: the key is asked first whether it
+            // is one of those that are ways in.
+            self.asked_first_block(blocks);
+            // Then there will be two, and why.
             let touches = form_sentence("vault-two-touches", t!("vault.two_touches").into_owned());
             self.push(blocks, touches.mt(m(PAD)));
             // And a third time, without the PIN: the test whether the key
@@ -5001,9 +5032,12 @@ impl VaultPage {
         let master = self
             .way(way)
             .is_some_and(|way| way.kind == VaultWayKind::MasterPassword);
-        // What it means is read before anything is typed for it.
+        // What it means is read before anything is typed for it, and so is
+        // that it cannot go yet.
+        let mut apart = true;
         if master {
             self.key_lost_block(blocks);
+            apart = self.not_apart_block(blocks);
         }
         self.proof_blocks(blocks, true, problem, window, cx);
 
@@ -5024,7 +5058,8 @@ impl VaultPage {
         let form = Form::RemoveWay {
             way: way.to_owned(),
         };
-        let answered = self.waiting_block(blocks, &form);
+        // Nobody asks the keys for their answers in vain, either.
+        let answered = apart && self.waiting_block(blocks, &form);
         let by_key = self.proof_by() == Some(ProofBy::Key);
         let send = (answered && (!by_key || self.key_takes_pin())).then(|| Button {
             stop: Stop::Submit,

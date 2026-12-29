@@ -4639,6 +4639,9 @@ impl Workspace {
                     }
                     Response::Error { code, message } => {
                         let refusal = refusals.of(code);
+                        if let Some((page, _)) = &this.vault {
+                            page.update(cx, |page, _| page.refused_with(code, &message));
+                        }
                         if refusal == VaultRefusal::Failed {
                             // What the core says is the kind of the
                             // failure, never anything of a secret. What

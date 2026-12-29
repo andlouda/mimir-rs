@@ -186,6 +186,9 @@ enum Protect {
 /// level 3 answers), and a PIN is required.
 const NO_CREDENTIALS: u8 = 0x2E;
 const PIN_REQUIRED: u8 = 0x36;
+/// The status of CTAP2 for a credential the key did not make. Asked with
+/// the PIN, [`NO_CREDENTIALS`] says the same.
+const INVALID_CREDENTIAL: u8 = 0x22;
 
 /// What an assertion without PIN that the library could not finish means.
 /// A refusal only where the key's status is about the PIN
@@ -352,6 +355,10 @@ pub(crate) fn refusal(words: &str) -> KeyError {
             0x2D | 0x2F | 0x3A => KeyError::NotTouched,
             // The key has no PIN, or cannot do what was asked of it.
             0x01 | 0x16 | 0x26 | 0x2B | 0x2C | 0x35 | 0x3E => KeyError::NotSupported,
+            // The credential that was named is none of this key's. (Every
+            // call that asks for one sends the PIN, so this is not the "not
+            // without the PIN" of `without_pin_refused`.)
+            INVALID_CREDENTIAL | NO_CREDENTIALS => KeyError::NotThisKey,
             _ => KeyError::Other(words.to_owned()),
         };
     }
@@ -409,6 +416,32 @@ mod tests {
             "0x01 CTAP1_ERR_INVALID_COMMAND The command is not a valid CTAP command.",
         ] {
             assert_eq!(said(cannot), KeyError::NotSupported, "{cannot}");
+        }
+    }
+
+    // How a key says that another device made the credential: the words of
+    // `get_status_message` in `ctapdef.rs` of the library (3.6.1), letter by
+    // letter. Fails if `refusal` does not read 0x22 and 0x2E as
+    // `NotThisKey`, or reads a wrong PIN as one.
+    #[test]
+    fn a_credential_of_another_key_is_told_from_a_wrong_pin() {
+        let said = |status: &str| refusal(&format!("response_status err = {status}"));
+        for not_mine in [
+            "0x22 CTAP2_ERR_INVALID_CREDENTIAL    Credential not valid for the authenticator.",
+            "0x2E CTAP2_ERR_NO_CREDENTIALS    No valid credentials provided.",
+        ] {
+            assert_eq!(said(not_mine), KeyError::NotThisKey, "{not_mine}");
+        }
+        for (other, read) in [
+            ("0x31", KeyError::WrongPin),
+            ("0x32", KeyError::Locked),
+            ("0x34", KeyError::NeedsReplug),
+            ("0x2F", KeyError::NotTouched),
+        ] {
+            assert_eq!(said(other), read, "{other}");
+        }
+        for unknown in ["0x27", "0x30", "0x33", "0x36", "0x02"] {
+            assert!(matches!(said(unknown), KeyError::Other(_)), "{unknown}");
         }
     }
 

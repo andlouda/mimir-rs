@@ -109,6 +109,10 @@ pub(crate) fn opened(
     let answer = open();
     if !was_open && !is_refusal(&answer) {
         happened(log, change);
+        // What the run before this one did not get to say.
+        if let Some(vault) = vault {
+            crate::vault_ways_log::left_unsaid(vault, log);
+        }
     }
     answer
 }

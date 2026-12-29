@@ -60,28 +60,47 @@
 //!   as "not bound or unknown" until it is added again.
 //! - A vault that never had a hardware key keeps no record: it has the one
 //!   way of its master password, and nothing is compared.
+//!
+//! # Which keys are different devices
+//!
+//! For each hardware key the record keeps its question and the ways it
+//! denied when it was added (`apart`), written in the same steps as its
+//! PIN. A record of version 2 has none of that: its keys were never asked.
+//!
+//! # What is still to be said
+//!
+//! What a new key of the vault gave up is written into the log once the new
+//! key stands. A crash between the two left a final loss unsaid (finding L2
+//! of the review of `ea61f7d0`). So the words stand in the record, written
+//! in the same step as the new key, until the log has them
+//! ([`Vault::given_up_is_said`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::apart::{self, Apart, KeptKey, KeptKeys};
 use super::{
-    hex, Carried, Head, HeadOnDisk, PinOnDisk, Secret, SecretError, SecretId, Turn, Use, Vault,
-    VaultKey, WayKind, WayOnDisk,
+    hex, Carried, GivenUp, Head, HeadOnDisk, PinOnDisk, Secret, SecretError, SecretId, Turn, Use,
+    Vault, VaultKey, WayKind, WayOnDisk,
 };
 use crate::hardware_key::PinBound;
 
 /// The name of the record in the vault: one of Mimir's own secrets
 /// (`secrets::OWN`), no key.
 pub const WAY_PINS: &str = "mimir-way-pins";
-/// The version of the record as it is written. Another is not read.
-const VERSION: u32 = 2;
+/// The version of the record as it is written.
+const VERSION: u32 = 3;
+/// The version without `keys` and `unsaid`, which is read as well: a vault
+/// of before keeps what it knows, and its keys were never asked whether
+/// they are different devices. No other version is read.
+const BEFORE_APART: u32 = 2;
 
 /// What is kept.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct Kept {
+pub(super) struct Kept {
     v: u32,
     /// For each way of a hardware key that said something of its PIN, what
     /// it said.
@@ -93,10 +112,62 @@ struct Kept {
     /// away after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending: Option<Vec<ListedWay>>,
+    /// The hardware keys, each with its question and the ways it denied.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) keys: KeptKeys,
+    /// What new keys of the vault gave up and no log has said yet, by the
+    /// words of [`GivenUp::word`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsaid: Vec<String>,
     /// The vault lists the record and it does not read: nothing of it is
     /// known. Never written.
     #[serde(skip)]
     lost: bool,
+}
+
+impl Kept {
+    /// The ids of the ways among `ways` of which the head says what the
+    /// record says (or what it says is about to come). All of them for a
+    /// vault that keeps no list yet; none where the record is lost.
+    pub(super) fn vouched<'a>(
+        &self,
+        ways: impl IntoIterator<Item = &'a WayOnDisk>,
+    ) -> BTreeSet<String> {
+        if self.lost {
+            return BTreeSet::new();
+        }
+        ways.into_iter()
+            .filter(|way| self.list.is_none() || self.names(&listed_way(way)))
+            .map(|way| way.id().to_owned())
+            .collect()
+    }
+
+    /// The hardware keys of the ways the record lists, by their ids. Not one
+    /// that is only about to come: if the head has it, the head names it,
+    /// and if the adding broke off it is no way, and its device can be added
+    /// again.
+    pub(super) fn listed_keys(&self) -> impl Iterator<Item = &KeptKey> {
+        self.keys.iter().filter_map(move |(id, key)| {
+            let listed = self.list.iter().flatten().any(|way| way.id == *id);
+            listed.then_some(key)
+        })
+    }
+
+    fn names(&self, way: &ListedWay) -> bool {
+        [&self.list, &self.pending]
+            .into_iter()
+            .flatten()
+            .any(|list| list.contains(way))
+    }
+}
+
+/// A hardware key that is about to become a way in.
+pub(super) struct NewKey<'a> {
+    pub(super) id: &'a str,
+    /// What it granted for its PIN, if it said something.
+    pub(super) pin: Option<PinOnDisk>,
+    /// That it denied every other key; `None` if it was not asked.
+    pub(super) apart: Option<&'a Apart>,
 }
 
 /// A way as the record names it. Sorted by id.
@@ -192,7 +263,7 @@ fn as_secret(kept: &Kept) -> Result<Secret, SecretError> {
 /// damaged for good: it is written anew.
 fn read(kept: &Secret) -> Kept {
     match serde_json::from_slice::<Kept>(kept.expose()) {
-        Ok(kept) if kept.v == VERSION => kept,
+        Ok(kept) if matches!(kept.v, VERSION | BEFORE_APART) => kept,
         _ => Kept {
             lost: true,
             ..Kept::default()
@@ -206,29 +277,42 @@ fn worth_keeping(kept: &Kept, ways: &[WayOnDisk]) -> bool {
 }
 
 /// What a vault with a new key carries of this secret: for the ways that
-/// stay, what each key granted (`pins`, as [`Vault::ways_for_new_key`] gave
-/// them) and the list of them. Takes the place of what `carried` holds
-/// under the name, with a number of a write of its own. Nothing is added
-/// to a vault that keeps none and has no hardware key.
+/// stay, what each key granted and which ways it denied (`found`, as
+/// [`Vault::ways_for_new_key`] gave it), and the list of them; and what this
+/// new key gives up (`given_up`) with what no log has said of the ones
+/// before. Takes the place of what `carried` holds under the name, with a
+/// number of a write of its own. Nothing is added to a vault that keeps
+/// none, has no hardware key and has nothing to say.
 pub(super) fn carried_with_ways(
     mut carried: Vec<Carried>,
     mut next: u64,
     ways: &[WayOnDisk],
-    pins: &BTreeMap<String, PinOnDisk>,
-    kept_before: bool,
+    found: &ForNewKey,
+    given_up: &[GivenUp],
 ) -> Result<(Vec<Carried>, u64), SecretError> {
     let id = record_id()?;
     carried.retain(|(known, _, _)| *known != id);
-    if !kept_before && !has_hardware_key(ways) && pins.is_empty() {
+    let mut unsaid = found.unsaid.clone();
+    unsaid.extend(given_up.iter().map(|kind| kind.word().to_owned()));
+    let has_ways = found.kept_before || has_hardware_key(ways) || !found.pins.is_empty();
+    if !has_ways && unsaid.is_empty() {
         return Ok((carried, next));
     }
-    let mut granted = pins.clone();
+    let mut granted = found.pins.clone();
     granted.retain(|id, _| ways.iter().any(|way| way.id() == id));
+    let mut keys = KeptKeys::new();
+    apart::follow(&mut keys, ways, &BTreeSet::new());
+    for (way, others) in &found.denied {
+        apart::note_apart(&mut keys, way, others.clone());
+    }
+    apart::keep_only(&mut keys, ways);
     let kept = Kept {
         v: VERSION,
         ways: granted,
-        list: Some(listed(ways)),
+        list: has_ways.then(|| listed(ways)),
         pending: None,
+        keys,
+        unsaid,
         lost: false,
     };
     next = next.checked_add(1).ok_or(SecretError::Damaged)?;
@@ -240,15 +324,23 @@ pub(super) fn carried_with_ways(
 pub(super) struct ForNewKey {
     /// What each hardware key granted, to wrap its way with.
     pub(super) pins: BTreeMap<String, PinOnDisk>,
+    /// Which of the ways that stay each hardware key denied.
+    denied: BTreeMap<String, Vec<String>>,
+    /// What new keys before this one gave up and no log has said yet.
+    unsaid: Vec<String>,
     /// Whether the vault kept a record before (also a lost one).
-    pub(super) kept_before: bool,
+    kept_before: bool,
 }
 
 impl Vault {
     /// The record under this key and head. One the vault lists and that
     /// does not read is lost ([`Kept::lost`]), not an error: there is a way
     /// on from it.
-    fn kept_under(&self, key: &VaultKey, head: &HeadOnDisk) -> Result<Kept, SecretError> {
+    pub(super) fn kept_under(
+        &self,
+        key: &VaultKey,
+        head: &HeadOnDisk,
+    ) -> Result<Kept, SecretError> {
         match self.secret_under(key, head, &record_id()?) {
             Ok(Some(kept)) => Ok(read(&kept)),
             Ok(None) => Ok(Kept::default()),
@@ -284,74 +376,82 @@ impl Vault {
         if kept.lost {
             return Ok(ForNewKey {
                 pins: BTreeMap::new(),
+                denied: BTreeMap::new(),
+                unsaid: Vec::new(),
                 kept_before: true,
             });
         }
-        let known = |way: &WayOnDisk| {
-            let listed = listed_way(way);
-            [&kept.list, &kept.pending]
-                .into_iter()
-                .flatten()
-                .any(|list| list.contains(&listed))
-        };
-        let differing: Vec<&str> = staying
-            .iter()
-            .filter(|way| kept.list.is_some() && !known(way))
-            .map(|way| way.id())
-            .collect();
+        let vouched = kept.vouched(staying.iter().copied());
         let mut pins = kept.ways.clone();
-        pins.retain(|id, _| !differing.contains(&id.as_str()));
+        pins.retain(|id, _| vouched.contains(id));
         Ok(ForNewKey {
             kept_before: kept.list.is_some() || !kept.ways.is_empty(),
             pins,
+            denied: apart::denied(&kept.keys, &vouched),
+            unsaid: kept.unsaid,
         })
     }
 
     /// Before the head gets other ways: notes under the key of the vault
-    /// what they are about to be (`ways`), and what the key of a new way
-    /// granted (`granted`: its id and the word). With the turn in hand. The
-    /// head on disk has a new index afterwards (format 3), so whoever goes
-    /// on reads it again. Writes nothing for a vault that keeps no record
-    /// and gets no hardware key.
+    /// what they are about to be (`ways`), and of a new key (`new`) what it
+    /// granted and which ways it denied. With the turn in hand. The head on
+    /// disk has a new index afterwards (format 3), so whoever goes on reads
+    /// it again. Writes nothing for a vault that keeps no record and gets no
+    /// hardware key.
+    ///
+    /// A new key that was not asked for every key the vault knows by now is
+    /// refused ([`SecretError::Busy`]): another window added one meanwhile.
     pub(super) fn begin_ways(
         &self,
         turn: &Turn<'_>,
         key: &VaultKey,
         head: HeadOnDisk,
         ways: &[WayOnDisk],
-        granted: Option<(&str, PinOnDisk)>,
+        new: Option<NewKey<'_>>,
     ) -> Result<(), SecretError> {
+        let now: &[WayOnDisk] = match &head {
+            HeadOnDisk::Now(head) => &head.ways,
+            HeadOnDisk::First(_) => &[],
+        };
+        let mut kept = self.kept_under(key, &head)?;
+        let asked = new.as_ref().and_then(|new| new.apart);
+        if let Some(asked) = asked {
+            asked.covers(now, &kept)?;
+        }
         // Only beside an index: a vault of format 2 cannot tell a record
         // that was deleted, and an older build would take it for a secret
         // of the user's.
         if !matches!(&head, HeadOnDisk::Now(head) if head.has_index()) {
             return Ok(());
         }
-        let mut kept = self.kept_under(key, &head)?;
+        // Of which ways the record can vouch, before it is made to say what
+        // the head says: only for them does it count that the key denied
+        // them. Where the record is lost that is none.
+        let vouched = kept.vouched(now);
         if kept.lost {
             // Written anew from the head as it is: its ways, and of their
             // PINs nothing.
-            let now: &[WayOnDisk] = match &head {
-                HeadOnDisk::Now(head) => &head.ways,
-                HeadOnDisk::First(_) => &[],
-            };
             kept = Kept {
                 ways: BTreeMap::new(),
                 list: Some(listed(now)),
                 ..Kept::default()
             };
         }
-        if let Some((id, pin)) = granted {
+        if let Some((id, pin)) = new.as_ref().and_then(|new| Some((new.id, new.pin?))) {
             kept.ways.insert(id.to_owned(), pin);
         }
         if !worth_keeping(&kept, ways) {
             return Ok(());
         }
+        apart::follow(&mut kept.keys, ways, &vouched);
+        if let Some(new) = new.filter(|new| new.apart.is_some()) {
+            let mut denied = apart::key_ids(now);
+            denied.retain(|id| vouched.contains(id));
+            apart::note_apart(&mut kept.keys, new.id, denied);
+        }
         if kept.list.is_none() {
             // The first record of a vault: the ways it has now.
-            if let HeadOnDisk::Now(head) = &head {
-                kept.list = Some(listed(&head.ways));
-            }
+            kept.list = Some(listed(now));
         }
         kept.v = VERSION;
         kept.pending = Some(listed(ways));
@@ -380,10 +480,51 @@ impl Vault {
         }
         kept.ways
             .retain(|id, _| head.ways.iter().any(|way| way.id() == id));
+        let vouched = kept.vouched(&head.ways);
+        apart::follow(&mut kept.keys, &head.ways, &vouched);
+        apart::keep_only(&mut kept.keys, &head.ways);
+        kept.v = VERSION;
         kept.list = Some(listed(&head.ways));
         kept.pending = None;
         let secret = as_secret(&kept)?;
         self.put_under(turn, key, on_disk, &record_id()?, &secret)
+    }
+
+    /// What new keys of the open vault gave up and no log has said yet: the
+    /// run ended between the new key and the log. Looking is no use of the
+    /// vault.
+    pub(crate) fn given_up_unsaid(&self) -> Result<Vec<GivenUp>, SecretError> {
+        let turn = self.turn()?;
+        let (key, head) = self.key_and_head(&turn, Use::Quiet)?;
+        let kept = self.kept_under(&key, &head)?;
+        Ok(kept
+            .unsaid
+            .iter()
+            .filter_map(|word| GivenUp::ALL.into_iter().find(|kind| kind.word() == word))
+            .collect())
+    }
+
+    /// The log has these words now: they go from the record, each once. If
+    /// that cannot be written, the next opening says them again.
+    pub(crate) fn given_up_is_said(&self, said: &[GivenUp]) -> Result<(), SecretError> {
+        if said.is_empty() {
+            return Ok(());
+        }
+        let turn = self.turn()?;
+        let (key, head) = self.key_and_head(&turn, Use::Quiet)?;
+        let mut kept = self.kept_under(&key, &head)?;
+        let before = kept.unsaid.len();
+        for kind in said {
+            if let Some(at) = kept.unsaid.iter().position(|word| word == kind.word()) {
+                kept.unsaid.remove(at);
+            }
+        }
+        // A record that is lost has none, and is not written over here.
+        if kept.unsaid.len() == before {
+            return Ok(());
+        }
+        kept.v = VERSION;
+        self.put_under(&turn, &key, head, &record_id()?, &as_secret(&kept)?)
     }
 
     /// What the open vault keeps, under its key, of what each hardware key

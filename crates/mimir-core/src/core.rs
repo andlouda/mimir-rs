@@ -39,8 +39,8 @@ use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
 use crate::retired_hosts::RetiredHosts;
 use crate::screen_lock::ScreenLockBus;
 use crate::secrets::{
-    read_export, Exported, KeyAnswer, KeyQuestion, Layout, Proofs, Secret, SecretError, SecretId,
-    SecretSource, Sources, Vault, VaultState, WayKind, RELYING_PARTY,
+    read_export, Apart, Exported, KeyAnswer, KeyQuestion, Layout, Mine, NotApart, Proofs, Secret,
+    SecretError, SecretId, SecretSource, Sources, Vault, VaultState, WayKind, RELYING_PARTY,
 };
 use crate::security_log::SecurityLog;
 use crate::sessions_on_host;
@@ -7201,6 +7201,8 @@ fn vault_refusal(failure: SecretError) -> Response {
         SecretError::NotSetUp | SecretError::Locked => ErrorCode::Locked,
         SecretError::Wrong => ErrorCode::WrongSecret,
         SecretError::TooFewWays => ErrorCode::TooFewWays,
+        SecretError::KeyAlreadyAWay { .. } => ErrorCode::KeyAlreadyAWay,
+        SecretError::KeysNotApart => ErrorCode::KeysNotApart,
         SecretError::AlreadySetUp
         | SecretError::WeakMasterPassword
         | SecretError::TooLarge
@@ -7500,11 +7502,60 @@ fn key_said<T>(attempt: Attempt<T>) -> Result<T, Response> {
                 KeyError::Locked => KeyRefusal::Locked,
                 KeyError::NotTouched => KeyRefusal::NotTouched,
                 KeyError::NotSupported => KeyRefusal::NotSupported,
-                KeyError::Other(_) => KeyRefusal::Other,
+                // Whoever asked for one way says what this means there
+                // ([`way_said`], [`told_apart`]).
+                KeyError::NotThisKey | KeyError::Other(_) => KeyRefusal::Other,
             };
             Err(Response::KeyRefused { why, tries: left })
         }
     }
+}
+
+/// [`key_said`] for the question of one way: a key that says "this is not
+/// mine" is no way in, as one whose answer opens nothing. A refusal under
+/// that name that cost a try stays a refusal of the key, with its count.
+fn way_said<T>(key: &KeyGuard, attempt: Attempt<T>) -> Result<T, Response> {
+    if key.not_this_key(&attempt) {
+        return Err(no_way_in());
+    }
+    key_said(attempt)
+}
+
+/// Asks the key that is to become a way in for every hardware key the vault
+/// knows, before anything is made on it: the one place that says whether
+/// two ways are one device (`docs/SPEC.md`, "Derselbe Hardware-Schlüssel
+/// wird nicht zweimal eingetragen"). Every question goes through the guard
+/// with the PIN typed for this request. The key answers: it is a way
+/// already. It says "not mine", and no try is gone: another device. Anything
+/// else ends it with what the key said; Mimir could not tell.
+///
+/// The first question shows whether the PIN is right: after a wrong one
+/// nothing more is sent.
+fn told_apart(
+    vault: &Vault,
+    key: &mut KeyGuard,
+    pin: &Secret,
+    confirmed: bool,
+) -> Result<Apart, Response> {
+    vault
+        .tell_apart(|question| {
+            let said = key.answer(
+                pin,
+                confirmed,
+                &question.relying_party,
+                &question.credential,
+                &question.salt,
+            );
+            if key.not_this_key(&said) {
+                return Ok(Mine::No);
+            }
+            // What it answered is wiped here: that it did is what counts.
+            key_said(said).map(|_wiped| Mine::Yes)
+        })
+        .map_err(|why| match why {
+            NotApart::Vault(failure) => vault_refusal(failure),
+            NotApart::Key(refused) => refused,
+        })
 }
 
 /// The vault of this run, if there is one and it is set up. Without that
@@ -7563,13 +7614,14 @@ fn prove(
             let Some(key) = key else {
                 return Err(no_key_in_this_run());
             };
-            let answer = key_said(key.answer(
+            let said = key.answer(
                 &secret(pin),
                 *confirmed,
                 &question.relying_party,
                 &question.credential,
                 &question.salt,
-            ))?;
+            );
+            let answer = way_said(key, said)?;
             match vault.proves_key(way, &answer) {
                 Ok(()) => Ok(()),
                 Err(SecretError::Wrong | SecretError::NoSuchWay) => Err(no_way_in()),
@@ -7680,13 +7732,14 @@ fn unlock_with_key(
     // A way that is not there, or is no hardware key, costs no touch.
     let question = vault.key_question(way).map_err(vault_refusal)?;
     let mut turn = at_key(key)?;
-    let answer = key_said(turn.answer(
+    let said = turn.answer(
         &secret(pin),
         confirmed,
         &question.relying_party,
         &question.credential,
         &question.salt,
-    ))?;
+    );
+    let answer = way_said(&turn, said)?;
     drop(turn);
     match vault.unlock_with_key(way, &answer) {
         Ok(()) => Ok(vault_state(
@@ -7701,7 +7754,12 @@ fn unlock_with_key(
 
 /// Makes the hardware key that is plugged in a way into the open vault.
 ///
-/// Three calls go to the key, and the user touches it for each: with the
+/// First the key is asked for every hardware key the vault knows, one call
+/// and maybe one touch each ([`told_apart`]): the same device is no second
+/// way in. After that nothing about the PIN is in doubt, and nothing was
+/// made on the key.
+///
+/// Then three calls go to the key, and the user touches it for each: with the
 /// PIN the user typed for this request, each through the guard, the key
 /// makes a credential (asked to bind its PIN into it), then it answers a
 /// salt nobody has used before; then it is asked the same without any PIN,
@@ -7743,6 +7801,8 @@ fn add_key(
     // The PIN is in memory for the length of this request and wiped with
     // it.
     let pin = secret(pin);
+    // Before anything is made on it: is it a way in already?
+    let apart = told_apart(vault, &mut turn, &pin, confirmed)?;
     // The key is told the name of the vault it becomes a way into; what
     // the user calls the key stays in the vault.
     // The key is asked to bind its PIN into the credential, and says what
@@ -7791,6 +7851,7 @@ fn add_key(
             question.salt,
             &answer,
             pin_bound,
+            &apart,
         )
         .map_err(vault_refusal)?;
     Ok(vault_ways(vault))
@@ -7854,6 +7915,7 @@ fn vault_health(vault: Option<&Vault>) -> Response {
         keys_without_pin: Vec::new(),
         keys_pin_changed: Vec::new(),
         keys_pin_claimed: Vec::new(),
+        keys_apart: Vec::new(),
         record_orphaned: false,
         ways_changed: false,
         ways_interrupted: false,
@@ -7929,6 +7991,9 @@ fn vault_health(vault: Option<&Vault>) -> Response {
     health.ways_interrupted = stand == Some(crate::secrets::WaysStand::Interrupted);
     health.ways_unvouched = stand == Some(crate::secrets::WaysStand::Lost);
     let differing = vault.ways_differing().unwrap_or_default();
+    // Which keys are known to be different devices; none while it is
+    // locked, and none where that cannot be read.
+    health.keys_apart = vault.keys_apart().unwrap_or_default();
     let kept = vault.kept_pins().ok();
     for way in vault.ways().unwrap_or_default() {
         if differing.contains(&way.id) {
@@ -7993,13 +8058,14 @@ fn answer_for_new_key(
         .map(|(_, question)| question)
         .ok_or_else(no_way_in)?;
     let mut turn = at_key(key)?;
-    let answer = key_said(turn.answer(
+    let said = turn.answer(
         &secret(pin),
         confirmed,
         &question.relying_party,
         &question.credential,
         &question.salt,
-    ))?;
+    );
+    let answer = way_said(&turn, said)?;
     drop(turn);
     vault.keep_answer(KeyAnswer {
         way: way.to_owned(),
