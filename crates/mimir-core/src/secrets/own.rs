@@ -198,7 +198,8 @@ pub const OWN: [OwnSecret; 9] = [
         name: super::WAY_PINS,
         on_new_key: OnNewKey::Carried,
         why: "no key: what each hardware key granted for its PIN, which a new key of the \
-              vault reads to wrap the ways",
+              vault reads to wrap the ways, the question it is asked (which stands in the \
+              head in clear as well) and which other keys it denied",
         when_gone: WhenGone::LeftOut {
             way_out: "the ways cannot be vouched for, the page says so, and every change of \
                       the ways (a new key of the vault too, in the same step) writes the \
