@@ -218,6 +218,52 @@ async fn a_save_on_top_of_an_older_profile_takes_back_nothing() {
     assert_eq!(list(&other).await, [strict]);
 }
 
+/// The same from a form that stays open: the window lists the profiles again
+/// after the refusal, and the user presses Save once more. Fails if
+/// `Profiles::is_overtaken` goes by what was listed last and not by what the
+/// form was opened with.
+#[tokio::test]
+async fn a_form_that_is_too_old_stays_too_old_after_the_list_is_read_again() {
+    let data = tempfile::tempdir().unwrap();
+    let (one, other) = (start(data.path()), start(data.path()));
+    let host = SshProfile {
+        purpose: Some(SshPurpose::AgentHost),
+        agent_host: true,
+        ..profile("Build box")
+    };
+    let old = save(&one, host).await;
+    list(&other).await;
+    let server = SshProfile {
+        purpose: Some(SshPurpose::Server),
+        agent_host: false,
+        ..old.clone()
+    };
+    let server = save(&other, server).await;
+
+    let form = |opened: &SshProfile, profile: &SshProfile| Request::SaveProfileForm {
+        profile: Box::new(SshProfile {
+            port: 2222,
+            ..profile.clone()
+        }),
+        opened: Box::new(opened.clone()),
+    };
+    for _ in 0..2 {
+        let refused = ask(&one, form(&old, &old)).await;
+        assert!(is_error(&refused, ErrorCode::Invalid), "{refused:?}");
+        assert_eq!(list(&one).await, std::slice::from_ref(&server));
+    }
+    // Opened with another profile than it saves: nobody can say what it knew.
+    let stranger = SshProfile {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        ..server.clone()
+    };
+    let refused = ask(&one, form(&stranger, &old)).await;
+    assert!(is_error(&refused, ErrorCode::Invalid), "{refused:?}");
+    // Opened anew it is saved.
+    let saved = ask(&one, form(&server, &old)).await;
+    assert!(matches!(saved, Response::ProfileSaved { .. }), "{saved:?}");
+}
+
 /// Another program holds the turn of all windows: only a server is saved.
 #[tokio::test]
 async fn without_the_turn_of_all_windows_no_profile_is_changed() {

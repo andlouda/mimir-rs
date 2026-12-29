@@ -5149,7 +5149,7 @@ impl Workspace {
     ///
     /// A form that was opened with an older profile than the window knows by
     /// now is not sent: it would take back what was restricted since. The core
-    /// looks at what other windows wrote.
+    /// compares what the form was opened with once more, with what is stored.
     fn save_profile(&mut self, request: &SaveRequest, window: &mut Window, cx: &mut Context<Self>) {
         if self.form_is_older(request, cx) {
             self.notice = Some(t!("notice.profile_changed_since").into_owned());
@@ -5167,8 +5167,16 @@ impl Workspace {
             .into_iter()
             .chain(request.jump_secrets.iter().cloned())
             .collect();
-        let response = self.client.send(Request::SaveProfile {
-            profile: Box::new(request.profile.clone()),
+        let profile = Box::new(request.profile.clone());
+        let opened = self
+            .ssh_page()
+            .and_then(|page| page.read(cx).opened_profile().cloned());
+        let response = self.client.send(match opened {
+            Some(opened) => Request::SaveProfileForm {
+                profile,
+                opened: Box::new(opened),
+            },
+            None => Request::SaveProfile { profile },
         });
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;

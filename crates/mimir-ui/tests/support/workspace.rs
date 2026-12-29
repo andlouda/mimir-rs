@@ -459,12 +459,14 @@ impl CoreClient for FakeCore {
                 profiles: self.profiles.borrow().clone(),
                 damaged: self.profiles_damaged.get(),
             },
-            Request::SaveProfile { .. } if !self.profile_problems.borrow().is_empty() => {
+            Request::SaveProfile { .. } | Request::SaveProfileForm { .. }
+                if !self.profile_problems.borrow().is_empty() =>
+            {
                 Response::ProfileRefused {
                     problems: self.profile_problems.borrow().clone(),
                 }
             }
-            Request::SaveProfile { profile } => {
+            Request::SaveProfile { profile } | Request::SaveProfileForm { profile, .. } => {
                 let mut stored = (**profile).clone();
                 let mut profiles = self.profiles.borrow_mut();
                 if stored.id.is_empty() {

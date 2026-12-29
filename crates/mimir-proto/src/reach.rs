@@ -109,6 +109,7 @@ impl Request {
             | Request::Host {}
             | Request::ListProfiles {}
             | Request::SaveProfile { .. }
+            | Request::SaveProfileForm { .. }
             | Request::DeleteProfile { .. }
             | Request::ListKeys {}
             | Request::ImportGoProfiles {}
