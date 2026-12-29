@@ -6061,3 +6061,7 @@ mod one_turn_tests;
 #[cfg(test)]
 #[path = "secrets/renewal_tests.rs"]
 mod renewal_tests;
+
+#[cfg(test)]
+#[path = "secrets/apart_tests.rs"]
+mod apart_tests;

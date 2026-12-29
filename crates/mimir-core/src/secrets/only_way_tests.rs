@@ -106,6 +106,7 @@ fn the_key_in_memory_is_handed_out_in_one_place() {
     let its_function = source[..locked].rfind("\n    fn ").unwrap();
     assert!(source[its_function..].starts_with("\n    fn key("));
     for (name, part) in [
+        ("apart.rs", include_str!("apart.rs")),
         ("way_pins.rs", include_str!("way_pins.rs")),
         ("open_key.rs", include_str!("open_key.rs")),
         ("own.rs", include_str!("own.rs")),
@@ -238,6 +239,18 @@ fn every_way_that_needs_the_key_locks_the_vault_under_a_swapped_head() {
             Box::new(|vault| vault.import(&exported, &[]).is_err()),
         ),
         ("kept_pins", Box::new(|vault| vault.kept_pins().is_err())),
+        ("keys_apart", Box::new(|vault| vault.keys_apart().is_err())),
+        (
+            "tell_apart",
+            Box::new(|vault| {
+                let nobody = |_: &KeyQuestion| -> Result<Mine, ()> { panic!("no key is asked") };
+                vault.tell_apart(nobody).is_err()
+            }),
+        ),
+        (
+            "given_up_unsaid",
+            Box::new(|vault| vault.given_up_unsaid().is_err()),
+        ),
         (
             "retired_under",
             Box::new(|vault| vault.retired_under(RECORD_KEY_RETIRED).is_err()),

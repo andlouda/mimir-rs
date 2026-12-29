@@ -73,8 +73,9 @@ impl Authenticator for MadeUpKey {
         credential: &[u8],
         salt: &[u8; 32],
     ) -> Result<Secret, KeyError> {
+        // A device knows only the credentials it made.
         if relying_party != RELYING_PARTY || credential != [0xC0, self.seed] {
-            return Err(KeyError::NotSupported);
+            return Err(KeyError::NotThisKey);
         }
         Ok(made_up_answer(self.seed, salt))
     }
@@ -100,24 +101,61 @@ fn ask(question: &KeyQuestion) -> Secret {
     }
 }
 
+/// Asks the made-up key `seed` for every hardware key of the vault, through
+/// the guard, as the core does.
+pub(super) fn told_apart(vault: &Vault, seed: u8) -> Result<Apart, NotApart<KeyError>> {
+    let mut guard = Guard::new(MadeUpKey { seed });
+    vault.tell_apart(|question| {
+        let said = guard.answer(
+            &secret(PIN),
+            false,
+            &question.relying_party,
+            &question.credential,
+            &question.salt,
+        );
+        if guard.not_this_key(&said) {
+            return Ok(Mine::No);
+        }
+        match said {
+            Attempt::Done(_) => Ok(Mine::Yes),
+            Attempt::Refused { why, .. } => Err(why),
+            Attempt::Held(held) => panic!("{held:?}"),
+        }
+    })
+}
+
+/// What a key says that is none of the vault's, for tests that have no
+/// device to ask.
+pub(super) fn denies_all(vault: &Vault) -> Result<Apart, SecretError> {
+    vault
+        .tell_apart(|_| Ok::<_, SecretError>(Mine::No))
+        .map_err(|why| match why {
+            NotApart::Vault(failure) | NotApart::Key(failure) => failure,
+        })
+}
+
 /// Adds the made-up key `seed` as a way into the open vault, as the core
-/// does: a credential, then its answer to a salt nobody used before.
-fn add_key(vault: &Vault, seed: u8) -> Way {
+/// does: is it a way already, a credential, then its answer to a salt nobody
+/// used before.
+pub(super) fn add_key(vault: &Vault, seed: u8) -> Way {
+    let apart = told_apart(vault, seed).unwrap();
     let question = KeyQuestion::for_new_key(vec![0xC0, seed]).unwrap();
     let answer = ask(&question);
     vault
-        .add_hardware_key(
+        .add_protected_hardware_key(
             &format!("Key {seed}"),
             &question.credential,
             question.salt,
             &answer,
+            PinBound::Unknown,
+            &apart,
         )
         .unwrap()
 }
 
 /// What every hardware key of the vault but `leaving` answers for a new
 /// key, each to the new salt the vault asks.
-fn new_key_answers(vault: &Vault, leaving: Option<&str>) -> Vec<KeyAnswer> {
+pub(super) fn new_key_answers(vault: &Vault, leaving: Option<&str>) -> Vec<KeyAnswer> {
     vault
         .questions_for_new_key(leaving)
         .unwrap()
