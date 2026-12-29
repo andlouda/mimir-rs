@@ -383,8 +383,11 @@ pub struct PaneRow {
     /// The host it runs on.
     pub host: String,
     pub reach: PaneReach,
-    /// Simple commands run unasked there.
+    /// Simple commands run unasked there, as far as the switch goes.
     pub simple: bool,
+    /// What the user allowed does not count right now ([`held_back`]): then
+    /// every command asks, whatever the switch says.
+    pub approvals_rest: bool,
     pub permissions: Vec<PanePermission>,
     /// The highest level an AI may use there; level 4 where the pane has
     /// none of its own. The switches of the levels stay the upper bound.
@@ -416,7 +419,7 @@ impl PaneRow {
                 Level::Read => t!("ai.pane_level_read"),
                 Level::Navigate => t!("ai.pane_level_navigate"),
                 Level::Write => t!("ai.pane_level_write"),
-                Level::Run if self.simple => t!("ai.pane_simple"),
+                Level::Run if self.simple && !self.approvals_rest => t!("ai.pane_simple"),
                 Level::Run => t!("ai.pane_asks"),
             },
         }

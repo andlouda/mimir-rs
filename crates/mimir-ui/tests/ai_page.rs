@@ -2524,6 +2524,7 @@ fn pane_row(pane: u64, reach: PaneReach) -> PaneRow {
         host: "build-box".to_owned(),
         reach,
         simple: false,
+        approvals_rest: false,
         permissions: Vec::new(),
         highest: Level::Run,
     }
@@ -2853,6 +2854,13 @@ fn what_holds_in_a_pane_is_said_in_words_and_what_was_allowed_there_is_named() {
         ..pane_row(1, PaneReach::Reached)
     };
     assert!(simple.words().contains("unasked"));
+    // While the approvals rest every command asks, whatever the switch
+    // says. Fails if `words` goes by the switch alone.
+    let resting = PaneRow {
+        approvals_rest: true,
+        ..simple.clone()
+    };
+    assert_eq!(resting.words(), pane_row(1, PaneReach::Reached).words());
     // The switch says nothing where no AI comes.
     let isolated = PaneRow {
         simple: true,
