@@ -21,9 +21,10 @@ use super::{
     Turn, Vault, VaultKey, WayKind, WayOnDisk, FORMAT, MAX_WAYS, MIN_MASTER,
 };
 
-/// What proves that the master password may be set.
+/// The way in that proves, in the turn of the change itself, that the ways
+/// may be changed: the master password may be set, or only some ways kept.
 #[derive(Clone, Copy)]
-pub(super) enum By<'a> {
+pub enum By<'a> {
     /// The master password the vault has.
     Master(&'a Secret),
     /// What the hardware key of a way in answered to its question.
@@ -129,7 +130,7 @@ impl Vault {
                 master: Some(new),
                 keys,
             };
-            let renewed = self.rekey(held, &key, &head, None, &proofs, NewMaster::Yes, made)?;
+            let renewed = self.rekey(held, &key, &head, &[], &proofs, NewMaster::Yes, made)?;
             self.open_again_unless_locked(renewed);
             return Ok(());
         }

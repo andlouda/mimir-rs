@@ -132,6 +132,7 @@ fn kind_of(request: &Request) -> Kind {
         | Request::SetMasterByKey { .. }
         | Request::AddVaultKey { .. }
         | Request::RemoveVaultWay { .. }
+        | Request::KeepOnlyVaultWays { .. }
         | Request::ChangeMasterPassword { .. }
         | Request::VaultHealth { .. }
         | Request::AnswerForNewVaultKey { .. }

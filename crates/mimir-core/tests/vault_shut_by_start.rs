@@ -257,6 +257,14 @@ fn proof_requests(proof: fn() -> VaultProof) -> Vec<(&'static str, Request)> {
             },
         ),
         (
+            "KeepOnlyVaultWays",
+            Request::KeepOnlyVaultWays {
+                proof: proof(),
+                drop: vec!["no-such-way".to_owned()],
+                new: Some(text("another-made-up-master-password")),
+            },
+        ),
+        (
             "SetMasterByKey",
             Request::SetMasterByKey {
                 way: "no-such-way".to_owned(),

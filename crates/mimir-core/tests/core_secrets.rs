@@ -13,6 +13,8 @@ use tokio::time::timeout;
 
 #[path = "core_secrets/by_key.rs"]
 mod by_key;
+#[path = "core_secrets/keep_only.rs"]
+mod keep_only;
 #[path = "core_secrets/key_at_work.rs"]
 mod key_at_work;
 #[path = "core_secrets/profile_secrets.rs"]

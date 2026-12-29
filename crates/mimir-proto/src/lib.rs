@@ -239,6 +239,7 @@ impl Request {
             | Request::SetMasterByKey { .. }
             | Request::AddVaultKey { .. }
             | Request::RemoveVaultWay { .. }
+            | Request::KeepOnlyVaultWays { .. }
             | Request::ChangeMasterPassword { .. }
             | Request::VaultHealth {}
             | Request::AnswerForNewVaultKey { .. }
@@ -2406,6 +2407,21 @@ pub enum Request {
     /// proof has to be the master password, and every hardware key that
     /// stays has to have answered first (`AnswerForNewVaultKey`).
     RemoveVaultWay { proof: VaultProof, way: String },
+    /// Removes several ways into the open vault in one step, exactly these,
+    /// and sets a master password with it if there is a `new` one: the way
+    /// out where the master password is forgotten and a key is lost at the
+    /// same time (`docs/SPEC.md`, "Nur behalten, was da ist"). `proof` is a
+    /// way that stays; every hardware key that stays has to have answered
+    /// first (`AnswerForNewVaultKey`), and a master password that stays as
+    /// it is has to be the proof. Refused, with nothing written, if too
+    /// little would be left. Answered with `Response::VaultWays`. No tool of
+    /// the control interface sends this.
+    KeepOnlyVaultWays {
+        proof: VaultProof,
+        drop: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new: Option<SecretText>,
+    },
     /// Gives the vault another master password. The vault does not have
     /// to be open. A vault of format 3 gets a new key with it, and every
     /// hardware key has to have answered first (`AnswerForNewVaultKey`).

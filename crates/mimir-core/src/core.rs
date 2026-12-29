@@ -3637,6 +3637,31 @@ impl State {
                 });
                 return;
             }
+            Request::KeepOnlyVaultWays { proof, drop, new } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                let (memory, core_log) = (self.memory.clone(), self.core_log.clone());
+                let record = self.record_store.clone();
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    let answer = with_new_key(vault, record.as_deref(), &core_log, || {
+                        let kept =
+                            by_key::keep_only_ways(&memory, vault, key, &proof, &drop, new.as_ref());
+                        if kept.is_ok() {
+                            // One line for the act, and one for each way
+                            // that went, as for a way removed alone. No name
+                            // and no id: the log never has those.
+                            vault_changes::happened(&core_log, VaultChange::KeptOnly);
+                            let gone: std::collections::BTreeSet<&String> = drop.iter().collect();
+                            for _ in gone {
+                                vault_changes::happened(&core_log, VaultChange::WayRemoved);
+                            }
+                        }
+                        either(kept)
+                    });
+                    vault_changes::key_tried(&core_log, is_key_proof(&proof), answer)
+                });
+                return;
+            }
             Request::ChangeMasterPassword { old, new } => {
                 let vault = self.vault.clone();
                 let (memory, core_log) = (self.memory.clone(), self.core_log.clone());

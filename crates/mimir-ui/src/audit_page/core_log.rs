@@ -23,6 +23,7 @@ pub(super) fn key_of(word: &str) -> Option<&'static str> {
         "vault_key_added_by_key" => "audit.tool_vault_key_added_by_key",
         "vault_master_changed_by_key" => "audit.tool_vault_master_changed_by_key",
         "vault_master_set_by_key" => "audit.tool_vault_master_set_by_key",
+        "vault_ways_kept_only" => "audit.tool_vault_ways_kept_only",
         "vault_taken_over" => "audit.tool_vault_taken_over",
         "vault_deleted" => "audit.tool_vault_deleted",
         "vault_secret_stored" => "audit.tool_vault_secret_stored",

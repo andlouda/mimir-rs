@@ -108,6 +108,7 @@ fn the_key_in_memory_is_handed_out_in_one_place() {
     for (name, part) in [
         ("apart.rs", include_str!("apart.rs")),
         ("set_master.rs", include_str!("set_master.rs")),
+        ("keep_only.rs", include_str!("keep_only.rs")),
         ("way_pins.rs", include_str!("way_pins.rs")),
         ("open_key.rs", include_str!("open_key.rs")),
         ("own.rs", include_str!("own.rs")),
@@ -217,6 +218,15 @@ fn every_way_that_needs_the_key_locks_the_vault_under_a_swapped_head() {
         (
             "remove_way",
             Box::new(|vault| vault.remove_way("0123456789abcdef", &proofs).is_err()),
+        ),
+        (
+            "keep_only_ways",
+            Box::new(|vault| {
+                let drop = ["0123456789abcdef".to_owned()];
+                vault
+                    .keep_only_ways(&drop, By::Master(&master), None, &[])
+                    .is_err()
+            }),
         ),
         (
             "take_over",

@@ -1667,6 +1667,32 @@ fn requests_that_manage_the_vault() -> Vec<(Request, Value)> {
                 "new": TYPED_NEW_MASTER,
             }),
         ),
+        (
+            Request::KeepOnlyVaultWays {
+                proof: VaultProof::Before {},
+                drop: vec![KEY_WAY.to_owned()],
+                new: Some(typed(TYPED_NEW_MASTER)),
+            },
+            json!({
+                "type": "keep_only_vault_ways",
+                "proof": {"by": "before"},
+                "drop": [KEY_WAY],
+                "new": TYPED_NEW_MASTER,
+            }),
+        ),
+        (
+            // Without a new master password there is no word of one.
+            Request::KeepOnlyVaultWays {
+                proof: VaultProof::Before {},
+                drop: vec![KEY_WAY.to_owned()],
+                new: None,
+            },
+            json!({
+                "type": "keep_only_vault_ways",
+                "proof": {"by": "before"},
+                "drop": [KEY_WAY],
+            }),
+        ),
     ]
 }
 
@@ -1686,7 +1712,7 @@ fn a_proof_from_before_says_nothing_but_that() {
 #[test]
 fn the_requests_that_manage_the_vault_survive_writing_and_reading() {
     let requests = requests_that_manage_the_vault();
-    assert_eq!(requests.len(), 14);
+    assert_eq!(requests.len(), 16);
     for (request, wire) in requests {
         assert_eq!(as_json(&request), wire, "{request:?}");
         // Read back from the value and from a line of text, as on a socket.

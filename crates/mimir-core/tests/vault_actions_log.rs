@@ -308,6 +308,47 @@ async fn every_action_on_the_vault_is_one_entry_without_a_secret() {
     }
 }
 
+/// Only the ways that are here: one line for the act, and one for each way
+/// that went. Fails if one is missing, if a refused act has a line, or if the
+/// name or the id of the way that went is in the log.
+#[tokio::test]
+async fn keeping_only_some_ways_is_a_line_for_the_act_and_one_for_each_that_went() {
+    let places = places();
+    let (core, _log) = start(&places);
+    assert_eq!(ask(&core, set_up()).await, Response::Done);
+    let add = Request::AddVaultKey {
+        proof: by_master(MASTER),
+        name: KEY_NAME.to_owned(),
+        pin: text(PIN),
+        confirmed: true,
+    };
+    let Response::VaultWays { ways, .. } = ask(&core, add).await else {
+        panic!("no ways");
+    };
+    let lost = ways.last().expect("the key").id.clone();
+    let keep_only = |master: &str| Request::KeepOnlyVaultWays {
+        proof: by_master(master),
+        drop: vec![lost.clone()],
+        new: None,
+    };
+    assert!(refused(&ask(&core, keep_only(WRONG_MASTER)).await));
+    assert!(!refused(&ask(&core, keep_only(MASTER)).await));
+    assert_eq!(
+        words(&places.audit),
+        [
+            "vault_set_up",
+            "vault_key_added",
+            "vault_master_wrong",
+            "vault_ways_kept_only",
+            "vault_way_removed"
+        ]
+    );
+    let file = places.audit.join(LOG_DIRECTORY).join("audit.log");
+    let written = std::fs::read_to_string(file).unwrap();
+    assert!(!written.contains(KEY_NAME) && !written.contains(&lost));
+    timeout(PATIENCE, core.stop()).await.unwrap();
+}
+
 /// Fails if an action waits for a log that cannot be written, if its line is
 /// dropped without being counted, or if it is not written, in its order, once
 /// the log can be.

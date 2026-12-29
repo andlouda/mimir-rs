@@ -132,6 +132,7 @@ impl Request {
             | Request::SetMasterByKey { .. }
             | Request::AddVaultKey { .. }
             | Request::RemoveVaultWay { .. }
+            | Request::KeepOnlyVaultWays { .. }
             | Request::ChangeMasterPassword { .. }
             | Request::VaultHealth {}
             | Request::AnswerForNewVaultKey { .. }

@@ -159,6 +159,7 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 mod apart;
+mod keep_only;
 mod key_material;
 mod open_key;
 mod own;
@@ -174,7 +175,7 @@ pub use own::{
     OwnSecret, WhenBegun, WhenGone, GONE, MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS,
     RECORD_KEY_RETIRED,
 };
-use set_master::By;
+pub use set_master::By;
 pub use way_pins::{WaysStand, WAY_PINS};
 
 /// The largest secret the vault takes, in bytes.
@@ -2962,7 +2963,7 @@ impl Vault {
             |found, made| match found {
                 HeadOnDisk::Now(head) => {
                     if head.has_index() {
-                        self.prepare_rekey(head, Some(way), proofs, NewMaster::No, made);
+                        self.prepare_rekey(head, &[way], proofs, NewMaster::No, made);
                     }
                 }
                 HeadOnDisk::First(_) => {}
@@ -2987,7 +2988,7 @@ impl Vault {
                 if head.has_index() {
                     head.ways.insert(at, gone);
                     let renewed =
-                        self.rekey(held, &key, &head, Some(way), proofs, NewMaster::No, made)?;
+                        self.rekey(held, &key, &head, &[way], proofs, NewMaster::No, made)?;
                     self.open_again_unless_locked(renewed);
                     return Ok(());
                 }
@@ -3003,12 +3004,13 @@ impl Vault {
     /// keys from a master password that [`Vault::rekey`] will want over
     /// this head: with [`NewMaster::No`] the proof of the master password
     /// given, and in either case its way wrapped anew under a new salt, if
-    /// a way of a master password stays. Asks for nothing an open vault
-    /// would not get to, so that a locked one costs no Argon2id.
+    /// a way of a master password stays or a new one comes. Asks for
+    /// nothing an open vault would not get to, so that a locked one costs
+    /// no Argon2id.
     fn prepare_rekey<'a>(
         &self,
         head: &Head,
-        leaving: Option<&str>,
+        leaving: &[&str],
         proofs: &Proofs<'a>,
         master: NewMaster,
         made: &mut Derivations<'a>,
@@ -3016,8 +3018,9 @@ impl Vault {
         let stays = head
             .ways
             .iter()
-            .any(|way| way.kind() == WayKind::MasterPassword && Some(way.id()) != leaving);
-        let Some(given) = proofs.master.filter(|_| stays) else {
+            .any(|way| way.kind() == WayKind::MasterPassword && !leaving.contains(&way.id()));
+        let wanted = stays || master == NewMaster::Yes;
+        let Some(given) = proofs.master.filter(|_| wanted) else {
             return;
         };
         if master == NewMaster::No {
@@ -3079,7 +3082,7 @@ impl Vault {
             |found, made| match found {
                 HeadOnDisk::Now(head) => {
                     if head.format == SECOND_FORMAT {
-                        self.prepare_rekey(head, None, proofs, NewMaster::No, made);
+                        self.prepare_rekey(head, &[], proofs, NewMaster::No, made);
                     }
                 }
                 HeadOnDisk::First(_) => {}
@@ -3092,7 +3095,7 @@ impl Vault {
                     }
                 };
                 let held = turn.held()?;
-                let renewed = self.rekey(held, &key, &head, None, proofs, NewMaster::No, made)?;
+                let renewed = self.rekey(held, &key, &head, &[], proofs, NewMaster::No, made)?;
                 self.open_again_unless_locked(renewed);
                 Ok(())
             },
@@ -4022,8 +4025,11 @@ impl Vault {
     /// [`Vault::rewrite`]. Returns the new key with the head it opens;
     /// nothing is in memory yet.
     ///
-    /// `head` is the head as it is, `leaving` a way that is to go. In
-    /// format 3 the index and the files have to agree first
+    /// `head` is the head as it is, `leaving` the ways that are to go: one
+    /// ([`Vault::remove_way`]), several ([`Vault::keep_only_ways`]) or
+    /// none. With [`NewMaster::Yes`] the new master password wraps the new
+    /// key for the way of the one that stays, or gets a way of its own where
+    /// none stays. In format 3 the index and the files have to agree first
     /// ([`SecretError::Inconsistent`]); in format 2 every file under the
     /// name of a secret has to open ([`SecretError::Damaged`]). Either
     /// way no secret is left behind.
@@ -4040,7 +4046,7 @@ impl Vault {
         held: &VaultLock,
         key: &VaultKey,
         head: &Head,
-        leaving: Option<&str>,
+        leaving: &[&str],
         proofs: &Proofs<'a>,
         master: NewMaster,
         made: &mut Derivations<'a>,
@@ -4049,14 +4055,13 @@ impl Vault {
         let staying: Vec<&WayOnDisk> = head
             .ways
             .iter()
-            .filter(|way| Some(way.id()) != leaving)
+            .filter(|way| !leaving.contains(&way.id()))
             .collect();
         needs_are_met(&staying, leaving, proofs)?;
-        if master == NewMaster::No
-            && staying
-                .iter()
-                .any(|way| way.kind() == WayKind::MasterPassword)
-        {
+        let master_stays = staying
+            .iter()
+            .any(|way| way.kind() == WayKind::MasterPassword);
+        if master == NewMaster::No && master_stays {
             let given = proofs.master.ok_or(SecretError::MasterNeeded)?;
             self.master_attempt(held, has_master_way(head), || {
                 key_by_master(head, given, made)
@@ -4073,7 +4078,12 @@ impl Vault {
         let for_new_key = self.ways_for_new_key(key, head, &staying)?;
         let stand = self.stand_under(key, head)?;
         let pins = &for_new_key.pins;
-        let ways = wrapped_anew(&staying, proofs, &new_key, made, pins)?;
+        let mut ways = wrapped_anew(&staying, proofs, &new_key, made, pins)?;
+        if master == NewMaster::Yes && !master_stays {
+            // The place of the old one is empty: a way of its own.
+            let given = proofs.master.ok_or(SecretError::MasterNeeded)?;
+            ways.insert(0, password_way(given, &new_key, FORMAT, made)?);
+        }
         let entries = self.entries_named(head.entries_name())?;
         // Deletions while the vault was locked are taken in first, by the
         // one place that takes them in and tells of it (`settled`): a new
@@ -4457,7 +4467,7 @@ impl Vault {
 /// each hardware key. No answer for a way that is not among them.
 fn needs_are_met(
     staying: &[&WayOnDisk],
-    leaving: Option<&str>,
+    leaving: &[&str],
     proofs: &Proofs,
 ) -> Result<(), SecretError> {
     for way in staying {
@@ -4490,10 +4500,10 @@ fn needs_are_met(
             }
         }
     }
-    // The answer of the way that leaves may come along (whoever asked
+    // The answer of a way that leaves may come along (whoever asked
     // asked every key); it is used for nothing.
     let unknown = proofs.keys.iter().any(|answer| {
-        Some(answer.way.as_str()) != leaving
+        !leaving.contains(&answer.way.as_str())
             && !staying
                 .iter()
                 .any(|way| way.kind() == WayKind::HardwareKey && way.id() == answer.way)
@@ -5987,3 +5997,7 @@ mod apart_tests;
 #[cfg(test)]
 #[path = "secrets/set_master_tests.rs"]
 mod set_master_tests;
+
+#[cfg(test)]
+#[path = "secrets/keep_only_tests.rs"]
+mod keep_only_tests;

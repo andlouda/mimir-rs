@@ -36,6 +36,10 @@ pub enum VaultChange {
     MasterChangedByKey,
     /// A master password for a vault that had none, proved the same way.
     MasterSetByKey,
+    /// Several ways removed in one step, and maybe a new master password
+    /// with it. Each way that went has a [`VaultChange::WayRemoved`] of its
+    /// own beside it.
+    KeptOnly,
     TakenOver,
     Deleted,
     SecretStored,
@@ -43,7 +47,7 @@ pub enum VaultChange {
 }
 
 impl VaultChange {
-    pub const ALL: [VaultChange; 15] = [
+    pub const ALL: [VaultChange; 16] = [
         VaultChange::SetUp,
         VaultChange::OpenedByMaster,
         VaultChange::OpenedByKey,
@@ -55,6 +59,7 @@ impl VaultChange {
         VaultChange::KeyAddedByKey,
         VaultChange::MasterChangedByKey,
         VaultChange::MasterSetByKey,
+        VaultChange::KeptOnly,
         VaultChange::TakenOver,
         VaultChange::Deleted,
         VaultChange::SecretStored,
@@ -75,6 +80,7 @@ impl VaultChange {
             VaultChange::KeyAddedByKey => "vault_key_added_by_key",
             VaultChange::MasterChangedByKey => "vault_master_changed_by_key",
             VaultChange::MasterSetByKey => "vault_master_set_by_key",
+            VaultChange::KeptOnly => "vault_ways_kept_only",
             VaultChange::TakenOver => "vault_taken_over",
             VaultChange::Deleted => "vault_deleted",
             VaultChange::SecretStored => "vault_secret_stored",
