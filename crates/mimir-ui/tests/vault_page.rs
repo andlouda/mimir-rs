@@ -3282,7 +3282,7 @@ fn the_texts_of_the_ways_say_what_happens_in_both_languages() {
     }
     assert_eq!(
         mimir_ui::text("vault.other_way", "en"),
-        "Another way in still opens the vault."
+        "The master password is another way in."
     );
     // What is needed where too few ways would be left.
     let few = mimir_ui::text("vault.too_few_ways", "en");
@@ -4220,9 +4220,32 @@ fn what_the_key_says_decides_whether_there_is_a_field_for_the_pin(cx: &mut TestA
              that Mimir is never the reason it locks.",
             "The count comes back when the right PIN is typed once, with the maker's tool or in \
              a browser.",
-            "Another way in still opens the vault.",
+            "The master password is another way in.",
         ]
     );
+    // Only what is a way in is named: a second key of the vault where it
+    // has one, no master password where it has none, and nothing where
+    // nothing is left. Fails if `other_ways_say` promises without looking.
+    let at_reserve = view_of(&page, cx).key;
+    for (ways, named) in [
+        (
+            vec![master_way(), desk_key(), spare_key()],
+            vec!["vault.other_way", "vault.other_way_key"],
+        ),
+        (vec![desk_key(), spare_key()], vec!["vault.other_way_key"]),
+        (vec![desk_key()], vec![]),
+    ] {
+        let before = view_of(&page, cx);
+        set(&page, cx, with_ways(before, ways, at_reserve));
+        let named: Vec<String> = named
+            .into_iter()
+            .map(|key| mimir_ui::text(key, "en"))
+            .collect();
+        assert_eq!(key_says(&page, cx)[2..], named[..]);
+    }
+    let before = view_of(&page, cx);
+    let ways = vec![master_way(), desk_key()];
+    set(&page, cx, with_ways(before, ways, at_reserve));
     assert!(above(
         bounds(cx, "vault-tries"),
         bounds(cx, "vault-reserve")
@@ -4243,9 +4266,9 @@ fn what_the_key_says_decides_whether_there_is_a_field_for_the_pin(cx: &mut TestA
     assert_eq!(
         key_says(&page, cx),
         [
-            "Too many wrong PINs went to this key in this run of Mimir. Mimir sends it no more \
-             until Mimir is started again.",
-            "Another way in still opens the vault.",
+            "Two wrong PINs were sent in this run of Mimir. Mimir sends no PIN to any hardware \
+             key until it is started again.",
+            "The master password is another way in.",
         ]
     );
 
@@ -4441,8 +4464,8 @@ fn what_was_said_to_an_attempt_at_the_key_is_shown_in_its_own_words_with_the_tri
         (
             refused(KeyRefusal::Locked, Some(0)),
             "The key is locked: no try is left on it. Only resetting the key helps, and that \
-             deletes everything on it. Tries left on the key: 0. Another way in still opens the \
-             vault.",
+             deletes everything on it. Tries left on the key: 0. The master password is another \
+             way in.",
         ),
         (
             refused(KeyRefusal::NotTouched, Some(8)),
@@ -7423,6 +7446,32 @@ fn after_wrong_master_passwords_the_page_says_how_long_and_that_a_key_still_open
         says.contains(&with_wait("vault.master_closed", "60 min")),
         "{says}"
     );
+
+    // Where no key can open now there is no word about one: this run cannot
+    // talk to them, or sends none a PIN, or the only one is at its reserve.
+    // Fails if the page looks only at whether a key is a way in.
+    let key_opens = mimir_ui::text("vault.master_wait_key", "en");
+    let sends = |sends| KeyStatus::Ready { tries: 3, sends };
+    for (ways, key, said) in [
+        (vec![desk_key()], None, false),
+        (vec![desk_key()], Some(KeyStatus::Unavailable), false),
+        (vec![desk_key()], Some(sends(KeySends::NotThisRun)), false),
+        (vec![desk_key()], Some(sends(KeySends::NotReserve)), false),
+        (
+            vec![desk_key(), spare_key()],
+            Some(sends(KeySends::NotReserve)),
+            true,
+        ),
+        // Not plugged in yet: it still opens once it is.
+        (vec![desk_key()], Some(KeyStatus::NoKey), true),
+    ] {
+        let ways = [vec![master_way()], ways].concat();
+        set(&page, cx, locked_with(ways, key));
+        let says = page
+            .read_with(cx, |page, _| page.master_wait_says())
+            .unwrap();
+        assert_eq!(says.contains(&key_opens), said, "{key:?}: {says}");
+    }
 
     // Without a hardware key there is no word about one.
     set(&page, cx, locked_with(vec![master_way()], Some(READY)));

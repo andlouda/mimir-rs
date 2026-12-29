@@ -2229,7 +2229,7 @@ impl VaultPage {
                 sentences.push(t!("vault.master_wait", wait = wait).into_owned());
             }
         }
-        if self.key_ways().next().is_some() {
+        if self.a_key_still_opens() {
             sentences.push(t!("vault.master_wait_key").into_owned());
         }
         Some(sentences.join(" "))
@@ -2248,7 +2248,7 @@ impl VaultPage {
         } else {
             t!("vault.try_later_soon").into_owned()
         }];
-        if self.key_ways().next().is_some() {
+        if self.a_key_still_opens() {
             sentences.push(t!("vault.master_wait_key").into_owned());
         }
         sentences.join(" ")
@@ -2576,15 +2576,20 @@ impl VaultPage {
             Some(KeyStatus::Ready { sends, .. }) => match sends {
                 KeySends::Freely => Vec::new(),
                 KeySends::AfterYes => vec![t!("vault.few_tries").into_owned()],
-                KeySends::NotReserve => vec![
-                    t!("vault.reserve").into_owned(),
-                    t!("vault.reserve_back").into_owned(),
-                    t!("vault.other_way").into_owned(),
-                ],
-                KeySends::NotThisRun => vec![
-                    t!("vault.run_limit").into_owned(),
-                    t!("vault.other_way").into_owned(),
-                ],
+                KeySends::NotReserve => {
+                    let mut said = vec![
+                        t!("vault.reserve").into_owned(),
+                        t!("vault.reserve_back").into_owned(),
+                    ];
+                    said.extend(self.other_ways_say(true));
+                    said
+                }
+                // No hardware key is sent a PIN any more.
+                KeySends::NotThisRun => {
+                    let mut said = vec![t!("vault.run_limit").into_owned()];
+                    said.extend(self.other_ways_say(false));
+                    said
+                }
             },
         }
     }
@@ -2644,6 +2649,54 @@ impl VaultPage {
             .ways
             .iter()
             .filter(|way| way.kind == VaultWayKind::HardwareKey)
+    }
+
+    /// Whether a hardware key can open the vault as things stand: one is a
+    /// way in, this run can talk to it, and Mimir still sends it a PIN.
+    /// Where the plugged-in key is at its reserve, it takes a second one.
+    fn a_key_still_opens(&self) -> bool {
+        let sends = match self.view.key {
+            Some(KeyStatus::Ready { sends, .. }) => Some(sends),
+            _ => None,
+        };
+        let needed = match sends {
+            Some(KeySends::NotThisRun) => return false,
+            Some(KeySends::NotReserve) => 2,
+            _ => 1,
+        };
+        self.keys_usable() && self.key_ways().count() >= needed
+    }
+
+    /// What else opens the vault where a hardware key does not: only what
+    /// is a way in, sentence by sentence. `another_key`: whether a second
+    /// hardware key would be sent a PIN.
+    fn other_ways_say(&self, another_key: bool) -> Vec<String> {
+        let mut sentences = Vec::new();
+        if self.has_master() {
+            sentences.push(t!("vault.other_way").into_owned());
+        }
+        if another_key && self.key_ways().count() >= 2 {
+            sentences.push(t!("vault.other_way_key").into_owned());
+        }
+        sentences
+    }
+
+    /// Whether the vault has the format of before, in which a changed way
+    /// makes no new key of the vault.
+    fn is_old_format(&self) -> bool {
+        self.health
+            .as_ref()
+            .is_some_and(|health| health.layout == VaultLayout::Old)
+    }
+
+    /// What gives the vault a new key, and what that asks of the hardware
+    /// keys: in the format of before only the takeover does.
+    pub fn new_key_says(&self) -> String {
+        if self.is_old_format() {
+            t!("vault.new_key_explained_old").into_owned()
+        } else {
+            t!("vault.new_key_explained").into_owned()
+        }
     }
 
     fn has_master(&self) -> bool {
@@ -3028,7 +3081,7 @@ impl VaultPage {
                     sentences.push(tries_text(tries));
                 }
                 if why == KeyRefusal::Locked {
-                    sentences.push(t!("vault.other_way").into_owned());
+                    sentences.extend(self.other_ways_say(true));
                 }
                 sentences.join(" ")
             }
@@ -5128,11 +5181,14 @@ impl VaultPage {
     fn old_copies_block(&mut self, blocks: &mut Vec<AnyElement>) {
         let sentence = form_sentence("vault-old-copies", t!("vault.old_copies").into_owned());
         self.push(blocks, sentence.mt(m(PAD)));
-        let renews = form_sentence(
-            "vault-new-key-renews",
-            t!("vault.new_key_renews").into_owned(),
-        );
-        self.push(blocks, renews.mt(m(PAD_SMALL)));
+        // In the format of before a changed way makes no new key.
+        if !self.is_old_format() {
+            let renews = form_sentence(
+                "vault-new-key-renews",
+                t!("vault.new_key_renews").into_owned(),
+            );
+            self.push(blocks, renews.mt(m(PAD_SMALL)));
+        }
         if let Some(keys) = self.old_ssh_keys_says() {
             let named = form_sentence("vault-new-key-ssh-keys", keys);
             self.push(blocks, named.mt(m(PAD_SMALL)));
@@ -5180,7 +5236,7 @@ impl VaultPage {
             .flex()
             .flex_col()
             .gap(m(PAD_SMALL))
-            .child(said(t!("vault.new_key_explained").into_owned()))
+            .child(said(self.new_key_says()))
             .child(
                 said(t!("vault.new_key_waiting", names = names).into_owned()).text_color(rgb(TEXT)),
             );
@@ -5204,10 +5260,7 @@ impl VaultPage {
             "vault-form-new-key-answer",
             t!("vault.new_key_title").into_owned(),
         );
-        let why = form_sentence(
-            "vault-new-key-explained",
-            t!("vault.new_key_explained").into_owned(),
-        );
+        let why = form_sentence("vault-new-key-explained", self.new_key_says());
         self.push(blocks, why.mt(m(PAD)));
         self.way_block(blocks, way);
         self.key_blocks(blocks, problem, window, cx);
@@ -5687,8 +5740,7 @@ impl VaultPage {
             .debug_selector(|| "vault-new-key".into())
             .child(title);
         self.push(blocks, head);
-        let about = said(t!("vault.new_key_explained").into_owned())
-            .debug_selector(|| "vault-new-key-about".into());
+        let about = said(self.new_key_says()).debug_selector(|| "vault-new-key-about".into());
         self.push(blocks, block().mt(m(PAD_SMALL)).child(about));
         let mut waiting = 0;
         for way in keys {
@@ -5736,11 +5788,7 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let old = self
-            .health
-            .as_ref()
-            .is_some_and(|health| health.layout == VaultLayout::Old);
-        if !old || matches!(self.shown_form(), Some(Form::TakeOver)) {
+        if !self.is_old_format() || matches!(self.shown_form(), Some(Form::TakeOver)) {
             return;
         }
         let title = t!("vault.takeover_title").into_owned();
