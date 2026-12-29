@@ -1689,6 +1689,7 @@ hooks.switched_off_here: "set up, but counted as off: \"disableAllHooks\" stands
 hooks.checking_on_not_compared: "on, program not compared: Mimir checks Bash, Read, Edit, Write, MultiEdit, NotebookEdit, Glob and Grep before they run"
 hooks.checking_off_by_program: "off: set up, but its program is not the one that was installed (see above)"
 hooks.checking_off: "off"
+hooks.checking_old_entry: "on, but with an old entry: set up anew"
 hooks.checking_set_up: "Set up checking"
 hooks.checking_remove: "Remove checking"
 hooks.checking_help: "Writes Mimir's PreToolUse hook and deny rules for ~/.ssh and key files into this file, at once. Remove takes the hook out again, and the rules, except those that were yours before or of which Mimir cannot say whose they are."

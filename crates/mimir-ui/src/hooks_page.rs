@@ -958,6 +958,30 @@ impl HooksPage {
         self.check_command().is_none() && self.checking_with_any_bar(which)
     }
 
+    /// How the checking hook of a file stands, in words, with its mark. An
+    /// entry for another mode or bar list than the one that holds runs all
+    /// the same, so it is not "off".
+    pub fn checking_text(&self, which: Which) -> (&'static str, String) {
+        let checking = self.checking_on(which);
+        let there = checking || self.checking_with_any_bar(which);
+        // An entry whose program is not Mimir's any more checks nothing.
+        match (there, self.program_checks()) {
+            (false, _) => (MISSING_MARK, t!("hooks.checking_off").into_owned()),
+            (true, _) if self.switched_off() => {
+                (FAILED_MARK, t!("hooks.switched_off_here").into_owned())
+            }
+            (true, Checks::No) => (
+                FAILED_MARK,
+                t!("hooks.checking_off_by_program").into_owned(),
+            ),
+            (true, _) if !checking => (FAILED_MARK, t!("hooks.checking_old_entry").into_owned()),
+            (true, Checks::Compared) => (ON_MARK, t!("hooks.checking_on").into_owned()),
+            (true, Checks::NotCompared) => {
+                (ON_MARK, t!("hooks.checking_on_not_compared").into_owned())
+            }
+        }
+    }
+
     /// Whether calls are checked by the hook of this file: it is set up, and
     /// its program is the one that was installed, or one nobody can
     /// compare.
@@ -1709,21 +1733,7 @@ impl HooksPage {
         // The checking hook of this file: whether it is on, and the one
         // action that sets it up or takes it out.
         let checking = self.checking_on(which);
-        // An entry whose program is not Mimir's any more checks nothing.
-        let (mark, state) = match (checking, self.program_checks()) {
-            (true, _) if self.switched_off() => {
-                (FAILED_MARK, t!("hooks.switched_off_here").into_owned())
-            }
-            (false, _) => (MISSING_MARK, t!("hooks.checking_off").into_owned()),
-            (true, Checks::Compared) => (ON_MARK, t!("hooks.checking_on").into_owned()),
-            (true, Checks::NotCompared) => {
-                (ON_MARK, t!("hooks.checking_on_not_compared").into_owned())
-            }
-            (true, Checks::No) => (
-                FAILED_MARK,
-                t!("hooks.checking_off_by_program").into_owned(),
-            ),
-        };
+        let (mark, state) = self.checking_text(which);
         stops.push(
             blocks,
             false,
