@@ -320,12 +320,13 @@ fn the_texts_of_what_left_the_window_are_gone_from_both_files() {
     }
 }
 
-/// The German window writes one kind of quotation marks, and calls the page
-/// "Protokoll" and what stands on it by that one word. Straight quotes stand
-/// only around what stands with them in a file of Claude Code. The texts of
-/// the command line go to a terminal and are left as they are.
+/// The window writes one kind of quotation marks in each language, and calls
+/// the page "Protokoll" in German and "Log" in English, and what stands on it
+/// by that one word. Straight quotes stand only around what stands with them
+/// in a file of Claude Code. The texts of the command line go to a terminal
+/// and are left as they are.
 #[test]
-fn the_german_texts_have_one_kind_of_quotes_and_one_word_for_the_log() {
+fn each_language_has_one_kind_of_quotes_and_one_word_for_the_log() {
     const IN_A_FILE: [&str; 7] = [
         "hooks",
         "type",
@@ -336,28 +337,33 @@ fn the_german_texts_have_one_kind_of_quotes_and_one_word_for_the_log() {
         "ask",
     ];
     let mut wrong = Vec::new();
-    for (key, text) in entries("de") {
-        if key.starts_with("cli.") {
-            continue;
-        }
-        let parts: Vec<&str> = text.split('"').collect();
-        let quoted = parts.iter().skip(1).step_by(2);
-        if parts.len() % 2 == 0 || quoted.into_iter().any(|word| !IN_A_FILE.contains(word)) {
-            wrong.push(format!("{key}: straight quotes"));
-        }
-        let mut open = false;
-        for mark in text.chars().filter(|mark| "„“”»«‚‘".contains(*mark)) {
-            if mark != if open { '“' } else { '„' } {
-                wrong.push(format!("{key}: {mark}"));
+    for (locale, opens, closes, other_names) in [
+        ("de", '„', '“', ["Log", "Logs"]),
+        ("en", '“', '”', ["Protokoll", "Protocol"]),
+    ] {
+        for (key, text) in entries(locale) {
+            if key.starts_with("cli.") {
+                continue;
             }
-            open = !open;
-        }
-        if open {
-            wrong.push(format!("{key}: a quote that does not end"));
-        }
-        let mut words = text.split(|c: char| !c.is_alphanumeric());
-        if words.any(|word| ["Log", "Logs"].contains(&word)) {
-            wrong.push(format!("{key}: Log"));
+            let parts: Vec<&str> = text.split('"').collect();
+            let quoted = parts.iter().skip(1).step_by(2);
+            if parts.len() % 2 == 0 || quoted.into_iter().any(|word| !IN_A_FILE.contains(word)) {
+                wrong.push(format!("{locale} {key}: straight quotes"));
+            }
+            let mut open = false;
+            for mark in text.chars().filter(|mark| "„“”»«‚‘".contains(*mark)) {
+                if mark != if open { closes } else { opens } {
+                    wrong.push(format!("{locale} {key}: {mark}"));
+                }
+                open = !open;
+            }
+            if open {
+                wrong.push(format!("{locale} {key}: a quote that does not end"));
+            }
+            let mut words = text.split(|c: char| !c.is_alphanumeric());
+            if words.any(|word| other_names.contains(&word)) {
+                wrong.push(format!("{locale} {key}: another name of the log"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

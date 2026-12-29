@@ -726,7 +726,7 @@ fn the_way_to_the_log_says_where_it_leads_in_both_languages() {
     assert_eq!(
         mimir_ui::text("ai.log_where", "en"),
         "Everything an AI client did through Mimir, and everything it was refused, is on the \
-         page \"Log\": each call with its time, tool, pane and result."
+         page “Log”: each call with its time, tool, pane and result."
     );
     assert_eq!(
         mimir_ui::text("ai.log_where", "de"),
