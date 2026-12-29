@@ -221,8 +221,11 @@ impl Known {
         let one_by_one = self.others_wait(store);
         self.look(store);
         self.owed = !self.is_written(store);
-        // Not with the lock in hand: the one below is another one.
-        drop(one_by_one);
+        // Not with the lock in hand: the one below is another one. Given back by
+        // name, for a program that is being started may share it for a moment.
+        if let Some(directory) = one_by_one {
+            let _ = directory.unlock();
+        }
         if self.owed {
             self.hold_back(store);
         } else if let Some(directory) = self.holds_back.take() {
