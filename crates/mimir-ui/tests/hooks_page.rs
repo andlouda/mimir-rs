@@ -1183,7 +1183,12 @@ fn a_switched_on_host_without_events_says_why_and_that_the_session_files_are_rea
         );
         assert!(text.contains(why), "{hooks:?}: {text}");
         assert!(
-            text.ends_with(". Until then Mimir reads the session files of the agents."),
+            // Nothing is read without a connection, nor where the profile
+            // does not look for agents.
+            text.ends_with(
+                ". While there is a connection, Mimir reads the session files of the agents \
+                 instead, if “Look for coding agents on this host” is on in the profile."
+            ),
             "{hooks:?}: {text}"
         );
         // It stands in the section of the host.
@@ -1203,7 +1208,9 @@ fn a_switched_on_host_without_events_says_why_and_that_the_session_files_are_rea
     );
     assert_eq!(
         mimir_ui::text("hooks.host_on_without_events", "de"),
-        "Hooks an, aber keine Ereignisse: %{why}. Bis dahin liest Mimir die Sitzungsdateien der Agenten."
+        "Hooks an, aber keine Ereignisse: %{why}. Solange eine Verbindung steht, liest Mimir \
+         stattdessen die Sitzungsdateien der Agenten, wenn im Profil „Auf diesem Host nach \
+         Coding-Agenten suchen“ an ist."
     );
     // Events that reach Mimir, and a switch that is off, say nothing of
     // the session files.
@@ -1302,11 +1309,116 @@ fn a_removal_plan_says_the_directory_goes_only_if_nothing_else_is_in_it(cx: &mut
     assert!(removal.starts_with("/home/dev/.mimir-rs"), "{removal}");
     for words in [
         "this device",
-        "that nobody listens on any more",
+        "Others of Mimir's go where the list below says so",
         "goes if nothing is left in it",
-        "what stays",
     ] {
         assert!(removal.contains(words), "{words:?} in {removal}");
+    }
+}
+
+/// Taking checking out of a file Mimir made deletes the file. The page said
+/// "Saved. Beside it … is the last version", and there is neither.
+///
+/// Fails if every written change is said to be saved, or if a file that
+/// stays is said to be gone.
+#[gpui::test]
+fn a_file_that_went_with_checking_is_said_to_be_gone(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let own = "{\n  \"model\": \"opus\"\n}\n";
+    put(&home.user_file(), own);
+    let (page, cx, _events) = open(cx, home.setup());
+    let made = home.mimir_file();
+
+    click(cx, "hooks-mimir-checking");
+    assert!(made.exists());
+    assert_eq!(
+        outcome(&page, cx, Which::Mimir),
+        Some(Outcome::Saved { backup: None })
+    );
+    click(cx, "hooks-mimir-checking");
+    assert!(!made.exists());
+    assert_eq!(
+        outcome(&page, cx, Which::Mimir),
+        Some(Outcome::FileRemoved)
+    );
+    assert_eq!(
+        hooks_page::outcome_text(&Outcome::FileRemoved),
+        mimir_ui::text("hooks.removed_file_gone", "en")
+    );
+
+    // A file of the user's stays, and its backup is named.
+    click(cx, "hooks-user-checking");
+    click(cx, "hooks-user-checking");
+    assert_eq!(fs::read_to_string(home.user_file()).unwrap(), own);
+    assert_eq!(
+        outcome(&page, cx, Which::User),
+        Some(Outcome::Saved {
+            backup: Some(backup_path(&home.user_file()))
+        })
+    );
+}
+
+/// Where `~/.claude` on the host is a link, the core does not look at the
+/// file: the page said "valid" about it all the same.
+///
+/// Fails if every file without a problem is called valid.
+#[test]
+fn a_file_nobody_looked_at_is_not_called_valid() {
+    use mimir_proto::HostFileReadOnly;
+    let link = mimir_ui::text("hooks.state_link", "en");
+    let valid = mimir_ui::text("hooks.state_valid", "en");
+    let unseen = HostSettingsFile {
+        read_only: Some(HostFileReadOnly::Link),
+        hooks: None,
+        ..vm_file()
+    };
+    let (mark, said) = hooks_page::host_file_text(&unseen);
+    assert_eq!((mark, said), (MISSING_MARK, link.clone()));
+    // A link to a file that was read says both.
+    let seen = HostSettingsFile {
+        read_only: Some(HostFileReadOnly::Link),
+        ..vm_file()
+    };
+    let (_, said) = hooks_page::host_file_text(&seen);
+    assert!(said.contains(&valid) && said.contains(&link), "{said}");
+}
+
+/// How the hook decides stood as a plain fact on a host whose profile does
+/// not check and which has no entry: nothing checks there.
+///
+/// Fails if the rows are built for every host that was asked about, or if
+/// they go although an entry still runs on the host.
+#[gpui::test]
+fn how_the_hook_decides_is_said_only_where_one_checks(cx: &mut TestAppContext) {
+    use mimir_proto::ssh::{HookMode, HostAgents};
+    use mimir_proto::{CheckState, HostCheckEntry, HostChecking, HostStanding};
+    let home = Home::new();
+    let (page, cx, _events) = open(cx, home.setup());
+    for (state, entry, said) in [
+        (CheckState::On, HostCheckEntry::AsProfile, true),
+        (CheckState::Off, HostCheckEntry::Other, true),
+        (CheckState::Off, HostCheckEntry::AsProfile, false),
+    ] {
+        let mut view = vm(HostHooksForward::Up);
+        view.bypassing = 1;
+        view.checking = Some(HostChecking {
+            profile: "p-vm".into(),
+            state,
+            problem: None,
+            connected: true,
+            checker: None,
+            agents: HostAgents::Personal,
+            mode: HookMode::OnlyBar,
+            entry,
+            standing: HostStanding::default(),
+        });
+        with_hosts(&page, cx, vec![view]);
+        assert!(shown(cx, "hooks-host-0-checking"), "{state:?}");
+        assert!(shown(cx, "hooks-host-0-entry"), "{state:?}");
+        for part in ["mode", "agents", "bypass"] {
+            let row = format!("hooks-host-0-{part}");
+            assert_eq!(shown(cx, &row), said, "{part}: {state:?}, {entry:?}");
+        }
     }
 }
 

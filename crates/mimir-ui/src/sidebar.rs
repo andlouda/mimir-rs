@@ -510,7 +510,12 @@ pub fn lamp_text_in(waiting: usize, width: f32, locale: &str) -> String {
 /// waits, for one and for more. Every form says the same; the shorter ones
 /// leave out whom the agents wait for, and then that they are agents.
 const LAMP_FORMS: [&[&str]; 3] = [
-    &["sidebar.waiting_none", "sidebar.waiting_none_short"],
+    // Mimir says what it sees: an agent it does not know may wait.
+    &[
+        "sidebar.waiting_none",
+        "sidebar.waiting_none_seen",
+        "sidebar.waiting_none_short",
+    ],
     &[
         "sidebar.waiting_one",
         "sidebar.waiting_one_short",

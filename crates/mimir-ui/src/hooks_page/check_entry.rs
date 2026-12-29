@@ -39,6 +39,15 @@ pub fn as_wish(entry: HostCheckEntry, wish: String) -> String {
     }
 }
 
+/// Whether a checking hook of Mimir's decides anything on a host, as far as
+/// the page knows: not where the profile does not check and the host was
+/// read and has no entry. How it decides, and what it does without Mimir,
+/// is said only then; the rows stood there as facts for hosts nothing
+/// checks on.
+pub fn has_a_say(checking: &HostChecking) -> bool {
+    checking.state != CheckState::Off || checking.entry != HostCheckEntry::AsProfile
+}
+
 /// What the checking hook of a host does for its agents while Mimir cannot
 /// be reached, by how it decides ("Wenn Mimir fehlt"). In "only bar" a
 /// personal host does not ask about every checked call: the row said so all

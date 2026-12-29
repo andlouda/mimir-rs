@@ -1,6 +1,12 @@
 //! The translation files: German and English must have the same texts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use mimir_core::installed::ManifestProblem;
+use mimir_core::installer::Code;
+use mimir_ui::install_files::text_key;
+use mimir_ui::settings_page::manifest_problem_key;
 
 /// What stands between the quotes of a line `key: "text"`, read as strictly
 /// as a YAML reader reads a double-quoted scalar on one line: the value
@@ -424,11 +430,272 @@ fn texts_that_said_what_the_program_does_not_do_stay_corrected() {
             "fragt dann noch einmal",
         ),
         ("en", "ssh.purpose_help", "ends the", "asks you once more"),
+        // The claims without an exception that had one: a hook outside a
+        // pane does not ask, and an autonomous host asks now and then.
+        ("de", "hooks.note_check_here", "immer", "Außerhalb eines Panes"),
+        ("en", "hooks.note_check_here", "always", "Outside a pane"),
+        (
+            "de",
+            "hooks.note_check_autonomous",
+            "Niemand wird gefragt",
+            "fragt der Hook weiter",
+        ),
+        (
+            "en",
+            "hooks.note_check_autonomous",
+            "nobody is asked",
+            "still asks",
+        ),
+        ("de", "hooks.note_check", "Überall", "nennen"),
+        ("en", "hooks.note_check", "Everywhere", "that name"),
+        // The hook knows a list of dangers, not every danger.
+        ("de", "hooks.mode_ask", "allem Gefährlichen", "die Mimir kennt"),
+        ("en", "hooks.mode_ask", "everything dangerous", "Mimir knows"),
+        ("de", "hooks.local_waits", "allem Gefährlichen", "die Mimir kennt"),
+        ("en", "hooks.local_waits", "everything dangerous", "Mimir knows"),
+        // A set-up writes a note as well, and a removal does not look at
+        // everything.
+        (
+            "de",
+            "hooks.host_plan_set_up",
+            "genau das",
+            "settings.json.mimir-rules",
+        ),
+        (
+            "en",
+            "hooks.host_plan_set_up",
+            "exactly this",
+            "settings.json.mimir-rules",
+        ),
+        (
+            "de",
+            "hooks.plan_leaves_nothing",
+            "nichts von Mimir",
+            "authorized_keys",
+        ),
+        (
+            "en",
+            "hooks.plan_leaves_nothing",
+            "nothing of Mimir's",
+            "authorized_keys",
+        ),
+        // The log leaves out calls over the rate and drops its oldest file.
+        ("de", "ai.log_where", "Alles, was", "Ausnahmen"),
+        ("en", "ai.log_where", "Everything", "Exceptions"),
+        ("de", "ai.access_help", "jeder seiner Aufrufe", "ohne dass er"),
+        ("en", "ai.access_help", "every call it makes", "without a line"),
+        // No tool reaches an isolated pane; a program of the user's can.
+        ("de", "ai.rule_isolation", "nie erreichbar", "über tmux"),
+        ("en", "ai.rule_isolation", "never reachable", "through tmux"),
+        ("de", "ai.dangers_net", "Verlass ist auf", "Stufe 4 aus"),
+        ("en", "ai.dangers_net", "are what holds", "level 4 off"),
+        // The developer mode lets a plain ssh through.
+        ("de", "question.danger", "fragt immer", "Keine Regel"),
+        ("en", "question.danger", "always asks", "No rule"),
+        ("de", "ai.dangers_what", "nennt (", "Eine Ausnahme"),
+        ("en", "ai.dangers_what", "names SSH files is", "One exception"),
     ] {
         let text = mimir_ui::text(key, locale);
         assert!(!text.contains(gone), "{locale} {key}, {gone}: {text}");
         assert!(text.contains(said), "{locale} {key}, {said}: {text}");
     }
+}
+
+/// The same for the texts of the vault, the log, the record, the settings
+/// and SSH, read against the code on 29 December 2026: for each language
+/// what the text said and what it has to say now.
+#[test]
+fn what_the_pages_claimed_too_much_stays_corrected() {
+    type Words = [&'static str; 2];
+    let corrected: [(&str, Words, Words); 13] = [
+        // A login is no use of the vault, and a locker may be silent.
+        (
+            "vault.auto_lock_about",
+            ["eine Anmeldung, die ein Geheimnis liest, oder", "ist keine"],
+            ["a login reading a secret", "is no use"],
+        ),
+        (
+            "vault.auto_lock_screen_noticed",
+            ["Dann sperren nur", "wähle eine Zeit"],
+            ["then only the time", "choose a time"],
+        ),
+        // What stays beside the vault, and what goes with it.
+        (
+            "vault.old_copies",
+            ["überschrieben. Kann", "neben dem Tresor"],
+            ["overwritten. If the old", "beside the vault"],
+        ),
+        (
+            "vault.delete_vault_about",
+            ["Geheimnis darin und jeden Zugang", "unverschlüsselt"],
+            ["secret in it and every way", "unencrypted"],
+        ),
+        // The record keeps prompts at one level, and is a file.
+        (
+            "record.what",
+            ["nie, was du tippst", "Stufe mit Prompts"],
+            ["never what you type", "level with prompts"],
+        ),
+        (
+            "record.trust",
+            ["keine KI liest", "Ohne Tresor"],
+            ["no AI reads", "Without a vault"],
+        ),
+        // An agent asks only where the checking hook is set up.
+        (
+            "notice.data_unusable",
+            ["eines Agenten oder KI-Clients", "der prüfende Hook"],
+            ["of an agent or an AI client", "the checking hook"],
+        ),
+        (
+            "settings.place_hook",
+            ["nie, was ein Agent", "Befehl oder Pfad"],
+            ["never what an agent", "command or path"],
+        ),
+        (
+            "settings.places_note",
+            ["zu drei Diensten", "zum Fenstersystem"],
+            ["to three services", "the window system"],
+        ),
+        // The records of isolation do decide something.
+        (
+            "sessions.records_what",
+            ["es entscheidet nichts", "hebt es nie auf"],
+            ["it decides nothing", "never lifts an isolation"],
+        ),
+        // The login shell of the host runs before the clean one, and ssh
+        // writes the user's files of known hosts.
+        (
+            "ssh.shell_clean",
+            ["liest keine Einstellungsdateien auf", "Login-Shell"],
+            ["reads no settings files on", "login shell"],
+        ),
+        (
+            "known_hosts.others_what",
+            ["Mimir ändert", "ssh trägt"],
+            ["Mimir never changes", "ssh adds"],
+        ),
+        // ssh does not always run.
+        (
+            "connect_failure.below",
+            ["Was ssh selbst sagt", "Lief ssh"],
+            ["What ssh itself says", "If ssh ran"],
+        ),
+    ];
+    for (key, german, english) in corrected {
+        for (locale, [gone, said]) in [("de", german), ("en", english)] {
+            let text = mimir_ui::text(key, locale);
+            assert!(!text.contains(gone), "{locale} {key}, {gone}: {text}");
+            assert!(text.contains(said), "{locale} {key}, {said}: {text}");
+        }
+    }
+}
+
+/// The source of a file as the program has it: without its comments on lines
+/// of their own and without a module of tests inside it, so that neither
+/// keeps a text alive.
+fn of_the_program(source: &str) -> String {
+    let mut kept = String::with_capacity(source.len());
+    let (mut for_tests, mut in_tests) = (false, false);
+    for line in source.lines() {
+        if in_tests {
+            in_tests = line != "}";
+            continue;
+        }
+        if for_tests && line.starts_with("mod ") && line.ends_with('{') {
+            (for_tests, in_tests) = (false, true);
+            continue;
+        }
+        for_tests = line == "#[cfg(test)]" || (for_tests && line.starts_with("#["));
+        if !line.trim_start().starts_with("//") {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    kept
+}
+
+/// Collects what stands between double quotes in the Rust files below a
+/// directory and can be a key: `group.name`. Files of tests are left out.
+fn quoted_below(directory: &Path, found: &mut BTreeSet<String>) {
+    let entries = std::fs::read_dir(directory).unwrap_or_else(|error| {
+        panic!("{}: {error}", directory.display());
+    });
+    for entry in entries {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if path.is_dir() {
+            if name != "tests" {
+                quoted_below(&path, found);
+            }
+        } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
+            let source = std::fs::read_to_string(&path).expect("a source file");
+            // Split at every quote: what stands between two strings comes
+            // along, and is no key.
+            let source = of_the_program(&source);
+            let keys = source.split('"').filter(|piece| {
+                piece.contains('.')
+                    && piece
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._".contains(c))
+            });
+            found.extend(keys.map(str::to_owned));
+        }
+    }
+}
+
+#[test]
+fn a_text_named_only_by_a_comment_or_a_test_is_not_used() {
+    let source = "/// t!(\"a.comment\")\nfn f() { t!(\"a.used\") }\n#[cfg(test)]\n\
+                  #[allow(x)]\nmod tests {\n    t!(\"a.test\")\n}\nfn g() { t!(\"a.last\") }\n";
+    let kept = of_the_program(source);
+    assert!(kept.contains("a.used") && kept.contains("a.last"), "{kept}");
+    assert!(!kept.contains("a.comment"), "{kept}");
+    assert!(!kept.contains("a.test"), "{kept}");
+}
+
+/// A text nothing shows is a sentence nobody holds against the program:
+/// eight of them were found on 29 December 2026. Every key has to stand in
+/// the source of the program, whole, or be one of the three families whose
+/// keys are put together there. Those are listed by what the program itself
+/// builds, so a word that goes from the core takes its text with it.
+///
+/// What this does not see: a key that is named by code nothing reaches, and
+/// one whose name stands in the source as something else than a key.
+#[test]
+fn every_text_is_named_by_the_program() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut named = BTreeSet::new();
+    for one in std::fs::read_dir(&crates).expect("the crates") {
+        let source = one.expect("a crate").path().join("src");
+        if source.is_dir() {
+            quoted_below(&source, &mut named);
+        }
+    }
+    assert!(named.contains("ai.title"), "the source was not read");
+
+    // `install_files::text_key`: "install." and the word of a code.
+    named.extend(Code::ALL.iter().map(|code| text_key(*code)));
+    // `settings_page::manifest_problem_key`: "settings.manifest_" and the
+    // word of a problem.
+    named.extend(
+        ManifestProblem::ALL
+            .iter()
+            .map(|problem| manifest_problem_key(*problem)),
+    );
+    // `import_words::counted`: a key named there, with "_one" or "_other".
+    let counted: Vec<String> = named
+        .iter()
+        .filter(|key| key.starts_with("import."))
+        .flat_map(|key| [format!("{key}_one"), format!("{key}_other")])
+        .collect();
+    named.extend(counted);
+
+    let unused: Vec<String> = entries("en")
+        .into_keys()
+        .filter(|key| !named.contains(key))
+        .collect();
+    assert!(unused.is_empty(), "nothing shows these texts: {unused:#?}");
 }
 
 /// The directory of what waits for a yes also holds the lowered levels of

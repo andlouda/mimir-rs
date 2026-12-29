@@ -101,7 +101,7 @@ fn a_notice_says_which_agent_what_it_does_where_and_in_which_pane() {
         notice_for(AgentKind::ClaudeCode, NoticeState::Waiting, None, 3),
         DesktopNotice {
             summary: "Claude Code waits for you".to_owned(),
-            body: "Pane 3 on this machine".to_owned(),
+            body: "this machine, pane 3 in the sidebar".to_owned(),
         }
     );
     assert_eq!(
@@ -113,7 +113,7 @@ fn a_notice_says_which_agent_what_it_does_where_and_in_which_pane() {
         ),
         DesktopNotice {
             summary: "OpenCode is done".to_owned(),
-            body: "Pane 12 on Build box".to_owned(),
+            body: "Build box, pane 12 in the sidebar".to_owned(),
         }
     );
 }
@@ -133,7 +133,7 @@ fn a_notice_has_its_words_in_german_and_english() {
     }
     assert_eq!(
         mimir_ui::text("desktop_notice.this_machine", "de"),
-        "diesem Rechner"
+        "dieser Rechner"
     );
 }
 

@@ -4959,7 +4959,7 @@ impl Workspace {
                         this.show_profiles(profiles, window, cx);
                     }
                     Response::Error { message, .. } => {
-                        this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
+                        this.notice = Some(t!("notice.failed", reason = message).into_owned());
                     }
                     _ => {}
                 }
@@ -5137,8 +5137,7 @@ impl Workspace {
                     let response = response.await;
                     let _ = this.update_in(cx, |this, window, cx| {
                         if let Response::Error { message, .. } = response {
-                            this.notice =
-                                Some(t!("notice.open_failed", reason = message).into_owned());
+                            this.notice = Some(t!("notice.failed", reason = message).into_owned());
                         }
                         this.load_profiles(window, cx);
                     });

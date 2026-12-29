@@ -288,6 +288,28 @@ fn removing_a_way_waits_only_for_the_keys_that_stay(cx: &mut TestAppContext) {
     );
 }
 
+/// In the format of before a new master password changes the vault in place
+/// and makes no new key: the page said it did, and what that renews.
+///
+/// Fails if `new_key_says` or `old_copies_block` does not look at the
+/// format.
+#[gpui::test]
+fn in_the_older_format_only_the_takeover_is_said_to_make_a_new_key(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, open_with(vec![master_way(), desk_key()]));
+    for (layout, key, renews) in [
+        (VaultLayout::Current, "vault.new_key_explained", true),
+        (VaultLayout::Old, "vault.new_key_explained_old", false),
+    ] {
+        set_health(&page, cx, health(layout, Vec::new(), &[DESK]));
+        let says = page.read_with(cx, |page, _| page.new_key_says());
+        assert_eq!(says, mimir_ui::text(key, "en"));
+        click(cx, "vault-change-password");
+        assert!(shown(cx, "vault-old-copies"), "{layout:?}");
+        assert_eq!(shown(cx, "vault-new-key-renews"), renews, "{layout:?}");
+        click(cx, "vault-cancel");
+    }
+}
+
 #[gpui::test]
 fn a_vault_of_an_older_format_is_taken_over_only_when_the_user_chooses_it(cx: &mut TestAppContext) {
     let (page, cx, events) = open(cx, open_with(vec![master_way(), desk_key()]));

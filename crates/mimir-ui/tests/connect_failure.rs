@@ -4,9 +4,11 @@
 
 use mimir_proto::ssh::{
     AcceptedKey, AuthMethod, ConnectFailure, HostKeyFingerprint, KeyFileProblem, KeyToldBy,
-    OnlyChosenBlocked, ShellSettingsProblem, SshAuth,
+    KnownHostsCheck, OnlyChosenBlocked, OtherKeysAnswer, ShellSettingsProblem, SshAuth, SshProfile,
+    UnconfirmedWay, WayHop,
 };
-use mimir_ui::connect_failure::{accepted_words, blocked_words, words};
+use mimir_proto::ProfileRestriction;
+use mimir_ui::connect_failure::{accepted_words, blocked_words, tested_way, words};
 
 const PRINT: &str = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
 
@@ -93,6 +95,62 @@ fn every_failure_says_what_happened_and_what_to_do_in_both_languages() {
         assert_ne!(german.what, english.what, "{failure:?}: German is German");
         assert_ne!(german.todo, english.todo, "{failure:?}");
     }
+}
+
+/// The question before a login can be about the file with the shell
+/// settings. Whoever did not say yes to it read that no seal vouches for the
+/// way, which was not asked.
+///
+/// Fails if `words` does not look at `shell_settings`.
+#[test]
+fn a_no_to_the_shell_settings_is_not_called_a_no_to_the_way() {
+    let failure = |shell_settings: Option<&str>| ConnectFailure::UnconfirmedWay {
+        way: Box::new(UnconfirmedWay {
+            host: WayHop {
+                user: "dev".to_owned(),
+                host: "build.example".to_owned(),
+                port: 22,
+            },
+            jumps: Vec::new(),
+            why: ProfileRestriction::ShellSettingsChanged,
+            known_hosts: KnownHostsCheck::NotChecked,
+            last: None,
+            shell_settings: shell_settings.map(str::to_owned),
+            shell_diff: None,
+        }),
+    };
+    for locale in ["de", "en"] {
+        let shell = words(&failure(Some("/home/me/remote.bashrc")), locale);
+        let way = words(&failure(None), locale);
+        let text = |key: &str| mimir_ui::text(key, locale);
+        assert_eq!(shell.what, text("connect_failure.shell_not_confirmed"));
+        assert_eq!(shell.todo, text("connect_failure.todo_shell_not_confirmed"));
+        assert_eq!(way.what, text("connect_failure.unconfirmed_way"));
+        assert_ne!(shell.what, way.what);
+    }
+}
+
+/// A profile that keeps the answer "as my SSH settings say" may log in with
+/// another key than the chosen one: a passed test must not say "and no other
+/// key" then.
+///
+/// Fails if `tested_way` does not look at the kept answer.
+#[test]
+fn a_passed_test_claims_no_key_where_others_may_get_in() {
+    let mut profile = SshProfile {
+        auth: SshAuth::Key,
+        key_path: "~/.ssh/id_work".to_owned(),
+        ..SshProfile::default()
+    };
+    let said = tested_way(&profile, &[], "en");
+    assert!(said.contains("no other key"), "{said}");
+    profile.other_keys = Some(OtherKeysAnswer::OnlyChosen);
+    assert_eq!(tested_way(&profile, &[], "en"), said);
+    profile.other_keys = Some(OtherKeysAnswer::AsConfigured);
+    assert_eq!(
+        tested_way(&profile, &[], "en"),
+        mimir_ui::text("other_keys.accepted_not_known", "en")
+    );
 }
 
 #[test]

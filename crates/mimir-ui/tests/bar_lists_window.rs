@@ -296,6 +296,11 @@ fn the_entry_of_a_file_is_the_one_of_the_mode_that_holds(cx: &mut TestAppContext
     assert!(shown(cx, "hooks-user-checking-differs"));
     page.read_with(cx, |page, _| {
         assert!(!page.checking_on(which));
+        // The entry that is there runs, so checking is not said to be off.
+        // Fails if the row goes by `checking_on` alone.
+        let (mark, said) = page.checking_text(which);
+        assert_eq!(said, mimir_ui::text("hooks.checking_old_entry", "en"));
+        assert_ne!(mark, hooks_page::ON_MARK);
         let bars = claude_hooks::check_command_with(&program, Some(&destructive()));
         assert_eq!(page.check_command(), bars);
         assert!(page.check_command().is_some());
@@ -320,6 +325,8 @@ fn the_entry_of_a_file_is_the_one_of_the_mode_that_holds(cx: &mut TestAppContext
     let left = std::fs::read_to_string(&file).unwrap();
     assert!(!left.contains("mimir-hook"), "{left}");
     assert!(!shown(cx, "hooks-user-checking-only-goes"));
+    let (_, said) = page.read_with(cx, |page, _| page.checking_text(which));
+    assert_eq!(said, mimir_ui::text("hooks.checking_off", "en"));
     // Back, for what follows.
     std::fs::write(&file, entry).unwrap();
     click(cx, "hooks-again");

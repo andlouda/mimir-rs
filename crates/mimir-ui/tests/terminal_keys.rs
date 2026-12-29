@@ -294,8 +294,10 @@ fn nothing_typed_into_a_shell_says_yes_to_the_way(cx: &mut TestAppContext) {
     for locale in ["en", "de"] {
         let letter = mimir_ui::text("unconfirmed_way.connect_letter", locale);
         assert_eq!(letter.chars().count(), 1, "{locale}: {letter}");
-        let keys = mimir_ui::text("unconfirmed_way.keys", locale);
-        assert!(keys.contains(&format!("+{letter}")), "{locale}: {keys}");
+        for key in ["unconfirmed_way.keys", "unconfirmed_way.keys_shell"] {
+            let keys = mimir_ui::text(key, locale);
+            assert!(keys.contains(&format!("+{letter}")), "{locale}: {keys}");
+        }
     }
 }
 

@@ -2241,7 +2241,7 @@ fn the_developer_mode_is_marked_at_the_top_of_the_window_while_it_is_on(cx: &mut
         .workspace
         .read_with(setup.cx, |workspace, _| workspace.developer_mark())
         .unwrap();
-    assert!(mark.contains("SSH"), "{mark}");
+    assert!(mark.contains("a plain ssh"), "{mark}");
     setup.workspace.update_in(setup.cx, |workspace, _, cx| {
         workspace.set_ai_state(access_on(), 1_766_160_001_000, cx)
     });
@@ -3370,7 +3370,9 @@ fn a_pane_gone_with_the_machine_comes_back_in_its_place_and_directory_said_to_be
         "{words:?}"
     );
     assert!(
-        words.iter().any(|line| line.contains("no history")),
+        words
+            .iter()
+            .any(|line| line.contains("its output was not kept")),
         "{words:?}"
     );
     assert_eq!(restarted_words_of(&mut setup, 1), None);
