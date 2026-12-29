@@ -5,9 +5,10 @@
 //!
 //! Whoever has the turn has an [`Alone`], and only [`of_all_windows`] makes one.
 //! What can make less of what is restricted asks for it, so a yes, a loss that
-//! counts as said or a draft that goes cannot be written without it. What is
-//! written without the turn restricts no less than what is there
-//! ([`Beside::write_no`]).
+//! counts as said or a draft that goes cannot be written without it. A "no"
+//! without the turn is written into a file of its own ([`Beside::say_apart`]);
+//! only the draft of the end of a vault is written into its place all the same,
+//! and restricts no less than what is there ([`Beside::write_no`]).
 //!
 //! The lock is one for the whole directory, and it is not the same thread's
 //! twice: a step that takes the turn inside another one has the outer one's
@@ -198,9 +199,11 @@ impl Beside {
         self.put_down(said)
     }
 
-    /// Writes a "no" without the turn: with everything that is there already.
-    /// What does not fit may be half a write of another window, and is not
-    /// written down as a loss.
+    /// Writes the draft of an end without the turn: with everything that is
+    /// there already. What does not fit may be half a write of another window,
+    /// and is not written down as a loss. Whoever has the turn may write over it;
+    /// the window that asked for the end goes by its memory then
+    /// ([`super::draft`]). No "no" of the user's goes this way.
     fn write_no(&self, mut said: Said) -> bool {
         let there = match self.with(&self.on_disk()) {
             Now::Is(there) => there.limits,
@@ -215,8 +218,8 @@ impl Beside {
         self.put_down(said)
     }
 
-    /// For what restricts and is written in any case: whole with the turn, and
-    /// beside what is there without it.
+    /// For the draft of an end, which is written in any case: whole with the
+    /// turn, and with what is there without it.
     pub(super) fn write_by(&self, said: Said, turn: Option<Alone<'_>>) -> bool {
         match turn {
             Some(turn) => self.write(said, turn),

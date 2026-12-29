@@ -34,7 +34,7 @@ use super::{BESIDE_KIND, HELD_KIND, MARK_ABOUT};
 use crate::limits::writes::{count_begins, write_after, write_read};
 
 /// The ids of the entry and of its note, as those of the other two.
-const CLIENTS: Ids = (
+pub(super) const CLIENTS: Ids = (
     "11a1750be51de07e11a1750be51de090",
     "11a1750be51de07e11a1750be51de091",
 );

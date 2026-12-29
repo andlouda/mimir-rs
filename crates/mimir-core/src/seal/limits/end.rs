@@ -140,6 +140,7 @@ impl Seals {
             limits: limits.says_something().then_some(limits),
             of: Some(last.sessions),
             unsaid,
+            ..Said::default()
         };
         let earlier = lock(&held.drafted)
             .as_ref()

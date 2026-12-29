@@ -349,6 +349,27 @@ impl Limits {
         Ok(())
     }
 
+    /// The same for a state that says by itself what is taken where `there`
+    /// holds, to be put beside it ([`Take::AsWell`]). A word about sets leaves
+    /// what the user chose in that session there, without what goes: by itself
+    /// it would take every other set of the choice as well.
+    pub(crate) fn take_apart(&mut self, take: &Take, there: &Self) -> Result<(), Refused> {
+        let place = match take {
+            Take::SetOff(shown, _) | Take::NoOthers(shown, _) => Some(&shown.place),
+            Take::LetGo(place) => Some(place),
+            _ => None,
+        };
+        let chosen = place.and_then(|place| Some((place, there.sessions.get(place)?)));
+        if let Some((place, kept)) = chosen.filter(|(_, kept)| kept.sets.is_some()) {
+            let mine = self.session(place)?;
+            if mine.sets.is_none() {
+                mine.sets.clone_from(&kept.sets);
+                mine.made = kept.made;
+            }
+        }
+        self.take(take)
+    }
+
     /// In every session what both allow. One that only one of them knows is
     /// what the other says of any session: nothing, or after a loss the
     /// strictest.

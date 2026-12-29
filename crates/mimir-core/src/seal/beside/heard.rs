@@ -9,7 +9,7 @@
 //! the user switched it off (finding M3 of the same review).
 
 use super::super::{lock, HeldNote, HELD_KIND};
-use super::{Alone, Beside, Now, OnDisk};
+use super::{Alone, Beside, Now, OnDisk, Said};
 use crate::limits::{machine_taken, Limits, MachineItem};
 
 /// The id of the note about level 1, and what it is about.
@@ -27,21 +27,31 @@ pub(super) struct Heard {
     limits: Option<Limits>,
     /// It was a loss, whose counts nobody knows.
     lost: bool,
+    /// What was said without the turn beside it ([`super::apart`]).
+    apart: Said,
     /// How often somebody else restricted more than was known here.
     overtaken: u64,
 }
 
+/// What a pair says together with what lies apart from it.
+fn both(limits: Option<&Limits>, apart: &Said) -> Limits {
+    let mut both = Said {
+        limits: limits.cloned(),
+        ..Said::default()
+    };
+    if let Some(apart) = &apart.limits {
+        both.as_well(apart);
+    }
+    both.limits.unwrap_or_default()
+}
+
 impl Heard {
-    /// Whether this restricts something that was not known, or took something
-    /// again that was given back in between.
-    fn is_more(&self, now: Option<&Limits>) -> bool {
-        let nothing = Limits::default();
-        let (before, now) = (
-            self.limits.as_ref().unwrap_or(&nothing),
-            now.unwrap_or(&nothing),
-        );
-        let counted = |item| machine_taken(now, item) > machine_taken(before, item);
-        !before.restricts_no_less_than(now)
+    /// Whether these files restrict something that was not known, or took
+    /// something again that was given back in between.
+    fn is_more(&self, now: Option<&Limits>, apart: &Said) -> bool {
+        let (before, now) = (both(self.limits.as_ref(), &self.apart), both(now, apart));
+        let counted = |item| machine_taken(&now, item) > machine_taken(&before, item);
+        !before.restricts_no_less_than(&now)
             || (!self.lost && MachineItem::ALL.into_iter().any(counted))
     }
 }
@@ -51,22 +61,30 @@ impl Beside {
     /// itself it knows already ([`Beside::wrote_itself`]). A pair that does not
     /// fit may be half a write, and is heard once it is whole or
     /// [`Beside::hear_loss`] says that it is none.
+    ///
+    /// A word another window said without the turn is one also where it says
+    /// what holds already: the user said it once more.
     pub(super) fn hear(&self, disk: &OnDisk) {
-        let Now::Is(said) = &disk.now else {
-            return;
-        };
         let mut heard = lock(&self.heard);
-        if heard.began && disk.write <= heard.write {
+        let pair = match &disk.now {
+            Now::Is(said) if !heard.began || disk.write > heard.write => Some(&said.limits),
+            _ => None,
+        };
+        if pair.is_none() && heard.apart == disk.apart {
             return;
         }
-        let more = heard.began && heard.is_more(said.limits.as_ref());
-        *heard = Heard {
-            began: true,
-            write: disk.write,
-            limits: said.limits.clone(),
-            lost: false,
-            overtaken: heard.overtaken + u64::from(more),
-        };
+        let of_another = |id: &String| !heard.apart.apart.contains(id) && !self.is_mine(id);
+        let more = disk.apart.apart.iter().any(of_another)
+            || pair.is_some_and(|limits| heard.is_more(limits.as_ref(), &disk.apart));
+        let more = u64::from(heard.began && more);
+        heard.overtaken += more;
+        heard.apart = disk.apart.clone();
+        if let Some(limits) = pair {
+            heard.began = true;
+            heard.write = disk.write;
+            heard.limits.clone_from(limits);
+            heard.lost = false;
+        }
     }
 
     /// There is a loss, seen with the turn: the strictest holds, which nobody
@@ -82,6 +100,7 @@ impl Beside {
             overtaken: heard.overtaken + u64::from(heard.began),
             began: true,
             write: heard.write,
+            apart: heard.apart.clone(),
         };
     }
 
@@ -92,6 +111,8 @@ impl Beside {
         heard.write = write;
         heard.limits = limits;
         heard.lost = false;
+        // It says what was read apart from it as well; the names stay known.
+        heard.apart.limits = None;
     }
 
     /// How often other windows restricted something here, as far as this one
