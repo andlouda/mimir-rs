@@ -304,9 +304,9 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                 );
             }
 
-            // The recommendation to remove the master password, why there is
-            // none where the keys are not known apart, and the form that
-            // removes it: no sentence and no button past the edge.
+            // Why the master password stays, where the keys are known apart
+            // and where not, and the form that removes it: no sentence and
+            // no button past the edge.
             for apart in [false, true] {
                 let mut view = vault(VaultStatus::Unlocked);
                 view.ways
@@ -338,7 +338,7 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                     inside(cx, "vault-remove-not-apart");
                     continue;
                 }
-                inside(cx, "vault-advice-remove-master");
+                inside(cx, "vault-advice-master-stays");
                 click(cx, "vault-way-remove-0");
                 inside(cx, "vault-remove-key-lost");
                 assert_fits(

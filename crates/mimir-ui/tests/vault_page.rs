@@ -3631,11 +3631,13 @@ fn each_action_is_there_exactly_when_it_can_be_used(cx: &mut TestAppContext) {
         ),
         // Without a master password there is none to change, and a key
         // proves what is asked for once more. Of two keys neither can go:
-        // one key alone would be left.
+        // one key alone would be left. (Since 29 December 2026 no key can be
+        // added there either: the proving key and the new one would have to
+        // be at the port in one request.)
         (
             "open, keys only",
             open_with(keys(), Some(READY)),
-            vec!["vault-add-key", "vault-delete-vault"],
+            vec!["vault-delete-vault"],
         ),
         // What needs no hardware key stays while this run cannot talk to
         // them.
@@ -5041,43 +5043,33 @@ fn without_a_master_password_a_hardware_key_is_the_proof(cx: &mut TestAppContext
         Some("This key did not prove a way into the vault. Nothing was changed.")
     );
 
-    // Adding a key there asks for the PIN of the key that proves and for
-    // the PIN of the new one, and says once what the key says.
+    // No key can be added there: the page says so instead of offering it.
+    // (Before 29 December 2026 it offered a form with the PIN of the key
+    // that proves and the PIN of the new one; the two would have had to be
+    // at the port in one request.) Fails if `has_place_for` offers the form
+    // without a master password.
     click(cx, "vault-remove-no");
-    click(cx, "vault-add-key");
-    key_answers(&page, cx, READY);
-    assert_in_order(
-        cx,
-        &[
-            "vault-form-add-key",
-            "vault-tries",
-            "vault-key-name",
-            "vault-why-proof",
-            "vault-proof-key-0",
-            "vault-proof-pin",
-            "vault-two-touches",
-            "vault-pin",
-            "vault-add-this-key",
-        ],
-    );
-    type_into(cx, "vault-key-name", "Fourth key");
-    type_into(cx, "vault-proof-pin", PIN);
-    type_into(cx, "vault-pin", "another-pin");
-    click(cx, "vault-add-this-key");
+    assert!(!shown(cx, "vault-add-key") && !shown(cx, "vault-form-add-key"));
+    assert!(shown(cx, "vault-no-further-key"));
+    // Should the core say it all the same (the master password went
+    // meanwhile), the page has its words.
+    let add = VaultPageEvent::AddKeyRequested {
+        proof: VaultProof::Master {
+            master: secret(MASTER),
+        },
+        name: "Fourth key".to_owned(),
+        pin: secret(PIN),
+        confirmed: false,
+    };
     assert_eq!(
-        events.borrow().last(),
-        Some(&VaultPageEvent::AddKeyRequested {
-            proof: VaultProof::Key {
-                way: SPARE.to_owned(),
-                pin: secret(PIN),
-                confirmed: false,
-            },
-            name: "Fourth key".to_owned(),
-            pin: secret("another-pin"),
-            confirmed: false,
-        })
+        add.refusals().of(ErrorCode::NoFurtherKey),
+        VaultRefusal::NoFurtherKey
     );
-    assert_eq!(typed_all(&page, cx), Typed::default());
+    refuse(&page, cx, VaultRefusal::NoFurtherKey);
+    assert_eq!(
+        problem(&page, cx),
+        Some(mimir_ui::text("vault.no_further_key", "en"))
+    );
 }
 
 // Changing the master password.

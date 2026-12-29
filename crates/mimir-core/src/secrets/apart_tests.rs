@@ -428,36 +428,103 @@ fn what_a_new_key_gave_up_is_kept_until_the_log_has_it() {
     assert!(next.findings().unwrap().is_clean());
 }
 
-// Finding L3 of the review of `ea61f7d0`. Fails if `judge` calls an own
-// secret whose first write is begun, and whose file is gone, "never there":
-// for the marks of isolation that reads as "never isolated".
-#[test]
-fn an_own_secret_whose_first_write_was_not_finished_is_missed_when_it_is_gone() {
-    const LOGIN: &str = "ssh/0123456789abcdef0123456789abcdef/login";
+/// Leaves the first write of this secret without its last step, takes its
+/// file away, and says how it reads then. Afterwards it is written again,
+/// and nothing is missed.
+fn begun_and_gone(name: &str) -> Result<bool, SecretError> {
     let place = tempfile::tempdir().unwrap();
     let directory = place.path().join("vault");
     let (vault, _) = set_up(&directory);
-    for name in [ISOLATION_MARKS, LOGIN] {
-        vault.fault.fail_the_last_step();
-        vault.put(&id(name), &secret("made up")).unwrap();
-        assert_eq!(
-            vault.get(&id(name)).unwrap().unwrap().expose(),
-            b"made up",
-            "{name}"
-        );
-        fs::remove_file(file_of(&directory, name)).unwrap();
-        // The secret of a user is simply not there, as before.
-        let own = name == ISOLATION_MARKS;
-        let found = vault.get(&id(name)).map(|found| found.is_some());
-        let expected = if own {
+    vault.fault.fail_the_last_step();
+    vault.put(&id(name), &secret("made up")).unwrap();
+    let there = vault.get(&id(name)).unwrap().expect("it is in its place");
+    assert_eq!(there.expose(), b"made up", "{name}");
+    fs::remove_file(file_of(&directory, name)).unwrap();
+
+    let read = vault.get(&id(name)).map(|found| found.is_some());
+    let missing = vault.findings().unwrap().missing;
+    let expected = if read.is_err() {
+        vec![id(name)]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(missing, expected, "{name}: told where it is missed");
+    vault.put(&id(name), &secret("anew")).unwrap();
+    assert!(vault.findings().unwrap().is_clean(), "{name}");
+    read
+}
+
+// Finding L3 of the review of `ea61f7d0`. Fails if `judge` calls the marks
+// of isolation "never there" when their first write was begun and their
+// file is gone: that reads as "never isolated".
+#[test]
+fn the_marks_of_isolation_are_missed_when_the_file_of_their_first_write_is_gone() {
+    assert_eq!(begun_and_gone(ISOLATION_MARKS), Err(SecretError::Damaged));
+    // A secret of the user's is simply not there, as before.
+    let login = "ssh/0123456789abcdef0123456789abcdef/login";
+    assert_eq!(begun_and_gone(login), Ok(false));
+}
+
+// The whole table, as a list of its own: a secret that is added, or whose
+// line is changed, is decided here again. Fails if `judge` does not go by
+// `WhenBegun`, or if the key of the record, the seals or the register read
+// as lost after a power cut at their first write.
+#[test]
+fn every_own_secret_reads_after_a_begun_first_write_as_the_table_says() {
+    use crate::limits::register::{BARS_NAME, LIMITS_NAME};
+    let expected = [
+        (crate::seal::KEY_NAME, false),
+        (crate::seal::INDEX_NAME, false),
+        (crate::seal::STRICT_NAME, false),
+        (crate::record_seal::RECORD_KEY, false),
+        (WAY_PINS, true),
+        (ISOLATION_MARKS, true),
+        (LIMITS_NAME, false),
+        (BARS_NAME, false),
+        (crate::log_ends::ENDS_NAME, true),
+    ];
+    assert_eq!(OWN_SECRETS.to_vec(), expected.map(|(name, _)| name));
+    for (own, (name, missed)) in OWN.iter().zip(expected) {
+        let (says_missing, why) = match own.when_begun {
+            WhenBegun::Missing { why } => (true, why),
+            WhenBegun::Absent { why } => (false, why),
+        };
+        assert_eq!(says_missing, missed, "{name}");
+        assert!(!why.is_empty(), "{name}");
+        let read = begun_and_gone(name);
+        let as_said = if missed {
             Err(SecretError::Damaged)
         } else {
             Ok(false)
         };
-        assert_eq!(found, expected, "{name}");
-        assert_eq!(vault.findings().unwrap().missing.len(), 1, "{name}");
+        assert_eq!(read, as_said, "{name}");
     }
-    // Written again, it is there, and nothing is missed.
-    vault.put(&id(ISOLATION_MARKS), &secret("anew")).unwrap();
-    assert!(vault.findings().unwrap().is_clean());
+    let retired = format!("{RECORD_KEY_RETIRED}1");
+    assert_eq!(begun_and_gone(&retired), Err(SecretError::Damaged));
+}
+
+// Fails if a vault without a master password says that it has room for a
+// key (`takes_a_key`, `room_for_key`), or if one with a master password, or
+// a head that does not read, is refused for that.
+#[test]
+fn only_a_vault_with_a_master_password_takes_a_further_key() {
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().join("vault");
+    let (vault, password) = set_up(&directory);
+    let first = add_key(&vault, 1);
+    add_key(&vault, 2);
+    assert_eq!(vault.takes_a_key(), Ok(()));
+    assert_eq!(vault.room_for_key("Key 3"), Ok(()));
+    assert_eq!(remove(&vault, &password), Ok(()));
+    assert_eq!(vault.takes_a_key(), Err(SecretError::NoFurtherKey));
+    assert_eq!(
+        vault.room_for_key("Key 3"),
+        Err(SecretError::NoFurtherKey)
+    );
+    assert!(vault.ways().unwrap().contains(&first));
+    // Locked, it is known as well: the head says it without a key.
+    vault.lock();
+    assert_eq!(vault.takes_a_key(), Err(SecretError::NoFurtherKey));
+    fs::write(directory.join(HEAD), "no head").unwrap();
+    assert_eq!(vault.takes_a_key(), Ok(()), "for the proof to judge");
 }
