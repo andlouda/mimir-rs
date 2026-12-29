@@ -231,6 +231,26 @@ fn a_list_in_doubt_is_said_and_confirmed_with_the_vault_open(cx: &mut TestAppCon
     }
 }
 
+/// While it cannot be told who was removed no client counts, and every row
+/// said "Remove it and make the client anew" although its entry was in order
+/// and "List checked" is the way out.
+///
+/// Fails if a row goes by `counts` alone.
+#[gpui::test]
+fn a_list_in_doubt_sends_nobody_to_make_the_clients_anew(cx: &mut TestAppContext) {
+    for in_doubt in [true, false] {
+        let mut client = listed("laptop");
+        client.counts = false;
+        let said = AiState {
+            clients_in_doubt: in_doubt,
+            ..state(OPEN, vec![client])
+        };
+        let (_page, cx, _events) = open(cx, said, 900.);
+        assert_eq!(is_shown(cx, "ai-key-client-0-says"), !in_doubt);
+        assert_eq!(is_shown(cx, "ai-keys-checked"), in_doubt);
+    }
+}
+
 /// No text of the program sends the key through a terminal.
 #[test]
 fn no_text_tells_the_user_to_paste_a_key() {
@@ -248,11 +268,13 @@ fn no_text_tells_the_user_to_paste_a_key() {
 #[test]
 fn what_holds_for_a_client_is_said_in_words() {
     let mut client = listed("laptop");
-    assert_eq!(client_says(&client, false), None);
-    assert!(client_says(&client, true).is_some());
+    assert_eq!(client_says(&client, false, false), None);
+    assert!(client_says(&client, true, false).is_some());
     client.counts = false;
-    let without = client_says(&client, false).unwrap();
-    assert_ne!(Some(without), client_says(&client, true));
+    let without = client_says(&client, false, false).unwrap();
+    assert_ne!(Some(without), client_says(&client, true, false));
+    // Nothing counts while the list is in doubt: no word about this entry.
+    assert_eq!(client_says(&client, false, true), None);
 
     client.spoke = Some("/usr/bin/claude".to_owned());
     assert!(client_program_text(&client).contains("/usr/bin/claude"));
