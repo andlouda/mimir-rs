@@ -369,6 +369,66 @@ fn each_language_has_one_kind_of_quotes_and_one_word_for_the_log() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Read against the code on 29 December 2026: each of these texts said
+/// something the program does not do. A preset can end the switch for simple
+/// commands in panes on hosts; the key of the vault is locked in memory; the
+/// time of the vault is a setting as well; the loss of the restrictions and a
+/// secret given to ssh stand on the page "Log"; and the name in an entry is
+/// the user's, since every client has a key of its own.
+#[test]
+fn texts_that_said_what_the_program_does_not_do_stay_corrected() {
+    for (locale, key, gone, said) in [
+        ("de", "preset.about", "kein Pane", "Panes auf Hosts"),
+        ("en", "preset.about", "no pane", "panes on hosts"),
+        ("de", "vault.swap_unknown", "kann seinen Speicher", "hält"),
+        ("en", "vault.swap_unknown", "cannot lock", "keeps the key"),
+        (
+            "de",
+            "settings.place_settings",
+            "oder text_size",
+            "vault_auto_lock",
+        ),
+        (
+            "en",
+            "settings.place_settings",
+            "or text_size",
+            "vault_auto_lock",
+        ),
+        (
+            "de",
+            "ai.limits_lost",
+            "Protokoll der Hooks",
+            "„Protokoll“",
+        ),
+        ("en", "ai.limits_lost", "log of the hooks", "“Log”"),
+        (
+            "de",
+            "settings.place_askpass",
+            "der KI-Clients",
+            "„Protokoll“",
+        ),
+        ("en", "settings.place_askpass", "audit log", "“Log”"),
+        (
+            "de",
+            "audit.reading",
+            "Rolle und Name",
+            "den du ihm gegeben hast",
+        ),
+        ("en", "audit.reading", "Role and name", "the one you gave it"),
+        (
+            "de",
+            "ssh.purpose_help",
+            "hebst du",
+            "fragt dann noch einmal",
+        ),
+        ("en", "ssh.purpose_help", "ends the", "asks you once more"),
+    ] {
+        let text = mimir_ui::text(key, locale);
+        assert!(!text.contains(gone), "{locale} {key}, {gone}: {text}");
+        assert!(text.contains(said), "{locale} {key}, {said}: {text}");
+    }
+}
+
 /// The directory of what waits for a yes also holds the lowered levels of
 /// clients (`client_lowered`) and the file that tries whether it can be
 /// written (finding L6 of the review of 9f0e38b7). Fails if the page names

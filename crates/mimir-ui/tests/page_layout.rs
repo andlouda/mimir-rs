@@ -409,8 +409,8 @@ const READ_AND_ACCEPTED: [(&str, &str); 3] = [
     ),
     (
         "settings.place_settings",
-        "The text size is written by the page; the others you change by hand in their file, and \
-         that takes effect at the next start.",
+        "The text size is written by this page, the time of the vault by the page “Vault”; the \
+         other two you change by hand in their file, and that takes effect at the next start.",
     ),
 ];
 
