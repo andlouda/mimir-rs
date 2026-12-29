@@ -57,6 +57,20 @@ fn says_the_same(one: &SshProfile, other: &SshProfile) -> bool {
     sealed_part(one) == sealed_part(other)
 }
 
+/// Whether a save takes something away that the profile gave an AI or its host:
+/// then it is a "no" (`docs/SPEC.md`, "Ein Profil zu speichern, das etwas
+/// wegnimmt"). One that only gives is none, or two windows would void each
+/// other's yes for nothing.
+fn takes_away(before: &SshProfile, after: &SshProfile) -> bool {
+    let is_server = |profile: &SshProfile| profile.purpose == Some(SshPurpose::Server);
+    let keeps = |set: &String| after.approval_sets.contains(set);
+    !before.approval_sets.iter().all(keeps)
+        || (is_server(after) && !is_server(before))
+        || (before.agents == HostAgents::Autonomous && after.agents != HostAgents::Autonomous)
+        || (before.hooks_mode == HookMode::OnlyBar && after.hooks_mode != HookMode::OnlyBar)
+        || (before.clipboard_write && !after.clipboard_write)
+}
+
 fn sealed_part(profile: &SshProfile) -> serde_json::Value {
     let content = serde_json::to_value(profile).unwrap_or_default();
     crate::seal::sealed_content(KIND, &content)
@@ -351,7 +365,7 @@ pub(crate) struct Profiles {
     /// What the window of this core knows of each profile, by its id: as it was
     /// listed last, or as this core saved it. A save goes by that.
     told: Arc<Mutex<BTreeMap<String, SshProfile>>>,
-    /// For the turn of all windows.
+    /// For the turn of all windows, and for the mark of a "no".
     turn: Arc<LaterNo>,
 }
 
@@ -824,6 +838,16 @@ impl Profiles {
                 return unavailable("the note that the profile waits was not kept".to_owned());
             }
         }
+        // A "no" of the user's like those of the gate: the mark first, then the
+        // entry. A yes of any window may be sealing right now what the profile
+        // said until here (finding A1 of the review of `w-gv4`).
+        let takes = before.as_ref().is_some_and(|before| {
+            let before = serde_json::from_value::<SshProfile>(before.clone()).ok();
+            before.is_none_or(|before| takes_away(&before, &profile))
+        });
+        if let (true, Ok(shared)) = (takes, self.store.as_ref()) {
+            self.turn.say(Some(shared));
+        }
         match store.put(KIND, &profile.id, &profile) {
             Ok(_) => {
                 // What the user saved in the window is sealed by the rule
@@ -860,12 +884,14 @@ impl Profiles {
 
     /// Deletes a profile; one that is not there is gone already. In the turn of
     /// all windows, so that a save another one is in the middle of does not
-    /// bring it back; it goes also where that turn does not come.
+    /// bring it back; it goes also where that turn does not come. A "no" like
+    /// every other: the mark comes before anything waits.
     pub(crate) fn delete(&self, id: &str) -> Response {
         let store = match &self.store {
             Ok(store) => store,
             Err(reason) => return unavailable(reason.clone()),
         };
+        self.turn.say(Some(store));
         self.turn.turn(Some(store), Waits::Whole, |_| {
             match store.delete(KIND, id) {
                 Ok(_) => {
@@ -997,6 +1023,10 @@ fn unavailable(message: String) -> Response {
 #[cfg(test)]
 #[path = "profiles_copy_tests.rs"]
 mod copy_tests;
+
+#[cfg(test)]
+#[path = "profiles_no_tests.rs"]
+mod no_tests;
 
 #[cfg(test)]
 mod tests {
