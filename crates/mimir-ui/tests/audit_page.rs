@@ -808,19 +808,16 @@ fn the_texts_say_what_the_log_holds_and_what_it_never_holds() {
          when something happens that the log keeps for you, such as the vault locking or a change \
          of the hooks or the developer mode."
     );
-    // The words in a row are the words of the page "AI": one log, one way
-    // to read it.
-    for (here, there) in [
+    // The words in a row have one text each: the second set of the page
+    // "AI", which has shown no log for a while, is gone from both files.
+    for (here, gone) in [
         ("audit.pane", "ai.log_pane"),
         ("audit.level", "ai.log_level"),
         ("audit.ago", "ai.ago"),
     ] {
         for locale in ["de", "en"] {
-            assert_eq!(
-                mimir_ui::text(here, locale),
-                mimir_ui::text(there, locale),
-                "{here} in {locale}"
-            );
+            assert_ne!(mimir_ui::text(here, locale), here, "{here} in {locale}");
+            assert_eq!(mimir_ui::text(gone, locale), gone, "{gone} in {locale}");
         }
     }
 }
@@ -1841,8 +1838,8 @@ fn a_refused_row_says_why_and_an_unknown_code_is_shown_as_itself(cx: &mut TestAp
             // A code the page does not know is not passed over and not
             // guessed at.
             "refused: quota",
-            "refused: you did not confirm",
-            "refused: level is off",
+            "refused: not confirmed, or changed since you confirmed",
+            "refused: level not allowed here",
             "refused: pane is isolated",
             "refused: access is off",
         ]
@@ -1859,7 +1856,7 @@ fn a_refused_row_says_why_and_an_unknown_code_is_shown_as_itself(cx: &mut TestAp
     // In German a refusal has its words as well.
     assert_eq!(
         mimir_ui::text("ai.refused_not_confirmed", "de"),
-        "abgelehnt: von dir nicht bestätigt"
+        "abgelehnt: nicht bestätigt, oder seit deinem Ja geändert"
     );
 }
 
@@ -2093,8 +2090,11 @@ fn the_filter_leaves_only_refused_entries_or_only_those_carried_out(cx: &mut Tes
     let rows = lines(&page, cx);
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|line| line.refused));
-    assert_eq!(rows[0].outcome, "refused: you did not confirm");
-    assert_eq!(rows[1].outcome, "refused: level is off");
+    assert_eq!(
+        rows[0].outcome,
+        "refused: not confirmed, or changed since you confirmed"
+    );
+    assert_eq!(rows[1].outcome, "refused: level not allowed here");
     // The rows are counted anew, from the top.
     assert!(shown(cx, "audit-row-1") && !shown(cx, "audit-row-2"));
     assert!(shown(cx, "audit-day-0"));
@@ -2200,7 +2200,10 @@ fn filter_and_text_narrow_together(cx: &mut TestAppContext) {
     let rows = lines(&page, cx);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].tool, "send_enter");
-    assert_eq!(rows[0].outcome, "refused: you did not confirm");
+    assert_eq!(
+        rows[0].outcome,
+        "refused: not confirmed, or changed since you confirmed"
+    );
     assert_eq!(matching(&page, cx), 1);
 
     // The other filter with the same text.

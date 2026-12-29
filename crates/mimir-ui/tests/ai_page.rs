@@ -261,14 +261,14 @@ fn code(refusal: RefusalCode) -> String {
 fn refusal_words(refusal: RefusalCode) -> &'static str {
     match refusal {
         RefusalCode::Disabled => "refused: access is off",
-        RefusalCode::Level => "refused: level is off",
+        RefusalCode::Level => "refused: level not allowed here",
         RefusalCode::Isolated => "refused: pane is isolated",
-        RefusalCode::UnknownPane => "refused: no such pane",
-        RefusalCode::NotConfirmed => "refused: you did not confirm",
-        RefusalCode::Invalid => "refused: the call was wrong",
+        RefusalCode::UnknownPane => "refused: no pane a client may reach",
+        RefusalCode::NotConfirmed => "refused: not confirmed, or changed since you confirmed",
+        RefusalCode::Invalid => "refused: the call does not fit",
         RefusalCode::Busy => "refused: not possible right now",
         RefusalCode::Protocol => "refused: protocol not kept",
-        RefusalCode::Barred => "refused: never allowed (SSH files)",
+        RefusalCode::Barred => "refused: never allowed for a client",
         RefusalCode::RateLimited => "refused: too many calls of this kind",
         RefusalCode::Locked => "refused: the vault is locked",
         RefusalCode::Key => "refused: no valid key",
@@ -703,7 +703,7 @@ fn the_texts_say_what_happens_in_both_languages() {
     assert_eq!(mimir_ui::text("ai.keep", "de"), "Verbunden lassen");
     assert_eq!(
         mimir_ui::text("ai.refused_not_confirmed", "de"),
-        "abgelehnt: von dir nicht bestätigt"
+        "abgelehnt: nicht bestätigt, oder seit deinem Ja geändert"
     );
 }
 
@@ -725,13 +725,16 @@ fn the_way_to_the_log_says_where_it_leads_in_both_languages() {
     // give it, and says what is found there.
     assert_eq!(
         mimir_ui::text("ai.log_where", "en"),
-        "Everything an AI client did through Mimir, and everything it was refused, is on the \
-         page “Log”: each call with its time, tool, pane and result."
+        "The page “Log” shows each call a client made through Mimir, with its time, tool, pane \
+         and result. Exceptions: of calls refused for being too many there is one line a minute \
+         at most, and the oldest entries go when the log is full."
     );
     assert_eq!(
         mimir_ui::text("ai.log_where", "de"),
-        "Alles, was ein KI-Client über Mimir getan hat, und alles, was ihm abgelehnt wurde, \
-         steht auf der Seite „Protokoll“: jeder Aufruf mit Zeit, Werkzeug, Pane und Ergebnis."
+        "Die Seite „Protokoll“ zeigt jeden Aufruf eines Clients über Mimir mit Zeit, Werkzeug, \
+         Pane und Ergebnis. Ausnahmen: Von Aufrufen, die abgelehnt werden, weil es zu viele \
+         sind, steht dort höchstens eine Zeile pro Minute, und die ältesten Einträge fallen \
+         weg, wenn das Protokoll voll ist."
     );
     for locale in ["de", "en"] {
         let sentence = mimir_ui::text("ai.log_where", locale);
@@ -2065,9 +2068,10 @@ fn the_tools_for_the_inbox_and_the_agent_panel_say_what_they_do_and_what_they_le
     assert!(panel.contains("focus_pane"), "{panel}");
     let hide = words("hide_agent_panel");
     assert!(hide.contains("inbox"), "{hide}");
-    // The list of panes says that it names what the user called a pane.
+    // The list of panes says that it names a pane by its name, which a
+    // client may have given it.
     let list = words("list_panes");
-    assert!(list.contains("the name you gave a pane"), "{list}");
+    assert!(list.contains("the name of a pane"), "{list}");
     let german = mimir_ui::text("ai.tool_list_panes", "de");
     assert!(german.contains("Namen"), "{german}");
     // Waiting for an agent says how long at most and how many at once.
@@ -2842,7 +2846,7 @@ fn what_holds_in_a_pane_is_said_in_words_and_what_was_allowed_there_is_named() {
     let different: BTreeSet<&String> = words.iter().collect();
     assert_eq!(different.len(), words.len(), "{words:?}");
     for reached_by_none in &words[1..] {
-        assert!(reached_by_none.contains("No AI reaches"), "{words:?}");
+        assert!(reached_by_none.contains("No AI client reaches"), "{words:?}");
     }
     let simple = PaneRow {
         simple: true,
