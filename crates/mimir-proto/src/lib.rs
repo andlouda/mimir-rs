@@ -173,6 +173,10 @@ pub enum RecordIncomplete {
     /// An earlier run ended without a word (a crash, a power cut): what ran
     /// isolated in it is not known, and the record begins with this start.
     EndedWithoutAWord,
+    /// An earlier run ended in order, but could not bring everything about
+    /// the panes that ran isolated to the disk; the record begins with this
+    /// start.
+    NotAllWritten,
 }
 
 impl Request {

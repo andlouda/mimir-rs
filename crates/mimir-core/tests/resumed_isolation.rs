@@ -148,6 +148,42 @@ async fn a_session_that_was_idle_while_it_was_isolated_comes_back_isolated() {
     assert!(after_a_start(&host, data.path()).await, "in the next run");
 }
 
+/// A core that is stopped, which is what a signal to end the program comes to
+/// (`mimir-ui/src/ending.rs`: SIGTERM, SIGINT and SIGHUP quit the window, and
+/// the program then stops the core), ended in order: the next start says
+/// nothing of a run without a word. Fails if the end of the core does not end
+/// the run in the record (`IsolatedPanes::ends` taken out of
+/// `State::isolations_end_with_the_core`, with a handle still about).
+#[tokio::test]
+async fn a_core_that_is_stopped_with_an_isolated_pane_ended_in_order() {
+    let (home, data) = (tempfile::tempdir().unwrap(), with_an_old_record());
+    let host = Scripted::at(home.path());
+    let core = core_with(&host, data.path());
+    open_pane(&core).await;
+    let files = || -> Vec<String> {
+        std::fs::read_dir(data.path().join(KIND))
+            .unwrap()
+            .map(|file| file.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("run-"))
+            .collect()
+    };
+    assert_eq!(files().len(), 1, "the run has the record open");
+    core.stop().await;
+    assert_eq!(files(), [""; 0], "and nothing is left of it");
+
+    let options = CoreOptions {
+        shell: "/bin/sh".into(),
+        data: Some(data.path().to_owned()),
+        ..CoreOptions::default()
+    };
+    let (core, mut events) = Core::start_on(options, host.clone());
+    core.stop().await;
+    while let Ok(event) = events.try_recv() {
+        let is_said = matches!(event, mimir_proto::Event::IsolatedRecordIncomplete { .. });
+        assert!(!is_said, "{event:?}");
+    }
+}
+
 /// The time of now as a session file writes it, to the second.
 fn now_as_written() -> (String, u64) {
     let now_s = std::time::SystemTime::now()

@@ -74,6 +74,7 @@ use crate::store::Store;
 mod all_runs;
 mod by_made;
 mod known;
+pub(crate) mod left_here;
 pub mod pane_records;
 pub mod read_side;
 mod starting;
@@ -188,8 +189,11 @@ impl IsolatedPanes {
         vouched
     }
 
-    /// The same as it was at the last look: the start of the run, the start
-    /// of a pane in a session, a pane on a host. From memory.
+    /// The same as it was at the last look, from memory. Nothing opens by it:
+    /// whatever lets a pane begin not isolated or a client in looks itself
+    /// ([`IsolatedPanes::speaks`], [`IsolatedPanes::begins_isolated_on_host`],
+    /// [`IsolatedPanes::left_here`], `isolation_read::RunRecords`), so a vault
+    /// that is made while Mimir runs counts from the next question on.
     pub(crate) fn was_vouched(&self) -> bool {
         self.known().vouched
     }

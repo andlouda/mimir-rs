@@ -72,6 +72,9 @@ pub(super) struct Known {
     /// The entries that mark a session, by their ids. See the top of this
     /// file for how one gets in and out.
     marks: BTreeMap<String, PaneEntry>,
+    /// The entries of a session that the disk says is over, by their ids: as
+    /// it said when this run first read them. Not one this run retired.
+    over: BTreeMap<String, PaneEntry>,
     /// The sessions named by entries that did not read as a whole, at any
     /// reading of this run.
     half: BTreeSet<SessionKey>,
@@ -130,6 +133,7 @@ impl Known {
             disk: None,
             here: BTreeMap::new(),
             marks: BTreeMap::new(),
+            over: BTreeMap::new(),
             half: BTreeSet::new(),
             written: BTreeMap::new(),
             turns: 0,
@@ -139,7 +143,8 @@ impl Known {
             carried: HashSet::new(),
             entered: HashSet::new(),
             made_on_hosts: HashSet::new(),
-            vouched: true,
+            // What nobody has looked at yet is not vouched for.
+            vouched: false,
             there: BTreeSet::new(),
             counted: BTreeSet::new(),
             count_of: None,
@@ -250,8 +255,13 @@ impl Known {
                 // What this run wrote, retired or knows already is not the
                 // disk's to change.
                 let known = self.here.contains_key(&kept.id) || self.marks.contains_key(&kept.id);
-                if kept.entry.marks() && !known {
+                if known {
+                    continue;
+                }
+                if kept.entry.marks() {
                     self.marks.insert(kept.id.clone(), kept.entry.clone());
+                } else if kept.entry.held_in.is_some() && !self.over.contains_key(&kept.id) {
+                    self.over.insert(kept.id.clone(), kept.entry.clone());
                 }
             }
             self.half.extend(entries.half_read.iter().cloned());
@@ -350,6 +360,35 @@ impl Known {
             })
     }
 
+    /// What tells the sessions of a profile from every other of which this run
+    /// itself noted how it stands with them.
+    pub(super) fn noted_sessions<'a>(
+        &'a self,
+        profile: Option<&'a str>,
+    ) -> impl Iterator<Item = Made> + 'a {
+        self.marks
+            .iter()
+            .filter(move |(id, entry)| {
+                self.written.contains_key(*id) && entry.profile.as_deref() == profile
+            })
+            .filter_map(|(_, entry)| entry.made())
+    }
+
+    /// The entries of a profile whose session only the disk says is over, and
+    /// of which this run noted nothing itself.
+    pub(super) fn said_over<'a>(
+        &'a self,
+        profile: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a PaneEntry> + 'a {
+        self.over
+            .values()
+            .filter(move |entry| entry.profile.as_deref() == profile)
+            .filter(move |entry| {
+                let held_in = entry.held_in.as_deref();
+                held_in.is_some_and(|held_in| !self.spoke_of(profile, held_in, entry.made()))
+            })
+    }
+
     /// What this run noted last of a session, if it noted anything.
     pub(super) fn noted_here(&self, profile: Option<&str>, held_in: &str) -> Option<&PaneEntry> {
         self.of(profile, held_in)
@@ -403,6 +442,15 @@ impl Known {
     /// The task of the core asks this, so each entry is looked at once for
     /// all of them and not once for each (finding N10).
     pub(super) fn standing(&self, profile: Option<&str>) -> Vec<(&PaneEntry, bool)> {
+        self.standing_by(profile, self.vouched)
+    }
+
+    /// The same for a record that somebody vouches for or not.
+    pub(super) fn standing_by(
+        &self,
+        profile: Option<&str>,
+        vouched: bool,
+    ) -> Vec<(&PaneEntry, bool)> {
         let of_it = move || {
             self.marks
                 .iter()
@@ -427,7 +475,7 @@ impl Known {
             for part in its.flat_map(|its| its.could_be(made)) {
                 word.join(part);
             }
-            word.stands(self.vouched)
+            word.stands(vouched)
         };
         of_it()
             .map(|(_, held_in, entry)| {

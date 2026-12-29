@@ -39,9 +39,14 @@ impl IsolatedPanes {
     /// Writes the entries with these ids as they are now, and those an
     /// earlier write owes. `false` where one of **these** was not written
     /// although the place can be used: whoever asked is told. One that is
-    /// owed was told when it failed. A place that cannot be used takes
-    /// nothing, and that is said once for the whole run, not for every pane
-    /// ([`IsolatedPanes::unread_to_say`]). Blocking.
+    /// owed was told when it failed. Whether the record says that it is whole
+    /// is not in the answer: an entry that is there is not told as one that
+    /// is missing. While that word is away the record is "not known"
+    /// ([`IsolatedPanes::records`]), and if it does not come back until the
+    /// end of the run the next start says so ([`IsolatedPanes::ends`]). A
+    /// place that cannot be used takes nothing, and that is said once for the
+    /// whole run, not for every pane ([`IsolatedPanes::unread_to_say`]).
+    /// Blocking.
     pub(crate) fn write(&self, ids: &[String]) -> bool {
         let Place::Open(store) = &self.place else {
             return true;
@@ -55,12 +60,11 @@ impl IsolatedPanes {
             known.owed.iter().chain(ids).cloned().collect()
         };
         let all_runs = Turn::take(store);
-        let counted = if all_runs.is_some() || self.known().uncounted(ids).is_empty() {
-            self.count_first(store, ids)
+        if all_runs.is_some() || self.known().uncounted(ids).is_empty() {
+            self.count_first(store, ids);
         } else {
             self.withdraw(store);
-            false
-        };
+        }
         let mut written = true;
         for id in &due {
             let entry = self.known().to_write(id);
@@ -71,8 +75,8 @@ impl IsolatedPanes {
             self.known().was_written(id, is_written);
             written &= is_written || !ids.contains(id);
         }
-        let whole = self.settle(store, all_runs.as_ref());
-        written && (counted || whole)
+        self.settle(store, all_runs.as_ref());
+        written
     }
 
     /// Puts the entries that are new into the count, before any of them is
@@ -106,9 +110,8 @@ impl IsolatedPanes {
 
     /// Whether the record says that it is whole exactly if it is: takes that
     /// word away while anything is owed, or while the next start would not
-    /// know of this run, and gives it back once neither is so. `false` while
-    /// it is taken away.
-    fn settle(&self, store: &Store, all_runs: Option<&Turn>) -> bool {
+    /// know of this run, and gives it back once neither is so.
+    fn settle(&self, store: &Store, all_runs: Option<&Turn>) {
         let is_open = self.run.is_open(store);
         let (owes, withdrawn) = {
             let known = self.known();
@@ -116,38 +119,34 @@ impl IsolatedPanes {
         };
         if owes || !is_open {
             self.withdraw(store);
-            return false;
+            return;
         }
-        let Some(mut horizon) = withdrawn else {
-            return true;
-        };
-        let Some(all_runs) = all_runs else {
-            return false;
+        let (Some(mut horizon), Some(all_runs)) = (withdrawn, all_runs) else {
+            return;
         };
         // It is there: another run began the record anew, or it could not be
         // taken away.
         if horizon_of(store).is_some() {
             self.known().withdrawn = None;
-            return self.count_first(store, &[]);
+            self.count_first(store, &[]);
+            return;
         }
         if !all_runs.is_still_of(horizon.known_since_ms) {
             // Another run began it anew since and took that away itself: the
             // older word is nobody's to give back.
             self.known().withdrawn = None;
-            return false;
+            return;
         }
         let new = self.known().uncounted(&[]);
         let more = u64::try_from(new.len()).unwrap_or(u64::MAX);
         horizon.entries = horizon.entries.saturating_add(more);
-        let back = store.put(KIND, HORIZON_ID, &horizon).is_ok();
-        if back {
+        if store.put(KIND, HORIZON_ID, &horizon).is_ok() {
             let mut known = self.known();
             known.are_counted(new);
             known.withdrawn = None;
         } else {
             let _ = store.withdraw(KIND, HORIZON_ID);
         }
-        back
     }
 
     /// Takes away the entry that says since when the record is whole, and
@@ -163,11 +162,14 @@ impl IsolatedPanes {
     }
 
     /// The run ends in order: everything it noted is written, and then the
-    /// next start does not have to ask what became of it. Blocking.
+    /// next start does not have to ask what became of it. Where something
+    /// could not be written, or the word that the record is whole did not come
+    /// back, the next start says that, and not that the run ended without a
+    /// word. Blocking.
     pub(crate) fn ends(&self) {
         let unwritten: Vec<String> = self.known().unwritten.iter().cloned().collect();
         let _ = self.write(&unwritten);
-        self.run.ends();
+        self.run.ends_in_order();
     }
 }
 

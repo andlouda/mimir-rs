@@ -143,6 +143,7 @@ impl Workspace {
             RecordIncomplete::EndedWithoutAWord => {
                 (t!("notice.isolated_record_unfinished"), true)
             }
+            RecordIncomplete::NotAllWritten => (t!("notice.isolated_record_unwritten"), true),
         };
         if is_failure {
             self.show_notice(said.into_owned(), cx);

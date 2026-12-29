@@ -29,6 +29,7 @@ impl IsolatedPanes {
             writing: Arc::default(),
             seals: Seals::none(),
         };
+        panes.vouched();
         if let Place::Open(store) = &panes.place {
             panes.starts(store, most);
         }
@@ -48,12 +49,17 @@ impl IsolatedPanes {
         if !others.alive {
             self.end_what_stood(store);
         }
-        let without_a_word = !others.dead.is_empty();
-        if self.begin_the_record(store, &turn, is_first, without_a_word) {
+        let left_by_a_run = if others.without_a_word {
+            Some(RecordIncomplete::EndedWithoutAWord)
+        } else {
+            (!others.dead.is_empty()).then_some(RecordIncomplete::NotAllWritten)
+        };
+        let otherwise = (!is_first).then_some(RecordIncomplete::Changed);
+        if self.begin_the_record(store, &turn, left_by_a_run, otherwise) {
             turn.forgets(&others.dead);
         } else {
             // They are found again by the next start.
-            self.known().unsure |= without_a_word;
+            self.known().unsure |= left_by_a_run.is_some();
         }
         self.prune(store, &turn, most);
         // Before this run notes anything. Where the next start would not know
@@ -104,13 +110,16 @@ impl IsolatedPanes {
     /// and after a run that ended without a word. What was before this start
     /// is not known then, and counts as isolated; what begins after it is
     /// judged. An empty folder is never taken for "no pane ever ran
-    /// isolated". `false` where the record is not whole now either.
+    /// isolated". `left_by_a_run` is what an earlier run left unsaid, which
+    /// makes it begin anew by itself; `otherwise` what is said where the
+    /// record is not whole and no run says why. `false` where the record is
+    /// not whole now either.
     fn begin_the_record(
         &self,
         store: &Store,
         turn: &Turn,
-        is_first: bool,
-        without_a_word: bool,
+        left_by_a_run: Option<RecordIncomplete>,
+        otherwise: Option<RecordIncomplete>,
     ) -> bool {
         let Some(entries) = self.on_disk() else {
             return false;
@@ -121,17 +130,13 @@ impl IsolatedPanes {
         if entries.ahead {
             return false;
         }
-        if entries.is_whole() && !without_a_word {
+        if entries.is_whole() && left_by_a_run.is_none() {
             return true;
         }
         // No folder at all is that of the first start; anything else is a
         // record that is not as it has to be, also an empty folder: the one
         // entry of it could not be written (`writing`, finding N2).
-        self.known().begun_anew = if without_a_word {
-            Some(RecordIncomplete::EndedWithoutAWord)
-        } else {
-            (!is_first).then_some(RecordIncomplete::Changed)
-        };
+        self.known().begun_anew = left_by_a_run.or(otherwise);
         let now_ms = crate::record_clock::now_ms();
         // Later than every beginning before it, whatever the clock says: by
         // that time another run tells that the count was made anew.

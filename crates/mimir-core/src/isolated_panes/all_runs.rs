@@ -42,6 +42,9 @@ const BEGAN_FILE: &str = "began";
 /// What the name of the file of a run begins and ends with.
 const RUN_PREFIX: &str = "run-";
 const RUN_ENDING: &str = ".open";
+/// What it ends with once the run has ended in order and could not write
+/// everything: a file can be renamed on a disk that is full.
+const OWES_ENDING: &str = ".owes";
 /// The most bytes read of a time.
 const MAX_TIME_BYTES: u64 = 32;
 
@@ -78,8 +81,11 @@ pub(super) struct Turn {
 pub(super) struct Others {
     /// One of them lives.
     pub(super) alive: bool,
-    /// The files of those that ended without a word.
+    /// The files of those that ended and left something unsaid.
     pub(super) dead: Vec<PathBuf>,
+    /// One of these ended without a word; the others in order, but could not
+    /// write everything.
+    pub(super) without_a_word: bool,
 }
 
 impl Turn {
@@ -140,16 +146,17 @@ impl Turn {
         let mut others = Others {
             alive: false,
             dead: Vec::new(),
+            without_a_word: false,
         };
         let Ok(found) = std::fs::read_dir(&self.folder) else {
             return others;
         };
         for item in found.flatten() {
             let name = item.file_name();
-            let is_of_a_run = name
-                .to_str()
-                .is_some_and(|name| name.starts_with(RUN_PREFIX) && name.ends_with(RUN_ENDING));
-            if !is_of_a_run || !item.file_type().is_ok_and(|kind| kind.is_file()) {
+            let name = name.to_str().filter(|name| name.starts_with(RUN_PREFIX));
+            let is_open = name.is_some_and(|name| name.ends_with(RUN_ENDING));
+            let owes = name.is_some_and(|name| name.ends_with(OWES_ENDING));
+            if !(is_open || owes) || !item.file_type().is_ok_and(|kind| kind.is_file()) {
                 continue;
             }
             let path = item.path();
@@ -163,6 +170,7 @@ impl Turn {
                 // Looked at behind the lock: a run that ends in order removes
                 // its file before it lets go of it.
                 others.dead.push(path);
+                others.without_a_word |= is_open;
             }
         }
         others
@@ -209,6 +217,16 @@ impl OpenRun {
             sync_folder(folder);
         }
     }
+
+    /// Leaves it for the next start, with the word that the run ended in
+    /// order. Where it cannot be renamed it stays as that of a run that ended
+    /// without a word.
+    fn end_owing(self) {
+        let _ = std::fs::rename(&self.path, self.path.with_extension(&OWES_ENDING[1..]));
+        if let Some(folder) = self.path.parent() {
+            sync_folder(folder);
+        }
+    }
 }
 
 enum Mark {
@@ -251,20 +269,28 @@ impl RunMark {
         !matches!(*mark, Mark::Missing)
     }
 
-    /// The run ends. Its file stays where something it noted is not on the
-    /// disk: the next start then says that.
-    pub(super) fn ends(&self) {
-        let owes = self
-            .known
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .owes_the_disk();
-        if owes {
-            return;
+    fn owes(&self) -> bool {
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        known.owes_the_disk()
+    }
+
+    fn over(&self) -> Option<OpenRun> {
+        match std::mem::replace(&mut *self.mark(), Mark::Over) {
+            Mark::Open(run) => Some(run),
+            Mark::Missing | Mark::Over => None,
         }
-        let before = std::mem::replace(&mut *self.mark(), Mark::Over);
-        if let Mark::Open(run) = before {
-            run.end();
+    }
+
+    /// The run ends in order, after everything was written that could be.
+    /// Where something could not, its file stays and says so.
+    pub(super) fn ends_in_order(&self) {
+        let owes = self.owes();
+        if let Some(run) = self.over() {
+            if owes {
+                run.end_owing();
+            } else {
+                run.end();
+            }
         }
     }
 
@@ -278,7 +304,12 @@ impl RunMark {
 
 impl Drop for RunMark {
     fn drop(&mut self) {
-        self.ends();
+        // Else the file stays as it is: nobody ended this run.
+        if !self.owes() {
+            if let Some(run) = self.over() {
+                run.end();
+            }
+        }
     }
 }
 

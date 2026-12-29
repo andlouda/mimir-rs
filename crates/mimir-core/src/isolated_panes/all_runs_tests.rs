@@ -206,7 +206,9 @@ fn a_run_gives_back_no_older_word_than_the_last_one() {
 }
 
 /// Fails if a run counts, or gives the word that the record is whole, without
-/// the turn of all runs; or if the entry itself is not written then.
+/// the turn of all runs; if the entry itself is not written then; or if
+/// whoever asked is told that it was not (`write` answering by the word that
+/// the record is whole: the user read of a failure that did not happen).
 #[test]
 fn without_the_turn_of_all_runs_the_record_does_not_say_that_it_is_whole() {
     let place = tempfile::tempdir().unwrap();
@@ -216,7 +218,7 @@ fn without_the_turn_of_all_runs_the_record_does_not_say_that_it_is_whole() {
     let ids = isolated(&panes, 3, None);
 
     let held = Turn::take(&store).expect("nobody has it");
-    assert!(!panes.write(&ids));
+    assert!(panes.write(&ids), "it is written, and that is what is told");
     assert_eq!(horizon_of(&store), None);
     let entry = store.get::<serde_json::Value>(KIND, &ids[0]).unwrap();
     assert!(entry.is_some(), "the isolation is on the disk");
@@ -226,6 +228,31 @@ fn without_the_turn_of_all_runs_the_record_does_not_say_that_it_is_whole() {
     let again = horizon_of(&store).expect("whole again");
     assert_eq!(again.known_since_ms, before.known_since_ms);
     assert_eq!(again.entries, 1);
+}
+
+/// The word does not come back until the run ends in order: the next start
+/// says that not everything was written, once, and neither that the run ended
+/// without a word nor that somebody changed something. Fails if
+/// `RunMark::ends_in_order` leaves the file as it is, or removes it.
+#[test]
+fn a_run_that_ends_in_order_and_owes_something_says_just_that() {
+    let place = tempfile::tempdir().unwrap();
+    let store = Store::open(place.path()).unwrap();
+    let panes = opened(place.path());
+    let before = panes.speaks_since().expect("whole");
+    let held = Turn::take(&store).expect("nobody has it");
+    isolated(&panes, 3, Some("pane-3"));
+    panes.ends();
+    drop(panes);
+    drop(held);
+
+    let next = opened(place.path());
+    let why = next.why_begun_anew();
+    assert_eq!(why, Some(RecordIncomplete::NotAllWritten));
+    assert!(next.speaks_since() > Some(before));
+    assert!(next.begins_isolated(None, "pane-3"), "what is there counts");
+    drop(next);
+    assert_eq!(opened(place.path()).why_begun_anew(), None);
 }
 
 /// The start of a second run gave the entries of the first an end, although

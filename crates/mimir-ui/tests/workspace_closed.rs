@@ -335,6 +335,10 @@ fn the_user_is_told_that_the_record_is_not_complete(cx: &mut TestAppContext) {
             RecordIncomplete::EndedWithoutAWord,
             "notice.isolated_record_unfinished",
         ),
+        (
+            RecordIncomplete::NotAllWritten,
+            "notice.isolated_record_unwritten",
+        ),
     ] {
         setup.event(Event::IsolatedRecordIncomplete { why });
         let failure = failure_said(&mut setup);
