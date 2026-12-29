@@ -157,7 +157,7 @@ impl SessionsPage {
                     .debug_selector(move || name.into()),
             )
         };
-        let (lines, more, now_ms, known_since_ms) = match self.records.clone() {
+        let (lines, more, now_ms, known_since_ms, usable) = match self.records.clone() {
             Records::Asking => {
                 let asking = said(
                     "sessions-records-asking",
@@ -194,10 +194,12 @@ impl SessionsPage {
                     );
                     self.push(blocks, words);
                 }
-                (lines, more, now_ms, known_since_ms)
+                (lines, more, now_ms, known_since_ms, usable)
             }
         };
-        if lines.is_empty() {
+        // Where the entries cannot be read, "no record" would be a claim
+        // about what nobody could look at.
+        if lines.is_empty() && usable {
             let none = said(
                 "sessions-records-none",
                 t!("sessions.records_none").into_owned(),

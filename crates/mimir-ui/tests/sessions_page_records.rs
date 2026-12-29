@@ -154,9 +154,12 @@ fn the_section_says_when_the_records_cannot_be_kept_and_only_then(cx: &mut TestA
     cx.run_until_parked();
     assert!(unusable(&page, cx));
     let said = bounds_if_any(cx, "sessions-records-unusable").expect("the words that say so");
-    // First in the section: above the words that there is none.
-    let none = bounds_if_any(cx, "sessions-records-none").expect("no record");
-    assert!(said.origin.y < none.origin.y, "{said:?} above {none:?}");
+    // And not that there is no record: nobody could look. Fails if
+    // `record_blocks` says so without asking `usable`.
+    assert!(!shown(cx, "sessions-records-none"));
+    // First in the section: above what a record is.
+    let what = bounds_if_any(cx, "sessions-records-what").expect("what is kept");
+    assert!(said.origin.y < what.origin.y, "{said:?} above {what:?}");
 
     page.update(cx, |page, cx| {
         page.set_records(Records::Refused("no".to_owned()), cx)
