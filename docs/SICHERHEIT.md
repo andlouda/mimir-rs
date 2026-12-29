@@ -114,7 +114,7 @@ Sieh es an, wenn ein Agent Zugang hatte. Ein Ja zu einer Zeit, in der du nicht a
 - **Frühere Sitzungen.** Wann eine Sitzung begann, schreibt der Agent selbst in ihre Datei. Trägt er eine falsche, spätere Zeit ein, kann Mimir sie ohne Isolation fortsetzen. Mit einem Tresor kommt jede isoliert zurück.
 - **Viele Verbindungen auf einmal.** Mimir prüft höchstens 16 neue Verbindungen von KI-Clients zugleich. Ein Programm, das viele Prozesse startet, kann deinen Client dabei verdrängen.
 - **Der Vermerk über isolierte Sitzungen** trägt kein Siegel; siehe "Isolierte Panes".
-- **Hardware-Schlüssel.** Die Tests laufen mit einem Ersatz. Mit einem echten Schlüssel wurde bisher nur von Hand gearbeitet.
+- **Hardware-Schlüssel.** Die Tests laufen mit einem Ersatz. Mit einem echten Schlüssel ist die jetzige Fassung des Tresors nicht erprobt.
 - **Eingabemethoden** (zum Beispiel fcitx5) sind nur in Tests geprüft, nicht mit einem echten Programm.
 - **x86-64** ist ungetestet: Dort wurde Mimir noch nie gebaut.
 
