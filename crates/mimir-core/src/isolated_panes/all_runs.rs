@@ -108,8 +108,9 @@ impl Turn {
         };
         let mut text = String::new();
         file.take(MAX_TIME_BYTES).read_to_string(&mut text)?;
-        let time = text.trim().parse();
-        time.map(Some)
+        text.trim()
+            .parse::<u64>()
+            .map(Some)
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
     }
 
