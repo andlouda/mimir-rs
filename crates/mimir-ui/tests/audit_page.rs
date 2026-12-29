@@ -388,6 +388,36 @@ fn near(a: Pixels, b: Pixels) -> bool {
     (f32::from(a) - f32::from(b)).abs() < 1.
 }
 
+/// How many letters of what became of a call stand on one line, where its
+/// column has its least width and where it has room to spare (the constants
+/// `RESULT_COLUMN` and `RESULT_COLUMN_MOST` of the page, less the mark). A
+/// letter of the tests is a cell wide at most.
+const RESULT_CELLS_LEAST: usize = 22;
+const RESULT_CELLS_MOST: usize = 28;
+
+/// How many lines words take in a column of this many cells: broken between
+/// words only.
+fn lines_taken(words: &str, cells: usize) -> usize {
+    let (mut taken, mut used) = (1, 0);
+    for word in words.split(' ') {
+        let letters = word.chars().count();
+        if used == 0 {
+            used = letters;
+        } else if used + 1 + letters <= cells {
+            used += 1 + letters;
+        } else {
+            taken += 1;
+            used = letters;
+        }
+    }
+    taken
+}
+
+/// The height of a row of the table whose highest cell has this many lines.
+fn row_height(taken: usize) -> Pixels {
+    px(ROW_HEIGHT + TEXT_LINE * (taken - 1) as f32)
+}
+
 /// The largest area a rectangle of the frame colours under the band, in
 /// square logical pixels.
 ///
@@ -1523,14 +1553,22 @@ fn an_entry_is_one_row_of_the_table_under_the_names_of_its_columns(cx: &mut Test
     assert!(above(bounds(cx, "audit-times"), names));
     assert!(above(names, bounds(cx, "audit-day-0")));
 
-    // Each of the eight entries takes one row of the terminal's grid, and
-    // the rows follow each other without a gap.
+    // Each of the eight entries takes one row of the terminal's grid, or as
+    // many lines as the words for a refusal need in their column, and the
+    // rows follow each other without a gap.
     let rows: Vec<Bounds<Pixels>> = (0..8)
         .map(|index| bounds(cx, &format!("audit-row-{index}")))
         .collect();
+    let heights: Vec<Pixels> = lines(&page, cx)
+        .iter()
+        .map(|line| row_height(lines_taken(&line.outcome, RESULT_CELLS_MOST)))
+        .collect();
+    // The two refusals say more than their column holds on one line.
+    let single = heights.iter().filter(|one| **one == px(ROW_HEIGHT));
+    assert_eq!(single.count(), 6);
     for (index, row) in rows.iter().enumerate() {
         assert!(
-            near(row.size.height, px(ROW_HEIGHT)),
+            near(row.size.height, heights[index]),
             "row {index}: {row:?}"
         );
         assert_eq!(row.left(), names.left(), "row {index}");
@@ -1546,12 +1584,9 @@ fn an_entry_is_one_row_of_the_table_under_the_names_of_its_columns(cx: &mut Test
     // the main part has the width a whole row needs.
     cx.simulate_resize(size(px(ROOMY), px(TALL)));
     assert!(!shown(cx, "audit-rail"));
-    for index in 0..8 {
+    for (index, height) in heights.iter().enumerate() {
         let row = bounds(cx, &format!("audit-row-{index}"));
-        assert!(
-            near(row.size.height, px(ROW_HEIGHT)),
-            "row {index}: {row:?}"
-        );
+        assert!(near(row.size.height, *height), "row {index}: {row:?}");
     }
 
     // What does not fit into its cell takes more lines: the row grows, and
@@ -1603,18 +1638,18 @@ fn how_long_ago_stands_at_the_end_of_the_row_and_costs_no_line_where_there_is_ro
             let row = bounds(cx, &format!("audit-row-{index}"));
             let who = bounds(cx, &format!("audit-who-{index}"));
             let ago = bounds(cx, &format!("audit-ago-{index}"));
-            // Only words of what became of a call that are longer than the least
-            // width of their column (22 cells) take a second line, where there is
-            // no room for that column to grow: a name of a tool, which has no
+            // Only words of what became of a call that are longer than their
+            // column take another line. The column has its least width where
+            // there is no room for it to grow: a name of a tool, which has no
             // blank to break at, takes the room before them.
-            let words = lines(&page, cx)[index].outcome.chars().count();
-            let height = if words > 22 && width != WIDE {
-                ROW_HEIGHT + TEXT_LINE
+            let cells = if width == WIDE {
+                RESULT_CELLS_MOST
             } else {
-                ROW_HEIGHT
+                RESULT_CELLS_LEAST
             };
+            let words = lines(&page, cx)[index].outcome.clone();
             assert!(
-                near(row.size.height, px(height)),
+                near(row.size.height, row_height(lines_taken(&words, cells))),
                 "{width}, row {index}: {row:?}"
             );
             assert!(inside(ago, row), "{width}, row {index}: {ago:?}");
@@ -1642,9 +1677,13 @@ fn how_long_ago_stands_at_the_end_of_the_row_and_costs_no_line_where_there_is_ro
             let row = bounds(cx, &format!("audit-row-{index}"));
             let who = bounds(cx, &format!("audit-who-{index}"));
             let ago = bounds(cx, &format!("audit-ago-{index}"));
-            let second_line = row.top() + px(TEXT_LINE);
+            // The end of the row stands under what became of the call,
+            // however many lines that takes.
+            let words = lines(&page, cx)[index].outcome.clone();
+            let above = lines_taken(&words, RESULT_CELLS_MOST);
+            let second_line = row.top() + px(TEXT_LINE * above as f32);
             assert!(
-                near(row.size.height, px(ROW_HEIGHT + TEXT_LINE)),
+                near(row.size.height, row_height(above + 1)),
                 "{width}, row {index}: {row:?}"
             );
             assert!(inside(who, row), "{width}, row {index}: {who:?}");
@@ -1677,8 +1716,11 @@ fn how_long_ago_stands_at_the_end_of_the_row_and_costs_no_line_where_there_is_ro
     assert!(shown(cx, "audit-ago-1"));
     let no_duration = bounds(cx, "audit-row-0");
     let duration = bounds(cx, "audit-row-1");
-    assert!(near(no_duration.size.height, px(ROW_HEIGHT + TEXT_LINE)));
-    assert!(near(no_duration.size.height, duration.size.height));
+    for (index, row) in [no_duration, duration].into_iter().enumerate() {
+        let words = lines(&page, cx)[index].outcome.clone();
+        let above = lines_taken(&words, RESULT_CELLS_MOST);
+        assert!(near(row.size.height, row_height(above + 1)), "{row:?}");
+    }
     assert!(near(
         bounds(cx, "audit-who-0").left(),
         bounds(cx, "audit-who-1").left()

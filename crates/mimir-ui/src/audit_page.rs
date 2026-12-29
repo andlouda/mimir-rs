@@ -40,7 +40,7 @@
 //! | Times are UTC. Durations count up to ...             |                  |
 //! | Time     Result                   Tool        Pane   | What the log     |
 //! | 2026-12-19 ----------------------------------------- | holds            |
-//! | 14:03:07 x refused: level is off  write_text  pane 3 | ...              |
+//! | 14:03:07 x refused: no valid key  write_text  pane 3 | ...              |
 //! | 14:03:05 o allowed                write_text  pane 3 |                  |
 //! | 14:03:02 v done                   list_panes         | Kept in          |
 //! | 2026-12-18 ----------------------------------------- | /home/../audit   |
@@ -208,8 +208,8 @@ const TIME_COLUMN: f32 = INDENT * 4.;
 /// The column with what became of a call: 24 cells, 2 for the mark and 22
 /// for the words. Longer ones take another line, between two words.
 const RESULT_COLUMN: f32 = INDENT * 12.;
-/// As wide as it gets where the row has room to spare: 30 cells, for "refused:
-/// you did not confirm" on one line.
+/// As wide as it gets where the row has room to spare: 30 cells, so that the
+/// longest words for a refusal take two lines and not three.
 const RESULT_COLUMN_MOST: f32 = INDENT * 15.;
 /// The mark before the words, and the blank after it: 2 cells.
 const MARK_COLUMN: f32 = INDENT;
