@@ -570,7 +570,12 @@ impl Gate {
         if !all_there {
             return None;
         }
-        Some(wanted.iter().filter_map(|what| kept.take(what, now)).collect())
+        Some(
+            wanted
+                .iter()
+                .filter_map(|what| kept.take(what, now))
+                .collect(),
+        )
     }
 
     /// [`Gate::set_settings`] for what the user switches in the running

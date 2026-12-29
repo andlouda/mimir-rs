@@ -352,12 +352,12 @@ impl ClientsBeside {
     /// Whether a file of its own says this. One that is there and does not read
     /// counts.
     fn is_said_alone(&self, client: &str, no: ClientNo) -> bool {
-        self.store().is_some_and(
-            |store| match store.get::<HeldNote>(HELD_KIND, &no.place_of(client)) {
+        self.store().is_some_and(|store| {
+            match store.get::<HeldNote>(HELD_KIND, &no.place_of(client)) {
                 Ok(entry) => entry.is_some_and(|entry| entry.value.is_some()),
                 Err(_) => true,
-            },
-        )
+            }
+        })
     }
 
     /// The level a client has of the one its entry says, by the list and by what
