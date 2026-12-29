@@ -278,6 +278,55 @@ fn the_sections_are_reached_by_the_list_and_by_the_keys(cx: &mut TestAppContext)
     assert_eq!(bounds(cx, "settings-started-with"), before);
 }
 
+/// Which section the bar names. The windows of the tests keep the names of a
+/// frame no longer than that frame.
+fn named_by_the_bar(cx: &mut VisualTestContext) -> Vec<usize> {
+    (0..12)
+        .filter(|at| if_any(cx, &format!("settings-section-bar-names-{at}")).is_some())
+        .collect()
+}
+
+/// Found on 28 December 2026 in the built program: after a jump and a change
+/// of the window's width the bar named the section before until the user
+/// scrolled. Fails when a frame goes by where the sections were in the frame
+/// before, and when the section the user went to is left out of sight.
+#[gpui::test]
+fn the_section_the_user_went_to_stays_when_the_window_changes(cx: &mut TestAppContext) {
+    let (page, cx) = open_settings(cx);
+    resize(cx, MEDIUM_FROM + 100., LOW);
+    cx.focus(&page);
+    cx.simulate_keystrokes("ctrl-pagedown ctrl-pagedown");
+    cx.run_until_parked();
+    assert_eq!(named_by_the_bar(cx), [2]);
+    let at = |cx: &mut VisualTestContext| {
+        let place = bounds(cx, "settings-place-0");
+        f32::from(place.top() - bounds(cx, "settings-main").top())
+    };
+    let before = at(cx);
+    for width in [420., MEDIUM_FROM + 200., 350., MEDIUM_FROM + 100.] {
+        resize(cx, width, LOW);
+        assert_eq!(named_by_the_bar(cx), [2], "{width} wide");
+        let now = at(cx);
+        assert!(
+            (0. ..LOW / 2.).contains(&now),
+            "{width} wide: {now}, before {before}"
+        );
+    }
+
+    // Who scrolled reads another place: that is not taken from them, and the
+    // bar names what is read there at once.
+    let main = bounds(cx, "settings-main");
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: main.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(20000.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(named_by_the_bar(cx), [0]);
+    resize(cx, 420., LOW);
+    assert_eq!(named_by_the_bar(cx), [0]);
+}
+
 /// After a jump Tab goes on from there, not from where the keyboard was.
 #[gpui::test]
 fn tab_goes_on_in_the_section_the_user_went_to(cx: &mut TestAppContext) {

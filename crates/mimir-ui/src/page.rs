@@ -340,6 +340,18 @@ pub fn rail(name: &'static str) -> Stateful<Div> {
         .overflow_y_scroll()
 }
 
+/// The same text for the screen, where no line ends inside an option of a
+/// command: GPUI may break after a hyphen, and "-o -" over "H" reads as two
+/// other options. Only for what is painted, never for what is compared,
+/// copied or run: it holds a character nobody sees (U+2060).
+pub fn whole_options(text: &str) -> String {
+    let words = text.split(' ').map(|word| match word.starts_with('-') {
+        true => word.replace('-', "-\u{2060}"),
+        false => word.to_owned(),
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
 /// The name of a note in the rail.
 pub fn note_title(title: String) -> Div {
     div().flex_none().text_color(rgb(TEXT)).child(title)

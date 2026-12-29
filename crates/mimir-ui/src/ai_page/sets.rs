@@ -304,7 +304,12 @@ impl AiPage {
                 .items_start()
                 .justify_between()
                 .gap(m(PAD))
-                .child(div().flex_1().min_w_0().child(rule_text(rule)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(crate::page::whole_options(&rule_text(rule))),
+                )
                 .children(remove);
             self.push(blocks, line);
         }
