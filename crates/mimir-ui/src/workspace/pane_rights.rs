@@ -25,11 +25,12 @@ impl Workspace {
         if state.unavailable.is_some() {
             return Vec::new();
         }
-        // Nothing is claimed before the owner said how the approvals stand.
+        // Until the owner said how the approvals stand they count as
+        // resting: no row says that commands run unasked before it is known.
         let approvals_rest = state
             .presets
             .as_ref()
-            .is_some_and(|presets| held_back(presets).is_some());
+            .is_none_or(|presets| held_back(presets).is_some());
         let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
         panes.sort_unstable();
         panes

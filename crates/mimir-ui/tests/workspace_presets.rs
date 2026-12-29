@@ -152,6 +152,23 @@ fn a_pane_is_not_said_to_run_commands_unasked_while_the_approvals_rest(cx: &mut 
     assert_eq!(said(&mut setup, Some(Standing::Held)), asks);
     // Nothing could be read since the start: level 1 at most, and it asks.
     assert_eq!(said(&mut setup, None), asks);
+
+    // The owner has not said how the approvals stand: the strict words, not
+    // a claim. Fails if `pane_rows` takes "not known" for "they count".
+    assert_eq!(said(&mut setup, Some(Standing::Counts)), unasked);
+    let not_known = mimir_ui::ai_page::AiState {
+        simple_commands_unasked: [1].into(),
+        presets: None,
+        ..access_on()
+    };
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_ai_state(not_known, 1_766_160_000_000, cx)
+    });
+    setup.cx.run_until_parked();
+    let words = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.ai_page().expect("the page AI").read(cx).panes()[0].words()
+    });
+    assert_eq!(words, asks);
 }
 
 /// Fails if "leave it so" waits, or if the time passes for a yes.
