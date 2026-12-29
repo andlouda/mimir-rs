@@ -278,8 +278,6 @@ ssh.tmux_help: "Programs keep running when the connection drops or Mimir closes.
 ssh.agent_host: "Look for coding agents on this host"
 ssh.agents_fixed_server: "On a server Mimir does not look for agents by itself, only when you open the agent panel."
 ssh.agents_fixed_agent_host: "On an agent host Mimir always looks for agents."
-ssh.layout_on_host: "Remember pane names and arrangement on the host"
-ssh.layout_needs_tmux: "Needs the sessions kept in tmux."
 ssh.clipboard_write: "Let the host write to my clipboard"
 ssh.clipboard_help: "Programs on the host can then put text into your clipboard. They can never read it."
 ssh.keyring: "Keep its passwords in the system keyring"

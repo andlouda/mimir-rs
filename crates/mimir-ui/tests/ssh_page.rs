@@ -1376,39 +1376,32 @@ fn space_and_enter_use_a_switch_with_the_keyboard(cx: &mut TestAppContext) {
     assert!(draft(&page, cx).agent_host);
 }
 
+/// Nothing in Mimir remembers the arrangement on the host yet: the profile
+/// keeps the wish, and the page offers no switch without an effect.
+///
+/// Fails if the switch comes back, or if saving a profile that has the wish
+/// drops it (or keeps it without tmux, against the rule of the core).
 #[gpui::test]
-fn the_arrangement_cannot_be_remembered_on_the_host_without_tmux(cx: &mut TestAppContext) {
+fn the_arrangement_on_the_host_is_kept_as_it_was_and_not_offered(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx);
-    click(cx, "ssh-new");
-
-    click(cx, "ssh-switch-layout");
-    assert!(draft(&page, cx).layout_on_host, "with tmux it can");
+    list(&page, cx, vec![lab()]);
+    with_window(&page, cx, |page, window, cx| {
+        page.edit_profile("p-lab", window, cx)
+    });
+    assert!(!shown(cx, "ssh-switch-layout"));
+    assert!(draft(&page, cx).layout_on_host, "as the profile had it");
 
     click(cx, "ssh-switch-tmux");
     let profile = draft(&page, cx);
-    assert!(!profile.tmux);
-    assert!(!profile.layout_on_host, "off with tmux");
-
-    // It is still shown, and a click changes nothing.
-    assert!(shown(cx, "ssh-switch-layout"));
-    click(cx, "ssh-switch-layout");
-    assert!(!draft(&page, cx).layout_on_host);
-
-    // The keyboard does not stop at it: from tmux two steps lead past the
-    // agents to the clipboard.
-    click(cx, "ssh-switch-tmux");
-    click(cx, "ssh-switch-tmux");
-    assert!(!draft(&page, cx).tmux);
+    assert!(!profile.tmux && !profile.layout_on_host, "off with tmux");
+    // From tmux two steps lead past the agents to the clipboard.
+    let agents = profile.agent_host;
     cx.simulate_keystrokes("tab tab space");
     let profile = draft(&page, cx);
-    assert!(profile.clipboard_write);
-    assert!(!profile.layout_on_host && !profile.agent_host);
-
-    // With tmux back it can be switched again, and is off until it is.
+    assert!(!profile.clipboard_write, "it was on");
+    assert_eq!(profile.agent_host, agents);
     click(cx, "ssh-switch-tmux");
     assert!(draft(&page, cx).tmux && !draft(&page, cx).layout_on_host);
-    click(cx, "ssh-switch-layout");
-    assert!(draft(&page, cx).layout_on_host);
 }
 
 #[gpui::test]
@@ -2266,9 +2259,9 @@ fn tab_reaches_every_switch_and_action_and_goes_round(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("space tab space");
     assert!(draft(&page, cx).jumps.is_empty());
     assert!(!draft(&page, cx).tmux);
-    cx.simulate_keystrokes("space tab space tab space tab space");
+    cx.simulate_keystrokes("space tab space tab space");
     let profile = draft(&page, cx);
-    assert!(profile.tmux && profile.agent_host && profile.layout_on_host);
+    assert!(profile.tmux && profile.agent_host);
     assert!(profile.clipboard_write);
     // Then the switch for the set of approvals that comes with Mimir, on
     // and off again.
@@ -2423,7 +2416,6 @@ fn every_action_is_found_by_its_name(cx: &mut TestAppContext) {
         "ssh-switch-jump",
         "ssh-switch-tmux",
         "ssh-switch-agents",
-        "ssh-switch-layout",
         "ssh-switch-clipboard",
         "ssh-shell-host",
         "ssh-shell-clean",

@@ -278,8 +278,6 @@ ssh.tmux_help: "Programme laufen weiter, wenn die Verbindung abbricht oder Mimir
 ssh.agent_host: "Auf diesem Host nach Coding-Agenten suchen"
 ssh.agents_fixed_server: "Auf einem Server sucht Mimir nicht von selbst nach Agenten, nur wenn du das Agent-Panel öffnest."
 ssh.agents_fixed_agent_host: "Auf einem Agent-Host sucht Mimir immer nach Agenten."
-ssh.layout_on_host: "Namen und Anordnung der Panes auf dem Host merken"
-ssh.layout_needs_tmux: "Braucht die Sitzungen in tmux."
 ssh.clipboard_write: "Der Host darf in meine Zwischenablage schreiben"
 ssh.clipboard_help: "Programme auf dem Host können dann Text in deine Zwischenablage legen. Lesen können sie sie nie."
 ssh.keyring: "Passwörter im Schlüsselbund des Systems aufbewahren"
