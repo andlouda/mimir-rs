@@ -416,6 +416,10 @@ pub enum PlaceKind {
     /// when and until when: one entry for each time, and nothing out of
     /// the pane (`mimir_core::isolated_panes`).
     IsolatedPanes,
+    /// How Mimir's hooks last stood on each SSH host, one entry for each
+    /// profile: a digest for each agent, nothing of the file itself
+    /// (`mimir_core`, `ssh/standing.rs`).
+    HostHooksSeen,
 }
 
 /// What of the disk a place stands for. The settings page shows the path;
@@ -439,7 +443,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 57] = [
+    pub const ALL: [PlaceKind; 58] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -497,6 +501,7 @@ impl PlaceKind {
         PlaceKind::RunLock,
         PlaceKind::LastWays,
         PlaceKind::IsolatedPanes,
+        PlaceKind::HostHooksSeen,
     ];
 
     /// What of the disk a place of this kind stands for.
@@ -553,7 +558,8 @@ impl PlaceKind {
             | PlaceKind::LoginLog
             | PlaceKind::CoreLog
             | PlaceKind::SshKeys
-            | PlaceKind::IsolatedPanes => Reach::Inside,
+            | PlaceKind::IsolatedPanes
+            | PlaceKind::HostHooksSeen => Reach::Inside,
             PlaceKind::Vault
             | PlaceKind::Record
             | PlaceKind::SshKeyLogins
@@ -640,6 +646,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::Device => "settings.place_device",
         PlaceKind::RunLock => "settings.place_run_lock",
         PlaceKind::LastWays => "settings.place_last_ways",
+        PlaceKind::HostHooksSeen => "settings.place_host_hooks_seen",
         PlaceKind::IsolatedPanes => "settings.place_isolated_panes",
         PlaceKind::VaultMarker => "settings.place_vault_marker",
         PlaceKind::VaultEnded => "settings.place_vault_ended",

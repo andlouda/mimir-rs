@@ -1272,7 +1272,9 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // missing.
     // And two with the settings presets: the user's own, and which one was
     // chosen last.
-    assert_eq!(PlaceKind::ALL.len(), 57);
+    // One came on 29 December 2026: how the hooks last stood on each SSH
+    // host, which Mimir had kept without saying so.
+    assert_eq!(PlaceKind::ALL.len(), 58);
     let keys = place(PlaceKind::AiClientKeys, "/c/mimir-rs/client-keys");
     assert!(keys.holds(Path::new("/c/mimir-rs/client-keys/ab.key")));
     let clients = place(PlaceKind::AiClients, "/d/mimir-rs/ai_client");
@@ -1409,6 +1411,27 @@ fn the_places_come_from_the_environment_and_the_data_directory_is_no_place_of_it
     assert!(!quiet
         .iter()
         .any(|place| matches!(place.kind, PlaceKind::ControlSocket | PlaceKind::HookLog)));
+}
+
+/// The run above sets up no hooks on a host, so it never saw that Mimir
+/// keeps an entry about them: the page did not list it.
+///
+/// Fails if the place goes from `places`, or if the core gives the kind
+/// another name than the one the page looks under.
+#[test]
+fn what_is_kept_about_the_hooks_on_a_host_is_listed() {
+    let core = include_str!("../../mimir-core/src/ssh/standing.rs");
+    assert!(core.contains("pub const SEEN_KIND: &str = \"host_hooks_seen\";"));
+    let paths = Paths::from_environment(|name| (name == "HOME").then(|| "/home/u".to_owned()));
+    // Also in a run without hooks: the entry of an earlier one is still there.
+    let places = places::places(&paths, &Running::default());
+    let entry = Path::new("/home/u/.local/share/mimir-rs/host_hooks_seen/ab.json");
+    let holding: Vec<PlaceKind> = places
+        .iter()
+        .filter(|place| place.holds(entry))
+        .map(|place| place.kind)
+        .collect();
+    assert_eq!(holding, [PlaceKind::HostHooksSeen]);
 }
 
 #[test]
