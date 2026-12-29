@@ -36,9 +36,9 @@ const JUMP_PASSWORD: &str = "not-a-real-jump-password";
 
 /// The window of the tests: wide enough for the rail, tall enough for the
 /// whole editor.
-const WIDE: (f32, f32) = (mimir_ui::page::WIDE_FROM + 286., 2800.);
+const WIDE: (f32, f32) = (mimir_ui::page::WIDE_FROM + 286., 3000.);
 /// As tall, and too narrow for the rail: the notes follow the content.
-const NARROW: (f32, f32) = (mimir_ui::page::WIDE_FROM - 414., 2800.);
+const NARROW: (f32, f32) = (mimir_ui::page::WIDE_FROM - 414., 3000.);
 /// How wide a hairline is, in logical pixels.
 const HAIRLINE: f32 = 1.;
 
