@@ -426,6 +426,23 @@ fn a_profile_is_deleted_by_the_core_after_the_second_click(cx: &mut TestAppConte
     assert_eq!(ssh_rows(&mut setup), (SshView::List, vec![]));
 }
 
+/// Fails if a list of profiles that did not come is called a pane that could
+/// not be opened, as it was: nobody asked for a pane.
+#[gpui::test]
+fn profiles_that_were_not_listed_are_not_called_a_pane(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.profiles_busy.set(true);
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+
+    let notice = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.notice().map(str::to_owned)
+    });
+    assert_eq!(
+        notice.as_deref(),
+        Some("That did not work: too many requests wait")
+    );
+}
+
 #[gpui::test]
 fn profiles_the_core_could_not_hand_out_are_not_passed_over_in_silence(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
