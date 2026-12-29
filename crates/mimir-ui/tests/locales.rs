@@ -369,6 +369,23 @@ fn each_language_has_one_kind_of_quotes_and_one_word_for_the_log() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The directory of what waits for a yes also holds the lowered levels of
+/// clients (`client_lowered`) and the file that tries whether it can be
+/// written (finding L6 of the review of 9f0e38b7). Fails if the page names
+/// only some of the files.
+#[test]
+fn the_place_of_what_waits_names_every_kind_of_file_in_it() {
+    for (locale, words) in [
+        ("de", ["Vermerk", "Marke", "neuen Stufe", "Probedatei"]),
+        ("en", ["a note", "mark", "new level", "test file"]),
+    ] {
+        let said = mimir_ui::text("settings.place_awaits_confirmation", locale);
+        for word in words {
+            assert!(said.contains(word), "{locale}, {word}: {said}");
+        }
+    }
+}
+
 /// The page shows "Still missing, by hand only" under the same sentence: it
 /// must not say that the whole preset holds.
 #[test]

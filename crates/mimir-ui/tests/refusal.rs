@@ -73,6 +73,28 @@ fn every_code_with_words_has_them_in_both_languages() {
     assert!(worded >= 16, "{worded}");
 }
 
+/// Fails where a profile that was not saved shows the sentence of the core
+/// although the code has words, or says twice that it was not saved: the
+/// reason stands behind "The profile was not saved:".
+#[test]
+fn a_profile_that_was_not_saved_says_why_in_the_words_of_the_window() {
+    let sentence = "a sentence of the core";
+    for code in [
+        ErrorCode::Locked,
+        ErrorCode::StoredSecretLeft,
+        ErrorCode::LogNotWritten,
+    ] {
+        let shown = mimir_ui::refusal::profile_not_saved(code, sentence);
+        assert!(!shown.contains(sentence), "{code:?}: {shown}");
+    }
+    for (locale, twice) in [("de", "Nicht gespeichert"), ("en", "Not saved")] {
+        for key in ["refusal.stored_secret_left", "seal.profile_needs_vault"] {
+            let said = mimir_ui::text(key, locale);
+            assert!(!said.starts_with(twice), "{locale}: {said}");
+        }
+    }
+}
+
 /// The codes named in the finding never show the sentence of the core.
 #[test]
 fn a_code_with_words_does_not_show_the_sentence_of_the_core() {

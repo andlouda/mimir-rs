@@ -293,9 +293,10 @@ impl Workspace {
                     Response::ProfileRefused { .. } => {
                         this.notice = Some(t!("ssh_keys.not_switched").into_owned());
                     }
-                    Response::Error { message, .. } => {
+                    Response::Error { code, message } => {
+                        let reason = crate::refusal::profile_not_saved(code, &message);
                         this.notice =
-                            Some(t!("notice.profile_not_saved", reason = message).into_owned());
+                            Some(t!("notice.profile_not_saved", reason = reason).into_owned());
                     }
                     _ => {}
                 }
