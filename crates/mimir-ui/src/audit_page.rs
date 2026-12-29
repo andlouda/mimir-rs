@@ -137,6 +137,7 @@
 //! the buttons and the field are small.
 
 mod core_log;
+mod heard;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -385,6 +386,7 @@ fn fits(entry: &LogRow, filter: AuditFilter, needle: &str) -> bool {
 fn holds(entry: &LogRow, needle: &str) -> bool {
     as_data(&entry.client).to_lowercase().contains(needle)
         || client_text(entry).to_lowercase().contains(needle)
+        || (is_nameless(entry) && t!("audit.unnamed").to_lowercase().contains(needle))
         || as_data(&entry.tool).to_lowercase().contains(needle)
         || tool_text(entry).to_lowercase().contains(needle)
         || entry
@@ -507,7 +509,17 @@ pub fn tool_text(entry: &LogRow) -> String {
             "login_key_used" => t!("audit.tool_login_key_used").into_owned(),
             "ssh_key_made" => t!("audit.tool_ssh_key_made").into_owned(),
             "ssh_key_deleted" => t!("audit.tool_ssh_key_deleted").into_owned(),
-            _ => as_data(&entry.tool),
+            word => match heard::accepted_key(word) {
+                Some(key) => t!(key).into_owned(),
+                None => as_data(&entry.tool),
+            },
+        };
+    }
+    // What a hook of Claude Code told Mimir.
+    if entry.role == mimir_core::audit::HOOK {
+        return match heard::hook_key(&entry.tool) {
+            Some(key) => t!(key).into_owned(),
+            None => as_data(&entry.tool),
         };
     }
     // A client that gave its place among the connections to another.
@@ -699,10 +711,22 @@ fn way_text(way: &mimir_core::audit::WayDetails) -> String {
     .into_owned()
 }
 
+/// What the core writes in the place of a name that cannot be used
+/// (`mimir_core::access`). No client of the user's can be called so.
+const NAMELESS: &str = "unnamed";
+
+/// Whether an entry names nobody.
+fn is_nameless(entry: &LogRow) -> bool {
+    entry.client.is_empty() || entry.client == NAMELESS
+}
+
 /// The name of whoever did it. What the user did in the window is said in words;
 /// any other name is data.
 fn client_text(entry: &LogRow) -> String {
-    if entry.role == mimir_core::audit::USER && entry.client == mimir_core::access::WINDOW {
+    if is_nameless(entry) {
+        // The row says so in words of its own.
+        String::new()
+    } else if entry.role == mimir_core::audit::USER && entry.client == mimir_core::access::WINDOW {
         t!("audit.in_the_window").into_owned()
     } else {
         as_data(&entry.client)

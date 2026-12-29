@@ -3150,6 +3150,77 @@ fn an_export_or_import_of_the_vault_is_said_in_words_in_both_languages() {
     }
 }
 
+/// Where a client gave no name that can be used, the core writes the word
+/// "unnamed" in its place, which stood on the page in both languages. No
+/// client of the user's can be called so (`access::usable_client_name`).
+///
+/// Fails if the row shows the word, or if the search does not find it by
+/// what the page says.
+#[test]
+fn a_client_without_a_usable_name_is_not_called_unnamed() {
+    let mut row = entry(at(14, 0, 0), "unnamed", "hello", None, None, refused("key"));
+    row.role = "unknown".to_owned();
+    assert_eq!(mimir_ui::audit_page::line_of(&row, None).client, "");
+    assert_eq!(mimir_ui::text("audit.unnamed", "en"), "no usable name");
+    assert!(passes(&row, AuditFilter::All, "no usable"));
+    assert!(passes(&row, AuditFilter::All, "unnamed"));
+}
+
+/// The log keeps codes. What the hooks told Mimir and which key a host took
+/// stood on the page as the code, in neither language.
+///
+/// Reads the lists of the core, so a word it gains fails here until the page
+/// has a text for it. Fails if one of the arms of `tool_text`, `hook_key`,
+/// `accepted_key` or `key_of` goes.
+#[test]
+fn every_word_the_core_can_write_has_a_text() {
+    use mimir_core::audit as log;
+
+    let of_the_user: [&[&str]; 18] = [
+        &log::USER_ACTIONS,
+        &log::AI_CLIENT_ACTIONS,
+        &log::PANE_ACTIONS,
+        &log::SET_ACTIONS,
+        &log::PRESET_ACTIONS,
+        &log::BAR_ACTIONS,
+        &log::HOOK_ACTIONS,
+        &log::HOST_HOOK_ACTIONS,
+        &log::HOST_HOOK_EVENTS,
+        &log::HOST_KEY_ACTIONS,
+        &[log::WAY_CONFIRMED],
+        &log::CHECK_ACTIONS,
+        &log::HOOK_PROGRAM_EVENTS,
+        &log::RECORD_ACTIONS,
+        &log::VAULT_ACTIONS,
+        &log::PEER_ACTIONS,
+        &log::SEAL_ACTIONS,
+        &log::KEYRING_ACTIONS,
+    ];
+    let of_the_core: [&[&str]; 2] = [&log::HOST_SEEN_EVENTS, &[log::CORE_LINES_LOST]];
+    let of_a_login: [&[&str]; 3] = [&log::LOGIN_EVENTS, &log::KEY_EVENTS, &log::ACCEPTED_EVENTS];
+    let of_a_hook: [&[&str]; 2] = [&log::HOOK_EVENTS, &[log::HOOK_CHECK]];
+    let of_a_client: [&[&str]; 2] = [&log::CLIENT_EVENTS, &[log::NO_HELLO]];
+    let lists: [(&str, &[&[&str]]); 5] = [
+        (log::USER, &of_the_user),
+        (log::CORE, &of_the_core),
+        (log::LOGIN, &of_a_login),
+        (log::HOOK, &of_a_hook),
+        ("mcp", &of_a_client),
+    ];
+    let mut raw = Vec::new();
+    for (role, words) in lists {
+        for word in words.iter().copied().flatten() {
+            let mut row = entry(at(14, 0, 0), "x", word, None, None, LogOutcome::Done);
+            row.role = role.to_owned();
+            let said = mimir_ui::audit_page::tool_text(&row);
+            if said == *word || said.starts_with("audit.") {
+                raw.push(format!("{role} {word}"));
+            }
+        }
+    }
+    assert!(raw.is_empty(), "shown as a code: {raw:#?}");
+}
+
 /// The name of a tool has no blank, so one that is longer than its column goes on
 /// in the next line in the middle of a word. Fails if the column has fewer than
 /// the 22 cells the longest name needs, at the narrowest width of a whole row.
