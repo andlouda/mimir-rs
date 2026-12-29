@@ -394,12 +394,7 @@ fn texts_that_said_what_the_program_does_not_do_stay_corrected() {
             "or text_size",
             "vault_auto_lock",
         ),
-        (
-            "de",
-            "ai.limits_lost",
-            "Protokoll der Hooks",
-            "„Protokoll“",
-        ),
+        ("de", "ai.limits_lost", "Protokoll der Hooks", "„Protokoll“"),
         ("en", "ai.limits_lost", "log of the hooks", "“Log”"),
         (
             "de",
@@ -414,7 +409,12 @@ fn texts_that_said_what_the_program_does_not_do_stay_corrected() {
             "Rolle und Name",
             "den du ihm gegeben hast",
         ),
-        ("en", "audit.reading", "Role and name", "the one you gave it"),
+        (
+            "en",
+            "audit.reading",
+            "Role and name",
+            "the one you gave it",
+        ),
         (
             "de",
             "ssh.purpose_help",
