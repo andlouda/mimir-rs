@@ -306,6 +306,9 @@ pub enum HooksPageEvent {
 pub enum Outcome {
     /// The file was written; the old one is kept here, if there was one.
     Saved { backup: Option<PathBuf> },
+    /// Checking was taken out and the file went with it: Mimir had made it
+    /// for its entries, and it held nothing else.
+    FileRemoved,
     /// The file holds these hooks already.
     Unchanged,
     /// A draft has to be saved or discarded before the recommended hooks
@@ -1037,7 +1040,7 @@ impl HooksPage {
         let had_file = file.loaded.seen.bytes().is_some();
         let result =
             claude_hooks::save_checking(&path, &file.loaded.seen, on, &command, request, &*audit);
-        let outcome = match result {
+        let mut outcome = match result {
             Ok(Saved::Written) => Outcome::Saved {
                 backup: had_file.then(|| claude_hooks::backup_path(&path)),
             },
@@ -1048,6 +1051,11 @@ impl HooksPage {
             if let Some(file) = self.file_mut(which) {
                 // What is on the disk now is what the page shows.
                 *file = FileView::read(which, &path);
+                // The core deletes a file only here, and only one it made.
+                let gone = file.loaded.state == FileState::Missing;
+                if !on && gone && matches!(outcome, Outcome::Saved { .. }) {
+                    outcome = Outcome::FileRemoved;
+                }
             }
         }
         self.tell(which, outcome, cx);
@@ -2141,7 +2149,7 @@ impl HooksPage {
         }
         if let Some(outcome) = &file.outcome {
             let mark = match outcome {
-                Outcome::Saved { .. } | Outcome::Unchanged => ON_MARK,
+                Outcome::Saved { .. } | Outcome::FileRemoved | Outcome::Unchanged => ON_MARK,
                 _ => FAILED_MARK,
             };
             stops.push(
@@ -2460,6 +2468,7 @@ pub fn outcome_text(outcome: &Outcome) -> String {
             t!("hooks.saved", backup = backup).into_owned()
         }
         Outcome::Saved { backup: None } => t!("hooks.saved_new").into_owned(),
+        Outcome::FileRemoved => t!("hooks.removed_file_gone").into_owned(),
         Outcome::Unchanged => t!("hooks.unchanged").into_owned(),
         Outcome::SaveFirst => t!("hooks.save_first").into_owned(),
         Outcome::NoAudit => t!("hooks.no_audit").into_owned(),

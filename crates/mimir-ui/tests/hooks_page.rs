@@ -1316,6 +1316,48 @@ fn a_removal_plan_says_the_directory_goes_only_if_nothing_else_is_in_it(cx: &mut
     }
 }
 
+/// Taking checking out of a file Mimir made deletes the file. The page said
+/// "Saved. Beside it … is the last version", and there is neither.
+///
+/// Fails if every written change is said to be saved, or if a file that
+/// stays is said to be gone.
+#[gpui::test]
+fn a_file_that_went_with_checking_is_said_to_be_gone(cx: &mut TestAppContext) {
+    let home = Home::new();
+    let own = "{\n  \"model\": \"opus\"\n}\n";
+    put(&home.user_file(), own);
+    let (page, cx, _events) = open(cx, home.setup());
+    let made = home.mimir_file();
+
+    click(cx, "hooks-mimir-checking");
+    assert!(made.exists());
+    assert_eq!(
+        outcome(&page, cx, Which::Mimir),
+        Some(Outcome::Saved { backup: None })
+    );
+    click(cx, "hooks-mimir-checking");
+    assert!(!made.exists());
+    assert_eq!(
+        outcome(&page, cx, Which::Mimir),
+        Some(Outcome::FileRemoved)
+    );
+    assert_eq!(
+        hooks_page::outcome_text(&Outcome::FileRemoved),
+        mimir_ui::text("hooks.removed_file_gone", "en")
+    );
+
+    // A file of the user's stays, and its backup is named.
+    click(cx, "hooks-user-checking");
+    click(cx, "hooks-user-checking");
+    assert_eq!(fs::read_to_string(home.user_file()).unwrap(), own);
+    assert_eq!(
+        outcome(&page, cx, Which::User),
+        Some(Outcome::Saved {
+            backup: Some(backup_path(&home.user_file()))
+        })
+    );
+}
+
 /// Where `~/.claude` on the host is a link, the core does not look at the
 /// file: the page said "valid" about it all the same.
 ///
