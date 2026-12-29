@@ -57,18 +57,71 @@ fn says_the_same(one: &SshProfile, other: &SshProfile) -> bool {
     sealed_part(one) == sealed_part(other)
 }
 
-/// Whether a save takes something away that the profile gave an AI or its host:
-/// then it is a "no" (`docs/SPEC.md`, "Ein Profil zu speichern, das etwas
-/// wegnimmt"). One that only gives is none, or two windows would void each
-/// other's yes for nothing.
-fn takes_away(before: &SshProfile, after: &SshProfile) -> bool {
-    let is_server = |profile: &SshProfile| profile.purpose == Some(SshPurpose::Server);
-    let keeps = |set: &String| after.approval_sets.contains(set);
-    !before.approval_sets.iter().all(keeps)
-        || (is_server(after) && !is_server(before))
-        || (before.agents == HostAgents::Autonomous && after.agents != HostAgents::Autonomous)
-        || (before.hooks_mode == HookMode::OnlyBar && after.hooks_mode != HookMode::OnlyBar)
-        || (before.clipboard_write && !after.clipboard_write)
+/// Whether a save is known to take nothing away that the profile gave an AI or
+/// its host. Every other one is a "no" (`docs/SPEC.md`, "Ein Profil zu
+/// speichern, das etwas wegnimmt"): one too many voids a yes the user clicks
+/// again, and one that is missed leaves the seal of what they have just taken
+/// back.
+///
+/// Every field is named, so that a new one does not compile until somebody says
+/// which it is. In doubt it belongs to those that have to be the same.
+fn only_gives(before: &SshProfile, after: &SshProfile) -> bool {
+    let SshProfile {
+        // No right is made from these, and all but the name are outside the seal
+        // (`crate::seal::PROFILE_NOT_SEALED`).
+        id: _,
+        name: _,
+        tmux: _,
+        layout_on_host: _,
+        hooks_declined: _,
+        // More of these is more.
+        approval_sets,
+        purpose,
+        agent_host,
+        agents,
+        hooks_mode,
+        clipboard_write,
+        // Another one of these may be less.
+        host,
+        port,
+        user,
+        auth,
+        key_path,
+        jumps,
+        shell,
+        shell_settings,
+        secret_source,
+        hooks,
+        hooks_check,
+        hooks_record,
+        login,
+        other_keys,
+        bar_set,
+    } = before;
+    let gives = approval_sets
+        .iter()
+        .all(|set| after.approval_sets.contains(set))
+        && (*purpose == after.purpose || *purpose == Some(SshPurpose::Server))
+        && (!*agent_host || after.agent_host)
+        && (*agents == after.agents || after.agents == HostAgents::Autonomous)
+        && (*hooks_mode == after.hooks_mode || after.hooks_mode == HookMode::OnlyBar)
+        && (!*clipboard_write || after.clipboard_write);
+    let leads_there_as_before = *host == after.host
+        && *port == after.port
+        && *user == after.user
+        && *jumps == after.jumps
+        && *auth == after.auth
+        && *key_path == after.key_path
+        && *login == after.login
+        && *secret_source == after.secret_source
+        && *other_keys == after.other_keys;
+    let does_there_as_before = *shell == after.shell
+        && *shell_settings == after.shell_settings
+        && *hooks == after.hooks
+        && *hooks_check == after.hooks_check
+        && *hooks_record == after.hooks_record
+        && *bar_set == after.bar_set;
+    gives && leads_there_as_before && does_there_as_before
 }
 
 fn sealed_part(profile: &SshProfile) -> serde_json::Value {
@@ -843,7 +896,7 @@ impl Profiles {
         // said until here (finding A1 of the review of `w-gv4`).
         let takes = before.as_ref().is_some_and(|before| {
             let before = serde_json::from_value::<SshProfile>(before.clone()).ok();
-            before.is_none_or(|before| takes_away(&before, &profile))
+            before.is_none_or(|before| !only_gives(&before, &profile))
         });
         if let (true, Ok(shared)) = (takes, self.store.as_ref()) {
             self.turn.say(Some(shared));

@@ -6,10 +6,13 @@
 use std::sync::{Arc, Mutex};
 
 use mimir_proto::control::{PaneInfo, Tool};
-use mimir_proto::ssh::{SshProfile, SshPurpose};
-use mimir_proto::Response;
+use mimir_proto::ssh::{
+    HookMode, HostAgents, OtherKeysAnswer, SshAuth, SshJump, SshLogin, SshProfile, SshPurpose,
+    SshShell,
+};
+use mimir_proto::{RecordLevel, Response};
 
-use super::{Profiles, KIND};
+use super::{only_gives, Profiles, KIND};
 use crate::access::{
     Allows, Carried, Confirmation, Executor, Gate, PaneSession, Refusal, Reply, SET_ON,
 };
@@ -187,6 +190,138 @@ fn a_set_taken_out_of_a_profile_is_not_sealed_by_a_yes_of_before() {
                 assert!(is_on(window, &own), "{case}: the next yes");
             }
         }
+    }
+}
+
+type Change = fn(&mut SshProfile);
+
+/// A profile that gives all it can.
+fn gives_all() -> SshProfile {
+    SshProfile {
+        host: "10.0.0.5".to_owned(),
+        user: "dev".to_owned(),
+        agent_host: true,
+        purpose: Some(SshPurpose::AgentHost),
+        approval_sets: vec![REVIEW.to_owned()],
+        agents: HostAgents::Autonomous,
+        hooks: true,
+        hooks_mode: HookMode::OnlyBar,
+        clipboard_write: true,
+        other_keys: Some(OtherKeysAnswer::AsConfigured),
+        ..SshProfile::default()
+    }
+}
+
+/// Fails if one of these is no "no", for each of them alone (a line of
+/// `only_gives`), or if its way back is one.
+#[test]
+fn a_profile_that_gives_less_is_a_no_and_its_way_back_is_none() {
+    let changes: [(&str, Change); 6] = [
+        ("a set", |profile| profile.approval_sets.clear()),
+        ("a server", |profile| {
+            profile.purpose = Some(SshPurpose::Server);
+        }),
+        ("no look for agents", |profile| profile.agent_host = false),
+        ("not autonomous", |profile| {
+            profile.agents = HostAgents::Personal;
+        }),
+        ("asks at dangers", |profile| {
+            profile.hooks_mode = HookMode::AskAtDangers;
+        }),
+        ("no clipboard", |profile| profile.clipboard_write = false),
+    ];
+    for (what, change) in changes {
+        let before = gives_all();
+        let mut after = before.clone();
+        change(&mut after);
+        assert!(!only_gives(&before, &after), "{what}");
+        assert!(only_gives(&after, &before), "{what}: back");
+    }
+}
+
+/// Fails if a change of a field nobody can call more or less passes for one
+/// that only gives, in either direction (a line of `only_gives`). "Hooks check
+/// as well" was the one that was missed (finding (a) of the review of
+/// `w-gv4b`).
+#[test]
+fn a_profile_that_says_something_else_is_a_no() {
+    let changes: [(&str, Change); 16] = [
+        ("hooks check", |profile| profile.hooks_check = true),
+        ("no hooks", |profile| profile.hooks = false),
+        ("record", |profile| {
+            profile.hooks_record = RecordLevel::Prompts;
+        }),
+        ("bar list", |profile| {
+            profile.bar_set = Some("aa11aa11aa11aa11aa11aa11aa11aa11".to_owned());
+        }),
+        ("no kind", |profile| profile.purpose = None),
+        ("host", |profile| profile.host = "10.0.0.6".to_owned()),
+        ("port", |profile| profile.port = 2222),
+        ("user", |profile| profile.user = "other".to_owned()),
+        ("jump", |profile| profile.jumps.push(SshJump::default())),
+        ("auth", |profile| profile.auth = SshAuth::Key),
+        ("key path", |profile| {
+            profile.key_path = "~/.ssh/other".to_owned();
+        }),
+        ("login", |profile| {
+            profile.login = SshLogin::HardwareKey {
+                key: "bb11bb11bb11bb11bb11bb11bb11bb11".to_owned(),
+            };
+        }),
+        ("secret source", |profile| {
+            profile.secret_source = Some("elsewhere".to_owned());
+        }),
+        ("other keys", |profile| {
+            profile.other_keys = Some(OtherKeysAnswer::OnlyChosen);
+        }),
+        ("shell", |profile| profile.shell = SshShell::Clean),
+        ("shell settings", |profile| {
+            profile.shell_settings = "~/.profile".to_owned();
+        }),
+    ];
+    for (what, change) in changes {
+        let before = gives_all();
+        let mut after = before.clone();
+        change(&mut after);
+        assert!(!only_gives(&before, &after), "{what}");
+        assert!(!only_gives(&after, &before), "{what}: back");
+    }
+}
+
+/// Fails if a save that touches no right voids a yes in every window.
+#[test]
+fn another_name_is_no_no() {
+    let changes: [(&str, Change); 5] = [
+        ("nothing", |_| {}),
+        ("name", |profile| profile.name = "Other".to_owned()),
+        ("tmux", |profile| profile.tmux = !profile.tmux),
+        ("layout", |profile| profile.layout_on_host = true),
+        ("declined", |profile| profile.hooks_declined = true),
+    ];
+    for (what, change) in changes {
+        let mut after = gives_all();
+        change(&mut after);
+        assert!(only_gives(&gives_all(), &after), "{what}");
+    }
+}
+
+/// The hook of the host begins to check while a yes waits in another window.
+/// Fails if the save leaves no mark (`Profiles::store_checked`).
+#[test]
+fn a_yes_of_before_the_hooks_checked_is_void() {
+    for vault in [true, false] {
+        let setup = Setup::new(vault);
+        let gate = setup.window(&Arc::default());
+        let checks = SshProfile {
+            hooks: true,
+            hooks_check: true,
+            ..setup.profile.clone()
+        };
+        let yes = gate.clicked();
+        save(&setup.profiles, &checks, &setup.profile);
+        let host = Allows::Host("checks.example".to_owned());
+        assert!(!gate.add_rule_at(yes, &host), "vault {vault}");
+        assert!(gate.add_rule_at(gate.clicked(), &host), "vault {vault}");
     }
 }
 
