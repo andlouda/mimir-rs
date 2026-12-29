@@ -791,6 +791,7 @@ pub fn ai_state(
         unconfirmed: access.gate.unconfirmed(),
         kept_limits: access.gate.kept_limits(),
         limits_lost: access.gate.limits_lost(),
+        limits_not_kept: access.gate.limits_not_kept(),
         taken_over: taken_over.entries,
         taken_over_at: taken_over.at,
         noted: access.gate.noted_unconfirmed(),

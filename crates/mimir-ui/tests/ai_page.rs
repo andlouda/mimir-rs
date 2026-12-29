@@ -839,6 +839,7 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         // of the log.
         kept_limits: Vec::new(),
         limits_lost: false,
+        limits_not_kept: false,
         withheld_panes: Default::default(),
         // Session names and ids of entries, no entry of the log.
         isolated_by_seal: Default::default(),
@@ -2296,6 +2297,20 @@ fn the_page_says_why_every_session_is_at_the_lowest_level(cx: &mut TestAppContex
             let (_page, cx, _events) = open(cx, state);
             assert_eq!(shown(cx, "ai-limits-lost"), limits_lost, "{seals:?}");
         }
+    }
+}
+
+/// Review of `9f0e38b7`, N2. Fails if what the user took away could not be
+/// written, and the page does not say so.
+#[gpui::test]
+fn the_page_says_that_something_taken_away_is_not_kept_yet(cx: &mut TestAppContext) {
+    for limits_not_kept in [true, false] {
+        let state = AiState {
+            limits_not_kept,
+            ..with_seals(mimir_core::seal::SealState::NoVault)
+        };
+        let (_page, cx, _events) = open(cx, state);
+        assert_eq!(shown(cx, "ai-limits-not-kept"), limits_not_kept);
     }
 }
 

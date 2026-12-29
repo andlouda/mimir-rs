@@ -1584,6 +1584,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     cx.spawn({
         let access = access.clone();
         let unavailable = ai_unavailable.clone();
+        let look_again = refresh.downgrade();
         async move |cx: &mut AsyncApp| {
             while refreshes.recv().await.is_some() {
                 let Ok(isolated) = cx.update(|cx| {
@@ -1610,6 +1611,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |since| since.as_millis() as u64);
+                let not_kept = state.limits_not_kept;
                 let shown = cx.update(|cx| {
                     window.update(cx, |workspace, _, cx| {
                         workspace.set_ai_state(state, now, cx)
@@ -1617,6 +1619,20 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 });
                 if shown.is_err() {
                     break;
+                }
+                // Mimir goes on trying to write it, and the page says so until
+                // it is done.
+                if not_kept {
+                    let look_again = look_again.clone();
+                    cx.spawn(async move |cx: &mut AsyncApp| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(2))
+                            .await;
+                        if let Some(refresh) = look_again.upgrade() {
+                            let _ = refresh.try_send(());
+                        }
+                    })
+                    .detach();
                 }
             }
         }
