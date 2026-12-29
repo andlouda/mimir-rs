@@ -3191,3 +3191,33 @@ fn a_choice_of_sets_to_confirm_says_which_sets_and_on_which_host() {
         assert_eq!(said.contains("Build box"), host.is_some(), "{said}");
     }
 }
+
+/// Seen on 28 December 2026: the list of options of a rule broke as "-o -"
+/// and "H" on the next line. Asked of GPUI's own wrapping, at every width.
+#[gpui::test]
+fn no_line_ends_inside_an_option(cx: &mut TestAppContext) {
+    use gpui::{font, IndentAdjustment, LineFragment};
+    use mimir_ui::page::whole_options;
+
+    let said = "git log, only with these options: -o -H --name-only --key-file";
+    let breaks = |text: &str, cx: &mut TestAppContext| {
+        let system = cx.update(|cx| cx.text_system().clone());
+        let mut wrapper = system.line_wrapper(font("DejaVu Sans Mono"), px(14.));
+        let mut inside = 0;
+        for width in 20..60 {
+            let width = px(width as f32 * 10.);
+            let fragments = [LineFragment::text(text)];
+            let lines = wrapper.wrap_line(&fragments, width, IndentAdjustment::default());
+            for line in lines {
+                let (before, after) = text.split_at(line.ix);
+                let word = before.rsplit(' ').next().unwrap_or_default();
+                inside += usize::from(word.starts_with('-') && !after.starts_with(' '));
+            }
+        }
+        inside
+    };
+    assert_ne!(breaks(said, cx), 0, "GPUI breaks after a hyphen");
+    assert_eq!(breaks(&whole_options(said), cx), 0);
+    assert_eq!(whole_options(said).replace('\u{2060}', ""), said);
+    assert_eq!(whole_options("a well-known  word"), "a well-known  word");
+}

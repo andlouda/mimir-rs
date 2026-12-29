@@ -33,7 +33,8 @@ use std::rc::Rc;
 
 use gpui::{
     actions, canvas, div, point, prelude::*, px, rgb, AnyElement, Canvas, Context, Div, Focusable,
-    KeyBinding, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Stateful, Window,
+    KeyBinding, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Size, Stateful,
+    Window,
 };
 use rust_i18n::t;
 
@@ -195,6 +196,9 @@ pub struct PageLayout {
     /// this and the window give the width of the page before it is laid
     /// out. Nothing until the page was laid out once.
     beside: Rc<Cell<Option<f32>>>,
+    /// How large the page was, and for which step it was built, when it was
+    /// last laid out.
+    laid_out: Rc<Cell<Option<(Size<Pixels>, WidthStep)>>>,
     sections: Vec<Section>,
     /// The section the user went to last, and where the content was
     /// scrolled then. At the end of a page several short sections are in
@@ -219,6 +223,7 @@ impl PageLayout {
         Self {
             scroll: scroll.clone(),
             beside: Rc::default(),
+            laid_out: Rc::default(),
             sections: Vec::new(),
             jumped: None,
             landing: None,
@@ -237,12 +242,32 @@ impl PageLayout {
     /// Lies over the whole page and paints nothing: it measures the page.
     /// Where the frame was built for another step than the page has room
     /// for (the first one beside a sidebar, or when the sidebar opens), the
-    /// page is drawn once more.
+    /// page is drawn once more. So it is where the frame names another
+    /// section than the one that is read now that the text is laid out
+    /// ([`PageLayout::settle`]).
     pub fn measure<P: LaidOut>(&self, drawn: WidthStep, cx: &Context<P>) -> Canvas<()> {
         let beside = self.beside.clone();
+        let laid_out = self.laid_out.clone();
+        let sections = self.has_sections();
+        let named = self.current();
+        let chosen = self.chosen();
         let page = cx.entity().downgrade();
         canvas(
             move |bounds, window, cx| {
+                let now = Some((bounds.size, drawn));
+                let another = laid_out.replace(now) != now;
+                if sections {
+                    let page = page.clone();
+                    // Not now: this frame is being laid out.
+                    window.defer(cx, move |_, cx| {
+                        let _ = page.update(cx, |page, cx| {
+                            let chosen = chosen.filter(|_| another);
+                            if page.page_layout().settle(chosen, named) {
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
                 let width = f32::from(bounds.size.width);
                 let taken = f32::from(window.viewport_size().width) - width;
                 if beside.get() == Some(taken) {
@@ -281,13 +306,35 @@ impl PageLayout {
         Some(f32::from(block.top() - top))
     }
 
+    /// The section the user went to, as long as they did not scroll since.
+    fn chosen(&self) -> Option<usize> {
+        let (section, there) = self.jumped?;
+        let stayed = f32::from(self.scroll.offset().y - there).abs() < 1.;
+        (stayed && section < self.sections.len()).then_some(section)
+    }
+
+    /// After a frame was laid out: whether it has to be drawn once more. In a
+    /// page of another size the text breaks elsewhere and the sections start
+    /// elsewhere: the one the user went to (`chosen`) is brought back to where
+    /// they put it. And the frame named the section that was read (`named`)
+    /// by the places of the frame before.
+    fn settle(&mut self, chosen: Option<usize>, named: usize) -> bool {
+        if let Some(section) = chosen {
+            let (landing, before) = (self.landing, self.jumped);
+            self.jump_to(section);
+            self.landing = landing;
+            if self.jumped != before {
+                return true;
+            }
+        }
+        self.current() != named
+    }
+
     /// The section that is read.
     pub fn current(&self) -> usize {
         let offset = self.scroll.offset().y;
-        if let Some((section, there)) = self.jumped {
-            if f32::from(offset - there).abs() < 1. && section < self.sections.len() {
-                return section;
-            }
+        if let Some(section) = self.chosen() {
+            return section;
         }
         let starts: Vec<f32> = self
             .sections
@@ -590,6 +637,7 @@ pub fn section_bar<P: LaidOut>(
         .gap(m(PAD))
         .child(
             div()
+                .debug_selector(move || format!("{name}-names-{current}"))
                 .flex_1()
                 .min_w_0()
                 .truncate()

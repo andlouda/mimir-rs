@@ -319,3 +319,57 @@ fn the_texts_of_what_left_the_window_are_gone_from_both_files() {
         assert_eq!(marks, 0, "{locale}");
     }
 }
+
+/// The German window writes one kind of quotation marks, and calls the page
+/// "Protokoll" and what stands on it by that one word. Straight quotes stand
+/// only around what stands with them in a file of Claude Code. The texts of
+/// the command line go to a terminal and are left as they are.
+#[test]
+fn the_german_texts_have_one_kind_of_quotes_and_one_word_for_the_log() {
+    const IN_A_FILE: [&str; 7] = [
+        "hooks",
+        "type",
+        "timeout",
+        "block",
+        "disableAllHooks",
+        "deny",
+        "ask",
+    ];
+    let mut wrong = Vec::new();
+    for (key, text) in entries("de") {
+        if key.starts_with("cli.") {
+            continue;
+        }
+        let parts: Vec<&str> = text.split('"').collect();
+        let quoted = parts.iter().skip(1).step_by(2);
+        if parts.len() % 2 == 0 || quoted.into_iter().any(|word| !IN_A_FILE.contains(word)) {
+            wrong.push(format!("{key}: straight quotes"));
+        }
+        let mut open = false;
+        for mark in text.chars().filter(|mark| "„“”»«‚‘".contains(*mark)) {
+            if mark != if open { '“' } else { '„' } {
+                wrong.push(format!("{key}: {mark}"));
+            }
+            open = !open;
+        }
+        if open {
+            wrong.push(format!("{key}: a quote that does not end"));
+        }
+        let mut words = text.split(|c: char| !c.is_alphanumeric());
+        if words.any(|word| ["Log", "Logs"].contains(&word)) {
+            wrong.push(format!("{key}: Log"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The page shows "Still missing, by hand only" under the same sentence: it
+/// must not say that the whole preset holds.
+#[test]
+fn what_came_of_a_preset_claims_no_more_than_mimir_sets() {
+    for key in ["preset.applied", "preset.opened"] {
+        assert!(mimir_ui::text(key, "de").contains("Was Mimir einstellen kann, gilt"));
+        let english = mimir_ui::text(key, "en").to_lowercase();
+        assert!(english.contains("what mimir can set holds"), "{english}");
+    }
+}
