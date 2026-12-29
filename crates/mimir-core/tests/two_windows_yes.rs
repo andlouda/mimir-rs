@@ -23,6 +23,8 @@ mod last_word;
 mod on_a_host;
 #[path = "two_windows_yes/seal_again.rs"]
 mod seal_again;
+#[path = "two_windows_yes/still_says.rs"]
+mod still_says;
 mod takings;
 #[path = "two_windows_yes/two_entries.rs"]
 mod two_entries;
@@ -103,7 +105,31 @@ struct Two {
     other: Arc<Gate>,
     /// Done by the store of the first window at one of its next writes: after
     /// this many of them.
-    at_write: Arc<Mutex<Option<(usize, Step)>>>,
+    at_write: AtWrite,
+}
+
+type AtWrite = Arc<Mutex<Option<(usize, Step)>>>;
+
+/// The store of the first window, which does that step.
+fn store_with(directory: &Path, at_write: &AtWrite) -> Store {
+    let waiting = at_write.clone();
+    // A store asks for the time right before it writes.
+    let store = Store::open_with_clock(directory, move || {
+        let step = {
+            let mut waiting = waiting.lock().unwrap();
+            let now = waiting.as_mut().is_some_and(|(left, _)| {
+                let now = *left == 0;
+                *left = left.saturating_sub(1);
+                now
+            });
+            now.then(|| waiting.take()).flatten()
+        };
+        if let Some((_, step)) = step {
+            step();
+        }
+        1_000_000
+    });
+    store.unwrap()
 }
 
 fn window(
@@ -164,26 +190,9 @@ impl Two {
             others.unlock();
         }
         let log = Arc::new(Log::default());
-        let at_write: Arc<Mutex<Option<(usize, Step)>>> = Arc::default();
-        let waiting = at_write.clone();
-        // A store asks for the time right before it writes.
-        let store = Store::open_with_clock(directory.path(), move || {
-            let step = {
-                let mut waiting = waiting.lock().unwrap();
-                let now = waiting.as_mut().is_some_and(|(left, _)| {
-                    let now = *left == 0;
-                    *left = left.saturating_sub(1);
-                    now
-                });
-                now.then(|| waiting.take()).flatten()
-            };
-            if let Some((_, step)) = step {
-                step();
-            }
-            1_000_000
-        });
+        let at_write = AtWrite::default();
         let path = directory.path();
-        let one = window(path, store.unwrap(), &place, counts, &log);
+        let one = window(path, store_with(path, &at_write), &place, counts, &log);
         let store = Store::open(path).unwrap();
         let log_of_other = Arc::new(Log::default());
         let other = window(path, store, &others, counts, &log_of_other);
@@ -214,6 +223,14 @@ impl Two {
         let store = Store::open(self.directory.path()).unwrap();
         let path = self.directory.path();
         window(path, store, &place, self.counts, log)
+    }
+
+    /// The first window ends and starts again, so it knows what was written
+    /// beside it.
+    fn first_starts_again(&mut self) {
+        let path = self.directory.path();
+        let store = store_with(path, &self.at_write);
+        self.one = window(path, store, &self.place, self.counts, &self.log);
     }
 
     /// The seals or notes of a run beside the two windows, for what somebody

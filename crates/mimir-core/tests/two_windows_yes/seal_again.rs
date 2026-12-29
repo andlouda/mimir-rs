@@ -4,7 +4,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mimir_core::access::RULE_KIND;
+use mimir_core::access::{DANGER_KIND, RULE_KIND};
+use mimir_core::bar_sets::BAR_KIND;
 use mimir_core::sets::SET_KIND;
 
 use super::takings::counting_rules;
@@ -99,9 +100,94 @@ fn no_at(row: &'static HoldsBack, vault: bool, at: At) -> Option<bool> {
     Some(done)
 }
 
+/// What a yes that ends the entry left of a bar list nobody sealed.
+fn list_after_a_no_at(writes: usize) -> Option<bool> {
+    let case = format!("at write {writes}");
+    let two = Two::new(true);
+    // The mark and the index are made by the first yes.
+    assert!(two.one.add_rule(&a_tool()), "{case}");
+    let planted = json!({"name": "Theirs", "rules": [["shred"]]});
+    two.store.put(BAR_KIND, PLANTED, &planted).unwrap();
+    let listed = two.one.unconfirmed();
+    assert_eq!(listed.len(), 1, "{case}: {listed:?}");
+    two.at_write(writes);
+    let clicked = two.one.clicked_away(&listed[0]);
+    let done = two.one.discard(clicked, &listed[0]);
+    if !two.came_at_write() {
+        return None;
+    }
+    for window in [&two.one, &two.starts_anew()] {
+        let lists = window.bar_lists();
+        let is_there = lists.iter().any(|kept| kept.id == PLANTED);
+        assert_eq!(is_there, !done, "{case}: as it said");
+        assert_eq!(window.unconfirmed().len(), usize::from(!done), "{case}");
+    }
+    Some(done)
+}
+
+/// The one way a bar list goes through `Gate::is_gone_with_seal`: the user
+/// discards one nobody sealed on the page "AI", which only a vault lists. (One
+/// that carries its seal goes entry first, by `Gate::remove_bar_list`; the row
+/// above has that.) Fails if the list goes although a "no" came right before its
+/// draft was written: without the look at the mark before the seal goes.
+#[test]
+fn a_bar_list_nobody_sealed_stays_after_a_yes_that_was_none() {
+    let done: Vec<bool> = (0..12).map_while(list_after_a_no_at).collect();
+    // The mark is tried, then the draft is written.
+    assert!(done.len() >= 2, "{done:?}");
+    assert_eq!(done[..2], [false, false], "{done:?}");
+}
+
+/// Without a vault something that holds back can wait for the user's word by a
+/// note of its own, as after the end of a vault. A yes ends it, and the no comes
+/// when that note has just been about to go: after the look at the mark, before
+/// the draft is in its place. That is the one moment without a vault in which an
+/// entry of these kinds could lose something. Fails if the note is not written
+/// again (`waited` in `Gate::is_gone_with_seal`).
+#[test]
+fn what_waited_by_a_note_waits_again_after_a_yes_that_was_none() {
+    let mut void = Vec::new();
+    for writes in 0..12 {
+        let case = format!("at write {writes}");
+        let mut two = Two::new(false);
+        // The mark is made by the first yes.
+        assert!(two.one.add_rule(&a_tool()), "{case}");
+        assert!(two.one.add_own_pattern(&words("terraform destroy")));
+        let id = two.one.own_patterns()[0].id.clone();
+        let waits = vec![(DANGER_KIND.to_owned(), id.clone())];
+        assert!(two.seals().hold(&two.store, waits));
+        two.first_starts_again();
+        let has_its_note = |two: &Two| {
+            let notes = two.live(HELD_KIND);
+            let mut about = notes.iter().filter(|note| note["kind"] == DANGER_KIND);
+            about.any(|note| note["entry"] == id.as_str())
+        };
+        assert!(has_its_note(&two), "{case}: given");
+
+        two.at_write(writes);
+        let done = two.one.remove_own_pattern(&id);
+        if !two.came_at_write() {
+            break;
+        }
+        assert_eq!(has_its_note(&two), !done, "{case}");
+        for window in [&two.one, &two.starts_anew()] {
+            assert_eq!(window.own_patterns().is_empty(), done, "{case}");
+        }
+        if !done {
+            void.push(writes);
+        }
+    }
+    // The mark is tried, the draft is written, and the note goes.
+    assert!(void.contains(&2), "{void:?}");
+}
+
 /// A yes that ends something that holds back comes to nothing. Fails if the
 /// entry stays without its seal, so that it waits on the page "AI"
 /// (`Gate::is_gone_with_seal`, for a level through `Gate::raise_level`).
+///
+/// Of these rows only the first two, with a vault, have a moment between the end
+/// of the seal and the last step. The others say that nothing else is lost; what
+/// they do not reach is in the two tests above.
 #[test]
 fn what_holds_back_has_its_seal_again_after_a_yes_that_was_none() {
     for row in &ROWS {

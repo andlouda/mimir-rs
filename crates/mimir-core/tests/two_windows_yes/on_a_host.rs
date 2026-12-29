@@ -45,9 +45,21 @@ fn switch(set: &str, on: bool) -> UserChange {
 }
 
 impl Two {
-    /// The profile is saved as the window saves it, both windows show the
-    /// session, and the user has made a choice for it: `off` and `stays`.
+    /// Both windows show the session, and the user has made a choice for it:
+    /// `off` and `stays`.
     fn on_a_host(vault: bool) -> (Self, Sets) {
+        let (two, sets) = Self::with_a_host(vault);
+        for window in [&two.one, &two.other] {
+            show(window);
+            assert!(set_is_on(window, PANE, &sets.off), "by the profile");
+        }
+        assert!(does_on(&two.one, switch(&sets.stays, true)));
+        (two, sets)
+    }
+
+    /// The profile is saved as the window saves it, and no window shows the
+    /// session yet.
+    fn with_a_host(vault: bool) -> (Self, Sets) {
         let two = Two::new(vault);
         let set = |name, rule| {
             let set = two.one.add_set(two.one.clicked(), name).expect("a set");
@@ -79,10 +91,7 @@ impl Two {
             // The seal was made beside them: a click looks at the seals anew. No
             // settling, for the register it makes would hold the word as well.
             window.finish(window.begin(isolated(9)));
-            show(window);
-            assert!(set_is_on(window, PANE, &sets.off), "by the profile");
         }
-        assert!(does_on(&two.one, switch(&sets.stays, true)));
         (two, sets)
     }
 
@@ -125,6 +134,9 @@ fn something_beside(two: &Two) {
     assert!(two.other.add_bar_rule(&list, &words("make clean")));
     held.unlock().unwrap();
     assert!(two.directory.path().join(BESIDE_KIND).exists());
+    // The first window hears of it now: a word it finds only in the middle of
+    // its yes voids that one, before it writes anything.
+    let _ = two.one.pane_sets();
 }
 
 /// Window one switches a set on; at each of its writes window two switches off
@@ -161,6 +173,44 @@ fn a_set_that_is_switched_off_among_two_choices_stays_off() {
             two.is_off_everywhere(&sets.off, &case);
         }
         assert!(between > 0, "vault {vault}: never between the two");
+    }
+}
+
+/// The first window does not show the session and lifts its lower level on the
+/// page "AI". While it does, the other one switches off there what the profile
+/// has on: that is a choice nobody had made before. Fails if the lift ends it
+/// (`ended` in `Gate::lift_kept_limit`): it ends what it read, and with that
+/// choice gone the profile would decide again.
+#[test]
+fn a_choice_that_is_made_while_a_session_is_lifted_stays() {
+    for vault in [true, false] {
+        let mut came = 0;
+        for writes in 0..16 {
+            let case = format!("vault {vault}, at write {writes}");
+            let (two, sets) = Two::with_a_host(vault);
+            show(&two.other);
+            let lower = UserChange::PaneLevel {
+                pane: PANE,
+                highest: Level::Write,
+            };
+            assert!(two.other.finish(two.other.begin(lower)), "{case}");
+            // A click looks at the seals anew.
+            two.one.finish(two.one.begin(isolated(9)));
+            let listed = two.one.kept_limits();
+            assert_eq!(listed.len(), 1, "{case}: {listed:?}");
+            assert_eq!(listed[0].highest, Some(Level::Write), "{case}");
+
+            let _ = two.no_among_the_choices(writes, switch(&sets.off, false));
+            let _ = two.one.lift_kept_limit(two.one.clicked(), &listed[0]);
+            if !two.came_at_write() {
+                break;
+            }
+            came += 1;
+            assert_eq!(two.live(PANE_SETS_KIND).len(), 1, "{case}: it stays");
+            two.is_off_everywhere(&sets.off, &case);
+        }
+        // The mark is tried, and the entry of the level goes.
+        assert!(came > 1, "vault {vault}: {came}");
     }
 }
 
