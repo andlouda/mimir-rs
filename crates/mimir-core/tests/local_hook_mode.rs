@@ -387,6 +387,31 @@ fn switching_a_planted_mode_off_brings_no_older_one_back() {
     assert!(setup.live(LOCAL_MODE_KIND).is_empty());
 }
 
+/// The user confirms a newer entry on the page "AI" while their older one with
+/// another list still counts. Fails if `Gate::confirm_local_mode` leaves the
+/// older one: two that count and differ hold back both, and the user was told
+/// that the mode is on.
+#[test]
+fn confirming_another_mode_ends_the_older_one() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    assert!(gate.local_hook_only_bar(gate.clicked(), None));
+    let mine = gate.add_bar_list("Mine").expect("a list");
+    let later = "ffffffffffffffffffffffffffffffff";
+    let planted = json!({"hooks_mode": "only_bar", "bar_set": mine});
+    setup.plant(LOCAL_MODE_KIND, later, &planted);
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == SealedKind::LocalHookMode)
+        .expect("listed");
+    assert!(gate.confirm(gate.clicked(), shown));
+    assert_eq!(setup.live(LOCAL_MODE_KIND), [later]);
+    let mode = gate.local_hook_mode();
+    assert!(mode.counts);
+    assert_eq!(mode.says.expect("one").bar_set, Some(mine));
+}
+
 /// Finding H4.3 of the review of the fixes of 25 December 2026: the user takes
 /// something away while the log takes the entry that the mode goes on. It is not
 /// written, and the log says last that the hook asks.

@@ -3910,11 +3910,9 @@ impl Gate {
                     && self.lift_confirmed_sets(&now.content, yes)
             }
             SealedKind::BarList => sealed(yes, BAR_KIND),
-            // The seal first: the register is what holds an older one down. If
-            // that may not be lifted any more, the seal goes again.
             SealedKind::LocalHookMode => limits::list_of_mode(&now.content).is_some_and(|list| {
-                let sealed = sealed(yes, LOCAL_MODE_KIND);
-                sealed && self.lift_hook_or_unseal(id, list.as_deref(), yes)
+                let seal = || sealed(yes, LOCAL_MODE_KIND);
+                self.confirm_local_mode(yes, &store, id, list.as_deref(), seal)
             }),
             // The user says the change was theirs: the entry as the page
             // showed it is sealed, or the seal of one that is gone goes.

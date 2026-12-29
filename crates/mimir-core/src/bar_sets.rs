@@ -212,37 +212,67 @@ impl LocalMode {
     }
 }
 
-/// The entry about the hook of this machine, the newest that says "only
-/// bar", from one read with whether it counts.
-pub(crate) fn read_local(store: &Store, reading: &Reading) -> Option<(Verified, LocalMode)> {
-    reading
+/// What is kept about the hook of this machine ([`read_local`]).
+pub(crate) struct LocalRead {
+    pub(crate) read: Verified,
+    pub(crate) mode: LocalMode,
+    /// Another entry counts as well and says something else.
+    is_disputed: bool,
+}
+
+/// Every entry about the hook of this machine that says "only bar", the newest
+/// first, from one read with whether it counts.
+pub(crate) fn local_entries(store: &Store, reading: &Reading) -> Vec<(Verified, LocalMode)> {
+    let mut found: Vec<(Verified, LocalMode)> = reading
         .entries(store, LOCAL_MODE_KIND)
-        .ok()?
+        .unwrap_or_default()
         .into_iter()
         .filter_map(|read| {
             let mode = read.shown_as::<LocalMode>().filter(LocalMode::is_sound)?;
             Some((read, mode))
         })
-        .max_by_key(|(read, _)| (read.modified(), read.id().to_owned()))
+        .collect();
+    found.sort_by_key(|(read, _)| std::cmp::Reverse((read.modified(), read.id().to_owned())));
+    found
+}
+
+/// The entry about the hook of this machine: the newest. Mimir keeps one. Where
+/// two count and do not say the same, a yes broke off between them or somebody
+/// put one back, and nobody can tell which is the user's last word: neither
+/// holds ([`local_mode_holds`]; finding C1 of the review of `w-gv4`), until
+/// `Gate::settle_drafts` ends one.
+pub(crate) fn read_local(store: &Store, reading: &Reading) -> Option<LocalRead> {
+    let entries = local_entries(store, reading);
+    let mut counting = entries.iter().filter(|(read, _)| read.counts());
+    let first = counting.next().map(|(_, mode)| mode);
+    let is_disputed = counting.any(|(_, mode)| Some(mode) != first);
+    let (read, mode) = entries.into_iter().next()?;
+    Some(LocalRead {
+        read,
+        mode,
+        is_disputed,
+    })
 }
 
 /// What the core judges a check of this machine by; `None` for the usual
 /// mode. Unlike a connected host ([`Modes`]) this machine goes back to asking
 /// when the vault locks: whoever sits at it can answer.
 pub(crate) fn local_only_bar(store: &Store, seals: &Seals) -> Option<OnlyBar> {
-    let (read, mode) = read_local(store, &seals.reading())?;
-    local_mode_holds(seals, &read, &mode).then(|| OnlyBar {
-        bar: read_bar(store, seals, mode.bar_set.as_deref()),
+    let local = read_local(store, &seals.reading())?;
+    local_mode_holds(seals, &local).then(|| OnlyBar {
+        bar: read_bar(store, seals, local.mode.bar_set.as_deref()),
         autonomous: false,
     })
 }
 
-/// Whether this entry about the hook of this machine holds: it counts, and
-/// every register of what the user restricted allows the very same. An old
-/// entry that was put back with its seal does not lift what they said since.
-/// The one question whoever goes by the mode, or shows it, asks.
-pub(crate) fn local_mode_holds(seals: &Seals, read: &Verified, mode: &LocalMode) -> bool {
-    read.counts() && seals.registers().hook_may_only_bar(mode.bar_set.as_deref())
+/// Whether this entry about the hook of this machine holds: it counts, no other
+/// one that counts says something else, and every register of what the user
+/// restricted allows the very same. An old entry that was put back with its seal
+/// does not lift what they said since. The one question whoever goes by the
+/// mode, or shows it, asks.
+pub(crate) fn local_mode_holds(seals: &Seals, local: &LocalRead) -> bool {
+    let list = local.mode.bar_set.as_deref();
+    !local.is_disputed && local.read.counts() && seals.registers().hook_may_only_bar(list)
 }
 
 /// What the hook of a host decides by, where its profile says "only bar".
