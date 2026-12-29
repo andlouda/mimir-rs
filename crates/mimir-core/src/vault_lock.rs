@@ -74,6 +74,8 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 use crate::audit::{AuditEntry, AuditOutcome, USER};
+use crate::seal::beside::later_no::LaterNo;
+use crate::seal::beside::Waits;
 use crate::seal::{Reading, Seals};
 use crate::secrets::{HeldCopy, LockSeen, OwnLock, Vault};
 use crate::security_log::SecurityLog;
@@ -373,6 +375,48 @@ pub fn in_force(
             why,
         }),
     )
+}
+
+/// Why the user's choice was not kept ([`choose_auto_lock`]).
+#[derive(Debug)]
+pub enum NotChosen {
+    /// Another window chose a shorter time since this one read it, which this
+    /// one goes by from now on.
+    ShorterElsewhere(AutoLockSetting),
+    /// Another program holds the turn of all windows, and the choice is longer
+    /// than what is kept.
+    NotAlone,
+    NotKept(StoreError),
+}
+
+/// Whether another window chose a shorter time than the one this window knows
+/// (`known`), and this choice would go past it.
+fn shorter_elsewhere(known: AutoLockSetting, now: AutoLockSetting, choice: VaultAutoLock) -> bool {
+    longer(known.chosen, now.chosen) && longer(choice, now.chosen)
+}
+
+/// Keeps what the user chose in the window ([`save_auto_lock`]), its entry and
+/// its seal in one turn of all windows. A time that is shorter than the kept one
+/// is written in any case; a longer one only in that turn, and not past a
+/// shorter one of another window the user has not seen here (finding L13 of the
+/// review of `2e04a65b..a121c498`). May wait for the turn.
+pub fn choose_auto_lock(
+    store: &Arc<Store>,
+    seals: &Seals,
+    known: AutoLockSetting,
+    choice: VaultAutoLock,
+) -> Result<(), NotChosen> {
+    LaterNo::default().turn(Some(store), Waits::Whole, |alone| {
+        seals.look_again();
+        let now = setting_in(store, seals);
+        if shorter_elsewhere(known, now, choice) {
+            return Err(NotChosen::ShorterElsewhere(now));
+        }
+        if alone.is_none() && longer(choice, now.chosen) {
+            return Err(NotChosen::NotAlone);
+        }
+        save_auto_lock(store, seals, choice).map_err(NotChosen::NotKept)
+    })
 }
 
 /// Keeps the user's choice: in the entry of the setting, or in a new one,

@@ -74,6 +74,48 @@ async fn a_secret_of_a_profile_is_kept_in_the_vault_and_only_while_it_is_open() 
     timeout(PATIENCE, core.stop()).await.unwrap();
 }
 
+/// Finding L3 of the review of `9f0e38b7`: the host of a profile changes, so its
+/// stored password has to go, and another program holds the turn of all windows.
+/// Fails if the password goes although the profile is not saved
+/// (`Profiles::save_from_window` clears before it knows).
+#[tokio::test]
+async fn a_profile_that_is_not_saved_keeps_its_secret() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("data");
+    let core = start(&data, Some(&directory.path().join("vault")));
+    let profile = saved(&core, "Build box").await;
+    let set_up = Request::SetUpVault {
+        master: text(MASTER),
+    };
+    assert_eq!(ask(&core, set_up).await, Response::Done);
+    let store = Request::StoreSecret {
+        profile: profile.id.clone(),
+        slot: SecretSlot::Login,
+        secret: text(PASSWORD),
+    };
+    assert_eq!(ask(&core, store).await, Response::Done);
+
+    let moved = Request::SaveProfile {
+        profile: Box::new(SshProfile {
+            host: "10.0.0.6".to_owned(),
+            ..profile.clone()
+        }),
+    };
+    let held = std::fs::File::open(&data).unwrap();
+    held.lock().unwrap();
+    let refused = ask(&core, moved.clone()).await;
+    assert!(is_error(&refused, ErrorCode::Unavailable), "{refused:?}");
+    held.unlock().unwrap();
+    let there = vec![kept(&profile, SecretSlot::Login)];
+    assert_eq!(vault(&core).await, (VaultStatus::Unlocked, there));
+
+    // Saved, the password of the old host is gone.
+    let done = ask(&core, moved).await;
+    assert!(matches!(done, Response::ProfileSaved { .. }), "{done:?}");
+    assert_eq!(vault(&core).await, (VaultStatus::Unlocked, vec![]));
+    timeout(PATIENCE, core.stop()).await.unwrap();
+}
+
 #[tokio::test]
 async fn the_next_run_finds_the_vault_locked_and_no_file_holds_a_secret() {
     let directory = tempfile::tempdir().unwrap();

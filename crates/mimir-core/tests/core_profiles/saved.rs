@@ -264,7 +264,45 @@ async fn a_form_that_is_too_old_stays_too_old_after_the_list_is_read_again() {
     assert!(matches!(saved, Response::ProfileSaved { .. }), "{saved:?}");
 }
 
-/// Another program holds the turn of all windows: only a server is saved.
+/// Finding L2: a server stays one, and an older form would only give the host
+/// back what the other window took from it. Fails if every form that says
+/// "server" is new enough (`Profiles::becomes_a_server`), or if one is saved
+/// without the turn of all windows.
+#[tokio::test]
+async fn an_older_form_of_a_server_is_too_old_like_any_other() {
+    let data = tempfile::tempdir().unwrap();
+    let (one, other) = (start(data.path()), start(data.path()));
+    let server = SshProfile {
+        purpose: Some(SshPurpose::Server),
+        ..profile("Build box")
+    };
+    let old = save(&one, server).await;
+    let form = |opened: &SshProfile, port: u16| Request::SaveProfileForm {
+        profile: Box::new(SshProfile {
+            port,
+            ..opened.clone()
+        }),
+        opened: Box::new(opened.clone()),
+    };
+    let moved = ask(&other, form(&old, 23)).await;
+    let Response::ProfileSaved { profile: moved } = moved else {
+        panic!("not saved: {moved:?}");
+    };
+    let refused = ask(&one, form(&old, 2222)).await;
+    assert!(is_error(&refused, ErrorCode::Invalid), "{refused:?}");
+    assert_eq!(list(&one).await, std::slice::from_ref(&*moved));
+
+    let held = std::fs::File::open(data.path()).unwrap();
+    held.lock().unwrap();
+    let refused = ask(&one, form(&moved, 2222)).await;
+    assert!(is_error(&refused, ErrorCode::Unavailable), "{refused:?}");
+    held.unlock().unwrap();
+    let saved = ask(&one, form(&moved, 2222)).await;
+    assert!(matches!(saved, Response::ProfileSaved { .. }), "{saved:?}");
+}
+
+/// Another program holds the turn of all windows: a profile can only be made a
+/// server.
 #[tokio::test]
 async fn without_the_turn_of_all_windows_no_profile_is_changed() {
     let data = tempfile::tempdir().unwrap();
