@@ -169,15 +169,24 @@ Jeder Zugang öffnet den Tresor für sich. Mit **Hardware-Schlüssel hinzufügen
 
 Dasselbe Gerät lässt sich nicht zweimal eintragen: Beim Hinzufügen fragt Mimir den Schlüssel zuerst für jeden Hardware-Schlüssel, der schon ein Zugang ist. Er kann dabei jedes Mal eine Berührung verlangen. Danach folgen die Berührungen, mit denen er ein Zugang wird.
 
-**Behalte das Master-Passwort vorerst**, auch mit zwei Hardware-Schlüsseln. Ohne es lässt sich kein Schlüssel hinzufügen oder ersetzen: Geht dann einer von zweien verloren, hängt der Tresor für immer am anderen. Mimir empfiehlt das Entfernen erst, wenn sich Schlüssel tauschen lassen.
+**Jeder Zugang berechtigt.** Mit dem Master-Passwort oder mit einem Hardware-Schlüssel, der schon ein Zugang ist, kannst du einen weiteren Schlüssel hinzufügen oder ein Master-Passwort setzen. Der Tresor muss dafür offen sein. Im Formular wählst du unter **Beweisen mit**, womit.
 
-Entfernen kannst du es trotzdem, in der Zeile des Master-Passworts. Vorher:
+Einen Schlüssel mit einem anderen hinzufügen:
+
+1. Wähle **Hardware-Schlüssel hinzufügen** und den Schlüssel, der schon ein Zugang ist. Gib seine PIN ein, wähle **Mit diesem Schlüssel beweisen** und berühre ihn.
+2. Ziehe ihn ab und stecke den neuen an. Es darf nur ein Schlüssel angesteckt sein. Du hast etwa zwei Minuten und drei Versuche. Gib Name und PIN ein und wähle **Diesen Schlüssel hinzufügen**.
+
+Ein Master-Passwort mit einem Schlüssel setzen: **Master-Passwort setzen** (wenn der Tresor keines hat) oder **Ändern** in seiner Zeile, dann der Schlüssel als Beweis. Hat der Tresor schon eines, muss vorher jeder Hardware-Schlüssel einmal antworten.
+
+**Sind zwei Hardware-Schlüssel als verschiedene Geräte bekannt, empfiehlt Mimir, das Master-Passwort zu entfernen.** Von selbst entfernt Mimir nichts; du tust es in der Zeile des Master-Passworts. Vorher:
 
 1. Lege einen Export an (**Tresor exportieren**).
 2. Halte beide Schlüssel bereit; jeder muss einmal antworten.
 3. Verwahre sie danach an verschiedenen Orten.
 
-Danach öffnen nur noch die Schlüssel den Tresor. Sind alle verloren oder gesperrt, sind die Geheimnisse für immer verloren: **Schlüssel weg = Daten weg.** Willst du einen dritten Schlüssel, trage ihn vorher ein.
+Danach öffnen nur noch die Schlüssel den Tresor. Sind alle verloren oder gesperrt, sind die Geheimnisse für immer verloren: **Schlüssel weg = Daten weg.** Ist noch einer übrig, setze gleich ein neues Master-Passwort oder füge einen neuen Schlüssel hinzu, und entferne dann den verlorenen.
+
+**Eine Grenze:** Hast du das Master-Passwort vergessen und zugleich einen Schlüssel verloren, kannst du mit dem übrigen Schlüssel öffnen, exportieren und einen Schlüssel hinzufügen. Das vergessene Passwort ersetzen oder den verlorenen Schlüssel entfernen kannst du dann nicht. Exportiere, lösche den Tresor und richte ihn neu ein.
 
 Steht auf der Seite, dass Mimir von deinen Schlüsseln nicht weiß, ob sie verschiedene Geräte sind, wurden sie vor dieser Prüfung hinzugefügt. Entferne sie bis auf einen und füge sie wieder hinzu. Bis dahin bleibt das Master-Passwort.
 

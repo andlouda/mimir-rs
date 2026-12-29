@@ -322,7 +322,10 @@ Das prüfen die automatischen Tests nicht. **Vorsicht mit dem YubiKey:** Tippe d
 | G.1 | 1. Offener Tresor, "Hardware-Schlüssel hinzufügen", Namen, PIN. 2. Zweimal berühren. | "Versuche übrig", "Berührung 1 von 2", "2 von 2"; Schlüssel steht in "Zugänge". | SPEC "Der Schlüssel am USB-Anschluss"; `vault.touch_count` | |
 | G.2 | 1. Verschließen, "Mit diesem Schlüssel öffnen", PIN und Berührung. 2. Nicht berühren (warten). | Öffnet; ohne Berührung Meldung "nicht rechtzeitig berührt". | `vault.refused_not_touched` | |
 | G.3 | 1. **Denselben** YubiKey noch einmal hinzufügen. | "Dieser Hardware-Schlüssel ist schon ein Zugang", mit seinem Namen; nichts kommt hinzu. Notiere, ob er dabei blinkt. | SPEC "Derselbe Hardware-Schlüssel wird nicht zweimal eingetragen"; `vault.key_already_name` | |
-| G.4 | 1. Zweiten, anderen Schlüssel hinzufügen; notiere, ob er bei der ersten Frage blinkt. 2. Export anlegen, Master-Passwort entfernen. | Seite empfiehlt es nicht und sagt, warum; Warnung "Schlüssel weg = Daten weg"; danach öffnet jeder der zwei allein. | `vault.key_lost` | |
+| G.4 | 1. Zweiten, anderen Schlüssel hinzufügen; notiere, ob er bei der ersten Frage blinkt. 2. Export anlegen, Master-Passwort entfernen. | Seite empfiehlt das Entfernen erst jetzt; Warnung "Schlüssel weg = Daten weg"; danach öffnet jeder der zwei allein. | `vault.advice_remove_master`, `vault.key_lost` | |
+| G.4a | Tresor ohne Master-Passwort, ein Schlüssel A als Zugang. 1. "Hardware-Schlüssel hinzufügen", mit A beweisen. 2. A stecken lassen und hinzufügen. 3. A abziehen, B anstecken, hinzufügen. | 2: "schon ein Zugang", nichts kommt hinzu, der Schritt bleibt. 3: B kommt hinzu. Notiere, wie oft jeder blinkt. | SPEC "Jeder Zugang berechtigt"; `vault.swap_now` | |
+| G.4b | Wie G.4a, nach dem Beweis: 1. drei Minuten warten, dann hinzufügen. 2. Neu beweisen, beide Schlüssel anstecken. | 1: "Der Beweis gilt nicht mehr", zurück zu Schritt 1. 2: abgelehnt, nur einer darf angesteckt sein. | `vault.proof_over` | |
+| G.4c | 1. Tresor ohne Master-Passwort: "Master-Passwort setzen" mit A. 2. Verschließen, damit öffnen. 3. "Ändern" mit A statt dem alten. | 2 öffnet. 3: Jeder Schlüssel antwortet vorher; das alte öffnet nichts mehr. Beides steht im Protokoll. | SPEC "Jeder Zugang berechtigt"; `vault.done_master_set` | |
 | G.5 | 1. Master-Passwort ändern / Zugang entfernen mit zwei Schlüsseln. | Jeder bleibende Schlüssel wird einmal abgefragt; der entfernte öffnet nicht mehr. | SPEC "Ein neuer Schlüssel des Tresors" | |
 | G.6 | 1. Profil: "Auf Hardware-Schlüssel anlegen". 2. Berühren/PIN im neuen Pane. 3. Zeile auf den Host, verbinden. | Pane `ssh-keygen`, "Schlüssel berühren"; Anmeldung mit PIN und Berührung. | SPEC "SSH-Schlüssel" | |
 | G.7 | 1. Stick abziehen, verbinden. | Meldung: Schlüssel nicht gefunden, einstecken. | SPEC "Wenn die Verbindung nicht zustande kommt" | |
@@ -354,7 +357,7 @@ Diese Texte und Seiten hat bisher niemand am Bildschirm gesehen. Öffne sie und 
 | N.11 | "Einstellungen" unterhalb der Tastenkürzel: Zeile "Instanz", Kopierknopf, "Installiertes Programm", "Letztes Ende" | Seite ganz durchrollen | |
 | N.12 | "KI": höchste Stufe je Pane; die gerahmte Frage eines Clients | Fälle 8.14, 8.6 | |
 | N.13 | Feste Leiste bei unlesbarem Datenverzeichnis; Texte zu SSH-Schlüsseln, die nicht zum Tresor passen; Zeile auf "Hooks" dazu | Fall 12.5 | |
-| N.14 | Zeile auf "KI" für eine unlesbare Set-Wahl; neuer Satz auf "Tresor"; Satz zur zurückgehaltenen Empfehlung | Set-Datei beschädigen; Fall G.1/G.3 | |
+| N.14 | Zeile auf "KI" für eine unlesbare Set-Wahl; neuer Satz auf "Tresor"; Satz unter jedem Zugang | Set-Datei beschädigen; Fall G.1/G.3 | |
 | N.15 | Zwei neue Texte des Entwicklermodus in der Leiste; Meldung, dass ein Ja nicht galt | Fall 8.17; Ja in der Leiste klicken, während du etwas wegnimmst | |
 | N.16 | "KI" mit unlesbarem Verzeichnis der Einschränkungen und der Absatz dazu (`ai.limits_lost`) | nur im Wegwerf-Tresor herbeiführen | |
 | N.17 | Zeilen "Kennungen" und "Verworfen" auf "Hooks"; Hinweis "Hooks abgeschaltet"; "Siegel voll"; "Sitzung nicht lesbar"; "Einträge nicht geschrieben" | Host mit alten Hooks; Fall 7.9 | |
