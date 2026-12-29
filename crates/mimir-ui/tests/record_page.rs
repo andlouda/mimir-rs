@@ -240,6 +240,15 @@ fn deleting_asks_first_and_only_the_yes_asks_the_owner(cx: &mut TestAppContext) 
     page.update(cx, |page, cx| page.set_state(done, cx));
     assert!(shown(cx, "record-deleted"));
     assert!(shown(cx, "record-empty"));
+    assert!(!shown(cx, "record-damaged"));
+
+    // Lines that are there and cannot be read are named beside the empty
+    // list. Fails if the page counts them only above entries, as it did.
+    let mut unread = state(Vec::new());
+    unread.damaged = 3;
+    page.update(cx, |page, cx| page.set_state(unread, cx));
+    assert!(shown(cx, "record-empty"));
+    assert!(shown(cx, "record-damaged"));
     assert!(!shown(cx, "record-delete"), "nothing left to delete");
 }
 
