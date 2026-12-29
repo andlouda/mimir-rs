@@ -328,7 +328,7 @@ Den **Verlauf** öffnest du mit Strg+Umschalt+H. Ohne Tresor liegt er unverschl�
 
 Die Seite **Protokoll** (Strg+Umschalt+L) zeigt, was KI-Clients getan haben: Zeit, Client, Werkzeug, Pane, Stufe und Ergebnis. Dazu, was du an ihrem Zugang und an den Hooks geschaltet hast, und jede Handlung am Tresor. Du kannst filtern und suchen.
 
-Nie darin steht, was ein Client getippt oder ausgeführt hat, und nichts, das ein Pane zeigt. Die Adresse eines Links, den ein Client öffnen wollte, steht dagegen ganz darin. Mimir schreibt keine Terminal-Ausgabe und keine Eingaben auf die Platte. Eine Ausnahme: Prompts und Antworten, wenn du ihre Aufzeichnung einschaltest.
+Nie darin steht, was ein Client getippt oder ausgeführt hat, und nichts, das ein Pane zeigt. Von einem Link, den ein Client öffnen wollte, steht nur darin, zu welchem Host er führt und ob ein Pfad oder eine Abfrage dabei war. Mimir schreibt keine Terminal-Ausgabe und keine Eingaben auf die Platte. Eine Ausnahme: Prompts und Antworten, wenn du ihre Aufzeichnung einschaltest.
 
 ## Einstellungen und was Mimir wo speichert
 

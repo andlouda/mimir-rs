@@ -5577,6 +5577,18 @@ Nicht abdecken kann es: die Zeiten in einer Sitzungsdatei (N11), was tmux sagt, 
 - **Offen (niedrig, aus der Prüfung):** B-1: Im Protokoll kann ein Set zuletzt als "an" stehen, das ein Nein gerade verhindert hat; an ist es nicht. D-1: Nimmt ein Nein zu derselben Stufe den Entwurf eines Anhebens weg, bekommt der Eintrag das Siegel der alten, höheren Stufe; es gilt die niedrigere, und das Ordnen räumt auf.
 - **Ohne Test:** Zwischen Blick und Einsetzen beim Zurückschreiben einer Stufe (`level_back_in_place`) kommt keiner der Tests heran; der Grund steht an der Funktion.
 
+## Das Protokoll und die Aufzeichnung sagen, was fehlt (30. Dezember 2026, Zweig `w-told`; geschrieben, nicht gebaut, nicht getestet)
+
+Regeln in `docs/SPEC.md` ("Das Protokoll des Kerns", "Aufzeichnung der Agenten", "Werkzeuge, die Adressen öffnen").
+
+- **Frage:** Eine Änderung steht als "ausgeführt" im Protokoll und scheitert dann. Was sagt der zweite Eintrag? **Entscheidung:** dasselbe Wort mit `refused`/`busy`, wie beim entfernten Host-Schlüssel, auf der Seite "gescheitert". Wo niemand weiß, was daraus wurde (Verbindung zum Host weg, Mimir endet), `unknown` statt "gescheitert".
+- **Frage:** Der zweite Eintrag lässt sich nicht schreiben. **Entscheidung:** Er zählt zu den verlorenen Zeilen von Mimirs eigenem Protokoll, auch wenn er in einem anderen fehlt. Eine Zahl für alle Protokolle ist weniger genau, aber sie wird an einer Stelle gesagt und überlebt das Ende.
+- **Frage:** Aufräumen auf einem Host (`hooks_host_cleared`) wartete nicht auf seinen Eintrag. **Entscheidung:** Ohne den Eintrag wird nicht mehr aufgeräumt; was liegen bleibt, nennt der nächste Plan.
+- **Offen:** Was am Zugang der KI-Clients geändert wird, bekommt noch keinen zweiten Eintrag, wenn es scheitert. Die Seite sagt es.
+- **Frage:** Was darf von einer Adresse ins Protokoll? **Entscheidung:** Schema, Host, Port, "mit Pfad", "mit Abfrage". Der Host selbst kann noch etwas verraten (ein Client kann etwas in einen Namen schreiben); ohne ihn wäre der Eintrag nutzlos.
+- **Frage:** Alte Zeilen mit ganzen Adressen umschreiben? **Entscheidung:** nein. Mimir ändert keine Zeile seines Protokolls; die Seite zeigt sie gekürzt, und sie gehen mit der ältesten Datei.
+- **Frage:** Eine höhere Stufe der Aufzeichnung ohne neuen Hook-Eintrag wirksam machen? **Entscheidung:** nein. Der Hook müsste dann immer Prompts schicken und Mimir sie verwerfen. Besser kommt an, was gewählt ist; die Seite sagt, dass die Wahl noch nicht gilt, und ein Knopf schreibt den Eintrag.
+
 ## Derselbe Hardware-Schlüssel, zweimal (29. Dezember 2026, Zweig `w-vault3`; geschrieben, nicht gebaut, nicht getestet)
 
 Regel in `docs/SPEC.md`, "Derselbe Hardware-Schlüssel wird nicht zweimal eingetragen". Entscheidung 20 ist damit geschlossen, was "doppelt wird blockiert" angeht.

@@ -107,7 +107,7 @@ Was dir mehr gibt (Zugang einschalten, Stufe einschalten, Isolation aufheben), b
 
 Die Seite **Protokoll** zeigt jeden Aufruf eines KI-Clients mit Client, Werkzeug, Pane, Stufe und Ergebnis, auch abgelehnte. Bei zu vielen abgelehnten Aufrufen fasst Mimir zusammen. Es steht auch darin, wie ein Ja kam (Taste oder Klick), und was du an Zugang und Hooks geändert hast.
 
-Nie darin: was ein Client getippt oder ausgeführt hat, Terminal-Inhalt, Geheimnisse. Die Adresse eines Links, den ein Client öffnen wollte, steht dagegen ganz darin. Wird es zu groß, fallen die ältesten Einträge weg.
+Nie darin: was ein Client getippt oder ausgeführt hat, Terminal-Inhalt, Geheimnisse. Von einem Link, den ein Client öffnen wollte, stehen nur Schema, Host und Port darin und ob ein Pfad oder eine Abfrage dabei war. Wird es zu groß, fallen die ältesten Einträge weg.
 
 Sieh es an, wenn ein Agent Zugang hatte. Ein Ja zu einer Zeit, in der du nicht am Rechner warst, ist ein Warnzeichen.
 
