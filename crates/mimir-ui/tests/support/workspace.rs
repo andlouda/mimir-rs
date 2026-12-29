@@ -570,7 +570,32 @@ impl CoreClient for FakeCore {
                     }
                 })
             }
-            Request::AddVaultKey { proof, .. } if !self.proves(proof) => Self::wrong_proof(),
+            // Any way in may set a further one. A stand-in: it keeps no
+            // proof, and takes one from before as what it says it is.
+            Request::ProveForVaultKey { pin, .. } | Request::SetMasterByKey { pin, .. }
+                if pin.expose() != PIN =>
+            {
+                Self::wrong_proof()
+            }
+            Request::ProveForVaultKey { .. } => Response::VaultProofKept { seconds: 120 },
+            Request::ForgetVaultProof {} => Response::Done,
+            Request::SetMasterByKey { .. } => {
+                let mut ways = self.ways.borrow_mut();
+                let has_one = |way: &VaultWay| way.kind == VaultWayKind::MasterPassword;
+                if !ways.iter().any(has_one) {
+                    ways.push(VaultWay {
+                        id: "w-master-set".to_owned(),
+                        kind: VaultWayKind::MasterPassword,
+                        name: String::new(),
+                    });
+                }
+                Response::Done
+            }
+            Request::AddVaultKey { proof, .. }
+                if !matches!(proof, VaultProof::Before {}) && !self.proves(proof) =>
+            {
+                Self::wrong_proof()
+            }
             Request::AddVaultKey { name, .. } => {
                 let said = self.key_answer.borrow_mut().take();
                 said.unwrap_or_else(|| {
@@ -582,6 +607,11 @@ impl CoreClient for FakeCore {
                     });
                     self.vault_ways()
                 })
+            }
+            Request::KeepOnlyVaultWays { proof, .. } if !self.proves(proof) => Self::wrong_proof(),
+            Request::KeepOnlyVaultWays { drop, .. } => {
+                self.ways.borrow_mut().retain(|way| !drop.contains(&way.id));
+                self.vault_ways()
             }
             Request::RemoveVaultWay { proof, .. } if !self.proves(proof) => Self::wrong_proof(),
             Request::RemoveVaultWay { .. } if self.too_few_ways.get() => Response::Error {

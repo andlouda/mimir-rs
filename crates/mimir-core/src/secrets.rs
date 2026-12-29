@@ -158,18 +158,24 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+mod apart;
+mod keep_only;
 mod key_material;
 mod open_key;
 mod own;
+mod set_master;
 mod way_pins;
 
+pub use apart::{Apart, Mine, NotApart};
 use key_material::WorkMemory;
 pub use key_material::{key_memory, KeyMemory, VaultKey};
 use open_key::{proved_by, OpenKey, OpenedFrom};
 pub use own::{
     given_up, is_own, on_new_key, retired_number, when_gone, GivenUp, OnNewKey, OwnFamily,
-    OwnSecret, WhenGone, GONE, MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS, RECORD_KEY_RETIRED,
+    OwnSecret, WhenBegun, WhenGone, GONE, MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS,
+    RECORD_KEY_RETIRED,
 };
+pub use set_master::By;
 pub use way_pins::{WaysStand, WAY_PINS};
 
 /// The largest secret the vault takes, in bytes.
@@ -548,6 +554,16 @@ pub enum SecretError {
     TooFewWays,
     #[error("the vault has as many ways in as it takes")]
     TooManyWays,
+    /// The hardware key that was to be added answered for one that is a way
+    /// in already: it is that very device. `name` is what the user called
+    /// it. Nothing was made on the key, and nothing was written.
+    #[error("{said}{name}", said = mimir_proto::KEY_ALREADY_A_WAY)]
+    KeyAlreadyAWay { name: String },
+    /// The vault would hang on hardware keys alone, and it does not know
+    /// that they are different devices: one of them lost could be all of
+    /// them. Nothing was written.
+    #[error("the hardware keys are not known to be different devices, so the master password stays")]
+    KeysNotApart,
     /// Nothing is left of what a hardware key was called once that is one
     /// plain line: a key without a name could not be told from another.
     #[error("the hardware key has no name")]
@@ -2749,73 +2765,10 @@ impl Vault {
                     let _ = made.fresh(new);
                 }
             },
-            |turn, found, made| self.change_master_locked(turn, found, old, new, keys, made),
+            |turn, found, made| {
+                self.change_master_locked(turn, found, By::Master(old), new, keys, made)
+            },
         )
-    }
-
-    /// [`Vault::change_master_password`] under the lock, over the head as
-    /// it is read under it; every key from a master password comes from
-    /// `made`, and before anything is written.
-    fn change_master_locked<'a>(
-        &self,
-        turn: &Turn<'_>,
-        found: Option<HeadOnDisk>,
-        old: &'a Secret,
-        new: &'a Secret,
-        keys: &'a [KeyAnswer],
-        made: &mut Derivations<'a>,
-    ) -> Result<(), SecretError> {
-        // An open vault is changed under the head its key proves, never under
-        // one that only opens with the same master password.
-        let found = self.head_to_prove(turn, found)?;
-        let held = turn.held()?;
-        let head = match found {
-            HeadOnDisk::First(first) => {
-                let key = self.master_attempt(held, true, || first_key(&first, old, made))?;
-                second_head(&key, new, made)?
-            }
-            HeadOnDisk::Now(head) if head.has_index() => {
-                let has_one = head
-                    .ways
-                    .iter()
-                    .any(|way| way.kind() == WayKind::MasterPassword);
-                if !has_one {
-                    return Err(SecretError::NoSuchWay);
-                }
-                let (key, _) = self.master_attempt(held, has_master_way(&head), || {
-                    key_by_master(&head, old, made)
-                })?;
-                if characters(new) < MIN_MASTER {
-                    return Err(SecretError::WeakMasterPassword);
-                }
-                let proofs = Proofs {
-                    master: Some(new),
-                    keys,
-                };
-                let renewed = self.rekey(held, &key, &head, None, &proofs, NewMaster::Yes, made)?;
-                self.open_again_unless_locked(renewed);
-                return Ok(());
-            }
-            HeadOnDisk::Now(mut head) => {
-                let has_one = head
-                    .ways
-                    .iter()
-                    .any(|way| way.kind() == WayKind::MasterPassword);
-                if !has_one {
-                    return Err(SecretError::NoSuchWay);
-                }
-                let (key, at) = self.master_attempt(held, has_master_way(&head), || {
-                    key_by_master(&head, old, made)
-                })?;
-                let id = head.ways[at].id().to_owned();
-                head.ways[at] = password_way_as(id, new, &key, head.format, made)?.0;
-                self.write_head(held, &head)?;
-                return Ok(());
-            }
-        };
-        // Whole or not at all: until the new head stands in the place of
-        // the old one, the old master password is the one that opens.
-        self.write_head(held, &head)
     }
 
     /// What the hardware key of this way has to be asked. No key of the
@@ -2834,25 +2787,7 @@ impl Vault {
             } = known
             {
                 if id == way {
-                    // The head is read without its key, so anybody who
-                    // can write it could name another relying party, and
-                    // the user's touch would answer for a credential of
-                    // another site. Only Mimir's own goes to a key.
-                    if relying_party != RELYING_PARTY {
-                        return Err(SecretError::Damaged);
-                    }
-                    let credential = unhex(credential).ok_or(SecretError::Damaged)?;
-                    let salt: [u8; KEY_LENGTH] = unhex(salt)
-                        .and_then(|salt| salt.try_into().ok())
-                        .ok_or(SecretError::Damaged)?;
-                    if credential.is_empty() {
-                        return Err(SecretError::Damaged);
-                    }
-                    return Ok(KeyQuestion {
-                        relying_party: RELYING_PARTY.to_owned(),
-                        credential,
-                        salt,
-                    });
+                    return apart::question(relying_party, credential, salt);
                 }
             }
         }
@@ -2896,16 +2831,23 @@ impl Vault {
         }
     }
 
-    /// Whether a hardware key could become a way in right now under this
-    /// name: the vault is open, has room for one more way, and the name is
-    /// one. Asked before the key is, so that nobody touches a key twice to
-    /// hear that it was for nothing.
-    pub fn room_for_key(&self, name: &str) -> Result<(), SecretError> {
+    /// Whether the open vault has room for one more way in: said before
+    /// anybody swaps one hardware key for another.
+    pub fn room_for_a_way(&self) -> Result<(), SecretError> {
         let turn = self.turn()?;
         let (_key, head) = self.ways_to_change(&turn)?;
         if head.ways.len() >= MAX_WAYS {
             return Err(SecretError::TooManyWays);
         }
+        Ok(())
+    }
+
+    /// Whether a hardware key could become a way in right now under this
+    /// name: the vault is open, has room for one more way, and the name is
+    /// one. Asked before the key is, so that nobody touches a key twice to
+    /// hear that it was for nothing.
+    pub fn room_for_key(&self, name: &str) -> Result<(), SecretError> {
+        self.room_for_a_way()?;
         if way_name(name).is_empty() {
             return Err(SecretError::NoName);
         }
@@ -2914,7 +2856,10 @@ impl Vault {
 
     /// Adds a hardware key as a way into the open vault, without a word of
     /// the key on what binds its PIN ([`PinBound::Unknown`], which the page
-    /// tells as "not bound"). See [`Vault::add_protected_hardware_key`].
+    /// tells as "not bound"), and without asking whether it is one of the
+    /// vault's already: it counts as never checked, and the master password
+    /// does not go over it ([`SecretError::KeysNotApart`]). Mimir adds no
+    /// key so; see [`Vault::add_protected_hardware_key`].
     pub fn add_hardware_key(
         &self,
         name: &str,
@@ -2922,7 +2867,7 @@ impl Vault {
         salt: [u8; KEY_LENGTH],
         answer: &Secret,
     ) -> Result<Way, SecretError> {
-        self.add_protected_hardware_key(name, credential, salt, answer, PinBound::Unknown)
+        self.add_key(name, credential, salt, answer, PinBound::Unknown, None)
     }
 
     /// Adds a hardware key as a way into the open vault. `credential` is
@@ -2930,7 +2875,10 @@ impl Vault {
     /// and `answer` what it answered: its key material, 32 bytes. `pin` is
     /// what the key said binds its PIN into the credential; it is kept with
     /// the way, and the page warns of a way whose PIN is not bound
-    /// (finding V-M2 of the audit of 25 December 2026).
+    /// (finding V-M2 of the audit of 25 December 2026). `apart`: that the
+    /// key denied every hardware key of the vault ([`Vault::tell_apart`]);
+    /// if the vault has one by now that it was not asked for, nothing is
+    /// written ([`SecretError::Busy`]).
     pub fn add_protected_hardware_key(
         &self,
         name: &str,
@@ -2938,6 +2886,19 @@ impl Vault {
         salt: [u8; KEY_LENGTH],
         answer: &Secret,
         pin: PinBound,
+        apart: &Apart,
+    ) -> Result<Way, SecretError> {
+        self.add_key(name, credential, salt, answer, pin, Some(apart))
+    }
+
+    fn add_key(
+        &self,
+        name: &str,
+        credential: &[u8],
+        salt: [u8; KEY_LENGTH],
+        answer: &Secret,
+        pin: PinBound,
+        apart: Option<&Apart>,
     ) -> Result<Way, SecretError> {
         let turn = self.turn()?;
         let (key, head) = self.ways_to_change(&turn)?;
@@ -2971,36 +2932,13 @@ impl Vault {
             pin,
         };
         let told = way.told();
-        // Which ways there are from now on, and what this key granted, are
-        // kept under the key of the vault first: the head is read without a
-        // key and is only a hint (`way_pins`). If the way is not written
-        // after this, the page says that the head and the vault disagree.
-        if head.ways.len() >= MAX_WAYS {
-            return Err(SecretError::TooManyWays);
-        }
-        let mut ways = head.ways.clone();
-        ways.push(way.clone());
-        let granted = pin.map(|pin| (told.id.as_str(), pin));
-        self.begin_ways(&turn, &key, HeadOnDisk::Now(head), &ways, granted)?;
-        // The head as it stands now: keeping the record wrote its index.
-        let (key, mut head) = self.ways_to_change(&turn)?;
-        let held = turn.held()?;
-        if head.ways.len() >= MAX_WAYS {
-            return Err(SecretError::TooManyWays);
-        }
-        // The record of the ways has made it a head of format 4 already;
-        // whatever holds this way is one in any case.
-        if head.format == FORMAT {
-            head = raised(&key, &head)?;
-        }
-        head.ways.push(way);
-        self.write_head(held, &head)?;
-        // The way is in. That the record says so as well is finished here;
-        // if this does not get written, the note of before names exactly
-        // these ways, and nothing reads as changed.
-        if let Ok((key, head)) = self.ways_to_change(&turn) {
-            let _ = self.finish_ways(&turn, &key, head);
-        }
+        let new = way_pins::NewKey {
+            id: &told.id,
+            pin,
+            apart,
+        };
+        let last = head.ways.len();
+        self.put_way_in(&turn, &key, head, way, last, Some(new))?;
         Ok(told)
     }
 
@@ -3014,7 +2952,9 @@ impl Vault {
     /// [`Vault::questions_for_new_key`]) and wraps the new key. Without
     /// one of them nothing is written ([`SecretError::MasterNeeded`],
     /// [`SecretError::KeysNeeded`]). Whether the vault would hang on too
-    /// little is said first.
+    /// little is said first, and with it, for the last master password,
+    /// whether the hardware keys that stay are known to be different devices
+    /// ([`SecretError::KeysNotApart`]).
     ///
     /// In format 2 the way is struck from the head, as it was before
     /// format 3, and `proofs` is not looked at.
@@ -3023,7 +2963,7 @@ impl Vault {
             |found, made| match found {
                 HeadOnDisk::Now(head) => {
                     if head.has_index() {
-                        self.prepare_rekey(head, Some(way), proofs, NewMaster::No, made);
+                        self.prepare_rekey(head, &[way], proofs, NewMaster::No, made);
                     }
                 }
                 HeadOnDisk::First(_) => {}
@@ -3038,10 +2978,17 @@ impl Vault {
                 if !enough(&head.ways) {
                     return Err(SecretError::TooFewWays);
                 }
+                // The step that gives up the way back: only over keys that
+                // are known to be different devices (`apart`). A hardware
+                // key that goes is not held by this: a lost one has to be
+                // removable.
+                if gone.kind() == WayKind::MasterPassword && !has_master_way(&head) {
+                    self.keys_stand_alone(turn, &key, &head)?;
+                }
                 if head.has_index() {
                     head.ways.insert(at, gone);
                     let renewed =
-                        self.rekey(held, &key, &head, Some(way), proofs, NewMaster::No, made)?;
+                        self.rekey(held, &key, &head, &[way], proofs, NewMaster::No, made)?;
                     self.open_again_unless_locked(renewed);
                     return Ok(());
                 }
@@ -3057,12 +3004,13 @@ impl Vault {
     /// keys from a master password that [`Vault::rekey`] will want over
     /// this head: with [`NewMaster::No`] the proof of the master password
     /// given, and in either case its way wrapped anew under a new salt, if
-    /// a way of a master password stays. Asks for nothing an open vault
-    /// would not get to, so that a locked one costs no Argon2id.
+    /// a way of a master password stays or a new one comes. Asks for
+    /// nothing an open vault would not get to, so that a locked one costs
+    /// no Argon2id.
     fn prepare_rekey<'a>(
         &self,
         head: &Head,
-        leaving: Option<&str>,
+        leaving: &[&str],
         proofs: &Proofs<'a>,
         master: NewMaster,
         made: &mut Derivations<'a>,
@@ -3070,8 +3018,9 @@ impl Vault {
         let stays = head
             .ways
             .iter()
-            .any(|way| way.kind() == WayKind::MasterPassword && Some(way.id()) != leaving);
-        let Some(given) = proofs.master.filter(|_| stays) else {
+            .any(|way| way.kind() == WayKind::MasterPassword && !leaving.contains(&way.id()));
+        let wanted = stays || master == NewMaster::Yes;
+        let Some(given) = proofs.master.filter(|_| wanted) else {
             return;
         };
         if master == NewMaster::No {
@@ -3133,7 +3082,7 @@ impl Vault {
             |found, made| match found {
                 HeadOnDisk::Now(head) => {
                     if head.format == SECOND_FORMAT {
-                        self.prepare_rekey(head, None, proofs, NewMaster::No, made);
+                        self.prepare_rekey(head, &[], proofs, NewMaster::No, made);
                     }
                 }
                 HeadOnDisk::First(_) => {}
@@ -3146,7 +3095,7 @@ impl Vault {
                     }
                 };
                 let held = turn.held()?;
-                let renewed = self.rekey(held, &key, &head, None, proofs, NewMaster::No, made)?;
+                let renewed = self.rekey(held, &key, &head, &[], proofs, NewMaster::No, made)?;
                 self.open_again_unless_locked(renewed);
                 Ok(())
             },
@@ -3886,11 +3835,11 @@ impl Vault {
             head
         };
         no_note_stands(entries, id)?;
-        let version = match index.find(id) {
-            Some(listed) => listed.version,
-            None if index.listed.len() >= MAX_LISTED => return Err(SecretError::TooLarge),
-            None => 0,
-        };
+        let known = index.find(id).map(|listed| listed.version);
+        if known.is_none() && index.listed.len() >= MAX_LISTED {
+            return Err(SecretError::TooLarge);
+        }
+        let version = known.unwrap_or(0);
         let next = index.take()?;
         index.set(Listed {
             id: id.as_str().to_owned(),
@@ -3907,8 +3856,22 @@ impl Vault {
             nonce,
             sealed,
         };
-        private_directory(entries)?;
-        write_whole(&entries.join(id.file_name()), &as_text(&entry)?)?;
+        let file = entries.join(id.file_name());
+        let text = as_text(&entry)?;
+        let written = private_directory(entries).and_then(|()| write_whole(&file, &text));
+        if let Err(failure) = written {
+            // The first write of this secret, and no file came of it: it
+            // goes from the index again, or one of Mimir's own could read as
+            // gone from now on (`own::WhenBegun`) although this run knows
+            // better.
+            let no_file = fs::symlink_metadata(&file)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+            if known.is_none() && no_file {
+                index.drop_id(id);
+                let _ = self.write_index(held, key, &head, &index);
+            }
+            return Err(failure);
+        }
         let _ = sync_directory(entries);
         index.set(Listed {
             id: id.as_str().to_owned(),
@@ -4062,8 +4025,11 @@ impl Vault {
     /// [`Vault::rewrite`]. Returns the new key with the head it opens;
     /// nothing is in memory yet.
     ///
-    /// `head` is the head as it is, `leaving` a way that is to go. In
-    /// format 3 the index and the files have to agree first
+    /// `head` is the head as it is, `leaving` the ways that are to go: one
+    /// ([`Vault::remove_way`]), several ([`Vault::keep_only_ways`]) or
+    /// none. With [`NewMaster::Yes`] the new master password wraps the new
+    /// key for the way of the one that stays, or gets a way of its own where
+    /// none stays. In format 3 the index and the files have to agree first
     /// ([`SecretError::Inconsistent`]); in format 2 every file under the
     /// name of a secret has to open ([`SecretError::Damaged`]). Either
     /// way no secret is left behind.
@@ -4080,7 +4046,7 @@ impl Vault {
         held: &VaultLock,
         key: &VaultKey,
         head: &Head,
-        leaving: Option<&str>,
+        leaving: &[&str],
         proofs: &Proofs<'a>,
         master: NewMaster,
         made: &mut Derivations<'a>,
@@ -4089,14 +4055,13 @@ impl Vault {
         let staying: Vec<&WayOnDisk> = head
             .ways
             .iter()
-            .filter(|way| Some(way.id()) != leaving)
+            .filter(|way| !leaving.contains(&way.id()))
             .collect();
         needs_are_met(&staying, leaving, proofs)?;
-        if master == NewMaster::No
-            && staying
-                .iter()
-                .any(|way| way.kind() == WayKind::MasterPassword)
-        {
+        let master_stays = staying
+            .iter()
+            .any(|way| way.kind() == WayKind::MasterPassword);
+        if master == NewMaster::No && master_stays {
             let given = proofs.master.ok_or(SecretError::MasterNeeded)?;
             self.master_attempt(held, has_master_way(head), || {
                 key_by_master(head, given, made)
@@ -4113,7 +4078,12 @@ impl Vault {
         let for_new_key = self.ways_for_new_key(key, head, &staying)?;
         let stand = self.stand_under(key, head)?;
         let pins = &for_new_key.pins;
-        let ways = wrapped_anew(&staying, proofs, &new_key, made, pins)?;
+        let mut ways = wrapped_anew(&staying, proofs, &new_key, made, pins)?;
+        if master == NewMaster::Yes && !master_stays {
+            // The place of the old one is empty: a way of its own.
+            let given = proofs.master.ok_or(SecretError::MasterNeeded)?;
+            ways.insert(0, password_way(given, &new_key, FORMAT, made)?);
+        }
         let entries = self.entries_named(head.entries_name())?;
         // Deletions while the vault was locked are taken in first, by the
         // one place that takes them in and tells of it (`settled`): a new
@@ -4211,14 +4181,15 @@ impl Vault {
         // the record is retired, so that a new one is made (`own::OWN`;
         // finding V-M3 of the audit of 25 December 2026).
         let (carried, next) = own::carried_under_a_new_key(carried, next, &lost)?;
-        // And the list of the ways that stay, with what each key granted.
+        // And the list of the ways that stay, with what each key granted and
+        // denied; and what this new key gives up, until the log has it.
         let staying_ways: Vec<WayOnDisk> = ways.iter().map(|(way, _)| way.clone()).collect();
         let (carried, next) = way_pins::carried_with_ways(
             carried,
             next,
             &staying_ways,
-            pins,
-            for_new_key.kept_before,
+            &for_new_key,
+            &given_up,
         )?;
         if carried.len() > MAX_LISTED {
             return Err(SecretError::TooLarge);
@@ -4496,7 +4467,7 @@ impl Vault {
 /// each hardware key. No answer for a way that is not among them.
 fn needs_are_met(
     staying: &[&WayOnDisk],
-    leaving: Option<&str>,
+    leaving: &[&str],
     proofs: &Proofs,
 ) -> Result<(), SecretError> {
     for way in staying {
@@ -4529,10 +4500,10 @@ fn needs_are_met(
             }
         }
     }
-    // The answer of the way that leaves may come along (whoever asked
+    // The answer of a way that leaves may come along (whoever asked
     // asked every key); it is used for nothing.
     let unknown = proofs.keys.iter().any(|answer| {
-        Some(answer.way.as_str()) != leaving
+        !leaving.contains(&answer.way.as_str())
             && !staying
                 .iter()
                 .any(|way| way.kind() == WayKind::HardwareKey && way.id() == answer.way)
@@ -4756,7 +4727,13 @@ fn judge(
         return Ok(Judged::DeletedWhileLocked);
     }
     Ok(match found {
-        None if listed.version == 0 => Judged::Absent,
+        // A first write that was begun. Its file may have been there: the
+        // index says the same of a write whose last step failed. For one of
+        // Mimir's own that nothing else tells of, like the marks of
+        // isolation, that is `Missing`, or whoever deletes the file makes it
+        // "never there" (finding L3 of the review of `ea61f7d0`; the table
+        // says which, `own::WhenBegun`).
+        None if listed.version == 0 && !own::begun_is_missing(id) => Judged::Absent,
         None => Judged::Missing,
         Some(None) => Judged::Foreign,
         Some(Some((secret, version))) => {
@@ -4811,8 +4788,8 @@ fn opened_entry(key: &VaultKey, id: &SecretId, text: &str) -> Option<(Secret, u6
 
 /// Takes into the index what crashes and deletions while locked left
 /// behind: a write that was begun takes the number its file has, one that
-/// never got to its file goes; a deletion that was begun is finished; a
-/// secret with a note of a deletion while locked goes. Says whether the
+/// never got to its file goes (but for what [`judge`] calls missing then);
+/// a deletion that was begun is finished; a secret with a note of a deletion while locked goes. Says whether the
 /// index changed, and the notes that may go once it is written. A note for
 /// one of [`OWN_SECRETS`] is left as it is and changes nothing.
 fn settle(
@@ -6012,3 +5989,15 @@ mod one_turn_tests;
 #[cfg(test)]
 #[path = "secrets/renewal_tests.rs"]
 mod renewal_tests;
+
+#[cfg(test)]
+#[path = "secrets/apart_tests.rs"]
+mod apart_tests;
+
+#[cfg(test)]
+#[path = "secrets/set_master_tests.rs"]
+mod set_master_tests;
+
+#[cfg(test)]
+#[path = "secrets/keep_only_tests.rs"]
+mod keep_only_tests;

@@ -317,6 +317,9 @@ use crate::theme::{
 use crate::vault_content::HoldsVaultContent;
 
 mod advice;
+mod by_key;
+mod keep_only;
+mod ways;
 
 actions!(
     vault_page,
@@ -530,6 +533,15 @@ pub enum VaultRefusal {
     WrongName,
     /// The way stays: too few ways into the vault would be left.
     TooFewWays,
+    /// The key that was to be added is a way in already: nothing was added.
+    /// Which one it is comes with [`VaultPage::refused_with`].
+    KeyAlreadyAWay,
+    /// The master password stays: the keys that would be left are not known
+    /// to be different devices.
+    KeysNotApart,
+    /// What was proved before does not count any more: nothing was added,
+    /// and no key was asked.
+    ProofOver,
     /// The key cannot be added under this name, or the vault holds as many
     /// ways as it can.
     NameRefused,
@@ -591,7 +603,10 @@ impl VaultRefusal {
     fn is_of_the_key(self) -> bool {
         matches!(
             self,
-            Self::KeyHeld { .. } | Self::KeyRefused { .. } | Self::NotThisKey
+            Self::KeyHeld { .. }
+                | Self::KeyRefused { .. }
+                | Self::NotThisKey
+                | Self::KeyAlreadyAWay
         )
     }
 }
@@ -625,6 +640,23 @@ pub enum VaultPageEvent {
         pin: SecretText,
         confirmed: bool,
     },
+    /// Prove this hardware key, which is a way in, before it is unplugged
+    /// for a new one. The answer comes back in [`VaultPage::proof_kept`].
+    ProveForNewKeyRequested {
+        way: String,
+        pin: SecretText,
+        confirmed: bool,
+    },
+    /// The user cancels, or left the form: what was proved is forgotten.
+    ProofForgotten,
+    /// Set a master password with this hardware key as the proof: another
+    /// one, or the one the vault has none of.
+    SetMasterByKeyRequested {
+        way: String,
+        pin: SecretText,
+        confirmed: bool,
+        new: SecretText,
+    },
     /// Make the hardware key that is plugged in a way into the vault, under
     /// this name.
     AddKeyRequested {
@@ -635,6 +667,13 @@ pub enum VaultPageEvent {
     },
     /// Remove this way into the vault. The user was asked and said yes.
     RemoveWayRequested { proof: VaultProof, way: String },
+    /// Remove exactly these ways in one step, each of them named to the
+    /// user, and set this master password with it if there is one.
+    KeepOnlyRequested {
+        proof: VaultProof,
+        drop: Vec<String>,
+        new: Option<SecretText>,
+    },
     /// Give the vault another master password.
     ChangePasswordRequested { old: SecretText, new: SecretText },
     /// Delete the vault. `name` is its name as the user typed it out.
@@ -713,6 +752,7 @@ impl fmt::Debug for ProofShown<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
             VaultProof::Master { .. } => formatter.write_str("Master(\u{2026})"),
+            VaultProof::Before {} => formatter.write_str("Before"),
             VaultProof::Key { way, confirmed, .. } => formatter
                 .debug_struct("Key")
                 .field("way", way)
@@ -747,6 +787,20 @@ impl fmt::Debug for VaultPageEvent {
                 .field("pin", &Hidden)
                 .field("confirmed", confirmed)
                 .finish(),
+            Self::ProveForNewKeyRequested { way, confirmed, .. } => formatter
+                .debug_struct("ProveForNewKeyRequested")
+                .field("way", way)
+                .field("pin", &Hidden)
+                .field("confirmed", confirmed)
+                .finish(),
+            Self::ProofForgotten => formatter.write_str("ProofForgotten"),
+            Self::SetMasterByKeyRequested { way, confirmed, .. } => formatter
+                .debug_struct("SetMasterByKeyRequested")
+                .field("way", way)
+                .field("pin", &Hidden)
+                .field("confirmed", confirmed)
+                .field("new", &Hidden)
+                .finish(),
             Self::AddKeyRequested {
                 proof,
                 name,
@@ -758,6 +812,12 @@ impl fmt::Debug for VaultPageEvent {
                 .field("name", name)
                 .field("pin", &Hidden)
                 .field("confirmed", confirmed)
+                .finish(),
+            Self::KeepOnlyRequested { proof, drop, new } => formatter
+                .debug_struct("KeepOnlyRequested")
+                .field("proof", &ProofShown(proof))
+                .field("drop", drop)
+                .field("new", &new.as_ref().map(|_| Hidden))
                 .finish(),
             Self::RemoveWayRequested { proof, way } => formatter
                 .debug_struct("RemoveWayRequested")
@@ -838,6 +898,9 @@ impl Refusals {
             ErrorCode::WrongSecret => self.wrong_secret,
             ErrorCode::Invalid => self.invalid,
             ErrorCode::TooFewWays => VaultRefusal::TooFewWays,
+            ErrorCode::KeyAlreadyAWay => VaultRefusal::KeyAlreadyAWay,
+            ErrorCode::KeysNotApart => VaultRefusal::KeysNotApart,
+            ErrorCode::ProofOver => VaultRefusal::ProofOver,
             ErrorCode::Busy => VaultRefusal::Busy,
             ErrorCode::KeysNeeded => VaultRefusal::KeysNeeded,
             ErrorCode::MasterNeeded => VaultRefusal::MasterNeeded,
@@ -873,6 +936,9 @@ impl VaultPageEvent {
                 (NotThisKey, Failed)
             }
             Self::TakeOverRequested { .. }
+            | Self::ProveForNewKeyRequested { .. }
+            | Self::SetMasterByKeyRequested { .. }
+            | Self::KeepOnlyRequested { .. }
             | Self::SealsAnewRequested { .. }
             | Self::RecordKeyAnewRequested { .. } => (WrongProof, Failed),
             // A way in was asked for once more: the proof is wrong.
@@ -1109,6 +1175,8 @@ enum Stop {
     NewAgain,
     /// The field of the master password as the proof.
     Proof,
+    /// The master password as the proof, where the form leaves a choice.
+    ProofMaster,
     /// A hardware key that can be the proof, by its place among the keys.
     ProofKey(usize),
     /// The field for the PIN of the key that is the proof.
@@ -1134,6 +1202,8 @@ enum Stop {
     WayRemove(usize),
     /// The action under the ways that adds a hardware key.
     AddKey,
+    /// The action under them that keeps only the ways that are here.
+    KeepOnly,
     /// The action of a secret's row, by its place: it asks whether to
     /// delete.
     Delete(usize),
@@ -1195,11 +1265,19 @@ struct Asked {
 enum Form {
     /// Open the vault with this hardware key.
     KeyUnlock { way: String },
-    /// Make the key that is plugged in a way into the vault.
+    /// Make the key that is plugged in a way into the vault. With another
+    /// key as the proof this is the first of two steps: that key proves
+    /// itself.
     AddKey,
+    /// The second step: the key that was plugged in instead becomes a way
+    /// in, on the proof of before.
+    SwapKey,
     /// Remove this way.
     RemoveWay { way: String },
-    /// Give the vault another master password.
+    /// Remove every way that does not prove itself now, and maybe set a new
+    /// master password with it.
+    KeepOnly,
+    /// Give the vault another master password, or the one it has none of.
     ChangePassword,
     /// Delete the vault.
     DeleteVault,
@@ -1231,7 +1309,8 @@ struct Opened {
 enum ProofBy {
     /// The master password, where the vault has one.
     Master,
-    /// A hardware key that is a way in, where it has none.
+    /// A hardware key that is a way in: where it has none, and where the
+    /// user chose it.
     Key,
 }
 
@@ -1260,6 +1339,8 @@ enum Act {
     Look,
     /// Gives the extra yes for this attempt, or takes it back.
     Confirm,
+    /// Chooses the master password as the proof.
+    ProveByMaster,
     /// Chooses the key with this id as the proof.
     ProveWith(String),
     /// Chooses to replace the conflict of this name with what the file
@@ -1318,6 +1399,12 @@ enum Problem {
     WrongName,
     /// The core keeps the way: too few would be left.
     TooFewWays,
+    /// The key is a way in already.
+    KeyAlready,
+    /// The keys that would be left may be one device.
+    KeysNotApart,
+    /// The proof from before is over.
+    ProofOver,
     /// The core did not take the name of the key.
     NameRefused,
     /// The key is no key of this vault.
@@ -1376,6 +1463,10 @@ enum Done {
     Added,
     Removed,
     Changed,
+    /// The vault that had no master password has one.
+    MasterSet,
+    /// Only the ways that were here are left: so many.
+    KeptOnly(usize),
     Deleted,
     /// So many secrets went into the export file.
     Exported(u32),
@@ -1404,6 +1495,8 @@ impl Done {
             Done::Added => t!("vault.done_added").into_owned(),
             Done::Removed => t!("vault.done_removed").into_owned(),
             Done::Changed => t!("vault.done_changed").into_owned(),
+            Done::MasterSet => t!("vault.done_master_set").into_owned(),
+            Done::KeptOnly(count) => t!("vault.done_keep_only", count = count).into_owned(),
             Done::Deleted => t!("vault.done_deleted").into_owned(),
             Done::Exported(count) => t!("vault.done_exported", count = count).into_owned(),
             Done::Imported {
@@ -1491,6 +1584,9 @@ pub struct VaultPage {
     /// The key the user chose as the proof, by its id. Without a choice
     /// the first key is the proof.
     proves_with: Option<String>,
+    /// What the user chose to prove with in the open form, where it leaves a
+    /// choice.
+    proof_choice: Option<ProofBy>,
     /// What the export file of the open import holds, once the owner has
     /// said so; with it the path it was read from. The import itself goes
     /// to that path and no other.
@@ -1522,6 +1618,9 @@ pub struct VaultPage {
     /// request that is on its way left: each time the key waits to be
     /// touched. It says which touch the page asks for, and nothing else.
     touches: u8,
+    /// What the way is called that the key which was to be added is
+    /// already, as the core said with its refusal; data, fit to be shown.
+    already: Option<String>,
     asked: Option<Asked>,
     /// How the vault stands as a whole, as the owner last said: its
     /// format, what its index found, and which hardware keys have answered
@@ -1628,6 +1727,7 @@ impl VaultPage {
             form: None,
             yes: false,
             proves_with: None,
+            proof_choice: None,
             holds: None,
             reading_from: None,
             replace: BTreeSet::new(),
@@ -1638,6 +1738,7 @@ impl VaultPage {
             problem_placed: false,
             sent: false,
             touches: 0,
+            already: None,
             asked: None,
             health: None,
             locking: None,
@@ -1737,6 +1838,7 @@ impl VaultPage {
         if self.view.key != view.key {
             self.forget_what_was_for_the_key();
         }
+        let had_master = self.has_master();
         self.view = view;
         if key_spoke && !another_status {
             // The key spoke, the vault did not: a request that is on its
@@ -1780,8 +1882,10 @@ impl VaultPage {
                 self.clear_typed(cx);
                 self.yes = false;
                 self.done = match opened.form {
-                    Form::AddKey => Some(Done::Added),
+                    Form::AddKey | Form::SwapKey => Some(Done::Added),
                     Form::RemoveWay { .. } => Some(Done::Removed),
+                    Form::KeepOnly => Some(Done::KeptOnly(self.view.ways.len())),
+                    Form::ChangePassword if !had_master => Some(Done::MasterSet),
                     Form::ChangePassword => Some(Done::Changed),
                     Form::SealsAnew => Some(Done::SealsAnew),
                     Form::RecordKeyAnew => Some(Done::RecordKeyAnew),
@@ -1852,6 +1956,7 @@ impl VaultPage {
         self.sent = false;
         self.said = Some(Said::Refused(refusal));
         self.done = None;
+        self.prove_again(refusal, cx);
         // After a word of the key the page asks it how it stands before it
         // shows a field for a PIN again: tries may be gone. That question
         // costs no try, and nothing else is sent by itself.
@@ -2283,7 +2388,12 @@ impl VaultPage {
             return Vec::new();
         };
         let (needs, leaving) = match form {
-            Form::ChangePassword => (health.layout == VaultLayout::Current, None),
+            // A vault that has no master password gets one as a way more:
+            // its key stays.
+            Form::ChangePassword => {
+                let new_key = health.layout == VaultLayout::Current && self.has_master();
+                (new_key, None)
+            }
             Form::RemoveWay { way } => (health.layout == VaultLayout::Current, Some(way.as_str())),
             Form::TakeOver => (true, None),
             _ => (false, None),
@@ -2524,14 +2634,19 @@ impl VaultPage {
         let proof = u8::from(self.proof_by() == Some(ProofBy::Key));
         match self.shown_form()? {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => Some(1),
-            Form::AddKey => Some(3 + proof),
+            // The first step: the proving key alone.
+            Form::AddKey if proof == 1 => Some(1),
+            // And before that once for each hardware key that is a way in
+            // already: is it this one?
+            Form::AddKey | Form::SwapKey => Some(self.asked_first().saturating_add(3)),
+            Form::ChangePassword | Form::KeepOnly => (proof == 1).then_some(1),
             Form::RemoveWay { .. }
             | Form::DeleteVault
             | Form::Export
             | Form::TakeOver
             | Form::SealsAnew
             | Form::RecordKeyAnew => (proof == 1).then_some(1),
-            Form::ChangePassword | Form::Import => None,
+            Form::Import => None,
         }
     }
 
@@ -2542,8 +2657,12 @@ impl VaultPage {
     /// review of 25 December 2026, VH2-L5). The page never says "3 of 3"
     /// while the key blinks a fourth time.
     fn touch_of(&self, needed: u8) -> (u8, u8) {
-        let one_more = matches!(self.shown_form(), Some(Form::AddKey))
-            && self.touches == needed.saturating_add(1);
+        let new_key = match self.shown_form() {
+            Some(Form::SwapKey) => true,
+            Some(Form::AddKey) => self.proof_by() != Some(ProofBy::Key),
+            _ => false,
+        };
+        let one_more = new_key && self.touches == needed.saturating_add(1);
         if one_more {
             (self.touches, self.touches)
         } else {
@@ -2653,9 +2772,18 @@ impl VaultPage {
             .any(|way| way.kind == VaultWayKind::MasterPassword)
     }
 
-    /// By which way a way in is given once more: the master password if
-    /// the vault has one, else a hardware key.
+    /// By which way a way in is given once more in the open form, or in one
+    /// that leaves no choice ([`VaultPage::proof_by_for`]).
     fn proof_by(&self) -> Option<ProofBy> {
+        match self.shown_form() {
+            Some(form) => self.proof_by_for(form),
+            None => self.usual_proof(),
+        }
+    }
+
+    /// Without a choice of the user's: the master password if the vault has
+    /// one, else a hardware key.
+    fn usual_proof(&self) -> Option<ProofBy> {
         if self.has_master() {
             Some(ProofBy::Master)
         } else if self.key_ways().next().is_some() {
@@ -2666,11 +2794,12 @@ impl VaultPage {
     }
 
     /// The key that is the proof: the one the user chose, if it is still a
-    /// way in, else the first.
+    /// way in, else the first (of those that stay, where others go).
     fn proving_key(&self) -> Option<&VaultWay> {
         let chosen = self.proves_with.as_deref();
         self.key_ways()
             .find(|way| Some(way.id.as_str()) == chosen)
+            .or_else(|| self.first_that_answered())
             .or_else(|| self.key_ways().next())
     }
 
@@ -2710,14 +2839,19 @@ impl VaultPage {
     /// Whether a form sends a PIN to a key.
     fn uses_key(&self, form: &Form) -> bool {
         match form {
-            Form::KeyUnlock { .. } | Form::AddKey | Form::NewKeyAnswer { .. } => true,
+            Form::KeyUnlock { .. }
+            | Form::AddKey
+            | Form::SwapKey
+            | Form::NewKeyAnswer { .. } => true,
             Form::RemoveWay { .. }
+            | Form::KeepOnly
+            | Form::ChangePassword
             | Form::DeleteVault
             | Form::Export
             | Form::TakeOver
             | Form::SealsAnew
-            | Form::RecordKeyAnew => self.proof_by() == Some(ProofBy::Key),
-            Form::ChangePassword | Form::Import => false,
+            | Form::RecordKeyAnew => self.proof_by_for(form) == Some(ProofBy::Key),
+            Form::Import => false,
         }
     }
 
@@ -2775,11 +2909,18 @@ impl VaultPage {
             // Only while the owner says that the record is orphaned.
             Form::RecordKeyAnew => open && !self.view.ways.is_empty() && self.record_orphaned(),
             Form::AddKey => open && !self.view.ways.is_empty(),
+            // Only on the proof of a key that is a way in.
+            Form::SwapKey => open && self.key_ways().next().is_some(),
             // Only a way whose removal leaves enough ways in: the core
             // would refuse any other, always.
             Form::RemoveWay { way } => open && self.way(way).is_some() && self.may_remove(way),
             // A new key of the vault reads every secret into the memory.
-            Form::ChangePassword => self.lists() && self.has_master() && !self.memory_shut(),
+            // Without a master password a key sets one, in an open vault.
+            Form::ChangePassword => {
+                let by_key = open && self.key_ways().next().is_some();
+                self.lists() && (self.has_master() || by_key) && !self.memory_shut()
+            }
+            Form::KeepOnly => self.can_keep_only(open),
             Form::DeleteVault => self.lists() && !self.view.ways.is_empty(),
             // Only out of an open vault, with a way in to prove it by.
             Form::Export => open && !self.view.ways.is_empty(),
@@ -2819,6 +2960,7 @@ impl VaultPage {
             Form::KeyUnlock { .. } | Form::NewKeyAnswer { .. } => self.keys_usable(),
             Form::AddKey => self.keys_usable() && self.can_prove(),
             Form::RemoveWay { .. }
+            | Form::KeepOnly
             | Form::DeleteVault
             | Form::TakeOver
             | Form::SealsAnew
@@ -2826,7 +2968,10 @@ impl VaultPage {
             // An export that would hold nothing is not offered: the
             // section says why instead.
             Form::Export => self.can_prove() && !self.view.kept.is_empty(),
-            Form::ChangePassword | Form::Import => true,
+            Form::ChangePassword => self.has_master() || self.keys_usable(),
+            // No action opens it: the first step leads here.
+            Form::SwapKey => false,
+            Form::Import => true,
         }
     }
 
@@ -2883,19 +3028,42 @@ impl VaultPage {
             Form::TakeOver | Form::SealsAnew | Form::RecordKeyAnew => {
                 self.proof_missing(cx).then_some(Problem::ProofEmpty)
             }
-            Form::AddKey => {
+            // The first of two steps: only the proving key.
+            Form::AddKey if self.proof_by_for(form) == Some(ProofBy::Key) => {
+                self.proof_missing(cx).then_some(Problem::ProofEmpty)
+            }
+            Form::AddKey | Form::SwapKey => {
+                let proof_missing = matches!(form, Form::AddKey) && self.proof_missing(cx);
                 if self.name.read(cx).text().trim().is_empty() {
                     Some(Problem::NameEmpty)
-                } else if self.proof_missing(cx) {
+                } else if proof_missing {
                     Some(Problem::ProofEmpty)
                 } else {
                     pin_missing.then_some(Problem::PinEmpty)
                 }
             }
             Form::RemoveWay { .. } => self.proof_missing(cx).then_some(Problem::ProofEmpty),
+            // A new master password is the user's choice, and then it is one
+            // like any other.
+            Form::KeepOnly => {
+                let new = self.new_master.read(cx).text();
+                let again = self.again.read(cx).text();
+                if self.proof_missing(cx) {
+                    Some(Problem::ProofEmpty)
+                } else if !new.is_empty() && new.chars().count() < MIN_MASTER {
+                    Some(Problem::Short)
+                } else if new != again {
+                    Some(Problem::Differ)
+                } else {
+                    None
+                }
+            }
             Form::ChangePassword => {
                 let new = self.new_master.read(cx).text();
-                if self.master.read(cx).text().is_empty() {
+                let by_key = self.proof_by_for(form) == Some(ProofBy::Key);
+                if by_key && self.proof_missing(cx) {
+                    Some(Problem::ProofEmpty)
+                } else if !by_key && self.master.read(cx).text().is_empty() {
                     Some(Problem::OldEmpty)
                 } else if new.chars().count() < MIN_MASTER {
                     Some(Problem::Short)
@@ -2957,6 +3125,9 @@ impl VaultPage {
                 VaultRefusal::WrongProof => Problem::WrongProof,
                 VaultRefusal::WrongName => Problem::WrongName,
                 VaultRefusal::TooFewWays => Problem::TooFewWays,
+                VaultRefusal::KeyAlreadyAWay => Problem::KeyAlready,
+                VaultRefusal::KeysNotApart => Problem::KeysNotApart,
+                VaultRefusal::ProofOver => Problem::ProofOver,
                 VaultRefusal::NameRefused => Problem::NameRefused,
                 VaultRefusal::NotThisKey => Problem::NotThisKey,
                 VaultRefusal::Busy => Problem::Busy,
@@ -3001,6 +3172,9 @@ impl VaultPage {
                 let left = self.left_without();
                 t!("vault.too_few_ways", left = left).into_owned()
             }
+            Problem::KeyAlready => self.key_already_text(),
+            Problem::KeysNotApart => t!("vault.keys_not_apart_refused").into_owned(),
+            Problem::ProofOver => t!("vault.proof_over").into_owned(),
             Problem::NameRefused => t!("vault.name_refused").into_owned(),
             Problem::NotThisKey => t!("vault.not_this_key").into_owned(),
             Problem::Busy => t!("vault.busy").into_owned(),
@@ -3082,13 +3256,14 @@ impl VaultPage {
     /// frame shows that place is found out while the frame is built.
     fn place_of(&self, problem: Problem) -> Option<Place> {
         let changing = matches!(self.shown_form(), Some(Form::ChangePassword));
+        let keeping = matches!(self.shown_form(), Some(Form::KeepOnly));
         let proof = match self.proof_by() {
             Some(ProofBy::Key) => Stop::ProofPin,
             _ => Stop::Proof,
         };
         let place = match problem {
-            Problem::Short if changing => Place::Field(Stop::New),
-            Problem::Differ if changing => Place::Field(Stop::NewAgain),
+            Problem::Short if changing || keeping => Place::Field(Stop::New),
+            Problem::Differ if changing || keeping => Place::Field(Stop::NewAgain),
             Problem::Wrong if changing => Place::Field(Stop::Old),
             // A master password that was not tried: at the field it was
             // typed in, the old one where it is changed, the proof in a
@@ -3106,12 +3281,16 @@ impl VaultPage {
             Problem::NameDiffers | Problem::WrongName => Place::Field(Stop::DeleteName),
             Problem::NoYes => Place::Yes,
             Problem::TooFewWays
+            | Problem::KeysNotApart
             | Problem::KeysNeeded
             | Problem::MasterNeeded
             | Problem::Inconsistent => Place::Answers,
-            Problem::NotThisKey | Problem::Busy | Problem::Held(..) | Problem::Refused(..) => {
-                Place::Key
-            }
+            Problem::NotThisKey
+            | Problem::ProofOver
+            | Problem::KeyAlready
+            | Problem::Busy
+            | Problem::Held(..)
+            | Problem::Refused(..) => Place::Key,
             // After the file was read its path is no field any more: what
             // is said of it stands under the band.
             Problem::FileEmpty | Problem::NoPlace | Problem::NotAnExport => {
@@ -3377,7 +3556,9 @@ impl VaultPage {
     /// a page that is not shown.
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.clear_typed(cx);
-        self.form = None;
+        if let Some(opened) = self.form.take() {
+            self.forget_the_proof(&opened.form, cx);
+        }
         self.yes = false;
         self.asked = None;
         self.said = None;
@@ -3425,6 +3606,7 @@ impl VaultPage {
         self.yes = false;
         // What an earlier import read and chose is not this one's.
         self.forget_the_import();
+        self.proof_choice = None;
         let uses_key = self.uses_key(&form);
         self.form = Some(Opened { form, from });
         if uses_key {
@@ -3447,6 +3629,7 @@ impl VaultPage {
         let Some(opened) = self.form.take() else {
             return;
         };
+        self.forget_the_proof(&opened.form, cx);
         self.clear_typed(cx);
         self.yes = false;
         self.said = None;
@@ -3467,6 +3650,11 @@ impl VaultPage {
         // be older than the state, and nothing is sent to a key that takes
         // no PIN.
         if self.sent || !self.has_place_for(&form) || !self.sendable(&form) {
+            return;
+        }
+        // Nor is what the core would refuse: the form says what is missing
+        // in the place of its action.
+        if form == Form::KeepOnly && !self.keep_plan(cx).can_be_done() {
             return;
         }
         if let Some(problem) = self.form_problem(&form, cx) {
@@ -3519,9 +3707,29 @@ impl VaultPage {
                 };
                 VaultPageEvent::RecordKeyAnewRequested { proof }
             }
-            Form::AddKey => {
-                let Some(proof) = self.proof(confirmed, cx) else {
-                    return;
+            Form::AddKey | Form::SwapKey => {
+                let proof = if matches!(form, Form::SwapKey) {
+                    Some(VaultProof::Before {})
+                } else {
+                    self.proof(confirmed, cx)
+                };
+                let proof = match proof {
+                    None => return,
+                    // The first step: the proving key alone.
+                    Some(VaultProof::Key {
+                        way,
+                        pin,
+                        confirmed,
+                    }) => {
+                        let prove = VaultPageEvent::ProveForNewKeyRequested {
+                            way,
+                            pin,
+                            confirmed,
+                        };
+                        self.send_off(prove, false, window, cx);
+                        return;
+                    }
+                    Some(proof) => proof,
                 };
                 VaultPageEvent::AddKeyRequested {
                     proof,
@@ -3537,9 +3745,33 @@ impl VaultPage {
                 };
                 VaultPageEvent::RemoveWayRequested { proof, way }
             }
-            Form::ChangePassword => VaultPageEvent::ChangePasswordRequested {
-                old: secret_in(&self.master, cx),
-                new: secret_in(&self.new_master, cx),
+            Form::KeepOnly => {
+                let Some(proof) = self.proof(confirmed, cx) else {
+                    return;
+                };
+                let typed = !self.new_master.read(cx).text().is_empty();
+                VaultPageEvent::KeepOnlyRequested {
+                    proof,
+                    // The very ways the warning named.
+                    drop: self.keep_plan(cx).drop,
+                    new: typed.then(|| secret_in(&self.new_master, cx)),
+                }
+            }
+            Form::ChangePassword => match self.proof(confirmed, cx) {
+                Some(VaultProof::Key {
+                    way,
+                    pin,
+                    confirmed,
+                }) => VaultPageEvent::SetMasterByKeyRequested {
+                    way,
+                    pin,
+                    confirmed,
+                    new: secret_in(&self.new_master, cx),
+                },
+                _ => VaultPageEvent::ChangePasswordRequested {
+                    old: secret_in(&self.master, cx),
+                    new: secret_in(&self.new_master, cx),
+                },
             },
             Form::DeleteVault => {
                 let Some(proof) = self.proof(confirmed, cx) else {
@@ -3581,6 +3813,18 @@ impl VaultPage {
                 },
             },
         };
+        self.send_off(event, keeps_path, window, cx);
+    }
+
+    /// Hands the request of a form to the owner; from here on the page waits
+    /// for the answer.
+    fn send_off(
+        &mut self,
+        event: VaultPageEvent,
+        keeps_path: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Every field is empty from here on, and the page keeps nothing to
         // try again with, but the path of a file. The yes was for this
         // attempt.
@@ -3641,6 +3885,7 @@ impl VaultPage {
                 self.shown_form(),
                 Some(
                     Form::RemoveWay { .. }
+                        | Form::KeepOnly
                         | Form::DeleteVault
                         | Form::TakeOver
                         | Form::SealsAnew
@@ -3891,7 +4136,11 @@ impl VaultPage {
             Act::Look => self.ask_the_key(cx),
             // A choice of the user's, made and taken back by the user.
             Act::Confirm => self.yes = !self.yes,
-            Act::ProveWith(id) => self.proves_with = Some(id),
+            Act::ProveByMaster => self.choose_proof(ProofBy::Master, cx),
+            Act::ProveWith(id) => {
+                self.proves_with = Some(id);
+                self.choose_proof(ProofBy::Key, cx);
+            }
             // Only a conflict of what the file holds can be chosen, and
             // only while nothing is on its way.
             Act::Replace(name) => {
@@ -4545,8 +4794,9 @@ impl VaultPage {
         };
         match &form {
             Form::KeyUnlock { way } => self.key_unlock_blocks(blocks, way, problem, window, cx),
-            Form::AddKey => self.add_key_blocks(blocks, problem, window, cx),
+            Form::AddKey | Form::SwapKey => self.add_key_blocks(blocks, problem, window, cx),
             Form::RemoveWay { way } => self.remove_blocks(blocks, way, problem, window, cx),
+            Form::KeepOnly => self.keep_only_blocks(blocks, problem, window, cx),
             Form::ChangePassword => self.change_blocks(blocks, problem, window, cx),
             Form::DeleteVault => self.delete_vault_blocks(blocks, problem, window, cx),
             Form::Export => self.export_blocks(blocks, problem, window, cx),
@@ -4770,6 +5020,7 @@ impl VaultPage {
     ) {
         let why = form_sentence("vault-why-proof", t!("vault.why_proof").into_owned());
         self.push(blocks, why.mt(m(PAD)));
+        self.proof_choice_row(blocks, window, cx);
         match self.proof_by() {
             Some(ProofBy::Master) => self.typed_row(
                 blocks,
@@ -4780,47 +5031,7 @@ impl VaultPage {
                 PAD_SMALL,
             ),
             Some(ProofBy::Key) => {
-                let chosen = self.proving_key().map(|way| way.id.clone());
-                let keys: Vec<VaultWay> = self.key_ways().cloned().collect();
-                let mut options = div().flex().flex_wrap().items_start().gap(m(PAD_SMALL));
-                for (index, way) in keys.into_iter().enumerate() {
-                    let on = chosen.as_deref() == Some(way.id.as_str());
-                    let option = self.option(
-                        Choice {
-                            stop: Stop::ProofKey(index),
-                            act: Act::ProveWith(way.id),
-                            selector: format!("vault-proof-key-{index}"),
-                            on,
-                            words: as_data(&way.name),
-                        },
-                        window,
-                        cx,
-                    );
-                    options = options.child(option);
-                }
-                let row = form_row(
-                    Some(t!("vault.proof_with").into_owned()),
-                    value_column().child(options),
-                    false,
-                );
-                self.push(blocks, row.mt(m(PAD_SMALL)));
-                if at_the_key {
-                    self.key_blocks(blocks, problem, window, cx);
-                }
-                // No field for a PIN the key would not get.
-                if self.key_takes_pin() {
-                    self.typed_row(
-                        blocks,
-                        Stop::ProofPin,
-                        t!("vault.proof_pin").into_owned(),
-                        Some(pin_kept_nowhere("vault-proof-pin-kept-nowhere")),
-                        problem,
-                        PAD_SMALL,
-                    );
-                    if at_the_key {
-                        self.yes_block(blocks, problem, window, cx);
-                    }
-                }
+                self.proof_by_key_rows(blocks, at_the_key, problem, window, cx);
             }
             None => {}
         }
@@ -4921,11 +5132,21 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.form_head(
-            blocks,
-            "vault-form-add-key",
-            t!("vault.add_key").into_owned(),
-        );
+        // On the proof of another key: that was the step before.
+        let swapped = matches!(self.shown_form(), Some(Form::SwapKey));
+        if !swapped && self.proof_by() == Some(ProofBy::Key) {
+            self.prove_first_blocks(blocks, problem, window, cx);
+            return;
+        }
+        let selector = if swapped {
+            "vault-form-swap-key"
+        } else {
+            "vault-form-add-key"
+        };
+        self.form_head(blocks, selector, t!("vault.add_key").into_owned());
+        if swapped {
+            self.swap_now_block(blocks);
+        }
         self.key_blocks(blocks, problem, window, cx);
         let ready = self.key_takes_pin();
         if ready {
@@ -4940,14 +5161,19 @@ impl VaultPage {
                 problem,
                 PAD,
             );
-            self.proof_blocks(blocks, false, problem, window, cx);
+            if !swapped {
+                self.proof_blocks(blocks, false, problem, window, cx);
+            }
             // While the ways read "changed": the list as it stands, which
             // sending this form confirms.
             if let Some(confirm) = self.ways_confirm_says() {
                 let line = form_sentence("vault-ways-confirm", confirm);
                 self.push(blocks, line.mt(m(PAD)));
             }
-            // Said before the first touch: there will be two, and why.
+            // Said before the first touch: the key is asked first whether it
+            // is one of those that are ways in.
+            self.asked_first_block(blocks);
+            // Then there will be two, and why.
             let touches = form_sentence("vault-two-touches", t!("vault.two_touches").into_owned());
             self.push(blocks, touches.mt(m(PAD)));
             // And a third time, without the PIN: the test whether the key
@@ -5001,9 +5227,12 @@ impl VaultPage {
         let master = self
             .way(way)
             .is_some_and(|way| way.kind == VaultWayKind::MasterPassword);
-        // What it means is read before anything is typed for it.
+        // What it means is read before anything is typed for it, and so is
+        // that it cannot go yet.
+        let mut apart = true;
         if master {
             self.key_lost_block(blocks);
+            apart = self.not_apart_block(blocks);
         }
         self.proof_blocks(blocks, true, problem, window, cx);
 
@@ -5024,7 +5253,8 @@ impl VaultPage {
         let form = Form::RemoveWay {
             way: way.to_owned(),
         };
-        let answered = self.waiting_block(blocks, &form);
+        // Nobody asks the keys for their answers in vain, either.
+        let answered = apart && self.waiting_block(blocks, &form);
         let by_key = self.proof_by() == Some(ProofBy::Key);
         let send = (answered && (!by_key || self.key_takes_pin())).then(|| Button {
             stop: Stop::Submit,
@@ -5065,19 +5295,28 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.form_head(
-            blocks,
-            "vault-form-change",
-            t!("vault.form_change").into_owned(),
-        );
-        self.typed_row(
-            blocks,
-            Stop::Old,
-            t!("vault.old").into_owned(),
-            None,
-            problem,
-            PAD,
-        );
+        // A vault without a master password gets one, by a key.
+        let first = !self.has_master();
+        let by_key = self.proof_by() == Some(ProofBy::Key);
+        let title = if first {
+            t!("vault.set_master").into_owned()
+        } else {
+            t!("vault.form_change").into_owned()
+        };
+        self.form_head(blocks, "vault-form-change", title.clone());
+        self.proof_choice_row(blocks, window, cx);
+        if by_key {
+            self.proof_by_key_rows(blocks, true, problem, window, cx);
+        } else {
+            self.typed_row(
+                blocks,
+                Stop::Old,
+                t!("vault.old").into_owned(),
+                None,
+                problem,
+                PAD,
+            );
+        }
         self.typed_row(
             blocks,
             Stop::New,
@@ -5094,21 +5333,35 @@ impl VaultPage {
             problem,
             PAD_SMALL,
         );
-        self.old_copies_block(blocks);
+        if first {
+            // One way more makes the list as it stands the one the vault
+            // vouches for, as a key that is added does.
+            if let Some(confirm) = self.ways_confirm_says() {
+                let line = form_sentence("vault-ways-confirm", confirm);
+                self.push(blocks, line.mt(m(PAD)));
+            }
+        } else {
+            self.old_copies_block(blocks);
+        }
         // A new key of the vault needs every hardware key once more: until
         // each has answered there is no action that would be refused.
         let answered = self.waiting_block(blocks, &Form::ChangePassword);
         let above = self.said_at(Place::Answers, problem);
         let marked = above.is_some();
+        let sends = answered && (!by_key || self.key_takes_pin());
         let ends = Ends {
-            send: answered.then(|| Button {
+            send: sends.then(|| Button {
                 stop: Stop::Submit,
                 act: Act::Submit,
                 selector: "vault-change".into(),
-                label: t!("vault.form_change").into_owned(),
+                label: title,
                 tone: Tone::Primary,
             }),
-            going_on: going_on("vault-working", t!("vault.changing").into_owned()),
+            going_on: if by_key {
+                self.touch_going_on()
+            } else {
+                going_on("vault-working", t!("vault.changing").into_owned())
+            },
             leave: Self::cancel_button(),
             above,
             marked,
@@ -6300,6 +6553,7 @@ impl VaultPage {
         for (index, (way, line)) in ways.iter().zip(&lines).enumerate() {
             let row = self.way_row(index, way, line, window, cx);
             self.push(blocks, row);
+            self.way_says_block(blocks, index, way);
         }
 
         if self.can_open(&Form::AddKey) {
@@ -6321,6 +6575,8 @@ impl VaultPage {
             let line = said(keys_unavailable()).debug_selector(|| "vault-keys-unavailable".into());
             self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
         }
+        self.set_master_block(blocks, window, cx);
+        self.keep_only_block(blocks, window, cx);
         self.advice_blocks(blocks);
     }
 

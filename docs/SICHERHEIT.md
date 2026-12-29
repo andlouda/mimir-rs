@@ -26,7 +26,10 @@ Mimir ist neu. Eine unabhängige Prüfung von außen hat es nicht gegeben.
 - **Befehle, die ihr Ziel verbergen.** Die Listen gefährlicher Befehle und die Sperre für SSH-Dateien prüfen Text. Wer einen Namen hinter Variablen oder Skripten versteckt, kommt vorbei. Echte Grenzen setzen die Berechtigungen und die Sandbox von Claude Code.
 - **Den prüfenden Hook entfernen.** Wer die Rechte des Agenten hat, kann ihn abschalten. Seine Wirkung in einem echten Claude Code ist außerdem noch nicht erprobt.
 - **Alte Kopien des Tresors.** Eine frühere Kopie öffnet sich weiter mit den Zugängen von damals. Legt jemand einen alten Stand zurück, erkennt Mimir das nicht. War ein Zugang in fremden Händen, ändere die gespeicherten Passwörter selbst.
-- **Verlust aller Zugänge.** Es gibt keine Hintertür und im MVP keine Sicherung des ganzen Tresors.
+- **Verlust aller Zugänge.** Es gibt keine Hintertür und im MVP keine Sicherung des ganzen Tresors. Das letzte Master-Passwort lässt sich deshalb nur entfernen, wenn mindestens zwei Hardware-Schlüssel bleiben, die sich beim Hinzufügen als verschiedene Geräte gezeigt haben. Mit einem übrigen Schlüssel kannst du ein neues Master-Passwort setzen oder einen neuen Schlüssel hinzufügen.
+- **Jemand, der einen deiner Schlüssel und seine PIN hat.** Er kann den Tresor öffnen, ein eigenes Master-Passwort setzen oder einen Schlüssel hinzufügen. Deshalb steht jede dieser Handlungen im Protokoll, und die Seite "Tresor" nennt jeden Zugang. Fehlt dir ein Schlüssel, entferne seinen Zugang und sieh nach, ob einer dabei ist, den du nicht kennst.
+- **Jemand, der an deinem offenen Tresor sitzt und einen Zugang hat.** Er kann mit "Nur behalten, was da ist" alle anderen Zugänge entfernen und dich aussperren. Lesen und exportieren konnte er schon vorher alles, und löschen auch; mehr Geheimnisse bekommt er dadurch nicht. Die Seite nennt jeden Zugang, der geht, und das Protokoll hält die Handlung und jeden entfernten Zugang fest. Gegen das Aussperren hilft ein Export an einem anderen Ort.
+- **Ein Hardware-Schlüssel, der über sich selbst lügt.** Mimir erkennt dasselbe Gerät daran, dass es für seinen Zugang antwortet. Ein manipuliertes Gerät kann das verschweigen. Zwei Geräte aus demselben Seed hält Mimir für eines und lehnt das zweite ab; ein zurückgesetztes hält es für ein neues.
 
 ## Was wo gespeichert wird
 

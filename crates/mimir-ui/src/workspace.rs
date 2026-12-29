@@ -4533,6 +4533,35 @@ impl Workspace {
                 pin: pin.clone(),
                 confirmed: *confirmed,
             },
+            VaultPageEvent::ProveForNewKeyRequested {
+                way,
+                pin,
+                confirmed,
+            } => Request::ProveForVaultKey {
+                way: way.clone(),
+                pin: pin.clone(),
+                confirmed: *confirmed,
+            },
+            VaultPageEvent::ProofForgotten => {
+                // Nothing to wait for and nothing to show.
+                let forgotten = self.client.send(Request::ForgetVaultProof {});
+                cx.spawn_in(window, async move |_, _| {
+                    forgotten.await;
+                })
+                .detach();
+                return;
+            }
+            VaultPageEvent::SetMasterByKeyRequested {
+                way,
+                pin,
+                confirmed,
+                new,
+            } => Request::SetMasterByKey {
+                way: way.clone(),
+                pin: pin.clone(),
+                confirmed: *confirmed,
+                new: new.clone(),
+            },
             VaultPageEvent::AddKeyRequested {
                 proof,
                 name,
@@ -4543,6 +4572,11 @@ impl Workspace {
                 name: name.clone(),
                 pin: pin.clone(),
                 confirmed: *confirmed,
+            },
+            VaultPageEvent::KeepOnlyRequested { proof, drop, new } => Request::KeepOnlyVaultWays {
+                proof: proof.clone(),
+                drop: drop.clone(),
+                new: new.clone(),
             },
             VaultPageEvent::RemoveWayRequested { proof, way } => Request::RemoveVaultWay {
                 proof: proof.clone(),
@@ -4628,6 +4662,20 @@ impl Workspace {
                         }
                         None
                     }
+                    // A key proved itself: the form goes on to the new one.
+                    Response::VaultProofKept { .. } => {
+                        if let Some((page, _)) = &this.vault {
+                            page.update(cx, |page, cx| page.proof_kept(cx));
+                        } else {
+                            // The page is gone: nobody will use the proof.
+                            let forgotten = this.client.send(Request::ForgetVaultProof {});
+                            cx.spawn_in(window, async move |_, _| {
+                                forgotten.await;
+                            })
+                            .detach();
+                        }
+                        None
+                    }
                     // What the key says about itself: the page shows it.
                     Response::HardwareKey { status } => {
                         this.vault_key = Some(status);
@@ -4639,6 +4687,9 @@ impl Workspace {
                     }
                     Response::Error { code, message } => {
                         let refusal = refusals.of(code);
+                        if let Some((page, _)) = &this.vault {
+                            page.update(cx, |page, _| page.refused_with(code, &message));
+                        }
                         if refusal == VaultRefusal::Failed {
                             // What the core says is the kind of the
                             // failure, never anything of a secret. What

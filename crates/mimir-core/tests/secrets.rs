@@ -67,7 +67,8 @@ fn holds(bytes: &[u8], needle: &str) -> bool {
 // The ways into the vault. A vault has a key of its own, and every way in
 // wraps that key for itself: each opens the vault alone.
 
-use mimir_core::secrets::{KeyAnswer, Proofs, Way, WayKind};
+use mimir_core::hardware_key::PinBound;
+use mimir_core::secrets::{KeyAnswer, Mine, Proofs, Way, WayKind};
 
 /// What a hardware key answers for the vault: 32 bytes only that key can
 /// make. Made up here.
@@ -75,14 +76,28 @@ fn answer_of_key(number: u8) -> Secret {
     Secret::new(vec![number; 32])
 }
 
-/// Adds a hardware key that answers with `answer_of_key(number)`.
+/// Adds a hardware key that answers with `answer_of_key(number)`, and that
+/// knows only the credential it made: asked for the other keys of the vault
+/// first, as the core does.
 fn add_key(vault: &Vault, number: u8) -> Way {
+    let credential = [0xC0, number, 0xDE];
+    let apart = vault
+        .tell_apart(|question| {
+            Ok::<_, SecretError>(if question.credential == credential {
+                Mine::Yes
+            } else {
+                Mine::No
+            })
+        })
+        .expect("another device");
     vault
-        .add_hardware_key(
+        .add_protected_hardware_key(
             &format!("Key {number}"),
-            &[0xC0, number, 0xDE],
+            &credential,
             [number; 32],
             &answer_of_key(number),
+            PinBound::Unknown,
+            &apart,
         )
         .expect("the key is added")
 }

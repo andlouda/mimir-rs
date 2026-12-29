@@ -187,13 +187,18 @@ async fn a_vault_takes_no_more_ways_than_it_has_room_for_and_gets_no_master_pass
     let core = start_with_key(directory.path(), &key);
     let (password, first) = set_up_with_key(&core).await;
 
-    // Fourteen more ways for the key, each proved with the key: sixteen
-    // ways are as many as a vault takes.
+    // Fourteen more ways, each for a device of its own, as the user plugs
+    // one in after the other: sixteen ways are as many as a vault takes.
+    // (Since 29 December 2026 the same device is no second way in; before,
+    // this test added one device fifteen times.)
+    let device = |number: u8| 100 + number;
     for number in 2..=15 {
         let name = format!("Key {number}");
-        let added = ask(&core, add(by_key(&first, PIN), &name, PIN, false)).await;
+        key.is_another_key_now(device(number));
+        let added = ask(&core, add(by_master(), &name, PIN, false)).await;
         assert!(matches!(added, Response::VaultWays { .. }), "{added:?}");
     }
+    key.is_another_key_now(7);
     let all = ways(&core).await;
     assert_eq!(all.len(), 16);
     // The master password first, then the keys in the order they came.
@@ -218,7 +223,8 @@ async fn a_vault_takes_no_more_ways_than_it_has_room_for_and_gets_no_master_pass
     let early = ask(&core, remove(by_key(&first, PIN), &password)).await;
     assert!(is_error(&early, ErrorCode::KeysNeeded), "{early:?}");
     assert_eq!(ways(&core).await, all);
-    for way in &all[1..] {
+    for (way, number) in all[1..].iter().zip(1u8..) {
+        key.is_another_key_now(if number == 1 { 7 } else { device(number) });
         let answered = ask(
             &core,
             Request::AnswerForNewVaultKey {
@@ -233,6 +239,7 @@ async fn a_vault_takes_no_more_ways_than_it_has_room_for_and_gets_no_master_pass
             "{answered:?}"
         );
     }
+    key.is_another_key_now(7);
     let removed = ask(&core, remove(by_key(&first, PIN), &password)).await;
     assert_eq!(
         removed,

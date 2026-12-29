@@ -13,7 +13,8 @@
 
 use gpui::{px, size, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
 use mimir_proto::{
-    KeySends, KeyStatus, SecretSlot, VaultMemory, VaultStatus, VaultWay, VaultWayKind,
+    KeySends, KeyStatus, SecretSlot, VaultHealth, VaultLayout, VaultMemory, VaultStatus, VaultWay,
+    VaultWayKind,
 };
 use mimir_ui::theme::{self, TextSize, PAD, SIDEBAR_WIDTH, TEXT_SIZE};
 use mimir_ui::vault_page::{self, ImportHolds, KeptRow, VaultPage, VaultView};
@@ -77,6 +78,31 @@ fn not_set_up() -> VaultView {
     VaultView {
         status: Some(VaultStatus::NotSetUp),
         ..VaultView::default()
+    }
+}
+
+/// How a vault of today's format stands that knows of these keys that they
+/// are different devices.
+fn health(keys_apart: Vec<String>) -> VaultHealth {
+    VaultHealth {
+        layout: VaultLayout::Current,
+        missing: Vec::new(),
+        rolled_back: Vec::new(),
+        foreign: Vec::new(),
+        deleted_while_locked: Vec::new(),
+        keys_to_ask: Vec::new(),
+        keys_answered: Vec::new(),
+        keys_without_pin: Vec::new(),
+        keys_pin_changed: Vec::new(),
+        keys_pin_claimed: Vec::new(),
+        keys_apart,
+        record_orphaned: false,
+        ways_changed: false,
+        ways_interrupted: false,
+        ways_unvouched: false,
+        ways_differing: Vec::new(),
+        record_set_aside: 0,
+        new_key_gives_up: Vec::new(),
     }
 }
 
@@ -278,10 +304,10 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                 );
             }
 
-            // Why the removal of the master password is not recommended, and
-            // the form that removes it: no sentence and no button past the
-            // edge.
-            {
+            // Why the master password stays, where the keys are known apart
+            // and where not, and the form that removes it: no sentence and
+            // no button past the edge.
+            for apart in [false, true] {
                 let mut view = vault(VaultStatus::Unlocked);
                 view.ways
                     .extend(["Desk key", "Spare key"].map(|name| VaultWay {
@@ -289,7 +315,14 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                         kind: VaultWayKind::HardwareKey,
                         name: name.to_owned(),
                     }));
-                let (_page, cx) = open_narrow(cx, view, text_size);
+                let known = if apart {
+                    view.ways.iter().map(|way| way.id.clone()).collect()
+                } else {
+                    Vec::new()
+                };
+                let (page, cx) = open_narrow(cx, view, text_size);
+                page.update(cx, |page, cx| page.set_health(health(known), cx));
+                cx.run_until_parked();
                 assert_fits(cx, &at("recommendation"), locale, &[], &[]);
                 let inside = |cx: &mut VisualTestContext, part: &str| {
                     let painted = bounds(cx, part);
@@ -299,7 +332,16 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                         at("recommendation")
                     );
                 };
-                inside(cx, "vault-advice-master-stays");
+                if !apart {
+                    inside(cx, "vault-advice-keys-not-apart");
+                    click(cx, "vault-way-remove-0");
+                    inside(cx, "vault-remove-not-apart");
+                    continue;
+                }
+                inside(cx, "vault-advice-remove-master");
+                for index in 0..3 {
+                    inside(cx, &format!("vault-way-says-{index}"));
+                }
                 click(cx, "vault-way-remove-0");
                 inside(cx, "vault-remove-key-lost");
                 assert_fits(
@@ -312,6 +354,120 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                         ("vault-remove-no", "vault.keep"),
                     ],
                 );
+            }
+
+            // A vault with keys only: a key in two steps, and a master
+            // password, both on the proof of a key.
+            {
+                let mut view = vault(VaultStatus::Unlocked);
+                view.ways = ["Desk key", "Spare key"]
+                    .map(|name| VaultWay {
+                        id: format!("w-{name}"),
+                        kind: VaultWayKind::HardwareKey,
+                        name: name.to_owned(),
+                    })
+                    .to_vec();
+                let ready = view.key;
+                let (page, cx) = open_narrow(cx, view, text_size);
+                let key_answers = |page: &Entity<VaultPage>, cx: &mut VisualTestContext| {
+                    page.update(cx, |page, cx| {
+                        let view = VaultView {
+                            key: ready,
+                            ..page.view().clone()
+                        };
+                        page.set_view(view, cx);
+                    });
+                    cx.run_until_parked();
+                };
+                assert_fits(
+                    cx,
+                    &at("keys only"),
+                    locale,
+                    &[],
+                    &[
+                        ("vault-add-key", "vault.add_key"),
+                        ("vault-set-master", "vault.set_master"),
+                    ],
+                );
+                click(cx, "vault-set-master");
+                key_answers(&page, cx);
+                assert_fits(
+                    cx,
+                    &at("set a master password"),
+                    locale,
+                    &["vault-proof-pin", "vault-new", "vault-new-again"],
+                    &[
+                        ("vault-change", "vault.set_master"),
+                        ("vault-cancel", "vault.cancel"),
+                    ],
+                );
+                click(cx, "vault-cancel");
+                click(cx, "vault-add-key");
+                key_answers(&page, cx);
+                assert_fits(
+                    cx,
+                    &at("a new key, first step"),
+                    locale,
+                    &["vault-proof-pin"],
+                    &[
+                        ("vault-prove-key", "vault.prove_key"),
+                        ("vault-cancel", "vault.cancel"),
+                    ],
+                );
+                page.update(cx, |page, cx| page.proof_kept(cx));
+                key_answers(&page, cx);
+                assert_fits(
+                    cx,
+                    &at("a new key, second step"),
+                    locale,
+                    &["vault-key-name", "vault-pin"],
+                    &[
+                        ("vault-add-this-key", "vault.add_this_key"),
+                        ("vault-cancel", "vault.cancel"),
+                    ],
+                );
+            }
+
+            // Keeping only the ways that are here: the master password
+            // stays, a key with a long name goes.
+            {
+                let mut view = vault(VaultStatus::Unlocked);
+                view.ways.push(VaultWay {
+                    id: "w-lost".to_owned(),
+                    kind: VaultWayKind::HardwareKey,
+                    name: "The key that was lost on the way home".to_owned(),
+                });
+                let (page, cx) = open_narrow(cx, view, text_size);
+                page.update(cx, |page, cx| page.set_health(health(Vec::new()), cx));
+                cx.run_until_parked();
+                click(cx, "vault-keep-only");
+                assert_fits(
+                    cx,
+                    &at("keep only"),
+                    locale,
+                    &["vault-proof-master", "vault-new", "vault-new-again"],
+                    &[
+                        ("vault-keep-only-yes", "vault.keep_only_yes"),
+                        ("vault-cancel", "vault.cancel"),
+                    ],
+                );
+                for part in [
+                    "vault-keep-only-about",
+                    "vault-keep-only-way-0",
+                    "vault-keep-only-way-1",
+                    "vault-keep-only-warning",
+                ] {
+                    let painted = bounds(cx, part);
+                    assert!(
+                        painted.left() >= px(0.) && painted.right() <= px(ROOM) + px(0.5),
+                        "{}: {part}: {painted:?}",
+                        at("keep only")
+                    );
+                }
+                let said = page
+                    .read_with(cx, |page, cx| page.keep_only_warning(cx))
+                    .expect("a key goes");
+                assert!(said.contains("lost on the way home"), "{locale}: {said}");
             }
 
             // Deleting the vault, with what arms it typed.

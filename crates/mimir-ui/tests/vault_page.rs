@@ -2942,6 +2942,30 @@ fn printing_an_event_shows_no_pin_no_password_and_nothing_typed_for_a_proof() {
             proof: by_key,
             name: VAULT.to_owned(),
         },
+        VaultPageEvent::ProveForNewKeyRequested {
+            way: DESK.to_owned(),
+            pin: secret(PIN),
+            confirmed: true,
+        },
+        VaultPageEvent::SetMasterByKeyRequested {
+            way: DESK.to_owned(),
+            pin: secret(PIN),
+            confirmed: false,
+            new: secret(OTHER),
+        },
+        VaultPageEvent::KeepOnlyRequested {
+            proof: VaultProof::Master {
+                master: secret(MASTER),
+            },
+            drop: vec![SPARE.to_owned()],
+            new: Some(secret(OTHER)),
+        },
+        VaultPageEvent::AddKeyRequested {
+            proof: VaultProof::Before {},
+            name: "Third key".to_owned(),
+            pin: secret(PIN),
+            confirmed: false,
+        },
     ];
     for event in &events {
         for printed in [format!("{event:?}"), format!("{event:#?}")] {
@@ -5041,8 +5065,10 @@ fn without_a_master_password_a_hardware_key_is_the_proof(cx: &mut TestAppContext
         Some("This key did not prove a way into the vault. Nothing was changed.")
     );
 
-    // Adding a key there asks for the PIN of the key that proves and for
-    // the PIN of the new one, and says once what the key says.
+    // Adding a key there begins with the key that proves, alone. (Before 29
+    // December 2026 one form asked for the PIN of the proving key and that
+    // of the new one; the two would have had to be at the port in one
+    // request.) What follows is in `vault_page_by_key.rs`.
     click(cx, "vault-remove-no");
     click(cx, "vault-add-key");
     key_answers(&page, cx, READY);
@@ -5050,30 +5076,24 @@ fn without_a_master_password_a_hardware_key_is_the_proof(cx: &mut TestAppContext
         cx,
         &[
             "vault-form-add-key",
-            "vault-tries",
-            "vault-key-name",
+            "vault-swap-first",
             "vault-why-proof",
             "vault-proof-key-0",
+            "vault-tries",
             "vault-proof-pin",
-            "vault-two-touches",
-            "vault-pin",
-            "vault-add-this-key",
+            "vault-prove-key",
         ],
     );
-    type_into(cx, "vault-key-name", "Fourth key");
+    for later in ["vault-key-name", "vault-pin", "vault-add-this-key"] {
+        assert!(!shown(cx, later), "{later}");
+    }
     type_into(cx, "vault-proof-pin", PIN);
-    type_into(cx, "vault-pin", "another-pin");
-    click(cx, "vault-add-this-key");
+    click(cx, "vault-prove-key");
     assert_eq!(
         events.borrow().last(),
-        Some(&VaultPageEvent::AddKeyRequested {
-            proof: VaultProof::Key {
-                way: SPARE.to_owned(),
-                pin: secret(PIN),
-                confirmed: false,
-            },
-            name: "Fourth key".to_owned(),
-            pin: secret("another-pin"),
+        Some(&VaultPageEvent::ProveForNewKeyRequested {
+            way: SPARE.to_owned(),
+            pin: secret(PIN),
             confirmed: false,
         })
     );
@@ -5707,8 +5727,14 @@ fn tab_walks_a_form_in_the_order_it_is_read(cx: &mut TestAppContext) {
 
     // The keyboard starts in the first field of the form, then goes down
     // the form: the proof, the PIN, the extra yes, the action, the way
-    // out. What a field holds is selected when Tab comes to it.
+    // out. What a field holds is selected when Tab comes to it. (Since 29
+    // December 2026 what to prove with is chosen before the field of the
+    // proof: the master password, or the key that is a way in.)
     cx.simulate_input("ab");
+    for choice in ["vault-proof-by-master", "vault-proof-key-0"] {
+        cx.simulate_keystrokes("tab");
+        assert!(outlined(cx, choice), "{choice}");
+    }
     cx.simulate_keystrokes("tab");
     cx.simulate_input("cde");
     cx.simulate_keystrokes("tab");

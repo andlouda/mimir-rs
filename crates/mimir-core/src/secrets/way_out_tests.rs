@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::tests::denies_all;
 use super::way_pins::WaysStand;
 use super::*;
 
@@ -37,6 +38,7 @@ fn add_key(vault: &Vault, seed: u8, pin: PinBound) -> Result<Way, SecretError> {
         question.salt,
         &answer,
         pin,
+        &denies_all(vault)?,
     )
 }
 
