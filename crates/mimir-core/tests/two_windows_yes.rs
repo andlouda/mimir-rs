@@ -703,9 +703,7 @@ fn without_a_vault_a_no_outlives_a_yes_that_is_being_written() {
             for window in [&two.one, &two.other] {
                 assert_eq!(window.pane_level(1), Level::Read, "at write {writes}");
             }
-            assert!(two
-                .one
-                .finish(two.one.begin_unticketed(level(Level::Run))));
+            assert!(two.one.finish(two.one.begin_unticketed(level(Level::Run))));
             assert_eq!(two.other.pane_level(1), Level::Run);
         }
     }
