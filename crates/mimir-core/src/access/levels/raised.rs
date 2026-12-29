@@ -192,6 +192,11 @@ impl Gate {
     /// something else must not leave the higher level there, so it is tried again
     /// then. `Some(false)` if it says something else and stays, `None` if it
     /// could not be written.
+    ///
+    /// No test comes between the look and the rename: the clock of a store, with
+    /// which the tests of two windows step in, is asked before a file is written,
+    /// and between those two nothing is. That a draft goes only over what stood
+    /// there is tested at `Store::put_in_place`.
     fn level_back_in_place(
         &self,
         store: &Store,
