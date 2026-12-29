@@ -592,25 +592,29 @@ impl Gate {
             let own = if highest == Level::Run || by_register {
                 None
             } else {
-                match ids.first().cloned().map_or_else(Store::new_id, Ok) {
-                    Ok(id) => Some(id),
-                    Err(_) => return false,
+                let id = ids.first().cloned().map_or_else(Store::new_id, Ok);
+                let raised = serde_json::to_value(LevelValue::of(place, highest));
+                match (id, raised) {
+                    (Ok(id), Ok(raised)) => Some((id, raised)),
+                    _ => return false,
                 }
             };
             let entries_say_it = || {
-                let written = own.as_ref().is_none_or(|id| {
-                    let value = LevelValue::of(place, highest);
-                    store.put(PANE_LEVEL_KIND, id, &value).is_ok()
-                        && (!self.kept_by_entries()
-                            || self.seal_yes(yes, PANE_LEVEL_KIND, id, &value))
+                let written = own.as_ref().is_none_or(|(id, raised)| {
+                    if self.kept_by_entries() {
+                        self.put_yes(yes, store, PANE_LEVEL_KIND, id, raised)
+                    } else {
+                        self.place_yes(yes, store, PANE_LEVEL_KIND, id, raised)
+                    }
                 });
                 // The seal first, so that a level never ends while its seal
                 // stands.
-                let mut others = ids.iter().filter(|id| Some(*id) != own.as_ref());
+                let own = own.as_ref().map(|(id, _)| id);
+                let mut others = ids.iter().filter(|id| Some(*id) != own);
                 written
                     && others.all(|id| {
                         self.seals().unseal(PANE_LEVEL_KIND, id)
-                            && store.delete(PANE_LEVEL_KIND, id).is_ok()
+                            && self.end_yes(yes, store, PANE_LEVEL_KIND, id)
                     })
             };
             let done = entries_say_it()
@@ -640,20 +644,27 @@ impl Gate {
     }
 
     /// A raise was not done after all: the entries it changed are there again
-    /// as they were, except where somebody wrote another one since, and the one
-    /// it made (`own`) goes.
+    /// as they were, and the one it made (`own`, with what it wrote there) goes.
+    /// One that says something else by now is a "no" that came since, or was
+    /// never changed, and is left alone.
     fn put_levels_back(
         &self,
         store: &Arc<Store>,
         were: &[(String, serde_json::Value)],
-        own: Option<&String>,
+        own: Option<&(String, serde_json::Value)>,
     ) {
-        if let Some(own) = own.filter(|own| were.iter().all(|(id, _)| id != *own)) {
-            self.end_level(store, own);
+        let is_raised = |id: &String, there: &Option<serde_json::Value>| {
+            own.is_some_and(|(own, raised)| own == id && there.as_ref() == Some(raised))
+        };
+        if let Some((own, _)) = own.filter(|(own, _)| were.iter().all(|(id, _)| id != own)) {
+            let there = live_value(store, PANE_LEVEL_KIND, own);
+            if there.is_none() || is_raised(own, &there) {
+                self.end_level(store, own);
+            }
         }
         for (id, value) in were {
             let there = live_value(store, PANE_LEVEL_KIND, id);
-            if there.is_some() && Some(id) != own {
+            if there.is_some() && !is_raised(id, &there) {
                 continue;
             }
             if store.put(PANE_LEVEL_KIND, id, value).is_ok() && self.kept_by_entries() {

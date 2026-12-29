@@ -48,9 +48,14 @@ pub(crate) enum Waits<'a> {
     Whole,
     /// A moment ([`A_MOMENT`]), for a "no" at a click: the window stands still
     /// meanwhile, and it is written without the turn as well. It was told before
-    /// ([`super::later_no`]), so it wins either way. A step inside it that
-    /// writes a register asks for the turn itself then.
+    /// ([`super::later_no`]), so it wins against every yes either way. The moment
+    /// is for another "no": two that write less into one entry at the same time
+    /// would write over each other. A step inside it that writes a register asks
+    /// for the turn itself then.
     Briefly,
+    /// The same where no register holds the word: nothing inside it asks again,
+    /// and what the entry says is kept beside the vault as well ([`goes_without`]).
+    OnceBriefly,
     /// A whole patience, as long as this says so: a yes that a "no" voided waits
     /// no longer, for that "no" stands behind it.
     While(&'a dyn Fn() -> bool),
@@ -71,7 +76,7 @@ impl Waits<'_> {
     ) -> Option<line_file::Held<'f>> {
         let behind = gave_up.is_some_and(|at| at.elapsed() < LOG_HELD_MEMORY);
         let patience = match self {
-            Waits::Briefly => A_MOMENT,
+            Waits::Briefly | Waits::OnceBriefly => A_MOMENT,
             _ if behind => LOG_ENTRY_BEHIND,
             _ => crate::audit::RECORD_PATIENCE,
         };
@@ -79,7 +84,7 @@ impl Waits<'_> {
         loop {
             let step = match self {
                 Waits::While(_) => deadline.at_most(LOOKS_EVERY),
-                Waits::Whole | Waits::Briefly => deadline,
+                Waits::Whole | Waits::Briefly | Waits::OnceBriefly => deadline,
             };
             match line_file::alone(directory, step, &mut None) {
                 Ok(held) => {
@@ -164,8 +169,8 @@ pub(crate) fn of_all_windows<T>(
 }
 
 /// Whether this thread is in a step that waited for the turn at this store and
-/// did not get it. Another window may be in the middle of a yes then, and write
-/// over an entry.
+/// did not get it. Another window may be writing a "no" of its own into the same
+/// entry then, and write over this one.
 pub(crate) fn goes_without(store: &Arc<Store>) -> bool {
     let of = Arc::as_ptr(store).addr();
     IN_TURN.with(|turns| {

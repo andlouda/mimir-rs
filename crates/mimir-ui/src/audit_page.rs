@@ -649,6 +649,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "rights_taken_over" => "audit.tool_rights_taken_over",
         "seals_confirmed_together" => "audit.tool_seals_confirmed_together",
         "session_limits_lifted" => "audit.tool_session_limits_lifted",
+        "yes_held_up" => "audit.tool_yes_held_up",
+        "yes_not_taken_back" => "audit.tool_yes_not_taken_back",
         mimir_core::audit::KEYRING_FROM_PANE => "audit.tool_keyring_from_pane",
         mimir_core::audit::KEYRING_UNREAD => "audit.tool_keyring_unread",
         word => match core_log::key_of(word) {

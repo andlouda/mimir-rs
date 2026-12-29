@@ -327,7 +327,8 @@ impl Gate {
     /// What holds stays as it is. `true` if one was there and is gone.
     ///
     /// It counts as a taking: a yes that still waits may be about this very
-    /// preset.
+    /// preset. It waits for no other window: none can put a preset it is
+    /// writing in its place any more ([`Gate::tell`]).
     pub fn remove_preset(&self, id: &str) -> bool {
         let Some(store) = self.store().filter(|_| is_profile_id(id)) else {
             return false;
@@ -336,17 +337,15 @@ impl Gate {
         {
             self.say_no();
             let _turn = self.kept_turn();
-            self.all_windows(|_| {
-                if unread(&store).iter().any(|unread| unread == id) {
-                    self.seals().dropped(PRESET_KIND, id);
-                    match store.delete_unread(PRESET_KIND, id) {
-                        Ok(()) => click.removed += 1,
-                        Err(_) => click.failed = true,
-                    }
-                } else {
-                    self.drop_and_delete(&store, PRESET_KIND, id, &mut click);
+            if unread(&store).iter().any(|unread| unread == id) {
+                self.seals().dropped(PRESET_KIND, id);
+                match store.delete_unread(PRESET_KIND, id) {
+                    Ok(()) => click.removed += 1,
+                    Err(_) => click.failed = true,
                 }
-            });
+            } else {
+                self.drop_and_delete(&store, PRESET_KIND, id, &mut click);
+            }
         }
         if click.removed > 0 {
             // It is gone whether the entry can be written or not.

@@ -281,14 +281,14 @@ impl Gate {
                 return true;
             }
             // What was to give leaves nothing behind, nor in the register if it
-            // took a part of the words.
+            // took a part of the words. A yes that does not count wrote nothing.
             if counts {
                 self.seals().dropped(PANE_SETS_KIND, &id);
                 if let Some(bound) = &bound {
                     self.restrict_sets(session, bound);
                 }
+                let _ = store.delete(PANE_SETS_KIND, &id);
             }
-            let _ = store.delete(PANE_SETS_KIND, &id);
             false
         };
         self.gives(seen, put) == Some(true)
@@ -384,10 +384,10 @@ impl Gate {
             ..value
         };
         if let Some(kept) = self.choice_of_other_session(id, &said) {
-            let put_back = |_: Yes<'_>| {
+            let put_back = |yes: Yes<'_>| {
                 shown.is_still_said(store)
                     && self.keep_off(store, id, &none)
-                    && store.put(PANE_SETS_KIND, id, &kept).is_ok()
+                    && self.place_yes(yes, store, PANE_SETS_KIND, id, &kept)
             };
             return self.gives(clicked.seen, put_back) == Some(true);
         }

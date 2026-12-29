@@ -117,19 +117,22 @@ impl Gate {
             let Ok(id) = Store::new_id() else {
                 return false;
             };
-            // One entry says it: any other goes first. The register comes last:
-            // it holds down an older entry whose seal still stands, and a run
-            // that breaks off before it leaves a hook that asks.
+            // One entry says it: any other goes once this one counts, so a yes
+            // that comes to nothing, or breaks off, leaves the one of before.
+            // The register comes last: until then it allows what it allowed.
             let others = self.local_mode_entries(&store);
-            let counts = others
+            if !self.put_yes(yes, &store, LOCAL_MODE_KIND, &id, &mode) {
+                return false;
+            }
+            let is_alone = others
                 .iter()
-                .all(|old| self.delete_with_seal(&store, LOCAL_MODE_KIND, old))
-                && self.put_yes(yes, &store, LOCAL_MODE_KIND, &id, &mode);
-            if counts && self.lift_hook_or_unseal(&id, list, yes) {
+                .all(|old| self.end_yes_with_seal(yes, &store, LOCAL_MODE_KIND, old));
+            if is_alone && self.lift_hook_or_unseal(&id, list, yes) {
                 return true;
             }
             // Nothing of a yes that is none stays.
             let _ = store.delete(LOCAL_MODE_KIND, &id);
+            let _ = self.seals().take_back(LOCAL_MODE_KIND, &id);
             false
         };
         let done = self.gives(clicked.seen, write) == Some(true);
