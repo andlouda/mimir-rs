@@ -26,6 +26,7 @@ use crate::hooks::{self, HookState};
 use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_keys;
 use crate::host_sessions::{self, HostSessions};
+use crate::key_grant::KeyGrant;
 use crate::input_latch::{InputLatch, InputSource, Stamp};
 use crate::key_login::{KeyLogin, KeyPlaces};
 use crate::keyring::{Keyring, KeyringBackend};
@@ -1064,6 +1065,7 @@ impl Core {
         let isolation = crate::isolation_read::RunRecords::new(isolated_panes.clone());
         let state = State {
             key,
+            key_grant: Arc::default(),
             back: envelopes.downgrade(),
             ssh_hosts: HashMap::new(),
             profile_vouches: HashMap::new(),
@@ -1761,6 +1763,8 @@ struct State {
     /// talk to one. Whoever holds the lock is at the key, for as long as
     /// the key takes: never the core's own task.
     key: Option<Arc<Mutex<KeyGuard>>>,
+    /// That a hardware key was proved, until the new one is plugged in.
+    key_grant: Arc<KeyGrant>,
     /// The machine the programs run on.
     host: Arc<dyn Host>,
     events: mpsc::Sender<Event>,
@@ -3533,17 +3537,89 @@ impl State {
             } => {
                 let (vault, key) = (self.vault.clone(), self.key.clone());
                 let (memory, core_log) = (self.memory.clone(), self.core_log.clone());
+                let grant = Arc::clone(&self.key_grant);
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
+                    let change = if matches!(proof, VaultProof::Before {}) {
+                        VaultChange::KeyAddedByKey
+                    } else {
+                        VaultChange::KeyAdded
+                    };
+                    let asked = NewKeyAsked {
+                        proof: &proof,
+                        name: &name,
+                        pin: &pin,
+                        confirmed,
+                    };
+                    let now = std::time::Instant::now();
                     // Adding a key writes the record of the ways anew from
                     // the head: made while they read "changed" or "lost",
                     // that is logged (`vault_ways_log`).
                     let act = crate::vault_ways_log::Act::KeyAdded;
                     let answer = crate::vault_ways_log::around(vault, &core_log, act, || {
-                        let added = add_key(&memory, vault, key, &proof, &name, &pin, confirmed);
-                        vault_changes::told(&core_log, VaultChange::KeyAdded, either(added))
+                        let added = add_key(&memory, vault, key, &grant, &asked, now);
+                        vault_changes::told(&core_log, change, either(added))
                     });
                     vault_changes::key_tried(&core_log, is_key_proof(&proof), answer)
+                });
+                return;
+            }
+            Request::ProveForVaultKey {
+                way,
+                pin,
+                confirmed,
+            } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                let (memory, core_log) = (self.memory.clone(), self.core_log.clone());
+                let grant = Arc::clone(&self.key_grant);
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    let proof = VaultProof::Key {
+                        way,
+                        pin,
+                        confirmed,
+                    };
+                    let proved = by_key::prove_for_a_key(&memory, vault, key, &grant, &proof);
+                    vault_changes::key_tried(&core_log, true, either(proved))
+                });
+                return;
+            }
+            Request::ForgetVaultProof {} => {
+                self.key_grant.forget();
+                let _ = reply.send(Response::Done);
+                return;
+            }
+            Request::SetMasterByKey {
+                way,
+                pin,
+                confirmed,
+                new,
+            } => {
+                let (vault, key) = (self.vault.clone(), self.key.clone());
+                let (memory, core_log) = (self.memory.clone(), self.core_log.clone());
+                let record = self.record_store.clone();
+                answer_later(reply, move || {
+                    let (vault, key) = (vault.as_deref(), key.as_deref());
+                    let asked = by_key::MasterAsked {
+                        way: &way,
+                        pin: &pin,
+                        confirmed,
+                        new: &new,
+                    };
+                    let set = || either(by_key::set_master_by_key(&memory, vault, key, &asked));
+                    // Where the vault has a master password it gets a new
+                    // key; where it has none, a way more.
+                    let answer = if vault.is_some_and(by_key::has_a_master) {
+                        with_new_key(vault, record.as_deref(), &core_log, || {
+                            vault_changes::told(&core_log, VaultChange::MasterChangedByKey, set())
+                        })
+                    } else {
+                        let act = crate::vault_ways_log::Act::KeyAdded;
+                        crate::vault_ways_log::around(vault, &core_log, act, || {
+                            vault_changes::told(&core_log, VaultChange::MasterSetByKey, set())
+                        })
+                    };
+                    vault_changes::key_tried(&core_log, true, answer)
                 });
                 return;
             }
@@ -7203,7 +7279,6 @@ fn vault_refusal(failure: SecretError) -> Response {
         SecretError::TooFewWays => ErrorCode::TooFewWays,
         SecretError::KeyAlreadyAWay { .. } => ErrorCode::KeyAlreadyAWay,
         SecretError::KeysNotApart => ErrorCode::KeysNotApart,
-        SecretError::NoFurtherKey => ErrorCode::NoFurtherKey,
         SecretError::AlreadySetUp
         | SecretError::WeakMasterPassword
         | SecretError::TooLarge
@@ -7390,8 +7465,10 @@ impl State {
 //   holds nothing is changed and nothing else about the request is judged:
 //   a wrong proof with a wrong name is a wrong proof. Only what anybody
 //   may know without a proof is said before it: that there is no vault,
-//   that one without a master password takes no further key, and that the
-//   hardware key is not to be had right now.
+//   and that the hardware key is not to be had right now.
+// - Any way in proves what sets a further one (decision of the owner of 29
+//   December 2026): the master password or a hardware key that is a way,
+//   for a hardware key as for a master password (`by_key`).
 // - A PIN reaches the key through the one guard of the run and by no other
 //   way. A request that carries a PIN never waits for the key: if another
 //   request is there, it is answered as busy at once, so that no PIN is
@@ -7416,6 +7493,15 @@ fn no_way_in() -> Response {
     error(
         ErrorCode::WrongSecret,
         "this hardware key is no way into the vault",
+    )
+}
+
+/// The answer where a key was to be added on a proof from before, and there
+/// is none that counts now.
+fn proof_over() -> Response {
+    error(
+        ErrorCode::ProofOver,
+        "the proof is over: prove a way into the vault again",
     )
 }
 
@@ -7598,6 +7684,9 @@ fn prove(
 ) -> Result<(), Response> {
     memory.lets_open()?;
     match proof {
+        // What was proved before is for a key that is added and nothing else
+        // ([`add_key`]), which does not come here with it.
+        VaultProof::Before {} => Err(proof_over()),
         VaultProof::Master { master } => {
             vault.proves_master(&secret(master)).map_err(vault_refusal)
         }
@@ -7647,7 +7736,7 @@ fn proved<'a>(
     let vault = vault_there(vault)?;
     let mut turn = match proof {
         VaultProof::Key { .. } => Some(at_key(key)?),
-        VaultProof::Master { .. } => None,
+        VaultProof::Master { .. } | VaultProof::Before {} => None,
     };
     prove(memory, vault, turn.as_deref_mut(), proof)?;
     Ok(vault)
@@ -7774,33 +7863,66 @@ fn unlock_with_key(
 /// of its PIN without taking a try (`Guard::protection_refused`): its
 /// credential is made once more without the protection, and the way is
 /// recorded as "not bound".
+///
+/// The proof is a master password, or that a key was proved before
+/// ([`VaultProof::Before`], `crate::key_grant`): one key is at the port at a
+/// time, so the proving key makes room for the new one between two
+/// requests. The grant is asked for before the key is, and stays for
+/// another attempt where this one adds nothing.
 fn add_key(
     memory: &MemoryGuard,
     vault: Option<&Vault>,
     key: Option<&Mutex<KeyGuard>>,
-    proof: &VaultProof,
-    name: &str,
-    pin: &SecretText,
-    confirmed: bool,
+    grant: &KeyGrant,
+    asked: &NewKeyAsked<'_>,
+    now: std::time::Instant,
 ) -> Result<Response, Response> {
     // Before the turn at the key is taken.
     memory.lets_open()?;
     let vault = vault_there(vault)?;
-    // Without a master password the proof would have to come from a key that
-    // is a way, and the new key from the same port in the same request. That
-    // the vault has none anybody can read in its head, so it is said before
-    // the proof: nobody touches a key to hear that it was for nothing.
-    vault.takes_a_key().map_err(vault_refusal)?;
     // The key is this request's from here to its end, also where the
     // proof is the master password: whether the key is to be had says
     // nothing about the vault, and is known before a second is spent on
     // the master password.
     let mut turn = at_key(key)?;
-    let guard: &mut KeyGuard = &mut turn;
     let opening = vault.opening();
-    prove(memory, vault, Some(guard), proof)?;
+    if matches!(asked.proof, VaultProof::Before {}) {
+        let taken = grant.take(opening, now).ok_or_else(proof_over)?;
+        let added = add_this_key(vault, turn, opening, asked);
+        if added.is_err() {
+            grant.failed(taken);
+        }
+        return added;
+    }
+    let guard: &mut KeyGuard = &mut turn;
+    prove(memory, vault, Some(guard), asked.proof)?;
     // As in `proved_open`.
     still_open(vault, opening)?;
+    add_this_key(vault, turn, opening, asked)
+}
+
+/// The key that is to be added, as the user asked for it.
+struct NewKeyAsked<'a> {
+    proof: &'a VaultProof,
+    name: &'a str,
+    pin: &'a SecretText,
+    confirmed: bool,
+}
+
+/// [`add_key`] once a way in was proved: with the key that is plugged in
+/// now, whose turn this is. `opening`: the one the proof was made in.
+fn add_this_key(
+    vault: &Vault,
+    mut turn: MutexGuard<'_, KeyGuard>,
+    opening: Option<u64>,
+    asked: &NewKeyAsked<'_>,
+) -> Result<Response, Response> {
+    let NewKeyAsked {
+        name,
+        pin,
+        confirmed,
+        ..
+    } = *asked;
     // Judged before the key is asked for anything: nobody touches a key
     // twice to hear that the vault is locked, has no room, or that the
     // name is none.
@@ -7851,6 +7973,9 @@ fn add_key(
     let pin_bound = crate::hardware_key::pin_proved(made.pin, &answer, &without);
     drop(without);
     drop(turn);
+    // The key took its time: a vault that was locked meanwhile gets nothing
+    // on a proof from before, also if it is open again.
+    still_open(vault, opening)?;
     vault
         .add_protected_hardware_key(
             name,
@@ -7898,7 +8023,7 @@ fn remove_way(
 fn proof_master(proof: &VaultProof) -> Option<Secret> {
     match proof {
         VaultProof::Master { master } => Some(secret(master)),
-        VaultProof::Key { .. } => None,
+        VaultProof::Key { .. } | VaultProof::Before {} => None,
     }
 }
 
@@ -9169,6 +9294,7 @@ fn check_size(columns: u16, rows: u16) -> Result<(), Response> {
 }
 
 mod agent_state;
+mod by_key;
 mod closed;
 mod entered;
 mod pane_root;
@@ -9185,6 +9311,9 @@ mod stalled_tests;
 
 #[cfg(test)]
 mod proof_tests;
+
+#[cfg(test)]
+mod by_key_tests;
 
 #[cfg(test)]
 mod vault_gone_tests;

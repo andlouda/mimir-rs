@@ -11,6 +11,8 @@ use mimir_proto::ssh::{SshProfile, SshPurpose};
 use mimir_proto::{ErrorCode, KeptSecret, Request, Response, SecretSlot, SecretText, VaultStatus};
 use tokio::time::timeout;
 
+#[path = "core_secrets/by_key.rs"]
+mod by_key;
 #[path = "core_secrets/key_at_work.rs"]
 mod key_at_work;
 #[path = "core_secrets/profile_secrets.rs"]

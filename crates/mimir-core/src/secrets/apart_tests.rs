@@ -503,28 +503,17 @@ fn every_own_secret_reads_after_a_begun_first_write_as_the_table_says() {
     assert_eq!(begun_and_gone(&retired), Err(SecretError::Damaged));
 }
 
-// Fails if a vault without a master password says that it has room for a
-// key (`takes_a_key`, `room_for_key`), or if one with a master password, or
-// a head that does not read, is refused for that.
+// Fails if a vault without a master password has no room for a further key,
+// or if what the new one denied is not kept there.
 #[test]
-fn only_a_vault_with_a_master_password_takes_a_further_key() {
+fn a_vault_on_keys_alone_takes_a_further_key() {
     let place = tempfile::tempdir().unwrap();
-    let directory = place.path().join("vault");
-    let (vault, password) = set_up(&directory);
-    let first = add_key(&vault, 1);
+    let (vault, password) = set_up(&place.path().join("vault"));
+    add_key(&vault, 1);
     add_key(&vault, 2);
-    assert_eq!(vault.takes_a_key(), Ok(()));
-    assert_eq!(vault.room_for_key("Key 3"), Ok(()));
     assert_eq!(remove(&vault, &password), Ok(()));
-    assert_eq!(vault.takes_a_key(), Err(SecretError::NoFurtherKey));
-    assert_eq!(
-        vault.room_for_key("Key 3"),
-        Err(SecretError::NoFurtherKey)
-    );
-    assert!(vault.ways().unwrap().contains(&first));
-    // Locked, it is known as well: the head says it without a key.
-    vault.lock();
-    assert_eq!(vault.takes_a_key(), Err(SecretError::NoFurtherKey));
-    fs::write(directory.join(HEAD), "no head").unwrap();
-    assert_eq!(vault.takes_a_key(), Ok(()), "for the proof to judge");
+    assert_eq!(vault.room_for_a_way(), Ok(()));
+    assert_eq!(vault.room_for_key("Key 3"), Ok(()));
+    add_key(&vault, 3);
+    assert_eq!(vault.keys_apart().map(|ids| ids.len()), Ok(3));
 }

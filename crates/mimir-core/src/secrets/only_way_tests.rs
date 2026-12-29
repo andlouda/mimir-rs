@@ -107,6 +107,7 @@ fn the_key_in_memory_is_handed_out_in_one_place() {
     assert!(source[its_function..].starts_with("\n    fn key("));
     for (name, part) in [
         ("apart.rs", include_str!("apart.rs")),
+        ("set_master.rs", include_str!("set_master.rs")),
         ("way_pins.rs", include_str!("way_pins.rs")),
         ("open_key.rs", include_str!("open_key.rs")),
         ("own.rs", include_str!("own.rs")),

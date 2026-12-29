@@ -411,7 +411,7 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// alone and name nothing: no path, no secret, no name of one, no way in,
 /// nothing that was typed. Only a secret kept for a profile or forgotten
 /// names that profile, by its id.
-pub const VAULT_ACTIONS: [&str; 44] = [
+pub const VAULT_ACTIONS: [&str; 47] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
@@ -452,6 +452,9 @@ pub const VAULT_ACTIONS: [&str; 44] = [
     "vault_locked_asked",
     "vault_key_added",
     "vault_master_changed",
+    "vault_key_added_by_key",
+    "vault_master_changed_by_key",
+    "vault_master_set_by_key",
     "vault_taken_over",
     "vault_deleted",
     "vault_secret_stored",

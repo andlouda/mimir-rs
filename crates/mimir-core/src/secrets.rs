@@ -162,6 +162,7 @@ mod apart;
 mod key_material;
 mod open_key;
 mod own;
+mod set_master;
 mod way_pins;
 
 pub use apart::{Apart, Mine, NotApart};
@@ -173,6 +174,7 @@ pub use own::{
     OwnSecret, WhenBegun, WhenGone, GONE, MANY_RETIRED, OWN, OWN_FAMILIES, OWN_SECRETS,
     RECORD_KEY_RETIRED,
 };
+use set_master::By;
 pub use way_pins::{WaysStand, WAY_PINS};
 
 /// The largest secret the vault takes, in bytes.
@@ -561,11 +563,6 @@ pub enum SecretError {
     /// them. Nothing was written.
     #[error("the hardware keys are not known to be different devices, so the master password stays")]
     KeysNotApart,
-    /// The vault has no master password, so no key can be added: the proof
-    /// would need a key that is a way already, and the same request the new
-    /// one. No key was asked for anything.
-    #[error("without a master password no further hardware key can be added")]
-    NoFurtherKey,
     /// Nothing is left of what a hardware key was called once that is one
     /// plain line: a key without a name could not be told from another.
     #[error("the hardware key has no name")]
@@ -2767,73 +2764,10 @@ impl Vault {
                     let _ = made.fresh(new);
                 }
             },
-            |turn, found, made| self.change_master_locked(turn, found, old, new, keys, made),
+            |turn, found, made| {
+                self.change_master_locked(turn, found, By::Master(old), new, keys, made)
+            },
         )
-    }
-
-    /// [`Vault::change_master_password`] under the lock, over the head as
-    /// it is read under it; every key from a master password comes from
-    /// `made`, and before anything is written.
-    fn change_master_locked<'a>(
-        &self,
-        turn: &Turn<'_>,
-        found: Option<HeadOnDisk>,
-        old: &'a Secret,
-        new: &'a Secret,
-        keys: &'a [KeyAnswer],
-        made: &mut Derivations<'a>,
-    ) -> Result<(), SecretError> {
-        // An open vault is changed under the head its key proves, never under
-        // one that only opens with the same master password.
-        let found = self.head_to_prove(turn, found)?;
-        let held = turn.held()?;
-        let head = match found {
-            HeadOnDisk::First(first) => {
-                let key = self.master_attempt(held, true, || first_key(&first, old, made))?;
-                second_head(&key, new, made)?
-            }
-            HeadOnDisk::Now(head) if head.has_index() => {
-                let has_one = head
-                    .ways
-                    .iter()
-                    .any(|way| way.kind() == WayKind::MasterPassword);
-                if !has_one {
-                    return Err(SecretError::NoSuchWay);
-                }
-                let (key, _) = self.master_attempt(held, has_master_way(&head), || {
-                    key_by_master(&head, old, made)
-                })?;
-                if characters(new) < MIN_MASTER {
-                    return Err(SecretError::WeakMasterPassword);
-                }
-                let proofs = Proofs {
-                    master: Some(new),
-                    keys,
-                };
-                let renewed = self.rekey(held, &key, &head, None, &proofs, NewMaster::Yes, made)?;
-                self.open_again_unless_locked(renewed);
-                return Ok(());
-            }
-            HeadOnDisk::Now(mut head) => {
-                let has_one = head
-                    .ways
-                    .iter()
-                    .any(|way| way.kind() == WayKind::MasterPassword);
-                if !has_one {
-                    return Err(SecretError::NoSuchWay);
-                }
-                let (key, at) = self.master_attempt(held, has_master_way(&head), || {
-                    key_by_master(&head, old, made)
-                })?;
-                let id = head.ways[at].id().to_owned();
-                head.ways[at] = password_way_as(id, new, &key, head.format, made)?.0;
-                self.write_head(held, &head)?;
-                return Ok(());
-            }
-        };
-        // Whole or not at all: until the new head stands in the place of
-        // the old one, the old master password is the one that opens.
-        self.write_head(held, &head)
     }
 
     /// What the hardware key of this way has to be asked. No key of the
@@ -2896,31 +2830,23 @@ impl Vault {
         }
     }
 
-    /// Whether the vault takes a further hardware key at all: not without a
-    /// master password ([`SecretError::NoFurtherKey`]). No key of the vault
-    /// is needed to know, so it is said before a proof is asked for. A head
-    /// that does not read is for the proof to judge.
-    pub fn takes_a_key(&self) -> Result<(), SecretError> {
-        match self.head_with_ways() {
-            Ok(Some(head)) if !has_master_way(&head) => Err(SecretError::NoFurtherKey),
-            Ok(_) | Err(_) => Ok(()),
-        }
-    }
-
-    /// Whether a hardware key could become a way in right now under this
-    /// name: the vault is open, has a master password and room for one more
-    /// way, and the name is one. Asked before the key is, so that nobody touches a key twice to
-    /// hear that it was for nothing.
-    pub fn room_for_key(&self, name: &str) -> Result<(), SecretError> {
+    /// Whether the open vault has room for one more way in: said before
+    /// anybody swaps one hardware key for another.
+    pub fn room_for_a_way(&self) -> Result<(), SecretError> {
         let turn = self.turn()?;
         let (_key, head) = self.ways_to_change(&turn)?;
-        // Once more under the head the key proves.
-        if !has_master_way(&head) {
-            return Err(SecretError::NoFurtherKey);
-        }
         if head.ways.len() >= MAX_WAYS {
             return Err(SecretError::TooManyWays);
         }
+        Ok(())
+    }
+
+    /// Whether a hardware key could become a way in right now under this
+    /// name: the vault is open, has room for one more way, and the name is
+    /// one. Asked before the key is, so that nobody touches a key twice to
+    /// hear that it was for nothing.
+    pub fn room_for_key(&self, name: &str) -> Result<(), SecretError> {
+        self.room_for_a_way()?;
         if way_name(name).is_empty() {
             return Err(SecretError::NoName);
         }
@@ -3005,42 +2931,13 @@ impl Vault {
             pin,
         };
         let told = way.told();
-        // Which ways there are from now on, and what this key granted, are
-        // kept under the key of the vault first: the head is read without a
-        // key and is only a hint (`way_pins`). If the way is not written
-        // after this, the page says that the head and the vault disagree.
-        if head.ways.len() >= MAX_WAYS {
-            return Err(SecretError::TooManyWays);
-        }
-        let mut ways = head.ways.clone();
-        ways.push(way.clone());
         let new = way_pins::NewKey {
             id: &told.id,
             pin,
             apart,
         };
-        self.begin_ways(&turn, &key, HeadOnDisk::Now(head), &ways, Some(new))?;
-        self.step()?;
-        // The head as it stands now: keeping the record wrote its index.
-        let (key, mut head) = self.ways_to_change(&turn)?;
-        let held = turn.held()?;
-        if head.ways.len() >= MAX_WAYS {
-            return Err(SecretError::TooManyWays);
-        }
-        // The record of the ways has made it a head of format 4 already;
-        // whatever holds this way is one in any case.
-        if head.format == FORMAT {
-            head = raised(&key, &head)?;
-        }
-        head.ways.push(way);
-        self.write_head(held, &head)?;
-        self.step()?;
-        // The way is in. That the record says so as well is finished here;
-        // if this does not get written, the note of before names exactly
-        // these ways, and nothing reads as changed.
-        if let Ok((key, head)) = self.ways_to_change(&turn) {
-            let _ = self.finish_ways(&turn, &key, head);
-        }
+        let last = head.ways.len();
+        self.put_way_in(&turn, &key, head, way, last, Some(new))?;
         Ok(told)
     }
 
@@ -6086,3 +5983,7 @@ mod renewal_tests;
 #[cfg(test)]
 #[path = "secrets/apart_tests.rs"]
 mod apart_tests;
+
+#[cfg(test)]
+#[path = "secrets/set_master_tests.rs"]
+mod set_master_tests;

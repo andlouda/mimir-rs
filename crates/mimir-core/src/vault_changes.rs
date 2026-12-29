@@ -30,6 +30,12 @@ pub enum VaultChange {
     KeyAdded,
     WayRemoved,
     MasterChanged,
+    /// A hardware key added after another one was proved.
+    KeyAddedByKey,
+    /// Another master password, with a hardware key as the proof.
+    MasterChangedByKey,
+    /// A master password for a vault that had none, proved the same way.
+    MasterSetByKey,
     TakenOver,
     Deleted,
     SecretStored,
@@ -37,7 +43,7 @@ pub enum VaultChange {
 }
 
 impl VaultChange {
-    pub const ALL: [VaultChange; 12] = [
+    pub const ALL: [VaultChange; 15] = [
         VaultChange::SetUp,
         VaultChange::OpenedByMaster,
         VaultChange::OpenedByKey,
@@ -46,6 +52,9 @@ impl VaultChange {
         VaultChange::KeyAdded,
         VaultChange::WayRemoved,
         VaultChange::MasterChanged,
+        VaultChange::KeyAddedByKey,
+        VaultChange::MasterChangedByKey,
+        VaultChange::MasterSetByKey,
         VaultChange::TakenOver,
         VaultChange::Deleted,
         VaultChange::SecretStored,
@@ -63,6 +72,9 @@ impl VaultChange {
             VaultChange::KeyAdded => "vault_key_added",
             VaultChange::WayRemoved => "vault_way_removed",
             VaultChange::MasterChanged => "vault_master_changed",
+            VaultChange::KeyAddedByKey => "vault_key_added_by_key",
+            VaultChange::MasterChangedByKey => "vault_master_changed_by_key",
+            VaultChange::MasterSetByKey => "vault_master_set_by_key",
             VaultChange::TakenOver => "vault_taken_over",
             VaultChange::Deleted => "vault_deleted",
             VaultChange::SecretStored => "vault_secret_stored",

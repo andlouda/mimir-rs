@@ -102,21 +102,6 @@ async fn another_device_goes_in_and_the_vault_keeps_that_it_is_another() {
     answers_for(&core, &first).await;
     let gone = ask(&core, remove(by_master(), &password)).await;
     assert!(matches!(gone, Response::VaultWays { .. }), "{gone:?}");
-    // From now on no key is added: neither with a third device plugged in
-    // nor with the proving one, and no key is asked for anything to find
-    // that out. Fails if `add_key` does not ask `takes_a_key` before the
-    // proof.
-    let sent = key.pins().len();
-    let made = key.named().len();
-    for device in [7, 9] {
-        key.is_another_key_now(device);
-        for proof in [by_key(&first, PIN), by_master()] {
-            let none = ask(&core, add(proof, "Third key", PIN, false)).await;
-            assert!(is_error(&none, ErrorCode::NoFurtherKey), "{none:?}");
-        }
-    }
-    assert_eq!((key.pins().len(), key.named().len()), (sent, made));
-    assert_eq!(ways(&core).await.len(), 2);
     for (device, way) in [(7, &first), (8, &second)] {
         lock(&core).await;
         key.is_another_key_now(device);

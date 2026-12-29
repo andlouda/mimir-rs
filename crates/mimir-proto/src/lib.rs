@@ -234,6 +234,9 @@ impl Request {
             | Request::VaultWays {}
             | Request::HardwareKey {}
             | Request::UnlockVaultWithKey { .. }
+            | Request::ProveForVaultKey { .. }
+            | Request::ForgetVaultProof {}
+            | Request::SetMasterByKey { .. }
             | Request::AddVaultKey { .. }
             | Request::RemoveVaultWay { .. }
             | Request::ChangeMasterPassword { .. }
@@ -1066,6 +1069,11 @@ pub enum VaultProof {
         pin: SecretText,
         confirmed: bool,
     },
+    /// What was proved before with a hardware key
+    /// (`Request::ProveForVaultKey`): only for `Request::AddVaultKey`, with
+    /// the new key plugged in in the place of the proving one. Every other
+    /// request refuses it.
+    Before {},
 }
 
 /// What the hardware key that is plugged in says about itself. Asking
@@ -2356,8 +2364,34 @@ pub enum Request {
         pin: SecretText,
         confirmed: bool,
     },
+    /// Proves a hardware key that is a way into the open vault, before it is
+    /// unplugged for a new one: the core remembers it for one key added
+    /// (`VaultProof::Before`), for a short time, in this opening of the vault
+    /// and for three attempts at most. Never written anywhere. No tool of
+    /// the control interface sends this. Answered `Response::VaultProofKept`.
+    ProveForVaultKey {
+        way: String,
+        pin: SecretText,
+        confirmed: bool,
+    },
+    /// Forgets what `ProveForVaultKey` proved: the user cancels. Answered
+    /// `Response::Done`, whether there was something or not.
+    ForgetVaultProof {},
+    /// Sets a master password with a hardware key that is a way in as the
+    /// proof. The vault has to be open. Where it has a master password this
+    /// is `ChangeMasterPassword` with another proof: the vault gets a new
+    /// key, and every hardware key has to have answered first
+    /// (`AnswerForNewVaultKey`). Where it has none it gets one as a way
+    /// more. No tool of the control interface sends this.
+    SetMasterByKey {
+        way: String,
+        pin: SecretText,
+        confirmed: bool,
+        new: SecretText,
+    },
     /// Makes the hardware key that is plugged in a way into the vault.
-    /// The vault has to be open. The user touches the key twice.
+    /// The vault has to be open. The key is asked first whether it is a way
+    /// already, then the user touches it for what makes it one.
     AddVaultKey {
         proof: VaultProof,
         /// What the user calls the key.
@@ -2721,9 +2755,10 @@ pub enum ErrorCode {
     /// The master password stays: the hardware keys that would be left are
     /// not known to be different devices (`VaultHealth::keys_apart`).
     KeysNotApart,
-    /// The vault has no master password, and without one no further hardware
-    /// key can be added. No key was asked for anything.
-    NoFurtherKey,
+    /// What was proved before does not count any more (used, its time over,
+    /// the vault locked since, cancelled, too many failed attempts), or not
+    /// for this. No key was asked for anything.
+    ProofOver,
     /// The vault gets a new key with this, and a hardware key that stays
     /// has not answered for it yet (`AnswerForNewVaultKey`).
     KeysNeeded,
@@ -2928,6 +2963,11 @@ pub enum Response {
         /// The name of the vault: what has to be typed out to delete it.
         name: String,
         ways: Vec<VaultWay>,
+    },
+    /// The answer to `Request::ProveForVaultKey`: the key proved itself, and
+    /// for how long that counts for a key that is added.
+    VaultProofKept {
+        seconds: u32,
     },
     /// The vault was written into the export file: how many secrets.
     VaultExported {

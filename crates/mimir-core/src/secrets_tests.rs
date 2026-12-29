@@ -86,7 +86,7 @@ fn made_up_answer(seed: u8, salt: &[u8; 32]) -> Secret {
 }
 
 /// Asks the made-up key a question, through the guard, as the core does.
-fn ask(question: &KeyQuestion) -> Secret {
+pub(super) fn ask(question: &KeyQuestion) -> Secret {
     let seed = question.credential[1];
     let mut guard = Guard::new(MadeUpKey { seed });
     match guard.answer(
