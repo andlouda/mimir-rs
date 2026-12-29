@@ -231,6 +231,38 @@ fn a_lowering_with_the_vault_open_is_told_to_the_other_window() {
     assert_eq!(gate.ai_clients()[0].highest, Level::Navigate);
 }
 
+/// Both windows have the vault open, and the first one has a copy of its seals.
+/// A client is lowered or removed in the other one, and then somebody puts the
+/// old file back. Fails if the first window goes by its copy, in which the old
+/// seal still stands (`Seals::look_again`), for a connection it has or for a new
+/// one.
+#[tokio::test]
+async fn a_seal_taken_away_in_the_other_window_does_not_count_in_this_one() {
+    for removes in [false, true] {
+        let setup = setup();
+        let made = setup.makes("laptop", Level::Run);
+        let (_place, other) = another_window(&setup);
+        setup.enters(1, &made).await;
+        let call = Tool::MinimizePane { pane: 1 };
+        let before = setup.code_of(1, call.clone()).await;
+        assert_ne!(before, Some(RefusalCode::Key), "let through to the pane");
+        let old = setup.on_disk(&made.id);
+
+        let no = if removes {
+            UserChange::ClientRemoved(made.id.clone())
+        } else {
+            to(&made, Level::Read)
+        };
+        assert!(other.finish(other.begin(no)));
+        setup.store.put(CLIENT_KIND, &made.id, &old).unwrap();
+
+        let answer = setup.code_of(1, call).await;
+        assert_eq!(answer, Some(RefusalCode::Key), "removes {removes}");
+        let answer = setup.hello(2, Some(&made.key.for_hello())).await;
+        assert_eq!(refused(&answer), Some(RefusalCode::Key), "{removes}");
+    }
+}
+
 /// Another program holds the lock of all windows while the seals are settled: a
 /// window may be lowering this very client in it. Fails if an entry is written
 /// and sealed all the same (`Gate::settle_clients`), or if the lower level is

@@ -1299,6 +1299,9 @@ struct Inner {
     /// The key and the index while the vault is open, read once after it
     /// opened; `None` while it is locked, wiped at every lock.
     cache: Mutex<Option<Arc<Opened>>>,
+    /// What told the index from every other one right before the copy was read
+    /// ([`SealVault::stamp`]; [`Seals::look_again`]).
+    cached_at: Mutex<Option<String>>,
     /// One read or change of the index at a time: two at once would lose
     /// one.
     turn: Mutex<()>,
@@ -1471,6 +1474,7 @@ impl Seals {
             limits: limits::Held::new(vault.clone()),
             vault,
             cache: Mutex::new(None),
+            cached_at: Mutex::new(None),
             turn: Mutex::new(()),
             seen,
             remembered: Mutex::new(None),
@@ -1588,6 +1592,8 @@ impl Seals {
         if let Some(opened) = lock(&inner.cache).clone() {
             return inner.vault.is_open().then_some(opened);
         }
+        // Before the read: what is written meanwhile is read again.
+        let stamp = inner.vault.stamp(INDEX_NAME);
         let (mut opened, made) = read_or_make(inner.vault.as_ref())?;
         if made {
             self.note_set_up(inner);
@@ -1612,7 +1618,24 @@ impl Seals {
         }
         let opened = Arc::new(opened);
         *lock(&inner.remembered) = Some(remember(&opened));
+        *lock(&inner.cached_at) = stamp;
         keep_while_open(inner, opened.clone()).then_some(opened)
+    }
+
+    /// Before a decision about a client: lets go of the copy of the index if
+    /// any window wrote it since it was read, so that the next look reads it
+    /// anew. A seal the user took away in another window still stands in the
+    /// copy, and the old file, put back, would fit it. Quick, and waits for
+    /// nobody.
+    pub(crate) fn look_again(&self) {
+        let Some(inner) = self.inner.as_ref() else {
+            return;
+        };
+        let now = inner.vault.stamp(INDEX_NAME);
+        let is_current = *lock(&inner.cached_at) == now;
+        if !is_current {
+            *lock(&inner.cache) = None;
+        }
     }
 
     /// Whether the key or the index of the seals does not read right now,
@@ -2231,19 +2254,19 @@ impl Seals {
     /// of this window: another window has its own, and whichever wrote last
     /// took the other's seals away (survey of 26 December 2026, S1 3).
     fn change(&self, inner: &Inner, mut change: impl FnMut(&mut Opened) -> bool) -> bool {
-        if self.opened(inner).is_none() {
-            return false;
-        }
-        let _turn = lock(&inner.turn);
-        let Some(current) = lock(&inner.cache).clone() else {
+        // Its key alone is used; the copy may go meanwhile ([`Seals::look_again`]).
+        let Some(current) = self.opened(inner) else {
             return false;
         };
+        let _turn = lock(&inner.turn);
+        let stamp = inner.vault.stamp(INDEX_NAME);
         let Some((opened, written)) = change_index(inner.vault.as_ref(), &current.key, &mut change)
         else {
             return false;
         };
         let opened = Arc::new(opened);
         *lock(&inner.remembered) = Some(remember(&opened));
+        *lock(&inner.cached_at) = stamp;
         keep_while_open(inner, opened);
         written
     }

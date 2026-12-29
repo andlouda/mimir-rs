@@ -374,6 +374,8 @@ impl Gate {
     async fn recognise(&self, knock: &Knock<'_>) -> Result<(String, Admitted), NotLetIn> {
         let no_key = || NotLetIn::plain(RefusalCode::Key, NO_KEY);
         let store = self.store().ok_or_else(no_key)?;
+        // Another window may have taken the seal of this client away.
+        self.seals().look_again();
         let reading = self.seals().reading();
         if matches!(reading, Reading::Withheld(_)) {
             return Err(NotLetIn::plain(RefusalCode::Locked, LIST_LOCKED));
@@ -586,8 +588,11 @@ impl Gate {
 
     /// Whether whoever is on this connection may make a call of this tool at
     /// all. The one place that checks the level of a client; every other
-    /// check stands beside it, and the strictest holds.
+    /// check stands beside it, and the strictest holds. Every call begins with
+    /// it, so here the seals are looked at again: another window may have taken
+    /// one away.
     pub(super) fn within_client(&self, connection: u64, tool: &Tool) -> Result<(), Refusal> {
+        self.seals().look_again();
         match self.highest_on(connection) {
             Ok(highest) if tool.level() <= highest => Ok(()),
             Ok(_) => Err(fixed(RefusalCode::Level, CLIENT_LEVEL_LOW)),

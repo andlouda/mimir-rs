@@ -3262,9 +3262,10 @@ impl Gate {
 
     /// The developer mode as it holds right now (`docs/SPEC.md`, "Siegel
     /// über Einträge, die Rechte geben oder etwas verbergen"): without a
-    /// vault as the user left it; with the vault open only if its entry
-    /// carries its seal and says the same; else, and while the vault is
-    /// locked, off. The switches beside `on` are as the user left them.
+    /// vault as the user left it, and no more than its entry says by now; with
+    /// the vault open only if its entry carries its seal and says the same;
+    /// else, and while the vault is locked, off. The switches beside `on` are
+    /// as the user left them.
     ///
     /// What the user has just switched off is off, also while that is not
     /// written down yet ([`Gate::begin`]).
@@ -3286,18 +3287,39 @@ impl Gate {
             return mode;
         }
         let off = DeveloperMode { on: false, ..mode };
-        let reading = match seals.reading() {
-            Reading::Unsealed => return mode,
-            Reading::Withheld(_) => return off,
-            reading @ (Reading::Open(_) | Reading::Held(_)) => reading,
-        };
-        let Some(store) = store else {
+        let reading = seals.reading();
+        let unsealed = matches!(reading, Reading::Unsealed);
+        if matches!(reading, Reading::Withheld(_)) {
             return off;
+        }
+        let Some(store) = store else {
+            // Nothing is kept anywhere, so there is no other window either.
+            return if unsealed { mode } else { off };
         };
         // One read of its entry: the seal is checked over what is compared.
-        match read_developer(&store, &reading) {
+        // Also where there are no seals: another window may have switched it off
+        // since this one read it (finding H1 of the review of 29 December 2026).
+        let read = read_developer(&store, &reading);
+        if !read.as_ref().is_some_and(|(_, stored)| stored.ssh_free()) {
+            self.ssh_ended_elsewhere();
+        }
+        match read {
+            Some((_, stored)) if unsealed => mode.at_most(stored),
             Some((read, stored)) if stored == mode && read.counts() => mode,
             _ => off,
+        }
+    }
+
+    /// The developer mode or its switch SSH went off in another window, or its
+    /// entry is gone. The switches of panes on hosts that live in the memory of
+    /// this one end with it, and do not come back with the mode; those with an
+    /// entry the other window ended ([`Gate::end_ssh_switches`]). A click of
+    /// this window's own does that itself, with its word in the log.
+    fn ssh_ended_elsewhere(&self) {
+        let mut state = self.state();
+        let is_ours = |taken: &Taken| matches!(taken, Taken::Developer { .. });
+        if !state.taken.values().any(is_ours) {
+            state.simple.retain(|_, site| *site == PaneSite::Local);
         }
     }
 
@@ -3347,8 +3369,6 @@ impl Gate {
             return mode;
         };
         match read_developer(&store, &reading) {
-            // Without seals at all an entry counts as this run was told.
-            None if matches!(reading, Reading::Unsealed) => mode,
             None => DeveloperMode::default(),
             Some((read, stored)) if read.counts() => DeveloperMode {
                 on: mode.on && stored.on,
