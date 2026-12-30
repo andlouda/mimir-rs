@@ -13,14 +13,14 @@ const ID: &str = "0123456789abcdef0123456789abcdef";
 /// The intent with what has to stand beside its word.
 fn intent(change: UsersChange) -> Intent {
     use UsersChange::{
-        HooksHostCleared, HooksHostRecommendedOff, HooksHostRecommendedOn, LoginSecretGiven,
-        SshKeyDeleted,
+        HooksHostCleared, HooksHostLeft, HooksHostRecommendedOff, HooksHostRecommendedOn,
+        LoginSecretGiven, SshKeyDeleted,
     };
     let intent = Intent::new(change);
     match change {
         SshKeyDeleted => intent.of_key(ID),
         LoginSecretGiven => intent.of_pane(Some(3)).of_profile(Some(ID.to_owned())),
-        HooksHostRecommendedOn | HooksHostRecommendedOff | HooksHostCleared => {
+        HooksHostRecommendedOn | HooksHostRecommendedOff | HooksHostCleared | HooksHostLeft => {
             intent.of_profile(Some(ID.to_owned()))
         }
         _ => intent,

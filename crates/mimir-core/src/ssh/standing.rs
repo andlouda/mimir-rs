@@ -27,11 +27,12 @@ use mimir_proto::HostStanding;
 use super::{socket_check_due, SshHost, SSH_FAILED};
 use serde::{Deserialize, Serialize};
 
-use crate::audit::{
-    AuditEntry, AuditOutcome, AuditSink, CORE, CORE_CLIENT, HOST_SEEN_EVENTS, USER,
-};
+use crate::audit::{AuditEntry, AuditOutcome, AuditSink, CORE, CORE_CLIENT, HOST_SEEN_EVENTS};
+use crate::hooks_left::KnownThere;
 use crate::host::{Host, HostError};
-use crate::remote_hooks::{HostRead, HostSettings, LastSeen, Noticed, Wanted, WantedCheck, AGENT};
+use crate::remote_hooks::{
+    holds_something, HostRead, HostSettings, LastSeen, Noticed, Wanted, WantedCheck, AGENT,
+};
 use crate::store::Store;
 
 /// The kind of the entry that keeps, per profile, the digest of Mimir's
@@ -64,6 +65,14 @@ fn digests_in(store: &Store, profile: &str) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// Whether what is kept for this profile says that something of Mimir's stood
+/// on its host at the last reading of any run.
+pub(crate) fn noted_on_host(store: &Store, profile: &str) -> bool {
+    digests_in(store, profile)
+        .values()
+        .any(|digest| holds_something(digest))
+}
+
 /// Keeps the digest of one agent, and what is kept for the others with it.
 fn keep_digest_of(store: &Store, profile: &str, agent: &str, digest: String) {
     let mut digests = digests_in(store, profile);
@@ -86,6 +95,9 @@ pub(super) struct Kept {
     looked: Option<Instant>,
     /// A write of Mimir's may still be under way there.
     writing: bool,
+    /// The connection ended in a write of Mimir's, and the file was not read
+    /// since: nobody knows what stands there.
+    cut_off: bool,
 }
 
 /// The digest on its way into the store. Two readings close to each other
@@ -142,6 +154,9 @@ impl SshHost {
             let before = seen.digest.clone();
             let noticed = seen.note(&now, own);
             let after = seen.digest.clone();
+            if matches!(now, HostRead::Read(_)) {
+                kept.cut_off = false;
+            }
             kept.read = now;
             kept.read_at = Some(crate::hook_server::now_ms());
             (
@@ -205,10 +220,22 @@ impl SshHost {
         self.note_standing(None, false);
     }
 
-    /// Whether Mimir's entries may stand on the host although nothing says
-    /// so: the file was never read in this run, or cannot be read.
-    pub(crate) fn hooks_not_known(&self) -> bool {
-        !matches!(self.kept().read, HostRead::Read(_))
+    /// Notes that a write of Mimir's was cut off by the end of the
+    /// connection: until the file is read again its entries may stand there.
+    pub(crate) fn note_cut_off(&self) {
+        self.kept().cut_off = true;
+    }
+
+    /// What this run knows of Mimir's entries on the host, for whoever has
+    /// to say that they stay there ([`crate::hooks_left`]).
+    pub(crate) fn known_there(&self) -> KnownThere {
+        let kept = self.kept();
+        match &kept.read {
+            _ if kept.cut_off => KnownThere::MayStand,
+            HostRead::Read(found) if found.has_mimirs() => KnownThere::MayStand,
+            HostRead::Read(_) => KnownThere::Nothing,
+            HostRead::Never | HostRead::CannotBeRead => KnownThere::NotKnown,
+        }
     }
 
     /// Reads the settings file again if the last look of this kind is
@@ -230,12 +257,6 @@ impl SshHost {
             .await
             .is_some_and(|pending| pending.committing > 0);
         self.kept().writing = writing;
-    }
-
-    /// Whether anything of Mimir's is known to stand in the settings file
-    /// of the host.
-    pub(crate) fn has_mimirs_entries(&self) -> bool {
-        self.kept().read.has_mimirs()
     }
 
     /// What stands on the host against what its profile says at this
@@ -269,30 +290,32 @@ impl SshHost {
         standing
     }
 
-    /// Writes an entry about the hooks of this host into the log, away from
-    /// the runtime: one of the fixed words of `audit::HOST_HOOK_EVENTS` and the
-    /// id of the profile. Without a log (a host without the serving of
-    /// hooks) nothing is written.
-    pub(crate) fn log_host_event(&self, word: &'static str) {
-        self.log_about_host(USER, crate::access::WINDOW, word);
+    /// Writes into the log, away from the runtime, that Mimir's hooks were
+    /// switched off and stay on this host ([`crate::hooks_left::say_left`]).
+    /// Without a log (a host without the serving of hooks) nothing is
+    /// written.
+    pub(crate) fn log_left(&self) {
+        let Some(serving) = &self.serving else {
+            return;
+        };
+        let (log, profile) = (Arc::clone(&serving.log), self.profile.id.clone());
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            drop(runtime.spawn_blocking(move || crate::hooks_left::say_left(&log, &profile)));
+        }
     }
 
-    /// The same for what the core saw by itself on the host, which nobody
-    /// did through Mimir: the role of the core, one of the fixed words of
-    /// `audit::HOST_SEEN_EVENTS` (finding HT-M2 of the review of 25 December
-    /// 2026).
+    /// Writes an entry about what the core saw by itself on the host, which
+    /// nobody did through Mimir: the role of the core, one of the fixed words
+    /// of `audit::HOST_SEEN_EVENTS` and the id of the profile (finding HT-M2 of
+    /// the review of 25 December 2026).
     fn log_host_seen(&self, word: &'static str) {
-        self.log_about_host(CORE, CORE_CLIENT, word);
-    }
-
-    fn log_about_host(&self, role: &'static str, client: &str, word: &'static str) {
         let Some(serving) = &self.serving else {
             return;
         };
         let entry = AuditEntry {
             time: crate::hook_server::now_ms(),
-            role,
-            client: client.to_owned(),
+            role: CORE,
+            client: CORE_CLIENT.to_owned(),
             tool: word,
             level: None,
             pane: None,
@@ -322,6 +345,7 @@ mod tests {
     use mimir_proto::{HookSenderKind, HostFileRead, HostHooksChange, PartStanding, RecordLevel};
 
     use super::super::{SshClient, SshHost};
+    use crate::hooks_left::KnownThere;
     use crate::host::HostError;
     use crate::remote_hooks::{plan_checked, Checking, HookSender, HostFile, HostSettings};
 
@@ -405,6 +429,35 @@ mod tests {
         assert_eq!(kept["opencode"], "b".repeat(64));
     }
 
+    /// A write that was cut off may have left entries where nothing stood, and
+    /// only a reading that understood the file says otherwise. Fails without
+    /// `note_cut_off` in `known_there`, or if any later try clears it. And what
+    /// the digest says after a restart: something of Mimir's, or nothing.
+    #[tokio::test]
+    async fn what_nobody_knows_of_the_host_may_stand_there() {
+        use super::{keep_digest_of, noted_on_host};
+        let host = host(false);
+        host.note_checks(&nothing());
+        assert_eq!(host.known_there(), KnownThere::Nothing);
+        host.note_cut_off();
+        assert_eq!(host.known_there(), KnownThere::MayStand);
+        host.note_unread(&HostError::Failed(1));
+        assert_eq!(host.known_there(), KnownThere::MayStand);
+        host.note_checks(&nothing());
+        assert_eq!(host.known_there(), KnownThere::Nothing);
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(directory.path()).unwrap();
+        let profile = "0123456789abcdef0123456789abcdef";
+        assert!(!noted_on_host(&store, profile));
+        for (settings, stands) in [(set_up(Checking::Off), true), (nothing(), false)] {
+            host.note_checks(&settings);
+            let digest = host.kept().seen.clone().and_then(|seen| seen.digest);
+            keep_digest_of(&store, profile, "claude", digest.expect("it was read"));
+            assert_eq!(noted_on_host(&store, profile), stands);
+        }
+    }
+
     /// Finding H1 as the core answers it (`Request::ListChecks`, field
     /// `standing`): the profile says "check as well" and the host was set
     /// up to report only. Guards [`SshHost::standing`] and that every
@@ -422,14 +475,14 @@ mod tests {
         let unread = host.standing().await;
         assert_eq!(unread.read, HostFileRead::NotRead);
         assert_eq!(unread.checking, PartStanding::Unknown);
-        assert!(!host.has_mimirs_entries());
+        assert_eq!(host.known_there(), KnownThere::NotKnown);
 
         host.note_checks(&set_up(Checking::Off));
         let found = host.standing().await;
         assert_eq!(found.read, HostFileRead::Read);
         assert_eq!(found.reporting, PartStanding::AsWanted);
         assert_eq!(found.checking, PartStanding::WantedNotOnHost);
-        assert!(host.has_mimirs_entries());
+        assert_eq!(host.known_there(), KnownThere::MayStand);
 
         host.note_checks(&set_up(Checking::With(&checker, HostAgents::Personal)));
         let found = host.standing().await;

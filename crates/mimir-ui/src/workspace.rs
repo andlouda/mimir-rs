@@ -5136,8 +5136,9 @@ impl Workspace {
                 cx.spawn_in(window, async move |this, cx| {
                     let response = response.await;
                     let _ = this.update_in(cx, |this, window, cx| {
-                        if let Response::Error { message, .. } = response {
-                            this.notice = Some(t!("notice.failed", reason = message).into_owned());
+                        if let Response::Error { code, message } = response {
+                            let reason = crate::refusal::reason(code, &message);
+                            this.notice = Some(t!("notice.failed", reason = reason).into_owned());
                         }
                         this.load_profiles(window, cx);
                     });

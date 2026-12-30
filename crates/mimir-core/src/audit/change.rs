@@ -67,6 +67,9 @@ users_changes! {
     HooksHostRecommendedOn = "hooks_host_recommended_on",
     HooksHostRecommendedOff = "hooks_host_recommended_off",
     HooksHostCleared = "hooks_host_cleared",
+    /// A profile was deleted, or its switch went off, and Mimir's hooks stay
+    /// on its host (`crate::hooks_left`).
+    HooksHostLeft = "hooks_host_left",
     /// The record of the agents (`crate::record`).
     RecordDeleted = "record_deleted",
     RecordLocalOff = "record_local_off",

@@ -35,6 +35,9 @@ use serde_json::Value;
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
+#[path = "hooks_ssh/left.rs"]
+mod left;
+
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// The session file of the tests, and one prompt in it.

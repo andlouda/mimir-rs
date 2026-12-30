@@ -24,6 +24,7 @@ use crate::harden::Hardened;
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
 use crate::hook_server::HookListener;
 use crate::hooks::{self, HookState};
+use crate::hooks_left::{HooksLeft, KnownThere};
 use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_keys;
 use crate::host_sessions::{self, HostSessions};
@@ -3108,6 +3109,11 @@ impl State {
                 if let Some(host) = host.as_ref().filter(|_| !profile.reports_hooks()) {
                     stop_hooks(host);
                 }
+                // No connection of this run to switch off: whether hooks stay
+                // on the host is then said with the save.
+                let unseen = host
+                    .is_none()
+                    .then(|| self.hooks_left(KnownThere::NotKnown));
                 let profiles = self.profiles.clone();
                 let home = self.options.home.clone();
                 let sources = self.sources.clone();
@@ -3160,6 +3166,9 @@ impl State {
                                 .flatten()
                             {
                                 crate::hop_secrets::forget_gone_hops(&*source, profile);
+                            }
+                            if let (Some(hooks), Some(before)) = (&unseen, &before) {
+                                profiles.hooks_switched_off(before, profile, hooks);
                             }
                         }
                         let used = match &saved {
@@ -3220,17 +3229,23 @@ impl State {
                 }
                 // Nor a socket for its hooks, nor a port forward: nothing
                 // listens here for a profile the user can no longer see.
+                // Whether Mimir's hooks stay on the host is said with the
+                // deletion and not with this stop, once for both
+                // (`crate::hooks_left`).
+                let mut known = KnownThere::NotKnown;
                 if let Some((_, host)) = self.ssh_hosts.get(&id) {
-                    stop_hooks(host);
+                    known = host.known_there();
+                    end_hooks(host);
                     end_forwards(host);
                 }
+                let hooks = self.hooks_left(known);
                 let profiles = self.profiles.clone();
                 let sources = self.sources.clone();
                 let last_ways = self.last_ways.clone();
                 answer_later(reply, move || {
                     // The sources of its secrets, read while it is there.
                     let named = sources_to_clear(&profiles, &sources, &id);
-                    let deleted = profiles.delete(&id);
+                    let deleted = profiles.delete(&id, &hooks);
                     // A profile that goes takes its secrets along: nothing
                     // of it is left to be found later.
                     if matches!(deleted, Response::Done) {
@@ -6901,7 +6916,10 @@ async fn carry_out(
             };
             match &failure {
                 // The connection ended in between: the file may be there.
-                HostError::Settings(SettingsRefused::NotKnown) => logged.not_known().await,
+                HostError::Settings(SettingsRefused::NotKnown) => {
+                    host.note_cut_off();
+                    logged.not_known().await;
+                }
                 _ => logged.failed().await,
             }
             return error(code, failure.to_string());
@@ -7012,8 +7030,17 @@ fn stop_hooks(host: &Arc<SshHost>) {
     // goes on to show the host with "on the host, not wanted".
     // The same where the switch was on and the host was not read in this
     // run, or cannot be read: the entries may stand there (HT-L10).
-    if host.has_mimirs_entries() || host.hooks_not_known() {
-        host.log_host_event(crate::audit::HOST_HOOK_EVENTS[0]);
+    if host.known_there() != KnownThere::Nothing {
+        host.log_left();
+    }
+    end_hooks(host);
+}
+
+/// [`stop_hooks`] without a word in the log: for a profile that is deleted,
+/// whose deletion says what stays.
+fn end_hooks(host: &Arc<SshHost>) {
+    if !host.hooks_wanted() {
+        return;
     }
     host.switch_hooks(false);
     let host = Arc::clone(host);
@@ -7485,6 +7512,17 @@ struct Watch {
 }
 
 impl State {
+    /// What a deletion or a save has to know to say that Mimir's hooks stay
+    /// on a host, and the log it says it in: the one of the hook events, where
+    /// every other line about hosts stands.
+    fn hooks_left(&self, known: KnownThere) -> HooksLeft {
+        let of_hooks = self
+            .hook_serving
+            .as_ref()
+            .map(|serving| Arc::clone(&serving.log));
+        HooksLeft::of(known, of_hooks, &self.core_log)
+    }
+
     /// What this run notices beside the time without use, as it stands now.
     fn watch(&self) -> Watch {
         Watch {

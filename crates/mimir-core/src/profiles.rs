@@ -15,6 +15,7 @@ use mimir_proto::ssh::{
 };
 use mimir_proto::{ErrorCode, RecordLevel, Response};
 
+use crate::hooks_left::{HooksLeft, Stored};
 use crate::seal::beside::later_no::LaterNo;
 use crate::seal::beside::Waits;
 use crate::seal::{Reading, SealState, Seals};
@@ -939,14 +940,26 @@ impl Profiles {
     /// all windows, so that a save another one is in the middle of does not
     /// bring it back; it goes also where that turn does not come. A "no" like
     /// every other: the mark comes before anything waits.
-    pub(crate) fn delete(&self, id: &str) -> Response {
+    ///
+    /// `hooks`: what is known of Mimir's hooks on its host. Where they stay
+    /// there the log says so first, and without that line nothing is deleted
+    /// ([`crate::hooks_left`]).
+    pub(crate) fn delete(&self, id: &str, hooks: &HooksLeft) -> Response {
         let store = match &self.store {
             Ok(store) => store,
             Err(reason) => return unavailable(reason.clone()),
         };
         self.turn.say(Some(store));
         self.turn.turn(Some(store), Waits::Whole, |_| {
-            match store.delete(KIND, id) {
+            let stored = match store.get::<SshProfile>(KIND, id) {
+                Ok(entry) => match entry.and_then(|entry| entry.value) {
+                    Some(profile) => Stored::Switch { on: profile.hooks },
+                    None => Stored::NoProfile,
+                },
+                Err(StoreError::InvalidId) => Stored::NoProfile,
+                Err(_) => Stored::Unreadable,
+            };
+            hooks.deleting(store, id, stored, || match store.delete(KIND, id) {
                 Ok(_) => {
                     // A copy of the file put back counts for nothing.
                     self.seals.dropped(KIND, id);
@@ -954,8 +967,22 @@ impl Profiles {
                 }
                 Err(StoreError::InvalidId) => invalid("this is no id of a profile"),
                 Err(failure) => unavailable(failure.to_string()),
-            }
+            })
         })
+    }
+
+    /// Says in the log that the hooks stay on the host of a profile whose
+    /// save switched them off, for a host this run has no connection to
+    /// ([`HooksLeft::switched_off`]).
+    pub(crate) fn hooks_switched_off(
+        &self,
+        before: &SshProfile,
+        saved: &SshProfile,
+        hooks: &HooksLeft,
+    ) {
+        if let Ok(store) = &self.store {
+            hooks.switched_off(store, before, saved);
+        }
     }
 }
 
