@@ -89,6 +89,7 @@ Kommt eine Box aus einem anderen Grund nicht zustande als dem, dass der Rechner 
 
 Zustand, Antworten und Meldungen gibt es für Claude Code. OpenCode erkennt Mimir bisher nur.
 
+- Die **Leiste oben am Fenster** hat einen Tab für jedes Pane mit einem Agenten, in der Reihenfolge und mit den Ziffern der Sidebar. Ein Agent, der auf dich wartet, leuchtet als ganzer Tab; "○" arbeitet, "✓" ist fertig. Ein `?` dahinter heißt: aus der Sitzungsdatei gelesen, nicht von einem Hook gemeldet. "⊘" ist ein isoliertes Pane, "▲" eines, in dem eine KI Befehle ohne Frage ausführt. Ein Klick gibt dem Pane die Tastatur; Strg+Umschalt+Bild ab und Bild auf gehen zum nächsten und vorigen Tab. Reicht der Platz nicht, behält seinen Tab, wer wartet; die übrigen sind am Ende gezählt. Ein Tab schließt nichts.
 - Die Sidebar sagt oben, wie viele Agenten auf dich warten. Ein Klick darauf öffnet die **Inbox**.
 - Die Seite **Übersicht** zeigt alle Terminals oder alle Agenten als Tabelle.
 - Das **Agent-Panel** zeigt die Antworten des Agenten im aktiven Pane. Links zeigen vor dem Öffnen, wohin sie führen. Code und die letzte Antwort lassen sich kopieren.
@@ -375,6 +376,8 @@ Die Seite **Einstellungen** nennt jede Datei und jedes Verzeichnis mit seinem Zw
 | Sockets, solange Mimir läuft | `$XDG_RUNTIME_DIR/mimir-rs/` |
 
 Einstellungen wie `rendering` (Zeichnen) und `persistence` (tmux) ändert man zurzeit in ihren Dateien von Hand; sie gelten ab dem nächsten Start.
+
+**Fensterleiste** (Einstellung `window_bar`, auf der Seite Einstellungen zu wählen, gilt sofort): Wo das Fenstersystem es zulässt, zeichnet Mimir die Leiste des Fensters selbst; die Tabs der Agenten stehen dann an ihrer Stelle, am Ende Minimieren, Maximieren und Schließen. "Leiste des Systems" holt die Leiste des Betriebssystems zurück, die Tabs stehen dann darunter. Die Vorgabe "Automatisch" lässt unter Wayland die Leiste des Systems stehen, solange Mimir in Software zeichnet (zum Beispiel auf dem Raspberry Pi): Ohne sie müsste das Fenster bei jedem Tastendruck seinen ganzen Grund malen. Der Abschnitt sagt, was gerade gilt und warum.
 
 ## Fehlersuche
 
