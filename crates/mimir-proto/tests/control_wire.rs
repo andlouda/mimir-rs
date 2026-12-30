@@ -2327,6 +2327,7 @@ fn the_answer_of_current_access_has_its_form() {
                 asks: false,
             }],
             simple_commands_unasked: Vec::new(),
+            auto_mode: Vec::new(),
         },
         r#"{"type":"access","id":4,"levels":{"read":true,"navigate":true,"write":false,"run":false},"tools":[{"tool":"list_panes","level":1,"allowed":true,"asks":false}]}"#,
     );
@@ -2338,8 +2339,21 @@ fn the_answer_of_current_access_has_its_form() {
             levels: Levels::default(),
             tools: Vec::new(),
             simple_commands_unasked: vec![2, 7],
+            auto_mode: Vec::new(),
         },
         r#"{"type":"access","id":5,"levels":{"read":true,"navigate":true,"write":false,"run":false},"tools":[],"simple_commands_unasked":[2,7]}"#,
+    );
+    // The panes in auto mode, only where there are some (30 December 2026):
+    // without one the answer is byte for byte the old one, as above.
+    pinned(
+        &ServerMessage::Access {
+            id: 6,
+            levels: Levels::default(),
+            tools: Vec::new(),
+            simple_commands_unasked: Vec::new(),
+            auto_mode: vec![3],
+        },
+        r#"{"type":"access","id":6,"levels":{"read":true,"navigate":true,"write":false,"run":false},"tools":[],"auto_mode":[3]}"#,
     );
     refused::<Tool>(r#"{"type":"current_access","pane":1}"#);
     refused::<Tool>(r#"{"type":"current_access","rules":true}"#);

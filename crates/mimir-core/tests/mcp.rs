@@ -400,6 +400,7 @@ fn access(id: u64) -> ServerMessage {
         tools,
         // Pane 1 lets simple commands run unasked, as `panes` says.
         simple_commands_unasked: vec![1],
+        auto_mode: Vec::new(),
     }
 }
 
