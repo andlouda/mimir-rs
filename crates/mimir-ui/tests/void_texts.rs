@@ -8,7 +8,7 @@ use mimir_core::access::{Void, VoidReason, WINDOW};
 use mimir_core::audit::{VoidDetails, USER, YES_VOID};
 use mimir_ui::ai_page::{LogOutcome, LogRow};
 use mimir_ui::audit_page::line_of;
-use mimir_ui::void_texts::{lift_void, preset_void, why_text, yes_void};
+use mimir_ui::void_texts::{lift_void, once_only, preset_void, why_text, yes_void};
 
 const PLACE: &str = "/data/of/mimir";
 
@@ -49,12 +49,21 @@ fn the_window_says_the_text_of_the_reason_with_what_is_known() {
         let said = why_text(&void);
         assert!(!said.contains("%{"), "{reason:?}: {said}");
         let error = void.trouble.expect("an error").text();
+        let count = match reason {
+            VoidReason::SetFull => mimir_core::sets::MAX_RULES,
+            _ => mimir_core::sets::MAX_PANE_SETS,
+        };
         let text = mimir_ui::text(&format!("void.{}", reason.word()), "en")
             .replace("%{place}", PLACE)
             .replace("%{error}", &error)
-            .replace("%{count}", &mimir_core::sets::MAX_PANE_SETS.to_string());
+            .replace("%{count}", &count.to_string());
         assert_eq!(said, text, "{reason:?}");
-        for whole in [yes_void(&void), lift_void(3, &void), preset_void(&void)] {
+        for whole in [
+            yes_void(&void),
+            lift_void(3, &void),
+            preset_void(&void),
+            once_only(&void),
+        ] {
             assert!(whole.ends_with(&said), "{whole}");
         }
     }
