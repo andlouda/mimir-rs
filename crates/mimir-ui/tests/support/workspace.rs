@@ -2786,7 +2786,7 @@ impl Connection for ToTheGate {
                 }
                 Err(refused) => refused,
             },
-            ClientMessage::Call { id, tool } => {
+            ClientMessage::Call { id, tool } | ClientMessage::CallWithNotice { id, tool } => {
                 let client = self.client.clone().expect("the hello came first");
                 let call = self.gate.call(&client, *id, tool.clone());
                 let answer = self.runtime.block_on(call);

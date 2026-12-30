@@ -128,7 +128,7 @@ impl Gate {
         if !is_here || self.is_isolated(pane) {
             return None;
         }
-        let stands = self.stands(pane).await;
+        let stands = self.where_stands(pane).await;
         let directory = stands.directory?;
         let homes: Vec<&str> = stands.homes.iter().map(String::as_str).collect();
         if command::directory_is_protected(&command::at_home(&directory, &homes)) {

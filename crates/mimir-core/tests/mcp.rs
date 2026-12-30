@@ -85,7 +85,9 @@ impl Run {
         self.heard
             .iter()
             .filter_map(|message| match message {
-                ClientMessage::Call { tool, .. } => Some(tool.clone()),
+                ClientMessage::Call { tool, .. } | ClientMessage::CallWithNotice { tool, .. } => {
+                    Some(tool.clone())
+                }
                 ClientMessage::Hello { .. } => None,
             })
             .collect()
@@ -4353,7 +4355,9 @@ fn a_call_cancelled_while_it_waits_for_the_user_ends_its_connection() {
     let tools: Vec<Tool> = heard
         .into_iter()
         .filter_map(|message| match message {
-            ClientMessage::Call { tool, .. } => Some(tool),
+            ClientMessage::Call { tool, .. } | ClientMessage::CallWithNotice { tool, .. } => {
+                Some(tool)
+            }
             ClientMessage::Hello { .. } => None,
         })
         .collect();

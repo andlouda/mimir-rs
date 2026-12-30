@@ -94,7 +94,7 @@ impl Workspace {
         let said = [
             by_a_client,
             Some(what.into_owned()),
-            vault_lock_words(self.vault_locks),
+            vault_lock_words(self.vault_auto_lock),
         ];
         said.into_iter().flatten().collect::<Vec<_>>().join(" ")
     }
@@ -107,10 +107,10 @@ impl Workspace {
             .held_instead
             .as_ref()
             .map_or(locking.auto_lock, |held| held.auto_lock);
-        if self.vault_locks == Some(holds) {
+        if self.vault_auto_lock == Some(holds) {
             return;
         }
-        self.vault_locks = Some(holds);
+        self.vault_auto_lock = Some(holds);
         if let Some((page, _)) = &self.ai {
             page.update(cx, |page, cx| page.set_vault_locks(Some(holds), cx));
         }

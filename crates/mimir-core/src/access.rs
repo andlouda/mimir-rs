@@ -5610,7 +5610,7 @@ impl Gate {
                 // Where the shell stands, as the system says it: a relative
                 // word is read from there, in every pane (it only makes the
                 // judgment stricter), and auto mode builds on it.
-                let stands = self.stands(*pane).await;
+                let stands = self.where_stands(*pane).await;
                 let homes: Vec<&str> = stands.homes.iter().map(String::as_str).collect();
                 let ground = stands.ground(&homes);
                 let judgment = command::judge_at(command, &own, &ground.place);

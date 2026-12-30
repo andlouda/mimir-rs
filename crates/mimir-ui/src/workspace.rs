@@ -1023,7 +1023,7 @@ pub struct Workspace {
     auto_settled: std::collections::BTreeSet<u64>,
     /// How the vault locks itself, as the core said it last: auto mode of
     /// every pane ends with it; see `auto_mode`. `None` until it said so.
-    vault_locks: Option<mimir_proto::VaultAutoLock>,
+    vault_auto_lock: Option<mimir_proto::VaultAutoLock>,
     /// Where the pane a client is just having opened begins
     /// ([`Ask::OpenIn`]).
     wished_directory: Option<String>,
@@ -1433,7 +1433,7 @@ impl Workspace {
             lifts_asked: 0,
             lift_confirmed: None,
             auto_settled: std::collections::BTreeSet::new(),
-            vault_locks: None,
+            vault_auto_lock: None,
             wished_directory: None,
             hooks_setup: HooksSetup::default(),
             vault_state: None,
@@ -4241,7 +4241,7 @@ impl Workspace {
             let state = self.ai_state.clone();
             let rows = self.pane_rows();
             let now = self.ai_now;
-            let vault_locks = self.vault_locks;
+            let vault_locks = self.vault_auto_lock;
             let page = cx.new(|cx| {
                 let mut page = AiPage::new(state, cx);
                 page.set_panes(rows, cx);

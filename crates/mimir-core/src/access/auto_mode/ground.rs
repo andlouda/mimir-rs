@@ -61,7 +61,7 @@ impl Stands {
 impl Gate {
     /// Where the shell of a pane stands, as the system of its host says it.
     /// What a program in the pane says of it counts for nothing.
-    pub(in crate::access) async fn stands(&self, pane: u64) -> Stands {
+    pub(in crate::access) async fn where_stands(&self, pane: u64) -> Stands {
         let patience = self.state().remotes_patience;
         let told = timeout(patience, self.executor.shell_place(pane))
             .await
@@ -109,7 +109,7 @@ impl Gate {
             return false;
         };
         self.look_elsewhere().await;
-        if !self.stands(pane).await.sure {
+        if !self.where_stands(pane).await.sure {
             return false;
         }
         // The register is read for it, which may wait for the disk.

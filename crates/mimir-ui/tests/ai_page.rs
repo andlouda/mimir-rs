@@ -272,6 +272,7 @@ fn refusal_words(refusal: RefusalCode) -> &'static str {
         RefusalCode::RateLimited => "refused: too many calls of this kind",
         RefusalCode::Locked => "refused: the vault is locked",
         RefusalCode::Key => "refused: no valid key",
+        RefusalCode::Asked => "did not run: you are being asked",
     }
 }
 
@@ -545,6 +546,7 @@ fn every_refusal_has_its_words_and_an_unknown_code_is_shown_as_itself() {
         RefusalCode::RateLimited,
         RefusalCode::Locked,
         RefusalCode::Key,
+        RefusalCode::Asked,
     ];
     let mut said = BTreeSet::new();
     for refusal in refusals {
@@ -831,6 +833,14 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         own_patterns: Vec::new(),
         patterns_place: None,
         simple_commands_unasked: Default::default(),
+        // Pane numbers, a switch and how auto mode ended in a pane: no
+        // command that ran there and no entry of the log.
+        auto_mode: Default::default(),
+        auto_rests: false,
+        auto_ended: Default::default(),
+        auto_inherit: Vec::new(),
+        auto_offer: Vec::new(),
+        auto_barred: Vec::new(),
         developer_withheld: false,
         seals: None,
         // Levels that wait, and the one word why: no entry of the log.

@@ -469,9 +469,9 @@ async fn a_client_is_told_which_panes_are_in_auto_mode() {
         [auto_mode, listed, rights]
     }
     let swept = swept();
-    assert_eq!(told(&swept).await, [vec![], vec![], vec![]]);
+    assert_eq!(told(&swept).await, [const { Vec::<u64>::new() }; 3]);
     auto(&swept);
     assert_eq!(told(&swept).await, [vec![PANE], vec![PANE], vec![PANE]]);
     swept.gate.set_isolated(PANE, true);
-    assert_eq!(told(&swept).await, [vec![], vec![], vec![]]);
+    assert_eq!(told(&swept).await, [const { Vec::<u64>::new() }; 3]);
 }
