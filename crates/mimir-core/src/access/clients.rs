@@ -137,6 +137,9 @@ enum Admitted {
 pub(super) struct Connections {
     /// Who is on which connection.
     admitted: BTreeMap<u64, Admitted>,
+    /// The process at the other end of each of them, as far as the system
+    /// named it.
+    peers: BTreeMap<u64, Peer>,
     /// The clients the user removed in this run: they count for nothing,
     /// also where their entry could not be deleted.
     removed: BTreeSet<String>,
@@ -161,6 +164,13 @@ impl Connections {
     /// The connection has ended.
     pub(super) fn left(&mut self, connection: u64) {
         self.admitted.remove(&connection);
+        self.peers.remove(&connection);
+    }
+
+    /// The number of the process at the other end of a connection, while it
+    /// is still that process.
+    pub(super) fn number_of(&self, connection: u64) -> Option<u32> {
+        self.peers.get(&connection)?.number()
     }
 
     /// The user removed this client.
@@ -358,6 +368,9 @@ impl Gate {
                 state.clients.spoke.insert(id.clone(), program.clone());
             }
             state.clients.admitted.insert(knock.connection, admitted);
+            if let Some(peer) = knock.peer {
+                state.clients.peers.insert(knock.connection, peer.clone());
+            }
         }
         Ok((
             ClientInfo { role, name },

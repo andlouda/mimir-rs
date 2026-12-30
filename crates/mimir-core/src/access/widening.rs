@@ -558,13 +558,10 @@ impl Gate {
             UserChange::SimpleCommands { pane, on: true, .. } => (!self
                 .simple_commands_unasked(*pane))
             .then_some(Widening::SimpleCommandsUnasked { pane: *pane }),
-            // By what is switched, not by what counts at the moment: a pane
-            // whose auto mode rests with the locked vault has it already.
-            UserChange::AutoMode { pane, on: true, .. } => (!self
-                .state()
-                .auto
-                .contains_key(pane))
-            .then_some(Widening::AutoMode { pane: *pane }),
+            // By what is switched, not by what counts at the moment.
+            UserChange::AutoMode { pane, on: true, .. } => {
+                (!self.state().has_auto(*pane)).then_some(Widening::AutoMode { pane: *pane })
+            }
             UserChange::PaneLevel { pane, highest } => {
                 let now = self.pane_levels().get(pane).copied().unwrap_or(Level::Run);
                 (*highest > now).then_some(Widening::PaneLevelRaised {

@@ -221,6 +221,7 @@ impl Gate {
     /// was taken holds, whether the log takes the entry or not; one it refuses
     /// is said at the next turn.
     pub fn log_machine_takings(&self) {
+        self.log_auto_ends();
         let items = std::mem::take(&mut self.state().unlogged);
         let mut refused = Vec::new();
         for item in items {

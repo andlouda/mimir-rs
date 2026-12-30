@@ -12,7 +12,7 @@ use crate::limits::Limit;
 
 mod judging;
 
-pub use judging::{verdict, verdict_only_bar};
+pub use judging::{auto_leaves_out, verdict, verdict_only_bar};
 
 /// The tools the hook checks, as Claude Code names them, in the order of
 /// the matcher.
@@ -213,6 +213,14 @@ impl Verdict {
         rule: "none",
     };
 
+    /// No decision, where the rules would ask and the user has the pane of
+    /// the agent in auto mode (`docs/SPEC.md`, "Automodus eines Panes",
+    /// "Hooks"). Never an "allow": Claude Code's own rules apply.
+    pub const AUTO: Verdict = Verdict {
+        decision: Decision::None,
+        rule: "pane_auto",
+    };
+
     pub fn deny(rule: &str) -> Self {
         Self {
             decision: Decision::Deny,
@@ -227,22 +235,40 @@ impl Verdict {
         }
     }
 
-    /// The line the socket answers with.
+    /// The line the socket of this machine answers with. A question that is
+    /// left out for auto mode has a word of its own, `auto`: the hook here
+    /// holds its own question against any `none`
+    /// (`mimir_hook::check`), and one of before does not read the word and
+    /// asks.
     pub fn answer_line(&self) -> String {
         match self.decision {
+            Decision::None if *self == Self::AUTO => "auto\n".to_owned(),
             Decision::None => "none\n".to_owned(),
             decision => format!("{} {}\n", decision.word(), self.rule),
         }
     }
 
-    /// An answer as the hook reads it: exactly `deny <rule>`, `ask <rule>`
-    /// or `none`, with its line break, the rule one of [`RULES`]. `None`
-    /// for anything else.
+    /// The line the scripts on a host are answered with. They ask about
+    /// `rm` and other machines only because Mimir says so, so "no decision"
+    /// is enough for them, in whichever version they are.
+    pub fn host_answer_line(&self) -> String {
+        match self.decision {
+            Decision::None => Self::NONE.answer_line(),
+            _ => self.answer_line(),
+        }
+    }
+
+    /// An answer as the hook reads it: exactly `deny <rule>`, `ask <rule>`,
+    /// `none` or `auto`, with its line break, the rule one of [`RULES`].
+    /// `None` for anything else.
     pub fn parse_answer(told: &[u8]) -> Option<Self> {
         let text = std::str::from_utf8(told).ok()?;
         let line = text.strip_suffix('\n')?;
         if line == "none" {
             return Some(Self::NONE);
+        }
+        if line == "auto" {
+            return Some(Self::AUTO);
         }
         let (word, rule) = line.split_once(' ')?;
         let rule = RULES.iter().find(|known| **known == rule)?;

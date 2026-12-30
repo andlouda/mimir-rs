@@ -12,6 +12,14 @@
 //!   sixth review). The socket is named by a variable, and an agent can
 //!   start another one with a variable of its choice, or without it: a
 //!   `none` from there lifts neither a denial nor a question.
+//! - **One word lifts two questions** (the owner's ruling on auto mode, 30
+//!   December 2026; `docs/SPEC.md`, "Automodus eines Panes", "Hooks"). Where
+//!   the Mimir of the pane says `auto`, this program leaves out its own
+//!   question about `rm` or about another machine, and only after it has
+//!   found itself that nothing of the hard list is in the command
+//!   ([`call::auto_leaves_out`]). Whoever forges that word spares an agent the
+//!   question before an `rm` below its directory or an `ssh`, and nothing
+//!   more: no other question, no denial and no pattern of the user's own.
 //! - **Who is asked** (finding R20 of the seventh review, bounded by
 //!   finding J9 of the review of 24 December 2026 and finding K1 of the
 //!   review of the second pass). The socket the variable names is the
@@ -145,6 +153,8 @@ const CANNOT_TELL: [&str; 10] = [
 /// The verdict of this program itself, once it has one: it stands also if
 /// what comes after it takes too long or fails.
 static OWN: OnceLock<Verdict> = OnceLock::new();
+/// The pane is in auto mode, and [`OWN`] is a question that leaves out.
+static LEFT_OUT: OnceLock<()> = OnceLock::new();
 /// What one pass over the call found before the judge began: a denial for
 /// a name that is written out. It stands where the judge itself does not
 /// come to its end in time.
@@ -244,7 +254,8 @@ pub(crate) fn main(words: impl Iterator<Item = String>) {
     };
     // With its own verdict, and with what was heard before the deadline.
     let mut verdict = told;
-    if let Some(own) = OWN.get().or_else(|| FIRST.get()) {
+    let own = OWN.get().filter(|_| LEFT_OUT.get().is_none());
+    if let Some(own) = own.or_else(|| FIRST.get()) {
         verdict = own.or_stricter(verdict);
     }
     if let Some(so_far) = SO_FAR.lock().ok().and_then(|so_far| *so_far) {
@@ -370,7 +381,11 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
     let until_other = (asked + OTHER_PATIENCE).min(end);
     let (said, answers) = mpsc::channel::<Answer>();
     let mut waiting = Waiting::default();
-    let mut strictest = own;
+    // Of what was heard; its own verdict comes to it at the end.
+    let mut strictest = Verdict::NONE;
+    // What another Mimir asks that auto mode of the pane may leave out: it
+    // judges by the same rules and does not know the pane.
+    let mut by_the_same_rule = Verdict::NONE;
 
     if let Some(named) = named {
         waiting.named = true;
@@ -424,11 +439,16 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
         match answers.recv_timeout(next.saturating_duration_since(now)) {
             Ok(Answer::Named(verdict)) => {
                 waiting.named = false;
+                if verdict == Verdict::AUTO && call::auto_leaves_out(&call, &[], &own) {
+                    let _ = LEFT_OUT.set(());
+                }
                 take(&mut strictest, verdict);
             }
             Ok(Answer::Other(verdict)) => {
                 waiting.others = waiting.others.saturating_sub(1);
-                if tells(&verdict) {
+                if call::auto_leaves_out(&call, &[], &verdict) {
+                    by_the_same_rule = verdict;
+                } else if tells(&verdict) {
                     take(&mut strictest, verdict);
                 }
             }
@@ -442,7 +462,10 @@ fn run(seams: &Seams, bar: Option<&[Vec<String>]>, begun: Instant) -> Verdict {
             }
         }
     }
-    strictest
+    if LEFT_OUT.get().is_some() {
+        return strictest;
+    }
+    own.or_stricter(by_the_same_rule).or_stricter(strictest)
 }
 
 /// Whom the run still waits for.

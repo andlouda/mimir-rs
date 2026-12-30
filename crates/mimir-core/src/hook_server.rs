@@ -64,6 +64,7 @@ use crate::record::{self, RecordLine, RecordSite};
 use crate::seal::{self, Seals};
 use crate::store::Store;
 
+mod auto;
 mod reading;
 pub(crate) use reading::STORE_PATIENCE;
 
@@ -238,6 +239,8 @@ pub(crate) struct Checker {
     /// The deadline of what is read from the store for a check
     /// ([`reading`]).
     readings: reading::Readings,
+    /// Whether a pane is in auto mode ([`auto`]).
+    auto: auto::AutoOf,
 }
 
 impl Checker {
@@ -253,6 +256,7 @@ impl Checker {
             rate: std::sync::Mutex::new(CheckRate::default()),
             modes: Arc::default(),
             readings: reading::Readings::default(),
+            auto: auto::AutoOf::default(),
         }
     }
 
@@ -322,6 +326,12 @@ impl Checker {
     /// from; for this machine an entry of its own says the same
     /// ([`crate::bar_sets::LocalMode`]).
     pub(crate) async fn judge(&self, call: Call, profile: Option<&str>) -> Verdict {
+        self.judge_as(call, profile, false).await
+    }
+
+    /// [`Checker::judge`]; `in_auto`: for an agent in a pane that is in auto
+    /// mode. A host that decides only its bar list asks no such question.
+    async fn judge_as(&self, call: Call, profile: Option<&str>, in_auto: bool) -> Verdict {
         // Without a place there are no patterns and no modes, and nothing is
         // in doubt; with a place that does not open everything is (`blind`,
         // finding SF-1). With a store, both are read within one deadline; a store
@@ -347,6 +357,9 @@ impl Checker {
         match by {
             reading::JudgedBy::OnlyBar(mode) => {
                 guard::only_bar_within(call, mode.bar, mode.autonomous, guard::JUDGE_PATIENCE).await
+            }
+            reading::JudgedBy::Patterns(read) if in_auto => {
+                guard::auto_verdict_within(call, read, guard::JUDGE_PATIENCE).await
             }
             reading::JudgedBy::Patterns(read) => {
                 guard::verdict_within(call, read, guard::JUDGE_PATIENCE).await
@@ -379,7 +392,17 @@ impl Checker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take(pane, std::time::Instant::now());
         let verdict = if room {
-            self.judge(call, profile).await
+            let usual = self.judge(call, profile).await;
+            // Only a question auto mode can leave out has the gate asked.
+            let in_auto = match pane {
+                Some(pane) if auto::is_liftable(&usual) => self.auto.has(pane).await,
+                _ => false,
+            };
+            if in_auto {
+                self.judge_as(judged.clone(), profile, true).await
+            } else {
+                usual
+            }
         } else {
             Verdict::ask("rate")
         };

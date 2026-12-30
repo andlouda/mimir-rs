@@ -1,6 +1,7 @@
 //! The verdict on a call: at a usual entry, and at one that decides only its bar list.
 
 use super::*;
+use crate::command::{Danger, Ground};
 
 /// The question a call is asked, of all that were found for it: one of
 /// [`REACHES`] before any other, whichever field or reading it came from.
@@ -135,8 +136,18 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
         if judgment.refused {
             return Verdict::deny("ssh_files");
         }
+        // The first says it. But a pattern of the user's own never stands
+        // behind `rm` or another machine, which auto mode can leave out:
+        // whoever hears only the word must hear that one.
+        let own_one = || {
+            let is_own = |danger: &&Danger| matches!(danger, Danger::Own(_));
+            judgment.dangers.iter().find(is_own)
+        };
         return match judgment.dangers.first() {
-            Some(danger) => Verdict::ask(danger.word()),
+            Some(first) if !first.is_hard() => {
+                Verdict::ask(own_one().unwrap_or(first).word())
+            }
+            Some(first) => Verdict::ask(first.word()),
             None => Verdict::NONE,
         };
     }
@@ -172,6 +183,31 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
         Some(pattern) => Verdict::ask(pattern.word()),
         None => Verdict::NONE,
     }
+}
+
+/// Whether auto mode of the pane leaves this question out: it is the one for
+/// `rm` or for another machine, and nothing of the hard list is in the
+/// command ([`command::auto_limits`]). Below what an `rm` may stay is the
+/// working directory the event of Claude Code named, never a guess.
+///
+/// Whoever answers for a pane asks this after it knows that the pane is in
+/// auto mode; it says nothing of that itself.
+pub fn auto_leaves_out(call: &Call, own: &[Vec<String>], verdict: &Verdict) -> bool {
+    let is_liftable =
+        verdict.decision == Decision::Ask && matches!(verdict.rule, "rm" | "remote");
+    let Some(command) = call.field("command").filter(|_| call.tool == "Bash") else {
+        return false;
+    };
+    let homes = call.homes();
+    let ground = Ground {
+        place: Place {
+            directory: call.directory(),
+            homes: &homes,
+            hook: call.hook_program(),
+        },
+        sure: call.directory().is_some(),
+    };
+    is_liftable && command::auto_limits(command, own, &ground).is_empty()
 }
 
 /// The verdict on a call on a host whose hook decides nothing but its bar
