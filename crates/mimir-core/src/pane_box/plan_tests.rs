@@ -67,9 +67,8 @@ fn machine(directory: &Path) -> io::Result<Vec<(OsString, What)>> {
     })
 }
 
-/// The user writes in their home, in the directory of the login and in
-/// `/tmp`.
-fn writes(directory: &Path) -> bool {
+/// The user can change their home, the directory of the login and `/tmp`.
+fn changes(directory: &Path) -> bool {
     directory.starts_with("/home/u")
         || directory.starts_with("/run/user/1000")
         || directory == Path::new("/tmp")
@@ -87,7 +86,7 @@ fn planned_with(
             user: USER,
             variable,
             list,
-            can_write: &writes,
+            can_change: &changes,
         },
     )
 }

@@ -140,8 +140,9 @@ pub(super) struct Machine<'a> {
     pub(super) variable: &'a dyn Fn(&str) -> Option<OsString>,
     /// What lies in a directory, by name. Nothing where there is none.
     pub(super) list: &'a dyn Fn(&Path) -> io::Result<Vec<(OsString, What)>>,
-    /// Whether the user can make, rename and remove entries of a directory.
-    pub(super) can_write: &'a dyn Fn(&Path) -> bool,
+    /// Whether the user can make, rename and remove entries of a directory,
+    /// now or after a `chmod` of their own (`crate::who_writes`).
+    pub(super) can_change: &'a dyn Fn(&Path) -> bool,
 }
 
 /// What the box is built of. A place that is not there may be among it. An
@@ -275,7 +276,7 @@ pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> io::Result<Plan> {
     });
     Ok(Plan {
         own,
-        hold: ways_to(&held, machine.can_write),
+        hold: ways_to(&held, machine.can_change),
         read_only,
         hide: hidden,
     })
@@ -307,13 +308,13 @@ fn below(let_in: &[(PathBuf, bool)], directory: &Path) -> Vec<LetIn> {
 }
 
 /// Every directory above these places that the user could move away, the
-/// outer ones first: one whose own directory they can write into (finding A4;
-/// `mimir_box::Plan::hold`).
-fn ways_to(places: &[PathBuf], can_write: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+/// outer ones first: one whose own directory they can change (findings A4 and
+/// N5; `mimir_box::Plan::hold`).
+fn ways_to(places: &[PathBuf], can_change: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut ways: Vec<PathBuf> = Vec::new();
     for place in places {
         for way in place.ancestors().skip(1) {
-            let movable = way.parent().is_some_and(can_write);
+            let movable = way.parent().is_some_and(can_change);
             if movable && !ways.iter().any(|known| known == way) {
                 ways.push(way.to_owned());
             }

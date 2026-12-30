@@ -163,25 +163,34 @@ fn places_behind<'a>(bases: &'a mut Bases, switch: &str) -> Option<&'a mut Vec<P
 /// The job of a box: what it hides, worked out from what the core said and
 /// from the environment of this process.
 fn job(bases: &Bases, first: &str, program: Vec<OsString>) -> Result<Job, Refused> {
-    let user = crate::own_user();
-    let here = Bases::of(|name| std::env::var(name).ok(), user);
-    let machine = plan::Machine {
-        user,
-        variable: &|name| std::env::var_os(name),
-        list: &in_directory,
-        can_write: &crate::who_writes::can_write,
-    };
-    let plan = plan::plan(&bases.clone().and(here), &machine).map_err(|error| Refused {
-        step: Step::Hide,
-        error,
-        path: None,
-    })?;
+    let here = Bases::of(|name| std::env::var(name).ok(), crate::own_user());
+    let plan = planned(&bases.clone().and(here), &|name| std::env::var_os(name)).map_err(
+        |error| Refused {
+            step: Step::Hide,
+            error,
+            path: None,
+        },
+    )?;
     Ok(Job {
         plan,
         forget: plan::FORGET.map(OsString::from).to_vec(),
         first: vec![WORD.into(), first.into()],
         program,
     })
+}
+
+/// The plan for these places on this machine, as it is now.
+fn planned(
+    bases: &Bases,
+    variable: &dyn Fn(&str) -> Option<OsString>,
+) -> io::Result<mimir_box::Plan> {
+    let machine = plan::Machine {
+        user: crate::own_user(),
+        variable,
+        list: &in_directory,
+        can_change: &crate::who_writes::can_change,
+    };
+    plan::plan(bases, &machine)
 }
 
 /// What lies in a directory; nothing where there is none.

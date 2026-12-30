@@ -66,6 +66,31 @@ fn where_mimirs_directories_are_is_settled_before_the_first_box() {
     assert!(!first.iter().any(|word| Path::new(word).starts_with(&home)));
 }
 
+/// Finding N5, on a real file system. Fails if an earlier box decides by a
+/// `chmod` of the home what the next one holds: judge by `access` alone again.
+#[test]
+fn a_home_that_is_closed_right_now_still_has_its_ways_held() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(place.path()).unwrap().join("home");
+    let share = home.join(".local/share");
+    std::fs::create_dir_all(&share).unwrap();
+    let mode = |mode: u32| {
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let bases = Bases {
+        entries: vec![share.clone()],
+        ..Bases::default()
+    };
+    mode(0o500);
+    let plan = planned(&bases, &|_| None);
+    mode(0o700);
+    let held = plan.unwrap().hold;
+    for way in [home.join(".local"), share] {
+        assert!(held.contains(&way), "{way:?} in {held:?}");
+    }
+}
+
 /// Fails if a place of the core gets lost on the way, if a word of the
 /// program is taken for one of the box, or if the program changes.
 #[test]
