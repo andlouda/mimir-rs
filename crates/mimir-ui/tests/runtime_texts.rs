@@ -194,12 +194,17 @@ fn the_texts_stay_corrected() {
         for word in ["ssh", "~/.bashrc", "Docker", "sudo"] {
             assert!(not_held.contains(word), "{locale}, {word}");
         }
-        // What the search for sockets does not find (finding H1), as
-        // `docs/SPEC.md` lists it, and the snapshots that are there.
+        // What the guard at the point of reach does not hold, as
+        // `docs/SPEC.md` lists it, and the snapshots that are there. What the
+        // search for sockets does not find is held by the guard since, and
+        // is no gap any more.
         let gaps = match locale {
-            "de" => ["umbenannt", "verschoben", "Container", "relativen Namen", "Schnappschüsse"],
-            _ => ["renamed", "moved", "container", "relative name", "snapshots"],
+            "de" => ["anderen Rechnern", "Container", "Nameserver", "Schnappschüsse"],
+            _ => ["other machines", "container", "name servers", "snapshots"],
         };
+        for word in ["localhost", "X11", "io_uring", "nogroup", "6.5"] {
+            assert!(differs.contains(word), "{locale}, {word}");
+        }
         for gap in gaps {
             assert!(not_held.contains(gap), "{locale}, {gap}");
         }
