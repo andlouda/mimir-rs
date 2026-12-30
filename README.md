@@ -89,6 +89,7 @@ Read [`docs/SICHERHEIT.md`](docs/SICHERHEIT.md) for the limits.
 | `crates/mimir-term` | terminal grid, selection, copy rules |
 | `crates/mimir-ui` | the interface (GPUI) and the `mimir` program |
 | `crates/mimir-agents` | detection and data sources of the agents |
+| `crates/mimir-box` | the box a pane runs in: namespaces, a terminal of its own, a relay |
 | `crates/mimir-judge` | one judgement of commands, for the hooks and for AI clients |
 | `crates/mimir-hook` | `mimir-hook`, the program Claude Code calls as a hook |
 | `crates/mimir-proto` | messages of the control interface |

@@ -1,0 +1,315 @@
+//! The walls of the box: the namespaces, what is covered in them, and a
+//! directory of terminals of its own.
+//!
+//! Everything here happens in the outer process, before anything is started
+//! inside. Each step fails closed: the caller ends, and nothing runs.
+//!
+//! **Why the program cannot take the walls down.** To undo a mount it would
+//! need `CAP_SYS_ADMIN` in the user namespace that owns the mounts. Whoever
+//! is not root there loses every capability with `exec`, none is handed on
+//! as an ambient one, and `no_new_privs` keeps it so. In a user namespace of
+//! its own making a program has that capability, but the kernel locks the
+//! mounts it takes along there (`MNT_LOCKED`): they come off together or not
+//! at all.
+
+use std::ffi::{CStr, OsStr, OsString};
+use std::io;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{FileType, Mode, OFlags, StatVfsMountFlags};
+use rustix::io::Errno;
+use rustix::mount::{
+    mount, mount_bind, mount_change, mount_remount, unmount, MountFlags, MountPropagationFlags,
+    UnmountFlags,
+};
+use rustix::pty::OpenptFlags;
+
+use crate::{sys, Refused, Step};
+
+/// Where the terminals are.
+const TERMINALS: &str = "/dev/pts";
+/// The device every program asks for a new terminal.
+const NEW_TERMINAL: &str = "/dev/ptmx";
+/// An empty file that lies over what is no directory, for the time it is
+/// made: the directory of terminals is covered anyway.
+const BLANK: &str = "/dev/pts/blank";
+/// Where the system shows its groups of processes. A group that is the
+/// user's can be ended and frozen by writing into it, with every process of
+/// every pane in it; reading it stays, because programs look up their limits
+/// there.
+const CONTROL_GROUPS: [&str; 3] = [
+    "/sys/fs/cgroup",
+    "/sys/fs/cgroup/unified",
+    "/sys/fs/cgroup/systemd",
+];
+/// What nobody needs on a mount that only covers something.
+const INERT: MountFlags = MountFlags::NOSUID
+    .union(MountFlags::NODEV)
+    .union(MountFlags::NOEXEC);
+
+/// A place that is not to be seen inside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hide {
+    /// A directory, a file or a socket. One that is not there is passed over.
+    pub path: PathBuf,
+    /// Names directly in the directory that stay, to be read only. One that
+    /// is not there, or is no directory, is passed over.
+    pub keep: Vec<OsString>,
+}
+
+impl Hide {
+    /// All of it.
+    pub fn whole(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            keep: Vec::new(),
+        }
+    }
+}
+
+/// A terminal inside the box: the end this process holds, and the end the
+/// program gets.
+pub(crate) struct Terminal {
+    pub(crate) ours: OwnedFd,
+    pub(crate) theirs: OwnedFd,
+}
+
+/// Builds the box around this process and opens a terminal in it.
+pub(crate) fn build(hide: &[Hide]) -> Result<Terminal, Refused> {
+    let at = |step: Step| move |error: io::Error| Refused::at(step, error);
+    // Before the namespaces are left: afterwards the numbers are not mapped
+    // yet, and the system would name the one it has for nobody.
+    let user = rustix::process::geteuid().as_raw();
+    let group = rustix::process::getegid().as_raw();
+    sys::leave_the_namespaces().map_err(at(Step::Namespaces))?;
+    // The kernel takes the group only from a process that has given up
+    // changing its further groups. Those stay in force for access.
+    say("/proc/self/setgroups", "deny").map_err(at(Step::Numbers))?;
+    say("/proc/self/uid_map", &format!("{user} {user} 1")).map_err(at(Step::Numbers))?;
+    say("/proc/self/gid_map", &format!("{group} {group} 1")).map_err(at(Step::Numbers))?;
+    // Nothing mounted from here on is seen outside, and nothing mounted
+    // outside comes in.
+    mount_change(
+        "/",
+        MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
+    )
+    .map_err(|error| Refused::at(Step::Mounts, error.into()))?;
+    cover_all(hide)?;
+    open_terminal().map_err(at(Step::Terminal))
+}
+
+/// Writes one of the small files that set a namespace up. The kernel wants
+/// it whole, in one write.
+fn say(file: &str, text: &str) -> io::Result<()> {
+    let opened = rustix::fs::open(file, OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty())?;
+    let written = rustix::io::write(&opened, text.as_bytes())?;
+    if written == text.len() {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::WriteZero.into())
+    }
+}
+
+/// Covers every one of these places.
+fn cover_all(hide: &[Hide]) -> Result<(), Refused> {
+    let blank = || -> io::Result<()> {
+        mount(
+            "tmpfs",
+            TERMINALS,
+            "tmpfs",
+            INERT,
+            Some(c"mode=0700,size=64k"),
+        )?;
+        // For nobody to read or write; bound read-only below, so that its
+        // owner cannot open it up either.
+        rustix::fs::open(
+            BLANK,
+            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        Ok(())
+    };
+    blank().map_err(|error| Refused::at(Step::Mounts, error))?;
+    for place in hide {
+        cover(place).map_err(|error| Refused {
+            step: Step::Hide,
+            error,
+            path: Some(place.path.clone()),
+        })?;
+    }
+    // Where the blank file was bound it stays.
+    unmount(TERMINALS, UnmountFlags::DETACH)
+        .map_err(|error| Refused::at(Step::Mounts, error.into()))?;
+    for groups in CONTROL_GROUPS {
+        only_read(Path::new(groups)).map_err(|error| Refused {
+            step: Step::Hide,
+            error,
+            path: Some(PathBuf::from(groups)),
+        })?;
+    }
+    Ok(())
+}
+
+/// Makes a mount that is there one that is only read. A place that is no
+/// mount is left as it is.
+fn only_read(path: &Path) -> io::Result<()> {
+    let Some(seen) = look_at(path)? else {
+        return Ok(());
+    };
+    match close_mount(path, flags_of(&seen)?) {
+        // Not a mount: nothing of the kind is there.
+        Err(error) if error.raw_os_error() == Some(Errno::INVAL.raw_os_error()) => Ok(()),
+        other => other,
+    }
+}
+
+/// The path of an open descriptor of this process, which leads to exactly
+/// what was opened, whatever has happened to its name since.
+fn through(descriptor: &OwnedFd) -> String {
+    format!("/proc/self/fd/{}", descriptor.as_raw_fd())
+}
+
+/// Opens a place without reading it. `None` where there is nothing this user
+/// could reach.
+fn look_at(path: &Path) -> io::Result<Option<OwnedFd>> {
+    match rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(opened) => Ok(Some(opened)),
+        // What the user cannot get to, a program of the user cannot either.
+        Err(Errno::NOENT | Errno::NOTDIR | Errno::ACCESS | Errno::LOOP) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Which file it is.
+fn identity(of: &OwnedFd) -> io::Result<(u64, u64)> {
+    let seen = rustix::fs::fstat(of)?;
+    // The width of the device number is not the same on every platform.
+    #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+    Ok((seen.st_dev as u64, seen.st_ino as u64))
+}
+
+/// Covers one place, and looks afterwards whether it is covered.
+fn cover(place: &Hide) -> io::Result<()> {
+    let Some(under) = look_at(&place.path)? else {
+        return Ok(());
+    };
+    let is_directory =
+        FileType::from_raw_mode(rustix::fs::fstat(&under)?.st_mode) == FileType::Directory;
+    if is_directory {
+        cover_directory(&place.path, &under, &place.keep)?;
+    } else {
+        mount_bind(BLANK, through(&under))?;
+        close_mount(&place.path, MountFlags::empty())?;
+    }
+    match look_at(&place.path)? {
+        Some(now) if identity(&now)? != identity(&under)? => Ok(()),
+        // The name leads to what was to be covered: it was changed while
+        // this ran, or the mount went somewhere else.
+        _ => Err(io::Error::other("it can still be seen")),
+    }
+}
+
+/// Lays an empty directory over one, with what is to stay let in.
+fn cover_directory(path: &Path, under: &OwnedFd, keep: &[OsString]) -> io::Result<()> {
+    // Opened before anything lies over them.
+    let mut kept = Vec::new();
+    for name in keep {
+        if let Some(inside) = kept_in(under, name)? {
+            kept.push((name, inside));
+        }
+    }
+    mount(
+        "tmpfs",
+        through(under),
+        "tmpfs",
+        INERT,
+        Some(c"mode=0700,size=64k"),
+    )?;
+    for (name, inside) in kept {
+        let shown = path.join(name);
+        rustix::fs::mkdir(&shown, Mode::RWXU)?;
+        mount_bind(through(&inside), &shown)?;
+        close_mount(&shown, flags_of(&inside)?)?;
+    }
+    close_mount(path, MountFlags::empty())
+}
+
+/// A directory in the one that is covered, if it is there and no link.
+fn kept_in(under: &OwnedFd, name: &OsStr) -> io::Result<Option<OwnedFd>> {
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match rustix::fs::openat(under, name, flags, Mode::empty()) {
+        Ok(inside) => Ok(Some(inside)),
+        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The flags of the mount something lies on that the kernel does not let go
+/// in a new user namespace: whoever changes the mount has to say them again.
+fn flags_of(inside: &OwnedFd) -> io::Result<MountFlags> {
+    let seen = rustix::fs::fstatvfs(inside)?.f_flag;
+    let mut flags = MountFlags::empty();
+    for (has, flag) in [
+        (StatVfsMountFlags::NOATIME, MountFlags::NOATIME),
+        (StatVfsMountFlags::NODIRATIME, MountFlags::NODIRATIME),
+        (StatVfsMountFlags::RELATIME, MountFlags::RELATIME),
+    ] {
+        if seen.contains(has) {
+            flags |= flag;
+        }
+    }
+    Ok(flags)
+}
+
+/// Makes the mount at `path` one that is only read, and nothing on it runs.
+fn close_mount(path: &Path, with: MountFlags) -> io::Result<()> {
+    let flags = MountFlags::BIND | MountFlags::RDONLY | INERT | with;
+    mount_remount(path, flags, c"")?;
+    Ok(())
+}
+
+/// Mounts a directory of terminals that only this box has and opens the
+/// first one in it.
+fn open_terminal() -> io::Result<Terminal> {
+    mount(
+        "devpts",
+        TERMINALS,
+        "devpts",
+        MountFlags::NOSUID | MountFlags::NOEXEC,
+        Some(c"newinstance,ptmxmode=0666,mode=0600"),
+    )?;
+    let new_here = format!("{TERMINALS}/ptmx");
+    mount_bind(new_here.as_str(), NEW_TERMINAL)?;
+    let ours = rustix::fs::open(
+        new_here.as_str(),
+        OFlags::RDWR | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    rustix::pty::unlockpt(&ours)?;
+    // Asked of our end and not opened by a name: it is the other end of
+    // this very terminal.
+    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+    let theirs = rustix::pty::ioctl_tiocgptpeer(ours.as_fd(), flags)?;
+    Ok(Terminal { ours, theirs })
+}
+
+/// What the first process inside does before it becomes one: it gets mounts
+/// of its own and, over the `/proc` of outside, one that knows only the
+/// processes of this box. From here on it gains no right, and it goes when
+/// the outer process goes.
+///
+/// Runs between `fork` and `exec`: system calls only. A failure says which
+/// step it was.
+pub(crate) fn enter() -> Result<(), (u8, Errno)> {
+    let at = |step: Step| move |error: Errno| (step.number(), error);
+    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))
+        .map_err(at(Step::Start))?;
+    // Mounts of its own once more: the outer process keeps the `/proc` it
+    // stands in.
+    sys::leave_the_mounts().map_err(at(Step::Proc))?;
+    mount(c"proc", c"/proc", c"proc", INERT, None::<&CStr>).map_err(at(Step::Proc))?;
+    // Away from the terminal of the pane.
+    rustix::process::setsid().map_err(at(Step::Start))?;
+    rustix::thread::set_no_new_privs(true).map_err(at(Step::Start))
+}

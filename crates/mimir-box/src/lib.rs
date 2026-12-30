@@ -1,0 +1,354 @@
+//! The box a pane runs in (`docs/SPEC.md`, "Laufzeit eines Panes"): what
+//! `mimir box` does once it has read its arguments.
+//!
+//! Three processes. The **outer** one is what tmux or Mimir started as the
+//! program of the pane ([`run`]): it builds the walls ([`walls`]) and then
+//! carries bytes, sizes and signals between the terminal of the pane and one
+//! inside ([`relay`]). The **first one inside** ([`first_inside`]) is process
+//! 1 of the box: it starts the program, collects what is orphaned to it and
+//! hands the exit code on. The **program** has the terminal inside and no
+//! right over the box.
+//!
+//! The first one inside is a process of its own because the kernel does not
+//! deliver a signal to process 1 that it has no handler for: `Ctrl-C` would
+//! do nothing to a program that is process 1 itself. And a program that is
+//! not made for it does not collect orphans.
+//!
+//! Every step fails closed: [`Refused`] says which one, and no program was
+//! started. There is no way from here to a program without a box.
+//!
+//! This crate knows no path of Mimir's and no text for the user: which places
+//! are hidden is the caller's to say ([`Hide`]), and so is the sentence.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus, Stdio};
+
+use rustix::pipe::PipeFlags;
+use rustix::process::{Pid, Signal, WaitOptions};
+
+mod relay;
+mod sys;
+mod walls;
+
+pub use walls::Hide;
+
+/// The exit code of a box that was not made.
+pub const NOT_MADE: u8 = 125;
+/// The exit code where the program is there and cannot be run, as a shell
+/// has it.
+const CANNOT_RUN: u8 = 126;
+/// The exit code where there is no such program, as a shell has it.
+const NO_PROGRAM: u8 = 127;
+
+/// The signals that are handed on to the program.
+const HANDED_ON: [Signal; 6] = [
+    Signal::HUP,
+    Signal::INT,
+    Signal::QUIT,
+    Signal::TERM,
+    Signal::USR1,
+    Signal::USR2,
+];
+
+/// A step on the way to a program in its box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The box was not started in a terminal.
+    Outside,
+    /// The namespaces of its own.
+    Namespaces,
+    /// The numbers of the user and the group in them.
+    Numbers,
+    /// Mounts of its own.
+    Mounts,
+    /// One of the places that are to be hidden.
+    Hide,
+    /// The terminals of its own.
+    Terminal,
+    /// The `/proc` of its own.
+    Proc,
+    /// The first process inside.
+    Start,
+    /// The program of the pane.
+    Program,
+}
+
+impl Step {
+    /// Every step, in their order.
+    pub const ALL: [Self; 9] = [
+        Self::Outside,
+        Self::Namespaces,
+        Self::Numbers,
+        Self::Mounts,
+        Self::Hide,
+        Self::Terminal,
+        Self::Proc,
+        Self::Start,
+        Self::Program,
+    ];
+
+    /// The word for it, for whoever reads what a box that was tried said.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Outside => "outside",
+            Self::Namespaces => "namespaces",
+            Self::Numbers => "numbers",
+            Self::Mounts => "mounts",
+            Self::Hide => "hide",
+            Self::Terminal => "terminal",
+            Self::Proc => "proc",
+            Self::Start => "start",
+            Self::Program => "program",
+        }
+    }
+
+    /// The step of a word.
+    pub fn of_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|step| step.word() == word)
+    }
+
+    fn number(self) -> u8 {
+        self as u8
+    }
+
+    fn of_number(number: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|step| step.number() == number)
+    }
+}
+
+/// A box that was not made, or a program that was not started in it.
+#[derive(Debug)]
+pub struct Refused {
+    pub step: Step,
+    pub error: io::Error,
+    /// The place, where one could not be hidden.
+    pub path: Option<PathBuf>,
+}
+
+impl Refused {
+    pub(crate) fn at(step: Step, error: io::Error) -> Self {
+        Self {
+            step,
+            error,
+            path: None,
+        }
+    }
+
+    /// The exit code that says it.
+    pub fn code(&self) -> u8 {
+        match (self.step, self.error.kind()) {
+            (Step::Program, io::ErrorKind::NotFound) => NO_PROGRAM,
+            (Step::Program, _) => CANNOT_RUN,
+            _ => NOT_MADE,
+        }
+    }
+}
+
+/// What a box is made for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    /// The places that are not to be seen inside.
+    pub hide: Vec<Hide>,
+    /// The variables that lead to them.
+    pub forget: Vec<OsString>,
+    /// The words that make this program the first process inside: what comes
+    /// behind them is the directory to start in, then the program.
+    pub first: Vec<OsString>,
+    /// The program and its arguments.
+    pub program: Vec<OsString>,
+}
+
+/// Builds the box and runs the program of `job` in it, until it ends. The
+/// exit code is the program's, or 128 and the number of the signal that
+/// ended it.
+///
+/// Called by a process with one thread, before anything else has run in it.
+pub fn run(job: &Job) -> Result<u8, Refused> {
+    sys::hand_on_no_descriptor().map_err(|error| Refused::at(Step::Outside, error))?;
+    let directory = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let outer = relay::Outer::of_this_process().map_err(|error| Refused::at(Step::Outside, error))?;
+    let terminal = walls::build(&job.hide)?;
+    // Held back from here on: a change of size between the look below and
+    // the first round of the relay is seen by the relay.
+    let mut heard = HANDED_ON.to_vec();
+    heard.extend([Signal::CHILD, Signal::WINCH]);
+    let signals = sys::Signals::instead_of_handlers(&heard)
+        .map_err(|error| Refused::at(Step::Terminal, error))?;
+    outer
+        .shape(&terminal.theirs)
+        .map_err(|error| Refused::at(Step::Terminal, error))?;
+    let child = start_inside(job, &directory, terminal.theirs)?;
+    relay::between(&outer, terminal.ours, &signals, child)
+        .map(code_of)
+        .map_err(|error| Refused::at(Step::Start, error))
+}
+
+/// Builds a box with these places hidden and ends it again, to know whether
+/// this machine can. `first` as in [`Job::first`], for a program that ends
+/// at once and well.
+pub fn try_out(job: &Job) -> Result<(), Refused> {
+    sys::hand_on_no_descriptor().map_err(|error| Refused::at(Step::Outside, error))?;
+    let terminal = walls::build(&job.hide)?;
+    let mut child = start_inside(job, &PathBuf::from("/"), terminal.theirs)?;
+    let ended = child
+        .wait()
+        .map_err(|error| Refused::at(Step::Start, error))?;
+    if ended.success() {
+        Ok(())
+    } else {
+        Err(Refused::at(
+            Step::Start,
+            io::Error::other("the first process inside did not end well"),
+        ))
+    }
+}
+
+/// Starts the first process inside, with `theirs` as its terminal.
+fn start_inside(
+    job: &Job,
+    directory: &std::path::Path,
+    theirs: std::os::fd::OwnedFd,
+) -> Result<std::process::Child, Refused> {
+    let at = |error: io::Error| Refused::at(Step::Start, error);
+    let (told, tells) = rustix::pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)
+        .map_err(|error| at(error.into()))?;
+    let copy = |of: &std::os::fd::OwnedFd| of.try_clone().map(Stdio::from);
+    // Out of whatever directory this was started in: it may lie under what
+    // was covered, or in the `/proc` of outside, and an open directory leads
+    // past every mount. The first one inside goes there again by its name.
+    std::env::set_current_dir("/").map_err(at)?;
+    let mut command = Command::new("/proc/self/exe");
+    command
+        .arg0("mimir")
+        .args(&job.first)
+        .arg(directory)
+        .args(&job.program)
+        .stdin(copy(&theirs).map_err(at)?)
+        .stdout(copy(&theirs).map_err(at)?)
+        .stderr(Stdio::from(theirs));
+    for name in &job.forget {
+        command.env_remove(name);
+    }
+    let started = sys::start_first(&mut command, walls::enter, tells);
+    // With the command go this process's copies of the terminal inside, so
+    // that its end is heard, and of the pipe.
+    drop(command);
+    started.map_err(|error| {
+        let mut step = [0_u8; 1];
+        let step = match File::from(told).read(&mut step) {
+            Ok(1) => Step::of_number(step[0]),
+            _ => None,
+        };
+        Refused::at(step.unwrap_or(Step::Start), error)
+    })
+}
+
+/// What the first process inside does: it starts the program in
+/// `directory`, hands signals on to it, collects every process that ends,
+/// and ends with the code of the program. The kernel then ends whatever is
+/// left in the box.
+pub fn first_inside(directory: PathBuf, program: &[OsString]) -> Result<u8, Refused> {
+    let at_start = |error: io::Error| Refused::at(Step::Start, error);
+    if rustix::process::getpid() != Pid::INIT {
+        // Started by hand: there is no box around it.
+        return Err(at_start(io::Error::other("this is not inside a box")));
+    }
+    let Some((name, arguments)) = program.split_first() else {
+        return Err(Refused::at(
+            Step::Program,
+            io::ErrorKind::InvalidInput.into(),
+        ));
+    };
+    let mut heard = HANDED_ON.to_vec();
+    heard.push(Signal::CHILD);
+    let signals = sys::Signals::instead_of_handlers(&heard).map_err(at_start)?;
+    // By its name, as it is seen in here. A directory that was covered is
+    // empty now, and one that is gone is no reason not to start.
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let _ = std::env::set_current_dir(directory)
+        .or_else(|error| home.map_or(Err(error), std::env::set_current_dir));
+    let mut command = Command::new(name);
+    command.args(arguments);
+    let child = sys::start_on_its_terminal(&mut command)
+        .map_err(|error| Refused::at(Step::Program, error))?;
+    let child = i32::try_from(child.id())
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| at_start(io::ErrorKind::InvalidData.into()))?;
+    loop {
+        relay::wait_for(&signals).map_err(at_start)?;
+        while let Some(signal) = signals.next().map_err(at_start)? {
+            if let Some(signal) = Signal::from_named_raw(signal).filter(|one| *one != Signal::CHILD)
+            {
+                // One that has ended is collected below.
+                let _ = rustix::process::kill_process(child, signal);
+            }
+        }
+        // Whoever has ended, the program or an orphan. Asked in every round:
+        // one signal may stand for several.
+        while let Ok(Some((ended, status))) = rustix::process::wait(WaitOptions::NOHANG) {
+            if ended == child {
+                return Ok(code_of(ExitStatus::from_raw(status.as_raw())));
+            }
+        }
+    }
+}
+
+/// The exit code that stands for how a program ended, as a shell says it.
+fn code_of(status: ExitStatus) -> u8 {
+    let code = status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .unwrap_or(i32::from(NOT_MADE));
+    u8::try_from(code & 0xff).unwrap_or(NOT_MADE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fails if two steps share a word or a number, or if one is missing
+    /// from the list: what a box that was tried says is read by these.
+    #[test]
+    fn every_step_is_told_by_its_word_and_its_number() {
+        for step in Step::ALL {
+            assert_eq!(Step::of_word(step.word()), Some(step));
+            assert_eq!(Step::of_number(step.number()), Some(step));
+        }
+        assert_eq!(Step::of_word("anything"), None);
+        assert_eq!(Step::of_number(200), None);
+    }
+
+    /// Fails if a signal is taken for a code, or a code is changed.
+    #[test]
+    fn the_code_is_the_programs_own_or_says_the_signal() {
+        assert_eq!(code_of(ExitStatus::from_raw(0)), 0);
+        assert_eq!(code_of(ExitStatus::from_raw(7 << 8)), 7);
+        assert_eq!(code_of(ExitStatus::from_raw(255 << 8)), 255);
+        assert_eq!(code_of(ExitStatus::from_raw(15)), 143);
+    }
+
+    /// Fails if a missing program reads like a box that was not made.
+    #[test]
+    fn a_program_that_is_not_there_has_the_code_a_shell_gives_it() {
+        let refused = |step, kind: io::ErrorKind| Refused::at(step, kind.into()).code();
+        assert_eq!(refused(Step::Program, io::ErrorKind::NotFound), 127);
+        assert_eq!(refused(Step::Program, io::ErrorKind::PermissionDenied), 126);
+        assert_eq!(refused(Step::Mounts, io::ErrorKind::NotFound), 125);
+    }
+
+    /// Fails if the first process inside runs its program where there is no
+    /// box: this test is not process 1.
+    #[test]
+    fn the_first_process_inside_starts_nothing_outside_a_box() {
+        let marker = std::env::temp_dir().join(format!("mimir-box-{}", std::process::id()));
+        let program = ["touch".into(), marker.clone().into_os_string()];
+        let refused = first_inside(PathBuf::from("/"), &program).expect_err("no box");
+        assert_eq!(refused.step, Step::Start);
+        assert!(!marker.exists());
+    }
+}

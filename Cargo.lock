@@ -3512,6 +3512,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mimir-box"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+]
+
+[[package]]
 name = "mimir-core"
 version = "0.1.0"
 dependencies = [
@@ -3525,6 +3533,7 @@ dependencies = [
  "ed25519-dalek",
  "memmap2",
  "mimir-agents",
+ "mimir-box",
  "mimir-judge",
  "mimir-proto",
  "mimir-term",

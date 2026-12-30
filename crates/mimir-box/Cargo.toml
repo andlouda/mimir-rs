@@ -1,0 +1,20 @@
+[package]
+name = "mimir-box"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Only `signalfd` and `sigprocmask` with their two helpers, which `rustix`
+# does not offer publicly (docs/VERSIONS.md).
+libc.workspace = true
+# The features the box needs beyond those of the workspace.
+rustix = { workspace = true, features = ["event", "mount", "pipe", "pty", "thread"] }
+
+# Not the lints of the workspace: those forbid `unsafe` with no way around.
+# Here it is denied, and one file (`src/sys.rs`) allows it, with a reason at
+# every place (docs/BLOCKED.md, "Laufzeit eines Panes: Entscheidungen beim
+# Bau"). `tests/one_unsafe_file.rs` holds that.
+[lints.rust]
+unsafe_code = "deny"
