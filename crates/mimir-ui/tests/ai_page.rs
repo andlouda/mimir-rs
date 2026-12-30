@@ -1219,12 +1219,12 @@ fn without_a_command_the_page_says_that_the_path_is_not_known(cx: &mut TestAppCo
     assert!(shown(cx, "ai-socket"), "the socket is shown all the same");
 
     // Tab does not stop at an action that is not there: after the way
-    // back, the main switch and the four levels come the way to the hooks
-    // and the way to the log.
+    // back, the main switch, the two actions for all levels and the four
+    // levels come the way to the hooks and the way to the log.
     cx.focus(&page);
     // The developer mode stands between the levels and the way to the
     // hooks.
-    cx.simulate_keystrokes("tab tab tab tab tab tab tab space");
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab space");
     assert_eq!(*events.borrow(), [AiPageEvent::HooksRequested]);
     cx.simulate_keystrokes("tab space");
     assert_eq!(
@@ -1776,9 +1776,9 @@ fn tab_reaches_every_control_in_the_order_of_the_page_and_space_presses(cx: &mut
         *events.borrow(),
         [
             AiPageEvent::AccessToggled(false),
-            // Each names what is not yet so, as the page shows it.
+            // On names what the page shows as off; off is for every level.
             AiPageEvent::LevelsOn(vec![Level::Write, Level::Run]),
-            AiPageEvent::LevelsOff(vec![Level::Read, Level::Navigate]),
+            AiPageEvent::LevelsOff,
             AiPageEvent::LevelToggled(Level::Read, false),
             AiPageEvent::LevelToggled(Level::Navigate, false),
             AiPageEvent::LevelToggled(Level::Write, true),
@@ -3362,20 +3362,13 @@ fn all_levels_on_asks_for_exactly_those_that_are_off(cx: &mut TestAppContext) {
     assert_eq!(state_of(&page, cx).levels, Levels::default());
 }
 
-/// Fails if switching all off names a level that is off already.
+/// Finding H1 of the review of w-all: what this page shows as off can be on in
+/// another window, so the no is there and is said whatever the page shows.
+/// Fails if the action hides itself, or keeps still, where all levels are off
+/// here. "All on" is there only while a level is off, and neither is where no
+/// client can connect: there is no gate then.
 #[gpui::test]
-fn all_levels_off_names_exactly_those_that_are_on(cx: &mut TestAppContext) {
-    let (_page, cx, events) = open(cx, ready());
-    click(cx, "ai-levels-all-off");
-    assert_eq!(
-        *events.borrow(),
-        [AiPageEvent::LevelsOff(vec![Level::Read, Level::Navigate])]
-    );
-}
-
-/// Each action is there only while it has something to do.
-#[gpui::test]
-fn an_action_for_all_levels_with_nothing_to_do_is_not_shown(cx: &mut TestAppContext) {
+fn all_levels_off_is_offered_and_said_whatever_the_page_shows(cx: &mut TestAppContext) {
     let all = |on: bool| Levels {
         read: on,
         navigate: on,
@@ -3384,8 +3377,22 @@ fn an_action_for_all_levels_with_nothing_to_do_is_not_shown(cx: &mut TestAppCont
     };
     let with = |levels: Levels| AiState { levels, ..ready() };
     let (page, cx, events) = open(cx, with(all(true)));
-    assert!(!shown(cx, "ai-levels-all-on") && shown(cx, "ai-levels-all-off"));
+    assert!(!shown(cx, "ai-levels-all-on"), "nothing is off");
+    click(cx, "ai-levels-all-off");
+    assert_eq!(*events.borrow(), [AiPageEvent::LevelsOff]);
+
     set(&page, cx, with(all(false)));
-    assert!(shown(cx, "ai-levels-all-on") && !shown(cx, "ai-levels-all-off"));
-    assert!(events.borrow().is_empty());
+    assert!(shown(cx, "ai-levels-all-on"));
+    click(cx, "ai-levels-all-off");
+    assert_eq!(
+        *events.borrow(),
+        [AiPageEvent::LevelsOff, AiPageEvent::LevelsOff]
+    );
+
+    let stuck = AiState {
+        unavailable: Some("Another Mimir on this machine holds the socket.".to_owned()),
+        ..ready()
+    };
+    set(&page, cx, stuck);
+    assert!(!shown(cx, "ai-levels-all-on") && !shown(cx, "ai-levels-all-off"));
 }

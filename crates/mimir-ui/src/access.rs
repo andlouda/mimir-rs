@@ -707,20 +707,44 @@ impl GateWork {
         });
     }
 
+    /// The user said yes to these levels, to one by its switch or to several
+    /// with one yes: the gate takes it only with a grant for each that goes
+    /// on, and switches all of them on in one write or none. A level that is
+    /// not among them is left as it is when their turn comes.
+    pub fn levels_on(
+        &self,
+        gate: &Arc<Gate>,
+        levels: &[Level],
+        after: impl FnOnce() + Send + 'static,
+    ) {
+        let now = gate.settings().levels;
+        let widens = levels.iter().any(|level| !now.allows(*level));
+        let wanted = levels.to_vec();
+        let settings = move |now: mimir_core::access::AccessSettings| {
+            let on = |all, level: &Level| with_level(all, *level, true);
+            mimir_core::access::AccessSettings {
+                levels: wanted.iter().fold(now.levels, on),
+                ..now
+            }
+        };
+        self.switch(gate, widens, settings, after);
+    }
+
     /// The user switched a level off: off for this machine from this moment
     /// on (`Gate::take_on_machine`), and in the log once the thread gets to it.
     pub fn level_off(&self, gate: &Arc<Gate>, level: Level, after: impl FnOnce() + Send + 'static) {
-        gate.take_on_machine(&[MachineItem::Level(level)]);
-        let gate = Arc::clone(gate);
-        self.push(move || {
-            gate.log_machine_takings();
-            after();
-        });
+        self.take_levels(gate, &[level], after);
     }
 
-    /// The same for several levels at once: all of them are off before
-    /// anything else is done, in one taking.
-    pub fn levels_off(
+    /// The same for all levels at once. Every one there is, whatever this
+    /// window has on or its page shows: another window may have them on, and
+    /// the register is where it hears of it.
+    pub fn levels_off(&self, gate: &Arc<Gate>, after: impl FnOnce() + Send + 'static) {
+        self.take_levels(gate, &Level::ALL, after);
+    }
+
+    /// All of them are off before anything else is done, in one taking.
+    fn take_levels(
         &self,
         gate: &Arc<Gate>,
         levels: &[Level],

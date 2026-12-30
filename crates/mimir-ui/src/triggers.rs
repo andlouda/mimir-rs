@@ -1610,7 +1610,7 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
         AiPageEvent::AccessToggled(_) => on_list!("event:AiPageEvent.AccessToggled"),
         AiPageEvent::LevelToggled(..) => on_list!("event:AiPageEvent.LevelToggled"),
         AiPageEvent::LevelsOn(_) => on_list!("event:AiPageEvent.LevelsOn"),
-        AiPageEvent::LevelsOff(_) => on_list!("event:AiPageEvent.LevelsOff"),
+        AiPageEvent::LevelsOff => on_list!("event:AiPageEvent.LevelsOff"),
         AiPageEvent::DisconnectRequested => on_list!("event:AiPageEvent.DisconnectRequested"),
         AiPageEvent::LogRequested => on_list!("event:AiPageEvent.LogRequested"),
         AiPageEvent::HooksRequested => on_list!("event:AiPageEvent.HooksRequested"),

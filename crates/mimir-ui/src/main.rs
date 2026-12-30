@@ -25,9 +25,7 @@ use mimir_core::ssh::SshClient;
 use mimir_core::usb_key::UsbKey;
 use mimir_core::{Core, CoreOptions};
 use mimir_proto::{Event, PaneId, Request, Response};
-use mimir_ui::access::{
-    ai_state, audit_state, key_directory, with_commands, with_level, Access, GateWork,
-};
+use mimir_ui::access::{ai_state, audit_state, key_directory, with_commands, Access, GateWork};
 use mimir_ui::ai_page::{AiPageEvent, AiState};
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
@@ -1981,46 +1979,16 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 AiPageEvent::LevelToggled(level, false) => {
                                     gate_work.level_off(&access.gate, *level, shows_it());
                                 }
-                                AiPageEvent::LevelToggled(level, on) => {
-                                    let (level, on) = (*level, *on);
-                                    gate_work.switch(
-                                        &access.gate,
-                                        on && !settings.levels.allows(level),
-                                        move |now| AccessSettings {
-                                            levels: with_level(now.levels, level, on),
-                                            ..now
-                                        },
-                                        shows_it(),
-                                    );
+                                AiPageEvent::LevelToggled(level, true) => {
+                                    gate_work.levels_on(&access.gate, &[*level], shows_it());
                                 }
-                                // Every level of the list on, after the one
-                                // yes to all of them: the gate takes it only
-                                // with a grant for each that goes on, and
-                                // switches all of them on in one write or
-                                // none. A level that is not on the list is
-                                // left as it is.
+                                // After the one yes to all of them: all or
+                                // none.
                                 AiPageEvent::LevelsOn(levels) => {
-                                    let levels = levels.clone();
-                                    let widens = levels
-                                        .iter()
-                                        .any(|level| !settings.levels.allows(*level));
-                                    gate_work.switch(
-                                        &access.gate,
-                                        widens,
-                                        move |now| AccessSettings {
-                                            levels: levels.iter().fold(now.levels, |all, level| {
-                                                with_level(all, *level, true)
-                                            }),
-                                            ..now
-                                        },
-                                        shows_it(),
-                                    );
+                                    gate_work.levels_on(&access.gate, levels, shows_it());
                                 }
-                                // Every level of the list off, for the
-                                // machine and at once, as one switch does
-                                // it for its own.
-                                AiPageEvent::LevelsOff(levels) => {
-                                    gate_work.levels_off(&access.gate, levels, shows_it());
+                                AiPageEvent::LevelsOff => {
+                                    gate_work.levels_off(&access.gate, shows_it());
                                 }
                                 AiPageEvent::DisconnectRequested => access.disconnect_all(),
                                 // A rule the user removed holds no longer

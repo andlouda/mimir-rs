@@ -621,17 +621,167 @@ fn a_no_to_all_levels_switches_none(cx: &mut TestAppContext) {
 /// Switching all off is a no: passed on at once, without a bar.
 #[gpui::test]
 fn all_levels_go_off_at_one_click_without_a_bar(cx: &mut TestAppContext) {
+    use mimir_ui::ai_page::AiPageEvent;
+    let mut setup = open_two(cx);
+    let page = ai_page_of(&mut setup);
+    let events = told(&mut setup);
+    page.update(setup.cx, |_, cx| cx.emit(AiPageEvent::LevelsOff));
+    setup.cx.run_until_parked();
+    assert!(lift_asked_all(&mut setup).is_empty());
+    assert_eq!(
+        decided(&events),
+        [WorkspaceEvent::Ai(AiPageEvent::LevelsOff)]
+    );
+}
+
+/// With one level left the bar is that of its switch: the same words and a
+/// ticket for one thing. Fails if it speaks of "these levels".
+#[gpui::test]
+fn the_last_level_that_is_off_is_asked_about_as_by_its_switch(cx: &mut TestAppContext) {
     use mimir_proto::control::Level;
     use mimir_ui::ai_page::AiPageEvent;
     let mut setup = open_two(cx);
     let page = ai_page_of(&mut setup);
     let events = told(&mut setup);
-    let off = AiPageEvent::LevelsOff(vec![Level::Read, Level::Navigate]);
-    let sent = off.clone();
-    page.update(setup.cx, |_, cx| cx.emit(sent));
+    // Level 2 is on as the window knows the state.
+    let wanted = vec![Level::Navigate, Level::Run];
+    page.update(setup.cx, |_, cx| cx.emit(AiPageEvent::LevelsOn(wanted)));
     setup.cx.run_until_parked();
+    let what = Widening::LevelOn(Level::Run);
+    assert_eq!(lift_asked_all(&mut setup), [what.clone()]);
+    let is_one = |event: &WorkspaceEvent| matches!(event, WorkspaceEvent::WideningAsked { .. });
+    assert!(events.borrow().iter().any(is_one));
+    confirm_lift(&mut setup);
+    assert_eq!(
+        decided(&events),
+        [
+            confirmed_by_click(what),
+            WorkspaceEvent::Ai(AiPageEvent::LevelToggled(Level::Run, true)),
+        ]
+    );
+}
+
+/// Finding L4 of the review of w-all: a page older than the window's state
+/// asked for levels that are on, and nothing at all happened. Fails if the
+/// window keeps still, asks, or passes anything on.
+#[gpui::test]
+fn a_page_that_asks_for_levels_that_are_on_is_told_so(cx: &mut TestAppContext) {
+    use mimir_proto::control::{Level, Levels};
+    use mimir_ui::ai_page::{AiPageEvent, AiState};
+    let mut setup = open_two(cx);
+    let page = ai_page_of(&mut setup);
+    let known = page.read_with(setup.cx, |page, _| page.state().clone());
+    let older = AiState {
+        levels: Levels {
+            navigate: false,
+            ..known.levels
+        },
+        ..known.clone()
+    };
+    page.update(setup.cx, |page, cx| page.set_state(older, cx));
+    let events = told(&mut setup);
+    let wanted = vec![Level::Navigate];
+    page.update(setup.cx, |_, cx| cx.emit(AiPageEvent::LevelsOn(wanted)));
+    setup.cx.run_until_parked();
+
     assert!(lift_asked_all(&mut setup).is_empty());
-    assert_eq!(decided(&events), [WorkspaceEvent::Ai(off)]);
+    assert_eq!(*events.borrow(), []);
+    assert_eq!(
+        notice_of(&mut setup),
+        Some(mimir_ui::text("notice.levels_on_already", "en"))
+    );
+    let shows = page.read_with(setup.cx, |page, _| page.state().clone());
+    assert_eq!(shows, known, "the page has the state of the window");
+}
+
+/// Puts the bar for all four levels before the user, in a window of this size
+/// and with the largest text.
+fn ask_for_all_four(setup: &mut Setup, width: f32, height: f32) {
+    use mimir_proto::control::{Level, Levels};
+    use mimir_ui::ai_page::{AiPageEvent, AiState};
+    let levels = Levels {
+        read: false,
+        navigate: false,
+        write: false,
+        run: false,
+    };
+    let state = AiState {
+        levels,
+        ..AiState::default()
+    };
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_ai_state(state, 1, cx)
+    });
+    let page = ai_page_of(setup);
+    set_text_size_of(setup, 20);
+    setup.cx.simulate_resize(size(px(width), px(height)));
+    setup.cx.run_until_parked();
+    let wanted = Level::ALL.to_vec();
+    page.update(setup.cx, |_, cx| cx.emit(AiPageEvent::LevelsOn(wanted)));
+    setup.cx.run_until_parked();
+    assert_eq!(lift_asked_all(setup).len(), 4);
+}
+
+/// Turns the wheel over the text of the bar until its end.
+fn read_to_the_end(setup: &mut Setup) {
+    let text = setup.cx.debug_bounds("lift-text").expect("a text");
+    setup.cx.simulate_event(gpui::ScrollEvent {
+        position: text.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+        ..Default::default()
+    });
+    setup.cx.run_until_parked();
+}
+
+/// Finding M1 of the review of w-all: in a low window with a large text the
+/// line of level 4 was cut off below, and "all on" counted. Fails if the yes
+/// is offered before the last line was in view, if the bar is higher than its
+/// share of the window, or if the time before the end was seen counts as rest.
+#[gpui::test]
+fn no_yes_to_levels_before_the_end_of_the_bar_was_seen(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    ask_for_all_four(&mut setup, 480., 320.);
+    let events = told(&mut setup);
+    let_the_bar_rest(&mut setup);
+    let bar = setup.cx.debug_bounds("lift").expect("the bar");
+    assert!(bar.size.height <= px(320. * mimir_ui::workspace::QUESTION_SHARE));
+    assert!(setup.cx.debug_bounds("lift-confirm").is_none());
+    let offered = |setup: &mut Setup| {
+        setup
+            .workspace
+            .read_with(setup.cx, |workspace, _| workspace.lift_is_offered())
+    };
+    assert!(!offered(&mut setup));
+    // The no is there all the time, inside the bar.
+    let keep = setup.cx.debug_bounds("lift-keep").expect("the no");
+    assert!(keep.top() >= bar.top() && keep.bottom() <= bar.bottom());
+
+    read_to_the_end(&mut setup);
+    assert!(offered(&mut setup));
+    press(&mut setup, "lift-confirm");
+    assert_eq!(lift_asked_all(&mut setup).len(), 4, "it rests from then on");
+    assert_eq!(decided(&events), []);
+    let_the_bar_rest(&mut setup);
+    press(&mut setup, "lift-confirm");
+    assert!(lift_asked_all(&mut setup).is_empty());
+    assert_eq!(decided(&events).len(), 2, "confirmed, and passed on");
+}
+
+/// The same guard stands before a single thing: there is one bar. Fails if a
+/// text of its own is offered a yes while its end is out of sight.
+#[gpui::test]
+fn no_yes_to_a_single_thing_before_its_end_was_seen(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.dispatch_action(ToggleIsolation);
+    set_text_size_of(&mut setup, 20);
+    setup.cx.simulate_resize(size(px(400.), px(240.)));
+    setup.cx.run_until_parked();
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.cx.run_until_parked();
+    let_the_bar_rest(&mut setup);
+    assert!(lift_asked(&mut setup).is_some());
+    assert!(setup.cx.debug_bounds("lift-confirm").is_none());
+    assert_eq!(isolated(&mut setup), [2]);
 }
 
 /// As with one switch (the owner's report of 30 December 2026): if one of the

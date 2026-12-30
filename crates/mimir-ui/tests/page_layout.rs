@@ -366,10 +366,12 @@ fn tab_goes_on_in_the_section_the_user_went_to(cx: &mut TestAppContext) {
     assert!(jumped.top() < top.top(), "{jumped:?}, before {top:?}");
     cx.simulate_keystrokes("tab");
     let main = bounds(cx, "ai-main");
-    let level = bounds(cx, "ai-level-1");
+    // The first stop there: the actions for all levels stand before level 1
+    // (30 December 2026).
+    let first = bounds(cx, "ai-levels-all-on");
     assert!(
-        level.top() >= main.top() && level.bottom() <= main.bottom(),
-        "{level:?} in {main:?}"
+        first.top() >= main.top() && first.bottom() <= main.bottom(),
+        "{first:?} in {main:?}"
     );
     let access = bounds(cx, "ai-access");
     assert!(

@@ -73,6 +73,7 @@ use crate::vault_page::{
 mod access;
 mod agent;
 mod arrange;
+mod asking_bar;
 mod bars;
 mod branch;
 mod client_forwards;
