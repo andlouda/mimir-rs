@@ -338,10 +338,7 @@ impl SettingsPage {
                 "settings-preset-said-close".to_owned(),
                 cx.listener(|this, _, _, cx| this.close_presets_said(cx)),
             );
-            rows.push(closing::row(
-                div().flex().flex_col().children(lines),
-                close,
-            ));
+            rows.push(closing::row(div().flex().flex_col().children(lines), close));
         }
         rows.extend(self.not_usable(state, cx));
         rows.extend(self.save_rows(state, cx));

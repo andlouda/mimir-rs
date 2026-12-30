@@ -796,12 +796,7 @@ impl Workspace {
                 .font_family(theme::PROSE_FONT)
                 .text_size(theme::m(theme::PROSE_SIZE))
                 .line_height(theme::m(theme::PROSE_LINE))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(words),
-                )
+                .child(div().flex_1().min_w_0().child(words))
                 .child(read),
         )
     }

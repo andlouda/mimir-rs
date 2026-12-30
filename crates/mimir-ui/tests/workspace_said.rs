@@ -46,14 +46,18 @@ fn raise(setup: &mut Setup, kind: MessageKind) {
         MessageKind::Note => setup.event(Event::VaultLocked {
             why: mimir_proto::VaultLockReason::Idle,
         }),
-        _ => setup.workspace.update(setup.cx, |workspace, cx| match kind {
-            MessageKind::DataUnusable => workspace.stand_on_unusable_data(DATA.to_owned(), cx),
-            MessageKind::Start => workspace.set_start_notices(vec!["at the start".to_owned()], cx),
-            MessageKind::Standing => {
-                workspace.set_standing_notices(vec!["for the run".to_owned()], cx)
-            }
-            _ => workspace.show_notice("went wrong".to_owned(), cx),
-        }),
+        _ => setup
+            .workspace
+            .update(setup.cx, |workspace, cx| match kind {
+                MessageKind::DataUnusable => workspace.stand_on_unusable_data(DATA.to_owned(), cx),
+                MessageKind::Start => {
+                    workspace.set_start_notices(vec!["at the start".to_owned()], cx)
+                }
+                MessageKind::Standing => {
+                    workspace.set_standing_notices(vec!["for the run".to_owned()], cx)
+                }
+                _ => workspace.show_notice("went wrong".to_owned(), cx),
+            }),
     }
     setup.cx.run_until_parked();
 }
@@ -163,7 +167,11 @@ fn closing_the_bar_of_the_data_directory_changes_nothing_that_holds(cx: &mut Tes
         columns: 80,
         rows: 24,
     });
-    assert_eq!(isolated(&mut setup), [3], "every pane still begins isolated");
+    assert_eq!(
+        isolated(&mut setup),
+        [3],
+        "every pane still begins isolated"
+    );
     choose_in_sidebar(&mut setup, SidebarEvent::PaneChosen(PaneId(3)));
     setup.cx.dispatch_action(ToggleIsolation);
     setup.cx.run_until_parked();
@@ -313,7 +321,9 @@ fn the_control_and_its_key_have_words_in_both_languages() {
             "settings.closed_messages_note",
         ] {
             assert!(
-                texts.lines().any(|line| line.starts_with(&format!("{key}: "))),
+                texts
+                    .lines()
+                    .any(|line| line.starts_with(&format!("{key}: "))),
                 "{file} has no {key}"
             );
         }

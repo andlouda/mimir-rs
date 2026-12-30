@@ -131,7 +131,8 @@ impl Workspace {
     /// Whether what the window says is about something that went wrong.
     /// What stands for the whole run is said in that colour too.
     pub fn notice_is_failure(&self) -> bool {
-        self.said_in_line().is_some_and(|kind| kind != MessageKind::Note)
+        self.said_in_line()
+            .is_some_and(|kind| kind != MessageKind::Note)
     }
 
     /// Tells the user about something that went wrong.

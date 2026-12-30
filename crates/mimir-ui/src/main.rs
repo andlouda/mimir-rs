@@ -1556,7 +1556,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 workspace.update(cx, |workspace, _| workspace.set_vault_shut_by_start());
             }
             if !standing.is_empty() {
-                workspace.update(cx, |workspace, cx| workspace.set_standing_notices(standing, cx));
+                workspace.update(cx, |workspace, cx| {
+                    workspace.set_standing_notices(standing, cx)
+                });
             }
             window.focus(&workspace.focus_handle(cx), cx);
             workspace

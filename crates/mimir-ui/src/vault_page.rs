@@ -7746,17 +7746,15 @@ impl Render for VaultPage {
         self.settle_keyboard(window, cx);
         // A problem that no place of this frame has said is said under the
         // band.
-        let under_band = problem
-            .filter(|_| !self.problem_placed)
-            .map(|problem| {
-                let close = closing::control(
-                    "vault-problem-close".to_owned(),
-                    cx.listener(|this, _, _, cx| {
-                        this.close_problem(cx);
-                    }),
-                );
-                notice(self.problem_text(problem), close)
-            });
+        let under_band = problem.filter(|_| !self.problem_placed).map(|problem| {
+            let close = closing::control(
+                "vault-problem-close".to_owned(),
+                cx.listener(|this, _, _, cx| {
+                    this.close_problem(cx);
+                }),
+            );
+            notice(self.problem_text(problem), close)
+        });
         self.problem_under_band = under_band.is_some();
 
         // Only the main part scrolls, and its blocks are its only children:

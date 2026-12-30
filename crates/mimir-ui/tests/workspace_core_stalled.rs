@@ -13,7 +13,9 @@ include!("support/workspace.rs");
 /// not set the standing notice, and if `Workspace::notice` does not show it
 /// before an ordinary notice.
 #[gpui::test]
-fn a_window_whose_core_hangs_says_so_before_anything_else_until_it_is_closed(cx: &mut TestAppContext) {
+fn a_window_whose_core_hangs_says_so_before_anything_else_until_it_is_closed(
+    cx: &mut TestAppContext,
+) {
     let mut setup = open_two(cx);
 
     setup.event(Event::CoreStalled {});

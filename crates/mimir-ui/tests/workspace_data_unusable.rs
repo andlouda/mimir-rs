@@ -115,7 +115,9 @@ fn without_a_kept_list_no_session_is_isolated_for_lack_of_a_name(cx: &mut TestAp
 /// owner's rule of 30 December 2026 its own control closes it
 /// (`workspace_said.rs`).
 #[gpui::test]
-fn the_standing_notice_has_a_bar_of_its_own_and_no_other_notice_takes_it_away(cx: &mut TestAppContext) {
+fn the_standing_notice_has_a_bar_of_its_own_and_no_other_notice_takes_it_away(
+    cx: &mut TestAppContext,
+) {
     let setup = open_two(cx);
     setup.workspace.update(setup.cx, |workspace, cx| {
         assert_eq!(workspace.unusable_data_notice(), None);
