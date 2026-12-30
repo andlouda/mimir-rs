@@ -494,11 +494,14 @@ fn main() -> ExitCode {
         }
     }
     // logind on the system bus says when the screen is locked or the
-    // machine goes to sleep, and the core locks the vault then. A run that
-    // a test drives does not listen: the user's own screen lock is not the
-    // test's.
+    // machine goes to sleep, and the screen saver of the desktop on the
+    // session bus when it locks the screen; the core locks the vault then. A
+    // run that a test drives does not listen: the user's own screen lock is
+    // not the test's.
     if !options.is_driven_by_a_test() {
-        core_options.screen_lock_bus = Some(mimir_core::screen_lock::ScreenLockBus::System);
+        use mimir_core::screen_lock::ScreenLockBus;
+        core_options.screen_lock_bus = Some(ScreenLockBus::System);
+        core_options.screen_saver_bus = Some(ScreenLockBus::Session);
     }
     // Only a run a test drives reads another configuration of `ssh`, and
     // only a program built with test mode can be such a run.

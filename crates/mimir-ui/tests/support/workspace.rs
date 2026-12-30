@@ -551,6 +551,8 @@ impl CoreClient for FakeCore {
                     password_closed: false,
                     suspend_watched: true,
                     screen_lock_watched: true,
+                    screen_saver_watched: false,
+                    screen_lock_heard: false,
                     held_instead: None,
                     screen_lock_not_asked: false,
                     memory: mimir_proto::VaultMemory::PROTECTED,

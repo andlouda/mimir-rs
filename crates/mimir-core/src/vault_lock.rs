@@ -37,9 +37,10 @@
 //! seal (or while the seals cannot be read) holds only as the default: a
 //! program of the user's that writes the entry cannot keep the vault open
 //! longer by it. A shorter one holds as it is: it only makes the vault
-//! lock sooner. "Only on screen lock and suspend" holds only while this
-//! run hears a screen lock; otherwise the default holds ([`in_force`]).
-//! The page says which holds and why.
+//! lock sooner. "Only on screen lock and suspend" holds only once this run
+//! has really heard a screen lock, and as long as the subscription that heard
+//! it stands (`crate::screen_sources`); otherwise the default holds
+//! ([`in_force`]). The page says which holds and why.
 //!
 //! # Of several entries, the sealed one (finding N9 of the fourth review)
 //!
@@ -338,7 +339,8 @@ fn strictest(a: VaultAutoLock, b: VaultAutoLock) -> VaultAutoLock {
 /// where it is not (see the head of this module): a choice longer than
 /// the default without its seal holds as the default; a sealed choice
 /// whose entry is gone or changed holds at most as the default; "only on
-/// screen lock and suspend" holds only while this run hears a screen lock;
+/// screen lock and suspend" holds only where a screen lock was heard in this
+/// run (`screen_lock_heard`: never that Mimir merely listens for one);
 /// and an entry without its seal that names a shorter time than all that
 /// leaves makes it shorter. Each step only ever makes it stricter.
 pub fn in_force(

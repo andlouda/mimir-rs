@@ -933,9 +933,18 @@ pub struct VaultLocking {
     /// Whether this run notices a suspend: by the gap between its clocks,
     /// or through logind while it hears logind.
     pub suspend_watched: bool,
-    /// Whether this run hears when the screen is locked: true only while
-    /// its subscription to logind on the system bus stands.
+    /// Whether this run listens for a screen lock at logind: true only while
+    /// its subscription on the system bus stands. That one is ever told there
+    /// is not known by it (`screen_lock_heard`).
     pub screen_lock_watched: bool,
+    /// The same for the screen saver of the desktop on the session bus.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen_saver_watched: bool,
+    /// Whether a screen lock was heard in this run, by a subscription that
+    /// still stands. Only then "only on screen lock and suspend" counts as
+    /// "never by time".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub screen_lock_heard: bool,
     /// The time without use that holds instead of `auto_lock`, and why;
     /// `None` where the choice holds as it is. `locks_in_seconds` counts by
     /// what holds.
@@ -969,8 +978,9 @@ pub enum VaultAutoLockWhy {
     /// The setting is longer than the default and does not carry its seal
     /// (or its seal cannot be read now): it may not be the user's.
     NotSealed,
-    /// "Only on screen lock and suspend", and this run does not hear a
-    /// screen lock: the default holds instead of never by time.
+    /// "Only on screen lock and suspend", and this run has heard no screen
+    /// lock yet, or listens for none: the default holds instead of never by
+    /// time.
     ScreenLockNotHeard,
     /// An entry of the setting without its seal names a shorter time than
     /// the one that would hold: the shorter holds, it only locks sooner
@@ -3433,6 +3443,12 @@ pub enum Event {
     /// run. Said after that lock. It carries nothing. Goes to the window
     /// only.
     VaultWatchFailed {},
+    /// The user's "only on screen lock and suspend" held as "never by time",
+    /// and the subscription that had heard a screen lock is gone: the vault
+    /// locks itself by time again (`docs/SPEC.md`, "Erst gehört, dann
+    /// geglaubt"). Said once for each time that is lost. It carries nothing.
+    /// Goes to the window only.
+    VaultTimeCountsAgain {},
     /// A PIN goes to the hardware key right now, for the request that is
     /// at the key: the key blinks and waits to be touched. Said once for
     /// every time, so a request that asks the key twice says it twice. It

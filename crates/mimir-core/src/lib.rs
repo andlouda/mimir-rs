@@ -86,6 +86,8 @@ pub mod remote_hooks;
 mod retired_hosts;
 pub mod run_lock;
 pub mod screen_lock;
+mod screen_saver;
+mod screen_sources;
 pub mod seal;
 pub mod secrets;
 pub mod security_log;

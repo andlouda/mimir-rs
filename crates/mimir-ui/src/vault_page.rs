@@ -319,6 +319,7 @@ use crate::vault_content::HoldsVaultContent;
 mod advice;
 mod by_key;
 mod keep_only;
+mod noticed;
 mod ways;
 
 actions!(
@@ -2268,9 +2269,14 @@ impl VaultPage {
     /// why, in a sentence; `None` where the choice holds as it is or the
     /// owner has not said (finding M7 of the third review).
     pub fn held_instead_says(&self) -> Option<String> {
-        let held = self.locking?.held_instead?;
+        let locking = self.locking?;
+        let held = locking.held_instead?;
         let words = auto_lock_text(held.auto_lock);
         Some(match held.why {
+            // Mimir listens, and nobody has told it of a lock yet.
+            VaultAutoLockWhy::ScreenLockNotHeard if noticed::listens(&locking) => {
+                t!("vault.auto_lock_held_no_lock_yet", held = words).into_owned()
+            }
             VaultAutoLockWhy::NotSealed => {
                 t!("vault.auto_lock_held_not_sealed", held = words).into_owned()
             }
@@ -2286,28 +2292,11 @@ impl VaultPage {
         })
     }
 
-    /// What this run notices beside the time without use, in a sentence, as
-    /// the core says it: a screen lock and a suspend while it hears logind;
-    /// otherwise that no screen lock is noticed, and whether a suspend is.
-    /// `None` until the owner has said how the vault locks itself.
-    ///
-    /// Why no screen lock is noticed is said as the core knows it: a run
-    /// that was started not to listen to logind (a run a test drives) says
-    /// that, and only one that tried and could not reach it says so.
+    /// What this run notices beside the time without use, as the core says it
+    /// ([`noticed::sentences`]). `None` until the owner has said how the
+    /// vault locks itself.
     pub fn noticed_says(&self) -> Option<String> {
-        let locking = self.locking?;
-        let not_asked = locking.screen_lock_not_asked;
-        Some(if locking.screen_lock_watched {
-            t!("vault.auto_lock_screen_noticed").into_owned()
-        } else if locking.suspend_watched && not_asked {
-            t!("vault.auto_lock_screen_not_asked").into_owned()
-        } else if locking.suspend_watched {
-            t!("vault.auto_lock_screen_not_noticed").into_owned()
-        } else if not_asked {
-            t!("vault.auto_lock_nothing_not_asked").into_owned()
-        } else {
-            t!("vault.auto_lock_nothing_noticed").into_owned()
-        })
+        Some(noticed::sentences(&self.locking?).join(" "))
     }
 
     /// What the page says of the way of the master password after wrong
@@ -2707,6 +2696,7 @@ impl VaultPage {
                 KeySends::NotThisRun => {
                     let mut said = vec![t!("vault.run_limit").into_owned()];
                     said.extend(self.other_ways_say(false));
+                    said.extend(self.only_keys_say());
                     said
                 }
             },
@@ -2798,6 +2788,14 @@ impl VaultPage {
             sentences.push(t!("vault.other_way_key").into_owned());
         }
         sentences
+    }
+
+    /// Where this run sends no hardware key a PIN any more and nothing but
+    /// hardware keys leads into the vault: that it stays shut until Mimir is
+    /// started again.
+    fn only_keys_say(&self) -> Option<String> {
+        let only_keys = !self.has_master() && self.key_ways().next().is_some();
+        only_keys.then(|| t!("vault.run_limit_only_keys").into_owned())
     }
 
     /// Whether the vault has the format of before, in which a changed way
@@ -3237,6 +3235,9 @@ impl VaultPage {
                 let mut sentences = vec![held_text(why)];
                 if tries.is_some() {
                     sentences.push(tries_text(tries));
+                }
+                if why == KeyHeld::RunLimit {
+                    sentences.extend(self.only_keys_say());
                 }
                 sentences.join(" ")
             }

@@ -265,6 +265,10 @@ fn events() {
         as_json(&Event::VaultWatchFailed {}),
         json!({"type": "vault_watch_failed"})
     );
+    assert_eq!(
+        as_json(&Event::VaultTimeCountsAgain {}),
+        json!({"type": "vault_time_counts_again"})
+    );
     // A login in a pane waits for the vault, or waits no longer: the pane
     // and nothing else, no profile, no host, no question of ssh.
     assert_eq!(

@@ -3059,6 +3059,13 @@ impl Workspace {
                 cx.emit(WorkspaceEvent::VaultChanged);
                 cx.notify();
             }
+            // "Only on screen lock and suspend" lost what heard the screen
+            // lock: said once, and the page reads anew what holds now.
+            Event::VaultTimeCountsAgain {} => {
+                self.notice = Some(t!("notice.vault_time_counts_again").into_owned());
+                self.ask_vault_locking(window, cx);
+                cx.notify();
+            }
             Event::PaneOpened {
                 pane,
                 columns,

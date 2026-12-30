@@ -42,6 +42,7 @@ use crate::record::{self, AgentRecord, RecordRate, RecordSite, RecordStore};
 use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
 use crate::retired_hosts::RetiredHosts;
 use crate::screen_lock::ScreenLockBus;
+use crate::screen_sources::{LockSource, ScreenLocks};
 use crate::secrets::{
     read_export, Apart, Exported, KeyAnswer, KeyQuestion, Layout, Mine, NotApart, Proofs, Secret,
     SecretError, SecretId, SecretSource, Sources, Vault, VaultState, WayKind, RELYING_PARTY,
@@ -188,6 +189,10 @@ pub struct CoreOptions {
     /// one nothing is listened to, and the core says that it does not
     /// notice a screen lock.
     pub screen_lock_bus: Option<ScreenLockBus>,
+    /// The bus on which the screen saver of the desktop says that it became
+    /// active, the second source of a screen lock (`crate::screen_saver`).
+    /// The program gives the session bus.
+    pub screen_saver_bus: Option<ScreenLockBus>,
     /// What the protection of this process's memory did at its start
     /// ([`crate::harden::harden`]; `docs/SPEC.md`, "Tresor ohne Schutz des
     /// Speichers"). Where it did not hold as a whole, the vault does not
@@ -248,6 +253,7 @@ impl fmt::Debug for CoreOptions {
             .field("ssh_keygen", &self.ssh_keygen)
             .field("keyring", &self.keyring.is_some())
             .field("screen_lock_bus", &self.screen_lock_bus)
+            .field("screen_saver_bus", &self.screen_saver_bus)
             .field("memory", &self.memory)
             .field("vault_shut_by_start", &self.vault_shut_by_start)
             .field("core_watch", &self.core_watch)
@@ -310,6 +316,7 @@ impl Default for CoreOptions {
             ssh_keygen: PathBuf::from("ssh-keygen"),
             keyring: None,
             screen_lock_bus: None,
+            screen_saver_bus: None,
             memory: Hardened::WHOLE,
             vault_shut_by_start: None,
             core_watch: crate::vault_watch::Pace::default(),
@@ -989,7 +996,12 @@ impl Core {
         let screen_lock = options
             .screen_lock_bus
             .clone()
-            .map(crate::screen_lock::start);
+            .map(|bus| crate::screen_lock::start(LockSource::Logind, bus));
+        // The same from the screen saver of the desktop, on the session bus.
+        let screen_saver = options
+            .screen_saver_bus
+            .clone()
+            .map(|bus| crate::screen_lock::start(LockSource::ScreenSaver, bus));
         // The keyring is told where the panes are before anything asks it:
         // what runs in one of them is no keyring (finding KR-M1).
         let keyring = options.keyring.take().map(|backend| {
@@ -1151,7 +1163,7 @@ impl Core {
             ends_kept: None,
             auto_lock: Arc::new(Mutex::new(auto_lock)),
             suspend_watched,
-            screen_lock_watched: Arc::default(),
+            screen_locks: Arc::default(),
             screen_lock_asked,
             memory: MemoryGuard::new(memory, shut_by_start),
             starter: start::Starter::new(envelopes.downgrade()),
@@ -1168,7 +1180,8 @@ impl Core {
             teller: state.lock_teller.clone(),
             auto_lock: Arc::clone(&state.auto_lock),
             screen_lock,
-            screen_lock_watched: Arc::clone(&state.screen_lock_watched),
+            screen_saver,
+            screen_locks: Arc::clone(&state.screen_locks),
             events: state.events.clone(),
             pace: state.options.core_watch,
         });
@@ -1894,10 +1907,11 @@ struct State {
     auto_lock: Arc<Mutex<crate::vault_lock::AutoLockSetting>>,
     /// Whether this run can read the clock that counts a suspend.
     suspend_watched: bool,
-    /// Whether the subscription to logind stands now, as its watcher last
-    /// said to the watch over the vault, which writes it
+    /// Whether the subscriptions to logind and to the screen saver stand now,
+    /// and whether a screen lock was heard there, as their watchers last said
+    /// to the watch over the vault, which writes it
     /// ([`crate::vault_watch`]).
-    screen_lock_watched: Arc<std::sync::atomic::AtomicBool>,
+    screen_locks: Arc<ScreenLocks>,
     /// Whether this run was started to listen to logind at all
     /// ([`CoreOptions::screen_lock_bus`]).
     screen_lock_asked: bool,
@@ -7471,12 +7485,14 @@ fn locking_of(
 ) -> Response {
     let Watch {
         suspend: suspend_watched,
-        screen_lock: screen_lock_watched,
+        logind: screen_lock_watched,
+        saver: screen_saver_watched,
+        heard: screen_lock_heard,
         asked: screen_lock_asked,
     } = watch;
     let wait = vault.map(Vault::master_wait).unwrap_or_default();
     // What holds, which is what the time left counts by.
-    let (held, held_instead) = crate::vault_lock::in_force(setting, screen_lock_watched);
+    let (held, held_instead) = crate::vault_lock::in_force(setting, screen_lock_heard);
     let locks_in = vault
         .zip(crate::vault_lock::limit_of(held))
         .and_then(|(vault, limit)| vault.locks_in(std::time::Instant::now(), limit));
@@ -7493,6 +7509,8 @@ fn locking_of(
             password_closed: wait.closed,
             suspend_watched: suspend_watched || screen_lock_watched,
             screen_lock_watched,
+            screen_saver_watched,
+            screen_lock_heard,
             screen_lock_not_asked: !screen_lock_asked,
             memory,
         },
@@ -7506,7 +7524,11 @@ struct Watch {
     /// The clock that counts a suspend can be read.
     suspend: bool,
     /// The subscription to logind stands.
-    screen_lock: bool,
+    logind: bool,
+    /// The one to the screen saver of the desktop stands.
+    saver: bool,
+    /// A screen lock was heard by one that stands.
+    heard: bool,
     /// The run was started to listen to logind at all.
     asked: bool,
 }
@@ -7527,9 +7549,9 @@ impl State {
     fn watch(&self) -> Watch {
         Watch {
             suspend: self.suspend_watched,
-            screen_lock: self
-                .screen_lock_watched
-                .load(std::sync::atomic::Ordering::SeqCst),
+            logind: self.screen_locks.stands(LockSource::Logind),
+            saver: self.screen_locks.stands(LockSource::ScreenSaver),
+            heard: self.screen_locks.heard(),
             asked: self.screen_lock_asked,
         }
     }
