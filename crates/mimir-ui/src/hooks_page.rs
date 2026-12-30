@@ -1894,10 +1894,12 @@ impl HooksPage {
         let head = |width: f32, key: &str| {
             page::cell(width).child(page::column_head(t!(key).into_owned()))
         };
+        // The names of the columns stand on a hairline, as on every page:
+        // what follows are the rows of the table.
         stops.push(
             blocks,
             false,
-            div()
+            crate::page_parts::ledger(div())
                 .min_h(m(ROW_HEIGHT))
                 .flex()
                 .flex_wrap()
