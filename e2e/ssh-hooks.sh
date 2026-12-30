@@ -361,7 +361,7 @@ elif event == "UserPromptSubmit":
 elif event in ("Stop", "SubagentStop"):
     data.update(stop_hook_active=False)
 if event in ("SubagentStart", "SubagentStop"):
-    data.update(agent_type=target or "general-purpose", agent_id=target or "a")
+    data.update(agent_type=target or "general-purpose", agent_id=sys.argv[3] if len(sys.argv) > 3 else target or "a")
 if event == "PreToolUse":
     # "PreToolUse <tool> <the command or path in hex>"
     said = bytes.fromhex(sys.argv[3]).decode() if len(sys.argv) > 3 else ""
@@ -551,14 +551,23 @@ print(json.dumps({"type": "input", "pane": int(sys.argv[1]),
   trigger "SessionStart startup"
   trigger "UserPromptSubmit"
   agrees "a prompt: working" working None 0 working
+  # As Claude Code does it: a call begins, its dialog is told, the user says
+  # yes and the call ends. A notice without a call would stand over the end of
+  # the turn (docs/SPEC.md, finding AS2-1). And each subagent has an id of its
+  # own: by the id Mimir tells them apart.
+  local call
+  call="Bash $(printf '%s' 'make test' | od -An -tx1 | tr -d ' \n')"
+  trigger "PreToolUse $call"
   trigger "Notification permission_prompt"
   agrees "a permission: waiting" waiting "'permission'" 0 waiting
-  trigger "SubagentStart general-purpose"
-  trigger "SubagentStart general-purpose"
+  trigger "PostToolUse $call"
+  agrees "the permission is answered: working" working None 0 working
+  trigger "SubagentStart general-purpose s1"
+  trigger "SubagentStart general-purpose s2"
   trigger "Stop"
   agrees "waits for 2 subagents" working "'subagents'" 2 working
-  trigger "SubagentStop general-purpose"
-  trigger "SubagentStop general-purpose"
+  trigger "SubagentStop general-purpose s1"
+  trigger "SubagentStop general-purpose s2"
   agrees "the subagents are done" done None 0 done
   until_look "${LABEL}the host says: hooks on" "panes[$AGENT_PANE]['host_tag']" "on" 10
 
