@@ -731,6 +731,10 @@ fn the_profiles_of_the_old_mimir_can_be_asked_for_from_the_empty_list(cx: &mut T
     cx.run_until_parked();
     let import = bounds(cx, "ssh-import");
     assert!(inside(import, bounds(cx, "ssh-main")), "{import:?}");
+    // And the words stay inside the frame: on 30 December 2026 the frame
+    // stood in the page and the words ran out of it and out of the window.
+    let words = bounds(cx, "ssh-import-words");
+    assert!(inside(words, import), "{words:?} in {import:?}");
 
     click(cx, "ssh-import");
 
