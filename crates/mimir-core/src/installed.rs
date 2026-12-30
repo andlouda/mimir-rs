@@ -88,20 +88,26 @@ impl Layout {
         self.data.join(DIRECTORY)
     }
 
-    /// Every installed file, in the order of the manifest. The programs are
-    /// in the one place for a user's own programs that systemd's file
-    /// hierarchy and the XDG specification name; it cannot be chosen.
+    /// The two programs, `mimir` and `mimir-hook`. They are in the one place
+    /// for a user's own programs that systemd's file hierarchy and the XDG
+    /// specification name; it cannot be chosen.
+    pub fn programs(&self) -> [PathBuf; 2] {
+        let programs = self.home.join(".local").join("bin");
+        ["mimir", "mimir-hook"].map(|name| programs.join(name))
+    }
+
+    /// Every installed file, in the order of the manifest.
     pub fn targets(&self) -> [Target; 8] {
         let id = Instance::PRODUCTION.app_id();
-        let programs = self.home.join(".local").join("bin");
+        let [mimir, hook] = self.programs();
         let icons = ["icons", "hicolor", "scalable", "apps"]
             .iter()
             .fold(self.data.clone(), |path, part| path.join(part));
         let documents = self.data.join("doc").join("mimir");
         let target = |path: PathBuf, mode: u32| Target { path, mode };
         [
-            target(programs.join("mimir"), 0o755),
-            target(programs.join("mimir-hook"), 0o755),
+            target(mimir, 0o755),
+            target(hook, 0o755),
             target(
                 self.data.join("applications").join(format!("{id}.desktop")),
                 0o644,

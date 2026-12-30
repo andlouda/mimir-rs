@@ -94,6 +94,7 @@ mod presets;
 mod reads;
 mod record;
 mod restarted;
+mod runtimes;
 mod said;
 mod shell_tag;
 // What the window tells a test of itself, and the few things only a test
@@ -886,6 +887,12 @@ pub struct Workspace {
     /// The settings as entries, where a chosen text size is kept since the
     /// settings file was taken over. Wins over `text_size_file`.
     text_size_entries: Option<SettingsEntries>,
+    /// What the user asked for the pane that is requested right now, and for
+    /// it alone (`runtimes`).
+    wished_runtime: Option<mimir_proto::PaneRuntime>,
+    /// The core said that this machine makes no box in this run, for a reason
+    /// of its own (`WhyNoBox::is_machines`).
+    machine_has_no_box: bool,
     /// Where the text size that is shown is kept, for the settings page.
     text_size_kept: TextSizeKept,
     /// The name of the keyboard layout, for the digits behind shifted keys.
@@ -1339,6 +1346,8 @@ impl Workspace {
             text_size: TextSize::DEFAULT,
             text_size_file: None,
             text_size_entries: None,
+            wished_runtime: None,
+            machine_has_no_box: false,
             text_size_kept: TextSizeKept::NoFile,
             keyboard_layout: cx.keyboard_layout().name().to_owned(),
             ssh: None,
@@ -3543,13 +3552,8 @@ impl Workspace {
         if let Some(name) = &name {
             self.opening.insert(name.clone());
         }
-        let response = self.client.send(Request::OpenPane {
-            command: None,
-            directory: None,
-            session,
-            columns: FIRST_COLUMNS,
-            rows: FIRST_ROWS,
-        });
+        let request = self.request_for_pane(session, by_client);
+        let response = self.client.send(request);
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
@@ -3593,6 +3597,25 @@ impl Workspace {
                         this.notice =
                             Some(t!("notice.tmux_missing", reason = message).into_owned());
                         this.request_pane(placement, None, opened, window, cx);
+                        cx.notify();
+                    }
+                    // A client's pane, on a machine that makes none in this
+                    // run: it opens as every other pane does there.
+                    Response::NoBox { why, .. } if by_client && why.is_machines() => {
+                        this.machine_has_no_box = true;
+                        this.request_pane(placement, name, opened, window, cx);
+                    }
+                    // Never without one instead: that is the user's to ask
+                    // for, on the page Settings.
+                    Response::NoBox { why, link } => {
+                        this.say_no_box(why, link.as_deref());
+                        if let Some((_, opened)) = opened {
+                            let _ = opened.send(Err(Refusal {
+                                code: RefusalCode::Busy,
+                                message: "No box can be made for the pane; none was opened."
+                                    .to_owned(),
+                            }));
+                        }
                         cx.notify();
                     }
                     Response::Error { message, .. } => {
@@ -3700,6 +3723,10 @@ impl Workspace {
                         this.notice =
                             Some(t!("notice.tmux_missing", reason = message).into_owned());
                         this.request_pane(None, None, None, window, cx);
+                        cx.notify();
+                    }
+                    Response::NoBox { why, link } => {
+                        this.say_no_box(why, link.as_deref());
                         cx.notify();
                     }
                     Response::Error { message, .. } => {
@@ -4068,6 +4095,10 @@ impl Workspace {
                     SettingsPageEvent::CopyProfilesRequested => {
                         this.copy_production_profiles(window, cx)
                     }
+                    SettingsPageEvent::PaneRuntimeChosen(runtime) => {
+                        this.choose_pane_runtime(*runtime, window, cx)
+                    }
+                    SettingsPageEvent::PaneWithoutBoxRequested => this.open_without_box(window, cx),
                 },
             );
             // Ends with the page.
@@ -4081,6 +4112,7 @@ impl Workspace {
             // What Mimir holds in the system's keyring, read anew for the
             // list of what it keeps.
             self.ask_keyring(window, cx);
+            self.ask_runtimes(window, cx);
             // What holds may have changed since the gate was last asked.
             cx.emit(WorkspaceEvent::Ai(AiPageEvent::StateRequested));
         }
@@ -4185,6 +4217,7 @@ impl Workspace {
                     }
                 });
             self.ai = Some((page, closed));
+            self.ask_runtimes(window, cx);
             self.tell_open_page(cx);
             // What the page shows may be old: its owner is asked.
             cx.emit(WorkspaceEvent::Ai(AiPageEvent::StateRequested));
@@ -5800,6 +5833,7 @@ impl Workspace {
                         this.close_for_user(lost, cx);
                         this.update_sidebar(cx);
                     }
+                    Response::NoBox { why, link } => this.say_no_box(why, link.as_deref()),
                     Response::Error { message, .. } => {
                         this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
                     }

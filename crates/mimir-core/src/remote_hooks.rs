@@ -113,6 +113,17 @@ pub const MAX_CONNECTIONS: usize = hook_server::MAX_CONNECTIONS;
 /// The longest path of a socket, here and on the host: a Unix socket has
 /// room for 107 bytes, and `ssh` wants some to spare.
 pub const MAX_SOCKET_PATH: usize = 100;
+/// The directory of the sockets that forwarded hooks lead to, beside the
+/// socket of the hooks of this machine. A directory of its own because no
+/// program in a pane has business there: the box of a pane hides it
+/// (`crate::pane_box`), and a file in the directory of the sockets that stay
+/// could not be hidden for good.
+pub const HOST_SOCKETS: &str = "hosts";
+
+/// Where those sockets are, for the socket of the hooks of this machine.
+pub fn sockets_of_hosts(hook_socket: &Path) -> Option<PathBuf> {
+    Some(hook_socket.parent()?.join(HOST_SOCKETS))
+}
 /// The kinds of notices of Claude Code whose `Notification` gets an entry
 /// of its own: what the local hooks read of `notification_type` comes over
 /// SSH by the matcher of the group.
@@ -1739,6 +1750,11 @@ impl RemoteHookServer {
     /// socket for its owner alone; nothing that is there is replaced.
     pub(crate) fn bind(serving: &HookServing, profile: &str) -> Result<Self, HostHooksProblem> {
         let me = rustix::process::getuid().as_raw();
+        // Made with the first connection; one that is there stays as it is
+        // and is looked at below. Not its parent: without that there is no
+        // server for hooks.
+        let _ = std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&serving.directory);
         let around =
             std::fs::metadata(&serving.directory).map_err(|_| HostHooksProblem::NoHookServer)?;
         if !around.is_dir() || around.uid() != me || around.mode() & 0o077 != 0 {

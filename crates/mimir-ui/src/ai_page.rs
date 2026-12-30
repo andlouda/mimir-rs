@@ -1426,6 +1426,8 @@ struct Asked {
 
 pub struct AiPage {
     state: AiState,
+    /// What the panes run in, as the core said it; `None` until then.
+    runtimes: Option<crate::runtime_view::RuntimeState>,
     /// Every open pane with what an AI may do in it now, as the window put
     /// it together.
     panes: Vec<PaneRow>,
@@ -1525,6 +1527,7 @@ impl AiPage {
             state,
             panes: Vec::new(),
             now: None,
+            runtimes: None,
             asked: None,
             shown_rules: Vec::new(),
             shown_seals: Vec::new(),
@@ -1592,6 +1595,17 @@ impl AiPage {
             self.now = Some(now);
             cx.notify();
         }
+    }
+
+    /// Says what the panes run in: the page lists those without a box beside
+    /// what isolation does not hold.
+    pub fn set_runtimes(
+        &mut self,
+        runtimes: crate::runtime_view::RuntimeState,
+        cx: &mut Context<Self>,
+    ) {
+        self.runtimes = Some(runtimes);
+        cx.notify();
     }
 
     /// The sentence at the top, as it is shown.
@@ -2458,6 +2472,11 @@ impl AiPage {
             .flex_col()
             .child(prose(t!("ai.rule_isolation").into_owned()))
             .child(prose(t!("ai.rule_isolation_beside").into_owned()))
+            // Every pane from which these ways are open, with why.
+            .children(self.runtimes.iter().flat_map(|runtimes| {
+                let lines = std::iter::once(runtimes.holds()).chain(runtimes.without_box());
+                lines.map(|line| prose(line).debug_selector(|| "ai-runtime".into()))
+            }))
             .child(isolated);
         // What this machine adds to that, by the word of its kernel.
         let [memory, made_keys] = between_programs_text(self.state.between_programs);

@@ -26,6 +26,7 @@ fn the_option_parser_knows_no_switch_of_the_test_mode() {
         ("--test-ssh-config", Some("/work/ssh/config")),
         ("--test-position", Some("0,0")),
         ("--test-size", Some("800,600")),
+        ("--test-link-opener", Some("/work/bin/opener")),
         ("--test-hardware-key", None),
     ];
     for (switch, value) in switches {
@@ -69,6 +70,8 @@ fn nothing_of_a_test_counts_in_a_program_without_test_mode() {
     assert!(options.reaches_hardware_key());
     assert_eq!(options.fixed_window(), mimir_ui::layout::Fixed::default());
     assert_eq!(options.ssh_config_of_a_test(), None);
+    use mimir_ui::link_opener::Starts;
+    assert_eq!(Starts::in_run(&options), Starts::Browser);
 }
 
 /// The help names no switch of the test mode, in either language: what the

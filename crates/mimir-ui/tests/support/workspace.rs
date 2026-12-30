@@ -59,6 +59,10 @@ const VAULT: &str = "vault";
 #[derive(Default)]
 struct FakeCore {
     requests: RefCell<Vec<Request>>,
+    /// The runtimes panes were asked for in, where one was named.
+    opened_in: RefCell<Vec<mimir_proto::PaneRuntime>>,
+    /// Why this core makes no box, for a pane that is asked for in one.
+    no_box: Cell<Option<mimir_proto::WhyNoBox>>,
     /// The requests that came as a client's (`send_for_client`), in their
     /// order; each is among `requests` as well.
     for_clients: RefCell<Vec<Request>>,
@@ -312,6 +316,9 @@ impl FakeCore {
                         | Request::SecretSources {}
                         // And what Mimir holds in it, asked with them.
                         | Request::KeyringEntries {}
+                        // Asked with them for the page Settings: what the
+                        // panes run in.
+                        | Request::PaneRuntimes {}
                         | Request::Agents {}
                         // Nor the question where in Git the panes work,
                         // which is asked again and again as well.
@@ -354,6 +361,33 @@ impl FakeCore {
 
 impl CoreClient for FakeCore {
     fn send(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
+        // A pane that is asked for in one runtime is noted as every other
+        // pane, and the runtime beside it (`opened_in`).
+        let request = match request {
+            Request::OpenPaneIn {
+                runtime,
+                command,
+                directory,
+                session,
+                columns,
+                rows,
+            } => {
+                self.opened_in.borrow_mut().push(runtime);
+                if let Some(why) = self.no_box.get() {
+                    let link = (why == mimir_proto::WhyNoBox::LinkOnTheWay)
+.then(|| "/home/u/planted".to_owned());
+                    return Box::pin(std::future::ready(Response::NoBox { why, link }));
+                }
+                Request::OpenPane {
+                    command,
+                    directory,
+                    session,
+                    columns,
+                    rows,
+                }
+            }
+            other => other,
+        };
         if matches!(request, Request::UploadToPane { .. }) && self.upload_hangs.get() {
             self.requests.borrow_mut().push(request);
             return Box::pin(std::future::pending());
@@ -770,6 +804,11 @@ impl CoreClient for FakeCore {
             Request::ReopenPane { .. } if self.tmux_missing.get() => Response::Error {
                 code: ErrorCode::Spawn,
                 message: "tmux is not installed: tmux was not found".into(),
+            },
+            // The box of a pane that comes back can fail like any other.
+            Request::ReopenPane { .. } if self.no_box.get().is_some() => Response::NoBox {
+                why: self.no_box.get().unwrap(),
+                link: None,
             },
             Request::ReopenPane { .. } => {
                 self.panes_opened.set(self.panes_opened.get() + 1);

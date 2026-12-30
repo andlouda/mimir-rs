@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
+use mimir_proto::PaneRuntime;
 use mimir_ui::session_list::TakeOver;
 use mimir_ui::settings_entries::{take_over, SettingsEntries, KEYS, KIND};
 use mimir_ui::startup::{Persistence, Rendering, Settings};
@@ -100,6 +101,7 @@ fn the_settings_file_of_before_is_taken_over_with_every_value() {
     assert_eq!(
         kept,
         vec![
+            ("pane_runtime".to_owned(), Value::Null),
             ("persistence".to_owned(), json!("none")),
             ("rendering".to_owned(), json!("software")),
             ("text_size".to_owned(), json!(18)),
@@ -113,6 +115,8 @@ fn the_settings_file_of_before_is_taken_over_with_every_value() {
         Settings {
             rendering: Rendering::Software,
             persistence: Persistence::None,
+            // A file of before does not know it: the box.
+            pane_runtime: PaneRuntime::Plain,
             text_size: size(18),
         }
     );
@@ -153,6 +157,7 @@ fn a_setting_the_file_did_not_have_is_null_and_has_its_default() {
     assert_eq!(
         kept,
         vec![
+            ("pane_runtime".to_owned(), Value::Null),
             ("persistence".to_owned(), Value::Null),
             ("rendering".to_owned(), Value::Null),
             ("text_size".to_owned(), json!(20)),
@@ -215,9 +220,44 @@ fn every_setting_gets_an_entry_of_its_own_with_null_at_the_first_start() {
 
     let kept = entries(&store);
     let keys: Vec<&str> = kept.iter().map(|(key, ..)| key.as_str()).collect();
-    assert_eq!(keys, ["persistence", "rendering", "text_size"]);
+    assert_eq!(
+        keys,
+        ["pane_runtime", "persistence", "rendering", "text_size"]
+    );
     assert!(kept.iter().all(|(_, value, ..)| value.is_null()));
     assert_eq!(settings.load().unwrap(), (Settings::default(), Vec::new()));
+}
+
+/// Fails if the choice is not kept, if a word nobody knows (a runtime of a
+/// later Mimir) opens panes without a box, or if it is not reported.
+#[test]
+fn what_panes_run_in_is_kept_and_an_unknown_word_is_the_box() {
+    let places = places();
+    let store = store(&places);
+    let settings = SettingsEntries::new(store.clone());
+    settings.fill_missing().unwrap();
+    assert_eq!(settings.load().unwrap().0.pane_runtime, PaneRuntime::Plain);
+
+    settings.save_pane_runtime(PaneRuntime::Box).unwrap();
+    assert_eq!(settings.load().unwrap().0.pane_runtime, PaneRuntime::Box);
+    assert_eq!(entries(&store).len(), KEYS.len(), "no second entry");
+
+    let id = entries(&store)
+        .into_iter()
+        .find(|(key, ..)| key == "pane_runtime")
+        .map(|(_, _, id, _)| id)
+        .unwrap();
+    store
+        .put(
+            KIND,
+            &id,
+            &json!({ "key": "pane_runtime", "value": "container" }),
+        )
+        .unwrap();
+    let (loaded, refused) = settings.load().unwrap();
+    assert_eq!(loaded.pane_runtime, PaneRuntime::Box);
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].key, "pane_runtime");
 }
 
 #[test]

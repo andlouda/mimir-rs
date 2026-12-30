@@ -45,6 +45,25 @@ impl Guard {
         Self { socket }
     }
 
+    /// The same for a test that cannot use the directory for temporary files,
+    /// because a box has a `/tmp` of its own: `directory` is the one cargo
+    /// makes for the tests of a crate, `env!("CARGO_TARGET_TMPDIR")`.
+    ///
+    /// # Panics
+    ///
+    /// When `directory` is not called as cargo calls it, and as [`Guard::at`]
+    /// where the socket does not lie in a directory of its own below it.
+    pub fn in_target(directory: &Path, socket: impl Into<PathBuf>) -> Self {
+        let socket = socket.into();
+        assert!(
+            is_of_cargo(directory),
+            "{} is not cargo's",
+            directory.display()
+        );
+        assert_below(&socket, directory);
+        Self { socket }
+    }
+
     /// Ends the server now, as a restart of the machine does. A test may
     /// start another one on the socket afterwards.
     pub fn end(&self) {
@@ -85,9 +104,19 @@ fn is_tmux(program: &[u8]) -> bool {
     program.rsplit(|byte| *byte == b'/').next() == Some(b"tmux")
 }
 
+/// Whether a directory is called as `CARGO_TARGET_TMPDIR` is, `target/tmp`, and
+/// is not the `/tmp` everybody shares.
+fn is_of_cargo(directory: &Path) -> bool {
+    directory.is_absolute() && directory.ends_with("tmp") && directory.components().count() > 2
+}
+
 /// A path below a directory of its own in the directory for temporary files.
 fn assert_of_a_test(path: &Path) {
-    let below = path.strip_prefix(std::env::temp_dir()).ok();
+    assert_below(path, &std::env::temp_dir());
+}
+
+fn assert_below(path: &Path, temporary: &Path) {
+    let below = path.strip_prefix(temporary).ok();
     let own = below.is_some_and(|below| {
         below.components().count() > 1
             && below
@@ -251,5 +280,7 @@ mod tests {
             let refused = std::panic::catch_unwind(|| assert_of_a_test(&path));
             assert!(refused.is_err(), "{}", path.display());
         }
+        assert!(!is_of_cargo(Path::new("/tmp")));
+        assert!(is_of_cargo(Path::new("/x/target/tmp")));
     }
 }

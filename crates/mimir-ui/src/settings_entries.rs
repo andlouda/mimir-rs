@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use mimir_core::store::{Store, StoreError};
 use mimir_core::vault_lock::{unsealed_settings, SETTING_KIND};
+use mimir_proto::PaneRuntime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -33,7 +34,8 @@ use crate::theme::TextSize;
 /// The kind of the entries of the settings.
 pub const KIND: &str = SETTING_KIND;
 /// The settings there are, by the keys they had in `settings.json`.
-pub const KEYS: [&str; 3] = [RENDERING, PERSISTENCE, TEXT_SIZE];
+pub const KEYS: [&str; 4] = [RENDERING, PERSISTENCE, TEXT_SIZE, PANE_RUNTIME];
+const PANE_RUNTIME: &str = "pane_runtime";
 const RENDERING: &str = "rendering";
 const PERSISTENCE: &str = "persistence";
 const TEXT_SIZE: &str = "text_size";
@@ -108,12 +110,20 @@ impl SettingsEntries {
                 Ok(read) => match key {
                     RENDERING => settings.rendering = read.rendering,
                     PERSISTENCE => settings.persistence = read.persistence,
+                    PANE_RUNTIME => settings.pane_runtime = read.pane_runtime,
                     _ => settings.text_size = read.text_size,
                 },
-                Err(error) => refused.push(Refused {
-                    key,
-                    reason: error.to_string(),
-                }),
+                Err(error) => {
+                    // Somebody chose what panes run in, and nobody can tell
+                    // what: the stricter one.
+                    if key == PANE_RUNTIME {
+                        settings.pane_runtime = PaneRuntime::Box;
+                    }
+                    refused.push(Refused {
+                        key,
+                        reason: error.to_string(),
+                    });
+                }
             }
         }
         refused.sort_by_key(|refused| refused.key);
@@ -136,6 +146,11 @@ impl SettingsEntries {
             },
         )?;
         Ok(())
+    }
+
+    /// Keeps what the user wants new panes to run in.
+    pub fn save_pane_runtime(&self, runtime: PaneRuntime) -> Result<(), StoreError> {
+        self.set(PANE_RUNTIME, Value::from(runtime.word()))
     }
 
     /// Keeps the text size the user chose.

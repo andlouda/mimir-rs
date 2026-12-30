@@ -76,6 +76,9 @@ fn kind_of(request: &Request) -> Kind {
             Kind::Isolation(*pane, *isolated)
         }
         Request::OpenPane { .. }
+        | Request::OpenPaneIn { .. }
+        | Request::SetPaneRuntime { .. }
+        | Request::PaneRuntimes { .. }
         | Request::ReopenPane { .. }
         | Request::SessionDirectories { .. }
         | Request::SessionMade { .. }

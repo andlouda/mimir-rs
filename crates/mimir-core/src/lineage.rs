@@ -209,6 +209,12 @@ pub(crate) fn of_peer(peer: &tokio::net::unix::UCred) -> Option<ProcessId> {
 ///
 /// The direct parent and none further up: there stand the programs that
 /// started the agent, and beneath the agent everything it runs.
+///
+/// Nor a parent that is the first process of a process namespace, as the
+/// box of a pane has one (`crate::pane_box`): every process there that loses
+/// its parent becomes its child, so that it stands above an adapter says
+/// nothing about who started it. In a box it is `mimir` itself, the same for
+/// every pane.
 pub(crate) fn speaker(process: ProcessId, own: Option<&std::path::Path>) -> Option<ProcessId> {
     let program = std::fs::read_link(format!("/proc/{}/exe", process.number));
     if !process.still_runs() {
@@ -228,7 +234,25 @@ pub(crate) fn speaker(process: ProcessId, own: Option<&std::path::Path>) -> Opti
     if speaks_for_itself {
         return Some(process);
     }
-    ancestry(process, seen_in_proc)?.get(1).copied()
+    let parent = ancestry(process, seen_in_proc)?.get(1).copied()?;
+    let status = std::fs::read_to_string(format!("/proc/{}/status", parent.number)).ok()?;
+    (!takes_in_orphans(&status)? && parent.still_runs()).then_some(parent)
+}
+
+/// Whether the process of this `/proc/<pid>/status` is the first one of a
+/// process namespace below the one it is read in: the line `NSpid` has its
+/// number in each, the innermost last. `None` where the line is not there or
+/// does not read.
+pub(crate) fn takes_in_orphans(status: &str) -> Option<bool> {
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("NSpid:"))?;
+    let numbers: Vec<u32> = line
+        .split_whitespace()
+        .map(|number| number.parse().ok())
+        .collect::<Option<_>>()?;
+    let innermost = numbers.last()?;
+    Some(numbers.len() > 1 && *innermost == 1)
 }
 
 /// The file a process was started from.
@@ -239,13 +263,52 @@ pub(crate) struct ProgramFile {
     pub(crate) inode: u64,
 }
 
+/// How long a file may take that a program of the user names.
+const FILE_PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
+/// How many of those may hang at once. One more is not asked for at all.
+const MOST_HANGING: usize = 8;
+
+/// Does `work`, which follows a path a program of the user chose, and gives
+/// up after [`FILE_PATIENCE`]: behind such a path can lie a file system of the
+/// program's own that never answers, and the system lets nobody take back a
+/// call into it (finding B2 of the review of 30 December 2026). The thread
+/// that hangs is left behind; at most [`MOST_HANGING`] are. `None` for every
+/// one of these: nothing is known then.
+pub(crate) fn bounded<T: Send + 'static>(
+    work: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    struct Place;
+    impl Drop for Place {
+        fn drop(&mut self) {
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let before = RUNNING.fetch_add(1, Ordering::SeqCst);
+    let place = Place;
+    if before >= MOST_HANGING {
+        return None;
+    }
+    let (tells, told) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("asks-a-program".to_owned())
+        .spawn(move || {
+            let _place = place;
+            let _ = tells.send(work());
+        })
+        .ok()?;
+    told.recv_timeout(FILE_PATIENCE).ok().flatten()
+}
+
 /// The file this process runs right now: its path as the system names it,
 /// and which file it is, asked through the process and not by the path, where
-/// another file may stand by now. `None` if it cannot be read, is gone, or if
-/// the number is another process's.
+/// another file may stand by now. `None` if it cannot be read, is gone, if
+/// the number is another process's, or if it does not answer in time.
 pub(crate) fn program_file_of(process: ProcessId) -> Option<ProgramFile> {
     use std::os::unix::fs::MetadataExt as _;
-    let about = std::fs::metadata(format!("/proc/{}/exe", process.number)).ok()?;
+    let exe = format!("/proc/{}/exe", process.number);
+    let about = bounded(move || std::fs::metadata(exe).ok())?;
     let path = program_of(process)?;
     (!path.to_string_lossy().ends_with(DELETED)).then(|| ProgramFile {
         path,
@@ -256,7 +319,8 @@ pub(crate) fn program_file_of(process: ProcessId) -> Option<ProgramFile> {
 
 /// The file itself, opened through the process.
 pub(crate) fn open_program_of(process: ProcessId) -> Option<std::fs::File> {
-    let file = std::fs::File::open(format!("/proc/{}/exe", process.number)).ok()?;
+    let exe = format!("/proc/{}/exe", process.number);
+    let file = bounded(move || std::fs::File::open(exe).ok())?;
     process.still_runs().then_some(file)
 }
 
@@ -423,6 +487,68 @@ mod tests {
         let ring = [(20, 21, 5), (21, 20, 5)];
         assert_eq!(below(process(20, 5), &ring), None);
         assert_eq!(below(process(4242, 5), &ring), None);
+    }
+
+    /// Finding B2. Fails if whoever asks waits for a file that never answers.
+    /// (One that hangs is enough here: the bound is shared by the program.)
+    #[test]
+    fn a_file_that_does_not_answer_is_waited_for_only_so_long() {
+        assert_eq!(bounded(|| Some(7)), Some(7));
+        assert_eq!(bounded(|| None::<u32>), None);
+        let (_held, never) = std::sync::mpsc::channel::<u32>();
+        let began = std::time::Instant::now();
+        assert_eq!(bounded(move || never.recv().ok()), None);
+        assert!(began.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    /// Fails if the first process inside a box counts as whoever started an
+    /// adapter, or if every process of a box does.
+    #[test]
+    fn who_takes_in_orphans_is_read_from_its_numbers() {
+        let status =
+            |numbers: &str| format!("Name:\tx) NSpid: 1\nPid:\t7\nNSpid:\t{numbers}\nVmRSS:\t1\n");
+        assert_eq!(takes_in_orphans(&status("4711\t1")), Some(true));
+        assert_eq!(takes_in_orphans(&status("4711\t12\t1")), Some(true));
+        assert_eq!(takes_in_orphans(&status("4711\t2")), Some(false));
+        assert_eq!(takes_in_orphans(&status("4711")), Some(false));
+        // The first process of the system: read as before.
+        assert_eq!(takes_in_orphans(&status("1")), Some(false));
+        assert_eq!(takes_in_orphans(&status("")), None);
+        assert_eq!(takes_in_orphans(&status("4711\tx")), None);
+        assert_eq!(takes_in_orphans("Name:\tx\n"), None);
+    }
+
+    /// `docs/SPEC.md`, "Wer ist wer": the way up goes through both processes
+    /// of a box, which are the program of Mimir (700 is Mimir itself), and a
+    /// process that lost its parent does not leave it.
+    ///
+    /// Fails if the walk ends at a process because it is Mimir's program and
+    /// not because it is this very process: then 810 would not be found.
+    #[test]
+    fn an_agent_in_a_box_is_found_below_the_first_process_of_its_pane() {
+        // 810 `mimir box`, 811 the first one inside, 812 the agent, 813 its
+        // adapter; 820 was orphaned and taken in by 811. 910 to 912 are the
+        // box of another pane.
+        let processes = [
+            (700, 1, 100),
+            (810, 700, 200),
+            (811, 810, 210),
+            (812, 811, 220),
+            (813, 812, 230),
+            (820, 811, 240),
+            (910, 700, 300),
+            (911, 910, 310),
+            (912, 911, 320),
+        ];
+        let stops = [1, 700];
+        let roots = |peer| {
+            let line = ancestry_below(peer, &stops, machine(&processes)).expect("a whole line");
+            let in_line = |root: u32| crate::peer_lineage::comes_from(&line, &[root]);
+            (in_line(810), in_line(910))
+        };
+        assert_eq!(roots(process(813, 230)), (true, false));
+        assert_eq!(roots(process(820, 240)), (true, false));
+        assert_eq!(roots(process(912, 320)), (false, true));
     }
 
     /// Finding M13: the number of a process that ended was given to another

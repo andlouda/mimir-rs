@@ -22,8 +22,8 @@
 #
 # Test 6 (`!243` opens the merge request) runs here as well: the project is
 # a directory on the "host", the remote is asked through the side channel,
-# and what would open a browser is a stand-in for xdg-open first in the PATH
-# of the program (as in e2e/run.sh).
+# and what would open a browser is a stand-in the program is told of
+# (--test-link-opener, as in e2e/run.sh).
 #
 # With MIMIR_REQUIRE_ALL=1 a step that is skipped fails the run.
 #
@@ -231,16 +231,16 @@ prepare_host_home() {
 }
 
 start_mimir() { # sets APP
-  # The stand-in for xdg-open: the number of its words and then each word,
+  # The stand-in for the browser: the number of its words and then each word,
   # a line each, appended to $W/opened. Nothing is opened.
   mkdir -p "$W/bin"
-  cat >"$W/bin/xdg-open" <<OPENER
+  cat >"$W/bin/opener" <<OPENER
 #!/bin/sh
 printf '%s\\n' "\$#" "\$@" >>'$W/opened'
 OPENER
-  chmod 700 "$W/bin/xdg-open"
-  spawn_app "$W/mimir.log" env SHELL=/bin/bash PATH="$W/bin:/usr/bin:/bin" \
-    "$MIMIR" --test-socket "$SOCKET" \
+  chmod 700 "$W/bin/opener"
+  spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" \
+    --test-socket "$SOCKET" --test-link-opener "$W/bin/opener" \
     --test-ssh-config "$W/ssh_config" --test-position "$WINDOW_X,$WINDOW_Y"
 }
 
@@ -296,7 +296,10 @@ series() { # <x11|wayland> <none|tmux>
   # The pane of this machine the program opens first; it is closed below.
   mkdir -p "$W/home/.config/mimir-rs"
   printf '%s\n' "PS1='\$ '" 'unset HISTFILE' >"$W/home/.bashrc"
-  printf '{"persistence": "none"}\n' >"$W/home/.config/mimir-rs/settings.json"
+  # Without a box: the home of this run is reached over the short link above,
+  # and Mimir makes no box behind a link the user can move (docs/SPEC.md,
+  # "Laufzeit eines Panes"). What is tested here runs on the "host".
+  printf '{"persistence": "none", "pane_runtime": "plain"}\n' >"$W/home/.config/mimir-rs/settings.json"
   prepare_host_home
   start_sshd || { stop_sshd; return; }
 

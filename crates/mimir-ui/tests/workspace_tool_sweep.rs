@@ -30,8 +30,11 @@ mod tool_sweep;
 /// forwards as the tools are meant to, and what reads a state to show it
 /// in the window. Nothing of what such a request answers is in a
 /// `Carried`; what goes back to a client is typed there.
-const MAY_BE_ASKED: [&str; 53] = [
+const MAY_BE_ASKED: [&str; 55] = [
     "OpenPane",
+    // In a box and in nothing else (`tests/workspace_runtimes.rs`).
+    "OpenPaneIn",
+    "PaneRuntimes",
     "ReopenPane",
     "SessionDirectories",
     "SessionMade",
@@ -87,7 +90,8 @@ const MAY_BE_ASKED: [&str; 53] = [
 ];
 
 /// The requests no tool may cause, each with what it would reach.
-const NEVER_ASKED: [(&str, &str); 50] = [
+const NEVER_ASKED: [(&str, &str); 51] = [
+    ("SetPaneRuntime", "the boxes of all panes to come"),
     ("SetUpVault", "the vault"),
     ("UnlockVault", "the vault"),
     ("LockVault", "the vault"),
@@ -443,8 +447,10 @@ fn a_request_is_allowed_or_barred_and_never_both() {
     // process runs in an isolated pane, the form over a stored profile, and
     // the four of 29 and 30 December 2026: a proof by one hardware key for
     // another, taking it back, a master password by a key, and keeping only
-    // the ways into the vault that are here.
-    assert_eq!(listed, 103);
+    // the ways into the vault that are here; and the three about what a pane
+    // runs in: opening one in a named runtime, asking what each runs in, and
+    // whether this machine makes a box.
+    assert_eq!(listed, 106);
     // What only a page may read is among what may be asked at all.
     for name in STATUS_READS {
         assert!(MAY_BE_ASKED.contains(&name), "{name}");

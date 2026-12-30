@@ -40,7 +40,7 @@ use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::install_files;
 use mimir_ui::isolation_marks::{self, Outcome};
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
-use mimir_ui::link_opener::SystemLinkOpener;
+use mimir_ui::link_opener::{Starts, SystemLinkOpener};
 use mimir_ui::only_run::OnlyRun;
 use mimir_ui::pane_folders::PaneFolders;
 use mimir_ui::pane_names::{PaneNames, SessionKey};
@@ -101,6 +101,14 @@ fn main() -> ExitCode {
     // happened and a fixed sentence, never its message, which may quote
     // what a pane showed (`mimir_core::panic_words`).
     mimir_core::panic_words::install();
+    // Started as the box of a pane (`docs/SPEC.md`, "Laufzeit eines Panes"):
+    // that and nothing else. Before everything below: a process leaves its
+    // namespaces only while it has one thread, and one that is hardened
+    // cannot set up the numbers of the user in the new one. It holds nothing
+    // of Mimir's that would have to be hardened.
+    if let Some(ended) = mimir_core::pane_box::run_if_asked() {
+        return ExitCode::from(mimir_ui::box_words::code(&ended));
+    }
     // What this process was started with, as the kernel keeps it
     // (`docs/SPEC.md`, "Womit dieser Lauf gestartet wurde"). Read before
     // the next line: a process that is not dumpable cannot read its own
@@ -471,6 +479,29 @@ fn main() -> ExitCode {
     // The record of what the agents did: beside the entries and the vault,
     // never among them, and on this device only.
     core_options.record = paths.record.clone();
+    // What the panes on this machine run in (`docs/SPEC.md`, "Laufzeit eines
+    // Panes"): boxes made by this very program, and what the user set.
+    // Whether the machine makes any is asked when the first pane opens. Always
+    // given, also where nobody can tell the path of this program: a pane is
+    // then refused with that reason, and never opens without a box for it
+    // (finding N8).
+    let program = std::env::current_exe().unwrap_or_default();
+    let boxes = mimir_core::pane_box::Boxes::new(program, variable);
+    core_options.boxes = Some(Arc::new(boxes));
+    mimir_core::pane_box::remove_what_boxes_left();
+    core_options.pane_runtime = settings.pane_runtime;
+    // The helpers Mimir starts itself, found now and for the whole run, before
+    // a program runs in a pane; and which of them, or this program, the user
+    // could replace.
+    let mut replaceable = mimir_core::helpers::settle();
+    replaceable.extend(
+        std::env::current_exe()
+            .ok()
+            .filter(|program| mimir_core::who_writes::user_can_replace(program)),
+    );
+    // A box holds their files, and no link that leads to one.
+    let mut loose = replaceable.clone();
+    loose.retain(|program| mimir_core::who_writes::link_the_user_can_move(program).is_some());
     // The hardware key at a USB port, as a way into the vault. A run that
     // a test drives gets none unless the test asks for it. A build without
     // the feature has none either: the core then answers "unavailable", and
@@ -572,8 +603,10 @@ fn main() -> ExitCode {
     }
 
     // A browser the user opens a link with is started like a program of a
-    // pane, not with what was set for this window.
-    let link_opener = SystemLinkOpener::new(core_options.environment.clone());
+    // pane, not with what was set for this window. A run that a test drives
+    // starts none.
+    let starts = Starts::in_run(&options);
+    let link_opener = SystemLinkOpener::new(starts, core_options.environment.clone());
 
     // The core has threads of its own; the interface keeps the main thread.
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -949,6 +982,8 @@ fn main() -> ExitCode {
             instance: instance::current().name().map(str::to_owned),
             production,
             installation,
+            replaceable,
+            loose,
             started_with: StartedWith {
                 last_end: before.as_ref().map(|before| before.end),
                 no_mark,
