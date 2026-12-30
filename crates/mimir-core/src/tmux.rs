@@ -154,6 +154,8 @@ pub struct TmuxCommand {
     session: String,
     program: Option<Vec<String>>,
     current_dir: Option<PathBuf>,
+    /// The session is only entered, and never made ([`TmuxCommand::only_enter`]).
+    only_enter: bool,
     /// Changes to the environment in order: a value, or `None` to remove.
     env: Vec<(OsString, Option<OsString>)>,
     history_limit: usize,
@@ -189,6 +191,7 @@ impl TmuxCommand {
             session: session.into(),
             program: None,
             current_dir: None,
+            only_enter: false,
             env: Vec::new(),
             history_limit: 10_000,
             transport: None,
@@ -245,6 +248,12 @@ impl TmuxCommand {
     /// directory of this process.
     pub fn current_dir(mut self, directory: impl AsRef<Path>) -> Self {
         self.current_dir = Some(directory.as_ref().to_owned());
+        self
+    }
+
+    /// Enters the session if it is there, and starts nothing if it is not.
+    pub fn only_enter(mut self) -> Self {
+        self.only_enter = true;
         self
     }
 
@@ -571,7 +580,7 @@ impl Tmux {
         // without touching the session if that is there already. Without
         // its directory no session can start, but one that exists can still
         // be entered.
-        let start = if command.has_directory() {
+        let start = if command.has_directory() && !command.only_enter {
             Start::Create
         } else {
             Start::Attach

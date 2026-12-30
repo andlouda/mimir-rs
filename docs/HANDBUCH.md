@@ -68,7 +68,7 @@ In der Sidebar kannst du **Ordner** anlegen und Panes hineinziehen. Ein Ordner s
 
 ### Worin Panes laufen
 
-Neue Panes auf diesem Rechner laufen in einer **Box**. Ein Programm darin erreicht weder tmux noch das Terminal noch die Prozesse eines anderen Panes. Auf der Seite **Einstellungen** unter "Worin Panes laufen" stellst du das um, öffnest ein einzelnes Pane ohne Box und siehst, welche Panes ohne Box laufen und warum. Auf SSH-Hosts gibt es noch keine Boxen.
+Du kannst neue Panes auf diesem Rechner in einer **Box** laufen lassen. Ab Werk ist das aus; ein Pane, das ein KI-Client öffnet, bekommt immer eine, wo der Rechner sie baut. Ein Programm in einer Box erreicht weder tmux noch das Terminal noch die Prozesse eines anderen Panes. Auf der Seite **Einstellungen** unter "Worin Panes laufen" stellst du das um, öffnest ein einzelnes Pane ohne Box und siehst, welche Panes ohne Box laufen und warum. Auf SSH-Hosts gibt es noch keine Boxen.
 
 In einer Box ist anders:
 
@@ -377,7 +377,7 @@ Einstellungen wie `rendering` (Zeichnen) und `persistence` (tmux) ändert man zu
 | Flackern oder stehende Zeilen beim Scrollen | `mimir --render software`; Paket `mesa-vulkan-drivers` installieren. |
 | Spalten stehen nicht untereinander | Paket `fonts-dejavu-core` installieren. |
 | Programme enden mit Mimir | tmux 3.2 oder neuer installieren. |
-| `sudo` geht in einem Pane nicht | Das Pane läuft in einer Box. Seite **Einstellungen**, "Ein Pane ohne Box öffnen". |
+| `sudo` geht in einem Pane nicht | Das Pane läuft in einer Box. Seite **Einstellungen**, "Ein Pane ohne Box öffnen". Ab Werk laufen nur Panes in einer Box, die ein KI-Client geöffnet hat. |
 | Pane "nicht erreichbar" | Enter drücken. |
 | `ssh` fragt trotz gespeichertem Passwort im Pane | Ist der Tresor offen? Ist OpenSSH mindestens 8.5? Die Zeile über dem Pane nennt eine störende SSH-Einstellung. |
 | Der Tresor bleibt in diesem Lauf zu | Mimir wurde mit `LD_PRELOAD`, `LD_AUDIT` oder `LD_LIBRARY_PATH` gestartet. Ohne diese Variable starten. |

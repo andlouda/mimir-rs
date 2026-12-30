@@ -9,6 +9,11 @@ use super::*;
 use crate::runtime_view::RuntimeState;
 
 impl Workspace {
+    /// A pane was not opened, or not opened again, for want of a box.
+    pub(super) fn say_no_box(&mut self, why: mimir_proto::WhyNoBox, link: Option<&str>) {
+        self.notice = Some(crate::runtime_view::not_opened(why, link));
+    }
+
     /// Asks the core what every pane runs in, for the page Settings.
     pub(super) fn ask_runtimes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let response = self.client.send(Request::PaneRuntimes {});

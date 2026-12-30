@@ -30,7 +30,9 @@ Zu `docs/SPEC.md`, "Laufzeit eines Panes". Deine Vorgabe: Jedes Pane läuft in e
 7. **Frage: Was, wenn eine Box scheitert und der Rechner eigentlich welche baut?** Entschieden: Das Pane öffnet nicht. Sonst könnte ein Programm die Boxen für alle späteren Panes abschalten.
 8. **Frage: Darf ein KI-Client gelten, dessen Adapter seinen Elternprozess verloren hat?** Entschieden: nein, wenn er an ein Programm angepinnt ist. Der erste Prozess eines Namensraums nimmt alle Verwaisten auf und sagt nichts darüber, wer sie gestartet hat.
 
-### Nach der dritten Prüfung (30. Dezember 2026, Zweig `w-box2`; geschrieben, nicht gebaut, nicht getestet)
+### Nach der dritten Prüfung (30. Dezember 2026, Zweig `w-box2`)
+
+- **Entscheidung (30. Dezember 2026):** Die Box kommt mit, ist ab Werk aber aus. Du schaltest sie auf der Seite Einstellungen ein; Panes, die ein KI-Client öffnet, laufen in einer. Gründe in `docs/SPEC.md`, "Warum die Box ab Werk noch aus ist". Umschalten ist eine Zeile (`#[default]` in `mimir-proto/src/runtime.rs`).
 
 Für alle Punkte derselbe Grund: Sicherheit und Stabilität zuerst, im Fehlerfall sperren.
 

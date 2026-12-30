@@ -228,3 +228,49 @@ async fn a_program_is_seen_through_its_box() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// Boxes are what is set, and none can be made for a reason that is not the
+/// machine's (here Mimir's program is no program). Fails if a session that runs
+/// already cannot be entered then, which needs no box, or if a session that is
+/// not there is made without one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_runs_is_entered_also_where_no_box_can_be_made() {
+    let Some((place, host)) = Place::new() else {
+        return;
+    };
+    let _runs = place.open(&host, "runs", "sleep 600", PaneRuntime::Plain);
+    let began = Instant::now();
+    while host.runtime_of("runs").await.expect("an answer").is_none() {
+        assert!(began.elapsed() < PATIENCE, "no session");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let program = place.directory.path().join("no-program");
+    std::fs::write(&program, "no program").expect("written");
+    let server = TmuxServer {
+        socket: TmuxSocket::Path(place.socket()),
+        ..TmuxServer::default()
+    };
+    let broken = LocalHost::new("/bin/sh".into(), server, Vec::new())
+        .boxes(Arc::new(Boxes::new(program, |_| None)));
+    let enters = |session: &str| {
+        let spec = SessionSpec {
+            session: Some(session.to_owned()),
+            command: None,
+            directory: Some(place.directory.path().to_owned()),
+            size: PtySize {
+                columns: 80,
+                rows: 24,
+            },
+            scrollback: 100,
+            isolated: false,
+        };
+        broken.open_in(spec, None, Wanted::AsSet(PaneRuntime::Box))
+    };
+    assert!(enters("runs").is_ok());
+    assert!(matches!(
+        enters("not-there").err(),
+        Some(mimir_core::host::HostError::NoBox(_))
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(host.sessions().await, ["runs"]);
+}

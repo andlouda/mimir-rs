@@ -2809,12 +2809,12 @@ Die Stufe der Aufzeichnung für die Panes dieses Rechners ist ein Eintrag (Art `
 
 ### Die zwei Laufzeiten
 
-- **`box`**: Das Programm läuft in eigenen Namensräumen des Kernels (Nutzer, Mounts, Prozesse, System-V-IPC). Mimir baut sie selbst (`mimir box -- <programm>`), ohne weiteres Paket und ohne besondere Rechte. Das ist die Vorgabe.
+- **`box`**: Das Programm läuft in eigenen Namensräumen des Kernels (Nutzer, Mounts, Prozesse, System-V-IPC). Mimir baut sie selbst (`mimir box -- <programm>`), ohne weiteres Paket und ohne besondere Rechte. Das soll die Vorgabe werden; ab Werk ist sie noch aus.
 - **`plain`**: Das Programm läuft wie in jedem anderen Terminal. So laufen alle Panes auf SSH-Hosts (die Box für Hosts ist nicht gebaut, und die Oberfläche sagt das) und jedes Pane, für das der Eigentümer es ausdrücklich so will.
 
 **Ob ein Rechner eine Box bauen kann, wird gefragt, nie angenommen.** Mimir baut dazu eine Box um nichts, mit allen Schritten. **Gründe des Rechners** (`WhyNoBox::is_machines`), bei denen er in diesem Lauf keine bauen wird: Namensräume für gewöhnliche Nutzer sind abgeschaltet oder auf null begrenzt; eine Richtlinie des Systems verbietet sie (AppArmor, `kernel.apparmor_restrict_unprivileged_userns`); `/proc` lässt sich nicht neu einhängen (Mimir läuft selbst schon in einem Container); Mimir läuft als root (dort hielte keine Wand, weil das Programm alle Rechte im Namensraum behielte); oder es ist ein Host. **Alles andere** ist kein Wort über den Rechner: ein Ort, der sich nicht verdecken ließ, ein Versuch, der zu lange brauchte, ein Verzeichnis, das sich nicht lesen ließ, aufgebrauchte Namensräume, ein seit dem Start ersetztes Programm von Mimir, ein Programm, dessen Datei schon beim Start fehlte (Befund N8), ein Link auf dem Weg zu Mimirs Verzeichnissen (Befund N6, siehe unten). So etwas kann ein Programm in den Verzeichnissen des Nutzers herbeiführen. Es wird nicht gemerkt, sondern beim nächsten Pane neu gefragt.
 
-**Gewählt wird** in dieser Reihenfolge: beim Öffnen des Panes, im SSH-Profil (dort heute nur die Anzeige "plain: für Hosts noch nicht gebaut"), in den Einstellungen (`pane_runtime`, ab Werk `box`). Wechseln heißt, das Pane neu zu starten: Eine laufende Sitzung behält ihre Laufzeit, auch beim Wiederaufnehmen.
+**Gewählt wird** in dieser Reihenfolge: beim Öffnen des Panes, im SSH-Profil (dort heute nur die Anzeige "plain: für Hosts noch nicht gebaut"), in den Einstellungen (`pane_runtime`, ab Werk `plain`, siehe "Warum die Box ab Werk noch aus ist"; ist dein gewählter Wert nicht lesbar, gilt `box`). Wechseln heißt, das Pane neu zu starten: Eine laufende Sitzung behält ihre Laufzeit, auch beim Wiederaufnehmen.
 
 **Im Fehlerfall zu.** Nur bei einem Grund des Rechners gilt für die Vorgabe `plain`, und der Grund steht auf der Seite. Bei jedem anderen Grund öffnet das Pane nicht, auch nicht nach der Vorgabe. Wurde `box` für dieses Pane ausdrücklich verlangt, öffnet es in keinem Fall ohne: Die Antwort nennt den Grund, und das Fenster bietet "ohne Box öffnen" als eigenen Klick des Eigentümers an. Scheitert eine Box beim Start, steht ein Satz im Pane, und das Programm startet nicht. Es gibt keinen Weg, auf dem ein Programm still ohne Box läuft.
 
@@ -2906,9 +2906,25 @@ Von außen ist der erste Prozess eines Panes mit Box der äußere (`mimir box`);
 - **Welches Programm vorn ist**, sucht Mimir wie bisher unter den Nachkommen des ersten Prozesses; ob die Shell wartet, fragt es das Programm in der Box, nicht den äußeren Prozess.
 - **Was bleibt:** Ob ein Prozess sich selbst unlesbar macht, entscheidet er; dann gilt sein Elternprozess als Sprecher, wie bisher.
 
+**Eine Sitzung, die schon läuft, braucht keine Box** (30. Dezember 2026). Kommt nach der Einstellung `box` keine zustande, tritt Mimir in eine laufende Sitzung trotzdem ein; in was sie läuft, sagt tmux. Neu gemacht wird dabei nie etwas.
+
+### Warum die Box ab Werk noch aus ist
+
+(30. Dezember 2026, nach der ersten Prüfung im gebauten Programm.) Shell, git, cargo, ssh, `mimir mcp` mit gebundenem Client, Hooks, der Start von Claude Code, Wiederaufnehmen, Fenstergröße sowie Kopieren und Einfügen gehen in einer Box, und die Wände standen bei jedem Versuch. Eingeschaltet wird sie ab Werk erst, wenn das hier geschlossen ist:
+
+- **Live-Systeme** (Wurzel oder Heimatverzeichnis auf overlayfs): Das obere Verzeichnis des Overlays zeigt Mimirs Dateien unter einem zweiten Namen, den die Box nicht verdeckt.
+- **Ein Heimatverzeichnis, das ein eigenes Btrfs-Subvolume des Nutzers ist:** Ein Schnappschuss davon führt an jeder Decke vorbei.
+- **Der Systembus** ist erreichbar: Über logind kann ein Programm in einer Box vermutlich alle Sitzungen des Nutzers beenden (nicht lesen, nicht tippen).
+- **LXD, Incus und libvirt:** Ihre Sockets sind nicht verdeckt; wer sie benutzen darf, kommt darüber hinaus.
+- **Ein zweites `/dev/pts`** des Rechners (etwa in einer Bauumgebung) wird nicht gesucht.
+- **Die Diagnose:** Kommt eine Box aus einem unerwarteten Grund nicht zustande, nennt der Text weder Schritt noch Ort.
+- Auf x86-64 ist nichts davon gelaufen.
+
+Alles davon bis auf die letzten beiden ist aus dem Quelltext gelesen, nicht ausprobiert.
+
 ### Stand
 
-(30. Dezember 2026.) **Geschrieben, nicht gebaut und nicht gemessen:** `mimir box` mit allen Schritten; die Frage, ob ein Rechner eine Box baut, und warum nicht; die Laufzeit hinter der Host-Schnittstelle (`can_box`, `open_in`, `runtime_of`); die Regeln aus "Wer ist wer"; die Einstellung `pane_runtime` (ein Eintrag ohne Siegel wie die Schriftgröße: Ein Programm außerhalb jeder Box könnte ihn umschreiben, und die Seite zeigt dann, was gilt); der Abschnitt "Worin Panes laufen" auf der Seite "Einstellungen" mit der Wahl für neue Panes, dem Knopf für ein Pane ohne Box, jedem Pane ohne Box mit Grund und dem, was eine Box nicht hält; der Hinweis auf der Seite "SSH"; je geöffnetem Pane dieses Rechners eine Zeile im Log (`pane_opened_box`, `pane_opened_plain`). **Eingeschaltet:** Das Programm gibt dem Kern die Boxen mit (`CoreOptions::boxes`). **Ein KI-Client** bekommt seine Panes in einer Box, wo der Rechner sie baut, gleich was eingestellt ist. Das Werkzeug `open_pane` nimmt noch keine Laufzeit, also kann keiner `plain` verlangen. Die Seite "KI" nennt dieselben Panes ohne Box wie die Einstellungen, und auch Panes auf Hosts bekommen ihre Zeile im Log. **Bekannte Lücken, bewusst nicht gebaut** (30. Dezember 2026): `runtime` als Angabe im Werkzeug `open_pane` mit der Frage an den Eigentümer (das Pane eines Clients wird immer in einer Box verlangt, und das ist strenger), und der Neustart eines Panes in der anderen Laufzeit (heute: schließen und neu öffnen).
+(30. Dezember 2026.) **Gebaut und auf dem Pi geprüft** (Debian 12, aarch64; auf x86-64 nicht): `mimir box` mit allen Schritten; die Frage, ob ein Rechner eine Box baut, und warum nicht; die Laufzeit hinter der Host-Schnittstelle (`can_box`, `open_in`, `runtime_of`); die Regeln aus "Wer ist wer"; die Einstellung `pane_runtime` (ein Eintrag ohne Siegel wie die Schriftgröße: Ein Programm außerhalb jeder Box könnte ihn umschreiben, und die Seite zeigt dann, was gilt); der Abschnitt "Worin Panes laufen" auf der Seite "Einstellungen" mit der Wahl für neue Panes, dem Knopf für ein Pane ohne Box, jedem Pane ohne Box mit Grund und dem, was eine Box nicht hält; der Hinweis auf der Seite "SSH"; je geöffnetem Pane dieses Rechners eine Zeile im Log (`pane_opened_box`, `pane_opened_plain`). **Eingeschaltet:** Das Programm gibt dem Kern die Boxen mit (`CoreOptions::boxes`). **Ein KI-Client** bekommt seine Panes in einer Box, wo der Rechner sie baut, gleich was eingestellt ist. Das Werkzeug `open_pane` nimmt noch keine Laufzeit, also kann keiner `plain` verlangen. Die Seite "KI" nennt dieselben Panes ohne Box wie die Einstellungen, und auch Panes auf Hosts bekommen ihre Zeile im Log. **Bekannte Lücken, bewusst nicht gebaut** (30. Dezember 2026): `runtime` als Angabe im Werkzeug `open_pane` mit der Frage an den Eigentümer (das Pane eines Clients wird immer in einer Box verlangt, und das ist strenger), und der Neustart eines Panes in der anderen Laufzeit (heute: schließen und neu öffnen).
 
 ## Isolation: was über ein Terminal hinaus gilt
 

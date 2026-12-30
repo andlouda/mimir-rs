@@ -16,7 +16,7 @@ use crate::pane_box::Boxes;
 /// were started.
 #[derive(Debug, Default)]
 pub(super) struct Runtimes {
-    /// What is set; a box until somebody says otherwise.
+    /// What is set; no box until the user chooses it.
     set: PaneRuntime,
     /// What was asked for one pane that is not opened yet, by its session
     /// (or none). Taken by the start it was said for, and thrown away by any
@@ -243,6 +243,8 @@ mod tests {
     #[test]
     fn a_wish_holds_for_one_start_and_no_other() {
         let mut runtimes = Runtimes::default();
+        assert_eq!(runtimes.wanted(None), Wanted::AsSet(PaneRuntime::Plain));
+        runtimes.set(PaneRuntime::Box);
         let as_set = Wanted::AsSet(PaneRuntime::Box);
         assert_eq!(runtimes.wanted(Some("pane-1")), as_set);
         runtimes.ask(Some("pane-1"), Some(PaneRuntime::Plain));

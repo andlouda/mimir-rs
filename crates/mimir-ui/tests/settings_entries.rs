@@ -236,10 +236,10 @@ fn what_panes_run_in_is_kept_and_an_unknown_word_is_the_box() {
     let store = store(&places);
     let settings = SettingsEntries::new(store.clone());
     settings.fill_missing().unwrap();
-    assert_eq!(settings.load().unwrap().0.pane_runtime, PaneRuntime::Box);
-
-    settings.save_pane_runtime(PaneRuntime::Plain).unwrap();
     assert_eq!(settings.load().unwrap().0.pane_runtime, PaneRuntime::Plain);
+
+    settings.save_pane_runtime(PaneRuntime::Box).unwrap();
+    assert_eq!(settings.load().unwrap().0.pane_runtime, PaneRuntime::Box);
     assert_eq!(entries(&store).len(), KEYS.len(), "no second entry");
 
     let id = entries(&store)

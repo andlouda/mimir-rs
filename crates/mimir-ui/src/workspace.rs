@@ -3608,8 +3608,7 @@ impl Workspace {
                     // Never without one instead: that is the user's to ask
                     // for, on the page Settings.
                     Response::NoBox { why, link } => {
-                        let said = crate::runtime_view::not_opened(why, link.as_deref());
-                        this.notice = Some(said);
+                        this.say_no_box(why, link.as_deref());
                         if let Some((_, opened)) = opened {
                             let _ = opened.send(Err(Refusal {
                                 code: RefusalCode::Busy,
@@ -3724,6 +3723,10 @@ impl Workspace {
                         this.notice =
                             Some(t!("notice.tmux_missing", reason = message).into_owned());
                         this.request_pane(None, None, None, window, cx);
+                        cx.notify();
+                    }
+                    Response::NoBox { why, link } => {
+                        this.say_no_box(why, link.as_deref());
                         cx.notify();
                     }
                     Response::Error { message, .. } => {
@@ -5830,6 +5833,7 @@ impl Workspace {
                         this.close_for_user(lost, cx);
                         this.update_sidebar(cx);
                     }
+                    Response::NoBox { why, link } => this.say_no_box(why, link.as_deref()),
                     Response::Error { message, .. } => {
                         this.notice = Some(t!("notice.open_failed", reason = message).into_owned());
                     }

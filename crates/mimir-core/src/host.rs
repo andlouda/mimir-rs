@@ -998,6 +998,40 @@ impl LocalHost {
         Ok(Session::new(Backend::Pty(pty), events))
     }
 
+    /// Whether tmux says that this session runs. Waits for it: not for the
+    /// core's own task.
+    fn has_session(&self, session: &str) -> bool {
+        if check_session(session).is_err() {
+            return false;
+        }
+        let mut tmux = std::process::Command::new(&self.tmux.program);
+        match &self.tmux.socket {
+            TmuxSocket::Name(name) => tmux.arg("-L").arg(name),
+            TmuxSocket::Path(path) => tmux.arg("-S").arg(path),
+        };
+        tmux.args(["-f", "/dev/null", "has-session", "-t"])
+            .arg(format!("={session}"))
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        tmux.status().is_ok_and(|status| status.success())
+    }
+
+    /// Enters a session that runs. One that ended meanwhile is not made anew.
+    fn enter_tmux(&self, session: &str, size: PtySize) -> Result<Session, HostError> {
+        let mut tmux = TmuxCommand::new(session, Arc::clone(&self.gate))
+            .tmux_program(&self.tmux.program)
+            .only_enter();
+        tmux = match &self.tmux.socket {
+            TmuxSocket::Name(name) => tmux.socket_name(name.clone()),
+            TmuxSocket::Path(path) => tmux.socket_path(path),
+        };
+        let (tmux, events) = spawn_tmux(tmux, size)?;
+        Ok(Session::new(Backend::Tmux(tmux), events))
+    }
+
     fn open_in_tmux(
         &self,
         session: &str,
@@ -1031,14 +1065,21 @@ impl LocalHost {
         if let Some(directory) = spec.directory {
             tmux = tmux.current_dir(directory);
         }
-        let (tmux, events) = Tmux::spawn(tmux, spec.size).map_err(|failure| match failure {
-            TmuxError::NotFound { .. } | TmuxError::Spawn { .. } => {
-                HostError::Spawn(failure.to_string())
-            }
-            _ => HostError::Invalid(failure.to_string()),
-        })?;
+        let (tmux, events) = spawn_tmux(tmux, spec.size)?;
         Ok(Session::new(Backend::Tmux(tmux), events))
     }
+}
+
+fn spawn_tmux(
+    command: TmuxCommand,
+    size: PtySize,
+) -> Result<(Tmux, mpsc::Receiver<PtyEvent>), HostError> {
+    Tmux::spawn(command, size).map_err(|failure| match failure {
+        TmuxError::NotFound { .. } | TmuxError::Spawn { .. } => {
+            HostError::Spawn(failure.to_string())
+        }
+        _ => HostError::Invalid(failure.to_string()),
+    })
 }
 
 impl Host for LocalHost {
@@ -1120,8 +1161,22 @@ impl Host for LocalHost {
         let runs_in = wanted.with(|| match &self.boxes {
             Some(boxes) => boxes.can(),
             None => Err(WhyNoBox::NoProgram),
-        })?;
-        self.open_here(spec, hooks, runs_in)
+        });
+        match (runs_in, &wanted, &spec.session) {
+            (Ok(runs_in), ..) => self.open_here(spec, hooks, runs_in),
+            // A session that runs already starts nothing: what it runs in was
+            // settled when it was made, and nobody may lose sight of it for a
+            // box it does not need.
+            (Err(HostError::NoBox(_)), Wanted::AsSet(_), Some(session))
+                if self.has_session(session) =>
+            {
+                let session = session.clone();
+                let runs_in = RunsIn::plainly(PaneRuntime::Box);
+                let entered = self.enter_tmux(&session, spec.size)?;
+                Ok(entered.running_in(runs_in))
+            }
+            (Err(refused), ..) => Err(refused),
+        }
     }
 
     /// By the command tmux says it started the pane with. A pane of which

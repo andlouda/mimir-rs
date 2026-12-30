@@ -805,6 +805,11 @@ impl CoreClient for FakeCore {
                 code: ErrorCode::Spawn,
                 message: "tmux is not installed: tmux was not found".into(),
             },
+            // The box of a pane that comes back can fail like any other.
+            Request::ReopenPane { .. } if self.no_box.get().is_some() => Response::NoBox {
+                why: self.no_box.get().unwrap(),
+                link: None,
+            },
             Request::ReopenPane { .. } => {
                 self.panes_opened.set(self.panes_opened.get() + 1);
                 Response::PaneReopened {

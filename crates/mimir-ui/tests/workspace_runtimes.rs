@@ -109,3 +109,30 @@ fn the_choice_for_new_panes_reaches_the_core(cx: &mut TestAppContext) {
     let requests = setup.core.requests.borrow();
     assert!(requests.contains(&Request::SetPaneRuntime { runtime }));
 }
+
+/// A pane that comes back after a restart of the machine, and one that goes back
+/// to a session it had lost. Fails if either stays away without a word because
+/// its box could not be made.
+#[gpui::test]
+fn a_pane_that_cannot_come_back_for_want_of_a_box_is_not_silent(cx: &mut TestAppContext) {
+    let mut setup = open_after_restart(cx, &[], layout_before_the_restart(), |core| {
+        core.no_box.set(Some(WhyNoBox::TooSlow));
+    });
+    assert!(notice_of(&mut setup).is_some(), "after a restart");
+}
+
+#[gpui::test]
+fn a_session_that_cannot_be_taken_up_for_want_of_a_box_is_not_silent(cx: &mut TestAppContext) {
+    let mut setup = open_with_sessions(cx, &["pane-1"], false);
+    setup.announce(1);
+    setup.cx.dispatch_action(ToggleIsolation);
+    setup.event(Event::PaneExited {
+        pane: PaneId(1),
+        exit: Exit::Lost,
+    });
+    setup.core.no_box.set(Some(WhyNoBox::TooSlow));
+    assert_eq!(notice_of(&mut setup), None);
+    setup.cx.simulate_keystrokes("enter");
+    setup.cx.run_until_parked();
+    assert!(notice_of(&mut setup).is_some());
+}

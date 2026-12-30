@@ -83,7 +83,7 @@ fn a_runtime_and_a_reason_travel_as_their_words() {
 /// runtime of a later Mimir) is taken for one of these.
 #[test]
 fn the_default_is_the_box_and_an_unknown_word_is_no_runtime() {
-    assert_eq!(PaneRuntime::default(), PaneRuntime::Box);
+    assert_eq!(PaneRuntime::default(), PaneRuntime::Plain);
     assert!(serde_json::from_str::<PaneRuntime>("\"container\"").is_err());
     assert!(serde_json::from_str::<PaneRuntime>("\"\"").is_err());
 }

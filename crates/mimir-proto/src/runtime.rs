@@ -56,11 +56,12 @@ impl PaneRunsIn {
 #[serde(rename_all = "snake_case")]
 pub enum PaneRuntime {
     /// As in any other terminal: a program in it reaches every other pane of
-    /// the user, over tmux, its terminal or its processes.
+    /// the user, over tmux, its terminal or its processes. What holds until the
+    /// user chooses.
+    #[default]
     Plain,
     /// Namespaces of its own: no way to another pane's tmux, terminal or
     /// processes, nor to Mimir's files.
-    #[default]
     Box,
 }
 

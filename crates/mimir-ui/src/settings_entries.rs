@@ -113,10 +113,17 @@ impl SettingsEntries {
                     PANE_RUNTIME => settings.pane_runtime = read.pane_runtime,
                     _ => settings.text_size = read.text_size,
                 },
-                Err(error) => refused.push(Refused {
-                    key,
-                    reason: error.to_string(),
-                }),
+                Err(error) => {
+                    // Somebody chose what panes run in, and nobody can tell
+                    // what: the stricter one.
+                    if key == PANE_RUNTIME {
+                        settings.pane_runtime = PaneRuntime::Box;
+                    }
+                    refused.push(Refused {
+                        key,
+                        reason: error.to_string(),
+                    });
+                }
             }
         }
         refused.sort_by_key(|refused| refused.key);
