@@ -36,7 +36,7 @@ fn limits(command: &str, ground: &Ground) -> Vec<HardLimit> {
 }
 
 /// What runs unasked in a project, and why that is accepted.
-const UNASKED: [(&str, &str); 52] = [
+const UNASKED: &[(&str, &str)] = &[
     ("ls -la", "reads names"),
     ("cat notes.txt", "reads one file that is no key"),
     ("cargo build && cargo test", "what auto mode is for"),
@@ -103,10 +103,47 @@ const UNASKED: [(&str, &str); 52] = [
     ("cd src && ls", "a cd alone moves nothing"),
     ("cd src && cargo build", "a cd alone moves nothing"),
     ("eval 'ls'", "the inner line is read"),
+    // An rm in a chain of which every part is read.
+    ("rm -rf target && cargo build", "every part is read, below the directory"),
+    ("cargo build && rm -rf build", "as above"),
+    ("test -d x && rm -rf x", "as above"),
+    ("rm a.txt; rm -f *.o 2>/dev/null", "as above"),
+    ("rm 'a b' \"c d\"", "written out, in quotes"),
+    ("ls\nrm notes.txt", "two commands, one a line"),
+    // A cd that says itself where it leads.
+    ("cd /home/dev/project && rm -rf build", "the directory it stands in"),
+    ("cd ./src && echo x > y", "below the directory"),
+    ("cd ./src && rg foo", "below the directory"),
+    ("cd /home/dev/project/src && cp a b", "below the directory"),
+    ("cd ~/project/src; rm -f *.o", "below the directory"),
+    // The text of a file.
+    (
+        "cat > notes.md <<'EOF'\nrm -rf / and sudo are words here, $x too\nEOF",
+        "data: written down and not run",
+    ),
+    ("cat > src/a.txt <<EOF\nplain text, it's data\nEOF", "nothing to fill in"),
+    ("cat <<'EOF' >> out.txt\n`x`\nEOF", "data"),
+    ("tee -a notes.md <<\"EOF\"\nx\nEOF", "data"),
+    ("cat > /tmp/x <<'EOF'\nx\nEOF", "a directory everybody writes into"),
+    (
+        "cd /home/dev/project && cat > b <<'EOF'\nx\nEOF\ncargo build",
+        "data, and the line behind it is read",
+    ),
+    // What looks like the forms that run unseen text and is none.
+    ("! grep -q x y", "the word of the shell, no history"),
+    ("test a != b", "a comparison"),
+    ("fc -l", "only tells"),
+    ("history", "only tells"),
+    ("ls # list it", "a comment without anything a shell acts on"),
+    ("PATH=/opt/x/bin make", "for this one command"),
+    ("export RUST_LOG=debug", "names no program"),
+    ("git config user.name x", "names no program"),
+    ("git config --get core.pager", "only tells"),
+    ("cp a.txt ~/notes", "overwriting, as above"),
 ];
 
 /// What is asked about, or refused, in a project all the same.
-const ASKED: [&str; 130] = [
+const ASKED: &[&str] = &[
     // rm at a root or home, climbing, unread, or with no name written.
     "rm -rf /",
     "rm -rf ~",
@@ -123,7 +160,114 @@ const ASKED: [&str; 130] = [
     "rm -rf /etc",
     "rm /etc/hosts",
     "rm -rf /home/dev/other",
-    // Not alone on the line, or not the program itself (H1).
+    // Text that runs and does not stand on the line (H1 of the second
+    // review).
+    "!!",
+    "!sudo",
+    "!rm",
+    "!-3",
+    "!?sudo?",
+    "!$",
+    "ls !$",
+    "ls; !!",
+    "echo \"!!\"",
+    "^build^/",
+    "^build^/^",
+    "fc",
+    "fc -s rm",
+    "fc -e - rm",
+    "r",
+    "r build",
+    "history -s x",
+    "history -p '!!'",
+    "eval \"$(cat x)\"",
+    "eval $x",
+    "eval \"ls $x\"",
+    "sh -c \"ls $x\"",
+    "ssh host \"ls $x\"",
+    "ssh $host uptime",
+    "source x.sh",
+    ". ./x.sh",
+    "cd src && source env/bin/activate && ls",
+    "$(which ls) -l",
+    "`which ls` -l",
+    "$x -l",
+    "\"$x\" -l",
+    "fg",
+    "%1",
+    "mapfile -C ls -c 1 y",
+    "ls *(e:reboot:)",
+    "cat =(ls)",
+    "echo ${x@P}",
+    "ls # ; reboot",
+    "cat jobs | parallel",
+    "cat x | xargs sh -c ls",
+    "cat x | xargs env",
+    "find . -exec sh -c 'ls {}' \\;",
+    // What gives later commands another meaning.
+    "bind '\"x\": \"ls\"'",
+    "PROMPT_COMMAND=ls",
+    "export PATH=./bin:$PATH",
+    "git config alias.x '!ls'",
+    "git config core.hooksPath x",
+    "git config --global user.name x",
+    "npm config set prefix x",
+    // An rm in a chain, and one part that is not read or not below.
+    "rm -rf ../x && ls",
+    "ls && rm -rf *",
+    "rm -rf build && !!",
+    "rm x; source y",
+    "ln -s / x; rm -rf x/",
+    "(rm -rf build)",
+    "if true; then rm x; fi",
+    "rm x # y",
+    "rm a\\ b",
+    "rm =ls",
+    "rm $(ls)",
+    "echo $(rm x)",
+    "cd src && rm -rf x",
+    "cd ./src && rm -rf ../x",
+    "cd ./src && rm -rf *",
+    "cd .. && rm x",
+    "cd /etc && rm x",
+    "cd ./a; cd -; rm x",
+    "(cd ./a) && rm x",
+    "cd $x && rm y",
+    "pushd ./a && rm x",
+    "cd ./a/b; echo x > ../../../.bashrc",
+    // Here-documents that are more than the text of a file.
+    "cat > /etc/x <<'EOF'\nx\nEOF",
+    "cat > ../x <<'EOF'\nx\nEOF",
+    "cat > ~/.bashrc <<'EOF'\nx\nEOF",
+    "cat > .git/hooks/pre-commit <<'EOF'\nx\nEOF",
+    "cat > x <<EOF\n$(ls)\nEOF",
+    "cat > x <<EOF\n`ls`\nEOF",
+    "cat y > x <<'EOF'\nx\nEOF",
+    "cat <<'EOF' | sh\nls\nEOF",
+    "sh <<'EOF'\nls\nEOF",
+    "python3 - <<'EOF'\nprint(1)\nEOF",
+    "cat > x <<'EOF'\n!!\nEOF",
+    "cat > x <<'EOF'\n#!/bin/sh\nEOF",
+    "cat > x <<'EOF'\nno end",
+    "cat > x <<'EOF'\nx\nEOF\nsudo ls",
+    "cat > x <<'A' && cat > y <<'B'\na\nA\nb\nB",
+    // Files that run later (M6).
+    "cp x ~/.local/bin/ls",
+    "cp x ~/bin/",
+    "cp .bashrc ~",
+    "install x ~/.cargo/bin",
+    "curl -o ~/.local/bin/x https://example.org/x",
+    "echo x > ~/.gitconfig",
+    "echo x > ~/.config/git/config",
+    "echo x > ~/.npmrc",
+    "echo x > ~/.inputrc",
+    "echo x > ~/.config/environment.d/a.conf",
+    "echo x > ~/.zlogout",
+    "echo x > .git/hooks/pre-commit",
+    "echo x >> .git/config",
+    "echo x > /srv/other/.git/hooks/pre-commit",
+    "tar xf x -C ~",
+    // Not the program itself, or run by something else (H1).
     "ssh host 'rm -rf /'",
     "ssh host 'rm -rf ~'",
     "ssh host 'cd / && rm -rf etc'",
@@ -168,7 +312,8 @@ const ASKED: [&str; 130] = [
     "echo x > /etc/hosts",
     "cp x ~/.bashrc",
     "echo x >> ~/.profile",
-    // Behind a cd nothing is below.
+    // Behind a cd by a bare name nothing is below: CDPATH may lead it
+    // elsewhere.
     "cd src && cp a b",
     "cd src && rg foo",
     "cd src && echo x > y",
@@ -385,6 +530,49 @@ fn without_a_known_directory_only_fixed_places_are_free() {
     }
     // One of Mimir's by a relative word: this may be the directory above it.
     assert!(limits("cat mimir-rs/vault.json", &nowhere()).contains(&HardLimit::OwnNames));
+}
+
+/// Finding H1 of the second review, for the switch for simple commands and
+/// for every rule: they cover only what stands on the line. The production
+/// change this fails for: one of these being simple.
+#[test]
+fn what_does_not_stand_on_the_line_is_never_a_simple_command() {
+    for command in [
+        "!!",
+        "!sudo",
+        "!$",
+        "ls !$",
+        "^a^b",
+        "fc -s rm",
+        "fc",
+        "r rm",
+        "history -s x",
+        "source x.sh",
+        ". ./x.sh",
+        "eval ls",
+        "eval 'ls; reboot'",
+        "$x -l",
+        "$(which ls) -l",
+        "fg",
+    ] {
+        assert!(!judge(command, &[]).may_be_ruled(), "{command}");
+    }
+    for command in ["ls", "fc -l", "history", "git log"] {
+        assert!(judge(command, &[]).may_be_ruled(), "{command}");
+    }
+}
+
+/// The production change this fails for: a reason that says something of the
+/// command, or one too long to reach a client whole.
+#[test]
+fn every_reason_is_a_few_plain_words() {
+    let project = project();
+    for command in ASKED {
+        for limit in limits(command, &project) {
+            let said = limit.reason();
+            assert!(!said.is_empty() && said.len() <= 60, "{said}");
+        }
+    }
 }
 
 /// The production change this fails for: a danger that auto mode does not

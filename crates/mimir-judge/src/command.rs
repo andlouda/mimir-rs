@@ -59,6 +59,7 @@ mod place;
 mod private_keys;
 mod program;
 mod reach;
+mod recalled;
 mod rule_words;
 mod segment;
 mod shapes;

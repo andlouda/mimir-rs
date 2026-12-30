@@ -331,6 +331,12 @@ fn judge_program(words: &[String], own: &[Vec<String>], depth: usize, found: &mu
         // it there.
         found.inline_code = true;
     }
+    if recalled::runs_what_is_not_there(program, arguments) {
+        // What runs does not stand here (`fc -s`, `source x`, `eval …`), so
+        // no rule and no switch for simple commands covers it (finding H1 of
+        // the second review of auto mode).
+        found.inline_code = true;
+    }
     if takes_code(program, arguments) {
         found.inline_code = true;
         // Only as a shell hands it on: without its quotes code is in pieces.

@@ -147,6 +147,29 @@ pub const RULES: [&str; 34] = [
     "program_unreadable",
 ];
 
+/// **The owner's switch, off until he says otherwise** (finding M1 of the
+/// second review of auto mode, 30 December 2026; `docs/SPEC.md`, "Automodus
+/// eines Panes", "Hooks"; the question is in `docs/BLOCKED.md`): whether the
+/// checking hooks leave their questions about `rm` and about another machine
+/// out for an agent in a pane in auto mode.
+///
+/// - `false`: every hook asks as it did before there was auto mode. On this
+///   machine its own verdict stands whatever the socket says (finding Q1 of
+///   the sixth review), and Mimir says the word `auto` to nobody.
+/// - `true`: the word counts, bounded by what the gate checks (auto mode, and
+///   that neither the shell nor the call has left the directory auto mode
+///   began in) and on this machine by what `mimir_hook` checks itself as well
+///   (the hard list, and who answers).
+///
+/// It holds for the hooks on a host too. There the scripts ask about `rm` and
+/// other machines only because Mimir says so, but the pane is known by its
+/// mark alone, which a program of the same user on the host can read out of
+/// another pane; on this machine the line of parents of the caller is held
+/// against it.
+///
+/// Switching it on is this one line. Both ways are tested whatever it says.
+pub const HOOKS_FOLLOW_AUTO_MODE: bool = false;
+
 /// What the hook tells Claude Code. There is no "allow".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Decision {

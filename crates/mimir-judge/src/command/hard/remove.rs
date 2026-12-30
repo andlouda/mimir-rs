@@ -2,17 +2,56 @@
 
 use super::super::own_directory::holds_a_home;
 use super::super::own_directory::is_user_directory_itself;
+use super::super::program::CommandWord;
+use super::super::{judge, recalled, Danger};
 use super::ground::{targets, Target};
+use super::steps::{is_plainly_written, Step, Steps};
+use super::HardLimit;
 
 /// The spellings of the program itself. `./rm` is a file somebody made.
 const RM: [&str; 3] = ["rm", "/bin/rm", "/usr/bin/rm"];
 
-/// Whether the words of a simple command are an `rm` that stays below the
-/// floor: the program is `rm` itself, not something that runs one.
-pub(super) fn is_rm(words: &[String]) -> bool {
-    words
-        .first()
-        .is_some_and(|program| RM.contains(&program.as_str()))
+/// Whether a command is an `rm` of its own: the program is `rm` itself,
+/// written so, not something that runs one, and nothing in front of it.
+fn is_rm(step: &Step) -> bool {
+    let program = step.command.words.first().map(CommandWord::raw);
+    step.is_plain() && program.is_some_and(|program| RM.contains(&program))
+}
+
+/// Why a line in which the judge found an `rm` is asked about; `None` where
+/// every `rm` in it is a command of its own ([`is_rm`]) with every target
+/// written out below the directory it runs in. What else stands on the line
+/// is asked about where it is read (`super::programs`): one part that asks
+/// has the whole line ask.
+pub(super) fn limit(line: &str, floor: Option<&str>, homes: &[&str]) -> Option<HardLimit> {
+    let steps = Steps::of(line, floor, homes);
+    let removes_there = |text: &str| judge(text, &[]).dangers.contains(&Danger::Remove);
+    // What `rm -r x/` deletes is what the link `x` leads to: not where the
+    // same line makes one. And no shell but bash drops a comment at its
+    // prompt: behind `rm` its words are targets.
+    let leads_away = steps
+        .each
+        .iter()
+        .any(|step| step.programs().any(|program| matches!(program, "ln" | "link" | "mount")));
+    let (own, others): (Vec<&Step>, Vec<&Step>) = steps.each.iter().partition(|step| is_rm(step));
+    if own.is_empty()
+        || leads_away
+        || steps.has_patterns
+        || recalled::look(line).comment
+        || others.iter().any(|step| removes_there(&step.written()))
+        || steps.substitutions.iter().any(|text| removes_there(text))
+    {
+        return Some(HardLimit::RemoveInCompound);
+    }
+    let is_wide = |step: &&Step| {
+        let arguments = &step.command.words[1..];
+        let texts: Vec<String> = arguments.iter().map(|word| word.text().to_owned()).collect();
+        !arguments.iter().all(|word| is_plainly_written(word.raw()))
+            || rm_is_wide(&texts, step.floor.as_deref(), homes)
+    };
+    own.iter()
+        .any(is_wide)
+        .then_some(HardLimit::RemoveWide)
 }
 
 /// Whether the arguments of an `rm` reach beyond the directory it runs in

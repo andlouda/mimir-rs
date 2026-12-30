@@ -9,12 +9,16 @@
 
 use super::super::own_directory::{recurses, Behind};
 use super::super::place::{is_a_number, relative_of, DIRECTORY_OPTIONS};
-use super::super::program::{read, walk, CommandWord, Walk};
+use super::super::program::CommandWord;
 use super::super::segment::{ssh_options, SSH_VALUE_OPTIONS};
 use super::super::whole_home::operands;
-use super::super::{base_name, is_short_cluster, lex, Found, MAX_DEPTH, MAX_STEPS};
+use super::super::{
+    base_name, is_short_cluster, lex, recalled, Found, MAX_DEPTH, MAX_STEPS, SHELLS, WRAPPERS,
+};
 use super::ground::{targets, Target};
-use super::writes::{taking, writing, Sorted};
+use super::lasting::{lasts, sets_a_lasting_variable, sets_what_runs_later};
+use super::steps::{climbs, Step, Steps};
+use super::writes::{taking, writing, writing_into, Sorted};
 use super::HardLimit;
 use crate::names;
 
@@ -87,23 +91,6 @@ const ELSEWHERE: [&str; 17] = [
     "passwd",
 ];
 
-/// What `systemctl` and `loginctl` only tell.
-const QUERIES: [&str; 13] = [
-    "status",
-    "show",
-    "cat",
-    "help",
-    "is-active",
-    "is-enabled",
-    "is-failed",
-    "list-units",
-    "list-unit-files",
-    "list-timers",
-    "list-sockets",
-    "list-dependencies",
-    "list-sessions",
-];
-
 /// The programs for containers that take the options of `docker`.
 const CONTAINERS: [&str; 4] = ["docker", "podman", "nerdctl", "docker-compose"];
 /// Their options that let a container out: a directory of the host, a
@@ -124,11 +111,6 @@ const OUT_OF_CONTAINER: [&str; 14] = [
     "--network",
     "--net",
 ];
-
-/// Whether a program changes where the next command stands.
-fn goes(program: &str) -> bool {
-    matches!(program, "cd" | "pushd" | "popd" | "chdir")
-}
 
 /// What one line was read to.
 pub(super) struct Look<'a> {
@@ -152,61 +134,101 @@ impl<'a> Look<'a> {
     }
 
     /// Reads a line, and every line inside it. `floor` is the directory
-    /// "below" is counted from; a line that changes the directory anywhere
-    /// has none.
+    /// "below" is counted from where the line begins; each of its commands
+    /// has its own ([`Steps`]).
     pub(super) fn line(&mut self, text: &str, floor: Option<&str>, depth: usize) {
-        let (commands, substitutions) = read(text);
-        self.steps += commands.len() + substitutions.len() + 1;
+        let steps = Steps::of(text, floor, self.homes);
+        self.steps += steps.each.len() + steps.substitutions.len() + 1;
         if depth > MAX_DEPTH || self.steps > MAX_STEPS {
             self.hard.push(HardLimit::Unread);
             return;
         }
-        let mut walked = Vec::new();
-        for command in commands.iter().filter(|command| !command.pattern) {
-            let mut found = Walk::default();
-            walk(&command.words, 0, &mut found);
-            walked.push((command, found));
-        }
-        let moves = walked.iter().any(|(command, found)| {
-            found
-                .programs
-                .iter()
-                .any(|at| goes(base_name(command.words[*at].text())))
-        });
-        let floor = if moves { None } else { floor };
         for segment in &lex(text).segments {
             for output in &segment.outputs {
-                self.found(writing(output, floor, self.homes));
+                self.output(output, &steps);
             }
         }
-        for (command, found) in &walked {
-            let words: Vec<&str> = command.words.iter().map(CommandWord::text).collect();
-            if floor.is_none() && words.iter().any(|word| begins_in_mimirs(word)) {
-                self.hard.push(HardLimit::OwnNames);
-            }
-            let here = self.stands_in(&words, floor);
-            let here = here.as_deref();
-            // Behind one of these the paths come from a pipe.
-            let mut fed = false;
-            for at in &found.programs {
-                let program = base_name(words[*at]);
-                let arguments = &words[*at + 1..];
-                self.program(program, arguments, (floor, here), fed, command.piped);
-                if matches!(program, "ssh" | "slogin" | "autossh") {
-                    if let Some(remote) = remote_line(arguments) {
-                        // Where a login begins on a host nobody told.
-                        self.line(&remote, None, depth + 1);
-                    }
+        for step in &steps.each {
+            self.step(step, depth);
+        }
+        for line in &steps.substitutions {
+            self.line(line, steps.standing(), depth + 1);
+        }
+    }
+
+    /// A file a redirection of the line writes. Which command it belongs to
+    /// is not asked: it has to do from every directory the line runs in.
+    fn output(&mut self, output: &str, steps: &Steps) {
+        if steps.moves && climbs(output) {
+            self.found(writing(output, None, self.homes));
+        }
+        for floor in &steps.floors {
+            self.found(writing(output, floor.as_deref(), self.homes));
+        }
+    }
+
+    /// One command of a line, with every program it runs.
+    fn step(&mut self, step: &Step, depth: usize) {
+        let words = step.words();
+        let floor = step.floor.as_deref();
+        if floor.is_none() && words.iter().any(|word| begins_in_mimirs(word)) {
+            self.hard.push(HardLimit::OwnNames);
+        }
+        if step.found.programs.is_empty() && sets_a_lasting_variable(&words) {
+            self.hard.push(HardLimit::Lasts);
+        }
+        if self.hands_on_unread(step) {
+            self.hard.push(HardLimit::Unread);
+        }
+        let here = self.stands_in(&words, floor);
+        let here = here.as_deref();
+        // Behind one of these the paths come from a pipe.
+        let mut fed = false;
+        for at in &step.found.programs {
+            let program = base_name(words[*at]);
+            let arguments = &words[*at + 1..];
+            self.program(program, arguments, (floor, here), fed, step.command.piped);
+            if is_ssh(program) {
+                if let Some(remote) = remote_line(arguments) {
+                    // Where a login begins on a host nobody told.
+                    self.line(&remote, None, depth + 1);
                 }
-                fed |= matches!(program, "xargs" | "parallel");
             }
-            for line in &found.lines {
-                self.line(line, if fed { None } else { here }, depth + 1);
+            fed |= is_fed_by(program);
+        }
+        for line in &step.found.lines {
+            self.line(line, if fed { None } else { here }, depth + 1);
+        }
+    }
+
+    /// Whether a command hands words on to be read as a command that are
+    /// not on the line: `eval`, a shell or `ssh` with a word the shell fills
+    /// in first, a shell or a wrapper whose words come from a pipe, and `{}`
+    /// in a script `find` or `xargs` puts a name into.
+    fn hands_on_unread(&self, step: &Step) -> bool {
+        let raw: Vec<&str> = step.command.words.iter().map(CommandWord::raw).collect();
+        let last = step.found.programs.last();
+        let mut fed = false;
+        for at in &step.found.programs {
+            let program = base_name(step.command.words[*at].text());
+            let is_shell = SHELLS.contains(&program) || matches!(program, "eval" | "su");
+            if (is_shell || is_ssh(program))
+                && raw[*at + 1..].iter().any(|word| recalled::is_filled_in(word))
+            {
+                return true;
             }
+            // A wrapper at the end runs what the pipe names, and a program
+            // of many commands takes its first word from there.
+            let runs_the_pipe = last == Some(at)
+                && (WRAPPERS.contains(&program)
+                    || (matches!(program, "git" | "find" | "docker" | "podman")
+                        && raw.len() == *at + 1));
+            if fed && (is_shell || is_ssh(program) || runs_the_pipe) {
+                return true;
+            }
+            fed |= is_fed_by(program);
         }
-        for line in &substitutions {
-            self.line(line, floor, depth + 1);
-        }
+        step.found.lines.iter().any(|line| line.contains("{}"))
     }
 
     /// Where one command runs that is told by an option of its own (`git -C
@@ -260,6 +282,16 @@ impl<'a> Look<'a> {
         }
         if lasts(program, arguments) {
             self.hard.push(HardLimit::Lasts);
+        }
+        // `parallel` hands every line of its input to a shell.
+        // (The line of `eval` is read like any other.)
+        let is_unread =
+            program != "eval" && recalled::runs_what_is_not_there(program, arguments);
+        if is_unread || program == "parallel" {
+            self.hard.push(HardLimit::Unread);
+        }
+        if sets_what_runs_later(program, arguments) {
+            self.hard.push(HardLimit::StartupFile);
         }
         if ends_others(program, arguments) {
             self.hard.push(HardLimit::Processes);
@@ -396,7 +428,7 @@ impl<'a> Look<'a> {
         let last = arguments.iter().rev().find(|word| !word.starts_with('-'));
         // On another machine the user of that machine writes.
         if let Some(target) = last.filter(|target| !target.contains(':')) {
-            self.found(writing(target, here, self.homes));
+            self.found(writing_into(target, here, self.homes));
         }
     }
 
@@ -410,14 +442,29 @@ impl<'a> Look<'a> {
         );
         let into = sorted.values_of(&["t", "--target-directory"]);
         let mut sources = sorted.plain.clone();
-        if let Some(directory) = into.first() {
-            self.found(writing(directory, here, self.homes));
-        } else if sources.len() > 1 {
-            if let Some(target) = sources.pop() {
-                self.found(writing(target, here, self.homes));
+        let target = match into.first() {
+            Some(directory) => Some(*directory),
+            None if sources.len() > 1 => sources.pop(),
+            None => None,
+        };
+        let target = target.unwrap_or(".");
+        self.found(writing(target, here, self.homes));
+        // Where the target is a directory each source keeps its name there:
+        // `cp .bashrc ~` writes `~/.bashrc`. Of a whole tree, and of a name
+        // that is not written out, nobody can tell which.
+        let is_a_tree = sorted.has(&["r", "R", "a", "--recursive", "--archive"]);
+        for source in &sources {
+            let name = base_name(source.trim_end_matches('/'));
+            let is_written = !name.is_empty()
+                && !matches!(name, "." | "..")
+                && !name.contains(['$', '`', '{', '\\', '*', '?', '[']);
+            if is_written {
+                let there = format!("{}/{name}", target.trim_end_matches('/'));
+                self.found(writing(&there, here, self.homes));
             }
-        } else {
-            self.found(writing(".", here, self.homes));
+            if is_a_tree || !is_written {
+                self.found(writing_into(target, here, self.homes));
+            }
         }
         if program == "mv" {
             for source in sources {
@@ -443,7 +490,6 @@ impl<'a> Look<'a> {
     /// The programs that unpack: where to. `outer` is the floor of the line:
     /// their own option names the place they write into.
     fn unpacking(&mut self, program: &str, arguments: &[&str], outer: Option<&str>) {
-        let homes = self.homes;
         let first = arguments.first().copied().unwrap_or_default();
         match program {
             "tar" | "bsdtar" => {
@@ -493,10 +539,7 @@ impl<'a> Look<'a> {
                         .iter()
                         .filter_map(|word| word.strip_prefix("-o"))
                         .collect();
-                    match into.first() {
-                        Some(directory) => self.found(writing(directory, outer, homes)),
-                        None => self.found(writing(".", outer, homes)),
-                    }
+                    self.into(&into, outer);
                 }
             }
         }
@@ -506,10 +549,10 @@ impl<'a> Look<'a> {
     /// is none.
     fn into(&mut self, directories: &[&str], floor: Option<&str>) {
         if directories.is_empty() {
-            self.found(writing(".", floor, self.homes));
+            self.found(writing_into(".", floor, self.homes));
         }
         for directory in directories {
-            self.found(writing(directory, floor, self.homes));
+            self.found(writing_into(directory, floor, self.homes));
         }
     }
 
@@ -545,6 +588,9 @@ impl<'a> Look<'a> {
             for file in sorted.values_of(&files) {
                 self.found(writing(file, here, self.homes));
             }
+            for directory in sorted.values_of(&["--output-dir"]) {
+                self.found(writing_into(directory, here, self.homes));
+            }
             if sorted.has(&["O", "J", "--remote-name", "--remote-name-all"]) {
                 self.found(writing(".", here, self.homes));
             }
@@ -577,10 +623,23 @@ impl<'a> Look<'a> {
         for file in sorted.values_of(&files) {
             self.found(writing(file, here, self.homes));
         }
+        for directory in sorted.values_of(&["P", "--directory-prefix"]) {
+            self.found(writing_into(directory, here, self.homes));
+        }
         if !sorted.has(&["O", "--output-document", "P", "--directory-prefix", "--spider"]) {
             self.found(writing(".", here, self.homes));
         }
     }
+}
+
+/// Whether a program hands a command to another machine.
+fn is_ssh(program: &str) -> bool {
+    matches!(program, "ssh" | "slogin" | "autossh")
+}
+
+/// Whether the words of what a program runs come from its input.
+fn is_fed_by(program: &str) -> bool {
+    matches!(program, "xargs" | "parallel")
 }
 
 /// The command `ssh` hands to the host, as one line; `None` where there is
@@ -620,23 +679,6 @@ fn leaves_its_container(arguments: &[&str]) -> bool {
         }
         OUT_OF_CONTAINER.contains(&name) || (is_short_cluster(word) && word.contains('v'))
     })
-}
-
-/// Whether what a program sets up goes on after auto mode has ended: a job
-/// for later, a unit, or another meaning for the words of later commands.
-fn lasts(program: &str, arguments: &[&str]) -> bool {
-    match program {
-        "at" | "batch" => true,
-        "crontab" => arguments != ["-l"],
-        // Without a word they only tell.
-        "alias" | "trap" => arguments.iter().any(|word| !matches!(*word, "-p" | "-l")),
-        "function" => true,
-        "systemctl" | "loginctl" => arguments
-            .iter()
-            .find(|word| !word.starts_with('-'))
-            .is_some_and(|verb| !QUERIES.contains(verb)),
-        _ => false,
-    }
 }
 
 /// Whether a program ends processes it does not name one by one, or those

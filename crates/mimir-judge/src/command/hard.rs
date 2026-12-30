@@ -2,18 +2,26 @@
 //! else run unasked in a pane (`docs/SPEC.md`, "Automodus eines Panes").
 //!
 //! Auto mode lifts the question for commands that reach another machine,
-//! for compound ones and for an `rm` alone on its line that stays below the
-//! directory the shell is known to stand in. What stays is said here, in the
-//! judge, so the gate, the hook and the page read one list and no pane mode
-//! can take an entry off it:
+//! for compound ones and for an `rm` that is a command of its own and stays
+//! below the directory the shell is known to stand in. What stays is said
+//! here, in the judge, so the gate, the hook and the page read one list and
+//! no pane mode can take an entry off it:
 //!
 //! - every fixed pattern ([`Pattern::ALL`]) and every pattern of the user's
 //!   own;
-//! - every `rm` that is not that one ([`rm_is_wide`]);
+//! - every `rm` that is not that one ([`remove`], [`rm_is_wide`]);
+//! - what runs text that is not on the line ([`recalled`]): the history, a
+//!   file read into the shell, a line filled in first and read afterwards;
 //! - what [`programs`] finds: more programs for disks, other users, jobs
-//!   that go on, containers with a part of the machine, trees and files
-//!   changed outside the directory or at a place nobody can name;
+//!   that go on ([`lasting`]), containers with a part of the machine, trees
+//!   and files changed outside the directory or at a place nobody can name,
+//!   files that run later ([`writes`]);
 //! - a line that is not at its end ([`unfinished`]).
+//!
+//! Three forms are read instead of asked about, and only where nothing else
+//! on the line asks: an `rm` in a chain ([`remove`]), the body of a
+//! here-document that is the text of a file ([`documents`]), and a `cd` that
+//! says itself where it leads ([`steps`]).
 //!
 //! It is a list for auto mode alone. Nothing here changes what is asked
 //! about in any other pane or by the checking hook: there all of it asks
@@ -26,12 +34,15 @@
 //! disk and does not run the shell. No list of words is a wall against a
 //! program that runs with the user's rights; the box of a pane is.
 
-use super::{judge_at, judge_shown, Danger};
+use super::{judge_at, judge_shown, recalled, Danger, Pattern};
 use crate::limits::Limit;
 
+mod documents;
 mod ground;
+mod lasting;
 mod programs;
 mod remove;
+mod steps;
 mod unfinished;
 mod writes;
 
@@ -45,7 +56,8 @@ pub enum HardLimit {
     Refused,
     /// One of the fixed patterns or one of the user's own.
     Danger(Danger),
-    /// An `rm` that is not alone on its line.
+    /// An `rm` that is no command of its own: something else runs it, or
+    /// decides where.
     RemoveInCompound,
     /// `rm` whose words do not stay below the directory it runs in, or
     /// where that directory is not known.
@@ -99,6 +111,41 @@ impl HardLimit {
             HardLimit::Unread => "unread",
         }
     }
+
+    /// Why it asks, for the client whose command it was: a few English words
+    /// that hold nothing of the command.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            HardLimit::Refused => "it names SSH files or Mimir's own",
+            HardLimit::Danger(Danger::Own(_)) => "a pattern the user added",
+            HardLimit::Danger(Danger::Pattern(pattern)) => match pattern {
+                Pattern::Sudo => "it runs as another user",
+                Pattern::ForcePush => "a forced git push",
+                Pattern::PipeToShell => "text goes into a shell or interpreter",
+                Pattern::ProgramUnreadable => "the program is not written out",
+                Pattern::OtherTerminal => "it reaches another terminal or process",
+                Pattern::VariableInPath => "a path put together from a variable",
+                _ => "a fixed dangerous pattern",
+            },
+            HardLimit::Danger(Danger::Remove) | HardLimit::RemoveInCompound => {
+                "an rm that is no command of its own"
+            }
+            HardLimit::Danger(Danger::Remote) => "it reaches another machine",
+            HardLimit::RemoveWide => "an rm not written out below the pane's directory",
+            HardLimit::Disk => "it changes a disk or a mount",
+            HardLimit::OtherUser => "it runs as another user or out of reach",
+            HardLimit::Lasts => "it changes what later commands do",
+            HardLimit::Container => "a container with a part of this machine",
+            HardLimit::SystemPath => "it writes into the system",
+            HardLimit::StartupFile => "it writes a file that runs later",
+            HardLimit::Overwrites => "it writes to a place it does not write out",
+            HardLimit::WalksTree => "it walks a tree nobody can name",
+            HardLimit::OwnNames => "it may name Mimir's own files",
+            HardLimit::Processes => "it ends processes it does not name",
+            HardLimit::Unfinished => "the line is not at its end",
+            HardLimit::Unread => "not all it runs stands on the line",
+        }
+    }
 }
 
 impl Danger {
@@ -128,39 +175,52 @@ pub fn auto_limits(command: &str, own: &[Vec<String>], ground: &Ground) -> Vec<H
     let floor = ground.floor();
     let floor = floor.as_deref();
     let homes = ground.place.homes;
-    let mut hard: Vec<HardLimit> = judgment
+    // The text of a file on the line is data; what is judged is the rest.
+    let taken = documents::taken_out(command, floor, homes);
+    let (line, judgment) = match &taken {
+        Some(taken) => (
+            taken.line.as_str(),
+            judge_at(&taken.line, own, &ground.place),
+        ),
+        None => (command, judgment),
+    };
+    let mut hard: Vec<HardLimit> = Vec::new();
+    let recalls_in_a_body = taken
+        .iter()
+        .flat_map(|taken| &taken.bodies)
+        .any(|body| recalled::recalls_in_data(body));
+    if recalled::look(line).is_unread() || recalls_in_a_body {
+        hard.push(HardLimit::Unread);
+    }
+    let dangers = judgment
         .dangers
         .iter()
         .filter(|danger| danger.is_hard())
         .cloned()
-        .map(HardLimit::Danger)
-        .collect();
+        .map(HardLimit::Danger);
+    hard.extend(dangers);
     if judgment.dangers.contains(&Danger::Remove) {
-        // Alone on the line, and the program itself: whatever else runs one
-        // (`ssh host 'rm …'`, `sh -c`, `xargs`) also decides where.
-        if judgment.compound || !remove::is_rm(&judgment.words) {
-            hard.push(HardLimit::RemoveInCompound);
-        } else if rm_is_wide(&judgment.words[1..], floor, homes) {
-            hard.push(HardLimit::RemoveWide);
-        }
+        hard.extend(remove::limit(line, floor, homes));
     }
     if !judgment.compound && judgment.words.is_empty() {
         hard.push(HardLimit::Unread);
     }
-    if unfinished::is_unfinished(command) {
+    if unfinished::is_unfinished(line) {
         hard.push(HardLimit::Unfinished);
     }
-    if defines_a_function(command) {
+    if defines_a_function(line) {
         hard.push(HardLimit::Lasts);
     }
     let mut look = programs::Look::new(homes);
-    look.line(command, floor, 0);
+    look.line(line, floor, 0);
     hard.append(&mut look.hard);
     each_once(hard)
 }
 
-/// The same for a line as it stands on the screen, before Enter is sent to
-/// it. Where the prompt ends nobody says, so every word is tried as the
+/// The same for a line as it stands on the screen. **No Enter of a client
+/// goes unasked for it:** the row on the screen is not what the shell keeps
+/// as its line (finding H2 of the second review), so the gate asks nothing
+/// here any more. Where the prompt ends nobody says, so every word is tried as the
 /// beginning of the command, as [`judge_shown`] does, and what asks in one
 /// reading asks. Any `rm` asks, and so does a variable, a substitution or a
 /// wildcard anywhere: what runs then is not on the screen. So does a line of
@@ -181,7 +241,7 @@ pub fn auto_limits_shown(line: &str, own: &[Vec<String>], ground: &Ground) -> Ve
         .cloned()
         .map(HardLimit::Danger)
         .collect();
-    if tokens.iter().any(|token| is_not_written_out(token)) {
+    if recalled::look(line).is_unread() || tokens.iter().any(|token| is_not_written_out(token)) {
         hard.push(HardLimit::Unread);
     }
     if unfinished::is_unfinished(line) {

@@ -15,7 +15,7 @@ pub(super) fn is_unfinished(text: &str) -> bool {
         || leaves_a_block(text)
 }
 
-fn leaves_a_quote_or_bracket(text: &str) -> bool {
+pub(super) fn leaves_a_quote_or_bracket(text: &str) -> bool {
     let mut quote: Option<char> = None;
     let mut open = 0_i64;
     let mut chars = text.chars();

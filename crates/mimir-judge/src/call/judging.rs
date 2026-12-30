@@ -191,7 +191,9 @@ pub fn verdict(call: &Call, own: &[Vec<String>]) -> Verdict {
 /// working directory the event of Claude Code named, never a guess.
 ///
 /// Whoever answers for a pane asks this after it knows that the pane is in
-/// auto mode; it says nothing of that itself.
+/// auto mode and that this directory lies in or below the one auto mode
+/// began in (`Gate::auto_for_hooks` of `mimir-core`); it says nothing of
+/// either itself.
 pub fn auto_leaves_out(call: &Call, own: &[Vec<String>], verdict: &Verdict) -> bool {
     let is_liftable =
         verdict.decision == Decision::Ask && matches!(verdict.rule, "rm" | "remote");
