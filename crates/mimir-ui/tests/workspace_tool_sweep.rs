@@ -340,7 +340,7 @@ fn no_tool_the_window_carries_out_asks_the_core_for_what_no_tool_may_reach(
         // The gate answers these itself: the window is never handed them.
         if matches!(
             tool.name(),
-            "list_panes" | "wait_for" | "current_access" | "list_pane_rights"
+            "list_panes" | "wait_for" | "current_access" | "list_pane_rights" | "end_auto_mode"
         ) {
             continue;
         }

@@ -395,6 +395,8 @@ fn each_level_names_the_tools_it_covers() {
             "resize_split",
             "set_width",
             "move_pane",
+            // The no to auto mode of a pane (30 December 2026).
+            "end_auto_mode",
             "detach_pane",
             "open_reference",
             "open_link",

@@ -760,6 +760,9 @@ fn the_switches_at_a_pane_on_the_page_ai_are_the_users_alone() {
     ));
     for event in [
         AiPageEvent::PaneSimpleToggled(1),
+        // A client may end it in one pane (`end_auto_mode`), never everywhere
+        // and never switch it on.
+        AiPageEvent::AutoModeAllOff,
         AiPageEvent::PanePermissionsTaken(1),
         AiPageEvent::PaneLevelChosen(1, mimir_proto::control::Level::Read),
         AiPageEvent::PaneSetToggled {
@@ -791,6 +794,9 @@ fn the_switches_at_a_pane_on_the_page_ai_are_the_users_alone() {
     assert!(triggers::client_only()
         .iter()
         .any(|only| only.tool == "list_pane_rights"));
+    assert!(triggers::client_only()
+        .iter()
+        .any(|only| only.tool == "end_auto_mode"));
 }
 
 /// The ids in the list of "Ausnahmen von der Werkzeugregel" in
