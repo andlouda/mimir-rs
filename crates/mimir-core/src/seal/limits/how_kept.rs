@@ -24,10 +24,24 @@ pub enum HowKept {
     Sealed,
 }
 
+/// Why a word that lifts did not lift. One the model of the register refuses is
+/// not among them: such a register bounds nothing there, and the entries say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unsaid {
+    /// Another window restricted something since the click.
+    Overtaken,
+    /// The register in the open vault does not read.
+    Unreadable,
+    /// The vault did not take the write.
+    Vault,
+    /// What is kept beside the vault could not be read or written.
+    Beside,
+}
+
 /// What came of some words.
 pub(super) struct Answer {
-    /// They were said: a word that lifts lifted.
-    pub(super) done: bool,
+    /// `None`: they were said, and a word that lifts lifted.
+    pub(super) unsaid: Option<Unsaid>,
     /// Where those that restrict stand.
     pub(super) kept: HowKept,
 }
@@ -146,7 +160,7 @@ impl Held {
         let needed = place && words.iter().any(has_no_other);
         if !needed && self.beside.is_nothing() {
             return Answer {
-                done: true,
+                unsaid: None,
                 kept: HowKept::Noted,
             };
         }
@@ -156,13 +170,13 @@ impl Held {
         let said = self.beside.say(words, clicked.beside());
         if said != Err(NotKept::Vault) {
             return Answer {
-                done: said != Err(NotKept::Overtaken),
+                unsaid: (said == Err(NotKept::Overtaken)).then_some(Unsaid::Overtaken),
                 kept: HowKept::Noted,
             };
         }
         self.own.wait_with(&noes(words));
         Answer {
-            done: false,
+            unsaid: Some(Unsaid::Beside),
             kept: HowKept::ThisRunOnly,
         }
     }
@@ -220,7 +234,7 @@ impl Seals {
                 let _ = inner.limits.beside.now();
                 if inner.limits.beside.overtaken() != clicked.beside() {
                     return Answer {
-                        done: false,
+                        unsaid: Some(Unsaid::Overtaken),
                         kept: HowKept::Noted,
                     };
                 }
@@ -231,7 +245,9 @@ impl Seals {
             // Once more: another window may have noted that it is on after the
             // first time and before the word was there.
             (Some(true), _) => note_off(),
-            (Some(false), Some(inner)) if said.done => self.limits_note_level_1_on(inner),
+            (Some(false), Some(inner)) if said.unsaid.is_none() => {
+                self.limits_note_level_1_on(inner);
+            }
             _ => {}
         }
         said

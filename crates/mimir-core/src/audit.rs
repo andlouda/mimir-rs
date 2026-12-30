@@ -132,9 +132,13 @@ use crate::security_log::Missing;
 
 mod address;
 pub mod change;
+mod not_written;
+mod void_yes;
 
 pub use address::LoggedAddress;
 use change::{ChangeLine, UsersChange};
+pub use not_written::{AuditError, LogStep};
+pub use void_yes::{VoidDetails, YES_VOID};
 
 /// How long an entry waits for the log at most, for the threads of this
 /// program and for other programs together. Another Mimir holds the lock for
@@ -498,13 +502,14 @@ pub const PEER_ACTIONS: [&str; 2] = ["peer_in_isolated_pane", "peer_not_placed"]
 /// (`seals_confirmed_together`, `crate::access::Gate::confirm_noted`; one
 /// `seal_confirmed` follows for each). And the user lifted what they had
 /// restricted in a session no pane shows any more
-/// (`session_limits_lifted`, `crate::access::Gate::lift_kept_limit`). And two
-/// about a yes that came to nothing (`crate::access::HeldUp`): something on
-/// this machine keeps every yes from being written (`yes_held_up`), and the
-/// vault kept the seal of one that was taken back (`yes_not_taken_back`). They
+/// (`session_limits_lifted`, `crate::access::Gate::lift_kept_limit`). And three
+/// about a yes that came to nothing (`crate::access::Void`): something on
+/// this machine keeps every yes from being written (`yes_held_up`), the
+/// vault kept the seal of one that was taken back (`yes_not_taken_back`), and
+/// why this one came to nothing ([`YES_VOID`], with [`VoidDetails`]). They
 /// belong to the role [`USER`] alone and name nothing, but for the lifted
 /// session the profile of the host.
-pub const SEAL_ACTIONS: [&str; 9] = [
+pub const SEAL_ACTIONS: [&str; 10] = [
     "seal_confirmed",
     "seal_discarded",
     "seals_started_anew",
@@ -514,6 +519,7 @@ pub const SEAL_ACTIONS: [&str; 9] = [
     "session_limits_lifted",
     crate::access::YES_HELD_UP,
     crate::access::YES_NOT_TAKEN_BACK,
+    YES_VOID,
 ];
 /// The words of the entries the core writes when somebody answered as the
 /// system's keyring and Mimir did not use it (`crate::keyring_guard`): it
@@ -685,11 +691,6 @@ pub enum AuditOutcome {
     Unknown,
 }
 
-/// Why an entry could not be written.
-#[derive(Debug, thiserror::Error)]
-#[error("the audit log cannot be written")]
-pub struct AuditError;
-
 /// Where entries go.
 pub trait AuditSink: Send + Sync + 'static {
     fn record(&self, entry: &AuditEntry) -> Result<(), AuditError>;
@@ -700,6 +701,13 @@ pub trait AuditSink: Send + Sync + 'static {
     /// [`AuditSink::record`]; a sink of a test takes them like any other.
     fn record_change(&self, line: &ChangeLine) -> Result<(), AuditError> {
         self.record(line.entry())
+    }
+
+    /// Writes the line about a yes of the user's that came to nothing
+    /// ([`YES_VOID`]). The log on the disk does; a sink of a test keeps none
+    /// unless it says so, and has no more entries for it than before.
+    fn record_void(&self, _time: u64, _void: &VoidDetails) -> Result<(), AuditError> {
+        Ok(())
     }
 
     /// An entry about something that has happened could not be written: it is
@@ -792,6 +800,8 @@ pub struct ReadEntry {
     /// without a `/` the name it gives itself
     /// ([`AuditLog::record_with_keyring`] only).
     pub keyring: Option<String>,
+    /// Why a yes came to nothing ([`YES_VOID`] only).
+    pub void: Option<VoidDetails>,
 }
 
 /// The way of a profile without a seal that counts, as the user saw it and
@@ -1528,10 +1538,12 @@ impl AuditLog {
         let line = crate::client_keys::hide_keys(line);
         let deadline = Deadline::after(RECORD_PATIENCE);
         // One entry after the other, in the order they came.
-        let _turn = self.turns.wait(deadline).map_err(|_| AuditError)?;
-        let mut state = self.state(deadline).map_err(|_| AuditError)?;
+        let failed = |step, why: &AuditOpenError| AuditError::at(step, &self.directory, why);
+        let _turn = (self.turns.wait(deadline))
+            .map_err(|source| failed(LogStep::Turn, &self.at_directory(source)))?;
+        let mut state = (self.state(deadline)).map_err(|why| failed(LogStep::InUse, &why))?;
         crate::writing::file(|| self.append(&mut state, line.as_bytes(), deadline))
-            .map_err(|_| AuditError)
+            .map_err(|why| failed(LogStep::File, &why))
     }
 
     /// Takes the lock once and looks at the current file, so that a log that
@@ -1673,6 +1685,11 @@ impl AuditSink for AuditLog {
 
     fn record_change(&self, line: &ChangeLine) -> Result<(), AuditError> {
         let line = encode_with(line.entry(), line.keyring()).ok_or(AuditError)?;
+        self.write_line(&line)
+    }
+
+    fn record_void(&self, time: u64, void: &VoidDetails) -> Result<(), AuditError> {
+        let line = void_yes::encode(time, void).ok_or(AuditError)?;
         self.write_line(&line)
     }
 
@@ -2061,6 +2078,7 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         ),
         _ => return None,
     };
+    let void = void_yes::decode(fields.remove("void"), &role, &tool)?;
     let outcome = fields.remove("outcome")?;
     let code = fields.remove("code");
     if !fields.is_empty() {
@@ -2105,6 +2123,7 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         way,
         count,
         keyring,
+        void,
     })
 }
 

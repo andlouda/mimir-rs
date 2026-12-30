@@ -41,6 +41,7 @@ use std::time::{Duration, Instant};
 use super::super::{lock, HeldNote, HELD_KIND};
 use super::turn::{of_all_windows, Alone, Waits};
 use crate::store::{Store, StoreError};
+use crate::trouble::{of_store, Trouble};
 
 /// The id of the mark, and what it is about.
 const LATER_NO: &str = "11a1750be51de07e11a1750be51de092";
@@ -82,8 +83,9 @@ enum Stands {
 /// Why no yes may be written although this window has the turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoYes {
-    /// A "no" could not be told here: the mark takes no write.
-    NotWritten,
+    /// A "no" could not be told here: the mark takes no write. With what the
+    /// system said, where it said something.
+    NotWritten(Option<Trouble>),
     /// Somebody holds the lock on the directory of the marks: a window with a
     /// "no" it could not tell yet, or another program.
     Held,
@@ -97,6 +99,8 @@ struct Known {
     heard: u64,
     /// A "no" of this window that could not be written down.
     owed: bool,
+    /// What the system said to the last write of the mark that failed.
+    trouble: Option<Trouble>,
     /// The directory of the marks, locked while one is owed.
     holds_back: Option<File>,
     /// A thread tries again.
@@ -156,11 +160,14 @@ impl LaterNo {
             kind: LATER_NO_ABOUT.to_owned(),
             entry: PROBE_WORD.to_owned(),
         };
-        let is_told = !known.owed
-            && stands_as(store) != Stands::Unread
-            && store.put(HELD_KIND, PROBE, &probe).is_ok();
-        if !is_told {
-            return Err(NoYes::NotWritten);
+        if known.owed {
+            return Err(NoYes::NotWritten(known.trouble));
+        }
+        if stands_as(store) == Stands::Unread {
+            return Err(NoYes::NotWritten(None));
+        }
+        if let Err(why) = store.put(HELD_KIND, PROBE, &probe) {
+            return Err(NoYes::NotWritten(of_store(&why).1));
         }
         if self.is_held_back(Some(store), turn) {
             return Err(NoYes::Held);
@@ -294,7 +301,9 @@ impl Known {
             kind: LATER_NO_ABOUT.to_owned(),
             entry: word.clone(),
         };
-        let written = store.put(HELD_KIND, LATER_NO, &note).is_ok();
+        let written = store.put(HELD_KIND, LATER_NO, &note);
+        self.trouble = written.as_ref().err().and_then(|why| of_store(why).1);
+        let written = written.is_ok();
         if written {
             // The file of it, if it is still this window's: another word is
             // heard at the next look.

@@ -93,6 +93,7 @@ impl Workspace {
     ) {
         self.drop_lift(cx);
         self.drop_preset_question(cx);
+        self.take_back_void();
         self.lifts_asked = self.lifts_asked.wrapping_add(1);
         let id = self.lifts_asked;
         cx.emit(WorkspaceEvent::WideningAsked {
@@ -154,7 +155,19 @@ impl Workspace {
     /// A switch of the page "AI" that the window does not decide: passed
     /// on to the owner of the gate at once if it gives an AI nothing more,
     /// and after the user's yes to the bar if it does.
+    ///
+    /// A level the gate cannot switch on right now is not asked about: a yes to
+    /// it would come to nothing. The user hears why, and what helps.
     pub(super) fn page_asks(&mut self, event: &AiPageEvent, cx: &mut Context<Self>) {
+        if let (AiPageEvent::LevelToggled(level, true), Some(wait)) =
+            (event, self.ai_state.levels_wait)
+        {
+            if wait.levels.allows(*level) {
+                let said = crate::void_texts::level_waits(*level, wait.why);
+                self.say_void(said, cx);
+                return;
+            }
+        }
         match self.widening_of_page(event) {
             Some(what) => self.ask_to_lift(what, Some(event.clone()), cx),
             None => cx.emit(WorkspaceEvent::Ai(event.clone())),

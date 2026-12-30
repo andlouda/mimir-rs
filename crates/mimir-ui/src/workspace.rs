@@ -25,7 +25,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position,
     SharedString, Style, Subscription, Task, TextAlign, TextRun, WeakEntity, Window,
 };
-use mimir_core::access::{Carried, Refusal, SERVER_PROFILE};
+use mimir_core::access::{Carried, Refusal, Void, SERVER_PROFILE};
 use mimir_proto::control::{Change, RefusalCode};
 use mimir_proto::{
     AgentStamp, ErrorCode, Event, Exit, GitHead, PaneAgent, PaneId, Request, Response, SecretSlot,
@@ -758,6 +758,9 @@ pub struct Workspace {
     /// their wish, what an AI client did. It is said in the same place and
     /// without the colour of a failure, and a failure is read first.
     note: Option<String>,
+    /// What the window said last about a yes that came to nothing
+    /// (`said`): it goes with the next question.
+    void_said: Option<String>,
     /// The data directory does not open: what the window says about it for
     /// as long as it runs, in a bar of its own before every other notice
     /// (`standing`). While it is there every pane begins isolated.
@@ -1287,6 +1290,7 @@ impl Workspace {
             placements: HashMap::new(),
             notice: None,
             note: None,
+            void_said: None,
             vault_wanted: HashMap::new(),
             keyring_asked: HashMap::new(),
             room: None,
@@ -1805,6 +1809,10 @@ impl Workspace {
         // the vault takes them away without a restart.
         let withheld_changed = self.ai_state.withheld_panes != state.withheld_panes;
         let before = std::mem::replace(&mut self.ai_state, state.clone());
+        if before.levels_wait.is_some() && state.levels_wait.is_none() {
+            self.take_back_void();
+            cx.notify();
+        }
         // A pane that shows a session a seal keeps isolated is isolated as
         // soon as the gate can tell (the vault opened), once in the run.
         if before.isolated_by_seal != state.isolated_by_seal {
@@ -2698,8 +2706,7 @@ impl Workspace {
         self.set_isolated(pane, isolated, cx);
     }
 
-    /// The gate has let the pane go, or has not: the log took no entry, or
-    /// the user took something away after the yes
+    /// The gate has let the pane go, or has not and says why
     /// ([`WorkspaceEvent::LiftWanted`]; finding M4 of the review of 26
     /// December 2026: the window showed and saved a pane as open which the
     /// gate kept from clients, and the next start believed it). An answer to
@@ -2713,24 +2720,24 @@ impl Workspace {
         &mut self,
         pane: PaneId,
         number: u64,
-        lifted: bool,
+        lifted: Result<(), Void>,
         cx: &mut Context<Self>,
     ) {
         if self.lifts_waiting.get(&pane) != Some(&number) {
             return;
         }
-        if lifted {
+        if let Err(why) = lifted {
+            // The yes still waits here: that is what makes the word go out
+            // although the window shows no change.
+            self.isolate_by_user(pane, true, cx);
+            self.notice = Some(crate::void_texts::lift_void(pane.0, &why));
+        } else {
             self.lifts_waiting.remove(&pane);
             self.decided_by_user(pane, false, cx);
             let said = t!("notice.isolated_shell_history", pane = pane.0).into_owned();
             if self.note.as_deref() == Some(said.as_str()) {
                 self.note = None;
             }
-        } else {
-            // The yes still waits here: that is what makes the word go out
-            // although the window shows no change.
-            self.isolate_by_user(pane, true, cx);
-            self.notice = Some(t!("notice.lift_void", pane = pane.0).into_owned());
         }
         cx.notify();
     }

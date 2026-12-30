@@ -30,7 +30,7 @@ use super::machine::Look;
 use super::presets::unsaid_end;
 use super::{
     live_value, stored_developer, AnswerWay, Begun, Clicked, DeveloperMode, DeveloperSwitch, Gate,
-    StandingList, Ticket, UserChange, Widening, WideningRefused, Yes, DEVELOPER_KIND,
+    StandingList, Ticket, UserChange, VoidReason, Widening, WideningRefused, Yes, DEVELOPER_KIND,
 };
 use crate::limits::register::Moment;
 use crate::limits::MachineItem;
@@ -354,9 +354,13 @@ impl Gate {
         // The grants are for this alone: used up here, whatever comes of it.
         let granted = match &confirmed {
             Ok(list) => self.use_grants(list),
-            Err(_) => false,
+            Err(_) => {
+                self.list_was_refused();
+                false
+            }
         };
         let Some(asked) = asked else {
+            self.yes_is_void(VoidReason::QuestionGone);
             return PresetOpened::Overtaken;
         };
         let id = asked.about.id.clone();
@@ -369,6 +373,10 @@ impl Gate {
                 PresetOpened::Overtaken
             }
         };
+        // Where nothing before it said why.
+        if opened != PresetOpened::All && !self.yes_waits_for_vault() {
+            self.yes_is_void(VoidReason::Changed);
+        }
         self.ring();
         let word = match &opened {
             PresetOpened::All => PRESET_OPENED,
@@ -460,14 +468,14 @@ impl Gate {
     /// for [`Opener`] alone, which has the user's yes to it. In this run it is
     /// on only once it has its seal.
     fn put_developer_in_turn(&self, yes: Yes<'_>, mode: DeveloperMode) -> bool {
-        if self.rights_wait_for_vault() {
+        if self.yes_waits_for_vault() {
             return false;
         }
         let Some(store) = self.store() else {
-            return false;
+            return self.no_yes(VoidReason::NoPlace);
         };
         let known = stored_developer(&store).map(|(id, _)| id);
-        let Some(id) = known.or_else(|| Store::new_id().ok()) else {
+        let Some(id) = known.or_else(|| self.stored(Store::new_id())) else {
             return false;
         };
         let counts = self.put_yes(yes, &store, DEVELOPER_KIND, &id, &mode);

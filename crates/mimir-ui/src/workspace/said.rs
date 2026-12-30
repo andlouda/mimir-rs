@@ -141,6 +141,24 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Tells the user why a yes came to nothing, or could only come to nothing.
+    pub fn say_void(&mut self, why: String, cx: &mut Context<Self>) {
+        self.void_said = Some(why.clone());
+        self.show_notice(why, cx);
+    }
+
+    /// What was said about the last yes is over: another question is asked, or
+    /// what was in the way is gone. It would stand beside a yes that counted.
+    pub(super) fn take_back_void(&mut self) {
+        if self
+            .void_said
+            .take()
+            .is_some_and(|said| self.notice.as_ref() == Some(&said))
+        {
+            self.notice = None;
+        }
+    }
+
     /// What the start has to say, each with a bar of its own.
     pub fn set_start_notices(&mut self, notices: Vec<String>, cx: &mut Context<Self>) {
         self.start_notices = notices;

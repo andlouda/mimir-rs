@@ -70,6 +70,7 @@ use mimir_proto::control::Level;
 pub(super) use held::Held;
 use how_kept::Answer;
 pub use how_kept::HowKept;
+pub(crate) use how_kept::Unsaid;
 
 /// The kind and the id of the seal that says that the register was made. No
 /// entry of the store belongs to it.
@@ -279,7 +280,13 @@ impl Seals {
     /// since a word that lifts was clicked; without a register there is
     /// nothing to refuse, and what was there before has them.
     pub(crate) fn limits_say(&self, words: &[Word], clicked: Moment) -> bool {
-        self.limits_say_where(words, clicked, true).done
+        self.limits_lift(words, clicked).is_ok()
+    }
+
+    /// The same, with why nothing was lifted.
+    pub(crate) fn limits_lift(&self, words: &[Word], clicked: Moment) -> Result<(), Unsaid> {
+        let unsaid = self.limits_say_where(words, clicked, true).unsaid;
+        unsaid.map_or(Ok(()), Err)
     }
 
     /// Says to the register what an entry or a seal says already: where the
@@ -312,13 +319,13 @@ impl Seals {
     /// and otherwise beside the vault, if anything is kept there or `beside`
     /// says that this word has to be. For [`Seals::limits_say_where`] alone.
     fn limits_say_there(&self, words: &[Word], clicked: Moment, beside: bool) -> Answer {
-        let answer = |done, kept| Answer { done, kept };
+        let answer = |unsaid, kept| Answer { unsaid, kept };
         let Some(inner) = self.inner.as_ref() else {
             // No vault and no place beside it.
-            return answer(true, HowKept::ThisRunOnly);
+            return answer(None, HowKept::ThisRunOnly);
         };
         if words.is_empty() {
-            return answer(true, HowKept::Sealed);
+            return answer(None, HowKept::Sealed);
         }
         let held = &inner.limits;
         // Where it is not to be, the entry or the seal it came from has it.
@@ -333,7 +340,7 @@ impl Seals {
         let vault = match reading {
             Reading::Open(_) => self.limits(),
             // What lifts has no effect here: nothing can be given.
-            Reading::Withheld(_) => return answer(true, say_beside()),
+            Reading::Withheld(_) => return answer(None, say_beside()),
             Reading::Unsealed | Reading::Held(_) => InForce::Nothing,
         };
         let said = match vault {
@@ -341,24 +348,27 @@ impl Seals {
                 self.limits_from_draft(inner);
                 held.beside_says(words, clicked, true)
             }
-            InForce::Unreadable => answer(false, say_beside()),
+            InForce::Unreadable => answer(Some(Unsaid::Unreadable), say_beside()),
             InForce::Is(_) => {
                 let said = self.write_register(inner, words, clicked);
                 let kept = match said {
                     Err(NotKept::Vault | NotKept::Refused(_)) => say_beside(),
                     Ok(()) | Err(NotKept::Overtaken) => HowKept::Sealed,
                 };
-                if matches!(said, Err(NotKept::Overtaken | NotKept::Vault)) {
-                    return answer(false, kept);
+                match said {
+                    Err(NotKept::Overtaken) => return answer(Some(Unsaid::Overtaken), kept),
+                    Err(NotKept::Vault) => return answer(Some(Unsaid::Vault), kept),
+                    Ok(()) | Err(NotKept::Refused(_)) => {}
                 }
                 // Where there is no room for a session the register bounds
                 // nothing in it, and its entries hold alone. What still waits
                 // beside the vault is lifted with it.
                 let lifts = words.iter().any(|word| matches!(word, Word::Give(_)));
-                answer(!lifts || held.beside_says(words, clicked, false).done, kept)
+                let beside = lifts.then(|| held.beside_says(words, clicked, false).unsaid);
+                answer(beside.flatten(), kept)
             }
         };
-        if said.done {
+        if said.unsaid.is_none() {
             held.own.lifted(words);
         }
         said

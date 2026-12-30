@@ -134,7 +134,13 @@ fn wanted(events: &Rc<RefCell<Vec<WorkspaceEvent>>>) -> u64 {
         .expect("the owner is asked")
 }
 
+/// Why the gate does not let the pane go, where it does not.
+fn the_vault_is_locked() -> mimir_core::access::Void {
+    mimir_core::access::VoidReason::VaultLocked.into()
+}
+
 fn decide(setup: &mut Setup, number: u64, lifted: bool) {
+    let lifted = lifted.then_some(()).ok_or_else(the_vault_is_locked);
     setup.workspace.update(setup.cx, |workspace, cx| {
         workspace.lift_decided(PaneId(1), number, lifted, cx)
     });
@@ -198,7 +204,9 @@ fn a_lift_the_gate_refuses_leaves_the_pane_isolated_and_saved_so(cx: &mut TestAp
     assert_eq!(let_go(&events), 0);
     let notice = notice_of(&mut setup).expect("the user is told");
     // (Not the older line that its shell keeps its history.)
-    let said = mimir_ui::text("notice.lift_void", "en").replace("%{pane}", "1");
+    let said = mimir_ui::text("notice.lift_void", "en")
+        .replace("%{pane}", "1")
+        .replace("%{why}", &mimir_ui::text("void.vault_locked", "en"));
     assert_eq!(notice, said);
 
     // Confirmed once more: an answer to the first yes decides nothing.

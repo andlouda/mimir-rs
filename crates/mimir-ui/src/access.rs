@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use mimir_core::access::{
-    Carried, Clicked, Confirmation, Executor, Gate, HeldUp, Offer, Refusal, Reply, Shown,
-    Unconfirmed, UserChange, Verdict,
+    Carried, Clicked, Confirmation, Executor, Gate, Offer, Refusal, Reply, Shown, Unconfirmed,
+    UserChange, Verdict, Void,
 };
 use mimir_core::access_server::{AccessServer, Connected, Limits};
 use mimir_core::audit::AuditLog;
@@ -483,8 +483,8 @@ pub struct GateWork {
 }
 
 type Job = Box<dyn FnOnce() + Send>;
-/// Handed what kept the yes from being written, where the gate knows it.
-type TellVoid = Box<dyn Fn(Option<HeldUp>) + Send + Sync>;
+/// Handed why the yes came to nothing.
+type TellVoid = Box<dyn Fn(Void) + Send + Sync>;
 
 impl GateWork {
     /// Starts the thread. An error if the system gives none.
@@ -506,12 +506,11 @@ impl GateWork {
     }
 
     /// Has `tell` called whenever the user confirmed that an AI is given
-    /// more and the gate did not do it: the log took no entry, or the user
-    /// took something away after the yes. Called on the thread. An isolation
-    /// that stays is told by its own answer ([`GateWork::lift`]).
-    /// The first one who asks for it is told, with what was in the way of the
-    /// yes if it was another program (`mimir_core::access::HeldUp`).
-    pub fn tell_void(&self, tell: impl Fn(Option<HeldUp>) + Send + Sync + 'static) {
+    /// more and the gate did not do it, with why (`mimir_core::access::Void`).
+    /// Called on the thread, before the line about it is in the log. An
+    /// isolation that stays is told by its own answer ([`GateWork::lift`]).
+    /// The first one who asks for it is told.
+    pub fn tell_void(&self, tell: impl Fn(Void) + Send + Sync + 'static) {
         let _ = self.void.set(Box::new(tell));
     }
 
@@ -542,10 +541,10 @@ impl GateWork {
             let gate = Arc::clone(gate);
             let void = Arc::clone(&self.void);
             self.push(move || {
-                if !carried_out(&gate, change, clicked) {
-                    came_to_nothing(&void, gate.take_turn_missed());
-                }
+                let why = carried_out(&gate, change, clicked).err();
+                came_to_nothing(&void, why.as_ref());
                 after();
+                log_it(&gate, why.as_ref());
             });
             return;
         }
@@ -558,14 +557,19 @@ impl GateWork {
     }
 
     /// The user confirmed that the isolation of a pane ends. `after` hears
-    /// on the thread whether the gate has let it go: until then, and where
-    /// it has not, the pane is isolated everywhere (finding M4 of the review
-    /// of 26 December 2026).
+    /// on the thread whether the gate has let it go, or why not: until then,
+    /// and where it has not, the pane is isolated everywhere (finding M4 of
+    /// the review of 26 December 2026).
     ///
     /// The isolation counts as the user's own from here on, whatever the
     /// window took it for when it made it: they were asked, so the gate
     /// wants the ticket as well (finding L1).
-    pub fn lift(&self, gate: &Arc<Gate>, pane: u64, after: impl FnOnce(bool) + Send + 'static) {
+    pub fn lift(
+        &self,
+        gate: &Arc<Gate>,
+        pane: u64,
+        after: impl FnOnce(Result<(), Void>) + Send + 'static,
+    ) {
         self.lift_clicked(gate, pane, gate.clicked(), after);
     }
 
@@ -577,7 +581,7 @@ impl GateWork {
         gate: &Arc<Gate>,
         pane: u64,
         clicked: Clicked,
-        after: impl FnOnce(bool) + Send + 'static,
+        after: impl FnOnce(Result<(), Void>) + Send + 'static,
     ) {
         gate.isolation_is_the_windows_own(pane, false);
         let gate = Arc::clone(gate);
@@ -585,32 +589,45 @@ impl GateWork {
             pane,
             isolated: false,
         };
-        self.push(move || after(carried_out(&gate, change, clicked)));
+        self.push(move || {
+            let lifted = carried_out(&gate, change, clicked);
+            let why = lifted.clone().err();
+            after(lifted);
+            log_it(&gate, why.as_ref());
+        });
     }
 
     /// Hands the thread a change that gives, with the moment of the click:
     /// call it on the window's thread when the user has chosen, and use the
     /// [`Clicked`] it hands over. What the user takes away before its turn
-    /// comes is then not written over (`Gate::clicked`). Where another program
-    /// kept all windows waiting it came to nothing, and the user hears that
-    /// they can say it once more ([`GateWork::tell_void`]).
+    /// comes is then not written over (`Gate::clicked`). Where the gate says
+    /// why it came to nothing the user hears it ([`GateWork::tell_void`]).
     pub fn give(&self, gate: &Arc<Gate>, change: impl FnOnce(&Gate, Clicked) + Send + 'static) {
+        let void = Arc::clone(&self.void);
+        self.give_and_say(gate, change, move |(), why| came_to_nothing(&void, why));
+    }
+
+    /// The same for a yes whose answer has words of its own: `say` gets what
+    /// `change` answered, and why nothing came of it if the gate said so.
+    pub fn give_and_say<T>(
+        &self,
+        gate: &Arc<Gate>,
+        change: impl FnOnce(&Gate, Clicked) -> T + Send + 'static,
+        say: impl FnOnce(T, Option<&Void>) + Send + 'static,
+    ) {
         let clicked = gate.clicked();
         let gate = Arc::clone(gate);
-        let void = Arc::clone(&self.void);
         self.push(move || {
-            // One from before was told, or was no yes given here.
-            let _ = gate.take_turn_missed();
-            change(&gate, clicked);
-            let held_up = gate.take_turn_missed();
-            if held_up.is_some() {
-                came_to_nothing(&void, held_up);
-            }
+            gate.a_yes_begins();
+            let answer = change(&gate, clicked);
+            let why = gate.take_void();
+            say(answer, why.as_ref());
+            log_it(&gate, why.as_ref());
         });
     }
 
     /// The same for a yes whose answer nobody waits for: where `change` says
-    /// that nothing came of it, the user hears that they can say it once more.
+    /// that nothing came of it, the user hears why.
     pub fn give_or_tell(
         &self,
         gate: &Arc<Gate>,
@@ -620,8 +637,11 @@ impl GateWork {
         let gate = Arc::clone(gate);
         let void = Arc::clone(&self.void);
         self.push(move || {
+            gate.a_yes_begins();
             if !change(&gate, clicked) {
-                came_to_nothing(&void, gate.take_turn_missed());
+                let why = gate.take_void_or(clicked);
+                came_to_nothing(&void, Some(&why));
+                log_it(&gate, Some(&why));
             }
         });
     }
@@ -643,7 +663,8 @@ impl GateWork {
     /// the gate checks the ticket, writes its entry and grants the
     /// widening, on the thread, before the change that follows it there.
     /// A ticket the gate does not take grants nothing, and the change is
-    /// refused when it comes.
+    /// refused when it comes: the gate keeps why until then, and that is what
+    /// the user is told.
     pub fn confirm(
         &self,
         gate: &Arc<Gate>,
@@ -678,10 +699,11 @@ impl GateWork {
         let gate = Arc::clone(gate);
         let void = Arc::clone(&self.void);
         self.push(move || {
-            if !gate.set_settings_ticketed(settings(gate.settings()), clicked) {
-                came_to_nothing(&void, gate.take_turn_missed());
-            }
+            let done = gate.set_settings_ticketed(settings(gate.settings()), clicked);
+            let why = (!done).then(|| gate.take_void_or(clicked));
+            came_to_nothing(&void, why.as_ref());
             after();
+            log_it(&gate, why.as_ref());
         });
     }
 
@@ -722,21 +744,32 @@ impl GateWork {
     }
 }
 
-fn came_to_nothing(void: &OnceLock<TellVoid>, held_up: Option<HeldUp>) {
-    if let Some(tell) = void.get() {
-        tell(held_up);
+/// Tells the window, if a yes came to nothing.
+fn came_to_nothing(void: &OnceLock<TellVoid>, why: Option<&Void>) {
+    if let (Some(tell), Some(why)) = (void.get(), why) {
+        tell(why.clone());
+    }
+}
+
+/// The line about it in the log. Last, for it may wait: also where the log
+/// itself is why.
+fn log_it(gate: &Gate, why: Option<&Void>) {
+    if let Some(why) = why {
+        gate.note_void(why);
     }
 }
 
 /// Carries a change out that gives an AI more and that the user confirmed at
-/// `clicked`. `false` if it is still to be given afterwards: the gate did
+/// `clicked`. Why not, if it is still to be given afterwards: the gate did
 /// not begin it, or did not finish it.
-fn carried_out(gate: &Gate, change: UserChange, clicked: Clicked) -> bool {
-    let Some(begun) = gate.begin_ticketed(change.clone(), clicked) else {
-        return false;
-    };
-    gate.finish(begun);
-    !gate.widens(&change)
+fn carried_out(gate: &Gate, change: UserChange, clicked: Clicked) -> Result<(), Void> {
+    if let Some(begun) = gate.begin_ticketed(change.clone(), clicked) {
+        gate.finish(begun);
+        if !gate.widens(&change) {
+            return Ok(());
+        }
+    }
+    Err(gate.take_void_or(clicked))
 }
 
 /// What the page about AI shows: what is true of the gate and the server
@@ -795,6 +828,7 @@ pub fn ai_state(
         developer,
         developer_withheld: developer.on && !access.gate.developer().on,
         seals: Some(access.gate.seal_state()),
+        levels_wait: access.gate.levels_wait(),
         unconfirmed: access.gate.unconfirmed(),
         kept_limits: access.gate.kept_limits(),
         limits_lost: access.gate.limits_lost(),
@@ -987,6 +1021,7 @@ fn rows_of(
                     remote_port: entry.remote_port,
                     host_key: entry.host_key,
                     way: entry.way,
+                    void: entry.void,
                     keyring: entry.keyring,
                     count: entry.count,
                     outcome: match entry.outcome {

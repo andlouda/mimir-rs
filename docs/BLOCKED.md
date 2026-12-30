@@ -5645,3 +5645,15 @@ Regel in `docs/SPEC.md`, "Jede Meldung lässt sich schließen".
 - **Frage:** Ein Pane nimmt keine Eingabe an, und die Zeile darüber ist geschlossen. **Entscheidung:** Die nächste Eingabe, die nicht ankommt, zeigt sie wieder; sonst tippte man blind.
 - **Frage:** Soll die Leiste nach einem nicht sauberen Ende kürzer sein und auf die Einstellungen verweisen? **Entscheidung:** nein. Die Zeile "Letztes Ende" dort sagt nicht alles, was die Leiste sagt (was an Rechten fehlen kann).
 - **Offen:** Das Angebot, Hooks auf einem Host einzurichten, hat "Nein", aber keine Taste: Dieses Nein wird gespeichert, und eine Taste zum Schließen soll nichts Dauerhaftes tun.
+
+## Warum ein Ja nichts wurde (30. Dezember 2026, Zweig `w-yes`)
+
+Regel in `docs/SPEC.md`, "Jede Ursache hat ihre eigene Meldung und eine Zeile im Protokoll".
+
+- **Frage:** Mehrere Dinge scheitern nacheinander. Welches nennt das Fenster? **Entscheidung:** das erste je Ja, je Thread gemerkt. Was danach scheitert, scheitert daran.
+- **Frage:** Ab wann nennt das Fenster eine gehaltene Sperre? Bisher beim zweiten Mal. **Entscheidung:** beim ersten, denn der Satz stimmt auch dann. Nur "jemand ändert die Marke jedes Mal" bleibt beim dritten. Das Wort `yes_held_up` im Protokoll kommt wie bisher.
+- **Frage:** Darf der Ort im Protokoll stehen? **Entscheidung:** ja, nur ein Verzeichnis von Mimir selbst, nie der Name einer Datei zu einem Eintrag (er ist dessen Nummer).
+- **Belegt** (30. Dezember 2026, im gebauten Programm, Stand 6f7d1fc2 und 95671bce): Die Ursache des Berichts ist ein Tresor, der seit dem Start nicht geöffnet war. Ohne Tresor, mit offenem Tresor, mit zwei `mimir mcp` an einer Schlüsseldatei und nach einem Abschuss des Fensters geht Stufe 3 an und aus; mit gesperrtem Tresor wurde jedes Ja verworfen, und nach dem Öffnen ging es sofort. Ob der Tresor des Eigentümers gesperrt war, weiß nur er; die neue Meldung nennt es ihm.
+- **Frage an den Eigentümer:** Die Abnahme im Bericht sagt, Stufe 3 "übersteht einen Neustart". Die Regel hier sagt das Gegenteil: Nach jedem Start sind der Zugang und die Stufen 3 und 4 aus, nur ein Ausschalten bleibt. **Entscheidung bis dahin:** Die Regel bleibt (die sicherere Fassung); nach dem Neustart lässt sich die Stufe wieder einschalten, mit einem neuen Ja.
+- **Frage:** Fragt das Fenster nach einer Stufe, deren Ja nichts werden kann? **Entscheidung:** nein, es sagt den Grund und den Weg. Ausgenommen ist, was trotz gesperrtem Tresor geht (das Register wurde in diesem Lauf gelesen, und die Stufe ist nicht weggenommen).
+- **Offen:** "Immer" als Antwort auf die Frage eines Clients, aus dem nichts wurde, sagt das Fenster weiter nicht; der Kern kennt die Ursache jetzt, aber niemand fragt danach.

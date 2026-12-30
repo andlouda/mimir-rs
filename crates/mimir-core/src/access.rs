@@ -427,6 +427,7 @@ mod standing;
 mod standing_line;
 mod taken_over;
 mod unticketed;
+mod why_void;
 mod widening;
 mod yes;
 
@@ -442,7 +443,7 @@ pub use clients::{
     usable_client_name, ClientNotMade, Knock, ListedClient, MadeClient, Peer, CLIENT_HELLOS,
     CLIENT_LEVEL, CLIENT_MADE, CLIENT_PINNED, CLIENT_REMOVED, CLIENT_UNPINNED, REFUSED_HELLOS,
 };
-pub use held_up::{HeldUp, HeldUpBy, YES_HELD_UP, YES_NOT_TAKEN_BACK};
+pub use held_up::{YES_HELD_UP, YES_NOT_TAKEN_BACK};
 pub use kept_limits::{KeptLimit, LIMITS_LIFTED};
 use levels::{LevelValue, SessionPlace};
 pub(crate) use limits::{sealed_levels, sealed_limits};
@@ -466,6 +467,7 @@ pub use sets::{
 };
 pub use standing::{Approval, StandingList};
 pub use taken_over::{TakenOver, SEALS_CONFIRMED_TOGETHER};
+pub use why_void::{LevelsWait, Void, VoidReason};
 pub use widening::{Ticket, Widening, WideningRefused, WIDENING_PATIENCE_MS, WIDENING_REST_MS};
 use yes::Yes;
 
@@ -2073,8 +2075,7 @@ pub struct Gate {
     client_nos: ClientsBeside,
     /// That the user said no at all, for the other windows (`yes`).
     later_no: LaterNo,
-    /// The yeses that came to nothing without a "no" of this window
-    /// ([`Gate::take_turn_missed`]).
+    /// The yeses that came to nothing, and why ([`Gate::take_void`]).
     misses: held_up::Misses,
     /// Makes the keys of refused questions, so that no text is kept.
     hasher: RandomState,
@@ -2733,17 +2734,18 @@ impl Gate {
     /// when `seen` takings had been ([`Gate::gives`]).
     fn switch_simple_on(&self, pane: u64, site: PaneSite, seen: Seen) -> bool {
         let _turn = self.switching();
-        if self.rights_wait_for_vault() {
+        if self.yes_waits_for_vault() {
             return false;
         }
         let was = self.simple_commands_unasked(pane);
         if matches!(self.may_switch_on(pane, site, false), SwitchOn::Refused) {
+            self.pane_refuses(pane, site);
             return false;
         }
         // No switch without its entry in the log. It may keep this waiting,
         // so the state is not locked meanwhile: every check of every client
         // and the window itself would wait with it (finding S6).
-        if !was && self.audit.record(&self.simple_entry(pane, true)).is_err() {
+        if !was && !self.is_logged(self.audit.record(&self.simple_entry(pane, true))) {
             return false;
         }
         // Looked at again, and set in the same look: an isolation or a
@@ -2752,6 +2754,8 @@ impl Gate {
         let may = self.gives(seen, |_| self.may_switch_on(pane, site, true));
         let (session, store) = match may.unwrap_or(SwitchOn::Refused) {
             SwitchOn::Refused => {
+                // Unless the yes itself was void, and that was said.
+                self.pane_refuses(pane, site);
                 if !was {
                     self.note_simple(pane, false);
                 }
@@ -2822,9 +2826,8 @@ impl Gate {
             .into_iter()
             .find(|(kept, _)| kept.is_for(session))
             .map(|(_, read)| read.id().to_owned());
-        let id = match there.map_or_else(Store::new_id, Ok) {
-            Ok(id) => id,
-            Err(_) => return false,
+        let Some(id) = self.stored(there.map_or_else(Store::new_id, Ok)) else {
+            return false;
         };
         let written = self.gives(seen, |yes| {
             self.put_yes(yes, store, SWITCH_KIND, &id, &value)
@@ -3842,17 +3845,18 @@ impl Gate {
     /// (finding E6 of the third review of 24 December 2026).
     pub fn confirm(&self, clicked: Clicked, shown: &Unconfirmed) -> bool {
         let Some(store) = self.store() else {
-            return false;
+            return self.no_yes(VoidReason::NoPlace);
         };
         let Some(now) = self
             .unconfirmed()
             .into_iter()
             .find(|entry| entry.kind == shown.kind && entry.id == shown.id)
         else {
-            return false;
+            // Nothing is listed while the vault has to be opened first.
+            return !self.yes_waits_for_vault() && self.no_yes(VoidReason::Changed);
         };
         if now.content != shown.content || !now.may_be_confirmed() {
-            return false;
+            return self.no_yes(VoidReason::Changed);
         }
         // An entry that names a bar list is confirmed only while that list
         // carries its seal, with the same content when the page showed it, now
@@ -3861,7 +3865,7 @@ impl Gate {
             .list_in_force_of(&store, &now.content)
             .filter(|list| list.is_as_shown(shown.list_says.as_ref()));
         let Some(list) = list else {
-            return false;
+            return self.no_yes(VoidReason::Changed);
         };
         if !self.note_user(SEAL_CONFIRMED) {
             return false;
@@ -3881,7 +3885,7 @@ impl Gate {
         let id = now.id.as_str();
         let sealed = |yes: Yes<'_>, kind: &str| self.seal_yes(yes, kind, id, &now.content);
         let seal = |yes: Yes<'_>| match now.kind {
-            _ if !self.still_in_force(&store, &list) => false,
+            _ if !self.still_in_force(&store, &list) => self.no_yes(VoidReason::Changed),
             // Refused above.
             SealedKind::PaneSetsUnread => false,
             SealedKind::Rule => sealed(yes, RULE_KIND),
@@ -3954,6 +3958,8 @@ impl Gate {
             done
         }) == Some(true);
         if !done {
+            // Where nothing before it said why.
+            self.seal_is_missing();
             // The log said that it goes on, and it did not.
             match now.kind {
                 SealedKind::PaneSets => self.note_sets_not_confirmed(&now.content),
@@ -4141,7 +4147,7 @@ impl Gate {
             remote_port: None,
             ssh_key: None,
         };
-        self.audit.record(&entry).is_ok()
+        self.is_logged(self.audit.record(&entry))
     }
 
     /// Gives the hosts this long to say their remotes; tests set it so that

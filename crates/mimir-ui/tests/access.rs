@@ -590,6 +590,8 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         // kinds, ids and pane numbers, no entry of the log.
         developer_withheld: _,
         seals: _,
+        // Levels that wait, and the one word why: no entry of the log.
+        levels_wait: _,
         unconfirmed: _,
         // Sessions without a pane, with their host, level and sets: no entry
         // of the log.

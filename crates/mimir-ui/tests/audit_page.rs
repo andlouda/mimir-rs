@@ -56,6 +56,7 @@ fn entry(
     LogRow {
         host_key: None,
         way: None,
+        void: None,
         keyring: None,
         count: None,
         time,
@@ -681,7 +682,9 @@ fn every_text_of_the_page_exists_in_german_and_english() {
     // the directory of its name (finding TQ-5: only `audit_page.rs` was read, so
     // a text used in a part of the page was not looked for). To see it
     // fail: use a key in a part of the page that only one language has.
-    let source = mimir_testkit::sources::module_code("mimir-ui", "audit_page");
+    let source = mimir_testkit::sources::module_code("mimir-ui", "audit_page")
+        // The words of a line about a yes that came to nothing.
+        + &mimir_testkit::sources::module_code("mimir-ui", "void_texts");
     let keys: BTreeSet<String> = source
         .split("t!(")
         .skip(1)

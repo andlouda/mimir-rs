@@ -279,7 +279,7 @@ fn what_the_page_asks_reaches_the_owner_and_the_answer_the_user(cx: &mut TestApp
     assert!(events.borrow().contains(&WorkspaceEvent::Preset(request)));
 
     setup.workspace.update(setup.cx, |workspace, cx| {
-        workspace.preset_opened(&PresetOpened::All, cx)
+        workspace.preset_opened(&PresetOpened::All, None, cx)
     });
     let said = page.read_with(setup.cx, |page, _| page.presets_said().to_vec());
     assert_eq!(said, [mimir_ui::text("preset.opened", "en")]);

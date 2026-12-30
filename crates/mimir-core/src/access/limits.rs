@@ -208,7 +208,7 @@ impl Gate {
     /// could not be written.
     pub(super) fn lift_level(&self, place: &SessionPlace, highest: Level, yes: Yes<'_>) -> bool {
         let give = Give::Level(place_of(place), highest);
-        self.seals().limits_say(&[Word::Give(give)], yes.clicked())
+        self.yes_lifts(&[Word::Give(give)], yes.clicked())
     }
 
     /// No other sets than these are on in a session.
@@ -301,7 +301,7 @@ impl Gate {
             .map(Word::Give)
             .collect();
         words.push(Word::Take(no_others(&place, &choice.sets)));
-        self.seals().limits_say(&words, yes.clicked())
+        self.yes_lifts(&words, yes.clicked())
     }
 
     /// The user confirmed a choice on the page "AI", inside [`Gate::gives`]:
@@ -324,7 +324,7 @@ impl Gate {
             .into_iter()
             .map(Word::Give)
             .collect();
-        seals.limits_say(&words, yes.clicked())
+        self.yes_lifts(&words, yes.clicked())
     }
 
     /// The pane of a session is gone: what was switched on there ends.
@@ -346,8 +346,7 @@ impl Gate {
     /// The user lifts everything that is kept for a session, as the last step:
     /// its entries and seals are gone.
     pub(super) fn lift_session(&self, place: &SessionPlace, yes: Yes<'_>) -> bool {
-        self.seals()
-            .limits_say(&[Word::Give(Give::Lifted(place_of(place)))], yes.clicked())
+        self.yes_lifts(&[Word::Give(Give::Lifted(place_of(place)))], yes.clicked())
     }
 
     /// Forgets the sessions of this machine that are gone, as tmux itself
@@ -401,14 +400,14 @@ impl Gate {
             list: list.to_owned(),
             rules: BTreeSet::from([rule.to_vec()]),
         };
-        self.seals().limits_say(&[Word::Give(give)], yes.clicked())
+        self.yes_lifts(&[Word::Give(give)], yes.clicked())
     }
 
     /// The user deletes a bar list, or says that it was theirs to go, as the
     /// last step: no register keeps a rule of it.
     pub(super) fn lift_bar_list(&self, list: &str, yes: Yes<'_>) -> bool {
         let give = Give::BarGone(list.to_owned());
-        self.seals().limits_say(&[Word::Give(give)], yes.clicked())
+        self.yes_lifts(&[Word::Give(give)], yes.clicked())
     }
 
     /// The hook of this machine asks from now on.
@@ -420,7 +419,7 @@ impl Gate {
     /// [`Gate::gives`].
     pub(super) fn lift_hook(&self, list: Option<&str>, yes: Yes<'_>) -> bool {
         let give = Give::HookOnlyBar(list.map(str::to_owned));
-        self.seals().limits_say(&[Word::Give(give)], yes.clicked())
+        self.yes_lifts(&[Word::Give(give)], yes.clicked())
     }
 
     /// Whether what the user restricted in sessions was lost: then every

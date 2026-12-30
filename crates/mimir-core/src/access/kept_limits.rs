@@ -15,7 +15,7 @@ use mimir_proto::control::Level;
 use super::levels::{read_levels, LevelValue, SessionPlace};
 use super::limits::restricted;
 use super::sets::PaneSetsValue;
-use super::{called, live_value, Clicked, Gate, PANE_LEVEL_KIND};
+use super::{called, live_value, Clicked, Gate, VoidReason, PANE_LEVEL_KIND};
 use crate::audit::AuditEntry;
 use crate::seal::Reading;
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
@@ -151,13 +151,13 @@ impl Gate {
     /// this; there is no tool for it. `false` if something of it is left.
     pub fn lift_kept_limit(&self, clicked: Clicked, shown: &KeptLimit) -> bool {
         let Some(store) = self.store() else {
-            return false;
+            return self.no_yes(VoidReason::NoPlace);
         };
-        if self.rights_wait_for_vault() {
+        if self.yes_waits_for_vault() {
             return false;
         }
         let _turn = self.switching();
-        let still = || self.kept_limits().contains(shown);
+        let still = || self.kept_limits().contains(shown) || self.no_yes(VoidReason::Changed);
         if !still() {
             return false;
         }
@@ -166,7 +166,7 @@ impl Gate {
             pane: None,
             ..self.pane_entry(0, LIMITS_LIFTED)
         };
-        if self.audit.record(&entry).is_err() {
+        if !self.is_logged(self.audit.record(&entry)) {
             return false;
         }
         let place = shown.place();
@@ -216,6 +216,10 @@ impl Gate {
             }
             false
         });
+        if !lifted {
+            // Where nothing before it said why: an entry or its seal is left.
+            self.seal_is_missing();
+        }
         self.ring();
         lifted
     }

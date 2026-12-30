@@ -70,7 +70,7 @@ use serde_json::Value;
 
 use super::{
     gives_when_discarded, read_developer, stored_developer, stored_switches, Begun, DeveloperMode,
-    Gate, State, Unconfirmed, UserChange, DEVELOPER_KIND, RULE_KIND, SWITCH_KIND,
+    Gate, State, Unconfirmed, UserChange, VoidReason, DEVELOPER_KIND, RULE_KIND, SWITCH_KIND,
 };
 use crate::audit::is_profile_id;
 use crate::limits::register::Moment;
@@ -487,7 +487,12 @@ impl Gate {
         if waits {
             // What takes is on the disk since the click; what gives waits
             // for the vault.
-            return before.at_most(mode) == mode;
+            let is_done = before.at_most(mode) == mode;
+            if !is_done && !self.yes_waits_for_vault() {
+                // It was locked at the click and is open by now.
+                self.yes_is_void(VoidReason::VaultLocked);
+            }
+            return is_done;
         }
         let gives = target.gives_beyond(before);
         let goes_on = || self.state().developer = target;
@@ -513,12 +518,9 @@ impl Gate {
             }
             return logged;
         }
-        let id = match stored_developer(&store) {
-            Some((id, _)) => id,
-            None => match Store::new_id() {
-                Ok(id) => id,
-                Err(_) => return self.developer_not_given(before, target),
-            },
+        let known = stored_developer(&store).map(|(id, _)| id);
+        let Some(id) = known.or_else(|| self.stored(Store::new_id())) else {
+            return self.developer_not_given(before, target);
         };
         // Not if the user took something away since this was begun.
         // The user switched it in the window: sealed now where there is a
