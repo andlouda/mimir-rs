@@ -10,13 +10,14 @@
 //! hands back.
 
 use gpui::{div, prelude::*, rgb, AnyElement, Context};
+use mimir_core::claude_hooks::{self, Change, RecordingGap, Which};
 use mimir_proto::{CheckState, RecordLevel};
 use rust_i18n::t;
 
 use super::host::{HooksTag, HostView};
 use super::{
-    control, marked, prose_row, value_row, HooksPage, HooksPageEvent, Stop, TabStops, MISSING_MARK,
-    ON_MARK,
+    control, marked, prose_row, value_row, HooksPage, HooksPageEvent, Outcome, Stop, TabStops,
+    MISSING_MARK, ON_MARK,
 };
 use crate::page::Tone;
 use crate::theme::{m, PAD, PAD_SMALL, TEXT};
@@ -317,6 +318,78 @@ impl HooksPage {
         }
     }
 
+    /// How the recording entries of a file differ from the level that was
+    /// chosen for this machine, as the file was read.
+    pub fn record_gap(&self, which: Which) -> Option<RecordingGap> {
+        let program = self.setup.hook_program.as_deref()?;
+        let hooks = &self.file(which)?.loaded.hooks;
+        claude_hooks::recording_gap(hooks, program, self.record_level)
+    }
+
+    /// Writes the recording entries of a file at the chosen level, and nothing
+    /// else of it. The level reaches the hook in no other way.
+    pub fn put_record_in_force(&mut self, which: Which, cx: &mut Context<Self>) {
+        let Some(program) = self.setup.hook_program.clone() else {
+            self.tell(which, Outcome::NoProgram, cx);
+            return;
+        };
+        let Some(file) = self.file(which) else {
+            return;
+        };
+        if file.dirty() {
+            self.tell(which, Outcome::SaveFirst, cx);
+            return;
+        }
+        let level = self.record_level;
+        match claude_hooks::add_recording(&file.loaded.hooks, &program, level) {
+            Ok(hooks) => self.write(which, &hooks, Change::RecommendedOn, cx),
+            Err(error) => self.tell(which, Outcome::Edit(error), cx),
+        }
+    }
+
+    /// Where the entries of a file send something else than the level says:
+    /// that it is so, and the one action that sets it right.
+    fn record_gap_blocks(
+        &self,
+        which: Which,
+        stops: &mut TabStops,
+        blocks: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(gap), Some(file)) = (self.record_gap(which), self.file(which)) else {
+            return;
+        };
+        let tag = super::tag(which);
+        let path = file.loaded.path.display().to_string();
+        let level = record_level_text(self.record_level);
+        let said = match gap {
+            RecordingGap::SendsLess => t!("hooks.record_not_yet", level = level, file = path),
+            RecordingGap::SendsMore => t!("hooks.record_sends_more", level = level, file = path),
+        };
+        stops.push(
+            blocks,
+            false,
+            marked(super::FAILED_MARK, said.into_owned())
+                .max_w(m(super::PROSE_WIDTH))
+                .text_color(rgb(TEXT))
+                .debug_selector(move || format!("hooks-record-local-gap-{tag}")),
+        );
+        // A file Mimir does not write says so in its own section.
+        if !file.loaded.writable() {
+            return;
+        }
+        let set_right = control(
+            stops,
+            Stop::RecordInForce(which),
+            format!("hooks-record-local-in-force-{tag}"),
+            t!("hooks.record_put_in_force").into_owned(),
+            Tone::Primary,
+            cx,
+        );
+        let row = div().mt(m(PAD_SMALL)).flex().child(set_right);
+        stops.push(blocks, false, row);
+    }
+
     /// The record of this machine: its level and the way to it, right
     /// under the program of the hook.
     pub(super) fn local_record_blocks(
@@ -326,6 +399,9 @@ impl HooksPage {
         cx: &mut Context<Self>,
     ) {
         self.record_blocks(None, self.record_level, stops, blocks, cx);
+        for which in [Which::Mimir, Which::User] {
+            self.record_gap_blocks(which, stops, blocks, cx);
+        }
         // The store says another level, in an entry without a seal that
         // can be read: it is not followed, and the user is told (finding
         // SF-3 of the audit of 25 December 2026). Choosing a level above

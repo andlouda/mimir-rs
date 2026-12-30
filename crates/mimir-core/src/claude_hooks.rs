@@ -61,6 +61,10 @@ use serde_json::{json, Map, Value};
 use crate::audit::change::{Intent, UsersChange};
 use crate::audit::AuditSink;
 
+mod recording;
+
+pub use recording::{recording_gap, RecordingGap};
+
 /// The most bytes a settings file may have. Larger is no settings file
 /// this page reads or writes.
 pub const MAX_FILE_BYTES: u64 = 1 << 20;

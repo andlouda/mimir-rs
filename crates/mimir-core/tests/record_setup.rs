@@ -266,6 +266,36 @@ fn on_this_machine_the_record_comes_and_goes_with_its_own_entries() {
     assert!(!claude_hooks::has_errors(&claude_hooks::validate(&prompts)));
 }
 
+/// Fails if a chosen level the hooks do not send yet counts as holding, or one
+/// that holds as missing (`claude_hooks::recording_gap`).
+#[test]
+fn a_chosen_level_is_held_against_what_the_entries_of_a_file_send() {
+    use claude_hooks::RecordingGap::{SendsLess, SendsMore};
+    use RecordLevel::{Actions, Off, Prompts};
+    let program = PathBuf::from("/opt/mimir/mimir-hook");
+    let command = claude_hooks::hook_command(&program);
+    let none = json!({"Stop": [{"hooks": [{"type": "command", "command": "/bin/keep"}]}]});
+    let reporting = claude_hooks::add_recommended(&none, &command).unwrap();
+    let sends = |level| claude_hooks::add_recording(&reporting, &program, level).unwrap();
+    let mut part = sends(Actions);
+    part["PostToolUse"] = json!([]);
+    for (hooks, chosen, expected) in [
+        // Without Mimir's hooks there is nothing to set right.
+        (&none, Prompts, None),
+        (&reporting, Off, None),
+        (&reporting, Actions, Some(SendsLess)),
+        (&sends(Actions), Off, Some(SendsMore)),
+        (&sends(Actions), Actions, None),
+        (&sends(Actions), Prompts, Some(SendsLess)),
+        (&sends(Prompts), Actions, Some(SendsMore)),
+        (&sends(Prompts), Prompts, None),
+        (&part, Actions, Some(SendsLess)),
+    ] {
+        let gap = claude_hooks::recording_gap(hooks, &program, chosen);
+        assert_eq!(gap, expected, "{chosen:?} against {hooks}");
+    }
+}
+
 // The command on a host, run as Claude Code runs it.
 
 /// The readers this machine has, by kind and path: the interpreters at

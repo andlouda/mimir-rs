@@ -78,7 +78,7 @@ use gpui::{
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks::{
     self, Change, EditError, FileState, Finding, HandlerEdit, HookRow, Invalid, Loaded, NewKind,
-    Problem, ProgramState, ReadOnly, Request, SaveError, Saved, Which, KNOWN_EVENTS,
+    Problem, ProgramState, ReadOnly, RecordingGap, Request, SaveError, Saved, Which, KNOWN_EVENTS,
 };
 use mimir_core::hook_program::{Checks, HookProgram};
 use rust_i18n::t;
@@ -437,6 +437,9 @@ enum Stop {
     RecordConfirm(Option<usize>),
     RecordCancel(Option<usize>),
     RecordView(Option<usize>),
+    /// Writes the recording entries of a file of this machine anew, at the
+    /// level that was chosen.
+    RecordInForce(Which),
     /// The user's bar lists.
     Bar(bars::BarStop),
 }
@@ -616,6 +619,21 @@ pub fn local_reporting_set_up(setup: &HooksSetup) -> Option<bool> {
         }
     }
     read.then_some(false)
+}
+
+/// Whether this level of the record does not hold yet for the panes of this
+/// machine: Mimir's hooks stand in one of the two files, read now, and send
+/// less than it says ([`claude_hooks::recording_gap`]).
+pub fn local_record_waits(setup: &HooksSetup, level: mimir_proto::RecordLevel) -> bool {
+    let Some(program) = setup.hook_program.as_deref() else {
+        return false;
+    };
+    let files = [&setup.mimir_file, &setup.user_file];
+    files.into_iter().flatten().any(|path| {
+        let hooks = claude_hooks::load(path).hooks;
+        let gap = claude_hooks::recording_gap(&hooks, program, level);
+        gap == Some(RecordingGap::SendsLess)
+    })
 }
 
 /// Milliseconds since the Unix epoch, for the audit log.
@@ -1434,6 +1452,7 @@ impl HooksPage {
             | Stop::RecordConfirm(_)
             | Stop::RecordCancel(_)
             | Stop::RecordView(_) => self.record_pressed(stop, cx),
+            Stop::RecordInForce(which) => self.put_record_in_force(which, cx),
             Stop::Bar(stop) => self.bar_pressed(stop, cx),
             // A field takes the keyboard by its own click.
             Stop::Matcher | Stop::Target | Stop::Timeout => {}
