@@ -3216,7 +3216,12 @@ impl SshPage {
                     }
                 }),
             )
-            .child(label);
+            // In an element of their own that may get narrower than they
+            // are: a button whose words may take another line
+            // (`page::may_wrap`) breaks them then. As the button's own text
+            // they kept their full width and ran out of the frame and out
+            // of the page (seen at 640 pixels and text size 20).
+            .child(div().min_w_0().child(label));
         // The frame says that this can be pressed, and where the keyboard
         // is.
         let mut element = page::button_look(element, tone, focused)
