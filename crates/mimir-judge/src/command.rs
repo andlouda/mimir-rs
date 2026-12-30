@@ -49,6 +49,7 @@ mod environment;
 mod escapes;
 mod fallback;
 mod glob;
+mod hard;
 mod hook_files;
 mod lexing;
 mod named;
@@ -81,6 +82,7 @@ use own_names::{
     names_key, names_own_directory_in_steps, ranges_as_wildcards, word_named, written_named,
     PLAIN_OF_KEY,
 };
+pub use hard::{rm_is_wide, HardLimit};
 pub use place::Place;
 pub use private_keys::{hide_private_keys, mark_private_keys, KeyMark};
 pub use rule_words::{covers, is_pattern_words, is_rule_words, suggested_words};
