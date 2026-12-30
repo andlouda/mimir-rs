@@ -399,6 +399,18 @@ fn what_is_taken_before_the_vault_was_opened_has_its_line() {
     assert_eq!(lines_of_takings(&setup), after, "the vault knows it now");
 }
 
+/// With the vault open the register says of each item that nobody took it. Fails
+/// if an item without a word counts as said.
+#[test]
+fn what_nobody_took_before_has_its_line_with_the_vault_open() {
+    let setup = Setup::new(Vault::Open);
+    let gate = begun(&setup);
+    let before = lines_of_takings(&setup);
+    gate.take_on_machine(&MachineItem::ALL);
+    gate.log_machine_takings();
+    assert_eq!(lines_of_takings(&setup), and_one_each(before));
+}
+
 /// The same where the register is lost: what counts as taken then was said by
 /// nobody.
 #[test]
