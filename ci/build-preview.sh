@@ -70,8 +70,40 @@ for name in CARGO_HOME RUSTUP_HOME TMPDIR TERM; do
   if [ -n "${!name:-}" ]; then made_up+=("$name=${!name}"); fi
 done
 # No feature is named: the default set, which is the one that ships.
-nice -n 19 /usr/bin/env -i "${made_up[@]}" "$(cargo_program)" build "${flags[@]}" \
-  --locked --jobs "$JOBS" --target-dir "$ROOT/target" -p mimir-ui -p mimir-hook
+build() {
+  nice -n 19 /usr/bin/env -i "${made_up[@]}" "$(cargo_program)" "$1" "${flags[@]}" \
+    --locked --jobs "$JOBS" --target-dir "$ROOT/target" "${@:2}"
+}
+if [ "$PROFILE" = release ]; then
+  # A report of a crash holds addresses in the program (docs/SPEC.md, "Der
+  # Fehlerbericht"). Only this very build can say what stands there: one made
+  # again orders its functions differently. So it is linked with its names, a
+  # copy with them stays in target/preview-symbols under the number the report
+  # names, and the preview is that file without them.
+  #   addr2line -f -C -e target/preview-symbols/mimir-<build> 0x<address>
+  build rustc -p mimir-ui --bin mimir -- -C strip=none
+  build build -p mimir-hook
+  symbols="$ROOT/target/preview-symbols"
+  number="$(LC_ALL=C readelf -n -- "$built/mimir" | awk '/Build ID:/ { print $3; exit }')"
+  case "$number" in
+    '' | *[!0-9a-f]*)
+      echo "ci/build-preview.sh: $built/mimir has no build number" >&2
+      exit 1
+      ;;
+  esac
+  mkdir -p -- "$symbols"
+  cp -- "$built/mimir" "$symbols/mimir-$number"
+  # Beside what cargo made, never over it: a second run without a change would
+  # find a program without names there and keep that.
+  staged="$built/without-names"
+  rm -rf -- "$staged"
+  mkdir -- "$staged"
+  strip --strip-all -o "$staged/mimir" -- "$built/mimir"
+  cp -- "$built/mimir-hook" "$staged/mimir-hook"
+  built="$staged"
+else
+  build build -p mimir-ui -p mimir-hook
+fi
 
 for program in mimir mimir-hook; do
   if [ -L "$built/$program" ] || [ ! -f "$built/$program" ]; then
