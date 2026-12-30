@@ -1,0 +1,154 @@
+# Builds the release programs for x86-64 Linux (ci/build-release.sh, in a
+# Debian 12 container) and puts them on the releases page of GitHub.
+#
+#   - a tag v<version>: a release; the tag has to name the version of
+#     Cargo.toml
+#   - a push to the branch release-build, or a start by hand: a preview,
+#     marked as pre-release, with the tag preview-<commit>
+#
+# It builds and does not test: ci/check.sh runs in ci.yml. The build has no
+# right to write to the repository; only the second job has, and that one
+# runs nothing of the checkout.
+name: Release x86-64
+
+on:
+  push:
+    branches: [release-build]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build, x86-64, Debian 12
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container:
+      # debian:12
+      image: debian@sha256:b67460dbc208490b4a9bc304fbf64bdbba683ac535343686e2fe5639eeffd9e6
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CARGO_TERM_COLOR: always
+      CARGO_HOME: /home/ci/.cargo
+      RUSTUP_HOME: /home/ci/.rustup
+    outputs:
+      name: ${{ steps.pack.outputs.name }}
+    steps:
+      # Before the checkout: without git the action fetches the files without
+      # the repository, and ci/build-release.sh compares with the commit.
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install system packages
+        run: xargs -a ci/debian12-packages.txt apt-get install -y --no-install-recommends
+
+      - name: Make the user the build runs as
+        run: |
+          useradd --create-home --shell /bin/bash ci
+          chown -R ci: "$GITHUB_WORKSPACE"
+
+      - name: Install Rust from rust-toolchain.toml
+        run: |
+          runuser -u ci -- env HOME=/home/ci bash -euo pipefail -c '
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain none
+            "$CARGO_HOME/bin/rustup" toolchain install
+          '
+
+      - name: Fetch the crates of Cargo.lock
+        run: runuser -u ci -- env HOME=/home/ci "$CARGO_HOME/bin/cargo" fetch --locked
+
+      - name: Build (ci/build-release.sh)
+        run: runuser -u ci -- env HOME=/home/ci ci/build-release.sh "$(nproc)"
+
+      - name: Pack
+        id: pack
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          test -n "$version"
+          if [ "$REF_TYPE" = tag ]; then
+            if [ "$REF_NAME" != "v$version" ]; then
+              echo "The tag $REF_NAME does not name the version of Cargo.toml ($version)" >&2
+              exit 1
+            fi
+            name="mimir-$version-linux-x86_64"
+          else
+            name="mimir-$version-${GITHUB_SHA::8}-linux-x86_64"
+          fi
+          # The program starts at all, and nothing it is linked to is missing.
+          file_type="$(od -An -tx1 -j18 -N2 target/release/mimir | tr -d ' ')"
+          test "$file_type" = 3e00
+          if ldd target/release/mimir | grep 'not found'; then exit 1; fi
+          runuser -u ci -- env HOME=/home/ci target/release/mimir --version
+          mkdir -p "dist/$name"
+          install -m 0755 target/release/mimir target/release/mimir-hook "dist/$name/"
+          install -m 0644 LICENSE NOTICE target/release/mimir-build.txt \
+            target/release/mimir-third-party-licenses.txt \
+            ci/install/io.github.andlouda.Mimir.svg "dist/$name/"
+          tar --owner=0 --group=0 --numeric-owner -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256")
+          echo "name=$name" >>"$GITHUB_OUTPUT"
+
+      - name: Keep the package for the next job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Get the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: dist
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NAME: ${{ needs.build.outputs.name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c "$NAME.tar.gz.sha256")
+          notes="x86-64 Linux, built on Debian 12 from commit $GITHUB_SHA. Unpack and start ./mimir; keep mimir-hook beside it."
+          if [ "$REF_TYPE" = tag ]; then
+            gh release create "$REF_NAME" --verify-tag --title "Mimir $REF_NAME" \
+              --notes "$notes" "dist/$NAME.tar.gz" "dist/$NAME.tar.gz.sha256"
+          else
+            tag="preview-${GITHUB_SHA::8}"
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease --title "Mimir $tag" \
+              --notes "$notes" "dist/$NAME.tar.gz" "dist/$NAME.tar.gz.sha256"
+          fi
