@@ -531,11 +531,9 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, checker: Chec
                 // Who cannot be told is not this user, and a process
                 // without a number cannot be found among the panes.
                 let peer = stream.peer_cred().ok().filter(|peer| peer.uid() == me);
-                let Some(sender) = peer
-                    .and_then(|peer| peer.pid())
-                    .and_then(|pid| u32::try_from(pid).ok())
-                    .filter(|pid| *pid > 0)
-                else {
+                let sender = peer
+                    .and_then(|peer| crate::lineage::number_of_connection(&stream, &peer));
+                let Some(sender) = sender else {
                     continue;
                 };
                 // Which process has that number now, before it can end and

@@ -718,7 +718,8 @@ async fn serve(mut bound: AskpassListener, shared: Arc<Shared>) {
                 // it descends from is asked by its number and its start,
                 // read now, before the number can be another's.
                 let peer = stream.peer_cred().ok().filter(|peer| peer.uid() == me);
-                let Some(sender) = peer.and_then(|peer| lineage::of_peer(&peer)) else {
+                let sender = peer.and_then(|peer| lineage::of_connection(&stream, &peer));
+                let Some(sender) = sender else {
                     continue;
                 };
                 if let Ok(slot) = Arc::clone(&free).try_acquire_owned() {

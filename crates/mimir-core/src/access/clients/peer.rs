@@ -28,8 +28,14 @@ pub struct Peer {
 
 impl Peer {
     /// The peer of a socket; `None` where the system names no process.
-    pub(crate) fn of(peer: &tokio::net::unix::UCred) -> Option<Self> {
-        lineage::of_peer(peer).map(Self::seen)
+    /// The process that made this connection: the one the system names, or,
+    /// where the outer process of a box connected for one of its processes,
+    /// that one (`lineage::number_of_connection`).
+    pub(crate) fn of_connection(
+        stream: &tokio::net::UnixStream,
+        peer: &tokio::net::unix::UCred,
+    ) -> Option<Self> {
+        lineage::of_connection(stream, peer).map(Self::seen)
     }
 
     /// The process that has this number now. For tests: the server asks the

@@ -336,9 +336,7 @@ async fn serve(listener: UnixListener, shared: Arc<Shared>) {
                     .peer_cred()
                     .ok()
                     .filter(|peer| peer.uid() == me)
-                    .and_then(|peer| peer.pid())
-                    .and_then(|pid| u32::try_from(pid).ok())
-                    .filter(|pid| *pid > 0);
+                    .and_then(|peer| crate::lineage::number_of_connection(&stream, &peer));
                 let Some(peer) = peer else {
                     continue;
                 };

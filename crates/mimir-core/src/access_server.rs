@@ -585,7 +585,7 @@ async fn accept(listener: UnixListener, shared: Arc<Shared>, mut stopped: watch:
                 // Which process it is, read now, before its number can be
                 // another's. The gate says what follows where it cannot be
                 // told.
-                let peer = Peer::of(&peer);
+                let peer = Peer::of_connection(&stream, &peer);
                 // Every one gets this far, and the oldest that has said
                 // nothing goes for it: a place is taken with the key.
                 let knocking = shared.knocks.enter(shared.limits.knocking);

@@ -50,6 +50,7 @@ pub fn sentence(refused: &Refused) -> String {
         (BoxStep::Snapshot, _) => t!("cli.box_snapshot", path = place),
         (BoxStep::Search, _) => t!("cli.box_search", path = place),
         (BoxStep::Linked, _) => t!("cli.box_linked", path = place),
+        (BoxStep::Guard, _) => t!("cli.box_guard"),
         (BoxStep::Outside, _) => t!("cli.box_no_terminal_outside"),
         (BoxStep::Namespaces | BoxStep::Numbers, _) => t!("cli.box_no_namespaces"),
         (BoxStep::Hide, Some(_)) => t!("cli.box_not_hidden", path = place),

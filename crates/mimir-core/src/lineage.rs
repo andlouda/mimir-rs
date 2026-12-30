@@ -181,16 +181,66 @@ pub(crate) fn seen_in_proc(process: u32) -> Option<Seen> {
 /// was replaced since it started.
 pub(crate) const DELETED: &str = " (deleted)";
 
-/// The process at the other end of a Unix socket, named by its number and
-/// its start: read when the connection is taken, before the number can be
-/// another's. `None` where the system names none; that proves nothing. Whose
-/// process it is (`uid`) is the caller's to ask.
-pub(crate) fn of_peer(peer: &tokio::net::unix::UCred) -> Option<ProcessId> {
-    let number = u32::try_from(peer.pid()?).ok()?;
-    if number == 0 {
+/// The process that made a connection, by its number: read when the
+/// connection is taken, before the number can be another's. `None` where the
+/// system names none; that proves nothing. Whose process it is (`uid`) is
+/// the caller's to ask.
+///
+/// A program in the box of a pane does not connect itself: the outer process
+/// of its box makes the connection for it, with an address it has judged
+/// (`mimir_box`, the guard), and the system then names the outer process as
+/// the other end. The outer process says for whom it connected in the name it
+/// gives the socket first, a name that is no file, which the system hands to
+/// whoever takes the connection. That name counts only where all of this
+/// holds, and otherwise the process the system names stands for itself:
+///
+/// - the name says the very process the system names as the other end;
+/// - that process runs this program, by the file it was started from;
+/// - the process it names descends from it.
+///
+/// No program in a box can write such a name itself: the guard connects no
+/// socket that has a name already to anything Mimir let in. A program
+/// outside a box is not this program, or is this program and writes only
+/// what is true.
+pub(crate) fn number_of_connection(
+    stream: &tokio::net::UnixStream,
+    peer: &tokio::net::unix::UCred,
+) -> Option<u32> {
+    let number = u32::try_from(peer.pid()?).ok().filter(|number| *number != 0)?;
+    Some(vouched_for(stream, number).unwrap_or(number))
+}
+
+/// The same process, named by its number and its start.
+pub(crate) fn of_connection(
+    stream: &tokio::net::UnixStream,
+    peer: &tokio::net::unix::UCred,
+) -> Option<ProcessId> {
+    ProcessId::of(number_of_connection(stream, peer)?)
+}
+
+/// The process the outer process of a box connected for, where the name of
+/// the socket at the other end says so and may be believed.
+fn vouched_for(stream: &tokio::net::UnixStream, outer: u32) -> Option<u32> {
+    use std::os::fd::AsFd as _;
+    use std::os::linux::net::SocketAddrExt as _;
+    use std::os::unix::fs::MetadataExt as _;
+    // A second descriptor of the same connection: closing it closes nothing.
+    let again = stream.as_fd().try_clone_to_owned().ok()?;
+    let name = std::os::unix::net::UnixStream::from(again).peer_addr().ok()?;
+    let (by, process) = mimir_box::vouched_by(name.as_abstract_name()?)?;
+    if by != outer {
         return None;
     }
-    ProcessId::of(number)
+    let file = |of: &str| std::fs::metadata(format!("/proc/{of}/exe")).ok();
+    let (own, theirs) = (file("self")?, file(&outer.to_string())?);
+    if (own.dev(), own.ino()) != (theirs.dev(), theirs.ino()) {
+        return None;
+    }
+    let above = crate::peer_lineage::lineage(process)?;
+    above
+        .iter()
+        .any(|one| one.number == outer)
+        .then_some(process)
 }
 
 /// The process a client is, for the one at the other end of a connection:

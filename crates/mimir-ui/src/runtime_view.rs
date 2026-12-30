@@ -47,6 +47,9 @@ const SNAPSHOT: &str = "snapshot";
 /// a socket has a name nobody found (`Search`, `Linked`).
 const SEARCH: &str = "search";
 const LINKED: &str = "linked";
+/// And of the one at which the guard over what a program reaches did not
+/// come about (`Guard`).
+const GUARD: &str = "guard";
 /// The list of the system, which is no place somebody could open or tidy up:
 /// where it does not read, the sentence for every other step says so.
 const LISTING: &str = "/proc/net/unix";
@@ -70,6 +73,7 @@ fn unknown(said: Option<&str>) -> String {
         SNAPSHOT => return t!("runtime.why_snapshot", place = at).into_owned(),
         SEARCH if at != LISTING => return t!("runtime.why_search", place = at).into_owned(),
         LINKED => return t!("runtime.why_linked", place = at).into_owned(),
+        GUARD => return t!("runtime.why_guard").into_owned(),
         _ => {}
     }
     // What the system calls the error, in its own words; nothing for 0.
