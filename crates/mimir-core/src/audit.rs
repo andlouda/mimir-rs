@@ -210,7 +210,7 @@ pub const PANE_OPENED: [&str; 2] = ["pane_opened_box", "pane_opened_plain"];
 /// of approvals switched on or off in the pane; `allowed_by` says which. And
 /// the two the core writes for every pane it opens: whether its program runs
 /// in a box ([`PANE_OPENED`]).
-pub const PANE_ACTIONS: [&str; 18] = [
+pub const PANE_ACTIONS: [&str; 20] = [
     PANE_OPENED[0],
     PANE_OPENED[1],
     "simple_commands_on",
@@ -221,6 +221,11 @@ pub const PANE_ACTIONS: [&str; 18] = [
     "auto_mode_on",
     "auto_mode_off",
     "auto_mode_inherited",
+    // The user's answer to a question about a command in such a pane whose
+    // call did not wait for it (`crate::access::QUESTION_ALLOWED`);
+    // `allowed_by` says how it came.
+    "auto_question_allowed",
+    "auto_question_refused",
     "pane_level_read",
     "pane_level_navigate",
     "pane_level_write",
@@ -2271,13 +2276,15 @@ pub const YES_WAYS: [&str; 3] = ["yes_key", "yes_click", "yes_hardware_key"];
 /// switched or changed it, `crate::sets`), a bar list the user changed
 /// (`bar:<id>`, `crate::bar_sets`), a client the user made or changed
 /// (`client:<id>`, `crate::client_keys`), the word for a pane in auto mode,
-/// the pane that was taken over from (`from_pane:<n>`) and why it ended
+/// that for a yes to this very call from before it was made
+/// (`crate::access::ANSWERED_BEFORE`), the pane that was taken over from (`from_pane:<n>`) and why it ended
 /// (`crate::access::AUTO_ENDS`), or the id of a rule.
 fn is_allowed_by(by: &str) -> bool {
     matches!(
         by,
         "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
     ) || by == crate::access::PANE_AUTO
+        || by == crate::access::ANSWERED_BEFORE
         || crate::access::AUTO_ENDS.contains(&by)
         || YES_WAYS.contains(&by)
         || crate::access::names_from_pane(by)

@@ -7,8 +7,24 @@
 //! that put a `progressToken` into its request. So one that did gets one such
 //! notice, the moment Mimir puts its call to the user. A client without the
 //! token waits as it did; the description of the tool said so before.
+//!
+//! A command of the list that always asks does not wait in a pane in auto
+//! mode: it is answered at once (`RefusalCode::Asked`). What is on that list
+//! and how to write a command that passes is said here once ([`ALWAYS_ASKS`]),
+//! for the description of the tool, the refusals and the notice.
 
 use serde_json::{json, Map, Value};
+
+/// What asks also in a pane in auto mode, and what to write instead.
+pub(super) const ALWAYS_ASKS: &str = "In auto mode a command still asks if it: has an rm that is \
+     not a command of its own with every target written out below the directory the pane began \
+     in; runs what is not on the line (!!, fc, source, eval or sh -c with a variable in it, \
+     an open quote, a here-document other than cat > file <<'EOF' below that directory); \
+     uses sudo, disks, tmux, a container with part of this machine, systemctl or crontab; writes \
+     into the system, startup files, ~/.local/bin, ~/.gitconfig or .git/hooks; or writes by a \
+     relative path behind a cd that is not cd ./x or cd with the whole path. Such a command does \
+     not hold you up: it is refused as asked, the user answers in Mimir's window, and the same \
+     line called again within ten minutes of a yes runs once.";
 
 /// The notification that says how far a request is, as every revision this
 /// server speaks has it; `message` since 2025-03-26, and an older client
@@ -30,8 +46,9 @@ pub(super) fn notice(token: &Value, pane: Option<u64>) -> Value {
         None => "about this call".to_owned(),
     };
     let on_there = match pane {
-        Some(_) => " There the user can also switch on auto mode for this pane, and its commands \
-             run without a question then, all but a fixed list.",
+        Some(_) => " There the user can also switch on auto mode for this pane: commands sent \
+             with run_command run without a question then, all but a fixed list. Enter always \
+             asks.",
         None => "",
     };
     let message = format!(

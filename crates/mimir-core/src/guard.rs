@@ -56,9 +56,9 @@ pub use own_rules::{
 };
 
 pub use mimir_judge::call::{
-    auto_leaves_out, hook_output, is_directory, judged_fields, reason, verdict, verdict_only_bar, Call, Decision,
-    Verdict, DIRECTORY, HOME, MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION,
-    NEWER, PERMISSION_MODE, PLACED_VERSION, RULES, TOOLS,
+    auto_leaves_out, hook_output, is_directory, judged_fields, reason, verdict, verdict_only_bar,
+    Call, Decision, Verdict, DIRECTORY, HOME, HOOKS_FOLLOW_AUTO_MODE, MAX_CHECK_LINE, MAX_FIELD,
+    MAX_HOMES, MAX_INPUT, MODED_VERSION, NEWER, PERMISSION_MODE, PLACED_VERSION, RULES, TOOLS,
 };
 
 /// The matcher of the group of the checking hook: letters and `|` only,

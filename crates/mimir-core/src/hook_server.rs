@@ -395,7 +395,9 @@ impl Checker {
             let usual = self.judge(call, profile).await;
             // Only a question auto mode can leave out has the gate asked.
             let in_auto = match pane {
-                Some(pane) if auto::is_liftable(&usual) => self.auto.has(pane).await,
+                Some(pane) if auto::is_liftable(&usual) => {
+                    self.auto.has(pane, judged.directory()).await
+                }
                 _ => false,
             };
             if in_auto {

@@ -1271,6 +1271,7 @@ fn the_words_of_the_small_types() {
     pinned(&RefusalCode::Barred, r#""barred""#);
     pinned(&RefusalCode::Locked, r#""locked""#);
     pinned(&RefusalCode::Key, r#""key""#);
+    pinned(&RefusalCode::Asked, r#""asked""#);
     pinned(&RefusalCode::RateLimited, r#""rate_limited""#);
     pinned(&Side::Right, r#""right""#);
     pinned(&Side::Below, r#""below""#);

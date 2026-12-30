@@ -255,7 +255,7 @@ const AGENT_NOTE: &str = "kind is Mimir's own word. directory comes from the age
 /// Said by `send_enter` and `write_text`, and when the user did not
 /// confirm an Enter: the tool for running a command is another one.
 const RUN_POINTER: &str = "To run a command, use run_command: it is judged and can be allowed by \
-    a rule; send_enter always asks.";
+    a rule; send_enter always asks. Auto mode of a pane covers run_command, never Enter.";
 
 const WAITED_NOTE: &str = "met is false if the time ran out first. Without agent no coding \
     agent was found in the pane. A state is unknown wherever the hooks of the agent on this machine \
@@ -274,10 +274,12 @@ const ACCESS_NOTE: &str = "The levels as the user has switched them now; they ma
     the user gave is not told. simple_commands_unasked: the panes where the user lets simple \
     commands of run_command run without a question; only the user can switch it. auto_mode: \
     the panes where the user lets every command of run_command run without a question, all \
-    but a fixed list (rm that is not alone on its line or leaves the directory the shell \
-    stands in, sudo, disks, containers with a part of the machine, writing into the system, \
-    another terminal, and what could not be read); only the user can switch it on, in Mimir's \
-    window, and no call can; end_auto_mode ends it. In any other pane run_command waits for \
+    but a fixed list, which the description of run_command names; such a command is refused as \
+    asked at once and runs once if you call it again after the user's yes. It covers \
+    run_command alone: Enter asks, and so does your own shell tool about rm and ssh where a \
+    checking hook of Mimir judges it. Only the user can switch it on, in Mimir's \
+    window, and no call can; end_auto_mode ends it, and so does a vault that locks, also by \
+    itself. In any other pane run_command waits for \
     the user's answer in Mimir's window: say so to the user instead of waiting silently. A \
     pane you open with open_pane from a pane on this machine that is in auto mode (the one \
     you run in, or beside) takes it over; for any other pane you open the user is asked once. \
@@ -1845,7 +1847,8 @@ fn description(tool: &Tool) -> String {
         Tool::OpenPane { .. } => {
             "Opens a new pane with the user's shell, to the right of or below the pane named in \
              beside if one is named, under the name in name if one is given, and returns its \
-             number; the new pane is marked for the user and does not get the keyboard"
+             number; the new pane is marked for the user and does not get the keyboard. Beside a \
+             pane on this machine its shell begins in the directory that pane stands in"
         }
         Tool::MinimizePane { .. } => {
             "Takes a pane out of the arrangement of the window while its program runs on"
@@ -2130,13 +2133,15 @@ fn description(tool: &Tool) -> String {
             level_words(Level::Run)
         ),
         Tool::SendEnter { .. } => format!("{confirmed}{beyond} {RUN_POINTER}"),
-        Tool::RunCommand { .. } => {
+        Tool::RunCommand { .. } => format!(
             " The user confirms it in Mimir's window unless they allowed commands that begin \
              so, let simple commands run unasked in the pane or put the pane into auto mode \
-             (list_panes says which are: there every command runs unasked but those on a fixed \
-             list). A call that is asked about answers only when the user has; tell the user."
-                .to_owned()
-        }
+             (list_panes says which are). Outside auto mode a call that is asked about answers \
+             only when the user has; tell the user. {} Auto mode covers this tool alone: your \
+             own shell tool, where a checking hook of Mimir judges it, still asks about rm and \
+             ssh, and send_enter asks every time.",
+            asking::ALWAYS_ASKS
+        ),
         Tool::SendKey { .. } => format!(
             " Where the shell of the pane does not wait at its prompt, the user confirms the key \
              in Mimir's window, and tab and shift_tab everywhere. The keys escape, ctrl_c and \
@@ -3494,6 +3499,11 @@ fn refusal(tool: &Tool, code: RefusalCode, message: &str) -> String {
                 _ => sentence.to_owned(),
             }
         }
+        RefusalCode::Asked => format!(
+            "Nothing ran yet. This pane is in auto mode, and this command is on the list that \
+             asks there too, so the user is being asked. Go on with other work. {}",
+            asking::ALWAYS_ASKS
+        ),
         RefusalCode::Invalid => "Mimir does not accept this call as it is written.".to_owned(),
         RefusalCode::Busy => {
             "Mimir cannot take this call at the moment; it was not carried out.".to_owned()

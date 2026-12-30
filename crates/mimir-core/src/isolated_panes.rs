@@ -75,6 +75,7 @@ mod all_runs;
 mod by_made;
 mod known;
 pub(crate) mod left_here;
+pub(crate) mod on_disk;
 pub mod pane_records;
 pub mod read_side;
 mod starting;

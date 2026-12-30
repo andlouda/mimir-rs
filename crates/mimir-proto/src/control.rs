@@ -1466,6 +1466,11 @@ pub enum RefusalCode {
     /// The user did not confirm the action: they refused it, or did not
     /// answer in time. The two are not told apart.
     NotConfirmed,
+    /// The user is being asked, and the call did not wait for the answer: a
+    /// command of the list that always asks, in a pane in auto mode. Nothing
+    /// ran. The same call made again once the user has answered runs it, if
+    /// they said yes.
+    Asked,
     /// The call itself is wrong.
     Invalid,
     /// It cannot be done right now: what was asked of the window, a host

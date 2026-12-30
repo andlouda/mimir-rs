@@ -35,6 +35,11 @@ each on its own: a higher level does not include a lower one.
   it in Mimir's window each time; `write_text` and `send_key` too unless the
   shell provably waits at its prompt, and the key tab always. For commands use
   `run_command`: Mimir judges it; SSH files are refused, rm, ssh, chains ask.
+- In a pane in auto mode (`list_panes` says which) `run_command` runs unasked,
+  but for a list its description names: rm out of the directory, sudo, `!!`,
+  `source`, most here-documents. Such a call is refused as asked at once: go on,
+  and call the same line again after the user's yes. Enter always asks, and
+  your own shell tool still asks for rm and ssh where Mimir's hook checks it.
 - `connect_profile` and `open_host_session` open a pane on another machine; what
   `ssh` asks there is the user's to answer, never yours. A profile whose
   `purpose` is `server` is the user's own: every tool for it is refused.

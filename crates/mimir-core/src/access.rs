@@ -96,9 +96,10 @@
 //! its dangers. The question before `send_enter` shows the line at the
 //! cursor as the screen shows it ([`Executor::cursor_line`]), and that
 //! line is judged the same way; so does the question before text with
-//! keys in it. No rule ever covers Enter; only auto mode of the pane does,
-//! for a line that is proven ([`Gate::enter_is_free`]). After the user's
-//! yes the gate looks once more ([`Gate::still_as_asked`]): the line has to be the one
+//! keys in it. No rule ever covers Enter, and neither does auto mode of a
+//! pane: the row on the screen is not what the shell keeps as its line.
+//! After the user's yes the gate looks once more
+//! ([`Gate::still_as_asked`]): the line has to be the one
 //! that was shown, and the shell of a command has to wait still, or
 //! nothing is sent.
 //!
@@ -367,7 +368,7 @@ use std::fmt;
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mimir_proto::control::{
@@ -407,6 +408,7 @@ mod bars;
 mod carried_debug;
 mod clients;
 mod drafts;
+mod elsewhere;
 mod held_up;
 mod hops;
 mod kept_limits;
@@ -442,8 +444,9 @@ pub use at_click::Clicked;
 use at_click::{Click, Seen};
 pub(crate) use auto_mode::hooks_may_leave_out;
 pub use auto_mode::{
-    names_from_pane, use_gate_for_hooks, AutoBirths, AutoEnd, AUTO_ENDS, AUTO_INHERITED,
-    AUTO_NEEDS_BOX, AUTO_OFF, AUTO_ON, FROM_PANE, PANE_AUTO,
+    names_from_pane, use_gate_for_hooks, AutoBirths, AutoEnd, ANSWERED_BEFORE, ANSWER_LASTS,
+    AUTO_ENDS, AUTO_INHERITED, AUTO_NEEDS_BOX, AUTO_OFF, AUTO_ON, FROM_PANE, MOST_ASKED,
+    MOST_ASKED_OF_A_CLIENT, PANE_AUTO, QUESTION_ALLOWED, QUESTION_REFUSED,
 };
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use clients::{
@@ -679,6 +682,8 @@ const PANE_LEVEL_LOW: &str = "The user lets AI clients use this pane only up to 
 /// paste it so.
 const NO_PASTE: &str = "Mimir could not write the text as pasted text, so it wrote nothing.";
 const NOT_CONFIRMED: &str = "The user did not confirm the action.";
+const ENTER_NOT_CONFIRMED: &str = "The user did not confirm the action. Enter asks every time, in \
+     auto mode too; send a command with run_command instead.";
 const CALL_NOT_RECORDED: &str = "The call cannot be recorded, so it is not carried out.";
 const HELLO_NOT_RECORDED: &str = "The client cannot be recorded, so it is not admitted.";
 const WRONG_ANSWER: &str = "Mimir could not answer this call.";
@@ -1594,6 +1599,13 @@ pub trait Executor: Send + Sync + 'static {
     /// the window found it so already; `Carried::Done` says nothing of it.
     fn carry_out(&self, tool: Tool) -> Reply<'_, Result<Carried, Refusal>>;
 
+    /// Carries out `Tool::OpenPane` with a pane that begins in this directory
+    /// of this machine: where the shell of the pane it comes from stands, as
+    /// the system said it. The default opens it as `carry_out` does.
+    fn open_in(&self, tool: Tool, _directory: String) -> Reply<'_, Result<Carried, Refusal>> {
+        self.carry_out(tool)
+    }
+
     /// Asks the user in Mimir's own window. `false` also if the window
     /// cannot ask.
     ///
@@ -1778,6 +1790,8 @@ struct State {
     /// The panes in auto mode, and those clients opened that may take it
     /// over (`auto_mode`). In memory only, for this run.
     auto: auto_mode::AutoPanes,
+    /// The panes whose session another window has isolated (`elsewhere`).
+    elsewhere: elsewhere::Elsewhere,
     /// The session each pane shows, where the window could say it
     /// ([`Gate::set_pane_session`]).
     sessions: BTreeMap<u64, PaneSession>,
@@ -2129,6 +2143,9 @@ pub struct Gate {
     /// When this gate was made, by the clock of the system (the one tmux
     /// dates its sessions by): a session from before may have had a level.
     began: u64,
+    /// This gate, for a question that stands on without its call
+    /// ([`Gate::answers_at_once`]).
+    itself: OnceLock<Weak<Gate>>,
 }
 
 impl Gate {
@@ -2168,6 +2185,7 @@ impl Gate {
                 pane_profiles: BTreeMap::new(),
                 simple: BTreeMap::new(),
                 auto: auto_mode::AutoPanes::default(),
+                elsewhere: elsewhere::Elsewhere::default(),
                 sessions: BTreeMap::new(),
                 ended_switches: BTreeSet::new(),
                 own_levels: BTreeMap::new(),
@@ -2206,6 +2224,7 @@ impl Gate {
             misses: held_up::Misses::default(),
             hasher: RandomState::new(),
             began: system_clock(),
+            itself: OnceLock::new(),
         }
     }
 
@@ -2373,6 +2392,7 @@ impl Gate {
         let takes = match &change {
             UserChange::Isolated { pane, isolated } => {
                 state.lacking.heard(*pane, *isolated);
+                state.heard_here(*pane, *isolated);
                 if *isolated {
                     // Nothing that was allowed for it stays.
                     state.pane_allowed.retain(|allowed| allowed.pane != *pane);
@@ -2766,6 +2786,7 @@ impl Gate {
         // Auto mode lives for the pane, not for its session. Whoever closed
         // it, this is the way every closed pane goes.
         state.end_auto(pane, AutoEnd::Closed);
+        state.forget_elsewhere(pane);
         let dropped = state.simple.remove(&pane).is_some();
         // A wait on it ends; one that begins just now does not start.
         state.closed.insert(pane);
@@ -4370,6 +4391,13 @@ impl Gate {
         // without a question is named in its entries, and so is what let
         // text or a key through.
         let permission = self.permission_for(&record, &tool, judged.as_ref());
+        // Or the user said yes to this very call, which did not wait for it
+        // (`auto_mode::asked`): used up here, whatever becomes of the call.
+        record.answered = match permission {
+            Some(_) => None,
+            None => self.take_answer(&record, &tool, judged.as_ref()),
+        };
+        let answered = record.answered.is_some();
         // Which of the user's standing approvals it rests on: they may rest by
         // the time it is carried out. The developer mode is none.
         record.approved_by = permission
@@ -4382,6 +4410,7 @@ impl Gate {
             });
         record.allowed_by = permission
             .clone()
+            .or_else(|| answered.then(|| ANSWERED_BEFORE.to_owned()))
             .or_else(|| unasked.map(|unasked| unasked.word().to_owned()))
             .or_else(|| {
                 opening
@@ -4392,7 +4421,7 @@ impl Gate {
         // Whether the user is asked: a call of level 4 that nothing covers,
         // an address on a host that is not allowed, and text or a key of
         // level 3 where the pane is not proven to wait for it.
-        let asks = (tool.level() == Level::Run && permission.is_none())
+        let asks = (tool.level() == Level::Run && permission.is_none() && !answered)
             || opening.as_ref().is_some_and(|opening| opening.ask)
             || (types_into_pane(&tool) && unasked.is_none())
             || self.ends_a_forward_of_the_users(&record, &tool).await;
@@ -4453,7 +4482,7 @@ impl Gate {
         record: &Record,
         tool: Tool,
         unasked: Option<Unasked>,
-        born: auto_mode::Born,
+        mut born: auto_mode::Born,
         open: &OpenCall,
     ) -> Carrying {
         let executor = Arc::clone(&self.executor);
@@ -4466,13 +4495,15 @@ impl Gate {
             Box::pin(async move {
                 // From here on the window may have been told.
                 open.stands(AuditOutcome::Unknown);
-                let carried = match (tool, unasked) {
+                let carried = match (tool, unasked, born.opens_in.take()) {
                     // Let through because the program takes pasted text: as
                     // pasted text or not at all, never as keys.
-                    (Tool::WriteText { pane, text }, Some(Unasked::Paste)) => {
+                    (Tool::WriteText { pane, text }, Some(Unasked::Paste), _) => {
                         executor.write_as_paste(pane, text).await
                     }
-                    (tool, _) => executor.carry_out(tool).await,
+                    // Where the pane it comes from stands.
+                    (tool, _, Some(directory)) => executor.open_in(tool, directory).await,
+                    (tool, _, None) => executor.carry_out(tool).await,
                 }
                 .map_err(from_executor);
                 open.stands(match &carried {
@@ -4540,6 +4571,10 @@ impl Gate {
     async fn check(&self, tool: &Tool) -> Result<(), Refusal> {
         self.admit(tool)?;
         self.not_a_server(tool)?;
+        // Another window may have isolated the session of a pane since. Here,
+        // because every call passes here at its beginning and once more right
+        // before it is carried out.
+        self.look_elsewhere().await;
         // Every pane the call names: `move_pane` names two, and the second
         // is held to the same rule as the first.
         let named: Vec<u64> = tool.pane().into_iter().chain(tool.second_pane()).collect();
@@ -4788,6 +4823,14 @@ impl Gate {
         // What the user said yes to and for how long.
         let mut answered = None;
         if let Some(question_key) = question {
+            // In a pane in auto mode no command holds its client up: it is
+            // put to the user, and the call ends here.
+            let aside = judged
+                .as_ref()
+                .and_then(|judged| self.ask_aside(record, &tool, judged, question_key));
+            if let Some(told) = aside {
+                return Err(told);
+            }
             let isolations = self.isolations(&tool);
             // A simple command with no danger may be allowed by its
             // beginning; everything else of Enter once or no.
@@ -4855,6 +4898,9 @@ impl Gate {
             if verdict == Verdict::Refuse {
                 // A no and no answer alike: neither is asked again at once.
                 self.remember_refused(question_key);
+                if let Some(pane) = tool.pane() {
+                    self.state().void_answers_in(pane);
+                }
             }
             // While the approvals rest, also since the question was put, a yes
             // that would last is a yes to this call and to nothing more.
@@ -4879,7 +4925,11 @@ impl Gate {
                 Verdict::Refuse
             };
             if verdict == Verdict::Refuse {
-                return Err(fixed(RefusalCode::NotConfirmed, NOT_CONFIRMED));
+                let said = match tool {
+                    Tool::SendEnter { .. } => ENTER_NOT_CONFIRMED,
+                    _ => NOT_CONFIRMED,
+                };
+                return Err(fixed(RefusalCode::NotConfirmed, said));
             }
             // The log says by which way the yes came, so that a yes
             // nobody gave can be found (`answer_way`).
@@ -4897,11 +4947,24 @@ impl Gate {
         if let (None, Some(by)) = (question, &record.approved_by) {
             if by == PANE_AUTO {
                 // And auto mode of the pane may be off since: the later word.
-                self.auto_still_lets(record.connection, &tool, line_asked.as_deref())
-                    .await?;
+                self.auto_still_lets(record.connection, &tool).await?;
             } else if !self.still_approved(by) {
                 return Err(fixed(RefusalCode::Invalid, APPROVALS_REST));
             }
+        }
+        // The same for a yes from before this call.
+        if let Some(yes) = &record.answered {
+            self.answer_still_holds(record.connection, &tool, yes)
+                .await?;
+        }
+        // Nor anything unasked where nobody can say any more whether another
+        // window has isolated the session (`elsewhere`).
+        let is_let_through = record.allowed_by.is_some() && record.answered.is_none();
+        let is_in_doubt = tool
+            .pane()
+            .is_some_and(|pane| self.state().is_in_doubt(pane));
+        if question.is_none() && is_let_through && is_in_doubt {
+            return Err(fixed(RefusalCode::Invalid, APPROVALS_REST));
         }
         if let Some((verdict, words, sets, isolations, clicked)) = answered {
             // Only now is a permission kept: one for a pane that was
@@ -5011,6 +5074,11 @@ impl Gate {
             auto_mode::Born::default()
         };
         let carried = self.carry(record, tool, unasked, born, open).await?;
+        // What was read of a pane is held back below if the pane is isolated
+        // by now, also in another window.
+        if !matches!(expected, Expected::Done | Expected::Opened) {
+            self.look_elsewhere().await;
+        }
         // Who opened a forward decides who may end it unasked.
         if let Some(asked) = &asked {
             self.note_forward(record, asked);
@@ -5385,6 +5453,12 @@ impl Gate {
         tool: &Tool,
         judged: Option<&Judged>,
     ) -> Option<String> {
+        // Where nobody can say whether another window has isolated the session
+        // of the pane, no approval of any kind counts in it.
+        let is_in_doubt = |pane| self.state().is_in_doubt(pane);
+        if tool.pane().is_some_and(is_in_doubt) {
+            return None;
+        }
         let developer = self.developer();
         // The developer mode with its switch SSH: a pane on another
         // machine, and a simple command that only reaches one. Not
@@ -5409,11 +5483,6 @@ impl Gate {
             return None;
         }
         let for_panes = self.pane_permissions_count(&look);
-        // Nothing lets Enter through but auto mode of the pane, and that only
-        // for a line of which every reading is free of its hard list.
-        if let (Tool::SendEnter { pane }, Some(judged)) = (tool, judged) {
-            return self.auto_lets(*pane, judged.auto_free);
-        }
         if let (Tool::RunCommand { pane, .. }, Some(judged)) = (tool, judged) {
             // Only a simple command with no danger; by its whole first
             // words.
@@ -5525,6 +5594,21 @@ impl Gate {
                 } else {
                     self.sets_to_offer(*pane)
                 };
+                // What auto mode of the pane would leave asked; only asked
+                // for where it is on.
+                let limits = if self.state().has_auto(*pane) {
+                    command::auto_limits(command, &own, &ground)
+                } else {
+                    vec![command::HardLimit::Unread]
+                };
+                // Nothing of the list is in it, and something else keeps it
+                // asked: a hidden character, patterns or a record of the
+                // user's that cannot be read.
+                let why = limits
+                    .first()
+                    .map_or("Mimir cannot tell enough to let it run", |limit| {
+                        limit.reason()
+                    });
                 Ok(Some(Judged {
                     check: Check {
                         dangers: judgment.dangers.clone(),
@@ -5537,9 +5621,9 @@ impl Gate {
                         && judgment
                             .remote_target()
                             .is_some_and(|target| self.is_target_of_a_profile(&target)),
-                    auto_free: !doubtful
-                        && self.state().has_auto(*pane)
-                        && command::auto_limits(command, &own, &ground).is_empty(),
+                    auto_free: !doubtful && limits.is_empty(),
+                    why,
+                    directory: stands.directory.clone(),
                     words: judgment.words,
                     line: None,
                 }))
@@ -5582,11 +5666,7 @@ impl Gate {
                 if judgment.refused {
                     return Err(fixed(RefusalCode::Barred, SSH_FILES));
                 }
-                let auto_free = !doubtful && self.enter_is_free(*pane, standing, &own).await;
-                Ok(Some(Judged {
-                    auto_free,
-                    ..Judged::warning(judgment.dangers, line)
-                }))
+                Ok(Some(Judged::warning(judgment.dangers, line)))
             }
             _ => Ok(None),
         }
@@ -5608,6 +5688,9 @@ impl Gate {
             return None;
         }
         let pane = tool.pane()?;
+        if self.state().is_in_doubt(pane) {
+            return None;
+        }
         let patience = self.state().remotes_patience;
         let way = match tool {
             Tool::WriteText { .. } => {
@@ -6025,6 +6108,8 @@ impl Service for Gate {
         state
             .pane_allowed
             .retain(|allowed| allowed.to.connection != connection);
+        // Its questions that stand without a call, and the yeses to them.
+        state.void_questions_of(connection);
         state.own_forwards.left(connection);
         state.clients.left(connection);
     }
@@ -6174,6 +6259,9 @@ struct Record {
     named: bool,
     /// Whom to tell when the user is asked about the call. Not in the log.
     told: Mutex<Option<AskedNotice>>,
+    /// The user's yes to this very call from before it was made
+    /// (`auto_mode::asked`).
+    answered: Option<auto_mode::Answered>,
 }
 
 /// Remembers who opened a pane, until it is closed.
@@ -7140,10 +7228,14 @@ struct Judged {
     only_remote: bool,
     /// All words of a simple command; empty otherwise.
     words: Vec<String>,
-    /// A command, or the line Enter would run, that was read whole and holds
-    /// nothing of the judge's hard list: a pane in auto mode lets it run
-    /// unasked (`auto_mode`). Never for text or another key.
+    /// A command that was read whole and holds nothing of the judge's hard
+    /// list: a pane in auto mode lets it run unasked (`auto_mode`). Never for
+    /// Enter, text or another key.
     auto_free: bool,
+    /// Why auto mode leaves it asked, in fixed words for the client.
+    why: &'static str,
+    /// Where the shell stood when it was judged, as the system said it.
+    directory: Option<String>,
     /// The line at the cursor as the executor told it when the call was
     /// judged, whole, for a call that sends Enter or keys into it. Looked
     /// at again after the user's yes ([`Gate::still_as_asked`]).
@@ -7169,6 +7261,8 @@ impl Judged {
             only_remote: false,
             words: Vec::new(),
             auto_free: false,
+            why: "",
+            directory: None,
             line,
         }
     }
@@ -7274,6 +7368,7 @@ impl Record {
             approved_by: None,
             named: false,
             told: Mutex::new(None),
+            answered: None,
         }
     }
 

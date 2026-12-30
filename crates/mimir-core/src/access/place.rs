@@ -78,12 +78,14 @@ impl State {
         })
     }
 
-    /// Whether this pane is kept from clients because nothing kept can be
-    /// read of it: the place cannot be used, and the pane is none that
-    /// this run made and the user let go.
+    /// Whether this pane is kept from clients although nobody isolated it in
+    /// this window: because nothing kept can be read of it (the place cannot
+    /// be used, and the pane is none that this run made and the user let go),
+    /// or because its session is isolated in another window (`elsewhere`).
     pub(super) fn lacks(&self, pane: u64) -> bool {
-        self.lacking.unusable
-            && !(self.lacking.let_out.contains(&pane) && self.is_made_in_this_run(pane))
+        self.is_isolated_elsewhere(pane)
+            || (self.lacking.unusable
+                && !(self.lacking.let_out.contains(&pane) && self.is_made_in_this_run(pane)))
     }
 
     /// The panes kept from clients right now by the user's isolation or
@@ -98,7 +100,11 @@ impl State {
                 .collect()
         });
         Hidden {
-            named: self.isolated.clone(),
+            named: self
+                .isolated
+                .union(self.isolated_elsewhere())
+                .copied()
+                .collect(),
             all_but,
         }
     }
