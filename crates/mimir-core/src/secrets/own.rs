@@ -59,8 +59,8 @@
 //!   [`crate::record::ISOLATION_MARKS`] here. (`w-isolation-keep` keeps its
 //!   records as plain entries of the store and adds no secret.)
 //!
-//! Every entry needs its `when_gone` ([`WhenGone`]): the table does not
-//! build without it.
+//! Every entry needs its `when_gone` ([`WhenGone`]) and its `when_begun`
+//! ([`WhenBegun`]): the table does not build without them.
 
 use super::{Carried, SecretError, SecretId, Vault};
 
@@ -91,6 +91,25 @@ pub struct OwnSecret {
     pub why: &'static str,
     /// What happens when the vault lists it and its file is gone.
     pub when_gone: WhenGone,
+    /// How it reads when its first write was begun and there is no file.
+    pub when_begun: WhenBegun,
+}
+
+/// How one of Mimir's own secrets reads whose first write was begun (the
+/// index lists it without a number yet) and whose file is not there. Two
+/// things look like that: the machine went off between the index and the
+/// file, and somebody deleted the file of a write whose last step failed
+/// (finding L3 of the review of `ea61f7d0`). The vault cannot tell them
+/// apart, so every secret says which of the two is believed, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenBegun {
+    /// As one that is gone ([`WhenGone`]): nothing else would tell that it
+    /// was there, "none" would say something it does not know, and "gone"
+    /// only makes Mimir stricter and is said.
+    Missing { why: &'static str },
+    /// As one that never was: something else tells that it was there, and
+    /// its keeper finishes what a power cut broke off.
+    Absent { why: &'static str },
 }
 
 /// What happens to one of Mimir's own secrets that the vault lists and
@@ -135,6 +154,8 @@ pub struct OwnFamily {
     pub why: &'static str,
     /// What happens when the vault lists one and its file is gone.
     pub when_gone: WhenGone,
+    /// How one reads whose first write was begun and has no file.
+    pub when_begun: WhenBegun,
 }
 
 /// What the retired private keys of the record are called: this, and a
@@ -164,6 +185,11 @@ pub const OWN: [OwnSecret; 9] = [
             way_out: "the seals read as unreadable, and the user makes them anew on the page \
                       AI",
         },
+        when_begun: WhenBegun::Absent {
+            why: "the index is written before it and a mark outside the vault after it: with \
+                  a seal in the index, or the mark there, no key reads as unreadable; with \
+                  neither, a power cut broke off the making, and the next opening finishes it",
+        },
     },
     OwnSecret {
         name: crate::seal::INDEX_NAME,
@@ -171,6 +197,10 @@ pub const OWN: [OwnSecret; 9] = [
         why: "no key: the list of what is sealed, which is no secret beyond the vault",
         when_gone: WhenGone::MarkedGone {
             way_out: "as the key of the seals: unreadable, made anew by the user",
+        },
+        when_begun: WhenBegun::Absent {
+            why: "its first write is an empty index, and the key is written right after it, \
+                  which gives the index its number: until then there is no seal to lose",
         },
     },
     OwnSecret {
@@ -180,6 +210,10 @@ pub const OWN: [OwnSecret; 9] = [
         when_gone: WhenGone::LeftOut {
             way_out: "it is read only when the seals are made anew, and written again from \
                       the index when it says something else",
+        },
+        when_begun: WhenBegun::Absent {
+            why: "a copy of what the index of the seals holds, which is written before it: \
+                  the next change of the index writes it again",
         },
     },
     OwnSecret {
@@ -193,16 +227,26 @@ pub const OWN: [OwnSecret; 9] = [
             way_out: "the record is orphaned, and the user makes its key anew on the page \
                       Vault",
         },
+        when_begun: WhenBegun::Absent {
+            why: "its public half beside the record is its witness: with it there, no key \
+                  reads as orphaned; without it nothing was sealed yet, and a key is made",
+        },
     },
     OwnSecret {
         name: super::WAY_PINS,
         on_new_key: OnNewKey::Carried,
         why: "no key: what each hardware key granted for its PIN, which a new key of the \
-              vault reads to wrap the ways",
+              vault reads to wrap the ways, the question it is asked (which stands in the \
+              head in clear as well) and which other keys it denied",
         when_gone: WhenGone::LeftOut {
             way_out: "the ways cannot be vouched for, the page says so, and every change of \
                       the ways (a new key of the vault too, in the same step) writes the \
                       record anew from the head, with nothing known of any PIN",
+        },
+        when_begun: WhenBegun::Missing {
+            why: "nothing else tells that there was one: \"none\" would vouch for whatever \
+                  ways the head has. The page says that it is lost, and every change of the \
+                  ways still works",
         },
     },
     OwnSecret {
@@ -210,6 +254,11 @@ pub const OWN: [OwnSecret; 9] = [
         on_new_key: OnNewKey::Carried,
         why: "no key: up to when the record of each pane is kept from clients",
         when_gone: WhenGone::Strictest(crate::record::marks_closed_through),
+        when_begun: WhenBegun::Missing {
+            why: "nothing else tells that a pane was isolated: \"none\" reads as \"never \
+                  isolated\" and would open its record to clients. Missing keeps every \
+                  record from them, and the page names the way out",
+        },
     },
     OwnSecret {
         name: crate::limits::register::LIMITS_NAME,
@@ -221,6 +270,11 @@ pub const OWN: [OwnSecret; 9] = [
                       so the strictest holds everywhere until the user makes the seals anew \
                       on the page AI, which writes it anew as well",
         },
+        when_begun: WhenBegun::Absent {
+            why: "its keeper has a mark outside the vault that says whether a register was \
+                  made: with it, none reads as unreadable; without it, the making broke off, \
+                  and the register is made again",
+        },
     },
     OwnSecret {
         name: crate::limits::register::BARS_NAME,
@@ -229,6 +283,10 @@ pub const OWN: [OwnSecret; 9] = [
         when_gone: WhenGone::MarkedGone {
             way_out: "as the levels and sets: one of the two without the other reads as \
                       unreadable",
+        },
+        when_begun: WhenBegun::Absent {
+            why: "as the levels and sets, which are written after it: with them there, no bar \
+                  lists read as unreadable",
         },
     },
     OwnSecret {
@@ -239,6 +297,11 @@ pub const OWN: [OwnSecret; 9] = [
             way_out: "the next look at the logs finds something that vouches for nothing, \
                       says so in the log (`vault_log_cut`) and writes it anew; \"none\" would \
                       have hidden a log that was cut",
+        },
+        when_begun: WhenBegun::Missing {
+            why: "nothing else tells what the logs ended with: \"none\" would hide a log that \
+                  was cut. Missing costs one entry in the log after a power cut at the very \
+                  first write, and the same look writes it anew",
         },
     },
 ];
@@ -253,6 +316,10 @@ pub const OWN_FAMILIES: [OwnFamily; 1] = [OwnFamily {
     when_gone: WhenGone::LeftOut {
         way_out: "what was sealed to it does not open any more; the record says how many \
                   files it could not open",
+    },
+    when_begun: WhenBegun::Missing {
+        why: "only a new key of the vault writes one, whole and with its number: one that is \
+              only begun is nothing Mimir leaves behind, and nothing else names it",
     },
 }];
 
@@ -480,6 +547,18 @@ pub fn when_gone(id: &SecretId) -> Option<WhenGone> {
         return Some(own.when_gone);
     }
     family_of(id).map(|family| family.when_gone)
+}
+
+/// Whether this secret counts as gone, not as never there, when its first
+/// write was begun and there is no file ([`WhenBegun`]). A secret of the
+/// user's is then simply not there.
+pub(super) fn begun_is_missing(id: &SecretId) -> bool {
+    let when_begun = OWN
+        .iter()
+        .find(|own| own.name == id.as_str())
+        .map(|own| own.when_begun)
+        .or_else(|| family_of(id).map(|family| family.when_begun));
+    matches!(when_begun, Some(WhenBegun::Missing { .. }))
 }
 
 /// What a vault with a new key carries in the place of Mimir's own secrets

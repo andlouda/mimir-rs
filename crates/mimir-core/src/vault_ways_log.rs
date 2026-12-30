@@ -82,10 +82,22 @@ pub(crate) fn around(
             while let Some(note) = vault.take_new_key_note() {
                 write_all(log, note.given_up.iter().map(|kind| kind.word()));
                 write_all(log, word_of(Some(note.stand), act));
+                // The log has them, or counts them as not written. What is
+                // left in the vault is said again at the next opening.
+                let _ = vault.given_up_is_said(&note.given_up);
             }
             answer
         }
     }
+}
+
+/// After the vault was opened: writes what a new key gave up and the log
+/// never got, because the run ended between the two (finding L2 of the
+/// review of `ea61f7d0`). The words stood in the vault with the new key.
+pub(crate) fn left_unsaid(vault: &Vault, log: &SecurityLog) {
+    let unsaid = vault.given_up_unsaid().unwrap_or_default();
+    write_all(log, unsaid.iter().map(|kind| kind.word()));
+    let _ = vault.given_up_is_said(&unsaid);
 }
 
 /// The word for a change of this kind made in this state, if it has one.

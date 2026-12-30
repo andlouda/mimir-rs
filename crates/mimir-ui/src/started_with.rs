@@ -353,8 +353,12 @@ pub struct StartedWith {
     pub no_mark: Option<String>,
 }
 
-/// The features this program was built with, by their names in
-/// `crates/mimir-ui/Cargo.toml`.
+/// How a build without the feature `hardware-key` is named, as cargo is told
+/// to build it.
+const WITHOUT_HARDWARE_KEY: &str = "--no-default-features";
+
+/// What this program was built with beyond a release program, by the names
+/// in `crates/mimir-ui/Cargo.toml`, and what it lacks of one.
 pub fn features() -> Vec<&'static str> {
     let mut features = Vec::new();
     if cfg!(feature = "system-keyring") {
@@ -362,6 +366,11 @@ pub fn features() -> Vec<&'static str> {
     }
     if cfg!(feature = "test-mode") {
         features.push("test-mode");
+    }
+    // In a release program by default, so what is said is that it is not in
+    // this one: without it no hardware key opens the vault.
+    if !cfg!(feature = "hardware-key") {
+        features.push(WITHOUT_HARDWARE_KEY);
     }
     features
 }

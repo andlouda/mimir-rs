@@ -11,7 +11,9 @@ use std::future::Future;
 use std::sync::Arc;
 
 use gpui::{App, AsyncApp, Entity, WindowHandle};
-use mimir_core::access::{BarStanding, Begun, Clicked, Gate, ListInForce, UserChange};
+use mimir_core::access::{
+    BarStanding, Begun, Clicked, Gate, HeldUp, HeldUpBy, ListInForce, UserChange,
+};
 use mimir_core::Core;
 use mimir_proto::{ErrorCode, IsolatedHow, PaneId, Request, Response};
 use rust_i18n::t;
@@ -219,20 +221,21 @@ pub async fn lift_in_order(
 
 /// Says at the bottom of the window whenever the user confirmed something and
 /// the gate did not do it (`GateWork::tell_void`): what they see on the page
-/// is then not what they said yes to.
+/// is then not what they said yes to. What keeps every yes from being written is
+/// named from the second time on ([`why_void`]).
 pub fn say_what_came_to_nothing(
     work: &GateWork,
     window: WindowHandle<Workspace>,
     cx: &mut AsyncApp,
 ) {
     // Room for one: a second one says the same.
-    let (void, mut voids) = mpsc::channel::<()>(1);
-    work.tell_void(move || {
-        let _ = void.try_send(());
+    let (void, mut voids) = mpsc::channel::<Option<HeldUp>>(1);
+    work.tell_void(move |held_up| {
+        let _ = void.try_send(held_up);
     });
     cx.spawn(async move |cx: &mut AsyncApp| {
-        while voids.recv().await.is_some() {
-            let said = t!("notice.yes_void").into_owned();
+        while let Some(held_up) = voids.recv().await {
+            let said = why_void(held_up.as_ref());
             let shown = cx
                 .update(|cx| window.update(cx, |workspace, _, cx| workspace.show_notice(said, cx)));
             if shown.is_err() {
@@ -241,6 +244,22 @@ pub fn say_what_came_to_nothing(
         }
     })
     .detach();
+}
+
+/// Why a yes came to nothing, in words. Once it may be anything, and confirming
+/// it once more helps; where something on this machine is in the way each time,
+/// what it is and where.
+pub fn why_void(held_up: Option<&HeldUp>) -> String {
+    let Some(held_up) = held_up.filter(|held_up| held_up.again) else {
+        return t!("notice.yes_void").into_owned();
+    };
+    let place = held_up.place.display().to_string();
+    let said = match held_up.by {
+        HeldUpBy::DataLock | HeldUpBy::MarksLock => t!("notice.yes_held_up_lock", place = place),
+        HeldUpBy::MarksUnwritable => t!("notice.yes_held_up_unwritable", place = place),
+        HeldUpBy::MarksChange => t!("notice.yes_held_up_changes", place = place),
+    };
+    said.into_owned()
 }
 
 /// Says at the bottom of the window whenever more lines of Mimir's own log

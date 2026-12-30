@@ -21,7 +21,7 @@ use super::named_list::{ListInForce, NamedList};
 use super::{Clicked, Gate, SealedKind, Unconfirmed, UserChange, Yes};
 use crate::audit::AuditEntry;
 use crate::bar_sets::{
-    local_mode_holds, named_in_log, read_bar, read_local, LocalMode, LOCAL_MODE_KIND,
+    local_entries, local_mode_holds, named_in_log, read_bar, read_local, LocalMode, LOCAL_MODE_KIND,
 };
 use crate::limits::Take;
 use crate::seal::{HowKept, Reading, Seals};
@@ -49,10 +49,11 @@ pub(super) fn unconfirmed_local_mode(
     reading: &Reading,
     seals: &Seals,
 ) -> Option<Unconfirmed> {
-    let (read, mode) = read_local(store, reading)?;
-    if local_mode_holds(seals, &read, &mode) {
+    let local = read_local(store, reading)?;
+    if local_mode_holds(seals, &local) {
         return None;
     }
+    let read = local.read;
     // The list by its name, or by its id: only the one of Mimir has none.
     let list = NamedList::in_content(store, reading, read.shown_only());
     let name = list.as_ref().map(|(list, _)| list.name.clone());
@@ -72,10 +73,11 @@ impl Gate {
             return LocalHookMode::default();
         };
         let seals = self.seals();
-        let Some((read, mode)) = read_local(&store, &seals.reading()) else {
+        let Some(local) = read_local(&store, &seals.reading()) else {
             return LocalHookMode::default();
         };
-        let counts = local_mode_holds(&seals, &read, &mode);
+        let counts = local_mode_holds(&seals, &local);
+        let mode = local.mode;
         LocalHookMode {
             bar: if counts {
                 read_bar(&store, &seals, mode.bar_set.as_deref())
@@ -117,19 +119,22 @@ impl Gate {
             let Ok(id) = Store::new_id() else {
                 return false;
             };
-            // One entry says it: any other goes first. The register comes last:
-            // it holds down an older entry whose seal still stands, and a run
-            // that breaks off before it leaves a hook that asks.
+            // One entry says it: any other goes once this one counts, so a yes
+            // that comes to nothing, or breaks off, leaves the one of before.
+            // The register comes last: until then it allows what it allowed.
             let others = self.local_mode_entries(&store);
-            let counts = others
-                .iter()
-                .all(|old| self.delete_with_seal(&store, LOCAL_MODE_KIND, old))
-                && self.put_yes(yes, &store, LOCAL_MODE_KIND, &id, &mode);
-            if counts && self.lift_hook_or_unseal(&id, list, yes) {
+            if !self.put_yes(yes, &store, LOCAL_MODE_KIND, &id, &mode) {
+                return false;
+            }
+            // The yes is written: these go whatever comes now. A "no" to it
+            // deletes every entry of the kind itself.
+            let is_alone = self.end_local_modes(&store, &others);
+            if is_alone && self.lift_hook_or_unseal(&id, list, yes) {
                 return true;
             }
             // Nothing of a yes that is none stays.
             let _ = store.delete(LOCAL_MODE_KIND, &id);
+            let _ = self.seals().take_back(LOCAL_MODE_KIND, &id);
             false
         };
         let done = self.gives(clicked.seen, write) == Some(true);
@@ -209,6 +214,80 @@ impl Gate {
             let _ = self.note_user(LOCAL_ASKS);
         }
         click.removed > 0 && !click.failed && !click.seal_left
+    }
+
+    /// Ends these entries of the kind, with their seals. The entry first: one
+    /// without its seal could be read in the place of one that stays. `false` if
+    /// something of one is left.
+    fn end_local_modes(&self, store: &Store, ids: &[String]) -> bool {
+        ids.iter().all(|id| {
+            store.delete(LOCAL_MODE_KIND, id).is_ok() && self.seals().unseal(LOCAL_MODE_KIND, id)
+        })
+    }
+
+    /// The user confirms the entry `id` on the page "AI", inside
+    /// [`Gate::gives`]: `seal` makes its seal. It is the one word about the hook
+    /// from then on, so any other entry goes, as with the choice on the page
+    /// "Hooks"; the register last, and if that may not be lifted any more the
+    /// seal goes again.
+    pub(super) fn confirm_local_mode(
+        &self,
+        yes: Yes<'_>,
+        store: &Store,
+        id: &str,
+        list: Option<&str>,
+        seal: impl FnOnce() -> bool,
+    ) -> bool {
+        let mut others = self.local_mode_entries(store);
+        others.retain(|other| other != id);
+        if !seal() {
+            return false;
+        }
+        if self.end_local_modes(store, &others) {
+            return self.lift_hook_or_unseal(id, list, yes);
+        }
+        self.seals().dropped(LOCAL_MODE_KIND, id);
+        false
+    }
+
+    /// The entries that go where several count, for [`Gate::settle_drafts`],
+    /// and whether they are in dispute. A yes broke off before it ended the
+    /// older one, or somebody put one back.
+    ///
+    /// - **They do not say the same:** all of them. Nobody can tell which is the
+    ///   user's last word: the register is lifted last, so it may still name the
+    ///   list of before, and the time in an entry is anybody's to write (finding
+    ///   C-1 of the review of `w-gv4b`).
+    /// - **They say the very same:** all but the newest.
+    pub(super) fn second_local_modes(&self, store: &Store) -> (Vec<String>, bool) {
+        let mut counting = local_entries(store, &self.seals().reading());
+        counting.retain(|(read, _)| read.counts());
+        let is_disputed = counting.iter().any(|(_, mode)| *mode != counting[0].1);
+        let stay = usize::from(!is_disputed);
+        let go = counting.iter().skip(stay);
+        let ids: Vec<String> = go.map(|(read, _)| read.id().to_owned()).collect();
+        (ids, is_disputed)
+    }
+
+    /// Ends those. In a dispute the hook asks from then on, by the register
+    /// first: with that an entry of before counts for nothing, whoever puts it
+    /// back with its seal. `true` if one is over by this. Only in the turn of all
+    /// windows.
+    pub(super) fn settle_local_modes(&self, store: &Store) -> bool {
+        let (ids, is_disputed) = self.second_local_modes(store);
+        if is_disputed {
+            let _ = self.seals().limits_take(&[Take::HookAsks]);
+        }
+        for id in &ids {
+            let _ = self.end_local_modes(store, std::slice::from_ref(id));
+        }
+        is_disputed && !self.second_local_modes(store).1
+    }
+
+    /// Writes that the hook asks, once a dispute is over: the last word of the
+    /// log about it is one of those that went.
+    pub(super) fn note_local_mode_settled(&self) {
+        let _ = self.note_user(LOCAL_ASKS);
     }
 
     /// The ids of every live entry of the kind, whatever it says.

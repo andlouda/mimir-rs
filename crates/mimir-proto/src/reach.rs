@@ -128,8 +128,12 @@ impl Request {
             | Request::VaultWays {}
             | Request::HardwareKey {}
             | Request::UnlockVaultWithKey { .. }
+            | Request::ProveForVaultKey { .. }
+            | Request::ForgetVaultProof {}
+            | Request::SetMasterByKey { .. }
             | Request::AddVaultKey { .. }
             | Request::RemoveVaultWay { .. }
+            | Request::KeepOnlyVaultWays { .. }
             | Request::ChangeMasterPassword { .. }
             | Request::VaultHealth {}
             | Request::AnswerForNewVaultKey { .. }

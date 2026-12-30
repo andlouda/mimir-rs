@@ -43,6 +43,9 @@ pub fn key(code: ErrorCode) -> Option<&'static str> {
         | ErrorCode::Locked
         | ErrorCode::WrongSecret
         | ErrorCode::TooFewWays
+        | ErrorCode::KeyAlreadyAWay
+        | ErrorCode::KeysNotApart
+        | ErrorCode::ProofOver
         | ErrorCode::KeysNeeded
         | ErrorCode::MasterNeeded
         | ErrorCode::Inconsistent

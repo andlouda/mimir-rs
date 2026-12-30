@@ -365,7 +365,6 @@ use std::fmt;
 use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -404,6 +403,8 @@ mod at_click;
 mod bars;
 mod carried_debug;
 mod clients;
+mod drafts;
+mod held_up;
 mod hops;
 mod kept_limits;
 mod levels;
@@ -440,6 +441,7 @@ pub use clients::{
     usable_client_name, ClientNotMade, Knock, ListedClient, MadeClient, Peer, CLIENT_HELLOS,
     CLIENT_LEVEL, CLIENT_MADE, CLIENT_PINNED, CLIENT_REMOVED, CLIENT_UNPINNED, REFUSED_HELLOS,
 };
+pub use held_up::{HeldUp, HeldUpBy, YES_HELD_UP, YES_NOT_TAKEN_BACK};
 pub use kept_limits::{KeptLimit, LIMITS_LIFTED};
 use levels::{LevelValue, SessionPlace};
 pub(crate) use limits::{sealed_levels, sealed_limits};
@@ -2070,9 +2072,9 @@ pub struct Gate {
     client_nos: ClientsBeside,
     /// That the user said no at all, for the other windows (`yes`).
     later_no: LaterNo,
-    /// A yes came to nothing for want of the turn of all windows
+    /// The yeses that came to nothing without a "no" of this window
     /// ([`Gate::take_turn_missed`]).
-    turn_missed: AtomicBool,
+    misses: held_up::Misses,
     /// Makes the keys of refused questions, so that no text is kept.
     hasher: RandomState,
     /// When this gate was made, by the clock of the system (the one tmux
@@ -2151,7 +2153,7 @@ impl Gate {
             clients_bell: watch::Sender::new(()),
             client_nos: ClientsBeside::new(),
             later_no: LaterNo::default(),
-            turn_missed: AtomicBool::new(false),
+            misses: held_up::Misses::default(),
             hasher: RandomState::new(),
             began: system_clock(),
         }
@@ -2810,7 +2812,7 @@ impl Gate {
     }
 
     /// Writes the switch of a session as on, and seals it where there is a
-    /// vault. `true` if the entry counts now; else none is left. Called
+    /// vault. `true` if the entry counts now; else none was written. Called
     /// with the turn at the switches. Not written if the user took
     /// something away since `seen` ([`Gate::gives`]).
     fn keep_switch(&self, store: &Store, session: &PaneSession, seen: Seen) -> bool {
@@ -2826,12 +2828,11 @@ impl Gate {
         let written = self.gives(seen, |yes| {
             self.put_yes(yes, store, SWITCH_KIND, &id, &value)
         });
-        if written == Some(true) {
+        let is_on = written == Some(true);
+        if is_on {
             self.state().ended_switches.remove(&id);
-            return true;
         }
-        self.end_entry(store, &id);
-        false
+        is_on
     }
 
     /// Takes the switch of a pane away, from memory and with its entry.
@@ -3653,14 +3654,14 @@ impl Gate {
         self.gives(clicked.seen, |yes| self.drop_own_pattern(yes, id)) == Some(true)
     }
 
-    /// The write of it, for who has the turn. No seal is made here that could
-    /// be taken back, so it looks once more right before.
+    /// The write of it, for who has the turn. A pattern that is added again
+    /// meanwhile has an entry of its own ([`Gate::add_own_pattern`]).
     fn drop_own_pattern(&self, yes: Yes<'_>, id: &str) -> bool {
-        if self.rights_wait_for_vault() || !self.stands(yes) {
+        if self.rights_wait_for_vault() {
             return false;
         }
         self.store()
-            .is_some_and(|store| self.delete_with_seal(&store, DANGER_KIND, id))
+            .is_some_and(|store| self.end_yes_with_seal(yes, &store, DANGER_KIND, id))
     }
 
     /// Allows links to a host for good: [`Gate::add_rule`].
@@ -3909,11 +3910,9 @@ impl Gate {
                     && self.lift_confirmed_sets(&now.content, yes)
             }
             SealedKind::BarList => sealed(yes, BAR_KIND),
-            // The seal first: the register is what holds an older one down. If
-            // that may not be lifted any more, the seal goes again.
             SealedKind::LocalHookMode => limits::list_of_mode(&now.content).is_some_and(|list| {
-                let sealed = sealed(yes, LOCAL_MODE_KIND);
-                sealed && self.lift_hook_or_unseal(id, list.as_deref(), yes)
+                let seal = || sealed(yes, LOCAL_MODE_KIND);
+                self.confirm_local_mode(yes, &store, id, list.as_deref(), seal)
             }),
             // The user says the change was theirs: the entry as the page
             // showed it is sealed, or the seal of one that is gone goes.
@@ -4001,12 +4000,12 @@ impl Gate {
         // What the seal of the entry keeps goes back into the store, read in
         // the one step with the write.
         let put_back = |stored_kind: &str| {
-            given(&|_| {
+            given(&|yes| {
                 let kept = match seals.reading() {
                     Reading::Open(opened) => opened.kept_of(stored_kind, id),
                     _ => None,
                 };
-                kept.is_some_and(|value| store.put(stored_kind, id, &value).is_ok())
+                kept.is_some_and(|value| self.place_yes(yes, &store, stored_kind, id, &value))
             })
         };
         let done = match kind {
@@ -4077,7 +4076,9 @@ impl Gate {
             // Kept: the words its seal keeps go back into the store, under
             // its id, and its seal stays as it was.
             SealedKind::PatternRemoved => put_back(DANGER_KIND),
-            SealedKind::PaneLevel => given(&|_| self.delete_with_seal(&store, PANE_LEVEL_KIND, id)),
+            SealedKind::PaneLevel => {
+                given(&|yes| self.end_yes_with_seal(yes, &store, PANE_LEVEL_KIND, id))
+            }
             SealedKind::ApprovalSet => self.delete_with_seal(&store, SET_KIND, id),
             SealedKind::Preset => self.remove_preset(id),
             SealedKind::PaneSets => self.discard_pane_sets(&store, shown, clicked),
@@ -4089,7 +4090,7 @@ impl Gate {
             // Kept: what its seal keeps goes back into the store.
             SealedKind::PaneLevelRemoved => put_back(PANE_LEVEL_KIND),
             SealedKind::BarList => given(&|yes| {
-                self.delete_with_seal(&store, BAR_KIND, id) && self.lift_bar_list(id, yes)
+                self.end_yes_with_seal(yes, &store, BAR_KIND, id) && self.lift_bar_list(id, yes)
             }),
             // Every entry of the mode, as the choice on the page "Hooks" does
             // it: an older one with its seal would hold again behind the one

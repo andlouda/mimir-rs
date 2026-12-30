@@ -489,7 +489,7 @@ fn a_duration_is_written_in_its_two_largest_units() {
 
 #[test]
 fn the_lamp_says_how_many_agents_wait() {
-    assert_eq!(lamp_text(0), "Nobody waits");
+    assert_eq!(lamp_text(0), "Mimir sees nobody waiting");
     assert_eq!(lamp_text(1), "1 agent waits for you");
     assert_eq!(lamp_text(2), "2 agents wait for you");
     assert_eq!(lamp_text(12), "12 agents wait for you");
@@ -537,9 +537,12 @@ fn at_the_usual_width_the_lamp_says_who_waits_in_words_that_are_whole() {
         assert!(whole_in_lamp(&text, SIDEBAR_WIDTH), "{locale}: {text}");
         assert_eq!(number_in(&text), Some(waiting), "{locale}: {text}");
     }
-    // While nobody waits the lamp says so in full, as before.
-    assert_eq!(lamp_text_in(0, SIDEBAR_WIDTH, "en"), "Nobody waits");
-    assert_eq!(lamp_text_in(0, SIDEBAR_WIDTH, "de"), "Niemand wartet");
+    // While nobody waits the lamp says what Mimir sees, whole.
+    for (locale, expected) in [("en", "None seen"), ("de", "Niemand gesehen")] {
+        let text = lamp_text_in(0, SIDEBAR_WIDTH, locale);
+        assert_eq!(text, expected);
+        assert!(whole_in_lamp(&text, SIDEBAR_WIDTH), "{locale}: {text}");
+    }
 }
 
 #[test]
@@ -581,7 +584,8 @@ fn at_its_least_width_the_lamp_still_says_the_number() {
         assert_eq!(number_in(&text), Some(waiting), "{locale}: {text}");
     }
     // Nobody waits: one word that is whole says more than two that are cut.
-    assert_eq!(lamp_text_in(0, SIDEBAR_MIN_WIDTH, "en"), "Nobody");
+    // In English two of them are whole there.
+    assert_eq!(lamp_text_in(0, SIDEBAR_MIN_WIDTH, "en"), "None seen");
     assert_eq!(lamp_text_in(0, SIDEBAR_MIN_WIDTH, "de"), "Niemand");
 }
 
@@ -630,8 +634,15 @@ fn at_every_width_the_lamp_says_the_number_and_never_fewer_words_than_have_room(
 fn the_texts_of_the_sidebar_exist_in_german_and_english() {
     let text = mimir_ui::text;
 
-    assert_eq!(text("sidebar.waiting_none", "de"), "Niemand wartet");
-    assert_eq!(text("sidebar.waiting_none", "en"), "Nobody waits");
+    // What Mimir sees: an agent it does not know may wait.
+    assert_eq!(
+        text("sidebar.waiting_none", "de"),
+        "Mimir sieht niemanden warten"
+    );
+    assert_eq!(
+        text("sidebar.waiting_none", "en"),
+        "Mimir sees nobody waiting"
+    );
     assert_eq!(text("sidebar.waiting_one", "de"), "1 Agent wartet auf dich");
     assert_eq!(text("sidebar.waiting_one", "en"), "1 agent waits for you");
     assert_eq!(
@@ -644,6 +655,7 @@ fn the_texts_of_the_sidebar_exist_in_german_and_english() {
     );
     // The same in fewer words, for a lamp that has no room for all of them.
     let shorter = [
+        ("sidebar.waiting_none_seen", "Niemand gesehen", "None seen"),
         ("sidebar.waiting_none_short", "Niemand", "Nobody"),
         (
             "sidebar.waiting_one_short",

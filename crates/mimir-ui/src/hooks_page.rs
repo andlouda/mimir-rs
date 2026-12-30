@@ -306,6 +306,9 @@ pub enum HooksPageEvent {
 pub enum Outcome {
     /// The file was written; the old one is kept here, if there was one.
     Saved { backup: Option<PathBuf> },
+    /// Checking was taken out and the file went with it: Mimir had made it
+    /// for its entries, and it held nothing else.
+    FileRemoved,
     /// The file holds these hooks already.
     Unchanged,
     /// A draft has to be saved or discarded before the recommended hooks
@@ -958,6 +961,30 @@ impl HooksPage {
         self.check_command().is_none() && self.checking_with_any_bar(which)
     }
 
+    /// How the checking hook of a file stands, in words, with its mark. An
+    /// entry for another mode or bar list than the one that holds runs all
+    /// the same, so it is not "off".
+    pub fn checking_text(&self, which: Which) -> (&'static str, String) {
+        let checking = self.checking_on(which);
+        let there = checking || self.checking_with_any_bar(which);
+        // An entry whose program is not Mimir's any more checks nothing.
+        match (there, self.program_checks()) {
+            (false, _) => (MISSING_MARK, t!("hooks.checking_off").into_owned()),
+            (true, _) if self.switched_off() => {
+                (FAILED_MARK, t!("hooks.switched_off_here").into_owned())
+            }
+            (true, Checks::No) => (
+                FAILED_MARK,
+                t!("hooks.checking_off_by_program").into_owned(),
+            ),
+            (true, _) if !checking => (FAILED_MARK, t!("hooks.checking_old_entry").into_owned()),
+            (true, Checks::Compared) => (ON_MARK, t!("hooks.checking_on").into_owned()),
+            (true, Checks::NotCompared) => {
+                (ON_MARK, t!("hooks.checking_on_not_compared").into_owned())
+            }
+        }
+    }
+
     /// Whether calls are checked by the hook of this file: it is set up, and
     /// its program is the one that was installed, or one nobody can
     /// compare.
@@ -1013,7 +1040,7 @@ impl HooksPage {
         let had_file = file.loaded.seen.bytes().is_some();
         let result =
             claude_hooks::save_checking(&path, &file.loaded.seen, on, &command, request, &*audit);
-        let outcome = match result {
+        let mut outcome = match result {
             Ok(Saved::Written) => Outcome::Saved {
                 backup: had_file.then(|| claude_hooks::backup_path(&path)),
             },
@@ -1024,6 +1051,11 @@ impl HooksPage {
             if let Some(file) = self.file_mut(which) {
                 // What is on the disk now is what the page shows.
                 *file = FileView::read(which, &path);
+                // The core deletes a file only here, and only one it made.
+                let gone = file.loaded.state == FileState::Missing;
+                if !on && gone && matches!(outcome, Outcome::Saved { .. }) {
+                    outcome = Outcome::FileRemoved;
+                }
             }
         }
         self.tell(which, outcome, cx);
@@ -1709,21 +1741,7 @@ impl HooksPage {
         // The checking hook of this file: whether it is on, and the one
         // action that sets it up or takes it out.
         let checking = self.checking_on(which);
-        // An entry whose program is not Mimir's any more checks nothing.
-        let (mark, state) = match (checking, self.program_checks()) {
-            (true, _) if self.switched_off() => {
-                (FAILED_MARK, t!("hooks.switched_off_here").into_owned())
-            }
-            (false, _) => (MISSING_MARK, t!("hooks.checking_off").into_owned()),
-            (true, Checks::Compared) => (ON_MARK, t!("hooks.checking_on").into_owned()),
-            (true, Checks::NotCompared) => {
-                (ON_MARK, t!("hooks.checking_on_not_compared").into_owned())
-            }
-            (true, Checks::No) => (
-                FAILED_MARK,
-                t!("hooks.checking_off_by_program").into_owned(),
-            ),
-        };
+        let (mark, state) = self.checking_text(which);
         stops.push(
             blocks,
             false,
@@ -2131,7 +2149,7 @@ impl HooksPage {
         }
         if let Some(outcome) = &file.outcome {
             let mark = match outcome {
-                Outcome::Saved { .. } | Outcome::Unchanged => ON_MARK,
+                Outcome::Saved { .. } | Outcome::FileRemoved | Outcome::Unchanged => ON_MARK,
                 _ => FAILED_MARK,
             };
             stops.push(
@@ -2450,6 +2468,7 @@ pub fn outcome_text(outcome: &Outcome) -> String {
             t!("hooks.saved", backup = backup).into_owned()
         }
         Outcome::Saved { backup: None } => t!("hooks.saved_new").into_owned(),
+        Outcome::FileRemoved => t!("hooks.removed_file_gone").into_owned(),
         Outcome::Unchanged => t!("hooks.unchanged").into_owned(),
         Outcome::SaveFirst => t!("hooks.save_first").into_owned(),
         Outcome::NoAudit => t!("hooks.no_audit").into_owned(),

@@ -382,6 +382,10 @@ pub enum KeyError {
     /// The key cannot do what the vault needs.
     #[error("the hardware key cannot do what the vault needs")]
     NotSupported,
+    /// The key does not know the credential it was asked for: another
+    /// device made it, or the key was reset since.
+    #[error("the hardware key does not know this credential")]
+    NotThisKey,
     /// Anything else, as one plain line that holds no secret.
     #[error("the hardware key failed: {0}")]
     Other(String),
@@ -596,6 +600,23 @@ impl<A: Authenticator> Guard<A> {
     /// VH2-L4).
     pub fn protection_refused<T>(&self, attempt: &Attempt<T>) -> bool {
         protection_refused(attempt) && !self.took_a_try
+    }
+
+    /// Whether the key answered the attempt that just came back with "this
+    /// credential is not mine", and that is all that happened: its count
+    /// could be read afterwards, and no try is gone. Only then is it known
+    /// to be another key than the one that made the credential
+    /// (`crate::secrets::Vault::tell_apart`); a refusal under the same name
+    /// that cost a try may have been a wrong PIN.
+    pub fn not_this_key<T>(&self, attempt: &Attempt<T>) -> bool {
+        let said = matches!(
+            attempt,
+            Attempt::Refused {
+                why: KeyError::NotThisKey,
+                left: Some(_),
+            }
+        );
+        said && !self.took_a_try
     }
 
     /// The one way to the key. Every safeguard is a check of its own that

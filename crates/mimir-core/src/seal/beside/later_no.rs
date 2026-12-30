@@ -10,9 +10,19 @@
 //! It is a new random word each time and no number. So a "no" needs neither the
 //! turn nor what stood there before, and nothing about it can be lost: another
 //! word than at the click, or none, voids the yes that waits, and that is all
-//! it ever does. It has no key; whoever writes it can only void a yes. Whoever
-//! puts the very word of before back, before the other window looks, hides that
-//! "no" from a yes that waits at that moment.
+//! it ever does. It has no key; whoever writes it can only void a yes. The very
+//! word of before, put back, is another file or a later change of it, and both
+//! are compared as well ([`Mark`]; finding L1 of the review of 29 December 2026).
+//!
+//! # Every draft goes with it
+//!
+//! A yes is written as a draft first and put in the place of its entry in one
+//! step (`crate::store::Prepared`). A "no" writes its mark, then removes every
+//! draft of every window, and only then reads and changes the entry it is about.
+//! A yes makes its draft and looks at the mark after that. So a mark the yes did
+//! not see was written when its draft was there already, and the draft is gone
+//! before it could be put anywhere; or it was in its place before the "no" read
+//! the entry. No order of the two, and no time, writes a yes over a "no".
 //!
 //! # A "no" that cannot be written
 //!
@@ -23,6 +33,8 @@
 
 use std::fs::File;
 use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -48,19 +60,39 @@ const TRIES: u32 = 5;
 const TRIES_TO_WRITE: u32 = 15;
 const BETWEEN_TRIES: Duration = Duration::from_millis(2);
 
+/// A mark: its word, and the file that says it. A program without the rights of
+/// the system cannot set the time of a change back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Mark {
+    word: String,
+    /// The number of the file and when it was changed; `None` if that was not
+    /// looked at, and then the next look finds another one.
+    file: Option<(u64, i64, i64)>,
+}
+
 /// What stands there.
 #[derive(Debug, PartialEq, Eq)]
 enum Stands {
-    /// This word, or no mark.
-    Is(Option<String>),
+    /// This one, or no mark.
+    Is(Option<Mark>),
     /// It cannot be opened right now.
     Unread,
+}
+
+/// Why no yes may be written although this window has the turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoYes {
+    /// A "no" could not be told here: the mark takes no write.
+    NotWritten,
+    /// Somebody holds the lock on the directory of the marks: a window with a
+    /// "no" it could not tell yet, or another program.
+    Held,
 }
 
 #[derive(Default)]
 struct Known {
     /// What stood there at the last look; `None` before the first.
-    last: Option<Option<String>>,
+    last: Option<Option<Mark>>,
     /// How often another window said no since the first look.
     heard: u64,
     /// A "no" of this window that could not be written down.
@@ -110,24 +142,38 @@ impl LaterNo {
     /// "no" of the other window from this one. The word that stands is never
     /// written again: it may be another one by now. And no window may have one it
     /// could not write yet ([`Self::is_held_back`]).
-    pub(crate) fn works(&self, store: Option<&Arc<Store>>, turn: Alone<'_>) -> bool {
+    pub(crate) fn works(&self, store: Option<&Arc<Store>>, turn: Alone<'_>) -> Result<(), NoYes> {
         let Some(store) = store else {
-            return true;
+            return Ok(());
         };
         let mut known = lock(&self.known);
         known.look(store);
-        let stands = known.last.as_ref().and_then(Option::as_deref);
-        if known.owed || stands.is_none_or(|word| word == NO_MARK) {
+        let stands = known.last.as_ref().and_then(Option::as_ref);
+        if known.owed || stands.is_none_or(|mark| mark.word == NO_MARK) {
             self.write(&mut known, store);
         }
         let probe = HeldNote {
             kind: LATER_NO_ABOUT.to_owned(),
             entry: PROBE_WORD.to_owned(),
         };
-        !known.owed
+        let is_told = !known.owed
             && stands_as(store) != Stands::Unread
-            && store.put(HELD_KIND, PROBE, &probe).is_ok()
-            && !self.is_held_back(Some(store), turn)
+            && store.put(HELD_KIND, PROBE, &probe).is_ok();
+        if !is_told {
+            return Err(NoYes::NotWritten);
+        }
+        if self.is_held_back(Some(store), turn) {
+            return Err(NoYes::Held);
+        }
+        Ok(())
+    }
+
+    /// Where the marks and the drafts are, and the file of the mark: for the
+    /// window to name.
+    pub(crate) fn places(store: &Store) -> (PathBuf, PathBuf) {
+        let marks = store.directory().join(HELD_KIND);
+        let mark = marks.join(format!("{LATER_NO}.json"));
+        (marks, mark)
     }
 
     /// Whether some window has a "no" it could not write yet, this one or
@@ -220,12 +266,19 @@ impl Known {
     fn write(&mut self, store: &Store) {
         let one_by_one = self.others_wait(store);
         self.look(store);
-        self.owed = !self.is_written(store);
+        let is_written = self.is_written(store);
         // Not with the lock in hand: the one below is another one. Given back by
         // name, for a program that is being started may share it for a moment.
         if let Some(directory) = one_by_one {
             let _ = directory.unlock();
         }
+        if !is_written {
+            self.hold_back(store);
+        }
+        // After the mark, or the lock that stands for it: a yes that saw
+        // neither has made its draft by now.
+        let none_is_left = store.withdraw_prepared();
+        self.owed = !is_written || !none_is_left;
         if self.owed {
             self.hold_back(store);
         } else if let Some(directory) = self.holds_back.take() {
@@ -243,7 +296,13 @@ impl Known {
         };
         let written = store.put(HELD_KIND, LATER_NO, &note).is_ok();
         if written {
-            self.last = Some(Some(word));
+            // The file of it, if it is still this window's: another word is
+            // heard at the next look.
+            let file = match stands_as(store) {
+                Stands::Is(Some(mark)) if mark.word == word => mark.file,
+                _ => None,
+            };
+            self.last = Some(Some(Mark { word, file }));
         }
         written
     }
@@ -292,10 +351,20 @@ fn marks(store: &Store) -> std::io::Result<File> {
     File::open(store.directory().join(HELD_KIND))
 }
 
+/// The file is looked at before it is read. One that is exchanged in between is
+/// taken for a change once more at the next look, and never for none.
 fn stands_as(store: &Store) -> Stands {
+    let (_, place) = LaterNo::places(store);
+    let file = std::fs::symlink_metadata(place)
+        .ok()
+        .map(|file| (file.ino(), file.ctime(), file.ctime_nsec()));
+    let mark = |word: String| Stands::Is(Some(Mark { word, file }));
     match store.get::<HeldNote>(HELD_KIND, LATER_NO) {
-        Ok(entry) => Stands::Is(entry.and_then(|entry| entry.value).map(|note| note.entry)),
-        Err(StoreError::Damaged { .. }) => Stands::Is(Some(NO_MARK.to_owned())),
+        Ok(entry) => match entry.and_then(|entry| entry.value) {
+            Some(note) => mark(note.entry),
+            None => Stands::Is(None),
+        },
+        Err(StoreError::Damaged { .. }) => mark(NO_MARK.to_owned()),
         Err(_) => Stands::Unread,
     }
 }
@@ -347,6 +416,75 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert_eq!(window.heard(Some(&store)), 2);
         assert_eq!(window.heard(Some(&store)), 2);
+    }
+
+    /// Finding L1: somebody puts the very mark of before back, so that a "no"
+    /// stays unknown. Fails if the word alone is compared.
+    #[test]
+    fn a_mark_that_was_put_back_is_heard() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store(&directory);
+        let (one, other) = (LaterNo::default(), LaterNo::default());
+        one.say(Some(&store));
+        let (_, file) = LaterNo::places(&store);
+        let before = std::fs::read(&file).unwrap();
+        assert_eq!(one.heard(Some(&store)), 0);
+        // The time of a change has steps of a few milliseconds.
+        std::thread::sleep(Duration::from_millis(20));
+        other.say(Some(&store));
+        std::fs::write(&file, &before).unwrap();
+        assert_eq!(one.heard(Some(&store)), 1);
+        assert_eq!(one.heard(Some(&store)), 1, "once");
+    }
+
+    /// Two windows say no one after the other. Fails if the third one hears of
+    /// neither, or goes on hearing of them once it knows.
+    #[test]
+    fn two_noes_of_two_windows_are_heard_by_the_third_and_then_known() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store(&directory);
+        let [one, two, third] = [(); 3].map(|()| LaterNo::default());
+        assert_eq!(third.heard(Some(&store)), 0);
+        one.say(Some(&store));
+        two.say(Some(&store));
+        let heard = third.heard(Some(&store));
+        assert!(heard > 0);
+        assert_eq!(third.heard(Some(&store)), heard, "its next click counts");
+    }
+
+    /// Every "no" takes every draft away, whichever window made it. Fails if a
+    /// yes can be put in its place after one (`Store::withdraw_prepared` in
+    /// `Known::write`).
+    #[test]
+    fn a_no_takes_the_draft_of_every_window_away() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mine, others) = (store(&directory), store(&directory));
+        let rule = serde_json::json!({"tool": "a"});
+        let id = "aa11aa11aa11aa11aa11aa11aa11aa11";
+        let ready = mine.prepare("approval_rule", id, Some(&rule)).unwrap();
+        LaterNo::default().say(Some(&others));
+        assert!(!mine.put_in_place(&ready).unwrap());
+    }
+
+    /// Finding M4: why there is no yes. Fails if a program that holds the
+    /// directory of the marks is not told from one that takes no write.
+    #[test]
+    fn a_yes_that_is_held_back_says_by_what() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = store(&directory);
+        let window = LaterNo::default();
+        let works = || {
+            window.turn(Some(&store), Waits::Whole, |alone| {
+                window.works(Some(&store), alone.expect("the turn"))
+            })
+        };
+        assert_eq!(works(), Ok(()));
+        let (marks, _) = LaterNo::places(&store);
+        let held = File::open(marks).unwrap();
+        held.lock_shared().unwrap();
+        assert_eq!(works(), Err(NoYes::Held));
+        held.unlock().unwrap();
+        assert_eq!(works(), Ok(()));
     }
 
     /// Two windows say no at the same time, and the first one is between its look
@@ -408,7 +546,8 @@ mod tests {
         let (one, other) = (LaterNo::default(), LaterNo::default());
         let works = |window: &LaterNo| {
             window.turn(Some(&store), Waits::Whole, |alone| {
-                window.works(Some(&store), alone.expect("the turn"))
+                let works = window.works(Some(&store), alone.expect("the turn"));
+                works.is_ok()
             })
         };
         assert!(works(&one) && works(&other));

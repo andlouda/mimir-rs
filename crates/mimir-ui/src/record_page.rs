@@ -1416,6 +1416,12 @@ impl RecordPage {
             let empty =
                 said(t!("record.empty").into_owned()).debug_selector(|| "record-empty".into());
             self.push(blocks, block().mt(m(2. * PAD)).child(empty));
+            // Lines that are there and cannot be read are no empty record.
+            if self.state.damaged > 0 {
+                let damaged = said(t!("record.damaged", count = self.state.damaged).into_owned())
+                    .debug_selector(|| "record-damaged".into());
+                self.push(blocks, block().mt(m(PAD)).child(damaged));
+            }
             return;
         }
         let mut count = t!(

@@ -174,6 +174,7 @@ fn an_older_lifting_on_the_disk_ends_nothing_that_stood_later() {
     });
     let stands = |entries: Vec<PaneEntry>| {
         let mut known = super::known::Known::new();
+        known.vouched = true;
         known.read(Some(Entries {
             kept: kept(entries),
             ..Entries::default()

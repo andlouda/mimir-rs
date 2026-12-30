@@ -53,7 +53,7 @@ use crate::store::Store;
 pub const SEALS_SETTLED: &str = "seals_settled";
 
 /// The kinds whose seal says nothing once the entry is gone.
-const GONE_WITH_ENTRY: [&str; 7] = [
+pub(super) const GONE_WITH_ENTRY: [&str; 7] = [
     RULE_KIND,
     SET_KIND,
     SWITCH_KIND,
@@ -173,6 +173,8 @@ impl Gate {
         let Some(store) = self.store() else {
             return 0;
         };
+        // Also without a vault: a yes breaks off there as well.
+        self.settle_drafts(&store);
         if !matches!(self.seals().reading(), Reading::Open(_)) {
             return 0;
         }

@@ -49,7 +49,7 @@ fn setup(directory: &Path) -> Setup {
     let work = GateWork::start().expect("a thread");
     let void = Arc::new(AtomicUsize::new(0));
     let counted = void.clone();
-    work.tell_void(move || {
+    work.tell_void(move |_| {
         counted.fetch_add(1, Ordering::SeqCst);
     });
     Setup {
@@ -155,6 +155,36 @@ fn the_moment_of_a_yes_is_the_click_and_a_void_one_is_told() {
         assert_eq!(one.gate.is_isolated(1), later_no);
         assert_eq!(one.void(), 0);
     }
+}
+
+/// Finding M4 of the review of 29 December 2026: something keeps every yes from
+/// being written. Fails if the window goes on saying "confirm it once more"
+/// (`mimir_ui::gate_changes::why_void`), or does not say where it is.
+#[test]
+fn what_keeps_every_yes_from_being_written_is_named() {
+    use mimir_core::access::{HeldUp, HeldUpBy};
+    use mimir_ui::gate_changes::why_void;
+    let once_more = why_void(None);
+    let mut said = Vec::new();
+    for by in [
+        HeldUpBy::DataLock,
+        HeldUpBy::MarksUnwritable,
+        HeldUpBy::MarksChange,
+    ] {
+        let held_up = |again| HeldUp {
+            by,
+            place: "/data/of/mimir".into(),
+            again,
+        };
+        assert_eq!(why_void(Some(&held_up(false))), once_more);
+        let plain = why_void(Some(&held_up(true)));
+        assert!(plain.contains("/data/of/mimir"), "{plain}");
+        said.push(plain);
+    }
+    said.push(once_more);
+    said.sort();
+    said.dedup();
+    assert_eq!(said.len(), 4, "{said:?}");
 }
 
 /// The order of a lifting (`mimir_ui::gate_changes::lift`): the user's yes,

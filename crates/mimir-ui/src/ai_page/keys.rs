@@ -41,10 +41,13 @@ pub(super) enum ClientControl {
 
 /// What holds for a client, in one sentence; `None` where there is nothing
 /// to say beside its level. `withheld`: the seals cannot be checked now.
-pub fn client_says(client: &ListedClient, withheld: bool) -> Option<String> {
+/// `in_doubt`: it cannot be told which clients were removed, so none counts,
+/// also one whose entry is in order. The page says that above the list, with
+/// the way out; here it would send the user to make every client anew.
+pub fn client_says(client: &ListedClient, withheld: bool, in_doubt: bool) -> Option<String> {
     if withheld {
         Some(t!("ai.key_client_withheld").into_owned())
-    } else if !client.counts {
+    } else if !client.counts && !in_doubt {
         Some(t!("ai.key_client_without_seal").into_owned())
     } else {
         None
@@ -407,7 +410,8 @@ impl AiPage {
         cx: &mut Context<Self>,
     ) {
         let withheld = self.state.seals.is_some_and(SealState::waits_for_vault);
-        let says = client_says(client, withheld).map(|says| {
+        let in_doubt = self.state.clients_in_doubt;
+        let says = client_says(client, withheld, in_doubt).map(|says| {
             prose(says)
                 .text_color(rgb(TEXT))
                 .debug_selector(move || format!("ai-key-client-{row}-says"))

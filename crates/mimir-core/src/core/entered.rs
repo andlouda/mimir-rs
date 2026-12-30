@@ -60,8 +60,12 @@ impl Came {
 pub(super) struct Arrived {
     pub(super) came: Came,
     /// Since when the record says of a session that it did not run isolated
-    /// ([`IsolatedPanes::speaks_since`]).
+    /// ([`IsolatedPanes::speaks`]).
     pub(super) speaks_since: Option<u64>,
+    /// Whether what the record says or lacks of this session proves anything:
+    /// not while there is a vault and it carries no seal, and not of the time
+    /// of a run that ended without a word or owed something.
+    pub(super) vouched: bool,
 }
 
 /// Looks at which session a program has entered.
@@ -74,10 +78,14 @@ impl Look {
     pub(super) async fn at(self, entered: watch::Receiver<Option<Entered>>) -> Arrived {
         let came = self.came(entered).await;
         let panes = self.panes;
-        let speaks = tokio::task::spawn_blocking(move || panes.speaks_since());
+        let made = came.made();
+        let speaks = tokio::task::spawn_blocking(move || panes.speaks(made));
+        // A look that was cut off says nothing.
+        let (speaks_since, vouched) = speaks.await.unwrap_or((None, false));
         Arrived {
             came,
-            speaks_since: speaks.await.ok().flatten(),
+            speaks_since,
+            vouched,
         }
     }
 
@@ -118,6 +126,13 @@ impl Look {
 /// - One nothing is known of is closed: only a record that is whole since
 ///   before it was made, or that it was made in this run, says that no pane
 ///   ran isolated in it.
+/// - **Where the record proves nothing of it** (there is a vault, and it
+///   carries no seal; or a run of its time ended without a word, or owed
+///   something) one that was there before is isolated as well, whatever
+///   the record says or lacks: a lifting, an end of the session and a missing
+///   entry are then only a plain file's word (finding M1 of the review of 28
+///   December 2026). Only what this run knows itself counts: that a pane of
+///   it made the session, or what it noted of it last.
 pub(super) fn judged(
     mut entering: Entering,
     arrived: Arrived,
@@ -152,14 +167,19 @@ pub(super) fn judged(
             entering.isolated |= mark.stood;
         }
     }
-    let known = made.is_some_and(|made| {
-        made_here.contains(&made)
-            || arrived
+    let is_ours = made.is_some_and(|made| made_here.contains(&made));
+    let known = is_ours
+        || made.is_some_and(|made| {
+            arrived
                 .speaks_since
                 .is_some_and(|since| made.at.saturating_mul(1000) >= since)
-    });
+        });
     if keeps && !known {
         entering.closed.get_or_insert(ClosedWhy::BeforeTheRecord);
+    }
+    if keeps && !arrived.vouched && !is_ours && !entering.spoken {
+        entering.closed.get_or_insert(ClosedWhy::BeforeTheRecord);
+        entering.isolated = true;
     }
     entering
 }

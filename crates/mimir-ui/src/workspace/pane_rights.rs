@@ -14,7 +14,7 @@ use mimir_proto::PaneId;
 use rust_i18n::t;
 
 use super::Workspace;
-use crate::ai_page::{AiPageEvent, PaneReach, PaneRow};
+use crate::ai_page::{held_back, AiPageEvent, PaneReach, PaneRow};
 
 impl Workspace {
     /// A row for every open pane, in the order of their numbers, with what
@@ -25,6 +25,12 @@ impl Workspace {
         if state.unavailable.is_some() {
             return Vec::new();
         }
+        // Until the owner said how the approvals stand they count as
+        // resting: no row says that commands run unasked before it is known.
+        let approvals_rest = state
+            .presets
+            .as_ref()
+            .is_none_or(|presets| held_back(presets).is_some());
         let mut panes: Vec<PaneId> = self.panes.keys().copied().collect();
         panes.sort_unstable();
         panes
@@ -47,6 +53,7 @@ impl Workspace {
                     PaneReach::Reached
                 },
                 simple: state.simple_commands_unasked.contains(&pane.0),
+                approvals_rest,
                 permissions: state
                     .pane_permissions
                     .get(&pane.0)

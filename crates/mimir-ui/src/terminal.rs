@@ -1937,10 +1937,13 @@ impl TerminalView {
                     .child(last_known_hosts.into_owned()),
             );
         }
-        Some(
-            bar.child(answers)
-                .child(t!("unconfirmed_way.keys").into_owned()),
-        )
+        // How long the yes holds: one to the file outlives the run.
+        let keys = if way.shell_settings.is_some() {
+            t!("unconfirmed_way.keys_shell")
+        } else {
+            t!("unconfirmed_way.keys")
+        };
+        Some(bar.child(answers).child(keys.into_owned()))
     }
 
     fn scroll_page_up(&mut self, _: &ScrollPageUp, _window: &mut Window, cx: &mut Context<Self>) {

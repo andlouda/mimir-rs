@@ -3,59 +3,59 @@
 //!
 //! **A yes** is written only by who has a [`Yes`], and only
 //! [`Gate::yes_in_turn`] makes one: every other window waits, and what they and
-//! this one took away was read again in that turn. [`Gate::put_yes`] and
-//! [`Gate::seal_yes`], which write what gives, ask for it. The seal comes last,
-//! and only after it whatever lifts something or remembers it.
+//! this one took away was read again in that turn. It never writes an entry in
+//! place ([`Gate::put_yes`], [`Gate::place_yes`], [`Gate::end_yes`]): it writes
+//! a draft that holds nowhere, looks at the mark once, makes the seal, and puts
+//! the draft in the place of the entry in one step (`crate::store::Prepared`).
+//! Only after that comes whatever lifts something or remembers it.
 //!
 //! **A "no"** never needs the turn. [`State::took_away`] counts it and hands an
 //! [`Untold`], which only [`Gate::tell`] takes: so no "no" stays unknown to the
-//! other windows. It is counted, in force in memory and told before anything
-//! waits for a lock (`Gate::mark`), so it never stands behind a yes of its own
-//! window. It may therefore come in the middle of a yes, from here or from a
-//! window that waited in vain for the turn; that yes looks once more when its
-//! seal is made, and takes it back.
+//! other windows, and none leaves a draft of a yes behind. It is counted, in
+//! force in memory and told before anything waits for a lock (`Gate::mark`), and
+//! only then reads the entry it takes away. So it may come in the middle of a
+//! yes, from here or from a window that has no turn, and it wins in every order:
+//! the yes sees its mark, or the draft is gone when it is to be put in its
+//! place, or the "no" reads what the yes had written by then. Taking a yes back
+//! is to remove its draft; what stood there before was never touched.
+//!
+//! A run that ends in the middle leaves the entry of before. If the seal was
+//! made already, `Gate::settle_drafts` finishes the step.
 //!
 //! Where the mark of a "no" cannot be written, no yes is ([`LaterNo::works`]).
+//! What keeps every yes from being written is told (`super::held_up`).
 //!
 //! [`LaterNo::works`]: crate::seal::beside::later_no::LaterNo::works
 //!
 //! The order of the locks: `switching`, `kept`, the turn of all windows, then
 //! what the vault and the logs have (`crate::turns`). Never with `state` locked.
 
-use std::sync::atomic::Ordering;
-
 use mimir_proto::control::Level;
 use serde::Serialize;
+use serde_json::Value;
 
 use super::at_click::Seen;
-use super::{
-    Gate, State, UserChange, BAR_KIND, DANGER_KIND, DEVELOPER_KIND, PANE_LEVEL_KIND, RULE_KIND,
-    SWITCH_KIND,
-};
-use crate::client_keys::CLIENT_KIND;
+use super::held_up::{by_the_marks, HeldUpBy};
+use super::{live_value, Gate, State, UserChange, BAR_KIND, DANGER_KIND, PANE_LEVEL_KIND};
 use crate::limits::register::Moment;
 use crate::seal::beside::{Alone, Waits};
 use crate::seal::limits::InForce;
 use crate::seal::Reading;
-use crate::sets::{PANE_SETS_KIND, SET_KIND};
-use crate::store::Store;
+use crate::store::{Prepared, Store};
 
-/// What allows something by its entry alone where the gate has no seals at all.
-/// An entry of these goes then if a "no" came while it was written; with a
-/// vault, or with the notes of a run without one, it only waits.
-const GIVES_BY_ITSELF: [&str; 6] = [
-    RULE_KIND,
-    DEVELOPER_KIND,
-    SWITCH_KIND,
-    SET_KIND,
-    PANE_SETS_KIND,
-    CLIENT_KIND,
-];
-
-/// What a seal only ever restricts by: taking it back would give. A "no" to one
-/// of these stands in a register, or in the entry if it was written in the turn
-/// ([`Gate::all_windows_for`]); a pattern gets an entry of its own.
+/// What a seal only ever restricts by: taking it back would give. Where a yes to
+/// one of these comes to nothing the seal of before is made again, and until
+/// then the entry and the seal hold together, the stricter of the two.
 const HOLDS_BACK_BY_ITS_SEAL: [&str; 3] = [BAR_KIND, DANGER_KIND, PANE_LEVEL_KIND];
+
+/// Whether there is an entry that is not deleted. One that does not read is
+/// taken for one.
+fn is_entry(store: &Store, kind: &str, id: &str) -> bool {
+    match store.get::<Value>(kind, id) {
+        Ok(entry) => entry.is_some_and(|entry| entry.deleted.is_none()),
+        Err(_) => true,
+    }
+}
 
 /// A yes of the user's that may be written now: every other window waits, and
 /// nobody took anything away since the click.
@@ -109,8 +109,11 @@ impl Gate {
         self.tell(untold);
     }
 
-    /// Tells the other windows. One small file, without the turn; never with
-    /// the state locked.
+    /// Tells the other windows, and takes the drafts of every yes away
+    /// ([`LaterNo::say`]). One small file, without the turn; never with the
+    /// state locked, and before the entry is read that the "no" is about.
+    ///
+    /// [`LaterNo::say`]: crate::seal::beside::later_no::LaterNo::say
     pub(super) fn tell(&self, _: Untold) {
         let store = self.store();
         self.later_no.say(store.as_ref());
@@ -121,27 +124,35 @@ impl Gate {
     /// most, for the window stands still meanwhile, and then the step goes on
     /// without: a "no" is written all the same. Called with the turn at the disk
     /// ([`Gate::kept_turn`]).
+    ///
+    /// It is no yes that is waited for: none can be put in its place any more
+    /// ([`Gate::tell`]). But a "no" that reads an entry and writes it with less
+    /// in it could write over the "no" another window writes there right now.
     pub(super) fn all_windows<T>(&self, step: impl FnOnce(Option<Alone<'_>>) -> T) -> T {
         self.waiting_for_all(Waits::Briefly, step)
     }
 
-    /// The same for the click of a change. What a yes of another window could
-    /// write over without looking again waits a whole patience, as it does where
-    /// a register takes the word: that one asks for the turn itself. If the turn
-    /// does not come even then, the word is kept beside the vault as well
-    /// (`Gate::restrict`).
+    /// The same for the click of a change. One that deletes entries no "no" ever
+    /// writes again (a rule, the switch of a pane) waits for nobody. A set is
+    /// none of these: another window may be taking a rule out of it. One whose
+    /// word no register takes waits for the same moment, and if the turn does not
+    /// come the word is kept beside the vault as well (`Gate::restrict`), which
+    /// another "no" cannot write over.
     pub(super) fn all_windows_for<T>(
         &self,
         change: &UserChange,
         step: impl FnOnce(Option<Alone<'_>>) -> T,
     ) -> T {
         let by_its_entry = match change {
+            UserChange::RuleRemoved(_) | UserChange::SimpleCommands { .. } => return step(None),
             UserChange::PaneLevel { highest, .. } => *highest < Level::Run,
             UserChange::PaneSet { .. } | UserChange::BarRuleAdded { .. } => true,
+            // Its choice of sets is made empty.
+            UserChange::Isolated { .. } => true,
             _ => false,
         };
         let waits = if by_its_entry && self.seals().limits() == InForce::Nothing {
-            Waits::Whole
+            Waits::OnceBriefly
         } else {
             Waits::Briefly
         };
@@ -184,7 +195,11 @@ impl Gate {
         // What another window took away is known only once it was read.
         self.seals().limits_look();
         self.hear_of_others();
-        self.state().seen() != seen
+        let now = self.state().seen();
+        if now.takes == seen.takes && now.nos != seen.nos {
+            self.yes_is_held_up(HeldUpBy::MarksChange);
+        }
+        now != seen
     }
 
     /// Does a step that gives, in the turn of all windows and only if the user
@@ -193,12 +208,15 @@ impl Gate {
     /// Called with the turn at the disk ([`Gate::kept_turn`]).
     pub(super) fn yes_in_turn<T>(&self, seen: Seen, step: impl FnOnce(Yes<'_>) -> T) -> Option<T> {
         self.all_windows_unless_a_no(seen.takes, |alone| {
-            // Where no "no" could be told, nobody knows whether there was one.
-            let works = |alone| self.later_no.works(self.store().as_ref(), alone);
-            let Some(alone) = alone.filter(|alone| works(*alone)) else {
-                self.turn_missed.store(true, Ordering::SeqCst);
+            let Some(alone) = alone else {
+                self.yes_got_no_turn(seen);
                 return None;
             };
+            // Where no "no" could be told, nobody knows whether there was one.
+            if let Err(why) = self.later_no.works(self.store().as_ref(), alone) {
+                self.yes_is_held_up(by_the_marks(why));
+                return None;
+            }
             if self.was_overtaken(seen) {
                 return None;
             }
@@ -224,20 +242,23 @@ impl Gate {
     /// entries of before is lifted in the register with it, by nothing else
     /// than this click (`super::limits`).
     pub(super) fn gives<T>(&self, seen: Seen, write: impl FnOnce(Yes<'_>) -> T) -> Option<T> {
-        let _turn = self.kept_turn();
-        self.yes_in_turn(seen, |yes| {
+        let turn = self.kept_turn();
+        let done = self.yes_in_turn(seen, |yes| {
             let before = self.old_limits();
             let written = write(yes);
             self.lift_with(before, seen.elsewhere);
             written
-        })
+        });
+        drop(turn);
+        self.log_of_yeses();
+        done
     }
 
     /// The same for a yes of several steps that puts back what it changed where
     /// one of them fails (`false`): then nothing is lifted in the register
     /// either, also where a seal of before went on the way.
     pub(super) fn gives_whole(&self, seen: Seen, write: impl FnOnce(Yes<'_>) -> bool) -> bool {
-        let _turn = self.kept_turn();
+        let turn = self.kept_turn();
         let done = self.yes_in_turn(seen, |yes| {
             let before = self.old_limits();
             let done = write(yes);
@@ -246,18 +267,31 @@ impl Gate {
             }
             done
         });
+        drop(turn);
+        self.log_of_yeses();
         done == Some(true)
     }
 
-    /// Whether a yes came to nothing since this was last asked because another
-    /// program held the turn of all windows, or because the mark of a "no"
-    /// cannot be written: the user can say it once more.
-    pub fn take_turn_missed(&self) -> bool {
-        self.turn_missed.swap(false, Ordering::SeqCst)
+    /// What an entry says, if it counts right now.
+    pub(super) fn counting(&self, store: &Store, kind: &str, id: &str) -> Option<Value> {
+        let there = self.seals().reading().entry(store, kind, id);
+        there.ok().flatten()?.counted().cloned()
     }
 
-    /// Writes an entry that gives, and then its seal. `true` if it counts now.
-    pub(super) fn put_yes<T: Serialize + Clone>(
+    /// Whether an entry still says and counts as it did (`read`,
+    /// [`Gate::counting`]) when a yes made something new from it. Asked in the
+    /// turn of all windows, before the write: a "no" whose mark was there at the
+    /// click may have changed the entry only after it was read, and the yes
+    /// would bring back what it took (finding A1 of the review of `w-gv4`).
+    pub(super) fn still_says(&self, store: &Store, kind: &str, id: &str, read: &Value) -> bool {
+        self.counting(store, kind, id).as_ref() == Some(read)
+    }
+
+    /// Writes an entry that gives, with its seal: the draft, a look at the mark,
+    /// the seal, and the draft in the place of the entry. `true` if it counts
+    /// now. Otherwise what stood there stands as it was and counts as it did,
+    /// and nothing is left of the yes.
+    pub(super) fn put_yes<T: Serialize>(
         &self,
         yes: Yes<'_>,
         store: &Store,
@@ -265,18 +299,174 @@ impl Gate {
         id: &str,
         written: &T,
     ) -> bool {
-        store.put(kind, id, written).is_ok() && self.seal_yes(yes, kind, id, written)
+        let Ok(content) = serde_json::to_value(written) else {
+            return false;
+        };
+        let before = self.counting(store, kind, id);
+        let Ok(ready) = store.prepare(kind, id, Some(&content)) else {
+            return false;
+        };
+        if !self.stands(yes) {
+            store.forget_prepared(&ready);
+            return false;
+        }
+        let is_sealed = self.make_seal(kind, id, &content);
+        if is_sealed && self.put_draft(yes, store, &ready) {
+            return true;
+        }
+        store.forget_prepared(&ready);
+        let reading = self.seals().reading();
+        // Without a new seal, or a note that stands for one, nothing changed.
+        let is_as_before = !is_sealed
+            && (matches!(reading, Reading::Withheld(_))
+                || before
+                    .as_ref()
+                    .is_none_or(|before| reading.vouches_for(kind, id, before)));
+        if !is_as_before {
+            self.seal_as_before(store, kind, id, before.as_ref());
+        }
+        false
     }
 
-    /// Seals an entry that gives: `written` as the window wrote it or as the
-    /// user saw and confirmed it, never what the store holds a moment later
-    /// (`Seals::seal_written`). `true` if it counts now. Without a vault every
-    /// entry counts as stored.
+    /// The same for an entry whose seal is made in another way, or that needs
+    /// none: what a seal keeps goes back into the store, or a note says a level
+    /// beside the register.
+    pub(super) fn place_yes(
+        &self,
+        yes: Yes<'_>,
+        store: &Store,
+        kind: &str,
+        id: &str,
+        content: &Value,
+    ) -> bool {
+        let ready = store.prepare(kind, id, Some(content));
+        ready.is_ok_and(|ready| self.place_draft(yes, store, &ready))
+    }
+
+    /// Deletes an entry whose end gives, in the same way: its deletion mark is
+    /// the draft. Its seal is the caller's. `true` if it is gone, also if it was.
+    pub(super) fn end_yes(&self, yes: Yes<'_>, store: &Store, kind: &str, id: &str) -> bool {
+        if !is_entry(store, kind, id) {
+            return true;
+        }
+        let ready = store.prepare(kind, id, None);
+        ready.is_ok_and(|ready| self.place_draft(yes, store, &ready))
+    }
+
+    /// The same with its seal. `true` if the entry was there and is gone now.
+    pub(super) fn end_yes_with_seal(
+        &self,
+        yes: Yes<'_>,
+        store: &Store,
+        kind: &str,
+        id: &str,
+    ) -> bool {
+        let was_there = is_entry(store, kind, id);
+        self.is_gone_with_seal(yes, store, kind, id) && was_there
+    }
+
+    /// The same, `true` if both are gone, whatever was there. The seal goes
+    /// before the entry: one that stayed behind would make a copy put back count
+    /// again. But only after the look at the mark, with the draft in place; and
+    /// where a "no" takes that draft away, the entry gets the seal of before
+    /// again, or waits again if it did (finding B3 of the review of `w-gv4`: it
+    /// was left without its seal, unsaid).
+    pub(super) fn is_gone_with_seal(
+        &self,
+        yes: Yes<'_>,
+        store: &Store,
+        kind: &str,
+        id: &str,
+    ) -> bool {
+        let seals = self.seals();
+        if !is_entry(store, kind, id) {
+            return self.stands(yes) && seals.unseal(kind, id);
+        }
+        let reading = seals.reading();
+        // What the seal keeps holds, whatever the entry says by now.
+        let kept = match &reading {
+            Reading::Open(opened) => opened.kept_of(kind, id),
+            _ => None,
+        };
+        let before = kept.or_else(|| self.counting(store, kind, id));
+        let waited = matches!(&reading, Reading::Held(held) if held.has(kind, id));
+        let Ok(ready) = store.prepare(kind, id, None) else {
+            return false;
+        };
+        if !self.stands(yes) || !seals.unseal(kind, id) {
+            store.forget_prepared(&ready);
+            return false;
+        }
+        if self.put_draft(yes, store, &ready) {
+            return true;
+        }
+        store.forget_prepared(&ready);
+        if waited {
+            // In this run in any case.
+            let entry = vec![(kind.to_owned(), id.to_owned())];
+            let _ = self.store().is_some_and(|store| seals.hold(&store, entry));
+        } else {
+            // One the vault does not take waits on the page "AI", and the entry
+            // holds until then.
+            self.seal_as_before(store, kind, id, before.as_ref());
+        }
+        false
+    }
+
+    fn place_draft(&self, yes: Yes<'_>, store: &Store, ready: &Prepared) -> bool {
+        if !self.stands(yes) {
+            store.forget_prepared(ready);
+            return false;
+        }
+        self.put_draft(yes, store, ready)
+    }
+
+    /// The last step of a yes. `false` if a "no" took the draft away, or if the
+    /// disk does not take it.
+    fn put_draft(&self, yes: Yes<'_>, store: &Store, ready: &Prepared) -> bool {
+        match store.put_in_place(ready) {
+            Ok(true) => {
+                self.misses.is_written();
+                true
+            }
+            Ok(false) => {
+                self.yes_lost_its_draft(yes.seen);
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// A yes came to nothing after its seal was made: the entry has the one of
+    /// `before` again, what it said and counted by then. If it says something
+    /// else by now, or there was none, the seal goes.
     ///
-    /// If the user said no meanwhile, here or without the turn in another
-    /// window, the seal goes again, or without a vault the note that stands for
-    /// it: the entry waits on the page "AI" then. Where entries count without
-    /// either it goes itself.
+    /// What a seal holds back is held back again whatever the entry says.
+    fn seal_as_before(&self, store: &Store, kind: &str, id: &str, before: Option<&Value>) {
+        let seals = self.seals();
+        let holds_back = HOLDS_BACK_BY_ITS_SEAL.contains(&kind);
+        let is_there = |before: &Value| live_value(store, kind, id).as_ref() == Some(before);
+        if let Some(before) = before.filter(|before| holds_back || is_there(before)) {
+            // Looked at once more: a "no" may be taking it away right now.
+            if self.make_seal(kind, id, before) && (holds_back || is_there(before)) {
+                return;
+            }
+        }
+        // Beside a seal of the yes the entry holds as well, and less is given.
+        if !holds_back && !seals.take_back(kind, id) {
+            self.misses.is_not_taken_back();
+        }
+    }
+
+    /// Seals an entry that is there already, as the user saw and confirmed it:
+    /// `written`, never what the store holds a moment later
+    /// (`Seals::seal_written`). `true` if it counts now. The seal is the whole
+    /// yes, so a "no" about this very entry needs nothing of it: it deletes or
+    /// changes the entry, and the seal does not fit any more. Any other "no"
+    /// is looked for before the seal is made and after it.
+    ///
+    /// If one came meanwhile the seal goes again, or without a vault the note
+    /// that stands for it: the entry waits on the page "AI" as before.
     pub(super) fn seal_yes<T: Serialize>(
         &self,
         yes: Yes<'_>,
@@ -284,40 +474,42 @@ impl Gate {
         id: &str,
         written: &T,
     ) -> bool {
-        if !self.make_seal(kind, id, written) {
+        if !self.stands(yes) || !self.make_seal(kind, id, written) {
             return false;
         }
         if self.stands(yes) || HOLDS_BACK_BY_ITS_SEAL.contains(&kind) {
+            self.misses.is_written();
             return true;
         }
-        let Some(store) = self.store() else {
-            return false;
-        };
         let seals = self.seals();
-        match seals.reading() {
-            Reading::Held(_) => {
-                seals.dropped(kind, id);
-                let _ = seals.hold(&store, vec![(kind.to_owned(), id.to_owned())]);
-            }
-            Reading::Unsealed if GIVES_BY_ITSELF.contains(&kind) => {
-                let _ = store.delete(kind, id);
-            }
-            Reading::Unsealed => {}
-            Reading::Open(_) | Reading::Withheld(_) => seals.dropped(kind, id),
+        let is_gone = seals.take_back(kind, id);
+        let waits = matches!(seals.reading(), Reading::Held(_))
+            && self
+                .store()
+                .is_some_and(|store| seals.hold(&store, vec![(kind.to_owned(), id.to_owned())]));
+        if !is_gone && !waits {
+            self.misses.is_not_taken_back();
         }
         false
     }
 
     /// Whether nobody said no since this yes began, in any window, nor has one
-    /// that could not be told. For what gives without a seal: asked right before
-    /// it.
+    /// that could not be told. Asked once the draft is there, or right before
+    /// something that gives without one.
     pub(super) fn stands(&self, yes: Yes<'_>) -> bool {
         self.hear_of_others();
         if self.later_no.is_held_back(self.store().as_ref(), yes.alone) {
+            self.yes_is_held_up(HeldUpBy::MarksLock);
             return false;
         }
-        let state = self.state();
-        state.nos_heard == yes.seen.nos && yes.is_last_in(&state)
+        let (is_last, is_unmarked) = {
+            let state = self.state();
+            (yes.is_last_in(&state), state.nos_heard == yes.seen.nos)
+        };
+        if is_last && !is_unmarked {
+            self.yes_is_held_up(HeldUpBy::MarksChange);
+        }
+        is_last && is_unmarked
     }
 
     /// Seals an entry that gives nothing: one that takes, one that says what
@@ -327,7 +519,7 @@ impl Gate {
         self.make_seal(kind, id, written)
     }
 
-    /// For the two above alone.
+    /// For those above alone.
     fn make_seal<T: Serialize>(&self, kind: &str, id: &str, written: &T) -> bool {
         let seals = self.seals();
         match seals.reading() {

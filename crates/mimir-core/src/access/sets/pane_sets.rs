@@ -4,6 +4,16 @@ use super::super::at_click::Seen;
 use super::super::limits::narrow_sets;
 use super::*;
 
+/// What a yes to a choice of sets goes by.
+#[derive(Clone, Copy)]
+struct Given<'a> {
+    /// What the user had taken away when they clicked.
+    seen: Seen,
+    /// Whether what the choice was made from is still so: asked in the turn of
+    /// all windows, before anything is written.
+    still: &'a dyn Fn() -> bool,
+}
+
 impl Gate {
     /// The sets that are on in each pane right now: only panes a client
     /// reaches, only sets that count. A pane without one is left out.
@@ -149,17 +159,23 @@ impl Gate {
 
     /// Switches a set on in a pane, for a change that was begun when `seen`
     /// takings had been ([`Gate::gives`]).
+    ///
+    /// The choice that is sealed holds what was on before, also by the profile
+    /// of the host. That is read here and looked at again in the turn: another
+    /// window may have taken a set out of either meanwhile (finding A1 of the
+    /// review of `w-gv4`).
     pub(in crate::access) fn switch_pane_set_on(&self, pane: u64, set: &str, seen: Seen) -> bool {
         let _turn = self.switching();
         if self.rights_wait_for_vault() {
             return false;
         }
         let counting = self.counting_sets();
-        let mut chosen = self
-            .pane_sets_as_written()
-            .remove(&pane)
-            .map(|sets| sets.on)
-            .unwrap_or_default();
+        let on_now = || {
+            let sets = self.pane_sets_as_written().remove(&pane);
+            sets.map(|sets| sets.on).unwrap_or_default()
+        };
+        let before = on_now();
+        let mut chosen = before.clone();
         // What does not count is not carried on into a sealed choice.
         chosen.retain(|id| counting.iter().any(|known| known.id == *id));
         let was = chosen.contains(set);
@@ -174,24 +190,30 @@ impl Gate {
             return false;
         }
         chosen.insert(set.to_owned());
-        let kept = self.keep_pane_sets(pane, &chosen, true, Some(seen));
+        let still = || on_now() == before;
+        let given = Given {
+            seen,
+            still: &still,
+        };
+        let kept = self.keep_pane_sets(pane, &chosen, true, Some(given));
         if !was && !kept {
             let _ = self.note_set(SET_OFF, Some(pane), set);
         }
-        kept
+        // It was written, and another window may have taken it away since: that
+        // one has said so in the log.
+        kept && on_now().contains(set)
     }
 
     /// Writes the choice for a pane, sealed at once where there is a vault;
     /// for this run only where its session is not known, and where it takes
     /// something away and cannot be written. Called with the turn at the
-    /// switches. `given`: it gives something, begun when that many takings
-    /// had been ([`Gate::gives`]).
+    /// switches. `given`: it gives something ([`Gate::gives`]).
     fn keep_pane_sets(
         &self,
         pane: u64,
         chosen: &BTreeSet<String>,
         grants: bool,
-        given: Option<Seen>,
+        given: Option<Given<'_>>,
     ) -> bool {
         let (session, store) = {
             let state = self.state();
@@ -211,9 +233,15 @@ impl Gate {
             // For this run: no more than one that is kept, if the user
             // took anything away since.
             _ => match given {
-                Some(seen) => {
-                    let remember = |_: Yes<'_>| self.state().own_sets.insert(pane, chosen.clone());
-                    return self.gives(seen, remember).is_some();
+                Some(given) => {
+                    let remember = |_: Yes<'_>| {
+                        let may = (given.still)();
+                        if may {
+                            self.state().own_sets.insert(pane, chosen.clone());
+                        }
+                        may
+                    };
+                    return self.gives(given.seen, remember) == Some(true);
                 }
                 None => true,
             },
@@ -231,12 +259,20 @@ impl Gate {
     /// a click: one that fell in between met two choices for the session, did
     /// nothing, and the set it switched off was on again after the next start
     /// (finding H3 of the second review of 25 December 2026).
+    ///
+    /// Only those are ended that were read in the turn before the write. One
+    /// that is there since is the choice of a "no" that went without the turn:
+    /// with it gone the profile would switch on again what it had just switched
+    /// off (finding B1 of the review of `w-gv4`).
+    ///
+    /// `true` if it was written and stands, or if a "no" since put its own word
+    /// in its place.
     fn write_pane_sets(
         &self,
         store: &Store,
         session: &PaneSession,
         chosen: &BTreeSet<String>,
-        given: Option<Seen>,
+        given: Option<Given<'_>>,
     ) -> bool {
         let Ok(id) = Store::new_id() else {
             return false;
@@ -245,16 +281,20 @@ impl Gate {
         if !value.is_sound() {
             return false;
         }
+        let of_this_session =
+            |known: &PaneSetsValue| known.names(session.profile.as_deref(), &session.session);
+        let read_the_others = || self.choice_ids(store, of_this_session);
         // The one before goes only once another one counts in its place: with it
         // gone the profile would decide again.
-        let end_the_others = || {
+        let end_the_others = |others: &BTreeSet<String>| {
             self.end_pane_sets(store, |known, value| {
-                known != id && value.names(session.profile.as_deref(), &session.session)
+                others.contains(known) && of_this_session(value)
             });
         };
-        let Some(seen) = given else {
+        let Some(given) = given else {
             let _kept = self.kept_turn();
             return self.all_windows(|_| {
+                let others = read_the_others();
                 self.restrict_sets(session, chosen);
                 let stored = store.put(PANE_SETS_KIND, &id, &value).is_ok();
                 // Where the entry cannot be written the seal is made without it:
@@ -264,7 +304,7 @@ impl Gate {
                 // there neither counts.
                 let sealed = self.seal_no(PANE_SETS_KIND, &id, &value);
                 if stored && sealed {
-                    end_the_others();
+                    end_the_others(&others);
                 }
                 stored && sealed
             });
@@ -272,26 +312,84 @@ impl Gate {
         // Not if the user took something away since it was begun: then
         // the choice that stands stays as it is.
         let put = |yes: Yes<'_>| {
+            if !(given.still)() {
+                return false;
+            }
             let bound = self.sets_bound(session);
+            let others = read_the_others();
             // The register comes last: it holds down an older choice whose seal
             // still stands, also if the run breaks off before.
-            let counts = self.put_yes(yes, store, PANE_SETS_KIND, &id, &value);
-            if counts && self.lift_sets(session, chosen, yes) {
-                end_the_others();
+            if !self.put_yes(yes, store, PANE_SETS_KIND, &id, &value) {
+                return false;
+            }
+            if self.lift_sets(session, chosen, yes) {
+                end_the_others(&others);
                 return true;
             }
             // What was to give leaves nothing behind, nor in the register if it
             // took a part of the words.
-            if counts {
-                self.seals().dropped(PANE_SETS_KIND, &id);
-                if let Some(bound) = &bound {
-                    self.restrict_sets(session, bound);
-                }
+            if let Some(bound) = &bound {
+                self.restrict_sets(session, bound);
             }
+            // But for what a "no" made of it since: that is its word, and
+            // without it the profile would decide again.
+            let there = crate::access::live_value(store, PANE_SETS_KIND, &id);
+            if there != serde_json::to_value(&value).ok() {
+                return true;
+            }
+            self.seals().dropped(PANE_SETS_KIND, &id);
             let _ = store.delete(PANE_SETS_KIND, &id);
             false
         };
-        self.gives(seen, put) == Some(true)
+        self.gives(given.seen, put) == Some(true)
+    }
+
+    /// The ids of the choices `which` names by what their entry or their seal
+    /// says, for [`Gate::end_pane_sets`] later on.
+    pub(in crate::access) fn choice_ids(
+        &self,
+        store: &Store,
+        which: impl Fn(&PaneSetsValue) -> bool,
+    ) -> BTreeSet<String> {
+        let stored = Reading::Unsealed.entries(store, PANE_SETS_KIND);
+        let mut ids: BTreeSet<String> = stored
+            .unwrap_or_default()
+            .iter()
+            .filter(|read| read.shown_as().is_some_and(|value| which(&value)))
+            .map(|read| read.id().to_owned())
+            .collect();
+        if let Reading::Open(opened) = self.seals().reading() {
+            for (id, value) in opened.kept(PANE_SETS_KIND) {
+                if serde_json::from_value(value).is_ok_and(|value| which(&value)) {
+                    ids.insert(id);
+                }
+            }
+        }
+        ids
+    }
+
+    /// A yes to a set in a pane broke off between its choice and the end of the
+    /// one before ([`Gate::write_pane_sets`]): two that count stand for one
+    /// session, and while they do nothing is on there. The one that switches on
+    /// more goes, so it is as it was before that yes. Where neither is a part of
+    /// the other nobody can tell, and both stay. Of two that say the same one
+    /// goes. These are the ids of those that go, for [`Gate::settle_drafts`].
+    pub(in crate::access) fn second_choices(&self, store: &Store) -> BTreeSet<String> {
+        let reading = self.seals().reading();
+        let counting: Vec<(String, PaneSetsValue)> = reading
+            .entries(store, PANE_SETS_KIND)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|read| Some((read.id().to_owned(), read.counted_as::<PaneSetsValue>()?)))
+            .collect();
+        let is_more = |(id, value): &(String, PaneSetsValue)| {
+            counting.iter().any(|(other, less)| {
+                let goes = less.sets.len() < value.sets.len() || other < id;
+                other != id && less.is_no_more_than(value) && goes
+            })
+        };
+        let more = counting.iter().filter(|choice| is_more(choice));
+        more.map(|(id, _)| id.clone()).collect()
     }
 
     /// Ends every kept choice `ends` names by its id and what it holds,
@@ -384,10 +482,10 @@ impl Gate {
             ..value
         };
         if let Some(kept) = self.choice_of_other_session(id, &said) {
-            let put_back = |_: Yes<'_>| {
+            let put_back = |yes: Yes<'_>| {
                 shown.is_still_said(store)
                     && self.keep_off(store, id, &none)
-                    && store.put(PANE_SETS_KIND, id, &kept).is_ok()
+                    && self.place_yes(yes, store, PANE_SETS_KIND, id, &kept)
             };
             return self.gives(clicked.seen, put_back) == Some(true);
         }
@@ -548,8 +646,13 @@ impl Gate {
             })
         };
         if let Some(chosen) = early {
+            // Made from what this run remembers: no other window changes that.
+            let given = Given {
+                seen,
+                still: &|| true,
+            };
             if !self.rights_wait_for_vault()
-                && self.write_pane_sets(store, session, &chosen, Some(seen))
+                && self.write_pane_sets(store, session, &chosen, Some(given))
             {
                 self.state().own_sets.remove(&pane);
             }

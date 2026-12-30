@@ -657,7 +657,6 @@ enum Switch {
     Jump,
     Tmux,
     AgentHost,
-    LayoutOnHost,
     ClipboardWrite,
     /// Report the hooks of Claude Code on this host to Mimir.
     Hooks,
@@ -695,7 +694,6 @@ impl Switch {
             Switch::Jump => "ssh-switch-jump",
             Switch::Tmux => "ssh-switch-tmux",
             Switch::AgentHost => "ssh-switch-agents",
-            Switch::LayoutOnHost => "ssh-switch-layout",
             Switch::ClipboardWrite => "ssh-switch-clipboard",
             Switch::Hooks => "ssh-switch-hooks",
             Switch::HooksCheck => "ssh-switch-hooks-check",
@@ -713,7 +711,6 @@ impl Switch {
             Switch::Jump => t!("ssh.jump").into_owned(),
             Switch::Tmux => t!("ssh.tmux").into_owned(),
             Switch::AgentHost => t!("ssh.agent_host").into_owned(),
-            Switch::LayoutOnHost => t!("ssh.layout_on_host").into_owned(),
             Switch::ClipboardWrite => t!("ssh.clipboard_write").into_owned(),
             Switch::Hooks => t!("ssh.hooks").into_owned(),
             Switch::HooksCheck => t!("ssh.hooks_check").into_owned(),
@@ -1163,6 +1160,8 @@ struct Draft {
     jump_auth: SshAuth,
     tmux: bool,
     agent_host: bool,
+    /// Not shown, as nothing in Mimir uses it yet; kept as the profile had
+    /// it.
     layout_on_host: bool,
     clipboard_write: bool,
     shell: SshShell,
@@ -2526,7 +2525,6 @@ impl SshPage {
             Switch::Jump => draft.jump,
             Switch::Tmux => draft.tmux,
             Switch::AgentHost => draft.looks_for_agents(),
-            Switch::LayoutOnHost => draft.layout_on_host && draft.tmux,
             Switch::ClipboardWrite => draft.clipboard_write,
             Switch::Hooks => draft.reports_hooks(),
             Switch::HooksCheck => draft.reports_hooks() && draft.hooks_check,
@@ -2552,14 +2550,12 @@ impl SshPage {
         }
     }
 
-    /// Whether a switch can be used. The arrangement can only be remembered
-    /// on the host where the sessions are kept in tmux. Where the user
-    /// chose what the profile is for, the kind decides the search for
-    /// agents, and a server reports no hooks.
+    /// Whether a switch can be used. Where the user chose what the profile
+    /// is for, the kind decides the search for agents, and a server reports
+    /// no hooks.
     fn is_available(&self, switch: Switch) -> bool {
         let purpose = self.editor.as_ref().and_then(|editor| editor.draft.purpose);
         match switch {
-            Switch::LayoutOnHost => self.is_on(Switch::Tmux),
             Switch::AgentHost => purpose.is_none(),
             Switch::Hooks => purpose != Some(SshPurpose::Server),
             Switch::Jump | Switch::Tmux | Switch::ClipboardWrite => true,
@@ -2609,11 +2605,6 @@ impl SshPage {
                 }
             }
             Switch::AgentHost => draft.agent_host = !draft.agent_host,
-            Switch::LayoutOnHost => {
-                if draft.tmux {
-                    draft.layout_on_host = !draft.layout_on_host;
-                }
-            }
             Switch::ClipboardWrite => draft.clipboard_write = !draft.clipboard_write,
             Switch::Hooks => {
                 draft.hooks = !draft.hooks;
@@ -5151,10 +5142,6 @@ impl SshPage {
                 .debug_selector(|| "ssh-agents-fixed".into());
             self.push(blocks, bare_block().child(fixed));
         }
-        // Why the switch cannot be used, where it cannot: that is needed at
-        // the switch and nowhere else.
-        let layout_hint = (!draft.tmux).then(|| t!("ssh.layout_needs_tmux").into_owned());
-        self.switch_block(blocks, Switch::LayoutOnHost, layout_hint, window, cx);
         self.switch_block(blocks, Switch::ClipboardWrite, None, window, cx);
         if self.is_available(Switch::ReviewSet) {
             let help = t!("ssh.review_set_help").into_owned();

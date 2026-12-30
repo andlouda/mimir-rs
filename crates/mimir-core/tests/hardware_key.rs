@@ -700,6 +700,7 @@ fn a_refusal_is_never_followed_by_a_second_try() {
         KeyError::Locked,
         KeyError::NotTouched,
         KeyError::NotSupported,
+        KeyError::NotThisKey,
         KeyError::Other("the key says no".to_owned()),
     ];
     for refusal in refusals {
@@ -1226,8 +1227,49 @@ impl Authenticator for CountsARefusal {
         _credential: &[u8],
         _salt: &[u8; 32],
     ) -> Result<Secret, KeyError> {
-        Err(KeyError::NotSupported)
+        self.left -= self.takes;
+        Err(KeyError::NotThisKey)
     }
+}
+
+/// A key that does not know a credential says so, and that is no wrong PIN.
+/// Only where no try is gone, and that can be read, is it known to be
+/// another device.
+///
+/// Fails if the guard counts "not mine" as a wrong PIN, or if
+/// `Guard::not_this_key` believes the word although a try went with it or
+/// the count cannot be read.
+#[test]
+fn not_this_key_is_no_wrong_pin_and_counts_only_where_no_try_is_gone() {
+    let pin = Secret::new(RIGHT.as_bytes().to_vec());
+    for (takes, known) in [(0, true), (1, false)] {
+        let mut guard = Guard::new(CountsARefusal { left: FULL, takes });
+        // More often than a run has wrong PINs, where none took a try.
+        for _ in 0..=(WRONG_PER_RUN * u32::from(known)) {
+            let said = guard.answer(&pin, false, RELYING_PARTY, CREDENTIAL, &SALT);
+            assert!(matches!(
+                said,
+                Attempt::Refused {
+                    why: KeyError::NotThisKey,
+                    left: Some(_),
+                }
+            ));
+            assert_eq!(guard.not_this_key(&said), known, "takes {takes}");
+        }
+        assert!(!guard.run_is_over());
+    }
+
+    let key = StandIn::new();
+    let mut guard = Guard::new(key.clone());
+    key.says_once(KeyError::NotThisKey);
+    key.mute_next(&[false, true]);
+    let said = guard.answer(&pin, false, RELYING_PARTY, CREDENTIAL, &SALT);
+    assert!(matches!(said, Attempt::Refused { left: None, .. }));
+    assert!(!guard.not_this_key(&said));
+    // Another refusal is never one.
+    key.says_once(KeyError::NotTouched);
+    let said = guard.answer(&pin, false, RELYING_PARTY, CREDENTIAL, &SALT);
+    assert!(!guard.not_this_key(&said));
 }
 
 /// Second review of 25 December 2026, VH2-L4: the fallback to a credential

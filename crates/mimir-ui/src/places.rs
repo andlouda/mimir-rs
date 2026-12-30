@@ -258,6 +258,10 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
     );
     place(PlaceKind::Profiles, kept("ssh_profile"));
     place(PlaceKind::LastWays, paths.last_ways.clone());
+    // How Mimir's hooks last stood on each host. The core keeps the name of
+    // this kind to itself (`ssh/standing.rs`, `SEEN_KIND`); a test holds the
+    // two together.
+    place(PlaceKind::HostHooksSeen, kept("host_hooks_seen"));
     place(
         PlaceKind::ApprovalRules,
         kept(mimir_core::access::RULE_KIND),

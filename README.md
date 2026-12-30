@@ -1,6 +1,6 @@
 # Mimir
 
-Mimir is a terminal for Linux, made for working with coding agents (Claude Code, OpenCode) on SSH hosts and on your own machine. It shows what each agent is doing, tells you which one is waiting for you, and follows fixed, tested rules for copy and paste, also over SSH and tmux. It works without an account and without any additional service. It is not a coding agent and has no built-in AI, it is not an SFTP file browser, and it has no command templates, workflows or command history.
+Mimir is a terminal for Linux, made for working with Claude Code on SSH hosts and on your own machine. It shows what each agent is doing, tells you which one is waiting for you (OpenCode is only recognised so far: no state, no answers), and follows fixed, tested rules for copy and paste, also over SSH and tmux. It works without an account and without any additional service. It is not a coding agent and has no built-in AI, it is not an SFTP file browser, and it has no command templates, workflows or command history.
 
 The user handbook is [`docs/HANDBUCH.md`](docs/HANDBUCH.md) and the security model is [`docs/SICHERHEIT.md`](docs/SICHERHEIT.md). Both are in German, as are the other documents under `docs/`. The program itself speaks German and English.
 
@@ -22,9 +22,10 @@ Not in the MVP: a built-in AI, a session browser with token and cost overview, a
 You need:
 
 - the Rust toolchain through [rustup](https://rustup.rs); `rust-toolchain.toml` pins the version (1.100.1),
-- the Debian packages listed in [`ci/debian12-packages.txt`](ci/debian12-packages.txt). The list holds what is needed to build and also the programs the tests use.
+- the Debian packages listed in [`ci/debian12-packages.txt`](ci/debian12-packages.txt). The list holds what is needed to build and also the programs the tests use. On a Raspberry Pi install `mesa-vulkan-drivers` as well: Mimir draws with it there.
 
 ```sh
+cd mimir-rs              # your clone of this repository
 sudo apt install $(cat ci/debian12-packages.txt)
 cargo fetch --locked     # needs the network once
 ci/check.sh              # format, clippy, all tests
@@ -54,9 +55,9 @@ Start `mimir` from your desktop's menu or from a terminal in the desktop session
 
 ## A short tour
 
-**Panes and agents.** The sidebar lists all panes by host and Git directory and says how many agents are waiting for you. The Overview page shows all terminals and all agents as tables; the Inbox lists who is waiting; the agent panel shows the agent's answers. The state comes from the agents' session files and, where you set them up, from Claude Code hooks.
+**Panes and agents.** The sidebar lists all panes by host and Git directory and says how many agents are waiting for you. The Overview page shows all terminals and all agents as tables; the Inbox lists who is waiting; the agent panel shows the agent's answers. State, answers and waiting are known for Claude Code only, from its session files and, where you set them up, from its hooks; OpenCode is only recognised.
 
-**SSH profiles.** The SSH page holds your profiles. A profile is an *Agent host* or a *Server*. Login is by SSH agent, key file, password or a key made by Mimir; jump hosts are supported. Mimir uses the system's `ssh`, so your `~/.ssh/config` applies. Sessions can be kept in tmux on the host.
+**SSH profiles.** The SSH page holds your profiles. A profile is an *Agent host* or a *Server*. Login is by SSH agent, key file, password or a key made by Mimir; jump hosts are supported. Mimir uses the system's `ssh`, so your `~/.ssh/config` applies, except for a few options Mimir sets itself. Sessions can be kept in tmux on the host.
 
 **Copy and paste.** Selecting copies. Lines that the terminal wrapped are copied as one line. Ctrl+Shift+C and Ctrl+Shift+V copy and paste; pasting never submits anything by itself. Images and files can be pasted or dropped onto an SSH pane and are uploaded to the host.
 
@@ -72,10 +73,10 @@ There are four levels: 1 Read, 2 Navigate (both on once access is on), 3 Write, 
 
 ## Security in five lines
 
-- AI access is off by default; the core checks every call against its level and logs it.
-- Isolated panes cannot be listed, read or written by AI clients.
-- Mimir stores the passwords and keys you give it in its encrypted vault (or in your desktop keyring, if a profile says so).
-- Mimir connects to your SSH hosts and to services of your own desktop; it has no account and no server.
+- AI access is off by default; the core checks every call against its level and logs it (calls refused in a flood are summed up).
+- Isolated panes cannot be listed, read or written by AI clients through Mimir.
+- Mimir stores the passwords and keys you give it in its encrypted vault. The keyring of the desktop is an option only of a program built with the feature `system-keyring`; the usual build has none.
+- Mimir connects to your SSH hosts and to services on this machine; it has no account and no server.
 - It does not protect you against root or against a program that already runs with your own rights in every respect.
 
 Read [`docs/SICHERHEIT.md`](docs/SICHERHEIT.md) for the limits.
@@ -88,7 +89,7 @@ Read [`docs/SICHERHEIT.md`](docs/SICHERHEIT.md) for the limits.
 | `crates/mimir-term` | terminal grid, selection, copy rules |
 | `crates/mimir-ui` | the interface (GPUI) and the `mimir` program |
 | `crates/mimir-agents` | detection and data sources of the agents |
-| `crates/mimir-judge` | judging of commands for the hooks |
+| `crates/mimir-judge` | one judgement of commands, for the hooks and for AI clients |
 | `crates/mimir-hook` | `mimir-hook`, the program Claude Code calls as a hook |
 | `crates/mimir-proto` | messages of the control interface |
 | `docs/` | specification (`SPEC.md`), handbook, security, installation |

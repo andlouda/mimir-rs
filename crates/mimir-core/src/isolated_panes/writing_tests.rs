@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use mimir_proto::IsolatedHow;
 
-use crate::isolated_panes::pane_records::KIND;
+use crate::isolated_panes::pane_records::{horizon_of, HORIZON_ID, KIND};
 use crate::isolated_panes::{IsolatedPanes, Place, Unknown};
 
 fn opened(directory: &Path) -> IsolatedPanes {
@@ -163,9 +163,12 @@ fn what_is_owed_is_written_later_and_the_record_is_whole_again() {
 fn a_count_without_room_left_does_not_stop_a_write() {
     let place = tempfile::tempdir().unwrap();
     let panes = opened(place.path());
-    let mut horizon = panes.known().horizon.expect("whole");
+    let Place::Open(store) = &panes.place else {
+        panic!("the place is open");
+    };
+    let mut horizon = horizon_of(store).expect("whole");
     horizon.entries = u64::MAX;
-    panes.known().horizon = Some(horizon);
+    store.put(KIND, HORIZON_ID, &horizon).unwrap();
     let ids = isolated(&panes, 3, Some("pane-3"), 1_000);
     assert!(panes.write(&ids));
     assert_eq!(panes.records(), Err(Unknown::LetGo), "it does not fit");

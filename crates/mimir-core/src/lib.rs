@@ -39,6 +39,7 @@ pub mod installer;
 pub mod instance;
 pub mod isolated_panes;
 pub mod isolation_read;
+mod key_grant;
 mod key_login;
 mod key_vouch;
 pub mod keyring;

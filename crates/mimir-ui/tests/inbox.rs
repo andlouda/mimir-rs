@@ -719,7 +719,7 @@ fn an_agent_that_begins_to_wait_or_finishes_behind_the_front_gets_one_notice(
         setup.notices(),
         [DesktopNotice {
             summary: "Claude Code waits for you".to_owned(),
-            body: "Pane 1 on this machine".to_owned(),
+            body: "this machine, pane 1 in the sidebar".to_owned(),
         }]
     );
     // Once per change: nothing more while it waits on.
@@ -739,7 +739,7 @@ fn an_agent_that_begins_to_wait_or_finishes_behind_the_front_gets_one_notice(
         setup.notices(),
         [DesktopNotice {
             summary: "Claude Code is done".to_owned(),
-            body: "Pane 1 on this machine".to_owned(),
+            body: "this machine, pane 1 in the sidebar".to_owned(),
         }]
     );
     setup.a_round();
@@ -774,7 +774,7 @@ fn the_active_pane_of_a_window_that_is_not_active_is_not_in_front(cx: &mut TestA
 
     let notices = setup.notices();
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0].body, "Pane 2 on this machine");
+    assert_eq!(notices[0].body, "this machine, pane 2 in the sidebar");
 }
 
 #[gpui::test]
@@ -853,7 +853,7 @@ fn an_agent_that_is_new_and_done_gets_no_notice_but_one_that_is_new_and_waits_do
     setup.a_round();
     let notices = setup.notices();
     assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0].body, "Pane 2 on this machine");
+    assert_eq!(notices[0].body, "this machine, pane 2 in the sidebar");
 }
 
 #[gpui::test]
@@ -895,11 +895,11 @@ fn a_notice_names_the_host_and_nothing_of_the_pane_or_the_directory(cx: &mut Tes
         [
             DesktopNotice {
                 summary: "Claude Code waits for you".to_owned(),
-                body: "Pane 2 on Build box".to_owned(),
+                body: "Build box, pane 2 in the sidebar".to_owned(),
             },
             DesktopNotice {
                 summary: "Claude Code is done".to_owned(),
-                body: "Pane 1 on this machine".to_owned(),
+                body: "this machine, pane 1 in the sidebar".to_owned(),
             },
         ]
     );
@@ -994,7 +994,7 @@ fn a_manager_that_waits_for_its_subagents_gets_no_notice_that_it_is_done(cx: &mu
         setup.notices(),
         [DesktopNotice {
             summary: "Claude Code is done".to_owned(),
-            body: "Pane 1 on this machine".to_owned(),
+            body: "this machine, pane 1 in the sidebar".to_owned(),
         }]
     );
 }

@@ -148,6 +148,110 @@ async fn a_session_that_was_idle_while_it_was_isolated_comes_back_isolated() {
     assert!(after_a_start(&host, data.path()).await, "in the next run");
 }
 
+/// A core that is stopped, which is what a signal to end the program comes to
+/// (`mimir-ui/src/ending.rs`: SIGTERM, SIGINT and SIGHUP quit the window, and
+/// the program then stops the core), ended in order: the next start says
+/// nothing of a run without a word. Fails if the end of the core does not end
+/// the run in the record (`IsolatedPanes::ends` taken out of
+/// `State::isolations_end_with_the_core`, with a handle still about).
+#[tokio::test]
+async fn a_core_that_is_stopped_with_an_isolated_pane_ended_in_order() {
+    let (home, data) = (tempfile::tempdir().unwrap(), with_an_old_record());
+    let host = Scripted::at(home.path());
+    let core = core_with(&host, data.path());
+    open_pane(&core).await;
+    let files = || -> Vec<String> {
+        std::fs::read_dir(data.path().join(KIND))
+            .unwrap()
+            .map(|file| file.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("run-"))
+            .collect()
+    };
+    assert_eq!(files().len(), 1, "the run has the record open");
+    core.stop().await;
+    assert_eq!(files(), [""; 0], "and nothing is left of it");
+
+    let options = CoreOptions {
+        shell: "/bin/sh".into(),
+        data: Some(data.path().to_owned()),
+        ..CoreOptions::default()
+    };
+    let (core, mut events) = Core::start_on(options, host.clone());
+    core.stop().await;
+    while let Ok(event) = events.try_recv() {
+        let is_said = matches!(event, mimir_proto::Event::IsolatedRecordIncomplete { .. });
+        assert!(!is_said, "{event:?}");
+    }
+}
+
+/// The time of now as a session file writes it, to the second.
+fn now_as_written() -> (String, u64) {
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (day, second) = (now_s / 86_400 + 719_468, now_s % 86_400);
+    let (era, of_era) = (day / 146_097, day % 146_097);
+    let year = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let shifted = (5 * of_year + 2) / 153;
+    let date = of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = year + era * 400 + u64::from(month <= 2);
+    let (hour, minute, second) = (second / 3_600, second / 60 % 60, second % 60);
+    let text = format!("{year:04}-{month:02}-{date:02}T{hour:02}:{minute:02}:{second:02}.000Z");
+    (text, now_s)
+}
+
+/// Finding N11 of the review of 27 December 2026: an agent whose pane ran
+/// isolated writes its session file anew, with lines that name a time after
+/// the isolation ended. Fails if the rule is not given when the file was made
+/// (`Host::file_born_ms` not asked in `past_sessions::births`, or not handed
+/// on in `core/past_sessions.rs`). Where the file system does not say it,
+/// there is nothing to check.
+#[tokio::test]
+async fn a_file_from_before_the_isolation_resumes_isolated_whatever_its_lines_say() {
+    let (home, data) = (tempfile::tempdir().unwrap(), with_an_old_record());
+    let write = |content_of_now: bool| {
+        let (written, now_s) = now_as_written();
+        let line = serde_json::json!({
+            "type": "user",
+            "cwd": "/home/u/proj",
+            "timestamp": if content_of_now { written.as_str() } else { BEGAN },
+            "message": {"role": "user", "content": "go on"},
+        });
+        let (name, content) = (format!("{ID}.jsonl"), format!("{line}\n"));
+        write_session(home.path(), PROJECT, &name, content.as_bytes(), now_s);
+    };
+    write(false);
+    let file = home
+        .path()
+        .join(".claude/projects")
+        .join(PROJECT)
+        .join(format!("{ID}.jsonl"));
+    if std::fs::metadata(&file).unwrap().created().is_err() {
+        return;
+    }
+    let host = Scripted::at(home.path());
+    let core = core_with(&host, data.path());
+    let pane = open_pane(&core).await;
+    isolate(&core, pane, false).await;
+    // Past the margin of the rule, and the second the file's time is cut to.
+    tokio::time::sleep(Duration::from_millis(3_500)).await;
+    write(true);
+    assert!(resumes_isolated(&core).await, "written anew in its place");
+
+    // One that is really new says the same, and is believed.
+    std::fs::remove_file(&file).unwrap();
+    write(true);
+    assert!(!resumes_isolated(&core).await, "a new file");
+    core.stop().await;
+}
+
 /// The record as somebody left it who damaged, emptied or never had it. Fails
 /// if any of these reads as "no pane ran isolated": an entry that does not
 /// read passed over, a folder that is gone taken for an empty record, or no

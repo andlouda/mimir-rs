@@ -352,9 +352,12 @@ impl Gate {
     /// Whether something the user took away is written nowhere and ends with
     /// this run. It is tried again every minute until it is written. Or a "no"
     /// no other window could be told of: that one is tried every second, and
-    /// until then no window writes a yes. For the page "AI" to say.
+    /// until then no window writes a yes. Or a "no" took back a yes whose seal
+    /// the vault kept: it counts for nothing in this run alone. For the page
+    /// "AI" to say.
     pub fn limits_not_kept(&self) -> bool {
         let untold = self.later_no.is_owed(self.store().as_ref());
-        self.seals().limits_not_kept() || untold
+        let seals = self.seals();
+        seals.limits_not_kept() || seals.has_void() || untold
     }
 }

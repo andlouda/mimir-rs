@@ -817,6 +817,54 @@ fn a_hardware_key_is_added_with_a_proof_and_the_new_way_is_listed(cx: &mut TestA
     assert_eq!(vault_problem(&mut setup), None);
 }
 
+/// Fails if the proof of the first step does not lead to the second, if the
+/// second gives another proof than the one from before, or if a way out of
+/// it leaves the proof waiting in the core.
+#[gpui::test]
+fn a_key_is_added_on_the_proof_of_another_in_two_steps(cx: &mut TestAppContext) {
+    let mut setup = open_vault_with(cx, VaultStatus::Unlocked, vec![desk_key()]);
+    let prove = || Request::ProveForVaultKey {
+        way: DESK.to_owned(),
+        pin: typed(PIN),
+        confirmed: false,
+    };
+
+    // The first step, then a way out: the core forgets the proof.
+    press(&mut setup, "vault-add-key");
+    type_into_vault_field(&mut setup, "vault-proof-pin", PIN);
+    setup.core.take();
+    press(&mut setup, "vault-prove-key");
+    assert_eq!(setup.core.take().first(), Some(&prove()));
+    assert!(painted(&mut setup, "vault-form-swap-key"));
+    press(&mut setup, "vault-cancel");
+    assert_eq!(setup.core.take(), [Request::ForgetVaultProof {}]);
+
+    // Once more, to the end.
+    press(&mut setup, "vault-add-key");
+    type_into_vault_field(&mut setup, "vault-proof-pin", PIN);
+    press(&mut setup, "vault-prove-key");
+    type_into_vault_field(&mut setup, "vault-key-name", "Spare key");
+    type_into_vault_field(&mut setup, "vault-pin", PIN);
+    setup.core.take();
+    press(&mut setup, "vault-add-this-key");
+    let asked = setup.core.take();
+    assert_eq!(
+        asked.first(),
+        Some(&Request::AddVaultKey {
+            proof: VaultProof::Before {},
+            name: "Spare key".to_owned(),
+            pin: typed(PIN),
+            confirmed: false,
+        }),
+        "{asked:?}"
+    );
+    // It is done: there is no proof left to forget.
+    assert!(!asked.contains(&Request::ForgetVaultProof {}), "{asked:?}");
+    let view = vault_view(&mut setup).expect("the page is shown");
+    assert_eq!(view.ways.len(), 2);
+    assert!(!painted(&mut setup, "vault-form-swap-key"));
+}
+
 #[gpui::test]
 fn the_page_vault_says_which_touch_the_key_waits_for_when_the_core_says_so(
     cx: &mut TestAppContext,

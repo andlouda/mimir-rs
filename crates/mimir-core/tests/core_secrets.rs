@@ -11,10 +11,16 @@ use mimir_proto::ssh::{SshProfile, SshPurpose};
 use mimir_proto::{ErrorCode, KeptSecret, Request, Response, SecretSlot, SecretText, VaultStatus};
 use tokio::time::timeout;
 
+#[path = "core_secrets/by_key.rs"]
+mod by_key;
+#[path = "core_secrets/keep_only.rs"]
+mod keep_only;
 #[path = "core_secrets/key_at_work.rs"]
 mod key_at_work;
 #[path = "core_secrets/profile_secrets.rs"]
 mod profile_secrets;
+#[path = "core_secrets/same_key.rs"]
+mod same_key;
 #[path = "core_secrets/vault_as_a_whole.rs"]
 mod vault_as_a_whole;
 #[path = "core_secrets/ways_in.rs"]
@@ -138,7 +144,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use mimir_core::hardware_key::{Authenticator, KeyError, ASK_BELOW, RESERVE};
+use mimir_core::hardware_key::{Authenticator, KeyError, WithoutPin, ASK_BELOW, RESERVE};
 use mimir_core::secrets::{Secret, RELYING_PARTY};
 use mimir_proto::{
     Event, KeyHeld, KeyRefusal, KeySends, KeyStatus, VaultProof, VaultWay, VaultWayKind,
@@ -188,6 +194,7 @@ struct Inside {
     /// In whose name and under which name it was asked for a credential.
     named: Vec<(String, String)>,
     credentials: u8,
+    without_pin: NoPin,
 }
 
 struct Shared {
@@ -220,6 +227,7 @@ impl StandIn {
                 pins: Vec::new(),
                 named: Vec::new(),
                 credentials: 0,
+                without_pin: NoPin::NotTold,
             }),
             touched: Condvar::new(),
         }))
@@ -279,6 +287,10 @@ impl StandIn {
     /// it answers, and its answers are its own.
     fn is_another_key_now(&self, number: u8) {
         self.inside().number = number;
+    }
+
+    fn asked_without_a_pin(&self, does: NoPin) {
+        self.inside().without_pin = does;
     }
 
     fn waits_for_a_finger(&self) {
@@ -393,13 +405,44 @@ impl Authenticator for StandIn {
         &mut self,
         pin: &Secret,
         _relying_party: &str,
-        _credential: &[u8],
+        credential: &[u8],
         salt: &[u8; 32],
     ) -> Result<Secret, KeyError> {
         self.sent(pin)?;
         let number = self.inside().number;
+        // A device answers for the credentials it made and for no other.
+        if credential.get(1) != Some(&number) {
+            return Err(KeyError::NotThisKey);
+        }
         Ok(Secret::new(answer_of(number, salt).to_vec()))
     }
+
+    fn answer_without_pin(
+        &mut self,
+        _relying_party: &str,
+        _credential: &[u8],
+        salt: &[u8; 32],
+    ) -> WithoutPin {
+        let inside = self.inside();
+        match inside.without_pin {
+            NoPin::NotTold => WithoutPin::NotTold,
+            NoPin::Refuses => WithoutPin::Refused,
+            NoPin::AnswersTheSame => {
+                WithoutPin::Answered(Secret::new(answer_of(inside.number, salt).to_vec()))
+            }
+        }
+    }
+}
+
+/// What the stand-in does when it is asked without a PIN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoPin {
+    /// It could not be told: nobody touched it.
+    NotTold,
+    Refuses,
+    /// It gives the answer it gives with the PIN: a key that speaks only
+    /// CTAP 2.0.
+    AnswersTheSame,
 }
 
 /// A core with its data and its vault below `directory`, and with this

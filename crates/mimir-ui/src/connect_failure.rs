@@ -7,7 +7,8 @@
 
 use mimir_proto::ssh::{
     AcceptedKey, AuthMethod, ConnectFailure, HostKeyWeakness, KeyFileProblem, KeyLoginProblem,
-    KeyToldBy, OnlyChosenBlocked, ShellSettingsProblem, SshAuth, SshKeyInfo, SshLogin, SshProfile,
+    KeyToldBy, OnlyChosenBlocked, OtherKeysAnswer, ShellSettingsProblem, SshAuth, SshKeyInfo,
+    SshLogin, SshProfile,
 };
 use rust_i18n::t;
 
@@ -53,6 +54,12 @@ pub fn tested_way(profile: &SshProfile, keys: &[SshKeyInfo], locale: &str) -> St
             .find(|key| key.id == id)
             .map(|key| crate::ai_page::as_data(&key.name))
     };
+    // With this answer kept, a login with a chosen key may offer others too,
+    // and which one got in is not known here.
+    let chosen_key = profile.login != SshLogin::Configured || profile.auth == SshAuth::Key;
+    if chosen_key && profile.other_keys == Some(OtherKeysAnswer::AsConfigured) {
+        return t!("other_keys.accepted_not_known", locale = locale).into_owned();
+    }
     match &profile.login {
         SshLogin::HardwareKey { key } => match name(key) {
             Some(key) => t!("ssh_test.way_hardware_key", key = key, locale = locale),
@@ -236,6 +243,12 @@ pub fn words(failure: &ConnectFailure, locale: &str) -> ConnectFailureWords {
         ConnectFailure::OtherKeys { .. } => (
             t!("connect_failure.other_keys", locale = locale),
             t!("connect_failure.todo_other_keys", locale = locale),
+        ),
+        // The question was about the file with the shell settings, not
+        // about the way.
+        ConnectFailure::UnconfirmedWay { way } if way.shell_settings.is_some() => (
+            t!("connect_failure.shell_not_confirmed", locale = locale),
+            t!("connect_failure.todo_shell_not_confirmed", locale = locale),
         ),
         ConnectFailure::UnconfirmedWay { .. } => (
             t!("connect_failure.unconfirmed_way", locale = locale),
