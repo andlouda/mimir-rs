@@ -30,6 +30,7 @@ use super::{
     ROW_INSET,
 };
 use crate::ai_page::as_data;
+use crate::closing;
 use crate::page::{self, Tone};
 use crate::theme::{m, INDENT, PAD, PAD_SMALL, ROW_HEIGHT, TEXT, TEXT_FAINT, TEXT_MUTED};
 
@@ -767,10 +768,15 @@ impl HooksPage {
                 HostOutcome::Failed(_) => FAILED_MARK,
             };
             let selector = name("note");
+            let profile = host.hooks.profile.clone();
+            let close = closing::control(
+                name("note-close"),
+                cx.listener(move |this, _, _, cx| this.close_host_outcome(&profile, cx)),
+            );
             stops.push(
                 blocks,
                 false,
-                marked(mark, host_outcome_text(outcome))
+                closing::row(marked(mark, host_outcome_text(outcome)), close)
                     .mt(m(PAD_SMALL))
                     .text_color(rgb(TEXT))
                     .debug_selector(move || selector),

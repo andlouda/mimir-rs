@@ -57,6 +57,7 @@ use rust_i18n::t;
 pub use kept::{KeptLine, RecordKept};
 
 use crate::ai_page::{as_data, span_text, utc_day, utc_time};
+use crate::closing::{self, CloseMessage};
 use crate::page::{self, Tone};
 use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
@@ -1400,17 +1401,48 @@ impl RecordPage {
             .child(self.field.clone())
     }
 
+    fn deleted_words(&self) -> Option<String> {
+        let files = self.state.deleted?;
+        Some(t!("record.deleted", count = files).into_owned())
+    }
+
+    /// The user closes what was said about deleting. `false` if nothing is.
+    fn close_deleted(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(words) = self.deleted_words() else {
+            return false;
+        };
+        closing::keep(words, cx);
+        self.state.deleted = None;
+        cx.notify();
+        true
+    }
+
+    /// The key: closes the message of the page, or leaves the key to the
+    /// window.
+    fn close_message(&mut self, _: &CloseMessage, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_deleted(cx) {
+            cx.propagate();
+        }
+    }
+
     fn entry_blocks(
         &mut self,
         blocks: &mut Vec<AnyElement>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(files) = self.state.deleted {
-            let done = said(t!("record.deleted", count = files).into_owned())
+        if let Some(words) = self.deleted_words() {
+            let done = said(words)
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "record-deleted".into());
-            self.push(blocks, block().mb(m(PAD)).child(done));
+            let close = closing::control(
+                "record-deleted-close".to_owned(),
+                cx.listener(|this, _, _, cx| {
+                    this.close_deleted(cx);
+                }),
+            );
+            let row = closing::row(done, close);
+            self.push(blocks, block().mb(m(PAD)).child(row));
         }
         let view = self.view();
         let filter = self.filter_choice(&view, window, cx);
@@ -1787,6 +1819,7 @@ impl Render for RecordPage {
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::close_message))
             .on_action(cx.listener(Self::scroll_up))
             .on_action(cx.listener(Self::scroll_down))
             .on_action(cx.listener(Self::page_up))

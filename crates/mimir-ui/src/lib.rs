@@ -8,6 +8,7 @@ pub mod audit_page;
 pub mod build_features;
 pub mod built_from;
 pub mod client;
+pub mod closing;
 pub mod connect_failure;
 pub mod copied_profiles;
 pub mod data_notice;

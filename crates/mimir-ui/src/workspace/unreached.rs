@@ -21,7 +21,7 @@ use rust_i18n::t;
 
 use super::Workspace;
 use crate::connect_failure::{words, ConnectFailureWords};
-use crate::{page, theme};
+use crate::{closing, page, theme};
 
 /// The user's answer to what a pane asked before its login: a new pane logs
 /// in with it, or tests the login.
@@ -69,19 +69,40 @@ impl Workspace {
         self.unreached_said(pane).map(|said| said.lines())
     }
 
+    /// Whether that line is there: not while the pane asks, and not once
+    /// the user closed it.
+    pub(super) fn shows_unreached(&self, pane: PaneId, cx: &App) -> bool {
+        let asking = self
+            .panes
+            .get(&pane)
+            .is_some_and(|shown| shown.view.read(cx).asks_before_login());
+        self.unreached.contains_key(&pane) && !self.unreached_closed.contains(&pane) && !asking
+    }
+
+    /// The user closes the line. The pane is as it was: its connection was
+    /// not made.
+    pub(super) fn close_unreached(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        if let Some(words) = self.unreached_words(pane) {
+            closing::keep(words.join(" "), cx);
+            self.unreached_closed.insert(pane);
+            cx.notify();
+        }
+    }
+
     /// The line in the pane, if its connection was not made. Not while
     /// the pane asks about its way or about the other keys of the SSH
     /// settings: the question says it all, and the line comes when it was
     /// cancelled.
     pub(super) fn unreached_line(&self, pane: PaneId, cx: &App) -> Option<Stateful<Div>> {
-        let asking = self
-            .panes
-            .get(&pane)
-            .is_some_and(|shown| shown.view.read(cx).asks_before_login());
-        if asking {
+        if !self.shows_unreached(pane, cx) {
             return None;
         }
         let said = self.unreached_said(pane)?;
+        let weak = self.weak.clone();
+        let selector = format!("pane-unreached-close-{pane}");
+        let close = closing::control(selector, move |_, _, cx| {
+            let _ = weak.update(cx, |this, cx| this.close_unreached(pane, cx));
+        });
         // The fingerprint stands on its own, in the letters of the
         // terminal, so that it can be compared character by character.
         let fingerprint = said.fingerprint.map(|fingerprint| {
@@ -129,7 +150,10 @@ impl Workspace {
                 .font_family(theme::PROSE_FONT)
                 .text_size(theme::m(theme::PROSE_SIZE))
                 .line_height(theme::m(theme::PROSE_LINE))
-                .child(div().font_weight(FontWeight::BOLD).child(said.what))
+                .child(closing::row(
+                    div().font_weight(FontWeight::BOLD).child(said.what),
+                    close,
+                ))
                 .children(said.allowed.map(|allowed| div().child(allowed)))
                 .children(fingerprint)
                 .child(div().child(said.todo))
@@ -162,6 +186,9 @@ impl Workspace {
                 let _ = crate::triggers::logged_in_dismiss();
                 cx.stop_propagation();
                 let _ = weak.update(cx, |this, cx| {
+                    if let Some(words) = this.logged_in_words(pane) {
+                        closing::keep(words, cx);
+                    }
                     this.logged_in.remove(&pane);
                     cx.notify();
                 });

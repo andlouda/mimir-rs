@@ -43,6 +43,7 @@ use super::{
     PRESETS_CONTEXT,
 };
 use crate::ai_page::{as_asked, AiState};
+use crate::closing::{self, CloseMessage};
 use crate::page::{self, Tone};
 use crate::page_layout::{self, LINE_GAP, PARAGRAPH_GAP, READING_WIDTH};
 use crate::preset_view::{self, Holding, PresetsState};
@@ -132,6 +133,27 @@ impl SettingsPage {
     pub fn say_of_presets(&mut self, lines: Vec<String>, cx: &mut Context<Self>) {
         self.presets_said = lines;
         cx.notify();
+    }
+
+    /// The user closes what the page says came of it.
+    fn close_presets_said(&mut self, cx: &mut Context<Self>) {
+        closing::keep(self.presets_said.join(" "), cx);
+        self.presets_said.clear();
+        cx.notify();
+    }
+
+    /// The key: closes that, or leaves the key to the window.
+    pub(super) fn close_message(
+        &mut self,
+        _: &CloseMessage,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.presets_said.is_empty() {
+            cx.propagate();
+        } else {
+            self.close_presets_said(cx);
+        }
     }
 
     /// What the page says came of it. For tests.
@@ -305,12 +327,22 @@ impl SettingsPage {
             rows.extend(comparison(state, compared));
             rows.extend(self.apply_rows(state, compared, cx));
         }
-        let said = self.presets_said.iter().cloned().enumerate();
-        rows.extend(said.map(|(index, line)| {
-            prose(line)
-                .debug_selector(move || format!("settings-preset-said-{index}"))
-                .text_color(rgb(TEXT))
-        }));
+        if !self.presets_said.is_empty() {
+            let said = self.presets_said.iter().cloned().enumerate();
+            let lines = said.map(|(index, line)| {
+                prose(line)
+                    .debug_selector(move || format!("settings-preset-said-{index}"))
+                    .text_color(rgb(TEXT))
+            });
+            let close = closing::control(
+                "settings-preset-said-close".to_owned(),
+                cx.listener(|this, _, _, cx| this.close_presets_said(cx)),
+            );
+            rows.push(closing::row(
+                div().flex().flex_col().children(lines),
+                close,
+            ));
+        }
         rows.extend(self.not_usable(state, cx));
         rows.extend(self.save_rows(state, cx));
         rows

@@ -45,6 +45,7 @@ use mimir_proto::PaneId;
 use rust_i18n::t;
 
 use crate::ai_page::as_data;
+use crate::closing::{self, CloseMessage};
 use crate::page::{self, Tone};
 use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
@@ -467,6 +468,30 @@ impl KnownHostsPage {
         cx.emit(wish);
     }
 
+    fn problem_words(&self) -> Option<String> {
+        let problem = self.problem.as_ref()?;
+        Some(t!("known_hosts.not_done", reason = as_data(problem)).into_owned())
+    }
+
+    /// The user closes what did not work. `false` if nothing is said.
+    fn close_problem(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(words) = self.problem_words() else {
+            return false;
+        };
+        closing::keep(words, cx);
+        self.problem = None;
+        cx.notify();
+        true
+    }
+
+    /// The key: closes the message of the page, or leaves the key to the
+    /// window.
+    fn close_message(&mut self, _: &CloseMessage, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_problem(cx) {
+            cx.propagate();
+        }
+    }
+
     fn close(&mut self, _: &Close, _window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(KnownHostsEvent::Closed);
     }
@@ -599,12 +624,19 @@ impl Render for KnownHostsPage {
 
         let band = self.band(window, cx);
         let mut blocks = Vec::new();
-        if let Some(problem) = &self.problem {
-            let problem = said(t!("known_hosts.not_done", reason = as_data(problem)).into_owned())
+        if let Some(problem) = self.problem_words() {
+            let problem = said(problem)
                 .text_color(rgb(TEXT))
                 .font_weight(FontWeight::BOLD)
                 .debug_selector(|| "known-hosts-problem".into());
-            self.push(&mut blocks, block().mb(m(PAD)).child(problem));
+            let close = closing::control(
+                "known-hosts-problem-close".to_owned(),
+                cx.listener(|this, _, _, cx| {
+                    this.close_problem(cx);
+                }),
+            );
+            let row = closing::row(problem, close);
+            self.push(&mut blocks, block().mb(m(PAD)).child(row));
         }
         self.changed_blocks(&mut blocks, window, cx);
         self.known_blocks(&mut blocks, window, cx);
@@ -627,6 +659,7 @@ impl Render for KnownHostsPage {
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::close_message))
             .on_action(cx.listener(Self::scroll_up))
             .on_action(cx.listener(Self::scroll_down))
             .on_action(cx.listener(Self::page_up))

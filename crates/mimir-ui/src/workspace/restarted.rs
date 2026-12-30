@@ -112,10 +112,25 @@ impl Workspace {
         Some(lines)
     }
 
+    /// The user closes the line, as the first key typed into the pane does.
+    pub(super) fn close_restarted(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        if let Some(words) = self.restarted_words(pane) {
+            crate::closing::keep(words.join(" "), cx);
+            self.restarted.remove(&pane);
+            self.update_sidebar(cx);
+            cx.notify();
+        }
+    }
+
     /// The line in a pane opened anew after a restart of the machine, until
     /// it is used.
     pub(super) fn restarted_line(&self, pane: PaneId) -> Option<Stateful<Div>> {
         let words = self.restarted_words(pane)?;
+        let weak = self.weak.clone();
+        let selector = format!("pane-restarted-close-{pane}");
+        let close = crate::closing::control(selector, move |_, _, cx| {
+            let _ = weak.update(cx, |this, cx| this.close_restarted(pane, cx));
+        });
         let mut words = words.into_iter();
         let title = words.next()?;
         let what = words.next()?;
@@ -162,11 +177,14 @@ impl Workspace {
                 .text_size(theme::m(theme::PROSE_SIZE))
                 .line_height(theme::m(theme::PROSE_LINE))
                 .child(
-                    div()
-                        .debug_selector(move || format!("pane-restarted-title-{pane}"))
-                        .flex_none()
-                        .font_weight(FontWeight::BOLD)
-                        .child(title),
+                    crate::closing::row(
+                        div()
+                            .debug_selector(move || format!("pane-restarted-title-{pane}"))
+                            .font_weight(FontWeight::BOLD)
+                            .child(title),
+                        close,
+                    )
+                    .flex_none(),
                 )
                 .child(
                     div()
