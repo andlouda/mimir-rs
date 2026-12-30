@@ -3621,8 +3621,7 @@ impl Workspace {
                     // Never without one instead: that is the user's to ask
                     // for, on the page Settings.
                     Response::NoBox { why } => {
-                        let reason = crate::runtime_view::reason(why);
-                        this.notice = Some(t!("notice.no_box", reason = reason).into_owned());
+                        this.notice = Some(crate::runtime_view::not_opened(why));
                         if let Some((_, opened)) = opened {
                             let _ = opened.send(Err(Refusal {
                                 code: RefusalCode::Busy,

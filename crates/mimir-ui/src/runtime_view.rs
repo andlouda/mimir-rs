@@ -34,6 +34,17 @@ pub fn reason(why: WhyNoBox) -> String {
     .into_owned()
 }
 
+/// That a pane was not opened for want of a box. That the machine makes none
+/// is said only where the machine itself says so (finding N9).
+pub fn not_opened(why: WhyNoBox) -> String {
+    let reason = reason(why);
+    if why.is_machines() {
+        t!("notice.no_box", reason = reason).into_owned()
+    } else {
+        t!("notice.box_failed", reason = reason).into_owned()
+    }
+}
+
 /// Why this pane has no box, as the end of a sentence.
 fn plain_reason(why: Option<PlainWhy>) -> String {
     match why {

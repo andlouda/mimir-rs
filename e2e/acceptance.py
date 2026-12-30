@@ -474,8 +474,8 @@ class Run:
         project, Ctrl and a click: the page of that merge request is handed
         to the program that opens addresses, and nothing else is.
 
-        The program that opens addresses is a stand-in for xdg-open that the
-        run put first into the PATH of Mimir: it opens nothing and writes
+        The program that opens addresses is a stand-in that the run
+        names to Mimir (--test-link-opener): it opens nothing and writes
         down what it was given. The project is a directory the shell of the
         pane makes itself, with a remote that is contacted by nobody.
         """

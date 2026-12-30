@@ -75,6 +75,7 @@ runtime.ends_with_it: "When a boxed pane ends, everything started in it ends too
 runtime.not_held: "What a box does not hold: your home, which all panes share and can write, so a file a program writes there and you or a program of yours runs later, ~/.bashrc or ~/.ssh/config too; the key files of the AI clients, which every box can read; ssh from the pane to this same machine; a program you give Docker or sudo without a password; the network and sockets without a file name, which all panes share."
 runtime.not_held_display: "Under X11 or Xwayland, which runs here, keys and the screen can be reached from a box as well."
 notice.no_box: "The pane was not opened: a box was asked for, and this machine makes none: %{reason}. The page Settings opens one without a box if you want that."
+notice.box_failed: "The pane was not opened: its box could not be made: %{reason}. That is no word about the machine. The page Settings opens a pane without a box if you want that."
 notice.runtime_not_kept: "Your choice for new panes holds for this run only: %{reason}"
 notice.runtime_no_place: "there is no place for settings in this run"
 cli.box_usage: "“mimir box” is started by Mimir itself, as the box around the program of a pane. Its arguments are not complete; nothing was started."

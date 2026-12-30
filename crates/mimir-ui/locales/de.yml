@@ -75,6 +75,7 @@ runtime.ends_with_it: "Endet ein Pane mit Box, endet auch alles, was darin gesta
 runtime.not_held: "Was eine Box nicht hält: dein Heimatverzeichnis, das alle Panes teilen und beschreiben, also eine Datei, die ein Programm dort schreibt und die du oder ein Programm von dir später ausführt, auch ~/.bashrc oder ~/.ssh/config; die Schlüsseldateien der KI-Clients, die jede Box lesen kann; ssh aus dem Pane auf denselben Rechner; ein Programm, dem du Docker oder sudo ohne Passwort gibst; das Netz und Sockets ohne Dateinamen, die sich alle Panes teilen."
 runtime.not_held_display: "Unter X11 oder Xwayland, das hier läuft, sind auch aus einer Box Tasten und Bildschirm erreichbar."
 notice.no_box: "Das Pane wurde nicht geöffnet: Eine Box war verlangt, und dieser Rechner baut keine: %{reason}. Auf der Seite Einstellungen öffnest du eines ohne Box, wenn du das willst."
+notice.box_failed: "Das Pane wurde nicht geöffnet: Seine Box kam nicht zustande: %{reason}. Das sagt nichts über den Rechner. Auf der Seite Einstellungen öffnest du ein Pane ohne Box, wenn du das willst."
 notice.runtime_not_kept: "Deine Wahl für neue Panes gilt nur für diesen Lauf: %{reason}"
 notice.runtime_no_place: "in diesem Lauf gibt es keinen Ort für Einstellungen"
 cli.box_usage: "„mimir box“ startet Mimir selbst, als Box um das Programm eines Panes. Die Argumente sind nicht vollständig; nichts wurde gestartet."

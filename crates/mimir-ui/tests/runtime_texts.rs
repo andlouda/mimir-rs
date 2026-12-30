@@ -3,7 +3,7 @@
 //! so each test asks for its text by name or stays with the fallback.
 
 use mimir_proto::{PaneId, PaneRunsIn, PaneRuntime, PlainWhy, WhyNoBox};
-use mimir_ui::runtime_view::{always, reason, replaceable, RuntimeState};
+use mimir_ui::runtime_view::{always, not_opened, reason, replaceable, RuntimeState};
 
 fn state(set: PaneRuntime, no_box: Option<WhyNoBox>, panes: Vec<PaneRunsIn>) -> RuntimeState {
     RuntimeState { set, no_box, panes }
@@ -22,6 +22,22 @@ fn a_box_that_cannot_be_made_is_never_said_to_hold() {
         // only then does the page say that they do.
         assert_eq!(cannot.holds().contains("tmux"), why.is_machines());
         assert!(!cannot.can_box());
+    }
+}
+
+/// Finding N9. Fails if the notice says of the machine what is no word of the
+/// machine's (the page says the opposite beside it), or leaves the reason out.
+#[test]
+fn the_notice_blames_the_machine_only_for_its_own_reasons() {
+    let machine = mimir_ui::text("notice.no_box", "en");
+    let failed = mimir_ui::text("notice.box_failed", "en");
+    let begins = |text: &str| text.split("%{").next().unwrap_or_default().to_owned();
+    assert_ne!(begins(&machine), begins(&failed));
+    for why in WhyNoBox::ALL {
+        let said = not_opened(why);
+        assert!(said.contains(&reason(why)), "{why:?}");
+        let expected = if why.is_machines() { &machine } else { &failed };
+        assert!(said.starts_with(&begins(expected)), "{why:?}: {said}");
     }
 }
 
