@@ -761,6 +761,8 @@ pub struct Workspace {
     /// What the window said last about a yes that came to nothing
     /// (`said`): it goes with the next question.
     void_said: Option<String>,
+    /// It was the log that took no entry.
+    void_is_the_log: bool,
     /// The data directory does not open: what the window says about it for
     /// as long as it runs, in a bar of its own before every other notice
     /// (`standing`). While it is there every pane begins isolated.
@@ -1291,6 +1293,7 @@ impl Workspace {
             notice: None,
             note: None,
             void_said: None,
+            void_is_the_log: false,
             vault_wanted: HashMap::new(),
             keyring_asked: HashMap::new(),
             room: None,

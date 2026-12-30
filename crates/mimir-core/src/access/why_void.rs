@@ -123,6 +123,14 @@ impl VoidReason {
             .find(|reason| reason.word() == word)
     }
 
+    /// Whether the log is why: it took no entry, and takes none about it.
+    pub fn is_the_log(self) -> bool {
+        matches!(
+            self,
+            VoidReason::LogHeld | VoidReason::LogUnwritable | VoidReason::LogRefused
+        )
+    }
+
     /// For what can keep every yes from being written: how often in a row it may
     /// be there before the log hears of it. `None` for everything else.
     pub(super) fn may_be_in_a_row(self) -> Option<u32> {
