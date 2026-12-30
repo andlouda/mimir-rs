@@ -65,13 +65,16 @@ reasons! {
     LogUnwritable = "log_unwritable",
     /// The log does not take such a line.
     LogRefused = "log_refused",
-    /// The user took something away in this window after the yes.
+    /// Something was taken away in this window after the yes, or after the
+    /// question where that was one for a list: by the user, or by the window,
+    /// which isolates a pane by itself until it knows whose it is. Both are
+    /// counted alike, so whoever says this names both.
     TakenHere = "taken_here",
-    /// Another window left its mark of a "no" after the yes.
+    /// Another window left its mark of a "no" since then.
     TakenElsewhere = "taken_elsewhere",
-    /// Another window restricted something in the register after the yes.
+    /// Another window restricted something in the register since then.
     TakenInRegister = "taken_in_register",
-    /// Another window took something from the clients after the yes.
+    /// Another window took something from the clients since then.
     ClientsTaken = "clients_taken",
     /// Another program holds the lock on the directory of the data.
     DataLock = "data_lock",

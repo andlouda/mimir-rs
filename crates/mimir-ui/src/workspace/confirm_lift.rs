@@ -11,8 +11,9 @@
 //! the user says yes there. The safe answer needs nothing: the bar goes
 //! with "no", with its time, with the pane, and when the user asks for the
 //! same thing again (which only starts its rest anew). A yes counts only
-//! once the bar has stood for [`ANSWER_REST`], as with the questions of AI
-//! clients, and the audit log gets an entry that says how the yes came
+//! once the bar was read to its end and has rested, as with the questions of
+//! AI clients (`asking_bar`, shared with the settings presets), and the audit
+//! log gets an entry that says how the yes came
 //! ([`WorkspaceEvent::Confirmed`]).
 //!
 //! The bar has its own answer and shares none with the questions of AI
@@ -39,24 +40,28 @@
 //! (`mimir_core::access::Widening`); the window's own rest is the first
 //! of two.
 //!
+//! One bar can ask for several levels at once (`docs/SPEC.md`, "Alle
+//! Stufen mit einem Ja"): the action "all levels on" of the page "AI". It
+//! names each level on a line of its own, the gate holds one ticket for
+//! the list ([`WorkspaceEvent::WideningsAsked`]), and the one yes is for
+//! all of them or for none.
+//!
 //! This does not close made input (a program can press the second chord
 //! as well; that waits for the owner's decision on the hardware key,
 //! `docs/BLOCKED.md`). It removes the path of one key press, and what was
 //! confirmed stands in the log with its way.
 
-use std::cell::Cell;
 use std::time::Duration;
 
-use gpui::{div, prelude::*, rgb, Context, Div, MouseButton, Window};
+use gpui::{Context, Div, Window};
 use mimir_core::access::{usable_client_name, AnswerWay, DeveloperSwitch, ListedClient, Widening};
 use mimir_proto::control::Level;
 use mimir_proto::PaneId;
 use rust_i18n::t;
 
+use super::asking_bar::{Asking, Looked, Names};
 use super::{Workspace, WorkspaceEvent};
 use crate::ai_page::{as_asked, AiPageEvent};
-use crate::answer_rest::{Standing, ANSWER_REST};
-use crate::theme;
 
 /// For how long the bar stands without an answer before it goes, as a no.
 pub const LIFT_PATIENCE: Duration = Duration::from_secs(60);
@@ -67,12 +72,30 @@ pub(super) struct Lift {
     /// the gate.
     id: u64,
     what: Widening,
+    /// What else the same yes is asked for, in the order the bar names it:
+    /// empty but for the levels the page "AI" wants on all at once, of which
+    /// `what` is the first.
+    more: Vec<Widening>,
+    /// Whether the gate holds the ticket as one for a list, whatever its
+    /// length: then anything taken away since the question ends it.
+    is_list: bool,
     /// The switch of the page "AI" that asked for it, to be passed on with
     /// the yes; `None` for what the window does itself (an isolation, the
     /// simple commands of a pane).
     page: Option<AiPageEvent>,
-    /// Since when it has stood before the user.
-    standing: Cell<Standing>,
+    /// How far the user has got with it: a yes waits for that.
+    looked: Looked,
+}
+
+/// What the bar says.
+struct Said {
+    asks: String,
+    /// One for each thing the one yes is for, where it is for several.
+    entries: Vec<String>,
+    /// What stands after them.
+    then: Option<String>,
+    /// The words on its yes.
+    yes: String,
 }
 
 impl Workspace {
@@ -91,20 +114,50 @@ impl Workspace {
         page: Option<AiPageEvent>,
         cx: &mut Context<Self>,
     ) {
+        self.put_lift(what, Vec::new(), false, page, cx);
+    }
+
+    /// The same for several things with one yes, each named on a line of
+    /// its own: all of them or none. Nothing is asked for an empty list.
+    fn ask_to_lift_all(&mut self, list: Vec<Widening>, page: AiPageEvent, cx: &mut Context<Self>) {
+        let mut list = list.into_iter();
+        if let Some(first) = list.next() {
+            self.put_lift(first, list.collect(), true, Some(page), cx);
+        }
+    }
+
+    fn put_lift(
+        &mut self,
+        what: Widening,
+        more: Vec<Widening>,
+        is_list: bool,
+        page: Option<AiPageEvent>,
+        cx: &mut Context<Self>,
+    ) {
         self.drop_lift(cx);
         self.drop_preset_question(cx);
         self.take_back_void();
         self.lifts_asked = self.lifts_asked.wrapping_add(1);
         let id = self.lifts_asked;
-        cx.emit(WorkspaceEvent::WideningAsked {
-            ticket: id,
-            what: what.clone(),
-        });
+        if is_list {
+            let all = std::iter::once(&what).chain(&more);
+            cx.emit(WorkspaceEvent::WideningsAsked {
+                ticket: id,
+                what: all.cloned().collect(),
+            });
+        } else {
+            cx.emit(WorkspaceEvent::WideningAsked {
+                ticket: id,
+                what: what.clone(),
+            });
+        }
         self.lifting = Some(Lift {
             id,
             what,
+            more,
+            is_list,
             page,
-            standing: Cell::default(),
+            looked: Looked::default(),
         });
         // Without an answer it goes by itself: no yes waits for a click
         // hours later.
@@ -135,10 +188,26 @@ impl Workspace {
         self.lifting.as_ref().map(|lift| lift.what.clone())
     }
 
+    /// Everything the one yes of the bar is asked for, if it stands: one
+    /// thing but for the levels asked for all at once. For tests.
+    pub fn lift_asked_all(&self) -> Vec<Widening> {
+        let lift = self.lifting.iter();
+        lift.flat_map(|lift| std::iter::once(&lift.what).chain(&lift.more))
+            .cloned()
+            .collect()
+    }
+
     /// What the bar says it asks about, if it stands. For tests.
     pub fn lift_says(&self) -> Option<String> {
         let lift = self.lifting.as_ref()?;
-        Some(self.lift_words(&lift.what).0)
+        let Said {
+            asks,
+            entries,
+            then,
+            ..
+        } = self.lift_said(lift);
+        let lines: Vec<String> = [asks].into_iter().chain(entries).chain(then).collect();
+        Some(lines.join(" "))
     }
 
     /// A pane is gone: nothing is asked about it any more.
@@ -168,10 +237,61 @@ impl Workspace {
                 return;
             }
         }
+        if let AiPageEvent::LevelsOn(levels) = event {
+            self.page_asks_for_levels(levels, cx);
+            return;
+        }
         match self.widening_of_page(event) {
             Some(what) => self.ask_to_lift(what, Some(event.clone()), cx),
             None => cx.emit(WorkspaceEvent::Ai(event.clone())),
         }
+    }
+
+    /// The page "AI" wants these levels on with one yes. Asked about are
+    /// those of them that are off as the window knows the state, each once,
+    /// lowest first; the event that follows the yes names exactly those. If
+    /// one of them cannot be switched on right now nothing is asked, as with
+    /// its own switch: the yes would come to nothing for all of them. A single
+    /// one is asked about as by its own switch.
+    fn page_asks_for_levels(&mut self, levels: &[Level], cx: &mut Context<Self>) {
+        let off: Vec<Level> = Level::ALL
+            .into_iter()
+            .filter(|level| levels.contains(level) && !self.ai_state.levels.allows(*level))
+            .collect();
+        match off.as_slice() {
+            [] => {
+                self.levels_are_on_already(cx);
+                return;
+            }
+            [level] => {
+                self.page_asks(&AiPageEvent::LevelToggled(*level, true), cx);
+                return;
+            }
+            _ => {}
+        }
+        let waits = self.ai_state.levels_wait;
+        let waiting = waits.and_then(|wait| {
+            let held = off.iter().find(|level| wait.levels.allows(**level));
+            held.map(|level| (*level, wait.why))
+        });
+        if let Some((level, why)) = waiting {
+            let said = crate::void_texts::level_waits(level, why);
+            self.say_void(said, false, cx);
+            return;
+        }
+        let list = off.iter().copied().map(Widening::LevelOn).collect();
+        self.ask_to_lift_all(list, AiPageEvent::LevelsOn(off), cx);
+    }
+
+    /// The page asked for levels this window knows to be on: it showed an
+    /// older state. Nothing is asked and nothing given; the page gets the
+    /// state of the window, and the user hears why no question came.
+    fn levels_are_on_already(&mut self, cx: &mut Context<Self>) {
+        let state = self.ai_state.clone();
+        if let Some((page, _)) = &self.ai {
+            page.update(cx, |page, cx| page.set_state(state, cx));
+        }
+        self.say_void(t!("notice.levels_on_already").into_owned(), false, cx);
     }
 
     /// What a switch of the page "AI" would give an AI, as the window knows
@@ -229,8 +349,8 @@ impl Workspace {
     }
 
     /// The user's answer to the bar. A no takes it away at once. A yes
-    /// counts only once the bar has stood before the user for
-    /// [`ANSWER_REST`]; then the owner of the gate is told, with the
+    /// counts only where the bar offers it
+    /// ([`Workspace::takes_yes_now`]); then the owner of the gate is told, with the
     /// ticket and the way the yes came, and the window does what was
     /// asked, by the same way as before, which looks at everything once
     /// more. The gate checks the ticket itself and lets nothing through
@@ -243,23 +363,7 @@ impl Workspace {
             self.drop_lift(cx);
             return;
         }
-        // Not while a question of a client stands: one at a time, and that
-        // one first.
-        if !self.questions.is_empty() {
-            return;
-        }
-        // A click got here: the user is at this window, whatever the
-        // desktop says of it. Where the bar was never drawn in the active
-        // window, the first try starts its time.
-        let now = cx.background_executor().now();
-        let mut standing = lift.standing.get();
-        let first = standing.seen(now);
-        lift.standing.set(standing);
-        if first {
-            self.draw_lift_when_it_counts(cx);
-            return;
-        }
-        if !standing.takes_yes(now) {
+        if !self.takes_yes_now(&lift.looked, cx) {
             return;
         }
         let Some(Lift { id, what, page, .. }) = self.lifting.take() else {
@@ -296,32 +400,51 @@ impl Workspace {
     }
 
     /// Whether the yes of the bar is offered: no question of a client
-    /// stands.
+    /// stands, and the end of the bar's text was in view.
     pub fn lift_is_offered(&self) -> bool {
-        self.lifting.is_some() && self.questions.is_empty()
+        let lift = self.lifting.as_ref();
+        self.questions.is_empty() && lift.is_some_and(|lift| lift.looked.end_seen())
     }
 
     /// The questions of clients changed: what the bar has rested does not
     /// count any more.
     pub(super) fn lift_rests_anew(&mut self) {
         if let Some(lift) = &self.lifting {
-            lift.standing.set(Standing::default());
+            lift.looked.rests_anew();
         }
-    }
-
-    /// Draws the bar anew once its yes counts: until then it is pale.
-    fn draw_lift_when_it_counts(&self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(ANSWER_REST).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
     }
 
     /// The client with this id as the page "AI" lists it.
     fn ai_client(&self, id: &str) -> Option<&ListedClient> {
         let mut clients = self.ai_state.ai_clients.iter();
         clients.find(|client| client.id == id)
+    }
+
+    /// What the bar says: one text but for a list, which has a line for each
+    /// of its entries.
+    fn lift_said(&self, lift: &Lift) -> Said {
+        if !lift.is_list {
+            let (asks, yes) = self.lift_words(&lift.what);
+            return Said {
+                asks,
+                entries: Vec::new(),
+                then: None,
+                yes,
+            };
+        }
+        let asked = std::iter::once(&lift.what).chain(&lift.more);
+        let entries = asked.map(|what| match what {
+            Widening::LevelOn(level) => crate::ai_page::level_in_short(*level),
+            // Only levels are asked for as a list here; anything else is
+            // said as its own bar says it.
+            other => self.lift_words(other).0,
+        });
+        Said {
+            asks: t!("lift.levels").into_owned(),
+            entries: entries.collect(),
+            then: Some(t!("lift.levels_then").into_owned()),
+            yes: t!("lift.levels_yes").into_owned(),
+        }
     }
 
     /// What the bar says for a widening, and the words on its yes.
@@ -410,77 +533,23 @@ impl Workspace {
     /// The bar with what is to be confirmed, if anything is.
     pub(super) fn lift_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let lift = self.lifting.as_ref()?;
-        let now = cx.background_executor().now();
-        let offered = self.questions.is_empty();
-        if window.is_window_active() && offered {
-            let mut standing = lift.standing.get();
-            let first = standing.seen(now);
-            lift.standing.set(standing);
-            if first {
-                self.draw_lift_when_it_counts(cx);
-            }
-        }
-        let counts = offered && lift.standing.get().takes_yes(now);
-        let (asks, yes) = self.lift_words(&lift.what);
-        let button = |name: &'static str, label: String| {
-            div()
-                .id(name)
-                .debug_selector(move || name.into())
-                .flex_none()
-                .px(theme::m(theme::PAD))
-                .border_1()
-                .border_color(rgb(theme::LINE))
-                .text_color(rgb(theme::TEXT))
-                .hover(|style| style.bg(rgb(theme::SURFACE_RAISED)))
-                .child(label)
+        let said = self.lift_said(lift);
+        let asking = Asking {
+            id: lift.id,
+            names: Names {
+                bar: "lift",
+                text: "lift-text",
+                line: "lift-line",
+                no: "lift-keep",
+                yes: "lift-confirm",
+            },
+            asks: said.asks,
+            entries: said.entries,
+            then: said.then,
+            no: t!("lift.keep").into_owned(),
+            yes: said.yes,
+            answer: |this, yes, cx| this.answer_lift(yes, AnswerWay::Click, cx),
         };
-        // The safe answer stands first and never waits.
-        let keep = button("lift-keep", t!("lift.keep").into_owned()).on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, window: &mut Window, cx| {
-                // The keyboard stays where the user has it.
-                window.prevent_default();
-                this.answer_lift(false, AnswerWay::Click, cx)
-            }),
-        );
-        // While a question of a client stands the yes is not there at
-        // all, and the bar says why.
-        let confirm = offered.then(|| {
-            button("lift-confirm", yes)
-                .when(!counts, |button| button.opacity(0.5))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window: &mut Window, cx| {
-                        // The keyboard stays where the user has it.
-                        window.prevent_default();
-                        this.answer_lift(true, AnswerWay::Click, cx)
-                    }),
-                )
-        });
-        let text = if offered {
-            format!("{asks} {}", t!("lift.by_click"))
-        } else {
-            format!("{asks} {}", t!("lift.question_first"))
-        };
-        Some(
-            div()
-                .debug_selector(|| "lift".into())
-                .flex_shrink_0()
-                .flex()
-                .items_start()
-                .gap(theme::m(theme::PAD))
-                .px(theme::m(theme::PAD))
-                .py(theme::m(theme::PAD_SMALL))
-                .border_t_1()
-                .border_color(rgb(theme::LINE))
-                .bg(rgb(theme::SURFACE_RAISED))
-                .text_color(rgb(theme::TEXT))
-                .font_family(theme::PROSE_FONT)
-                .text_size(theme::m(theme::PROSE_SIZE))
-                .line_height(theme::m(theme::PROSE_LINE))
-                .child(div().flex_1().min_w_0().child(text))
-                .child(keep)
-                .children(confirm),
-        )
+        Some(self.asking_bar(asking, &lift.looked, window, cx))
     }
 }

@@ -545,6 +545,13 @@ pub enum AiPageEvent {
     AccessToggled(bool),
     /// The user switched one level on or off.
     LevelToggled(Level, bool),
+    /// The user wants these levels on, all of them with one yes: those the
+    /// page showed as off at the click, never empty (`docs/SPEC.md`, "Alle
+    /// Stufen mit einem Ja").
+    LevelsOn(Vec<Level>),
+    /// The user wants every level off now. It names none: what this page
+    /// shows as off can be on in another window.
+    LevelsOff,
     /// The user wants every connected client disconnected now. The user was
     /// asked and said yes.
     DisconnectRequested,
@@ -1242,6 +1249,25 @@ pub(crate) fn level_name(level: Level) -> String {
     }
 }
 
+/// A level in one line for a question that names several: its number, its
+/// name and, in short, what a client does with it. The whole of it stands at
+/// its switch ([`level_meaning`]).
+pub(crate) fn level_in_short(level: Level) -> String {
+    let means = match level {
+        Level::Read => t!("lift.level_read_short"),
+        Level::Navigate => t!("lift.level_navigate_short"),
+        Level::Write => t!("lift.level_write_short"),
+        Level::Run => t!("lift.level_run_short"),
+    };
+    t!(
+        "lift.level_line",
+        number = level.number(),
+        name = level_name(level),
+        means = means
+    )
+    .into_owned()
+}
+
 /// What switching a level on means for the user, beyond the list of tools.
 fn level_meaning(level: Level) -> String {
     match level {
@@ -1259,6 +1285,10 @@ enum Stop {
     Back,
     /// The main switch.
     Access,
+    /// The action that switches every level on that is off, and the one
+    /// that switches every level off.
+    AllLevelsOn,
+    AllLevelsOff,
     Level(Level),
     CopyCommand,
     /// The action that asks whether to disconnect every client.
@@ -1328,6 +1358,11 @@ enum Stop {
 enum Act {
     Close,
     ToggleAccess,
+    /// Every level that is off goes on (after the user's yes to the bar);
+    /// which those are is read from the state at the click.
+    AllLevelsOn,
+    /// Every level goes off, whatever the state says.
+    AllLevelsOff,
     ToggleLevel(Level),
     CopyCommand,
     AskDisconnect,
@@ -1650,6 +1685,14 @@ impl AiPage {
         self.state.unavailable.is_none()
     }
 
+    /// The levels whose switch shows "off", lowest first.
+    fn levels_off(&self) -> Vec<Level> {
+        let levels = Level::ALL.into_iter();
+        levels
+            .filter(|level| !self.state.levels.allows(*level))
+            .collect()
+    }
+
     /// Whether a client can connect right now. Where none can in this run,
     /// the main switch does not show "on", whatever is stored: what is
     /// shown as off is off.
@@ -1821,6 +1864,19 @@ impl AiPage {
                 if self.switchable() {
                     let on = self.state.levels.allows(level);
                     cx.emit(AiPageEvent::LevelToggled(level, !on));
+                }
+            }
+            Act::AllLevelsOn => {
+                // Those that are off, as the page shows them now. Nothing to
+                // do is no event.
+                let levels = self.levels_off();
+                if self.switchable() && !levels.is_empty() {
+                    cx.emit(AiPageEvent::LevelsOn(levels));
+                }
+            }
+            Act::AllLevelsOff => {
+                if self.switchable() {
+                    cx.emit(AiPageEvent::LevelsOff);
                 }
             }
             Act::CopyCommand => {
@@ -2016,6 +2072,8 @@ impl AiPage {
                     | Stop::Yes
                     | Stop::No
                     | Stop::Access
+                    | Stop::AllLevelsOn
+                    | Stop::AllLevelsOff
                     | Stop::Level(_)
                     | Stop::Rule(_)
                     | Stop::Pane(..)
@@ -2383,6 +2441,7 @@ impl AiPage {
         }
         let intro = prose(t!("ai.levels_intro").into_owned());
         self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(intro));
+        self.all_levels_block(blocks, window, cx);
 
         for level in Level::ALL {
             let on = self.state.levels.allows(level);
@@ -2429,6 +2488,51 @@ impl AiPage {
                 .child(detail);
             self.push(blocks, level_block);
         }
+    }
+
+    /// The two actions for all levels at once (`docs/SPEC.md`, "Alle Stufen
+    /// mit einem Ja"). "On" only while a level is off; "off" always, for a no
+    /// can always be reached and another window may have on what is off here.
+    /// Neither while clients cannot connect in this run: there is no gate that
+    /// could switch anything.
+    fn all_levels_block(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.switchable() {
+            return;
+        }
+        let on = Button {
+            stop: Stop::AllLevelsOn,
+            act: Act::AllLevelsOn,
+            selector: "ai-levels-all-on",
+            label: t!("ai.levels_all_on").into_owned(),
+            tone: Tone::Framed,
+        };
+        let off = Button {
+            stop: Stop::AllLevelsOff,
+            act: Act::AllLevelsOff,
+            selector: "ai-levels-all-off",
+            label: t!("ai.levels_all_off").into_owned(),
+            tone: Tone::Framed,
+        };
+        let on = (!self.levels_off().is_empty()).then_some(on);
+        let mut actions = Vec::new();
+        for button in on.into_iter().chain([off]) {
+            actions.push(self.button(button, window, cx));
+        }
+        // Side by side where there is room, one under the other where not.
+        let row = block()
+            .mt(m(PARAGRAPH_GAP))
+            .flex()
+            .flex_wrap()
+            .gap(m(PAD))
+            .children(actions);
+        self.push(blocks, row);
+        let help = prose(t!("ai.levels_all_help").into_owned());
+        self.push(blocks, block().mt(m(PAD_SMALL)).child(help));
     }
 
     /// That some levels cannot be switched on right now, why, and the way to

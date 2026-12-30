@@ -73,6 +73,7 @@ use crate::vault_page::{
 mod access;
 mod agent;
 mod arrange;
+mod asking_bar;
 mod bars;
 mod branch;
 mod client_forwards;
@@ -447,6 +448,13 @@ pub enum WorkspaceEvent {
     WideningAsked {
         ticket: u64,
         what: mimir_core::access::Widening,
+    },
+    /// The same for several things the user is asked about with one yes, all
+    /// of them or none: the levels the page "AI" wants on at once. The gate
+    /// holds one ticket for the list.
+    WideningsAsked {
+        ticket: u64,
+        what: Vec<mimir_core::access::Widening>,
     },
     /// The bar with that ticket went without a yes.
     WideningDropped { ticket: u64 },
