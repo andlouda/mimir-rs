@@ -104,7 +104,8 @@ impl Gate {
     /// but what the user is told.
     pub(super) fn yes_is_void(&self, why: impl Into<Void>) {
         let mut void = why.into();
-        if let (None, Some(store)) = (&void.place, self.store()) {
+        let is_told = void.place.is_some();
+        if let Some(store) = self.store().filter(|_| !is_told) {
             let (marks, mark) = LaterNo::places(&store);
             void.place = match void.reason {
                 VoidReason::DataLock | VoidReason::NoLock | VoidReason::EntryNotWritten => {
