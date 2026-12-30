@@ -17,7 +17,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{canvas, div, prelude::*, px, rgb, Context, Div, MouseButton, ScrollHandle, Window};
-use mimir_core::access::{AnswerWay, AskedAbout, PresetNarrowed, PresetNext, PresetOpened};
+use mimir_core::access::{AnswerWay, AskedAbout, PresetNarrowed, PresetNext, PresetOpened, Void};
 use rust_i18n::t;
 
 use super::access::Reach;
@@ -58,9 +58,14 @@ impl Workspace {
         }
     }
 
-    /// What came of the yes.
-    pub fn preset_opened(&mut self, opened: &PresetOpened, cx: &mut Context<Self>) {
-        self.say_of_presets(preset_view::opened_text(opened), cx);
+    /// What came of the yes, and why nothing did.
+    pub fn preset_opened(
+        &mut self,
+        opened: &PresetOpened,
+        why: Option<&Void>,
+        cx: &mut Context<Self>,
+    ) {
+        self.say_of_presets(preset_view::opened_text(opened, why), cx);
     }
 
     /// Says what came of something about presets: on the page where it is

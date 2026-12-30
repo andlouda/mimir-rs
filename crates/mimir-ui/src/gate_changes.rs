@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use gpui::{App, AsyncApp, Entity, WindowHandle};
 use mimir_core::access::{
-    BarStanding, Begun, Clicked, Gate, HeldUp, HeldUpBy, ListInForce, UserChange,
+    BarStanding, Begun, Clicked, Gate, ListInForce, UserChange, Void, VoidReason,
 };
 use mimir_core::Core;
 use mimir_proto::{ErrorCode, IsolatedHow, PaneId, Request, Response};
@@ -23,6 +23,7 @@ use crate::access::GateWork;
 use crate::ai_page::AiPageEvent;
 use crate::hooks_page::BarChange;
 use crate::isolation_marks::{outcome, Outcome};
+use crate::void_texts::yes_void;
 use crate::workspace::Workspace;
 
 /// Makes, confirms, takes from a file or writes into one a set of approvals,
@@ -131,6 +132,15 @@ pub fn change_bars(
         BarChange::LocalOnlyBar(list) => gate.list_at_click(list.as_deref()),
         _ => None,
     };
+    if begun.is_some() {
+        // It takes, and holds since the click: no yes that could come to
+        // nothing, whatever the log says to it.
+        let (gate, clicked) = (Arc::clone(gate), gate.clicked());
+        work.push(move || {
+            after(finish_bars(&gate, clicked, begun, list, &change) || is_so(&gate, &change));
+        });
+        return;
+    }
     work.give(gate, move |gate, clicked| {
         after(finish_bars(gate, clicked, begun, list, &change) || is_so(gate, &change));
     });
@@ -174,8 +184,8 @@ pub fn lift(
             Lifted::NotWritten { code, message } => {
                 workspace.lift_not_written(pane, number, code, &message, cx)
             }
-            Lifted::Yes => workspace.lift_decided(pane, number, true, cx),
-            Lifted::NotByTheGate => workspace.lift_decided(pane, number, false, cx),
+            Lifted::Yes => workspace.lift_decided(pane, number, Ok(()), cx),
+            Lifted::NotByTheGate(why) => workspace.lift_decided(pane, number, Err(why), cx),
         });
     })
     .detach();
@@ -188,9 +198,9 @@ pub enum Lifted {
     Yes,
     /// The core could not write the mark: the gate was not asked.
     NotWritten { code: ErrorCode, message: String },
-    /// The mark is written, and the gate has not let the pane go: it is
-    /// isolated once more, and everybody has to hear that.
-    NotByTheGate,
+    /// The mark is written, and the gate has not let the pane go, for this: it
+    /// is isolated once more, and everybody has to hear that.
+    NotByTheGate(Void),
 }
 
 /// The two steps of a lifting in their order: `written` is the core's answer
@@ -212,30 +222,32 @@ pub async fn lift_in_order(
     work.lift_clicked(&gate, pane.0, clicked, move |lifted| {
         let _ = tell.send(lifted);
     });
-    if told.await.unwrap_or(false) {
-        Lifted::Yes
-    } else {
-        Lifted::NotByTheGate
+    match told.await {
+        Ok(Ok(())) => Lifted::Yes,
+        Ok(Err(why)) => Lifted::NotByTheGate(why),
+        // The thread broke off, and nobody knows why.
+        Err(_) => Lifted::NotByTheGate(VoidReason::Unknown.into()),
     }
 }
 
 /// Says at the bottom of the window whenever the user confirmed something and
 /// the gate did not do it (`GateWork::tell_void`): what they see on the page
-/// is then not what they said yes to. What keeps every yes from being written is
-/// named from the second time on ([`why_void`]).
+/// is then not what they said yes to. Each reason has its own words, with what
+/// the user can do about it (`crate::void_texts`).
 pub fn say_what_came_to_nothing(
     work: &GateWork,
     window: WindowHandle<Workspace>,
     cx: &mut AsyncApp,
 ) {
-    // Room for one: a second one says the same.
-    let (void, mut voids) = mpsc::channel::<Option<HeldUp>>(1);
-    work.tell_void(move |held_up| {
-        let _ = void.try_send(held_up);
+    // The last one stands in the end, so none of them is left out: there are as
+    // many as the user clicked.
+    let (void, mut voids) = mpsc::unbounded_channel::<Void>();
+    work.tell_void(move |why| {
+        let _ = void.send(why);
     });
     cx.spawn(async move |cx: &mut AsyncApp| {
-        while let Some(held_up) = voids.recv().await {
-            let said = why_void(held_up.as_ref());
+        while let Some(why) = voids.recv().await {
+            let said = yes_void(&why);
             let shown = cx
                 .update(|cx| window.update(cx, |workspace, _, cx| workspace.show_notice(said, cx)));
             if shown.is_err() {
@@ -244,22 +256,6 @@ pub fn say_what_came_to_nothing(
         }
     })
     .detach();
-}
-
-/// Why a yes came to nothing, in words. Once it may be anything, and confirming
-/// it once more helps; where something on this machine is in the way each time,
-/// what it is and where.
-pub fn why_void(held_up: Option<&HeldUp>) -> String {
-    let Some(held_up) = held_up.filter(|held_up| held_up.again) else {
-        return t!("notice.yes_void").into_owned();
-    };
-    let place = held_up.place.display().to_string();
-    let said = match held_up.by {
-        HeldUpBy::DataLock | HeldUpBy::MarksLock => t!("notice.yes_held_up_lock", place = place),
-        HeldUpBy::MarksUnwritable => t!("notice.yes_held_up_unwritable", place = place),
-        HeldUpBy::MarksChange => t!("notice.yes_held_up_changes", place = place),
-    };
-    said.into_owned()
 }
 
 /// Says at the bottom of the window whenever more lines of Mimir's own log

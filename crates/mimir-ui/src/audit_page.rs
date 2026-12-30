@@ -699,6 +699,7 @@ pub fn tool_text(entry: &LogRow) -> String {
         "session_limits_lifted" => "audit.tool_session_limits_lifted",
         "yes_held_up" => "audit.tool_yes_held_up",
         "yes_not_taken_back" => "audit.tool_yes_not_taken_back",
+        mimir_core::audit::YES_VOID => "audit.tool_yes_void",
         mimir_core::audit::KEYRING_FROM_PANE => "audit.tool_keyring_from_pane",
         mimir_core::audit::KEYRING_UNREAD => "audit.tool_keyring_unread",
         word => match core_log::key_of(word) {
@@ -831,7 +832,14 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                     None => match &entry.way {
                         // Where the user let a pane go without a seal.
                         Some(way) => format!("{} {}", tool_text(entry), way_text(way)),
-                        None => tool_text(entry),
+                        None => match &entry.void {
+                            // Why a yes of the user's came to nothing.
+                            Some(void) => {
+                                let why = crate::void_texts::line_text(void);
+                                format!("{}. {why}", tool_text(entry))
+                            }
+                            None => tool_text(entry),
+                        },
                     },
                 },
             };

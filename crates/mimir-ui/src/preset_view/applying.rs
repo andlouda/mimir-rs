@@ -5,7 +5,7 @@
 
 use mimir_core::access::{
     Allows, Approval, NotSaved, PanePermission, PresetNarrowed, PresetNext, PresetOpened,
-    PresetShown, StandingList, Widening,
+    PresetShown, StandingList, Void, Widening,
 };
 use mimir_core::presets::apply::Taken;
 use mimir_core::presets::plan::{Gives, Item, LeftOut, Narrowing, Opening, Plan};
@@ -14,6 +14,7 @@ use rust_i18n::t;
 
 use super::{item_text, PresetsState};
 use crate::ai_page::{as_asked, rule_text};
+use crate::void_texts;
 
 impl PresetsState {
     /// What the page shows of this preset right now, for the click on "Apply":
@@ -274,15 +275,19 @@ pub fn narrowed_text(narrowed: &PresetNarrowed) -> Vec<String> {
     said
 }
 
-/// What came of the yes.
-pub fn opened_text(opened: &PresetOpened) -> Vec<String> {
+/// What came of the yes; `why` is what the gate says where nothing did.
+pub fn opened_text(opened: &PresetOpened, why: Option<&Void>) -> Vec<String> {
     match opened {
         PresetOpened::All => vec![t!("preset.opened").into_owned()],
-        PresetOpened::Overtaken => vec![t!("preset.overtaken").into_owned()],
-        PresetOpened::NotLogged => vec![t!("preset.not_logged").into_owned()],
+        PresetOpened::Overtaken | PresetOpened::NotLogged => vec![match why {
+            Some(why) => void_texts::preset_void(why),
+            None if *opened == PresetOpened::NotLogged => t!("preset.not_logged").into_owned(),
+            None => t!("preset.overtaken").into_owned(),
+        }],
         PresetOpened::Failed { at, left_open } => {
             let what = item_text(opening_item(*at));
             let mut said = vec![t!("preset.failed", what = what).into_owned()];
+            said.extend(why.map(void_texts::why_text));
             if !left_open.is_empty() {
                 let left: Vec<String> = (left_open.iter())
                     .map(|what| item_text(opening_item(*what)))
