@@ -116,7 +116,7 @@ fn the_settings_file_of_before_is_taken_over_with_every_value() {
             rendering: Rendering::Software,
             persistence: Persistence::None,
             // A file of before does not know it: the box.
-            pane_runtime: PaneRuntime::Box,
+            pane_runtime: PaneRuntime::Plain,
             text_size: size(18),
         }
     );

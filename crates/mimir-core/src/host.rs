@@ -1016,7 +1016,9 @@ impl LocalHost {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        tmux.status().is_ok_and(|status| status.success())
+        crate::spawn::start_blocking(&mut tmux)
+            .and_then(|mut asked| asked.wait())
+            .is_ok_and(|status| status.success())
     }
 
     /// Enters a session that runs. One that ended meanwhile is not made anew.

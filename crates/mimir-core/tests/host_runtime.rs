@@ -155,6 +155,8 @@ async fn the_core_says_which_panes_have_no_box_and_why() {
     let why = boxes.can().expect_err("no box");
     let options = CoreOptions {
         boxes: Some(boxes),
+        // As the user set it: it is not what holds from the start.
+        pane_runtime: PaneRuntime::Box,
         ..CoreOptions::default()
     };
     let (core, mut events) = Core::start(options);
@@ -229,6 +231,7 @@ async fn a_link_on_the_way_is_refused_and_named() {
     let variable = |name: &str| (name == "HOME").then(|| home.clone());
     let options = CoreOptions {
         boxes: Some(Arc::new(Boxes::new("/bin/true".into(), variable))),
+        pane_runtime: PaneRuntime::Box,
         ..CoreOptions::default()
     };
     let (core, mut events) = Core::start(options);

@@ -458,6 +458,36 @@ async fn ctrl_c_ends_a_program_without_a_handler() {
     assert_eq!(exit, Exit::Code(130));
 }
 
+/// A script that starts Mimir in the background has it ignore `Ctrl-C`, and every
+/// program inherits that. Fails if one in a box does (`start_on_its_terminal`).
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_c_ends_a_program_also_where_mimir_was_started_to_ignore_it() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    let words = ["/bin/sh", "-c", "echo ready; exec sleep 1000"];
+    let words = words.map(str::to_owned).to_vec();
+    let words = place.boxes().command(words).expect("a command");
+    let mut command = PtyCommand::new("/bin/sh")
+        .arg("-c")
+        .arg("trap '' INT; exec \"$@\"")
+        .arg("sh");
+    for word in &words {
+        command = command.arg(word);
+    }
+    for name in ["HOME", "XDG_RUNTIME_DIR", "TMUX_TMPDIR"] {
+        command = command.env(name, place.variable(name).expect("a place"));
+    }
+    let command = command.env("SSH_AUTH_SOCK", "");
+    let (pty, mut events) = Pty::spawn(command, SIZE).expect("a terminal");
+    until(&mut events, "ready").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    pty.try_write(vec![3]).expect("taken");
+    let (_, exit) = to_the_end(&mut events).await;
+    assert_eq!(exit, Exit::Code(130));
+}
+
 /// Fails if something of a box runs on after its program has ended, or after
 /// its pane has gone: the number is one no other process sleeps for.
 #[tokio::test(flavor = "multi_thread")]

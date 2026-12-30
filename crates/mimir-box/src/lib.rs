@@ -295,7 +295,7 @@ pub fn first_inside(directory: PathBuf, program: &[OsString]) -> Result<u8, Refu
         .or_else(|error| home.map_or(Err(error), std::env::set_current_dir));
     let mut command = Command::new(name);
     command.args(arguments);
-    let child = sys::start_on_its_terminal(&mut command)
+    let child = sys::start_on_its_terminal(&mut command, &HANDED_ON)
         .map_err(|error| Refused::at(Step::Program, error))?;
     let child = i32::try_from(child.id())
         .ok()

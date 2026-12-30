@@ -106,8 +106,21 @@ pub(crate) fn start_first(
 
 /// Starts the program of the pane: in a session of its own, with its
 /// standard input as the controlling terminal, and with no signal held back.
-pub(crate) fn start_on_its_terminal(command: &mut Command) -> io::Result<Child> {
-    start_with(command, || {
+/// `heard` are answered as from the start: whoever started Mimir may have had
+/// them ignored (a script does, for what it puts into the background), which a
+/// program inherits, and `Ctrl-C` would do nothing in it.
+pub(crate) fn start_on_its_terminal(
+    command: &mut Command,
+    heard: &'static [Signal],
+) -> io::Result<Child> {
+    start_with(command, move || {
+        for signal in heard {
+            // SAFETY: only a system call, and no handler is set: it puts back
+            // what the kernel does with the signal by itself.
+            if unsafe { libc::signal(signal.as_raw(), libc::SIG_DFL) } == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+        }
         rustix::process::setsid()?;
         // SAFETY: descriptor 0 is open here: `Command` has put the standard
         // input of the child there before this runs. The borrow ends with

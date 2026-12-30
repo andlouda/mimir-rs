@@ -118,7 +118,8 @@ fn a_pane_that_cannot_come_back_for_want_of_a_box_is_not_silent(cx: &mut TestApp
     let mut setup = open_after_restart(cx, &[], layout_before_the_restart(), |core| {
         core.no_box.set(Some(WhyNoBox::TooSlow));
     });
-    assert!(notice_of(&mut setup).is_some(), "after a restart");
+    let reason = mimir_ui::runtime_view::not_opened(WhyNoBox::TooSlow, None);
+    assert_eq!(notice_of(&mut setup), Some(reason));
 }
 
 #[gpui::test]
@@ -131,8 +132,9 @@ fn a_session_that_cannot_be_taken_up_for_want_of_a_box_is_not_silent(cx: &mut Te
         exit: Exit::Lost,
     });
     setup.core.no_box.set(Some(WhyNoBox::TooSlow));
-    assert_eq!(notice_of(&mut setup), None);
     setup.cx.simulate_keystrokes("enter");
     setup.cx.run_until_parked();
-    assert!(notice_of(&mut setup).is_some());
+    let said = notice_of(&mut setup).expect("a notice");
+    let reason = mimir_ui::runtime_view::not_opened(WhyNoBox::TooSlow, None);
+    assert_eq!(said, reason);
 }
