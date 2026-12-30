@@ -658,3 +658,16 @@ fn the_entry_of_the_checking_hook_is_read_from_the_settings_of_claude_code() {
         HookEntry::NotKnown
     );
 }
+
+/// `docs/SPEC.md`, "Jede Meldung lässt sich schließen": what came of it is
+/// closed, and then listed by the page itself.
+#[gpui::test]
+fn what_came_of_it_can_be_closed_and_is_listed(cx: &mut TestAppContext) {
+    let (page, cx, _) = open(cx);
+    tell(&page, cx, state(None, production()));
+    let said = vec!["one".to_owned(), "two".to_owned()];
+    page.update(cx, |page, cx| page.say_of_presets(said, cx));
+    press(cx, "settings-preset-said-close");
+    assert!(painted(cx, "settings-preset-said-0").is_none());
+    assert!(painted(cx, "settings-closed-0").is_some());
+}

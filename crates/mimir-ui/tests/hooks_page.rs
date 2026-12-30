@@ -1512,6 +1512,14 @@ fn the_plan_is_shown_as_it_is_and_only_the_yes_asks_for_it_to_be_written(cx: &mu
     done.outcome = Some(HostOutcome::Applied(HostHooksChange::SetUp));
     with_hosts(&page, cx, vec![done]);
     assert!(shown(cx, "hooks-host-0-note"));
+    // Its owner is told that the user closes it.
+    click(cx, "hooks-host-0-note-close");
+    assert_eq!(
+        *events.borrow(),
+        [HooksPageEvent::HostOutcomeClosed {
+            profile: "p-vm".into(),
+        }]
+    );
     assert!(home.logged().is_empty(), "the page itself writes nothing");
 }
 

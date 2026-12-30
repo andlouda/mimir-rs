@@ -3628,3 +3628,18 @@ fn a_profile_without_a_kind_carries_a_quiet_mark_in_its_row(cx: &mut TestAppCont
     assert_eq!(mimir_ui::text("tag.no_kind", "en"), "no kind");
     assert_eq!(mimir_ui::text("tag.no_kind", "de"), "ohne Art");
 }
+
+/// `docs/SPEC.md`, "Jede Meldung lässt sich schließen": the refusal under
+/// the band closes, and the form stays. Fails without `close_said`.
+#[gpui::test]
+fn what_a_refused_save_says_can_be_closed(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    click(cx, "ssh-new");
+    click(cx, "ssh-save");
+    page.update(cx, |page, cx| page.save_refused(Vec::new(), cx));
+    click(cx, "ssh-not-saved-close");
+    assert!(!shown(cx, "ssh-not-saved"));
+    assert_eq!(view(&page, cx), SshView::Editor);
+    page.update(cx, |page, cx| page.save_refused(Vec::new(), cx));
+    assert!(shown(cx, "ssh-not-saved"));
+}

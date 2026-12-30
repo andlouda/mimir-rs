@@ -240,6 +240,9 @@ fn deleting_asks_first_and_only_the_yes_asks_the_owner(cx: &mut TestAppContext) 
     page.update(cx, |page, cx| page.set_state(done, cx));
     assert!(shown(cx, "record-deleted"));
     assert!(shown(cx, "record-empty"));
+    // And the user closes it.
+    click(cx, "record-deleted-close");
+    assert!(!shown(cx, "record-deleted"));
     assert!(!shown(cx, "record-damaged"));
 
     // Lines that are there and cannot be read are named beside the empty
