@@ -296,7 +296,10 @@ series() { # <x11|wayland> <none|tmux>
   # The pane of this machine the program opens first; it is closed below.
   mkdir -p "$W/home/.config/mimir-rs"
   printf '%s\n' "PS1='\$ '" 'unset HISTFILE' >"$W/home/.bashrc"
-  printf '{"persistence": "none"}\n' >"$W/home/.config/mimir-rs/settings.json"
+  # Without a box: the home of this run is reached over the short link above,
+  # and Mimir makes no box behind a link the user can move (docs/SPEC.md,
+  # "Laufzeit eines Panes"). What is tested here runs on the "host".
+  printf '{"persistence": "none", "pane_runtime": "plain"}\n' >"$W/home/.config/mimir-rs/settings.json"
   prepare_host_home
   start_sshd || { stop_sshd; return; }
 

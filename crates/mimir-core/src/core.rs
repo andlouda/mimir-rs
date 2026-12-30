@@ -5030,7 +5030,7 @@ impl State {
         let opened = match opened {
             Ok(opened) => opened,
             Err(HostError::Spawn(message)) => return error(ErrorCode::Spawn, message),
-            Err(HostError::NoBox(why)) => return Response::NoBox { why },
+            Err(HostError::NoBox(why)) => return self.no_box(why),
             Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
         };
         // Asked again: while this program was starting, another request

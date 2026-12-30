@@ -75,6 +75,18 @@ fn a_clients_pane_opens_without_a_box_only_where_the_machine_makes_none(cx: &mut
     assert_eq!(opened(&setup), before + 1);
 }
 
+/// Finding N6. Fails if a link on the way to Mimir's directories opens a pane
+/// without a box, or if the user is not told which link it is.
+#[gpui::test]
+fn a_link_on_the_way_opens_nothing_and_is_named(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.core.no_box.set(Some(WhyNoBox::LinkOnTheWay));
+    let mut answer = client_opens(&mut setup);
+    assert!(answer.try_recv().expect("answered").is_err());
+    let said = notice_of(&mut setup).expect("a notice");
+    assert!(said.contains("/home/u/planted"), "{said}");
+}
+
 /// Fails if the click opens a pane in anything but what it says, or if it
 /// changes what the next pane gets.
 #[gpui::test]

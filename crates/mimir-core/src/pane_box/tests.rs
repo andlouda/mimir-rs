@@ -44,26 +44,55 @@ fn another_program_at_the_same_path_makes_no_box() {
     assert!(!WhyNoBox::ProgramReplaced.is_machines());
 }
 
-/// Finding A4. Fails if a link that is laid elsewhere after the first box
-/// moves what the next one hides.
+/// Findings A4 and N6. Fails if a box is made while a link the user can lay
+/// elsewhere leads to one of Mimir's directories, planted before the first box
+/// or after it, if the refusal does not name it, or if where the directories
+/// are is settled on what such a link leads to.
 #[test]
-fn where_mimirs_directories_are_is_settled_before_the_first_box() {
+fn a_link_on_the_way_to_mimirs_directories_makes_no_box() {
+    use std::os::unix::fs::symlink;
     let place = tempfile::tempdir().unwrap();
-    let at = |name: &str| place.path().join(name);
-    for name in ["real", "other"] {
-        std::fs::create_dir(at(name)).unwrap();
-    }
-    std::os::unix::fs::symlink(at("real"), at("home")).unwrap();
+    let place = std::fs::canonicalize(place.path()).unwrap();
+    let at = |name: &str| place.join(name);
+    std::fs::create_dir_all(at("home/.local")).unwrap();
+    std::fs::create_dir(at("other")).unwrap();
     std::fs::write(at("mimir"), "one").unwrap();
     let home = at("home").to_str().unwrap().to_owned();
     let boxes = Boxes::new(at("mimir"), |name| (name == "HOME").then(|| home.clone()));
-    let first = boxes.command(vec!["sh".to_owned()]).unwrap();
-    std::fs::remove_file(at("home")).unwrap();
-    std::os::unix::fs::symlink(at("other"), at("home")).unwrap();
-    assert_eq!(boxes.command(vec!["sh".to_owned()]).unwrap(), first);
-    let real = std::fs::canonicalize(at("real")).unwrap();
-    assert!(first.iter().any(|word| Path::new(word).starts_with(&real)));
-    assert!(!first.iter().any(|word| Path::new(word).starts_with(&home)));
+    let sh = || vec!["sh".to_owned()];
+    let share = at("home/.local/share");
+
+    symlink(at("other"), &share).unwrap();
+    assert_eq!(boxes.command(sh()), Err(WhyNoBox::LinkOnTheWay));
+    assert_eq!(boxes.link(), Some(share.clone()));
+    assert!(!WhyNoBox::LinkOnTheWay.is_machines());
+
+    // The remedy: a real directory.
+    std::fs::remove_file(&share).unwrap();
+    let first = boxes.command(sh()).unwrap();
+    assert_eq!(boxes.link(), None);
+    assert!(first.iter().any(|word| Path::new(word) == share));
+    let other = at("other");
+    assert!(!first.iter().any(|word| Path::new(word).starts_with(&other)));
+
+    // And one that is planted while Mimir runs.
+    std::fs::rename(&share, at("home/aside")).unwrap();
+    symlink(&other, &share).unwrap();
+    assert_eq!(boxes.command(sh()), Err(WhyNoBox::LinkOnTheWay));
+}
+
+/// Finding N6. Fails if a machine that makes no box for anybody refuses the
+/// pane for a link: there is nothing the link could undo.
+#[test]
+fn a_machine_that_makes_no_box_is_asked_before_the_links() {
+    let (boxes, place) = with_a_program();
+    let home = place.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::os::unix::fs::symlink(place.path(), home.join(".local")).unwrap();
+    *boxes.tried.lock().unwrap() = Some(Err(WhyNoBox::Policy));
+    assert_eq!(boxes.can(), Err(WhyNoBox::Policy));
+    *boxes.tried.lock().unwrap() = Some(Ok(()));
+    assert_eq!(boxes.can(), Err(WhyNoBox::LinkOnTheWay));
 }
 
 /// Findings N2 and N3. Fails if a box names only the programs of the Mimir
@@ -308,6 +337,7 @@ fn only_a_reason_of_the_machine_is_kept() {
         [
             WhyNoBox::NoProgram,
             WhyNoBox::ProgramReplaced,
+            WhyNoBox::LinkOnTheWay,
             WhyNoBox::TooSlow,
             WhyNoBox::Unknown
         ]

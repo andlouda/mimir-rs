@@ -96,6 +96,11 @@ pub enum WhyNoBox {
     NoProgram,
     /// The file of Mimir's program is another one since it started.
     ProgramReplaced,
+    /// A link the user can lay elsewhere is on the way to one of Mimir's
+    /// directories. No box can hold a link: a program would lay it somewhere
+    /// else, and what the boxes hide would not be what Mimir uses (finding
+    /// N6). Which link it is stands beside this in the messages.
+    LinkOnTheWay,
     /// The box that was tried took too long.
     TooSlow,
     /// It failed, and nothing says why: something could not be hidden, or a
@@ -105,7 +110,7 @@ pub enum WhyNoBox {
 
 impl WhyNoBox {
     /// Every reason there is.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::NamespacesOff,
         Self::Policy,
         Self::NoProc,
@@ -113,6 +118,7 @@ impl WhyNoBox {
         Self::Root,
         Self::NoProgram,
         Self::ProgramReplaced,
+        Self::LinkOnTheWay,
         Self::TooSlow,
         Self::Unknown,
     ];
@@ -124,7 +130,11 @@ impl WhyNoBox {
     pub fn is_machines(self) -> bool {
         match self {
             Self::NamespacesOff | Self::Policy | Self::NoProc | Self::Host | Self::Root => true,
-            Self::NoProgram | Self::ProgramReplaced | Self::TooSlow | Self::Unknown => false,
+            Self::NoProgram
+            | Self::ProgramReplaced
+            | Self::LinkOnTheWay
+            | Self::TooSlow
+            | Self::Unknown => false,
         }
     }
 
@@ -138,6 +148,7 @@ impl WhyNoBox {
             Self::Root => "root",
             Self::NoProgram => "no_program",
             Self::ProgramReplaced => "program_replaced",
+            Self::LinkOnTheWay => "link_on_the_way",
             Self::TooSlow => "too_slow",
             Self::Unknown => "unknown",
         }

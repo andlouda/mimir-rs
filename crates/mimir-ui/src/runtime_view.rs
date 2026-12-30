@@ -15,11 +15,14 @@ pub struct RuntimeState {
     pub set: PaneRuntime,
     /// Why this machine makes no box.
     pub no_box: Option<WhyNoBox>,
+    /// The link that reason speaks of, where it speaks of one.
+    pub link: Option<String>,
     pub panes: Vec<PaneRunsIn>,
 }
 
-/// Why no box is made, as the end of a sentence.
-pub fn reason(why: WhyNoBox) -> String {
+/// Why no box is made, as the end of a sentence. `link` is the one
+/// [`WhyNoBox::LinkOnTheWay`] speaks of.
+pub fn reason(why: WhyNoBox, link: Option<&str>) -> String {
     match why {
         WhyNoBox::NamespacesOff => t!("runtime.why_namespaces_off"),
         WhyNoBox::Policy => t!("runtime.why_policy"),
@@ -28,6 +31,9 @@ pub fn reason(why: WhyNoBox) -> String {
         WhyNoBox::Root => t!("runtime.why_root"),
         WhyNoBox::NoProgram => t!("runtime.why_no_program"),
         WhyNoBox::ProgramReplaced => t!("runtime.why_program_replaced"),
+        WhyNoBox::LinkOnTheWay => {
+            t!("runtime.why_link_on_the_way", link = link.unwrap_or("?"))
+        }
         WhyNoBox::TooSlow => t!("runtime.why_too_slow"),
         WhyNoBox::Unknown => t!("runtime.why_unknown"),
     }
@@ -36,8 +42,8 @@ pub fn reason(why: WhyNoBox) -> String {
 
 /// That a pane was not opened for want of a box. That the machine makes none
 /// is said only where the machine itself says so (finding N9).
-pub fn not_opened(why: WhyNoBox) -> String {
-    let reason = reason(why);
+pub fn not_opened(why: WhyNoBox, link: Option<&str>) -> String {
+    let reason = reason(why, link);
     if why.is_machines() {
         t!("notice.no_box", reason = reason).into_owned()
     } else {
@@ -49,7 +55,8 @@ pub fn not_opened(why: WhyNoBox) -> String {
 fn plain_reason(why: Option<PlainWhy>) -> String {
     match why {
         Some(PlainWhy::Chosen) => t!("runtime.why_chosen").into_owned(),
-        Some(PlainWhy::NoBox(why)) => reason(why),
+        // Only the machine's own reasons make a pane plain: none has a link.
+        Some(PlainWhy::NoBox(why)) => reason(why, None),
         Some(PlainWhy::StartedSo) => t!("runtime.why_started_so").into_owned(),
         Some(PlainWhy::NotKnown) | None => t!("runtime.why_not_known").into_owned(),
     }
@@ -59,6 +66,7 @@ impl RuntimeState {
     /// What new panes on this machine get, as it really is: a box that is
     /// set and cannot be made is none.
     pub fn holds(&self) -> String {
+        let reason = |why| reason(why, self.link.as_deref());
         match (self.set, self.no_box) {
             (PaneRuntime::Box, None) => t!("runtime.new_box").into_owned(),
             (PaneRuntime::Box, Some(why)) if why.is_machines() => {

@@ -169,7 +169,7 @@ async fn the_core_says_which_panes_have_no_box_and_why() {
     };
     assert_eq!(
         core.request(open_in(PaneRuntime::Box)).await,
-        Response::NoBox { why }
+        Response::NoBox { why, link: None }
     );
     let opened = |response: Response| match response {
         Response::PaneOpened { pane } => pane,
@@ -189,6 +189,7 @@ async fn the_core_says_which_panes_have_no_box_and_why() {
     let expected = Response::PaneRuntimes {
         set: PaneRuntime::Box,
         no_box: Some(why),
+        link: None,
         panes: vec![
             PaneRunsIn::plain(chosen, PlainWhy::Chosen),
             PaneRunsIn::plain(as_set, PlainWhy::NoBox(why)),
@@ -209,6 +210,48 @@ async fn the_core_says_which_panes_have_no_box_and_why() {
     for pane in [chosen, as_set] {
         core.request(Request::ClosePane { pane }).await;
     }
+}
+
+/// Finding N6, through the core. Fails if a link of the user's on the way to
+/// Mimir's directories opens a pane without a box, or if the answers do not
+/// say which link it is. The program of the boxes says that it made one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_on_the_way_is_refused_and_named() {
+    let place = tempfile::tempdir().expect("a directory");
+    let place = std::fs::canonicalize(place.path()).expect("a path");
+    let home = place.join("home");
+    std::fs::create_dir_all(home.join("elsewhere")).expect("made");
+    let link = home.join(".local");
+    std::os::unix::fs::symlink("elsewhere", &link).expect("a link");
+    let home = home.to_str().expect("a text").to_owned();
+    let variable = |name: &str| (name == "HOME").then(|| home.clone());
+    let options = CoreOptions {
+        boxes: Some(Arc::new(Boxes::new("/bin/true".into(), variable))),
+        ..CoreOptions::default()
+    };
+    let (core, mut events) = Core::start(options);
+    tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let why = WhyNoBox::LinkOnTheWay;
+    let named = link.to_str().map(str::to_owned);
+    let opens = Request::OpenPane {
+        command: Some(vec!["sleep".to_owned(), "60".to_owned()]),
+        directory: None,
+        session: None,
+        columns: 80,
+        rows: 24,
+    };
+    let refused = Response::NoBox {
+        why,
+        link: named.clone(),
+    };
+    assert_eq!(core.request(opens).await, refused);
+    let expected = Response::PaneRuntimes {
+        set: PaneRuntime::Box,
+        no_box: Some(why),
+        link: named,
+        panes: Vec::new(),
+    };
+    assert_eq!(core.request(Request::PaneRuntimes {}).await, expected);
 }
 
 /// Fails if a plain pane is said to miss something, or if the machine is

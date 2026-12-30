@@ -3614,14 +3614,15 @@ impl Workspace {
                     }
                     // A client's pane, on a machine that makes none in this
                     // run: it opens as every other pane does there.
-                    Response::NoBox { why } if by_client && why.is_machines() => {
+                    Response::NoBox { why, .. } if by_client && why.is_machines() => {
                         this.machine_has_no_box = true;
                         this.request_pane(placement, name, opened, window, cx);
                     }
                     // Never without one instead: that is the user's to ask
                     // for, on the page Settings.
-                    Response::NoBox { why } => {
-                        this.notice = Some(crate::runtime_view::not_opened(why));
+                    Response::NoBox { why, link } => {
+                        let said = crate::runtime_view::not_opened(why, link.as_deref());
+                        this.notice = Some(said);
                         if let Some((_, opened)) = opened {
                             let _ = opened.send(Err(Refusal {
                                 code: RefusalCode::Busy,

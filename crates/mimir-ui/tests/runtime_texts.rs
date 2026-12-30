@@ -5,8 +5,29 @@
 use mimir_proto::{PaneId, PaneRunsIn, PaneRuntime, PlainWhy, WhyNoBox};
 use mimir_ui::runtime_view::{always, not_opened, reason, replaceable, RuntimeState};
 
+/// The link the core names with the one reason that speaks of a link.
+const LINK: &str = "/home/u/.local/share";
+
 fn state(set: PaneRuntime, no_box: Option<WhyNoBox>, panes: Vec<PaneRunsIn>) -> RuntimeState {
-    RuntimeState { set, no_box, panes }
+    RuntimeState {
+        set,
+        no_box,
+        link: Some(LINK.to_owned()),
+        panes,
+    }
+}
+
+/// Finding N6. Fails if the refusal for a link does not name it, or not what
+/// helps against it.
+#[test]
+fn the_link_that_is_in_the_way_is_named_with_the_remedy() {
+    let why = WhyNoBox::LinkOnTheWay;
+    let on_the_page = state(PaneRuntime::Box, Some(why), Vec::new()).holds();
+    for said in [on_the_page, not_opened(why, Some(LINK))] {
+        for word in [LINK, "XDG_DATA_HOME", "XDG_CONFIG_HOME"] {
+            assert!(said.contains(word), "{word}: {said}");
+        }
+    }
 }
 
 /// Fails if a box that cannot be made is said to be there, or if the reason
@@ -17,7 +38,7 @@ fn a_box_that_cannot_be_made_is_never_said_to_hold() {
     for why in WhyNoBox::ALL {
         let cannot = state(PaneRuntime::Box, Some(why), Vec::new());
         assert_ne!(cannot.holds(), holds);
-        assert!(cannot.holds().contains(&reason(why)), "{why:?}");
+        assert!(cannot.holds().contains(&reason(why, Some(LINK))), "{why:?}");
         // Panes open without one only for the machine's own reasons, and
         // only then does the page say that they do.
         assert_eq!(cannot.holds().contains("tmux"), why.is_machines());
@@ -34,10 +55,25 @@ fn the_notice_blames_the_machine_only_for_its_own_reasons() {
     let begins = |text: &str| text.split("%{").next().unwrap_or_default().to_owned();
     assert_ne!(begins(&machine), begins(&failed));
     for why in WhyNoBox::ALL {
-        let said = not_opened(why);
-        assert!(said.contains(&reason(why)), "{why:?}");
+        let said = not_opened(why, Some(LINK));
+        assert!(said.contains(&reason(why, Some(LINK))), "{why:?}");
         let expected = if why.is_machines() { &machine } else { &failed };
         assert!(said.starts_with(&begins(expected)), "{why:?}: {said}");
+    }
+}
+
+/// Finding N4. Fails if the text for a program that was replaced sends the user
+/// to the start of a new one before the older panes, which can still replace
+/// it, are closed.
+#[test]
+fn after_an_update_the_older_panes_are_closed_first() {
+    for (locale, close, start) in [
+        ("de", "älteren Panes", "starte dann Mimir neu"),
+        ("en", "older panes first", "start Mimir again"),
+    ] {
+        let said = mimir_ui::text("runtime.why_program_replaced", locale);
+        let at = |words: &str| said.find(words).unwrap_or_else(|| panic!("{locale}: {said}"));
+        assert!(at(close) < at(start), "{locale}: {said}");
     }
 }
 
@@ -96,7 +132,7 @@ fn every_pane_without_a_box_is_named_with_why() {
     for (line, pane) in said.iter().zip(["22", "33", "44", "55"]) {
         assert!(line.contains(pane), "{line}");
     }
-    assert!(said[1].contains(&reason(WhyNoBox::Host)));
+    assert!(said[1].contains(&reason(WhyNoBox::Host, None)));
     let mut different = said.clone();
     different.dedup();
     assert_eq!(different.len(), said.len());

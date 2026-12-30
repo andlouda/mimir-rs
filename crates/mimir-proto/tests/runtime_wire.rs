@@ -26,6 +26,7 @@ fn the_messages_about_what_panes_run_in() {
     let said = Response::PaneRuntimes {
         set: PaneRuntime::Box,
         no_box: None,
+        link: None,
         panes: vec![
             PaneRunsIn::boxed(PaneId(1)),
             PaneRunsIn::plain(PaneId(2), PlainWhy::NoBox(WhyNoBox::Host)),
@@ -41,11 +42,20 @@ fn the_messages_about_what_panes_run_in() {
     assert_eq!(serde_json::from_value::<Response>(written).unwrap(), said);
     let refused = Response::NoBox {
         why: WhyNoBox::Policy,
+        link: None,
     };
     assert_eq!(
         serde_json::to_value(refused).unwrap(),
         json!({"type": "no_box", "why": "policy"})
     );
+    // The one reason that names something.
+    let refused = Response::NoBox {
+        why: WhyNoBox::LinkOnTheWay,
+        link: Some("/a/link".to_owned()),
+    };
+    let written = json!({"type": "no_box", "why": "link_on_the_way", "link": "/a/link"});
+    assert_eq!(serde_json::to_value(&refused).unwrap(), written);
+    assert_eq!(serde_json::from_value::<Response>(written).unwrap(), refused);
 }
 
 /// Fails if a word changes, or if what is written is not what `word` says.

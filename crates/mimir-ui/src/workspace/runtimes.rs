@@ -15,10 +15,21 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
             let _ = this.update(cx, |this, cx| {
-                let Response::PaneRuntimes { set, no_box, panes } = response else {
+                let Response::PaneRuntimes {
+                    set,
+                    no_box,
+                    link,
+                    panes,
+                } = response
+                else {
                     return;
                 };
-                let state = RuntimeState { set, no_box, panes };
+                let state = RuntimeState {
+                    set,
+                    no_box,
+                    link,
+                    panes,
+                };
                 if let Some((page, _)) = &this.ai {
                     let state = state.clone();
                     page.update(cx, |page, cx| page.set_runtimes(state, cx));

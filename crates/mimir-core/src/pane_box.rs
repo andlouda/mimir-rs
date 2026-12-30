@@ -247,6 +247,8 @@ pub struct Boxes {
     /// The answer of the machine: that it makes boxes, or a reason of its own
     /// not to. Every other failure is asked anew (finding A5).
     tried: Mutex<Option<Result<(), WhyNoBox>>>,
+    /// The link on the way to one of `make` that was found last.
+    link: Mutex<Option<PathBuf>>,
 }
 
 impl Boxes {
@@ -291,6 +293,7 @@ impl Boxes {
             make,
             settled: OnceLock::new(),
             tried: Mutex::new(None),
+            link: Mutex::new(None),
         }
     }
 
@@ -301,12 +304,19 @@ impl Boxes {
         self
     }
 
-    /// Whether this machine makes a box: tried with every step, by the program
-    /// that makes them. Waits for it, so not for the core's own task. Tried
-    /// once where the machine itself answers, and again at the next question
-    /// where something else was in the way: that says nothing about the next
-    /// time, and a program may have brought it about.
+    /// Whether a box is made here now. Waits for it, so not for the core's own
+    /// task.
     pub fn can(&self) -> Result<(), WhyNoBox> {
+        // First: a machine that makes none has no use for the others.
+        self.machine_makes_them()?;
+        self.nothing_was_moved()
+    }
+
+    /// Whether this machine makes a box: tried with every step, by the program
+    /// that makes them. Tried once where the machine itself answers, and again
+    /// at the next question where something else was in the way: that says
+    /// nothing about the next time, and a program may have brought it about.
+    fn machine_makes_them(&self) -> Result<(), WhyNoBox> {
         let mut tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(known) = *tried {
             return known;
@@ -323,10 +333,35 @@ impl Boxes {
         *self.tried.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Where Mimir's directories are, for every box of this run. The first
-    /// time they are made where they are missing, and their links resolved.
+    /// What a program of the user can change at any time, and so is asked
+    /// before every box: the file of the program, and the ways to Mimir's
+    /// directories.
+    fn nothing_was_moved(&self) -> Result<(), WhyNoBox> {
+        self.is_the_same_program()?;
+        let link = self
+            .make
+            .iter()
+            .find_map(|place| crate::who_writes::link_the_user_can_move(place));
+        let is_there = link.is_some();
+        *self.link.lock().unwrap_or_else(PoisonError::into_inner) = link;
+        if is_there {
+            Err(WhyNoBox::LinkOnTheWay)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The link that was in the way when it was last asked
+    /// ([`WhyNoBox::LinkOnTheWay`]), without asking anew.
+    pub fn link(&self) -> Option<PathBuf> {
+        let link = self.link.lock().unwrap_or_else(PoisonError::into_inner);
+        link.clone()
+    }
+
+    /// Where Mimir's directories are, for every box of this run, with their
+    /// links resolved. Not before it is known that nobody can lay one
+    /// elsewhere, or it would be settled on what a program chose.
     fn settled(&self) -> &Bases {
-        self.make_missing();
         self.settled.get_or_init(|| self.bases.clone().resolved())
     }
 
@@ -343,10 +378,14 @@ impl Boxes {
 
     fn try_one(&self) -> Result<(), WhyNoBox> {
         self.is_the_same_program()?;
+        self.make_missing();
+        // As they are now, and settled by the first real box: this one runs
+        // nothing.
+        let places = places(&self.bases.clone().resolved()).ok_or(WhyNoBox::Unknown)?;
         let mut command = std::process::Command::new(&self.program);
         command
             .arg(WORD)
-            .args(self.places().ok_or(WhyNoBox::Unknown)?)
+            .args(places)
             .arg(TRY)
             .env_remove(crate::client_keys::KEY_VARIABLE)
             .stdin(Stdio::null())
@@ -391,36 +430,37 @@ impl Boxes {
     /// The command line that runs `program` in a box. Makes the directories
     /// that are to be hidden, where they are not there yet.
     pub fn command(&self, program: Vec<String>) -> Result<Vec<String>, WhyNoBox> {
-        self.is_the_same_program()?;
+        // Before anything is made: nothing is laid where a link leads.
+        self.nothing_was_moved()?;
+        self.make_missing();
         // A path that is no text cannot be handed on.
         let mimir = self.program.to_str().ok_or(WhyNoBox::Unknown)?;
         let mut words = vec![mimir.to_owned(), WORD.to_owned()];
-        words.extend(self.places().ok_or(WhyNoBox::Unknown)?);
+        words.extend(places(self.settled()).ok_or(WhyNoBox::Unknown)?);
         words.push(PROGRAM.to_owned());
         words.extend(program);
         Ok(words)
     }
+}
 
-    /// The places of this run as switches.
-    fn places(&self) -> Option<Vec<String>> {
-        let bases = self.settled();
-        let mut words = Vec::new();
-        for (switch, places) in [
-            (ENTRIES, &bases.entries),
-            (SETTINGS, &bases.settings),
-            (STATE, &bases.state),
-            (SOCKETS, &bases.sockets),
-            (TMUX, &bases.tmux),
-            (STARTED, &bases.programs),
-            (LINK, &bases.links),
-        ] {
-            for place in places {
-                words.push(switch.to_owned());
-                words.push(place.to_str()?.to_owned());
-            }
+/// These places as switches. `None` where a path is no text.
+fn places(bases: &Bases) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    for (switch, places) in [
+        (ENTRIES, &bases.entries),
+        (SETTINGS, &bases.settings),
+        (STATE, &bases.state),
+        (SOCKETS, &bases.sockets),
+        (TMUX, &bases.tmux),
+        (STARTED, &bases.programs),
+        (LINK, &bases.links),
+    ] {
+        for place in places {
+            words.push(switch.to_owned());
+            words.push(place.to_str()?.to_owned());
         }
-        Some(words)
     }
+    Some(words)
 }
 
 /// The programs somebody starts outside every box and the user could replace:

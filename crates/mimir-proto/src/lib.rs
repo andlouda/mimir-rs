@@ -2946,9 +2946,15 @@ pub enum Response {
     /// tell pasted text from typed text. Ask the user, then repeat the
     /// request with `confirmed`.
     PasteNeedsConfirmation,
-    /// A box was asked for and this machine makes none: no pane was opened.
+    /// A box was asked for and there is none: no pane was opened.
     /// Whether one opens without a box is the user's to say.
-    NoBox { why: WhyNoBox },
+    NoBox {
+        why: WhyNoBox,
+        /// The link of [`WhyNoBox::LinkOnTheWay`]; missing for every other
+        /// reason.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
+    },
     /// The answer to `Request::PaneRuntimes`. The panes in the order of
     /// their numbers, those on hosts among them.
     PaneRuntimes {
@@ -2957,6 +2963,9 @@ pub enum Response {
         /// Why this machine makes no box; missing where it makes them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         no_box: Option<WhyNoBox>,
+        /// As in [`Response::NoBox`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
         panes: Vec<PaneRunsIn>,
     },
     /// The text of a pane. `complete` is false if a part of what was asked

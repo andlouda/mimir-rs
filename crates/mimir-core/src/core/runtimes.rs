@@ -10,6 +10,7 @@ use tokio::sync::oneshot;
 use super::State;
 use crate::audit::{AuditEntry, PANE_OPENED};
 use crate::host::{Host, RunsIn, Wanted};
+use crate::pane_box::Boxes;
 
 /// What was said about the runtime of panes, and how those of this machine
 /// were started.
@@ -101,6 +102,12 @@ async fn found_out(host: &dyn Host, asked: Asked) -> PaneRunsIn {
     runs_in(asked.pane, asked.started, of_session)
 }
 
+/// The link a reason speaks of, as it was found when the box was refused.
+fn link_of(why: WhyNoBox, boxes: Option<&Boxes>) -> Option<String> {
+    let link = boxes.filter(|_| why == WhyNoBox::LinkOnTheWay)?.link()?;
+    Some(link.display().to_string())
+}
+
 impl State {
     fn asked_about(&self, pane: PaneId) -> Asked {
         Asked {
@@ -120,8 +127,9 @@ impl State {
             .partition(|pane| self.pane_hosts.contains_key(pane));
         let here: Vec<Asked> = here.into_iter().map(|pane| self.asked_about(pane)).collect();
         let (host, set) = (Arc::clone(&self.host), self.runtimes.set);
+        let boxes = self.options.boxes.clone();
         tokio::spawn(async move {
-            let why = PlainWhy::NoBox(WhyNoBox::Host);
+            let why =PlainWhy::NoBox(WhyNoBox::Host);
             let mut panes: Vec<PaneRunsIn> = of_hosts
                 .into_iter()
                 .map(|pane| PaneRunsIn::plain(pane, why))
@@ -130,12 +138,22 @@ impl State {
                 panes.push(found_out(host.as_ref(), asked).await);
             }
             panes.sort_unstable_by_key(|one| one.pane);
+            let no_box = host.can_box().await.err();
             let _ = reply.send(Response::PaneRuntimes {
                 set,
-                no_box: host.can_box().await.err(),
+                no_box,
+                link: no_box.and_then(|why| link_of(why, boxes.as_deref())),
                 panes,
             });
         });
+    }
+
+    /// The answer where no pane was opened for want of a box.
+    pub(super) fn no_box(&self, why: WhyNoBox) -> Response {
+        Response::NoBox {
+            why,
+            link: link_of(why, self.options.boxes.as_deref()),
+        }
     }
 
     /// The line of the log for a pane that was opened, with what it really
