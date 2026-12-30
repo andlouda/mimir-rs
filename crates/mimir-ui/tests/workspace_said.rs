@@ -74,6 +74,13 @@ fn every_kind_of_message_has_a_control_that_closes_it_and_is_listed_afterwards(
     let mut expected = Vec::new();
     for kind in MessageKind::ALL {
         raise(&mut setup, kind);
+        if matches!(
+            kind,
+            MessageKind::CoreFailed | MessageKind::CoreStalled | MessageKind::Note
+        ) {
+            // The vault was locked with it, which empties the list.
+            expected.clear();
+        }
         let shown = said(&mut setup);
         let (first, words) = shown.first().cloned().expect("the window says it");
         assert_eq!(first, kind);
@@ -82,16 +89,42 @@ fn every_kind_of_message_has_a_control_that_closes_it_and_is_listed_afterwards(
         assert!(said(&mut setup).is_empty(), "{kind:?} is gone");
         assert!(!shows(&mut setup, &kind.bar_selector(0)), "{kind:?}");
         expected.push(words);
+        assert_eq!(closed(&mut setup), expected, "{kind:?}");
     }
-    assert_eq!(closed(&mut setup), expected);
     choose_in_sidebar(&mut setup, SidebarEvent::SettingsRequested);
-    for index in 0..expected.len() {
+    for (index, words) in expected.iter().enumerate() {
         assert!(
             shows(&mut setup, &format!("settings-closed-{index}")),
-            "{} is not listed",
-            expected[index]
+            "{words} is not listed"
         );
     }
+}
+
+/// The words may name hosts and profiles. Fails if they can still be read on
+/// the settings page once the vault is locked, however it was locked, or if
+/// what is still shown goes with them.
+#[gpui::test]
+fn what_was_closed_is_forgotten_when_the_vault_is_locked(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.simulate_resize(size(px(1200.), px(9000.)));
+    let say = |setup: &mut Setup, words: &str| {
+        setup.workspace.update(setup.cx, |workspace, cx| {
+            workspace.show_notice(words.to_owned(), cx)
+        });
+        setup.cx.run_until_parked();
+    };
+    say(&mut setup, "profile example does not connect");
+    close_by_key(&mut setup);
+    choose_in_sidebar(&mut setup, SidebarEvent::SettingsRequested);
+    assert!(shows(&mut setup, "settings-closed-0"));
+    say(&mut setup, "still there");
+    setup.event(Event::VaultLocked {
+        why: mimir_proto::VaultLockReason::Asked,
+    });
+    setup.cx.run_until_parked();
+    assert_eq!(closed(&mut setup), [""; 0]);
+    assert!(!shows(&mut setup, "settings-closed-0"));
+    assert_eq!(notice_of(&mut setup).as_deref(), Some("still there"));
 }
 
 /// The case the owner met: the notice about an end that was not clean.

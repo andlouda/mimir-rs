@@ -3,8 +3,8 @@
 //! was closed in this run.
 //!
 //! Closing hides a message and changes nothing it stands for. Its words are
-//! kept for as long as the program runs, and the settings page lists them.
-//! No file is written for that.
+//! kept until the vault is locked or the program ends, and the settings page
+//! lists them. No file is written for that.
 
 use gpui::{actions, div, prelude::*, rgb, App, Div, Global, MouseButton, MouseDownEvent, Window};
 use gpui::{KeyBinding, Stateful};
@@ -39,7 +39,16 @@ pub fn keep(words: String, cx: &mut App) {
     cx.default_global::<ClosedMessages>().0.push(words);
 }
 
-/// The messages closed in this run, the oldest first.
+/// Forgets every one of them: the vault was locked, and what they say may name
+/// hosts and profiles.
+pub fn forget(cx: &mut App) {
+    if !closed(cx).is_empty() {
+        cx.default_global::<ClosedMessages>().0.clear();
+    }
+}
+
+/// The messages closed in this run since the vault was last locked, the oldest
+/// first.
 pub fn closed(cx: &App) -> &[String] {
     cx.try_global::<ClosedMessages>()
         .map(|closed| closed.0.as_slice())

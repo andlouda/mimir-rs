@@ -223,7 +223,7 @@ Vorgabe des Eigentümers vom 30. Dezember 2026, nachdem sich der Hinweis auf ein
 - **Schließen blendet aus, mehr nicht.** Es gilt für diesen Lauf und ändert nichts an dem, wofür die Meldung steht: Bei nicht benutzbarem Datenverzeichnis beginnt weiter jedes Pane isoliert, und die Isolation eines Panes von vorher lässt sich weiter nicht aufheben; ein ausgefallener Kern bleibt ausgefallen; Eingabe, die nicht ankam, bleibt weg.
 - **Was neu geschieht, wird neu gesagt:** ein Kern, der wieder hängt; ein anderer Fehler; eine stehende Meldung mit anderem Text; eine weitere Eingabe, die ein Pane nicht annimmt.
 - **Einzeln:** Meldungen vom Start und stehende Meldungen haben je eine eigene Leiste und schließen einzeln.
-- **Nichts Geschlossenes geht verloren:** Die Seite Einstellungen nennt unter "In diesem Lauf geschlossene Meldungen" jede in ihrer Reihenfolge und mit ganzem Text. Das ist Zustand des Laufs; es wird keine Datei dafür geschrieben.
+- **Nichts Geschlossenes geht verloren:** Die Seite Einstellungen nennt unter "In diesem Lauf geschlossene Meldungen" jede in ihrer Reihenfolge und mit ganzem Text. Das ist Zustand des Laufs; es wird keine Datei dafür geschrieben. Sperrt sich der Tresor, leert Mimir die Liste, denn die Sätze können Hosts und Profile nennen; was noch dasteht, bleibt stehen, bis du es schließt.
 - **Keine Meldungen** in diesem Sinn sind Sätze, mit denen eine Seite einen Zustand beschreibt (was an ist, was fehlt, was an einem Feld nicht stimmt), das Zeichen des Entwicklermodus und der Weg einer Verbindung, solange sie aufgebaut wird.
 
 ### Übersicht der Terminals und der Agenten
