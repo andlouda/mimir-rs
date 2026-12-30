@@ -210,11 +210,17 @@ pub const PANE_OPENED: [&str; 2] = ["pane_opened_box", "pane_opened_plain"];
 /// of approvals switched on or off in the pane; `allowed_by` says which. And
 /// the two the core writes for every pane it opens: whether its program runs
 /// in a box ([`PANE_OPENED`]).
-pub const PANE_ACTIONS: [&str; 14] = [
+pub const PANE_ACTIONS: [&str; 18] = [
     PANE_OPENED[0],
     PANE_OPENED[1],
     "simple_commands_on",
     "simple_commands_off",
+    // Auto mode of a pane (`crate::access::Gate::set_auto_mode`): on, off,
+    // and taken over from the pane it was opened beside, which
+    // `allowed_by` names (`from_pane:<n>`).
+    "auto_mode_on",
+    "auto_mode_off",
+    "auto_mode_inherited",
     "pane_level_read",
     "pane_level_navigate",
     "pane_level_write",
@@ -226,6 +232,7 @@ pub const PANE_ACTIONS: [&str; 14] = [
     // says how the yes came, one of [`YES_WAYS`].
     "isolation_lifted",
     "simple_commands_confirmed",
+    "auto_mode_confirmed",
     "pane_level_confirmed",
     "pane_set_confirmed",
 ];
@@ -2264,8 +2271,9 @@ pub const YES_WAYS: [&str; 3] = ["yes_key", "yes_click", "yes_hardware_key"];
 fn is_allowed_by(by: &str) -> bool {
     matches!(
         by,
-        "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
+        "pane" | "developer_ssh" | "pane_simple" | "pane_auto" | "shell_prompt" | "bracketed_paste"
     ) || YES_WAYS.contains(&by)
+        || crate::access::names_from_pane(by)
         || is_profile_id(by)
         || crate::sets::read_allowed_by(by).is_some()
         || crate::bar_sets::read_named(by).is_some()

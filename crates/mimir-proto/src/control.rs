@@ -1884,6 +1884,13 @@ pub enum ServerMessage {
         /// isolated one. Left out where there is none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         simple_commands_unasked: Vec<u64>,
+        /// The panes in auto mode: every command of `Tool::RunCommand`
+        /// runs there without a question, all but the hard list
+        /// (`docs/SPEC.md`, "Automodus eines Panes"). Only the user
+        /// switches it, in Mimir's window; never an isolated pane. Left
+        /// out where there is none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        auto_mode: Vec<u64>,
     },
     /// The answer to `Tool::ListPaneRights`. `isolated` says how many panes
     /// exist that this client is not told about, as in `Panes`; why each

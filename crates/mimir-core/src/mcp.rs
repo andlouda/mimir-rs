@@ -269,7 +269,14 @@ const ACCESS_NOTE: &str = "The levels as the user has switched them now; they ma
     moment. A pane can have a lower highest level of its own: list_pane_rights says it. asks: \
     Mimir may put a call of the tool to the user first. Which permissions or rules \
     the user gave is not told. simple_commands_unasked: the panes where the user lets simple \
-    commands of run_command run without a question; only the user can switch it. write_text with a line break or a tab and send_key with escape, \
+    commands of run_command run without a question; only the user can switch it. auto_mode: \
+    the panes where the user lets every command of run_command run without a question, all \
+    but a fixed list (rm that leaves the directory, sudo, disks, another terminal, Mimir's own \
+    files and what could not be read); only the user can switch it, in Mimir's window, and no \
+    call can. In any other pane run_command waits for the user's answer in Mimir's window: \
+    say so to the user instead of waiting silently. A pane you open beside a pane on this \
+    machine that is in auto mode takes it over; for any other pane you open the user is asked \
+    once. write_text with a line break or a tab and send_key with escape, \
     ctrl_c or ctrl_d need level 4.";
 
 const PANE_RIGHTS_NOTE: &str = "As the user has switched it now; it may change at any moment, and \
@@ -3117,6 +3124,7 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
                 levels,
                 tools,
                 simple_commands_unasked,
+                auto_mode,
                 ..
             },
         ) if tools
@@ -3127,6 +3135,9 @@ fn outcome(tool: &Tool, answer: ServerMessage) -> Option<(Value, String)> {
             // Only where there are such panes, as on the wire.
             if !simple_commands_unasked.is_empty() {
                 structured["simple_commands_unasked"] = json!(simple_commands_unasked);
+            }
+            if !auto_mode.is_empty() {
+                structured["auto_mode"] = json!(auto_mode);
             }
             let text = structured.to_string();
             Some((structured, text))

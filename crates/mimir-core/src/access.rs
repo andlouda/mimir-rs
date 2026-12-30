@@ -401,6 +401,7 @@ use crate::store::Store;
 mod answer_way;
 mod apply_preset;
 mod at_click;
+mod auto_mode;
 mod bars;
 mod carried_debug;
 mod clients;
@@ -437,6 +438,10 @@ pub use apply_preset::{
     PresetShown, PRESET_APPLIED, PRESET_ENDED, PRESET_OPENED, PRESET_PARTLY, PRESET_TAKEN_BACK,
 };
 pub use at_click::Clicked;
+pub use auto_mode::{
+    names_from_pane, AutoBirths, AUTO_INHERITED, AUTO_NEEDS_BOX, AUTO_OFF, AUTO_ON, FROM_PANE,
+    PANE_AUTO,
+};
 use at_click::{Click, Seen};
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use clients::{
@@ -1735,6 +1740,12 @@ struct State {
     /// switch of a pane whose session is known is an entry of the store
     /// ([`SWITCH_KIND`]).
     simple: BTreeMap<u64, PaneSite>,
+    /// The panes in auto mode, and where each runs (`auto_mode`). In memory
+    /// only, for this run.
+    auto: BTreeMap<u64, PaneSite>,
+    /// The panes clients opened whose auto mode is not settled yet
+    /// (`auto_mode`).
+    auto_births: BTreeMap<u64, auto_mode::Born>,
     /// The session each pane shows, where the window could say it
     /// ([`Gate::set_pane_session`]).
     sessions: BTreeMap<u64, PaneSession>,
@@ -1805,6 +1816,8 @@ struct State {
 enum Taken {
     /// Simple commands ask in this pane.
     Simple(u64),
+    /// Auto mode is off in this pane.
+    Auto(u64),
     /// The developer mode or its switch SSH is off.
     Developer { on: bool, ssh: bool },
     /// The rule with this id allows nothing.
@@ -1884,6 +1897,8 @@ pub enum UserChange {
     Isolated { pane: u64, isolated: bool },
     /// [`Gate::set_simple_commands`]
     SimpleCommands { pane: u64, site: PaneSite, on: bool },
+    /// [`Gate::set_auto_mode`]
+    AutoMode { pane: u64, site: PaneSite, on: bool },
     /// [`Gate::set_developer`]
     Developer(DeveloperMode),
     /// One switch of the developer mode, as the page "AI" has it pressed.
@@ -1936,7 +1951,9 @@ impl UserChange {
     fn takes(&self) -> bool {
         match self {
             UserChange::Isolated { isolated, .. } => *isolated,
-            UserChange::SimpleCommands { on, .. } | UserChange::PaneSet { on, .. } => !on,
+            UserChange::SimpleCommands { on, .. }
+            | UserChange::AutoMode { on, .. }
+            | UserChange::PaneSet { on, .. } => !on,
             UserChange::Developer(mode) => !mode.on || !mode.ssh || mode.off_at_start,
             // What `begin` makes of it is asked, never this.
             UserChange::DeveloperSwitch(switch, on) => {
@@ -2120,6 +2137,8 @@ impl Gate {
                 held: BTreeMap::new(),
                 pane_profiles: BTreeMap::new(),
                 simple: BTreeMap::new(),
+                auto: BTreeMap::new(),
+                auto_births: BTreeMap::new(),
                 sessions: BTreeMap::new(),
                 ended_switches: BTreeSet::new(),
                 own_levels: BTreeMap::new(),
@@ -2337,6 +2356,7 @@ impl Gate {
                 None
             }
             UserChange::SimpleCommands { pane, on, .. } => (!on).then_some(Taken::Simple(*pane)),
+            UserChange::AutoMode { pane, on, .. } => (!on).then_some(Taken::Auto(*pane)),
             UserChange::Developer(mode) => (!mode.on || !mode.ssh).then_some(Taken::Developer {
                 on: !mode.on,
                 ssh: !mode.ssh,
@@ -2469,8 +2489,18 @@ impl Gate {
                         self.note_simple(*pane, false);
                     }
                     self.sets_taken(*pane, click);
+                    self.end_auto(*pane);
                 }
                 true
+            }
+            UserChange::AutoMode { pane, site, on } => {
+                if *on {
+                    self.switch_auto_on(*pane, *site, begun.seen)
+                } else {
+                    let _turn = self.switching();
+                    self.end_auto(*pane);
+                    false
+                }
             }
             UserChange::SimpleCommands { pane, site, on } => {
                 if *on {
@@ -2682,6 +2712,8 @@ impl Gate {
     /// session. That a pane ended for good only the window can say
     /// ([`Gate::end_switch`]).
     pub fn forget_pane(&self, pane: u64) {
+        // Auto mode lives for the pane, not for its session.
+        self.end_auto(pane);
         self.finish(self.begin(UserChange::PaneForgotten(pane)));
     }
 
@@ -2698,6 +2730,8 @@ impl Gate {
         state.pane_allowed.retain(|allowed| allowed.pane != pane);
         state.isolations.remove(&pane);
         state.client_panes.remove(&pane);
+        state.auto.remove(&pane);
+        state.auto_births.remove(&pane);
         let dropped = state.simple.remove(&pane).is_some();
         // A wait on it ends; one that begins just now does not start.
         state.closed.insert(pane);
@@ -3040,6 +3074,7 @@ impl Gate {
         for pane in dropped {
             self.note_simple(pane, false);
         }
+        self.end_ssh_auto();
     }
 
     /// The panes whose switch is on, and where each runs: those of this run
@@ -3359,6 +3394,8 @@ impl Gate {
         let is_ours = |taken: &Taken| matches!(taken, Taken::Developer { .. });
         if !state.taken.values().any(is_ours) {
             state.simple.retain(|_, site| *site == PaneSite::Local);
+            // Said by the window that ended it; here it only stops.
+            let _ = Self::drop_ssh_auto(&mut state);
         }
     }
 
@@ -4383,6 +4420,17 @@ impl Gate {
         let open = open.clone();
         let client = (record.connection != 0).then(|| record.client_key());
         let opener = client.clone().filter(|_| opens_pane(&tool));
+        // What auto mode asks of a pane a client opens (`auto_mode`).
+        let born = match &tool {
+            Tool::OpenPane { beside, .. } => auto_mode::Born {
+                beside: *beside,
+                local: true,
+            },
+            _ => auto_mode::Born {
+                beside: None,
+                local: false,
+            },
+        };
         let counted = Arc::clone(&self.state);
         Carrying::new(
             Box::pin(async move {
@@ -4405,6 +4453,10 @@ impl Gate {
                 // while its panes open would otherwise open any number.
                 if let (Some(by), Ok(Carried::Opened { pane })) = (opener, &carried) {
                     count_pane(&state, by, *pane);
+                    state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .born(*pane, born);
                 }
                 carried
             }),
@@ -5311,7 +5363,9 @@ impl Gate {
             // Only a simple command with no danger; by its whole first
             // words.
             if !judged.may_rule {
-                return None;
+                // Nothing a rule could cover: only auto mode of the pane
+                // lets it through, and only below the judge's hard list.
+                return self.auto_lets(*pane, judged.auto_free);
             }
             let caller = record.caller();
             let in_pane = for_panes
@@ -5343,7 +5397,8 @@ impl Gate {
             // The user lets simple commands run unasked in this pane.
             return self
                 .simple_commands_unasked(*pane)
-                .then(|| PANE_SIMPLE.to_owned());
+                .then(|| PANE_SIMPLE.to_owned())
+                .or_else(|| self.auto_lets(*pane, judged.auto_free));
         }
         if tool.level() != Level::Run || asks_every_time(tool) {
             return None;
@@ -5421,6 +5476,7 @@ impl Gate {
                         && judgment
                             .remote_target()
                             .is_some_and(|target| self.is_target_of_a_profile(&target)),
+                    auto_free: !doubtful && judgment.runs_in_auto(),
                     words: judgment.words,
                     line: None,
                 }))
@@ -5698,6 +5754,7 @@ impl Gate {
             levels: settings.levels,
             tools,
             simple_commands_unasked: self.unasked_for_clients().into_iter().collect(),
+            auto_mode: self.auto_for_clients().into_iter().collect(),
         }
     }
 
@@ -6979,6 +7036,10 @@ struct Judged {
     only_remote: bool,
     /// All words of a simple command; empty otherwise.
     words: Vec<String>,
+    /// A command that was read and holds nothing of the judge's hard list:
+    /// a pane in auto mode lets it run unasked (`auto_mode`). Never for
+    /// text, keys or Enter.
+    auto_free: bool,
     /// The line at the cursor as the executor told it when the call was
     /// judged, whole, for a call that sends Enter or keys into it. Looked
     /// at again after the user's yes ([`Gate::still_as_asked`]).
@@ -7003,6 +7064,7 @@ impl Judged {
             may_rule: false,
             only_remote: false,
             words: Vec::new(),
+            auto_free: false,
             line,
         }
     }

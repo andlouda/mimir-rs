@@ -281,7 +281,10 @@ impl Gate {
                 self.lower_client(&store, client, *highest, &mut click);
             }
             // `begin` made one of the mode of a switch.
-            UserChange::DeveloperSwitch(..)
+            // Auto mode has no entry: it ends in memory, when the change
+            // is marked.
+            UserChange::AutoMode { .. }
+            | UserChange::DeveloperSwitch(..)
             | UserChange::ClientUnpinned(_)
             | UserChange::PanePlace { .. }
             | UserChange::PaneForgotten(_) => {}

@@ -145,7 +145,10 @@ impl Gate {
         step: impl FnOnce(Option<Alone<'_>>) -> T,
     ) -> T {
         let by_its_entry = match change {
-            UserChange::RuleRemoved(_) | UserChange::SimpleCommands { .. } => return step(None),
+            // Auto mode is in the memory of this window alone.
+            UserChange::RuleRemoved(_)
+            | UserChange::SimpleCommands { .. }
+            | UserChange::AutoMode { .. } => return step(None),
             UserChange::PaneLevel { highest, .. } => *highest < Level::Run,
             UserChange::PaneSet { .. } | UserChange::BarRuleAdded { .. } => true,
             // Its choice of sets is made empty.
