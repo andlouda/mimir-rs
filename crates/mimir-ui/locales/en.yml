@@ -58,7 +58,7 @@ runtime.why_no_proc: "Mimir runs in a container itself, and /proc cannot be moun
 runtime.why_host: "it is on a host, and boxes there are not built yet"
 runtime.new_refused: "The last box could not be made: %{reason}. That is no word about the machine, so no pane opens without a box because of it: Mimir tries again with the next one, or you open one without a box here."
 runtime.why_root: "Mimir runs as root, and for root no box holds"
-runtime.why_no_program: "this run does not know the file of its own program"
+runtime.why_no_program: "the file of Mimir's own program was gone when Mimir started; start Mimir again"
 runtime.why_program_replaced: "another file lies in the place of Mimir's program since it was started; start Mimir again"
 runtime.why_too_slow: "it took too long, the machine may be busy"
 runtime.programs_safe: "Mimir's own program and the helpers it starts outside a box (tmux, ssh, git, ps and others) lie where only the administrator writes."

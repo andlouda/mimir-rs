@@ -38,7 +38,7 @@ fn the_program_always_gives_the_core_its_boxes() {
     let sources = production_sources(&["mimir-ui"], floor);
     let given: Vec<String> = sources
         .iter()
-        .flat_map(|source| source.lines().map(|(_, line)| (&source.name, line)))
+        .flat_map(|source| source.lines().map(move |(_, line)| (&source.name, line)))
         .filter(|(_, line)| line.contains("core_options.boxes"))
         .map(|(name, line)| format!("{name}: {line}"))
         .collect();
