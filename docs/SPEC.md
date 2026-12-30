@@ -2835,6 +2835,10 @@ Alle Schritte vor dem Programm müssen gelingen, sonst endet die Box mit einem S
 - **`/tmp` und `/dev/shm`** hat jede Box für sich. Der äußere Prozess legt im echten `/tmp` ein Verzeichnis `mimir-box-<Zufall>` an (0700, auf der Platte und nicht im Speicher), hängt es in der Box über `/tmp` und entfernt es am Ende; für `/dev/shm` ebenso. Wird er mit SIGKILL beendet, bleibt das Verzeichnis liegen, bis Mimir das nächste Mal startet: Dann entfernt es jedes Verzeichnis dieses Namens, das dem Nutzer selbst gehört, älter als eine Minute ist und dessen Box es nicht mehr gibt. Jede Box hält dafür eine Sperre (`flock`) auf ihrem Verzeichnis, solange sie läuft; einem Link folgt Mimir dabei nie. `/var/tmp` teilen sich weiter alle Panes. Hinein darf nur: der Socket des SSH-Agenten, wenn `SSH_AUTH_SOCK` dorthin zeigt; Mimirs Ersatz für das Laufzeitverzeichnis; und das Heimatverzeichnis, falls es dort liegt. **Der Preis:** Zwei Panes teilen sich `/tmp` nicht mehr, und ein Verzeichnis unter `/tmp`, in dem ein Pane beginnen sollte, gibt es darin nicht (es beginnt dann im Heimatverzeichnis).
 - **Das Laufzeitverzeichnis** (`$XDG_RUNTIME_DIR` und `/run/user/<UID>`) ist als Ganzes verdeckt, durch ein eigenes, kleines, beschreibbares. Hinein dürfen, nur lesbar: das Verzeichnis der Sockets jedes Mimir (ohne seine Unterverzeichnisse, siehe unten), `gnupg` und der Socket des SSH-Agenten, wenn `SSH_AUTH_SOCK` dorthin zeigt. Sitzungsbus, systemd, Anzeige, Ton, Schlüsselbund und die Sockets von Editoren gibt es dort nicht. In einem nur lesbaren Verzeichnis kann man sich mit einem Socket verbinden, ihn aber nicht ersetzen: Ein Programm in einer Box kann sich also nicht an die Stelle von `control.sock` oder `hook.sock` setzen (Befund A3). Läuft kein `gpg-agent`, kann ein `gpg` in der Box dort keinen starten. Was unter etwas liegt, das schon genauso hineindarf, wird nicht noch einmal eingehängt (`gpg-agent` als SSH-Agent hat seinen Socket in `gnupg`; Befund N1).
 
+- **`/run`, die Dienste des ganzen Rechners** (30. Dezember 2026, Runde zu "Warum die Box ab Werk noch aus ist": Die Liste des Verdeckten nannte Docker und Podman und vergaß Systembus, LXD, Incus, libvirt, den Kartenleser und snapd). `/run` ist als Ganzes verdeckt. Hinein darf: das Laufzeitverzeichnis des Nutzers (und wird danach wie oben selbst verdeckt); nur lesbar, was Namen von Rechnern und Nutzern auflöst (`systemd/resolve`, `systemd/userdb`, `NetworkManager/resolv.conf`, `resolvconf`, `avahi-daemon/socket`, `nscd/socket` und die Datei, auf die `/etc/resolv.conf` zeigt, wenn sie in `/run` liegt), `utmp` und `udev/data`; `media` mit den eingesteckten Datenträgern; und wo die Programme des Systems dort liegen (NixOS, Guix), deren Verzeichnisse und Links (`current-system`, `booted-system`, `opengl-driver`, `wrappers`, `setuid-programs`, `privileged`). Ein Link wird mit seinem Ziel neu angelegt, nie verfolgt. Wo `/var/run` ein eigenes Verzeichnis ist und kein Link auf `/run`, gilt dort dasselbe. **Der Preis:** kein Systembus (`systemctl`, `nmcli`, `loginctl`, `hostnamectl`), kein `logger`, kein snap-Programm, kein Drucken über den Socket von CUPS.
+- **`/dev`, die Geräte** (ebenda). `/dev` ist als Ganzes verdeckt. Hinein dürfen `null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx`, `pts` und `shm`; `fd`, `stdin`, `stdout` und `stderr` werden als Links neu angelegt. Alles andere gibt es nicht, auch nicht, was später eingesteckt wird: Hardware-Schlüssel und Chipkarten (`hidraw`, `bus/usb`), serielle Leitungen (`ttyUSB`, `ttyACM`), Tastaturen (`input`, `uinput`), Datenträger, Kameras, Ton, `/dev/kvm`, `/dev/fuse`, `/dev/net/tun`, `/dev/mqueue`. Die Decke liegt vor dem eigenen `/dev/shm` der Box: Das wird in dem angelegt, was die Decke hineinlässt.
+- **Wer lauscht** (ebenda). Vor jeder Box liest Mimir aus `/proc/net/unix`, an welchen Namen im Dateisystem gerade ein Programm des Rechners einen Socket hat. Jeder davon, der in der Box noch als Socket erreichbar wäre und nicht hineindarf, wird einzeln verdeckt, gleich wo er liegt: auch im Heimatverzeichnis (ein Editor mit Fernsteuerung, eigene Steuersockets von `ssh` in `~/.ssh`, ein Dienst unter `/var/lib`). Hinein dürfen: Mimirs Sockets für Panes; das Verzeichnis `gnupg` im Laufzeitverzeichnis; in `$GNUPGHOME` und `~/.gnupg` nur Namen, die mit `S.` beginnen; und genau der Name in `SSH_AUTH_SOCK`, nie was darunter liegt (eine Variable, die `/` nennt, ließe sonst alles hinein). Lässt sich die Liste nicht lesen, gibt es keine Box. Ein Socket hinter einem Verzeichnis, das dem Nutzer verschlossen ist, wird übergangen, außer das Verzeichnis gehört ihm selbst: Dann gibt es keine Box, und der Ort steht in der Meldung. **Der Preis:** Ein Server in einem Pane, der an einem Socket im Projektverzeichnis lauscht, ist aus einem Pane, das danach geöffnet wurde, nicht erreichbar (aus einem, das vorher offen war, schon). **Die Grenze:** Was erst nach dem Öffnen des Panes außerhalb von `/run` und `/tmp` zu lauschen beginnt, ist erreichbar, und Sockets ohne Dateinamen sind es immer (siehe "Was die Box nicht hält").
+
 **Einzeln verdeckt sind** (ein leeres, nur lesbares Verzeichnis oder eine leere Datei liegt darüber; was es nicht gibt, wird übergangen):
 
 - die Socket-Verzeichnisse aller tmux-Server dieses Nutzers unter `$TMUX_TMPDIR` (der Kern legt es vorher an) und die von GNU Screen (`/run/screen`);
@@ -2842,7 +2846,12 @@ Alle Schritte vor dem Programm müssen gelingen, sonst endet die Box mit einem S
 - in Mimirs Laufzeitverzeichnis die Unterverzeichnisse `ssh` (die Sockets der geteilten SSH-Verbindungen: Wer einen erreicht, öffnet mit `ssh -S` ohne jeden Nachweis eine Sitzung auf dem Host, außerhalb jeder Box), `hosts` (die Sockets, zu denen `ssh` die Hooks der Hosts weiterleitet; seit 30. Dezember 2026 ein eigenes Verzeichnis, damit sie sich verdecken lassen) und `ssh-keys` (kurzlebige Dateien einer Anmeldung);
 - die X-Berechtigung (`$XAUTHORITY`, `~/.Xauthority`);
 - die Sockets von Docker und Podman des Rechners und der in `DOCKER_HOST`;
-- `/dev/input` und `/dev/uinput`: Wer in der Gruppe `input` ist (auf Raspberry Pi OS der erste Nutzer), läse dort sonst jede Taste.
+- `/dev/input` und `/dev/uinput`: Wer in der Gruppe `input` ist (auf Raspberry Pi OS der erste Nutzer), läse dort sonst jede Taste. (Seit der Liste für `/dev` oben doppelt gehalten.)
+- die Sockets von LXD und Incus unter `/var/lib` und `/var/snap` und das Verzeichnis `/var/lib/libvirt`, auch wenn dort gerade niemand lauscht;
+- **jeder weitere Mount der Terminals oder der Prozesse des Rechners** (ein `devpts` oder `proc` unter einem anderen Namen als `/dev/pts` und `/proc`, wie ihn eine Bauumgebung oder ein chroot hält): Er führte an dem vorbei, was die Box für sich hat. Gelesen aus `/proc/self/mountinfo`, zusammen mit der Art jedes Mounts;
+- **was ein Overlay in seinen Schichten zeigt** (Live-Systeme): Liegt ein Ort der Liste auf einem Overlay, wird derselbe Name in jedem Verzeichnis verdeckt, das das Overlay als `upperdir` oder `lowerdir` nennt, wenn dort etwas liegt. Dort steht dieselbe Datei als eine andere, mit dem, was seit dem Start geschrieben wurde. Auf Debian-Live liegen die Schichten unter `/run/live` und sind schon mit `/run` verdeckt.
+
+**Kein Schnappschuss führt vorbei (Btrfs).** Wem das erste Verzeichnis eines Subvolumes gehört, der kann davon einen Schnappschuss anlegen, auch in einer Box, und darin liegt alles ohne jede Decke. Deshalb prüft die Box vor dem ersten Verdecken jeden Ort ihrer Liste: Liegt er auf Btrfs und gehört das erste Verzeichnis seines Subvolumes dem Nutzer, gibt es keine Box (`Step::Snapshot`), und Seite und Pane nennen den Ort und was hilft (Mimirs Verzeichnisse in ein Subvolume legen, das dem Verwalter gehört). Das ist kein Grund des Rechners: Es öffnet deshalb kein Pane ohne Box. Die üblichen Aufteilungen (Fedora, openSUSE, Ubuntu: `/home` als Subvolume des Verwalters) sind nicht betroffen. Für bcachefs und ZFS ist dasselbe nicht geprüft.
 
 **Nur noch lesbar sind** `/sys/fs/cgroup` (wer in eine Prozessgruppe schreiben darf, die dem Nutzer gehört, kann alle Prozesse darin beenden, auch die anderer Panes), die Programme `mimir` und `mimir-hook` und das Verzeichnis der Installation: Was dort liegt, startet Mimir außerhalb jeder Box (Befund A1). Das gilt für die Programme dieses Laufs **und immer auch** für die beiden der Installation (`~/.local/bin`), gleich von wo Mimir gestartet ist (Befund N3); was dort noch nicht liegt, kann nicht festgehalten werden. Ebenso für jeden Helfer, den der Nutzer ersetzen könnte (Befund N2, siehe unten).
 
@@ -2880,12 +2889,13 @@ Aus der Umgebung verschwinden die Variablen, die dorthin zeigen: `TMUX`, `TMUX_P
 - Ein Programm, dem du Docker oder `sudo` ohne Passwort auf anderem Weg gibst.
 - Tasten und Bildschirm unter X11 oder Xwayland, wo eine Anzeige läuft: Der X-Server hört auch auf einen Socket ohne Dateinamen.
 - Das Netz und Sockets ohne Dateinamen: Beides teilen sich alle Panes.
-- Sockets, die im Heimatverzeichnis liegen (etwa eigene Steuersockets in `~/.ssh`), GnuPG und der SSH-Agent.
+- GnuPG und der SSH-Agent: Jedes Pane kann sie benutzen. Und ein Socket im Heimatverzeichnis oder unter `/var`, an dem erst nach dem Öffnen des Panes jemand zu lauschen beginnt (siehe "Wer lauscht").
+- Was über das Netz dieses Rechners erreichbar ist (ein Dienst auf `localhost`: Docker über TCP, CUPS, ein Entwicklungsserver).
 - Was unter einer Decke gelöscht und neu angelegt wird: Der Kernel nimmt die Decke dann weg. Das kann nur ein Programm, bei dem sie nicht liegt, und es betrifft einzeln Verdecktes (ein neu gestartetes Docker, ein von Mimir neu angelegtes Verzeichnis), nicht `/tmp` und nicht das Laufzeitverzeichnis.
 - Mimirs Programm nach einem Update, in jeder Box, die älter ist (siehe "Welches Programm die Box ist").
 - `/var/tmp`: Alle Panes teilen es.
 - Ein zweiter Mount desselben Laufwerks, der erst nach dem Start des Panes entsteht. Was beim Start schon unter einem zweiten Namen zu sehen ist (`/proc/self/mountinfo`), wird dort ebenfalls verdeckt; gelingt das nicht, gibt es keine Box.
-- Der Schlüsselring des Kernels für die Sitzung und ein schon eingehängtes `/dev/mqueue`: Beides teilen sich alle Panes.
+- Der Schlüsselring des Kernels für die Sitzung: Alle Panes teilen ihn (mit Absicht, siehe "Warum die Box ab Werk noch aus ist").
 - Das Beenden über Prozessgruppen: Ein Programm kann sich in einem eigenen Namensraum eine neue Sicht auf seine Gruppe einhängen. Gehört sie dem Nutzer, kann es alles darin beenden (nicht lesen und nicht hineintippen).
 - Root, der Kernel und Panes ohne Box: Ein Programm in einem Pane ohne Box erreicht jedes andere Pane.
 
@@ -2921,6 +2931,23 @@ Von außen ist der erste Prozess eines Panes mit Box der äußere (`mimir box`);
 - Auf x86-64 ist nichts davon gelaufen.
 
 Alles davon bis auf die letzten beiden ist aus dem Quelltext gelesen, nicht ausprobiert.
+
+**Geschrieben, nicht gebaut und nicht gelaufen** (30. Dezember 2026, Zweig `w-box3`; die Box bleibt ab Werk aus, bis ein Lauf es belegt):
+
+- **Live-Systeme:** die Schichten des Overlays werden mit verdeckt ("was ein Overlay in seinen Schichten zeigt"), und `/run` ist als Ganzes verdeckt.
+- **Btrfs:** keine Box, wo ein Schnappschuss vorbeiführte ("Kein Schnappschuss führt vorbei").
+- **Systembus, LXD, Incus, libvirt** und die Klasse dahinter: `/run` und `/dev` nach einer Liste dessen, was hineindarf, und jeder Socket mit Namen, an dem gerade jemand lauscht ("Wer lauscht"). Zwei Tests gehen die Box dafür von innen ab und scheitern an allem, was nicht auf der Liste steht (`crates/mimir-ui/tests/pane_box.rs`).
+- **Ein zweites `/dev/pts`** und ein zweites `/proc` werden gesucht und verdeckt.
+- **Die Diagnose:** Die Box, die Mimir zur Probe baut, nennt Schritt, Fehlernummer und Ort; Seite und Hinweis sagen sie (`runtime.why_unknown_at`).
+
+**Was danach zwischen der Box und "ab Werk an" steht:**
+
+- Ein Lauf des Ganzen auf dem Pi, und einer auf x86-64 (dort lief nie eine Box).
+- **Sockets ohne Dateinamen** (X11 und Xwayland, manche Busse): Sie hängen am Netz-Namensraum, den die Box teilt, damit `ssh` und `git` aus dem Pane gehen. Schließen ließe es sich mit Landlock (ab Kernel 6.12, und nur wo Landlock eingeschaltet ist; auf dem Pi ist es das nicht) oder mit einem eigenen Netz-Namensraum und einem Weg hinaus. Beides ist nicht gebaut; die Seite sagt es.
+- **Dienste auf `localhost`** aus demselben Grund.
+- **Was erst nach dem Öffnen des Panes zu lauschen beginnt**, außerhalb von `/run` und `/tmp`.
+- **bcachefs und ZFS:** Ob dort ein Nutzer ohne Rechte einen Schnappschuss anlegen kann, der vorbeiführt, ist nicht geprüft.
+- **Der Schlüsselring des Kernels** bleibt geteilt, mit Absicht: Auf einem Heimatverzeichnis mit eCryptfs oder älterem fscrypt läse ein Pane ohne ihn seine eigenen Dateien nicht.
 
 ### Stand
 
