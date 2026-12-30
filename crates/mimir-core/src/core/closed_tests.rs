@@ -147,6 +147,7 @@ impl Host for Scripted {
                 | Tmux::NoServer
                 | Tmux::NoSocket
                 | Tmux::Refuses
+                | Tmux::Missing
                 | Tmux::Fails
                 | Tmux::Waits => Vec::new(),
             }

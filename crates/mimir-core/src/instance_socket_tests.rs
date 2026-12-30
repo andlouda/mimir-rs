@@ -13,8 +13,8 @@ use crate::core::TmuxSocket;
 fn both_places_of_a_socket_are_looked_at() {
     let below_tmp = PathBuf::from("/tmp/tmux-1000/mimir");
     let places = |named: Option<&str>| tmux_socket_places(named.map(OsStr::new), 1000, "mimir");
-    assert_eq!(places(None), [below_tmp.clone()]);
-    assert_eq!(places(Some("")), [below_tmp.clone()]);
+    assert_eq!(places(None), std::slice::from_ref(&below_tmp));
+    assert_eq!(places(Some("")), std::slice::from_ref(&below_tmp));
     assert_eq!(
         places(Some("/run/user/1000")),
         [PathBuf::from("/run/user/1000/tmux-1000/mimir"), below_tmp]
