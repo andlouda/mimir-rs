@@ -1195,11 +1195,7 @@ fn line(view: OverviewView, cells: Vec<Div>) -> Div {
             // each other and past the edge. The number stays whole: a pane
             // is named by it.
             let gives_way = column.width.is_some() && column.tag != "number";
-            staying = staying.child(if gives_way {
-                cell.flex_shrink(1.)
-            } else {
-                cell
-            });
+            staying = staying.child(cell.when(gives_way, |cell| cell.flex_shrink(1.)));
         } else {
             others.push(cell);
         }

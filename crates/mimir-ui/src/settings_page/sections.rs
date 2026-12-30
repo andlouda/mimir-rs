@@ -363,7 +363,8 @@ impl SettingsPage {
                 names.push(row.name);
             }
         }
-        (!names.is_empty()).then(|| (Status::Risky, names.join(", ")))
+        let warns = !names.is_empty();
+        warns.then(|| (Status::Risky, names.join(", ")))
     }
 
     /// The section "What this run was started with"

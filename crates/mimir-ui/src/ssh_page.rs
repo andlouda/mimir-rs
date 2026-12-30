@@ -3224,12 +3224,7 @@ impl SshPage {
             // (`page::may_wrap`) breaks them then. As the button's own text
             // they kept their full width and ran out of the frame and out
             // of the page (seen at 640 pixels and text size 20).
-            .child(
-                div()
-                    .min_w_0()
-                    .debug_selector(move || words)
-                    .child(label),
-            );
+            .child(div().min_w_0().debug_selector(move || words).child(label));
         // The frame says that this can be pressed, and where the keyboard
         // is.
         let mut element = page::button_look(element, tone, focused)
