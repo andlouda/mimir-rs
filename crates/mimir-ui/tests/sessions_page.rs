@@ -547,6 +547,25 @@ fn a_long_directory_is_cut_and_the_row_keeps_its_form_narrow_and_wide(cx: &mut T
     }
 }
 
+// Seen on 29 December 2026, 640 wide with the largest text: the action stood
+// half outside the window. Fails without `flex_wrap` on the first line of
+// `session_block`.
+#[gpui::test]
+fn the_action_of_a_session_stays_in_a_narrow_page_with_a_large_text(cx: &mut TestAppContext) {
+    use mimir_ui::theme::{apply_text_size, TextSize};
+    let (page, cx, _events) = open_at(cx, 375.);
+    let large = TextSize::from_pixels(20).expect("a step");
+    cx.update(|window, _| apply_text_size(large, window));
+    list(&page, cx, answered(vec![session(NEWEST, 5)], 0));
+    cx.run_until_parked();
+    let row = bounds(cx, "sessions-row-0");
+    let resume = bounds(cx, "sessions-resume-0");
+    assert!(
+        resume.left() >= row.left() && resume.right() <= row.right() + px(0.5),
+        "{resume:?} in {row:?}"
+    );
+}
+
 // Fails if `directory_text` in `src/sessions_page/words.rs` shows a directory as
 // it came (drop `as_data`), or takes one that is no absolute path.
 #[test]

@@ -276,7 +276,7 @@ impl AiPage {
             }
             None => t!("ai.key_not_written", name = name),
         };
-        let says = prose(crate::page::whole_options(&says))
+        let says = prose(says.into_owned())
             .text_color(rgb(TEXT))
             .debug_selector(|| "ai-key-made".into());
         self.push(blocks, block().mt(m(PAD)).child(says));

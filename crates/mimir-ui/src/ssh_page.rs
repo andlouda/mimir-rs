@@ -3389,7 +3389,7 @@ impl SshPage {
     /// The action that takes over the profiles of the old Mimir. It is
     /// done once, so it is never the next step.
     fn import_button(&mut self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.button(
+        page::may_wrap(self.button(
             Button {
                 stop: Some(Stop::Import),
                 act: Act::Import,
@@ -3399,7 +3399,7 @@ impl SshPage {
             },
             window,
             cx,
-        )
+        ))
     }
 
     /// The way to the page "Known hosts": which keys the connections to the
@@ -3639,6 +3639,7 @@ impl SshPage {
             let import = self.import_button(window, cx);
             let known = self.known_hosts_button(window, cx);
             let actions = div()
+                .w_full()
                 .flex()
                 .flex_wrap()
                 .items_center()

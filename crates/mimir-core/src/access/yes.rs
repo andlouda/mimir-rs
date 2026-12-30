@@ -29,9 +29,9 @@ use serde::Serialize;
 
 use super::at_click::Seen;
 use super::{
-    Gate, State, UserChange, DANGER_KIND, DEVELOPER_KIND, PANE_LEVEL_KIND, RULE_KIND, SWITCH_KIND,
+    Gate, State, UserChange, BAR_KIND, DANGER_KIND, DEVELOPER_KIND, PANE_LEVEL_KIND, RULE_KIND,
+    SWITCH_KIND,
 };
-use crate::bar_sets::BAR_KIND;
 use crate::client_keys::CLIENT_KIND;
 use crate::limits::register::Moment;
 use crate::seal::beside::{Alone, Waits};

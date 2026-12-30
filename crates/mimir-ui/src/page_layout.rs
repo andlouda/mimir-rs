@@ -187,6 +187,9 @@ struct Section {
     block: usize,
 }
 
+/// How much room the name of a section has in the bar at least.
+const SECTION_NAME_MIN: f32 = INDENT * 8.;
+
 /// How large a page is, and for which step it was built.
 type LaidOutAs = (Size<Pixels>, WidthStep);
 
@@ -636,12 +639,18 @@ pub fn section_bar<P: LaidOut>(
         .px(m(PAD))
         .py(m(PAD_SMALL))
         .flex()
+        .flex_wrap()
         .items_center()
-        .gap(m(PAD))
+        .justify_end()
+        .gap_x(m(PAD))
+        .gap_y(m(PAD_SMALL))
         .child(
             div()
                 .debug_selector(move || format!("{name}-names-{current}"))
-                .flex_1()
+                // The name takes a line of its own before it is cut.
+                .flex_grow(1.)
+                .flex_shrink(1.)
+                .flex_basis(m(SECTION_NAME_MIN))
                 .min_w_0()
                 .truncate()
                 .text_color(rgb(TEXT))

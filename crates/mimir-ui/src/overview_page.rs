@@ -813,7 +813,11 @@ impl OverviewPage {
                     text: t!("overview.host_hooks", host = host, state = state).into_owned(),
                     look: crate::tags::TagLook::Quiet,
                 };
+                // It says a whole sentence: in a narrow row it takes another line.
                 crate::tags::chip(&tag, format!("overview-host-hooks-{place}"))
+                    .flex_shrink(1.)
+                    .max_w_full()
+                    .whitespace_normal()
             });
         Some(
             div()

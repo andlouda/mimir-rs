@@ -435,9 +435,9 @@ fn a_request_is_allowed_or_barred_and_never_both() {
     all.dedup();
     assert_eq!(all.len(), listed, "a request stands twice");
     // Every request there was when this was written (24 December 2026),
-    // the three for the earlier sessions of an agent, and the question
-    // whether a process runs in an isolated pane.
-    assert_eq!(listed, 98);
+    // the three for the earlier sessions of an agent, the question whether a
+    // process runs in an isolated pane, and the form over a stored profile.
+    assert_eq!(listed, 99);
     // What only a page may read is among what may be asked at all.
     for name in STATUS_READS {
         assert!(MAY_BE_ASKED.contains(&name), "{name}");

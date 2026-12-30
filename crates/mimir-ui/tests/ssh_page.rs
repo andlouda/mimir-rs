@@ -36,9 +36,9 @@ const JUMP_PASSWORD: &str = "not-a-real-jump-password";
 
 /// The window of the tests: wide enough for the rail, tall enough for the
 /// whole editor.
-const WIDE: (f32, f32) = (mimir_ui::page::WIDE_FROM + 286., 2800.);
+const WIDE: (f32, f32) = (mimir_ui::page::WIDE_FROM + 286., 3000.);
 /// As tall, and too narrow for the rail: the notes follow the content.
-const NARROW: (f32, f32) = (mimir_ui::page::WIDE_FROM - 414., 2800.);
+const NARROW: (f32, f32) = (mimir_ui::page::WIDE_FROM - 414., 3000.);
 /// How wide a hairline is, in logical pixels.
 const HAIRLINE: f32 = 1.;
 
@@ -723,6 +723,14 @@ fn the_profiles_of_the_old_mimir_can_be_asked_for_from_the_empty_list(cx: &mut T
     // take them over stands in the invitation, beside the new profile.
     let import = bounds(cx, "ssh-import");
     assert!(inside(import, bounds(cx, "ssh-empty")));
+    // Its words take another line in a narrow page with a large text; seen on
+    // 29 December 2026 to run out of the window.
+    let large = mimir_ui::theme::TextSize::from_pixels(20).expect("a step");
+    cx.update(|window, _| mimir_ui::theme::apply_text_size(large, window));
+    cx.simulate_resize(size(px(250.), px(2000.)));
+    cx.run_until_parked();
+    let import = bounds(cx, "ssh-import");
+    assert!(inside(import, bounds(cx, "ssh-main")), "{import:?}");
 
     click(cx, "ssh-import");
 

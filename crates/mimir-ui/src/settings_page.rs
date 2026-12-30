@@ -157,6 +157,8 @@ const CHOSEN_BAR: f32 = 2.;
 /// holds the longest name of a setting, 23 characters in German or 194
 /// pixels.
 const FIRST_COLUMN: f32 = INDENT * 12.;
+/// How much room what a shortcut does has beside its keys at least.
+const SHORTCUT_WORDS_MIN: f32 = INDENT * 9.;
 /// Between two columns: two cells, so that the second column starts on the
 /// terminal's grid as well.
 const COLUMN_GAP: f32 = INDENT;
@@ -1041,8 +1043,11 @@ impl SettingsPage {
             .key_context(SIZE_CONTEXT)
             .on_action(cx.listener(Self::smaller))
             .on_action(cx.listener(Self::larger))
-            .flex_none()
+            // The name takes a line of its own where the band is too narrow.
+            .max_w_full()
             .flex()
+            .flex_wrap()
+            .justify_end()
             .items_center()
             .gap(m(PAD_SMALL))
             .child(
@@ -1542,16 +1547,22 @@ fn shortcut_row(index: usize, shortcut: &Shortcut) -> Div {
         .flex()
         .items_center()
         .child(page::keys(&shortcuts::display(shortcut.keys)));
+    // Where hardly a word fits beside the keys, what they do stands under them.
     div()
         .debug_selector(move || format!("settings-shortcut-{index}"))
+        .w_full()
         .flex()
+        .flex_wrap()
         .items_start()
-        .gap(m(COLUMN_GAP))
+        .gap_x(m(COLUMN_GAP))
         .child(keys)
         .child(
             div()
-                .flex_1()
-                .min_w_0()
+                .debug_selector(move || format!("settings-shortcut-{index}-words"))
+                .flex_grow(1.)
+                .flex_shrink(1.)
+                .flex_basis(m(SHORTCUT_WORDS_MIN))
+                .max_w_full()
                 .py(m(ROW_INSET))
                 .child(t!(label).into_owned()),
         )

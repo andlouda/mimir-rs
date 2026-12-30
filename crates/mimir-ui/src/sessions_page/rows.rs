@@ -166,7 +166,9 @@ impl SessionsPage {
             .child(when)
             .child(pane)
             .child(in_line)
-            .child(resume);
+            .child(resume)
+            // At a large text the action takes a line of its own.
+            .when(!beside, |row| row.flex_wrap().justify_end());
         let prompt = match prompt_text(session) {
             Some(prompt) => div().child(prompt),
             None => div()
