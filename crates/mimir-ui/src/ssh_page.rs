@@ -3639,6 +3639,7 @@ impl SshPage {
             let import = self.import_button(window, cx);
             let known = self.known_hosts_button(window, cx);
             let actions = div()
+                .w_full()
                 .flex()
                 .flex_wrap()
                 .items_center()
