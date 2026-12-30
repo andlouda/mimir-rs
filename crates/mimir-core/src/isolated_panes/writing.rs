@@ -68,7 +68,7 @@ impl IsolatedPanes {
         }
         let mut written = true;
         for id in &due {
-            let entry = self.known().to_write(id);
+            let entry = self.known().written_out(id);
             let Some(entry) = entry else {
                 continue;
             };

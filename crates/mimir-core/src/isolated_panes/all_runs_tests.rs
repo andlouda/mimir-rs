@@ -367,7 +367,7 @@ fn a_reading_beside_a_write_does_not_count_the_entry() {
     // The word that the record is whole is away: nothing is counted now.
     panes.withdraw(&store);
     let ids = isolated(&panes, 3, None);
-    let entry = panes.known().to_write(&ids[0]).expect("noted");
+    let entry = panes.known().written_out(&ids[0]).expect("noted");
     store.put(KIND, &ids[0], &entry).unwrap();
     panes.refresh();
     panes.known().was_written(&ids[0], true);
@@ -485,7 +485,7 @@ fn nobody_reads_between_an_entry_and_its_place_in_the_count() {
         let reading = scope.spawn(|| panes.records());
         std::thread::sleep(Duration::from_millis(300));
         assert!(!reading.is_finished(), "read in the middle of a write");
-        let entry = panes.known().to_write(&ids[0]).expect("noted");
+        let entry = panes.known().written_out(&ids[0]).expect("noted");
         store.put(KIND, &ids[0], &entry).unwrap();
         drop(turn);
         let told = reading.join().unwrap().expect("known");

@@ -199,7 +199,7 @@ impl Known {
     }
 
     /// The entry as it is to be written now.
-    pub(super) fn to_write(&mut self, id: &str) -> Option<PaneEntry> {
+    pub(super) fn written_out(&mut self, id: &str) -> Option<PaneEntry> {
         self.unwritten.remove(id);
         self.here.get(id).cloned()
     }

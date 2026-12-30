@@ -372,10 +372,10 @@ fn answered(keys: &[&str]) -> VaultHealth {
 
 /// An open vault with a master password and two keys, of which these have
 /// answered.
-fn open_after(
-    cx: &mut TestAppContext,
+fn open_after<'a>(
+    cx: &'a mut TestAppContext,
     keys: &[&str],
-) -> (Entity<VaultPage>, &mut VisualTestContext, Events) {
+) -> (Entity<VaultPage>, &'a mut VisualTestContext, Events) {
     let ways = vec![master_way(), desk_key(), spare_key()];
     let (page, cx, events) = open(cx, vault(VaultStatus::Unlocked, ways));
     let health = answered(keys);

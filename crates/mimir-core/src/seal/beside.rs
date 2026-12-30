@@ -144,8 +144,10 @@ impl Said {
     }
 }
 
-/// What it says.
+/// What it says. One stands at a time and it is not kept in lists, so the
+/// size of the first word costs nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Now {
     Is(Said),
     /// There has to be one, and what is there is not it.

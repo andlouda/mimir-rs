@@ -364,7 +364,7 @@ async fn beside_a_vault_an_agent_that_rewrites_the_entry_of_its_session_is_no_cl
     ] {
         let place = tempfile::tempdir().unwrap();
         let at = |name: &str| place.path().join(name);
-        let _tmux = mimir_testkit::tmux::Guard::at(&at("tmux.socket"));
+        let _tmux = mimir_testkit::tmux::Guard::at(at("tmux.socket"));
         let start = || {
             Core::start(CoreOptions {
                 shell: "/bin/sh".into(),
