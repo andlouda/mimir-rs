@@ -472,12 +472,7 @@ impl Gate {
     }
 
     /// Writes the entry that says the user confirmed this widening, and how.
-    fn note_confirmed(
-        &self,
-        what: &Widening,
-        way: AnswerWay,
-        now: u64,
-    ) -> Result<(), AuditError> {
+    fn note_confirmed(&self, what: &Widening, way: AnswerWay, now: u64) -> Result<(), AuditError> {
         let entry = AuditEntry {
             time: now,
             role: USER_ROLE,

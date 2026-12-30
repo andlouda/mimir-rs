@@ -72,7 +72,9 @@ pub(crate) fn of_store(error: &StoreError) -> (Option<PathBuf>, Option<Trouble>)
     let (path, trouble) = match error {
         StoreError::Io { path, source } => (path, Some(Trouble::from(source))),
         StoreError::Damaged { path, .. } | StoreError::InvalidValue { path, .. } => (path, None),
-        StoreError::InvalidKind | StoreError::InvalidId | StoreError::Random => return (None, None),
+        StoreError::InvalidKind | StoreError::InvalidId | StoreError::Random => {
+            return (None, None)
+        }
     };
     (path.parent().map(ToOwned::to_owned), trouble)
 }

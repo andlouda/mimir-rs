@@ -376,7 +376,8 @@ fn a_pane_that_does_not_take_it_is_named() {
 #[test]
 fn a_vault_that_takes_no_write_is_named() {
     let one = setup();
-    one.gate.take_on_machine(&[MachineItem::Level(Level::Write)]);
+    one.gate
+        .take_on_machine(&[MachineItem::Level(Level::Write)]);
     one.vault.set_refuse_writes(true);
     one.confirms_one(Widening::LevelOn(Level::Write));
     let why = one.switches_write_on().expect_err("not written");

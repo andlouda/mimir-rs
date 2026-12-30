@@ -38,9 +38,7 @@ pub struct VoidDetails {
 }
 
 fn is_place(place: &str) -> bool {
-    place.starts_with('/')
-        && place.len() <= MAX_PLACE_BYTES
-        && !place.chars().any(char::is_control)
+    place.starts_with('/') && place.len() <= MAX_PLACE_BYTES && !place.chars().any(char::is_control)
 }
 
 impl VoidDetails {

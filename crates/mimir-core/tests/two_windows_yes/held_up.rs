@@ -30,12 +30,9 @@ fn a_lock_that_is_held_is_named_and_logged_once() {
     let data = two.directory.path().to_owned();
     let marks = data.join(HELD_KIND);
     let host = Allows::Host("example.org".to_owned());
-    for (nth, (place, by)) in [
-        (data, VoidReason::DataLock),
-        (marks, VoidReason::MarksLock),
-    ]
-    .into_iter()
-    .enumerate()
+    for (nth, (place, by)) in [(data, VoidReason::DataLock), (marks, VoidReason::MarksLock)]
+        .into_iter()
+        .enumerate()
     {
         let held = File::open(&place).unwrap();
         held.lock_shared().unwrap();
