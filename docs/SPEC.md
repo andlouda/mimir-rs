@@ -2762,13 +2762,13 @@ Die Stufe der Aufzeichnung für die Panes dieses Rechners ist ein Eintrag (Art `
 - **`box`**: Das Programm läuft in eigenen Namensräumen des Kernels (Nutzer, Mounts, Prozesse, System-V-IPC). Mimir baut sie selbst (`mimir box -- <programm>`), ohne weiteres Paket und ohne besondere Rechte. Das ist die Vorgabe.
 - **`plain`**: Das Programm läuft wie in jedem anderen Terminal. So laufen alle Panes auf SSH-Hosts (die Box für Hosts ist nicht gebaut, und die Oberfläche sagt das) und jedes Pane, für das der Eigentümer es ausdrücklich so will.
 
-**Ob ein Rechner eine Box bauen kann, wird gefragt, nie angenommen.** Mimir baut dazu einmal je Lauf eine Box um nichts, mit allen Schritten, und merkt sich die Antwort. Die Gründe, aus denen es nicht geht (`WhyNoBox`): Namensräume für gewöhnliche Nutzer sind abgeschaltet oder auf null begrenzt; eine Richtlinie des Systems verbietet sie (AppArmor, `kernel.apparmor_restrict_unprivileged_userns`); `/proc` lässt sich nicht neu einhängen (Mimir läuft selbst schon in einem Container); es ist ein Host; oder unbekannt.
+**Ob ein Rechner eine Box bauen kann, wird gefragt, nie angenommen.** Mimir baut dazu eine Box um nichts, mit allen Schritten. **Gründe des Rechners** (`WhyNoBox::is_machines`), bei denen er in diesem Lauf keine bauen wird: Namensräume für gewöhnliche Nutzer sind abgeschaltet oder auf null begrenzt; eine Richtlinie des Systems verbietet sie (AppArmor, `kernel.apparmor_restrict_unprivileged_userns`); `/proc` lässt sich nicht neu einhängen (Mimir läuft selbst schon in einem Container); Mimir läuft als root (dort hielte keine Wand, weil das Programm alle Rechte im Namensraum behielte); es ist ein Host; oder dieser Lauf kennt sein eigenes Programm nicht. **Alles andere** ist kein Wort über den Rechner: ein Ort, der sich nicht verdecken ließ, ein Versuch, der zu lange brauchte, ein Verzeichnis, das sich nicht lesen ließ, aufgebrauchte Namensräume, ein seit dem Start ersetztes Programm von Mimir. So etwas kann ein Programm in den Verzeichnissen des Nutzers herbeiführen. Es wird nicht gemerkt, sondern beim nächsten Pane neu gefragt.
 
 **Gewählt wird** in dieser Reihenfolge: beim Öffnen des Panes, im SSH-Profil (dort heute nur die Anzeige "plain: für Hosts noch nicht gebaut"), in den Einstellungen (`pane_runtime`, ab Werk `box`). Wechseln heißt, das Pane neu zu starten: Eine laufende Sitzung behält ihre Laufzeit, auch beim Wiederaufnehmen.
 
-**Im Fehlerfall zu.** Kann der Rechner keine Box bauen, gilt für die Vorgabe `plain`, und der Grund steht auf der Seite. Wurde `box` für dieses Pane ausdrücklich verlangt, öffnet es nicht: Die Antwort nennt den Grund, und das Fenster bietet "ohne Box öffnen" als eigenen Klick des Eigentümers an. Scheitert eine Box beim Start, steht ein Satz im Pane, und das Programm startet nicht. Es gibt keinen Weg, auf dem ein Programm still ohne Box läuft.
+**Im Fehlerfall zu.** Nur bei einem Grund des Rechners gilt für die Vorgabe `plain`, und der Grund steht auf der Seite. Bei jedem anderen Grund öffnet das Pane nicht, auch nicht nach der Vorgabe. Wurde `box` für dieses Pane ausdrücklich verlangt, öffnet es in keinem Fall ohne: Die Antwort nennt den Grund, und das Fenster bietet "ohne Box öffnen" als eigenen Klick des Eigentümers an. Scheitert eine Box beim Start, steht ein Satz im Pane, und das Programm startet nicht. Es gibt keinen Weg, auf dem ein Programm still ohne Box läuft.
 
-**KI-Clients** dürfen `box` verlangen. `plain` fragt immer den Eigentümer: Keine Regel, keine Voreinstellung, kein Entwicklermodus und keine Stufe lässt es durch. Kein Werkzeug macht aus einem Pane mit Box eines ohne. Das Audit-Log nennt die Laufzeit jedes geöffneten Panes.
+**KI-Clients** dürfen `box` verlangen, und ohne Angabe bekommen sie eine, wo der Rechner sie baut, gleich was in den Einstellungen steht. `plain` fragt immer den Eigentümer: Keine Regel, keine Voreinstellung, kein Entwicklermodus und keine Stufe lässt es durch. Kein Werkzeug macht aus einem Pane mit Box eines ohne. Das Audit-Log nennt die Laufzeit jedes geöffneten Panes.
 
 ### Wie die Box gebaut ist
 
@@ -2780,17 +2780,27 @@ Drei Prozesse, jeder mit einer Aufgabe:
 
 Alle Schritte vor dem Programm müssen gelingen, sonst endet die Box mit einem Satz und einem Rückgabewert ungleich null (125). Das Programm kann die Mounts nicht lösen: Nach dem Start hat es im Namensraum keine Fähigkeit mehr, und in einem Namensraum, den es selbst anlegt, sind sie vom Kernel gesperrt.
 
-**Verdeckt sind** (ein leeres, nur lesbares Verzeichnis oder eine leere Datei liegt darüber; was es nicht gibt, wird übergangen):
+**Nach einer Liste dessen, was hineindarf** (30. Dezember 2026, Befunde A6, A7 und A10 der Prüfung: Eine Liste des Verdeckten vergisst immer einen Socket):
 
-- die Socket-Verzeichnisse aller tmux-Server dieses Nutzers (`/tmp/tmux-<UID>`, `$TMUX_TMPDIR/tmux-<UID>`);
+- **`/tmp` und `/dev/shm`** hat jede Box für sich. Der äußere Prozess legt im echten `/tmp` ein Verzeichnis `mimir-box-<Zufall>` an (0700, auf der Platte und nicht im Speicher), hängt es in der Box über `/tmp` und entfernt es am Ende; für `/dev/shm` ebenso. Wird er mit SIGKILL beendet, bleibt das Verzeichnis liegen, bis das System `/tmp` aufräumt. Hinein darf nur: der Socket des SSH-Agenten, wenn `SSH_AUTH_SOCK` dorthin zeigt; Mimirs Ersatz für das Laufzeitverzeichnis; und das Heimatverzeichnis, falls es dort liegt. **Der Preis:** Zwei Panes teilen sich `/tmp` nicht mehr, und ein Verzeichnis unter `/tmp`, in dem ein Pane beginnen sollte, gibt es darin nicht (es beginnt dann im Heimatverzeichnis).
+- **Das Laufzeitverzeichnis** (`$XDG_RUNTIME_DIR` und `/run/user/<UID>`) ist als Ganzes verdeckt, durch ein eigenes, kleines, beschreibbares. Hinein dürfen, nur lesbar: das Verzeichnis der Sockets jedes Mimir (ohne seine Unterverzeichnisse, siehe unten), `gnupg` und der Socket des SSH-Agenten, wenn `SSH_AUTH_SOCK` dorthin zeigt. Sitzungsbus, systemd, Anzeige, Ton, Schlüsselbund und die Sockets von Editoren gibt es dort nicht. In einem nur lesbaren Verzeichnis kann man sich mit einem Socket verbinden, ihn aber nicht ersetzen: Ein Programm in einer Box kann sich also nicht an die Stelle von `control.sock` oder `hook.sock` setzen (Befund A3). Läuft kein `gpg-agent`, kann ein `gpg` in der Box dort keinen starten.
+
+**Einzeln verdeckt sind** (ein leeres, nur lesbares Verzeichnis oder eine leere Datei liegt darüber; was es nicht gibt, wird übergangen):
+
+- die Socket-Verzeichnisse aller tmux-Server dieses Nutzers unter `$TMUX_TMPDIR` (der Kern legt es vorher an) und die von GNU Screen (`/run/screen`);
 - die Verzeichnisse aller Mimir dieses Nutzers für Daten, Tresor, Aufzeichnung, Einstellungen und Zustand (mit dem Audit-Log). Die des laufenden Mimir legt der Kern vor jeder Box an, falls sie fehlen, nicht die Box selbst: Ein Verzeichnis, das erst später entsteht, wäre in jeder älteren Box zu sehen. Ein leeres Tresorverzeichnis zählt nirgends als Tresor und nirgends als einer, den es gab: Gefragt wird die Kopfdatei;
 - in Mimirs Laufzeitverzeichnis die Unterverzeichnisse `ssh` (die Sockets der geteilten SSH-Verbindungen: Wer einen erreicht, öffnet mit `ssh -S` ohne jeden Nachweis eine Sitzung auf dem Host, außerhalb jeder Box), `hosts` (die Sockets, zu denen `ssh` die Hooks der Hosts weiterleitet; seit 30. Dezember 2026 ein eigenes Verzeichnis, damit sie sich verdecken lassen) und `ssh-keys` (kurzlebige Dateien einer Anmeldung);
-- der Sitzungsbus und `systemd` des Nutzers, der Bus für Bedienungshilfen;
-- die Sockets der Anzeige (Wayland, `/tmp/.X11-unix`, die X-Berechtigung) und die Steuersockets verbreiteter Fensterverwaltungen;
-- die Sockets von Docker und Podman, auch die ohne Root-Rechte und der in `DOCKER_HOST`;
+- die X-Berechtigung (`$XAUTHORITY`, `~/.Xauthority`);
+- die Sockets von Docker und Podman des Rechners und der in `DOCKER_HOST`;
 - `/dev/input` und `/dev/uinput`: Wer in der Gruppe `input` ist (auf Raspberry Pi OS der erste Nutzer), läse dort sonst jede Taste.
 
-Nur noch lesbar ist `/sys/fs/cgroup`: Wer in eine Prozessgruppe schreiben darf, die dem Nutzer gehört, kann alle Prozesse darin beenden, auch die anderer Panes.
+**Nur noch lesbar sind** `/sys/fs/cgroup` (wer in eine Prozessgruppe schreiben darf, die dem Nutzer gehört, kann alle Prozesse darin beenden, auch die anderer Panes), die Programme `mimir` und `mimir-hook` und das Verzeichnis der Installation: Was dort liegt, startet Mimir außerhalb jeder Box (Befund A1).
+
+**Festgehalten** ist der Weg zu all dem (Befund A4): Jedes Verzeichnis zwischen der Wurzel und einem dieser Orte, das der Nutzer umbenennen könnte, ist in der Box auf sich selbst eingehängt. Der Kernel weigert sich, einen Einhängepunkt umzubenennen, zu löschen oder zu ersetzen (`EBUSY`). Sonst schöbe ein Programm `~/.local/share` beiseite, und die nächste Box verdeckte ein leeres an seiner Stelle. Der Kern löst die Orte einmal auf, vor der ersten Box, und nennt sie jeder Box ohne Links. **Der Preis:** `rename` und harte Links zwischen einem solchen Verzeichnis und dem darüber gelingen nicht mehr (`mv` kopiert dann).
+
+**Welches Programm die Box ist.** Vor jeder Box vergleicht der Kern die Datei an Mimirs Pfad mit der, aus der er selbst läuft (Gerät und Inode). Ist sie eine andere, öffnet kein Pane mit Box, bis Mimir neu gestartet ist. (Erwogen und verworfen: das Programm über `/proc/<Kern>/exe` zu starten. Mimir macht sich für andere Prozesse unlesbar, und der Kernel lässt den tmux-Server diesen Link deshalb nicht öffnen.) Kann der Nutzer das Verzeichnis des Programms beschreiben (`~/.local/bin`), kann es ein Programm **außerhalb** jeder Box für den nächsten Start ersetzen; die Einstellungen sagen das und empfehlen einen Ort, den nur der Verwalter beschreibt.
+
+**Die Helfer, die Mimir selbst startet** (`tmux`, `ssh`, `ssh-keygen`, `git`, `ps`, die Öffner für Links), sucht es einmal je Lauf und startet sie danach mit ganzem Pfad (`mimir_core::helpers`, Befund A2). Verzeichnisse, die der Nutzer nicht beschreiben kann, gehen vor; liegt ein Helfer nur in einem, das er beschreiben kann, wird er genommen, und die Einstellungen nennen ihn.
 
 Aus der Umgebung verschwinden die Variablen, die dorthin zeigen: `TMUX`, `TMUX_PANE`, `DBUS_SESSION_BUS_ADDRESS`, `WAYLAND_DISPLAY`, `DISPLAY`, `XAUTHORITY` und die der Fensterverwaltungen.
 
@@ -2798,10 +2808,10 @@ Aus der Umgebung verschwinden die Variablen, die dorthin zeigen: `TMUX`, `TMUX_P
 
 | Was | Warum |
 | --- | --- |
-| das Verzeichnis der Sockets (`$XDG_RUNTIME_DIR/mimir-rs`), mit `control.sock`, `hook.sock` und `askpass.sock` | `mimir mcp` und die Hooks müssen Mimir erreichen, auch ein neu gestartetes: Das legt seine Sockets neu an, und ein einzeln eingehängter wäre dann der alte. Jeder Socket prüft selbst, wer sich verbindet (Schlüssel und Anpinnen; Marke und Abstammung; Token und Abstammung) |
+| das Verzeichnis der Sockets (`$XDG_RUNTIME_DIR/mimir-rs`), mit `control.sock`, `hook.sock` und `askpass.sock`, nur lesbar | `mimir mcp` und die Hooks müssen Mimir erreichen, auch ein neu gestartetes: Das legt seine Sockets neu an, und ein einzeln eingehängter wäre dann der alte. Jeder Socket prüft selbst, wer sich verbindet (Schlüssel und Anpinnen; Marke und Abstammung; Token und Abstammung) |
 | das Verzeichnis der Schlüsseldateien der KI-Clients, nur lesbar | `mimir mcp --key-file` liest dort. Ein Programm in jedem Pane kann diese Dateien lesen, wie bisher; davor schützt das Anpinnen eines Clients an sein Programm |
 | `claude/settings.json` aus Mimirs Daten, nur lesbar | Claude Code wird auf Wunsch mit dieser Datei gestartet |
-| die Installation (`mimir-rs-install`) und Mimirs Programme | `mimir mcp` und `mimir-hook` laufen im Pane; die Dateien sind kein Geheimnis |
+| die Installation (`mimir-rs-install`) und Mimirs Programme, nur lesbar | `mimir mcp` und `mimir-hook` laufen im Pane; die Dateien sind kein Geheimnis |
 | die Variablen `MIMIR_PANE_MARK`, `MIMIR_HOOK_SOCKET`, `MIMIR_INSTANCE` | daran erkennen Hooks und `mimir mcp` ihr Pane und ihr Mimir |
 
 **Kein Filter für Systemaufrufe (seccomp) in diesem Paket.** In der eigenen Prozesswelt kann ein Programm nur Prozesse seines eigenen Panes verfolgen und beenden. Das schadet keinem anderen, und Debugger gehen weiter.
@@ -2809,17 +2819,19 @@ Aus der Umgebung verschwinden die Variablen, die dorthin zeigen: `TMUX`, `TMUX_P
 ### Was die Box nicht hält
 
 - `ssh` aus dem Pane auf denselben Rechner: Das ist eine neue Anmeldung ohne Box.
-- Eine Datei, die ein Programm schreibt und die du später ausführst (auch `~/.bashrc`).
+- **Das Heimatverzeichnis:** Alle Panes teilen es und können darin schreiben. Eine Datei, die ein Programm schreibt und die du oder ein Programm von dir später ausführt, läuft dann ohne Box (`~/.bashrc`, Git-Hooks; auch `~/.ssh/config`, die das `ssh` liest, das Mimir für einen Host startet).
+- Die Schlüssel der KI-Clients (`client-keys` neben den Einstellungen): In jeder Box lesbar, geschützt durch das Anpinnen.
 - Ein Programm, dem du Docker oder `sudo` ohne Passwort auf anderem Weg gibst.
 - Tasten und Bildschirm unter X11 oder Xwayland, wo eine Anzeige läuft: Der X-Server hört auch auf einen Socket ohne Dateinamen.
 - Das Netz und Sockets ohne Dateinamen: Beides teilen sich alle Panes.
-- Andere Sockets im Laufzeitverzeichnis (Ton, GnuPG, SSH-Agent) und solche, die erst nach dem Start des Panes entstehen, etwa ein neu gestarteter Wayland-Server. Dasselbe gilt für ein Verzeichnis eines Mimir, das nach dem Start des Panes gelöscht und neu angelegt wird.
+- Sockets, die im Heimatverzeichnis liegen (etwa eigene Steuersockets in `~/.ssh`), GnuPG und der SSH-Agent.
+- Was unter einer Decke gelöscht und neu angelegt wird: Der Kernel nimmt die Decke dann weg. Das kann nur ein Programm, bei dem sie nicht liegt, und es betrifft einzeln Verdecktes (ein neu gestartetes Docker, ein von Mimir neu angelegtes Verzeichnis), nicht `/tmp` und nicht das Laufzeitverzeichnis.
 - Ein zweiter Mount desselben Laufwerks, der erst nach dem Start des Panes entsteht. Was beim Start schon unter einem zweiten Namen zu sehen ist (`/proc/self/mountinfo`), wird dort ebenfalls verdeckt; gelingt das nicht, gibt es keine Box.
-- Dateien in `/dev/shm`: Das ist ein gewöhnliches Verzeichnis, das sich alle Panes teilen.
+- Der Schlüsselring des Kernels für die Sitzung und ein schon eingehängtes `/dev/mqueue`: Beides teilen sich alle Panes.
 - Das Beenden über Prozessgruppen: Ein Programm kann sich in einem eigenen Namensraum eine neue Sicht auf seine Gruppe einhängen. Gehört sie dem Nutzer, kann es alles darin beenden (nicht lesen und nicht hineintippen).
 - Root, der Kernel und Panes ohne Box: Ein Programm in einem Pane ohne Box erreicht jedes andere Pane.
 
-**Was in der Box anders ist:** `sudo`, `su` und jedes andere Programm mit Setuid-Recht wirken nicht. `ps` und `kill` sehen nur das eigene Pane. Dateien von root erscheinen als `nobody`. Zwei Panes teilen sich keinen gemeinsamen Speicher, keine Semaphore und keine Nachrichtenschlangen nach System V mehr (ein Datenbankserver in einem Pane und ein Werkzeug in einem anderen, das so mit ihm spricht, finden sich nicht). Es gibt keinen Schlüsselbund, kein `systemctl --user` und keine Programme mit Fenster. **Mit dem Programm des Panes endet alles, was es gestartet hat**, auch ein Prozess im Hintergrund, den `nohup` oder ein doppelter Fork sonst überleben ließe.
+**Was in der Box anders ist:** `sudo`, `su` und jedes andere Programm mit Setuid-Recht wirken nicht. `ps` und `kill` sehen nur das eigene Pane. Dateien von root erscheinen als `nobody`. Zwei Panes teilen sich keinen gemeinsamen Speicher, keine Semaphore und keine Nachrichtenschlangen nach System V mehr (ein Datenbankserver in einem Pane und ein Werkzeug in einem anderen, das so mit ihm spricht, finden sich nicht). Es gibt keinen Schlüsselbund, kein `systemctl --user` und keine Programme mit Fenster. **Mit dem Programm des Panes endet alles, was es gestartet hat**, auch ein Prozess im Hintergrund, den `nohup` oder ein doppelter Fork sonst überleben ließe. Geht das Terminal des Panes weg (geschlossen, Sitzung beendet), bekommt das Programm das Signal dafür und zwei Sekunden; dann beendet der äußere Prozess die Box, was das Programm auch mit dem Signal tut (Befund A8).
 
 ### Wer ist wer
 
@@ -2830,7 +2842,9 @@ Von außen ist der erste Prozess eines Panes mit Box der äußere (`mimir box`);
 - **Die Nummer am Socket** übersetzt der Kernel in die Zählung dessen, der fragt. Eine Nummer, die er nicht nennen kann, kommt als 0 an und wird abgewiesen.
 - **Das Anpinnen** vergleicht Pfad, Gerät, Inode und Inhalt des Programms. Einen Pfad kann ein Programm in einem eigenen Namensraum fälschen, die drei anderen nicht. **Neu:** Ist der Elternprozess von `mimir mcp` der erste Prozess eines Namensraums, spricht der Adapter für niemanden: Dorthin fällt jeder Verwaiste, und wer ihn gestartet hat, sagt der Kernel nicht mehr.
 - **Die Passwort-Hilfe** gibt nur Nachkommen des `ssh`, das Mimir gestartet hat. Das läuft außerhalb jeder Box.
-- **Die Nummer eines Terminals** (`/dev/pts/<n>`) zählt in jeder Box von vorn. Wer den Zustand des Terminals eines Prozesses liest, öffnet es deshalb durch diesen Prozess, nie über den Pfad auf diesem Rechner.
+- **Die Nummer eines Terminals** (`/dev/pts/<n>`) zählt in jeder Box von vorn. Wer den Zustand des Terminals eines Panes mit Box liest, öffnet es deshalb durch den **äußeren** Prozess (`/proc/<äußerer>/root/dev/pts/0`), nie durch das Programm: Das kann sich in einem eigenen Namensraum alles an diese Stelle hängen, auch ein Dateisystem, das nie antwortet (Befund B1).
+- **Was Mimir noch über einen Pfad durch einen Prozess liest:** nur `/proc/<pid>/exe` des Programms am Socket (Gerät und Inode für das Anpinnen, dann der Inhalt). Auch dahinter kann ein Dateisystem liegen, das nie antwortet; jeder dieser Zugriffe hat deshalb eine Frist von einer halben Sekunde, höchstens acht hängen zugleich, und jeder weitere gilt als nicht feststellbar. Von `cwd` und `exe` wird sonst nur der Text des Links gelesen.
+- **Verwaiste Prozesse** hängen unter Prozess 1 der Box. Startet ein Skript einen Dienst im Hintergrund und endet, kann die Kopfzeile des Panes den Dienst statt der Shell nennen, und ein verwaister Agent zählt als der des Panes (Befund B3; nur Anzeige).
 - **Welches Programm vorn ist**, sucht Mimir wie bisher unter den Nachkommen des ersten Prozesses; ob die Shell wartet, fragt es das Programm in der Box, nicht den äußeren Prozess.
 - **Was bleibt:** Ob ein Prozess sich selbst unlesbar macht, entscheidet er; dann gilt sein Elternprozess als Sprecher, wie bisher.
 
