@@ -1238,7 +1238,7 @@ fn a_host_without_perl_or_python3_says_mimir_installs_nothing_and_reads_the_sess
         "neither perl with IO::Socket::UNIX nor python3",
         "Mimir installs nothing there",
         "reads the session files of the agents instead",
-        "\"Look for coding agents on this host\"",
+        "“Look for coding agents on this host”",
     ] {
         assert!(text.contains(words), "{words:?} in {text}");
     }
@@ -1282,7 +1282,7 @@ fn a_host_without_perl_or_python3_says_mimir_installs_nothing_and_reads_the_sess
     }
     let offer = mimir_ui::text("hooks.host_no_sender_offer", "en");
     assert!(
-        offer.contains("\"Look for coding agents on this host\""),
+        offer.contains("“Look for coding agents on this host”"),
         "{offer}"
     );
 }

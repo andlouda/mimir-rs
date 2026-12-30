@@ -18,8 +18,8 @@ use mimir_proto::control::Level;
 use rust_i18n::t;
 
 use super::{
-    as_asked, bare_block, block, level_name, prose, utc_day, Act, AiPage, AiPageEvent, Button,
-    Stop, Tone, OUTLINE, ROW_INSET,
+    as_asked, block, level_name, prose, utc_day, Act, AiPage, AiPageEvent, Button, Stop, Tone,
+    OUTLINE, ROW_INSET,
 };
 use crate::theme::{m, LINE, PAD, PAD_SMALL, TEXT};
 
@@ -217,7 +217,7 @@ impl AiPage {
             .border_color(rgb(LINE))
             .text_color(rgb(TEXT))
             .child(text);
-        bare_block()
+        block()
             .mt(m(PAD_SMALL))
             .flex()
             .items_start()
@@ -276,7 +276,7 @@ impl AiPage {
             }
             None => t!("ai.key_not_written", name = name),
         };
-        let says = prose(says.into_owned())
+        let says = prose(crate::page::whole_options(&says))
             .text_color(rgb(TEXT))
             .debug_selector(|| "ai-key-made".into());
         self.push(blocks, block().mt(m(PAD)).child(says));
@@ -312,7 +312,7 @@ impl AiPage {
                     act: Act::ShowKey,
                     selector: "ai-key-show",
                     label: t!("ai.key_show").into_owned(),
-                    tone: Tone::Quiet,
+                    tone: Tone::Framed,
                 },
                 window,
                 cx,

@@ -319,3 +319,142 @@ fn the_texts_of_what_left_the_window_are_gone_from_both_files() {
         assert_eq!(marks, 0, "{locale}");
     }
 }
+
+/// The window writes one kind of quotation marks in each language, and calls
+/// the page "Protokoll" in German and "Log" in English, and what stands on it
+/// by that one word. Straight quotes stand only around what stands with them
+/// in a file of Claude Code. The texts of the command line go to a terminal
+/// and are left as they are.
+#[test]
+fn each_language_has_one_kind_of_quotes_and_one_word_for_the_log() {
+    const IN_A_FILE: [&str; 7] = [
+        "hooks",
+        "type",
+        "timeout",
+        "block",
+        "disableAllHooks",
+        "deny",
+        "ask",
+    ];
+    let mut wrong = Vec::new();
+    for (locale, opens, closes, other_names) in [
+        ("de", '„', '“', ["Log", "Logs"]),
+        ("en", '“', '”', ["Protokoll", "Protocol"]),
+    ] {
+        for (key, text) in entries(locale) {
+            if key.starts_with("cli.") {
+                continue;
+            }
+            let parts: Vec<&str> = text.split('"').collect();
+            let quoted = parts.iter().skip(1).step_by(2);
+            if parts.len().is_multiple_of(2)
+                || quoted.into_iter().any(|word| !IN_A_FILE.contains(word))
+            {
+                wrong.push(format!("{locale} {key}: straight quotes"));
+            }
+            let mut open = false;
+            for mark in text.chars().filter(|mark| "„“”»«‚‘".contains(*mark)) {
+                if mark != if open { closes } else { opens } {
+                    wrong.push(format!("{locale} {key}: {mark}"));
+                }
+                open = !open;
+            }
+            if open {
+                wrong.push(format!("{locale} {key}: a quote that does not end"));
+            }
+            let mut words = text.split(|c: char| !c.is_alphanumeric());
+            if words.any(|word| other_names.contains(&word)) {
+                wrong.push(format!("{locale} {key}: another name of the log"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Read against the code on 29 December 2026: each of these texts said
+/// something the program does not do. A preset can end the switch for simple
+/// commands in panes on hosts; the key of the vault is locked in memory; the
+/// time of the vault is a setting as well; the loss of the restrictions and a
+/// secret given to ssh stand on the page "Log"; and the name in an entry is
+/// the user's, since every client has a key of its own.
+#[test]
+fn texts_that_said_what_the_program_does_not_do_stay_corrected() {
+    for (locale, key, gone, said) in [
+        ("de", "preset.about", "kein Pane", "Panes auf Hosts"),
+        ("en", "preset.about", "no pane", "panes on hosts"),
+        ("de", "vault.swap_unknown", "kann seinen Speicher", "hält"),
+        ("en", "vault.swap_unknown", "cannot lock", "keeps the key"),
+        (
+            "de",
+            "settings.place_settings",
+            "oder text_size",
+            "vault_auto_lock",
+        ),
+        (
+            "en",
+            "settings.place_settings",
+            "or text_size",
+            "vault_auto_lock",
+        ),
+        ("de", "ai.limits_lost", "Protokoll der Hooks", "„Protokoll“"),
+        ("en", "ai.limits_lost", "log of the hooks", "“Log”"),
+        (
+            "de",
+            "settings.place_askpass",
+            "der KI-Clients",
+            "„Protokoll“",
+        ),
+        ("en", "settings.place_askpass", "audit log", "“Log”"),
+        (
+            "de",
+            "audit.reading",
+            "Rolle und Name",
+            "den du ihm gegeben hast",
+        ),
+        (
+            "en",
+            "audit.reading",
+            "Role and name",
+            "the one you gave it",
+        ),
+        (
+            "de",
+            "ssh.purpose_help",
+            "hebst du",
+            "fragt dann noch einmal",
+        ),
+        ("en", "ssh.purpose_help", "ends the", "asks you once more"),
+    ] {
+        let text = mimir_ui::text(key, locale);
+        assert!(!text.contains(gone), "{locale} {key}, {gone}: {text}");
+        assert!(text.contains(said), "{locale} {key}, {said}: {text}");
+    }
+}
+
+/// The directory of what waits for a yes also holds the lowered levels of
+/// clients (`client_lowered`) and the file that tries whether it can be
+/// written (finding L6 of the review of 9f0e38b7). Fails if the page names
+/// only some of the files.
+#[test]
+fn the_place_of_what_waits_names_every_kind_of_file_in_it() {
+    for (locale, words) in [
+        ("de", ["Vermerk", "Marke", "neuen Stufe", "Probedatei"]),
+        ("en", ["a note", "mark", "new level", "test file"]),
+    ] {
+        let said = mimir_ui::text("settings.place_awaits_confirmation", locale);
+        for word in words {
+            assert!(said.contains(word), "{locale}, {word}: {said}");
+        }
+    }
+}
+
+/// The page shows "Still missing, by hand only" under the same sentence: it
+/// must not say that the whole preset holds.
+#[test]
+fn what_came_of_a_preset_claims_no_more_than_mimir_sets() {
+    for key in ["preset.applied", "preset.opened"] {
+        assert!(mimir_ui::text(key, "de").contains("Was Mimir einstellen kann, gilt"));
+        let english = mimir_ui::text(key, "en").to_lowercase();
+        assert!(english.contains("what mimir can set holds"), "{english}");
+    }
+}

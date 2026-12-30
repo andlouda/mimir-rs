@@ -5198,14 +5198,9 @@ impl Workspace {
                     }
                     other => {
                         let reason = match other {
-                            // What a profile is for and where it leads is
-                            // kept with a seal of the vault: it waits for
-                            // the vault to be open (`docs/SPEC.md`).
-                            Response::Error {
-                                code: ErrorCode::Locked,
-                                ..
-                            } => t!("seal.profile_needs_vault").into_owned(),
-                            Response::Error { message, .. } => message,
+                            Response::Error { code, message } => {
+                                crate::refusal::profile_not_saved(code, &message)
+                            }
                             _ => String::new(),
                         };
                         this.notice =

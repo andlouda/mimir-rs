@@ -6,7 +6,7 @@ use gpui::{
 };
 use mimir_ui::page::{self, key_pieces, Tone, BAND_HEIGHT};
 use mimir_ui::theme::{
-    self, m, TextSize, MONO_FONT, PAD, PAD_SMALL, SIDEBAR_WIDTH, TEXT_LINE, TEXT_SIZE,
+    self, m, TextSize, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SIDEBAR_WIDTH, TEXT_LINE, TEXT_SIZE,
 };
 
 fn pieces(shortcut: &str) -> Vec<String> {
@@ -291,6 +291,65 @@ fn in_a_window_of_the_usual_size_every_band_is_one_row_in_both_languages(cx: &mu
             let cx = open_band(cx, title, texts(groups, locale), USUAL_ROOM, 14);
             let band = bounds(cx, "band");
             assert_eq!(band.size.height, px(BAND_HEIGHT), "{title_key} ({locale})");
+        }
+    }
+}
+
+// An action whose words are a phrase.
+
+/// The longest words an action of the settings has, in a row of its own.
+struct LongButton(String);
+
+impl Render for LongButton {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let button = page::long_button_look(div(), Tone::Plain, false)
+            .debug_selector(|| "button".into())
+            .child(
+                div()
+                    .min_w_0()
+                    .debug_selector(|| "words".into())
+                    .child(self.0.clone()),
+            );
+        div()
+            .size_full()
+            .font_family(MONO_FONT)
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
+            .child(div().flex().flex_wrap().child(button))
+    }
+}
+
+/// Fails when the words of an action are cut or run past the edge at a large
+/// text in a narrow window: they take another line, inside the frame. With
+/// room it is as high as every other action.
+#[gpui::test]
+fn a_long_action_takes_another_line_and_is_never_cut(cx: &mut TestAppContext) {
+    for key in ["preset.apply_asks_many", "settings.copy_profiles_button"] {
+        for locale in ["de", "en"] {
+            for (width, text_size) in [(USUAL_ROOM, 14), (NARROW_ROOM, 20), (300., 20)] {
+                let label = mimir_ui::text(key, locale);
+                let (_button, cx) = cx.add_window_view(|_, _| LongButton(label.clone()));
+                let text_size = TextSize::from_pixels(text_size).expect("a step");
+                cx.update(|window, _| theme::apply_text_size(text_size, window));
+                cx.simulate_resize(size(px(width), px(400.)));
+                cx.run_until_parked();
+                let scale = cx.update(|window, _| theme::scale(window));
+                let at = format!("{key} ({locale}) in {width} at {scale}");
+                let (button, words) = (bounds(cx, "button"), bounds(cx, "words"));
+                assert!(button.right() <= px(width) + px(0.5), "{at}: {button:?}");
+                assert!(
+                    words.top() >= button.top() && words.bottom() <= button.bottom(),
+                    "{at}: {words:?} in {button:?}"
+                );
+                let whole = f32::from(words.size.width) >= text_width(&label, scale) - 1.;
+                let lines = f32::from(words.size.height) / (TEXT_LINE * scale);
+                assert!(whole || lines > 1.5, "{at} is cut: {words:?}");
+                if width == USUAL_ROOM {
+                    assert!(whole, "{at}: {words:?}");
+                    let height = f32::from(button.size.height);
+                    assert!((height - ROW_HEIGHT * scale).abs() < 1., "{at}: {height}");
+                }
+            }
         }
     }
 }
