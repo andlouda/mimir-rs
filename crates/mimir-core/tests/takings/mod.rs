@@ -42,15 +42,18 @@ pub enum Vault {
 
 pub const EVERY_VAULT: [Vault; 4] = [Vault::Open, Vault::Locked, Vault::Absent, Vault::Ended];
 
-/// A log that takes every entry and keeps its word.
+/// A log that takes every entry and keeps its word, and beside it the level.
 #[derive(Default)]
 pub struct Log {
     pub said: Mutex<Vec<&'static str>>,
+    pub lines: Mutex<Vec<(&'static str, Option<u8>)>>,
 }
 
 impl AuditSink for Log {
     fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
         self.said.lock().unwrap().push(entry.tool);
+        let line = (entry.tool, entry.level);
+        self.lines.lock().unwrap().push(line);
         Ok(())
     }
 }

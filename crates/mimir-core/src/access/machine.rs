@@ -28,7 +28,9 @@ use mimir_proto::control::{Level, Levels};
 use super::{AccessSettings, Clicked, Gate, Yes, PANE_PERMISSION};
 use crate::audit::AuditEntry;
 use crate::limits::register::{Moment, Word};
-use crate::limits::{standing, Limits, MachineInForce, MachineItem, Standing, Take};
+use crate::limits::{
+    machine_taken_by_word, standing, Limits, MachineInForce, MachineItem, Standing, Take,
+};
 use crate::seal::HowKept;
 
 /// The words of the log for what is taken here (`crate::audit::USER_ACTIONS`).
@@ -51,6 +53,10 @@ pub(super) struct Look {
     /// Something that was read has the approvals rest: not only that nobody
     /// can tell.
     held_by_word: bool,
+    /// For each item, whether something that was read holds the user's word
+    /// that took it. One that only counts as taken, because the vault was not
+    /// open since the start or the register is lost, is not among them.
+    taken_by_word: [bool; 5],
 }
 
 impl Look {
@@ -61,6 +67,13 @@ impl Look {
     /// Whether what was noted for this item was taken since, in any window.
     fn was_taken_since(&self, noted: &Noted, item: MachineItem) -> bool {
         self.told && noted[item.at()].is_some_and(|count| count != self.count(item))
+    }
+
+    /// Whether the user's word is known that took this. Level 1 never counts as
+    /// taken without one.
+    fn was_said(&self, item: MachineItem) -> bool {
+        self.taken_by_word[item.at()]
+            || (item == MachineItem::Level(Level::Read) && self.machine.is_taken(item))
     }
 
     pub(super) fn standing_counts(&self) -> bool {
@@ -103,6 +116,7 @@ impl Gate {
                 machine: MachineInForce::of(None),
                 told: false,
                 held_by_word: false,
+                taken_by_word: [false; 5],
             };
         }
         let registers = self.seals().registers();
@@ -112,6 +126,11 @@ impl Gate {
             machine: registers.machine(),
             told: registers.told && !registers.unreadable(),
             held_by_word,
+            taken_by_word: MachineItem::ALL.map(|item| {
+                registers
+                    .all()
+                    .any(|kept| machine_taken_by_word(kept, item))
+            }),
         }
     }
 
@@ -185,7 +204,8 @@ impl Gate {
     }
 
     /// The levels go off in this run, before anything is read, and what is news
-    /// is noted for the log.
+    /// is noted for the log: also what counted as taken only because nobody could
+    /// tell. The user says it now, and nothing a user does goes unlogged.
     fn mark_on_machine(&self, items: &[MachineItem]) {
         let mut news = Vec::new();
         let untold = {
@@ -204,7 +224,7 @@ impl Gate {
         let before = self.look_at_machine();
         let mut state = self.state();
         for item in items {
-            let is_news = news.contains(item) || !before.machine.is_taken(*item);
+            let is_news = news.contains(item) || !before.was_said(*item);
             if is_news && !state.unlogged.contains(item) {
                 state.unlogged.push(*item);
             }

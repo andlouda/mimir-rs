@@ -36,7 +36,10 @@ pub mod register;
 mod words;
 pub(crate) mod writes;
 
-pub use machine::{machine_levels, machine_taken, standing, MachineInForce, MachineItem, Standing};
+pub use machine::{
+    machine_levels, machine_taken, machine_taken_by_word, standing, MachineInForce, MachineItem,
+    Standing,
+};
 
 /// The most sessions with a restriction of their own.
 pub const MAX_SESSIONS: usize = 120;

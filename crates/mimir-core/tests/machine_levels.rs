@@ -8,7 +8,7 @@ mod takings;
 use std::sync::Arc;
 
 use mimir_core::access::{AccessSettings, ClientInfo, Gate, Role, Service, Widening};
-use mimir_core::access::{AnswerWay, Ticket, MACHINE_LEVEL_OFF};
+use mimir_core::access::{AnswerWay, Ticket, MACHINE_LEVEL_OFF, STANDING_HELD};
 use mimir_core::limits::MachineItem;
 use mimir_core::seal::Seals;
 use mimir_core::store::Store;
@@ -350,4 +350,67 @@ fn a_taking_the_log_refused_is_said_at_the_next_turn() {
     gate.log_machine_takings();
     gate.log_machine_takings();
     assert_eq!(*log.said.lock().unwrap(), [MACHINE_LEVEL_OFF; 2]);
+}
+
+/// What the log says was taken on the machine, sorted: the word, and the level.
+fn lines_of_takings(setup: &Setup) -> Vec<(&'static str, Option<u8>)> {
+    let mut lines = setup.log.lines.lock().unwrap().clone();
+    lines.retain(|(word, _)| [MACHINE_LEVEL_OFF, STANDING_HELD].contains(word));
+    lines.sort_unstable();
+    lines
+}
+
+/// `lines`, and one more for everything there is to take.
+fn and_one_each(mut lines: Vec<(&'static str, Option<u8>)>) -> Vec<(&'static str, Option<u8>)> {
+    lines.extend((1..=4).map(|level| (MACHINE_LEVEL_OFF, Some(level))));
+    lines.push((STANDING_HELD, None));
+    lines.sort_unstable();
+    lines
+}
+
+/// The vault was not open since the start, so every level above 1 counts as
+/// taken and the approvals rest. The user takes them all the same, and each
+/// has its line; a second click has none, and neither has the opening. Fails
+/// if what only counts as taken is held for something the user said before.
+#[test]
+fn what_is_taken_before_the_vault_was_opened_has_its_line() {
+    let mut setup = Setup::new(Vault::Locked);
+    drop(begun(&setup));
+    setup.lock_if_locked();
+    let gate = setup.restart_whole();
+    assert_eq!(gate.settings().levels, LEVEL_1_ALONE);
+    let before = lines_of_takings(&setup);
+
+    gate.take_on_machine(&MachineItem::ALL);
+    gate.log_machine_takings();
+    let after = and_one_each(before);
+    assert_eq!(lines_of_takings(&setup), after);
+
+    gate.take_on_machine(&MachineItem::ALL);
+    gate.log_machine_takings();
+    assert_eq!(lines_of_takings(&setup), after, "nothing new to say");
+
+    setup.open_again();
+    gate.settle_seals();
+    gate.log_machine_takings();
+    assert_eq!(lines_of_takings(&setup), after, "said once");
+    gate.take_on_machine(&MachineItem::ALL);
+    gate.log_machine_takings();
+    assert_eq!(lines_of_takings(&setup), after, "the vault knows it now");
+}
+
+/// The same where the register is lost: what counts as taken then was said by
+/// nobody.
+#[test]
+fn what_is_taken_with_the_register_lost_has_its_line() {
+    let mut setup = Setup::new(Vault::Open);
+    drop(begun(&setup));
+    setup
+        .place
+        .take_away(mimir_core::limits::register::LIMITS_NAME);
+    let gate = setup.restart_whole();
+    let before = lines_of_takings(&setup);
+    gate.take_on_machine(&MachineItem::ALL);
+    gate.log_machine_takings();
+    assert_eq!(lines_of_takings(&setup), and_one_each(before));
 }

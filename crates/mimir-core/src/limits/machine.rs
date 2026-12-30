@@ -334,6 +334,12 @@ pub fn standing(limits: Option<&Limits>, notes: &[Note]) -> Standing {
     }
 }
 
+/// Whether this state holds the user's word that took this item. Not where it
+/// only counts as taken because nobody can tell any more.
+pub fn machine_taken_by_word(limits: &Limits, item: MachineItem) -> bool {
+    limits.machine.items[item.at()].taken == Some(true)
+}
+
 /// How often this item was taken, as this state counts it.
 pub fn machine_taken(limits: &Limits, item: MachineItem) -> u64 {
     limits.machine.items[item.at()].takings
