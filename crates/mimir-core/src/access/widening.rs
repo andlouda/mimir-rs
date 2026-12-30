@@ -340,7 +340,7 @@ impl Gate {
             let from = self.level_seen(&what);
             (what, from)
         });
-        let list = list.collect();
+        let list: Vec<_> = list.collect();
         let mut state = self.state();
         let kept = &mut state.widenings;
         if ticket.0 <= kept.last {
