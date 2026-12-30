@@ -519,15 +519,15 @@ pub(crate) fn name(socket: BorrowedFd<'_>, address: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// How long the name of a socket is, with the two bytes of its kind: more
-/// than two where it has one.
-pub(crate) fn length_of_own_name(socket: BorrowedFd<'_>) -> io::Result<usize> {
-    let mut name = MaybeUninit::<libc::sockaddr_storage>::uninit();
-    let mut length = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+/// The name of a socket as the kernel keeps it, with the two bytes of its
+/// kind in front: no more than those two where it has none.
+pub(crate) fn own_name(socket: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
+    let mut name = [0_u8; std::mem::size_of::<libc::sockaddr_storage>()];
+    let mut length = name.len() as libc::socklen_t;
     // SAFETY: the kernel writes at most `length` bytes into `name`, which is
     // that large, and says in `length` how long the name is.
     checked_int(unsafe { libc::getsockname(socket.as_raw_fd(), name.as_mut_ptr().cast(), &mut length) })?;
-    Ok(length as usize)
+    Ok(name[..(length as usize).min(name.len())].to_vec())
 }
 
 /// A number the system keeps for a socket (`getsockopt`).

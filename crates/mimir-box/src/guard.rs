@@ -536,15 +536,22 @@ impl Guard {
     /// Gives a socket that is about to be connected to something Mimir let in
     /// a name that says which process connects: the outer process makes the
     /// connection, so the other end would see only that
-    /// (`mimir_core::lineage`, "vouched"). A socket that has a name already
-    /// is not connected there: a program could have written such a name
-    /// itself.
+    /// (`mimir_core::lineage`, "vouched"). A socket that has another name
+    /// already is not connected there: a program could have written a name
+    /// itself that says somebody else.
     fn vouch(&self, socket: &OwnedFd, process: u32) -> Result<(), i32> {
-        if sys::length_of_own_name(socket.as_fd()).map_err(errno)? > 2 {
-            return Err(libc::EACCES);
+        let outer = std::process::id();
+        let has = sys::own_name(socket.as_fd()).map_err(errno)?;
+        if has.len() > 2 {
+            // The name it got here before, for a connection that did not
+            // come about then: a program tries again with the same socket.
+            // It says the truth, whoever wrote it.
+            let ours = has.get(2) == Some(&0)
+                && reach::vouched_by(&has[3..]) == Some((outer, process));
+            return if ours { Ok(()) } else { Err(libc::EACCES) };
         }
         let which = self.vouched.fetch_add(1, Ordering::SeqCst);
-        let name = reach::vouching_name(std::process::id(), process, which);
+        let name = reach::vouching_name(outer, process, which);
         sys::name(socket.as_fd(), &name).map_err(|_| libc::EACCES)
     }
 
