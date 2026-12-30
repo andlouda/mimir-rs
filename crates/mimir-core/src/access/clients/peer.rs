@@ -9,6 +9,7 @@
 use std::os::unix::fs::MetadataExt as _;
 
 use crate::access::Gate;
+use crate::arrived::Arrived;
 use crate::client_keys::{is_program, PinnedProgram};
 use crate::installed::sha256_of;
 use crate::lineage::{self, ProcessId, ProgramFile};
@@ -27,9 +28,12 @@ pub struct Peer {
 }
 
 impl Peer {
-    /// The peer of a socket; `None` where the system names no process.
-    pub(crate) fn of(peer: &tokio::net::unix::UCred) -> Option<Self> {
-        lineage::of_peer(peer).map(Self::seen)
+    /// The process that made a connection, as it is said to be when the
+    /// connection is taken; `None` where nobody is named. Whether that may be
+    /// believed is asked before it counts for anything
+    /// (`crate::arrived::Arrived::who`).
+    pub(crate) fn said_by(arrived: &Arrived) -> Option<Self> {
+        arrived.said().map(Self::seen)
     }
 
     /// The process that has this number now. For tests: the server asks the

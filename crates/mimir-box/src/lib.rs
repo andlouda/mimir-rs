@@ -17,6 +17,13 @@
 //! Every step fails closed: [`Refused`] says which one, and no program was
 //! started. There is no way from here to a program without a box.
 //!
+//! The walls hide files. What a program reaches at the moment it connects
+//! (a name that is no file, a port of this machine, a socket under a name it
+//! got later) is the guard's ([`guard`]): a filter over the first process
+//! inside and everything below it ([`filter`]), answered by the outer
+//! process, which judges ([`reach`], [`ports`], [`files`], [`members`]) and
+//! makes the call itself ([`calls`], with [`message`] and [`binds`]).
+//!
 //! This crate knows no path of Mimir's and no text for the user: which places
 //! are hidden is the caller's to say ([`Plan`]), and so is the sentence.
 
@@ -30,14 +37,26 @@ use std::process::{Command, ExitStatus, Stdio};
 use rustix::pipe::PipeFlags;
 use rustix::process::{DumpableBehavior, Pid, Signal, WaitOptions};
 
+mod binds;
+mod calls;
+mod files;
+mod filter;
+mod guard;
 mod left_behind;
+mod members;
+mod message;
 mod other_ways;
+mod plan;
+mod ports;
+mod reach;
 mod relay;
 mod sys;
 mod walls;
 
 pub use left_behind::remove_left_in;
-pub use walls::{Hide, LetIn, Own, Plan, FRESH};
+pub use plan::{Hide, LetIn, Named, Own, Plan};
+pub use reach::{vouched_by, vouching_name, Vouched};
+pub use walls::FRESH;
 
 /// The exit code of a box that was not made.
 pub const NOT_MADE: u8 = 125;
@@ -83,18 +102,22 @@ pub enum Step {
     /// One of the places that are to be hidden lies where the user can have
     /// a copy of everything made (a snapshot), which no cover lies on.
     Snapshot,
-    /// The places where sockets lie could not be looked through: one of them
-    /// is closed, or there is too much in them.
+    /// The system did not say which sockets there are.
     Search,
-    /// A socket that is not let in has a second name nobody found.
-    Linked,
+    /// The guard over what a program reaches: the kernel is too old for it
+    /// (before 5.19), forbids it, or the first process inside did not hand
+    /// it over.
+    Guard,
+    /// The guard ended while the box ran, and the box with it.
+    Unguarded,
 }
 
 impl Step {
     /// Every step.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
+        Self::Unguarded,
+        Self::Guard,
         Self::Search,
-        Self::Linked,
         Self::Snapshot,
         Self::Root,
         Self::Outside,
@@ -123,7 +146,8 @@ impl Step {
             Self::Root => "root",
             Self::Snapshot => "snapshot",
             Self::Search => "search",
-            Self::Linked => "linked",
+            Self::Guard => "guard",
+            Self::Unguarded => "unguarded",
         }
     }
 
@@ -205,12 +229,15 @@ pub fn run(job: &Job) -> Result<u8, Refused> {
     outer
         .shape(&built.theirs)
         .map_err(|error| Refused::at(Step::Terminal, error))?;
-    let mut child = start_inside(job, &directory, built.theirs)?;
+    let (mut child, watch) = start_inside(job, &directory, built.theirs, built.laid)?;
     let ended = relay::between(&outer, built.ours, &signals, &mut child);
     if ended.is_err() {
         // Without the relay the box has no terminal: it ends with it.
         let _ = child.kill();
         let _ = child.wait();
+    }
+    if let Some(error) = watch.failed() {
+        return Err(Refused::at(Step::Unguarded, error));
     }
     ended
         .map(code_of)
@@ -224,10 +251,13 @@ pub fn try_out(job: &Job) -> Result<(), Refused> {
     sys::hand_on_no_descriptor().map_err(|error| Refused::at(Step::Outside, error))?;
     let built = walls::build(&job.plan)?;
     let _fresh = built.fresh;
-    let mut child = start_inside(job, &PathBuf::from("/"), built.theirs)?;
+    let (mut child, watch) = start_inside(job, &PathBuf::from("/"), built.theirs, built.laid)?;
     let ended = child
         .wait()
         .map_err(|error| Refused::at(Step::Start, error))?;
+    if let Some(error) = watch.failed() {
+        return Err(Refused::at(Step::Unguarded, error));
+    }
     if ended.success() {
         Ok(())
     } else {
@@ -238,12 +268,14 @@ pub fn try_out(job: &Job) -> Result<(), Refused> {
     }
 }
 
-/// Starts the first process inside, with `theirs` as its terminal.
+/// Starts the first process inside, with `theirs` as its terminal, and the
+/// guard over it. `laid` is what the walls have laid.
 fn start_inside(
     job: &Job,
     directory: &std::path::Path,
     theirs: std::os::fd::OwnedFd,
-) -> Result<std::process::Child, Refused> {
+    laid: plan::Laid,
+) -> Result<(std::process::Child, guard::Watch), Refused> {
     let at = |error: io::Error| Refused::at(Step::Start, error);
     let (told, tells) = rustix::pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)
         .map_err(|error| at(error.into()))?;
@@ -252,8 +284,14 @@ fn start_inside(
     // was covered, or in the `/proc` of outside, and an open directory leads
     // past every mount. The first one inside goes there again by its name.
     std::env::set_current_dir("/").map_err(at)?;
+    let at_guard = |error: io::Error| Refused::at(Step::Guard, error);
+    let mut hand_over = guard::HandOver::new().map_err(at_guard)?;
+    let (Some(words), Some(kept)) = (hand_over.words(), hand_over.theirs.take()) else {
+        return Err(at_guard(io::ErrorKind::InvalidData.into()));
+    };
     let mut command = Command::new("/proc/self/exe");
     command
+        .env(guard::HANDED, words)
         .arg0("mimir")
         .args(&job.first)
         .arg(directory)
@@ -264,18 +302,32 @@ fn start_inside(
     for name in &job.forget {
         command.env_remove(name);
     }
-    let started = sys::start_first(&mut command, walls::enter, tells);
+    let started = sys::start_first(&mut command, walls::enter, tells, kept);
     // With the command go this process's copies of the terminal inside, so
     // that its end is heard, and of the pipe.
     drop(command);
-    started.map_err(|error| {
+    let mut child = started.map_err(|error| {
         let mut step = [0_u8; 1];
         let step = match File::from(told).read(&mut step) {
             Ok(1) => Step::of_number(step[0]),
             _ => None,
         };
         Refused::at(step.unwrap_or(Step::Start), error)
-    })
+    })?;
+    // Nothing runs inside before the guard is in this process's hands: the
+    // first one inside waits for it. Without it there is no box.
+    let guarded = hand_over.take(child.id()).and_then(|taken| {
+        let by_name = job.plan.by_name.clone();
+        taken.go_on(reach::Around::of(child.id(), laid, by_name)?)
+    });
+    match guarded {
+        Ok(watch) => Ok((child, watch)),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(at_guard(error))
+        }
+    }
 }
 
 /// What the first process inside does: it starts the program in
@@ -294,6 +346,9 @@ pub fn first_inside(directory: PathBuf, program: &[OsString]) -> Result<u8, Refu
             io::ErrorKind::InvalidInput.into(),
         ));
     };
+    // Before anything else: from here on this process, and everything it
+    // starts, reaches only what the outer process allows (`guard`).
+    guard::raise().map_err(|error| Refused::at(Step::Guard, error))?;
     // Nobody in the box attaches to this process: it could be made to forget
     // that it ends with the outer one. The mark goes with `exec`, so the
     // program can be looked into as anywhere.
@@ -308,7 +363,7 @@ pub fn first_inside(directory: PathBuf, program: &[OsString]) -> Result<u8, Refu
     let _ = std::env::set_current_dir(directory)
         .or_else(|error| home.map_or(Err(error), std::env::set_current_dir));
     let mut command = Command::new(name);
-    command.args(arguments);
+    command.args(arguments).env_remove(guard::HANDED);
     let child = sys::start_on_its_terminal(&mut command, &HANDED_ON)
         .map_err(|error| Refused::at(Step::Program, error))?;
     let child = i32::try_from(child.id())

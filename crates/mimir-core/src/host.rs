@@ -38,7 +38,7 @@ use tokio::time::timeout;
 use crate::core::{TmuxServer, TmuxSocket};
 use crate::pane::{Backend, Closing};
 use crate::pane_box::inside::program_of_pane;
-use crate::pane_box::{all_in_boxes, Boxes, ASKED_OF_TMUX};
+use crate::pane_box::{all_in_boxes, boxed_among, Boxes, ASKED_OF_TMUX};
 use crate::pane_mark::PaneMark;
 use crate::pty::{ProcessNumber, Pty, PtyCommand, PtyError, PtyEvent, PtySize};
 use crate::remote_hooks::{HookSender, HostSettings};
@@ -421,6 +421,13 @@ pub trait Host: Send + Sync + 'static {
         _session: &'a str,
     ) -> Answer<'a, Result<Option<PaneRuntime>, HostError>> {
         Box::pin(async { Ok(Some(PaneRuntime::Plain)) })
+    }
+
+    /// The first processes of all panes in sessions of Mimir's own server
+    /// here that were started in a box, by the word of that server: also of
+    /// sessions an earlier run made. None where nothing is kept in boxes.
+    fn boxed_processes(&self) -> Answer<'_, Result<Vec<u32>, HostError>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     /// The names of the sessions on the host, sorted; none where sessions
@@ -1209,6 +1216,21 @@ impl Host for LocalHost {
                     }))
                 }
                 Ok(_) => Ok(None),
+                Err(_) => Err(HostError::Spawn("tmux did not answer in time".to_owned())),
+            }
+        })
+    }
+
+    fn boxed_processes(&self) -> Answer<'_, Result<Vec<u32>, HostError>> {
+        Box::pin(async move {
+            let asked = format!("{ASKED_OF_TMUX} #{{pane_pid}}");
+            let mut tmux = self.tmux(&["list-panes", "-a", "-F", &asked]);
+            match timeout(TMUX_PATIENCE, spawn::output(&mut tmux)).await {
+                Ok(Ok(output)) if output.status.success() => {
+                    Ok(boxed_among(&String::from_utf8_lossy(&output.stdout)))
+                }
+                // No server, no tmux: no pane.
+                Ok(_) => Ok(Vec::new()),
                 Err(_) => Err(HostError::Spawn("tmux did not answer in time".to_owned())),
             }
         })

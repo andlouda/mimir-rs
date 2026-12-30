@@ -34,6 +34,7 @@ use rustix::pty::OpenptFlags;
 use rustix::rand::GetRandomFlags;
 
 use crate::other_ways::Mounts;
+use crate::plan::{Hide, Laid, Laying, LetIn, Own, Plan};
 use crate::{left_behind, sys, Refused, Step};
 
 /// Where the terminals are.
@@ -75,68 +76,6 @@ const INERT: MountFlags = MountFlags::NOSUID
     .union(MountFlags::NODEV)
     .union(MountFlags::NOEXEC);
 
-/// Something of a place that is let in where the rest is not.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LetIn {
-    /// Its name from the place downwards, also over several directories. One
-    /// that is not there, that is a link or that cannot be reached is passed
-    /// over: then it is not there inside.
-    pub name: PathBuf,
-    /// Nothing in it can be made, replaced or removed. A socket still takes
-    /// connections.
-    pub read_only: bool,
-}
-
-/// A shared directory the box has for itself: an empty one, made in the same
-/// place outside, and removed at the end.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Own {
-    pub path: PathBuf,
-    pub let_in: Vec<LetIn>,
-}
-
-/// A place that is not to be seen inside.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hide {
-    /// A directory, a file or a socket. One that is not there is passed over.
-    pub path: PathBuf,
-    pub let_in: Vec<LetIn>,
-    /// The empty directory that lies over it can be written into: it is the
-    /// box's own, small, and gone with it.
-    pub writable: bool,
-    /// Links that are made in the empty directory: the name there, and what
-    /// it names. Only for a directory. A link is followed inside the box, so
-    /// it leads to nothing the box does not show.
-    pub links: Vec<(PathBuf, PathBuf)>,
-}
-
-impl Hide {
-    /// All of it.
-    pub fn whole(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            let_in: Vec::new(),
-            writable: false,
-            links: Vec::new(),
-        }
-    }
-}
-
-/// What a box is built of, in the order it is done. Every path is whole.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Plan {
-    pub own: Vec<Own>,
-    /// Directories that cannot be moved away, the outer ones first.
-    pub hold: Vec<PathBuf>,
-    /// Files and directories nothing in the box changes.
-    pub read_only: Vec<PathBuf>,
-    pub hide: Vec<Hide>,
-    /// Names at which a program may be listening that is not let in. Each is
-    /// covered where a socket is there now, after everything above; one that
-    /// lies in what is covered already is gone with it.
-    pub sockets: Vec<PathBuf>,
-}
-
 /// What was built: a terminal inside the box, with the end this process holds
 /// and the end the program gets.
 pub(crate) struct Built {
@@ -144,6 +83,7 @@ pub(crate) struct Built {
     pub(crate) theirs: OwnedFd,
     /// Removed when this goes, so it has to outlive the box.
     pub(crate) fresh: Vec<Fresh>,
+    pub(crate) laid: Laid,
 }
 
 /// Builds the box around this process and opens a terminal in it.
@@ -164,12 +104,13 @@ pub(crate) fn build(plan: &Plan) -> Result<Built, Refused> {
     // outside comes in.
     let alone = MountPropagationFlags::PRIVATE | MountPropagationFlags::REC;
     mount_change("/", alone).map_err(|error| Refused::at(Step::Mounts, error.into()))?;
-    let fresh = lay_out(plan)?;
+    let (fresh, laid) = lay_out(plan)?;
     let (ours, theirs) = open_terminal().map_err(at(Step::Terminal))?;
     Ok(Built {
         ours,
         theirs,
         fresh,
+        laid,
     })
 }
 
@@ -200,7 +141,7 @@ fn say(file: &str, text: &str) -> io::Result<()> {
 
 /// Does everything the plan says. Gives back the directories that were made
 /// outside; where a step fails they are removed at once.
-fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
+fn lay_out(plan: &Plan) -> Result<(Vec<Fresh>, Laid), Refused> {
     // Before anything is mounted here: only what was there leads to a place
     // under another name.
     let mounts = std::fs::read("/proc/self/mountinfo")
@@ -228,7 +169,8 @@ fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
         let below = |own: &Own| own.path != place.path && own.path.starts_with(&place.path);
         plan.own.iter().any(below)
     };
-    let hide = |place: &Hide| -> Result<(), Refused> {
+    let mut laying = Laying::default();
+    let hide = |place: &Hide, laying: &mut Laying| -> Result<(), Refused> {
         // Behind a directory of somebody else's that is closed to the user
         // there is nothing to cover: nobody in the box gets there either.
         if !is_reached(&place.path).map_err(refused(&place.path))? {
@@ -236,21 +178,21 @@ fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
         }
         let elsewhere =
             seen_elsewhere(&place.path, &mounts, blank).map_err(refused(&place.path))?;
-        cover(place, blank).map_err(refused(&place.path))?;
+        cover(place, blank, laying).map_err(refused(&place.path))?;
         for other in elsewhere {
-            cover(&Hide::whole(&other), blank).map_err(refused(&other))?;
+            cover_whole(&other, blank).map_err(refused(&other))?;
         }
         Ok(())
     };
     for place in plan.hide.iter().filter(|place| lies_above(place)) {
-        hide(place)?;
+        hide(place, &mut laying)?;
     }
     let mut fresh = Vec::new();
     for own in &plan.own {
         let elsewhere = seen_elsewhere(&own.path, &mounts, blank).map_err(refused(&own.path))?;
-        fresh.extend(replace(own).map_err(refused(&own.path))?);
+        fresh.extend(replace(own, &mut laying).map_err(refused(&own.path))?);
         for other in elsewhere {
-            cover(&Hide::whole(&other), blank).map_err(refused(&other))?;
+            cover_whole(&other, blank).map_err(refused(&other))?;
         }
     }
     for path in &plan.hold {
@@ -263,7 +205,7 @@ fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
         }
     }
     for place in plan.hide.iter().filter(|place| !lies_above(place)) {
-        hide(place)?;
+        hide(place, &mut laying)?;
     }
     // The terminals and the processes of the machine under any other name.
     // Those at the two names every program uses get the box's own.
@@ -273,12 +215,16 @@ fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
                 .iter()
                 .any(|name| at == Path::new(name));
             if !usual && is_reached(&at).map_err(refused(&at))? {
-                cover(&Hide::whole(&at), blank).map_err(refused(&at))?;
+                cover_whole(&at, blank).map_err(refused(&at))?;
             }
         }
     }
     for socket in &plan.sockets {
-        cover_socket(socket, &mounts, blank)?;
+        // The second line: the guard judges a socket by its file, whatever
+        // name leads there (`crate::files`). One that cannot be covered makes
+        // no box fail, or any program could keep every box from being made
+        // with a socket behind a directory it has closed.
+        let _ = cover_socket(socket, &mounts, blank);
     }
     // Where the blank file was bound it stays.
     unmount(TERMINALS, UnmountFlags::DETACH)
@@ -287,7 +233,10 @@ fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
         let groups = Path::new(groups);
         only_read_mount(groups).map_err(refused(groups))?;
     }
-    Ok(fresh)
+    let laid = laying
+        .finished(&plan.answers)
+        .map_err(|error| Refused::at(Step::Mounts, error))?;
+    Ok((fresh, laid))
 }
 
 /// That this place could not be hidden, for the error of the system.
@@ -323,7 +272,7 @@ fn through(descriptor: &OwnedFd) -> String {
 /// Opens a place without reading it. `None` where there is nothing. A place
 /// behind a directory that is closed to the user is an error: if the
 /// directory is the user's, a program inside could open it again.
-fn look_at(path: &Path) -> io::Result<Option<OwnedFd>> {
+pub(crate) fn look_at(path: &Path) -> io::Result<Option<OwnedFd>> {
     match rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()) {
         Ok(opened) => Ok(Some(opened)),
         Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => Ok(None),
@@ -332,7 +281,7 @@ fn look_at(path: &Path) -> io::Result<Option<OwnedFd>> {
 }
 
 /// Which file it is.
-fn identity(of: &OwnedFd) -> io::Result<(u64, u64)> {
+pub(crate) fn identity(of: &OwnedFd) -> io::Result<(u64, u64)> {
     let seen = rustix::fs::fstat(of)?;
     // The width of the device number is not the same on every platform.
     #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
@@ -435,14 +384,14 @@ fn owner_of_what_is_closed(path: &Path, links: usize) -> Option<u32> {
 
 /// Covers this name where a socket is there that can be reached, and every
 /// other name it has over a second mount or in a layer (finding M3).
-fn cover_socket(path: &Path, mounts: &Mounts, blank: (u64, u64)) -> Result<(), Refused> {
-    if !is_socket(path).map_err(refused(path))? {
+fn cover_socket(path: &Path, mounts: &Mounts, blank: (u64, u64)) -> io::Result<()> {
+    if !is_socket(path)? {
         // Covered already, or the name is something else by now.
         return Ok(());
     }
-    let elsewhere = seen_elsewhere(path, mounts, blank).map_err(refused(path))?;
+    let elsewhere = seen_elsewhere(path, mounts, blank)?;
     for name in std::iter::once(path).chain(elsewhere.iter().map(PathBuf::as_path)) {
-        cover(&Hide::whole(name), blank).map_err(refused(name))?;
+        cover_whole(name, blank)?;
     }
     Ok(())
 }
@@ -510,8 +459,14 @@ fn has_changed(path: &Path, before: (u64, u64)) -> io::Result<()> {
     }
 }
 
+/// Covers all of a place.
+fn cover_whole(path: &Path, blank: (u64, u64)) -> io::Result<()> {
+    // Nothing is let in, so there is nothing to keep.
+    cover(&Hide::whole(path), blank, &mut Laying::default())
+}
+
 /// Covers one place, and looks afterwards whether it is covered.
-fn cover(place: &Hide, blank: (u64, u64)) -> io::Result<()> {
+fn cover(place: &Hide, blank: (u64, u64), laying: &mut Laying) -> io::Result<()> {
     let Some(under) = look_at(&place.path)? else {
         return Ok(());
     };
@@ -525,7 +480,7 @@ fn cover(place: &Hide, blank: (u64, u64)) -> io::Result<()> {
         let let_in = opened(&under, &place.let_in)?;
         let settings = Some(c"mode=0700,size=1m");
         mount("tmpfs", through(&under), "tmpfs", INERT, settings)?;
-        put_in(&place.path, let_in)?;
+        put_in(&place.path, let_in, place.writable, laying)?;
         for (name, names) in &place.links {
             // One name in the directory itself, and never over what was put
             // in: the system refuses a name that is there.
@@ -534,7 +489,9 @@ fn cover(place: &Hide, blank: (u64, u64)) -> io::Result<()> {
             }
             rustix::fs::symlink(names, place.path.join(name))?;
         }
-        if !place.writable {
+        if place.writable {
+            laying.note_own(&place.path)?;
+        } else {
             close_mount(&place.path, MountFlags::empty())?;
         }
     } else {
@@ -571,17 +528,28 @@ fn opened<'a>(under: &OwnedFd, let_in: &'a [LetIn]) -> io::Result<Vec<(&'a LetIn
     Ok(found)
 }
 
-/// Binds what was opened to its name below `top`, which is empty.
-fn put_in(top: &Path, let_in: Vec<(&LetIn, OwnedFd)>) -> io::Result<()> {
+/// Binds what was opened to its name below `top`, which is empty. Where a
+/// program can write below `top` the directories made on the way are held:
+/// none of them is moved away, and nothing else is laid at a name that was
+/// let in (finding H2).
+fn put_in(
+    top: &Path,
+    let_in: Vec<(&LetIn, OwnedFd)>,
+    is_written_in: bool,
+    laying: &mut Laying,
+) -> io::Result<()> {
     let make = |directory: &Path| match rustix::fs::mkdir(directory, Mode::RWXU) {
-        Ok(()) | Err(Errno::EXIST) => Ok(()),
+        Ok(()) => Ok(true),
+        Err(Errno::EXIST) => Ok(false),
         Err(error) => Err(io::Error::from(error)),
     };
     for (one, inside) in let_in {
         let mut above = top.to_owned();
         for part in one.name.parent().into_iter().flat_map(Path::components) {
             above.push(part);
-            make(&above)?;
+            if make(&above)? && is_written_in {
+                hold(&above)?;
+            }
         }
         let shown = top.join(&one.name);
         if is_directory(&inside)? {
@@ -597,6 +565,9 @@ fn put_in(top: &Path, let_in: Vec<(&LetIn, OwnedFd)>) -> io::Result<()> {
         if one.read_only {
             close_mount(&shown, flags_of(&inside)?)?;
         }
+        laying
+            .let_in
+            .push((shown, identity(&inside)?, one.read_only));
     }
     Ok(())
 }
@@ -639,7 +610,7 @@ impl Drop for Fresh {
 }
 
 /// Gives the box a directory of its own in the place of a shared one.
-fn replace(own: &Own) -> io::Result<Option<Fresh>> {
+fn replace(own: &Own, laying: &mut Laying) -> io::Result<Option<Fresh>> {
     let Some(shared) = look_at(&own.path)? else {
         return Ok(None);
     };
@@ -662,7 +633,8 @@ fn replace(own: &Own) -> io::Result<Option<Fresh>> {
     fresh._held = Some(left_behind::hold(&fresh.shared, &fresh.name)?);
     mount_bind(fresh.outside(), through(&fresh.shared))?;
     fresh.path = own.path.clone();
-    put_in(&own.path, let_in)?;
+    laying.note_own(&own.path)?;
+    put_in(&own.path, let_in, true, laying)?;
     has_changed(&own.path, before)?;
     Ok(Some(fresh))
 }

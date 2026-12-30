@@ -26,11 +26,10 @@ fn place() -> (tempfile::TempDir, PathBuf) {
     (place, at)
 }
 
-fn asked(list: &[u8], always: &[PathBuf], limits: Limits) -> Result<Vec<PathBuf>, Refused> {
+fn asked(list: &[u8], always: &[PathBuf], limits: Limits) -> io::Result<Vec<PathBuf>> {
     let question = Question {
         always,
         is_shown: &|_| true,
-        is_let_in: &|_| false,
     };
     found(list, &question, limits)
 }
@@ -84,9 +83,7 @@ fn a_name_is_read_whatever_bytes_it_is_made_of() {
     for unread in [&b""[..], b"\n", b"something else\n", &torn] {
         assert!(names_of_sockets(unread).is_err(), "{unread:?}");
     }
-    let refused = asked(b"", &[], LIMITS).expect_err("no names");
-    assert_eq!(refused.step, Step::Search);
-    assert_eq!(refused.path.as_deref(), Some(Path::new(LISTING)));
+    assert!(asked(b"", &[], LIMITS).is_err());
 }
 
 /// Finding H1, the case of `ssh`: bound to a made-up name, linked to the real
@@ -133,11 +130,14 @@ fn a_directory_that_was_moved_far_away_is_the_gap_that_is_named() {
     assert!(!found_for(&[&bound]).contains(&at.join("far/away/d/s")));
 }
 
-/// Finding H1. Fails if a socket with a second link somewhere else gets a
-/// box that covers only the first: take `every_name_is_known` out of `found`.
-/// And if one whose links are all known, or that is let in, is refused.
+/// Finding H1, and why it stops nothing any more (`docs/SPEC.md`, "Wer
+/// lauscht"). Fails if a socket with a second link somewhere else is not found
+/// where it can be, or if the link nobody found is an error: any program could
+/// lay one and keep every box from being made. That the second name leads
+/// nowhere is the guard's to hold (`mimir_box`, `files_tests.rs`; in a real
+/// box `pane_box_linked.rs`).
 #[test]
-fn a_socket_with_a_second_name_nobody_found_makes_no_box() {
+fn a_second_name_nobody_found_stops_nothing() {
     let (_place, at) = place();
     std::fs::create_dir(at.join("d")).unwrap();
     std::fs::create_dir(at.join("other")).unwrap();
@@ -148,20 +148,11 @@ fn a_socket_with_a_second_name_nobody_found_makes_no_box() {
 
     let far = at.join("other/third");
     std::fs::hard_link(&bound, &far).unwrap();
-    let list = listing(&[&bound]);
-    let refused = asked(&list, &[], LIMITS).expect_err("a name is missing");
-    assert_eq!(refused.step, Step::Linked);
-    assert!(refused
-        .path
-        .is_some_and(|path| path.starts_with(at.join("d"))));
-    // Known, because its directory is looked through as well.
-    assert!(asked(&list, &[at.join("other")], LIMITS).is_ok());
-    let let_in = Question {
-        always: &[],
-        is_shown: &|_| true,
-        is_let_in: &|_| true,
-    };
-    assert!(found(&list, &let_in, LIMITS).is_ok());
+    let names = found_for(&[&bound]);
+    assert!(names.len() == 2 && !names.contains(&far));
+    // Known, where its directory is looked through as well.
+    let names = asked(&listing(&[&bound]), &[at.join("other")], LIMITS).unwrap();
+    assert!(names.contains(&far));
 }
 
 /// Fails if a directory that is always looked through is not, if the search
@@ -191,36 +182,42 @@ fn what_is_always_looked_through_is_so_without_links_and_not_where_it_is_covered
     let question = Question {
         always: &always,
         is_shown: &|path| !path.starts_with(&covered),
-        is_let_in: &|_| false,
     };
     let mut names = found(&listing(&[]), &question, LIMITS).unwrap();
     names.sort();
     assert_eq!(names, [at.join("ssh/cm/two"), at.join("ssh/one")]);
 }
 
-/// Fails if the search ends at a bound with what it has: whatever lies behind
-/// it would be reached from the box.
+/// Fails if a bound of the search stops a box (a program could fill a
+/// directory), if the search goes on past one, or if a name the system lists
+/// is lost at it.
 #[test]
-fn at_a_bound_there_is_no_answer_instead_of_a_shorter_one() {
+fn at_a_bound_the_search_ends_with_what_it_has() {
     let (_place, at) = place();
-    for number in 0..5 {
-        std::fs::write(at.join(number.to_string()), "x").unwrap();
-    }
+    let _listener = UnixListener::bind(at.join("s")).unwrap();
+    let listed = Path::new("/home/u/listed");
     let always = [at.clone()];
-    let few = |entries: usize, patience: Duration| Limits { entries, patience };
+    let limits = |entries: usize, patience: Duration, names: usize| Limits {
+        entries,
+        patience,
+        names,
+    };
     let minute = Duration::from_secs(60);
-    assert!(asked(&listing(&[]), &always, few(5, minute)).is_ok());
-    for limits in [few(4, minute), few(100, Duration::ZERO)] {
-        let refused = asked(&listing(&[]), &always, limits).expect_err("a bound");
-        assert_eq!(refused.step, Step::Search);
-        assert_eq!(refused.path.as_ref(), Some(&at));
-    }
+    let names = |limits| asked(&listing(&[listed]), &always, limits).unwrap();
+    assert_eq!(
+        names(limits(5, minute, 9)),
+        [listed.to_owned(), at.join("s")]
+    );
+    assert_eq!(names(limits(0, minute, 9)), [listed]);
+    assert_eq!(names(limits(5, Duration::ZERO, 9)), [listed]);
+    assert_eq!(names(limits(5, minute, 1)), [listed]);
 }
 
-/// Fails if a directory of the user's own that is closed is passed over: a
-/// program in the box opens it again and reaches what lies in it.
+/// Fails if a directory of the user's own that is closed stops a box: a
+/// program lays one there with one command. What lies in it is the guard's,
+/// also once it is open again.
 #[test]
-fn a_closed_directory_of_the_users_own_makes_no_box() {
+fn a_closed_directory_is_passed_over() {
     if crate::own_user() == 0 {
         // Nothing is closed to root, and root gets no box.
         return;
@@ -228,13 +225,12 @@ fn a_closed_directory_of_the_users_own_makes_no_box() {
     let (_place, at) = place();
     let shut = at.join("ssh/shut");
     std::fs::create_dir_all(&shut).unwrap();
+    let _listener = UnixListener::bind(at.join("ssh/s")).unwrap();
     let mode = |mode: u32| {
         std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode)).unwrap();
     };
     mode(0o000);
-    let refused = asked(&listing(&[]), &[at.join("ssh")], LIMITS);
+    let names = asked(&listing(&[&shut.join("s")]), &[at.join("ssh")], LIMITS);
     mode(0o700);
-    let refused = refused.expect_err("it cannot be looked through");
-    assert_eq!(refused.step, Step::Search);
-    assert_eq!(refused.path, Some(shut));
+    assert!(names.unwrap().contains(&at.join("ssh/s")));
 }

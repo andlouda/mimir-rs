@@ -107,6 +107,9 @@ fn main() -> ExitCode {
     // namespaces only while it has one thread, and one that is hardened
     // cannot set up the numbers of the user in the new one. It holds nothing
     // of Mimir's that would have to be hardened.
+    if mimir_core::pane_box::is_unknown_to_mimir() {
+        mimir_ui::box_words::say_that_nobody_is_heard();
+    }
     if let Some(ended) = mimir_core::pane_box::run_if_asked() {
         return ExitCode::from(mimir_ui::box_words::code(&ended));
     }

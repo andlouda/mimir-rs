@@ -81,8 +81,55 @@ fn is_outer(process: u32) -> bool {
     let Ok(line) = std::fs::read(format!("/proc/{process}/cmdline")) else {
         return false;
     };
-    program.rsplit('/').next() == Some(super::NAME)
-        && line.split(|byte| *byte == 0).nth(1) == Some(super::WORD.as_bytes())
+    program.rsplit('/').next() == Some(super::NAME) && is_a_box_by_its_words(&line)
+}
+
+/// Whether a process that connects is the outer one of a box and says for
+/// nobody that it does: such a word counts for nobody (`crate::arrived`).
+///
+/// By what it was started as, and not by the file of its program: that one
+/// may not be readable, or be another since an update. Asked of any process
+/// of the user. **Its words decide** (finding L2: the name the kernel keeps is
+/// that of the file, and a Mimir may lie under another one): the word `box`,
+/// and behind it one of the switches only Mimir writes. They lie in the memory
+/// of the process, which may not answer; then a process called `mimir` counts
+/// as one, for a program that hides what it is speaks for nobody, and any
+/// other is what it is. No program in a box can change what its outer process
+/// was started as.
+pub(crate) fn was_started_as_box(process: u32) -> bool {
+    let Ok(stat) = std::fs::read(format!("/proc/{process}/stat")) else {
+        return true;
+    };
+    let is_called_so = called(&String::from_utf8_lossy(&stat)) == Some(super::NAME);
+    let words =
+        crate::lineage::bounded(move || std::fs::read(format!("/proc/{process}/cmdline")).ok());
+    match words.filter(|words| !words.is_empty()) {
+        Some(words) if is_called_so => is_a_box_by_its_words(&words),
+        Some(words) => is_a_box_by_its_words(&words) && has_a_switch_of_a_box(&words),
+        None => is_called_so,
+    }
+}
+
+/// Whether the word behind `box` is one Mimir writes there
+/// ([`super::Boxes::command`]). Another program may have a word `box` of its
+/// own.
+fn has_a_switch_of_a_box(words: &[u8]) -> bool {
+    let behind = words.split(|byte| *byte == 0).nth(2);
+    let behind = behind.and_then(|word| std::str::from_utf8(word).ok());
+    behind.is_some_and(|word| {
+        word == super::PROGRAM || super::places_behind(&mut super::Bases::default(), word).is_some()
+    })
+}
+
+/// The name of the program in a line of `stat`, which stands in brackets and
+/// may hold anything.
+fn called(stat: &str) -> Option<&str> {
+    let (_, behind) = stat.split_once('(')?;
+    Some(behind.rsplit_once(')')?.0)
+}
+
+fn is_a_box_by_its_words(words: &[u8]) -> bool {
+    words.split(|byte| *byte == 0).nth(1) == Some(super::WORD.as_bytes())
 }
 
 /// The process to ask about where `process` is the first one of a pane: the
@@ -178,6 +225,29 @@ mod tests {
             through,
             ["terminals: format!(\"/proc/{outer}/root/dev/pts\"),"]
         );
+    }
+
+    /// Fails if an outer process that says for nobody that it connects speaks
+    /// for itself, or if `mimir mcp` or any other program counts as one.
+    #[test]
+    fn a_box_is_told_by_what_it_was_started_as() {
+        assert_eq!(called("7 (mimir) S 1"), Some("mimir"));
+        assert_eq!(called("7 (a) (b) S 1"), Some("a) (b"));
+        assert_eq!(called("7 mimir S 1"), None);
+        assert!(is_a_box_by_its_words(b"/usr/bin/mimir\0box\0--\0sh\0"));
+        assert!(!is_a_box_by_its_words(b"/usr/bin/mimir\0mcp\0box\0"));
+        assert!(!is_a_box_by_its_words(b"box\0"));
+        for (words, is_one) in [
+            (&b"/x/another-name\0box\0--entries\0/a\0--\0sh\0"[..], true),
+            (b"/x/another-name\0box\0--\0sh\0", true),
+            (b"/x/tar\0box\0file\0", false),
+            (b"/x/tar\0box\0", false),
+        ] {
+            assert_eq!(has_a_switch_of_a_box(words), is_one, "{words:?}");
+        }
+        assert!(!was_started_as_box(std::process::id()));
+        // One that is gone is nobody.
+        assert!(was_started_as_box(u32::MAX));
     }
 
     /// Fails if a pane without a box is asked about another process.

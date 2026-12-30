@@ -23,7 +23,7 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use mimir_box::{Hide, LetIn, Own, Plan, Refused, Step};
+use mimir_box::{Hide, LetIn, Named, Own, Plan, Refused, Step};
 
 use super::listeners::Question;
 use crate::instance::{self, Instance};
@@ -267,8 +267,8 @@ pub(super) struct Machine<'a> {
     /// now or after a `chmod` of their own (`crate::who_writes`).
     pub(super) can_change: &'a dyn Fn(&Path) -> bool,
     /// Every name at which a program of the machine may be listening right now
-    /// (`super::listeners`). An error where nobody can say: then no box is
-    /// made.
+    /// (`super::listeners`). An error where the system does not say it: then
+    /// no box is made.
     pub(super) sockets: &'a dyn Fn(&Question<'_>) -> Result<Vec<PathBuf>, Refused>,
     /// What a link names, as it is written. `None` for what is no link.
     pub(super) names: &'a dyn Fn(&Path) -> Option<PathBuf>,
@@ -494,17 +494,34 @@ pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> Result<Plan, Refused
     let sockets = (machine.sockets)(&Question {
         always: &always,
         is_shown: &shows,
-        is_let_in: &is_let_in,
     })?
     .into_iter()
     .filter(|name| !is_let_in(name))
     .collect();
+    // The same names for the guard, which holds them against the name a
+    // socket was bound to: an agent in the home lies under no cover, and
+    // whatever a program lays at its name is not the agent (findings H2 and
+    // M5 of the review of 30 December 2026).
+    let exactly = by_name.iter().map(|name| Named {
+        name: name.clone(),
+        begins: false,
+    });
+    let of_gnupg = of_gnupg.iter().map(|home| Named {
+        name: home.join(SOCKETS_OF_GNUPG),
+        begins: true,
+    });
+    let by_name = exactly.chain(of_gnupg).collect();
     Ok(Plan {
         own,
         hold: ways_to(&held, machine.can_change),
         read_only,
         hide: hidden,
         sockets,
+        by_name,
+        // Not what is only read there (`systemd/userdb`): what a service puts
+        // beside the sockets somebody looked at counts by its name or not at
+        // all (finding L4).
+        answers: listens,
     })
 }
 
