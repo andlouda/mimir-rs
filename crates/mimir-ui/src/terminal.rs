@@ -2815,7 +2815,7 @@ impl TerminalView {
         self.menu_reference = None;
         self.menu = Some(point(
             geometry.bounds.left() + geometry.cell_width * cursor.column as f32,
-            geometry.bounds.top() + geometry.cell_height * (row + 1) as f32,
+            geometry.bounds.top() + geometry.line_height * (row + 1) as f32,
         ));
         self.menu_choice = self.menu_entries().iter().position(|entry| entry.enabled);
         cx.notify();

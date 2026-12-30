@@ -5986,7 +5986,6 @@ impl Gate {
     /// panes, and the same number, as [`Gate::list`] tells.
     async fn pane_rights(&self, id: u64) -> Result<ServerMessage, Refusal> {
         let all = self.executor.panes().await.map_err(from_executor)?;
-        let in_boxes = self.boxed_for_clients().await;
         // Looked up after the executor has answered, as for the list.
         let hidden = self.isolated();
         let unasked = self.unasked_for_clients();
@@ -6043,6 +6042,7 @@ impl Gate {
     /// as the id of a folder.
     async fn list(&self, id: u64) -> Result<ServerMessage, Refusal> {
         let all = self.executor.panes().await.map_err(from_executor)?;
+        let in_boxes = self.boxed_for_clients().await;
         // Looked up after the executor has answered: a pane the user
         // isolated in the meantime is left out as well.
         let isolated = self.isolated();

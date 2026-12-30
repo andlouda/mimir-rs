@@ -3251,3 +3251,4 @@ question.no_always: "“Always” is missing here because the vault is locked. O
 tag.box: "Box"
 tag.box_about: "This pane runs in a box: sudo and your further groups (docker, for example) do not hold in it, the sockets of Docker, tmux and other services are hidden, and localhost reaches only what listens in the same pane. You open a pane without a box on the page Settings."
 keys.pane_menu: "Menu of the pane: arrow keys choose, Enter does it, Esc closes (the menu key as well)"
+question.once_auto_list: "The pane is in auto mode, and this command is on the fixed list Mimir asks about there as well. Your yes is for one run of exactly this line, for ten minutes."

@@ -36,8 +36,8 @@ use tokio::task::AbortHandle;
 
 use super::super::at_click::Seen;
 use super::super::{
-    fixed, open_call, Caller, Check, Confirmation, Gate, Judged, Offer, Record, Refusal, State,
-    Verdict,
+    fixed, open_call, Caller, Check, Confirmation, Gate, Judged, Offer, OnceWhy, OnlyOnce, Record,
+    Refusal, State, Verdict,
 };
 use crate::audit::AuditEntry;
 use crate::command::Danger;
@@ -276,6 +276,10 @@ impl Gate {
                 ..judged.check.clone()
             })
             .filter(|check| !check.dangers.is_empty() || check.shown.is_some()),
+            once: Some(OnlyOnce {
+                why: OnceWhy::AutoList,
+                auto_mode_would: false,
+            }),
         };
         let pane = *pane;
         let hears = async move {

@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(test)]
 #[path = "plan_reach_tests.rs"]
 mod reach;
 

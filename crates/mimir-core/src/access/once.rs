@@ -24,16 +24,20 @@ pub enum OnceWhy {
     NotSimple,
     /// What the tool does asks every time, whatever it is called with.
     EveryTime,
+    /// The pane is in auto mode, and this is on the list that asks there too.
+    /// The call is answered already; a yes is for one later run of it.
+    AutoList,
 }
 
 impl OnceWhy {
     /// Every reason there is.
-    pub const ALL: [OnceWhy; 5] = [
+    pub const ALL: [OnceWhy; 6] = [
         OnceWhy::Vault,
         OnceWhy::Rest,
         OnceWhy::Danger,
         OnceWhy::NotSimple,
         OnceWhy::EveryTime,
+        OnceWhy::AutoList,
     ];
 }
 

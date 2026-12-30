@@ -28,6 +28,7 @@ pub fn words(once: &OnlyOnce) -> String {
         OnceWhy::Danger => t!("question.once_danger"),
         OnceWhy::NotSimple => t!("question.once_not_simple"),
         OnceWhy::EveryTime => t!("question.once_every_time"),
+        OnceWhy::AutoList => t!("question.once_auto_list"),
     }
     .into_owned();
     if once.auto_mode_would {
