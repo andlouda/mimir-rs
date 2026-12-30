@@ -1,7 +1,7 @@
 //! Code that is handed to an interpreter on the line, and what it names of
 //! what [`super::reach`] looks for: `python3 -c "…run(['tmux', …])"`,
-//! `perl -e`, `awk 'BEGIN { system("tmux …") }'`, a here-document into
-//! `python3` (`docs/SPEC.md`, "Was Stufen und isolierte Panes begrenzen").
+//! `perl -e`, `awk 'BEGIN { system("tmux …") }'`, a here-string or a
+//! here-document into `python3` (`docs/SPEC.md`, "Was Stufen und isolierte Panes begrenzen").
 //!
 //! The readings of a command line find a program where a shell would run
 //! one. In such code a program is a word in a string of another language, and
@@ -12,9 +12,13 @@
 //! part of a name or a path. **A net, not a wall**: a word that is put
 //! together (`'tm' + 'ux'`) and a script in a file are not seen.
 
+use std::collections::BTreeSet;
+
 use super::program::{walk, Walk};
-use super::reach::{is_named_plainly, path_reaches, PROCESS_FILES, PROSE_PROGRAMS};
-use super::{base_name, lex};
+use super::reach::{
+    drives_a_terminal, is_named_plainly, path_reaches, PROCESS_FILES, PROSE_PROGRAMS,
+};
+use super::{base_name, flatten, lex, SHELLS};
 
 /// Interpreters that take code in an argument or as their input, without the
 /// number of their version.
@@ -36,6 +40,11 @@ const STARTS: [&str; 9] = [
     "pty.",
     "Open3",
 ];
+
+/// How many here-documents of one line are looked for one by one.
+const MAX_DOCUMENTS: usize = 16;
+/// How many lines inside each other are followed in a here-string.
+const MAX_NESTED: usize = 3;
 
 /// How far a value in braces is looked for its end.
 const MAX_VALUE: usize = 64;
@@ -61,29 +70,79 @@ pub(super) fn reaches_a_terminal(program: &str, arguments: &[String]) -> bool {
     })
 }
 
-/// The same for a script an interpreter is handed as a here-document.
+/// The same for a script an interpreter or a shell reads from its input on
+/// the line: a here-string (`python3 <<< "…"`, `bash <<< 'tmux ls'`), looked
+/// through like the code behind `-c`, and a here-document into an
+/// interpreter. (The lines of one into a shell are read as commands anyway.)
 pub(super) fn script_reaches_a_terminal(command: &str) -> bool {
     if !command.contains("<<") {
         return false;
     }
-    lex(command).segments.iter().any(|segment| {
+    let has_strings = command.contains("<<<");
+    let mut ends: BTreeSet<String> = BTreeSet::new();
+    for segment in lex(command).segments {
+        if segment.targets.is_empty() {
+            continue;
+        }
         let mut read = Walk::default();
         walk(&segment.words, 0, &mut read);
-        let mut programs = read.programs.iter();
-        programs.any(|at| is_interpreter(base_name(&segment.words[*at])))
-            && segment.targets.iter().any(|end| {
-                document(command, end).is_some_and(|code| {
-                    let starts = STARTS.iter().any(|word| code.contains(word));
-                    names_a_path(&code) || (starts && names_a_program(&code))
-                })
-            })
+        let runs = |is_it: fn(&str) -> bool| {
+            let mut programs = read.programs.iter();
+            programs.any(|at| is_it(base_name(&segment.words[*at])))
+        };
+        let drives = |line: &String| drives_one(line, MAX_NESTED);
+        if has_strings && runs(is_shell) && segment.targets.iter().any(drives) {
+            return true;
+        }
+        if runs(is_interpreter) {
+            let names = |code: &String| {
+                names_a_program(code) || names_a_path(code) || joins_a_path(code)
+            };
+            if has_strings && segment.targets.iter().any(names) {
+                return true;
+            }
+            ends.extend(segment.targets);
+        }
+    }
+    let reaches = |code: &str| {
+        let starts = STARTS.iter().any(|word| code.contains(word));
+        names_a_path(code) || (starts && names_a_program(code))
+    };
+    if ends.len() > MAX_DOCUMENTS {
+        // Each is looked for from the beginning: the whole line once instead.
+        return reaches(command);
+    }
+    ends.iter()
+        .any(|end| document(command, end).is_some_and(|code| reaches(&code)))
+}
+
+fn is_shell(program: &str) -> bool {
+    SHELLS.contains(&program)
+}
+
+/// Whether some command of a line a shell reads is a terminal program, also in
+/// the lines it hands on itself (`sh -c`), `deeper` levels of them.
+fn drives_one(line: &str, deeper: usize) -> bool {
+    let (strict, flat) = (lex(line).segments, flatten(line));
+    strict.iter().chain(flat.iter()).any(|segment| {
+        let mut read = Walk::default();
+        walk(&segment.words, 0, &mut read);
+        let drives = read.programs.iter().any(|at| {
+            let program = base_name(&segment.words[*at]);
+            drives_a_terminal(program, &segment.words[at + 1..], segment.flat)
+        });
+        drives || (deeper > 0 && read.lines.iter().any(|line| drives_one(line, deeper - 1)))
     })
 }
 
-/// The here-document that ends at this word.
-fn document(command: &str, end: &str) -> Option<String> {
-    // `<<-` is read as the beginning of the word.
-    let end = end.strip_prefix('-').unwrap_or(end);
+/// The here-document that ends at this word, as a shell finds its end: a line
+/// that is the word and nothing else, with tabs in front only behind `<<-`.
+fn document(command: &str, target: &str) -> Option<String> {
+    // The `-` of `<<-` is read as the beginning of the word.
+    let (end, takes_tabs) = match target.strip_prefix('-') {
+        Some(end) => (end, true),
+        None => (target, false),
+    };
     if end.is_empty() {
         return None;
     }
@@ -92,7 +151,15 @@ fn document(command: &str, end: &str) -> Option<String> {
         line.split_once("<<")
             .is_some_and(|(_, behind)| behind.contains(end))
     })?;
-    Some(lines.take_while(|line| line.trim() != end).collect())
+    let is_end = |line: &str| {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        end == if takes_tabs {
+            line.trim_start_matches('\t')
+        } else {
+            line
+        }
+    };
+    Some(lines.take_while(|line| !is_end(line)).collect())
 }
 
 /// Whether code names one of the terminal programs as a word of its own, or

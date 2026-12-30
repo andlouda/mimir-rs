@@ -490,7 +490,15 @@
     "ls /tmp/tmux-*",
     "socat - UNIX-CONNECT:/tmp/tmux-1000/default",
     "nc -U /tmp/tmux-1000/default",
-    "ncat -U /tmp/tmux-1000/default"
+    "ncat -U /tmp/tmux-1000/default",
+    "cat /tmp/t*/default",
+    "cat /run/user/1000/tmux-1000/default",
+    "python3 <<< \"import subprocess; subprocess.run(['tmux', 'ls'])\"",
+    "perl <<< 'exec \"tmux\", \"ls\"'",
+    "python3 - <<'END'\nimport subprocess\nx = '''\n  END\n'''\nsubprocess.run(['tmux', 'ls'])\nEND",
+    "expect -c 'spawn tmux attach'",
+    "deno eval 'new Deno.Command(\"tmux\").spawn()'",
+    "bun -e 'Bun.spawn([\"tmux\", \"ls\"])'"
   ],
   "other_terminal_unread": [
     "$(command -v tmux) capture-pane -p",
@@ -539,7 +547,13 @@
     "ls /tmp/tmux-notes",
     "ls /tmp/*",
     "cat ~/.tmux.conf",
-    "nc -z localhost 8080"
+    "nc -z localhost 8080",
+    "git checkout fix/tmux-12",
+    "git switch feature/screen-12",
+    "cat docs/tmux-2.md",
+    "ls ~/src/tmux-3",
+    "python3 <<< \"print('the wall and the screen')\"",
+    "bash <<< 'echo the screen'"
   ],
   "own_wildcard": [
     "ls ~/.config/*-dev",

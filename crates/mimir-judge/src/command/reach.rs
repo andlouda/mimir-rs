@@ -18,8 +18,8 @@
 //! script in a file). The wall is another user, another host or a
 //! container.
 
-use super::{decode_escapes, expand_braces, extglob_as_braces, flatten, lex, ranges_as_wildcards};
 use super::{base_name, without_variables, Glob};
+use super::{decode_escapes, expand_braces, extglob_as_braces, flatten, lex, ranges_as_wildcards};
 
 /// Programs that hold, drive or read terminals of their own (terminal
 /// multiplexers and what attaches to them), that move a process to another
@@ -214,29 +214,58 @@ fn written_reaches(word: &str) -> bool {
     components_reach(&plain_components(word))
 }
 
+/// Whether this part of a path is the root, or what stands in front of the
+/// path in the same word (`of=/dev/pts/1`, `host:/proc/1/environ`).
+fn at_root(before: &str) -> bool {
+    before.is_empty() || before.ends_with(['=', ':', ','])
+}
+
+/// Whether the value of this variable stands in a part of a path: `$NAME`,
+/// `${NAME}`, `of=$NAME`, or the beginning of `${NAME:-/tmp}`.
+fn holds_variable(part: &str, name: &str) -> bool {
+    part.split('$')
+        .skip(1)
+        .any(|rest| rest.trim_start_matches('{').starts_with(name))
+}
+
 /// Whether a path is the directory tmux keeps its sockets in, or something
 /// in it: whoever writes there drives tmux without its program. tmux calls it
-/// `tmux-<number of the user>` and puts it below `/tmp` or `$TMUX_TMPDIR`. A
-/// glob counts where it stands directly below `/tmp` and names `tmux`.
+/// `tmux-<number of the user>` and makes it directly below `$TMUX_TMPDIR`,
+/// else below `/tmp`; the usual value of that variable is the directory of
+/// the login (`/run/user/<number>`). Only there: `fix/tmux-12` is a branch.
 fn names_the_socket_of_tmux(components: &[&str]) -> bool {
-    if components.len() > 1 && matches!(components[0], "$TMUX_TMPDIR" | "${TMUX_TMPDIR}") {
+    if components.len() > 1 && holds_variable(components[0], "TMUX_TMPDIR") {
         return true;
     }
-    components.windows(2).any(|pair| {
-        let [above, name] = pair else {
-            return false;
+    (1..components.len()).any(|at| {
+        let holds_it = match &components[..at] {
+            [variable] => holds_variable(variable, "XDG_RUNTIME_DIR"),
+            [root, tmp] => at_root(root) && is_named("tmp", tmp),
+            [root, run, user, number] => {
+                at_root(root)
+                    && is_named("run", run)
+                    && is_named("user", user)
+                    && super::named::stands_for_a_number(number)
+            }
+            _ => false,
         };
-        let is_written = name.strip_prefix("tmux-").is_some_and(|user| {
-            // `$UID`, `$(id -u)`, or nothing where a variable was left out.
-            user.starts_with(['$', '`']) || user.bytes().all(|byte| byte.is_ascii_digit())
-        });
-        let can_be = || {
-            let glob = Glob::of(name).filter(|_| *above == "tmp");
-            let named = glob.and_then(|glob| glob.names_of("tmux-1000"));
-            named.is_some_and(|named| named >= "tmux".len())
-        };
-        is_written || can_be()
+        holds_it && is_socket_directory(components[at], components.get(at + 1).copied())
     })
+}
+
+/// Whether a name is one of tmux's directory of sockets, or a glob that names
+/// enough of it, or some of it and then the socket itself (`t*/default`).
+fn is_socket_directory(name: &str, below: Option<&str>) -> bool {
+    let is_written = name.strip_prefix("tmux-").is_some_and(|user| {
+        // `$UID`, `$(id -u)`, or nothing where a variable was left out.
+        user.starts_with(['$', '`']) || user.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    let named = || Glob::of(name).and_then(|glob| glob.names_of("tmux-1000"));
+    let wanted = match below {
+        Some("default") => 1,
+        _ => "tmux".len(),
+    };
+    is_written || named().is_some_and(|named| named >= wanted)
 }
 
 /// [`written_reaches`] for the parts of a path ([`plain_components`]).
@@ -244,9 +273,6 @@ pub(super) fn components_reach(components: &[&str]) -> bool {
     if names_the_socket_of_tmux(components) {
         return true;
     }
-    // The root, or what stands in front of the path in the same word
-    // (`of=/dev/pts/1`, `host:/proc/1/environ`).
-    let at_root = |before: &str| before.is_empty() || before.ends_with(['=', ':', ',']);
     (1..components.len()).any(|at| {
         if !at_root(components[at - 1]) {
             return false;

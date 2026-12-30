@@ -128,6 +128,12 @@ fn what_reaches_another_terminal_is_asked_about_every_time_and_is_never_simple()
         "cat /tmp/tmux-$(id -u)/default",
         "socat - \"UNIX-CONNECT:${TMUX%%,*}\"",
         "nc -U ${TMUX%%,*}",
+        "cat ${TMUX_TMPDIR:-/tmp}/tmux-1000/default",
+        "cat $XDG_RUNTIME_DIR/tmux-1000/default",
+        // Text handed to a shell is a danger of its own as well.
+        "bash <<< 'tmux capture-pane -p'",
+        "sh <<< 'sh -c \"screen -X stuff ls\"'",
+        "bash <<'END'\ntmux capture-pane -p\nEND",
     ] {
         let judgment = judge(command, &[]);
         assert!(judgment.dangers.contains(&wanted), "{command}");

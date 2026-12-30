@@ -254,6 +254,41 @@ fn a_shell_behind_any_number_of_wrappers_and_values_is_found_in_one_pass() {
     assert!(dangerous);
 }
 
+/// A field full of here-documents into an interpreter, each with an end of its
+/// own: looked for one by one, each from the beginning, the work grew with
+/// the square of the field. Beyond a bound the whole line is looked through
+/// once, and what it names is still found. Fails if the bound
+/// (`code::MAX_DOCUMENTS`) is gone, or if nothing is looked at beyond it.
+#[test]
+fn a_field_full_of_here_documents_is_judged_in_time() {
+    let many = |last: &str| {
+        let mut command = String::new();
+        for at in 0.. {
+            let one = format!("python3 <<A{at}\n");
+            if command.len() + one.len() + last.len() > Limit::Field.bound() {
+                break;
+            }
+            command.push_str(&one);
+        }
+        command + last
+    };
+    let naming = many("subprocess.run(['tmux', 'ls'])\n");
+    let naming_nothing = many("print(1)\n");
+    let (done, finished) = mpsc::channel();
+    std::thread::spawn(move || {
+        let wanted = Danger::Pattern(Pattern::OtherTerminal);
+        for command in [naming, naming_nothing] {
+            let _ = done.send(judge(&command, &[]).dangers.contains(&wanted));
+        }
+    });
+    for wanted in [true, false] {
+        let found = finished
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the judge ends");
+        assert_eq!(found, wanted);
+    }
+}
+
 /// The forms of the shared list `undecided`
 /// (`mimir-core/tests/data/ssh_file_forms.json`): bounds that the scripts
 /// of the checking hook on a host have as well. Each reader asks for them
