@@ -210,6 +210,14 @@ impl Gate {
                     click.failed = true;
                     return;
                 };
+                // Where all of them count, another window is in the middle of a
+                // yes, or one broke off there: what it had before and what it
+                // was given are off by this click, and nobody else says so.
+                // Asked before they go: without a vault their notes go with them.
+                let all_count = two.iter().all(|(old, _, stored)| {
+                    let vouched = reading.vouches_for(PANE_SETS_KIND, old, stored);
+                    told && vouched
+                });
                 let none = PaneSetsValue::of(&session, &BTreeSet::new());
                 click.chose = self.lower_choice(store, &id, None, &none, false, click);
                 // They stay where the empty one does not count: two keep
@@ -225,13 +233,6 @@ impl Gate {
                         two.iter().any(|(old, _, _)| old == known)
                     });
                 }
-                // Where all of them count, another window is in the middle of a
-                // yes, or one broke off there: what it had before and what it
-                // was given are off by this click, and nobody else says so.
-                let all_count = two.iter().all(|(old, _, stored)| {
-                    let vouched = reading.vouches_for(PANE_SETS_KIND, old, stored);
-                    told && vouched
-                });
                 if click.chose && all_count {
                     between_two.extend(two.iter().flat_map(|(_, value, _)| value.sets.clone()));
                 }

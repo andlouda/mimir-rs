@@ -2,13 +2,14 @@
 //! an Ort und Stelle"; findings M1 to M3 of the review of 29 December 2026), one
 //! test for each finding. `entry_table.rs` has every kind at every moment.
 
-use mimir_core::access::{DeveloperMode, RULE_KIND, YES_NOT_TAKEN_BACK};
+use mimir_core::access::{DeveloperMode, DeveloperSwitch, RULE_KIND, YES_NOT_TAKEN_BACK};
 
 use super::takings::counting_rules;
 use super::*;
 
+/// As the page "AI" sends it: one switch, put to the others as they count.
 fn off() -> UserChange {
-    UserChange::Developer(DeveloperMode::default())
+    UserChange::DeveloperSwitch(DeveloperSwitch::Mode, false)
 }
 
 /// Finding M1: the user switches the developer mode off while the first window
@@ -124,6 +125,9 @@ fn a_rule_that_is_taken_back_leaves_the_set_as_it_was() {
             two.at_write(1);
         }
         assert!(!two.one.add_set_rule(&set, &words("git log")), "{counts:?}");
+        // A click looks at the seals anew: the other window still has the list
+        // in which the seal of the yes was.
+        two.other.finish(two.other.begin(isolated(9)));
         for window in [&two.one, &two.other, &two.starts_anew()] {
             let rules = counting_rules(window, &set);
             assert_eq!(rules, ["git_diff", "git_status"], "{counts:?}");

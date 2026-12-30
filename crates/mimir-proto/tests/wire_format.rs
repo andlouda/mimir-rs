@@ -2028,6 +2028,9 @@ fn an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key() {
             "prove_for_vault_key",
             "forget_vault_proof",
             "set_master_by_key",
+            // With a new master password, and without one.
+            "keep_only_vault_ways",
+            "keep_only_vault_ways",
         ]
     );
     for (name, (_, wire)) in names.iter().zip(&requests) {
