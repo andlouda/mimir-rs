@@ -69,12 +69,12 @@ Start `mimir` from your desktop's menu or from a terminal in the desktop session
 claude mcp add mimir -- /path/to/mimir mcp --key-file /path/to/the/key
 ```
 
-There are four levels: 1 Read, 2 Navigate (both on once access is on), 3 Write, 4 Run (both off). Access is off again after every start. Any pane can be isolated; no AI client can reach an isolated pane through Mimir.
+There are four levels: 1 Read, 2 Navigate (both on once access is on), 3 Write, 4 Run (both off). Access is off again after every start. Any pane can be isolated; Mimir gives an isolated pane to no AI client, and turns away a client that runs inside it.
 
 ## Security in five lines
 
 - AI access is off by default; the core checks every call against its level and logs it (calls refused in a flood are summed up).
-- Isolated panes cannot be listed, read or written by AI clients through Mimir.
+- Mimir lets no AI client list, read or write an isolated pane. A command in another pane is a program of yours and can still reach it, through tmux, its terminal or its processes. Mimir asks about such a command where it sees and recognises it; where no hook checks, nobody asks. What does make a wall is another user, another host or a container.
 - Mimir stores the passwords and keys you give it in its encrypted vault. The keyring of the desktop is an option only of a program built with the feature `system-keyring`; the usual build has none.
 - Mimir connects to your SSH hosts and to services on this machine; it has no account and no server.
 - It does not protect you against root or against a program that already runs with your own rights in every respect.

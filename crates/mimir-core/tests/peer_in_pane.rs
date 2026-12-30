@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mimir_core::audit::AuditLog;
+use mimir_core::isolated_panes::pane_records::KIND;
 use mimir_core::peer_lineage::{IsolationSeen, LineageCheck, PeerCheck, LOOKS_AT_ONCE};
+use mimir_core::store::Store;
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 use mimir_proto::{Event, IsolatedHow, PaneId, ReadScope, Request, Response};
 use tokio::sync::mpsc::Receiver;
@@ -349,18 +351,24 @@ async fn those_the_log_could_not_take_are_in_the_number_it_takes_later() {
 
 /// The session of an agent is left isolated, and before the next start the
 /// agent writes into the entry that the session is over, or that the user
-/// lifted it. Beside a vault it is no client all the same; without one the
-/// entry counts as it stands. Fails if `peer_inside` goes by the marks alone
-/// (`LeftHere::unsealed`).
+/// lifted it, or removes it and corrects the count. Beside a vault it is no
+/// client all the same, and neither is the agent of any other session of
+/// before, until the user has opened that session and lifted its isolation;
+/// without one the entries count as they stand. Fails if `peer_inside` goes by
+/// the marks alone (`LeftHere::could_be` without `is_doubted`), or if what the
+/// user lifted in this run does not count.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn beside_a_vault_an_agent_that_rewrites_the_entry_of_its_session_is_no_client() {
+    const REMOVED: &str = "removed";
     if mimir_testkit::programs::need("tmux").is_none() {
         return;
     }
     for (has_vault, field) in [
         (true, "session_over_ms"),
         (true, "lifted_ms"),
+        (true, REMOVED),
         (false, "session_over_ms"),
+        (false, REMOVED),
     ] {
         let place = tempfile::tempdir().unwrap();
         let at = |name: &str| place.path().join(name);
@@ -400,6 +408,16 @@ async fn beside_a_vault_an_agent_that_rewrites_the_entry_of_its_session_is_no_cl
             if entry["value"]["held_in"] != "pane-4" {
                 continue;
             }
+            if field == REMOVED {
+                std::fs::remove_file(&file).unwrap();
+                let count = file.with_file_name(format!("{}.json", "0".repeat(32)));
+                let mut whole: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&count).unwrap()).unwrap();
+                whole["value"]["entries"] = 0.into();
+                std::fs::write(&count, serde_json::to_vec(&whole).unwrap()).unwrap();
+                forged += 1;
+                continue;
+            }
             let value = &mut entry["value"];
             value[field] = value["until_ms"].clone();
             if field == "lifted_ms" {
@@ -416,7 +434,114 @@ async fn beside_a_vault_an_agent_that_rewrites_the_entry_of_its_session_is_no_cl
         let check = LineageCheck::new(core.clone(), Arc::default(), log);
         let away = check.turns_away(Some(inside)).await;
         assert_eq!(away, has_vault, "{field}, a vault: {has_vault}");
-        assert!(!check.turns_away(Some(beside)).await, "another session");
+        // Another session of before, never isolated: nothing proves that.
+        let away = check.turns_away(Some(beside)).await;
+        assert_eq!(away, has_vault, "{field}, a vault: {has_vault}");
+        // A program outside of Mimir's tmux is none of theirs.
+        let own = Some(std::process::id());
+        assert!(!check.turns_away(own).await, "{field}: beside them all");
+        if has_vault {
+            // The user opens that session, and lifts what Mimir isolated.
+            let request = Request::OpenPane {
+                command: None,
+                directory: None,
+                session: Some("pane-5".to_owned()),
+                columns: 80,
+                rows: 24,
+            };
+            let pane = match timeout(PATIENCE, core.request(request)).await {
+                Ok(Response::PaneOpened { pane }) => pane,
+                other => panic!("the pane did not open: {other:?}"),
+            };
+            isolation(&core, pane, true).await;
+            assert!(check.turns_away(Some(beside)).await, "not lifted yet");
+            isolation(&core, pane, false).await;
+            assert!(!check.turns_away(Some(beside)).await, "{field}: lifted");
+            assert!(check.turns_away(Some(inside)).await, "the other one stays");
+        }
+        core.stop().await;
+    }
+}
+
+/// Beside a vault every session of before may have been left isolated, and
+/// only a list of tmux says that a program runs in none. A machine without
+/// tmux has none to be in, and clients come in, but only where everything says
+/// so (finding M1 of the review of 30 December 2026). Each case leaves one of
+/// the four pieces out, and nobody comes in. Fails if `first_processes` takes
+/// a machine without tmux for an unknown answer (no client would ever come
+/// in), and for each case:
+///
+/// - `Program`: if tmux's "no socket" counts as "no server runs";
+/// - `Socket`: if a missing program is enough (`TmuxSocket::is_nowhere` not
+///   asked): the server goes on when its program is moved away;
+/// - `Lifted`: if `LeftHere::names_none` looks at the sessions that stood
+///   alone, for nobody vouches for a lifting;
+/// - `Unread`: if it passes over an entry that does not read.
+#[tokio::test]
+async fn beside_a_vault_a_machine_without_tmux_lets_clients_in_only_where_everything_says_so() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum There {
+        Nothing,
+        Program,
+        Socket,
+        Lifted,
+        Unread,
+    }
+    let own = Some(std::process::id());
+    for there in [
+        There::Nothing,
+        There::Socket,
+        There::Lifted,
+        There::Unread,
+        There::Program,
+    ] {
+        let has_tmux = there == There::Program;
+        if has_tmux && mimir_testkit::programs::need("tmux").is_none() {
+            return;
+        }
+        let place = tempfile::tempdir().unwrap();
+        let at = |name: &str| place.path().join(name);
+        let program = match has_tmux {
+            true => "tmux".into(),
+            false => at("no such program"),
+        };
+        let (core, events) = Core::start(CoreOptions {
+            shell: "/bin/sh".into(),
+            tmux: TmuxServer {
+                program,
+                socket: TmuxSocket::Path(at("tmux.socket")),
+            },
+            data: Some(at("data")),
+            vault: Some(at("vault")),
+            ..CoreOptions::default()
+        });
+        let _seen = kept(events);
+        let log = Arc::new(AuditLog::open(&at("audit")).expect("a log"));
+        let check = LineageCheck::new(core.clone(), Arc::default(), log);
+        assert!(!check.turns_away(own).await, "no vault yet: {there:?}");
+        let master = mimir_proto::SecretText::new("a master password of the test".to_owned());
+        let set_up = core.request(Request::SetUpVault { master }).await;
+        assert_eq!(set_up, Response::Done);
+        let entry = match there {
+            There::Nothing | There::Program => None,
+            There::Socket => {
+                // Whatever lies there: this one nobody listens at.
+                std::fs::write(at("tmux.socket"), b"").unwrap();
+                None
+            }
+            There::Lifted => Some(serde_json::json!({
+                "pane": 3, "held_in": "pane-3", "since_ms": 5, "until_ms": 6,
+                "ended": "lifted", "lifted_ms": 6, "how": "user",
+            })),
+            There::Unread => Some(serde_json::json!({"pane": "three", "since_ms": 5})),
+        };
+        if let Some(entry) = entry {
+            let store = Store::open(&at("data")).unwrap();
+            let id = Store::new_id().unwrap();
+            store.put(KIND, &id, &entry).unwrap();
+        }
+        let away = check.turns_away(own).await;
+        assert_eq!(away, there != There::Nothing, "{there:?}");
         core.stop().await;
     }
 }

@@ -155,7 +155,11 @@ pub(super) fn made_of(listed: &ListedSession) -> Option<Made> {
 async fn made_now(host: &dyn Host, session: &str) -> Option<Made> {
     match list(host).await? {
         Listed::Whole(sessions) => made_of(named(&sessions, session)?),
-        Listed::Partial | Listed::NoServer | Listed::NoSocket | Listed::Refused => None,
+        Listed::Partial
+        | Listed::NoServer
+        | Listed::NoSocket
+        | Listed::Refused
+        | Listed::NotInstalled => None,
     }
 }
 
@@ -306,7 +310,7 @@ pub(super) fn seen_in(marks: &[Marked], listed: Option<&Listed>, session: &str) 
             shown: Shown::Unjudged,
             other: None,
         },
-        Some(Listed::Partial | Listed::Refused) | None => Seen {
+        Some(Listed::Partial | Listed::Refused | Listed::NotInstalled) | None => Seen {
             shown: Shown::Unjudged,
             other: unjudged(marks, session),
         },
@@ -415,7 +419,7 @@ impl Ended {
                 }
                 Some(Listed::NoServer) => return Some(Vec::new()),
                 Some(Listed::NoSocket | Listed::Refused) => {}
-                Some(Listed::Partial) | None => return None,
+                Some(Listed::Partial | Listed::NotInstalled) | None => return None,
             }
             if attempt < ASKED_AGAIN {
                 tokio::time::sleep(AGAIN_AFTER).await;
@@ -690,6 +694,10 @@ impl State {
         }
         self.begins_closed = entering.closed;
         self.begins_isolated = entering.isolated;
+        self.begins_unproven = session.is_some_and(|name| {
+            let made = arrived.and_then(|arrived| arrived.came.made());
+            !self.isolated_panes.says_it_stood(None, name, made)
+        });
         self.enters_new = entering.new;
         self.say_unproven();
     }
@@ -704,8 +712,11 @@ impl State {
         let why = if self.begins_isolated && !self.isolated_panes.was_vouched() {
             RecordIncomplete::Unsealed
         } else if self.begins_isolated && self.isolated_panes.lost_a_run() {
-            // Said by the start, with why.
-            return;
+            if self.isolated_panes.lost_now() || !is_before {
+                // Said by the start, with why; or its isolation stood.
+                return;
+            }
+            RecordIncomplete::LostEarlier
         } else if is_before {
             RecordIncomplete::BeforeTheRecord
         } else {
@@ -733,6 +744,7 @@ impl State {
     pub(super) fn not_entering(&mut self) {
         self.begins_closed = None;
         self.begins_isolated = false;
+        self.begins_unproven = false;
         self.enters_new = false;
     }
 

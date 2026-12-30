@@ -3699,8 +3699,7 @@ fn is_isolated_mark(text: &str) -> bool {
                 text: text.to_owned(),
                 look: mimir_ui::tags::TagLook::Quiet,
             })
-            .as_deref()
-                == Some(ISOLATED_TAG))
+            .is_some_and(|words| words.starts_with(ISOLATED_TAG)))
 }
 
 // ---------------------------------------------------------------------------

@@ -129,6 +129,12 @@ pub enum IsolatedHow {
     /// word of its own, so that it is not written down as carried over
     /// from a pane before.
     PlaceUnusable,
+    /// Mimir isolated it because it could not prove otherwise: no entry says
+    /// that the isolation of its session stood, and none that can be believed
+    /// says that it did not. A Mimir of before 30 December 2026 does not know
+    /// the word and reads no entry with it: the session such an entry names
+    /// counts as isolated there.
+    Unproven,
 }
 
 /// Why everything a pane holds was closed to clients
@@ -177,6 +183,10 @@ pub enum RecordIncomplete {
     /// the panes that ran isolated to the disk; the record begins with this
     /// start.
     NotAllWritten,
+    /// One of the two happened before an earlier start, which said so: a
+    /// session of that time begins isolated until an entry of it says how it
+    /// stands. Said with the first such pane of a run.
+    LostEarlier,
 }
 
 impl Request {

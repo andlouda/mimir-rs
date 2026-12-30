@@ -1061,6 +1061,10 @@ pub struct Workspace {
     /// known, whatever else is not known of them yet, until the user lifts
     /// it.
     was_isolated: HashSet<PaneId>,
+    /// Panes this window isolated because nothing proves that their session
+    /// did not run isolated: one the kept list does not name, one that is
+    /// resumed isolated. Until the user lifts it.
+    unproven: HashSet<PaneId>,
     /// Panes whose isolation the user lifted, and not something the window
     /// learned about them.
     lifted_by_user: HashSet<PaneId>,
@@ -1376,6 +1380,7 @@ impl Workspace {
             unclaimed: HashSet::new(),
             data_unusable: None,
             was_isolated: HashSet::new(),
+            unproven: HashSet::new(),
             lifted_by_user: HashSet::new(),
             lifts_waiting: HashMap::new(),
             titles_held: HashMap::new(),
@@ -2651,6 +2656,10 @@ impl Workspace {
             cx.emit(WorkspaceEvent::Isolated { pane, isolated });
         }
         let was = self.isolated.contains(&pane);
+        if isolated && !was {
+            // Now it is the user's.
+            self.unproven.remove(&pane);
+        }
         self.decided_by_user(pane, isolated, cx);
         let said = t!("notice.isolated_shell_history", pane = pane.0).into_owned();
         if !isolated {
@@ -2673,6 +2682,7 @@ impl Workspace {
             self.lifted_by_user.remove(&pane);
         } else {
             self.was_isolated.remove(&pane);
+            self.unproven.remove(&pane);
             self.lifted_by_user.insert(pane);
         }
         self.set_isolated(pane, isolated, cx);
@@ -3640,6 +3650,9 @@ impl Workspace {
         }
         if unnamed {
             self.was_isolated.insert(pane);
+            if !was_isolated {
+                self.unproven.insert(pane);
+            }
             self.set_isolated(pane, true, cx);
         }
         self.session_known(pane, cx);
@@ -3823,6 +3836,7 @@ impl Workspace {
         self.not_kept.remove(&id);
         self.unclaimed.remove(&id);
         self.was_isolated.remove(&id);
+        self.unproven.remove(&id);
         self.lifted_by_user.remove(&id);
         self.lifts_waiting.remove(&id);
         self.titles_held.remove(&id);

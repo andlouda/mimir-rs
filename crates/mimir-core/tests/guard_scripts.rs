@@ -400,6 +400,18 @@ fn the_scripts_hand_on_mimirs_question_for_what_reaches_another_terminal() {
     for (kind, command, said) in each_told(&all, HostAgents::Autonomous, Some(&gone)) {
         assert_eq!(said, None, "{kind:?} {command}");
     }
+    // Where the program is not written out it asks by itself, and with Mimir
+    // there hands on which word Mimir has for it.
+    let unread = forms("other_terminal_unread");
+    assert!(unread.len() >= 3);
+    for (from, rule) in [(&socket, "other_terminal"), (&gone, "")] {
+        for (kind, command, said) in each_told(&unread, HostAgents::Autonomous, Some(from)) {
+            let (decision, reason) =
+                said.unwrap_or_else(|| panic!("{kind:?} said nothing: {command}"));
+            assert_eq!(decision, "ask", "{kind:?} {command}");
+            assert!(reason.contains(rule), "{kind:?} {command}: {reason}");
+        }
+    }
 }
 
 /// Finding R3 of the seventh review, for the scripts: Mimir's directories

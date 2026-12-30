@@ -105,6 +105,7 @@ use mimir_core::access::{
     Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, KeptLimit, ListedClient, ListedSet,
     MadeClient, OwnPattern, PanePermission, PaneSets, Rule, SealedBefore, SealedKind, Unconfirmed,
 };
+use mimir_core::between_programs::{BetweenPrograms, MadeKeys, Memory};
 use mimir_core::command::{Danger, Pattern};
 use mimir_core::seal::SealState;
 use mimir_core::sets::SetValue;
@@ -249,6 +250,9 @@ pub struct AiState {
     pub clients: Vec<ClientRow>,
     /// How many panes are isolated (no client is told about them).
     pub isolated: usize,
+    /// What this machine lets one program of the user do to another, read
+    /// once at the start: a part of what isolation does not hold.
+    pub between_programs: BetweenPrograms,
     /// The control interface of the test mode is open in this run (a start
     /// switch opens it; it is not this access and has no levels).
     pub test_interface: bool,
@@ -703,6 +707,25 @@ pub fn isolated_text(count: usize) -> String {
         1 => t!("ai.isolated_one").into_owned(),
         count => t!("ai.isolated_many", count = count).into_owned(),
     }
+}
+
+/// What this machine lets one program of the user do to another, and what
+/// that means for an isolated pane: a sentence for the memory of a program
+/// and one for keys nobody pressed.
+pub fn between_programs_text(machine: BetweenPrograms) -> [String; 2] {
+    let memory = match machine.memory {
+        Memory::OfAny => t!("ai.machine_memory_any"),
+        Memory::OfItsChildren => t!("ai.machine_memory_children"),
+        Memory::WithAdminRights => t!("ai.machine_memory_admin"),
+        Memory::OfNone => t!("ai.machine_memory_none"),
+        Memory::NotKnown => t!("ai.machine_memory_unknown"),
+    };
+    let made_keys = match machine.made_keys {
+        MadeKeys::IntoItsOwn => t!("ai.machine_keys_own"),
+        MadeKeys::WithAdminRights => t!("ai.machine_keys_admin"),
+        MadeKeys::NotKnown => t!("ai.machine_keys_unknown"),
+    };
+    [memory.into_owned(), made_keys.into_owned()]
 }
 
 /// How many lines of the log could not be read, as a sentence. Nothing if
@@ -2393,13 +2416,22 @@ impl AiPage {
             .flex()
             .flex_col()
             .child(prose(t!("ai.rule_isolation").into_owned()))
+            .child(prose(t!("ai.rule_isolation_beside").into_owned()))
             .child(isolated);
+        // What this machine adds to that, by the word of its kernel.
+        let [memory, made_keys] = between_programs_text(self.state.between_programs);
+        let machine = div()
+            .flex()
+            .flex_col()
+            .child(prose(memory).debug_selector(|| "ai-machine-memory".into()))
+            .child(prose(made_keys).debug_selector(|| "ai-machine-keys".into()));
         let rules = block()
             .flex()
             .flex_col()
             .gap(m(PAD))
             .child(prose(t!("ai.rule_checked").into_owned()))
             .child(isolation)
+            .child(machine)
             .child(prose(t!("ai.rule_marked_data").into_owned()))
             .child(prose(t!("ai.rule_yours").into_owned()));
         self.push(blocks, rules);

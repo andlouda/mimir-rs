@@ -283,6 +283,7 @@ fn how_text(by: IsolatedBy, ended: Option<IsolationEnd>) -> String {
     let began = match by {
         IsolatedBy::User => t!("sessions.record_by_user"),
         IsolatedBy::Began => t!("sessions.record_by_began"),
+        IsolatedBy::Unproven => t!("sessions.record_by_unproven"),
     };
     let ended = ended.map(|ended| match ended {
         IsolationEnd::Lifted => t!("sessions.record_ended_lifted"),

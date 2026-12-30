@@ -11,12 +11,15 @@
 //! count as simple and run under a rule or a switch of a pane.
 //!
 //! So every program and every path here asks, every time, and is never
-//! simple. A net, not a wall: code in any language does the same without
-//! one of these names (`TIOCSTI`, `ptrace`, a write to the socket of tmux).
-//! The wall is another user, another host or a container.
+//! simple; the socket of tmux is such a path, and code handed to an
+//! interpreter on the line is looked through for the same names
+//! ([`super::code`]). A net, not a wall: code in any language does the same
+//! without one of these names (`TIOCSTI`, `ptrace`, a word put together, a
+//! script in a file). The wall is another user, another host or a
+//! container.
 
+use super::{base_name, without_variables, Glob};
 use super::{decode_escapes, expand_braces, extglob_as_braces, flatten, lex, ranges_as_wildcards};
-use super::{without_variables, Glob};
 
 /// Programs that hold, drive or read terminals of their own (terminal
 /// multiplexers and what attaches to them), that move a process to another
@@ -66,13 +69,13 @@ const TERMINAL_DEVICES: [&str; 5] = ["pts", "console", "uinput", "input", "char"
 const NUMBERED_DEVICES: [&str; 4] = ["tty", "vcs", "vcsa", "vcsu"];
 
 /// Those of [`TERMINAL_PROGRAMS`] that are everyday words of prose too.
-const PROSE_PROGRAMS: [&str; 3] = ["write", "wall", "screen"];
+pub(super) const PROSE_PROGRAMS: [&str; 3] = ["write", "wall", "screen"];
 
 /// The files of a process under `/proc/<pid>` that are its open files (its
 /// terminal among them), its memory, its environment (Mimir's variables,
 /// and whatever secret a program was handed that way) or lead into its
 /// directories.
-const PROCESS_FILES: [&str; 10] = [
+pub(super) const PROCESS_FILES: [&str; 10] = [
     "fd",
     "fdinfo",
     "mem",
@@ -85,12 +88,35 @@ const PROCESS_FILES: [&str; 10] = [
     "pagemap",
 ];
 
+/// Whether a name is one of [`TERMINAL_PROGRAMS`], also `byobu` in all its
+/// names, and no everyday word ([`PROSE_PROGRAMS`]).
+pub(super) fn is_named_plainly(name: &str) -> bool {
+    (TERMINAL_PROGRAMS.contains(&name) && !PROSE_PROGRAMS.contains(&name))
+        || name.starts_with("byobu")
+}
+
+/// Whether some word of a line, or the value it gives a variable, is such a
+/// program ([`is_named_plainly`]). For a line whose program is not written
+/// out (`$(command -v tmux) ls`, `T=tmux; $T ls`): it is asked about anyway,
+/// and this says why.
+pub(super) fn names_a_program(line: &str) -> bool {
+    flatten(line)
+        .iter()
+        .flat_map(|segment| segment.words.iter())
+        .any(|word| {
+            let value = word.rsplit('=').next().unwrap_or(word);
+            is_named_plainly(base_name(value))
+        })
+}
+
 /// Whether a program with these arguments reaches another terminal or
 /// another process: one of [`TERMINAL_PROGRAMS`] (also `byobu` in all its
 /// names), the remote control of a terminal program (`kitty @ …`, `kitten
-/// @ …`, `wezterm cli …`), or a debugger or tracer that attaches to a
-/// process that runs (`gdb -p`, `gdb program 1234`, `lldb --attach-pid`,
-/// `strace -p`). A debugger started on a program of its own is none.
+/// @ …`, `wezterm cli …`), a program that connects to the socket `$TMUX`
+/// names (`socat - UNIX-CONNECT:${TMUX%%,*}`), or a debugger or tracer that
+/// attaches to a process that runs (`gdb -p`, `gdb program 1234`, `lldb
+/// --attach-pid`, `strace -p`). A debugger started on a program of its own
+/// is none.
 pub(super) fn drives_a_terminal(program: &str, arguments: &[String], flat: bool) -> bool {
     // Words of prose that are programs as well: in the reading that drops
     // every quote, the first word behind a `;` or a `|` inside a text is
@@ -114,6 +140,10 @@ pub(super) fn drives_a_terminal(program: &str, arguments: &[String], flat: bool)
     match program {
         "kitty" | "kitten" => arguments.iter().any(|word| word.starts_with('@')),
         "wezterm" => arguments.iter().any(|word| word == "cli"),
+        // The socket written out is a path ([`names_the_socket_of_tmux`]).
+        "socat" | "nc" | "ncat" | "netcat" | "nc.openbsd" | "nc.traditional" => arguments
+            .iter()
+            .any(|word| word.contains("$TMUX") || word.contains("${TMUX")),
         // What stands behind `--args` or `--` are the arguments of the
         // program that is started: `gdb --args ./server 8080` attaches to
         // nothing.
@@ -179,16 +209,70 @@ pub(super) fn path_reaches(word: &str) -> bool {
 
 /// [`path_reaches`] for one word without braces: `/dev` or `/proc` at the
 /// root of a path (a directory `dev` or `proc` of a project is not meant),
-/// and below it what the lists name.
+/// and below it what the lists name; or the socket of tmux.
 fn written_reaches(word: &str) -> bool {
     components_reach(&plain_components(word))
 }
 
+/// Whether this part of a path is the root, or what stands in front of the
+/// path in the same word (`of=/dev/pts/1`, `host:/proc/1/environ`).
+fn at_root(before: &str) -> bool {
+    before.is_empty() || before.ends_with(['=', ':', ','])
+}
+
+/// Whether the value of this variable stands in a part of a path: `$NAME`,
+/// `${NAME}`, `of=$NAME`, or the beginning of `${NAME:-/tmp}`.
+fn holds_variable(part: &str, name: &str) -> bool {
+    part.split('$')
+        .skip(1)
+        .any(|rest| rest.trim_start_matches('{').starts_with(name))
+}
+
+/// Whether a path is the directory tmux keeps its sockets in, or something
+/// in it: whoever writes there drives tmux without its program. tmux calls it
+/// `tmux-<number of the user>` and makes it directly below `$TMUX_TMPDIR`,
+/// else below `/tmp`; the usual value of that variable is the directory of
+/// the login (`/run/user/<number>`). Only there: `fix/tmux-12` is a branch.
+fn names_the_socket_of_tmux(components: &[&str]) -> bool {
+    if components.len() > 1 && holds_variable(components[0], "TMUX_TMPDIR") {
+        return true;
+    }
+    (1..components.len()).any(|at| {
+        let holds_it = match &components[..at] {
+            [variable] => holds_variable(variable, "XDG_RUNTIME_DIR"),
+            [root, tmp] => at_root(root) && is_named("tmp", tmp),
+            [root, run, user, number] => {
+                at_root(root)
+                    && is_named("run", run)
+                    && is_named("user", user)
+                    && super::named::stands_for_a_number(number)
+            }
+            _ => false,
+        };
+        holds_it && is_socket_directory(components[at], components.get(at + 1).copied())
+    })
+}
+
+/// Whether a name is one of tmux's directory of sockets, or a glob that names
+/// enough of it, or some of it and then the socket itself (`t*/default`).
+fn is_socket_directory(name: &str, below: Option<&str>) -> bool {
+    let is_written = name.strip_prefix("tmux-").is_some_and(|user| {
+        // `$UID`, `$(id -u)`, or nothing where a variable was left out.
+        user.starts_with(['$', '`']) || user.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    let named = || Glob::of(name).and_then(|glob| glob.names_of("tmux-1000"));
+    let wanted = match below {
+        Some("default") => 1,
+        _ => "tmux".len(),
+    };
+    is_written || named().is_some_and(|named| named >= wanted)
+}
+
 /// [`written_reaches`] for the parts of a path ([`plain_components`]).
 pub(super) fn components_reach(components: &[&str]) -> bool {
-    // The root, or what stands in front of the path in the same word
-    // (`of=/dev/pts/1`, `host:/proc/1/environ`).
-    let at_root = |before: &str| before.is_empty() || before.ends_with(['=', ':', ',']);
+    if names_the_socket_of_tmux(components) {
+        return true;
+    }
     (1..components.len()).any(|at| {
         if !at_root(components[at - 1]) {
             return false;

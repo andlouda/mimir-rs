@@ -284,13 +284,17 @@ Mimir zeigt vorher, was sich ändert. Strengeres gilt mit dem Klick. Was öffnet
 
 ### Isolierte Panes
 
-Ein isoliertes Pane sieht und erreicht kein KI-Client über Mimir. Er erfährt nur, wie viele es gibt.
+Ein isoliertes Pane gibt Mimir keinem KI-Client: kein Lesen, kein Tippen, keine Aufzeichnung davon. Ein Client, der darin läuft, wird abgewiesen. Clients erfahren nur, wie viele isolierte Panes es gibt.
 
 - Isolieren: Strg+Umschalt+I oder im Kontextmenü. Das wirkt sofort.
 - Aufheben: Du bestätigst mit einem Klick in der Leiste.
 - Panes eines Server-Profils beginnen isoliert.
 
 Ein Agent, den du selbst in einem isolierten Pane startest, liest dort weiter, was er liest. Die Isolation betrifft nur den Weg über Mimir.
+
+Ein Befehl in einem anderen Pane ist ein Programm von dir. Er kann ein isoliertes Pane weiter erreichen: über tmux, über sein Terminal oder über seine Prozesse. Mimir fragt bei jedem solchen Befehl, den es sieht und erkennt, und nennt den Grund. Wo kein Hook prüft (Hooks aus, ein Agent, den Mimir nicht prüft, ein autonomer Host), fragt niemand. Muss ein Pane vor einem Agenten sicher sein, lass den Agenten unter einem anderen Nutzer, auf einem anderen Host oder in einem Container laufen. Was dieser Rechner dazu erlaubt, steht auf der Seite **KI** neben der Regel.
+
+Hast du einen Tresor, beginnt nach jedem Start von Mimir jede tmux-Sitzung von früher isoliert. Ein KI-Client, der in einer solchen Sitzung läuft, wird abgewiesen, bis du sie geöffnet und ihre Isolation aufgehoben hast.
 
 ## Hooks
 
