@@ -3,6 +3,8 @@
 //! none, every pane that has none with the reason, and what a box does not
 //! hold. Words only; the pages draw them.
 
+use std::path::PathBuf;
+
 use mimir_proto::{PaneRunsIn, PaneRuntime, PlainWhy, WhyNoBox};
 use rust_i18n::t;
 
@@ -86,16 +88,23 @@ impl RuntimeState {
 }
 
 /// Which of the programs Mimir starts itself, outside every box, a program of
-/// the user could replace, its own among them; or that there is none.
-pub fn replaceable(programs: &[std::path::PathBuf]) -> String {
+/// the user could replace, its own among them; or that there is none. `loose`
+/// are those of them that a program in a box can replace too: a link of the
+/// user's leads to them, and no box holds a link.
+pub fn replaceable(programs: &[PathBuf], loose: &[PathBuf]) -> String {
     if programs.is_empty() {
         return t!("runtime.programs_safe").into_owned();
     }
-    let named: Vec<String> = programs
-        .iter()
-        .map(|program| program.display().to_string())
-        .collect();
-    t!("runtime.programs_replaceable", programs = named.join(", ")).into_owned()
+    let named = |programs: &[PathBuf]| {
+        let programs = programs.iter().map(|one| one.display().to_string());
+        programs.collect::<Vec<_>>().join(", ")
+    };
+    let mut said = t!("runtime.programs_replaceable", programs = named(programs)).into_owned();
+    if !loose.is_empty() {
+        said.push(' ');
+        said.push_str(&t!("runtime.programs_loose", programs = named(loose)));
+    }
+    said
 }
 
 /// What stands under it whatever is set: what a box does not hold, and what

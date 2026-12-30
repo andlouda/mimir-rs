@@ -498,6 +498,9 @@ fn main() -> ExitCode {
             .ok()
             .filter(|program| mimir_core::who_writes::user_can_replace(program)),
     );
+    // A box holds their files, and no link that leads to one.
+    let mut loose = replaceable.clone();
+    loose.retain(|program| mimir_core::who_writes::link_the_user_can_move(program).is_some());
     // The hardware key at a USB port, as a way into the vault. A run that
     // a test drives gets none unless the test asks for it. A build without
     // the feature has none either: the core then answers "unavailable", and
@@ -969,6 +972,7 @@ fn main() -> ExitCode {
             production,
             installation,
             replaceable,
+            loose,
             started_with: StartedWith {
                 last_end: before.as_ref().map(|before| before.end),
                 no_mark,

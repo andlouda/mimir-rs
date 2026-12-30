@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use mimir_box::{Job, Step};
 use mimir_proto::WhyNoBox;
 
+use crate::installed::Layout;
 use plan::{Bases, What};
 
 pub(crate) mod inside;
@@ -46,6 +47,8 @@ const SOCKETS: &str = "--sockets";
 const TMUX: &str = "--tmux";
 /// A program that is started outside and must not be changed from inside.
 const STARTED: &str = "--program";
+/// A link that leads to one of these places; its directories are held.
+const LINK: &str = "--link";
 /// What the file of the program is called.
 const NAME: &str = "mimir";
 /// How long a box that is tried may take.
@@ -156,6 +159,7 @@ fn places_behind<'a>(bases: &'a mut Bases, switch: &str) -> Option<&'a mut Vec<P
         SOCKETS => Some(&mut bases.sockets),
         TMUX => Some(&mut bases.tmux),
         STARTED => Some(&mut bases.programs),
+        LINK => Some(&mut bases.links),
         _ => None,
     }
 }
@@ -275,11 +279,9 @@ impl Boxes {
         // A path without links names the file itself: a link that is laid
         // elsewhere later does not lead to another program.
         let program = std::fs::canonicalize(&program).unwrap_or(program);
+        let installation = Layout::of(&variable);
         let mut bases = Bases::of(variable, user);
-        bases.programs = vec![program.clone()];
-        bases
-            .programs
-            .extend(crate::claude_hooks::hook_program_path(&program));
+        bases.programs = started_outside(&program, installation, crate::helpers::settle());
         Self {
             file: which_file(&program),
             program,
@@ -323,15 +325,7 @@ impl Boxes {
     /// time they are made where they are missing, and their links resolved.
     fn settled(&self) -> &Bases {
         self.make_missing();
-        self.settled.get_or_init(|| {
-            let mut bases = self.bases.clone();
-            for path in bases.lists().into_iter().flatten() {
-                if let Ok(whole) = std::fs::canonicalize(&*path) {
-                    *path = whole;
-                }
-            }
-            bases
-        })
+        self.settled.get_or_init(|| self.bases.clone().resolved())
     }
 
     fn make_missing(&self) {
@@ -416,6 +410,7 @@ impl Boxes {
             (SOCKETS, &bases.sockets),
             (TMUX, &bases.tmux),
             (STARTED, &bases.programs),
+            (LINK, &bases.links),
         ] {
             for place in places {
                 words.push(switch.to_owned());
@@ -424,6 +419,27 @@ impl Boxes {
         }
         Some(words)
     }
+}
+
+/// The programs somebody starts outside every box and the user could replace:
+/// `program` of this run with its hook, those of the installation wherever
+/// this run was started from (finding N3), and these helpers (finding N2).
+fn started_outside(
+    program: &Path,
+    installation: Option<Layout>,
+    helpers: Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut programs = vec![program.to_owned()];
+    let others = crate::claude_hooks::hook_program_path(program)
+        .into_iter()
+        .chain(installation.into_iter().flat_map(|layout| layout.programs()))
+        .chain(helpers);
+    for other in others {
+        if !programs.contains(&other) {
+            programs.push(other);
+        }
+    }
+    programs
 }
 
 /// Which file lies at a path.

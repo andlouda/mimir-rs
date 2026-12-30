@@ -78,6 +78,7 @@ fn other_installation() -> SettingsInfo {
         production: Some(PathBuf::from("/home/user/.local/share/mimir-rs")),
         installation: None,
         replaceable: Vec::new(),
+        loose: Vec::new(),
         started_with: Default::default(),
     }
 }

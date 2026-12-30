@@ -225,6 +225,9 @@ pub struct SettingsInfo {
     /// The programs Mimir starts outside every box, its own among them, that
     /// lie where the user can put another one (`mimir_core::helpers`).
     pub replaceable: Vec<PathBuf>,
+    /// Those of them that a program in a box can replace too
+    /// (`mimir_core::who_writes::link_the_user_can_move`).
+    pub loose: Vec<PathBuf>,
     /// What this run was started with: the program and its owner, the
     /// arguments, the variables that decide what is loaded and where
     /// things are kept, and the features of the build

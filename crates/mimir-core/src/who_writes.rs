@@ -8,9 +8,11 @@
 //! a box. An own directory that nobody may write into right now is one a
 //! program of the user writes into in a moment.
 
+use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::Access;
 
@@ -54,9 +56,86 @@ pub fn user_can_replace(path: &Path) -> bool {
     replaceable(&whole, &can_change, file) || replaceable(path, &can_change, false)
 }
 
+/// The most links that are followed on one way, as the kernel has it.
+const MOST_LINKS: usize = 40;
+
+/// Every link that is followed on the way to `path`, the last name among
+/// them, in the order they are followed. Each is named by the directory it
+/// really lies in: no link is left in front of it. What cannot be read is
+/// taken for no link; whoever opens the place then fails at it.
+pub(crate) fn links_to(path: &Path) -> Vec<PathBuf> {
+    let mut links = Vec::new();
+    let mut here = PathBuf::from("/");
+    let mut left = names_of(path);
+    while let Some(name) = left.pop_front() {
+        if name == ".." {
+            here.pop();
+            continue;
+        }
+        let next = here.join(name);
+        let Ok(target) = std::fs::read_link(&next) else {
+            here = next;
+            continue;
+        };
+        links.push(next);
+        if links.len() == MOST_LINKS {
+            break;
+        }
+        if target.is_absolute() {
+            here = PathBuf::from("/");
+        }
+        let mut names = names_of(&target);
+        names.append(&mut left);
+        left = names;
+    }
+    links
+}
+
+/// The names of a path, one below the other; `..` is one of them.
+fn names_of(path: &Path) -> VecDeque<OsString> {
+    let named = |part: &Component<'_>| matches!(part, Component::Normal(_) | Component::ParentDir);
+    path.components()
+        .filter(named)
+        .map(|part| part.as_os_str().to_owned())
+        .collect()
+}
+
+/// The first link on the way to `path` that the user could lay somewhere else.
+/// No box can hold one: a link is an entry of its directory, and that
+/// directory stays the user's to write in (findings N2 and N6).
+pub fn link_the_user_can_move(path: &Path) -> Option<PathBuf> {
+    links_to(path)
+        .into_iter()
+        .find(|link| link.parent().is_some_and(can_change))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fails if a link behind another one is missed, if one is named by a
+    /// path that leads over a link itself, or if a circle is walked for ever.
+    #[test]
+    fn every_link_on_the_way_is_found_where_it_really_lies() {
+        use std::os::unix::fs::symlink;
+        let place = tempfile::tempdir().unwrap();
+        let place = std::fs::canonicalize(place.path()).unwrap();
+        std::fs::create_dir_all(place.join("real/deep")).unwrap();
+        symlink("real", place.join("first")).unwrap();
+        symlink("../real/deep", place.join("real/second")).unwrap();
+        let way = place.join("first/second/file");
+        let links = [place.join("first"), place.join("real/second")];
+        assert_eq!(links_to(&way), links);
+        assert_eq!(link_the_user_can_move(&way), Some(links[0].clone()));
+        assert!(links_to(&place.join("real/deep/nothing/there")).is_empty());
+        symlink("circle", place.join("circle")).unwrap();
+        assert_eq!(links_to(&place.join("circle/x")).len(), MOST_LINKS);
+        // One that is not the user's is found, and is none they can move.
+        let system = Path::new("/proc/self");
+        assert_eq!(links_to(system), [system]);
+        let root = crate::own_user() == 0;
+        assert_eq!(link_the_user_can_move(system).is_some(), root);
+    }
 
     /// Fails if only the directory of the file is looked at: whoever can
     /// write higher up moves that directory away.

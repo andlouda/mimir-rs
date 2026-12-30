@@ -1,6 +1,8 @@
 use super::*;
 
 const USER: u32 = 1000;
+/// A helper in a directory of the user's.
+const HELPER: &str = "/home/u/brew/cellar/tmux";
 
 fn environment(name: &str) -> Option<&'static str> {
     match name {
@@ -79,7 +81,9 @@ fn planned_with(
     list: &dyn Fn(&Path) -> io::Result<Vec<(OsString, What)>>,
 ) -> io::Result<Plan> {
     let mut bases = Bases::of(|name| variable(name)?.into_string().ok(), USER);
-    bases.programs = vec![PathBuf::from("/home/u/.local/bin/mimir")];
+    // Its own program, and a helper that is reached over a link.
+    bases.programs = vec!["/home/u/.local/bin/mimir".into(), HELPER.into()];
+    bases.links = vec!["/home/u/links/bin/tmux".into()];
     plan(
         &bases,
         &Machine {
@@ -240,8 +244,8 @@ fn of_mimir_only_what_the_programs_of_a_pane_read_is_seen() {
     assert!(!hides(&plan, data.with_file_name("applications")));
 }
 
-/// Finding A1. Fails if a program that is started outside, or the
-/// installation, can be changed from inside.
+/// Findings A1 and N2. Fails if a program that is started outside, a helper
+/// among them, or the installation can be changed from inside.
 #[test]
 fn what_is_started_outside_is_only_read_inside() {
     let plan = planned();
@@ -249,7 +253,8 @@ fn what_is_started_outside_is_only_read_inside() {
         .data(text)
         .unwrap()
         .with_file_name(instance::INSTALLATION);
-    for path in [Path::new("/home/u/.local/bin/mimir"), &installation] {
+    let mimir = Path::new("/home/u/.local/bin/mimir");
+    for path in [mimir, Path::new(HELPER), &installation] {
         assert!(plan.read_only.iter().any(|one| one == path), "{path:?}");
         assert!(!hides(&plan, path));
     }
@@ -266,6 +271,9 @@ fn every_way_to_a_place_is_held_from_the_outside_in() {
         ("/home/u/.local", "/home/u/.local/share"),
         ("/home/u/.local", "/home/u/.local/bin"),
         ("/home/u/.local", "/home/u/.local/state"),
+        // A helper, and the link that leads to it (finding N2).
+        ("/home/u/brew", "/home/u/brew/cellar"),
+        ("/home/u/links", "/home/u/links/bin"),
     ] {
         assert!(at(outer).unwrap() < at(inner).unwrap(), "{outer} {inner}");
     }

@@ -98,7 +98,7 @@ impl SettingsPage {
         }
         let below = always(*display)
             .into_iter()
-            .chain([replaceable(&self.info.replaceable)]);
+            .chain([replaceable(&self.info.replaceable, &self.info.loose)]);
         rows.extend(below.map(|line| page::note(line).mt(m(PAD_SMALL))));
         rows.into_iter()
             .map(|row| row.max_w(m(READING_WIDTH)))

@@ -49,14 +49,19 @@ fn the_program_always_gives_the_core_its_boxes() {
 }
 
 /// Fails if a program that can be replaced is not named, or if nothing is
-/// said where there is none.
+/// said where there is none. Finding N2: and if of one that a program in a box
+/// can replace as well only the half is said.
 #[test]
 fn the_programs_mimir_starts_are_named_where_they_can_be_replaced() {
     let mimir = std::path::PathBuf::from("/home/u/.local/bin/mimir");
-    let said = replaceable(&[mimir]);
+    let tmux = std::path::PathBuf::from("/home/u/brew/bin/tmux");
+    let said = replaceable(&[mimir.clone()], &[]);
     assert!(said.contains("/home/u/.local/bin/mimir") && said.contains("/usr/local"));
-    assert_ne!(replaceable(&[]), said);
-    assert!(!replaceable(&[]).is_empty());
+    assert_ne!(replaceable(&[], &[]), said);
+    assert!(!replaceable(&[], &[]).is_empty());
+    let both = replaceable(&[mimir, tmux.clone()], &[tmux]);
+    assert_eq!(both.matches("/home/u/brew/bin/tmux").count(), 2, "{both}");
+    assert_eq!(both.matches("/home/u/.local/bin/mimir").count(), 1, "{both}");
 }
 
 /// Fails if a pane without a box is left out of the list, listed without its

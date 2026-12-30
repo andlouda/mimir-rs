@@ -66,6 +66,44 @@ fn where_mimirs_directories_are_is_settled_before_the_first_box() {
     assert!(!first.iter().any(|word| Path::new(word).starts_with(&home)));
 }
 
+/// Findings N2 and N3. Fails if a box names only the programs of the Mimir
+/// that opens it: the installed ones and a helper of the user's would be there
+/// to replace, and run outside at their next start.
+#[test]
+fn every_program_that_is_started_outside_is_named_wherever_this_run_is_from() {
+    let (boxes, place) = with_a_program();
+    let home = place.path().join("home");
+    let installed = home.join(".local/bin");
+    let words = boxes.command(vec!["sh".to_owned()]).unwrap();
+    for name in ["mimir", "mimir-hook"] {
+        for program in [installed.join(name), boxes.program.with_file_name(name)] {
+            let named = [STARTED, program.to_str().unwrap()];
+            assert!(words.windows(2).any(|two| two == named), "{program:?}");
+        }
+    }
+    let tmux = home.join("brew/bin/tmux");
+    let all = started_outside(&boxes.program, None, vec![tmux.clone(), tmux.clone()]);
+    assert_eq!(all.iter().filter(|one| **one == tmux).count(), 1);
+}
+
+/// Findings N2 and N3. Fails if of a program that is reached over a link only
+/// the link is named, or if the way to that link is lost.
+#[test]
+fn a_program_behind_a_link_is_named_itself_and_the_link_beside_it() {
+    let (boxes, place) = with_a_program();
+    let place = std::fs::canonicalize(place.path()).unwrap();
+    let (link, real) = (place.join("home/.local/bin/mimir"), place.join("opt/mimir"));
+    for file in [&link, &real] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    }
+    std::fs::write(&real, "two").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let settled = boxes.settled();
+    assert!(settled.programs.contains(&real), "{settled:?}");
+    assert!(!settled.programs.contains(&link), "{settled:?}");
+    assert!(settled.links.contains(&link), "{settled:?}");
+}
+
 /// Finding N5, on a real file system. Fails if an earlier box decides by a
 /// `chmod` of the home what the next one holds: judge by `access` alone again.
 #[test]

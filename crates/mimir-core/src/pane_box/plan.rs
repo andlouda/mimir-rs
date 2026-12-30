@@ -69,8 +69,13 @@ pub(super) struct Bases {
     pub(super) sockets: Vec<PathBuf>,
     /// Sockets of tmux servers.
     pub(super) tmux: Vec<PathBuf>,
-    /// Programs that Mimir or an agent starts outside: `mimir`, `mimir-hook`.
+    /// Programs that are started outside every box and that the user could
+    /// replace: `mimir` and `mimir-hook` of this run and of the installation,
+    /// and helpers (findings A1, N2 and N3).
     pub(super) programs: Vec<PathBuf>,
+    /// The links that lead to all of these. What lies above one is held; the
+    /// link itself cannot be.
+    pub(super) links: Vec<PathBuf>,
 }
 
 impl Bases {
@@ -97,11 +102,12 @@ impl Bases {
                 &mimir.tmux_server(),
             ),
             programs: Vec::new(),
+            links: Vec::new(),
         }
     }
 
     /// Each list, for whoever does the same with all of them.
-    pub(super) fn lists(&mut self) -> [&mut Vec<PathBuf>; 6] {
+    pub(super) fn lists(&mut self) -> [&mut Vec<PathBuf>; 7] {
         [
             &mut self.entries,
             &mut self.settings,
@@ -109,7 +115,26 @@ impl Bases {
             &mut self.sockets,
             &mut self.tmux,
             &mut self.programs,
+            &mut self.links,
         ]
+    }
+
+    /// The same places without a link in their paths, and the links that led
+    /// to them. One that is not there stays as it is named.
+    pub(super) fn resolved(mut self) -> Self {
+        let mut links = Vec::new();
+        for path in self.lists().into_iter().flatten() {
+            for link in crate::who_writes::links_to(path) {
+                if !links.contains(&link) {
+                    links.push(link);
+                }
+            }
+            if let Ok(whole) = std::fs::canonicalize(&*path) {
+                *path = whole;
+            }
+        }
+        self.links = links;
+        self
     }
 
     /// These and others: whoever started the box may have another
@@ -159,6 +184,7 @@ pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> io::Result<Plan> {
     let mut read_only = bases.programs.clone();
     // Whose way must not be moved: these and everything above them.
     let mut held: Vec<PathBuf> = bases.programs.clone();
+    held.extend(bases.links.iter().cloned());
 
     // The directories of the login. Mimir's sockets are let in as a
     // directory: a Mimir that is started anew makes new ones there. To be
