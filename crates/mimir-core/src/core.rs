@@ -17,7 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
 use crate::askpass::{AskpassListener, AskpassServer, Ticket};
-use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, HOST_HOOK_ACTIONS, USER};
+use crate::audit::change::{BegunAside, Intent, UsersChange};
+use crate::audit::{AuditLog, AuditSink};
 use crate::guard::{Call, Decision, Verdict};
 use crate::harden::Hardened;
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
@@ -45,6 +46,7 @@ use crate::secrets::{
 };
 use crate::security_log::SecurityLog;
 use crate::sessions_on_host;
+use crate::settings_refused::SettingsRefused;
 use crate::ssh::{quoted, upload_directory, SshClient, SshHost, MAX_UPLOAD};
 use crate::ssh_keys::{HardwareKeygen, KeyError as SshKeyError, KeyStore, RuntimeDir};
 use crate::tmux_offer;
@@ -849,6 +851,10 @@ impl Core {
         // socket; the events of the hooks are written by what serves them.
         let events_log = hook_listener.as_ref().map(HookListener::log);
         let core_log = options.security_log.or_beside(events_log.clone());
+        // What the other logs are owed and cannot write is counted there.
+        if let Some(events_log) = &events_log {
+            core_log.counts_for(events_log);
+        }
         let hook_task = hook_listener.map(|listener| {
             let link = CoreLink(envelopes.downgrade());
             let checker = crate::hook_server::Checker::of(&place);
@@ -1049,6 +1055,9 @@ impl Core {
                 events.clone(),
             ))
         });
+        if let Some(askpass) = &askpass {
+            core_log.counts_for(&askpass.log());
+        }
         // The directory of the short-lived files of logins with a key of
         // Mimir's: what a run that ended badly left there (a handle, an
         // agent's socket) goes now, before any login; what another Mimir
@@ -1971,7 +1980,12 @@ impl MemoryGuard {
                 "Mimir's memory is protected in this run: there is nothing to open anyway",
             ));
         }
-        vault_logged(log, OPENED_UNPROTECTED)?;
+        // What follows cannot fail, so it owes the log no second entry.
+        log.and_then(|log| {
+            log.record(&crate::vault_lock::vault_entry(OPENED_UNPROTECTED))
+                .ok()
+        })
+        .ok_or_else(|| error(ErrorCode::Unavailable, VAULT_NOT_LOGGED))?;
         self.open_anyway
             .store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
@@ -1982,9 +1996,6 @@ impl MemoryGuard {
 /// `crate::audit::VAULT_ACTIONS`.
 const OPENED_UNPROTECTED: &str = "vault_opened_unprotected";
 
-/// The word of the entry [`start_seals_anew`] writes; one of
-/// `crate::audit::SEAL_ACTIONS`.
-const SEALS_STARTED_ANEW: &str = "seals_started_anew";
 /// The word of the entry the core writes when, at the first start since
 /// entries that give a right need the user's word without a vault, it took
 /// over what was there (`crate::seal::Seals::take_over_once`).
@@ -3392,22 +3403,21 @@ impl State {
                     };
                     // In the log first, as every change of how the vault
                     // is guarded; without that entry nothing changes.
-                    vault_logged(log.as_deref(), "vault_auto_lock_changed")
-                        .and_then(|()| {
-                            crate::vault_lock::choose_auto_lock(&store, &seals, known, choice)
-                                .map_err(not_chosen)
-                        })
-                        .map(|()| {
-                            // The user's word in the window: it holds for
-                            // this run, sealed now or at the next opening.
-                            let setting =
-                                crate::vault_lock::AutoLockSetting::chosen_in_window(choice);
-                            *auto_lock
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner()) = setting;
-                            locking_of(vault.as_deref(), setting, watch, memory.view())
-                        })
-                        .unwrap_or_else(|refused| refused)
+                    let changed = UsersChange::VaultAutoLockChanged;
+                    after_its_entry(log.as_deref(), changed, VAULT_NOT_LOGGED, || {
+                        crate::vault_lock::choose_auto_lock(&store, &seals, known, choice)
+                            .map_err(not_chosen)
+                    })
+                    .map(|()| {
+                        // The user's word in the window: it holds for
+                        // this run, sealed now or at the next opening.
+                        let setting = crate::vault_lock::AutoLockSetting::chosen_in_window(choice);
+                        *auto_lock
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = setting;
+                        locking_of(vault.as_deref(), setting, watch, memory.view())
+                    })
+                    .unwrap_or_else(|refused| refused)
                 });
                 return;
             }
@@ -4118,17 +4128,18 @@ impl State {
                         return Response::Done;
                     }
                     // In the log before it goes.
-                    if !crate::key_login::record_key_event_now(&log, "ssh_key_deleted", &id) {
-                        return no_key_log();
-                    }
-                    match keys.delete(&id, &*vault) {
-                        Ok(_) => {
+                    let deleted = Intent::new(UsersChange::SshKeyDeleted)
+                        .of_key(&id)
+                        .carry_out(&*log, || keys.delete(&id, &*vault));
+                    match deleted {
+                        Err(_) => no_key_log(),
+                        Ok(Ok(_)) => {
                             // Its seal goes with it, now or at the next
                             // opening: a copy put back is no key.
                             seals.dropped(crate::ssh_keys::KIND, &id);
                             Response::Done
                         }
-                        Err(failure) => ssh_key_refusal(failure),
+                        Ok(Err(failure)) => ssh_key_refusal(failure),
                     }
                 });
                 return;
@@ -5074,28 +5085,11 @@ impl State {
             ));
             return;
         };
-        let entry = AuditEntry {
-            time: crate::hook_server::now_ms(),
-            role: USER,
-            client: crate::access::WINDOW.to_owned(),
-            tool: if seal {
-                record::PLAIN_SEALED_WORD
-            } else {
-                record::PLAIN_REMOVED_WORD
-            },
-            level: None,
-            pane: None,
-            profile: None,
-            key: None,
-            size: None,
-            address: None,
-            allowed_by: None,
-            named: false,
-            outcome: AuditOutcome::Done,
-            local_port: None,
-            remote_port: None,
-            ssh_key: None,
-        };
+        let intent = Intent::new(if seal {
+            UsersChange::RecordPlainSealed
+        } else {
+            UsersChange::RecordPlainRemoved
+        });
         let vault = self.vault.clone();
         let (local, dropped) = (self.record_local.get(), self.record_dropped);
         tokio::spawn(async move {
@@ -5116,19 +5110,21 @@ impl State {
                 if seal && !open {
                     return Err((ErrorCode::Locked, record::RecordError::Locked.to_string()));
                 }
-                log.record(&entry).map_err(|_| {
+                let now = crate::hook_server::now_ms();
+                let done = intent.carry_out(&*log, || {
+                    if seal {
+                        blocking_store.seal_plain(now)
+                    } else {
+                        blocking_store.remove_plain()
+                    }
+                });
+                done.map_err(|_| {
                     (
                         ErrorCode::Unavailable,
                         "the log cannot be written: nothing was changed".to_owned(),
                     )
-                })?;
-                let now = crate::hook_server::now_ms();
-                let done = if seal {
-                    blocking_store.seal_plain(now)
-                } else {
-                    blocking_store.remove_plain()
-                };
-                done.map_err(|failure| (record_code(&failure), failure.to_string()))
+                })?
+                .map_err(|failure| (record_code(&failure), failure.to_string()))
             })
             .await;
             let response = match done {
@@ -5214,24 +5210,9 @@ impl State {
                     let _ = reply.send(error(ErrorCode::Invalid, "the profile is no id"));
                     return;
                 }
-                let entry = AuditEntry {
-                    time: crate::hook_server::now_ms(),
-                    role: USER,
-                    client: crate::access::WINDOW.to_owned(),
-                    tool: "record_deleted",
-                    level: None,
-                    pane,
-                    profile,
-                    key: None,
-                    size: None,
-                    address: None,
-                    allowed_by: None,
-                    named: false,
-                    outcome: AuditOutcome::Done,
-                    local_port: None,
-                    remote_port: None,
-                    ssh_key: None,
-                };
+                let intent = Intent::new(UsersChange::RecordDeleted)
+                    .of_pane(pane)
+                    .of_profile(profile);
                 let vault = self.vault.clone();
                 tokio::spawn(async move {
                     let deleted = tokio::task::spawn_blocking(move || {
@@ -5252,14 +5233,14 @@ impl State {
                             ));
                         }
                         // Nothing goes that the log does not know of.
-                        log.record(&entry).map_err(|_| {
-                            (
-                                ErrorCode::Unavailable,
-                                "the log cannot be written: nothing was deleted".to_owned(),
-                            )
-                        })?;
-                        store
-                            .delete(&scope)
+                        intent
+                            .carry_out(&*log, || store.delete(&scope))
+                            .map_err(|_| {
+                                (
+                                    ErrorCode::Unavailable,
+                                    "the log cannot be written: nothing was deleted".to_owned(),
+                                )
+                            })?
                             .map_err(|failure| (record_code(&failure), failure.to_string()))
                     })
                     .await;
@@ -5368,41 +5349,27 @@ impl State {
                     ));
                     return;
                 };
-                let entry = AuditEntry {
-                    time: crate::hook_server::now_ms(),
-                    role: USER,
-                    client: crate::access::WINDOW.to_owned(),
-                    tool: match level {
-                        RecordLevel::Off => "record_local_off",
-                        RecordLevel::Actions => "record_local_actions",
-                        RecordLevel::Prompts => "record_local_prompts",
-                    },
-                    level: None,
-                    pane: None,
-                    profile: None,
-                    key: None,
-                    size: None,
-                    address: None,
-                    allowed_by: None,
-                    named: false,
-                    outcome: AuditOutcome::Done,
-                    local_port: None,
-                    remote_port: None,
-                    ssh_key: None,
-                };
-                if log.record(&entry).is_err() {
-                    let _ = reply.send(error(
-                        ErrorCode::Unavailable,
-                        "the log cannot be written: the level stays as it was",
-                    ));
-                    return;
-                }
+                let intent = Intent::new(match level {
+                    RecordLevel::Off => UsersChange::RecordLocalOff,
+                    RecordLevel::Actions => UsersChange::RecordLocalActions,
+                    RecordLevel::Prompts => UsersChange::RecordLocalPrompts,
+                });
                 // Sealed as the user's word, now or at the next opening of
                 // the vault in this run (`crate::record_level`).
                 let seals = self.profiles.seals().clone();
                 use crate::record_level::NotChosen;
                 let known = self.record_local.get().level;
-                if let Err(why) = crate::record_level::choose(&data, &seals, known, level) {
+                let chosen = intent.carry_out(&*log, || {
+                    crate::record_level::choose(&data, &seals, known, level)
+                });
+                let Ok(chosen) = chosen else {
+                    let _ = reply.send(error(
+                        ErrorCode::Unavailable,
+                        "the log cannot be written: the level stays as it was",
+                    ));
+                    return;
+                };
+                if let Err(why) = chosen {
                     let message = match why {
                         NotChosen::LessElsewhere => {
                             self.record_local.after_opening(Some(&*data), &seals);
@@ -6869,37 +6836,20 @@ async fn carry_out(
             "there is no connection to the host of this profile: nothing was written",
         );
     }
-    let entry = AuditEntry {
-        time: crate::hook_server::now_ms(),
-        role: USER,
-        client: crate::access::WINDOW.to_owned(),
-        tool: if on {
-            HOST_HOOK_ACTIONS[0]
-        } else {
-            HOST_HOOK_ACTIONS[1]
-        },
-        level: None,
-        pane: None,
-        profile: Some(id.clone()),
-        key: None,
-        size: None,
-        address: None,
-        allowed_by: None,
-        named: false,
-        outcome: AuditOutcome::Done,
-        local_port: None,
-        remote_port: None,
-        ssh_key: None,
+    let intent = |change| Intent::new(change).of_profile(Some(id.clone()));
+    let word = if on {
+        UsersChange::HooksHostRecommendedOn
+    } else {
+        UsersChange::HooksHostRecommendedOff
     };
-    let writer = Arc::clone(log);
-    let logged = tokio::task::spawn_blocking(move || writer.record(&entry)).await;
-    if !matches!(logged, Ok(Ok(()))) {
+    let Some(logged) = BegunAside::begin(intent(word), log).await else {
         return error(
             ErrorCode::LogNotWritten,
             "the audit log cannot be written: nothing was written on the host",
         );
-    }
-    if planned.plan.file_after != HostFileAfter::Unchanged {
+    };
+    let writes = planned.plan.file_after != HostFileAfter::Unchanged;
+    if writes {
         let (before, after) = (planned.before.bytes(), planned.after.as_deref());
         if let Err(failure) = host.write_claude_settings(before, after).await {
             let code = match &failure {
@@ -6907,12 +6857,25 @@ async fn carry_out(
                 HostError::Invalid(_) => ErrorCode::Invalid,
                 _ => ErrorCode::Unavailable,
             };
+            match &failure {
+                // The connection ended in between: the file may be there.
+                HostError::Settings(SettingsRefused::NotKnown) => logged.not_known().await,
+                _ => logged.failed().await,
+            }
             return error(code, failure.to_string());
         }
         // Read back, never assumed: what stands there now. What changed is
         // Mimir's own write, and no "changed on the host" for the log.
         host.look_after_write().await;
     }
+    // The file is what the entry speaks of. Where there was none to write it
+    // is the switch of the profile, further down.
+    let of_the_switch = if writes {
+        logged.succeeded();
+        None
+    } else {
+        Some(logged)
+    };
     // Mimir's note about the rules: set once the file with Mimir's rules
     // stands, taken away once they are out. A note that could not be
     // written leaves the question to the backup, and one that could not be
@@ -6925,8 +6888,15 @@ async fn carry_out(
     if let Some(clear) = planned.clear.as_ref().filter(|clear| !clear.is_nothing()) {
         // The log first, as everywhere: nothing is taken that it does not
         // know of (finding HT-L12 of the review of 25 December 2026).
-        host.log_host_event(crate::audit::HOST_HOOK_EVENTS[1]);
-        let _ = host.clear_hooks_leftovers(clear).await;
+        let cleared = intent(UsersChange::HooksHostCleared);
+        if let Some(logged) = BegunAside::begin(cleared, log).await {
+            match host.clear_hooks_leftovers(clear).await {
+                Ok(()) => logged.succeeded(),
+                Err(HostError::NotConnected) => logged.failed().await,
+                // It was asked, and may have done some of it.
+                Err(_) => logged.not_known().await,
+            }
+        }
     }
     // The switch of the profile: on after a setup, off after a removal.
     let profiles = profiles.clone();
@@ -6945,14 +6915,18 @@ async fn carry_out(
             "the work on the stored data did not finish",
         )
     });
-    if !matches!(switched, Response::ProfileSaved { .. }) {
+    let is_switched = matches!(switched, Response::ProfileSaved { .. });
+    match of_the_switch {
+        Some(logged) if is_switched => logged.succeeded(),
+        Some(logged) => logged.failed().await,
+        None => {}
+    }
+    if !is_switched {
         // The host is changed already and the profile is not (finding L6):
         // said in words, and the page shows the disagreement from what was
         // just read on the host.
         return match switched {
-            Response::Error { code, message }
-                if planned.plan.file_after != HostFileAfter::Unchanged =>
-            {
+            Response::Error { code, message } if writes => {
                 error(
                     code,
                     format!(
@@ -8315,14 +8289,17 @@ fn start_seals_anew(
             "the seals read: there is nothing to make anew",
         ));
     }
-    seals_logged(log)?;
-    if !seals.start_anew() {
-        return Err(error(
-            ErrorCode::Unavailable,
-            "the vault did not take the new key or index of the seals",
-        ));
-    }
-    Ok(Response::Done)
+    let changed = UsersChange::SealsStartedAnew;
+    after_its_entry(log, changed, SEALS_NOT_LOGGED, || {
+        if seals.start_anew() {
+            Ok(Response::Done)
+        } else {
+            Err(error(
+                ErrorCode::Unavailable,
+                "the vault did not take the new key or index of the seals",
+            ))
+        }
+    })
 }
 
 /// Makes the key of an orphaned record anew (`RecordStore::make_key_anew`;
@@ -8351,18 +8328,12 @@ fn make_record_key_anew(
         ));
     };
     // In the log first, or it does not happen.
-    let refused = || {
-        error(
-            ErrorCode::Unavailable,
-            "the log cannot be written: the key of the record was not made anew",
-        )
-    };
-    let log = log.ok_or_else(refused)?;
-    log.record(&crate::vault_lock::vault_entry(record::KEY_ANEW_WORD))
-        .map_err(|_| refused())?;
-    record
-        .make_key_anew(crate::hook_server::now_ms())
-        .map_err(|(step, _)| key_anew_refusal(step))?;
+    let changed = UsersChange::VaultRecordKeyAnew;
+    after_its_entry(log, changed, KEY_NOT_LOGGED, || {
+        record
+            .make_key_anew(crate::hook_server::now_ms())
+            .map_err(|(step, _)| key_anew_refusal(step))
+    })?;
     Ok(Response::Done)
 }
 
@@ -8393,19 +8364,26 @@ fn key_anew_refusal(step: record::AnewStep) -> Response {
     }
 }
 
-/// Writes the entry of making the seals anew into the core's own log; without
-/// it nothing is made.
-fn seals_logged(log: Option<&AuditLog>) -> Result<(), Response> {
-    let refused = || {
-        error(
-            ErrorCode::Unavailable,
-            "the log cannot be written: the seals were not made anew",
-        )
-    };
+/// Makes a change of the user's whose entry in the core's own log comes
+/// first: without it nothing is done, and `not_logged` says so. If the change
+/// fails, a second entry says that ([`crate::audit::change`]).
+fn after_its_entry<T>(
+    log: Option<&AuditLog>,
+    changed: UsersChange,
+    not_logged: &str,
+    make: impl FnOnce() -> Result<T, Response>,
+) -> Result<T, Response> {
+    let refused = || error(ErrorCode::Unavailable, not_logged);
     let log = log.ok_or_else(refused)?;
-    log.record(&crate::vault_lock::vault_entry(SEALS_STARTED_ANEW))
-        .map_err(|_| refused())
+    Intent::new(changed)
+        .carry_out(log, make)
+        .map_err(|_| refused())?
 }
+
+/// What the user hears where that entry could not be written.
+const SEALS_NOT_LOGGED: &str = "the log cannot be written: the seals were not made anew";
+const KEY_NOT_LOGGED: &str = "the log cannot be written: the key of the record was not made anew";
+const VAULT_NOT_LOGGED: &str = "the log cannot be written: nothing was done with the vault";
 
 /// Deletes the vault with everything in it: only with a proof, and only
 /// if the user typed its name out. The vault does not have to be open.
@@ -8458,36 +8436,6 @@ fn delete_vault(
 // Each is written into the core's own log before it happens, without a path
 // and without a name; without that entry nothing happens.
 
-/// Writes the entry of an export or import into the core's own log.
-fn vault_logged(log: Option<&AuditLog>, tool: &'static str) -> Result<(), Response> {
-    let refused = || {
-        error(
-            ErrorCode::Unavailable,
-            "the log cannot be written: nothing was done with the vault",
-        )
-    };
-    let log = log.ok_or_else(refused)?;
-    let entry = AuditEntry {
-        time: crate::hook_server::now_ms(),
-        role: USER,
-        client: crate::access::WINDOW.to_owned(),
-        tool,
-        level: None,
-        pane: None,
-        profile: None,
-        key: None,
-        ssh_key: None,
-        size: None,
-        address: None,
-        allowed_by: None,
-        named: false,
-        outcome: AuditOutcome::Done,
-        local_port: None,
-        remote_port: None,
-    };
-    log.record(&entry).map_err(|_| refused())
-}
-
 /// The vault, if it is open. A locked vault is said as such.
 fn vault_open(vault: &Vault) -> Result<(), Response> {
     if vault.state() == VaultState::Unlocked {
@@ -8514,8 +8462,10 @@ fn export_vault(
     vault
         .may_export_to(file, &passphrase)
         .map_err(vault_refusal)?;
-    vault_logged(log, "vault_exported")?;
-    let written = vault.export_to(file, &passphrase).map_err(vault_refusal)?;
+    let changed = UsersChange::VaultExported;
+    let written = after_its_entry(log, changed, VAULT_NOT_LOGGED, || {
+        vault.export_to(file, &passphrase).map_err(vault_refusal)
+    })?;
     Ok(Response::VaultExported {
         secrets: u32::try_from(written).unwrap_or(u32::MAX),
     })
@@ -8580,8 +8530,10 @@ fn import_vault(
         .iter()
         .filter_map(|name| SecretId::new(name))
         .collect();
-    vault_logged(log, "vault_imported")?;
-    let done = vault.import(&exported, &replace).map_err(vault_refusal)?;
+    let changed = UsersChange::VaultImported;
+    let done = after_its_entry(log, changed, VAULT_NOT_LOGGED, || {
+        vault.import(&exported, &replace).map_err(vault_refusal)
+    })?;
     let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
     Ok(Response::VaultImported {
         added: count(done.added),

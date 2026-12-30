@@ -17,6 +17,9 @@
 //!   counted ([`SecurityLog::state`]), and the window says so. One the log
 //!   never takes, for its form, is replaced by a line that says that one is
 //!   missing ([`crate::audit::CORE_LINES_LOST`]).
+//! - **What another log was owed** and could not write (the second entry of a
+//!   call or of a change, [`crate::audit::AuditSink::missing`]) is counted
+//!   here as lost, for every log of the run ([`SecurityLog::counts_for`]).
 //! - **Across runs** the count is kept in [`UNWRITTEN_FILE`]; the next run
 //!   that opens the log writes a line about it and removes the file.
 //!
@@ -28,11 +31,11 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use tokio::sync::watch;
 
-use crate::audit::{AuditEntry, AuditLog, AuditSink};
+use crate::audit::{AuditEntry, AuditError, AuditLog, AuditSink};
 
 /// The directory below the audit directory that holds the core's own log.
 pub const LOG_DIRECTORY: &str = "core";
@@ -43,6 +46,47 @@ pub const MOST_WAITING: usize = 256;
 pub const UNWRITTEN_FILE: &str = "core-unwritten";
 /// The most bytes that file has: a number.
 const MAX_UNWRITTEN_FILE: u64 = 32;
+
+/// Where a log says how many entries it was owed and could not write
+/// ([`SecurityLog::counts_for`]).
+#[derive(Debug)]
+pub(crate) struct Missing(Weak<Inner>);
+
+impl Missing {
+    /// Counts them and tells the window. `false` if the core's own log is
+    /// gone. It may wait for the disk; nobody calls it with a lock of a log.
+    pub(crate) fn count(&self, entries: u64) -> bool {
+        let Some(inner) = self.0.upgrade() else {
+            return false;
+        };
+        let log = SecurityLog { inner };
+        log.inner.lost.fetch_add(entries, Ordering::SeqCst);
+        let _one_writer = locked(&log.inner.writing);
+        log.count();
+        true
+    }
+}
+
+/// One line that waits.
+#[derive(Clone)]
+enum Line {
+    Entry(AuditEntry),
+    /// Entries of the record of an earlier run that were never recorded.
+    NeverKept {
+        time: u64,
+        count: Option<u64>,
+    },
+}
+
+impl Line {
+    fn write(&self, log: &AuditLog) -> Result<(), AuditError> {
+        match self {
+            Line::Entry(entry) if AuditLog::takes(entry) => log.record(entry),
+            Line::Entry(entry) => log.core_lines_lost(entry.time, 1),
+            Line::NeverKept { time, count } => log.record_never_kept(*time, *count),
+        }
+    }
+}
 
 /// The core's own log. Cheap to clone; every clone is the same log.
 #[derive(Clone)]
@@ -59,11 +103,12 @@ struct Inner {
     log: OnceLock<Arc<AuditLog>>,
     /// Lines about something that has happened and that could not be written
     /// yet, the oldest first. Held only to put lines in or take them out.
-    waiting: Mutex<VecDeque<AuditEntry>>,
+    waiting: Mutex<VecDeque<Line>>,
     /// One writer at a time, so that the lines keep their order. Held while
     /// the disk is written, and while the log is opened.
     writing: Mutex<()>,
-    /// Lines that did not fit among those that wait.
+    /// Lines that did not fit among those that wait, and those another log
+    /// could not write.
     lost: AtomicU64,
     /// Lines an earlier run did not write, until the log says so.
     earlier: AtomicU64,
@@ -113,7 +158,7 @@ impl SecurityLog {
         let earlier = audit.as_deref().map_or(0, |audit| {
             left_by_the_run_before(&audit.join(UNWRITTEN_FILE))
         });
-        Self {
+        let own = Self {
             inner: Arc::new(Inner {
                 audit,
                 log: opened,
@@ -124,7 +169,16 @@ impl SecurityLog {
                 noted: AtomicU64::new(earlier),
                 unwritten: watch::Sender::new(0),
             }),
+        };
+        if let Some(log) = own.log() {
+            own.counts_for(&log);
         }
+        own
+    }
+
+    /// From now on what `log` is owed and cannot write is counted here.
+    pub fn counts_for(&self, log: &AuditLog) {
+        log.missing_go_to(Missing(Arc::downgrade(&self.inner)));
     }
 
     /// The core's own log below `audit_directory`. Never fails: one that
@@ -170,10 +224,20 @@ impl SecurityLog {
     /// cannot be written waits, or is lost, and is counted either way. It
     /// waits for the disk: not for the core's own task.
     pub(crate) fn after(&self, entry: AuditEntry) {
+        self.after_line(Line::Entry(entry));
+    }
+
+    /// The same for the line about entries of the record that an earlier run
+    /// never recorded: how many, `None` where nobody can tell.
+    pub(crate) fn never_kept(&self, time: u64, count: Option<u64>) {
+        self.after_line(Line::NeverKept { time, count });
+    }
+
+    fn after_line(&self, line: Line) {
         {
             let mut waiting = locked(&self.inner.waiting);
             if waiting.len() < MOST_WAITING {
-                waiting.push_back(entry);
+                waiting.push_back(line);
             } else {
                 self.inner.lost.fetch_add(1, Ordering::SeqCst);
             }
@@ -204,15 +268,10 @@ impl SecurityLog {
     fn write_waiting(&self, log: &AuditLog) {
         loop {
             // Copied, not taken: it leaves the row once it is written.
-            let Some(entry) = locked(&self.inner.waiting).front().cloned() else {
+            let Some(line) = locked(&self.inner.waiting).front().cloned() else {
                 return;
             };
-            let written = if AuditLog::takes(&entry) {
-                log.record(&entry)
-            } else {
-                log.core_lines_lost(entry.time, 1)
-            };
-            if written.is_err() {
+            if line.write(log).is_err() {
                 return;
             }
             locked(&self.inner.waiting).pop_front();
@@ -226,6 +285,9 @@ impl SecurityLog {
         }
         let audit = self.inner.audit.as_deref()?;
         let log = Arc::new(AuditLog::open(&audit.join(LOG_DIRECTORY)).ok()?);
+        // It has counted nothing yet, so nothing is counted here now, with
+        // `writing` held.
+        self.counts_for(&log);
         let _ = self.inner.log.set(Arc::clone(&log));
         Some(log)
     }
@@ -261,7 +323,7 @@ impl SecurityLog {
     }
 }
 
-fn length(waiting: &VecDeque<AuditEntry>) -> u64 {
+fn length(waiting: &VecDeque<Line>) -> u64 {
     u64::try_from(waiting.len()).unwrap_or(u64::MAX)
 }
 

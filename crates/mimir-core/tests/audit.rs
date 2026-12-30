@@ -6,9 +6,11 @@ use std::fs::Permissions;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use mimir_core::audit::change::{Intent, UsersChange};
 use mimir_core::audit::{
-    AuditEntry, AuditLog, AuditOpenError, AuditOutcome, AuditSink, Limits, ReadEntry, ReadOutcome,
-    Recent, HELLO, HOOK, HOOK_CLIENT, HOOK_EVENTS, MAX_CLIENT_CHARS, MAX_READ, ROLES,
+    AuditEntry, AuditLog, AuditOpenError, AuditOutcome, AuditSink, Limits, LoggedAddress,
+    ReadEntry, ReadOutcome, Recent, HELLO, HOOK, HOOK_CLIENT, HOOK_EVENTS, MAX_CLIENT_CHARS,
+    MAX_READ, ROLES,
 };
 use mimir_proto::control::{RefusalCode, Tool};
 use serde_json::{json, Value};
@@ -1987,7 +1989,7 @@ fn opened(time: u64, address: &str) -> AuditEntry {
         tool: "open_link",
         level: Some(2),
         pane: None,
-        address: Some(address.to_owned()),
+        address: Some(LoggedAddress::of(address)),
         ..done(time)
     }
 }
@@ -2063,17 +2065,74 @@ fn an_opened_address_is_written_in_its_place_in_the_line_and_read_back() {
         first,
         format!(
             "{{\"time\":{START},\"role\":\"mcp\",\"client\":\"claude-code\",\"tool\":\"open_link\",\
-             \"level\":2,\"address\":\"https://example.org/a?b=1&c=\\\"2\\\"#d\",\"outcome\":\"done\"}}"
+             \"level\":2,\"address\":\"https://example.org\",\"has_path\":true,\"has_query\":true,\
+             \"outcome\":\"done\"}}"
         )
     );
     let recent = setup.log.recent(10).unwrap();
     assert_eq!(recent.damaged, 0);
-    assert_eq!(
-        recent.entries[0].address.as_deref(),
-        Some("https://example.org/a?b=1&c=\"2\"#d")
-    );
+    let address = recent.entries[0].address.as_ref().expect("an address");
+    assert_eq!(address.site(), Some("https://example.org"));
+    assert!(address.has_path() && address.has_query());
     // An entry without one has none when it is read.
     assert_eq!(recent.entries[1].address, None);
+}
+
+/// Of an address the log has where it leads and nothing it carries. Fails if
+/// `LoggedAddress::of` keeps a part behind the host, or a line of the log has
+/// a piece of what was written there.
+#[test]
+fn nothing_an_address_carries_is_in_the_log() {
+    let carries = "s3cret"; // gitleaks:allow (test dummy, not a key)
+    let too_long = format!("https://example.org/{carries}/{}", "a".repeat(2048));
+    // The address, where it leads, and whether it has a path and a query.
+    let cases: [(String, Option<&str>, bool, bool); 13] = [
+        (format!("https://Example.org:8443/{carries}"), Some("https://example.org:8443"), true, false),
+        (format!("http://example.org?t={carries}"), Some("http://example.org"), false, true),
+        (format!("https://example.org/?t={carries}"), Some("https://example.org"), false, true),
+        (format!("https://example.org/a?t={carries}#{carries}"), Some("https://example.org"), true, true),
+        // A question mark in a fragment begins no query.
+        (format!("https://example.org#{carries}?{carries}"), Some("https://example.org"), false, false),
+        ("https://example.org/".to_owned(), Some("https://example.org"), false, false),
+        (format!("https://user:{carries}@example.org/"), None, false, false),
+        (format!("https://example.org/{carries}\nb"), None, false, false),
+        (format!("https://example.org/{carries}\u{1b}[31m"), None, false, false),
+        (format!("https://ex\u{e4}mple.org/{carries}"), None, false, false),
+        (format!("javascript:{carries}"), None, false, false),
+        (String::new(), None, false, false),
+        (too_long, None, false, false),
+    ];
+    for (address, site, path, query) in cases {
+        let setup = setup();
+        setup.log.record(&opened(START, &address)).unwrap();
+        let line = text(&setup.root.join(CURRENT));
+        assert!(!line.contains(carries), "{line}");
+        assert_eq!(line.lines().count(), 1, "{line}");
+        let read = setup.log.recent(10).unwrap();
+        assert_eq!(read.damaged, 0, "{line}");
+        let logged = read.entries[0].address.as_ref().expect("an address");
+        assert_eq!(logged.site(), site, "{line}");
+        assert_eq!((logged.has_path(), logged.has_query()), (path, query), "{line}");
+        let bytes = site.is_none().then_some(address.len() as u64);
+        assert_eq!(logged.unreadable_bytes(), bytes, "{line}");
+    }
+}
+
+/// A line an earlier Mimir wrote with the whole address is still an entry, and
+/// no more of it is handed on than would be written today.
+#[test]
+fn a_whole_address_of_an_earlier_mimir_is_read_as_where_it_leads() {
+    let setup = setup();
+    setup.log.record(&opened(START, "https://example.org")).unwrap();
+    let file = setup.root.join(CURRENT);
+    let whole = "\"https://example.org/a?token=x\"";
+    let line = text(&file).replace("\"https://example.org\"", whole);
+    assert!(line.contains(whole));
+    std::fs::write(&file, line).unwrap();
+    let read = setup.log.recent(10).unwrap();
+    assert_eq!(read.damaged, 0);
+    let expected = LoggedAddress::of("https://example.org/b?c");
+    assert_eq!(read.entries[0].address, Some(expected));
 }
 
 #[test]
@@ -2087,37 +2146,11 @@ fn the_address_of_a_refused_call_is_written_too() {
     setup.log.record(&refused).unwrap();
 
     let recent = setup.log.recent(10).unwrap();
-    assert_eq!(
-        recent.entries[0].address.as_deref(),
-        Some("https://example.org/secret-path")
-    );
+    assert_eq!(recent.entries[0].address, refused.address);
     assert_eq!(
         recent.entries[0].outcome,
         ReadOutcome::Refused("not_confirmed".to_owned())
     );
-}
-
-#[test]
-fn what_is_no_line_of_text_is_not_written_as_an_address() {
-    // The field is a place for one line of the address and for nothing
-    // that could start a second one.
-    let too_long = format!("https://example.org/{}", "a".repeat(2048));
-    for no_address in [
-        "",
-        "https://example.org/a\nb",
-        "https://example.org/a\rb",
-        "https://example.org/a\u{1b}[31mb",
-        "https://example.org/a\u{0}b",
-        too_long.as_str(),
-    ] {
-        let setup = setup();
-        assert!(
-            setup.log.record(&opened(START, no_address)).is_err(),
-            "{no_address:?}"
-        );
-        let written = std::fs::read_to_string(setup.root.join(CURRENT)).unwrap_or_default();
-        assert_eq!(written, "", "{no_address:?}");
-    }
 }
 
 #[test]
@@ -2141,38 +2174,19 @@ fn a_line_whose_key_is_none_of_the_list_is_damaged() {
     assert_eq!(setup.log.recent(10).unwrap().damaged, 1);
 }
 
+/// The longest name of a host a link may have.
 #[test]
-fn the_longest_address_a_link_may_have_still_fits_in_a_line() {
+fn the_longest_host_a_link_may_have_still_fits_in_a_line() {
     let setup = setup();
-    let longest = format!(
-        "https://example.org/{}",
-        "a".repeat(2048 - "https://example.org/".len())
-    );
+    let longest = format!("https://{}", "a".repeat(2048 - "https://".len()));
     assert_eq!(longest.len(), 2048);
 
     setup.log.record(&opened(START, &longest)).unwrap();
 
     let recent = setup.log.recent(10).unwrap();
     assert_eq!(recent.damaged, 0);
-    assert_eq!(recent.entries[0].address.as_deref(), Some(longest.as_str()));
-}
-
-#[test]
-fn an_address_whose_escapes_would_make_the_line_too_long_is_not_written() {
-    // Quotation marks are doubled in a line. 2048 of them do not fit in one
-    // line of 4 KiB with the rest of the entry: then nothing is written,
-    // and the call is refused by whoever asked.
-    let setup = setup();
-    let quotes = format!(
-        "https://e.org/{}",
-        "\"".repeat(2048 - "https://e.org/".len())
-    );
-
-    assert!(setup.log.record(&opened(START, &quotes)).is_err());
-    assert_eq!(
-        std::fs::read_to_string(setup.root.join(CURRENT)).unwrap_or_default(),
-        ""
-    );
+    let address = recent.entries[0].address.as_ref().expect("an address");
+    assert_eq!(address.site(), Some(longest.as_str()));
 }
 
 #[test]
@@ -2184,15 +2198,21 @@ fn a_line_whose_address_is_no_line_of_text_is_damaged() {
         .unwrap();
     let file = setup.root.join(CURRENT);
     let good = text(&file);
+    let site = "\"https://example.org\"";
+    let marked = "\"has_path\":true";
+    assert!(good.contains(site) && good.contains(marked));
     let bad_ones = [
-        good.replace("\"https://example.org/a\"", "\"https://example.org/a\\nb\""),
-        good.replace("\"https://example.org/a\"", "\"\""),
-        good.replace("\"https://example.org/a\"", "7"),
-        good.replace("\"https://example.org/a\"", "null"),
-        good.replace(
-            "\"https://example.org/a\"",
-            &format!("\"{}\"", "a".repeat(2049)),
-        ),
+        good.replace(site, "\"https://example.org/a\\nb\""),
+        good.replace(site, "\"\""),
+        good.replace(site, "7"),
+        good.replace(site, "null"),
+        good.replace(site, &format!("\"{}\"", "a".repeat(2049))),
+        // Beside the marks stands the site alone, and a mark is only `true`.
+        good.replace(site, "\"https://example.org/a\""),
+        good.replace(marked, "\"has_path\":false"),
+        good.replace(marked, "\"has_path\":\"/a\""),
+        good.replace(marked, "\"address_unreadable\":7"),
+        good.replace("\"address\":\"https://example.org\",", ""),
     ];
 
     for bad in bad_ones {
@@ -2448,10 +2468,9 @@ fn an_entry_of_a_hook_with_anything_more_than_event_and_pane_is_not_written() {
             size: Some(14),
             ..hooked("hook_stop")
         },
-        // The address is the one place for a text, and not for a hook:
-        // what an agent said never stands here.
+        // Where an address leads stands beside a call, and not beside a hook.
         AuditEntry {
-            address: Some("https://example.org/said".to_owned()),
+            address: Some(LoggedAddress::of("https://example.org/said")),
             ..hooked("hook_stop")
         },
         AuditEntry {
@@ -2494,8 +2513,14 @@ fn an_entry_of_a_hook_on_an_ssh_host_names_the_profile_of_the_host() {
             pane: None,
             ..over_ssh.clone()
         };
+        // Only with the second entry it may owe the log.
         let entry = AuditEntry { tool, ..by_user };
-        setup.log.record(&entry).unwrap();
+        assert!(setup.log.record(&entry).is_err(), "{tool}");
+        Intent::new(UsersChange::of_word(tool).expect("one of these changes"))
+            .of_profile(over_ssh.profile.clone())
+            .begin(&setup.log)
+            .unwrap()
+            .succeeded();
         let by_hook = AuditEntry {
             tool,
             ..over_ssh.clone()
@@ -2531,7 +2556,15 @@ fn what_the_core_saw_on_a_host_is_logged_as_the_cores_and_never_as_the_users() {
             profile: profile.clone(),
             ..done(START)
         };
-        setup.log.record(&followed).unwrap();
+        // What a removal clears away can fail, and goes through
+        // `audit::change`.
+        if let Some(change) = UsersChange::of_word(tool) {
+            let cleared = |profile| Intent::new(change).of_profile(profile).begin(&setup.log);
+            cleared(profile.clone()).unwrap().succeeded();
+            assert!(cleared(None).is_err(), "{tool}");
+        } else {
+            setup.log.record(&followed).unwrap();
+        }
         let nameless = AuditEntry {
             profile: None,
             ..followed.clone()
@@ -2877,19 +2910,22 @@ fn only_the_tools_that_open_a_pane_may_say_that_they_named_it() {
 // (`docs/SPEC.md`, "Gespeichertes Passwort oder Passphrase"): the profile and
 // the pane, never the secret and never the question.
 
-/// A stored secret given to `ssh` for the login of a profile in pane 3.
-fn login_given(time: u64) -> AuditEntry {
+const LOGIN_PROFILE: &str = "0123456789abcdef0123456789abcdef";
+
+/// A stored secret withheld from the login of a profile in pane 3. One that is
+/// given goes through `audit::change`.
+fn login_withheld(time: u64) -> AuditEntry {
     AuditEntry {
         time,
         role: mimir_core::audit::LOGIN,
         client: mimir_core::audit::LOGIN_CLIENT.to_owned(),
-        tool: "login_secret_given",
+        tool: "login_secret_withheld",
         level: None,
         pane: Some(3),
-        profile: Some("0123456789abcdef0123456789abcdef".to_owned()),
+        profile: Some(LOGIN_PROFILE.to_owned()),
         key: None,
         size: None,
-        outcome: AuditOutcome::Done,
+        outcome: AuditOutcome::Refused(RefusalCode::Barred),
         address: None,
         allowed_by: None,
         named: false,
@@ -2911,7 +2947,8 @@ fn key_used(time: u64) -> AuditEntry {
         tool: "login_key_used",
         pane: None,
         ssh_key: Some(SSH_KEY.to_owned()),
-        ..login_given(time)
+        outcome: AuditOutcome::Done,
+        ..login_withheld(time)
     }
 }
 
@@ -2925,11 +2962,12 @@ fn a_key_used_made_or_deleted_is_a_line_with_its_id_and_read_back() {
         ..key_used(START + 1)
     };
     setup.log.record(&made).unwrap();
-    let deleted = AuditEntry {
-        tool: "ssh_key_deleted",
-        ..made.clone()
-    };
-    setup.log.record(&deleted).unwrap();
+    Intent::new(UsersChange::SshKeyDeleted)
+        .at(START + 1)
+        .of_key(SSH_KEY)
+        .begin(&setup.log)
+        .unwrap()
+        .succeeded();
 
     assert_eq!(
         text(&setup.root.join(CURRENT)),
@@ -2978,7 +3016,7 @@ fn the_id_of_a_key_stands_beside_its_events_alone_and_is_an_id() {
         // A key beside another event of a login, or beside a tool.
         AuditEntry {
             ssh_key: Some(SSH_KEY.to_owned()),
-            ..login_given(START)
+            ..login_withheld(START)
         },
         AuditEntry {
             ssh_key: Some(SSH_KEY.to_owned()),
@@ -3020,12 +3058,14 @@ fn forwarded(time: u64) -> AuditEntry {
 fn a_stored_secret_given_or_withheld_is_a_line_with_the_profile_and_the_pane() {
     let setup = setup();
 
-    setup.log.record(&login_given(START)).unwrap();
-    let withheld = AuditEntry {
-        tool: "login_secret_withheld",
-        outcome: AuditOutcome::Refused(RefusalCode::Barred),
-        ..login_given(START + 1)
-    };
+    Intent::new(UsersChange::LoginSecretGiven)
+        .at(START)
+        .of_pane(Some(3))
+        .of_profile(Some(LOGIN_PROFILE.to_owned()))
+        .begin(&setup.log)
+        .unwrap()
+        .succeeded();
+    let withheld = login_withheld(START + 1);
     setup.log.record(&withheld).unwrap();
     // A token nobody knows names no profile.
     let unknown = AuditEntry {
@@ -3060,50 +3100,50 @@ fn an_entry_of_a_login_has_its_own_words_and_nothing_beside_them() {
     for wrong in [
         AuditEntry {
             tool: "read_pane",
-            ..login_given(START)
+            ..login_withheld(START)
         },
         AuditEntry {
             tool: "hook_stop",
-            ..login_given(START)
+            ..login_withheld(START)
         },
         AuditEntry {
             client: "claude-code".to_owned(),
-            ..login_given(START)
+            ..login_withheld(START)
         },
         AuditEntry {
             role: "mcp",
-            ..login_given(START)
+            ..login_withheld(START)
         },
         AuditEntry {
             role: HOOK,
             client: HOOK_CLIENT.to_owned(),
-            ..login_given(START)
+            ..login_withheld(START)
         },
         // Nothing of a call of a client beside it.
         AuditEntry {
             level: Some(4),
-            ..login_given(START)
+            ..login_withheld(START)
         },
         AuditEntry {
-            address: Some("https://example.org/".to_owned()),
-            ..login_given(START)
+            address: Some(LoggedAddress::of("https://example.org/")),
+            ..login_withheld(START)
         },
         AuditEntry {
             allowed_by: Some("developer_ssh".to_owned()),
-            ..login_given(START)
+            ..login_withheld(START)
         },
         AuditEntry {
             key: Some("escape"),
-            ..login_given(START)
+            ..login_withheld(START)
         },
         AuditEntry {
             named: true,
-            ..login_given(START)
+            ..login_withheld(START)
         },
         // A profile is an id and nothing else.
         AuditEntry {
             profile: Some("dev@build.example's password: ".to_owned()),
-            ..login_given(START)
+            ..login_withheld(START)
         },
     ] {
         assert!(setup.log.record(&wrong).is_err(), "{wrong:?}");
@@ -3250,7 +3290,7 @@ fn the_program_of_a_keyring_stands_beside_its_own_words_alone() {
     let program = "/usr/bin/gnome-keyring-daemon";
     setup
         .log
-        .record_with_keyring(&login_given(START), program)
+        .record_with_keyring(&login_withheld(START), program)
         .unwrap();
     let not_used = AuditEntry {
         role: mimir_core::audit::USER,
@@ -3259,7 +3299,7 @@ fn the_program_of_a_keyring_stands_beside_its_own_words_alone() {
         pane: None,
         profile: None,
         outcome: AuditOutcome::Refused(RefusalCode::Barred),
-        ..login_given(START + 1)
+        ..login_withheld(START + 1)
     };
     setup
         .log
@@ -3285,7 +3325,7 @@ fn the_program_of_a_keyring_stands_beside_its_own_words_alone() {
         assert!(
             setup
                 .log
-                .record_with_keyring(&login_given(START), odd)
+                .record_with_keyring(&login_withheld(START), odd)
                 .is_err(),
             "{odd:?}"
         );

@@ -543,13 +543,13 @@ impl Gate {
     fn developer_not_given(&self, before: DeveloperMode, target: DeveloperMode) -> bool {
         self.state().developer = before.at_most(target);
         if target.on && !before.on {
-            let _ = self.note_user("developer_mode_off");
+            self.or_missing(self.note_user("developer_mode_off"));
         }
         if target.ssh && !before.ssh {
-            let _ = self.note_user("developer_ssh_off");
+            self.or_missing(self.note_user("developer_ssh_off"));
         }
         if before.off_at_start && !target.off_at_start {
-            let _ = self.note_user("developer_off_at_start_on");
+            self.or_missing(self.note_user("developer_off_at_start_on"));
         }
         false
     }

@@ -435,10 +435,13 @@ pub(crate) fn remove(
     );
     match done {
         Ok(()) if note(AuditOutcome::Done) => Response::Done,
-        Ok(()) => refused(
-            ErrorCode::Unavailable,
-            "the old key was removed, but the log could not be written afterwards",
-        ),
+        Ok(()) => {
+            log.missing();
+            refused(
+                ErrorCode::Unavailable,
+                "the old key was removed, but the log could not be written afterwards",
+            )
+        }
         Err(why) => {
             let code = match why {
                 RemoveError::NotAsShown | RemoveError::Pattern => ErrorCode::Invalid,
@@ -446,8 +449,8 @@ pub(crate) fn remove(
             };
             // Said in the log only where it holds the entry from before
             // the write: the write failed.
-            if why == RemoveError::OwnFile {
-                let _ = note(AuditOutcome::Refused(RefusalCode::Busy));
+            if why == RemoveError::OwnFile && !note(AuditOutcome::Refused(RefusalCode::Busy)) {
+                log.missing();
             }
             refused(code, &why.to_string())
         }

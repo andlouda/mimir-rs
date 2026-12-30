@@ -145,7 +145,7 @@ impl Gate {
     pub(super) fn log_of_yeses(&self) {
         for word in self.misses.take_unlogged() {
             // It is so whether the entry can be written or not.
-            let _ = self.note_user(word);
+            self.or_missing(self.note_user(word));
         }
     }
 }

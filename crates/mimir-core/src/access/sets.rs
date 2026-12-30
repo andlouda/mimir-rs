@@ -605,7 +605,7 @@ impl Gate {
     /// Writes that they are off after all: the confirmation was logged, and
     /// then not carried out.
     pub(super) fn note_sets_not_confirmed(&self, content: &serde_json::Value) {
-        let _ = self.note_sets_of(content, SET_OFF);
+        self.or_missing(self.note_sets_of(content, SET_OFF));
     }
 
     fn note_sets_of(&self, content: &serde_json::Value, action: &'static str) -> bool {

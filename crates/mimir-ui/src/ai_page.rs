@@ -482,9 +482,10 @@ pub struct LogRow {
     pub key: Option<String>,
     /// The text size a `set_text_size` call chose, in pixels.
     pub size: Option<u32>,
-    /// The address a call opened or was refused to open, if it was about
-    /// one. It was written by a client or made from a remote: data.
-    pub address: Option<String>,
+    /// Where the address leads that a call opened or was refused to open, if
+    /// it was about one. The host was written by a client or came from a
+    /// remote: data.
+    pub address: Option<mimir_core::audit::LoggedAddress>,
     /// `"pane"` or the id of the rule that let the call through without a
     /// question.
     pub allowed_by: Option<String>,

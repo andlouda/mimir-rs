@@ -643,6 +643,11 @@ fn main() -> ExitCode {
         Ok(access) => (Some(access), String::new()),
         Err(reason) => (None, reason),
     };
+    // What the log of AI clients is owed and cannot write is counted with the
+    // lines of Mimir's own log.
+    if let Some(access) = &access {
+        core_log.counts_for(&access.log);
+    }
     // The role `test` is a client's only in a run in test mode: on the
     // socket of the program the user works with, nothing is a test.
     #[cfg(feature = "test-mode")]

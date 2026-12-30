@@ -283,7 +283,7 @@ impl Gate {
         };
         let narrowed = narrow(&shown.preset, &shown.plan, &mut switches);
         self.log_machine_takings();
-        let _ = self.note_chosen_preset(&shown.id);
+        self.or_missing(self.note_chosen_preset(&shown.id));
         for (what, how) in narrowed.taken {
             if !taken.iter().any(|(known, _)| *known == what) {
                 taken.push((what, how));
@@ -304,7 +304,7 @@ impl Gate {
         };
         // "Applied" alone would read as if all of it had worked.
         if !matches!(next, PresetNext::Done | PresetNext::Ask(_)) {
-            let _ = self.note_preset_of(PRESET_PARTLY, &id);
+            self.or_missing(self.note_preset_of(PRESET_PARTLY, &id));
         }
         PresetNarrowed { taken, next }
     }
@@ -377,7 +377,7 @@ impl Gate {
         };
         // Each thing that opened has its own line already; what was taken back
         // is closed whether the log takes this or not.
-        let _ = self.note_preset_of(word, &id);
+        self.or_missing(self.note_preset_of(word, &id));
         self.log_machine_takings();
         opened
     }

@@ -741,10 +741,10 @@ fn the_texts_say_what_the_log_holds_and_what_it_never_holds() {
     ] {
         assert!(what.contains(part), "{part}: {what}");
     }
-    // What it never holds, and the one text of a call that it does hold.
+    // What it never holds, and how little of an address.
     for part in [
         "It never holds what a client typed or ran, nor anything a pane shows.",
-        "Exception: the address a client opened or wanted to open",
+        "Of an address a client opened or wanted to open it holds only host and port",
     ] {
         assert!(what.contains(part), "{part}: {what}");
     }
@@ -3196,7 +3196,10 @@ fn every_word_the_core_can_write_has_a_text() {
         &log::SEAL_ACTIONS,
         &log::KEYRING_ACTIONS,
     ];
-    let of_the_core: [&[&str]; 2] = [&log::HOST_SEEN_EVENTS, &[log::CORE_LINES_LOST]];
+    let of_the_core: [&[&str]; 2] = [
+        &log::HOST_SEEN_EVENTS,
+        &[log::CORE_LINES_LOST, log::RECORD_NEVER_KEPT],
+    ];
     let of_a_login: [&[&str]; 3] = [&log::LOGIN_EVENTS, &log::KEY_EVENTS, &log::ACCEPTED_EVENTS];
     let of_a_hook: [&[&str]; 2] = [&log::HOOK_EVENTS, &[log::HOOK_CHECK]];
     let of_a_client: [&[&str]; 2] = [&log::CLIENT_EVENTS, &[log::NO_HELLO]];
@@ -3604,6 +3607,55 @@ fn a_row_of_a_port_forward_says_both_ports_and_the_profile() {
         mimir_ui::audit_page::line_of(&ended, None).tool,
         "remove_forward 127.0.0.1:3000"
     );
+}
+
+/// Fails if a row keeps back that an address had a path or a query, or shows
+/// a line without an address as one with.
+#[test]
+fn a_row_of_a_link_says_where_it_led_and_nothing_it_carried() {
+    let row = |address: &str| {
+        let opened = LogRow {
+            address: Some(mimir_core::audit::LoggedAddress::of(address)),
+            ..entry(
+                1_766_160_001_000,
+                "claude-code",
+                "open_link",
+                None,
+                Some(2),
+                LogOutcome::Done,
+            )
+        };
+        audit_page::line_of(&opened, None).pane.expect("the address")
+    };
+    let site = "address https://example.org";
+    assert_eq!(row("https://example.org/"), site);
+    assert_eq!(row("https://example.org/a"), format!("{site}, with a path"));
+    assert_eq!(row("https://example.org/?t=1"), format!("{site}, with a query"));
+    assert_eq!(
+        row("https://example.org/a?t=1"),
+        format!("{site}, with a path and a query")
+    );
+    assert_eq!(row("ftp://x"), "unreadable address, 7 bytes");
+}
+
+/// The second entry about a change of the user's that failed. Fails if the
+/// page calls it refused (nobody refused it), in its row or in the count.
+#[test]
+fn a_change_that_failed_is_said_to_have_failed_and_is_no_refusal() {
+    use mimir_core::audit::change::UsersChange;
+    let busy = || LogOutcome::Refused("busy".to_owned());
+    let failed = mimir_ui::text("audit.change_failed", "en");
+    for change in UsersChange::ALL {
+        let mut row = entry(at(14, 0, 0), "window", change.word(), None, None, busy());
+        row.role = "user".to_owned();
+        assert_eq!(audit_page::line_of(&row, None).outcome, failed);
+        assert!(!passes(&row, AuditFilter::Refused, ""), "{change:?}");
+        assert!(!passes(&row, AuditFilter::Done, ""), "{change:?}");
+    }
+    // A call of a client that Mimir had no room for was refused.
+    let call = entry(at(14, 0, 0), "claude-code", "read_pane", None, None, busy());
+    assert_ne!(audit_page::line_of(&call, None).outcome, failed);
+    assert!(passes(&call, AuditFilter::Refused, ""));
 }
 
 /// Finding KR-M1: a keyring that was not used is said in words with the

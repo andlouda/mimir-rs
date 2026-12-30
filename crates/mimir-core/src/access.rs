@@ -198,7 +198,8 @@
 //!   is a file the program in the pane can write, so its host is as much a
 //!   client's choice as an address it spells out (finding M1 of the audit
 //!   of 24 December 2026);
-//! - the audit entries of the call carry the address.
+//! - the audit entries of the call say where the address leads, and nothing
+//!   of what it carries ([`LoggedAddress`]).
 //!
 //! The executor is only ever handed `Tool::OpenLink`, with an address that
 //! passed all of this.
@@ -376,12 +377,12 @@ use mimir_proto::control::{
 };
 use mimir_proto::hidden::is_hidden;
 use mimir_proto::{forward_problem, AgentState, PaneAgent, PortForward, FORWARD_DEFAULT_HOST};
-use mimir_term::links::{is_web_link, MAX_ADDRESS_BYTES};
+use mimir_term::links::is_web_link;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::time::{sleep_until, timeout, Instant};
 
-use crate::audit::{is_profile_id, AuditEntry, AuditOutcome, AuditSink};
+use crate::audit::{is_profile_id, AuditEntry, AuditOutcome, AuditSink, LoggedAddress};
 use crate::bar_sets::{BAR_KIND, LOCAL_MODE_KIND};
 use crate::command::{self, Danger};
 use crate::forge;
@@ -3195,10 +3196,19 @@ impl Gate {
         }
     }
 
+    /// For an entry about something that holds whether the log took it
+    /// (`written`) or not: one it did not take is counted, and the window
+    /// says so.
+    fn or_missing(&self, written: bool) {
+        if !written {
+            self.audit.missing();
+        }
+    }
+
     /// Writes that simple commands in a pane are asked again. It holds
     /// whether the entry can be written or not.
     fn note_simple(&self, pane: u64, on: bool) {
-        let _ = self.audit.record(&self.simple_entry(pane, on));
+        self.audit.record_or_count(&self.simple_entry(pane, on));
     }
 
     /// How long the user gets to answer a question; `CONFIRM_PATIENCE`
@@ -4236,7 +4246,7 @@ impl Gate {
             }
         };
         if let Some(opening) = &opening {
-            record.address = Some(opening.url.clone());
+            record.address = Some(LoggedAddress::of(&opening.url));
             // The remote was asked of a host, and that takes a while: what
             // the user switched off or isolated meanwhile is refused before
             // a question could be put about it.
@@ -5818,12 +5828,11 @@ impl Service for Gate {
         };
         match admitted {
             Err(refusal) => {
-                // Refused either way; the entry is written if it can be. Of
-                // those over the limit only one in a while.
+                // Refused either way; an entry that cannot be written is
+                // counted. Of those over the limit only one in a while.
                 if noted {
-                    let _ = self
-                        .audit
-                        .record(&entry(AuditOutcome::Refused(refusal.code)));
+                    self.audit
+                        .record_or_count(&entry(AuditOutcome::Refused(refusal.code)));
                 }
                 Err(refused(None, refusal))
             }
@@ -5982,8 +5991,8 @@ struct Record {
     /// `TEXT_SIZES`. Any other number is refused and not taken into the
     /// log.
     size: Option<u32>,
-    /// The address the call opens or was refused to open.
-    address: Option<String>,
+    /// Where the address leads that the call opens or was refused to open.
+    address: Option<LoggedAddress>,
     /// The port here of a forward the call opens or ends, if it is one a
     /// forward may have.
     local_port: Option<u16>,
@@ -7009,24 +7018,6 @@ fn opens_address(tool: &Tool) -> bool {
     matches!(tool, Tool::OpenReference { .. } | Tool::OpenLink { .. })
 }
 
-/// An address as the log may hold it: its first line without control
-/// characters and without characters that hide, cut to
-/// `MAX_ADDRESS_BYTES` bytes. `None` if nothing is left.
-fn clean_address(address: &str) -> Option<String> {
-    let mut clean = String::new();
-    for character in address
-        .chars()
-        .take_while(|character| !breaks_line(*character))
-        .filter(|character| !is_hidden(*character))
-    {
-        if clean.len() + character.len_utf8() > MAX_ADDRESS_BYTES {
-            break;
-        }
-        clean.push(character);
-    }
-    (!clean.is_empty()).then_some(clean)
-}
-
 /// Whether an entry that is written only once in [`LIMITED_NOTED_MS`] is
 /// due now; if so, now counts as the time of the last one.
 fn is_due(last: &mut Option<u64>, now: u64) -> bool {
@@ -7089,7 +7080,7 @@ impl Record {
                 _ => None,
             },
             address: match tool {
-                Tool::OpenLink { url } => clean_address(url),
+                Tool::OpenLink { url } => Some(LoggedAddress::of(url)),
                 _ => None,
             },
             // The ports of a forward, each only if it is one a forward may

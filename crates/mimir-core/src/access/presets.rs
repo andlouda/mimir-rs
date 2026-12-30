@@ -361,7 +361,7 @@ impl Gate {
         }
         if click.removed > 0 {
             // It is gone whether the entry can be written or not.
-            let _ = self.note_preset(PRESET_REMOVED, id);
+            self.or_missing(self.note_preset(PRESET_REMOVED, id));
         }
         self.ring();
         click.removed > 0 && !click.failed
