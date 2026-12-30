@@ -45,6 +45,11 @@ impl IsolatedPanes {
             // Nor does the next start know of this run until its first write:
             // until then the record does not say that it is whole.
             self.known().unsure = true;
+            if !is_first {
+                // Nor can this run look at what the runs before it left: one
+                // of them may have been lost.
+                self.known().lost_before = Some(u64::MAX);
+            }
             self.withdraw(store);
             return;
         };
@@ -65,7 +70,10 @@ impl IsolatedPanes {
             // of any session of before that no pane ran isolated in it.
             let mut known = self.known();
             known.unsure |= left_by_a_run.is_some();
-            known.lost_before = left_by_a_run.map(|_| u64::MAX);
+            if left_by_a_run.is_some() {
+                known.lost_before = Some(u64::MAX);
+                known.lost_now = known.begun_anew.is_some();
+            }
         }
         self.prune(store, &turn, most);
         // Before this run notes anything. Where the next start would not know
@@ -118,8 +126,13 @@ impl IsolatedPanes {
     /// judged. An empty folder is never taken for "no pane ever ran
     /// isolated". `left_by_a_run` is what an earlier run left unsaid, which
     /// makes it begin anew by itself; `otherwise` what is said where the
-    /// record is not whole and no run says why. `false` where the record is
-    /// not whole now either.
+    /// record is not whole and no run says why, `None` at the first start of
+    /// all. `false` where the record is not whole now either.
+    ///
+    /// Whether a run was ever lost goes with it from beginning to beginning
+    /// ([`Horizon::lost_before_ms`]). Where the entry that would say so is
+    /// missing in a folder that was there (somebody removed it, or a run took
+    /// it away and never gave it back), nobody can say: then one was.
     fn begin_the_record(
         &self,
         store: &Store,
@@ -144,6 +157,14 @@ impl IsolatedPanes {
         // record that is not as it has to be, also an empty folder: the one
         // entry of it could not be written (`writing`, finding N2).
         self.known().begun_anew = left_by_a_run.or(otherwise);
+        let is_lost = left_by_a_run.is_some()
+            || (entries.known_since_ms.is_none() && otherwise.is_some());
+        if is_lost || entries.lost_before_ms.is_some() {
+            // Until it is written down again, for every session of before.
+            let mut known = self.known();
+            known.lost_before = Some(u64::MAX);
+            known.lost_now = is_lost;
+        }
         let now_ms = crate::record_clock::now_ms();
         // Later than every beginning before it, whatever the clock says: by
         // that time another run tells that the count was made anew.
@@ -153,12 +174,17 @@ impl IsolatedPanes {
         };
         let before = entries.known_since_ms.max(began);
         let since = before.map_or(now_ms, |before| now_ms.max(before.saturating_add(1)));
+        // Later than every time an entry names, so that only an entry of the
+        // time since can say how it stands with a session of before.
+        let lost_now = is_lost.then(|| since.max(entries.latest_ms().saturating_add(1)));
+        let lost_before_ms = entries.lost_before_ms.max(lost_now);
         let mut horizon = Horizon {
             known_since_ms: since,
             accounted_ms: now_ms
                 .max(entries.accounted_ms)
                 .max(entries.removed_ms.unwrap_or(0)),
             entries: 0,
+            lost_before_ms,
         };
         // If it cannot be written, the entries stay "not known". Counted
         // once it is there: the file it replaces may have been a damaged one.
@@ -173,7 +199,7 @@ impl IsolatedPanes {
             let _ = store.withdraw(KIND, HORIZON_ID);
             return false;
         }
-        self.known().lost_before = left_by_a_run.map(|_| since);
+        self.known().lost_before = lost_before_ms;
         true
     }
 
@@ -202,6 +228,7 @@ impl IsolatedPanes {
             known_since_ms: latest.max(since),
             accounted_ms: entries.accounted_ms,
             entries: entries.entries,
+            lost_before_ms: entries.lost_before_ms,
         };
         if !turn.begins(horizon.known_since_ms)
             || store.put(KIND, HORIZON_ID, &horizon).is_err()

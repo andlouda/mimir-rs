@@ -3,36 +3,40 @@
 //! (`core/peer_inside.rs`; `docs/SPEC.md`, "Mit einem Tresor belegt die
 //! Platte allein kein 'nicht isoliert'").
 //!
-//! Beside a vault nothing the disk alone says ends an isolation here either:
-//! an entry with a lifting, or with the end of its session, still says that a
-//! pane ran isolated there. It counts for a session tmux lists that could be
-//! the one of the entry, and never for one this run knows itself
-//! ([`LeftHere::could_be`]): a new session under an old name is nobody's
-//! past. An entry that was removed leaves nothing to go by: the stated limit.
+//! The same rule as for a pane that enters a session
+//! (`Known::is_unproven`): a session tmux lists that this run neither made nor
+//! noted anything of counts as left isolated where the record proves nothing
+//! of it. Beside a vault that is **every** such session, also one whose entry
+//! somebody removed, and it lasts until the user has entered it and lifted its
+//! isolation in this run. Without a vault it is what the entries say, what
+//! does not read, and the time of a run that was lost.
 
-use super::known::{is_lost, Known};
-use super::pane_records::{held_as, Made, PaneEntry};
+use super::pane_records::{held_as, Made};
 use super::{IsolatedPanes, Marked};
 
 /// See the top of this file.
-#[derive(Debug, Default)]
 pub(crate) struct LeftHere {
     /// Left isolated by the word of the entries themselves.
     stood: Vec<Marked>,
-    /// Isolated once, and only the disk says that this is over, while nobody
-    /// vouches for it.
-    unsealed: Vec<Marked>,
     /// The sessions this run knows itself: it made them, or noted last how it
     /// stands with them. For these only `stood` counts.
     known_here: Vec<Made>,
-    /// After a run nobody knows everything of: any session made before this
-    /// may have been left isolated (`known::is_lost`).
-    lost_before: Option<u64>,
+    /// The record, for what it proves of a session; `None` where nothing of
+    /// before is in doubt, or the core never kept a record.
+    doubted_by: Option<IsolatedPanes>,
+    /// Whether anybody vouched for the record when it was looked at.
+    vouched: bool,
 }
 
 impl LeftHere {
     pub(crate) fn is_empty(&self) -> bool {
-        self.stood.is_empty() && self.unsealed.is_empty() && self.lost_before.is_none()
+        self.stood.is_empty() && self.doubted_by.is_none()
+    }
+
+    /// Whether no entry names a session that was left isolated: all there is,
+    /// is doubt about sessions tmux may list.
+    pub(crate) fn names_none(&self) -> bool {
+        self.stood.is_empty()
     }
 
     /// Whether a session tmux lists under this name, with what tells it from
@@ -46,17 +50,13 @@ impl LeftHere {
             (None, _) => mark.held_in == held,
         };
         let is_known = made.is_some_and(|made| self.known_here.contains(&made));
-        let may_be = || is_lost(self.lost_before, made) || self.unsealed.iter().any(is_it);
-        self.stood.iter().any(is_it) || (!is_known && may_be())
+        let is_doubted = || {
+            self.doubted_by
+                .as_ref()
+                .is_some_and(|panes| panes.known().is_doubted_here(self.vouched, &held, made))
+        };
+        self.stood.iter().any(is_it) || (!is_known && is_doubted())
     }
-}
-
-fn marked(entry: &PaneEntry) -> Option<Marked> {
-    Some(Marked {
-        held_in: entry.held_in.clone()?,
-        made: entry.made(),
-        stood: true,
-    })
 }
 
 impl IsolatedPanes {
@@ -67,24 +67,25 @@ impl IsolatedPanes {
         self.refresh();
         let vouched = self.vouched();
         let known = self.known();
-        let standing = |known: &Known, vouched: bool| -> Vec<Marked> {
-            let all = known.standing_by(None, vouched).into_iter();
-            all.filter(|(_, stood)| *stood)
-                .filter_map(|(entry, _)| marked(entry))
-                .collect()
-        };
-        let mut unsealed = Vec::new();
-        if !vouched {
-            unsealed = standing(&known, false);
-            unsealed.extend(known.said_over(None).filter_map(marked));
-        }
+        let standing = known.standing_by(None, true).into_iter();
+        let stood = standing
+            .filter(|(_, stood)| *stood)
+            .filter_map(|(entry, _)| {
+                Some(Marked {
+                    held_in: entry.held_in.clone()?,
+                    made: entry.made(),
+                    stood: true,
+                })
+            })
+            .collect();
         let mut known_here = made_here;
         known_here.extend(known.noted_sessions(None));
+        let is_in_doubt = self.keeps() && known.doubts_some_here(vouched);
         LeftHere {
-            stood: standing(&known, true),
-            unsealed,
+            stood,
             known_here,
-            lost_before: known.lost_before,
+            doubted_by: is_in_doubt.then(|| self.clone()),
+            vouched,
         }
     }
 }

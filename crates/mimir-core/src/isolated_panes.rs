@@ -80,7 +80,7 @@ pub mod read_side;
 mod starting;
 mod writing;
 
-use known::{Known, Period};
+use known::{Asked, Known, Period};
 #[cfg(test)]
 use pane_records::KIND;
 use pane_records::{Ended, Entries, Made, PaneEntry, MAX_ENTRIES};
@@ -219,19 +219,26 @@ impl IsolatedPanes {
     /// none of its panes ran isolated, `None` where it cannot say that (it was
     /// not whole when this run began, or nobody vouches for it); and whether
     /// anything it says or lacks of this session proves something
-    /// (`known::is_unproven`). Reads the disk.
+    /// (`Known::is_unproven`). Reads the disk.
     pub(crate) fn speaks(&self, made: Option<Made>) -> (Option<u64>, bool) {
         self.refresh();
         let vouched = self.vouched();
         let known = self.known();
         let since = known.speaks_since.filter(|_| vouched);
-        let proves = !known::is_unproven(vouched, known.lost_before, made);
+        let proves = !known.is_unproven(vouched, Asked::Here(made));
         (since, proves)
     }
 
-    /// Whether this start found a run nobody knows everything of.
+    /// Whether some run before this one was lost, as far as anybody knows:
+    /// sessions of its time prove nothing.
     pub(crate) fn lost_a_run(&self) -> bool {
         self.known().lost_before.is_some()
+    }
+
+    /// Whether this start found that itself: then the word of the start says
+    /// what follows ([`IsolatedPanes::why_begun_anew`]).
+    pub(crate) fn lost_now(&self) -> bool {
+        self.known().lost_now
     }
 
     /// Whether this start began the record anew, and why. Said once.
@@ -366,7 +373,7 @@ impl IsolatedPanes {
 
     /// The same for a session on a host that is taken up again. While nobody
     /// vouches for the record, or after a run nobody knows everything of
-    /// (`known::is_unproven`), neither a lifting nor a missing entry on the
+    /// (`Known::is_unproven`), neither a lifting nor a missing entry on the
     /// disk says "not isolated": only that this run made the session, or what
     /// it noted of it last itself. May look at the disk.
     pub(crate) fn begins_isolated_on_host(&self, profile: &str, session: &str) -> bool {
@@ -376,8 +383,7 @@ impl IsolatedPanes {
         let known = self.known();
         let known_here = known.made_on_hosts.contains(session)
             || known.noted_here(Some(profile), held).is_some();
-        // Its time is by the clock of the host, so nothing is made of it.
-        let is_unproven = known::is_unproven(vouched, known.lost_before, None);
+        let is_unproven = known.is_unproven(vouched, Asked::OnHost(profile, held));
         known.left_isolated(Some(profile), held) || (keeps && is_unproven && !known_here)
     }
 
@@ -499,11 +505,14 @@ impl IsolatedPanes {
             period.entry.lifted_ms = Some(now_ms);
             return known.keep(period);
         };
-        // What the core began isolated itself is carried over from the
-        // pane before, whatever the window knew when it said so.
-        let how = match how {
-            IsolatedHow::Provisional if known.carried.contains(&pane) => IsolatedHow::Carried,
-            other => other,
+        // What the core began isolated itself it knows the reason of,
+        // whatever the window knew when it said so.
+        let how = match (how, known.carried.get(&pane)) {
+            (
+                IsolatedHow::Provisional | IsolatedHow::Carried | IsolatedHow::Unproven,
+                Some(own),
+            ) => *own,
+            (other, _) => other,
         };
         let real = how != IsolatedHow::Provisional;
         if let Some(period) = known.now.get_mut(&pane) {
@@ -591,9 +600,28 @@ impl IsolatedPanes {
     }
 
     /// The core begins this pane isolated itself: the isolation of its
-    /// session stood.
-    pub(crate) fn carried(&self, pane: u64) {
-        self.known().carried.insert(pane);
+    /// session stood, or, with `is_unproven`, nothing says so and nothing
+    /// proves otherwise.
+    pub(crate) fn carried(&self, pane: u64, is_unproven: bool) {
+        let how = if is_unproven {
+            IsolatedHow::Unproven
+        } else {
+            IsolatedHow::Carried
+        };
+        self.known().carried.insert(pane, how);
+    }
+
+    /// Whether the entries themselves say that the isolation of this session
+    /// stood, so that a pane that begins isolated in it carries that on. From
+    /// memory.
+    pub(crate) fn says_it_stood(
+        &self,
+        profile: Option<&str>,
+        session: &str,
+        made: Option<Made>,
+    ) -> bool {
+        self.known()
+            .says_it_stood(profile, &pane_records::held_as(session), made)
     }
 
     /// The core begins this pane closed: it enters a session of before.
@@ -683,12 +711,15 @@ impl IsolatedPanes {
     /// began isolated and the window has not said a word about yet.
     pub(crate) fn isolated_now(&self) -> Vec<u64> {
         let known = self.known();
-        let mut panes: Vec<u64> = known.now.keys().chain(&known.carried).copied().collect();
+        let mut panes: Vec<u64> = known.now.keys().chain(known.carried.keys()).copied().collect();
         panes.sort_unstable();
         panes.dedup();
         panes
     }
 }
+
+#[cfg(test)]
+mod lost_tests;
 
 #[cfg(test)]
 mod many_tests;

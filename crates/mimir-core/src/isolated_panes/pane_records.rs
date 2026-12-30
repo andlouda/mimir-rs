@@ -85,6 +85,13 @@ pub struct Horizon {
     /// one.
     #[serde(default)]
     pub entries: u64,
+    /// Before this time a run of Mimir was lost: it ended without a word or
+    /// owed something, so a pane may have run isolated that no entry names
+    /// (`super::known::Known::is_unproven`). Later than every time an entry
+    /// named then. Kept through every later beginning, never set back; `None`
+    /// where no run was lost, and in one an older Mimir wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_before_ms: Option<u64>,
 }
 
 /// How an isolation ended.
@@ -260,6 +267,8 @@ pub struct Entries {
     pub accounted_ms: u64,
     /// How many entries there have to be ([`Horizon::entries`]).
     pub entries: u64,
+    /// Before which time a run was lost ([`Horizon::lost_before_ms`]).
+    pub lost_before_ms: Option<u64>,
     /// The entry that says since when lies ahead of the clock
     /// ([`AHEAD_MS`]), or the file that says when the record began last does,
     /// or does not read. It is in `unjudged`, and nobody begins the record
@@ -387,7 +396,9 @@ fn latest_time() -> u64 {
 }
 
 fn is_ahead(horizon: &Horizon, latest: u64) -> bool {
-    horizon.known_since_ms > latest || horizon.accounted_ms > latest
+    horizon.known_since_ms > latest
+        || horizon.accounted_ms > latest
+        || horizon.lost_before_ms.is_some_and(|lost| lost > latest)
 }
 
 /// The entry that says since when the entries are whole, as the disk has it
@@ -435,6 +446,7 @@ pub fn read(store: &Store) -> Result<Entries, StoreError> {
             entries.known_since_ms = Some(since.max(horizon.known_since_ms));
             entries.accounted_ms = entries.accounted_ms.max(horizon.accounted_ms);
             entries.entries = horizon.entries;
+            entries.lost_before_ms = entries.lost_before_ms.max(horizon.lost_before_ms);
             continue;
         }
         match serde_json::from_value::<PaneEntry>(value.clone()) {
@@ -523,6 +535,12 @@ impl Entries {
             .into_iter()
             .flatten()
             .fold(entry.since_ms, |latest, time| latest.max(time))
+    }
+
+    /// The latest time any entry names; 0 where there is none.
+    pub(super) fn latest_ms(&self) -> u64 {
+        let times = self.kept.iter().map(|kept| Self::over_at(&kept.entry));
+        times.max().unwrap_or(0)
     }
 
     /// The entries that go when there are more than `most`, each with its

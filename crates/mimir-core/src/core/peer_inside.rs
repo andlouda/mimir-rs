@@ -115,7 +115,10 @@ async fn placed_in(host: &dyn Host, roots: Vec<Root>, left: &LeftHere, pid: u32)
 /// in its own words that no server runs, none of them runs any more; every
 /// other "no" says nothing of them (finding N3 of the review of 27 December
 /// 2026: a server of another version, or one whose socket was removed, goes
-/// on with the agent in it).
+/// on with the agent in it). One exception: where there is no program `tmux`
+/// on this machine and no entry names such a session, there is only doubt
+/// about sessions nobody could have; else no client would ever come in again
+/// beside a vault, or after a run that was lost.
 async fn first_processes(host: &dyn Host, roots: Vec<Root>, left: &LeftHere) -> (Vec<u32>, bool) {
     let mut processes = Vec::new();
     let mut all_known = true;
@@ -135,9 +138,17 @@ async fn first_processes(host: &dyn Host, roots: Vec<Root>, left: &LeftHere) -> 
     let listed = match list(host).await {
         Some(Listed::Whole(listed)) => listed,
         Some(Listed::NoServer) if sessions.is_empty() => return (processes, all_known),
-        Some(Listed::NoServer | Listed::NoSocket | Listed::Refused | Listed::Partial) | None => {
-            return (processes, false)
+        Some(Listed::NotInstalled) if sessions.is_empty() && left.names_none() => {
+            return (processes, all_known)
         }
+        Some(
+            Listed::NoServer
+            | Listed::NoSocket
+            | Listed::Refused
+            | Listed::Partial
+            | Listed::NotInstalled,
+        )
+        | None => return (processes, false),
     };
     let was_left = |one: &ListedSession| left.could_be(&one.name, made_of(one));
     // A session that is not listed is over: nothing runs in it.

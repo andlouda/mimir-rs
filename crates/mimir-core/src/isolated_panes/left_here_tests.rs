@@ -54,26 +54,58 @@ fn over(entry: &mut PaneEntry) {
     entry.session_over_ms = entry.until_ms;
 }
 
-/// Fails if a lifting or the end of a session that only the disk says lets
-/// the agent of that session in beside a vault (`unsealed` left empty, or
-/// `Known::read` passing over an entry whose session is over), or if anything
-/// changes without a vault.
+/// Removes every entry of a pane, and corrects the count: nothing is left to
+/// see it by.
+fn removed(directory: &Path) {
+    let store = Store::open(directory).unwrap();
+    for kept in pane_records::read(&store).unwrap().kept {
+        let file = directory.join(KIND).join(format!("{}.json", kept.id));
+        std::fs::remove_file(file).unwrap();
+    }
+    let mut horizon = pane_records::horizon_of(&store).expect("whole");
+    horizon.entries = 0;
+    store
+        .put(KIND, pane_records::HORIZON_ID, &horizon)
+        .unwrap();
+}
+
+/// Fails if a lifting, the end of a session or a missing entry that only the
+/// disk says lets the agent of that session in beside a vault
+/// (`Known::is_unproven` not asked in `left_here`, or without `vouched`), or
+/// if anything changes without a vault. Beside one every session this run
+/// neither made nor noted counts, whatever it is called.
 #[test]
 fn beside_a_vault_the_disk_alone_frees_no_session_that_was_left_isolated() {
     type Change = fn(&mut PaneEntry);
-    for (what, change) in [("lifted", lifted as Change), ("over", over as Change)] {
+    for (what, change) in [
+        ("lifted", Some(lifted as Change)),
+        ("over", Some(over as Change)),
+        ("removed", None),
+    ] {
         for (vault, counts) in [
             (MemorySeals::locked(), true),
             (MemorySeals::not_set_up(), false),
         ] {
             let place = tempfile::tempdir().unwrap();
-            left_and_changed(place.path(), Some(OLD), change);
-            let left = run(place.path(), &vault).left_here(Vec::new());
+            left_and_changed(place.path(), Some(OLD), |entry| {
+                if let Some(change) = change {
+                    change(entry);
+                }
+            });
+            if change.is_none() {
+                removed(place.path());
+            }
+            let panes = run(place.path(), &vault);
+            assert_eq!(panes.why_begun_anew(), None, "unnoticed: {what}");
+            let left = panes.left_here(Vec::new());
             assert_eq!(left.could_be("pane-3", Some(OLD)), counts, "{what}");
             assert_eq!(left.could_be("pane-9", Some(OLD)), counts, "renamed");
             assert_eq!(left.is_empty(), !counts, "{what}");
-            // A new session under the old name is another one.
+            assert!(left.names_none(), "no entry says so: {what}");
+            // One this run made is nobody's past; any other one may be.
+            let left = panes.left_here(vec![NEW]);
             assert!(!left.could_be("pane-3", Some(NEW)), "{what}");
+            assert_eq!(left.could_be("pane-3", None), counts, "{what}");
         }
     }
     // What the entries themselves say counts with and without.
@@ -85,17 +117,55 @@ fn beside_a_vault_the_disk_alone_frees_no_session_that_was_left_isolated() {
     }
 }
 
-/// An entry without a time finds its session by the name. Fails if a session
-/// this run made itself under that name counts as it (`known_here`).
+/// An entry without a time finds its session by the name, also without a
+/// vault. Fails if `could_be` passes over a mark that has no time.
 #[test]
-fn an_entry_without_a_time_counts_by_its_name_and_not_for_a_session_of_this_run() {
+fn an_entry_without_a_time_counts_by_its_name() {
     let place = tempfile::tempdir().unwrap();
-    left_and_changed(place.path(), None, over);
-    let panes = run(place.path(), &MemorySeals::locked());
-    let left = panes.left_here(vec![NEW]);
+    left_and_changed(place.path(), None, |_| {});
+    let panes = run(place.path(), &MemorySeals::not_set_up());
+    let left = panes.left_here(Vec::new());
     assert!(left.could_be("pane-3", Some(OLD)));
-    assert!(!left.could_be("pane-3", Some(NEW)), "made in this run");
     assert!(!left.could_be("pane-5", Some(OLD)));
+    assert!(!left.names_none());
+}
+
+/// Fails if the look at clients passes over an entry that does not read
+/// (`Known::is_doubted_here` without `half_reads` or without
+/// `unread_could_say_so`): the agent of an isolated session could damage its
+/// entry and come in, although a pane that enters the session is isolated.
+#[test]
+fn an_entry_that_does_not_read_keeps_the_agent_of_what_it_could_concern_out() {
+    for (damaged, names_it) in [
+        (
+            serde_json::json!({"pane": "x", "held_in": "pane-3", "since_ms": 5}),
+            true,
+        ),
+        (serde_json::json!({"pane": "x", "since_ms": 5}), false),
+    ] {
+        let place = tempfile::tempdir().unwrap();
+        run(place.path(), &MemorySeals::not_set_up()).ends();
+        let store = Store::open(place.path()).unwrap();
+        store
+            .put(KIND, &Store::new_id().unwrap(), &damaged)
+            .unwrap();
+        let panes = run(place.path(), &MemorySeals::not_set_up());
+        let left = panes.left_here(vec![NEW]);
+        assert!(!left.is_empty());
+        assert!(left.could_be("pane-3", Some(OLD)), "{damaged}");
+        assert_eq!(left.could_be("pane-5", Some(OLD)), !names_it, "{damaged}");
+        assert!(!left.could_be("pane-3", Some(NEW)), "made in this run");
+    }
+}
+
+/// A core without a place for its data never kept a record, so none is
+/// missing. Fails if `left_here` doubts there (`keeps` not asked).
+#[test]
+fn a_core_that_keeps_no_record_doubts_no_session() {
+    let panes = IsolatedPanes::of(Place::NoPlace).beside(Seals::new(MemorySeals::locked()));
+    let left = panes.left_here(Vec::new());
+    assert!(left.is_empty());
+    assert!(!left.could_be("pane-3", Some(OLD)));
 }
 
 /// Fails if what this run noted last of a session does not count: the user
@@ -141,9 +211,10 @@ fn a_vault_made_during_the_run_counts_from_the_next_question_on() {
 
 /// A run left something unsaid: what ran isolated in it is not known, so any
 /// session of its time may have, also where there never was a vault. Fails if
-/// `known::is_unproven` leaves the lost run out, if `left_here` or
+/// `Known::is_unproven` leaves the lost run out, if `left_here` or
 /// `begins_isolated_on_host` do not ask it, if `begin_the_record` does not
-/// note the run, or if what this run knows itself does not count.
+/// note the run, or if what this run knows itself does not count. How long
+/// that holds: `lost_tests.rs`.
 #[test]
 fn a_session_of_the_time_of_a_run_nobody_knows_everything_of_counts_as_left_isolated() {
     let now_s = crate::record_clock::now_ms() / 1_000;
@@ -176,13 +247,14 @@ fn a_session_of_the_time_of_a_run_nobody_knows_everything_of_counts_as_left_isol
         assert!(left.could_be("pane-3", Some(OLD)) && left.could_be("pane-3", None));
         assert!(!left.could_be("pane-3", later));
         assert!(!panes.left_here(vec![OLD]).could_be("pane-3", Some(OLD)));
-        drop(panes);
-
-        // Nothing of that where the runs before ended as they should.
-        let panes = run(place.path(), &vault);
-        assert!(!panes.lost_a_run() && panes.speaks(Some(OLD)).1);
-        assert!(panes.left_here(Vec::new()).is_empty());
     }
+    // Nothing of that where the runs before ended as they should.
+    let place = tempfile::tempdir().unwrap();
+    let vault = MemorySeals::not_set_up();
+    run(place.path(), &vault).ends();
+    let panes = run(place.path(), &vault);
+    assert!(!panes.lost_a_run() && panes.speaks(Some(OLD)).1);
+    assert!(panes.left_here(Vec::new()).is_empty());
 }
 
 /// Two runs on one directory: the second isolates a session the first knows
@@ -215,7 +287,7 @@ fn a_run_learns_what_another_isolated_before_it_opens_anything() {
 /// (`Known::new`).
 #[test]
 fn what_nobody_has_looked_at_is_not_vouched_for() {
-    assert!(!super::Known::new().vouched);
+    assert!(!crate::isolated_panes::known::Known::new().vouched);
     let panes = IsolatedPanes::of(Place::NoPlace);
     assert!(panes.was_vouched(), "looked at by the start");
 }

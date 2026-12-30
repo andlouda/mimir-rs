@@ -722,3 +722,51 @@ async fn a_session_of_before_the_record_is_entered_closed_and_the_user_is_told_o
         .count();
     assert_eq!(times, 1);
 }
+
+/// A run was lost, and nobody entered the session in the run after it. In the
+/// one after that it still begins isolated, the user hears why, once, and the
+/// entry says that Mimir did it; lifted once, it stays lifted. Fails if the
+/// lost run is forgotten with the start that found it
+/// (`Horizon::lost_before_ms`), if `say_unproven` says nothing then, or if
+/// `State::adopt` does not hand on that nothing said so.
+#[tokio::test]
+async fn a_session_of_before_a_lost_run_begins_isolated_until_it_was_lifted_once() {
+    let Some(server) = Server::start() else {
+        return;
+    };
+    let data = tempfile::tempdir().unwrap();
+    let folder = data.path().join("isolated_pane");
+    let (core, events) = server.core(data.path());
+    let _seen = kept(events);
+    let pane = open(&core, "pane-7").await;
+    shows(&core, pane, "before").await;
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+    // What a run leaves that was killed. The time of a session is in seconds.
+    std::fs::write(folder.join(format!("run-{}.open", "0a".repeat(16))), b"").unwrap();
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    let (core, _events) = server.core(data.path());
+    timeout(PATIENCE, core.stop()).await.expect("stops in time");
+
+    let why = mimir_proto::RecordIncomplete::LostEarlier;
+    let told = Event::IsolatedRecordIncomplete { why };
+    for (isolated, times) in [(true, 1), (false, 0)] {
+        let (core, events) = server.core(data.path());
+        let seen = kept(events);
+        let pane = open(&core, "pane-7").await;
+        assert_eq!(began(&seen, pane).await, (isolated, true));
+        if isolated {
+            let (isolated, how) = (true, IsolatedHow::Carried);
+            let as_the_window = Request::SealRecord { pane, isolated, how };
+            assert_eq!(core.request(as_the_window).await, Response::Done);
+            isolation(&core, pane, false).await;
+        }
+        let said = seen.lock().unwrap().iter().filter(|event| **event == told).count();
+        assert_eq!(said, times);
+        timeout(PATIENCE, core.stop()).await.expect("stops in time");
+    }
+    let is_unproven = std::fs::read_dir(&folder).unwrap().any(|file| {
+        let text = std::fs::read_to_string(file.unwrap().path()).unwrap_or_default();
+        text.contains("\"unproven\"")
+    });
+    assert!(is_unproven, "the entry says that Mimir isolated it");
+}
