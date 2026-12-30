@@ -428,6 +428,9 @@ const PROCESSES: &str = r#"LC_ALL=C; export LC_ALL; exec ps -eo pid=,ppid=,args=
 const SHELL_WAITS: &str = r#"p=$1; stat=$(cat -- "/proc/$p/stat" 2>/dev/null) || exit 0; [ -n "$stat" ] || exit 0; printf '%s\n' "$stat"; set -f; set -- ${stat##*') '}; tty=$5 front=$6; [ "$tty" -ge 0 ] 2>/dev/null || tty=; [ "$front" -ge 0 ] 2>/dev/null || { printf 'front?\ntermios?\n'; exit 0; }; echo front; set +f; cat /proc/[0-9]*/stat 2>/dev/null | { set -f; while IFS= read -r line || [ -n "$line" ]; do set -- ${line##*') '}; [ "$3" = "$front" ] && printf '%s\n' "$line"; done; }; set -f; modes=; if [ -n "$tty" ] && [ $(( (tty >> 8) & 4095 )) -eq 136 ]; then pts=/dev/pts/$(( (tty & 255) | ((tty >> 12) & 1048320) )); stty=$(command -v stty) || stty=/bin/stty; [ -c "$pts" ] && modes=$(LC_ALL=C "$stty" -a <"$pts" 2>/dev/null) || modes=; fi; if [ -n "$modes" ]; then printf 'termios'; printf ' %s' $modes; printf '\n'; else echo 'termios?'; fi"#;
 /// Where the process `$1` works, as the system of the host says it.
 const WORKING_DIRECTORY: &str = r#"exec readlink -- "/proc/$1/cwd""#;
+/// The home of the login on the host, as the server of the login says it,
+/// and what it resolves to, a line each.
+const LOGIN_HOMES: &str = r#"[ -n "$HOME" ] || exit 0; printf '%s\n' "$HOME"; cd -- "$HOME" 2>/dev/null && pwd -P"#;
 /// What every script begins with that asks Git on a host: without Git it
 /// says that the host lacks it (45), and `g` is Git with everything off
 /// that the configuration of a repository could start, as on this machine
@@ -3390,6 +3393,21 @@ impl Host for SshHost {
         })
     }
 
+    /// Asked with a fixed script that takes no word of the caller and writes
+    /// nothing.
+    fn login_homes(&self) -> Answer<'_, Result<Vec<String>, HostError>> {
+        Box::pin(async move {
+            let most = Most::Whole(2 * (MAX_DIRECTORY_BYTES + 1));
+            match self.side_within(LOGIN_HOMES, &[], None, most).await {
+                Ok(told) => Ok(crate::host::homes_of(
+                    told.split(|byte| *byte == b'\n').filter_map(directory_text),
+                )),
+                Err(HostError::NotConnected) => Err(HostError::NotConnected),
+                Err(_) => Ok(Vec::new()),
+            }
+        })
+    }
+
     /// Read with a fixed script over the connection that stands; it takes
     /// no word of the caller and writes nothing. A host that sends more
     /// than an answer can be is refused as the side channel refuses it.
@@ -4991,6 +5009,7 @@ mod tests {
             FIRST_PROCESS,
             PROCESSES,
             WORKING_DIRECTORY,
+            LOGIN_HOMES,
             REMOTE_ORIGIN,
             GIT_HEAD,
             GIT_TOP,
