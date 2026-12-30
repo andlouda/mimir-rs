@@ -470,17 +470,21 @@ impl Watch {
 }
 
 #[cfg(test)]
+#[path = "vault_watch_time_tests.rs"]
+mod time_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::secrets::{HeldCopy, Secret, SecretError};
 
     const MASTER: &str = "not-a-real-master-password";
 
-    fn master() -> Secret {
+    pub(super) fn master() -> Secret {
         Secret::new(MASTER.as_bytes().to_vec())
     }
 
-    fn watch_of(vault: &Arc<Vault>, events: mpsc::Sender<Event>) -> Watch {
+    pub(super) fn watch_of(vault: &Arc<Vault>, events: mpsc::Sender<Event>) -> Watch {
         Watch {
             vault: Some(Arc::clone(vault)),
             teller: None,
@@ -493,7 +497,7 @@ mod tests {
         }
     }
 
-    fn open_vault(place: &std::path::Path) -> Arc<Vault> {
+    pub(super) fn open_vault(place: &std::path::Path) -> Arc<Vault> {
         let vault = Arc::new(Vault::open(&place.join("vault")));
         vault.set_up(&master()).unwrap();
         assert!(vault.is_open());
@@ -643,92 +647,8 @@ mod tests {
         }
     }
 
-    const SOURCES: [LockSource; 2] = [LockSource::Logind, LockSource::ScreenSaver];
-
-    /// "Only on screen lock and suspend" counted as "never by time" as soon as
-    /// a subscription stood: with a locker that tells nobody, only a suspend
-    /// locked the vault. Now the time holds until a lock is heard, and again
-    /// once the source that heard it is gone, which the window is told once.
-    ///
-    /// Fails if `held` asks whether a source stands and not whether it was
-    /// heard, if a screen that was found locked counts as heard, if a lost
-    /// subscription keeps what it heard, or if the word is said at every look.
-    #[test]
-    fn never_by_time_holds_from_the_first_lock_heard_to_the_end_of_that_source() {
-        let place = tempfile::tempdir().unwrap();
-        let vault = open_vault(place.path());
-        let hour = Duration::from_secs(3_600);
-        for source in SOURCES {
-            let (events, mut told) = mpsc::channel(4);
-            let mut watch = watch_of(&vault, events);
-            *watch.auto_lock.lock().unwrap() =
-                AutoLockSetting::chosen_in_window(VaultAutoLock::OnlyScreenLockAndSuspend);
-            let locks_after_an_hour = |watch: &mut Watch| {
-                if !vault.is_open() {
-                    vault.unlock(&master()).unwrap();
-                }
-                watch.look(Instant::now() + hour, None);
-                !vault.is_open()
-            };
-            watch.screen_seen(source, Seen::Watching(true));
-            assert!(locks_after_an_hour(&mut watch), "{source:?} stands");
-            watch.screen_seen(source, Seen::FoundLocked);
-            assert!(locks_after_an_hour(&mut watch), "{source:?} was read");
-
-            watch.screen_seen(source, Seen::ScreenLocked);
-            assert!(!locks_after_an_hour(&mut watch), "{source:?} was heard");
-            assert!(told.try_recv().is_err(), "nothing was lost yet");
-
-            watch.screen_seen(source, Seen::Watching(false));
-            assert_eq!(told.try_recv(), Ok(Event::VaultTimeCountsAgain {}));
-            assert!(locks_after_an_hour(&mut watch), "{source:?} is gone");
-            // Neither a second try that fails nor one that stands says it
-            // again, and what was heard before is over.
-            for stands in [false, true] {
-                watch.screen_seen(source, Seen::Watching(stands));
-                watch.say_time_counts();
-                assert!(told.try_recv().is_err());
-                assert!(locks_after_an_hour(&mut watch), "{source:?} again");
-            }
-        }
-    }
-
-    /// Fails if the word is lost in a full queue, if it is said although a
-    /// lock was heard anew meanwhile, or if it is said where the user chose a
-    /// time.
-    #[test]
-    fn the_word_that_the_time_counts_again_waits_and_is_said_only_while_true() {
-        let place = tempfile::tempdir().unwrap();
-        let vault = open_vault(place.path());
-        let (events, mut told) = mpsc::channel(1);
-        let mut watch = watch_of(&vault, events);
-        let source = LockSource::Logind;
-        let heard_and_lost = |watch: &mut Watch| {
-            watch.screen_seen(source, Seen::Watching(true));
-            watch.screen_seen(source, Seen::ScreenLocked);
-            watch.screen_seen(source, Seen::Watching(false));
-        };
-        // A time is chosen: nothing changes with the source.
-        heard_and_lost(&mut watch);
-        assert!(told.try_recv().is_err());
-
-        *watch.auto_lock.lock().unwrap() =
-            AutoLockSetting::chosen_in_window(VaultAutoLock::OnlyScreenLockAndSuspend);
-        watch.events.try_send(Event::KeyWaits {}).unwrap();
-        heard_and_lost(&mut watch);
-        assert_eq!(told.try_recv(), Ok(Event::KeyWaits {}));
-        assert!(told.try_recv().is_err());
-        watch.say_time_counts();
-        assert_eq!(told.try_recv(), Ok(Event::VaultTimeCountsAgain {}));
-
-        watch.events.try_send(Event::KeyWaits {}).unwrap();
-        heard_and_lost(&mut watch);
-        watch.screen_seen(source, Seen::Watching(true));
-        watch.screen_seen(source, Seen::ScreenLocked);
-        assert_eq!(told.try_recv(), Ok(Event::KeyWaits {}));
-        watch.say_time_counts();
-        assert!(told.try_recv().is_err(), "it does not lock by time now");
-    }
+    /// Both sources of a screen lock.
+    pub(super) const SOURCES: [LockSource; 2] = [LockSource::Logind, LockSource::ScreenSaver];
 
     /// A suspend the two clocks show locks at the next look. Fails if
     /// `Watch::look` does not ask the sleep watch.
