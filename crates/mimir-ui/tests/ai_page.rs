@@ -831,6 +831,8 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         simple_commands_unasked: Default::default(),
         developer_withheld: false,
         seals: None,
+        // Levels that wait, and the one word why: no entry of the log.
+        levels_wait: None,
         pane_permissions: Default::default(),
         pane_levels: Default::default(),
         // Names and rules of sets and pane numbers, no entry of the log.

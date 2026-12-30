@@ -396,7 +396,9 @@ fn a_level_is_switched_on_only_after_the_bar_and_off_at_once(cx: &mut TestAppCon
 #[gpui::test]
 fn a_level_that_waits_for_the_vault_is_not_asked_about(cx: &mut TestAppContext) {
     use mimir_core::access::{LevelsWait, VoidReason};
+    use mimir_proto::control::Level;
     use mimir_proto::control::Levels;
+    use mimir_ui::ai_page::AiPageEvent;
     let mut setup = open_two(cx);
     let state = |levels_wait: Option<LevelsWait>| mimir_ui::ai_page::AiState {
         levels_wait,
