@@ -13,24 +13,24 @@
 //!
 //! # The look
 //!
-//! The page is built like a pane, from the kit in [`crate::page`]: a band
-//! with its name and the way back, and under it the terminal's grid.
+//! The page is built like a pane and from the parts every page shares: the
+//! band of [`crate::page`] with its name and the way back, and under it a
+//! ruled sheet of sections from [`crate::page_parts`].
 //!
 //! ```text
 //! +----------------------------------------------------------------------+
 //! | Settings      Text size [12] [14] [16] [18] [20]  [Back to the panes]  |
 //! +----------------------------------+------------------+----------------+
-//! | Keyboard shortcuts ------------- | | Keyboard       | Settings file  |
-//! | In the window                    | | shortcuts      | how the file   |
-//! | [Ctrl] [Shift] [D]  Open a pane  |   This           | is changed,    |
-//! |                     to the right |   installation   | and its two    |
-//! | [Ctrl] [Shift] [E]  Open a pane  |   Installed      | entries        |
-//! |                     below        |   program        |                |
-//! |                                  |   What Mimir     | What Mimir     |
-//! | This installation -------------- |   keeps on this  | does not do    |
-//! | Window is drawn     in software  |   machine        | what is in     |
-//! | Settings file       /home/...    |   ...            | none of the    |
-//! |                                  |                  | places         |
+//! | ================================ | | ▮ Preset       | Text size      |
+//! | Preset                 ▮ chosen  |   ▮ What panes   | what a choice  |
+//! | Production: everything asks      |     run in       | changes, where |
+//! |                                  |     Keyboard     | it is kept     |
+//! | What holds now                   |     shortcuts    |                |
+//! | -------------------------------- |     This         | Where the      |
+//! |   AI access       ▮ on, 1 client |     installation | settings are   |
+//! | -------------------------------- |   ▲ What this    |                |
+//! |   Developer mode  ▯ off          |     run was      | What Mimir     |
+//! | -------------------------------- |     started with | does not do    |
 //! +----------------------------------+------------------+----------------+
 //!   main part, scrolls                 sections           rail, stays
 //! ```
@@ -46,6 +46,14 @@
 //!   band, where a page has what can be done with it, one button each. The
 //!   chosen step is filled and has a bar under its number: it is told by
 //!   that shape, not by the shade alone.
+//! - **A section starts under a bright rule** with its name, and where the
+//!   page holds the fact, with how it stands: in its head and in the list
+//!   of the sections, which shows the states of the whole page at once.
+//!   Under the head stands what the section is for, in one sentence.
+//! - **A table is a ledger.** The names of its columns or of its group
+//!   stand on a hairline, and every row ends with one, so that a name and
+//!   its value stay one row where the value takes lines or stands under
+//!   its name.
 //! - **A shortcut is the keys to press.** Every key stands in its own cap,
 //!   and what the keys do starts at one edge in every row. "This
 //!   installation" has its values at the same edge.
@@ -68,7 +76,15 @@
 //! The page has no background of its own. A cleared window is black already,
 //! and where Mimir draws in software every painted area costs time on each
 //! key press. The page fills its band and the caps of the keys, and paints
-//! hairlines: the rule of each section and the edge of the rail.
+//! lines one pixel high: the rule of each section, the hairlines of its
+//! tables and the edge of the rail.
+//!
+//! # Where the code is
+//!
+//! This file holds what the page is given and keeps, its keys and its
+//! frame. The band is in `band.rs`, the sections in `sections.rs`
+//! (presets, runtime, shortcuts, closed messages and limits in files of
+//! their own), the notes in `notes.rs`.
 //!
 //! # The keyboard
 //!
@@ -95,8 +111,9 @@ use rust_i18n::t;
 use crate::ai_page::{utc_day, utc_time};
 use crate::page::{self, Tone};
 use crate::page_layout::{
-    self, LaidOut, PageLayout, WidthStep, CONTENT_WIDTH, ENTRY_GAP, LINE_GAP, READING_WIDTH,
+    self, LaidOut, PageLayout, WidthStep, CONTENT_WIDTH, LINE_GAP, READING_WIDTH,
 };
+use crate::page_parts::{self, Status, FIRST_SECTION_GAP};
 use crate::shortcuts::{self, Scope, Shortcut};
 use crate::startup::{Persistence, Rendering};
 use crate::text_field::{self, TextField, TextFieldEvent};
@@ -105,10 +122,14 @@ use crate::theme::{
     SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
 };
 
+mod band;
 mod closed;
 mod limits;
+mod notes;
 mod presets;
 mod runtime;
+mod sections;
+mod shortcut_rows;
 
 pub use presets::PresetRequest;
 
@@ -158,12 +179,12 @@ const CHOSEN_BAR: f32 = 2.;
 /// pixels in German, "Shift" and "Page Down" to 146 in English. It also
 /// holds the longest name of a setting, 23 characters in German or 194
 /// pixels.
-const FIRST_COLUMN: f32 = INDENT * 12.;
+const FIRST_COLUMN: f32 = page_parts::LABEL_COLUMN;
 /// How much room what a shortcut does has beside its keys at least.
 const SHORTCUT_WORDS_MIN: f32 = INDENT * 9.;
 /// Between two columns: two cells, so that the second column starts on the
 /// terminal's grid as well.
-const COLUMN_GAP: f32 = INDENT;
+const COLUMN_GAP: f32 = page_parts::COLUMN_GAP;
 /// How wide the column of the paths is: 34 cells. What is kept there has
 /// the larger part of the row, because it is a sentence.
 const WHERE_COLUMN: f32 = INDENT * 17.;
@@ -869,32 +890,6 @@ impl SettingsPage {
         self.keyring.as_ref()
     }
 
-    /// The row of the system's keyring below the places: what Mimir keeps
-    /// there in general, and beside it what it holds there right now, one
-    /// line an entry. Nothing until the owner said it.
-    fn keyring_row(&self, step: WidthStep) -> Option<Div> {
-        let held = self.keyring.as_ref()?;
-        let what = t!("settings.place_keyring").into_owned();
-        let lines: Vec<String> = match held {
-            KeyringHeld::Absent => vec![t!("settings.keyring_absent").into_owned()],
-            KeyringHeld::Unreachable => vec![t!("settings.keyring_unreachable").into_owned()],
-            KeyringHeld::Refused(line) => vec![line.clone()],
-            KeyringHeld::Entries { by, entries } => {
-                let mut lines: Vec<String> = by.iter().cloned().collect();
-                if entries.is_empty() {
-                    lines.push(t!("settings.keyring_empty").into_owned());
-                }
-                lines.extend(entries.iter().cloned());
-                lines
-            }
-        };
-        let held = div()
-            .flex()
-            .flex_col()
-            .children(lines.into_iter().map(|line| div().child(line)));
-        Some(place_entry(step, what, held).debug_selector(|| "settings-keyring-held".into()))
-    }
-
     /// What the page says of the installation; `None` while it is compared,
     /// and where the owner did not say where to look.
     pub fn installed(&self) -> Option<&Installed> {
@@ -1011,112 +1006,6 @@ impl SettingsPage {
         cx.emit(SettingsPageEvent::CopyProfilesRequested);
     }
 
-    /// Which Mimir this is, above everything it keeps: the user's own, or
-    /// an instance beside it that shares nothing with it. There the page
-    /// offers the one thing that can be brought over.
-    fn instance(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
-        let which = match &self.info.instance {
-            None => t!("settings.instance_own").into_owned(),
-            Some(name) => t!("settings.instance_named", name = name).into_owned(),
-        };
-        let mut rows = vec![value_row(t!("settings.instance").into_owned(), which, TEXT)
-            .debug_selector(|| "settings-instance".into())];
-        let Some(from) = &self.info.production else {
-            return rows;
-        };
-        let button = div()
-            .id("settings-copy-profiles")
-            .debug_selector(|| "settings-copy-profiles".into())
-            .track_focus(&self.copy_focus)
-            .key_context(COPY_CONTEXT)
-            .on_action(cx.listener(Self::press))
-            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(SettingsPageEvent::CopyProfilesRequested);
-            }))
-            .child(
-                div()
-                    .min_w_0()
-                    .child(t!("settings.copy_profiles_button").into_owned()),
-            );
-        let focused = self.copy_focus.is_focused(window);
-        let button = page::long_button_look(button, Tone::Plain, focused);
-        let what = t!(
-            "settings.copy_profiles_what",
-            place = from.display().to_string()
-        )
-        .into_owned();
-        rows.push(
-            div()
-                .min_h(m(ROW_HEIGHT))
-                .py(m(ROW_INSET))
-                .flex()
-                .items_start()
-                .gap(m(COLUMN_GAP))
-                .child(page::cell(FIRST_COLUMN).child(t!("settings.copy_profiles").into_owned()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(m(PAD))
-                        .child(page::note(what))
-                        .child(button),
-                ),
-        );
-        rows
-    }
-
-    /// The text size in the band: its name and a button for each step. The
-    /// chosen one is filled and has a bar under its number.
-    fn text_size_choice(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let focused = self.size_focus.is_focused(window);
-        let mut choice = div()
-            .debug_selector(|| "settings-text-size".into())
-            .track_focus(&self.size_focus)
-            .key_context(SIZE_CONTEXT)
-            .on_action(cx.listener(Self::smaller))
-            .on_action(cx.listener(Self::larger))
-            // The name takes a line of its own where the band is too narrow.
-            .max_w_full()
-            .flex()
-            .flex_wrap()
-            .justify_end()
-            .items_center()
-            .gap(m(PAD_SMALL))
-            .child(
-                div()
-                    .flex_none()
-                    .mr(m(PAD_SMALL))
-                    .whitespace_nowrap()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child(t!("settings.text_size").into_owned()),
-            );
-        for size in TextSize::STEPS {
-            let pixels = size.pixels();
-            let chosen = size == self.text_size;
-            // A press gives the keyboard to the buttons as well: from there
-            // the arrow keys go on.
-            let button = div()
-                .id(("settings-text-size", usize::from(pixels)))
-                .debug_selector(move || format!("settings-text-size-{pixels}"))
-                .relative()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| this.choose_text_size(size, cx)),
-                );
-            let tone = if chosen { Tone::Primary } else { Tone::Plain };
-            let button = page::button_look(button, tone, focused && chosen)
-                .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
-                .child(pixels.to_string())
-                .when(chosen, |button| button.child(chosen_bar()));
-            choice = choice.child(button);
-        }
-        choice
-    }
-
     pub fn info(&self) -> &SettingsInfo {
         &self.info
     }
@@ -1157,548 +1046,26 @@ impl SettingsPage {
             cx.notify();
         }
     }
-
-    /// The button that opens the whole list, or closes it. The keyboard is
-    /// on the page and never on the button; Escape closes the list.
-    fn built_from_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let open = self.built_from_open;
-        let label = if open {
-            t!("settings.built_from_close").into_owned()
-        } else {
-            let count = crate::built_from::parts().len();
-            t!("settings.built_from_open", count = count).into_owned()
-        };
-        let button = div()
-            .id("settings-built-from-toggle")
-            .debug_selector(|| "settings-built-from-toggle".into())
-            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| this.show_built_from(!open, cx)),
-            )
-            .child(label);
-        page::button_look(button, Tone::Plain, false)
-    }
-
-    /// The way back to the panes, the last thing in the band.
-    fn back(cx: &mut Context<Self>) -> Stateful<Div> {
-        // The id lets the button repaint when the pointer comes or goes.
-        let back = div()
-            .id("settings-back")
-            .debug_selector(|| "settings-back".into())
-            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, window, cx| {
-                    // Where the keyboard goes from here is up to the owner;
-                    // it does not stop at the page on the way.
-                    window.prevent_default();
-                    cx.emit(SettingsPageEvent::Closed);
-                }),
-            )
-            .child(t!("settings.back").into_owned());
-        // The keyboard is on the page and never on the button: Escape is
-        // its key. So its frame is always the quiet one.
-        page::button_look(back, Tone::Plain, false)
-    }
-
-    /// The table of what the page says about this installation: the names
-    /// of its columns, then a row for each setting.
-    fn installation(&self) -> Vec<Div> {
-        let drawn = if self.info.software {
-            t!("settings.drawn_software").into_owned()
-        } else {
-            t!("settings.drawn_gpu").into_owned()
-        };
-        let rendering = match self.info.rendering {
-            Rendering::Auto => t!("settings.rendering_auto").into_owned(),
-            Rendering::Software => t!("settings.rendering_software").into_owned(),
-            Rendering::Gpu => t!("settings.rendering_gpu").into_owned(),
-        };
-        let persistence = match self.info.persistence {
-            Persistence::Tmux => t!("settings.persistence_tmux").into_owned(),
-            Persistence::None => t!("settings.persistence_none").into_owned(),
-        };
-        // A file that is not there steps back, the way an empty list does.
-        let (file, file_colour) = match &self.info.file {
-            Some(path) => (path.display().to_string(), TEXT),
-            None => (t!("settings.file_missing").into_owned(), TEXT_FAINT),
-        };
-        let setting = page::column_head(t!("settings.column_setting").into_owned());
-        let value = page::column_head(t!("settings.column_value").into_owned());
-        let names = names_row()
-            .child(page::cell(FIRST_COLUMN).child(setting))
-            .child(value);
-        vec![
-            names,
-            value_row(t!("settings.drawn").into_owned(), drawn, TEXT),
-            value_row(t!("settings.rendering").into_owned(), rendering, TEXT),
-            value_row(t!("settings.persistence").into_owned(), persistence, TEXT),
-            value_row(t!("settings.file").into_owned(), file, file_colour)
-                .debug_selector(|| "settings-file".into()),
-        ]
-    }
-
-    /// The section about the installed program: whether it is the one that
-    /// runs, its commit and its time, and each installed file with whether
-    /// it is still as it was installed. Nothing if the owner did not say
-    /// where to look.
-    fn installed_program(&self) -> Vec<Div> {
-        if self.info.installation.is_none() {
-            return Vec::new();
-        }
-        let title = page::section(t!("settings.installed").into_owned())
-            .debug_selector(|| "settings-installed".into());
-        let state = |value: String, colour: u32| {
-            value_row(t!("settings.installed_running").into_owned(), value, colour)
-                .debug_selector(|| "settings-installed-state".into())
-        };
-        let found = match &self.installed {
-            None => {
-                let looking = t!("settings.installed_looking").into_owned();
-                return vec![title, state(looking, TEXT_FAINT)];
-            }
-            Some(Installed::Nothing) => {
-                let nothing = t!("settings.installed_nothing").into_owned();
-                return vec![title, state(nothing, TEXT_FAINT)];
-            }
-            Some(Installed::Unreadable(problem)) => {
-                let key = manifest_problem_key(*problem);
-                let key = key.as_str();
-                let reason = t!(key).into_owned();
-                let unreadable = t!("settings.installed_unreadable", reason = reason).into_owned();
-                return vec![title, state(unreadable, TEXT)];
-            }
-            Some(Installed::Here(found)) => found,
-        };
-        let millis = found.installed_at.saturating_mul(1000);
-        let time = format!("{} {} UTC", utc_day(millis), utc_time(millis));
-        let mut rows = vec![
-            title,
-            state(t!(running_key(found.running)).into_owned(), TEXT),
-            value_row(
-                t!("settings.installed_commit").into_owned(),
-                found.commit.clone(),
-                TEXT,
-            )
-            .debug_selector(|| "settings-installed-commit".into()),
-            value_row(t!("settings.installed_time").into_owned(), time, TEXT)
-                .debug_selector(|| "settings-installed-time".into()),
-        ];
-        for (index, file) in found.files.iter().enumerate() {
-            let state = t!(file_state_key(file.state)).into_owned();
-            rows.push(
-                value_row(state, file.path.display().to_string(), TEXT)
-                    .debug_selector(move || format!("settings-installed-file-{index}")),
-            );
-        }
-        rows
-    }
-
-    /// The section that lists every place where Mimir keeps something: what
-    /// is kept, and where. Nothing if no place is known. Of what is kept
-    /// what matters stands there; one button shows all of them whole.
-    fn places(&self, step: WidthStep, cx: &mut Context<Self>) -> Vec<Div> {
-        if self.info.places.is_empty() {
-            return Vec::new();
-        }
-        let whole = self.layout.is_open(PLACES_MORE);
-        let title = page::section(t!("settings.places").into_owned());
-        let more = page_layout::more_button(PLACES_MORE, whole, cx);
-        let mut children = vec![title, div().py(m(PAD)).flex().child(more)];
-        // Where the cells stand one under the other there is no column to
-        // name.
-        if step.cells_beside() {
-            let what_name = page::column_head(t!("settings.column_what").into_owned());
-            let where_name = page::column_head(t!("settings.column_where").into_owned());
-            children.push(
-                names_row()
-                    .child(what_cell().child(what_name))
-                    .child(where_cell().child(where_name)),
-            );
-        }
-        let mut entries = page_layout::entries();
-        for (index, place) in self.info.places.iter().enumerate() {
-            let text = t!(place_key(place.kind));
-            let short = page_layout::in_short(&text).filter(|_| !whole);
-            let what = short.unwrap_or_else(|| page_layout::whole(&text));
-            let path = div().child(place.path.display().to_string());
-            entries = entries.child(
-                place_entry(step, what, path)
-                    .debug_selector(move || format!("settings-place-{index}")),
-            );
-        }
-        children.push(entries.children(self.keyring_row(step)));
-        children
-    }
-
-    /// The section "What this run was started with"
-    /// ([`crate::started_with::rows`]): a name and what stands beside it,
-    /// row by row. What the user should see stands out; what is not there
-    /// steps back.
-    fn started_with(&self) -> Vec<Div> {
-        use crate::started_with::Standing;
-        let title = page::section(t!("settings.started_with").into_owned())
-            .debug_selector(|| "settings-started-with".into());
-        let rows = crate::started_with::rows(&self.info.started_with);
-        let rows = rows.into_iter().enumerate().map(|(index, row)| {
-            let colour = match row.standing {
-                Standing::Plain => TEXT,
-                Standing::Absent => TEXT_FAINT,
-                Standing::Warning => crate::theme::WAITING,
-            };
-            value_row(row.name, row.value, colour)
-                .debug_selector(move || format!("settings-started-{index}"))
-        });
-        std::iter::once(title).chain(rows).collect()
-    }
-
-    /// The section about desktop notices: when one is shown, what it says,
-    /// where it goes and what is never in it. Read only: it describes what
-    /// [`crate::desktop_notice`] does.
-    fn desktop_notices() -> Vec<Div> {
-        let row = |name: &str, value: &str, selector: &'static str| {
-            value_row(t!(name).into_owned(), t!(value).into_owned(), TEXT)
-                .debug_selector(move || selector.into())
-        };
-        vec![
-            page::section(t!("settings.notices").into_owned())
-                .debug_selector(|| "settings-notices".into()),
-            row(
-                "settings.notices_when",
-                "settings.notices_when_value",
-                "settings-notices-when",
-            ),
-            row(
-                "settings.notices_what",
-                "settings.notices_what_value",
-                "settings-notices-what",
-            ),
-            row(
-                "settings.notices_where",
-                "settings.notices_where_value",
-                "settings-notices-where",
-            ),
-            row(
-                "settings.notices_never",
-                "settings.notices_never_value",
-                "settings-notices-never",
-            ),
-        ]
-    }
-
-    /// The notes: the sentences that explain. How the settings file is
-    /// changed, and, where places are listed, what is in none of them.
-    fn notes(&self) -> Div {
-        let file = titled_note(t!("settings.file").into_owned(), file_hint())
-            .debug_selector(|| "settings-file-note".into());
-        let text_size = titled_note(
-            t!("settings.text_size").into_owned(),
-            page::note(self.text_size_note()),
-        )
-        .debug_selector(|| "settings-text-size-note".into());
-        let places = (!self.info.places.is_empty()).then(|| {
-            let title = t!("settings.places_note_title").into_owned();
-            let text = page::note(t!("settings.places_note").into_owned());
-            titled_note(title, text).debug_selector(|| "settings-places-note".into())
-        });
-        div()
-            .debug_selector(|| "settings-notes".into())
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap(m(2. * PAD))
-            .child(text_size)
-            .child(file)
-            .children(places)
-    }
-
-    /// What the note about the text size says: what it changes, and where
-    /// the choice is kept. Where it lasts only for this run, why.
-    fn text_size_note(&self) -> String {
-        let what = t!("settings.text_size_note").into_owned();
-        let kept = match &self.text_size_kept {
-            TextSizeKept::InFile => t!("settings.text_size_in_file").into_owned(),
-            TextSizeKept::InEntry => t!("settings.text_size_in_entry").into_owned(),
-            TextSizeKept::NoFile => t!("settings.text_size_no_file").into_owned(),
-            TextSizeKept::FileInvalid => t!("settings.text_size_file_invalid").into_owned(),
-            TextSizeKept::NotWritten(reason) => {
-                t!("settings.text_size_not_written", reason = reason).into_owned()
-            }
-        };
-        format!("{what} {kept}")
-    }
-
-    /// The sections of the page, a block each, and under them the notes
-    /// where there is no rail for them. A section with nothing to say is
-    /// left out, and so is its mark in the list.
-    fn section_blocks(
-        &mut self,
-        step: WidthStep,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<Div> {
-        // The first name stands close under the band; the others are set
-        // apart from the section above them.
-        let presets = self.preset_rows(window, cx);
-        let mut shortcuts = vec![page::section(t!("settings.shortcuts").into_owned())
-            .when(presets.is_empty(), |title| title.mt(m(PAD)))];
-        shortcuts.extend(shortcut_groups());
-        let mut installation = vec![page::section(t!("settings.installation").into_owned())];
-        installation.extend(self.installation());
-        installation.extend(self.instance(window, cx));
-        let sections = [
-            (t!("preset.title"), presets),
-            (t!("runtime.title"), self.runtime_rows(window, cx)),
-            (t!("settings.shortcuts"), shortcuts),
-            (t!("settings.installation"), installation),
-            (t!("settings.installed"), self.installed_program()),
-            (t!("settings.places"), self.places(step, cx)),
-            (t!("settings.started_with"), self.started_with()),
-            (t!("settings.closed_messages"), closed::rows(cx)),
-            (t!("settings.notices"), Self::desktop_notices()),
-            // What the program is built from, in a few rows; the whole
-            // list opens from there.
-            (
-                t!("settings.built_from"),
-                crate::built_from::summary(self.built_from_button(cx)),
-            ),
-            // Last, below everything the page says Mimir does.
-            (t!("settings.limits"), limits::rows()),
-        ];
-        self.layout.begin();
-        let mut blocks = Vec::new();
-        for (title, rows) in sections {
-            if rows.is_empty() {
-                continue;
-            }
-            self.layout.section(title.into_owned(), blocks.len());
-            blocks.push(page_layout::block().flex().flex_col().children(rows));
-        }
-        if !step.notes_beside() {
-            // No room for the rail: the notes are the last block, behind a
-            // rule.
-            blocks.push(
-                page_layout::block()
-                    .flex()
-                    .flex_col()
-                    .child(page::rule().mt(m(2. * PAD)))
-                    .child(self.notes().mt(m(PAD)).max_w(m(READING_WIDTH))),
-            );
-        }
-        blocks
-    }
-
-    /// The rail of a wide window, with the notes in it.
-    fn rail(&self) -> Stateful<Div> {
-        page::rail("settings-rail")
-            .debug_selector(|| "settings-rail".into())
-            // The first note starts on the line of the first section's name.
-            // Inside its element: GPUI does not count a margin of the first
-            // child when it says how far the rail scrolls.
-            .child(div().pt(m(PAD + ROW_INSET)).child(self.notes()))
-    }
 }
 
-/// The mark of the chosen text size: a bar under its number, inside its
-/// frame, in the colour of text.
-fn chosen_bar() -> Div {
-    div()
-        .debug_selector(|| "settings-text-size-chosen".into())
-        .absolute()
-        .left(m(PAD_SMALL))
-        .right(m(PAD_SMALL))
-        .bottom(m(CHOSEN_BAR))
-        .h(m(CHOSEN_BAR))
-        .bg(rgb(TEXT))
-}
-
-/// The row above a table or a group, for the names that are read once.
+/// The row of the names of a table's columns, on its hairline
+/// ([`page_parts::names`]), with the room between the columns of this page.
 fn names_row() -> Div {
-    div()
-        .h(m(ROW_HEIGHT))
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(m(COLUMN_GAP))
+    page_parts::names().gap(m(COLUMN_GAP))
 }
 
-/// A row with a name and its value. The value is what is read; where it
-/// does not fit it takes another line, and it is never cut short. Where the
-/// row is too narrow for both, the value goes under the name.
+/// A row with a name and its value, as every page has it
+/// ([`page_parts::row`]): the value is what is read; where it does not fit
+/// it takes another line, and it is never cut short. Where the row is too
+/// narrow for both, the value goes under the name. The hairline under the
+/// row keeps the two together.
 fn value_row(name: impl IntoElement, value: String, value_colour: u32) -> Div {
     entry_row(name, div().text_color(rgb(value_colour)).child(value))
 }
 
 /// The same for a value that is more than its text.
 fn entry_row(name: impl IntoElement, value: Div) -> Div {
-    page_layout::entry(page::cell(FIRST_COLUMN).child(name), value)
-        .gap_x(m(COLUMN_GAP))
-        .min_h(m(ROW_HEIGHT))
-        .py(m(ROW_INSET + LINE_GAP / 2.))
-}
-
-/// The cell that says what is kept at a place. It takes the room the
-/// column of the paths leaves.
-fn what_cell() -> Div {
-    div().flex_1().min_w_0()
-}
-
-/// The cell of the path of a place. It is as wide in every row, whatever
-/// stands in it, so the paths start at one edge.
-fn where_cell() -> Div {
-    div().w(m(WHERE_COLUMN)).flex_none().min_w_0()
-}
-
-/// A place: what is kept there in the typeface of prose, and beside it
-/// where that is. On a narrow page the path stands first, as the name of
-/// the entry, and what is kept there under it.
-fn place_entry(step: WidthStep, what: String, path: Div) -> Div {
-    let what = page::note(what);
-    if step.cells_beside() {
-        div()
-            .min_h(m(ROW_HEIGHT))
-            .flex()
-            .items_start()
-            .gap(m(COLUMN_GAP))
-            .child(what_cell().child(what))
-            .child(where_cell().text_color(rgb(TEXT)).child(path))
-    } else {
-        div()
-            .flex()
-            .flex_col()
-            .gap(m(LINE_GAP))
-            .child(div().min_w_0().text_color(rgb(TEXT)).child(path))
-            .child(what)
-    }
-}
-
-/// A row with a shortcut as the keys to press, and what they do. The row
-/// and its keys carry their place in [`shortcuts::all`].
-fn shortcut_row(index: usize, shortcut: &Shortcut) -> Div {
-    let label = shortcut.label;
-    // The caps stand in the middle of the first line of the row, whatever
-    // their height.
-    let keys = page::cell(FIRST_COLUMN)
-        .debug_selector(move || format!("settings-keys-{index}"))
-        .min_h(m(ROW_HEIGHT))
-        .flex()
-        .items_center()
-        .child(page::keys(&shortcuts::display(shortcut.keys)));
-    // Where hardly a word fits beside the keys, what they do stands under them.
-    div()
-        .debug_selector(move || format!("settings-shortcut-{index}"))
-        .w_full()
-        .flex()
-        .flex_wrap()
-        .items_start()
-        .gap_x(m(COLUMN_GAP))
-        .child(keys)
-        .child(
-            div()
-                .debug_selector(move || format!("settings-shortcut-{index}-words"))
-                .flex_grow(1.)
-                .flex_shrink(1.)
-                .flex_basis(m(SHORTCUT_WORDS_MIN))
-                .max_w_full()
-                .py(m(ROW_INSET))
-                .child(t!(label).into_owned()),
-        )
-}
-
-/// The name of a group of shortcuts.
-fn scope_name(scope: Scope) -> String {
-    match scope {
-        Scope::Window => t!("settings.scope_window").into_owned(),
-        Scope::Pane => t!("settings.scope_pane").into_owned(),
-        Scope::Sidebar => t!("settings.scope_sidebar").into_owned(),
-        Scope::AgentPanel => t!("settings.scope_agent_panel").into_owned(),
-    }
-}
-
-/// The shortcuts in their groups, each under its name.
-fn shortcut_groups() -> Vec<Div> {
-    let mut children = Vec::new();
-    for scope in Scope::ALL {
-        let rows: Vec<Div> = shortcuts::all()
-            .iter()
-            .enumerate()
-            .filter(|(_, shortcut)| shortcut.scope == scope)
-            .map(|(index, shortcut)| shortcut_row(index, shortcut))
-            .collect();
-        if rows.is_empty() {
-            continue;
-        }
-        let name = names_row().child(page::column_head(scope_name(scope)));
-        // The first group stands under the rule of the section. The others
-        // are set apart from the group above them by room.
-        let name = if children.is_empty() {
-            name
-        } else {
-            name.mt(m(ENTRY_GAP))
-        };
-        children.push(name);
-        children.extend(rows);
-    }
-    children
-}
-
-/// A note with its name above it.
-fn titled_note(title: String, text: Div) -> Div {
-    div()
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(m(PAD_SMALL))
-        .child(page::note_title(title))
-        .child(text)
-}
-
-/// Where the given pieces stand in a text, in the order of the text. A
-/// piece the text does not hold is left out.
-fn ranges_of(text: &str, pieces: &[&str]) -> Vec<Range<usize>> {
-    let mut ranges: Vec<Range<usize>> = pieces
-        .iter()
-        .filter_map(|&piece| {
-            let start = text.find(piece)?;
-            Some(start..start + piece.len())
-        })
-        .collect();
-    ranges.sort_by_key(|range| range.start);
-    ranges
-}
-
-/// The sentence about the settings file: how the file is changed, and what
-/// can stand in it. It is set like [`page::note`]; its entries are literal,
-/// so they are set in the terminal's typeface and as bright as text that is
-/// read.
-fn file_hint() -> Div {
-    let rendering = RENDERING_ENTRY.to_owned();
-    let persistence = PERSISTENCE_ENTRY.to_owned();
-    let hint = t!(
-        "settings.file_hint",
-        rendering = rendering,
-        persistence = persistence
-    )
-    .into_owned();
-    let entries = ranges_of(&hint, &[RENDERING_ENTRY, PERSISTENCE_ENTRY]);
-    let read = HighlightStyle {
-        color: Some(rgb(TEXT).into()),
-        ..HighlightStyle::default()
-    };
-    let literal = SharedString::from(MONO_FONT);
-    // The highlights cut the text into runs at the entries; only a run that
-    // lies inside an override gets the other typeface.
-    let hint = StyledText::new(SharedString::from(hint))
-        .with_highlights(entries.iter().cloned().map(|range| (range, read)))
-        .with_font_family_overrides(entries.into_iter().map(|range| (range, literal.clone())));
-    div()
-        .flex_none()
-        .font_family(PROSE_FONT)
-        .text_size(m(PROSE_SIZE))
-        .line_height(m(PROSE_LINE))
-        .text_color(rgb(TEXT_MUTED))
-        .child(hint)
+    page_parts::row(name, value)
 }
 
 impl Focusable for SettingsPage {
