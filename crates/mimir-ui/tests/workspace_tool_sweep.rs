@@ -30,8 +30,9 @@ mod tool_sweep;
 /// forwards as the tools are meant to, and what reads a state to show it
 /// in the window. Nothing of what such a request answers is in a
 /// `Carried`; what goes back to a client is typed there.
-const MAY_BE_ASKED: [&str; 53] = [
+const MAY_BE_ASKED: [&str; 54] = [
     "OpenPane",
+    "PaneRuntimes",
     "ReopenPane",
     "SessionDirectories",
     "SessionMade",
@@ -87,7 +88,9 @@ const MAY_BE_ASKED: [&str; 53] = [
 ];
 
 /// The requests no tool may cause, each with what it would reach.
-const NEVER_ASKED: [(&str, &str); 50] = [
+const NEVER_ASKED: [(&str, &str); 52] = [
+    ("OpenPaneIn", "a pane without a box"),
+    ("SetPaneRuntime", "the boxes of all panes to come"),
     ("SetUpVault", "the vault"),
     ("UnlockVault", "the vault"),
     ("LockVault", "the vault"),

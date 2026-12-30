@@ -71,9 +71,12 @@ impl Request {
             // Whether a process runs in an isolated pane is asked by Mimir's
             // own look at its clients, and by nobody from outside.
             // Which panes ran isolated is the window's to know as well.
-            Request::FromIsolatedPane { .. } | Request::IsolatedPaneRecords {} => {
-                Reach::WindowOnly
-            }
+            // And what panes run in from now on is the user's to say, in the
+            // window: a pane without a box reaches every other.
+            Request::FromIsolatedPane { .. }
+            | Request::IsolatedPaneRecords {}
+            | Request::OpenPaneIn { .. }
+            | Request::SetPaneRuntime { .. } => Reach::WindowOnly,
             Request::RecordStatus {}
             | Request::SealPlainRecord {}
             | Request::RemovePlainRecord {}
@@ -100,6 +103,7 @@ impl Request {
             } => Reach::Sessions,
             Request::OpenPane { .. }
             | Request::OpenSshPane { .. }
+            | Request::PaneRuntimes {}
             | Request::SessionDirectories {}
             | Request::Agents {}
             | Request::PaneBranches {}

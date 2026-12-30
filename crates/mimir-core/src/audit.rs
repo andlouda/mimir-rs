@@ -186,14 +186,21 @@ pub const AI_CLIENT_ACTIONS: [&str; 6] = [
     "ai_client_unpinned",
     "ai_clients_checked",
 ];
+/// The words for a pane that was opened in a box and for one without
+/// (`docs/SPEC.md`, "Laufzeit eines Panes"), in this order.
+pub const PANE_OPENED: [&str; 2] = ["pane_opened_box", "pane_opened_plain"];
 /// The words of the entries the gate writes when the user lets simple
 /// commands run unasked in a pane, or has them asked again
 /// (`crate::access::Gate::set_simple_commands`), and when the user gives a
 /// pane a highest level or takes it away
 /// (`crate::access::Gate::set_pane_level`). They belong to the role
 /// [`USER`] alone, and the entry names the pane. The last two are for a set
-/// of approvals switched on or off in the pane; `allowed_by` says which.
-pub const PANE_ACTIONS: [&str; 12] = [
+/// of approvals switched on or off in the pane; `allowed_by` says which. And
+/// the two the core writes for every pane it opens: whether its program runs
+/// in a box ([`PANE_OPENED`]).
+pub const PANE_ACTIONS: [&str; 14] = [
+    PANE_OPENED[0],
+    PANE_OPENED[1],
     "simple_commands_on",
     "simple_commands_off",
     "pane_level_read",

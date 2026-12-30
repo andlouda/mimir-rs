@@ -23,7 +23,7 @@ use crate::harden::Hardened;
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
 use crate::hook_server::HookListener;
 use crate::hooks::{self, HookState};
-use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec, Wanted};
+use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_keys;
 use crate::host_sessions::{self, HostSessions};
 use crate::key_grant::KeyGrant;
@@ -97,6 +97,9 @@ pub struct CoreOptions {
     /// "Laufzeit eines Panes"). Without it they run without one, as in any
     /// other terminal.
     pub boxes: Option<Arc<crate::pane_box::Boxes>>,
+    /// What they run in where nobody asks for one pane alone; a request
+    /// changes it (`Request::SetPaneRuntime`). Of no effect without `boxes`.
+    pub pane_runtime: PaneRuntime,
     /// Where the core keeps its data as single entries (SSH profiles
     /// first). Without it everything that needs stored data is refused.
     pub data: Option<PathBuf>,
@@ -228,6 +231,8 @@ impl fmt::Debug for CoreOptions {
             .field("scrollback", &self.scrollback)
             .field("environment", &self.environment)
             .field("tmux", &self.tmux)
+            .field("boxes", &self.boxes)
+            .field("pane_runtime", &self.pane_runtime)
             .field("data", &self.data)
             .field("place", &self.place)
             .field("ssh_directory", &self.ssh_directory)
@@ -312,6 +317,7 @@ impl Default for CoreOptions {
             environment: Vec::new(),
             tmux: TmuxServer::default(),
             boxes: None,
+            pane_runtime: PaneRuntime::default(),
             data: None,
             place: None,
             ssh_directory: None,
@@ -1076,6 +1082,8 @@ impl Core {
         let memory = options.memory;
         let shut_by_start = options.vault_shut_by_start.take();
         let askpass = options.askpass.take().filter(|_| memory.is_whole());
+        let mut runtimes = runtimes::Runtimes::default();
+        runtimes.set(options.pane_runtime);
         let askpass = askpass.map(|listener| {
             Arc::new(crate::askpass::start(
                 listener,
@@ -1137,6 +1145,7 @@ impl Core {
             remote_sessions: HashMap::new(),
             pane_marks: HashMap::new(),
             local_marks: HashMap::new(),
+            runtimes,
             adopted_marks: HashMap::new(),
             hook_states: HashMap::new(),
             check_counts: HashMap::new(),
@@ -1818,6 +1827,9 @@ struct State {
     /// machine, by pane. A hook names it; never shown, logged or put into
     /// a message.
     local_marks: HashMap<PaneId, PaneMark>,
+    /// What the panes on this machine run in (`docs/SPEC.md`, "Laufzeit
+    /// eines Panes").
+    runtimes: runtimes::Runtimes,
     /// Another mark a hook in a pane on this machine named, by pane, once
     /// that pane was proven for it by its processes: the mark of a session
     /// that an earlier run of Mimir opened. From then on the mark claims
@@ -2380,6 +2392,28 @@ impl State {
             return;
         }
         let (pane, command) = match request {
+            // The same way as every other pane, with the wish beside it.
+            Request::OpenPaneIn {
+                runtime,
+                command,
+                directory,
+                session,
+                columns,
+                rows,
+            } => {
+                self.runtimes.ask(session.as_deref(), Some(runtime));
+                self.open_here(command, directory, session, columns, rows, reply);
+                return;
+            }
+            Request::SetPaneRuntime { runtime } => {
+                self.runtimes.set(runtime);
+                let _ = reply.send(Response::Done);
+                return;
+            }
+            Request::PaneRuntimes {} => {
+                self.tell_runtimes(reply);
+                return;
+            }
             Request::OpenPane {
                 command,
                 directory,
@@ -2387,22 +2421,8 @@ impl State {
                 columns,
                 rows,
             } => {
-                // A session whose isolation stood, or any session while one
-                // of this machine is marked with what tells it from every
-                // other: tmux is asked first what it shows under the name.
-                if self.asks_tmux_first(session.as_deref()) {
-                    if let Some(session) = session {
-                        self.open_marked(command, directory, session, (columns, rows), reply);
-                    }
-                    return;
-                }
-                // Closed by the name alone, with no question to anybody.
-                if let Some(session) = &session {
-                    self.enters_here(session, closed::Seen::unasked());
-                }
-                self.open_pane(
-                    command, directory, session, columns, rows, false, None, reply,
-                );
+                self.runtimes.ask(session.as_deref(), None);
+                self.open_here(command, directory, session, columns, rows, reply);
                 return;
             }
             Request::ReopenPane {
@@ -2412,6 +2432,7 @@ impl State {
                 rows,
                 isolated,
             } => {
+                self.runtimes.ask(Some(&session), None);
                 self.reopen_pane(session, directory, columns, rows, isolated, reply);
                 return;
             }
@@ -4516,6 +4537,7 @@ impl State {
     /// its handle, to be closed; `None` for a pane that is not there.
     fn forget_pane(&mut self, pane: PaneId) -> Option<PaneHandle> {
         self.typed_into.forget(pane);
+        self.runtimes.forget(pane);
         self.sessions.remove(&pane);
         self.pane_made.remove(&pane);
         self.remote_sessions.remove(&pane);
@@ -4851,6 +4873,34 @@ impl State {
         });
     }
 
+    /// A pane on this machine, as the user asks for one.
+    fn open_here(
+        &mut self,
+        command: Option<Vec<String>>,
+        directory: Option<String>,
+        session: Option<String>,
+        columns: u16,
+        rows: u16,
+        reply: oneshot::Sender<Response>,
+    ) {
+        // A session whose isolation stood, or any session while one
+        // of this machine is marked with what tells it from every
+        // other: tmux is asked first what it shows under the name.
+        if self.asks_tmux_first(session.as_deref()) {
+            if let Some(session) = session {
+                self.open_marked(command, directory, session, (columns, rows), reply);
+            }
+            return;
+        }
+        // Closed by the name alone, with no question to anybody.
+        if let Some(session) = &session {
+            self.enters_here(session, closed::Seen::unasked());
+        }
+        self.open_pane(
+            command, directory, session, columns, rows, false, None, reply,
+        );
+    }
+
     /// `isolated`: a shell that starts in the pane keeps its history in no
     /// file ([`SessionSpec::isolated`]). `reopened`: the pane takes up a
     /// session again, and whether that session is new and at home, for the
@@ -4902,10 +4952,8 @@ impl State {
         });
         // Isolated or not: every pane gets the same (`docs/SPEC.md`,
         // "Laufzeit eines Panes").
-        let wanted = Wanted::AsSet(match &self.options.boxes {
-            Some(_) => PaneRuntime::Box,
-            None => PaneRuntime::Plain,
-        });
+        let has_boxes = self.options.boxes.is_some();
+        let wanted = self.runtimes.wanted(session.as_deref(), has_boxes);
         let open: start::Open = Box::new(move || host.open_in(spec, hooks.as_ref(), wanted));
         let after: start::After = Box::new(
             move |state: &mut State,
@@ -4976,6 +5024,7 @@ impl State {
         let opened = match opened {
             Ok(opened) => opened,
             Err(HostError::Spawn(message)) => return error(ErrorCode::Spawn, message),
+            Err(HostError::NoBox(why)) => return Response::NoBox { why },
             Err(refused) => return error(ErrorCode::Invalid, refused.to_string()),
         };
         // Asked again: while this program was starting, another request
@@ -4987,10 +5036,13 @@ impl State {
         }
         // A pane on this machine never lets its program write to the
         // clipboard.
+        let runs_in = opened.runs_in();
         let pane = self.adopt(opened, columns, rows, false);
+        self.runtimes.started(pane, runs_in);
         if let Some(session) = session {
             self.sessions.insert(pane, session);
         }
+        self.note_runtime(pane);
         if let Some(mark) = mark {
             self.local_marks.insert(pane, mark);
         }
@@ -9410,6 +9462,7 @@ mod entered;
 mod pane_root;
 mod past_sessions;
 mod peer_inside;
+mod runtimes;
 mod start;
 mod typed_into;
 

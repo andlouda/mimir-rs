@@ -1,7 +1,52 @@
 //! The words for what a pane runs in, as they stand in settings, messages
 //! and the log.
 
-use mimir_proto::{PaneRuntime, WhyNoBox};
+use mimir_proto::reach::Reach;
+use mimir_proto::{PaneId, PaneRunsIn, PaneRuntime, PlainWhy, Request, Response, WhyNoBox};
+use serde_json::json;
+
+/// Fails if the form of a message changes, or if one that opens a pane
+/// without a box, or sets that for all, is anybody's but the window's.
+#[test]
+fn the_messages_about_what_panes_run_in() {
+    let open = json!({"type": "open_pane_in", "runtime": "plain", "columns": 80, "rows": 24});
+    let open: Request = serde_json::from_value(open).unwrap();
+    assert!(matches!(
+        &open,
+        Request::OpenPaneIn { runtime: PaneRuntime::Plain, session: None, .. }
+    ));
+    let set: Request =
+        serde_json::from_value(json!({"type": "set_pane_runtime", "runtime": "box"})).unwrap();
+    assert!(matches!(open.reach(), Reach::WindowOnly));
+    assert!(matches!(set.reach(), Reach::WindowOnly));
+    // Without saying in what, it is no such request.
+    let without = json!({"type": "open_pane_in", "columns": 80, "rows": 24});
+    assert!(serde_json::from_value::<Request>(without).is_err());
+
+    let said = Response::PaneRuntimes {
+        set: PaneRuntime::Box,
+        no_box: None,
+        panes: vec![
+            PaneRunsIn::boxed(PaneId(1)),
+            PaneRunsIn::plain(PaneId(2), PlainWhy::NoBox(WhyNoBox::Host)),
+            PaneRunsIn::plain(PaneId(3), PlainWhy::StartedSo),
+        ],
+    };
+    let written = json!({"type": "pane_runtimes", "set": "box", "panes": [
+        {"pane": 1, "runtime": "box"},
+        {"pane": 2, "runtime": "plain", "why": {"no_box": "host"}},
+        {"pane": 3, "runtime": "plain", "why": "started_so"},
+    ]});
+    assert_eq!(serde_json::to_value(&said).unwrap(), written);
+    assert_eq!(serde_json::from_value::<Response>(written).unwrap(), said);
+    let refused = Response::NoBox {
+        why: WhyNoBox::Policy,
+    };
+    assert_eq!(
+        serde_json::to_value(refused).unwrap(),
+        json!({"type": "no_box", "why": "policy"})
+    );
+}
 
 /// Fails if a word changes, or if what is written is not what `word` says.
 #[test]

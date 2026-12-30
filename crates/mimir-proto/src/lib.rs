@@ -40,7 +40,7 @@ pub use past::{
     MAX_PAST_PROMPT_CHARS, MAX_PAST_SESSIONS, MAX_SESSION_ID_CHARS, MIN_SESSION_ID_CHARS,
 };
 pub use permission_mode::PermissionMode;
-pub use runtime::{PaneRuntime, WhyNoBox};
+pub use runtime::{PaneRunsIn, PaneRuntime, PlainWhy, WhyNoBox};
 
 /// Names a pane for as long as the core runs. Never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -231,6 +231,9 @@ impl Request {
             | Request::RemovePlainRecord {}
             | Request::SetLocalRecordLevel { .. } => None,
             Request::OpenPane { .. }
+            | Request::OpenPaneIn { .. }
+            | Request::SetPaneRuntime { .. }
+            | Request::PaneRuntimes {}
             | Request::ReopenPane { .. }
             | Request::SessionDirectories {}
             | Request::DescribeSessionsWithoutPane {}
@@ -2057,6 +2060,30 @@ pub enum Request {
         columns: u16,
         rows: u16,
     },
+    /// The same in this runtime and no other (`docs/SPEC.md`, "Laufzeit
+    /// eines Panes"): the user's own choice for one pane. `OpenPane` takes
+    /// what is set ([`Request::SetPaneRuntime`]). Where a box is asked for
+    /// and this machine makes none, nothing is opened, and the answer is
+    /// [`Response::NoBox`]. A session that exists already keeps what it runs
+    /// in. For the window alone.
+    OpenPaneIn {
+        runtime: PaneRuntime,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
+        columns: u16,
+        rows: u16,
+    },
+    /// Says what the panes on this machine are opened in from now on, where
+    /// nobody asks for one pane alone. Panes that are open keep what they
+    /// have. Answered `Response::Done`. For the window alone.
+    SetPaneRuntime { runtime: PaneRuntime },
+    /// What every pane runs in, what is set, and why this machine makes no
+    /// box if it makes none. The answer is `Response::PaneRuntimes`.
+    PaneRuntimes {},
     /// Opens a pane for a session on Mimir's own tmux server of this
     /// machine that the last run kept and that is gone (the machine was
     /// started anew): a new session of the same name with the user's
@@ -2919,6 +2946,19 @@ pub enum Response {
     /// tell pasted text from typed text. Ask the user, then repeat the
     /// request with `confirmed`.
     PasteNeedsConfirmation,
+    /// A box was asked for and this machine makes none: no pane was opened.
+    /// Whether one opens without a box is the user's to say.
+    NoBox { why: WhyNoBox },
+    /// The answer to `Request::PaneRuntimes`. The panes in the order of
+    /// their numbers, those on hosts among them.
+    PaneRuntimes {
+        /// What panes are opened in where nobody asks for one alone.
+        set: PaneRuntime,
+        /// Why this machine makes no box; missing where it makes them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        no_box: Option<WhyNoBox>,
+        panes: Vec<PaneRunsIn>,
+    },
     /// The text of a pane. `complete` is false if a part of what was asked
     /// for was left out. `marker` is what to give as `since` next time;
     /// missing on the alternate screen, where rows have no lasting numbers.

@@ -3,6 +3,53 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::PaneId;
+
+/// Why a pane has no box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlainWhy {
+    /// The user chose it, for this pane or for all.
+    Chosen,
+    /// None can be made where it runs.
+    NoBox(WhyNoBox),
+    /// Its session was started without one and goes on as it is.
+    StartedSo,
+    /// Nobody could say what it runs in: it counts as one without.
+    NotKnown,
+}
+
+/// What a pane runs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PaneRunsIn {
+    pub pane: PaneId,
+    pub runtime: PaneRuntime,
+    /// Missing for a pane in a box, and there for every other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<PlainWhy>,
+}
+
+impl PaneRunsIn {
+    /// A pane in a box.
+    pub fn boxed(pane: PaneId) -> Self {
+        Self {
+            pane,
+            runtime: PaneRuntime::Box,
+            why: None,
+        }
+    }
+
+    /// A pane without one.
+    pub fn plain(pane: PaneId, why: PlainWhy) -> Self {
+        Self {
+            pane,
+            runtime: PaneRuntime::Plain,
+            why: Some(why),
+        }
+    }
+}
+
 /// What a pane runs in. Later ones (a container, a small virtual machine)
 /// become further values; nothing takes an unknown one for one of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]

@@ -153,6 +153,7 @@ pub fn without_isolated(response: &mut Response, isolated: impl Fn(PaneId) -> bo
         Response::SessionDirectories { directories } => {
             directories.retain(|place| !isolated(place.pane));
         }
+        Response::PaneRuntimes { panes, .. } => panes.retain(|one| !isolated(one.pane)),
         _ => {}
     }
 }
