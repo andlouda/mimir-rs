@@ -2910,11 +2910,11 @@ fn what_holds_in_a_pane_is_said_in_words_and_what_was_allowed_there_is_named() {
     .collect();
     let different: BTreeSet<&String> = words.iter().collect();
     assert_eq!(different.len(), words.len(), "{words:?}");
+    // Of an isolated pane it says what Mimir does, not what nobody can do: a
+    // program of the user's can still reach it.
     for reached_by_none in &words[1..] {
-        assert!(
-            reached_by_none.contains("No AI client reaches"),
-            "{words:?}"
-        );
+        let said = reached_by_none.to_lowercase();
+        assert!(said.contains("no ai client"), "{words:?}");
     }
     let simple = PaneRow {
         simple: true,

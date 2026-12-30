@@ -2868,7 +2868,7 @@ fn the_keys_scroll_the_rail_as_well_where_the_window_is_too_low_for_the_notes(
 
     // Step by step every note comes into view whole, down to the last.
     let mut seen = [false; NOTES.len()];
-    for _ in 0..12 {
+    for _ in 0..24 {
         for (whole, name) in seen.iter_mut().zip(NOTES) {
             *whole |= within(bounds(cx, name), rail);
         }

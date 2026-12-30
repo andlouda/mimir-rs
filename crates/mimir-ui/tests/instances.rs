@@ -117,9 +117,15 @@ impl User {
 /// Whether a path is in a directory of the user's own Mimir.
 fn is_productions(path: &Path) -> bool {
     path.components().any(|part| {
-        ["mimir-rs", "mimir-rs-vault", "mimir-rs-record", "mimir"]
-            .iter()
-            .any(|own| part.as_os_str() == *own)
+        [
+            "mimir-rs",
+            "mimir-rs-vault",
+            "mimir-rs-record",
+            "mimir-rs-record.limits.json",
+            "mimir",
+        ]
+        .iter()
+        .any(|own| part.as_os_str() == *own)
     })
 }
 

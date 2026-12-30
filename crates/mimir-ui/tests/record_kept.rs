@@ -152,7 +152,7 @@ fn the_sentences_say_how_many_went_and_when() {
     assert!(unknown.contains("08:00:51 UTC"), "{unknown}");
     let over = &lines[2].1;
     assert!(
-        over.starts_with("100 lines of this pane were counted and not stored"),
+        over.starts_with("At least 100 lines of this pane were counted and not stored"),
         "{over}"
     );
     assert!(over.contains("on 2027-01-15 at 08:00:05 UTC"), "{over}");
