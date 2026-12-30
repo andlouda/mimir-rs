@@ -135,7 +135,8 @@ async fn what_a_session_runs_in_is_known_from_the_server_that_keeps_it() {
     place.written("ready").await;
     // Mimir goes and comes again.
     boxed.leave();
-    let _plain = place.open(&host, "plain", "echo x > also; sleep 600", PaneRuntime::Plain);
+    let also = "echo x > also; sleep 600";
+    let _plain = place.open(&host, "plain", also, PaneRuntime::Plain);
     place.written("also").await;
     let said = |session: &'static str| host.runtime_of(session);
     assert_eq!(said("boxed").await.unwrap(), Some(PaneRuntime::Box));

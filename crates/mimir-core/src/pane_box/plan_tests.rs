@@ -30,7 +30,7 @@ fn names() -> (OsString, OsString) {
 }
 
 /// What lies in the directories of a made-up machine.
-fn machine(directory: &Path) -> io::Result<Vec<(OsString, What)>> {
+fn machine(directory: &Path) -> Found {
     let (mimir, dev) = names();
     let record = Instance::PRODUCTION.record(text).unwrap();
     let record = record.file_name().unwrap().to_owned();
@@ -78,7 +78,7 @@ fn changes(directory: &Path) -> bool {
 
 fn planned_with(
     variable: &dyn Fn(&str) -> Option<OsString>,
-    list: &dyn Fn(&Path) -> io::Result<Vec<(OsString, What)>>,
+    list: &dyn Fn(&Path) -> Found,
 ) -> io::Result<Plan> {
     let mut bases = Bases::of(|name| variable(name)?.into_string().ok(), USER);
     // Its own program, and a helper that is reached over a link.
@@ -229,7 +229,8 @@ fn a_home_below_tmp_stays_the_home() {
     let plan = planned_with(&variable, &|_: &Path| Ok(Vec::new())).unwrap();
     assert!(is_seen(&plan, "/tmp/guest/project"));
     assert!(!is_seen(&plan, "/tmp/other"));
-    let home = plan.own[0].let_in.iter().find(|one| one.name == Path::new("guest"));
+    let mut let_in = plan.own[0].let_in.iter();
+    let home = let_in.find(|one| one.name == Path::new("guest"));
     assert!(!home.unwrap().read_only);
 }
 
@@ -383,9 +384,7 @@ fn the_sockets_are_there_to_connect_and_the_ways_to_hosts_are_not() {
 /// nothing in it.
 #[test]
 fn a_directory_that_cannot_be_read_makes_no_plan() {
-    let list = |_: &Path| -> io::Result<Vec<(OsString, What)>> {
-        Err(io::ErrorKind::PermissionDenied.into())
-    };
+    let list = |_: &Path| -> Found { Err(io::ErrorKind::PermissionDenied.into()) };
     let variable = |name: &str| environment(name).map(OsString::from);
     assert!(planned_with(&variable, &list).is_err());
 }

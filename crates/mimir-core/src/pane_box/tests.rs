@@ -185,6 +185,7 @@ fn a_session_is_in_a_box_only_if_every_pane_of_it_is() {
 /// Fails if a reason is guessed from one sign where another says more.
 #[test]
 fn the_reason_is_read_from_the_step_and_the_settings_of_the_system() {
+    use WhyNoBox::{NamespacesOff, NoProc, Policy, Root, Unknown};
     let refused = |step: Step, error: Errno| {
         said(&Refused {
             step,
@@ -201,25 +202,26 @@ fn the_reason_is_read_from_the_step_and_the_settings_of_the_system() {
         none_allowed: true,
         ..open
     };
-    for (line, facts, reason) in [
-        (refused(Step::Namespaces, Errno::NOSYS), open, WhyNoBox::NamespacesOff),
+    for (step, error, facts, reason) in [
+        (Step::Namespaces, Errno::NOSYS, open, NamespacesOff),
         // What a program of the user can bring about is no word of the
         // machine (finding A5).
-        (refused(Step::Namespaces, Errno::NOSPC), open, WhyNoBox::Unknown),
-        (refused(Step::Hide, Errno::ACCESS), restricted, WhyNoBox::Unknown),
-        (refused(Step::Hide, Errno::PERM), open, WhyNoBox::Unknown),
-        ("root 0".to_owned(), open, WhyNoBox::Root),
-        (refused(Step::Namespaces, Errno::PERM), off, WhyNoBox::NamespacesOff),
-        (refused(Step::Namespaces, Errno::PERM), open, WhyNoBox::Policy),
-        (refused(Step::Mounts, Errno::ACCESS), restricted, WhyNoBox::Policy),
-        (refused(Step::Numbers, Errno::PERM), restricted, WhyNoBox::Policy),
-        (refused(Step::Proc, Errno::PERM), open, WhyNoBox::NoProc),
-        (refused(Step::Mounts, Errno::ACCESS), open, WhyNoBox::Unknown),
-        (refused(Step::Terminal, Errno::NOENT), open, WhyNoBox::Unknown),
-        (String::new(), open, WhyNoBox::Unknown),
-        ("something else".to_owned(), open, WhyNoBox::Unknown),
+        (Step::Namespaces, Errno::NOSPC, open, Unknown),
+        (Step::Hide, Errno::ACCESS, restricted, Unknown),
+        (Step::Hide, Errno::PERM, open, Unknown),
+        (Step::Namespaces, Errno::PERM, off, NamespacesOff),
+        (Step::Namespaces, Errno::PERM, open, Policy),
+        (Step::Mounts, Errno::ACCESS, restricted, Policy),
+        (Step::Numbers, Errno::PERM, restricted, Policy),
+        (Step::Proc, Errno::PERM, open, NoProc),
+        (Step::Mounts, Errno::ACCESS, open, Unknown),
+        (Step::Terminal, Errno::NOENT, open, Unknown),
     ] {
+        let line = refused(step, error);
         assert_eq!(why(&line, &facts), reason, "{line:?} {facts:?}");
+    }
+    for (line, reason) in [("root 0", Root), ("", Unknown), ("something else", Unknown)] {
+        assert_eq!(why(line, &open), reason, "{line:?}");
     }
 }
 

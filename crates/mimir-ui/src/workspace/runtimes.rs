@@ -74,18 +74,14 @@ impl Workspace {
     /// box for one a client opens, whatever is set, wherever this machine
     /// makes one; else in what is set. A client has no way to ask for one
     /// without a box.
-    pub(super) fn request_for_pane(
-        &mut self,
-        session: Option<String>,
-        by_client: bool,
-    ) -> Request {
+    pub(super) fn request_for_pane(&mut self, session: Option<String>, by_client: bool) -> Request {
         let (columns, rows) = (FIRST_COLUMNS, FIRST_ROWS);
         // A session that runs already keeps what it has.
         let is_new = session
             .as_ref()
             .is_none_or(|name| self.made_here.contains(name));
-        let for_client = (by_client && is_new && !self.machine_has_no_box)
-            .then_some(PaneRuntime::Box);
+        let for_client =
+            (by_client && is_new && !self.machine_has_no_box).then_some(PaneRuntime::Box);
         match self.wished_runtime.take().or(for_client) {
             Some(runtime) => Request::OpenPaneIn {
                 runtime,

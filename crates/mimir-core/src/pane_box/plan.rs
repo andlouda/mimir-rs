@@ -159,12 +159,15 @@ pub(super) enum What {
     Other,
 }
 
+/// What lies in a directory, by name; an error where nobody can say.
+pub(super) type Found = io::Result<Vec<(OsString, What)>>;
+
 /// What the plan asks of the machine.
 pub(super) struct Machine<'a> {
     pub(super) user: u32,
     pub(super) variable: &'a dyn Fn(&str) -> Option<OsString>,
-    /// What lies in a directory, by name. Nothing where there is none.
-    pub(super) list: &'a dyn Fn(&Path) -> io::Result<Vec<(OsString, What)>>,
+    /// What lies in a directory. Nothing where there is none.
+    pub(super) list: &'a dyn Fn(&Path) -> Found,
     /// Whether the user can make, rename and remove entries of a directory,
     /// now or after a `chmod` of their own (`crate::who_writes`).
     pub(super) can_change: &'a dyn Fn(&Path) -> bool,
@@ -249,7 +252,7 @@ pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> io::Result<Plan> {
     ] {
         for base in directories {
             let found = (machine.list)(base)?;
-            if found.iter().any(|one| is_installation(one)) {
+            if found.iter().any(is_installation) {
                 read_only.push(base.join(instance::INSTALLATION));
             }
             for name in of_mimir(found, Some(&current)) {

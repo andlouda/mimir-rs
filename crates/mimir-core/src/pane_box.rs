@@ -21,7 +21,7 @@ use mimir_box::{Job, Step};
 use mimir_proto::WhyNoBox;
 
 use crate::installed::Layout;
-use plan::{Bases, What};
+use plan::{Bases, Found, What};
 
 pub(crate) mod inside;
 mod plan;
@@ -198,7 +198,7 @@ fn planned(
 }
 
 /// What lies in a directory; nothing where there is none.
-fn in_directory(directory: &Path) -> io::Result<Vec<(OsString, What)>> {
+fn in_directory(directory: &Path) -> Found {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error)
