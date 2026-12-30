@@ -2395,6 +2395,7 @@ Diese Funktionen sind nicht im ersten Umfang, bestimmen aber Entscheidungen der 
 | Helfer auf dem Host | ein statisches Programm im Home-Verzeichnis | Persistenz-Modus je Profil; Seitenkanal |
 | Prozess- und Netzbeobachtung über SSH | der Helfer | Zeitleisten-Format |
 | Aufnahme und GIF | Asciicast-Schreiber am Ausgabestrom | Terminal-Mitschnitt |
+| Weitere Laufzeiten eines Panes: rootloser Container (podman) und microVM (Kata) | ein Abbild mit Shell, Git und Agent, eingehängte Projektordner, ein eigener Weg für Hooks und `mimir mcp`; für Kata zusätzlich `/dev/kvm`. Beides verlangt, dass der Eigentümer "Container-Verwaltung" aus "Nicht bauen" nimmt (`docs/BLOCKED.md`) | `PaneRuntime` hinter der Host-Schnittstelle ("Laufzeit eines Panes") |
 | Zentraler Agent: genau ein Claude Code, das in der App lebt und Mimir bedienen darf | die Werkzeuge der Steuerschnittstelle als MCP-Server für diesen einen Client | Steuerschnittstelle und Rechte-Stufen; Audit-Log; Kern als eigener Prozess |
 
 ### Zentraler Agent
@@ -2749,6 +2750,87 @@ Die Stufe der Aufzeichnung für die Panes dieses Rechners ist ein Eintrag (Art `
 - **Der eigene tmux-Server ist ein Mimir, das läuft.** `--uninstall --with-data` fragte bisher nur die Sperre des Laufs und die Sockets im Laufzeitverzeichnis ab. Der tmux-Server hält die Sperre nicht, und sein Socket liegt unter `$TMUX_TMPDIR` oder `/tmp`; nach "Mimir ist zu" arbeiteten Agenten in ihm weiter, während ihre Einträge, der Tresor und die Aufzeichnung gelöscht wurden. Jetzt fragt die Deinstallation den Kernel (`/proc/net/unix`) auch nach genau diesem Socket (der eine Ort dafür: `Instance::tmux_socket`), vor der Frage und noch einmal unmittelbar vor dem Löschen, und lehnt ab (`tmux_server_runs`) mit dem Socket und der Zeile, die ihn beendet. Die Datei eines beendeten Servers zählt nicht: Der Kernel listet nur Sockets, an denen jemand lauscht. (Befund SO-13 der Prüfung des Patches:) Der Pfad wird als achte Spalte der Liste gelesen, abstrakte Sockets (`@…`, Name frei wählbar) zählen nie, und als Mimirs Server gilt jeder gelistete Pfad, der auf `tmux-<UID>/mimir` endet, damit ein Mimir, das mit einem anderen `TMUX_TMPDIR` gestartet wurde als die Shell der Deinstallation, nicht übersehen wird. Die Ablehnung nennt den Socket, der wirklich lauscht.
 - **Was bleibt, steht da.** Vor jeder Deinstallation nennt das Programm, was es nicht entfernt und wie man es entfernt: den tmux-Server, Mimirs Einträge in `~/.claude/settings.json` und deren Kopie von vorher, auf Hosts `~/.mimir-rs`, die Hooks dort, eingefügte Bilder und tmux-Sitzungen `mimir-…`, die Einträge im Schlüsselbund, leere Laufzeitverzeichnisse und die Daten benannter Instanzen. Dieselbe Liste steht in `docs/INSTALL.md`, "Was bleibt".
 
+
+## Laufzeit eines Panes
+
+(Entscheidung des Eigentümers vom 30. Dezember 2026: "macht es nicht sinn, dass einfach jede Pane in einer eigenen box laeuft?" Bis dahin schützte nur die Rückfrage bei erkannten Befehlen davor, dass ein Programm in einem Pane über tmux in ein anderes sieht oder tippt. Gebaut wird zuerst die Box auf diesem Rechner. Was davon schon gebaut ist, steht am Ende des Abschnitts.)
+
+**Die Regel, für alle Panes dieselbe:** Ein Programm in einem Pane, das in einer Box läuft, kommt nicht an tmux, das Terminal und die Prozesse eines anderen Panes heran und nicht an Mimirs Dateien. Auch isolierte Panes laufen in einer Box. "Isoliert" bedeutet weiterhin: keine KI bekommt Zugriff, nichts wird gespeichert.
+
+### Die zwei Laufzeiten
+
+- **`box`**: Das Programm läuft in eigenen Namensräumen des Kernels (Nutzer, Mounts, Prozesse). Mimir baut sie selbst (`mimir box -- <programm>`), ohne weiteres Paket und ohne besondere Rechte. Das ist die Vorgabe.
+- **`plain`**: Das Programm läuft wie in jedem anderen Terminal. So laufen alle Panes auf SSH-Hosts (die Box für Hosts ist nicht gebaut, und die Oberfläche sagt das) und jedes Pane, für das der Eigentümer es ausdrücklich so will.
+
+**Ob ein Rechner eine Box bauen kann, wird gefragt, nie angenommen.** Mimir baut dazu einmal je Lauf eine Box um nichts, mit allen Schritten, und merkt sich die Antwort. Die Gründe, aus denen es nicht geht (`WhyNoBox`): Namensräume für gewöhnliche Nutzer sind abgeschaltet oder auf null begrenzt; eine Richtlinie des Systems verbietet sie (AppArmor, `kernel.apparmor_restrict_unprivileged_userns`); `/proc` lässt sich nicht neu einhängen (Mimir läuft selbst schon in einem Container); es ist ein Host; oder unbekannt.
+
+**Gewählt wird** in dieser Reihenfolge: beim Öffnen des Panes, im SSH-Profil (dort heute nur die Anzeige "plain: für Hosts noch nicht gebaut"), in den Einstellungen (`pane_runtime`, ab Werk `box`). Wechseln heißt, das Pane neu zu starten: Eine laufende Sitzung behält ihre Laufzeit, auch beim Wiederaufnehmen.
+
+**Im Fehlerfall zu.** Kann der Rechner keine Box bauen, gilt für die Vorgabe `plain`, und der Grund steht auf der Seite. Wurde `box` für dieses Pane ausdrücklich verlangt, öffnet es nicht: Die Antwort nennt den Grund, und das Fenster bietet "ohne Box öffnen" als eigenen Klick des Eigentümers an. Scheitert eine Box beim Start, steht ein Satz im Pane, und das Programm startet nicht. Es gibt keinen Weg, auf dem ein Programm still ohne Box läuft.
+
+**KI-Clients** dürfen `box` verlangen. `plain` fragt immer den Eigentümer: Keine Regel, keine Voreinstellung, kein Entwicklermodus und keine Stufe lässt es durch. Kein Werkzeug macht aus einem Pane mit Box eines ohne. Das Audit-Log nennt die Laufzeit jedes geöffneten Panes.
+
+### Wie die Box gebaut ist
+
+Drei Prozesse, jeder mit einer Aufgabe:
+
+1. **Der äußere** (`mimir box`), den tmux oder Mimir als Programm des Panes startet. Er legt die Namensräume an (die eigene Nutzer- und Gruppennummer bleibt, was sie ist; Dateien behalten ihren Besitzer), verdeckt, was unten steht, hängt ein eigenes Terminalverzeichnis ein (`/dev/pts`, `/dev/ptmx`), öffnet darin ein Terminal und reicht Bytes, Fenstergröße und Signale zwischen dem Terminal des Panes und dem inneren weiter. Er ändert an den Bytes nichts.
+2. **Der erste im Inneren** (Prozess 1 der Box). Er bekommt ein eigenes `/proc`, startet das Programm, sammelt verwaiste Prozesse ein und gibt den Rückgabewert weiter. Er ist ein eigener Prozess und nicht das Programm selbst, weil der Kernel Prozess 1 Signale ohne Behandlung nicht zustellt: Strg+C täte in einem Programm als Prozess 1 nichts.
+3. **Das Programm**, mit dem inneren Terminal, ohne jede besondere Fähigkeit und mit `no_new_privs`.
+
+Alle Schritte vor dem Programm müssen gelingen, sonst endet die Box mit einem Satz und einem Rückgabewert ungleich null (125). Das Programm kann die Mounts nicht lösen: Nach dem Start hat es im Namensraum keine Fähigkeit mehr, und in einem Namensraum, den es selbst anlegt, sind sie vom Kernel gesperrt.
+
+**Verdeckt sind** (ein leeres, nur lesbares Verzeichnis oder eine leere Datei liegt darüber; was es nicht gibt, wird übergangen):
+
+- die Socket-Verzeichnisse aller tmux-Server dieses Nutzers (`/tmp/tmux-<UID>`, `$TMUX_TMPDIR/tmux-<UID>`);
+- die Verzeichnisse aller Mimir dieses Nutzers für Daten, Tresor, Aufzeichnung, Einstellungen und Zustand (mit dem Audit-Log). Die des laufenden Mimir legt der Kern vorher an, falls sie fehlen: Ein Verzeichnis, das erst später entsteht, wäre sonst zu sehen;
+- in Mimirs Laufzeitverzeichnis die Unterverzeichnisse `ssh` (geteilte SSH-Verbindungen) und `ssh-keys` (kurzlebige Dateien einer Anmeldung);
+- der Sitzungsbus und `systemd` des Nutzers, der Bus für Bedienungshilfen;
+- die Sockets der Anzeige (Wayland, `/tmp/.X11-unix`, die X-Berechtigung) und die Steuersockets verbreiteter Fensterverwaltungen;
+- die Sockets von Docker und Podman, auch die ohne Root-Rechte und der in `DOCKER_HOST`.
+
+Aus der Umgebung verschwinden die Variablen, die dorthin zeigen: `TMUX`, `TMUX_PANE`, `DBUS_SESSION_BUS_ADDRESS`, `WAYLAND_DISPLAY`, `DISPLAY`, `XAUTHORITY` und die der Fensterverwaltungen.
+
+**Was ein Programm in der Box von Mimir noch sieht, und warum:**
+
+| Was | Warum |
+| --- | --- |
+| das Verzeichnis der Sockets (`$XDG_RUNTIME_DIR/mimir-rs`), mit `control.sock`, `hook.sock`, `askpass.sock` und `hook-*.sock` | `mimir mcp` und die Hooks müssen Mimir erreichen, auch ein neu gestartetes: Das legt seine Sockets neu an, und ein einzeln eingehängter wäre dann der alte. Jeder Socket prüft selbst, wer sich verbindet (Schlüssel und Anpinnen; Marke und Abstammung; Token und Abstammung) |
+| das Verzeichnis der Schlüsseldateien der KI-Clients, nur lesbar | `mimir mcp --key-file` liest dort. Ein Programm in jedem Pane kann diese Dateien lesen, wie bisher; davor schützt das Anpinnen eines Clients an sein Programm |
+| `claude/settings.json` aus Mimirs Daten, nur lesbar | Claude Code wird auf Wunsch mit dieser Datei gestartet |
+| die Installation (`mimir-rs-install`) und Mimirs Programme | `mimir mcp` und `mimir-hook` laufen im Pane; die Dateien sind kein Geheimnis |
+| die Variablen `MIMIR_PANE_MARK`, `MIMIR_HOOK_SOCKET`, `MIMIR_INSTANCE` | daran erkennen Hooks und `mimir mcp` ihr Pane und ihr Mimir |
+
+**Kein Filter für Systemaufrufe (seccomp) in diesem Paket.** In der eigenen Prozesswelt kann ein Programm nur Prozesse seines eigenen Panes verfolgen und beenden. Das schadet keinem anderen, und Debugger gehen weiter.
+
+### Was die Box nicht hält
+
+- `ssh` aus dem Pane auf denselben Rechner: Das ist eine neue Anmeldung ohne Box.
+- Eine Datei, die ein Programm schreibt und die du später ausführst (auch `~/.bashrc`).
+- Ein Programm, dem du Docker oder `sudo` ohne Passwort auf anderem Weg gibst.
+- Tasten und Bildschirm unter X11 oder Xwayland, wo eine Anzeige läuft: Der X-Server hört auch auf einen Socket ohne Dateinamen.
+- Das Netz und Sockets ohne Dateinamen: Beides teilen sich alle Panes.
+- Andere Sockets im Laufzeitverzeichnis (Ton, GnuPG, SSH-Agent) und solche, die erst nach dem Start des Panes entstehen, etwa ein neu gestarteter Wayland-Server. Dasselbe gilt für ein Verzeichnis eines Mimir, das nach dem Start des Panes gelöscht und neu angelegt wird.
+- Root, der Kernel und Panes ohne Box: Ein Programm in einem Pane ohne Box erreicht jedes andere Pane.
+
+**Was in der Box anders ist:** `sudo`, `su` und jedes andere Programm mit Setuid-Recht wirken nicht. `ps` und `kill` sehen nur das eigene Pane. Dateien von root erscheinen als `nobody`. Es gibt keinen Schlüsselbund, kein `systemctl --user` und keine Programme mit Fenster. **Mit dem Programm des Panes endet alles, was es gestartet hat**, auch ein Prozess im Hintergrund, den `nohup` oder ein doppelter Fork sonst überleben ließe.
+
+### Wer ist wer
+
+Von außen ist der erste Prozess eines Panes mit Box der äußere (`mimir box`); alles darin hat in Mimirs `/proc` seine wirkliche Nummer. Geprüft am Quelltext und an den Regeln des Kernels, am echten Programm noch zu messen:
+
+- **Mimir selbst wird nur an der Nummer des laufenden Kerns erkannt** (`peer_lineage`), nicht an Name oder Pfad des Programms. `mimir box` ist dasselbe Programm, beendet die Kette der Eltern also nicht: Ein Agent in einem isolierten Pane mit Box wird weiter dort gefunden.
+- **Ein doppelter Fork verlässt die Kette nicht mehr.** Verwaiste Prozesse fallen an Prozess 1 der Box, und der gehört zum Pane.
+- **Die Nummer am Socket** übersetzt der Kernel in die Zählung dessen, der fragt. Eine Nummer, die er nicht nennen kann, kommt als 0 an und wird abgewiesen.
+- **Das Anpinnen** vergleicht Pfad, Gerät, Inode und Inhalt des Programms. Einen Pfad kann ein Programm in einem eigenen Namensraum fälschen, die drei anderen nicht. **Neu:** Ist der Elternprozess von `mimir mcp` der erste Prozess eines Namensraums, spricht der Adapter für niemanden: Dorthin fällt jeder Verwaiste, und wer ihn gestartet hat, sagt der Kernel nicht mehr.
+- **Die Passwort-Hilfe** gibt nur Nachkommen des `ssh`, das Mimir gestartet hat. Das läuft außerhalb jeder Box.
+- **Die Nummer eines Terminals** (`/dev/pts/<n>`) zählt in jeder Box von vorn. Wer den Zustand des Terminals eines Prozesses liest, öffnet es deshalb durch diesen Prozess, nie über den Pfad auf diesem Rechner.
+- **Welches Programm vorn ist**, sucht Mimir wie bisher unter den Nachkommen des ersten Prozesses; ob die Shell wartet, fragt es das Programm in der Box, nicht den äußeren Prozess.
+- **Was bleibt:** Ob ein Prozess sich selbst unlesbar macht, entscheidet er; dann gilt sein Elternprozess als Sprecher, wie bisher.
+
+### Stand
+
+Wird mit jedem Paket nachgeführt. Der Stand des ersten Pakets steht unten unter "Stand der Box".
 
 ## Isolation: was über ein Terminal hinaus gilt
 

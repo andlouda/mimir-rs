@@ -15,6 +15,17 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 5 | OpenTelemetry als zusätzliche Quelle (Token, Kosten, Fehler der API) | deine Wahl unter den Möglichkeiten im Abschnitt "OpenTelemetry als zusätzliche Quelle: wartet auf den Eigentümer" |
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
+| 8 | Container (podman) und microVM (Kata) als weitere Laufzeiten eines Panes | dein Ja, "Container-Verwaltung" in `CLAUDE.md` aus "Nicht bauen" zu nehmen; beides kommt erst nach dem MVP (Abschnitt "Laufzeit eines Panes: Entscheidungen beim Bau") |
+
+## Laufzeit eines Panes: Entscheidungen beim Bau (30. Dezember 2026)
+
+Zu `docs/SPEC.md`, "Laufzeit eines Panes". Deine Vorgabe: Jedes Pane läuft in einer eigenen Box, vielleicht später wahlweise in einem Container oder einer microVM.
+
+1. **Container und microVM: jetzt nicht.** `CLAUDE.md` schließt "Container-Verwaltung" aus, und beides braucht ein Abbild, eingehängte Ordner und einen eigenen Weg für die Hooks. Die Laufzeit ist so gebaut, dass beide später als weitere Werte dazukommen können. Dafür brauche ich dein Ja (Tabelle oben, Nummer 8), und es kommt nach dem MVP.
+2. **Frage: Darf Mimir jetzt `unsafe` enthalten?** Eigene Namensräume und ein Kindprozess mit eigenem Terminal gehen in Rust nicht ohne. Entschieden: ja, aber nur in einem eigenen kleinen Crate (`mimir-box`) und dort nur in einer Datei (`src/sys.rs`), jede Stelle mit Begründung. Alle anderen Crates verbieten es weiter. Neu als direkte Abhängigkeit ist `libc` (schon im Bestand), für zwei Dinge, die `rustix` nicht anbietet: `signalfd` und `sigprocmask`.
+3. **Frage: Was geschieht mit Prozessen im Hintergrund, wenn das Pane endet?** Entschieden: Sie enden mit. Das folgt aus der eigenen Prozesswelt, und es ist die sicherere Seite: Nichts aus einer Box läuft unbemerkt weiter. Wer einen Dienst aus einem Pane heraus dauerhaft starten will, öffnet es ohne Box.
+4. **Frage: Verdeckt die Box auch andere Wege als tmux, auf denen ein Programm draußen etwas starten kann?** Entschieden: ja, wo der Ort bekannt ist: Podman und Docker ohne Root-Rechte, die Steuersockets von Sway, i3, Hyprland, Niri und Wayfire, der Bus für Bedienungshilfen. Der Auftrag nannte nur Docker, Sitzungsbus, systemd und die Anzeige.
+5. **Frage: Darf ein KI-Client gelten, dessen Adapter seinen Elternprozess verloren hat?** Entschieden: nein, wenn er an ein Programm angepinnt ist. Der erste Prozess eines Namensraums nimmt alle Verwaisten auf und sagt nichts darüber, wer sie gestartet hat.
 
 ## Empfehlung zum Master-Passwort auf der Seite Tresor (24. Dezember 2026)
 
