@@ -758,3 +758,36 @@ fn what_is_let_in_is_let_in_under_its_real_name_too() {
     );
     assert_eq!(plan.unwrap().sockets, [Path::new("/data/u/run/other")]);
 }
+
+/// Finding M5. Fails if the guard is not told who may be reached wherever its
+/// socket lies: the agent of `ssh` in the home, the agents of GnuPG, and what
+/// looks up names; or if it is told of more than these.
+#[test]
+fn the_guard_is_told_who_may_be_reached_by_its_name() {
+    let variable = |name: &str| match name {
+        "SSH_AUTH_SOCK" => Some(OsString::from("/home/u/.ssh/agent/s.1")),
+        "GNUPGHOME" => Some(OsString::from("/home/u/keys")),
+        other => environment(other).map(OsString::from),
+    };
+    let plan = planned_with(&variable, &machine).expect("a plan");
+    let has = |name: &str, begins: bool| {
+        plan.by_name
+            .iter()
+            .any(|one| one.name == Path::new(name) && one.begins == begins)
+    };
+    assert!(has("/home/u/.ssh/agent/s.1", false));
+    assert!(has("/home/u/.gnupg/S.", true));
+    assert!(has("/home/u/keys/S.", true));
+    for name in LOOK_UP_NAMES {
+        assert!(has(name, false), "{name}");
+    }
+    // Nothing else of the home.
+    let others = plan.by_name.iter().filter(|one| {
+        let known = ["/home/u/.ssh/agent/s.1", "/home/u/.gnupg/S.", "/home/u/keys/S."];
+        one.name.starts_with("/home") && !known.iter().any(|name| one.name == Path::new(name))
+    });
+    assert_eq!(others.count(), 0);
+    // `S.` is the beginning of a name in that directory, no directory.
+    let of_gnupg = plan.by_name.iter().find(|one| one.begins).expect("one");
+    assert!(of_gnupg.name.to_str().is_some_and(|name| name.ends_with("/S.")));
+}

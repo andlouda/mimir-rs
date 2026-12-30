@@ -19,8 +19,10 @@
 //!
 //! The walls hide files. What a program reaches at the moment it connects
 //! (a name that is no file, a port of this machine, a socket under a name it
-//! got later) is the guard's ([`guard`], [`reach`]): a filter over the first
-//! process inside and everything below it, answered by the outer process.
+//! got later) is the guard's ([`guard`]): a filter over the first process
+//! inside and everything below it ([`filter`]), answered by the outer
+//! process, which judges ([`reach`], [`files`], [`members`]) and makes the
+//! call itself ([`calls`]).
 //!
 //! This crate knows no path of Mimir's and no text for the user: which places
 //! are hidden is the caller's to say ([`Plan`]), and so is the sentence.
@@ -35,17 +37,23 @@ use std::process::{Command, ExitStatus, Stdio};
 use rustix::pipe::PipeFlags;
 use rustix::process::{DumpableBehavior, Pid, Signal, WaitOptions};
 
+mod calls;
+mod files;
+mod filter;
 mod guard;
 mod left_behind;
+mod members;
 mod other_ways;
+mod plan;
 mod reach;
 mod relay;
 mod sys;
 mod walls;
 
 pub use left_behind::remove_left_in;
-pub use reach::vouched_by;
-pub use walls::{Hide, LetIn, Own, Plan, FRESH};
+pub use plan::{Hide, LetIn, Named, Own, Plan};
+pub use reach::{vouched_by, vouching_name, Vouched};
+pub use walls::FRESH;
 
 /// The exit code of a box that was not made.
 pub const NOT_MADE: u8 = 125;
@@ -100,11 +108,14 @@ pub enum Step {
     /// (before 5.19), forbids it, or the first process inside did not hand
     /// it over.
     Guard,
+    /// The guard ended while the box ran, and the box with it.
+    Unguarded,
 }
 
 impl Step {
     /// Every step.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
+        Self::Unguarded,
         Self::Guard,
         Self::Search,
         Self::Linked,
@@ -138,6 +149,7 @@ impl Step {
             Self::Search => "search",
             Self::Linked => "linked",
             Self::Guard => "guard",
+            Self::Unguarded => "unguarded",
         }
     }
 
@@ -219,12 +231,15 @@ pub fn run(job: &Job) -> Result<u8, Refused> {
     outer
         .shape(&built.theirs)
         .map_err(|error| Refused::at(Step::Terminal, error))?;
-    let mut child = start_inside(job, &directory, built.theirs)?;
+    let (mut child, watch) = start_inside(job, &directory, built.theirs, built.laid)?;
     let ended = relay::between(&outer, built.ours, &signals, &mut child);
     if ended.is_err() {
         // Without the relay the box has no terminal: it ends with it.
         let _ = child.kill();
         let _ = child.wait();
+    }
+    if let Some(error) = watch.failed() {
+        return Err(Refused::at(Step::Unguarded, error));
     }
     ended
         .map(code_of)
@@ -238,10 +253,14 @@ pub fn try_out(job: &Job) -> Result<(), Refused> {
     sys::hand_on_no_descriptor().map_err(|error| Refused::at(Step::Outside, error))?;
     let built = walls::build(&job.plan)?;
     let _fresh = built.fresh;
-    let mut child = start_inside(job, &PathBuf::from("/"), built.theirs)?;
+    let (mut child, watch) =
+        start_inside(job, &PathBuf::from("/"), built.theirs, built.laid)?;
     let ended = child
         .wait()
         .map_err(|error| Refused::at(Step::Start, error))?;
+    if let Some(error) = watch.failed() {
+        return Err(Refused::at(Step::Unguarded, error));
+    }
     if ended.success() {
         Ok(())
     } else {
@@ -252,12 +271,14 @@ pub fn try_out(job: &Job) -> Result<(), Refused> {
     }
 }
 
-/// Starts the first process inside, with `theirs` as its terminal.
+/// Starts the first process inside, with `theirs` as its terminal, and the
+/// guard over it. `laid` is what the walls have laid.
 fn start_inside(
     job: &Job,
     directory: &std::path::Path,
     theirs: std::os::fd::OwnedFd,
-) -> Result<std::process::Child, Refused> {
+    laid: plan::Laid,
+) -> Result<(std::process::Child, guard::Watch), Refused> {
     let at = |error: io::Error| Refused::at(Step::Start, error);
     let (told, tells) = rustix::pipe::pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK)
         .map_err(|error| at(error.into()))?;
@@ -300,14 +321,18 @@ fn start_inside(
     // first one inside waits for it. Without it there is no box.
     let guarded = hand_over
         .take(child.id())
-        .and_then(|listener| Ok((listener, reach::Around::of(child.id(), &job.plan)?)))
-        .and_then(|(listener, around)| guard::watch(listener, around));
-    if let Err(error) = guarded {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(at_guard(error));
+        .and_then(|taken| {
+            let by_name = job.plan.by_name.clone();
+            taken.go_on(reach::Around::of(child.id(), laid, by_name)?)
+        });
+    match guarded {
+        Ok(watch) => Ok((child, watch)),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(at_guard(error))
+        }
     }
-    Ok(child)
 }
 
 /// What the first process inside does: it starts the program in

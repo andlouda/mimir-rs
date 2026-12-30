@@ -33,6 +33,22 @@ fn every_socket_shown_under_a_name_is_found_and_nothing_else_is() {
     assert_eq!(named_so(forged.as_bytes(), b"x11"), vec![Some(11), None]);
 }
 
+/// Finding L5. Fails if an end of a connection under the name counts as a
+/// socket that can be reached there: a connection that waits to be taken has
+/// the number 0, and the own listener was refused for it.
+#[test]
+fn only_a_socket_that_can_be_reached_counts() {
+    let waits = "0000000040bf21d5: 00000002 00000000 00000000 0001 02     0 @x11\n";
+    let taken = "0000000040bf21d5: 00000003 00000000 00000000 0001 03    77 @x11\n";
+    let messages = "0000000040bf21d5: 00000002 00000000 00000000 0002 01   9 @x11\n";
+    let list = [waits, taken, &line(11, "@x11")].concat();
+    assert_eq!(named_so(list.as_bytes(), b"x11"), vec![Some(11)]);
+    assert!(named_so([waits, taken].concat().as_bytes(), b"x11").is_empty());
+    assert_eq!(named_so(messages.as_bytes(), b"x11"), vec![Some(9)]);
+    let unread = "0000000040bf21d5: 2 0 zz 0001 01 9 @x11\n";
+    assert_eq!(named_so(unread.as_bytes(), b"x11"), vec![None]);
+}
+
 /// Fails if a listener at a port is missed in either list, or a socket that
 /// only has the port as its own end of a connection counts as one.
 #[test]
@@ -107,14 +123,89 @@ fn the_name_servers_of_the_machine() {
     assert_eq!(read, ["127.0.0.53", "fe80::1"]);
 }
 
-/// Fails if a name that says who made a connection is read from a name
-/// that is not exactly one, or not written as it is read.
+/// Fails if a name that says who made a connection is read from a name that
+/// is not exactly one, if one that only begins so passes for a name of nobody
+/// (then its peer would speak for itself), or if it is not written as it is
+/// read.
 #[test]
 fn the_name_that_says_who_connected() {
     let name = vouching_name(4711, 815, 3);
-    assert_eq!(&name[..3], &[(libc::AF_UNIX as u16).to_ne_bytes()[0], (libc::AF_UNIX as u16).to_ne_bytes()[1], 0]);
-    assert_eq!(vouched_by(&name[3..]), Some((4711, 815)));
-    for other in [&b"mimir-box:4711:815"[..], b"mimir-box:4711:815:3:9", b"mimir-box:a:815:3", b"x:1:2:3", b""] {
-        assert_eq!(vouched_by(other), None);
+    let kind = (libc::AF_UNIX as u16).to_ne_bytes();
+    assert_eq!(&name[..3], &[kind[0], kind[1], 0]);
+    let said = Vouched::For {
+        outer: 4711,
+        process: 815,
+    };
+    assert_eq!(vouched_by(&name[3..]), said);
+    assert_eq!(&name[3..], b"mimir-box:4711:815:0000000000000003");
+    for unread in [
+        &b"mimir-box:"[..],
+        b"mimir-box:4711:815",
+        b"mimir-box:4711:815:3",
+        b"mimir-box:4711:815:0000000000000003:9",
+        b"mimir-box:a:815:0000000000000003",
+        b"mimir-box:0:815:0000000000000003",
+        b"mimir-box:4711:0:0000000000000003",
+        b"mimir-box:4711:815:000000000000000x",
+        b"mimir-box:\xff",
+    ] {
+        assert_eq!(vouched_by(unread), Vouched::Unread);
     }
+    for other in [&b""[..], b"x:1:2:3", b"mimir-bo", b" mimir-box:1:2:3"] {
+        assert_eq!(vouched_by(other), Vouched::Nothing);
+    }
+}
+
+/// Finding M3. Fails if a socket for single messages may be connected to a
+/// port of this machine, whoever is there; if a message to nobody is told as
+/// an error; or if a connection to a port of the box may stay on its way.
+#[test]
+fn what_is_said_of_a_port_of_this_machine() {
+    let said = |nobody, messages, connects, is_ours: bool| {
+        match of_a_port(nobody, messages, connects, || is_ours) {
+            Verdict::Go => "go",
+            Verdict::Here => "here",
+            Verdict::Lost => "lost",
+            Verdict::No(libc::ECONNREFUSED) => "nobody",
+            Verdict::No(libc::EACCES) => "no",
+            _ => "another",
+        }
+    };
+    for is_ours in [true, false] {
+        assert_eq!(said(true, true, true, is_ours), "nobody");
+        assert_eq!(said(false, true, true, is_ours), "no");
+        assert_eq!(said(true, true, false, is_ours), "lost");
+        assert_eq!(said(true, false, true, is_ours), "nobody");
+    }
+    assert_eq!(said(false, true, false, true), "go");
+    assert_eq!(said(false, true, false, false), "no");
+    assert_eq!(said(false, false, true, true), "here");
+    assert_eq!(said(false, false, true, false), "no");
+}
+
+/// Finding M6. Fails if a socket of another network is held against the
+/// lists of this machine: a sandbox in the box could not reach its own
+/// loopback; or if one of which nobody can say it counts as such a one.
+#[test]
+fn a_network_the_box_made_is_its_own() {
+    let me = std::process::id();
+    let mut around = Around::of(me, Laid::default(), Vec::new()).expect("around");
+    let socket = sys::new_socket(libc::AF_INET, libc::SOCK_DGRAM).expect("a socket");
+    let mut about = About::of(socket.as_fd()).expect("about it");
+    assert_eq!((about.domain, about.kind), (libc::AF_INET, libc::SOCK_DGRAM));
+    assert!(!about.is_elsewhere(&around));
+    // A port at which nobody is, by a connection of this kind.
+    let to = [&[2_u8, 0][..], &9_u16.to_be_bytes(), &[127, 0, 0, 1], &[0; 8]].concat();
+    let refused = |verdict| matches!(verdict, Verdict::No(_));
+    assert!(refused(judge(&about, &to, me, true, &around)));
+    let ours = about.network;
+    about.network = ours.map(|network| network.wrapping_add(1));
+    if ours.is_some() {
+        assert!(matches!(judge(&about, &to, me, true, &around), Verdict::Go));
+    }
+    about.network = None;
+    assert!(refused(judge(&about, &to, me, true, &around)));
+    about.network = ours;
+    around.network = None;
+    assert!(refused(judge(&about, &to, me, true, &around)));
 }

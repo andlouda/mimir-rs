@@ -15,6 +15,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
+use std::time::Duration;
 
 use rustix::io::{Errno, FdFlags};
 use rustix::process::Signal;
@@ -530,22 +531,64 @@ pub(crate) fn own_name(socket: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
     Ok(name[..(length as usize).min(name.len())].to_vec())
 }
 
-/// A number the system keeps for a socket (`getsockopt`).
-pub(crate) fn number_of(socket: BorrowedFd<'_>, level: i32, which: i32) -> io::Result<i32> {
-    let mut value: libc::c_int = 0;
-    let mut length = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+/// The name of the socket at the other end, in the same form: of one that is
+/// connected to a listener, the name that listener was bound to, whatever has
+/// happened to its file since.
+pub(crate) fn others_name(socket: BorrowedFd<'_>) -> io::Result<Vec<u8>> {
+    let mut name = [0_u8; std::mem::size_of::<libc::sockaddr_storage>()];
+    let mut length = name.len() as libc::socklen_t;
+    // SAFETY: as in `own_name`.
+    checked_int(unsafe { libc::getpeername(socket.as_raw_fd(), name.as_mut_ptr().cast(), &mut length) })?;
+    Ok(name[..(length as usize).min(name.len())].to_vec())
+}
+
+/// What the system keeps for a socket under this option (`getsockopt`), as
+/// the bytes it writes. An error where it has fewer than `N`.
+fn option_of<const N: usize>(socket: BorrowedFd<'_>, level: i32, which: i32) -> io::Result<[u8; N]> {
+    let mut value = [0_u8; N];
+    let mut length = N as libc::socklen_t;
     // SAFETY: the kernel writes at most `length` bytes into `value`, which is
-    // that large.
+    // that large. It copies bytes, so it asks for no alignment.
     checked_int(unsafe {
         libc::getsockopt(
             socket.as_raw_fd(),
             level,
             which,
-            std::ptr::addr_of_mut!(value).cast(),
+            value.as_mut_ptr().cast(),
             &mut length,
         )
     })?;
-    Ok(value)
+    if length as usize == N {
+        Ok(value)
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
+}
+
+/// A number the system keeps for a socket.
+pub(crate) fn number_of(socket: BorrowedFd<'_>, level: i32, which: i32) -> io::Result<i32> {
+    option_of(socket, level, which).map(i32::from_ne_bytes)
+}
+
+/// Which network namespace a socket belongs to (`SO_NETNS_COOKIE`, Linux
+/// 5.14): a number no two namespaces share. A socket keeps the one it was
+/// made in, wherever it is handed.
+pub(crate) fn network_of(socket: BorrowedFd<'_>) -> io::Result<u64> {
+    const NETWORK: i32 = 71;
+    option_of(socket, libc::SOL_SOCKET, NETWORK).map(u64::from_ne_bytes)
+}
+
+/// How long a call that sends or connects may wait on this socket
+/// (`SO_SNDTIMEO`); `None` for as long as it takes.
+pub(crate) fn patience_of(socket: BorrowedFd<'_>) -> io::Result<Option<Duration>> {
+    // Seconds and millionths, a word of 64 bits each on every machine the
+    // filter is written for.
+    let kept: [u8; 16] = option_of(socket, libc::SOL_SOCKET, libc::SO_SNDTIMEO)?;
+    let word = |at: usize| i64::from_ne_bytes(kept[at..at + 8].try_into().unwrap_or_default());
+    let seconds = u64::try_from(word(0)).unwrap_or(0);
+    let millionths = u64::try_from(word(8)).unwrap_or(0);
+    let patience = Duration::from_secs(seconds).saturating_add(Duration::from_micros(millionths));
+    Ok((!patience.is_zero()).then_some(patience))
 }
 
 /// A handle on the process that began to listen where this socket is
@@ -556,10 +599,11 @@ pub(crate) fn listener_of(socket: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     owned(libc::c_long::from(number_of(socket, libc::SOL_SOCKET, PEER_HANDLE)?))
 }
 
-/// Ends a connection in both directions.
-pub(crate) fn end(socket: BorrowedFd<'_>) {
-    // SAFETY: a system call with two numbers.
-    unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) };
+/// A socket of this process's own, which never waits.
+pub(crate) fn new_socket(domain: i32, kind: i32) -> io::Result<OwnedFd> {
+    let kind = kind | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK;
+    // SAFETY: a system call with three numbers.
+    owned(libc::c_long::from(checked_int(unsafe { libc::socket(domain, kind, 0) })?))
 }
 
 /// Sends these bytes through a socket, to `address` where there is one, with
