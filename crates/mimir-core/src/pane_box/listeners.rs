@@ -63,8 +63,7 @@ pub(super) struct Question<'q> {
 /// those the system lists, and every socket the search finds. Those that are
 /// let in are among them.
 pub(super) fn of_the_machine(question: &Question<'_>) -> Result<Vec<PathBuf>, Refused> {
-    let listing =
-        std::fs::read(LISTING).map_err(|error| unsearched(Path::new(LISTING), error))?;
+    let listing = std::fs::read(LISTING).map_err(|error| unsearched(Path::new(LISTING), error))?;
     found(&listing, question, LIMITS)
 }
 
@@ -209,8 +208,7 @@ fn places_of(name: &Path) -> Vec<(PathBuf, usize)> {
     let Some(directory) = name.parent() else {
         return Vec::new();
     };
-    let is_there = std::fs::symlink_metadata(name)
-        .is_ok_and(|about| about.file_type().is_socket());
+    let is_there = std::fs::symlink_metadata(name).is_ok_and(|about| about.file_type().is_socket());
     if is_there {
         return vec![(directory.to_owned(), 1)];
     }

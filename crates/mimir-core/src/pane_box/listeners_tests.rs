@@ -6,8 +6,7 @@ use super::*;
 
 /// A list as the system writes it, with a socket at each of these names.
 fn listing(names: &[&Path]) -> Vec<u8> {
-    let mut list =
-        b"Num       RefCount Protocol Flags    Type St Inode Path\n".to_vec();
+    let mut list = b"Num       RefCount Protocol Flags    Type St Inode Path\n".to_vec();
     for name in names {
         list.extend_from_slice(b"0000000000000000: 00000002 00000000 00010000 0001 01 21837 ");
         list.extend_from_slice(name.as_os_str().as_bytes());
@@ -152,7 +151,9 @@ fn a_socket_with_a_second_name_nobody_found_makes_no_box() {
     let list = listing(&[&bound]);
     let refused = asked(&list, &[], LIMITS).expect_err("a name is missing");
     assert_eq!(refused.step, Step::Linked);
-    assert!(refused.path.is_some_and(|path| path.starts_with(at.join("d"))));
+    assert!(refused
+        .path
+        .is_some_and(|path| path.starts_with(at.join("d"))));
     // Known, because its directory is looked through as well.
     assert!(asked(&list, &[at.join("other")], LIMITS).is_ok());
     let let_in = Question {

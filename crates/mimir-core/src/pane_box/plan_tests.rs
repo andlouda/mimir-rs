@@ -508,7 +508,13 @@ fn of_the_services_of_the_machine_only_what_is_named_is_there() {
     assert!(!run.writable);
     // Only what the user is to write stays to be written.
     for one in &run.let_in {
-        let written = ["user/1000", "media", "wrappers", "setuid-programs", "privileged"];
+        let written = [
+            "user/1000",
+            "media",
+            "wrappers",
+            "setuid-programs",
+            "privileged",
+        ];
         let is_written = written.iter().any(|name| one.name == Path::new(name));
         assert_eq!(one.read_only, !is_written, "{one:?}");
     }
@@ -579,7 +585,13 @@ fn of_the_devices_only_what_every_program_needs_is_there() {
     ] {
         assert!(!is_seen(&plan, path), "{path} is seen");
     }
-    for path in ["/dev/null", "/dev/urandom", "/dev/tty", "/dev/ptmx", "/dev/pts/0"] {
+    for path in [
+        "/dev/null",
+        "/dev/urandom",
+        "/dev/tty",
+        "/dev/ptmx",
+        "/dev/pts/0",
+    ] {
         assert!(is_seen(&plan, path), "{path} is not let in");
     }
     let devices = plan.hide.iter().find(|one| one.path == Path::new("/dev"));
@@ -597,7 +609,10 @@ fn of_the_devices_only_what_every_program_needs_is_there() {
     // made as one and not looked for as a device.
     let list = |directory: &Path| -> Found {
         match directory.to_str().unwrap() {
-            "/dev" => Ok(vec![("ptmx".into(), What::Link), ("null".into(), What::Other)]),
+            "/dev" => Ok(vec![
+                ("ptmx".into(), What::Link),
+                ("null".into(), What::Other),
+            ]),
             _ => machine(directory),
         }
     };
@@ -605,7 +620,10 @@ fn of_the_devices_only_what_every_program_needs_is_there() {
     let plan = planned_with(&variable, &list).unwrap();
     let devices = plan.hide.iter().find(|one| one.path == Path::new("/dev"));
     let devices = devices.unwrap();
-    assert!(devices.let_in.iter().all(|one| one.name != Path::new("ptmx")));
+    assert!(devices
+        .let_in
+        .iter()
+        .all(|one| one.name != Path::new("ptmx")));
     assert!(devices
         .links
         .contains(&(PathBuf::from("ptmx"), PathBuf::from("pts/ptmx"))));
@@ -634,7 +652,11 @@ fn whoever_listens_and_is_not_let_in_is_covered() {
     };
     let variable = |name: &str| environment(name).map(OsString::from);
     let plan = planned_where(&variable, &machine, &listening).unwrap();
-    let covered: Vec<&str> = plan.sockets.iter().map(|one| one.to_str().unwrap()).collect();
+    let covered: Vec<&str> = plan
+        .sockets
+        .iter()
+        .map(|one| one.to_str().unwrap())
+        .collect();
     assert_eq!(
         covered,
         [

@@ -197,9 +197,8 @@ async fn names_of_machines_and_users_are_found_in_a_box() {
         return;
     }
     let user = mimir_core::own_user();
-    let script = format!(
-        "getent hosts localhost >/dev/null; echo $?; getent passwd {user} | cut -d: -f3"
-    );
+    let script =
+        format!("getent hosts localhost >/dev/null; echo $?; getent passwd {user} | cut -d: -f3");
     assert_eq!(place.says(&script).await.0, format!("0\n{user}\n"));
     let is_socket = |name: &&str| {
         use std::os::unix::fs::FileTypeExt;

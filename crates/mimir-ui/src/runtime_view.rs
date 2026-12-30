@@ -64,7 +64,10 @@ fn unknown(said: Option<&str>) -> String {
     let (Some(step), Some(number)) = (words.next(), words.next()) else {
         return unnamed();
     };
-    let place = words.next().map(str::trim).filter(|place| !place.is_empty());
+    let place = words
+        .next()
+        .map(str::trim)
+        .filter(|place| !place.is_empty());
     let at = place.unwrap_or("?");
     match step {
         SNAPSHOT => return t!("runtime.why_snapshot", place = at).into_owned(),
@@ -80,7 +83,12 @@ fn unknown(said: Option<&str>) -> String {
         .map(|number| std::io::Error::from_raw_os_error(number).to_string());
     match (place, error) {
         (Some(place), Some(error)) => {
-            t!("runtime.why_unknown_at", step = step, place = place, error = error)
+            t!(
+                "runtime.why_unknown_at",
+                step = step,
+                place = place,
+                error = error
+            )
         }
         (Some(place), None) => t!("runtime.why_unknown_place", step = step, place = place),
         (None, Some(error)) => t!("runtime.why_unknown_step", step = step, error = error),

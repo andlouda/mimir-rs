@@ -520,20 +520,25 @@ fn of_the_machine(machine: &Machine<'_>, of_run: &[(PathBuf, bool)]) -> Result<V
     let_in.extend(of_run.iter().cloned());
     // The file with the servers for names, where it lies there.
     let servers = (machine.whole)(Path::new(NAME_SERVERS));
-    let_in.extend(servers.filter(|file| file.starts_with(run)).map(|file| (file, true)));
-    let links_in = |directory: &Path, wanted: &[&str]| -> Result<Vec<(PathBuf, PathBuf)>, Refused> {
-        let mut links = Vec::new();
-        for (name, what) in machine.listed(directory)? {
-            let is_wanted = name.to_str().is_some_and(|name| wanted.contains(&name));
-            if what != What::Link || !is_wanted {
-                continue;
+    let_in.extend(
+        servers
+            .filter(|file| file.starts_with(run))
+            .map(|file| (file, true)),
+    );
+    let links_in =
+        |directory: &Path, wanted: &[&str]| -> Result<Vec<(PathBuf, PathBuf)>, Refused> {
+            let mut links = Vec::new();
+            for (name, what) in machine.listed(directory)? {
+                let is_wanted = name.to_str().is_some_and(|name| wanted.contains(&name));
+                if what != What::Link || !is_wanted {
+                    continue;
+                }
+                if let Some(named) = (machine.names)(&directory.join(&name)) {
+                    links.push((PathBuf::from(name), named));
+                }
             }
-            if let Some(named) = (machine.names)(&directory.join(&name)) {
-                links.push((PathBuf::from(name), named));
-            }
-        }
-        Ok(links)
-    };
+            Ok(links)
+        };
     let mut covers = vec![Hide {
         path: run.to_owned(),
         let_in: below(&let_in, run),

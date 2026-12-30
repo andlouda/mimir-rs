@@ -269,7 +269,9 @@ fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
     // Those at the two names every program uses get the box's own.
     for kind in OF_THE_MACHINE {
         for at in mounts.of_kind(kind) {
-            let usual = [TERMINALS, PROCESSES].iter().any(|name| at == Path::new(name));
+            let usual = [TERMINALS, PROCESSES]
+                .iter()
+                .any(|name| at == Path::new(name));
             if !usual && is_reached(&at).map_err(refused(&at))? {
                 cover(&Hide::whole(&at), blank).map_err(refused(&at))?;
             }

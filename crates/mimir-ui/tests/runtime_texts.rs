@@ -197,8 +197,20 @@ fn the_texts_stay_corrected() {
         // What the search for sockets does not find (finding H1), as
         // `docs/SPEC.md` lists it, and the snapshots that are there.
         let gaps = match locale {
-            "de" => ["umbenannt", "verschoben", "Container", "relativen Namen", "Schnappschüsse"],
-            _ => ["renamed", "moved", "container", "relative name", "snapshots"],
+            "de" => [
+                "umbenannt",
+                "verschoben",
+                "Container",
+                "relativen Namen",
+                "Schnappschüsse",
+            ],
+            _ => [
+                "renamed",
+                "moved",
+                "container",
+                "relative name",
+                "snapshots",
+            ],
         };
         for gap in gaps {
             assert!(not_held.contains(gap), "{locale}, {gap}");
@@ -233,13 +245,19 @@ fn a_failure_nothing_else_explains_names_step_place_and_error() {
     }
     // Without a place, and without an error of the system.
     let step_only = reason(why, Some("terminal 0"));
-    assert!(step_only.contains("terminal") && step_only != bare, "{step_only}");
+    assert!(
+        step_only.contains("terminal") && step_only != bare,
+        "{step_only}"
+    );
     assert!(reason(why, Some("mounts 13")).contains(denied.as_str()));
     let placed = reason(why, Some("hide 0 /x"));
     assert!(placed.contains("/x") && !placed.contains(denied.as_str()));
     // The snapshot.
     let snapshot = reason(why, Some("snapshot 0 /home/u/.local/share/mimir-rs"));
-    assert!(snapshot.contains("/home/u/.local/share/mimir-rs"), "{snapshot}");
+    assert!(
+        snapshot.contains("/home/u/.local/share/mimir-rs"),
+        "{snapshot}"
+    );
     assert!(snapshot.contains("Btrfs"), "{snapshot}");
     assert!(!snapshot.contains("snapshot 0"), "{snapshot}");
     // The search for sockets: a sentence of its own with the place, and none
@@ -247,7 +265,10 @@ fn a_failure_nothing_else_explains_names_step_place_and_error() {
     let search = reason(why, Some("search 0 /home/u/a b"));
     let linked = reason(why, Some("linked 0 /home/u/a b"));
     for said in [&search, &linked] {
-        assert!(said.contains("/home/u/a b") && !said.contains("0 /"), "{said}");
+        assert!(
+            said.contains("/home/u/a b") && !said.contains("0 /"),
+            "{said}"
+        );
     }
     assert_ne!(search, linked);
     let unread = reason(why, Some("search 0 /proc/net/unix"));

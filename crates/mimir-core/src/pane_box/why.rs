@@ -17,7 +17,10 @@ pub(super) fn said(refused: &Refused) -> String {
     if let Some(path) = &refused.path {
         line.push(' ');
         let name = path.to_string_lossy();
-        line.extend(name.chars().map(|sign| if sign.is_control() { ' ' } else { sign }));
+        line.extend(
+            name.chars()
+                .map(|sign| if sign.is_control() { ' ' } else { sign }),
+        );
     }
     line
 }

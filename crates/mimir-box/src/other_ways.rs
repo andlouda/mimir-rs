@@ -88,10 +88,7 @@ impl Mounts {
 
     /// Where mounts of this kind are, in the order they were made.
     pub(crate) fn of_kind(&self, kind: &str) -> Vec<PathBuf> {
-        let of_kind = self
-            .0
-            .iter()
-            .filter(|mount| mount.kind == kind.as_bytes());
+        let of_kind = self.0.iter().filter(|mount| mount.kind == kind.as_bytes());
         of_kind.map(|mount| mount.at.clone()).collect()
     }
 
@@ -384,7 +381,9 @@ mod tests {
         listing.extend(b"44 22 8:1 /u /srv/a\xffb rw - ext4 /dev/sda1 rw\n");
         let mounts = Mounts::read(listing).expect("a machine");
         let name = PathBuf::from(OsString::from_vec(b"/srv/a\xffb/work".to_vec()));
-        assert!(mounts.other_names(Path::new("/home/u/work")).contains(&name));
+        assert!(mounts
+            .other_names(Path::new("/home/u/work"))
+            .contains(&name));
     }
 
     /// Fails if a second mount of the terminals or of the processes of the
