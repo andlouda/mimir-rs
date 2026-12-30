@@ -24,11 +24,11 @@ Mimir ist ein Linux-Terminal für Coding-Agenten auf SSH-Hosts. Es zeigt, was je
 
 ## Nicht bauen
 
-Befehlsvorlagen, Workflows, Playbooks, Befehlshistorie, .env-Betrachter, SFTP-Dateibrowser, Projekte und Tasks, Unterstützung für Codex/Gemini/Aider/Hermes, Windows, macOS, WSL. Aufnahme/GIF, Sync-Server, Sprachsteuerung, Helfer-Binary und DLP-Gateway sind als "Später" markiert: nicht bauen, aber die Architektur nicht dagegen verbauen.
+Befehlsvorlagen, Workflows, Playbooks, Befehlshistorie, .env-Betrachter, SFTP-Dateibrowser, Projekte und Tasks, Unterstützung für Codex/Gemini/Aider/Hermes, Windows, macOS, WSL. Aufnahme/GIF, Sync-Server, Sprachsteuerung, Helfer-Binary, DLP-Gateway und Container-Verwaltung (weitere Laufzeiten einer Pane wie podman oder Kata; Vorgabe des Eigentümers vom 30. Dezember 2026: "erstmal MVP dann container verwaltung") sind als "Später" markiert: nicht bauen, aber die Architektur nicht dagegen verbauen.
 
 Wenn eine Aufgabe etwas davon zu verlangen scheint: nachfragen, nicht einbauen.
 
-Ebenfalls nicht bauen (Nachtrag vom 19. Dezember 2026): Agentenmanager, Container-Verwaltung, Forward-Proxy, Mimir-Backend, Sync-Server und Geräte-Kopplung, OpenBao-Anbindung, SSH-Zertifikate. Wenn eine Aufgabe eines davon zu brauchen scheint: nach `docs/BLOCKED.md` schreiben und nachfragen.
+Ebenfalls nicht bauen (Nachtrag vom 19. Dezember 2026): Agentenmanager, Forward-Proxy, Mimir-Backend, Sync-Server und Geräte-Kopplung, OpenBao-Anbindung, SSH-Zertifikate. Wenn eine Aufgabe eines davon zu brauchen scheint: nach `docs/BLOCKED.md` schreiben und nachfragen.
 
 ## Regeln für den Kern
 
