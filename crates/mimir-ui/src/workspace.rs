@@ -102,6 +102,7 @@ mod shell_tag;
 // "Testmodus").
 #[cfg(feature = "test-mode")]
 mod shown;
+mod auto_mode;
 mod simple_commands;
 mod ssh_keys;
 mod standing;
@@ -162,6 +163,9 @@ actions!(
         /// Asks the core to let simple AI commands run unasked in the
         /// active pane, or to have them asked again.
         ToggleSimpleCommands,
+        /// Asks the core to put the active pane into auto mode (confirmed
+        /// in the bar that comes), or ends its auto mode at once.
+        ToggleAutoMode,
         /// Shows the page "Verlauf" with the record of what the agents of
         /// the active pane did.
         ShowRecord,
@@ -297,6 +301,7 @@ pub fn init(cx: &mut App) {
             ToggleSimpleCommands,
             Some(KEY_CONTEXT),
         ),
+        KeyBinding::new(terminal::AUTO_MODE_KEYS, ToggleAutoMode, Some(KEY_CONTEXT)),
         KeyBinding::new(terminal::RECORD_KEYS, ShowRecord, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", RefuseAi, Some(KEY_CONTEXT)),
@@ -474,6 +479,21 @@ pub enum WorkspaceEvent {
         on: bool,
         site: mimir_core::access::PaneSite,
     },
+    /// The user wants a pane in auto mode (`on`, after the bar that asks),
+    /// or out of it. Only the gate decides, and says so in the next state
+    /// of AI access.
+    AutoMode {
+        pane: PaneId,
+        on: bool,
+        site: mimir_core::access::PaneSite,
+    },
+    /// The gate said that this pane, which an AI client opened, takes auto
+    /// mode over from the pane it was opened beside: now is the moment. The
+    /// gate decides again and logs it.
+    AutoInherit { pane: PaneId },
+    /// The window asks the user about auto mode of this pane, which an AI
+    /// client opened: the gate offers it no more.
+    AutoOfferSettled { pane: PaneId },
     /// The user asked for something on the page about AI that the
     /// workspace does not decide: a switch, a disconnect. Or that page was
     /// opened and asks for what is true now.
@@ -969,6 +989,9 @@ pub struct Workspace {
     /// What the user has just confirmed there, for the moment in which the
     /// window does it.
     lift_confirmed: Option<mimir_core::access::Widening>,
+    /// The panes an AI client opened about whose auto mode the window has
+    /// told the gate or asked the user: each once; see `auto_mode`.
+    auto_settled: std::collections::BTreeSet<u64>,
     /// What that page works with: the two files, Mimir's hook and the
     /// audit log, as the owner said.
     hooks_setup: HooksSetup,
@@ -1373,6 +1396,7 @@ impl Workspace {
             preset_asked: None,
             lifts_asked: 0,
             lift_confirmed: None,
+            auto_settled: std::collections::BTreeSet::new(),
             hooks_setup: HooksSetup::default(),
             vault_state: None,
             vault_shell_settings: Vec::new(),
@@ -1837,6 +1861,10 @@ impl Workspace {
         // The marks of the panes whose simple AI commands run unasked, and
         // the words of their menus, follow what the gate says.
         if self.simple_commands_changed(&before, &state) {
+            self.update_sidebar(cx);
+            cx.notify();
+        }
+        if self.auto_mode_changed(&before, &state, cx) {
             self.update_sidebar(cx);
             cx.notify();
         }
@@ -6296,8 +6324,9 @@ impl Workspace {
             // pane of a server and the tags of the agent with what the
             // checking hook decided ("Hooks prüfen (PreToolUse)").
             tags: self
-                .simple_commands_tag(pane)
+                .auto_mode_tag(pane)
                 .into_iter()
+                .chain(self.simple_commands_tag(pane))
                 .chain(self.pane_tags(pane, None))
                 .collect(),
             manager: self.manager_of(pane),
@@ -7185,6 +7214,7 @@ impl Workspace {
                 self.answer_way(pane, *connect, window, cx);
             }
             TerminalViewEvent::SimpleCommandsRequested => self.toggle_simple_commands_of(pane, cx),
+            TerminalViewEvent::AutoModeRequested => self.toggle_auto_mode_of(pane, cx),
             TerminalViewEvent::PublicKeyRequested => self.open_key_picker(pane, cx),
             // The record of the pane whose menu it was, as the action in
             // the agent panel shows it for the active pane.
@@ -7808,8 +7838,9 @@ impl Workspace {
         pane: PaneId,
         isolated: fn() -> tags::Tag,
     ) -> impl Iterator<Item = tags::Tag> {
-        self.simple_commands_tag(pane)
+        self.auto_mode_tag(pane)
             .into_iter()
+            .chain(self.simple_commands_tag(pane))
             .chain(self.is_server_pane(pane).then(tags::server_tag))
             .chain(self.isolated.contains(&pane).then(isolated))
             .chain(self.is_withheld(pane).then(tags::withheld_tag))
@@ -8076,7 +8107,11 @@ impl Workspace {
         });
         // The mark that the user lets simple AI commands run unasked here
         // stands first and never gives way: the name is cut before it.
-        let unasked = self.simple_commands_tag(id);
+        // Auto mode says more than the switch for simple commands: where
+        // both are on, its mark is the one that never gives way.
+        let unasked = self
+            .auto_mode_tag(id)
+            .or_else(|| self.simple_commands_tag(id));
         // The tags stand at the right end, before the buttons, and give way
         // first: whole or not at all, in the room the name leaves.
         let tags = self.header_tags(id);
@@ -8660,6 +8695,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_sessions))
             .on_action(cx.listener(Self::toggle_isolation))
             .on_action(cx.listener(Self::toggle_simple_commands))
+            .on_action(cx.listener(Self::toggle_auto_mode))
             .on_action(cx.listener(Self::show_active_record))
             .on_action(cx.listener(Self::allow_ai))
             .on_action(cx.listener(Self::refuse_ai))

@@ -810,6 +810,8 @@ pub fn ai_state(
             since: connected.since,
         })
         .collect();
+    // Which panes clients opened take auto mode over, and which are offered.
+    let births = access.gate.auto_births();
     AiState {
         unavailable: None,
         enabled: settings.enabled,
@@ -844,6 +846,9 @@ pub fn ai_state(
         // Said by the owner, who knows the settings of Claude Code.
         presets: None,
         simple_commands_unasked: access.gate.simple_commands_panes(),
+        auto_mode: access.gate.auto_mode_panes(),
+        auto_inherit: births.inherit,
+        auto_offer: births.offer,
         pane_permissions: access.gate.pane_permissions(),
         pane_levels: access.gate.pane_levels(),
         sets: access.gate.sets(),

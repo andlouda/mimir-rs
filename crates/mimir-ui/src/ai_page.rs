@@ -322,6 +322,14 @@ pub struct AiState {
     /// question, as the gate says (`Gate::simple_commands_panes`). The
     /// window marks them; it does not decide it.
     pub simple_commands_unasked: std::collections::BTreeSet<u64>,
+    /// The panes in auto mode, as the gate says (`Gate::auto_mode_panes`).
+    /// The window marks them; it does not decide it.
+    pub auto_mode: std::collections::BTreeSet<u64>,
+    /// The panes an AI client opened that take auto mode over from the pane
+    /// they were opened beside, and those the user is asked about once
+    /// (`Gate::auto_births`).
+    pub auto_inherit: Vec<u64>,
+    pub auto_offer: Vec<u64>,
     /// The settings presets and what holds on this machine, for the page
     /// "Settings". `None` until the owner said it.
     pub presets: Option<crate::preset_view::PresetsState>,

@@ -894,6 +894,20 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 outcome_text(&entry.outcome),
                 t!("audit.allowed_by_pane_simple")
             ),
+            Some("pane_auto") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_pane_auto")
+            ),
+            // Auto mode taken over: the pane it came from, by its number.
+            Some(by) if mimir_core::access::names_from_pane(by) => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!(
+                    "audit.allowed_by_from_pane",
+                    pane = by.trim_start_matches(mimir_core::access::FROM_PANE)
+                )
+            ),
             Some("shell_prompt") => format!(
                 "{} {}",
                 outcome_text(&entry.outcome),

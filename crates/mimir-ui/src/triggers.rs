@@ -484,6 +484,13 @@ const ALL: &[Trigger] = &[
         &["keys.toggle_simple_commands"],
         RIGHTS,
     ),
+    // Auto mode of a pane: the owner's switch, never a client's
+    // (docs/SPEC.md, "Automodus eines Panes").
+    shown(
+        "workspace::ToggleAutoMode",
+        &["keys.toggle_auto_mode"],
+        RIGHTS,
+    ),
     shown(
         "overview_page::ToggleSimpleCommands",
         &["keys.toggle_simple_commands"],
@@ -600,6 +607,7 @@ const ALL: &[Trigger] = &[
     entry("menu:terminal.rename-pane", tools(&["name_pane"])),
     entry("menu:terminal.detach-pane", tools(&["detach_pane"])),
     entry("menu:terminal.simple-commands", RIGHTS),
+    entry("menu:terminal.auto-mode", RIGHTS),
     // "Record" in the menu of a pane: the page "Verlauf" of that pane, as
     // the action in the agent panel.
     entry("menu:terminal.record", READ_RECORD),
@@ -643,6 +651,7 @@ const ALL: &[Trigger] = &[
     // Simple commands unasked in a pane: the owner's switch, never a
     // client's (docs/SPEC.md, "Einfache Befehle ohne Frage, je Pane").
     entry("event:TerminalViewEvent.SimpleCommandsRequested", RIGHTS),
+    entry("event:TerminalViewEvent.AutoModeRequested", RIGHTS),
     entry(
         "event:TerminalViewEvent.RenameRequested",
         tools(&["name_pane"]),
@@ -1351,6 +1360,9 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         }
         TerminalViewEvent::SimpleCommandsRequested => {
             on_list!("event:TerminalViewEvent.SimpleCommandsRequested")
+        }
+        TerminalViewEvent::AutoModeRequested => {
+            on_list!("event:TerminalViewEvent.AutoModeRequested")
         }
         TerminalViewEvent::CloseConfirmed => on_list!("event:TerminalViewEvent.CloseConfirmed"),
         TerminalViewEvent::DetachRequested => on_list!("event:TerminalViewEvent.DetachRequested"),

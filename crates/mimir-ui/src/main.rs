@@ -1916,6 +1916,34 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             gate_work.change(&access.gate, change, shows_it());
                         }
                     }
+                    // The same for auto mode of a pane.
+                    WorkspaceEvent::AutoMode { pane, on, site } => {
+                        if let Some(access) = &access {
+                            let change = UserChange::AutoMode {
+                                pane: pane.0,
+                                site: *site,
+                                on: *on,
+                            };
+                            gate_work.change(&access.gate, change, shows_it());
+                        }
+                    }
+                    // A pane an AI client opened beside one in auto mode:
+                    // the gate looks up itself whether it takes it over.
+                    WorkspaceEvent::AutoInherit { pane } => {
+                        if let Some(access) = &access {
+                            let gate = Arc::clone(&access.gate);
+                            let (pane, after) = (pane.0, shows_it());
+                            gate_work.push(move || {
+                                gate.inherit_auto_mode(pane);
+                                after();
+                            });
+                        }
+                    }
+                    WorkspaceEvent::AutoOfferSettled { pane } => {
+                        if let Some(access) = &access {
+                            access.gate.auto_offer_settled(pane.0);
+                        }
+                    }
                     // The bar lists of the checking hook. A rule that is
                     // put in holds at once; the rest once the gate has
                     // logged and kept it.

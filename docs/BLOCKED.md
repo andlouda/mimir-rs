@@ -5683,3 +5683,15 @@ Regel in `docs/SPEC.md`, "Jede Ursache hat ihre eigene Meldung und eine Zeile im
 - **Frage an den Eigentümer:** Die Abnahme im Bericht sagt, Stufe 3 "übersteht einen Neustart". Die Regel hier sagt das Gegenteil: Nach jedem Start sind der Zugang und die Stufen 3 und 4 aus, nur ein Ausschalten bleibt. **Entscheidung bis dahin:** Die Regel bleibt (die sicherere Fassung); nach dem Neustart lässt sich die Stufe wieder einschalten, mit einem neuen Ja.
 - **Frage:** Fragt das Fenster nach einer Stufe, deren Ja nichts werden kann? **Entscheidung:** nein, es sagt den Grund und den Weg. Ausgenommen ist, was trotz gesperrtem Tresor geht (das Register wurde in diesem Lauf gelesen, und die Stufe ist nicht weggenommen).
 - **Offen:** "Immer" als Antwort auf die Frage eines Clients, aus dem nichts wurde, sagt das Fenster weiter nicht; der Kern kennt die Ursache jetzt, aber niemand fragt danach.
+
+## Automodus eines Panes: Entscheidungen beim Bau (30. Dezember 2026, Zweig `w-auto`, ohne Compiler geschrieben)
+
+- **Frage:** Braucht der Automodus den Entwicklermodus? **Entscheidung:** nein für ein Pane auf diesem Rechner, ja (mit Schalter SSH) für ein Pane auf einem SSH-Host. Begründung in der SPEC. Der Eigentümer kann es zurücknehmen.
+- **Frage:** Was genau ist die feste Liste? **Entscheidung:** alle 18 festen Muster, alle eigenen Muster, `rm` in jedem verketteten Befehl, `rm` mit einem Ziel, das nicht ausgeschrieben unterhalb steht. Aufgehoben werden nur "anderer Rechner", "verkettet" und "`rm` unterhalb". `curl … | sh` und erzwungenes `git push` fragen also weiter; das ist strenger als "Formatieren und Ähnliches", und der Eigentümer kann es zurücknehmen.
+- **Frage:** Gilt er auch für Enter, Tasten und Text? **Entscheidung:** nein, nur für `run_command`. Ein Client soll Befehle mit `run_command` schicken.
+- **Frage:** Was ist "derselbe Host" beim Übernehmen? **Entscheidung:** nur dieser Rechner zu diesem Rechner, und nur über `open_pane` mit `beside`. Für SSH wird gefragt.
+- **Frage:** Endet er, wenn der Tresor gesperrt wird? **Entscheidung:** er ruht und gilt nach dem Öffnen wieder, ohne neue Frage; eine lange Aufgabe fragt in der Zwischenzeit wieder.
+- **Frage:** Je Pane oder je Client-Schlüssel? **Entscheidung:** je Pane.
+- **Frage:** Welche Taste? **Entscheidung:** Strg+Umschalt+T (Strg+Umschalt+A gehört dem Agenten-Panel).
+- **Offen, nicht gebaut:** Seite "KI" mit Liste und "alle aus"; Zeichen in Seitenleiste und Übersicht; `list_panes`, `list_pane_rights` und die Antwort von `open_pane` nennen den Automodus nicht; ein `run_command`, das fragt, hängt weiter bis zur Antwort; ein Werkzeug zum Ausschalten; der Hook folgt dem Automodus nicht; das Ende durch einen Neustart hat keinen Eintrag; `Gate::box_suffices` fragt die Laufzeit noch nicht.
+- **Offen:** Der Richter erfährt bei `run_command` das Verzeichnis nicht. "Unterhalb" heißt deshalb "unterhalb von wo auch immer die Shell steht", im Home also auch `rm -rf Documents`.
