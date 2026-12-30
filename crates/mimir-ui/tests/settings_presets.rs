@@ -235,6 +235,51 @@ fn no_change_is_left_out_of_the_comparison() {
     }
 }
 
+/// The switches of a developer mode that is off do nothing, and applying sets
+/// them the way every preset has them. Fails if "stays" says the switch as it
+/// was before: the page said "ends at the next start: off", and "on" after the
+/// click.
+#[test]
+fn what_stays_of_a_developer_mode_that_is_off_is_still_true_after_applying() {
+    let everyday = BuiltIn::Everyday.preset();
+    let said = |off_at_start, ssh| {
+        let mode = DeveloperMode {
+            on: false,
+            ssh,
+            off_at_start,
+        };
+        let now = Posture {
+            developer: Some(mode),
+            ..production()
+        };
+        let groups = preset_view::groups(&everyday.plan(&now));
+        let stays = groups.iter().find(|(change, ..)| *change == Change::Same);
+        stays.expect("something stays").2.clone()
+    };
+    // The second is what applying leaves.
+    assert_eq!(said(false, true), said(true, false));
+}
+
+/// In a narrow page a value stands under its name. Fails if it starts at the
+/// place of the sign instead, further out than what it belongs to.
+#[gpui::test]
+fn a_value_under_its_name_starts_where_the_name_does(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx);
+    tell(&page, cx, state(is(BuiltIn::Production), production()));
+    for (width, beside) in [(WIDE_FROM + 1., true), (MEDIUM_FROM - 100., false)] {
+        cx.simulate_resize(size(px(width), px(TALL)));
+        cx.run_until_parked();
+        let name = painted(cx, "settings-preset-name").expect("a name");
+        let value = painted(cx, "settings-preset-now-0").expect("a value");
+        if beside {
+            assert!(value.left() >= name.right(), "{name:?}, {value:?}");
+        } else {
+            let apart = (value.left() - name.left()).abs();
+            assert!(apart < px(1.), "{name:?}, {value:?}");
+        }
+    }
+}
+
 /// Looking at a preset shows what it would change and asks the owner for
 /// nothing. Fails if the button does more than compare.
 #[gpui::test]

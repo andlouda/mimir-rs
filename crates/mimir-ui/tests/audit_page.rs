@@ -552,7 +552,7 @@ fn the_count_says_shown_total_and_refused_in_words() {
     );
     assert_eq!(
         count_text(0, 8, 0),
-        "The list shows 0 of 8 entries. None of all entries was refused."
+        "The list shows 0 of 8 entries. None of the entries was refused."
     );
     assert_eq!(
         count_text(1, 1, 1),
@@ -719,16 +719,17 @@ fn the_texts_say_what_the_log_holds_and_what_it_never_holds() {
     // The statement of its own.
     assert_eq!(
         mimir_ui::text("audit.no_other_log", "en"),
-        "Mimir keeps no other log."
+        "Beside the record of the agents Mimir keeps no other log."
     );
     assert_eq!(
         mimir_ui::text("audit.no_other_log", "de"),
-        "Mimir führt kein weiteres Protokoll."
+        "Außer dem Verlauf der Agenten führt Mimir kein weiteres Protokoll."
     );
     let means = mimir_ui::text("audit.no_other_log_means", "en");
     assert!(
         means.starts_with(
-            "Nothing a pane shows and nothing you type into a pane is written to disk by Mimir."
+            "Mimir does not write down what a pane shows or what you type. What agents did \
+             stands in the record"
         ),
         "{means}"
     );
@@ -1605,8 +1606,18 @@ fn how_long_ago_stands_at_the_end_of_the_row_and_costs_no_line_where_there_is_ro
             let row = bounds(cx, &format!("audit-row-{index}"));
             let who = bounds(cx, &format!("audit-who-{index}"));
             let ago = bounds(cx, &format!("audit-ago-{index}"));
+            // Only words of what became of a call that are longer than the least
+            // width of their column (22 cells) take a second line, where there is
+            // no room for that column to grow: a name of a tool, which has no
+            // blank to break at, takes the room before them.
+            let words = lines(&page, cx)[index].outcome.chars().count();
+            let height = if words > 22 && width != WIDE {
+                ROW_HEIGHT + TEXT_LINE
+            } else {
+                ROW_HEIGHT
+            };
             assert!(
-                near(row.size.height, px(ROW_HEIGHT)),
+                near(row.size.height, px(height)),
                 "{width}, row {index}: {row:?}"
             );
             assert!(inside(ago, row), "{width}, row {index}: {ago:?}");
@@ -2010,7 +2021,7 @@ fn the_count_beside_the_controls_says_shown_total_and_refused(cx: &mut TestAppCo
     set(&page, cx, with(many(450)));
     assert_eq!(
         count(&page, cx),
-        "The list shows 200 of 450 entries. None of all entries was refused."
+        "The list shows 200 of 450 entries. None of the entries was refused."
     );
 }
 
@@ -2317,7 +2328,7 @@ fn the_list_shows_200_entries_and_older_ones_200_at_a_time(cx: &mut TestAppConte
     assert_eq!(matching(&page, cx), 450);
     assert_eq!(
         count(&page, cx),
-        "The list shows 200 of 450 entries. None of all entries was refused."
+        "The list shows 200 of 450 entries. None of the entries was refused."
     );
 
     // The action is the last stop of the page: from the way back, back
@@ -2338,7 +2349,7 @@ fn the_list_shows_200_entries_and_older_ones_200_at_a_time(cx: &mut TestAppConte
     assert!(shown(cx, "audit-more") && shown(cx, "audit-left"));
     assert_eq!(
         count(&page, cx),
-        "The list shows 400 of 450 entries. None of all entries was refused."
+        "The list shows 400 of 450 entries. None of the entries was refused."
     );
 
     // The keyboard stayed on the action; the rest is less than 200.
@@ -2353,7 +2364,7 @@ fn the_list_shows_200_entries_and_older_ones_200_at_a_time(cx: &mut TestAppConte
     assert!(!shown(cx, "audit-more") && !shown(cx, "audit-left"));
     assert_eq!(
         count(&page, cx),
-        "The list shows 450 of 450 entries. None of all entries was refused."
+        "The list shows 450 of 450 entries. None of the entries was refused."
     );
 
     // The keyboard is not left on an action that is not there.
@@ -2458,7 +2469,7 @@ fn the_page_takes_at_most_the_newest_1000_entries(cx: &mut TestAppContext) {
     assert_eq!(matching(&page, cx), 1000);
     assert_eq!(
         count(&page, cx),
-        "The list shows 200 of 1000 entries. None of all entries was refused."
+        "The list shows 200 of 1000 entries. None of the entries was refused."
     );
     // They are the newest: the very newest stands first, so the five that
     // are left out are the five oldest.
@@ -3088,6 +3099,96 @@ fn an_export_or_import_of_the_vault_is_said_in_words_in_both_languages() {
         row.role = "mcp".to_owned();
         assert_eq!(mimir_ui::audit_page::line_of(&row, None).tool, word);
     }
+}
+
+/// The name of a tool has no blank, so one that is longer than its column goes on
+/// in the next line in the middle of a word. Fails if the column has fewer than
+/// the 22 cells the longest name needs, at the narrowest width of a whole row.
+#[gpui::test]
+fn the_longest_name_of_a_tool_stands_on_one_line(cx: &mut TestAppContext) {
+    let longest = "show_terminal_overview";
+    let tools = [longest, "read_pane"];
+    let entries = tools.map(|tool| {
+        entry(
+            at(9, 0, 0),
+            "claude-code",
+            tool,
+            None,
+            Some(1),
+            LogOutcome::Done,
+        )
+    });
+    let (_page, cx, _events) = open(cx, with(entries.to_vec()));
+    cx.simulate_resize(size(px(ROOMY), px(TALL)));
+    for index in 0..tools.len() {
+        let row = bounds(cx, &format!("audit-row-{index}"));
+        assert!(near(row.size.height, px(ROW_HEIGHT)), "{row:?}");
+    }
+}
+
+/// Fails if a word the user's entries can have is shown as itself: the switches
+/// of the developer mode were. The lists are those of the log.
+#[test]
+fn every_word_of_an_entry_of_the_user_is_said_in_words_in_both_languages() {
+    use mimir_core::audit;
+    let lists: [&[&str]; 13] = [
+        &audit::USER_ACTIONS,
+        &audit::AI_CLIENT_ACTIONS,
+        &audit::PANE_ACTIONS,
+        &audit::SET_ACTIONS,
+        &audit::PRESET_ACTIONS,
+        &audit::BAR_ACTIONS,
+        &audit::HOOK_ACTIONS,
+        &audit::HOST_HOOK_ACTIONS,
+        &audit::CHECK_ACTIONS,
+        &audit::RECORD_ACTIONS,
+        &audit::VAULT_ACTIONS,
+        &audit::SEAL_ACTIONS,
+        &audit::KEYRING_ACTIONS,
+    ];
+    for word in lists.into_iter().flatten() {
+        let mut row = entry(at(14, 0, 0), "window", word, None, None, LogOutcome::Done);
+        row.role = "user".to_owned();
+        let tool = mimir_ui::audit_page::line_of(&row, None).tool;
+        assert_eq!(tool, mimir_ui::text(&format!("audit.tool_{word}"), "en"));
+        let german = mimir_ui::text(&format!("audit.tool_{word}"), "de");
+        assert!(!german.starts_with("audit.") && german != tool, "{german}");
+    }
+}
+
+/// Fails if the user's own entries name the window by its word in the log, if a
+/// client that calls itself so is taken for it, or if a preset that comes with
+/// Mimir is named by its id.
+#[test]
+fn an_entry_of_the_user_says_who_and_which_preset_in_words() {
+    let mut row = entry(
+        at(14, 0, 0),
+        "window",
+        "preset_applied",
+        None,
+        None,
+        LogOutcome::Done,
+    );
+    row.role = "user".to_owned();
+    row.allowed_by = Some("preset:everyday".to_owned());
+    let line = mimir_ui::audit_page::line_of(&row, None);
+    assert_eq!(
+        (line.role.as_str(), line.client.as_str()),
+        ("you", "in the window")
+    );
+    let name = mimir_ui::text("preset.everyday", "en");
+    assert!(line.outcome.contains(&name), "{}", line.outcome);
+    // What is on the screen is found, and so is what the log says.
+    for text in [
+        "in the window",
+        "window",
+        "preset applied",
+        "preset_applied",
+    ] {
+        assert!(passes(&row, AuditFilter::All, text), "{text}");
+    }
+    row.role = "mcp".to_owned();
+    assert_eq!(mimir_ui::audit_page::line_of(&row, None).client, "window");
 }
 
 /// "Siegel neu anlegen" is said in words in both languages, as the user's;

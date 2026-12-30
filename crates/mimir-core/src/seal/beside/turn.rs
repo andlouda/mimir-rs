@@ -18,6 +18,7 @@
 
 use std::cell::RefCell;
 use std::fs::File;
+use std::io::ErrorKind;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -80,9 +81,14 @@ impl Waits<'_> {
                 Waits::While(_) => deadline.at_most(LOOKS_EVERY),
                 Waits::Whole | Waits::Briefly => deadline,
             };
-            if let Ok(held) = line_file::alone(directory, step, &mut None) {
-                *gave_up = None;
-                return Some(held);
+            match line_file::alone(directory, step, &mut None) {
+                Ok(held) => {
+                    *gave_up = None;
+                    return Some(held);
+                }
+                Err(source) if source.kind() == ErrorKind::TimedOut => {}
+                // A directory that takes no lock at all: no use in waiting.
+                Err(_) => return None,
             }
             if deadline.is_over() {
                 // Only who waited a whole patience knows that somebody stands

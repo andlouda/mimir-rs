@@ -1480,7 +1480,11 @@ fn names_row() -> Div {
 /// does not fit it takes another line, and it is never cut short. Where the
 /// row is too narrow for both, the value goes under the name.
 fn value_row(name: impl IntoElement, value: String, value_colour: u32) -> Div {
-    let value = div().text_color(rgb(value_colour)).child(value);
+    entry_row(name, div().text_color(rgb(value_colour)).child(value))
+}
+
+/// The same for a value that is more than its text.
+fn entry_row(name: impl IntoElement, value: Div) -> Div {
     page_layout::entry(page::cell(FIRST_COLUMN).child(name), value)
         .gap_x(m(COLUMN_GAP))
         .min_h(m(ROW_HEIGHT))

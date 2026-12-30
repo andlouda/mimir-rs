@@ -162,7 +162,8 @@ pub fn hook_entry(setup: &HooksSetup) -> HookEntry {
     }
 }
 
-fn built_in_name(preset: BuiltIn) -> String {
+/// What a preset that comes with Mimir is called.
+pub fn built_in_name(preset: BuiltIn) -> String {
     match preset {
         BuiltIn::Observe => t!("preset.observe"),
         BuiltIn::Production => t!("preset.production"),
@@ -265,9 +266,16 @@ pub fn groups(plan: &Plan) -> Vec<(Change, String, Vec<String>)> {
             })
             .collect()
     };
+    // The switches of a developer mode that is off have no effect, and applying
+    // puts them the way every preset has them. So they are said that way: "stays"
+    // beside the switch as it was would be wrong after the click.
+    let stays = |row: &Row| match row.item {
+        Item::DeveloperSsh | Item::DeveloperEndsAtStart => row.wanted,
+        _ => row.now,
+    };
     let same = of(Change::Same)
         .into_iter()
-        .map(|row| format!("{}: {}", item_text(row.item), says_text(row.now)))
+        .map(|row| format!("{}: {}", item_text(row.item), says_text(stays(row))))
         .collect();
     let mut groups = vec![
         (

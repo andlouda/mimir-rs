@@ -190,8 +190,13 @@ fn a_key_is_shown_only_when_asked_for_and_once(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(is_shown(cx, "ai-key-made") && is_shown(cx, "ai-key-command"));
     assert!(!is_shown(cx, "ai-key"));
+    // The button that ends it speaks of no key as long as none is shown.
+    let done = page.read_with(cx, |page, _| page.key_done_label());
+    assert_eq!(done, mimir_ui::text("ai.key_done", "en"));
     click(cx, "ai-key-command-copy");
     click(cx, "ai-key-show");
+    let done = page.read_with(cx, |page, _| page.key_done_label());
+    assert_eq!(done, mimir_ui::text("ai.key_hide", "en"));
     assert!(is_shown(cx, "ai-key") && !is_shown(cx, "ai-key-show"));
     assert_eq!(
         *events.borrow(),

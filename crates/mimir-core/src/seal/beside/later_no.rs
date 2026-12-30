@@ -216,6 +216,26 @@ mod tests {
         assert_eq!(window.heard(Some(&store)), 2);
     }
 
+    /// While the mark cannot be read there may be a "no" in it. Fails if a look
+    /// then says that nothing came. Not as root.
+    #[test]
+    fn a_mark_that_cannot_be_read_is_a_no_at_every_look() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let store = store(&directory);
+        let window = LaterNo::default();
+        window.say(Some(&store));
+        let place = directory.path().join(HELD_KIND);
+        let mode = |mode| {
+            std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        assert_eq!(window.heard(Some(&store)), 1);
+        assert_eq!(window.heard(Some(&store)), 2);
+        mode(0o700);
+        assert_eq!(window.heard(Some(&store)), 2, "it reads again");
+    }
+
     /// The directory takes no file, so nobody can say no in it. Fails if a yes
     /// is told that the mark works, or if the "no" is forgotten. Not as root.
     #[test]

@@ -30,7 +30,8 @@
 //! every limit, stands here whole: nothing of it is behind "More".
 
 use gpui::{
-    div, prelude::*, rgb, AnyElement, Context, Div, EventEmitter, MouseButton, Stateful, Window,
+    div, prelude::*, rgb, AnyElement, Context, Div, EventEmitter, MouseButton, Rems, Stateful,
+    Window,
 };
 use mimir_core::access::{OwnStanding, PresetShown};
 use mimir_core::presets::{Preset, PresetId, MAX_OWN};
@@ -38,7 +39,7 @@ use mimir_proto::control::Level;
 use rust_i18n::t;
 
 use super::{
-    value_row, ApplyPreset, NextPreset, PreviousPreset, SettingsPage, COLUMN_GAP, FIRST_COLUMN,
+    entry_row, ApplyPreset, NextPreset, PreviousPreset, SettingsPage, COLUMN_GAP, FIRST_COLUMN,
     PRESETS_CONTEXT,
 };
 use crate::ai_page::{as_asked, AiState};
@@ -273,13 +274,18 @@ impl SettingsPage {
         } else {
             t!("preset.access_off")
         };
-        rows.push(value_row(
+        // Under its name a value starts where the name does, not at the sign.
+        let beside = self.layout.step(window).cells_beside();
+        let inset = m(if beside { 0. } else { SIGN_WIDTH });
+        rows.push(entry_row(
             named("", t!("preset.item_access").into_owned()),
-            access.into_owned(),
-            TEXT,
+            div()
+                .pl(inset)
+                .text_color(rgb(TEXT))
+                .child(access.into_owned()),
         ));
         for (index, holding) in preset_view::holding(state).into_iter().enumerate() {
-            rows.push(holding_row(index, holding));
+            rows.push(holding_row(index, holding, inset));
         }
         rows.push(
             prose(
@@ -320,7 +326,7 @@ impl SettingsPage {
             MouseButton::Left,
             cx.listener(|this, _, _, cx| this.apply_compared(cx)),
         );
-        let mut rows = vec![actions([apply])];
+        let mut rows = vec![actions([apply]).pt(m(PARAGRAPH_GAP))];
         if let PresetId::Own(id) = id {
             let (renamed, deleted) = (id.clone(), id.clone());
             let rename = t!("preset.rename").into_owned();
@@ -517,7 +523,7 @@ fn actions(buttons: impl IntoIterator<Item = Stateful<Div>>) -> Div {
 
 /// One line of what holds. What differs from the preset has a sign before
 /// its name and what the preset says under it.
-fn holding_row(index: usize, holding: Holding) -> Div {
+fn holding_row(index: usize, holding: Holding, inset: Rems) -> Div {
     let sign = if holding.preset.is_some() {
         "\u{2260}"
     } else {
@@ -525,9 +531,15 @@ fn holding_row(index: usize, holding: Holding) -> Div {
     };
     let name = named(sign, holding.name);
     let value = div()
+        .pl(inset)
         .flex()
         .flex_col()
-        .child(div().text_color(rgb(TEXT)).child(holding.now))
+        .child(
+            div()
+                .debug_selector(move || format!("settings-preset-now-{index}"))
+                .text_color(rgb(TEXT))
+                .child(holding.now),
+        )
         .children(holding.preset.map(|wanted| {
             div()
                 .debug_selector(move || format!("settings-preset-differs-{index}"))
@@ -546,7 +558,13 @@ fn named(sign: &'static str, name: String) -> Div {
     div()
         .flex()
         .child(div().flex_none().w(m(SIGN_WIDTH)).child(sign))
-        .child(div().flex_1().min_w_0().child(name))
+        .child(
+            div()
+                .debug_selector(|| "settings-preset-name".into())
+                .flex_1()
+                .min_w_0()
+                .child(name),
+        )
 }
 
 /// The name of a part of the section.

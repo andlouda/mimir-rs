@@ -586,19 +586,50 @@ fn a_developer_mode_without_its_seal_is_off_and_said_so_once() {
 
 /// tmux was asked which sessions there are; then one began, and the user
 /// lowered its level in the other window. Fails if `Gate::lift_gone` goes by
-/// the moment it writes and not by the one tmux was asked in.
+/// the moment it writes and not by the one tmux was asked in, or if
+/// `Gate::end_levels` does; with a vault a register holds the level.
 #[test]
 fn a_session_that_began_after_tmux_was_asked_keeps_its_level() {
-    let two = Two::new(false);
-    let asked = two.one.clicked();
-    let lower = UserChange::PaneLevel {
-        pane: 1,
-        highest: Level::Read,
-    };
-    two.other.finish(two.other.begin(lower));
-    let listed = ["another".to_owned()];
-    two.one
-        .end_gone_switches_as_of(asked, Some(&listed), Some(&[]));
-    assert_eq!(two.other.pane_level(1), Level::Read);
+    for vault in [true, false] {
+        let two = Two::new(vault);
+        two.one.settle_seals();
+        two.other.settle_seals();
+        let asked = two.one.clicked();
+        let lower = UserChange::PaneLevel {
+            pane: 1,
+            highest: Level::Read,
+        };
+        two.other.finish(two.other.begin(lower));
+        let listed = ["another".to_owned()];
+        two.one
+            .end_gone_switches_as_of(asked, Some(&listed), Some(&[]));
+        assert_eq!(two.other.pane_level(1), Level::Read, "vault: {vault}");
+        assert_eq!(two.one.pane_level(1), Level::Read, "vault: {vault}");
+    }
+}
+
+/// Another program has the turn for a moment. What a register holds waits for it
+/// also at a click: a "no" of the other window that is written at the same time
+/// could be written over. Fails if a change that only tried the turn counts as
+/// one without it for the register inside (`of_all_windows`).
+#[test]
+fn what_a_register_holds_waits_for_its_turn() {
+    let two = Two::new(true);
+    two.one.settle_seals();
+    let held = File::open(two.directory.path()).unwrap();
+    held.lock().unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(400));
+            held.unlock().unwrap();
+        });
+        let began = Instant::now();
+        let begun = two.one.begin(UserChange::PaneLevel {
+            pane: 1,
+            highest: Level::Read,
+        });
+        assert!(began.elapsed() > Duration::from_millis(300));
+        two.one.finish(begun);
+    });
     assert_eq!(two.one.pane_level(1), Level::Read);
 }
