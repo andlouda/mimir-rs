@@ -76,7 +76,7 @@ impl Gate {
             sessions: self.kept_limits(),
             bars: self.kept_bars(),
             lost: registers.lost(),
-            this_run_only: seals.limits_not_kept(),
+            this_run_only: self.limits_not_kept(),
         }
     }
 
@@ -128,7 +128,8 @@ impl Gate {
         if self.audit.record(&entry).is_err() {
             return false;
         }
-        let lift = || still() && self.lift_bar_list(&shown.list, clicked.seen);
-        self.gives(clicked.seen, lift) == Some(true)
+        self.gives(clicked.seen, |_| {
+            still() && self.lift_bar_list(&shown.list, clicked.seen)
+        }) == Some(true)
     }
 }

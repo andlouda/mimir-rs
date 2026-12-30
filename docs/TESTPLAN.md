@@ -281,7 +281,7 @@ Zum Testen: Claude Code in einem Pane, das **nicht** isoliert ist, auf diesem Re
 
 | Nr. | Schritte | Erwartet | Herkunft | Ergebnis |
 | --- | --- | --- | --- | --- |
-| 11.1 | 1. Fuß "Protokoll" (Strg+Shift+L). | Neueste oben; wer, was, wo, Ergebnis; "Liegt in …"; "Mimir führt kein weiteres Protokoll."; Zeiten UTC. | SPEC "Seite Protokoll"; `audit.*` | |
+| 11.1 | 1. Fuß "Protokoll" (Strg+Shift+L). | Neueste oben; wer, was, wo, Ergebnis; "Liegt in …"; "Außer dem Verlauf der Agenten führt Mimir kein weiteres Protokoll."; Zeiten UTC. | SPEC "Seite Protokoll"; `audit.*` | |
 | 11.2 | 1. Filter "Alle"/"Abgelehnt"/"Ausgeführt", Suche, ältere zeigen. | Zählungen passen. | `audit.filter_*` | |
 | 11.3 | 1. Nach den Fällen 8.x ansehen, wie ein Ja kam. | "dein Ja, mit der Tastenkombination" bzw. "… mit einem Klick". | SPEC "Wie ein Ja kam" | |
 | 11.4 | 1. Im Protokoll nach einem getippten Passwort oder Terminal-Ausgabe suchen (`grep -r <Wort> ~/.local/state/mimir-rs-test ~/.local/share/mimir-rs-test*`). | Nichts gefunden. | SPEC "Terminal-Inhalt steht in keinem Log" | |

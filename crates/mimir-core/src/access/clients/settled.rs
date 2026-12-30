@@ -79,7 +79,8 @@ impl Gate {
             if !turn.is_alone() {
                 return None;
             }
-            let nos = turn.now();
+            let listed = turn.now();
+            let nos = turn.with_those_alone(&listed)?;
             let mut settled = true;
             // Lowered, and the vault did not take the seal: tried again at the
             // next opening, and not unsealed for it.
@@ -132,11 +133,18 @@ impl Gate {
                     None => false,
                 };
             }
-            // While it is in doubt the user has the word.
-            if settled && !nos.doubt && !nos.is_empty() {
-                let _ = turn.clear_settled(&nos);
+            if !settled {
+                return None;
             }
-            settled.then_some(nos)
+            // What was said without the turn is in the entries and seals now.
+            for client in nos.highest.keys() {
+                let _ = turn.forget_alone(client);
+            }
+            // While it is in doubt the user has the word.
+            if !listed.doubt && !listed.is_empty() {
+                let _ = turn.clear_settled(&listed);
+            }
+            Some(listed)
         })
     }
 
@@ -154,7 +162,7 @@ impl Gate {
             return false;
         };
         let done = self.note_user(CLIENTS_CHECKED)
-            && self.gives(clicked.seen, || {
+            && self.gives(clicked.seen, |_| {
                 self.client_nos.turn(|turn| turn.clear_settled(&settled))
             }) == Some(true);
         self.look_at_clients();

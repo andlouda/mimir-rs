@@ -25,7 +25,7 @@
 
 use mimir_proto::control::{Level, Levels};
 
-use super::{AccessSettings, Clicked, Gate, PANE_PERMISSION};
+use super::{AccessSettings, Clicked, Gate, Yes, PANE_PERMISSION};
 use crate::audit::AuditEntry;
 use crate::limits::register::{Moment, Word};
 use crate::limits::{standing, Limits, MachineInForce, MachineItem, Standing, Take};
@@ -168,8 +168,11 @@ impl Gate {
     /// answer says how long it holds. Never waits for the log
     /// ([`Gate::log_machine_takings`]).
     pub fn take_on_machine(&self, items: &[MachineItem]) -> HowKept {
+        // In force before the turn at the disk is waited for: a yes may have it.
+        self.mark_on_machine(items);
+        self.ring();
         let turn = self.kept_turn();
-        let kept = self.take_on_machine_in_turn(items);
+        let kept = self.limits_take_items(items);
         drop(turn);
         self.ring();
         kept
@@ -177,21 +180,38 @@ impl Gate {
 
     /// The same for a caller that has the turn at the disk already.
     pub(super) fn take_on_machine_in_turn(&self, items: &[MachineItem]) -> HowKept {
-        let before = self.look_at_machine();
-        {
+        self.mark_on_machine(items);
+        self.limits_take_items(items)
+    }
+
+    /// The levels go off in this run, before anything is read, and what is news
+    /// is noted for the log.
+    fn mark_on_machine(&self, items: &[MachineItem]) {
+        let mut news = Vec::new();
+        let untold = {
             let mut state = self.state();
-            state.took_away();
             for item in items {
-                let mut news = !before.machine.is_taken(*item);
                 if let MachineItem::Level(level) = item {
-                    news |= state.settings.levels.allows(*level);
+                    if state.settings.levels.allows(*level) {
+                        news.push(*item);
+                    }
                     state.settings.levels = with_level(state.settings.levels, *level, false);
                 }
-                if news && !state.unlogged.contains(item) {
-                    state.unlogged.push(*item);
-                }
+            }
+            state.took_away()
+        };
+        self.tell(untold);
+        let before = self.look_at_machine();
+        let mut state = self.state();
+        for item in items {
+            let is_news = news.contains(item) || !before.machine.is_taken(*item);
+            if is_news && !state.unlogged.contains(item) {
+                state.unlogged.push(*item);
             }
         }
+    }
+
+    fn limits_take_items(&self, items: &[MachineItem]) -> HowKept {
         let takes: Vec<Take> = items.iter().map(|item| item.take()).collect();
         self.seals().limits_take(&takes)
     }
@@ -230,7 +250,7 @@ impl Gate {
     /// this window or another one ([`Gate::gives`]). `false` then, and if it
     /// could not be written. No level is switched on by it.
     pub(super) fn give_on_machine(&self, items: &[MachineItem], clicked: Clicked) -> bool {
-        let give = || self.give_on_machine_in_turn(items, clicked.seen.elsewhere);
+        let give = |_: Yes<'_>| self.give_on_machine_in_turn(items, clicked.seen.elsewhere);
         self.gives(clicked.seen, give) == Some(true)
     }
 
@@ -253,7 +273,15 @@ impl Gate {
     /// be written none goes on, and the answer is `false`. A level that is on
     /// in this run and held back elsewhere stays as it is: whoever switches
     /// something else has not spoken of it.
-    pub(super) fn put_settings_in_turn(&self, settings: AccessSettings, clicked: Moment) -> bool {
+    ///
+    /// What goes on comes first: what goes off with it is a "no" of its own, and
+    /// would void the `yes` this may be.
+    pub(super) fn put_settings_in_turn(
+        &self,
+        settings: AccessSettings,
+        clicked: Moment,
+        yes: Option<Yes<'_>>,
+    ) -> bool {
         let look = self.look_at_machine();
         let before = self.settings_by(&look);
         let of = |on: bool| -> Vec<MachineItem> {
@@ -263,31 +291,41 @@ impl Gate {
             changes.map(MachineItem::Level).collect()
         };
         let (goes_on, goes_off) = (of(true), of(false));
-        {
+        let done = self.levels_on_in_turn(&goes_on, &[], &look, clicked, yes);
+        let (done, untold) = {
             let mut state = self.state();
             // Off is a word like every other that takes: a yes from before it
             // that still waits for its turn is not carried out.
-            if state.settings.enabled && !settings.enabled {
-                state.took_away();
+            let ends = state.settings.enabled && !settings.enabled;
+            let begins = settings.enabled && !state.settings.enabled;
+            let may = !begins || yes.is_none_or(|yes| yes.is_last_in(&state));
+            if may {
+                state.settings.enabled = settings.enabled;
             }
-            state.settings.enabled = settings.enabled;
+            (done && may, ends.then(|| state.took_away()))
+        };
+        if let Some(untold) = untold {
+            self.tell(untold);
         }
         if !goes_off.is_empty() {
             self.take_on_machine_in_turn(&goes_off);
         }
-        self.levels_on_in_turn(&goes_on, &[], &look, clicked)
+        done
     }
 
     /// Switches these levels on in this run, and gives `also` back with what of
     /// them was taken on the machine, in one write; all of it or nothing.
     /// `look` is from before, in the same turn: a taking of another window that
-    /// comes after it ends what goes on here.
+    /// comes after it ends what goes on here. So does one of this window: asked
+    /// in the one look in which they go on, and what the register gave back is
+    /// taken again. `yes` is `None` only for a run that begins, and for tests.
     pub(super) fn levels_on_in_turn(
         &self,
         levels: &[MachineItem],
         also: &[MachineItem],
         look: &Look,
         clicked: Moment,
+        yes: Option<Yes<'_>>,
     ) -> bool {
         let taken = levels.iter().chain(also).copied();
         let gives: Vec<MachineItem> = taken.filter(|item| look.machine.is_taken(*item)).collect();
@@ -295,6 +333,13 @@ impl Gate {
             return false;
         }
         let mut state = self.state();
+        if yes.is_some_and(|yes| !yes.is_last_in(&state)) {
+            drop(state);
+            if !gives.is_empty() {
+                let _ = self.limits_take_items(&gives);
+            }
+            return false;
+        }
         for item in levels.iter().chain(also) {
             if let MachineItem::Level(level) = item {
                 state.settings.levels = with_level(state.settings.levels, *level, true);
@@ -306,7 +351,9 @@ impl Gate {
 
     /// Whether something the user took away is written nowhere and ends with
     /// this run. It is tried again every minute until it is written.
+    /// So is a "no" no other window could be told of.
     pub fn limits_not_kept(&self) -> bool {
-        self.seals().limits_not_kept()
+        let untold = self.later_no.is_owed(self.store().as_deref());
+        self.seals().limits_not_kept() || untold
     }
 }

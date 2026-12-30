@@ -5146,7 +5146,19 @@ impl Workspace {
     /// or passphrase typed with it goes into the vault once the profile is
     /// saved, under the id the core gave it. If the vault does not take
     /// it, the user is told so instead of believing it was kept.
+    ///
+    /// A form that was opened with an older profile than the window knows by
+    /// now is not sent: it would take back what was restricted since. The core
+    /// looks at what other windows wrote.
     fn save_profile(&mut self, request: &SaveRequest, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form_is_older(request, cx) {
+            self.notice = Some(t!("notice.profile_changed_since").into_owned());
+            if let Some(page) = self.ssh_page().cloned() {
+                page.update(cx, |page, cx| page.save_refused(Vec::new(), cx));
+            }
+            cx.notify();
+            return;
+        }
         // What was typed, wrapped at once in the form that does not show
         // itself and is wiped when it is dropped.
         let own = request.secret.clone();
@@ -5191,12 +5203,41 @@ impl Workspace {
                         this.notice =
                             Some(t!("notice.profile_not_saved", reason = reason).into_owned());
                         page.update(cx, |page, cx| page.save_refused(Vec::new(), cx));
+                        // Perhaps another window changed it: opened again,
+                        // the editor shows what it says now.
+                        this.load_profiles(window, cx);
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Whether the open editor began with something else than the window knows
+    /// of this profile by now, in what its seal covers. Never for a profile
+    /// that becomes a server: no AI reaches it then.
+    fn form_is_older(&self, request: &SaveRequest, cx: &App) -> bool {
+        use mimir_core::seal::{sealed_content, PROFILE_KIND};
+        if request.profile.purpose == Some(mimir_proto::ssh::SshPurpose::Server) {
+            return false;
+        }
+        let Some(page) = self.ssh_page() else {
+            return false;
+        };
+        let Some(opened) = page.read(cx).opened_profile() else {
+            return false;
+        };
+        let sealed = |profile: &mimir_proto::ssh::SshProfile| {
+            let content = serde_json::to_value(profile).unwrap_or_default();
+            sealed_content(PROFILE_KIND, &content)
+        };
+        opened.id == request.profile.id
+            && self
+                .profiles
+                .iter()
+                .find(|known| known.id == opened.id)
+                .is_some_and(|known| sealed(known) != sealed(opened))
     }
 
     /// Puts what was typed for a profile into the vault. A vault that is

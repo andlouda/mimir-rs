@@ -52,6 +52,7 @@ use crate::audit::{AuditEntry, AuditOutcome, HELLO_WRONG_PROGRAM, NO_HELLO};
 use crate::client_keys::{key_file_of, named_in_log, ClientKey, ClientValue, Digest, CLIENT_KIND};
 use crate::lineage::ProgramFile;
 use crate::pace::{Limit, Pace};
+use crate::seal::beside::clients::ClientNos;
 use crate::seal::Reading;
 use crate::store::Store;
 
@@ -412,7 +413,7 @@ impl Gate {
             }
         }
         let admitted = Admitted::Client {
-            highest: nos.at_most(&id, value.highest),
+            highest: self.client_level(&nos, &id, value.highest),
             id,
             digest: said,
             program,
@@ -571,8 +572,16 @@ impl Gate {
                 })
             })
             .ok_or_else(gone)?;
-        let highest = nos.at_most(&id, value.highest);
+        let highest = self.client_level(&nos, &id, value.highest);
         Ok(if withheld { highest.min(then) } else { highest })
+    }
+
+    /// The level a client has of the one its entry says: by what is kept beside
+    /// the entries, and by a click that is not on the disk yet. Not with the
+    /// state locked.
+    pub(super) fn client_level(&self, nos: &ClientNos, client: &str, highest: Level) -> Level {
+        let highest = self.client_nos.at_most(nos, client, highest);
+        self.state().client_at_most(client, highest)
     }
 
     /// Whether whoever is on this connection may make a call of this tool at
@@ -647,11 +656,19 @@ impl Gate {
         let reading = self.seals().reading();
         let entries = reading.entries(&store, CLIENT_KIND).unwrap_or_default();
         let nos = self.client_nos.now();
+        // Before the state is locked: it reads files.
+        let entries: Vec<_> = entries
+            .into_iter()
+            .map(|read| {
+                let most = self.client_level(&nos, read.id(), Level::Run);
+                (read, most)
+            })
+            .collect();
         let state = self.state();
         let file_of = |id: &str| key_file_of(state.clients.key_files.as_deref()?, id);
         let mut listed: Vec<ListedClient> = entries
             .into_iter()
-            .map(|read| {
+            .map(|(read, most)| {
                 let id = read.id().to_owned();
                 let spoke = state.clients.spoke.get(&id);
                 let spoke = spoke.and_then(|program| program.path.to_str().map(str::to_owned));
@@ -663,7 +680,7 @@ impl Gate {
                             && !nos.removed.contains(&id)
                             && !state.clients.removed.contains(&id),
                         name: value.name,
-                        highest: nos.at_most(&id, value.highest),
+                        highest: value.highest.min(most),
                         program: value.program.map(|pinned| pinned.path),
                         key_file: file_of(&id),
                         made: value.made,

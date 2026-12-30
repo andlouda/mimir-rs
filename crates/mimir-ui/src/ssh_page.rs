@@ -1892,6 +1892,13 @@ impl SshPage {
         }
     }
 
+    /// The saved profile the editor was opened with, as it was then; `None`
+    /// without an editor and for a new profile.
+    pub fn opened_profile(&self) -> Option<&SshProfile> {
+        let editor = self.editor.as_ref()?;
+        (!editor.opened.id.is_empty()).then_some(&editor.opened)
+    }
+
     /// The rows of the list as they are shown, whether the list is in view
     /// or the editor.
     pub fn rows(&self) -> Vec<ProfileRow> {

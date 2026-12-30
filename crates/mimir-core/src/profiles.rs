@@ -5,8 +5,9 @@
 //! back, so a profile that would not pass the check any more is not handed
 //! out, however it got there. A profile never holds a secret.
 
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use mimir_proto::ssh::{
     HookMode, HostAgents, SshField, SshFieldProblem, SshLogin, SshProblem, SshProfile, SshPurpose,
@@ -14,6 +15,8 @@ use mimir_proto::ssh::{
 };
 use mimir_proto::{ErrorCode, RecordLevel, Response};
 
+use crate::seal::beside::later_no::LaterNo;
+use crate::seal::beside::Waits;
 use crate::seal::{Reading, SealState, Seals};
 use crate::ssh_keys::{KeyKind, KeyStore};
 use crate::ssh_profile::{check, valid_secret_source};
@@ -39,6 +42,25 @@ pub const CHANGED_OUTSIDE: &str = "this profile was changed outside Mimir since 
 pub const SEALS_UNREADABLE: &str = "the seals of the vault do not read, so nobody can say where \
     this profile led: make the seals anew on the page AI and confirm the profile there before \
     connecting with it";
+
+/// Why a save is refused where the profile says something else by now than what
+/// the window was told: another window changed it, or somebody did by hand.
+pub const CHANGED_SINCE: &str = "this profile was changed elsewhere since this window read it: \
+    open it again, look at what it says now, and make your change there";
+
+/// Why a save is refused where another program holds the turn of all windows.
+pub const NOT_ALONE: &str = "another program holds the data just now: save the profile once more";
+
+/// Whether two profiles say the same as far as the seal goes: everything that
+/// lets the host or an AI do something.
+fn says_the_same(one: &SshProfile, other: &SshProfile) -> bool {
+    sealed_part(one) == sealed_part(other)
+}
+
+fn sealed_part(profile: &SshProfile) -> serde_json::Value {
+    let content = serde_json::to_value(profile).unwrap_or_default();
+    crate::seal::sealed_content(KIND, &content)
+}
 
 /// The kind of the entries in the store.
 pub(crate) const KIND: &str = "ssh_profile";
@@ -326,6 +348,11 @@ pub(crate) struct Profiles {
     /// Where a profile the user saves is sealed (`crate::seal`): what it
     /// is for and where it leads count for AI clients only with its seal.
     seals: Seals,
+    /// What the window of this core knows of each profile, by its id: as it was
+    /// listed last, or as this core saved it. A save goes by that.
+    told: Arc<Mutex<BTreeMap<String, SshProfile>>>,
+    /// For the turn of all windows.
+    turn: Arc<LaterNo>,
 }
 
 impl Profiles {
@@ -349,6 +376,8 @@ impl Profiles {
         Self {
             store,
             seals: Seals::none(),
+            told: Arc::default(),
+            turn: Arc::default(),
         }
     }
 
@@ -367,6 +396,78 @@ impl Profiles {
             .as_deref()
             .map_err(|reason| unavailable(reason.clone()))
     }
+
+    /// [`Profiles::list`] for the window, which goes by it from here on
+    /// ([`Profiles::save_from_window`]).
+    pub(crate) fn list_for_window(&self) -> Response {
+        let listed = self.list();
+        if let Response::Profiles { profiles, .. } = &listed {
+            for profile in profiles {
+                self.note_told(profile);
+            }
+        }
+        listed
+    }
+
+    fn note_told(&self, profile: &SshProfile) {
+        let mut told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        told.insert(profile.id.clone(), profile.clone());
+    }
+
+    /// Whether what is stored is something else than what the window goes by,
+    /// as far as the seal goes. The window sends a whole profile, so a save on
+    /// top of an older one would take back whatever another window restricted.
+    ///
+    /// A save that makes the profile a server is never too old: no AI reaches
+    /// that host afterwards, whatever else it says.
+    pub(crate) fn is_overtaken(&self, profile: &SshProfile) -> bool {
+        if profile.purpose == Some(SshPurpose::Server) {
+            return false;
+        }
+        let Ok(store) = self.store() else {
+            return false;
+        };
+        let told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(told) = told.get(&profile.id) else {
+            return false;
+        };
+        match store.get::<SshProfile>(KIND, &profile.id) {
+            Ok(Some(entry)) => entry.value.is_some_and(|stored| {
+                let stored = SshProfile {
+                    id: profile.id.clone(),
+                    ..stored
+                };
+                !says_the_same(&stored, told)
+            }),
+            // What is gone or does not read is refused by the save itself.
+            _ => false,
+        }
+    }
+
+    /// [`Profiles::save`] for what the user saves in the window: compared with
+    /// what the window goes by and written in one turn of all windows, so an
+    /// older form never writes over what another window said since. Without
+    /// that turn only a server is saved.
+    pub(crate) fn save_from_window(&self, profile: &SshProfile) -> Response {
+        let save = |alone: bool| {
+            let is_new = profile.id.is_empty();
+            if !is_new && !alone && profile.purpose != Some(SshPurpose::Server) {
+                return unavailable(NOT_ALONE.to_owned());
+            }
+            if !is_new && self.is_overtaken(profile) {
+                return changed_since();
+            }
+            self.save(profile)
+        };
+        match &self.store {
+            Ok(store) => self
+                .turn
+                .turn(Some(store), Waits::Whole, |alone| save(alone.is_some())),
+            // The save says why.
+            Err(_) => save(true),
+        }
+    }
+
     /// The profiles that can be used, in the order of what they are called.
     pub(crate) fn list(&self) -> Response {
         let store = match self.store() {
@@ -710,6 +811,7 @@ impl Profiles {
                         false,
                     );
                 }
+                self.note_told(&profile);
                 Response::ProfileSaved {
                     profile: Box::new(profile),
                 }
@@ -821,6 +923,11 @@ pub(crate) fn for_clients(store: &Store, reading: &Reading, id: &str) -> ForClie
     } else {
         ForClients::WithoutSeal
     }
+}
+
+/// The answer to a save by an older form.
+pub(crate) fn changed_since() -> Response {
+    invalid(CHANGED_SINCE)
 }
 
 /// The answer where a save has to wait for the vault.

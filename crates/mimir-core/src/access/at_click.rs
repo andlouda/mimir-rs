@@ -138,12 +138,16 @@ pub(super) struct Seen {
     /// interface, which they keep in a file of its own while their vault is
     /// locked (`crate::seal::beside::clients`).
     pub(super) clients: u64,
+    /// How often another window said no at all, also to what no register and
+    /// no list keeps (`crate::seal::beside::later_no`).
+    pub(super) nos: u64,
 }
 
 impl Seen {
     /// Whether another window took something away between the two.
     pub(super) fn differs_elsewhere(&self, other: &Self) -> bool {
-        (self.elsewhere, self.clients) != (other.elsewhere, other.clients)
+        let of_others = |seen: &Self| (seen.elsewhere, seen.clients, seen.nos);
+        of_others(self) != of_others(other)
     }
 }
 
@@ -154,6 +158,7 @@ impl State {
             takes: self.takes,
             elsewhere: self.seals.limits_moment(),
             clients: self.clients_heard,
+            nos: self.nos_heard,
         }
     }
 }
@@ -176,10 +181,9 @@ impl Gate {
         if gives_when_discarded(shown.kind) {
             return self.clicked();
         }
-        let _turn = self.kept_turn();
-        let mut state = self.state();
-        state.took_away();
-        Clicked { seen: state.seen() }
+        self.say_no();
+        let seen = self.state().seen();
+        Clicked { seen }
     }
 
     /// The user took something away that is no change of the gate's: they
@@ -188,7 +192,7 @@ impl Gate {
     /// that still waits is void (`docs/SPEC.md`, "Was du nach dem Ja
     /// wegnimmst, gilt"). Never waits.
     pub fn taken_away(&self) {
-        self.state().took_away();
+        self.say_no();
     }
 
     /// The turn at what the store keeps of rights, see the field `kept`.
@@ -200,60 +204,15 @@ impl Gate {
     /// it says is handed to [`Gate::gives`] with the write.
     fn takes_seen(&self) -> Seen {
         self.seals().limits_look_first();
-        self.hear_of_clients();
+        self.hear_of_others();
         self.state().seen()
     }
 
-    /// Looks at what other windows took from the clients. Not with the state
-    /// locked: it reads two small files.
-    pub(super) fn hear_of_clients(&self) {
-        let heard = self.client_nos.overtaken();
-        self.state().clients_heard = heard;
-    }
-
-    /// Whether the user took anything away since `seen`, in this window or in
-    /// another one, wherever that one keeps it: in the vault, or beside it. The
-    /// one question before anything that gives is written; asked with the turn
-    /// at the disk (finding M1 of the review of `w-p1c`: a "no" beside the vault
-    /// was not counted, and a yes from before it lifted it).
-    pub(super) fn was_overtaken(&self, seen: Seen) -> bool {
-        // What another window took away is known only once it was read.
-        self.seals().limits_look();
-        self.hear_of_clients();
-        self.state().seen() != seen
-    }
-
-    /// Does the one write of a change that gives a right, unless the user
-    /// took something away since `seen` takings had been begun: then
-    /// nothing is written, and the answer is `None`.
-    ///
-    /// The turn at the disk makes the question and the write one step
-    /// against a click ([`Gate::begin`] holds the same turn): either the
-    /// click comes first and is seen here, or it comes after and takes away
-    /// what was written. `write` writes the entry and makes its seal, so
-    /// that a click never falls between the two and has the seal made over
-    /// what it has just taken away (finding E6 of the third review of 24
-    /// December 2026); never the log, which may keep a writer waiting.
-    ///
-    /// What was restricted in another window since then counts as well: the
-    /// register is read again for it. And what the write lifts in the
-    /// entries of before is lifted in the register with it, by nothing else
-    /// than this click (`super::limits`).
-    pub(super) fn gives<T>(&self, seen: Seen, write: impl FnOnce() -> T) -> Option<T> {
-        let _turn = self.kept_turn();
-        if self.was_overtaken(seen) {
-            return None;
-        }
-        let before = self.old_limits();
-        let written = write();
-        self.lift_with(before, seen.elsewhere);
-        Some(written)
-    }
-
     /// What a change takes away, done on the disk: called by
-    /// [`Gate::begin`] for every change, with the turn at the disk and
-    /// after the gate itself knows of the change. Notes as well what the
-    /// change is compared with later.
+    /// [`Gate::begin`] for every change, with the turn at the disk, in the turn
+    /// of all windows if it could be had ([`Gate::all_windows`]) and after the
+    /// gate itself and the other windows know of the change. Notes as well what
+    /// the change is compared with later.
     pub(super) fn take_at_click(&self, change: &UserChange) -> Click {
         let mut click = Click::default();
         match change {
@@ -531,7 +490,7 @@ impl Gate {
         let goes_on = || self.state().developer = target;
         let Some(store) = store else {
             // For this run only: no more than one that is kept.
-            if gives && !(logged && self.gives(begun.seen, goes_on).is_some()) {
+            if gives && !(logged && self.gives(begun.seen, |_| goes_on()).is_some()) {
                 return self.developer_not_given(before, target);
             }
             return false;
@@ -546,7 +505,7 @@ impl Gate {
             return self.developer_not_given(before, target);
         }
         if holds {
-            if gives && self.gives(begun.seen, goes_on).is_none() {
+            if gives && self.gives(begun.seen, |_| goes_on()).is_none() {
                 return self.developer_not_given(before, target);
             }
             return logged;
@@ -560,17 +519,19 @@ impl Gate {
         };
         // Not if the user took something away since this was begun.
         // The user switched it in the window: sealed now where there is a
-        // vault (it is open: a locked one was told above).
-        let written = self.gives(begun.seen, || {
-            store.put(DEVELOPER_KIND, &id, &target).is_ok().then(|| {
+        // vault (it is open: a locked one was told above). This run has it on
+        // only once it has its seal; without one it is off, and the log says so.
+        let written = self.gives(begun.seen, |yes| {
+            let counts = self.put_yes(yes, &store, DEVELOPER_KIND, &id, &target);
+            if counts {
                 goes_on();
-                self.sealed_now(DEVELOPER_KIND, &id, &target)
-            })
+            }
+            counts
         });
-        match written.flatten() {
-            Some(sealed) => logged && sealed,
-            None => self.developer_not_given(before, target),
+        if written == Some(true) {
+            return logged;
         }
+        self.developer_not_given(before, target)
     }
 
     /// A change of the developer mode was not written after all: this run

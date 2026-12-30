@@ -4,7 +4,7 @@
 
 use std::fs::File;
 
-use mimir_core::seal::BESIDE_KIND;
+use mimir_core::seal::{BESIDE_KIND, HELD_KIND};
 use serde_json::json;
 
 use super::kept::another_window;
@@ -150,6 +150,61 @@ fn without_the_turn_of_all_windows_only_a_no_is_written() {
     assert!(gate.finish(gate.begin_unticketed(to(&made, Level::Run))));
     assert_eq!(gate.ai_clients()[0].highest, Level::Run);
     setup.makes("two", Level::Read);
+}
+
+/// The same for the lowering itself: another window may be writing a lower level
+/// into the entry right now. Fails if `Gate::lower_client` writes the entry it
+/// read without the turn, or if the entry never follows the lower level.
+#[test]
+fn without_the_turn_of_all_windows_a_lowering_leaves_the_entry_to_later() {
+    let mut setup = setup();
+    let made = setup.makes("laptop", Level::Run);
+    let before = setup.on_disk(&made.id);
+    let held = File::open(setup.store.directory()).unwrap();
+    held.lock().unwrap();
+    assert!(setup.does(to(&made, Level::Read)));
+    assert_eq!(setup.on_disk(&made.id), before);
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+
+    held.unlock().unwrap();
+    setup.restart();
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+    setup.gate.settle_seals();
+    assert_eq!(setup.on_disk(&made.id)["highest"], json!(1));
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+}
+
+/// The same, and another window that has no turn either writes the list as it
+/// knew it a moment before. Fails if the lower level stands in that list alone
+/// (`ClientsBeside::say_alone`), or if it outlives the user's next yes.
+#[test]
+fn a_lowering_without_the_turn_survives_a_list_written_over() {
+    let mut setup = setup();
+    let made = setup.makes("laptop", Level::Run);
+    let held = File::open(setup.store.directory()).unwrap();
+    held.lock().unwrap();
+    assert!(setup.does(to(&made, Level::Read)));
+    held.unlock().unwrap();
+    // As it was before: there was none yet.
+    for (kind, id) in [
+        (BESIDE_KIND, "11a1750be51de07e11a1750be51de090"),
+        (HELD_KIND, "11a1750be51de07e11a1750be51de091"),
+    ] {
+        let file = setup
+            .store
+            .directory()
+            .join(kind)
+            .join(format!("{id}.json"));
+        std::fs::remove_file(file).unwrap();
+    }
+    setup.restart();
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Read);
+    assert!(setup
+        .gate
+        .finish(setup.gate.begin_unticketed(to(&made, Level::Run))));
+    setup.restart();
+    setup.gate.settle_seals();
+    assert_eq!(setup.gate.ai_clients()[0].highest, Level::Run);
 }
 
 /// A client is lowered in the other window while its vault is open, so the

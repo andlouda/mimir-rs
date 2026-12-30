@@ -173,6 +173,82 @@ async fn saving_a_profile_again_changes_it_and_keeps_its_id() {
     assert_eq!(files(data.path()).len(), 1);
 }
 
+/// Two windows over one directory know the same host, and the user makes it a
+/// server in the second. Fails if a save of something else in the first
+/// (`Profiles::save_from_window` without `is_overtaken`) makes it reach AI
+/// again: the form there still says what the host was for.
+#[tokio::test]
+async fn a_save_on_top_of_an_older_profile_takes_back_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    let (one, other) = (start(data.path()), start(data.path()));
+    let host = SshProfile {
+        purpose: Some(SshPurpose::AgentHost),
+        agent_host: true,
+        ..profile("Build box")
+    };
+    let old = save(&one, host).await;
+    assert_eq!(list(&other).await, std::slice::from_ref(&old));
+    let server = SshProfile {
+        purpose: Some(SshPurpose::Server),
+        agent_host: false,
+        ..old.clone()
+    };
+    let server = save(&other, server).await;
+
+    let later = |from: &SshProfile| SshProfile {
+        port: 2222,
+        ..from.clone()
+    };
+    let request = Request::SaveProfile {
+        profile: Box::new(later(&old)),
+    };
+    let refused = ask(&one, request).await;
+    assert!(is_error(&refused, ErrorCode::Invalid), "{refused:?}");
+    assert_eq!(list(&one).await, std::slice::from_ref(&server));
+    // What makes it stricter is never too old.
+    save(
+        &other,
+        SshProfile {
+            port: 23,
+            ..old.clone()
+        },
+    )
+    .await;
+    let strict = save(&one, later(&server)).await;
+    assert_eq!(list(&other).await, [strict]);
+}
+
+/// Another program holds the turn of all windows: only a server is saved.
+#[tokio::test]
+async fn without_the_turn_of_all_windows_no_profile_is_changed() {
+    let data = tempfile::tempdir().unwrap();
+    let core = start(data.path());
+    let host = SshProfile {
+        purpose: Some(SshPurpose::AgentHost),
+        agent_host: true,
+        ..profile("Build box")
+    };
+    let old = save(&core, host).await;
+    let held = std::fs::File::open(data.path()).unwrap();
+    held.lock().unwrap();
+    let request = Request::SaveProfile {
+        profile: Box::new(SshProfile {
+            port: 2222,
+            ..old.clone()
+        }),
+    };
+    let refused = ask(&core, request).await;
+    assert!(is_error(&refused, ErrorCode::Unavailable), "{refused:?}");
+    let server = SshProfile {
+        purpose: Some(SshPurpose::Server),
+        agent_host: false,
+        ..old
+    };
+    let server = save(&core, server).await;
+    held.unlock().unwrap();
+    assert_eq!(list(&core).await, [server]);
+}
+
 #[tokio::test]
 async fn a_client_cannot_choose_the_id_of_a_profile() {
     let data = tempfile::tempdir().unwrap();

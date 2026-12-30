@@ -1335,7 +1335,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     // the window is busy with its first frame for a while.
     // Which sessions there are on this machine, if that is known. The core
     // says "none" also when tmux did not answer: only a list with
-    // something in it is taken for the whole truth.
+    // something in it is taken for the whole truth. What another window
+    // restricts from here on may be about a session that is not in it.
+    let asked = access.as_ref().map(|access| access.gate.clicked());
     let (first, local_sessions) = match persistence {
         Persistence::None if beside => (FirstPanes::Beside, None),
         Persistence::None => (FirstPanes::Plain, None),
@@ -1409,15 +1411,17 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     }
     // The same for the switches of panes: one never passes to a later
     // session.
-    if let Some(access) = &access {
+    if let (Some(access), Some(asked)) = (&access, asked) {
         let host_sessions: Option<Vec<(String, String)>> = (!left.is_empty()).then(|| {
             left.iter()
                 .map(|kept| (kept.profile.clone(), kept.session.clone()))
                 .collect()
         });
-        access
-            .gate
-            .end_gone_switches(local_sessions.as_deref(), host_sessions.as_deref());
+        access.gate.end_gone_switches_as_of(
+            asked,
+            local_sessions.as_deref(),
+            host_sessions.as_deref(),
+        );
     }
     // The same for which folder the pane of a session was in. The folders
     // themselves stay.
@@ -2010,9 +2014,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 }
                                 AiPageEvent::ClientsChecked => {
                                     let after = shows_it();
-                                    gate_work.give(&access.gate, move |gate, clicked| {
-                                        gate.clients_are_checked(clicked);
+                                    gate_work.give_or_tell(&access.gate, move |gate, clicked| {
+                                        let done = gate.clients_are_checked(clicked);
                                         after();
+                                        done
                                     });
                                 }
                                 // The gate writes its key file. The key comes
@@ -2074,9 +2079,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 AiPageEvent::SealConfirmed(entry) => {
                                     let entry = entry.clone();
                                     let after = shows_it();
-                                    gate_work.give(&access.gate, move |gate, clicked| {
-                                        gate.confirm(clicked, &entry);
+                                    gate_work.give_or_tell(&access.gate, move |gate, clicked| {
+                                        let done = gate.confirm(clicked, &entry);
                                         after();
+                                        done
                                     });
                                 }
                                 // "Seal these", for what counted before a
@@ -2086,9 +2092,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 AiPageEvent::NotedSealed(shown) => {
                                     let shown = shown.clone();
                                     let after = shows_it();
-                                    gate_work.give(&access.gate, move |gate, clicked| {
-                                        gate.confirm_noted(clicked, &shown);
+                                    gate_work.give_or_tell(&access.gate, move |gate, clicked| {
+                                        let sealed = gate.confirm_noted(clicked, &shown);
                                         after();
+                                        sealed == shown.len()
                                     });
                                 }
                                 // What is kept for a session no pane
@@ -2096,9 +2103,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 AiPageEvent::LimitLifted(limit) => {
                                     let limit = limit.clone();
                                     let after = shows_it();
-                                    gate_work.give(&access.gate, move |gate, clicked| {
-                                        gate.lift_kept_limit(clicked, &limit);
+                                    gate_work.give_or_tell(&access.gate, move |gate, clicked| {
+                                        let done = gate.lift_kept_limit(clicked, &limit);
                                         after();
+                                        done
                                     });
                                 }
                                 // A remembered session taken away is not

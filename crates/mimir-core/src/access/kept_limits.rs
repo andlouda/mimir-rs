@@ -170,7 +170,7 @@ impl Gate {
             return false;
         }
         let place = shown.place();
-        let lifted = self.gives(clicked.seen, || {
+        let lifted = self.gives(clicked.seen, |_| {
             if !still() || !self.lift_session(&place, clicked.seen) {
                 return false;
             }

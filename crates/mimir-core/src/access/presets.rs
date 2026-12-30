@@ -314,9 +314,10 @@ impl Gate {
         if !self.note_preset(PRESET_SAVED, id) {
             return Err(NotSaved::NotKept);
         }
-        let write =
-            || store.put(PRESET_KIND, id, own).is_ok() && self.sealed_now(PRESET_KIND, id, own);
-        match self.gives(clicked.seen, write) {
+        let written = self.gives(clicked.seen, |yes| {
+            self.put_yes(yes, &store, PRESET_KIND, id, own)
+        });
+        match written {
             Some(true) => Ok(()),
             _ => Err(NotSaved::NotKept),
         }
@@ -333,17 +334,19 @@ impl Gate {
         };
         let mut click = Click::default();
         {
+            self.say_no();
             let _turn = self.kept_turn();
-            self.state().took_away();
-            if unread(&store).iter().any(|unread| unread == id) {
-                self.seals().dropped(PRESET_KIND, id);
-                match store.delete_unread(PRESET_KIND, id) {
-                    Ok(()) => click.removed += 1,
-                    Err(_) => click.failed = true,
+            self.all_windows(|_| {
+                if unread(&store).iter().any(|unread| unread == id) {
+                    self.seals().dropped(PRESET_KIND, id);
+                    match store.delete_unread(PRESET_KIND, id) {
+                        Ok(()) => click.removed += 1,
+                        Err(_) => click.failed = true,
+                    }
+                } else {
+                    self.drop_and_delete(&store, PRESET_KIND, id, &mut click);
                 }
-            } else {
-                self.drop_and_delete(&store, PRESET_KIND, id, &mut click);
-            }
+            });
         }
         if click.removed > 0 {
             // It is gone whether the entry can be written or not.

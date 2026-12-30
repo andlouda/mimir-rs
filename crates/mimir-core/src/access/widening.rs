@@ -208,6 +208,11 @@ pub(super) struct Widenings {
 }
 
 impl Widenings {
+    /// Whether the window isolated this pane itself.
+    pub(super) fn is_the_windows_own(&self, pane: u64) -> bool {
+        self.unclaimed.contains(&pane)
+    }
+
     /// Uses up the grant for this widening, if there is one that still
     /// counts at `now`.
     fn take(&mut self, what: &Widening, now: u64) -> bool {
@@ -275,9 +280,8 @@ impl Gate {
     /// void with it. The gate cannot tell a no from the rest, and a right
     /// that is not given is the smaller mistake.
     pub fn withdraw_widening(&self, ticket: Ticket) {
-        let mut state = self.state();
-        state.widenings.asked.remove(&ticket.0);
-        state.took_away();
+        self.state().widenings.asked.remove(&ticket.0);
+        self.say_no();
     }
 
     /// The user said yes to what this ticket asked, and the yes came this
@@ -308,7 +312,7 @@ impl Gate {
         // What another window took away is known only once it was read. Not with
         // the state locked: this may ask the vault.
         self.seals().limits_look();
-        self.hear_of_clients();
+        self.hear_of_others();
         let now = (self.clock)();
         let list = {
             let mut state = self.state();
@@ -477,24 +481,40 @@ impl Gate {
     /// `clicked` is the moment of the yes, taken on the window's thread. If
     /// the user took anything away since, that is the later word: nothing
     /// changes, and the grant is used up all the same (finding M1 of the
-    /// review of 25 December 2026, for changes that wait for their ticket).
+    /// review of 25 December 2026, for changes that wait for their ticket). The
+    /// same where another program holds the turn of all windows
+    /// ([`Gate::take_turn_missed`]).
     pub fn begin_ticketed(&self, change: UserChange, clicked: Clicked) -> Option<Begun> {
         if !self.use_grants(&self.widenings_of(&change)) {
             return None;
         }
         // The question and the change are one step against a click.
         let turn = self.kept_turn();
-        if self.was_overtaken(clicked.seen) {
-            return None;
-        }
-        // An isolation that is let go is nobody's any more, and one that
-        // the user makes is the user's.
-        if let UserChange::Isolated { pane, isolated } = &change {
-            if !*isolated {
-                self.state().widenings.unclaimed.remove(pane);
+        let begun = self.yes_in_turn(clicked.seen, |yes| {
+            let change = self.as_meant(change);
+            // Asked in the turn: the level may be another one since the bar.
+            let raises = self.is_a_raise(&change);
+            let mut state = self.state();
+            // An isolation that came in this very moment is not lifted by an
+            // older yes: one look with the mark.
+            if !yes.is_last_in(&state) {
+                return None;
             }
+            // An isolation that is let go is nobody's any more, and one that
+            // the user makes is the user's.
+            if let UserChange::Isolated { pane, isolated } = &change {
+                if !*isolated {
+                    state.widenings.unclaimed.remove(pane);
+                }
+            }
+            Some(self.to_disk(self.mark(change, raises, state)))
+        });
+        let begun = begun.flatten();
+        drop(turn);
+        if let Some(begun) = &begun {
+            self.has_begun(begun);
         }
-        Some(self.begin_in_turn(change, turn))
+        begun
     }
 
     /// Uses up the grants for all of these, or for none of them if one is
@@ -535,11 +555,13 @@ impl Gate {
             return false;
         }
         let turn = self.kept_turn();
-        if self.was_overtaken(clicked.seen) {
-            return false;
-        }
-        let done = self.set_settings_in_turn(settings, &turn);
+        let done = self.yes_in_turn(clicked.seen, |yes| {
+            self.set_settings_in_turn(settings, &turn, Some(yes))
+        });
         drop(turn);
+        let Some(done) = done else {
+            return false;
+        };
         self.log_machine_takings();
         done
     }
