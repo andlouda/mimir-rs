@@ -1295,3 +1295,31 @@ fn the_whole_list_of_parts_opens_in_the_place_of_the_content_and_escape_closes_i
     cx.simulate_keystrokes("escape");
     assert_eq!(*events.borrow(), [SettingsPageEvent::Closed]);
 }
+
+// The states of the page (docs/UI-SEITEN.md, "Die Teile einer Seite").
+
+/// A section of which the page holds the fact says how it stands, and the
+/// list of the sections explains the marks it shows. Fails if the installed
+/// program gets no mark once it was compared, or if the list shows marks
+/// without saying what they mean.
+#[gpui::test]
+fn the_list_of_the_sections_shows_how_the_installed_program_stands(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let (page, cx, _events) = open(cx, installed_in(root.path()));
+    make_wide(cx);
+    let Some(Installed::Here(_)) = found(&page, cx) else {
+        panic!("the installation was not found");
+    };
+    // Shortcuts, this installation, the installed program.
+    let list = bounds(cx, "settings-sections");
+    let name = bounds(cx, "settings-sections-2");
+    let mark = bounds(cx, "settings-sections-2-mark");
+    assert!(inside(mark, name), "{mark:?} in {name:?}");
+    assert!(mark.size.width > px(0.), "{mark:?}");
+    let legend = bounds(cx, "settings-sections-legend");
+    assert!(inside(legend, list), "{legend:?} in {list:?}");
+    assert!(legend.top() >= name.bottom(), "{legend:?} under {name:?}");
+    // The head of the section is still one row, with its mark in it.
+    let head = bounds(cx, "settings-installed");
+    assert!(near(head.size.height, px(ROW_HEIGHT)), "{head:?}");
+}

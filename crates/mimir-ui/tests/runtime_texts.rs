@@ -321,3 +321,41 @@ fn the_sentence_in_the_pane_names_the_step_and_a_place_without_signs_that_steer(
         all.push(without_the_word);
     }
 }
+
+/// The settings page gives each part of what holds whatever is set a name
+/// of its own (30 December 2026: the section was thirty lines of prose).
+/// The parts are the sentences of `always`, in its order, none more and
+/// none less. Fails if a sentence is said on the page and not in `always`,
+/// or the other way round.
+#[test]
+fn the_named_parts_are_what_always_says() {
+    use mimir_ui::runtime_view::always_in_parts;
+
+    for display in [false, true] {
+        let parts = always_in_parts(display);
+        let mut said = vec![parts.differs, parts.ends];
+        said.extend(parts.not_held);
+        assert_eq!(said, always(display), "display: {display}");
+    }
+    // Every part of the section has its name in both languages.
+    let names = [
+        "runtime.group_new",
+        "runtime.group_open",
+        "runtime.group_differs",
+        "runtime.group_ends",
+        "runtime.group_not_held",
+        "runtime.group_programs",
+    ];
+    for locale in ["en", "de"] {
+        let mut texts: Vec<String> = names
+            .into_iter()
+            .map(|name| mimir_ui::text(name, locale))
+            .collect();
+        for text in &texts {
+            assert!(!text.starts_with("runtime."), "{locale}: {text}");
+        }
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), names.len(), "{locale}: {texts:?}");
+    }
+}

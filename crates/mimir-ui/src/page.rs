@@ -33,8 +33,10 @@
 //! - **Columns are read down the page.** A table has a faint row of names
 //!   above it ([`column_head`]) and cells of a fixed width, in steps of the
 //!   terminal's cell.
-//! - **A section starts with its name on a rule** ([`section`]): the line
-//!   runs from the name to the edge and says where the section begins.
+//! - **A section starts under a bright rule** ([`section`]): the rule runs
+//!   across the content above the name of the section and says where it
+//!   begins. What stands under the band is built from the parts in
+//!   [`crate::page_parts`].
 //! - **A button looks like one.** Every action has a frame ([`button_look`]).
 //!   The action that is the next step is filled; the one with the keyboard
 //!   has its frame in the colour of text. No action is a bare word.
@@ -53,13 +55,11 @@
 //! Nothing here keeps state or takes the keyboard: these are the looks. A
 //! page puts its own handlers on what it gets.
 
-use gpui::{div, prelude::*, px, rgb, transparent_black, Div, Hsla, Stateful, Styled};
+use gpui::{div, prelude::*, px, rgb, transparent_black, Div, FontWeight, Hsla, Stateful, Styled};
 
-use crate::page_layout::SECTION_GAP;
 use crate::theme::{
-    m, GAP, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, PROSE_LINE, PROSE_SIZE,
-    RADIUS, ROW_HEIGHT, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED,
-    TEXT_SMALL,
+    m, GAP, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, RADIUS, ROW_HEIGHT,
+    SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SMALL,
 };
 
 /// How high the band at the top of a page is: as high as the header of a
@@ -115,9 +115,10 @@ pub fn band() -> Div {
         )
 }
 
-/// The name of the page in its band, in the type of a pane's title. It is
-/// laid out whole and takes the room the actions leave; only a name wider
-/// than the whole band is cut.
+/// The name of the page in its band, in the type of a pane's title and in
+/// bold: it is the one thing in the band that is no action. It is laid out
+/// whole and takes the room the actions leave; only a name wider than the
+/// whole band is cut. The terminal's typeface is as wide in bold.
 pub fn band_title(title: String) -> Div {
     div()
         .flex_grow(1.)
@@ -125,6 +126,7 @@ pub fn band_title(title: String) -> Div {
         .flex_basis(gpui::Length::Auto)
         .min_w_0()
         .truncate()
+        .font_weight(FontWeight::BOLD)
         .text_color(rgb(TEXT))
         .child(title)
 }
@@ -258,28 +260,15 @@ pub fn keys(shortcut: &str) -> Div {
         .children(key_pieces(shortcut).into_iter().map(keycap))
 }
 
-/// The start of a section: its name, and a rule from there to the edge. The
-/// name is one step larger than what stands under it and has more room above
-/// it than anything else on the page, so that it is found at a glance. Where
-/// the page is narrower than the name, the name takes another line.
+/// The head of a section: the bright rule above it, and its name one step
+/// larger and in bold ([`crate::page_parts::section_head`]). It is the same
+/// head on every page; a page that knows how its section stands asks the
+/// parts for the head with that standing in it. The head has more room
+/// above it than anything else on the page, so that it is found at a
+/// glance. Where the page is narrower than the name, the name takes another
+/// line.
 pub fn section(title: String) -> Div {
-    div()
-        .mt(m(SECTION_GAP))
-        .min_h(m(ROW_HEIGHT))
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(m(PAD))
-        .child(
-            div()
-                .min_w_0()
-                .font_family(PROSE_FONT)
-                .text_size(m(PROSE_HEADING))
-                .line_height(m(ROW_HEIGHT))
-                .text_color(rgb(TEXT))
-                .child(title),
-        )
-        .child(rule().flex_1())
+    crate::page_parts::section_head(title, None)
 }
 
 /// A hairline. In a column it is as wide as the column; in a row it takes

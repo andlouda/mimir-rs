@@ -562,15 +562,23 @@ impl SessionsPage {
     }
 
     /// Starts a section with the block that is added next: its name in the
-    /// bar of the sections and on the page.
+    /// bar of the sections and on the page. The first section stands under
+    /// the bar with the room its rule needs and no more. No section of this
+    /// page has a mark: how many sessions run stands in the name of the
+    /// first, and a mark would only say it a second time.
     fn begin_section(
         &mut self,
         blocks: &mut Vec<AnyElement>,
         selector: &'static str,
         title: String,
     ) {
+        let first = blocks.is_empty();
         self.layout.section(title.clone(), blocks.len());
-        let head = page::section(title).debug_selector(move || selector.into());
+        let head = page::section(title)
+            .when(first, |head| {
+                head.mt(m(crate::page_parts::FIRST_SECTION_GAP))
+            })
+            .debug_selector(move || selector.into());
         self.push(blocks, block().child(head));
     }
 

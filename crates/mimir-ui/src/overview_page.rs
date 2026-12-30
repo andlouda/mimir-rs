@@ -124,6 +124,10 @@ const NOTHING: &str = "\u{2013}";
 const NUMBER_WIDTH: f32 = INDENT * 1.5;
 /// The least room of the label before a column is left out: 20 cells.
 const LABEL_LEAST: f32 = INDENT * 10.;
+/// What the label keeps where even the columns that stay do not fit beside
+/// it: 6 cells, room for its name above the rows and the start of a pane's
+/// name.
+const LABEL_NARROWEST: f32 = INDENT * 3.;
 const HOST_WIDTH: f32 = INDENT * 6.;
 const DIRECTORY_WIDTH: f32 = INDENT * 9.;
 const PROGRAM_WIDTH: f32 = INDENT * 5.;
@@ -1050,8 +1054,11 @@ impl OverviewPage {
                     Some(width) => page::cell(width),
                     None => label_cell(),
                 };
+                // A name too long for its cell is cut with the sign of a
+                // cut and never lies over the next one.
                 cell.debug_selector(move || format!("overview-head-{tag}"))
-                    .child(page::column_head(t!(column.name).into_owned()))
+                    .overflow_hidden()
+                    .child(page::column_head(t!(column.name).into_owned()).truncate())
             })
             .collect();
         div()
@@ -1161,7 +1168,7 @@ fn chosen_bar(tag: &'static str) -> Div {
 /// The cell of the label: the room the other columns leave. Its least
 /// width is kept by [`line`], which leaves other columns out first.
 fn label_cell() -> Div {
-    div().flex_1().min_w_0()
+    div().flex_1().min_w(m(LABEL_NARROWEST))
 }
 
 /// The cells of a row, or the names above the rows, in the order of
@@ -1181,7 +1188,14 @@ fn line(view: OverviewView, cells: Vec<Div>) -> Div {
     let mut others = Vec::new();
     for (column, cell) in columns(view).iter().zip(cells) {
         if column.stays {
-            staying = staying.child(cell);
+            // Where even the columns that stay have no room beside the
+            // least label (a page of 375 pixels at the largest text), they
+            // give way together, and what stands in them is cut with the
+            // sign of a cut: before, they kept their widths and lay over
+            // each other and past the edge. The number stays whole: a pane
+            // is named by it.
+            let gives_way = column.width.is_some() && column.tag != "number";
+            staying = staying.child(cell.when(gives_way, |cell| cell.flex_shrink(1.)));
         } else {
             others.push(cell);
         }

@@ -241,7 +241,12 @@ impl KnownHostsPage {
             self.push(blocks, block().child(reading));
             return;
         };
-        let section = page::section(t!("known_hosts.own_title").into_owned());
+        // Without a file of its own in this run the head says that it is
+        // not there; the sentence under it says the same in words.
+        let missing = crate::page_parts::head_standing(crate::page_parts::Status::Missing);
+        let stands = known.own_file.is_none().then_some(missing);
+        let title = t!("known_hosts.own_title").into_owned();
+        let section = crate::page_parts::section_head(title, stands);
         self.push(blocks, block().child(section));
         let what = match &known.own_file {
             Some(file) => t!("known_hosts.own_what", file = as_data(file)),
@@ -291,7 +296,12 @@ impl KnownHostsPage {
             }
         }
 
-        let section = page::section(t!("known_hosts.others_title").into_owned());
+        // Where not everything could be read, the head says to look: the
+        // sentence at the end of the section names what is missing.
+        let look = crate::page_parts::head_standing(crate::page_parts::Status::Risky);
+        let stands = (!known.unread.is_empty()).then_some(look);
+        let title = t!("known_hosts.others_title").into_owned();
+        let section = crate::page_parts::section_head(title, stands);
         self.push(blocks, block().child(section));
         self.push(
             blocks,

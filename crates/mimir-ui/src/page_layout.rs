@@ -26,6 +26,10 @@
 //! the number of the block. The blocks have to be the only children of the
 //! part that scrolls ([`main_part`]), because the scroll handle counts them.
 //! The list, the bar and the keys follow from that.
+//!
+//! The list is the board of the page as well: a page that holds the fact
+//! says how a section stands ([`PageLayout::section_marked`]), and the list
+//! and the bar show its mark. No mark is ever guessed.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -39,6 +43,7 @@ use gpui::{
 use rust_i18n::t;
 
 use crate::page::{self, Tone, RAIL_WIDTH, WIDE_FROM};
+use crate::page_parts::{self, Status};
 use crate::shortcuts;
 use crate::theme::{
     self, m, GAP, INDENT, LINE, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT,
@@ -185,6 +190,8 @@ struct Section {
     title: String,
     /// Which block of the main part it starts with.
     block: usize,
+    /// How the section stands, where the page holds that fact.
+    status: Option<Status>,
 }
 
 /// How much room the name of a section has in the bar at least.
@@ -302,7 +309,27 @@ impl PageLayout {
 
     /// The next section starts with this block of the main part.
     pub fn section(&mut self, title: String, block: usize) {
-        self.sections.push(Section { title, block });
+        self.section_marked(title, block, None);
+    }
+
+    /// The same for a section of which the page knows how it stands: the
+    /// list of the sections shows the mark of that before its name.
+    pub fn section_marked(&mut self, title: String, block: usize, status: Option<Status>) {
+        self.sections.push(Section {
+            title,
+            block,
+            status,
+        });
+    }
+
+    /// Every status a section of the shown frame has, each once, in the
+    /// order of [`Status::ALL`]: what the legend under the list explains.
+    pub fn marks_used(&self) -> Vec<Status> {
+        let has = |status: &Status| {
+            let mut sections = self.sections.iter();
+            sections.any(|section| section.status == Some(*status))
+        };
+        Status::ALL.into_iter().filter(has).collect()
     }
 
     /// Where a block starts, from the top of the content, as last laid out.
@@ -523,6 +550,10 @@ pub fn section_list<P: LaidOut>(
     cx: &mut Context<P>,
 ) -> Stateful<Div> {
     let current = layout.current();
+    // Where a section says how it stands, every name starts behind the cell
+    // of a mark, so that the names keep one edge.
+    let used = layout.marks_used();
+    let marked = !used.is_empty();
     let mut list = div()
         .id(name)
         .debug_selector(move || name.into())
@@ -543,6 +574,13 @@ pub fn section_list<P: LaidOut>(
             .bottom(m(PAD_SMALL))
             .w(m(MARK))
             .bg(rgb(TEXT));
+        let status = marked.then(|| {
+            let cell = match section.status {
+                Some(status) => page_parts::mark(status),
+                None => page_parts::mark_room(),
+            };
+            cell.debug_selector(move || format!("{name}-{index}-mark"))
+        });
         list = list.child(
             div()
                 .id((name, index))
@@ -563,10 +601,19 @@ pub fn section_list<P: LaidOut>(
                         go(page, |layout| layout.jump_to(index), window, cx);
                     }),
                 )
-                .child(section.title.clone())
+                .flex()
+                .items_start()
+                .children(status)
+                .child(div().flex_1().min_w_0().child(section.title.clone()))
                 .when(here, |row| row.child(mark)),
         );
     }
+    let legend = marked.then(|| {
+        page_parts::legend(&used)
+            .debug_selector(move || format!("{name}-legend"))
+            .mt(m(ENTRY_GAP))
+            .pl(m(PAD))
+    });
     let hint = |keys: &str, words: String| {
         div()
             .flex_none()
@@ -576,7 +623,7 @@ pub fn section_list<P: LaidOut>(
             .child(page::keys(&shortcuts::display(keys)))
             .child(words)
     };
-    list.child(
+    list.children(legend).child(
         div()
             .debug_selector(move || format!("{name}-keys"))
             .flex_none()
@@ -594,87 +641,6 @@ pub fn section_list<P: LaidOut>(
             ))
             .child(hint(EXPLAIN_KEYS, t!("page.all_explanations").into_owned())),
     )
-}
-
-/// The bar under the band where the list has no room: which section is
-/// read, which of how many it is, and the way to its neighbours.
-pub fn section_bar<P: LaidOut>(
-    name: &'static str,
-    layout: &PageLayout,
-    cx: &mut Context<P>,
-) -> Div {
-    let current = layout.current();
-    let count = layout.sections.len();
-    let title = layout
-        .sections
-        .get(current)
-        .map(|section| section.title.clone())
-        .unwrap_or_default();
-    let way = |forward: bool, part: &'static str, words: String| {
-        let selector = SharedString::from(format!("{name}-{part}"));
-        let found = selector.clone();
-        let button = div()
-            .id(selector)
-            .debug_selector(move || found.to_string())
-            .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |page: &mut P, _: &MouseDownEvent, window, cx| {
-                    // Else the click itself gives the keyboard away after.
-                    window.prevent_default();
-                    go(page, |layout| layout.step_section(forward), window, cx);
-                }),
-            )
-            .child(words);
-        page::button_look(button, Tone::Plain, false)
-    };
-    let previous = way(false, "previous", t!("page.previous").into_owned());
-    let next = way(true, "next", t!("page.next").into_owned());
-    let place = t!("page.section_of", at = current + 1, count = count).into_owned();
-    div()
-        .debug_selector(move || name.into())
-        .relative()
-        .flex_none()
-        .w_full()
-        .px(m(PAD))
-        .py(m(PAD_SMALL))
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_end()
-        .gap_x(m(PAD))
-        .gap_y(m(PAD_SMALL))
-        .child(
-            div()
-                .debug_selector(move || format!("{name}-names-{current}"))
-                // The name takes a line of its own before it is cut.
-                .flex_grow(1.)
-                .flex_shrink(1.)
-                .flex_basis(m(SECTION_NAME_MIN))
-                .min_w_0()
-                .truncate()
-                .text_color(rgb(TEXT))
-                .child(title),
-        )
-        .child(
-            div()
-                .flex_none()
-                .whitespace_nowrap()
-                .text_size(m(TEXT_SMALL))
-                .text_color(rgb(TEXT_FAINT))
-                .child(place),
-        )
-        .child(previous)
-        .child(next)
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .h(px(GAP))
-                .bg(rgb(LINE)),
-        )
 }
 
 /// An explanation: what always stands there, and the rest behind a button
@@ -738,6 +704,9 @@ pub fn standing(on: &[String], off: &[String]) -> String {
     };
     t!("page.standing", on = list(on), off = list(off)).into_owned()
 }
+
+mod bar;
+pub use bar::section_bar;
 
 #[cfg(test)]
 mod tests;

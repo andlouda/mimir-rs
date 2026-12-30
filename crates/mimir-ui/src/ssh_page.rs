@@ -3199,6 +3199,9 @@ impl SshPage {
             .as_ref()
             .is_some_and(|handle| handle.is_focused(window));
         let name = selector.clone();
+        // The words of the button carry a name of their own for tests: that
+        // they stay inside the frame can only be seen on them.
+        let words = format!("{selector}-words");
         let clicked = act.clone();
         let element = div()
             .id(selector)
@@ -3216,7 +3219,12 @@ impl SshPage {
                     }
                 }),
             )
-            .child(label);
+            // In an element of their own that may get narrower than they
+            // are: a button whose words may take another line
+            // (`page::may_wrap`) breaks them then. As the button's own text
+            // they kept their full width and ran out of the frame and out
+            // of the page (seen at 640 pixels and text size 20).
+            .child(div().min_w_0().debug_selector(move || words).child(label));
         // The frame says that this can be pressed, and where the keyboard
         // is.
         let mut element = page::button_look(element, tone, focused)
@@ -4975,14 +4983,15 @@ impl SshPage {
         }
     }
 
-    /// The start of a group of the editor: its name on a rule.
+    /// The start of a group of the editor: its name under a bright rule.
     fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String) {
         self.layout.section(title.clone(), blocks.len());
         let section = page::section(title);
         // The first group stands right under the band, as the names of the
-        // columns do in the list.
+        // columns do in the list: with the room of the main part's edge it
+        // has what its rule needs to stand clear of the line above.
         let section = if blocks.is_empty() {
-            section.mt(m(0.))
+            section.mt(m(crate::page_parts::FIRST_SECTION_GAP - PAD))
         } else {
             section
         };
