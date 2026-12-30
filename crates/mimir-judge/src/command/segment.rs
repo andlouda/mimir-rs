@@ -591,7 +591,11 @@ fn is_plain_ssh(arguments: &[String]) -> bool {
 /// Reads the options of `ssh` and its kin. A key file (`-i`, or `-o` with
 /// `IdentityFile` or `CertificateFile`) is refused. Returns the words after
 /// the options: the host first.
-fn ssh_options<'a>(arguments: &'a [String], with_value: &str, found: &mut Found) -> &'a [String] {
+pub(super) fn ssh_options<'a>(
+    arguments: &'a [String],
+    with_value: &str,
+    found: &mut Found,
+) -> &'a [String] {
     let mut index = 0;
     while index < arguments.len() {
         let word = &arguments[index];

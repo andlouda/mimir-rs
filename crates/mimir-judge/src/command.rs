@@ -72,6 +72,7 @@ use environment::{
 };
 use escapes::{as_written_named, decode_escapes};
 use glob::{expand_braces, Glob, Piece};
+pub use hard::{auto_limits, auto_limits_shown, rm_is_wide, Ground, HardLimit};
 use lexing::{flatten, lex, Found, Segment};
 pub use own_names::{
     at_home, directory_is_protected, holds_protected_files, names_hook_file, names_hook_file_of,
@@ -82,7 +83,6 @@ use own_names::{
     names_key, names_own_directory_in_steps, ranges_as_wildcards, word_named, written_named,
     PLAIN_OF_KEY,
 };
-pub use hard::{rm_is_wide, HardLimit};
 pub use place::Place;
 pub use private_keys::{hide_private_keys, mark_private_keys, KeyMark};
 pub use rule_words::{covers, is_pattern_words, is_rule_words, suggested_words};

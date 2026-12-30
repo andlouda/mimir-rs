@@ -2,51 +2,101 @@
 //! else run unasked in a pane (`docs/SPEC.md`, "Automodus eines Panes").
 //!
 //! Auto mode lifts the question for commands that reach another machine,
-//! for compound ones and for `rm` inside the directory a command stands
-//! in. It lifts nothing else. What stays is said here, in the judge, so the
-//! gate, the hook and the page read one list and no pane mode can take an
-//! entry off it:
+//! for compound ones and for an `rm` alone on its line that stays below the
+//! directory the shell is known to stand in. What stays is said here, in the
+//! judge, so the gate, the hook and the page read one list and no pane mode
+//! can take an entry off it:
 //!
-//! - every fixed pattern ([`Pattern::ALL`], all of them: a root or home
-//!   changed recursively, deleting without `rm`, disks, shutting down,
-//!   another user (`sudo`), Mimir's variables and directories, the files
-//!   the checking hook stands in, another terminal, and every command the
-//!   judge could not read to its end);
-//! - every pattern of the user's own;
-//! - `rm` that is not written out as staying below the directory it runs
-//!   in ([`rm_is_wide`]), and every `rm` in a compound command, where a
-//!   `cd` before it or a wrapper around it decides what its words name.
+//! - every fixed pattern ([`Pattern::ALL`]) and every pattern of the user's
+//!   own;
+//! - every `rm` that is not that one ([`rm_is_wide`]);
+//! - what [`programs`] finds: more programs for disks, other users, jobs
+//!   that go on, containers with a part of the machine, trees and files
+//!   changed outside the directory or at a place nobody can name;
+//! - a line that is not at its end ([`unfinished`]).
 //!
-//! A command that names SSH files is refused before any of this is asked,
-//! in every mode.
+//! It is a list for auto mode alone. Nothing here changes what is asked
+//! about in any other pane or by the checking hook: there all of it asks
+//! already, or is asked about as "not simple", or was never a danger.
+//!
+//! A command that names SSH files or Mimir's directories is refused before
+//! any of this is asked, in every mode.
 //!
 //! The judge reads the words of a command line. It does not look at the
-//! disk and does not run the shell: `rm -r build/` deletes what a link
-//! named `build` leads to, and a script that is started deletes whatever
-//! it likes. No list of words is a wall against a program that runs with
-//! the user's rights; the box of a pane is.
+//! disk and does not run the shell. No list of words is a wall against a
+//! program that runs with the user's rights; the box of a pane is.
 
-use super::{Danger, Judgment};
+use super::{judge_at, judge_shown, Danger};
+use crate::limits::Limit;
+
+mod ground;
+mod programs;
+mod remove;
+mod unfinished;
+mod writes;
+
+pub use ground::Ground;
+pub use remove::rm_is_wide;
 
 /// Why a command is asked about also in auto mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HardLimit {
+    /// It names SSH files or Mimir's directories: refused in every mode.
+    Refused,
     /// One of the fixed patterns or one of the user's own.
     Danger(Danger),
-    /// `rm` in a compound command.
+    /// An `rm` that is not alone on its line.
     RemoveInCompound,
-    /// `rm` whose words do not stay below the directory it runs in.
+    /// `rm` whose words do not stay below the directory it runs in, or
+    /// where that directory is not known.
     RemoveWide,
+    /// A disk, a file system, a device, what is mounted.
+    Disk,
+    /// Another user, or out of reach of the pane.
+    OtherUser,
+    /// It goes on after auto mode has ended.
+    Lasts,
+    /// A container with a part of this machine, or with its rights.
+    Container,
+    /// A directory of the system is changed.
+    SystemPath,
+    /// A file every later shell or login runs is changed.
+    StartupFile,
+    /// It overwrites, moves or deletes something at a place outside, or at
+    /// one that is not written out.
+    Overwrites,
+    /// It walks a tree at a place nobody can name.
+    WalksTree,
+    /// A relative path that can lead into Mimir's directories.
+    OwnNames,
+    /// Processes nobody named one by one, or those that hold the panes.
+    Processes,
+    /// The line waits for more.
+    Unfinished,
+    /// It could not be read to its end.
+    Unread,
 }
 
 impl HardLimit {
-    /// One fixed word for it: that of the danger, `rm_compound` or
-    /// `rm_wide`.
+    /// One fixed word for it.
     pub fn word(&self) -> &'static str {
         match self {
+            HardLimit::Refused => "refused",
             HardLimit::Danger(danger) => danger.word(),
             HardLimit::RemoveInCompound => "rm_compound",
             HardLimit::RemoveWide => "rm_wide",
+            HardLimit::Disk => "disk",
+            HardLimit::OtherUser => "other_user",
+            HardLimit::Lasts => "lasts",
+            HardLimit::Container => "container",
+            HardLimit::SystemPath => "system_path",
+            HardLimit::StartupFile => "startup_file",
+            HardLimit::Overwrites => "overwrites",
+            HardLimit::WalksTree => "walks_tree",
+            HardLimit::OwnNames => "own_names",
+            HardLimit::Processes => "processes",
+            HardLimit::Unfinished => "unfinished",
+            HardLimit::Unread => "unread",
         }
     }
 }
@@ -54,7 +104,7 @@ impl HardLimit {
 impl Danger {
     /// Whether auto mode leaves this danger asked by itself. `rm` and
     /// reaching another machine are the two it can lift; whether it lifts
-    /// an `rm` the whole judgment says ([`Judgment::hard_limits`]).
+    /// an `rm` the whole line says ([`auto_limits`]).
     pub fn is_hard(&self) -> bool {
         match self {
             Danger::Remove | Danger::Remote => false,
@@ -63,162 +113,125 @@ impl Danger {
     }
 }
 
-impl Judgment {
-    /// Everything on the hard list this command touches, in the order of
-    /// its dangers. Empty for a command auto mode may let through.
-    pub fn hard_limits(&self) -> Vec<HardLimit> {
-        let mut hard: Vec<HardLimit> = self
-            .dangers
-            .iter()
-            .filter(|danger| danger.is_hard())
-            .cloned()
-            .map(HardLimit::Danger)
-            .collect();
-        if self.dangers.contains(&Danger::Remove) {
-            if self.compound || self.words.is_empty() {
-                hard.push(HardLimit::RemoveInCompound);
-            } else if rm_is_wide(&self.words[1..]) {
-                hard.push(HardLimit::RemoveWide);
-            }
-        }
-        hard
+/// Everything of the hard list in a command line, each once. Empty: a pane
+/// in auto mode lets it run without a question.
+///
+/// `own` are the user's own patterns, `ground` says where it stands.
+pub fn auto_limits(command: &str, own: &[Vec<String>], ground: &Ground) -> Vec<HardLimit> {
+    if command.len() > Limit::Field.bound() {
+        return vec![HardLimit::Unread];
     }
-
-    /// Whether a pane in auto mode lets this command run without a
-    /// question: it is not refused, it was read (a simple command with its
-    /// words, or a compound one), and nothing of the hard list is in it.
-    pub fn runs_in_auto(&self) -> bool {
-        !self.refused
-            && (self.compound || !self.words.is_empty())
-            && self.hard_limits().is_empty()
+    let judgment = judge_at(command, own, &ground.place);
+    if judgment.refused {
+        return vec![HardLimit::Refused];
     }
-}
-
-/// Whether the arguments of an `rm` reach beyond the directory it runs in,
-/// or cannot be read to say: no target at all, a target that is absolute,
-/// in a home, or climbs (`..`), one written with a variable, a
-/// substitution, a brace or a backslash, the directory itself (`.`), and
-/// for a recursive `rm` a first name that is a wildcard or begins with a
-/// dot (`rm -r *`, `rm -r .config`: where a command stands the judge is
-/// not told, and a pane begins in the home).
-pub fn rm_is_wide(arguments: &[String]) -> bool {
-    let mut recursive = false;
-    let mut only_targets = false;
-    let mut targets: Vec<&str> = Vec::new();
-    for word in arguments {
-        if !only_targets && word == "--" {
-            only_targets = true;
-            continue;
-        }
-        if !only_targets && word.len() > 1 && word.starts_with('-') {
-            if let Some(long) = word.strip_prefix("--") {
-                // GNU takes any beginning of a long option that is one
-                // option's alone; `--r` is `--recursive`.
-                if !long.is_empty() && "recursive".starts_with(long) {
-                    recursive = true;
-                }
-                if long.starts_with("no-preserve") {
-                    return true;
-                }
-            } else if word.contains('r') || word.contains('R') {
-                recursive = true;
-            }
-            continue;
-        }
-        targets.push(word);
-    }
-    targets.is_empty() || targets.iter().any(|target| !stays_below(target, recursive))
-}
-
-/// Whether a target of `rm` is written out as a path below the directory
-/// the command runs in.
-fn stays_below(target: &str, recursive: bool) -> bool {
-    if target.is_empty() || target.starts_with('/') || target.starts_with('~') {
-        return false;
-    }
-    let unread = |character: char| {
-        matches!(character, '$' | '`' | '{' | '}' | '\\' | '\n' | '\r' | '\0')
-    };
-    if target.chars().any(unread) {
-        return false;
-    }
-    let names: Vec<&str> = target
-        .split('/')
-        .filter(|name| !name.is_empty() && *name != ".")
+    let floor = ground.floor();
+    let floor = floor.as_deref();
+    let homes = ground.place.homes;
+    let mut hard: Vec<HardLimit> = judgment
+        .dangers
+        .iter()
+        .filter(|danger| danger.is_hard())
+        .cloned()
+        .map(HardLimit::Danger)
         .collect();
-    let Some(first) = names.first() else {
-        // `.` and `./`: the directory itself.
-        return false;
-    };
-    if names.contains(&"..") {
-        return false;
-    }
-    if recursive {
-        let wild = |character: char| matches!(character, '*' | '?' | '[' | ']');
-        if first.chars().any(wild) || first.starts_with('.') {
-            return false;
+    if judgment.dangers.contains(&Danger::Remove) {
+        // Alone on the line, and the program itself: whatever else runs one
+        // (`ssh host 'rm …'`, `sh -c`, `xargs`) also decides where.
+        if judgment.compound || !remove::is_rm(&judgment.words) {
+            hard.push(HardLimit::RemoveInCompound);
+        } else if rm_is_wide(&judgment.words[1..], floor, homes) {
+            hard.push(HardLimit::RemoveWide);
         }
     }
-    true
+    if !judgment.compound && judgment.words.is_empty() {
+        hard.push(HardLimit::Unread);
+    }
+    if unfinished::is_unfinished(command) {
+        hard.push(HardLimit::Unfinished);
+    }
+    if defines_a_function(command) {
+        hard.push(HardLimit::Lasts);
+    }
+    let mut look = programs::Look::new(homes);
+    look.line(command, floor, 0);
+    hard.append(&mut look.hard);
+    each_once(hard)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn words(line: &str) -> Vec<String> {
-        line.split(' ').map(str::to_owned).collect()
+/// The same for a line as it stands on the screen, before Enter is sent to
+/// it. Where the prompt ends nobody says, so every word is tried as the
+/// beginning of the command, as [`judge_shown`] does, and what asks in one
+/// reading asks. Any `rm` asks, and so does a variable, a substitution or a
+/// wildcard anywhere: what runs then is not on the screen. So does a line of
+/// more than one row, where nobody says whether the rows belong together.
+pub fn auto_limits_shown(line: &str, own: &[Vec<String>], ground: &Ground) -> Vec<HardLimit> {
+    let judgment = judge_shown(line, own);
+    if judgment.refused {
+        return vec![HardLimit::Refused];
     }
-
-    /// The production change this fails for: taking a case out of
-    /// [`rm_is_wide`], or reading an option as a target.
-    #[test]
-    fn an_rm_is_wide_unless_every_target_is_written_out_below() {
-        let wide = [
-            "-rf /",
-            "-rf ~",
-            "-rf ~/x",
-            "-rf $HOME",
-            "-rf ${HOME}/x",
-            "-rf ../x",
-            "-rf a/../../x",
-            "-rf .",
-            "-rf ./",
-            "-rf *",
-            "-r ./*",
-            "-rf .config",
-            "-R .*",
-            "--recursive *",
-            "--r *",
-            "x --no-preserve-root",
-            "-rf",
-            "-f",
-            "/etc/passwd",
-            "~/notes",
-            "$file",
-            "`pwd`/x",
-            "a{b,c}",
-            "a\\ b",
-            "-rf -- -x /",
-        ];
-        for line in wide {
-            assert!(rm_is_wide(&words(line)), "{line}");
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    if tokens.is_empty() || line.contains('\n') || tokens.len() > SHOWN_WORDS {
+        return vec![HardLimit::Unread];
+    }
+    let mut hard: Vec<HardLimit> = judgment
+        .dangers
+        .iter()
+        .filter(|danger| **danger != Danger::Remote)
+        .cloned()
+        .map(HardLimit::Danger)
+        .collect();
+    if tokens.iter().any(|token| is_not_written_out(token)) {
+        hard.push(HardLimit::Unread);
+    }
+    if unfinished::is_unfinished(line) {
+        hard.push(HardLimit::Unfinished);
+    }
+    if defines_a_function(line) {
+        hard.push(HardLimit::Lasts);
+    }
+    let floor = ground.floor();
+    let mut look = programs::Look::new(ground.place.homes);
+    for start in 0..tokens.len() {
+        let rest = tokens[start..].join(" ");
+        if judge_at(&rest, own, &ground.place).refused {
+            return vec![HardLimit::Refused];
         }
-        let below = [
-            "x",
-            "-f x y",
-            "*.o",
-            "-f *",
-            ".env",
-            "-rf build",
-            "-rf build/ target",
-            "-r src/*.bak",
-            "-rf ./node_modules",
-            "-- -x",
-            "-d empty",
-        ];
-        for line in below {
-            assert!(!rm_is_wide(&words(line)), "{line}");
+        look.line(&rest, floor.as_deref(), 0);
+    }
+    hard.append(&mut look.hard);
+    each_once(hard)
+}
+
+/// How many words of a line on the screen are tried; one with more asks.
+const SHOWN_WORDS: usize = 64;
+
+/// Whether a word of a line on the screen stands for something else than
+/// itself. A `$` alone or at the end of a word is a prompt.
+fn is_not_written_out(token: &str) -> bool {
+    let behind_dollar = |(at, _): (usize, &str)| {
+        token[at + 1..].starts_with(|next: char| {
+            next.is_alphanumeric() || matches!(next, '_' | '{' | '(' | '\'' | '"' | '@' | '*' | '!')
+        })
+    };
+    token.match_indices('$').any(behind_dollar)
+        || token.contains(['`', '\\', '*', '?', '{'])
+        || (token.contains('[') && token.contains(']'))
+}
+
+/// Whether a line gives a name to commands of its own: what later commands
+/// of the same shell do is then not in their words.
+fn defines_a_function(text: &str) -> bool {
+    let compact: String = text.chars().filter(|one| !one.is_whitespace()).collect();
+    compact.contains("(){") || compact.contains("()(")
+}
+
+fn each_once(found: Vec<HardLimit>) -> Vec<HardLimit> {
+    let mut once: Vec<HardLimit> = Vec::new();
+    for limit in found {
+        if !once.contains(&limit) {
+            once.push(limit);
         }
     }
+    once
 }
