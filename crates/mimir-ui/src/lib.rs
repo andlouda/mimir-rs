@@ -5,6 +5,7 @@ pub mod agent_panel;
 pub mod ai_page;
 pub mod answer_rest;
 pub mod audit_page;
+pub mod box_words;
 pub mod build_features;
 pub mod built_from;
 pub mod client;

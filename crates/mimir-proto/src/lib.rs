@@ -22,6 +22,7 @@ pub mod open_place;
 mod past;
 pub mod permission_mode;
 pub mod reach;
+mod runtime;
 pub mod ssh;
 
 pub use agent_event::{AgentEvent, AgentEventKind};
@@ -39,6 +40,7 @@ pub use past::{
     MAX_PAST_PROMPT_CHARS, MAX_PAST_SESSIONS, MAX_SESSION_ID_CHARS, MIN_SESSION_ID_CHARS,
 };
 pub use permission_mode::PermissionMode;
+pub use runtime::{PaneRuntime, WhyNoBox};
 
 /// Names a pane for as long as the core runs. Never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

@@ -1,0 +1,54 @@
+//! What `mimir box` says in the pane when the box was not made
+//! (`docs/SPEC.md`, "Laufzeit eines Panes"): one plain sentence, in the
+//! language of the user.
+
+use mimir_core::pane_box::{BoxStep, Ended, Refused, NOT_MADE};
+use rust_i18n::t;
+
+/// The exit code of a run as `mimir box`. Says before why, where the program
+/// was not started.
+pub fn code(ended: &Ended) -> u8 {
+    let (code, said) = match ended {
+        Ended::Code(code) => return *code,
+        Ended::Usage => (NOT_MADE, Said::Usage),
+        Ended::Refused(refused) => (refused.code(), Said::Refused(refused)),
+    };
+    // The language is only looked up for a sentence that is said.
+    rust_i18n::set_locale(crate::locale_from(|name| std::env::var(name).ok()));
+    eprintln!("mimir: {}", said.sentence());
+    code
+}
+
+enum Said<'a> {
+    Usage,
+    Refused(&'a Refused),
+}
+
+impl Said<'_> {
+    fn sentence(&self) -> String {
+        match self {
+            Self::Usage => t!("cli.box_usage").into_owned(),
+            Self::Refused(refused) => sentence(refused),
+        }
+    }
+}
+
+/// Why there is no box, or no program in it.
+pub fn sentence(refused: &Refused) -> String {
+    let reason = refused.error.to_string();
+    let why = match (refused.step, &refused.path) {
+        (BoxStep::Program, _) => {
+            return t!("cli.box_no_program", reason = reason).into_owned();
+        }
+        (BoxStep::Outside, _) => t!("cli.box_no_terminal_outside"),
+        (BoxStep::Namespaces | BoxStep::Numbers, _) => t!("cli.box_no_namespaces"),
+        (BoxStep::Hide, Some(path)) => {
+            t!("cli.box_not_hidden", path = path.display().to_string())
+        }
+        (BoxStep::Mounts | BoxStep::Hide, _) => t!("cli.box_no_mounts"),
+        (BoxStep::Terminal, _) => t!("cli.box_no_terminal"),
+        (BoxStep::Proc, _) => t!("cli.box_no_proc"),
+        (BoxStep::Start, _) => t!("cli.box_no_first"),
+    };
+    t!("cli.box_not_made", why = why, reason = reason).into_owned()
+}

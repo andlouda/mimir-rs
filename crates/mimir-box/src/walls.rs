@@ -113,7 +113,7 @@ fn say(file: &str, text: &str) -> io::Result<()> {
 
 /// Covers every one of these places.
 fn cover_all(hide: &[Hide]) -> Result<(), Refused> {
-    let blank = || -> io::Result<()> {
+    let blank = || -> io::Result<(u64, u64)> {
         mount(
             "tmpfs",
             TERMINALS,
@@ -123,16 +123,16 @@ fn cover_all(hide: &[Hide]) -> Result<(), Refused> {
         )?;
         // For nobody to read or write; bound read-only below, so that its
         // owner cannot open it up either.
-        rustix::fs::open(
+        let made = rustix::fs::open(
             BLANK,
             OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
-        Ok(())
+        identity(&made)
     };
-    blank().map_err(|error| Refused::at(Step::Mounts, error))?;
+    let blank = blank().map_err(|error| Refused::at(Step::Mounts, error))?;
     for place in hide {
-        cover(place).map_err(|error| Refused {
+        cover(place, blank).map_err(|error| Refused {
             step: Step::Hide,
             error,
             path: Some(place.path.clone()),
@@ -190,10 +190,14 @@ fn identity(of: &OwnedFd) -> io::Result<(u64, u64)> {
 }
 
 /// Covers one place, and looks afterwards whether it is covered.
-fn cover(place: &Hide) -> io::Result<()> {
+fn cover(place: &Hide, blank: (u64, u64)) -> io::Result<()> {
     let Some(under) = look_at(&place.path)? else {
         return Ok(());
     };
+    // Covered under another name of it (`/run` and `/var/run`).
+    if identity(&under)? == blank {
+        return Ok(());
+    }
     let is_directory =
         FileType::from_raw_mode(rustix::fs::fstat(&under)?.st_mode) == FileType::Directory;
     if is_directory {

@@ -101,6 +101,14 @@ fn main() -> ExitCode {
     // happened and a fixed sentence, never its message, which may quote
     // what a pane showed (`mimir_core::panic_words`).
     mimir_core::panic_words::install();
+    // Started as the box of a pane (`docs/SPEC.md`, "Laufzeit eines Panes"):
+    // that and nothing else. Before everything below: a process leaves its
+    // namespaces only while it has one thread, and one that is hardened
+    // cannot set up the numbers of the user in the new one. It holds nothing
+    // of Mimir's that would have to be hardened.
+    if let Some(ended) = mimir_core::pane_box::run_if_asked() {
+        return ExitCode::from(mimir_ui::box_words::code(&ended));
+    }
     // What this process was started with, as the kernel keeps it
     // (`docs/SPEC.md`, "Womit dieser Lauf gestartet wurde"). Read before
     // the next line: a process that is not dumpable cannot read its own
