@@ -1238,7 +1238,7 @@ fn the_gate_lets_go(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
         cx.subscribe(workspace, |workspace, event: &WorkspaceEvent, cx| {
             if let WorkspaceEvent::LiftWanted { pane, number } = event {
                 workspace.update(cx, |workspace, cx| {
-                    workspace.lift_decided(*pane, *number, true, cx)
+                    workspace.lift_decided(*pane, *number, Ok(()), cx)
                 });
             }
         })
@@ -2282,6 +2282,7 @@ fn one_entry() -> mimir_ui::audit_page::AuditState {
         entries: vec![mimir_ui::ai_page::LogRow {
             host_key: None,
             way: None,
+            void: None,
             keyring: None,
             count: None,
             time: 1_766_160_000_000,

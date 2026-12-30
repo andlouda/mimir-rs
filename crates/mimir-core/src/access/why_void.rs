@@ -235,6 +235,10 @@ impl Gate {
         let state = self.seal_state();
         let reason = match state {
             SealState::Gone => VoidReason::VaultGone,
+            // The seals read, and what the user restricted does not.
+            SealState::Unreadable if matches!(self.seals().reading(), Reading::Open(_)) => {
+                VoidReason::RegisterUnreadable
+            }
             SealState::Unreadable => VoidReason::SealsUnreadable,
             _ => VoidReason::VaultLocked,
         };

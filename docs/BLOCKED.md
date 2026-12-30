@@ -5635,3 +5635,12 @@ Regel in `docs/SPEC.md`, "Derselbe Hardware-Schlüssel wird nicht zweimal einget
 - **Frage:** Stehen beim ersten Anlegen des Registers zwei Wahlen von Sets für eine Sitzung da, beendete `w-gv4b` erst eine, und die andere galt. **Entscheidung:** Die Regel der Übernahme geht vor: nichts ist an, beide Einträge bleiben stehen. Geordnet wird erst, wenn es das Register gibt (`access/drafts.rs`).
 - **Offen:** Bei Schriftgröße 20 und einem Fenster von 640 Pixeln ist die Sidebar 417 Pixel breit (sie folgt der Schrift). Der Seite bleiben gut 220, und "Zurück zu den Panes" steht über dem Rand der Sidebar. Wer die Sidebar schmaler zieht, hat Platz. Sauber wäre eine Obergrenze nach der Breite des Fensters, solange niemand gezogen hat.
 - **Offen:** Die Wege des Tresors mit einem Hardware-Schlüssel sind im gebauten Programm nicht angesehen: Der Testmodus spricht mit keinem Schlüssel.
+
+## Warum ein Ja nichts wurde (30. Dezember 2026, Zweig `w-yes`; geschrieben, nicht kompiliert, nicht getestet)
+
+Regel in `docs/SPEC.md`, "Jede Ursache hat ihre eigene Meldung und eine Zeile im Protokoll".
+
+- **Frage:** Mehrere Dinge scheitern nacheinander. Welches nennt das Fenster? **Entscheidung:** das erste je Ja, je Thread gemerkt. Was danach scheitert, scheitert daran.
+- **Frage:** Ab wann nennt das Fenster eine gehaltene Sperre? Bisher beim zweiten Mal. **Entscheidung:** beim ersten, denn der Satz stimmt auch dann. Nur "jemand ändert die Marke jedes Mal" bleibt beim dritten. Das Wort `yes_held_up` im Protokoll kommt wie bisher.
+- **Frage:** Darf der Ort im Protokoll stehen? **Entscheidung:** ja, nur ein Verzeichnis von Mimir selbst, nie der Name einer Datei zu einem Eintrag (er ist dessen Nummer).
+- **Offen:** "Immer" als Antwort auf die Frage eines Clients, aus dem nichts wurde, sagt das Fenster weiter nicht; der Kern kennt die Ursache jetzt, aber niemand fragt danach.

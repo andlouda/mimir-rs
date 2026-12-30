@@ -422,8 +422,9 @@ impl Gate {
                 return Err(WideningRefused::NoSuchTicket);
             };
             let stood = now.saturating_sub(asked.at);
-            let too_old = (stood > WIDENING_PATIENCE_MS)
-                .then(|| Void::from(VoidReason::QuestionTooOld).counted(WIDENING_PATIENCE_MS, stood));
+            let too_old = (stood > WIDENING_PATIENCE_MS).then(|| {
+                Void::from(VoidReason::QuestionTooOld).counted(WIDENING_PATIENCE_MS, stood)
+            });
             if let Some(void) = too_old.or_else(|| asked.overtaken_by(seen_now)) {
                 kept.refuse(asked.widenings(), void);
                 return Err(WideningRefused::NoSuchTicket);
