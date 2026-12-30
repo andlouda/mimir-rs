@@ -406,6 +406,12 @@ const CLIENT_ONLY: &[ClientOnly] = &[
                  each pane, without which permissions were given, and which sets of approvals \
                  are on, without their rules; it switches nothing.",
     },
+    ClientOnly {
+        tool: "end_auto_mode",
+        reason: "Half of the user's switch for auto mode of a pane: a client may say the no, \
+                 never the yes. The user's own switch does both and is a right \
+                 (workspace::ToggleAutoMode), so it names no tool.",
+    },
 ];
 
 /// Namespaces of actions that GPUI registers by itself, with the reason
@@ -489,6 +495,11 @@ const ALL: &[Trigger] = &[
     shown(
         "workspace::ToggleAutoMode",
         &["keys.toggle_auto_mode"],
+        RIGHTS,
+    ),
+    shown(
+        "workspace::EndAllAutoMode",
+        &["keys.end_all_auto_mode"],
         RIGHTS,
     ),
     shown(
@@ -608,6 +619,7 @@ const ALL: &[Trigger] = &[
     entry("menu:terminal.detach-pane", tools(&["detach_pane"])),
     entry("menu:terminal.simple-commands", RIGHTS),
     entry("menu:terminal.auto-mode", RIGHTS),
+    entry("menu:terminal.auto-all-off", RIGHTS),
     // "Record" in the menu of a pane: the page "Verlauf" of that pane, as
     // the action in the agent panel.
     entry("menu:terminal.record", READ_RECORD),
@@ -652,6 +664,7 @@ const ALL: &[Trigger] = &[
     // client's (docs/SPEC.md, "Einfache Befehle ohne Frage, je Pane").
     entry("event:TerminalViewEvent.SimpleCommandsRequested", RIGHTS),
     entry("event:TerminalViewEvent.AutoModeRequested", RIGHTS),
+    entry("event:TerminalViewEvent.AutoAllOffRequested", RIGHTS),
     entry(
         "event:TerminalViewEvent.RenameRequested",
         tools(&["name_pane"]),
@@ -1086,6 +1099,7 @@ const ALL: &[Trigger] = &[
         Parity::Exception(Reason::Isolation),
     ),
     entry("event:AiPageEvent.PaneSimpleToggled", RIGHTS),
+    entry("event:AiPageEvent.AutoModeAllOff", RIGHTS),
     entry("event:AiPageEvent.PanePermissionsTaken", RIGHTS),
     entry("event:AiPageEvent.PaneLevelChosen", RIGHTS),
     // Sets of approvals: making, changing and switching one gives a right,
@@ -1364,6 +1378,9 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         TerminalViewEvent::AutoModeRequested => {
             on_list!("event:TerminalViewEvent.AutoModeRequested")
         }
+        TerminalViewEvent::AutoAllOffRequested => {
+            on_list!("event:TerminalViewEvent.AutoAllOffRequested")
+        }
         TerminalViewEvent::CloseConfirmed => on_list!("event:TerminalViewEvent.CloseConfirmed"),
         TerminalViewEvent::DetachRequested => on_list!("event:TerminalViewEvent.DetachRequested"),
         TerminalViewEvent::RecordRequested => on_list!("event:TerminalViewEvent.RecordRequested"),
@@ -1636,6 +1653,7 @@ pub fn ai_page_event(event: &AiPageEvent) -> &'static str {
             on_list!("event:AiPageEvent.PaneIsolationToggled")
         }
         AiPageEvent::PaneSimpleToggled(_) => on_list!("event:AiPageEvent.PaneSimpleToggled"),
+        AiPageEvent::AutoModeAllOff => on_list!("event:AiPageEvent.AutoModeAllOff"),
         AiPageEvent::PaneLevelChosen(_, _) => on_list!("event:AiPageEvent.PaneLevelChosen"),
         AiPageEvent::PaneSetToggled { .. } => on_list!("event:AiPageEvent.PaneSetToggled"),
         AiPageEvent::SetAdded(_) => on_list!("event:AiPageEvent.SetAdded"),

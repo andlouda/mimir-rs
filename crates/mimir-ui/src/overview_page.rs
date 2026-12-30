@@ -337,6 +337,8 @@ pub struct PaneFacts {
     /// The user lets simple AI commands run unasked in it, as the core
     /// said.
     pub simple_commands_unasked: bool,
+    /// The user has it in auto mode, as the core said.
+    pub auto_mode: bool,
     /// It is a pane of a server for maintenance (`docs/SPEC.md`, "Wofür ein
     /// Profil ist").
     pub server: bool,
@@ -353,6 +355,8 @@ pub enum PaneMark {
     Isolated,
     /// Simple AI commands run unasked in it.
     SimpleCommandsUnasked,
+    /// It is in auto mode, which says more than the one before.
+    AutoMode,
     Ended,
     Unreachable,
 }
@@ -364,6 +368,7 @@ impl PaneMark {
             PaneMark::Minimized => t!("overview.state_minimized").into_owned(),
             PaneMark::Isolated => t!("overview.state_isolated").into_owned(),
             PaneMark::SimpleCommandsUnasked => t!("overview.state_simple_unasked").into_owned(),
+            PaneMark::AutoMode => t!("overview.state_auto_mode").into_owned(),
             PaneMark::Ended => t!("overview.state_ended").into_owned(),
             PaneMark::Unreachable => t!("overview.state_unreachable").into_owned(),
         }
@@ -456,7 +461,9 @@ pub fn overview_rows(panes: &[PaneFacts]) -> OverviewRows {
         if pane.isolated {
             marks.push(PaneMark::Isolated);
         }
-        if pane.simple_commands_unasked {
+        if pane.auto_mode {
+            marks.push(PaneMark::AutoMode);
+        } else if pane.simple_commands_unasked {
             marks.push(PaneMark::SimpleCommandsUnasked);
         }
         match pane.ending {
@@ -1444,6 +1451,7 @@ mod tests {
             minimized: false,
             isolated: false,
             simple_commands_unasked: false,
+            auto_mode: false,
             server: false,
             ending: None,
             agent: None,

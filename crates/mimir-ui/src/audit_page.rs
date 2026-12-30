@@ -602,6 +602,10 @@ pub fn tool_text(entry: &LogRow) -> String {
         "pane_opened_plain" => "audit.tool_pane_opened_plain",
         "simple_commands_on" => "audit.tool_simple_commands_on",
         "simple_commands_off" => "audit.tool_simple_commands_off",
+        "auto_mode_on" => "audit.tool_auto_mode_on",
+        "auto_mode_off" => "audit.tool_auto_mode_off",
+        "auto_mode_inherited" => "audit.tool_auto_mode_inherited",
+        "auto_mode_confirmed" => "audit.tool_auto_mode_confirmed",
         "developer_mode_on" => "audit.tool_developer_mode_on",
         "developer_mode_off" => "audit.tool_developer_mode_off",
         "developer_ssh_on" => "audit.tool_developer_ssh_on",
@@ -785,6 +789,21 @@ pub fn line_of(entry: &LogRow, now: Option<u64>) -> LogLine {
     line(entry, now)
 }
 
+/// Why auto mode of a pane ended, by the word of its entry
+/// (`mimir_core::access::AUTO_ENDS`); `None` for any other word.
+pub fn auto_end_words(by: &str) -> Option<String> {
+    let said = match by {
+        "pane_isolated" => t!("audit.auto_end_pane_isolated"),
+        "pane_closed" => t!("audit.auto_end_pane_closed"),
+        "ssh_switched_off" => t!("audit.auto_end_ssh_switched_off"),
+        "vault_locked" => t!("audit.auto_end_vault_locked"),
+        "run_ended" => t!("audit.auto_end_run_ended"),
+        "by_client" => t!("audit.auto_end_by_client"),
+        _ => return None,
+    };
+    Some(said.into_owned())
+}
+
 /// An entry as its row shows it. `now` is the moment "how long ago" counts
 /// up to; without it that is left out.
 fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
@@ -899,7 +918,14 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 outcome_text(&entry.outcome),
                 t!("audit.allowed_by_pane_auto")
             ),
-            // Auto mode taken over: the pane it came from, by its number.
+            // Why auto mode of a pane ended, where it was not the user's key.
+            Some(by) if auto_end_words(by).is_some() => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                auto_end_words(by).unwrap_or_default()
+            ),
+            // Auto mode taken over, or ended with the pane it was taken over
+            // from: that pane, by its number.
             Some(by) if mimir_core::access::names_from_pane(by) => format!(
                 "{} {}",
                 outcome_text(&entry.outcome),

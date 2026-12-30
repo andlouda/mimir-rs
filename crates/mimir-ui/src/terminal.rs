@@ -155,6 +155,8 @@ pub enum TerminalViewEvent {
     SimpleCommandsRequested,
     /// The user asked in the menu to switch auto mode of this pane.
     AutoModeRequested,
+    /// The user asked in the menu to end auto mode of every pane.
+    AutoAllOffRequested,
     /// The user chose "Insert public key…" in the context menu: the owner
     /// offers the SSH keys of Mimir to write the command that puts one on
     /// the host into this pane, without Enter, or to copy it. The user's
@@ -267,6 +269,8 @@ pub const RENAME_KEYS: &str = "ctrl-shift-r";
 pub const SIMPLE_COMMANDS_KEYS: &str = "ctrl-shift-x";
 /// The keys that switch auto mode of the active pane.
 pub const AUTO_MODE_KEYS: &str = "ctrl-shift-t";
+/// The keys that end auto mode of every pane.
+pub const AUTO_ALL_OFF_KEYS: &str = "ctrl-shift-alt-t";
 pub const RECORD_KEYS: &str = "ctrl-shift-h";
 const MENU_PADDING: f32 = theme::PAD_SMALL;
 // The question before a paste waits for the user: the amber lamp.
@@ -2750,6 +2754,13 @@ impl TerminalView {
             keys: Some(AUTO_MODE_KEYS),
             enabled: true,
             action: |_, cx| cx.emit(TerminalViewEvent::AutoModeRequested),
+        });
+        entries.push(MenuEntry {
+            selector: "menu-auto-all-off",
+            label: t!("menu.auto_all_off").into_owned(),
+            keys: Some(AUTO_ALL_OFF_KEYS),
+            enabled: true,
+            action: |_, cx| cx.emit(TerminalViewEvent::AutoAllOffRequested),
         });
         // What the agents of this pane did: in every pane, as the action
         // in the agent panel; the page says when nothing is recorded.

@@ -73,6 +73,7 @@ use crate::vault_page::{
 mod access;
 mod agent;
 mod arrange;
+mod auto_mode;
 mod bars;
 mod branch;
 mod client_forwards;
@@ -102,7 +103,6 @@ mod shell_tag;
 // "Testmodus").
 #[cfg(feature = "test-mode")]
 mod shown;
-mod auto_mode;
 mod simple_commands;
 mod ssh_keys;
 mod standing;
@@ -166,6 +166,8 @@ actions!(
         /// Asks the core to put the active pane into auto mode (confirmed
         /// in the bar that comes), or ends its auto mode at once.
         ToggleAutoMode,
+        /// Ends auto mode of every pane at once.
+        EndAllAutoMode,
         /// Shows the page "Verlauf" with the record of what the agents of
         /// the active pane did.
         ShowRecord,
@@ -302,6 +304,11 @@ pub fn init(cx: &mut App) {
             Some(KEY_CONTEXT),
         ),
         KeyBinding::new(terminal::AUTO_MODE_KEYS, ToggleAutoMode, Some(KEY_CONTEXT)),
+        KeyBinding::new(
+            terminal::AUTO_ALL_OFF_KEYS,
+            EndAllAutoMode,
+            Some(KEY_CONTEXT),
+        ),
         KeyBinding::new(terminal::RECORD_KEYS, ShowRecord, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", RefuseAi, Some(KEY_CONTEXT)),
@@ -494,6 +501,8 @@ pub enum WorkspaceEvent {
     /// The window asks the user about auto mode of this pane, which an AI
     /// client opened: the gate offers it no more.
     AutoOfferSettled { pane: PaneId },
+    /// The user ends auto mode of every pane, at once.
+    AutoModeAllOff,
     /// The user asked for something on the page about AI that the
     /// workspace does not decide: a switch, a disconnect. Or that page was
     /// opened and asks for what is true now.
@@ -6324,9 +6333,8 @@ impl Workspace {
             // pane of a server and the tags of the agent with what the
             // checking hook decided ("Hooks prüfen (PreToolUse)").
             tags: self
-                .auto_mode_tag(pane)
+                .unasked_tag(pane)
                 .into_iter()
-                .chain(self.simple_commands_tag(pane))
                 .chain(self.pane_tags(pane, None))
                 .collect(),
             manager: self.manager_of(pane),
@@ -7215,6 +7223,7 @@ impl Workspace {
             }
             TerminalViewEvent::SimpleCommandsRequested => self.toggle_simple_commands_of(pane, cx),
             TerminalViewEvent::AutoModeRequested => self.toggle_auto_mode_of(pane, cx),
+            TerminalViewEvent::AutoAllOffRequested => self.auto_mode_all_off(cx),
             TerminalViewEvent::PublicKeyRequested => self.open_key_picker(pane, cx),
             // The record of the pane whose menu it was, as the action in
             // the agent panel shows it for the active pane.
@@ -7838,9 +7847,8 @@ impl Workspace {
         pane: PaneId,
         isolated: fn() -> tags::Tag,
     ) -> impl Iterator<Item = tags::Tag> {
-        self.auto_mode_tag(pane)
+        self.unasked_tag(pane)
             .into_iter()
-            .chain(self.simple_commands_tag(pane))
             .chain(self.is_server_pane(pane).then(tags::server_tag))
             .chain(self.isolated.contains(&pane).then(isolated))
             .chain(self.is_withheld(pane).then(tags::withheld_tag))
@@ -8109,9 +8117,7 @@ impl Workspace {
         // stands first and never gives way: the name is cut before it.
         // Auto mode says more than the switch for simple commands: where
         // both are on, its mark is the one that never gives way.
-        let unasked = self
-            .auto_mode_tag(id)
-            .or_else(|| self.simple_commands_tag(id));
+        let unasked = self.unasked_tag(id);
         // The tags stand at the right end, before the buttons, and give way
         // first: whole or not at all, in the room the name leaves.
         let tags = self.header_tags(id);
@@ -8696,6 +8702,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_isolation))
             .on_action(cx.listener(Self::toggle_simple_commands))
             .on_action(cx.listener(Self::toggle_auto_mode))
+            .on_action(cx.listener(Self::end_all_auto_mode))
             .on_action(cx.listener(Self::show_active_record))
             .on_action(cx.listener(Self::allow_ai))
             .on_action(cx.listener(Self::refuse_ai))

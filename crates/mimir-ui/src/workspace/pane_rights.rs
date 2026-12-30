@@ -96,6 +96,10 @@ impl Workspace {
                 self.toggle_simple_commands_of(PaneId(*pane), cx);
                 true
             }
+            AiPageEvent::AutoModeAllOff => {
+                self.auto_mode_all_off(cx);
+                true
+            }
             // Raising a level gives a right: the gate refuses it while the
             // vault is there and not open, and the window says why instead
             // of asking. Everything else is the gate's to decide.
