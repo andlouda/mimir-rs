@@ -220,11 +220,19 @@ fn how_an_isolation_began_and_ended_has_its_own_words() {
     }
 }
 
-// R4-M5. Fails if any text of the page, its notes or its notices about
-// resuming names the vault: nothing here needs one any more.
+// R4-M5, and the rule of 27 December 2026 for what carries no seal: resuming
+// needs no vault, but where there is one every session resumes isolated
+// (`IsolatedPanes::vouched`). So one text names the vault, and has to: the
+// note on what is always isolated. Fails if any other text of the page or a
+// notice about resuming names it (it would ask for one), or if the note
+// leaves out what it changes.
 #[test]
-fn no_text_of_the_page_asks_for_a_vault() {
-    for (locale, word) in [("en", "vault"), ("de", "tresor")] {
+fn only_the_note_on_isolation_names_a_vault_and_says_what_it_changes() {
+    const NOTE: &str = "sessions.note_isolated: ";
+    for (locale, word, says) in [
+        ("en", "vault", "with a vault every one"),
+        ("de", "tresor", "mit einem Tresor jede"),
+    ] {
         let file = format!("{}/locales/{locale}.yml", env!("CARGO_MANIFEST_DIR"));
         let texts = std::fs::read_to_string(&file).expect("the locale file");
         let mut seen = 0;
@@ -234,6 +242,10 @@ fn no_text_of_the_page_asks_for_a_vault() {
                 continue;
             }
             seen += 1;
+            if line.starts_with(NOTE) {
+                assert!(line.contains(says), "{locale}: {line}");
+                continue;
+            }
             assert!(!line.to_lowercase().contains(word), "{locale}: {line}");
         }
         assert!(
