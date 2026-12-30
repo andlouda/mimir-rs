@@ -94,6 +94,7 @@ mod presets;
 mod reads;
 mod record;
 mod restarted;
+mod said;
 mod shell_tag;
 // What the window tells a test of itself, and the few things only a test
 // does in it: only in a program built with test mode (docs/SPEC.md,
@@ -118,6 +119,7 @@ pub use access::{
 pub use branch::BRANCHES_EVERY;
 pub use hosts_without_pane::HOSTS_WITHOUT_PANE_EVERY;
 pub use past_sessions::{Patience as ResumePatience, HELD_BACK};
+pub use said::MessageKind;
 pub use ssh_keys::{switch_offer_words, switched_words};
 
 actions!(
@@ -251,9 +253,6 @@ const HEADER_ACTIVE: u32 = theme::SURFACE_RAISED;
 const HEADER_INACTIVE: u32 = theme::SURFACE;
 const HEADER_TEXT_ACTIVE: u32 = theme::TEXT;
 const HEADER_TEXT_INACTIVE: u32 = theme::TEXT_MUTED;
-// Every notice so far says that something did not work: the red lamp.
-const NOTICE_BACKGROUND: u32 = theme::FAILED_SURFACE;
-const NOTICE_TEXT: u32 = theme::TEXT;
 /// Laid over the half of a pane on whose side a dragged pane would go, with
 /// transparency so that the pane under it stays readable.
 pub const DROP_ZONE: u32 = theme::DROP_VEIL;
@@ -300,6 +299,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(terminal::RECORD_KEYS, ShowRecord, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", RefuseAi, Some(KEY_CONTEXT)),
+        crate::closing::key(KEY_CONTEXT),
         // With Shift a digit key arrives on Linux as the sign above the
         // digit; `digit_of_shifted_key` takes care of that. Alt and a digit
         // work on every layout that has its digits without Shift.
@@ -738,11 +738,19 @@ pub struct Workspace {
     placements: HashMap<PaneId, (PaneId, Edge)>,
     /// Something went wrong that the user has to know about.
     notice: Option<String>,
-    /// What holds for the whole run and has to stay said: the vault is
-    /// shut because of how Mimir was started, the sockets lie in a
-    /// fallback directory. It is shown whenever nothing else is, and a
-    /// click does not take it away ([`Self::set_standing_notice`]).
-    standing: Option<String>,
+    /// What the start had to say, until the user closes it, one by one
+    /// ([`Self::set_start_notices`]).
+    start_notices: Vec<String>,
+    /// What holds for the whole run: the vault is shut because of how Mimir
+    /// was started, the sockets lie in a fallback directory. It is shown
+    /// whenever nothing else is, until the user closes it, one by one
+    /// ([`Self::set_standing_notices`]).
+    standing: Vec<String>,
+    /// The standing notices the user closed in this run.
+    standing_closed: HashSet<String>,
+    /// The kinds whose words the user closed although what they say still
+    /// holds (`said`). Nothing but the bars reads this.
+    said_closed: HashSet<MessageKind>,
     /// The start shut the vault for this whole run
     /// ([`Self::set_vault_shut_by_start`]).
     vault_shut_by_start: bool,
@@ -1135,11 +1143,18 @@ pub struct Workspace {
     core_failed: Option<String>,
     /// What the window says while the core takes no turn and the watch over
     /// the vault has locked it ([`Event::CoreStalled`]), or once that watch
-    /// cannot run ([`Event::VaultWatchFailed`]): not to be clicked away.
+    /// cannot run ([`Event::VaultWatchFailed`]).
     core_stalled: Option<String>,
     /// The panes that did not take what was typed, with the number of the
     /// last input the core refused for them (`held_input`).
     input_held: HashMap<PaneId, u64>,
+    /// The panes where the user closed the words about that, with the
+    /// number of the last input sent until then: a later one that is
+    /// refused says it again.
+    input_held_closed: HashMap<PaneId, u64>,
+    /// The panes where the user closed the words about a connection that
+    /// was not made.
+    unreached_closed: HashSet<PaneId>,
     /// How many inputs went to the core.
     inputs_sent: u64,
     /// The panes of connection tests that ask about the other keys of the
@@ -1403,10 +1418,15 @@ impl Workspace {
             logged_in: HashMap::new(),
             login_tests: HashSet::new(),
             core_failed: None,
-            standing: None,
+            start_notices: Vec::new(),
+            standing: Vec::new(),
+            standing_closed: HashSet::new(),
+            said_closed: HashSet::new(),
             vault_shut_by_start: false,
             core_stalled: None,
             input_held: HashMap::new(),
+            input_held_closed: HashMap::new(),
+            unreached_closed: HashSet::new(),
             inputs_sent: 0,
             names: HashMap::new(),
             pane_names: None,
@@ -2474,16 +2494,6 @@ impl Workspace {
         panes
     }
 
-    /// Takes away what the window says at its bottom edge, as a click on
-    /// it does: the failure if there is one, and what is said besides only
-    /// when no failure stands before it.
-    pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
-        if self.notice.take().is_none() {
-            self.note = None;
-        }
-        cx.notify();
-    }
-
     /// Files that were dropped onto a pane. On a host each is put there
     /// and the core types its path into the pane. On this machine a file
     /// has a path already: the paths are typed, each as one word for a
@@ -2969,55 +2979,11 @@ impl Workspace {
         self.agents.contains_key(&pane) || out_here
     }
 
-    /// What the window says at its bottom edge: what went wrong last, or,
-    /// if nothing did, what else there is to say. It stays until the user
-    /// clicks it away.
-    ///
-    /// That the core has failed stands before everything else and cannot be
-    /// clicked away: nothing in the window works any more.
-    pub fn notice(&self) -> Option<&str> {
-        self.core_failed
-            .as_deref()
-            .or(self.core_stalled.as_deref())
-            .or(self.notice.as_deref())
-            .or(self.note.as_deref())
-            .or(self.standing.as_deref())
-    }
-
-    /// Whether what the window says is about something that went wrong.
-    /// What stands for the whole run is said in that colour too, while it
-    /// is what the window says.
-    pub fn notice_is_failure(&self) -> bool {
-        self.core_failed.is_some()
-            || self.core_stalled.is_some()
-            || self.notice.is_some()
-            || (self.note.is_none() && self.standing.is_some())
-    }
-
-    /// Says something for the whole run, or stops saying it: it shows
-    /// whenever the window has nothing else to say at its bottom edge, and
-    /// comes back when that is clicked away. Clicking it away does nothing.
-    pub fn set_standing_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
-        self.standing = notice;
-        cx.notify();
-    }
-
     /// How Mimir was started shuts the vault for this whole run: known before
     /// the window opens, so the page "Vault" shows no field for a secret from
     /// its first frame on.
     pub fn set_vault_shut_by_start(&mut self) {
         self.vault_shut_by_start = true;
-    }
-
-    /// What is said for the whole run, if anything.
-    pub fn standing_notice(&self) -> Option<&str> {
-        self.standing.as_deref()
-    }
-
-    /// Tells the user about something that went wrong.
-    pub fn show_notice(&mut self, notice: String, cx: &mut Context<Self>) {
-        self.notice = Some(notice);
-        cx.notify();
     }
 
     /// Takes an event of the core.
@@ -3033,6 +2999,7 @@ impl Workspace {
         }
         match event {
             Event::CoreFailed {} => {
+                self.say_again(MessageKind::CoreFailed);
                 self.core_failed = Some(t!("notice.core_failed").into_owned());
                 // The core locked the vault before it said this. Should
                 // that word be missing, the window lets go all the same:
@@ -3046,6 +3013,7 @@ impl Workspace {
             // came as its own event before this one; should that word be
             // missing, the window lets go all the same.
             Event::CoreStalled {} => {
+                self.say_again(MessageKind::CoreStalled);
                 self.core_stalled = Some(t!("notice.core_stalled").into_owned());
                 self.forget_what_the_vault_gave(cx);
                 cx.emit(WorkspaceEvent::VaultChanged);
@@ -3064,6 +3032,7 @@ impl Workspace {
             // Nothing watches the vault any more: it is locked for the rest
             // of the run, and that stands until Mimir is ended.
             Event::VaultWatchFailed {} => {
+                self.say_again(MessageKind::CoreStalled);
                 self.core_stalled = Some(t!("notice.vault_watch_failed").into_owned());
                 self.forget_what_the_vault_gave(cx);
                 cx.emit(WorkspaceEvent::VaultChanged);
@@ -3232,6 +3201,7 @@ impl Workspace {
                             .view
                             .update(cx, |view, cx| view.ask_about_way(way, cx));
                     }
+                    self.unreached_closed.remove(&pane);
                     self.unreached.insert(pane, failure);
                     cx.notify();
                 }
@@ -3867,9 +3837,11 @@ impl Workspace {
         // once its pane has gone (`ssh_keys`).
         let back_to_ssh = self.panes.contains_key(&id) && self.keygen_pane_gone(id);
         self.unreached.remove(&id);
+        self.unreached_closed.remove(&id);
         self.logged_in.remove(&id);
         self.login_tests.remove(&id);
         self.input_held.remove(&id);
+        self.input_held_closed.remove(&id);
         self.branches.remove(&id);
         self.loads.remove(&id);
         self.git_tops.remove(&id);
@@ -4343,6 +4315,9 @@ impl Workspace {
                         this.apply_host_hooks(profile.clone(), plan.clone(), window, cx)
                     }
                     HooksPageEvent::HostPlanDropped { profile } => this.drop_host_plan(profile, cx),
+                    HooksPageEvent::HostOutcomeClosed { profile } => {
+                        this.close_host_outcome(profile, cx)
+                    }
                     HooksPageEvent::RecordLevelChosen { profile, level } => {
                         this.choose_record_level(profile.clone(), *level, cx)
                     }
@@ -8644,6 +8619,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::show_active_record))
             .on_action(cx.listener(Self::allow_ai))
             .on_action(cx.listener(Self::refuse_ai))
+            .on_action(cx.listener(Self::close_message))
             .on_action(cx.listener(|this, _: &Pane1, window, cx| this.go_to_digit(1, window, cx)))
             .on_action(cx.listener(|this, _: &Pane2, window, cx| this.go_to_digit(2, window, cx)))
             .on_action(cx.listener(|this, _: &Pane3, window, cx| this.go_to_digit(3, window, cx)))
@@ -8682,32 +8658,8 @@ impl Render for Workspace {
             .children(self.tmux_offer_bar(window, cx))
             .children(self.ssh_key_bar(cx))
             .children(self.connection_test_bar(cx))
-            // Before every other notice, and always there (`standing`).
-            .children(self.standing_bar())
-            .children(self.notice().map(str::to_owned).map(|notice| {
-                // The colour of a failure is for failures. Anything else is
-                // said on chrome that is picked out.
-                let background = if self.notice_is_failure() {
-                    NOTICE_BACKGROUND
-                } else {
-                    theme::SURFACE_RAISED
-                };
-                div()
-                    .debug_selector(|| "notice".into())
-                    .flex_shrink_0()
-                    .px(theme::m(theme::PAD))
-                    .py(theme::m(theme::PAD_SMALL))
-                    .bg(rgb(background))
-                    .text_color(rgb(NOTICE_TEXT))
-                    .font_family(theme::PROSE_FONT)
-                    .text_size(theme::m(theme::PROSE_SIZE))
-                    .line_height(theme::m(theme::PROSE_LINE))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.dismiss_notice(cx)),
-                    )
-                    .child(notice)
-            }))
+            // What the window says, below what it asks (`said`).
+            .children(self.said_bars(cx))
     }
 }
 

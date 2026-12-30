@@ -105,6 +105,7 @@ use crate::theme::{
     SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
 };
 
+mod closed;
 mod limits;
 mod presets;
 
@@ -832,6 +833,7 @@ impl SettingsPage {
             focus_handle: cx.focus_handle(),
         };
         page.look_at_the_installation(cx);
+        crate::closing::observe(cx, |_, cx| cx.notify());
         page
     }
 
@@ -1431,6 +1433,7 @@ impl SettingsPage {
             (t!("settings.installed"), self.installed_program()),
             (t!("settings.places"), self.places(step, cx)),
             (t!("settings.started_with"), self.started_with()),
+            (t!("settings.closed_messages"), closed::rows(cx)),
             (t!("settings.notices"), Self::desktop_notices()),
             // What the program is built from, in a few rows; the whole
             // list opens from there.
@@ -1736,6 +1739,7 @@ impl Render for SettingsPage {
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::close_message))
             .font_family(MONO_FONT)
             .text_size(m(TEXT_SIZE))
             .line_height(m(TEXT_LINE))

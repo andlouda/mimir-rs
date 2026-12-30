@@ -5635,3 +5635,13 @@ Regel in `docs/SPEC.md`, "Derselbe Hardware-Schlüssel wird nicht zweimal einget
 - **Frage:** Stehen beim ersten Anlegen des Registers zwei Wahlen von Sets für eine Sitzung da, beendete `w-gv4b` erst eine, und die andere galt. **Entscheidung:** Die Regel der Übernahme geht vor: nichts ist an, beide Einträge bleiben stehen. Geordnet wird erst, wenn es das Register gibt (`access/drafts.rs`).
 - **Offen:** Bei Schriftgröße 20 und einem Fenster von 640 Pixeln ist die Sidebar 417 Pixel breit (sie folgt der Schrift). Der Seite bleiben gut 220, und "Zurück zu den Panes" steht über dem Rand der Sidebar. Wer die Sidebar schmaler zieht, hat Platz. Sauber wäre eine Obergrenze nach der Breite des Fensters, solange niemand gezogen hat.
 - **Offen:** Die Wege des Tresors mit einem Hardware-Schlüssel sind im gebauten Programm nicht angesehen: Der Testmodus spricht mit keinem Schlüssel.
+
+## Jede Meldung lässt sich schließen (30. Dezember 2026, Zweig `w-close`)
+
+Regel in `docs/SPEC.md`, "Jede Meldung lässt sich schließen".
+
+- **Frage:** Welche Taste? **Entscheidung:** Strg+Umschalt+J. Esc gehört dem Programm im Pane, und Strg+Umschalt+U nimmt vielen Eingabemethoden die Unicode-Eingabe weg.
+- **Frage:** Darf dieselbe Taste eine Leiste schließen, die fragt? **Entscheidung:** ja, aber nur als "nein" oder "später", erst wenn keine Meldung mehr dasteht, und nie bei der Frage eines KI-Clients.
+- **Frage:** Ein Pane nimmt keine Eingabe an, und die Zeile darüber ist geschlossen. **Entscheidung:** Die nächste Eingabe, die nicht ankommt, zeigt sie wieder; sonst tippte man blind.
+- **Frage:** Soll die Leiste nach einem nicht sauberen Ende kürzer sein und auf die Einstellungen verweisen? **Entscheidung:** nein. Die Zeile "Letztes Ende" dort sagt nicht alles, was die Leiste sagt (was an Rechten fehlen kann).
+- **Offen:** Das Angebot, Hooks auf einem Host einzurichten, hat "Nein", aber keine Taste: Dieses Nein wird gespeichert, und eine Taste zum Schließen soll nichts Dauerhaftes tun.

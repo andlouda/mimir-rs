@@ -4,12 +4,13 @@
 //! isolated because nothing kept says otherwise.
 //!
 //! The notice is no notice like the others: it has a bar of its own, before
-//! every other notice, and the user cannot click it away, because what it
-//! says holds until the directory is mended and Mimir is started again
-//! (finding SO-16 of the review of 25 December 2026: it stood last in line,
-//! and any failure, notice or note hid it).
+//! every other notice, and no other notice hides it (finding SO-16 of the
+//! review of 25 December 2026: it stood last in line, and any failure,
+//! notice or note did). Only the user closes it, since 30 December 2026
+//! (`super::said`), and that changes nothing below: what it says holds until
+//! the directory is mended and Mimir is started again.
 //!
-//! While it stands every pane begins isolated: which pane the user had
+//! While the directory does not open every pane begins isolated: which pane the user had
 //! isolated is kept in that directory and cannot be read. **Only a pane
 //! this run made can be let go by the user** (finding SO-2 of the review
 //! of 25 December 2026): a session that was there before the run may be
@@ -27,45 +28,25 @@
 
 use std::collections::BTreeSet;
 
-use gpui::{div, prelude::*, rgb, Context, Div};
+use gpui::Context;
 use mimir_proto::PaneId;
 use rust_i18n::t;
 
-use super::Workspace;
-use crate::theme;
+use super::{MessageKind, Workspace};
 
 impl Workspace {
     /// The data directory does not open: `notice` says where it is, why,
     /// and what mends it. Called once, before the first pane is known.
     pub fn stand_on_unusable_data(&mut self, notice: String, cx: &mut Context<Self>) {
         self.data_unusable = Some(notice);
+        self.say_again(MessageKind::DataUnusable);
         cx.notify();
     }
 
-    /// What stands in the bar for the whole run, if the directory does not
-    /// open. What else is said for a whole run has no bar of its own
-    /// ([`Workspace::standing_notice`]).
+    /// What there is to say for the whole run if the directory does not
+    /// open, also once the user closed the bar with it (`super::said`).
     pub fn unusable_data_notice(&self) -> Option<&str> {
         self.data_unusable.as_deref()
-    }
-
-    /// The bar of the standing notice: in the colour of a failure, with no
-    /// way to put it away, above what else the window has to say.
-    pub(super) fn standing_bar(&self) -> Option<Div> {
-        let notice = self.data_unusable.clone()?;
-        Some(
-            div()
-                .debug_selector(|| "unusable-data-notice".into())
-                .flex_shrink_0()
-                .px(theme::m(theme::PAD))
-                .py(theme::m(theme::PAD_SMALL))
-                .bg(rgb(super::NOTICE_BACKGROUND))
-                .text_color(rgb(super::NOTICE_TEXT))
-                .font_family(theme::PROSE_FONT)
-                .text_size(theme::m(theme::PROSE_SIZE))
-                .line_height(theme::m(theme::PROSE_LINE))
-                .child(notice),
-        )
     }
 
     /// The sessions of this machine that what the last run kept names: its

@@ -307,6 +307,7 @@ use mimir_proto::{
 use rust_i18n::t;
 
 use crate::ai_page::as_data;
+use crate::closing::{self, CloseMessage};
 use crate::page::{self, Tone};
 use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
@@ -1611,6 +1612,9 @@ pub struct VaultPage {
     /// Whether the frame that is being built has said the problem at its
     /// place.
     problem_placed: bool,
+    /// Whether the last frame said a problem under the band, where the user
+    /// can close it.
+    problem_under_band: bool,
     /// Something typed was sent and the owner has not answered. What was
     /// sent follows from the open form, or else from the state of the
     /// vault.
@@ -1737,6 +1741,7 @@ impl VaultPage {
             done: None,
             said: None,
             problem_placed: false,
+            problem_under_band: false,
             sent: false,
             touches: 0,
             already: None,
@@ -3163,6 +3168,28 @@ impl VaultPage {
         };
         // The yes comes last: it is for an attempt that is ready otherwise.
         problem.or_else(|| (self.needs_yes(form) && !self.yes).then_some(Problem::NoYes))
+    }
+
+    /// The user closes what is said under the band. What did not work did
+    /// not. `false` if nothing is said there: what is wrong with a field is
+    /// said at the field for as long as it is so.
+    fn close_problem(&mut self, cx: &mut Context<Self>) -> bool {
+        let problem = self.current_problem(cx).filter(|_| self.problem_under_band);
+        let Some(problem) = problem else {
+            return false;
+        };
+        closing::keep(self.problem_text(problem), cx);
+        self.said = None;
+        cx.notify();
+        true
+    }
+
+    /// The key: closes the message of the page, or leaves the key to the
+    /// window.
+    fn close_message(&mut self, _: &CloseMessage, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_problem(cx) {
+            cx.propagate();
+        }
     }
 
     /// What the page says is wrong right now.
@@ -7377,7 +7404,7 @@ fn problem_line(text: String) -> Div {
 /// the band and does not scroll: whatever part of the page is in view, it
 /// is read. The mark of what failed, and words as bright as text that is
 /// read: no colour.
-fn notice(text: String) -> Div {
+fn notice(text: String, close: Stateful<Div>) -> Div {
     div()
         .debug_selector(|| "vault-problem".into())
         .flex_none()
@@ -7390,7 +7417,7 @@ fn notice(text: String) -> Div {
         .border_color(rgb(LINE))
         .text_color(rgb(TEXT))
         .child(div().flex_none().child(AgentState::Failed.mark()))
-        .child(div().min_w_0().child(text))
+        .child(closing::row(text, close).flex_1().min_w_0())
 }
 
 /// What goes on where an action stood: a state, not an action. No frame,
@@ -7719,9 +7746,16 @@ impl Render for VaultPage {
         self.settle_keyboard(window, cx);
         // A problem that no place of this frame has said is said under the
         // band.
-        let under_band = problem
-            .filter(|_| !self.problem_placed)
-            .map(|problem| notice(self.problem_text(problem)));
+        let under_band = problem.filter(|_| !self.problem_placed).map(|problem| {
+            let close = closing::control(
+                "vault-problem-close".to_owned(),
+                cx.listener(|this, _, _, cx| {
+                    this.close_problem(cx);
+                }),
+            );
+            notice(self.problem_text(problem), close)
+        });
+        self.problem_under_band = under_band.is_some();
 
         // Only the main part scrolls, and its blocks are its only children:
         // the scroll handle counts them the way `place` does. Neither it nor
@@ -7745,6 +7779,7 @@ impl Render for VaultPage {
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::close_message))
             .on_action(cx.listener(Self::scroll_up))
             .on_action(cx.listener(Self::scroll_down))
             .on_action(cx.listener(Self::page_up))

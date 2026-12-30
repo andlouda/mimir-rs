@@ -551,6 +551,8 @@ const ALL: &[Trigger] = &[
         &["keys.ai_refuse"],
         Parity::Exception(Reason::ClientQuestion),
     ),
+    // Hides words at the user's screen and changes nothing they stand for.
+    shown("message::CloseMessage", &["keys.close_message"], HAND),
     shown("workspace::Pane1", &["keys.pane_by_digit"], FOCUS),
     entry("workspace::Pane2", FOCUS),
     entry("workspace::Pane3", FOCUS),
@@ -1107,6 +1109,7 @@ const ALL: &[Trigger] = &[
     entry("event:HooksPageEvent.HostPlanRequested", HOOKS),
     entry("event:HooksPageEvent.HostApplyRequested", HOOKS),
     entry("event:HooksPageEvent.HostPlanDropped", HOOKS),
+    entry("event:HooksPageEvent.HostOutcomeClosed", HOOKS),
     // The level of the record of a host or of this machine (the three
     // buttons, the warning before prompts and its answers), and "Verlauf"
     // for a whole host or this machine.
@@ -1512,6 +1515,12 @@ pub fn connection_test_offer(test: bool) -> &'static str {
     }
 }
 
+/// The entry of the control that closes a message, wherever it stands
+/// (`crate::closing`).
+pub fn notice_dismiss() -> &'static str {
+    on_list!("click:notice.dismiss")
+}
+
 /// The entry of "Understood" under the line that names the key that got
 /// in.
 pub fn logged_in_dismiss() -> &'static str {
@@ -1645,6 +1654,9 @@ pub fn hooks_page_event(event: &HooksPageEvent) -> &'static str {
             on_list!("event:HooksPageEvent.HostApplyRequested")
         }
         HooksPageEvent::HostPlanDropped { .. } => on_list!("event:HooksPageEvent.HostPlanDropped"),
+        HooksPageEvent::HostOutcomeClosed { .. } => {
+            on_list!("event:HooksPageEvent.HostOutcomeClosed")
+        }
         HooksPageEvent::RecordLevelChosen { .. } => {
             on_list!("event:HooksPageEvent.RecordLevelChosen")
         }

@@ -152,6 +152,7 @@ use mimir_proto::{
 };
 use rust_i18n::t;
 
+use crate::closing::{self, CloseMessage};
 use crate::page::{self, Tone};
 use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
@@ -1343,6 +1344,8 @@ struct Editor {
     /// The new profile is a copy of the saved profile with this name: the
     /// page says so, and that its kept secrets did not come along.
     copy_of: Option<String>,
+    /// The user closed what the page says about that.
+    copy_read: bool,
     /// The key this editor asked to have made, until it is in the list:
     /// then the profile takes it, as a click on it would.
     asked_key: Option<AskedKey>,
@@ -2211,6 +2214,7 @@ impl SshPage {
             choosing: None,
             picking_hop: false,
             copy_of: None,
+            copy_read: false,
             asked_key: None,
         });
         self.asked = None;
@@ -4637,8 +4641,14 @@ impl SshPage {
 
     /// Under the band of a copy that is not saved yet: whose copy it is,
     /// and that the kept passwords and passphrases did not come along.
-    fn copy_notice(&self) -> Option<Div> {
-        let name = self.editor.as_ref()?.copy_of.clone()?;
+    fn copy_notice(&self, cx: &Context<Self>) -> Option<Div> {
+        let words = self.copy_words()?;
+        let close = closing::control(
+            "ssh-copy-notice-close".to_owned(),
+            cx.listener(|this, _, _, cx| {
+                this.close_said(cx);
+            }),
+        );
         Some(
             div()
                 .debug_selector(|| "ssh-copy-notice".into())
@@ -4648,8 +4658,46 @@ impl SshPage {
                 .border_b_1()
                 .border_color(rgb(LINE))
                 .text_color(rgb(TEXT))
-                .child(t!("ssh.copy_notice", name = name).into_owned()),
+                .child(closing::row(words, close)),
         )
+    }
+
+    fn copy_words(&self) -> Option<String> {
+        let editor = self.editor.as_ref().filter(|editor| !editor.copy_read)?;
+        let name = editor.copy_of.as_ref()?;
+        Some(t!("ssh.copy_notice", name = name).into_owned())
+    }
+
+    /// The user closes what is said under the band: the refusal, else whose
+    /// copy this is. The form stays as it is. `false` if nothing is said.
+    fn close_said(&mut self, cx: &mut Context<Self>) -> bool {
+        let refusal = self.said_of_refusal();
+        let refused = !refusal.is_empty();
+        let words = if refused {
+            refusal.join(" ")
+        } else if let Some(words) = self.copy_words() {
+            words
+        } else {
+            return false;
+        };
+        if let Some(editor) = &mut self.editor {
+            if refused {
+                editor.refused = false;
+            } else {
+                editor.copy_read = true;
+            }
+        }
+        closing::keep(words, cx);
+        cx.notify();
+        true
+    }
+
+    /// The key: closes the message of the page, or leaves the key to the
+    /// window.
+    fn close_message(&mut self, _: &CloseMessage, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_said(cx) {
+            cx.propagate();
+        }
     }
 
     /// The switch for the hooks of the host, with what it does in one
@@ -5017,15 +5065,17 @@ impl SshPage {
     /// What a refused Save has to say and no field on the page shows. It
     /// stands right under the band, where Save is, and does not scroll:
     /// whatever part of the form is in view, it is read.
-    fn refusal(&self) -> Option<Div> {
-        let notes = self
-            .editor
-            .as_ref()
-            .map(|editor| self.refusal_notes(editor))
-            .unwrap_or_default();
+    fn refusal(&self, cx: &Context<Self>) -> Option<Div> {
+        let notes = self.said_of_refusal();
         if notes.is_empty() {
             return None;
         }
+        let close = closing::control(
+            "ssh-not-saved-close".to_owned(),
+            cx.listener(|this, _, _, cx| {
+                this.close_said(cx);
+            }),
+        );
         Some(
             div()
                 .debug_selector(|| "ssh-not-saved".into())
@@ -5043,12 +5093,21 @@ impl SshPage {
                 .child(div().flex_none().child(AgentState::Failed.mark()))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
                         .children(notes.into_iter().map(|note| div().child(note))),
-                ),
+                )
+                .child(close),
         )
+    }
+
+    fn said_of_refusal(&self) -> Vec<String> {
+        self.editor
+            .as_ref()
+            .map(|editor| self.refusal_notes(editor))
+            .unwrap_or_default()
     }
 
     /// What the page says under the band about a refusal that no field on
@@ -5101,7 +5160,7 @@ impl SshPage {
 
         let actions = self.save_actions(window, cx);
         let band = self.band(title, actions, window, cx);
-        let notice = self.refusal().or_else(|| self.copy_notice());
+        let notice = self.refusal(cx).or_else(|| self.copy_notice(cx));
 
         self.purpose_blocks(blocks, window, cx);
 
@@ -5447,6 +5506,7 @@ impl Render for SshPage {
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::close_message))
             .on_action(cx.listener(Self::next))
             .capture_action(cx.listener(Self::field_cancelled))
             .capture_action(cx.listener(Self::field_submitted))
