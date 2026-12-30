@@ -253,7 +253,7 @@ impl Gate {
     /// The log for a rule the click put into a bar list.
     pub(super) fn finish_bar_rule_added(&self, id: &str, click: &Click) -> bool {
         if click.lowered {
-            let _ = self.note_bar(BAR_SAVED, id);
+            self.or_missing(self.note_bar(BAR_SAVED, id));
         }
         click.lowered && !click.failed
     }

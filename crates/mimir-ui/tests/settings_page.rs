@@ -949,6 +949,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::LastWays,
         PlaceKind::IsolatedPanes,
         PlaceKind::HostHooksSeen,
+        PlaceKind::RecordLimits,
     ];
     // Every kind there is: a new one has to say what is kept there too.
     assert_eq!(kinds.as_slice(), PlaceKind::ALL.as_slice());

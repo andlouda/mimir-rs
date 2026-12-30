@@ -732,6 +732,39 @@ fn the_data_goes_whole_and_the_data_of_another_instance_stays() {
     assert_eq!(text_of(&outside.join("file")), "mine");
 }
 
+/// The numbers of what the record left out lie beside its directory, not in it.
+/// Fails if `Data` goes by its directories alone, or if it takes a file of
+/// another instance or of a name that only begins the same.
+#[test]
+fn the_files_beside_the_record_go_with_the_data_and_no_other_does() {
+    let world = World::new();
+    let variable = |name: &str| world.variable(name);
+    let mimir = crate::instance::Instance::PRODUCTION;
+    let notes = |instance: &crate::instance::Instance| {
+        crate::record::kept_notes::place(&instance.record(variable).unwrap())
+    };
+    let mine = notes(&mimir);
+    let above = mine.parent().unwrap();
+    make_directory(above);
+    let beside = |more: &str| PathBuf::from(format!("{}{more}", mine.display()));
+    let ours = [mine.clone(), beside(".1a2b")];
+    let others = [
+        notes(&crate::instance::Instance::named("dev").unwrap()),
+        beside("-of-mine"),
+    ];
+    for file in ours.iter().chain(&others) {
+        std::fs::write(file, "numbers").unwrap();
+    }
+    // Found also where no directory of Mimir's is left.
+    let data = Data::find(&world.layout, variable).unwrap();
+    assert!(data.places().eq(ours.iter()), "{data:?}");
+    let quiet = data.quiet().unwrap();
+    let (removed, result) = data.remove(&quiet);
+    assert_eq!((removed.as_slice(), result), (&ours[..], Ok(())));
+    assert!(ours.iter().all(|file| !file.exists()));
+    assert!(others.iter().all(|file| text_of(file) == "numbers"));
+}
+
 /// Fails if anything that cannot be told counts as "no Mimir runs" (finding
 /// R16 of the seventh review).
 #[test]

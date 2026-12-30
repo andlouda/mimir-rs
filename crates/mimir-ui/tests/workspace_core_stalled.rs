@@ -93,6 +93,21 @@ fn when_the_core_turns_again_the_standing_notice_goes(cx: &mut TestAppContext) {
     );
 }
 
+/// What heard the screen lock is gone, and the vault locks by time again: said
+/// once, as an ordinary notice. Fails without the handler of
+/// `Event::VaultTimeCountsAgain`.
+#[gpui::test]
+fn that_the_vault_locks_by_time_again_is_said_and_can_be_clicked_away(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.event(Event::VaultTimeCountsAgain {});
+    let words = mimir_ui::text("notice.vault_time_counts_again", "en");
+    assert_eq!(notice_of(&mut setup), Some(words.clone()));
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.dismiss_notice(cx);
+    });
+    assert_ne!(notice_of(&mut setup), Some(words));
+}
+
 /// Finding WT-M5: a watch that cannot run is said for the rest of the run,
 /// and the window holds nothing of the vault. Fails without the handler of
 /// `Event::VaultWatchFailed`.

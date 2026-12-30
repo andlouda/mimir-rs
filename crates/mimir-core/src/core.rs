@@ -17,12 +17,14 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
 use crate::askpass::{AskpassListener, AskpassServer, Ticket};
-use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, HOST_HOOK_ACTIONS, USER};
+use crate::audit::change::{BegunAside, Intent, UsersChange};
+use crate::audit::{AuditLog, AuditSink};
 use crate::guard::{Call, Decision, Verdict};
 use crate::harden::Hardened;
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
 use crate::hook_server::HookListener;
 use crate::hooks::{self, HookState};
+use crate::hooks_left::{HooksLeft, KnownThere};
 use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_keys;
 use crate::host_sessions::{self, HostSessions};
@@ -35,16 +37,19 @@ use crate::pane_mark::PaneMark;
 use crate::pane_numbers::PaneNumbers;
 use crate::profiles::{Profiles, Unverified};
 use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
+use crate::record::too_many::TooMany;
 use crate::record::{self, AgentRecord, RecordRate, RecordSite, RecordStore};
 use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
 use crate::retired_hosts::RetiredHosts;
 use crate::screen_lock::ScreenLockBus;
+use crate::screen_sources::{LockSource, ScreenLocks};
 use crate::secrets::{
     read_export, Apart, Exported, KeyAnswer, KeyQuestion, Layout, Mine, NotApart, Proofs, Secret,
     SecretError, SecretId, SecretSource, Sources, Vault, VaultState, WayKind, RELYING_PARTY,
 };
 use crate::security_log::SecurityLog;
 use crate::sessions_on_host;
+use crate::settings_refused::SettingsRefused;
 use crate::ssh::{quoted, upload_directory, SshClient, SshHost, MAX_UPLOAD};
 use crate::ssh_keys::{HardwareKeygen, KeyError as SshKeyError, KeyStore, RuntimeDir};
 use crate::tmux_offer;
@@ -184,6 +189,10 @@ pub struct CoreOptions {
     /// one nothing is listened to, and the core says that it does not
     /// notice a screen lock.
     pub screen_lock_bus: Option<ScreenLockBus>,
+    /// The bus on which the screen saver of the desktop says that it became
+    /// active, the second source of a screen lock (`crate::screen_saver`).
+    /// The program gives the session bus.
+    pub screen_saver_bus: Option<ScreenLockBus>,
     /// What the protection of this process's memory did at its start
     /// ([`crate::harden::harden`]; `docs/SPEC.md`, "Tresor ohne Schutz des
     /// Speichers"). Where it did not hold as a whole, the vault does not
@@ -244,6 +253,7 @@ impl fmt::Debug for CoreOptions {
             .field("ssh_keygen", &self.ssh_keygen)
             .field("keyring", &self.keyring.is_some())
             .field("screen_lock_bus", &self.screen_lock_bus)
+            .field("screen_saver_bus", &self.screen_saver_bus)
             .field("memory", &self.memory)
             .field("vault_shut_by_start", &self.vault_shut_by_start)
             .field("core_watch", &self.core_watch)
@@ -328,6 +338,7 @@ impl Default for CoreOptions {
             ssh_keygen: PathBuf::from("ssh-keygen"),
             keyring: None,
             screen_lock_bus: None,
+            screen_saver_bus: None,
             memory: Hardened::WHOLE,
             vault_shut_by_start: None,
             core_watch: crate::vault_watch::Pace::default(),
@@ -874,6 +885,10 @@ impl Core {
         // socket; the events of the hooks are written by what serves them.
         let events_log = hook_listener.as_ref().map(HookListener::log);
         let core_log = options.security_log.or_beside(events_log.clone());
+        // What the other logs are owed and cannot write is counted there.
+        if let Some(events_log) = &events_log {
+            core_log.counts_for(events_log);
+        }
         let hook_task = hook_listener.map(|listener| {
             let link = CoreLink(envelopes.downgrade());
             let checker = crate::hook_server::Checker::of(&place);
@@ -953,10 +968,21 @@ impl Core {
             .map(|store| store.with_drop_log(record::AuditDrops::into_log(events_log)))
             // What the limits did in earlier runs is kept beside the record.
             .map(record::RecordStore::with_kept_notes)
+            // That entries wait for the vault stands on the disk as a number,
+            // and what an earlier run left there is said below.
+            .map(record::RecordStore::with_waiting_note)
             .map(Arc::new);
         if let Some(record_store) = &record_store {
-            let record_store = Arc::clone(record_store);
-            tokio::task::spawn_blocking(move || record_store.tidy(crate::hook_server::now_ms()));
+            let (record_store, log) = (Arc::clone(record_store), core_log.clone());
+            tokio::task::spawn_blocking(move || {
+                let now = crate::hook_server::now_ms();
+                if let Some(never_kept) = record_store.never_kept() {
+                    // Written, or counted as missing: said either way.
+                    log.never_kept(now, never_kept.count());
+                    record_store.never_kept_is_logged();
+                }
+                record_store.tidy(now);
+            });
         }
         // Every wrong master password, by whatever way it was typed, is an
         // entry of the log (`docs/SPEC.md`, "Selbstsperre des Tresors").
@@ -995,7 +1021,12 @@ impl Core {
         let screen_lock = options
             .screen_lock_bus
             .clone()
-            .map(crate::screen_lock::start);
+            .map(|bus| crate::screen_lock::start(LockSource::Logind, bus));
+        // The same from the screen saver of the desktop, on the session bus.
+        let screen_saver = options
+            .screen_saver_bus
+            .clone()
+            .map(|bus| crate::screen_lock::start(LockSource::ScreenSaver, bus));
         // The keyring is told where the panes are before anything asks it:
         // what runs in one of them is no keyring (finding KR-M1).
         let keyring = options.keyring.take().map(|backend| {
@@ -1074,6 +1105,9 @@ impl Core {
                 events.clone(),
             ))
         });
+        if let Some(askpass) = &askpass {
+            core_log.counts_for(&askpass.log());
+        }
         // The directory of the short-lived files of logins with a key of
         // Mimir's: what a run that ended badly left there (a handle, an
         // agent's socket) goes now, before any login; what another Mimir
@@ -1146,6 +1180,7 @@ impl Core {
             record_store,
             record_local,
             record_rate: RecordRate::default(),
+            record_too_many: TooMany::default(),
             record_line: crate::in_order::InOrder::default(),
             record_dropped: 0,
             data_store: store,
@@ -1154,7 +1189,7 @@ impl Core {
             ends_kept: None,
             auto_lock: Arc::new(Mutex::new(auto_lock)),
             suspend_watched,
-            screen_lock_watched: Arc::default(),
+            screen_locks: Arc::default(),
             screen_lock_asked,
             memory: MemoryGuard::new(memory, shut_by_start),
             starter: start::Starter::new(envelopes.downgrade()),
@@ -1171,7 +1206,8 @@ impl Core {
             teller: state.lock_teller.clone(),
             auto_lock: Arc::clone(&state.auto_lock),
             screen_lock,
-            screen_lock_watched: Arc::clone(&state.screen_lock_watched),
+            screen_saver,
+            screen_locks: Arc::clone(&state.screen_locks),
             events: state.events.clone(),
             pace: state.options.core_watch,
         });
@@ -1320,7 +1356,7 @@ async fn record_status(
     let place = store
         .as_ref()
         .map(|store| store.directory().to_string_lossy().into_owned());
-    let (bytes, seal, limited, earlier, notes_file) = match store {
+    let (bytes, seal, limited, earlier, notes_file, never_kept) = match store {
         Some(store) => tokio::task::spawn_blocking(move || {
             (
                 store.bytes(),
@@ -1328,6 +1364,7 @@ async fn record_status(
                 store.limited(),
                 store.earlier(),
                 store.notes_file(),
+                store.never_kept(),
             )
         })
         .await
@@ -1383,6 +1420,11 @@ async fn record_status(
             unwritten_at_ms: earlier.unwritten_at,
         }),
         limits_file: notes_file.map(|file| file.to_string_lossy().into_owned()),
+        never_kept: never_kept.map(|never_kept| mimir_proto::RecordNeverKept {
+            entries: never_kept.entries,
+            since_ms: never_kept.since,
+            unread: never_kept.unread,
+        }),
     }
 }
 
@@ -1869,6 +1911,8 @@ struct State {
     record_local: Arc<crate::record_level::Local>,
     /// How many entries of each pane came in the current second.
     record_rate: RecordRate,
+    /// Those beyond the rate that the record does not say yet.
+    record_too_many: TooMany,
     /// Entries dropped since the start: beyond the rate, or kept by no
     /// level.
     record_dropped: u64,
@@ -1892,10 +1936,11 @@ struct State {
     auto_lock: Arc<Mutex<crate::vault_lock::AutoLockSetting>>,
     /// Whether this run can read the clock that counts a suspend.
     suspend_watched: bool,
-    /// Whether the subscription to logind stands now, as its watcher last
-    /// said to the watch over the vault, which writes it
+    /// Whether the subscriptions to logind and to the screen saver stand now,
+    /// and whether a screen lock was heard there, as their watchers last said
+    /// to the watch over the vault, which writes it
     /// ([`crate::vault_watch`]).
-    screen_lock_watched: Arc<std::sync::atomic::AtomicBool>,
+    screen_locks: Arc<ScreenLocks>,
     /// Whether this run was started to listen to logind at all
     /// ([`CoreOptions::screen_lock_bus`]).
     screen_lock_asked: bool,
@@ -2000,7 +2045,12 @@ impl MemoryGuard {
                 "Mimir's memory is protected in this run: there is nothing to open anyway",
             ));
         }
-        vault_logged(log, OPENED_UNPROTECTED)?;
+        // What follows cannot fail, so it owes the log no second entry.
+        log.and_then(|log| {
+            log.record(&crate::vault_lock::vault_entry(OPENED_UNPROTECTED))
+                .ok()
+        })
+        .ok_or_else(|| error(ErrorCode::Unavailable, VAULT_NOT_LOGGED))?;
         self.open_anyway
             .store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
@@ -2011,9 +2061,6 @@ impl MemoryGuard {
 /// `crate::audit::VAULT_ACTIONS`.
 const OPENED_UNPROTECTED: &str = "vault_opened_unprotected";
 
-/// The word of the entry [`start_seals_anew`] writes; one of
-/// `crate::audit::SEAL_ACTIONS`.
-const SEALS_STARTED_ANEW: &str = "seals_started_anew";
 /// The word of the entry the core writes when, at the first start since
 /// entries that give a right need the user's word without a vault, it took
 /// over what was there (`crate::seal::Seals::take_over_once`).
@@ -2071,10 +2118,14 @@ async fn run(
     };
     let (record, core_log) = (state.record_store.clone(), state.core_log.clone());
     let kept_in = state.vault.clone();
+    let too_many = state.record_too_many.rest();
     finish(state).await;
     // After the panes, whose last lines may still have come.
     let _ = tokio::task::spawn_blocking(move || {
         if let Some(record) = &record {
+            for missed in &too_many {
+                record.too_many(missed, crate::record_clock::now_ms());
+            }
             record.ends(crate::hook_server::now_ms());
         }
         // What could not be written so far: the last try of this run.
@@ -3103,6 +3154,11 @@ impl State {
                 if let Some(host) = host.as_ref().filter(|_| !profile.reports_hooks()) {
                     stop_hooks(host);
                 }
+                // No connection of this run to switch off: whether hooks stay
+                // on the host is then said with the save.
+                let unseen = host
+                    .is_none()
+                    .then(|| self.hooks_left(KnownThere::NotKnown));
                 let profiles = self.profiles.clone();
                 let home = self.options.home.clone();
                 let sources = self.sources.clone();
@@ -3155,6 +3211,9 @@ impl State {
                                 .flatten()
                             {
                                 crate::hop_secrets::forget_gone_hops(&*source, profile);
+                            }
+                            if let (Some(hooks), Some(before)) = (&unseen, &before) {
+                                profiles.hooks_switched_off(before, profile, hooks);
                             }
                         }
                         let used = match &saved {
@@ -3215,17 +3274,23 @@ impl State {
                 }
                 // Nor a socket for its hooks, nor a port forward: nothing
                 // listens here for a profile the user can no longer see.
+                // Whether Mimir's hooks stay on the host is said with the
+                // deletion and not with this stop, once for both
+                // (`crate::hooks_left`).
+                let mut known = KnownThere::NotKnown;
                 if let Some((_, host)) = self.ssh_hosts.get(&id) {
-                    stop_hooks(host);
+                    known = host.known_there();
+                    end_hooks(host);
                     end_forwards(host);
                 }
+                let hooks = self.hooks_left(known);
                 let profiles = self.profiles.clone();
                 let sources = self.sources.clone();
                 let last_ways = self.last_ways.clone();
                 answer_later(reply, move || {
                     // The sources of its secrets, read while it is there.
                     let named = sources_to_clear(&profiles, &sources, &id);
-                    let deleted = profiles.delete(&id);
+                    let deleted = profiles.delete(&id, &hooks);
                     // A profile that goes takes its secrets along: nothing
                     // of it is left to be found later.
                     if matches!(deleted, Response::Done) {
@@ -3423,22 +3488,21 @@ impl State {
                     };
                     // In the log first, as every change of how the vault
                     // is guarded; without that entry nothing changes.
-                    vault_logged(log.as_deref(), "vault_auto_lock_changed")
-                        .and_then(|()| {
-                            crate::vault_lock::choose_auto_lock(&store, &seals, known, choice)
-                                .map_err(not_chosen)
-                        })
-                        .map(|()| {
-                            // The user's word in the window: it holds for
-                            // this run, sealed now or at the next opening.
-                            let setting =
-                                crate::vault_lock::AutoLockSetting::chosen_in_window(choice);
-                            *auto_lock
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner()) = setting;
-                            locking_of(vault.as_deref(), setting, watch, memory.view())
-                        })
-                        .unwrap_or_else(|refused| refused)
+                    let changed = UsersChange::VaultAutoLockChanged;
+                    after_its_entry(log.as_deref(), changed, VAULT_NOT_LOGGED, || {
+                        crate::vault_lock::choose_auto_lock(&store, &seals, known, choice)
+                            .map_err(not_chosen)
+                    })
+                    .map(|()| {
+                        // The user's word in the window: it holds for
+                        // this run, sealed now or at the next opening.
+                        let setting = crate::vault_lock::AutoLockSetting::chosen_in_window(choice);
+                        *auto_lock
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = setting;
+                        locking_of(vault.as_deref(), setting, watch, memory.view())
+                    })
+                    .unwrap_or_else(|refused| refused)
                 });
                 return;
             }
@@ -4155,17 +4219,18 @@ impl State {
                         return Response::Done;
                     }
                     // In the log before it goes.
-                    if !crate::key_login::record_key_event_now(&log, "ssh_key_deleted", &id) {
-                        return no_key_log();
-                    }
-                    match keys.delete(&id, &*vault) {
-                        Ok(_) => {
+                    let deleted = Intent::new(UsersChange::SshKeyDeleted)
+                        .of_key(&id)
+                        .carry_out(&*log, || keys.delete(&id, &*vault));
+                    match deleted {
+                        Err(_) => no_key_log(),
+                        Ok(Ok(_)) => {
                             // Its seal goes with it, now or at the next
                             // opening: a copy put back is no key.
                             seals.dropped(crate::ssh_keys::KIND, &id);
                             Response::Done
                         }
-                        Err(failure) => ssh_key_refusal(failure),
+                        Ok(Err(failure)) => ssh_key_refusal(failure),
                     }
                 });
                 return;
@@ -5085,8 +5150,11 @@ impl State {
             self.record_dropped += 1;
             return;
         };
-        if !self.record_rate.take(pane.0, std::time::Instant::now()) {
+        let now = std::time::Instant::now();
+        self.say_too_many(now);
+        if !self.record_rate.take(pane.0, now) {
             self.record_dropped += 1;
+            self.record_too_many.refused(&entry, now);
             return;
         }
         self.record_line.push(move || {
@@ -5094,6 +5162,20 @@ impl State {
             // store counts it, and the page "Verlauf" says how many.
             let _ = store.append(&entry, at_ms);
         });
+    }
+
+    /// Has the record say how many entries of a pane came too fast, once there
+    /// is room again (`crate::record::too_many`).
+    fn say_too_many(&mut self, now: std::time::Instant) {
+        let Some(store) = &self.record_store else {
+            return;
+        };
+        for missed in self.record_too_many.due(now) {
+            let store = Arc::clone(store);
+            let at_ms = crate::record_clock::now_ms();
+            self.record_line
+                .push(move || store.too_many(&missed, at_ms));
+        }
     }
 
     /// Seals (`seal`) or removes the record of before the seal: only on
@@ -5111,28 +5193,11 @@ impl State {
             ));
             return;
         };
-        let entry = AuditEntry {
-            time: crate::hook_server::now_ms(),
-            role: USER,
-            client: crate::access::WINDOW.to_owned(),
-            tool: if seal {
-                record::PLAIN_SEALED_WORD
-            } else {
-                record::PLAIN_REMOVED_WORD
-            },
-            level: None,
-            pane: None,
-            profile: None,
-            key: None,
-            size: None,
-            address: None,
-            allowed_by: None,
-            named: false,
-            outcome: AuditOutcome::Done,
-            local_port: None,
-            remote_port: None,
-            ssh_key: None,
-        };
+        let intent = Intent::new(if seal {
+            UsersChange::RecordPlainSealed
+        } else {
+            UsersChange::RecordPlainRemoved
+        });
         let vault = self.vault.clone();
         let (local, dropped) = (self.record_local.get(), self.record_dropped);
         tokio::spawn(async move {
@@ -5153,19 +5218,21 @@ impl State {
                 if seal && !open {
                     return Err((ErrorCode::Locked, record::RecordError::Locked.to_string()));
                 }
-                log.record(&entry).map_err(|_| {
+                let now = crate::hook_server::now_ms();
+                let done = intent.carry_out(&*log, || {
+                    if seal {
+                        blocking_store.seal_plain(now)
+                    } else {
+                        blocking_store.remove_plain()
+                    }
+                });
+                done.map_err(|_| {
                     (
                         ErrorCode::Unavailable,
                         "the log cannot be written: nothing was changed".to_owned(),
                     )
-                })?;
-                let now = crate::hook_server::now_ms();
-                let done = if seal {
-                    blocking_store.seal_plain(now)
-                } else {
-                    blocking_store.remove_plain()
-                };
-                done.map_err(|failure| (record_code(&failure), failure.to_string()))
+                })?
+                .map_err(|failure| (record_code(&failure), failure.to_string()))
             })
             .await;
             let response = match done {
@@ -5251,24 +5318,9 @@ impl State {
                     let _ = reply.send(error(ErrorCode::Invalid, "the profile is no id"));
                     return;
                 }
-                let entry = AuditEntry {
-                    time: crate::hook_server::now_ms(),
-                    role: USER,
-                    client: crate::access::WINDOW.to_owned(),
-                    tool: "record_deleted",
-                    level: None,
-                    pane,
-                    profile,
-                    key: None,
-                    size: None,
-                    address: None,
-                    allowed_by: None,
-                    named: false,
-                    outcome: AuditOutcome::Done,
-                    local_port: None,
-                    remote_port: None,
-                    ssh_key: None,
-                };
+                let intent = Intent::new(UsersChange::RecordDeleted)
+                    .of_pane(pane)
+                    .of_profile(profile);
                 let vault = self.vault.clone();
                 tokio::spawn(async move {
                     let deleted = tokio::task::spawn_blocking(move || {
@@ -5289,14 +5341,14 @@ impl State {
                             ));
                         }
                         // Nothing goes that the log does not know of.
-                        log.record(&entry).map_err(|_| {
-                            (
-                                ErrorCode::Unavailable,
-                                "the log cannot be written: nothing was deleted".to_owned(),
-                            )
-                        })?;
-                        store
-                            .delete(&scope)
+                        intent
+                            .carry_out(&*log, || store.delete(&scope))
+                            .map_err(|_| {
+                                (
+                                    ErrorCode::Unavailable,
+                                    "the log cannot be written: nothing was deleted".to_owned(),
+                                )
+                            })?
                             .map_err(|failure| (record_code(&failure), failure.to_string()))
                     })
                     .await;
@@ -5405,41 +5457,27 @@ impl State {
                     ));
                     return;
                 };
-                let entry = AuditEntry {
-                    time: crate::hook_server::now_ms(),
-                    role: USER,
-                    client: crate::access::WINDOW.to_owned(),
-                    tool: match level {
-                        RecordLevel::Off => "record_local_off",
-                        RecordLevel::Actions => "record_local_actions",
-                        RecordLevel::Prompts => "record_local_prompts",
-                    },
-                    level: None,
-                    pane: None,
-                    profile: None,
-                    key: None,
-                    size: None,
-                    address: None,
-                    allowed_by: None,
-                    named: false,
-                    outcome: AuditOutcome::Done,
-                    local_port: None,
-                    remote_port: None,
-                    ssh_key: None,
-                };
-                if log.record(&entry).is_err() {
-                    let _ = reply.send(error(
-                        ErrorCode::Unavailable,
-                        "the log cannot be written: the level stays as it was",
-                    ));
-                    return;
-                }
+                let intent = Intent::new(match level {
+                    RecordLevel::Off => UsersChange::RecordLocalOff,
+                    RecordLevel::Actions => UsersChange::RecordLocalActions,
+                    RecordLevel::Prompts => UsersChange::RecordLocalPrompts,
+                });
                 // Sealed as the user's word, now or at the next opening of
                 // the vault in this run (`crate::record_level`).
                 let seals = self.profiles.seals().clone();
                 use crate::record_level::NotChosen;
                 let known = self.record_local.get().level;
-                if let Err(why) = crate::record_level::choose(&data, &seals, known, level) {
+                let chosen = intent.carry_out(&*log, || {
+                    crate::record_level::choose(&data, &seals, known, level)
+                });
+                let Ok(chosen) = chosen else {
+                    let _ = reply.send(error(
+                        ErrorCode::Unavailable,
+                        "the log cannot be written: the level stays as it was",
+                    ));
+                    return;
+                };
+                if let Err(why) = chosen {
                     let message = match why {
                         NotChosen::LessElsewhere => {
                             self.record_local.after_opening(Some(&*data), &seals);
@@ -6914,37 +6952,20 @@ async fn carry_out(
             "there is no connection to the host of this profile: nothing was written",
         );
     }
-    let entry = AuditEntry {
-        time: crate::hook_server::now_ms(),
-        role: USER,
-        client: crate::access::WINDOW.to_owned(),
-        tool: if on {
-            HOST_HOOK_ACTIONS[0]
-        } else {
-            HOST_HOOK_ACTIONS[1]
-        },
-        level: None,
-        pane: None,
-        profile: Some(id.clone()),
-        key: None,
-        size: None,
-        address: None,
-        allowed_by: None,
-        named: false,
-        outcome: AuditOutcome::Done,
-        local_port: None,
-        remote_port: None,
-        ssh_key: None,
+    let intent = |change| Intent::new(change).of_profile(Some(id.clone()));
+    let word = if on {
+        UsersChange::HooksHostRecommendedOn
+    } else {
+        UsersChange::HooksHostRecommendedOff
     };
-    let writer = Arc::clone(log);
-    let logged = tokio::task::spawn_blocking(move || writer.record(&entry)).await;
-    if !matches!(logged, Ok(Ok(()))) {
+    let Some(logged) = BegunAside::begin(intent(word), log).await else {
         return error(
             ErrorCode::LogNotWritten,
             "the audit log cannot be written: nothing was written on the host",
         );
-    }
-    if planned.plan.file_after != HostFileAfter::Unchanged {
+    };
+    let writes = planned.plan.file_after != HostFileAfter::Unchanged;
+    if writes {
         let (before, after) = (planned.before.bytes(), planned.after.as_deref());
         if let Err(failure) = host.write_claude_settings(before, after).await {
             let code = match &failure {
@@ -6952,12 +6973,28 @@ async fn carry_out(
                 HostError::Invalid(_) => ErrorCode::Invalid,
                 _ => ErrorCode::Unavailable,
             };
+            match &failure {
+                // The connection ended in between: the file may be there.
+                HostError::Settings(SettingsRefused::NotKnown) => {
+                    host.note_cut_off();
+                    logged.not_known().await;
+                }
+                _ => logged.failed().await,
+            }
             return error(code, failure.to_string());
         }
         // Read back, never assumed: what stands there now. What changed is
         // Mimir's own write, and no "changed on the host" for the log.
         host.look_after_write().await;
     }
+    // The file is what the entry speaks of. Where there was none to write it
+    // is the switch of the profile, further down.
+    let of_the_switch = if writes {
+        logged.succeeded();
+        None
+    } else {
+        Some(logged)
+    };
     // Mimir's note about the rules: set once the file with Mimir's rules
     // stands, taken away once they are out. A note that could not be
     // written leaves the question to the backup, and one that could not be
@@ -6970,8 +7007,15 @@ async fn carry_out(
     if let Some(clear) = planned.clear.as_ref().filter(|clear| !clear.is_nothing()) {
         // The log first, as everywhere: nothing is taken that it does not
         // know of (finding HT-L12 of the review of 25 December 2026).
-        host.log_host_event(crate::audit::HOST_HOOK_EVENTS[1]);
-        let _ = host.clear_hooks_leftovers(clear).await;
+        let cleared = intent(UsersChange::HooksHostCleared);
+        if let Some(logged) = BegunAside::begin(cleared, log).await {
+            match host.clear_hooks_leftovers(clear).await {
+                Ok(()) => logged.succeeded(),
+                Err(HostError::NotConnected) => logged.failed().await,
+                // It was asked, and may have done some of it.
+                Err(_) => logged.not_known().await,
+            }
+        }
     }
     // The switch of the profile: on after a setup, off after a removal.
     let profiles = profiles.clone();
@@ -6990,23 +7034,25 @@ async fn carry_out(
             "the work on the stored data did not finish",
         )
     });
-    if !matches!(switched, Response::ProfileSaved { .. }) {
+    let is_switched = matches!(switched, Response::ProfileSaved { .. });
+    match of_the_switch {
+        Some(logged) if is_switched => logged.succeeded(),
+        Some(logged) => logged.failed().await,
+        None => {}
+    }
+    if !is_switched {
         // The host is changed already and the profile is not (finding L6):
         // said in words, and the page shows the disagreement from what was
         // just read on the host.
         return match switched {
-            Response::Error { code, message }
-                if planned.plan.file_after != HostFileAfter::Unchanged =>
-            {
-                error(
-                    code,
-                    format!(
-                        "{message}; the settings file on the host was written already, only \
+            Response::Error { code, message } if writes => error(
+                code,
+                format!(
+                    "{message}; the settings file on the host was written already, only \
                          the switch of the profile was not moved: the page Hooks says what \
                          stands on the host"
-                    ),
-                )
-            }
+                ),
+            ),
             other => other,
         };
     }
@@ -7041,8 +7087,17 @@ fn stop_hooks(host: &Arc<SshHost>) {
     // goes on to show the host with "on the host, not wanted".
     // The same where the switch was on and the host was not read in this
     // run, or cannot be read: the entries may stand there (HT-L10).
-    if host.has_mimirs_entries() || host.hooks_not_known() {
-        host.log_host_event(crate::audit::HOST_HOOK_EVENTS[0]);
+    if host.known_there() != KnownThere::Nothing {
+        host.log_left();
+    }
+    end_hooks(host);
+}
+
+/// [`stop_hooks`] without a word in the log: for a profile that is deleted,
+/// whose deletion says what stays.
+fn end_hooks(host: &Arc<SshHost>) {
+    if !host.hooks_wanted() {
+        return;
     }
     host.switch_hooks(false);
     let host = Arc::clone(host);
@@ -7473,12 +7528,14 @@ fn locking_of(
 ) -> Response {
     let Watch {
         suspend: suspend_watched,
-        screen_lock: screen_lock_watched,
+        logind: screen_lock_watched,
+        saver: screen_saver_watched,
+        heard: screen_lock_heard,
         asked: screen_lock_asked,
     } = watch;
     let wait = vault.map(Vault::master_wait).unwrap_or_default();
     // What holds, which is what the time left counts by.
-    let (held, held_instead) = crate::vault_lock::in_force(setting, screen_lock_watched);
+    let (held, held_instead) = crate::vault_lock::in_force(setting, screen_lock_heard);
     let locks_in = vault
         .zip(crate::vault_lock::limit_of(held))
         .and_then(|(vault, limit)| vault.locks_in(std::time::Instant::now(), limit));
@@ -7495,6 +7552,8 @@ fn locking_of(
             password_closed: wait.closed,
             suspend_watched: suspend_watched || screen_lock_watched,
             screen_lock_watched,
+            screen_saver_watched,
+            screen_lock_heard,
             screen_lock_not_asked: !screen_lock_asked,
             memory,
         },
@@ -7508,25 +7567,41 @@ struct Watch {
     /// The clock that counts a suspend can be read.
     suspend: bool,
     /// The subscription to logind stands.
-    screen_lock: bool,
+    logind: bool,
+    /// The one to the screen saver of the desktop stands.
+    saver: bool,
+    /// A screen lock was heard by one that stands.
+    heard: bool,
     /// The run was started to listen to logind at all.
     asked: bool,
 }
 
 impl State {
+    /// What a deletion or a save has to know to say that Mimir's hooks stay
+    /// on a host, and the log it says it in: the one of the hook events, where
+    /// every other line about hosts stands.
+    fn hooks_left(&self, known: KnownThere) -> HooksLeft {
+        let of_hooks = self
+            .hook_serving
+            .as_ref()
+            .map(|serving| Arc::clone(&serving.log));
+        HooksLeft::of(known, of_hooks, &self.core_log)
+    }
+
     /// What this run notices beside the time without use, as it stands now.
     fn watch(&self) -> Watch {
         Watch {
             suspend: self.suspend_watched,
-            screen_lock: self
-                .screen_lock_watched
-                .load(std::sync::atomic::Ordering::SeqCst),
+            logind: self.screen_locks.stands(LockSource::Logind),
+            saver: self.screen_locks.stands(LockSource::ScreenSaver),
+            heard: self.screen_locks.heard(),
             asked: self.screen_lock_asked,
         }
     }
 
     /// Once a minute, on a thread of its own: [`crate::log_ends::each_minute`].
     fn each_minute(&mut self, now: std::time::Instant) {
+        self.say_too_many(now);
         let due = self
             .ends_kept
             .is_none_or(|last| now.duration_since(last) >= crate::log_ends::KEEP_EVERY);
@@ -8360,14 +8435,17 @@ fn start_seals_anew(
             "the seals read: there is nothing to make anew",
         ));
     }
-    seals_logged(log)?;
-    if !seals.start_anew() {
-        return Err(error(
-            ErrorCode::Unavailable,
-            "the vault did not take the new key or index of the seals",
-        ));
-    }
-    Ok(Response::Done)
+    let changed = UsersChange::SealsStartedAnew;
+    after_its_entry(log, changed, SEALS_NOT_LOGGED, || {
+        if seals.start_anew() {
+            Ok(Response::Done)
+        } else {
+            Err(error(
+                ErrorCode::Unavailable,
+                "the vault did not take the new key or index of the seals",
+            ))
+        }
+    })
 }
 
 /// Makes the key of an orphaned record anew (`RecordStore::make_key_anew`;
@@ -8396,18 +8474,12 @@ fn make_record_key_anew(
         ));
     };
     // In the log first, or it does not happen.
-    let refused = || {
-        error(
-            ErrorCode::Unavailable,
-            "the log cannot be written: the key of the record was not made anew",
-        )
-    };
-    let log = log.ok_or_else(refused)?;
-    log.record(&crate::vault_lock::vault_entry(record::KEY_ANEW_WORD))
-        .map_err(|_| refused())?;
-    record
-        .make_key_anew(crate::hook_server::now_ms())
-        .map_err(|(step, _)| key_anew_refusal(step))?;
+    let changed = UsersChange::VaultRecordKeyAnew;
+    after_its_entry(log, changed, KEY_NOT_LOGGED, || {
+        record
+            .make_key_anew(crate::hook_server::now_ms())
+            .map_err(|(step, _)| key_anew_refusal(step))
+    })?;
     Ok(Response::Done)
 }
 
@@ -8438,19 +8510,26 @@ fn key_anew_refusal(step: record::AnewStep) -> Response {
     }
 }
 
-/// Writes the entry of making the seals anew into the core's own log; without
-/// it nothing is made.
-fn seals_logged(log: Option<&AuditLog>) -> Result<(), Response> {
-    let refused = || {
-        error(
-            ErrorCode::Unavailable,
-            "the log cannot be written: the seals were not made anew",
-        )
-    };
+/// Makes a change of the user's whose entry in the core's own log comes
+/// first: without it nothing is done, and `not_logged` says so. If the change
+/// fails, a second entry says that ([`crate::audit::change`]).
+fn after_its_entry<T>(
+    log: Option<&AuditLog>,
+    changed: UsersChange,
+    not_logged: &str,
+    make: impl FnOnce() -> Result<T, Response>,
+) -> Result<T, Response> {
+    let refused = || error(ErrorCode::Unavailable, not_logged);
     let log = log.ok_or_else(refused)?;
-    log.record(&crate::vault_lock::vault_entry(SEALS_STARTED_ANEW))
-        .map_err(|_| refused())
+    Intent::new(changed)
+        .carry_out(log, make)
+        .map_err(|_| refused())?
 }
+
+/// What the user hears where that entry could not be written.
+const SEALS_NOT_LOGGED: &str = "the log cannot be written: the seals were not made anew";
+const KEY_NOT_LOGGED: &str = "the log cannot be written: the key of the record was not made anew";
+const VAULT_NOT_LOGGED: &str = "the log cannot be written: nothing was done with the vault";
 
 /// Deletes the vault with everything in it: only with a proof, and only
 /// if the user typed its name out. The vault does not have to be open.
@@ -8503,36 +8582,6 @@ fn delete_vault(
 // Each is written into the core's own log before it happens, without a path
 // and without a name; without that entry nothing happens.
 
-/// Writes the entry of an export or import into the core's own log.
-fn vault_logged(log: Option<&AuditLog>, tool: &'static str) -> Result<(), Response> {
-    let refused = || {
-        error(
-            ErrorCode::Unavailable,
-            "the log cannot be written: nothing was done with the vault",
-        )
-    };
-    let log = log.ok_or_else(refused)?;
-    let entry = AuditEntry {
-        time: crate::hook_server::now_ms(),
-        role: USER,
-        client: crate::access::WINDOW.to_owned(),
-        tool,
-        level: None,
-        pane: None,
-        profile: None,
-        key: None,
-        ssh_key: None,
-        size: None,
-        address: None,
-        allowed_by: None,
-        named: false,
-        outcome: AuditOutcome::Done,
-        local_port: None,
-        remote_port: None,
-    };
-    log.record(&entry).map_err(|_| refused())
-}
-
 /// The vault, if it is open. A locked vault is said as such.
 fn vault_open(vault: &Vault) -> Result<(), Response> {
     if vault.state() == VaultState::Unlocked {
@@ -8559,8 +8608,10 @@ fn export_vault(
     vault
         .may_export_to(file, &passphrase)
         .map_err(vault_refusal)?;
-    vault_logged(log, "vault_exported")?;
-    let written = vault.export_to(file, &passphrase).map_err(vault_refusal)?;
+    let changed = UsersChange::VaultExported;
+    let written = after_its_entry(log, changed, VAULT_NOT_LOGGED, || {
+        vault.export_to(file, &passphrase).map_err(vault_refusal)
+    })?;
     Ok(Response::VaultExported {
         secrets: u32::try_from(written).unwrap_or(u32::MAX),
     })
@@ -8625,8 +8676,10 @@ fn import_vault(
         .iter()
         .filter_map(|name| SecretId::new(name))
         .collect();
-    vault_logged(log, "vault_imported")?;
-    let done = vault.import(&exported, &replace).map_err(vault_refusal)?;
+    let changed = UsersChange::VaultImported;
+    let done = after_its_entry(log, changed, VAULT_NOT_LOGGED, || {
+        vault.import(&exported, &replace).map_err(vault_refusal)
+    })?;
     let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
     Ok(Response::VaultImported {
         added: count(done.added),

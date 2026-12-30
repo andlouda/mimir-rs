@@ -44,6 +44,10 @@ pub struct Data {
     runtime: PathBuf,
     /// The socket of Mimir's own tmux server, while one runs.
     tmux_socket: PathBuf,
+    /// The files Mimir keeps beside those directories, and in none of them:
+    /// what the limits of the record left out, and what an interrupted write
+    /// of that file left there. They go first.
+    pub files: Vec<PathBuf>,
     /// What there is to remove. The state comes last: the lock is in it.
     pub directories: Vec<PathBuf>,
 }
@@ -150,14 +154,24 @@ impl Data {
                 directories.push(place);
             }
         }
+        let files = match mimir.record(&variable) {
+            Some(record) => beside_the_record(&home, &record)?,
+            None => Vec::new(),
+        };
         let user = rustix::process::getuid().as_raw();
         Ok(Self {
+            files,
             layout: layout.clone(),
             state,
             runtime,
             tmux_socket: mimir.tmux_socket(&variable, user),
             directories,
         })
+    }
+
+    /// Everything there is to remove, in the order in which it goes.
+    pub fn places(&self) -> impl Iterator<Item = &PathBuf> {
+        self.files.iter().chain(&self.directories)
     }
 
     /// Makes sure that no Mimir runs, and keeps it so.
@@ -219,6 +233,10 @@ impl Data {
     pub fn remove(&self, quiet: &Quiet) -> (Vec<PathBuf>, Result<(), Message>) {
         let mut removed = Vec::new();
         let result = self.require_no_socket().and_then(|()| {
+            for file in &self.files {
+                remove_file(&quiet.home, file)?;
+                removed.push(file.clone());
+            }
             for directory in &self.directories {
                 remove_directory(&quiet.home, directory)?;
                 removed.push(directory.clone());
@@ -227,6 +245,45 @@ impl Data {
         });
         (removed, result)
     }
+}
+
+/// The file of the record's limits, which lies beside its directory
+/// ([`crate::record::kept_notes`]), and the names Mimir writes it under first:
+/// the same with a dot and more behind it.
+fn beside_the_record(home: &Directory, record: &Path) -> Said<Vec<PathBuf>> {
+    let notes = crate::record::kept_notes::place(record);
+    let (Some(above), Some(name)) = (notes.parent(), notes.file_name().and_then(OsStr::to_str))
+    else {
+        return Ok(Vec::new());
+    };
+    let Some(directory) = home.find(above)? else {
+        return Ok(Vec::new());
+    };
+    let mut files = Vec::new();
+    for other in directory.names()? {
+        let is_ours = other
+            .to_str()
+            .and_then(|other| other.strip_prefix(name))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+        // Mimir makes no directory of that name.
+        if is_ours && directory.kind(&other)? != Some(rustix::fs::FileType::Directory) {
+            files.push(above.join(&other));
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Removes a file of Mimir's, or a link in its place and not what it leads to.
+fn remove_file(home: &Directory, file: &Path) -> Said<()> {
+    let (Some(above), Some(name)) = (file.parent(), file.file_name()) else {
+        return Err(Message::about(Code::NotPlain, file));
+    };
+    if let Some(above) = home.find(above)? {
+        above.remove(name)?;
+        above.sync()?;
+    }
+    Ok(())
 }
 
 fn remove_directory(home: &Directory, directory: &Path) -> Said<()> {

@@ -615,32 +615,45 @@ fn the_backup_from_before_mimir_stays_when_a_file_with_its_entries_is_written() 
 }
 
 /// A log during whose entry another program writes the file.
-struct Meanwhile(PathBuf);
+struct Meanwhile(PathBuf, Recorder);
 
 impl AuditSink for Meanwhile {
-    fn record(&self, _entry: &AuditEntry) -> Result<(), AuditError> {
-        fs::write(&self.0, "{\"model\":\"sonnet\"}").map_err(|_| AuditError)
+    fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
+        fs::write(&self.0, "{\"model\":\"sonnet\"}").map_err(|_| AuditError)?;
+        self.1.record(entry)
     }
 }
 
 /// Finding M16 of the council, on this machine: what Claude Code writes
-/// into the file while Mimir prepares the new one is not lost.
+/// into the file while Mimir prepares the new one is not lost. And the log,
+/// which had the entry already, says that nothing came of it: fails if
+/// `write_uncounted` returns past the second entry.
 #[test]
 fn a_file_that_changes_while_the_new_one_is_prepared_is_not_overwritten() {
     let (_outer, file) = place();
     put(&file, "{\"model\":\"opus\"}");
     let loaded = load(&file);
     let hooks = add_recommended(&loaded.hooks, &hook_command(Path::new(HOOK))).unwrap();
+    let log = Meanwhile(file.clone(), Recorder::default());
 
     let saved = save(
         &file,
         &loaded.seen,
         &hooks,
         request(Which::User, Change::RecommendedOn),
-        &Meanwhile(file.clone()),
+        &log,
     );
 
     assert_eq!(saved, Err(SaveError::Changed));
+    let said: Vec<_> = log
+        .1
+        .entries()
+        .into_iter()
+        .map(|entry| (entry.tool, entry.outcome))
+        .collect();
+    let word = "hooks_user_recommended_on";
+    let failed = AuditOutcome::Refused(mimir_proto::control::RefusalCode::Busy);
+    assert_eq!(said, [(word, AuditOutcome::Done), (word, failed)]);
     assert_eq!(fs::read_to_string(&file).unwrap(), "{\"model\":\"sonnet\"}");
     // Neither a backup nor a temporary file is left.
     assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);

@@ -116,7 +116,7 @@ impl Gate {
         };
         take_back();
         // The log said it was made.
-        let _ = self.note_client(CLIENT_REMOVED, &id, None);
+        self.or_missing(self.note_client(CLIENT_REMOVED, &id, None));
         Err(why)
     }
 
@@ -280,7 +280,7 @@ impl Gate {
     /// The log for a client that went at the click.
     pub(in crate::access) fn finish_client_removed(&self, client: &str, click: &Click) -> bool {
         if click.removed > 0 {
-            let _ = self.note_client(CLIENT_REMOVED, client, None);
+            self.or_missing(self.note_client(CLIENT_REMOVED, client, None));
         }
         let directory = self.state().clients.key_files.clone();
         if let Some(directory) = directory {
@@ -309,7 +309,7 @@ impl Gate {
             });
         }
         if click.lowered {
-            let _ = self.note_client(CLIENT_LEVEL, client, Some(highest));
+            self.or_missing(self.note_client(CLIENT_LEVEL, client, Some(highest)));
         }
         !click.failed
     }

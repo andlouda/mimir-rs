@@ -62,7 +62,9 @@
 //! nothing that could vouch for it can be checked without the vault (a
 //! fingerprint beside it could be written by whoever wrote the key; one
 //! in the vault or under a seal needs the vault open). What waits is lost
-//! if Mimir ends before the vault is opened; the page "History" counts it.
+//! if Mimir ends before the vault is opened; the page "History" counts it,
+//! and a small open file `waiting/<32 hex>` says how many and since when, so
+//! that the next run can say it ([`waiting_note`]).
 //!
 //! At every opening the public key beside the record is checked against
 //! the one of the private key in the vault ([`KeyCheck`]). Another one is
@@ -157,9 +159,13 @@ pub mod drop_log;
 pub mod kept_notes;
 mod plain;
 mod room;
+pub mod too_many;
+pub mod waiting_note;
 
 pub use budget::{DropLog, Limited, PaneNote, DROPPED_WORD};
 pub use drop_log::AuditDrops;
+pub use too_many::TOO_MANY_EVENT;
+pub use waiting_note::NeverKept;
 
 /// The version of a line, on the socket and on disk.
 pub const RECORD_VERSION: u64 = 1;
@@ -1205,7 +1211,13 @@ struct Turn {
     removed: HashSet<String>,
     waiting: VecDeque<Waiting>,
     waiting_bytes: usize,
+    /// Entries there was no room for in memory, and when the first came.
     lost: u64,
+    lost_since: Option<u64>,
+    /// What says on the disk that entries wait, if this store keeps that, and
+    /// what earlier runs left there ([`waiting_note`]).
+    waiting_note: Option<waiting_note::Note>,
+    left: waiting_note::Left,
     /// A swapped or orphaned key found and not yet written into the audit
     /// log ([`RecordStore::take_key_finding`]).
     finding: Option<KeyCheck>,
@@ -1269,7 +1281,8 @@ impl Turn {
     fn wait(&mut self, line: Waiting) -> bool {
         let fits = self.waiting_bytes.saturating_add(line.plain.len()) <= MAX_WAITING_BYTES;
         if !fits && line.stream != Stream::Isolation {
-            self.lost += 1;
+            self.lost = self.lost.saturating_add(1);
+            self.lost_since.get_or_insert(line.time);
             return false;
         }
         self.waiting_bytes += line.plain.len();
@@ -1523,7 +1536,9 @@ impl RecordStore {
         let mut turn = self.turn();
         // An entry of Mimir's own making, which no line of a host can be:
         // a host's line with a verdict is refused where it is read.
-        let own = entry.event == CHECK_EVENT && entry.verdict.is_some();
+        // And so is one that says how many came too fast.
+        let own = (entry.event == CHECK_EVENT && entry.verdict.is_some())
+            || entry.event == TOO_MANY_EVENT;
         // Within the budget of the hour of its pane, by the bytes it takes
         // on disk: beyond it the line is counted and not stored.
         if self.is_sealed() {
@@ -1590,11 +1605,17 @@ impl RecordStore {
         let public = turn.public;
         match public {
             Some(public) => self.write_sealed(turn, &public, stream, &plain, now_ms, true),
-            None => Ok(turn.wait(Waiting {
-                stream,
-                plain,
-                time: now_ms,
-            })),
+            None => {
+                let waits = turn.wait(Waiting {
+                    stream,
+                    plain,
+                    time: now_ms,
+                });
+                // On the disk as a number, so that a run that ends before the
+                // vault is opened does not lose it without a word.
+                self.note_waiting(turn, true);
+                Ok(waits)
+            }
         }
     }
 
@@ -1751,6 +1772,8 @@ impl RecordStore {
         }
         self.keep_marks(turn, Some(&private));
         turn.sync_written()?;
+        // Only now, with all of it on the disk.
+        self.note_waiting(turn, false);
         Ok(private)
     }
 
@@ -2344,6 +2367,8 @@ impl RecordStore {
             }
         }
         self.keep_notes(&mut turn);
+        // Nothing waits any more: it is written, or counted just now.
+        self.note_waiting(&mut turn, false);
         if alone.is_none() {
             return failed.map_or(Ok(()), Err);
         }
@@ -2389,8 +2414,9 @@ impl RecordStore {
     }
 
     /// The run ends. The lines that waited in memory for the vault go with
-    /// it: they are never written plain. How many is noted beside the record,
-    /// so that the next run says it ([`RecordStore::earlier`]).
+    /// it: they are never written plain. How many stays on the disk
+    /// ([`waiting_note`]), or where that cannot be, beside the record
+    /// ([`RecordStore::earlier`]), so that the next run says it.
     pub fn ends(&self, now_ms: u64) {
         let mut turn = self.turn();
         let waited: Vec<u64> = turn
@@ -2401,13 +2427,17 @@ impl RecordStore {
                 Stream::Isolation => None,
             })
             .collect();
-        for pane in &waited {
-            turn.notes.counted(*pane, now_ms);
-        }
         // And those there was no room for in memory, which wait nowhere.
-        let lost = std::mem::take(&mut turn.lost);
-        turn.notes.lost(lost, now_ms);
-        if !waited.is_empty() || lost > 0 {
+        if !waited.is_empty() || turn.lost > 0 {
+            let noted = self.leave_note(&mut turn);
+            let lost = std::mem::take(&mut turn.lost);
+            // Said by one of the two, not by both.
+            if !noted {
+                for pane in &waited {
+                    turn.notes.counted(*pane, now_ms);
+                }
+                turn.notes.lost(lost, now_ms);
+            }
             turn.drop_waiting(|stream| *stream != Stream::Isolation);
         }
         // Whatever was counted since they were last written goes in.
@@ -2774,6 +2804,7 @@ impl RecordStore {
                 turn.drop_waiting(|stream| want.takes_stream(stream));
             }
         }
+        self.note_waiting(&mut turn, false);
         Ok(gone)
     }
 

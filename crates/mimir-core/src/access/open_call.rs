@@ -41,7 +41,8 @@ type Client = (&'static str, String);
 
 /// An entry the log is owed: written when this is dropped. So it is written
 /// also where the thread it was handed to does not come to it any more,
-/// because the runtime ends.
+/// because the runtime ends. One that cannot be written is counted, and the
+/// window says so.
 struct Owed {
     audit: Arc<dyn AuditSink>,
     entry: AuditEntry,
@@ -49,8 +50,8 @@ struct Owed {
 
 impl Drop for Owed {
     fn drop(&mut self) {
-        // Its loss changes nothing about what happened.
-        let _ = self.audit.record(&self.entry);
+        // Its loss changes nothing about what happened, but is never silent.
+        self.audit.record_or_count(&self.entry);
     }
 }
 

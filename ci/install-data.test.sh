@@ -36,6 +36,7 @@ data_world() {
     mkdir -p "$directory"
     echo data >"$directory/entry"
   done
+  echo data >"$DATA/mimir-rs-record.limits.json"
 }
 RUNTIME="XDG_RUNTIME_DIR=$(printf %q "$WORK/run")"
 at_a_terminal() { # <what is typed>
@@ -122,6 +123,7 @@ time.sleep(300)' "$socket" &
   check "the data is gone" gone "$DATA/mimir-rs"
   check "the vault is gone" gone "$DATA/mimir-rs-vault"
   check "the record is gone" gone "$DATA/mimir-rs-record"
+  check "and what its limits left out" gone "$DATA/mimir-rs-record.limits.json"
   check "the settings are gone" gone "$H/.config/mimir-rs"
   check "the state is gone" gone "$H/.local/state/mimir-rs"
   check "the data of another instance stays" holds "$DATA/mimir-rs-dev/entry" data

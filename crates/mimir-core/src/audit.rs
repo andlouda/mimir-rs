@@ -14,7 +14,7 @@
 //! ```text
 //! {"time":1766160000000,"role":"mcp","client":"claude-code","tool":"read_pane","level":1,"pane":3,"outcome":"done"}
 //! {"time":1766160000001,"role":"built_in","client":"mimir","tool":"hello","outcome":"refused","code":"disabled"}
-//! {"time":1766160000002,"role":"mcp","client":"claude-code","tool":"open_link","level":2,"address":"https://example.org/a","outcome":"done"}
+//! {"time":1766160000002,"role":"mcp","client":"claude-code","tool":"open_link","level":2,"address":"https://example.org","has_path":true,"outcome":"done"}
 //! ```
 //!
 //! `level`, `pane`, `profile`, `key`, `size`, `local_port`, `remote_port`,
@@ -70,11 +70,11 @@
 //! anything was carried out) or `unknown` (it was being carried out and no
 //! answer came any more).
 //!
-//! `address` is the one place where the text of a call stands, because the
-//! user has to be able to check which address an AI client had opened: the
-//! address that was opened, or the address that was refused (then cleaned
-//! and cut by the gate). It is one line of at most 2048 bytes without a
-//! control character; an entry with anything else there is not written.
+//! `address` says where the address leads that a call opened or was refused
+//! to open: scheme, host and port, with `has_path` and `has_query` where
+//! there was a path or a query, never these themselves
+//! ([`LoggedAddress`]). For one that is no address `address_unreadable` has
+//! its length in bytes.
 //!
 //! **Terminal content never gets here.** An entry has no field for it, and
 //! `AuditSink::record` checks every field again, although the gate that
@@ -116,7 +116,8 @@ use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use mimir_proto::control::{NamedKey, RefusalCode, Tool, TEXT_SIZES};
@@ -127,6 +128,13 @@ use serde_json::Value;
 
 use crate::line_file::{alone, among_readers, sync_directory, End};
 use crate::patience::Deadline;
+use crate::security_log::Missing;
+
+mod address;
+pub mod change;
+
+pub use address::LoggedAddress;
+use change::{ChangeLine, UsersChange};
 
 /// How long an entry waits for the log at most, for the threads of this
 /// program and for other programs together. Another Mimir holds the lock for
@@ -322,6 +330,11 @@ pub const HOST_SEEN_EVENTS: [&str; 2] = ["hooks_host_changed", "hooks_host_unrea
 /// belongs to the role [`CORE`], with their number (`count`) and nothing else
 /// ([`AuditLog::core_lines_lost`]).
 pub const CORE_LINES_LOST: &str = "core_lines_lost";
+/// The word of the entry a run writes when it finds that entries of the
+/// record of an earlier run were never recorded, because the vault was not
+/// opened in it (`crate::record::waiting_note`). It belongs to the role
+/// [`CORE`], with their number (`count`) where the note said one.
+pub const RECORD_NEVER_KEPT: &str = "record_never_kept";
 /// The word of the entries the core writes when the user removes an old
 /// host key from Mimir's own file of known hosts (`crate::known_hosts`;
 /// `docs/SPEC.md`, "Seite 'Bekannte Hosts'"): one before the write
@@ -568,9 +581,8 @@ pub const UNKNOWN: &str = "unknown";
 pub const CLIENT_EVENTS: [&str; 3] = [GAVE_WAY, GAVE_WAY_LOSING, HELLO_WRONG_PROGRAM];
 /// The most characters the name of a client may have.
 pub const MAX_CLIENT_CHARS: usize = 64;
-/// The most bytes the address of a call that opens one may have in the
-/// log: what the rule for links allows, so that no address that was opened
-/// is cut.
+/// The most bytes the address in a line may have: what the rule for links
+/// allows. An earlier Mimir wrote whole addresses.
 pub const MAX_ADDRESS_BYTES: usize = mimir_term::links::MAX_ADDRESS_BYTES;
 /// The most entries one `AuditLog::recent` returns.
 pub const MAX_READ: usize = 1000;
@@ -593,9 +605,9 @@ pub(crate) const CURRENT_FILE: &str = "audit.log";
 const OPEN_ATTEMPTS: usize = 8;
 
 /// One line of the log. Every field is a number, a fixed word, the name a
-/// client gave itself (cut and cleaned by the gate) or the address of a call
-/// that opens one: there is no field that could hold terminal content or the
-/// text of any other call.
+/// client gave itself (cut and cleaned by the gate) or the host an address
+/// leads to: there is no field that could hold terminal content or the text
+/// of a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEntry {
     /// Milliseconds since the Unix epoch.
@@ -633,12 +645,10 @@ pub struct AuditEntry {
     /// which must have it, and only in the form of an id, or the entry is
     /// not written. Never anything of the key itself.
     pub ssh_key: Option<String>,
-    /// The address a call opened or was refused to open: of `open_link`
-    /// the one the client named (cleaned and cut if the call was refused
-    /// for it), of `open_reference` the one Mimir made. One line of at
-    /// most [`MAX_ADDRESS_BYTES`] bytes without a control character, or
-    /// the entry is not written. Nothing else has a place here.
-    pub address: Option<String>,
+    /// Where the address leads that a call opened or was refused to open:
+    /// of `open_link` the one the client named, of `open_reference` the one
+    /// Mimir made. Never the address itself.
+    pub address: Option<LoggedAddress>,
     /// What let a call of level 4 through without a question: `"pane"` (the
     /// user allowed the tool for that pane), `"developer_ssh"`,
     /// `"pane_simple"` (the pane lets simple commands run unasked), the set
@@ -683,6 +693,26 @@ pub struct AuditError;
 /// Where entries go.
 pub trait AuditSink: Send + Sync + 'static {
     fn record(&self, entry: &AuditEntry) -> Result<(), AuditError>;
+
+    /// Writes a line about a change Mimir makes for the user. Only
+    /// [`change`] can make one: whoever calls this owes the log what came of
+    /// the change. The log itself refuses these words in
+    /// [`AuditSink::record`]; a sink of a test takes them like any other.
+    fn record_change(&self, line: &ChangeLine) -> Result<(), AuditError> {
+        self.record(line.entry())
+    }
+
+    /// An entry about something that has happened could not be written: it is
+    /// counted, and the window says so ([`crate::security_log`]).
+    fn missing(&self) {}
+
+    /// Writes an entry about something that has happened already. One that
+    /// cannot be written is counted.
+    fn record_or_count(&self, entry: &AuditEntry) {
+        if self.record(entry).is_err() {
+            self.missing();
+        }
+    }
 }
 
 /// How large the log may grow.
@@ -740,9 +770,9 @@ pub struct ReadEntry {
     pub remote_port: Option<u16>,
     /// The id of an SSH key, beside one of [`KEY_EVENTS`] alone.
     pub ssh_key: Option<String>,
-    /// The address of a call that opens one, in the form `AuditEntry`
-    /// takes.
-    pub address: Option<String>,
+    /// Where the address of a call that opens one leads, also of a line in
+    /// which an earlier Mimir wrote all of it.
+    pub address: Option<LoggedAddress>,
     /// `"pane"` or the id of a rule, as `AuditEntry` takes it.
     pub allowed_by: Option<String>,
     /// The call gave the pane it opened a name, as `AuditEntry` takes it.
@@ -894,7 +924,7 @@ impl AuditLog {
     /// stand nowhere without it. Fails, and writes nothing, for any other
     /// entry and for a program that is no short plain line.
     pub fn record_with_keyring(&self, entry: &AuditEntry, keyring: &str) -> Result<(), AuditError> {
-        let line = encode_with(entry, Some(keyring)).ok_or(AuditError)?;
+        let line = encode_raw(entry, Some(keyring)).ok_or(AuditError)?;
         self.write_line(&line)
     }
 }
@@ -982,12 +1012,43 @@ impl AuditLog {
         self.write_line(&line)
     }
 
-    /// Whether this entry has a form a log takes. One that has none is never
-    /// written, however often it is tried: whoever keeps entries for later
-    /// asks this, for a disk that takes nothing answers with the same
-    /// [`AuditError`].
+    /// Writes the entry about entries of the record that an earlier run never
+    /// recorded ([`RECORD_NEVER_KEPT`]): how many, `None` where nobody can
+    /// tell.
+    pub(crate) fn record_never_kept(
+        &self,
+        time: u64,
+        count: Option<u64>,
+    ) -> Result<(), AuditError> {
+        self.write_line(&encode_never_kept(time, count))
+    }
+
+    /// Whether this entry has a form [`AuditSink::record`] takes. One that has
+    /// none is never written, however often it is tried: whoever keeps
+    /// entries for later asks this, for a disk that takes nothing answers
+    /// with the same [`AuditError`].
     pub(crate) fn takes(entry: &AuditEntry) -> bool {
-        encode(entry).is_some()
+        encode_raw(entry, None).is_some()
+    }
+
+    /// Entries this log is owed and cannot write are counted by `log` from
+    /// now on, and those it counted itself so far. The first one asked for
+    /// stays.
+    pub(crate) fn missing_go_to(&self, log: Missing) {
+        if self.missing_told.set(log).is_ok() {
+            self.tell_missing();
+        }
+    }
+
+    fn tell_missing(&self) {
+        let Some(log) = self.missing_told.get() else {
+            return;
+        };
+        let missing = self.missing.swap(0, Ordering::SeqCst);
+        if missing > 0 && !log.count(missing) {
+            // Nobody is there any more to say it.
+            self.missing.fetch_add(missing, Ordering::SeqCst);
+        }
     }
 }
 
@@ -1024,6 +1085,17 @@ fn encode_core_lines_lost(time: u64, count: u64) -> Option<String> {
             "{{\"time\":{time},\"role\":\"{CORE}\",\"client\":\"{CORE_CLIENT}\",\"tool\":\"{CORE_LINES_LOST}\",\"count\":{count},\"outcome\":\"done\"}}\n"
         )
     })
+}
+
+/// The line of entries of the record that were never recorded.
+fn encode_never_kept(time: u64, count: Option<u64>) -> String {
+    let count = count
+        .filter(|count| *count > 0)
+        .map(|count| format!(r#","count":{count}"#))
+        .unwrap_or_default();
+    format!(
+        "{{\"time\":{time},\"role\":\"{CORE}\",\"client\":\"{CORE_CLIENT}\",\"tool\":\"{RECORD_NEVER_KEPT}\"{count},\"outcome\":\"done\"}}\n"
+    )
 }
 
 /// The line of entries pushed out of the record, or nothing for none.
@@ -1177,6 +1249,10 @@ pub struct AuditLog {
     /// already, and how many more of the same came since
     /// ([`AuditLog::first_refused`]).
     refused: Mutex<HashMap<RefusedKey, u64>>,
+    /// Entries this log was owed and that could not be written, until who
+    /// counts them has heard of them ([`AuditSink::missing`]).
+    missing: AtomicU64,
+    missing_told: OnceLock<Missing>,
 }
 
 /// An entry of the log, by its time and the SHA-256 of its line: enough to
@@ -1334,6 +1410,8 @@ impl AuditLog {
                 current: None,
             }),
             refused: Mutex::new(HashMap::new()),
+            missing: AtomicU64::new(0),
+            missing_told: OnceLock::new(),
             directory,
         };
         log.look()?;
@@ -1586,20 +1664,42 @@ impl AuditSink for AuditLog {
     /// Writes the entry as one line and brings it to the disk. Fails, and
     /// writes nothing, if the entry holds anything but the fixed words, a
     /// level from 1 to 4 and a name of up to 64 characters without control
-    /// characters.
+    /// characters, or if its word is one of [`UsersChange`]: those go through
+    /// [`change`] alone.
     fn record(&self, entry: &AuditEntry) -> Result<(), AuditError> {
-        let line = encode(entry).ok_or(AuditError)?;
+        let line = encode_raw(entry, None).ok_or(AuditError)?;
         self.write_line(&line)
+    }
+
+    fn record_change(&self, line: &ChangeLine) -> Result<(), AuditError> {
+        let line = encode_with(line.entry(), line.keyring()).ok_or(AuditError)?;
+        self.write_line(&line)
+    }
+
+    fn missing(&self) {
+        self.missing.fetch_add(1, Ordering::SeqCst);
+        self.tell_missing();
     }
 }
 
 /// The line of an entry with its line break, or nothing if the entry holds
-/// what the log does not take.
+/// what the log does not take, or if its word is one of a change that owes
+/// the log what came of it.
+fn encode_raw(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
+    match UsersChange::of_word(entry.tool) {
+        Some(_) => None,
+        None => encode_with(entry, keyring),
+    }
+}
+
+/// The line of an entry of any word.
+#[cfg(test)]
 fn encode(entry: &AuditEntry) -> Option<String> {
     encode_with(entry, None)
 }
 
-/// The same with the program that answered as the system's keyring.
+/// The line of an entry, with the program that answered as the system's
+/// keyring where one did.
 fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
     let time = entry.time;
     let role = entry.role;
@@ -1750,14 +1850,9 @@ fn encode_with(entry: &AuditEntry, keyring: Option<&str>) -> Option<String> {
         .as_ref()
         .map(|id| format!(r#","ssh_key":"{id}""#))
         .unwrap_or_default();
-    // The second text of free form, again as a JSON string. It has the form
-    // of one line, and a line that its escapes would make too long is not
-    // written (checked below).
+    // Where it leads, never the address itself.
     let address = match &entry.address {
-        Some(address) if is_address(address) => {
-            format!(r#","address":{}"#, serde_json::to_string(address).ok()?)
-        }
-        Some(_) => return None,
+        Some(address) => address.encode()?,
         None => String::new(),
     };
     let allowed_by = match &entry.allowed_by {
@@ -1862,11 +1957,7 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
         return None;
     }
 
-    let address = match fields.remove("address") {
-        Some(Value::String(address)) if is_address(&address) => Some(address),
-        Some(_) => return None,
-        None => None,
-    };
+    let address = LoggedAddress::decode(&mut fields)?;
     let allowed_by = match fields.remove("allowed_by") {
         Some(Value::String(by)) if is_allowed_by(&by) => Some(by),
         Some(_) => return None,
@@ -1939,9 +2030,12 @@ fn decode(line: &[u8]) -> Option<ReadEntry> {
     // host, the number of entries pushed out of the record beside its word
     // (with the pane where it could be told, and no profile), and a number
     // stands nowhere else.
-    // The same for lines of the core's own log that were never written.
+    // The same for lines of a log that were never written, and for entries
+    // of the record an earlier run never recorded.
     let is_dropped = (role == HOOK && tool == crate::record::DROPPED_WORD)
-        || (role == CORE && tool == CORE_LINES_LOST && pane.is_none())
+        || (role == CORE
+            && (tool == CORE_LINES_LOST || tool == RECORD_NEVER_KEPT)
+            && pane.is_none())
         // And for programs that were turned away in one minute.
         || (role == USER && PEER_ACTIONS.contains(&tool.as_str()) && pane.is_none());
     let count = match fields.remove("count") {
@@ -2153,7 +2247,7 @@ fn is_allowed_by(by: &str) -> bool {
         || crate::client_keys::read_named(by).is_some()
 }
 
-/// What the address of an entry may be: 1 to [`MAX_ADDRESS_BYTES`] bytes
+/// What the address in a line may be: 1 to [`MAX_ADDRESS_BYTES`] bytes
 /// without a control character, so that it stays on its line.
 fn is_address(address: &str) -> bool {
     (1..=MAX_ADDRESS_BYTES).contains(&address.len())

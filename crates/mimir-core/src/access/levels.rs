@@ -666,10 +666,9 @@ impl Gate {
     }
 
     /// Writes the highest level a pane has now into the log. It holds
-    /// whether the entry can be written or not.
+    /// whether the entry can be written or not; one that cannot is counted.
     fn note_level(&self, pane: u64, highest: Level) {
-        let _ = self
-            .audit
-            .record(&self.pane_entry(pane, level_word(highest)));
+        self.audit
+            .record_or_count(&self.pane_entry(pane, level_word(highest)));
     }
 }

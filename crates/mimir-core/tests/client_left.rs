@@ -625,3 +625,44 @@ async fn a_log_that_is_held_stops_the_call_and_nothing_else() {
         "{answer:?}"
     );
 }
+
+/// A log that takes one entry and no more, and counts what it was owed.
+#[derive(Default)]
+struct FullAfterOne {
+    taken: AtomicUsize,
+    owed: AtomicUsize,
+}
+
+impl AuditSink for FullAfterOne {
+    fn record(&self, _entry: &AuditEntry) -> Result<(), AuditError> {
+        match self.taken.fetch_add(1, Ordering::SeqCst) {
+            0 => Ok(()),
+            _ => Err(AuditError),
+        }
+    }
+
+    fn missing(&self) {
+        self.owed.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// "Allowed" stands in the log and what became of the call does not: that is
+/// counted. Fails if the second entry of a call is dropped without a word
+/// (`let _ = self.audit.record(..)` in the `Drop` of `Owed`).
+#[tokio::test]
+async fn a_second_entry_of_a_call_that_cannot_be_written_is_counted() {
+    let (tells, mut told) = mpsc::unbounded_channel();
+    let log = Arc::new(FullAfterOne::default());
+    let gate = Arc::new(Gate::new(Arc::new(Window { told: tells }), log.clone()));
+    gate.set_settings_unticketed(setup().gate.settings());
+    let running = start(&gate, 1, Tool::ShowInbox {});
+    let told = timeout(PATIENCE, told.recv()).await.unwrap().unwrap();
+    let _ = told.answer.send(Ok(shown()));
+    let answer = timeout(PATIENCE, running).await.unwrap().unwrap();
+    assert!(
+        !matches!(answer, ServerMessage::Refused { .. }),
+        "{answer:?}"
+    );
+    // The answer comes after the entry was tried.
+    assert_eq!(log.owed.load(Ordering::SeqCst), 1);
+}

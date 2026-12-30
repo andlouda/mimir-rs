@@ -14,7 +14,7 @@ use mimir_core::access::{
     Reply, Role, Service, Verdict, MAX_OPENED_ALL_CLIENTS_PER_MINUTE, MAX_OPENED_PER_MINUTE,
     RULE_KIND,
 };
-use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
+use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink, LoggedAddress};
 use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{
@@ -663,7 +663,8 @@ async fn an_unknown_host_asks_with_the_whole_address_and_opens_only_on_yes() {
     assert!(is_done(&allowed), "{allowed:?}");
     assert_eq!(carried(&setup), opens(url));
 
-    // Each question carried the whole address, and the audit log says it.
+    // Each question carried the whole address, and the audit log says where it
+    // leads.
     let questions = setup.window.questions.lock().unwrap().clone();
     assert_eq!(questions.len(), 2);
     for question in questions {
@@ -671,9 +672,9 @@ async fn an_unknown_host_asks_with_the_whole_address_and_opens_only_on_yes() {
         // What is printed of a question is not the address.
         assert!(!format!("{question:?}").contains("token"));
     }
-    assert!(entries(&setup)
-        .iter()
-        .all(|entry| entry.address.as_deref() == Some(url)));
+    let leads = Some(LoggedAddress::of(url));
+    assert!(entries(&setup).iter().all(|entry| entry.address == leads));
+    assert!(!format!("{:?}", entries(&setup)).contains("token"));
 }
 
 #[tokio::test]
@@ -907,16 +908,15 @@ async fn an_address_that_fails_the_rule_is_refused_before_anybody_is_asked() {
     assert_eq!(questions(&setup), 0);
     assert!(carried(&setup).is_empty());
     assert!(setup.gate.open_hosts().is_empty());
-    // Every refusal is in the log, with the address cleaned to one line and
-    // cut, and no entry says "allowed".
+    // Every refusal is in the log, with nothing of the address but its length,
+    // and no entry says "allowed".
     let entries = entries(&setup);
     assert_eq!(entries.len(), 12);
     for entry in &entries {
         assert_eq!(entry.outcome, AuditOutcome::Refused(RefusalCode::Invalid));
-        if let Some(address) = &entry.address {
-            assert!(!address.contains(['\n', '\u{1b}']), "{address:?}");
-            assert!(address.len() <= 2048);
-        }
+        let address = entry.address.as_ref().expect("that there was one");
+        assert_eq!(address.site(), None, "{address:?}");
+        assert!(address.unreadable_bytes().is_some(), "{address:?}");
     }
 }
 
@@ -929,7 +929,8 @@ async fn the_log_has_the_address_in_both_entries_of_a_call_that_opened_one() {
     call(&setup, reference(1, ReferenceKind::Issue, 17)).await;
     call(&setup, link("https://gitlab.example.org/x")).await;
 
-    let url = "https://gitlab.example.org/group/project/-/issues/17";
+    let leads = LoggedAddress::of("https://gitlab.example.org/group/project/-/issues/17");
+    assert_eq!(leads.site(), Some("https://gitlab.example.org"));
     let entries = entries(&setup);
     let outcomes: Vec<_> = entries.iter().map(|entry| entry.outcome).collect();
     assert_eq!(
@@ -942,15 +943,12 @@ async fn the_log_has_the_address_in_both_entries_of_a_call_that_opened_one() {
         ]
     );
     assert_eq!(entries[0].tool, "open_reference");
-    assert_eq!(entries[0].address.as_deref(), Some(url));
+    assert_eq!(entries[0].address.as_ref(), Some(&leads));
     assert_eq!(entries[0].pane, Some(1));
-    assert_eq!(entries[1].address.as_deref(), Some(url));
+    assert_eq!(entries[1].address.as_ref(), Some(&leads));
     assert_eq!(entries[2].tool, "open_link");
     assert_eq!(entries[2].level, Some(2));
-    assert_eq!(
-        entries[3].address.as_deref(),
-        Some("https://gitlab.example.org/x")
-    );
+    assert_eq!(entries[3].address.as_ref(), Some(&leads));
 }
 
 #[tokio::test]
@@ -965,9 +963,8 @@ async fn a_refused_question_is_in_the_log_with_its_address() {
         entries.last().unwrap().outcome,
         AuditOutcome::Refused(RefusalCode::NotConfirmed)
     );
-    assert!(entries
-        .iter()
-        .all(|entry| entry.address.as_deref() == Some("https://docs.example.net/a")));
+    let leads = Some(LoggedAddress::of("https://docs.example.net/a"));
+    assert!(entries.iter().all(|entry| entry.address == leads));
 }
 
 // At most five a minute.

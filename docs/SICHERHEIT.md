@@ -42,6 +42,7 @@ Alles liegt auf deinem Rechner, in Verzeichnissen nur für deinen Nutzer. Die Se
 | Schlüssel der KI-Clients | `~/.config/mimir-rs/client-keys/` | nein; nur für dich lesbar |
 | Passwörter eines Profils mit Schlüsselbund (nur in einem Programm, das mit `system-keyring` gebaut ist; der übliche Build hat ihn nicht) | Schlüsselbund deines Desktops | nach dessen Regeln |
 | Aufzeichnung der Agenten | `~/.local/share/mimir-rs-record/` | nur, was aufgezeichnet wird, seit es einen Tresor gibt |
+| Was die Grenzen der Aufzeichnung weggelassen haben | `~/.local/share/mimir-rs-record.limits.json` | nein; nur Zahlen und Zeiten |
 | Protokoll, Aufteilung des Fensters | `~/.local/state/mimir-rs/` | nein |
 
 Welche Geheimnisse der Tresor hält, lässt sich ohne Schlüssel sehen (Profil, nie das Geheimnis), und löschen lässt sich eines ohne Schlüssel.
@@ -55,7 +56,7 @@ Terminal-Ausgabe und Getipptes speichert Mimir nicht auf der Platte. Ausnahme: P
 Mimir hat kein Konto, keinen Server und keine Telemetrie, und es lädt keine Updates. Es verbindet sich:
 
 - mit den SSH-Hosts, die du wählst, über `ssh`; `ssh` fragt deinen SSH-Agenten;
-- auf diesem Rechner mit dem Anzeigeserver, dem Benachrichtigungsdienst, logind, der Schnittstelle für Bedienungshilfen und, wenn du einen benutzt, dem Hardware-Schlüssel; in einem Programm, das mit `system-keyring` gebaut ist, auch mit dem Schlüsselbund deines Desktops.
+- auf diesem Rechner mit dem Anzeigeserver, dem Benachrichtigungsdienst, logind, dem Bildschirmschoner des Desktops (Mimir hört nur, ob er den Bildschirm sperrt), der Schnittstelle für Bedienungshilfen und, wenn du einen benutzt, dem Hardware-Schlüssel; in einem Programm, das mit `system-keyring` gebaut ist, auch mit dem Schlüsselbund deines Desktops.
 
 KI-Clients, Hooks und `ssh` erreichen Mimir über eigene Sockets, die nur dein Nutzer öffnen kann. Was die Fensterbibliothek (GPUI) darüber hinaus auf dem Sitzungsbus anfragt, etwa über das Desktop-Portal, haben wir nicht vollständig geprüft.
 
@@ -109,7 +110,7 @@ Was dir mehr gibt (Zugang einschalten, Stufe einschalten, Isolation aufheben), b
 
 Die Seite **Protokoll** zeigt jeden Aufruf eines KI-Clients mit Client, Werkzeug, Pane, Stufe und Ergebnis, auch abgelehnte. Bei zu vielen abgelehnten Aufrufen fasst Mimir zusammen. Es steht auch darin, wie ein Ja kam (Taste oder Klick), und was du an Zugang und Hooks geändert hast.
 
-Nie darin: was ein Client getippt oder ausgeführt hat, Terminal-Inhalt, Geheimnisse. Die Adresse eines Links, den ein Client öffnen wollte, steht dagegen ganz darin. Wird es zu groß, fallen die ältesten Einträge weg.
+Nie darin: was ein Client getippt oder ausgeführt hat, Terminal-Inhalt, Geheimnisse. Von einem Link, den ein Client öffnen wollte, stehen nur Schema, Host und Port darin und ob ein Pfad oder eine Abfrage dabei war. Wird es zu groß, fallen die ältesten Einträge weg.
 
 Sieh es an, wenn ein Agent Zugang hatte. Ein Ja zu einer Zeit, in der du nicht am Rechner warst, ist ein Warnzeichen.
 

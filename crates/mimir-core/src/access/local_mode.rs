@@ -160,7 +160,7 @@ impl Gate {
     /// logged, and then not written.
     pub(super) fn note_only_bar_not_given(&self) {
         if !self.local_hook_mode().counts {
-            let _ = self.note_user(LOCAL_ASKS);
+            self.or_missing(self.note_user(LOCAL_ASKS));
         }
     }
 
@@ -211,7 +211,7 @@ impl Gate {
     /// The log for that click.
     pub(super) fn finish_local_mode(&self, click: &Click) -> bool {
         if click.removed > 0 {
-            let _ = self.note_user(LOCAL_ASKS);
+            self.or_missing(self.note_user(LOCAL_ASKS));
         }
         click.removed > 0 && !click.failed && !click.seal_left
     }
@@ -287,7 +287,7 @@ impl Gate {
     /// Writes that the hook asks, once a dispute is over: the last word of the
     /// log about it is one of those that went.
     pub(super) fn note_local_mode_settled(&self) {
-        let _ = self.note_user(LOCAL_ASKS);
+        self.or_missing(self.note_user(LOCAL_ASKS));
     }
 
     /// The ids of every live entry of the kind, whatever it says.

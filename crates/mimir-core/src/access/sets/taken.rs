@@ -35,7 +35,7 @@ impl Gate {
         let _turn = self.switching();
         self.forget_pane_sets(pane, Some(set), click);
         for off in &click.sets_off {
-            let _ = self.note_set(SET_OFF, Some(pane), off);
+            self.or_missing(self.note_set(SET_OFF, Some(pane), off));
         }
         false
     }
@@ -45,7 +45,7 @@ impl Gate {
     pub(in crate::access) fn sets_taken(&self, pane: u64, click: &Click) {
         self.forget_pane_sets(pane, None, click);
         for off in &click.sets_off {
-            let _ = self.note_set(SET_OFF, Some(pane), off);
+            self.or_missing(self.note_set(SET_OFF, Some(pane), off));
         }
         // A pane whose session is not known, or whose choice could not be
         // written: for this run.
@@ -366,7 +366,7 @@ impl Gate {
     pub(in crate::access) fn finish_set_removed(&self, id: &str, click: &Click) -> bool {
         let removed = click.removed > 0;
         if removed {
-            let _ = self.note_set(SET_REMOVED, None, id);
+            self.or_missing(self.note_set(SET_REMOVED, None, id));
         }
         removed && !click.failed && !click.seal_left
     }
@@ -374,7 +374,7 @@ impl Gate {
     /// The log for a rule the click took out of a set.
     pub(in crate::access) fn finish_set_rule_removed(&self, set: &str, click: &Click) -> bool {
         if click.lowered {
-            let _ = self.note_set(SET_SAVED, None, set);
+            self.or_missing(self.note_set(SET_SAVED, None, set));
         }
         click.lowered && !click.failed
     }

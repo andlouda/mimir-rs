@@ -45,6 +45,8 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 use zbus::{Connection, OwnedObjectPath, Variant};
 
+#[path = "vault_screen_lock/believed.rs"]
+mod believed;
 #[path = "vault_screen_lock/heard.rs"]
 mod heard;
 #[path = "vault_screen_lock/not_heard.rs"]
@@ -362,6 +364,15 @@ fn start(
     places: &Places,
     bus: Option<ScreenLockBus>,
 ) -> (Core, mpsc::UnboundedReceiver<VaultLockReason>) {
+    start_with(places, bus, None)
+}
+
+/// The same, listening to the screen saver of a desktop on `saver` as well.
+fn start_with(
+    places: &Places,
+    bus: Option<ScreenLockBus>,
+    saver: Option<ScreenLockBus>,
+) -> (Core, mpsc::UnboundedReceiver<VaultLockReason>) {
     let hooks = HookListener::bind(&places.socket, &places.audit).expect("the socket is bound");
     let (core, mut events) = Core::start(CoreOptions {
         shell: "/bin/sh".into(),
@@ -369,6 +380,7 @@ fn start(
         vault: Some(places.vault.clone()),
         hooks: Some(hooks),
         screen_lock_bus: bus,
+        screen_saver_bus: saver,
         ..CoreOptions::default()
     });
     let (locks, told) = mpsc::unbounded_channel();

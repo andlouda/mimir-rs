@@ -50,6 +50,7 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent,
     ScrollHandle, Stateful, Subscription, Window,
 };
+use mimir_core::record::TOO_MANY_EVENT;
 use mimir_proto::{PaneId, RecordEntry, RecordKeyCheck, RecordLevel};
 use rust_i18n::t;
 
@@ -186,6 +187,9 @@ pub struct RecordState {
     /// What the limits of the record did since Mimir started: lines
     /// counted and not stored, entries pushed out.
     pub kept: RecordKept,
+    /// The level was chosen, and the hooks on this machine still send less:
+    /// it does not hold yet.
+    pub level_waits: bool,
 }
 
 /// How the seal of the record stands ("Mit dem Vault verschlüsseln").
@@ -243,6 +247,7 @@ impl RecordState {
             locked: false,
             seal: RecordSeal::default(),
             kept: RecordKept::default(),
+            level_waits: false,
         }
     }
 }
@@ -359,6 +364,7 @@ pub fn result_text(entry: &RecordEntry) -> String {
         ("Check", Some("deny")) => t!("record.event_denied").into_owned(),
         ("Check", _) => t!("record.event_asked").into_owned(),
         ("PermissionMode", _) => t!("record.event_mode").into_owned(),
+        (TOO_MANY_EVENT, _) => t!("record.event_too_many").into_owned(),
         (other, _) => as_data(other),
     }
 }
@@ -369,15 +375,18 @@ pub fn result_text(entry: &RecordEntry) -> String {
 pub fn entry_mark(entry: &RecordEntry) -> &'static str {
     match (entry.event.as_str(), entry.verdict.as_deref()) {
         ("PostToolUse", _) => AgentState::Done.mark(),
-        ("PostToolUseFailure", _) | ("Check", Some("deny")) => AgentState::Failed.mark(),
+        ("PostToolUseFailure", _) | ("Check", Some("deny")) | (TOO_MANY_EVENT, _) => {
+            AgentState::Failed.mark()
+        }
         ("PermissionRequest", _) | ("Check", _) => AgentState::Waiting.mark(),
         _ => AgentState::Working.mark(),
     }
 }
 
-/// Whether an entry is told brighter and heavier: a failure or a denial.
+/// Whether an entry is told brighter and heavier: a failure or a denial, or
+/// that entries are missing here.
 fn is_failure(entry: &RecordEntry) -> bool {
-    RecordFilter::Failed.takes(entry)
+    RecordFilter::Failed.takes(entry) || entry.event == TOO_MANY_EVENT
 }
 
 /// An entry as its row shows it. Everything that came from an agent or a
@@ -411,6 +420,9 @@ pub fn row_of(entry: &RecordEntry, now: Option<u64>) -> RecordRow {
             Some(mode) => crate::tags::mode_words(mode),
             None => as_data(word),
         };
+    }
+    if entry.event == TOO_MANY_EVENT {
+        what = t!("record.too_many", count = what).into_owned();
     }
     if let Some(rule) = &entry.rule {
         let rule = as_data(rule);
@@ -589,6 +601,7 @@ impl HoldsVaultContent for RecordPage {
         state.seal = self.state.seal.clone();
         // Counts and times of the core, nothing the vault holds.
         state.kept = self.state.kept.clone();
+        state.level_waits = self.state.level_waits;
         self.text.clear();
         self.field.update(cx, |field, cx| field.set_text("", cx));
         self.set_state(state, cx);
@@ -1506,10 +1519,16 @@ impl RecordPage {
             Some(RecordLevel::Prompts) => t!("record.level_prompts").into_owned(),
             None => t!("record.level_unknown").into_owned(),
         };
+        let waits = self.state.level_waits.then(|| {
+            page::note(t!("record.level_waits").into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "record-level-waits".into())
+        });
         let level = note_block()
             .debug_selector(|| "record-level".into())
             .child(page::note_title(t!("record.level_title").into_owned()))
-            .child(page::note(level));
+            .child(page::note(level))
+            .children(waits);
         let (path, colour) = match &self.state.place {
             Some(path) => (path.display().to_string(), TEXT),
             None => (t!("record.place_unknown").into_owned(), TEXT_FAINT),

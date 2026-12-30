@@ -64,6 +64,7 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use crate::access_server::remove_socket;
+use crate::audit::change::{BegunAside, Intent, UsersChange};
 use crate::audit::{AuditEntry, AuditLog, AuditOutcome, AuditSink, LOGIN, LOGIN_CLIENT};
 use crate::handed_key::{KeyPlace, Watches};
 use crate::harden::Hardened;
@@ -569,7 +570,7 @@ impl AskpassServer {
             &self.log,
             WITHHELD_FOR_HOST_KEY,
             Some((profile.to_owned(), pane)),
-            Some(RefusalCode::Barred),
+            RefusalCode::Barred,
             None,
         )
         .await
@@ -760,18 +761,27 @@ async fn connection(
         },
         None => None,
     };
-    let bytes: Zeroizing<Vec<u8>> = match answer {
-        Some(secret) => {
+    let (bytes, logged) = match answer {
+        Some(Given { secret, logged }) => {
             let mut bytes = Zeroizing::new(Vec::with_capacity(secret.len() + 2));
             bytes.push(GIVE);
             bytes.extend_from_slice(&secret);
             bytes.push(b'\n');
-            bytes
+            (bytes, Some(logged))
         }
-        None => Zeroizing::new(PANE.to_vec()),
+        None => (Zeroizing::new(PANE.to_vec()), None),
     };
-    let _ = timeout(WRITE_PATIENCE, writer.write_all(&bytes)).await;
+    let written = timeout(WRITE_PATIENCE, writer.write_all(&bytes)).await;
     let _ = timeout(WRITE_PATIENCE, writer.shutdown()).await;
+    // The log said that the secret was given.
+    if let Some(logged) = logged {
+        match written {
+            Ok(Ok(())) => logged.succeeded(),
+            Ok(Err(_)) => logged.failed().await,
+            // Part of it may have arrived.
+            Err(_) => logged.not_known().await,
+        }
+    }
 }
 
 /// Reads up to the first line break, at most [`MAX_LINE`] bytes.
@@ -820,6 +830,13 @@ fn asking_ssh(
     same_program(between, login).then(|| steps.saturating_sub(1))
 }
 
+/// A secret that the log says was given, and the word the log is owed if it
+/// does not arrive.
+struct Given {
+    secret: Zeroizing<Vec<u8>>,
+    logged: BegunAside,
+}
+
 /// The secret for this question, or `None`: then it goes to the pane.
 async fn decide(
     token: &str,
@@ -827,14 +844,14 @@ async fn decide(
     sender: ProcessId,
     shared: &Shared,
     reader: &mut OwnedReadHalf,
-) -> Option<Zeroizing<Vec<u8>>> {
+) -> Option<Given> {
     let login = if is_token(token) {
         shared.logins.find(token)
     } else {
         None
     };
     let Some(login) = login else {
-        record(&shared.log, None, Some(RefusalCode::Protocol), None).await;
+        record_withheld(&shared.log, None, RefusalCode::Protocol, None).await;
         return None;
     };
     // Who answers as the keyring, for a profile that names it: it stands in
@@ -845,8 +862,8 @@ async fn decide(
         let login = Arc::clone(&login);
         let keyring = asking.answered_by();
         async move {
-            record(&log, Some(&*login), Some(code), keyring).await;
-            None::<Zeroizing<Vec<u8>>>
+            record_withheld(&log, Some(&*login), code, keyring).await;
+            None::<Given>
         }
     };
     // Only the ssh the token was given to and what it started: a process
@@ -905,10 +922,12 @@ async fn decide(
         return withhold(RefusalCode::NotConfirmed).await;
     }
     // In the log before it leaves, or it does not leave.
-    if !record(&shared.log, Some(&*login), None, asking.answered_by()).await {
-        return None;
-    }
-    Some(secret)
+    let intent = Intent::new(UsersChange::LoginSecretGiven)
+        .of_pane(Some(login.pane.0))
+        .of_profile(Some(login.profile.clone()))
+        .answered_by(asking.answered_by());
+    let logged = BegunAside::begin(intent, &shared.log).await?;
+    Some(Given { secret, logged })
 }
 
 /// The secret out of the vault. A locked vault is said to the window and
@@ -1105,31 +1124,27 @@ async fn read_secret(vault: &Arc<Vault>, id: &SecretId) -> Result<Zeroizing<Vec<
 /// the host key of a hop is not really checked.
 pub const WITHHELD_FOR_HOST_KEY: &str = "login_secret_withheld_host_key";
 
-/// Writes the entry of a secret given (`refusal` is `None`) or withheld into
-/// the log of the logins, away from the runtime. False if it could not be
-/// written. `keyring` is the program that answered as the system's keyring,
-/// for a login that asked it.
-async fn record(
+/// Writes the entry of a secret withheld into the log of the logins, away
+/// from the runtime. One that cannot be written is counted: the secret stays
+/// where it is either way. `keyring` is the program that answered as the
+/// system's keyring, for a login that asked it.
+async fn record_withheld(
     log: &Arc<AuditLog>,
     login: Option<&Login>,
-    refusal: Option<RefusalCode>,
+    refusal: RefusalCode,
     keyring: Option<String>,
-) -> bool {
-    let tool = if refusal.is_none() {
-        "login_secret_given"
-    } else {
-        "login_secret_withheld"
-    };
+) {
     let whose = login.map(|login| (login.profile.clone(), login.pane));
-    record_entry(log, tool, whose, refusal, keyring).await
+    record_entry(log, "login_secret_withheld", whose, refusal, keyring).await;
 }
 
-/// Writes one entry of the log of the logins, away from the runtime.
+/// Writes one entry about a secret withheld, away from the runtime. False if
+/// it could not be written; then it is counted.
 async fn record_entry(
     log: &Arc<AuditLog>,
     tool: &'static str,
     whose: Option<(String, PaneId)>,
-    refusal: Option<RefusalCode>,
+    refusal: RefusalCode,
     keyring: Option<String>,
 ) -> bool {
     let entry = AuditEntry {
@@ -1145,20 +1160,23 @@ async fn record_entry(
         address: None,
         allowed_by: None,
         named: false,
-        outcome: match refusal {
-            Some(code) => AuditOutcome::Refused(code),
-            None => AuditOutcome::Done,
-        },
+        outcome: AuditOutcome::Refused(refusal),
         local_port: None,
         remote_port: None,
         ssh_key: None,
     };
     let log = Arc::clone(log);
-    let written = tokio::task::spawn_blocking(move || match keyring {
-        Some(program) => log.record_with_keyring(&entry, &program),
-        None => log.record(&entry),
+    let written = tokio::task::spawn_blocking(move || {
+        let written = match keyring {
+            Some(program) => log.record_with_keyring(&entry, &program),
+            None => log.record(&entry),
+        };
+        if written.is_err() {
+            log.missing();
+        }
+        written.is_ok()
     });
-    matches!(written.await, Ok(Ok(())))
+    written.await.unwrap_or(false)
 }
 
 // The helper.

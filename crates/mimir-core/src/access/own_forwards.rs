@@ -98,8 +98,8 @@ impl Gate {
             remote_port: None,
             ssh_key: None,
         };
-        // Its loss changes nothing about what happens.
-        let _ = self.audit.record(&entry);
+        // Its loss changes nothing about what happens, but is counted.
+        self.audit.record_or_count(&entry);
     }
 
     /// Whether the user is asked before this call ends a forward: always,
