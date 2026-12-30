@@ -38,6 +38,20 @@ use crate::{left_behind, sys, Refused, Step};
 
 /// Where the terminals are.
 const TERMINALS: &str = "/dev/pts";
+/// Where the processes are. The outer process stands in the one of the
+/// machine to the end; the first one inside gets its own over it
+/// ([`enter`]).
+const PROCESSES: &str = "/proc";
+/// The kinds of mounts that show the terminals and the processes of the
+/// machine. One of them at another name than the two above leads past what
+/// a box has for itself: a build environment keeps such mounts.
+const OF_THE_MACHINE: [&str; 2] = ["devpts", "proc"];
+/// What the system says a file system is that makes copies of whole
+/// directories for whoever owns them (btrfs).
+const COPIES_WHOLE: i64 = 0x9123_683E;
+/// The number of the directory such a copy can be made of: the first of a
+/// part of the disk that is kept by itself (a subvolume).
+const BEGINS_A_PART: u64 = 256;
 /// The device every program asks for a new terminal.
 const NEW_TERMINAL: &str = "/dev/ptmx";
 /// An empty file that lies over what is no directory, for the time it is
@@ -88,6 +102,10 @@ pub struct Hide {
     /// The empty directory that lies over it can be written into: it is the
     /// box's own, small, and gone with it.
     pub writable: bool,
+    /// Links that are made in the empty directory: the name there, and what
+    /// it names. Only for a directory. A link is followed inside the box, so
+    /// it leads to nothing the box does not show.
+    pub links: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Hide {
@@ -97,6 +115,7 @@ impl Hide {
             path: path.into(),
             let_in: Vec::new(),
             writable: false,
+            links: Vec::new(),
         }
     }
 }
@@ -110,6 +129,10 @@ pub struct Plan {
     /// Files and directories nothing in the box changes.
     pub read_only: Vec<PathBuf>,
     pub hide: Vec<Hide>,
+    /// Names at which a program may be listening that is not let in. Each is
+    /// covered where a socket is there now, after everything above; one that
+    /// lies in what is covered already is gone with it.
+    pub sockets: Vec<PathBuf>,
 }
 
 /// What was built: a terminal inside the box, with the end this process holds
@@ -190,6 +213,36 @@ fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
             path: Some(path),
         }
     };
+    // Before anything is covered: a place of which the user can have a copy
+    // made is hidden by no cover.
+    for place in &plan.hide {
+        if copy_leads_past(&place.path).map_err(refused(&place.path))? {
+            return Err(Refused {
+                step: Step::Snapshot,
+                error: io::Error::other("a snapshot of the directories above shows it"),
+                path: Some(place.path.clone()),
+            });
+        }
+    }
+    // A cover that lies above a directory the box gets its own of is laid
+    // first: its own one is then made in what the cover lets in, and comes
+    // off again by the name it has there (`Fresh`).
+    let lies_above = |place: &Hide| {
+        let below = |own: &Own| own.path != place.path && own.path.starts_with(&place.path);
+        plan.own.iter().any(below)
+    };
+    let hide = |place: &Hide| -> Result<(), Refused> {
+        let elsewhere =
+            seen_elsewhere(&place.path, &mounts, blank).map_err(refused(&place.path))?;
+        cover(place, blank).map_err(refused(&place.path))?;
+        for other in elsewhere {
+            cover(&Hide::whole(&other), blank).map_err(refused(&other))?;
+        }
+        Ok(())
+    };
+    for place in plan.hide.iter().filter(|place| lies_above(place)) {
+        hide(place)?;
+    }
     let mut fresh = Vec::new();
     for own in &plan.own {
         let elsewhere = seen_elsewhere(&own.path, &mounts, blank).map_err(refused(&own.path))?;
@@ -207,13 +260,21 @@ fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
             close(path).map_err(refused(path))?;
         }
     }
-    for place in &plan.hide {
-        let elsewhere =
-            seen_elsewhere(&place.path, &mounts, blank).map_err(refused(&place.path))?;
-        cover(place, blank).map_err(refused(&place.path))?;
-        for other in elsewhere {
-            cover(&Hide::whole(&other), blank).map_err(refused(&other))?;
+    for place in plan.hide.iter().filter(|place| !lies_above(place)) {
+        hide(place)?;
+    }
+    // The terminals and the processes of the machine under any other name.
+    // Those at the two names every program uses get the box's own.
+    for kind in OF_THE_MACHINE {
+        for at in mounts.of_kind(kind) {
+            let usual = [TERMINALS, PROCESSES].iter().any(|name| at == Path::new(name));
+            if !usual && is_reached(&at).map_err(refused(&at))? {
+                cover(&Hide::whole(&at), blank).map_err(refused(&at))?;
+            }
         }
+    }
+    for socket in &plan.sockets {
+        cover_socket(socket, blank).map_err(refused(socket))?;
     }
     // Where the blank file was bound it stays.
     unmount(TERMINALS, UnmountFlags::DETACH)
@@ -295,7 +356,96 @@ fn seen_elsewhere(path: &Path, mounts: &Mounts, blank: (u64, u64)) -> io::Result
             names.push(name);
         }
     }
+    // In the layers of an overlay the same name is another file, with what
+    // was written to it: whatever is there is covered.
+    for name in mounts.layer_names(&whole) {
+        if matches!(look_at(&name), Ok(Some(_))) && !names.contains(&name) {
+            names.push(name);
+        }
+    }
     Ok(names)
+}
+
+/// Whether there is something at this name that a program in the box could
+/// reach. Behind a directory that is closed to the user there is nothing for
+/// them, unless the directory is their own: then it could be opened again
+/// from inside, and that is an error.
+fn is_reached(path: &Path) -> io::Result<bool> {
+    match look_at(path) {
+        Ok(found) => Ok(found.is_some()),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            let user = rustix::process::geteuid().as_raw();
+            // The first directory above that says whose it is: the closed one
+            // itself, which can be asked about from the one above it.
+            let owner = path
+                .ancestors()
+                .skip(1)
+                .find_map(|above| rustix::fs::stat(above).ok())
+                .map(|seen| seen.st_uid);
+            if owner == Some(user) {
+                Err(error)
+            } else {
+                Ok(false)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Covers this name where a socket is there that can be reached.
+fn cover_socket(path: &Path, blank: (u64, u64)) -> io::Result<()> {
+    if !is_reached(path)? {
+        return Ok(());
+    }
+    let Some(under) = look_at(path)? else {
+        return Ok(());
+    };
+    let mode = rustix::fs::fstat(&under)?.st_mode;
+    if FileType::from_raw_mode(mode) != FileType::Socket {
+        // Covered already, or the name is something else by now.
+        return Ok(());
+    }
+    drop(under);
+    cover(&Hide::whole(path), blank)
+}
+
+/// Whether the user can have a copy made of the directories this place lies
+/// in, which would show it without any cover: on btrfs whoever owns the first
+/// directory of a subvolume can make a snapshot of all of it, also from inside
+/// a box, and no mount is copied along. A place that is not there, or on
+/// another kind of file system, has no such copy.
+fn copy_leads_past(path: &Path) -> io::Result<bool> {
+    let Some(under) = look_at(path)? else {
+        return Ok(false);
+    };
+    // The width of the number is not the same on every platform.
+    #[allow(clippy::useless_conversion, clippy::unnecessary_fallible_conversions)]
+    let kind = i64::try_from(rustix::fs::fstatfs(&under)?.f_type).ok();
+    if kind != Some(COPIES_WHOLE) {
+        return Ok(false);
+    }
+    let user = rustix::process::geteuid().as_raw();
+    let (device, mut number) = identity(&under)?;
+    let mut owner = rustix::fs::fstat(&under)?.st_uid;
+    let mut above = path.parent();
+    // Upwards to the first directory of the subvolume: the copy is made of
+    // that one. Where another file system begins, or the top is reached,
+    // there was none below.
+    while number != BEGINS_A_PART {
+        let Some(directory) = above else {
+            return Ok(false);
+        };
+        let seen = rustix::fs::stat(directory)?;
+        #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+        let (on, this) = (seen.st_dev as u64, seen.st_ino as u64);
+        if on != device {
+            return Ok(false);
+        }
+        number = this;
+        owner = seen.st_uid;
+        above = directory.parent();
+    }
+    Ok(owner == user)
 }
 
 /// Whether a place now leads to something else than before.
@@ -324,6 +474,14 @@ fn cover(place: &Hide, blank: (u64, u64)) -> io::Result<()> {
         let settings = Some(c"mode=0700,size=1m");
         mount("tmpfs", through(&under), "tmpfs", INERT, settings)?;
         put_in(&place.path, let_in)?;
+        for (name, names) in &place.links {
+            // One name in the directory itself, and never over what was put
+            // in: the system refuses a name that is there.
+            if name.components().count() != 1 || name.file_name().is_none() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            rustix::fs::symlink(names, place.path.join(name))?;
+        }
         if !place.writable {
             close_mount(&place.path, MountFlags::empty())?;
         }
@@ -528,7 +686,13 @@ fn open_terminal() -> io::Result<(OwnedFd, OwnedFd)> {
         Some(c"newinstance,ptmxmode=0666,mode=0600"),
     )?;
     let new_here = format!("{TERMINALS}/ptmx");
-    mount_bind(new_here.as_str(), NEW_TERMINAL)?;
+    // Where the name is a link, it leads into the directory of terminals and
+    // so to the new one already.
+    let is_link = rustix::fs::lstat(NEW_TERMINAL)
+        .is_ok_and(|seen| FileType::from_raw_mode(seen.st_mode) == FileType::Symlink);
+    if !is_link {
+        mount_bind(new_here.as_str(), NEW_TERMINAL)?;
+    }
     let ours = rustix::fs::open(
         new_here.as_str(),
         OFlags::RDWR | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC,

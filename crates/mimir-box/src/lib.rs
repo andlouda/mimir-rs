@@ -80,11 +80,15 @@ pub enum Step {
     Program,
     /// The user is root, for whom there are no walls.
     Root,
+    /// One of the places that are to be hidden lies where the user can have
+    /// a copy of everything made (a snapshot), which no cover lies on.
+    Snapshot,
 }
 
 impl Step {
     /// Every step.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
+        Self::Snapshot,
         Self::Root,
         Self::Outside,
         Self::Namespaces,
@@ -110,6 +114,7 @@ impl Step {
             Self::Start => "start",
             Self::Program => "program",
             Self::Root => "root",
+            Self::Snapshot => "snapshot",
         }
     }
 
