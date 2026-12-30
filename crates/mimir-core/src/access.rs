@@ -1709,6 +1709,8 @@ struct State {
     /// What was taken on the machine and is not in the log yet
     /// ([`Gate::log_machine_takings`]).
     unlogged: Vec<MachineItem>,
+    /// Those of them the log refused last time: counted once, not at every try.
+    told_missing: Vec<MachineItem>,
     isolated: BTreeSet<u64>,
     patience: Duration,
     remotes_patience: Duration,
@@ -2121,6 +2123,7 @@ impl Gate {
                 settings: AccessSettings::default(),
                 noted: machine::Noted::default(),
                 unlogged: Vec::new(),
+                told_missing: Vec::new(),
                 isolated: BTreeSet::new(),
                 patience: CONFIRM_PATIENCE,
                 remotes_patience: REMOTES_PATIENCE,

@@ -9,6 +9,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{App, AsyncApp, Entity, WindowHandle};
 use mimir_core::access::{
@@ -258,6 +259,23 @@ pub fn say_what_came_to_nothing(
                 break;
             }
         }
+    })
+    .detach();
+}
+
+/// How often a line the log refused is tried again.
+pub const OWED_EVERY: Duration = Duration::from_secs(60);
+
+/// Has the gate try again every minute to write what the user took away and the
+/// log refused ([`GateWork::log_what_is_owed`]).
+pub fn log_what_is_owed(work: &Arc<GateWork>, gate: &Arc<Gate>, cx: &mut AsyncApp) {
+    let (work, gate) = (Arc::clone(work), Arc::downgrade(gate));
+    cx.spawn(async move |cx: &mut AsyncApp| loop {
+        cx.background_executor().timer(OWED_EVERY).await;
+        let Some(gate) = gate.upgrade() else {
+            break;
+        };
+        work.log_what_is_owed(&gate);
     })
     .detach();
 }

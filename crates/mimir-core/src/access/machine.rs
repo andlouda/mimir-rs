@@ -239,7 +239,10 @@ impl Gate {
     /// Writes into the log what was taken on the machine since this was last
     /// asked. May wait: for the thread that finishes the user's changes. What
     /// was taken holds, whether the log takes the entry or not; one it refuses
-    /// is said at the next turn.
+    /// is counted among the missing ones, so that the window says so, and is
+    /// tried again at the next turn: with the next taking, every minute and at
+    /// the end of the run (`mimir_ui::access::GateWork::log_what_is_owed`). Asks
+    /// the log nothing where nothing is owed.
     pub fn log_machine_takings(&self) {
         let items = std::mem::take(&mut self.state().unlogged);
         let mut refused = Vec::new();
@@ -258,10 +261,19 @@ impl Gate {
             }
         }
         let mut state = self.state();
-        for item in refused {
-            if !state.unlogged.contains(&item) {
-                state.unlogged.push(item);
+        let mut news = 0;
+        for item in &refused {
+            if !state.unlogged.contains(item) {
+                state.unlogged.push(*item);
             }
+            if !state.told_missing.contains(item) {
+                news += 1;
+            }
+        }
+        state.told_missing = refused;
+        drop(state);
+        for _ in 0..news {
+            self.or_missing(false);
         }
     }
 

@@ -15,6 +15,7 @@ use mimir_core::access::{
     MACHINE_LEVEL_OFF, WIDENING_REST_MS,
 };
 use mimir_core::audit::AuditLog;
+use mimir_core::limits::MachineItem;
 use mimir_core::seal::{MemorySeals, Seals};
 use mimir_core::store::Store;
 use mimir_proto::control::{Level, Levels};
@@ -321,4 +322,29 @@ fn all_levels_off_writes_one_line_for_each_level() {
     one.all_off();
     assert!(one.work.done_within(LONG));
     assert_eq!(one.logged(MACHINE_LEVEL_OFF), lines, "nothing new to say");
+}
+
+/// Seen in the built program: with a log that takes nothing "all off" had no
+/// line, and none came once the log was there again. Fails if
+/// `GateWork::log_what_is_owed` does not try it, or if the program does not call
+/// it by itself, every minute and at its end.
+#[test]
+fn a_line_the_log_refused_is_written_once_it_can_be() {
+    let directory = tempfile::tempdir().unwrap();
+    let one = setup(directory.path());
+    one.gate.log_machine_takings();
+    let before = one.logged(MACHINE_LEVEL_OFF).len();
+    one.gate.take_on_machine(&[MachineItem::Level(Level::Read)]);
+    assert_eq!(one.logged(MACHINE_LEVEL_OFF).len(), before);
+    one.work.log_what_is_owed(&one.gate);
+    assert!(one.work.done_within(LONG));
+    assert_eq!(one.logged(MACHINE_LEVEL_OFF).len(), before + 1);
+
+    let calls = |file: &str| {
+        let place = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+        let text = std::fs::read_to_string(place).unwrap();
+        text.matches("log_what_is_owed(&").count()
+    };
+    assert_eq!(calls("src/main.rs"), 2, "for the run, and at its end");
+    assert_eq!(calls("src/gate_changes.rs"), 1, "every minute");
 }

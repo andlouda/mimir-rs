@@ -766,6 +766,14 @@ impl GateWork {
         });
     }
 
+    /// What the user took away and the log refused is tried again: every minute
+    /// and at the end of the run. Without it the line came only with the next
+    /// taking, or never.
+    pub fn log_what_is_owed(&self, gate: &Arc<Gate>) {
+        let gate = Arc::clone(gate);
+        self.push(move || gate.log_machine_takings());
+    }
+
     /// Has the gate bring the seals in line with what the user took away
     /// while the vault was locked, in this run or an earlier one
     /// (`Gate::settle_seals`), after everything before it; then `after` is

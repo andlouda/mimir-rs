@@ -323,9 +323,15 @@ fn the_note_about_level_1_never_outlives_the_register() {
 struct FullLog {
     full: std::sync::atomic::AtomicBool,
     said: std::sync::Mutex<Vec<&'static str>>,
+    missing: std::sync::atomic::AtomicU64,
 }
 
 impl mimir_core::audit::AuditSink for FullLog {
+    fn missing(&self) {
+        let one = std::sync::atomic::Ordering::SeqCst;
+        self.missing.fetch_add(1, one);
+    }
+
     fn record(
         &self,
         entry: &mimir_core::audit::AuditEntry,
@@ -338,14 +344,20 @@ impl mimir_core::audit::AuditSink for FullLog {
     }
 }
 
-/// Fails if a taking the log refused once is never said.
+/// Fails if a taking the log refused once is never said, or if the window does
+/// not hear that its line is missing, or hears it again at every try.
 #[test]
 fn a_taking_the_log_refused_is_said_at_the_next_turn() {
     let log = Arc::new(FullLog::default());
     let gate = Gate::new(Arc::new(takings::Window), log.clone());
     log.full.store(true, std::sync::atomic::Ordering::SeqCst);
     gate.take_on_machine(&[LEVEL_2, LEVEL_4]);
-    gate.log_machine_takings();
+    let missing = || log.missing.load(std::sync::atomic::Ordering::SeqCst);
+    let before = missing();
+    for _ in 0..3 {
+        gate.log_machine_takings();
+        assert_eq!(missing(), before + 2, "each once");
+    }
     log.full.store(false, std::sync::atomic::Ordering::SeqCst);
     gate.log_machine_takings();
     gate.log_machine_takings();

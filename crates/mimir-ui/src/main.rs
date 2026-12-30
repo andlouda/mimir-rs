@@ -32,7 +32,8 @@ use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
 use mimir_ui::ending::{self, EndSignal};
 use mimir_ui::gate_changes::{
-    change_bars, change_sets, lift, say_what_came_to_nothing, say_what_is_not_logged,
+    change_bars, change_sets, lift, log_what_is_owed, say_what_came_to_nothing,
+    say_what_is_not_logged,
 };
 use mimir_ui::hook_watch::HookWatch;
 use mimir_ui::hooks_page::HooksSetup;
@@ -1043,6 +1044,9 @@ fn main() -> ExitCode {
     // now keeps the window, while the programs here are still ending.
     drop(only_run);
     // What the user changed last about the access of clients is written.
+    if let Some(access) = &access_at_the_end {
+        gate_work_at_the_end.log_what_is_owed(&access.gate);
+    }
     let written = gate_work_at_the_end.done_within(ending::CHANGES_DEADLINE);
 
     // No client is left connected and no socket is left behind; then the
@@ -1747,6 +1751,9 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     .detach();
     say_what_is_not_logged(core_log.watch_unwritten(), window, cx);
     say_what_came_to_nothing(&gate_work, window, cx);
+    if let Some(access) = &access {
+        log_what_is_owed(&gate_work, &access.gate, cx);
+    }
     // Clients come and go without the user doing anything in the window.
     if let Some(mut clients) = access.as_ref().and_then(|access| access.watch_clients()) {
         let refresh = refresh.clone();
