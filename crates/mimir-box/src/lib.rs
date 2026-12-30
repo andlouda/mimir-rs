@@ -30,6 +30,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use rustix::pipe::PipeFlags;
 use rustix::process::{Pid, Signal, WaitOptions};
 
+mod other_ways;
 mod relay;
 mod sys;
 mod walls;

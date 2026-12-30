@@ -234,6 +234,7 @@ impl Boxes {
         if let Some(sockets) = mimir.runtime(&variable) {
             make.push(sockets.join(crate::ssh::CONTROL_DIRECTORY));
             make.push(sockets.join(crate::ssh_keys::RUNTIME_DIRECTORY));
+            make.push(sockets.join(crate::remote_hooks::HOST_SOCKETS));
         }
         Self {
             program,

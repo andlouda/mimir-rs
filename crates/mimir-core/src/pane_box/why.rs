@@ -30,7 +30,7 @@ impl Facts {
     /// Of these files, by their names below `/proc/sys`.
     pub(super) fn read(file: impl Fn(&str) -> Option<String>) -> Self {
         let number = |name: &str| file(name)?.trim().parse::<u64>().ok();
-        let kinds = ["user", "pid", "mnt"];
+        let kinds = ["user", "pid", "mnt", "ipc"];
         Self {
             none_allowed: kinds
                 .iter()

@@ -2759,7 +2759,7 @@ Die Stufe der Aufzeichnung für die Panes dieses Rechners ist ein Eintrag (Art `
 
 ### Die zwei Laufzeiten
 
-- **`box`**: Das Programm läuft in eigenen Namensräumen des Kernels (Nutzer, Mounts, Prozesse). Mimir baut sie selbst (`mimir box -- <programm>`), ohne weiteres Paket und ohne besondere Rechte. Das ist die Vorgabe.
+- **`box`**: Das Programm läuft in eigenen Namensräumen des Kernels (Nutzer, Mounts, Prozesse, System-V-IPC). Mimir baut sie selbst (`mimir box -- <programm>`), ohne weiteres Paket und ohne besondere Rechte. Das ist die Vorgabe.
 - **`plain`**: Das Programm läuft wie in jedem anderen Terminal. So laufen alle Panes auf SSH-Hosts (die Box für Hosts ist nicht gebaut, und die Oberfläche sagt das) und jedes Pane, für das der Eigentümer es ausdrücklich so will.
 
 **Ob ein Rechner eine Box bauen kann, wird gefragt, nie angenommen.** Mimir baut dazu einmal je Lauf eine Box um nichts, mit allen Schritten, und merkt sich die Antwort. Die Gründe, aus denen es nicht geht (`WhyNoBox`): Namensräume für gewöhnliche Nutzer sind abgeschaltet oder auf null begrenzt; eine Richtlinie des Systems verbietet sie (AppArmor, `kernel.apparmor_restrict_unprivileged_userns`); `/proc` lässt sich nicht neu einhängen (Mimir läuft selbst schon in einem Container); es ist ein Host; oder unbekannt.
@@ -2783,8 +2783,8 @@ Alle Schritte vor dem Programm müssen gelingen, sonst endet die Box mit einem S
 **Verdeckt sind** (ein leeres, nur lesbares Verzeichnis oder eine leere Datei liegt darüber; was es nicht gibt, wird übergangen):
 
 - die Socket-Verzeichnisse aller tmux-Server dieses Nutzers (`/tmp/tmux-<UID>`, `$TMUX_TMPDIR/tmux-<UID>`);
-- die Verzeichnisse aller Mimir dieses Nutzers für Daten, Tresor, Aufzeichnung, Einstellungen und Zustand (mit dem Audit-Log). Die des laufenden Mimir legt der Kern vorher an, falls sie fehlen: Ein Verzeichnis, das erst später entsteht, wäre sonst zu sehen;
-- in Mimirs Laufzeitverzeichnis die Unterverzeichnisse `ssh` (geteilte SSH-Verbindungen) und `ssh-keys` (kurzlebige Dateien einer Anmeldung);
+- die Verzeichnisse aller Mimir dieses Nutzers für Daten, Tresor, Aufzeichnung, Einstellungen und Zustand (mit dem Audit-Log). Die des laufenden Mimir legt der Kern vor jeder Box an, falls sie fehlen, nicht die Box selbst: Ein Verzeichnis, das erst später entsteht, wäre in jeder älteren Box zu sehen. Ein leeres Tresorverzeichnis zählt nirgends als Tresor und nirgends als einer, den es gab: Gefragt wird die Kopfdatei;
+- in Mimirs Laufzeitverzeichnis die Unterverzeichnisse `ssh` (die Sockets der geteilten SSH-Verbindungen: Wer einen erreicht, öffnet mit `ssh -S` ohne jeden Nachweis eine Sitzung auf dem Host, außerhalb jeder Box), `hosts` (die Sockets, zu denen `ssh` die Hooks der Hosts weiterleitet; seit 30. Dezember 2026 ein eigenes Verzeichnis, damit sie sich verdecken lassen) und `ssh-keys` (kurzlebige Dateien einer Anmeldung);
 - der Sitzungsbus und `systemd` des Nutzers, der Bus für Bedienungshilfen;
 - die Sockets der Anzeige (Wayland, `/tmp/.X11-unix`, die X-Berechtigung) und die Steuersockets verbreiteter Fensterverwaltungen;
 - die Sockets von Docker und Podman, auch die ohne Root-Rechte und der in `DOCKER_HOST`;
@@ -2798,7 +2798,7 @@ Aus der Umgebung verschwinden die Variablen, die dorthin zeigen: `TMUX`, `TMUX_P
 
 | Was | Warum |
 | --- | --- |
-| das Verzeichnis der Sockets (`$XDG_RUNTIME_DIR/mimir-rs`), mit `control.sock`, `hook.sock`, `askpass.sock` und `hook-*.sock` | `mimir mcp` und die Hooks müssen Mimir erreichen, auch ein neu gestartetes: Das legt seine Sockets neu an, und ein einzeln eingehängter wäre dann der alte. Jeder Socket prüft selbst, wer sich verbindet (Schlüssel und Anpinnen; Marke und Abstammung; Token und Abstammung) |
+| das Verzeichnis der Sockets (`$XDG_RUNTIME_DIR/mimir-rs`), mit `control.sock`, `hook.sock` und `askpass.sock` | `mimir mcp` und die Hooks müssen Mimir erreichen, auch ein neu gestartetes: Das legt seine Sockets neu an, und ein einzeln eingehängter wäre dann der alte. Jeder Socket prüft selbst, wer sich verbindet (Schlüssel und Anpinnen; Marke und Abstammung; Token und Abstammung) |
 | das Verzeichnis der Schlüsseldateien der KI-Clients, nur lesbar | `mimir mcp --key-file` liest dort. Ein Programm in jedem Pane kann diese Dateien lesen, wie bisher; davor schützt das Anpinnen eines Clients an sein Programm |
 | `claude/settings.json` aus Mimirs Daten, nur lesbar | Claude Code wird auf Wunsch mit dieser Datei gestartet |
 | die Installation (`mimir-rs-install`) und Mimirs Programme | `mimir mcp` und `mimir-hook` laufen im Pane; die Dateien sind kein Geheimnis |
@@ -2814,11 +2814,12 @@ Aus der Umgebung verschwinden die Variablen, die dorthin zeigen: `TMUX`, `TMUX_P
 - Tasten und Bildschirm unter X11 oder Xwayland, wo eine Anzeige läuft: Der X-Server hört auch auf einen Socket ohne Dateinamen.
 - Das Netz und Sockets ohne Dateinamen: Beides teilen sich alle Panes.
 - Andere Sockets im Laufzeitverzeichnis (Ton, GnuPG, SSH-Agent) und solche, die erst nach dem Start des Panes entstehen, etwa ein neu gestarteter Wayland-Server. Dasselbe gilt für ein Verzeichnis eines Mimir, das nach dem Start des Panes gelöscht und neu angelegt wird.
-- Ein Verzeichnis, das über einen zweiten Weg erreichbar ist (etwa ein zweiter Mount desselben Laufwerks): Verdeckt wird der Ort, den Mimir kennt.
+- Ein zweiter Mount desselben Laufwerks, der erst nach dem Start des Panes entsteht. Was beim Start schon unter einem zweiten Namen zu sehen ist (`/proc/self/mountinfo`), wird dort ebenfalls verdeckt; gelingt das nicht, gibt es keine Box.
+- Dateien in `/dev/shm`: Das ist ein gewöhnliches Verzeichnis, das sich alle Panes teilen.
 - Das Beenden über Prozessgruppen: Ein Programm kann sich in einem eigenen Namensraum eine neue Sicht auf seine Gruppe einhängen. Gehört sie dem Nutzer, kann es alles darin beenden (nicht lesen und nicht hineintippen).
 - Root, der Kernel und Panes ohne Box: Ein Programm in einem Pane ohne Box erreicht jedes andere Pane.
 
-**Was in der Box anders ist:** `sudo`, `su` und jedes andere Programm mit Setuid-Recht wirken nicht. `ps` und `kill` sehen nur das eigene Pane. Dateien von root erscheinen als `nobody`. Es gibt keinen Schlüsselbund, kein `systemctl --user` und keine Programme mit Fenster. **Mit dem Programm des Panes endet alles, was es gestartet hat**, auch ein Prozess im Hintergrund, den `nohup` oder ein doppelter Fork sonst überleben ließe.
+**Was in der Box anders ist:** `sudo`, `su` und jedes andere Programm mit Setuid-Recht wirken nicht. `ps` und `kill` sehen nur das eigene Pane. Dateien von root erscheinen als `nobody`. Zwei Panes teilen sich keinen gemeinsamen Speicher, keine Semaphore und keine Nachrichtenschlangen nach System V mehr (ein Datenbankserver in einem Pane und ein Werkzeug in einem anderen, das so mit ihm spricht, finden sich nicht). Es gibt keinen Schlüsselbund, kein `systemctl --user` und keine Programme mit Fenster. **Mit dem Programm des Panes endet alles, was es gestartet hat**, auch ein Prozess im Hintergrund, den `nohup` oder ein doppelter Fork sonst überleben ließe.
 
 ### Wer ist wer
 

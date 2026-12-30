@@ -18,13 +18,17 @@ use rustix::io::{Errno, FdFlags};
 use rustix::process::Signal;
 use rustix::thread::UnshareFlags;
 
-/// Leaves the user, mount and process namespace of whoever started this
+/// Leaves the user, mount, process and IPC namespace of whoever started this
 /// process. The process itself keeps its number outside; its next child is
-/// the first process of the new process namespace.
+/// the first process of the new process namespace. System V shared memory,
+/// semaphores and message queues are the box's own from here on.
 ///
 /// The kernel refuses it (`EINVAL`) to a process with more than one thread.
 pub(crate) fn leave_the_namespaces() -> io::Result<()> {
-    let flags = UnshareFlags::NEWUSER | UnshareFlags::NEWNS | UnshareFlags::NEWPID;
+    let flags = UnshareFlags::NEWUSER
+        | UnshareFlags::NEWNS
+        | UnshareFlags::NEWPID
+        | UnshareFlags::NEWIPC;
     // SAFETY: the function is `unsafe` because of `UnshareFlags::FILES`,
     // which would give one thread a table of descriptors of its own. That
     // flag is not among these.

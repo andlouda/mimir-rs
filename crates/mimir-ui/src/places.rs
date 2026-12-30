@@ -375,14 +375,14 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
                 .as_ref()
                 .map(|audit| audit.join(mimir_core::hook_server::LOG_DIRECTORY)),
         );
-        // The sockets for the hooks on SSH hosts, beside the one of this
-        // machine (`mimir_core::remote_hooks`).
+        // The sockets for the hooks on SSH hosts, in a directory beside the
+        // one of this machine (`mimir_core::remote_hooks`).
         place(
             PlaceKind::HostHookSockets,
             paths
                 .hook_socket
                 .as_deref()
-                .and_then(Path::parent)
+                .and_then(mimir_core::remote_hooks::sockets_of_hosts)
                 .map(|directory| directory.join("hook-*.sock")),
         );
     }

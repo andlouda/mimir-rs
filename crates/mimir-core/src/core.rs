@@ -93,7 +93,7 @@ pub struct CoreOptions {
     pub environment: Vec<(String, Option<String>)>,
     /// The tmux that keeps the sessions of panes opened with one.
     pub tmux: TmuxServer,
-    /// What makes the boxes the panes of this machine run in (`docs/SPEC.md`,
+    /// What makes the boxes the panes on this machine run in (`docs/SPEC.md`,
     /// "Laufzeit eines Panes"). Without it they run without one, as in any
     /// other terminal.
     pub boxes: Option<Arc<crate::pane_box::Boxes>>,
@@ -873,7 +873,7 @@ impl Core {
             Some(HookServing {
                 link: CoreLink(envelopes.downgrade()),
                 log: listener.log(),
-                directory: listener.path().parent()?.to_owned(),
+                directory: remote_hooks::sockets_of_hosts(listener.path())?,
                 device: device?,
                 place: place.clone(),
                 modes: Arc::default(),

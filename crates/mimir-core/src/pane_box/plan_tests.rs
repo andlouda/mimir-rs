@@ -47,6 +47,7 @@ fn machine(directory: &Path) -> io::Result<Vec<(OsString, bool)>> {
                 ("hook.sock".into(), false),
                 (crate::ssh::CONTROL_DIRECTORY.into(), true),
                 (crate::ssh_keys::RUNTIME_DIRECTORY.into(), true),
+                (crate::remote_hooks::HOST_SOCKETS.into(), true),
             ]
         }
         _ => Vec::new(),
@@ -135,6 +136,36 @@ fn the_sockets_stay_and_the_shared_connections_do_not() {
     assert!(!hides(&hide, sockets.join("control.sock")));
     assert!(hides(&hide, sockets.join(crate::ssh::CONTROL_DIRECTORY)));
     assert!(hides(&hide, sockets.join(crate::ssh_keys::RUNTIME_DIRECTORY)));
+}
+
+/// Mimir's own way to a host is a socket: whoever reaches it opens a session
+/// there without any proof (`ssh -S`), outside every box, or speaks for the
+/// host in its hooks.
+///
+/// Fails if the core puts either kind where the box does not hide it: take
+/// the loop over the directories beside the sockets out of `plan.rs`, or put
+/// the sockets of hosts beside `hook.sock` again (`remote_hooks.rs`).
+#[test]
+fn no_box_reaches_a_connection_to_a_host() {
+    let hide = planned();
+    let variable = |name: &str| environment(name).map(str::to_owned);
+    let sockets = Instance::PRODUCTION.runtime(variable).unwrap();
+    let covered = |path: &Path| hide.iter().any(|one| path.starts_with(&one.path));
+    // As `CoreOptions::from_environment` hands it to every `ssh`
+    // (`ControlPath` is a file in it).
+    assert!(covered(&sockets.join(crate::ssh::CONTROL_DIRECTORY).join("x")));
+    let of_hosts =
+        crate::remote_hooks::sockets_of_hosts(&sockets.join(crate::hook_server::SOCKET_NAME));
+    assert!(covered(&of_hosts.unwrap().join("hook-0-1.sock")));
+    // Both are there before the first box, or it would not hide them.
+    let made = crate::pane_box::Boxes::new("/x/mimir".into(), variable).make;
+    for name in [
+        crate::ssh::CONTROL_DIRECTORY,
+        crate::ssh_keys::RUNTIME_DIRECTORY,
+        crate::remote_hooks::HOST_SOCKETS,
+    ] {
+        assert!(made.contains(&sockets.join(name)), "{name}");
+    }
 }
 
 /// Fails if a directory that is there and cannot be read counts as one with

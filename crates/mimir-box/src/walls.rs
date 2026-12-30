@@ -25,6 +25,7 @@ use rustix::mount::{
 };
 use rustix::pty::OpenptFlags;
 
+use crate::other_ways::Mounts;
 use crate::{sys, Refused, Step};
 
 /// Where the terminals are.
@@ -113,6 +114,11 @@ fn say(file: &str, text: &str) -> io::Result<()> {
 
 /// Covers every one of these places.
 fn cover_all(hide: &[Hide]) -> Result<(), Refused> {
+    // Before anything is mounted here: only what was there leads to a place
+    // under another name.
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo")
+        .and_then(|text| Mounts::read(&text).ok_or_else(|| io::ErrorKind::InvalidData.into()))
+        .map_err(|error| Refused::at(Step::Mounts, error))?;
     let blank = || -> io::Result<(u64, u64)> {
         mount(
             "tmpfs",
@@ -132,11 +138,18 @@ fn cover_all(hide: &[Hide]) -> Result<(), Refused> {
     };
     let blank = blank().map_err(|error| Refused::at(Step::Mounts, error))?;
     for place in hide {
-        cover(place, blank).map_err(|error| Refused {
+        let refused = |path: &Path, error: io::Error| Refused {
             step: Step::Hide,
             error,
-            path: Some(place.path.clone()),
-        })?;
+            path: Some(path.to_owned()),
+        };
+        let elsewhere = seen_elsewhere(&place.path, &mounts, blank)
+            .map_err(|error| refused(&place.path, error))?;
+        cover(place, blank).map_err(|error| refused(&place.path, error))?;
+        for other in elsewhere {
+            let other = Hide::whole(other);
+            cover(&other, blank).map_err(|error| refused(&other.path, error))?;
+        }
     }
     // Where the blank file was bound it stays.
     unmount(TERMINALS, UnmountFlags::DETACH)
@@ -187,6 +200,38 @@ fn identity(of: &OwnedFd) -> io::Result<(u64, u64)> {
     // The width of the device number is not the same on every platform.
     #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
     Ok((seen.st_dev as u64, seen.st_ino as u64))
+}
+
+/// The other names under which this place, or a part of it, is seen right now
+/// (`crate::other_ways`). They are covered as well, and nothing of them stays.
+fn seen_elsewhere(
+    path: &Path,
+    mounts: &Mounts,
+    blank: (u64, u64),
+) -> io::Result<Vec<PathBuf>> {
+    let Some(under) = look_at(path)? else {
+        return Ok(Vec::new());
+    };
+    let this = identity(&under)?;
+    if this == blank {
+        return Ok(Vec::new());
+    }
+    // Its own name, whatever links led to it.
+    let whole = std::fs::read_link(through(&under))?;
+    let mut names = Vec::new();
+    for name in mounts.other_names(&whole) {
+        // One behind a directory that is closed is on a disk of somebody
+        // else's (an engine for containers keeps such mounts).
+        let Ok(Some(other)) = look_at(&name) else {
+            continue;
+        };
+        // The same, or a part of it at a mount of its own. Anything else at
+        // that name lies over it already.
+        if identity(&other)? == this || mounts.begins_at(&name) {
+            names.push(name);
+        }
+    }
+    Ok(names)
 }
 
 /// Covers one place, and looks afterwards whether it is covered.

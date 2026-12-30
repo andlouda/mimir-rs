@@ -115,6 +115,7 @@ fn the_settings_of_the_system_are_read_by_their_names() {
     assert_eq!(Facts::read(|_| None), Facts::default());
     assert!(with("user/max_user_namespaces", "0\n").none_allowed);
     assert!(with("user/max_mnt_namespaces", "0\n").none_allowed);
+    assert!(with("user/max_ipc_namespaces", "0\n").none_allowed);
     assert!(!with("user/max_user_namespaces", "64549\n").none_allowed);
     assert!(with("kernel/unprivileged_userns_clone", "0\n").switched_off);
     assert!(!with("kernel/unprivileged_userns_clone", "1\n").switched_off);
