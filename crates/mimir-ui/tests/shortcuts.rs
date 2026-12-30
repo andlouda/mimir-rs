@@ -56,6 +56,10 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_of_the_sidebar_and_of_th
             "ctrl-shift-down",
             "ctrl-shift-1",
             "alt-1",
+            // The next and the previous tab of the strip of the agents (30
+            // December 2026).
+            "ctrl-shift-pagedown",
+            "ctrl-shift-pageup",
             "ctrl-shift-b",
             "ctrl-shift-p",
             "ctrl-shift-i",

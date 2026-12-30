@@ -1007,3 +1007,79 @@ fn the_sessions_in_the_foot_have_their_entries() {
     let pane = triggers::sessions_page_event(&SessionsPageEvent::PaneRequested(PaneId(3)));
     assert_eq!(names(pane), ["focus_pane"]);
 }
+
+// Fails if a tab of the strip at the top of the window (or a key that walks
+// the tabs) leads anywhere but where `focus_pane` leads, if the count of the
+// tabs without a slot leads elsewhere than the lamp and the overview of the
+// sidebar do, or if anything about the window itself gets a tool: moving,
+// resizing, minimising, maximising, closing it and choosing who draws its
+// bar (docs/SPEC.md, "Fensterleiste und Tabs der Agenten").
+#[test]
+fn a_tab_of_the_strip_does_what_focus_pane_does_and_the_window_itself_has_no_tool() {
+    use mimir_ui::window_bar::{Control, Gesture, WindowBar};
+    for id in [
+        "agent_tabs::NextAgent",
+        "agent_tabs::PreviousAgent",
+        triggers::agent_tab(),
+    ] {
+        assert_eq!(names(id), ["focus_pane"], "{id}");
+    }
+    assert_eq!(names(triggers::agent_tabs_more(true)), ["show_inbox"]);
+    assert_eq!(
+        names(triggers::agent_tabs_more(false)),
+        names(triggers::sidebar_event(&SidebarEvent::OverviewRequested))
+    );
+    let of_the_window = [
+        Control::Minimise,
+        Control::Maximise,
+        Control::Restore,
+        Control::LeaveFullscreen,
+        Control::Close,
+    ]
+    .map(triggers::window_control)
+    .into_iter()
+    .chain(
+        [
+            Gesture::Move,
+            Gesture::Resize,
+            Gesture::Menu,
+            Gesture::Zoom,
+        ]
+        .map(triggers::window_gesture),
+    )
+    .chain([triggers::settings_page_event(
+        &SettingsPageEvent::WindowBarChosen(WindowBar::Mimir),
+    )]);
+    for id in of_the_window {
+        assert!(
+            matches!(parity(id), Parity::Exception(Reason::WindowFrame)),
+            "{id} is the window's own"
+        );
+    }
+    // The keys are the ones the list of the shortcuts shows.
+    for (id, label, keys) in [
+        (
+            "agent_tabs::NextAgent",
+            "keys.next_agent",
+            mimir_ui::agent_tabs::NEXT_KEYS,
+        ),
+        (
+            "agent_tabs::PreviousAgent",
+            "keys.previous_agent",
+            mimir_ui::agent_tabs::PREVIOUS_KEYS,
+        ),
+    ] {
+        let entry = triggers::by_id(id).expect("on the list");
+        assert_eq!(entry.shortcuts, [label]);
+        assert!(shortcuts::all()
+            .iter()
+            .any(|shortcut| shortcut.keys == keys && shortcut.label == label));
+    }
+    // Mimir's own keys: Ctrl and Shift, so that no key of a shell is taken.
+    for keys in [
+        mimir_ui::agent_tabs::NEXT_KEYS,
+        mimir_ui::agent_tabs::PREVIOUS_KEYS,
+    ] {
+        assert!(keys.starts_with("ctrl-shift-"), "{keys}");
+    }
+}
