@@ -91,7 +91,8 @@ pub enum WhyNoBox {
     Host,
     /// Mimir runs as root, for whom a box has no walls.
     Root,
-    /// This run does not know the file of its own program, which makes them.
+    /// This run does not know the file of its own program, which makes them:
+    /// it was gone or replaced when Mimir started (finding N8).
     NoProgram,
     /// The file of Mimir's program is another one since it started.
     ProgramReplaced,
@@ -122,13 +123,8 @@ impl WhyNoBox {
     /// opens nothing, and the user decides.
     pub fn is_machines(self) -> bool {
         match self {
-            Self::NamespacesOff
-            | Self::Policy
-            | Self::NoProc
-            | Self::Host
-            | Self::Root
-            | Self::NoProgram => true,
-            Self::ProgramReplaced | Self::TooSlow | Self::Unknown => false,
+            Self::NamespacesOff | Self::Policy | Self::NoProc | Self::Host | Self::Root => true,
+            Self::NoProgram | Self::ProgramReplaced | Self::TooSlow | Self::Unknown => false,
         }
     }
 

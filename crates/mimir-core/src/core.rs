@@ -94,12 +94,13 @@ pub struct CoreOptions {
     /// The tmux that keeps the sessions of panes opened with one.
     pub tmux: TmuxServer,
     /// What makes the boxes the panes on this machine run in (`docs/SPEC.md`,
-    /// "Laufzeit eines Panes"). Without it they run without one, as in any
-    /// other terminal.
+    /// "Laufzeit eines Panes"). Whoever starts a core without it wants panes
+    /// as in any other terminal: a test. The program always gives one, also
+    /// where it does not find its own file; those then refuse every box.
     pub boxes: Option<Arc<crate::pane_box::Boxes>>,
     /// What they run in where nobody asks for one pane alone; a request
-    /// changes it (`Request::SetPaneRuntime`). Without `boxes` they run
-    /// without one, and the core says that none can be made.
+    /// changes it (`Request::SetPaneRuntime`). Without `boxes` a core begins
+    /// with none, whatever stands here.
     pub pane_runtime: PaneRuntime,
     /// Where the core keeps its data as single entries (SSH profiles
     /// first). Without it everything that needs stored data is refused.
@@ -1084,7 +1085,12 @@ impl Core {
         let shut_by_start = options.vault_shut_by_start.take();
         let askpass = options.askpass.take().filter(|_| memory.is_whole());
         let mut runtimes = runtimes::Runtimes::default();
-        runtimes.set(options.pane_runtime);
+        // Said here and once: that a box cannot be made for want of the program
+        // that makes it never makes a pane plain (finding N8).
+        runtimes.set(match &options.boxes {
+            Some(_) => options.pane_runtime,
+            None => PaneRuntime::Plain,
+        });
         let askpass = askpass.map(|listener| {
             Arc::new(crate::askpass::start(
                 listener,

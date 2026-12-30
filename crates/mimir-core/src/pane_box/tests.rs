@@ -178,16 +178,20 @@ fn the_settings_of_the_system_are_read_by_their_names() {
     assert!(!with("kernel/apparmor_restrict_unprivileged_userns", "0\n").restricted);
 }
 
-/// Fails if a run without a program for its boxes counts as one that makes
-/// them, or if that is asked a second time. And findings A5 and A11: fails if
-/// a box that was tried and failed for a reason that is not the machine's is
-/// kept as an answer, or ever makes a pane plain.
+/// Findings A5, A11 and N8. Fails if a run without a program for its boxes
+/// counts as one that makes them, or if a box that was tried and failed for a
+/// reason that is not the machine's is kept as an answer, or ever makes a pane
+/// plain.
 #[test]
 fn only_a_reason_of_the_machine_is_kept() {
     let without = boxes();
     assert_eq!(without.known(), None);
     assert_eq!(without.can(), Err(WhyNoBox::NoProgram));
-    assert_eq!(without.known(), Some(Err(WhyNoBox::NoProgram)));
+    assert_eq!(without.known(), None);
+    assert_eq!(
+        without.command(vec!["sh".to_owned()]),
+        Err(WhyNoBox::NoProgram)
+    );
 
     // A file that is no program: it cannot be started.
     let (broken, _place) = with_a_program();
@@ -200,6 +204,7 @@ fn only_a_reason_of_the_machine_is_kept() {
     assert_eq!(
         not_the_machines,
         [
+            WhyNoBox::NoProgram,
             WhyNoBox::ProgramReplaced,
             WhyNoBox::TooSlow,
             WhyNoBox::Unknown

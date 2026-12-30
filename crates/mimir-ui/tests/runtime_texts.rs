@@ -25,6 +25,29 @@ fn a_box_that_cannot_be_made_is_never_said_to_hold() {
     }
 }
 
+/// Finding N8. A core that is given no boxes opens panes without one, which is
+/// for tests. Fails if the program gives none in some case: a `None`, a `map`
+/// or an `if` around the one line that hands them over.
+#[test]
+fn the_program_always_gives_the_core_its_boxes() {
+    use mimir_testkit::sources::{production_sources, AtLeast};
+    let floor = AtLeast {
+        files: 20,
+        bytes: 100_000,
+    };
+    let sources = production_sources(&["mimir-ui"], floor);
+    let given: Vec<String> = sources
+        .iter()
+        .flat_map(|source| source.lines().map(|(_, line)| (&source.name, line)))
+        .filter(|(_, line)| line.contains("core_options.boxes"))
+        .map(|(name, line)| format!("{name}: {line}"))
+        .collect();
+    assert_eq!(
+        given,
+        ["mimir-ui/src/main.rs: core_options.boxes = Some(Arc::new(boxes));"]
+    );
+}
+
 /// Fails if a program that can be replaced is not named, or if nothing is
 /// said where there is none.
 #[test]

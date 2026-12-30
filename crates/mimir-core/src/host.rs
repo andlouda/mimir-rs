@@ -840,7 +840,7 @@ impl LocalHost {
     }
 
     /// Tells the host what makes the boxes of its panes. Without it the host
-    /// says that it cannot, and why is not known.
+    /// has no program for them, and a pane that is wanted in one is refused.
     pub fn boxes(mut self, boxes: Arc<Boxes>) -> Self {
         self.boxes = Some(boxes);
         self

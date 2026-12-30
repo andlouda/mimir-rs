@@ -481,13 +481,13 @@ fn main() -> ExitCode {
     core_options.record = paths.record.clone();
     // What the panes on this machine run in (`docs/SPEC.md`, "Laufzeit eines
     // Panes"): boxes made by this very program, and what the user set.
-    // Whether the machine makes any is asked when the first pane opens; a
-    // program whose path nobody can tell makes none, and the page Settings
-    // then says so of every pane.
-    core_options.boxes = std::env::current_exe().ok().map(|program| {
-        let boxes = mimir_core::pane_box::Boxes::new(program, variable);
-        Arc::new(boxes)
-    });
+    // Whether the machine makes any is asked when the first pane opens. Always
+    // given, also where nobody can tell the path of this program: a pane is
+    // then refused with that reason, and never opens without a box for it
+    // (finding N8).
+    let program = std::env::current_exe().unwrap_or_default();
+    let boxes = mimir_core::pane_box::Boxes::new(program, variable);
+    core_options.boxes = Some(Arc::new(boxes));
     core_options.pane_runtime = settings.pane_runtime;
     // The helpers Mimir starts itself, found now and for the whole run, before
     // a program runs in a pane; and which of them, or this program, the user
