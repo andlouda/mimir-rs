@@ -216,6 +216,9 @@ fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
     // Before anything is covered: a place of which the user can have a copy
     // made is hidden by no cover.
     for place in &plan.hide {
+        if !is_reached(&place.path).map_err(refused(&place.path))? {
+            continue;
+        }
         if copy_leads_past(&place.path).map_err(refused(&place.path))? {
             return Err(Refused {
                 step: Step::Snapshot,
@@ -232,6 +235,11 @@ fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
         plan.own.iter().any(below)
     };
     let hide = |place: &Hide| -> Result<(), Refused> {
+        // Behind a directory of somebody else's that is closed to the user
+        // there is nothing to cover: nobody in the box gets there either.
+        if !is_reached(&place.path).map_err(refused(&place.path))? {
+            return Ok(());
+        }
         let elsewhere =
             seen_elsewhere(&place.path, &mounts, blank).map_err(refused(&place.path))?;
         cover(place, blank).map_err(refused(&place.path))?;

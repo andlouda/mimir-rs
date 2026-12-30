@@ -75,12 +75,14 @@ In einer Box ist anders:
 - `sudo`, `su` und andere Programme mit eigenen Rechten wirken nicht. Brauchst du sie, öffne ein Pane ohne Box.
 - `ps` und `kill` sehen nur dieses Pane.
 - `/tmp` gehört diesem Pane allein und wird mit ihm gelöscht. Was ein anderes Pane sehen soll, legst du ins Heimatverzeichnis.
-- Es gibt keinen Sitzungsbus (Helfer für den Schlüsselbund, `systemctl --user`) und keine Programme mit Fenster.
+- Es gibt keinen Sitzungsbus (Helfer für den Schlüsselbund, `systemctl --user`), keinen Systembus (`systemctl`, `nmcli`, `loginctl`) und keine Programme mit Fenster.
+- Von den Geräten in `/dev` sind nur die da, die jedes Programm braucht. Hardware-Schlüssel, Chipkarten, serielle Leitungen (`ttyUSB`, `ttyACM`), USB-Geräte, Kameras, `/dev/kvm` und `/dev/fuse` gibt es nicht. Wer ein Gerät flashen oder eine serielle Konsole öffnen will, nimmt ein Pane ohne Box.
+- Ein Socket, an dem ein Programm außerhalb schon lauschte, als das Pane geöffnet wurde, ist nicht erreichbar, auch einer in deinem Heimatverzeichnis. Die Agenten von `ssh` und GnuPG bleiben. Ein Server in einem Pane mit Socket im Projektverzeichnis ist deshalb aus einem später geöffneten Pane nicht erreichbar.
 - **Endet das Pane, endet alles, was darin gestartet wurde**, auch mit `nohup`. Einen Dienst, der weiterlaufen soll, startest du in einem Pane ohne Box.
 
 Was eine Box nicht hält, steht auf derselben Seite. Das Wichtigste: Dein Heimatverzeichnis teilen sich alle Panes. Eine Datei, die ein Programm dort schreibt und die du später ausführst, läuft dann ohne Box, auch `~/.bashrc`.
 
-Kommt eine Box aus einem anderen Grund nicht zustande als dem, dass der Rechner keine baut, öffnet das Pane nicht, und Mimir sagt warum. **Nach einem Update** schließt du zuerst die älteren Panes und startest dann Mimir neu. **Führt ein Link zu Mimirs Verzeichnissen** (etwa `~/.local/share`), den du ändern kannst, öffnet kein Pane mit Box: Mach ein echtes Verzeichnis daraus, oder lass `XDG_DATA_HOME` oder `XDG_CONFIG_HOME` auf den echten Ort zeigen. Liegt `mimir` in `~/.local/bin`, kann ein Programm ohne Box es dort ersetzen; sicherer ist `/usr/local/bin`.
+Kommt eine Box aus einem anderen Grund nicht zustande als dem, dass der Rechner keine baut, öffnet das Pane nicht, und Mimir sagt warum: mit dem Schritt, dem Fehler des Systems und dem Ort, an dem es scheiterte. **Liegt dein Heimatverzeichnis auf Btrfs in einem Subvolume, das dir selbst gehört,** öffnet kein Pane mit Box: Ein Schnappschuss führte an ihr vorbei. **Nach einem Update** schließt du zuerst die älteren Panes und startest dann Mimir neu. **Führt ein Link zu Mimirs Verzeichnissen** (etwa `~/.local/share`), den du ändern kannst, öffnet kein Pane mit Box: Mach ein echtes Verzeichnis daraus, oder lass `XDG_DATA_HOME` oder `XDG_CONFIG_HOME` auf den echten Ort zeigen. Liegt `mimir` in `~/.local/bin`, kann ein Programm ohne Box es dort ersetzen; sicherer ist `/usr/local/bin`.
 
 ### Die Agenten im Blick
 
