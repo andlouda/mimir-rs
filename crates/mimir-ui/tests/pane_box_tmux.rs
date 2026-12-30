@@ -204,7 +204,10 @@ async fn a_program_is_seen_through_its_box() {
     // says `ready` a moment before it reads.
     let began = Instant::now();
     while host.shell_waits(first).await.unwrap() != Some(true) {
-        assert!(began.elapsed() < PATIENCE, "the shell does not count as waiting");
+        assert!(
+            began.elapsed() < PATIENCE,
+            "the shell does not count as waiting"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
@@ -218,7 +221,10 @@ async fn a_program_is_seen_through_its_box() {
     assert!(typed.success());
     let began = Instant::now();
     while host.shell_waits(first).await.unwrap() == Some(true) {
-        assert!(began.elapsed() < PATIENCE, "the shell still counts as waiting");
+        assert!(
+            began.elapsed() < PATIENCE,
+            "the shell still counts as waiting"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }

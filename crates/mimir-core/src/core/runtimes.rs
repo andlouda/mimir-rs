@@ -125,11 +125,14 @@ impl State {
         let (of_hosts, here): (Vec<PaneId>, Vec<PaneId>) = panes
             .into_iter()
             .partition(|pane| self.pane_hosts.contains_key(pane));
-        let here: Vec<Asked> = here.into_iter().map(|pane| self.asked_about(pane)).collect();
+        let here: Vec<Asked> = here
+            .into_iter()
+            .map(|pane| self.asked_about(pane))
+            .collect();
         let (host, set) = (Arc::clone(&self.host), self.runtimes.set);
         let boxes = self.options.boxes.clone();
         tokio::spawn(async move {
-            let why =PlainWhy::NoBox(WhyNoBox::Host);
+            let why = PlainWhy::NoBox(WhyNoBox::Host);
             let mut panes: Vec<PaneRunsIn> = of_hosts
                 .into_iter()
                 .map(|pane| PaneRunsIn::plain(pane, why))
@@ -214,10 +217,22 @@ mod tests {
             ),
             (None, None, plain(PlainWhy::NotKnown)),
             // A session is what tmux says it is.
-            (started(Plain, None), Some(Some(Box)), PaneRunsIn::boxed(PANE)),
-            (started(Box, None), Some(Some(Plain)), plain(PlainWhy::StartedSo)),
+            (
+                started(Plain, None),
+                Some(Some(Box)),
+                PaneRunsIn::boxed(PANE),
+            ),
+            (
+                started(Box, None),
+                Some(Some(Plain)),
+                plain(PlainWhy::StartedSo),
+            ),
             (started(Box, None), Some(None), plain(PlainWhy::NotKnown)),
-            (started(Plain, None), Some(Some(Plain)), plain(PlainWhy::Chosen)),
+            (
+                started(Plain, None),
+                Some(Some(Plain)),
+                plain(PlainWhy::Chosen),
+            ),
         ] {
             assert_eq!(runs_in(PANE, started, of_session), expected);
         }

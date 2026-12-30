@@ -31,10 +31,7 @@ fn is_open_to_the_user(path: &Path, access: Access) -> bool {
     }
     match std::fs::metadata(path) {
         Ok(about) => about.uid() == crate::own_user(),
-        Err(error) => !matches!(
-            error.kind(),
-            ErrorKind::NotFound | ErrorKind::NotADirectory
-        ),
+        Err(error) => !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
     }
 }
 
@@ -147,7 +144,11 @@ mod tests {
         assert!(replaceable(mimir, &home, false));
         let system = Path::new("/usr/bin/tmux");
         assert!(!replaceable(system, &home, false));
-        assert!(replaceable(system, &|one: &Path| one == Path::new("/usr"), false));
+        assert!(replaceable(
+            system,
+            &|one: &Path| one == Path::new("/usr"),
+            false
+        ));
         // The file itself, in a directory of the administrator's.
         assert!(replaceable(system, &nothing, true));
         // That something can be made in the place itself says nothing of it.

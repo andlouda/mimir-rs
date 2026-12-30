@@ -2892,10 +2892,9 @@ impl VaultPage {
     /// Whether a form sends a PIN to a key.
     fn uses_key(&self, form: &Form) -> bool {
         match form {
-            Form::KeyUnlock { .. }
-            | Form::AddKey
-            | Form::SwapKey
-            | Form::NewKeyAnswer { .. } => true,
+            Form::KeyUnlock { .. } | Form::AddKey | Form::SwapKey | Form::NewKeyAnswer { .. } => {
+                true
+            }
             Form::RemoveWay { .. }
             | Form::KeepOnly
             | Form::ChangePassword

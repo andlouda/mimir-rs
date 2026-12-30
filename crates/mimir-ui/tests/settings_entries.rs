@@ -248,7 +248,11 @@ fn what_panes_run_in_is_kept_and_an_unknown_word_is_the_box() {
         .map(|(_, _, id, _)| id)
         .unwrap();
     store
-        .put(KIND, &id, &json!({ "key": "pane_runtime", "value": "container" }))
+        .put(
+            KIND,
+            &id,
+            &json!({ "key": "pane_runtime", "value": "container" }),
+        )
         .unwrap();
     let (loaded, refused) = settings.load().unwrap();
     assert_eq!(loaded.pane_runtime, PaneRuntime::Box);

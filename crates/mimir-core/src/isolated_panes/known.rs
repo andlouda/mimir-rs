@@ -455,12 +455,7 @@ impl Known {
     /// Whether a session of this machine that this run does not know itself may
     /// have been left isolated although no entry says so: the record proves
     /// nothing of it, or entries that do not read could be of it.
-    pub(super) fn is_doubted_here(
-        &self,
-        vouched: bool,
-        held_in: &str,
-        made: Option<Made>,
-    ) -> bool {
+    pub(super) fn is_doubted_here(&self, vouched: bool, held_in: &str, made: Option<Made>) -> bool {
         self.is_unproven(vouched, Asked::Here(made))
             || self.half_reads(None, held_in)
             || self.unread_could_say_so(None, held_in)

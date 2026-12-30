@@ -78,9 +78,9 @@ pub fn run_if_asked() -> Option<Ended> {
         return None;
     }
     Some(match read(arguments.collect()) {
-        Some(Asked::Run { bases, program }) => ended(job(&bases, FIRST, program).and_then(|job| {
-            mimir_box::run(&job)
-        })),
+        Some(Asked::Run { bases, program }) => {
+            ended(job(&bases, FIRST, program).and_then(|job| mimir_box::run(&job)))
+        }
         Some(Asked::Try { bases }) => {
             let tried = job(&bases, END, Vec::new()).and_then(|job| mimir_box::try_out(&job));
             if let Err(refused) = &tried {
@@ -136,8 +136,7 @@ fn read(arguments: Vec<OsString>) -> Option<Asked> {
             TRY => only_try = true,
             PROGRAM => {
                 let program: Vec<OsString> = arguments.collect();
-                return (!only_try && !program.is_empty())
-                    .then_some(Asked::Run { bases, program });
+                return (!only_try && !program.is_empty()).then_some(Asked::Run { bases, program });
             }
             switch => {
                 let places = places_behind(&mut bases, switch)?;
@@ -170,13 +169,14 @@ fn places_behind<'a>(bases: &'a mut Bases, switch: &str) -> Option<&'a mut Vec<P
 /// from the environment of this process.
 fn job(bases: &Bases, first: &str, program: Vec<OsString>) -> Result<Job, Refused> {
     let here = Bases::of(|name| std::env::var(name).ok(), crate::own_user());
-    let plan = planned(&bases.clone().and(here), &|name| std::env::var_os(name)).map_err(
-        |error| Refused {
-            step: Step::Hide,
-            error,
-            path: None,
-        },
-    )?;
+    let plan =
+        planned(&bases.clone().and(here), &|name| std::env::var_os(name)).map_err(|error| {
+            Refused {
+                step: Step::Hide,
+                error,
+                path: None,
+            }
+        })?;
     Ok(Job {
         plan,
         forget: plan::FORGET.map(OsString::from).to_vec(),
@@ -474,7 +474,11 @@ fn started_outside(
     let mut programs = vec![program.to_owned()];
     let others = crate::claude_hooks::hook_program_path(program)
         .into_iter()
-        .chain(installation.into_iter().flat_map(|layout| layout.programs()))
+        .chain(
+            installation
+                .into_iter()
+                .flat_map(|layout| layout.programs()),
+        )
         .chain(helpers);
     for other in others {
         if !programs.contains(&other) {

@@ -524,16 +524,20 @@ fn the_warning_says_what_is_lost_and_that_the_keys_belong_in_different_places() 
 /// stand on the page without the conditions of this one.
 #[test]
 fn one_text_of_the_page_recommends_to_remove_something() {
-    for (locale, recommended, remove) in
-        [("de", "Empfohlen", "entfern"), ("en", "Recommended", "remov")]
-    {
+    for (locale, recommended, remove) in [
+        ("de", "Empfohlen", "entfern"),
+        ("en", "Recommended", "remov"),
+    ] {
         let path = format!("{}/locales/{locale}.yml", env!("CARGO_MANIFEST_DIR"));
         let content = std::fs::read_to_string(&path).unwrap();
         let recommendations: Vec<&str> = content
             .lines()
             .filter(|line| line.starts_with("vault.") && line.contains(recommended))
             .collect();
-        assert!(recommendations.len() >= 3, "{locale}: two for the keys, one");
+        assert!(
+            recommendations.len() >= 3,
+            "{locale}: two for the keys, one"
+        );
         let removing: Vec<&str> = recommendations
             .into_iter()
             .filter(|line| line.to_lowercase().contains(remove))

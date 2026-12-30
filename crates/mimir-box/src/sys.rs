@@ -25,10 +25,8 @@ use rustix::thread::UnshareFlags;
 ///
 /// The kernel refuses it (`EINVAL`) to a process with more than one thread.
 pub(crate) fn leave_the_namespaces() -> io::Result<()> {
-    let flags = UnshareFlags::NEWUSER
-        | UnshareFlags::NEWNS
-        | UnshareFlags::NEWPID
-        | UnshareFlags::NEWIPC;
+    let flags =
+        UnshareFlags::NEWUSER | UnshareFlags::NEWNS | UnshareFlags::NEWPID | UnshareFlags::NEWIPC;
     // SAFETY: the function is `unsafe` because of `UnshareFlags::FILES`,
     // which would give one thread a table of descriptors of its own. That
     // flag is not among these.

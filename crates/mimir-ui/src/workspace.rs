@@ -4106,9 +4106,7 @@ impl Workspace {
                     SettingsPageEvent::PaneRuntimeChosen(runtime) => {
                         this.choose_pane_runtime(*runtime, window, cx)
                     }
-                    SettingsPageEvent::PaneWithoutBoxRequested => {
-                        this.open_without_box(window, cx)
-                    }
+                    SettingsPageEvent::PaneWithoutBoxRequested => this.open_without_box(window, cx),
                 },
             );
             // Ends with the page.

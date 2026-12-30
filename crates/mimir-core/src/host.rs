@@ -1133,14 +1133,7 @@ impl Host for LocalHost {
         Box::pin(async move {
             check_session(session).map_err(|failure| HostError::Invalid(failure.to_string()))?;
             let target = format!("={session}:");
-            let mut tmux = self.tmux(&[
-                "list-panes",
-                "-s",
-                "-t",
-                &target,
-                "-F",
-                ASKED_OF_TMUX,
-            ]);
+            let mut tmux = self.tmux(&["list-panes", "-s", "-t", &target, "-F", ASKED_OF_TMUX]);
             match timeout(TMUX_PATIENCE, spawn::output(&mut tmux)).await {
                 Ok(Ok(output)) if output.status.success() => {
                     let said = String::from_utf8_lossy(&output.stdout);

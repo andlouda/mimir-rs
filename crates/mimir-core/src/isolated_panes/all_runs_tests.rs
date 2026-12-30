@@ -350,7 +350,10 @@ fn a_note_of_a_removal_from_ahead_of_the_clock_explains_nothing_and_is_told() {
     let panes = opened(place.path());
     assert_eq!(panes.unread_to_say(), Some(1), "told");
     let horizon = horizon_of(&data).expect("begun anew");
-    assert!(horizon.accounted_ms < time, "it would explain every later one");
+    assert!(
+        horizon.accounted_ms < time,
+        "it would explain every later one"
+    );
 }
 
 /// A reading between the file of an entry and the word that it is written.

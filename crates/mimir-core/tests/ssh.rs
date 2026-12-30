@@ -2315,7 +2315,9 @@ async fn a_session_on_a_host_comes_back_isolated_where_the_record_proves_nothing
         timeout(PATIENCE, core.stop()).await.expect("stops in time");
         if is_lost {
             // What a run leaves that was killed.
-            let left = data.join("isolated_pane").join(format!("run-{}.open", "0a".repeat(16)));
+            let left = data
+                .join("isolated_pane")
+                .join(format!("run-{}.open", "0a".repeat(16)));
             std::fs::write(left, b"").unwrap();
         }
 

@@ -562,7 +562,9 @@ pub enum SecretError {
     /// The vault would hang on hardware keys alone, and it does not know
     /// that they are different devices: one of them lost could be all of
     /// them. Nothing was written.
-    #[error("the hardware keys are not known to be different devices, so the master password stays")]
+    #[error(
+        "the hardware keys are not known to be different devices, so the master password stays"
+    )]
     KeysNotApart,
     /// Nothing is left of what a hardware key was called once that is one
     /// plain line: a key without a name could not be told from another.
@@ -4184,13 +4186,8 @@ impl Vault {
         // And the list of the ways that stay, with what each key granted and
         // denied; and what this new key gives up, until the log has it.
         let staying_ways: Vec<WayOnDisk> = ways.iter().map(|(way, _)| way.clone()).collect();
-        let (carried, next) = way_pins::carried_with_ways(
-            carried,
-            next,
-            &staying_ways,
-            &for_new_key,
-            &given_up,
-        )?;
+        let (carried, next) =
+            way_pins::carried_with_ways(carried, next, &staying_ways, &for_new_key, &given_up)?;
         if carried.len() > MAX_LISTED {
             return Err(SecretError::TooLarge);
         }

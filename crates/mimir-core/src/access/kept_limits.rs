@@ -198,7 +198,9 @@ impl Gate {
             for id in ids {
                 self.end_level(&store, &id);
             }
-            self.end_pane_sets(&store, |id, sets| ended.contains(id) && of_this_session(sets));
+            self.end_pane_sets(&store, |id, sets| {
+                ended.contains(id) && of_this_session(sets)
+            });
             let (left, left_sets) = entries();
             let is_gone =
                 left_sets.is_none() && !left.known.iter().any(|level| level.is_for(&place));

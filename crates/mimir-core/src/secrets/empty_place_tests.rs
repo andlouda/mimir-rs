@@ -26,7 +26,10 @@ fn an_empty_directory_is_no_vault_and_never_was_one() {
     fs::write(&program, "x").unwrap();
     let boxes = Boxes::new(program, variable);
     let mimir = crate::instance::current();
-    let (vault, data) = (mimir.vault(variable).unwrap(), mimir.data(variable).unwrap());
+    let (vault, data) = (
+        mimir.vault(variable).unwrap(),
+        mimir.data(variable).unwrap(),
+    );
     let before = Vault::open(&vault).layout().unwrap();
     assert!(!vault.exists());
 

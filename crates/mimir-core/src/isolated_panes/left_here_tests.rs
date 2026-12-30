@@ -64,9 +64,7 @@ fn removed(directory: &Path) {
     }
     let mut horizon = pane_records::horizon_of(&store).expect("whole");
     horizon.entries = 0;
-    store
-        .put(KIND, pane_records::HORIZON_ID, &horizon)
-        .unwrap();
+    store.put(KIND, pane_records::HORIZON_ID, &horizon).unwrap();
 }
 
 /// Fails if a lifting, the end of a session or a missing entry that only the

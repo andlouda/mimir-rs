@@ -177,7 +177,8 @@ pub struct Job {
 pub fn run(job: &Job) -> Result<u8, Refused> {
     sys::hand_on_no_descriptor().map_err(|error| Refused::at(Step::Outside, error))?;
     let directory = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    let outer = relay::Outer::of_this_process().map_err(|error| Refused::at(Step::Outside, error))?;
+    let outer =
+        relay::Outer::of_this_process().map_err(|error| Refused::at(Step::Outside, error))?;
     let built = walls::build(&job.plan)?;
     // Removed at the end of this function, once the box is gone.
     let _fresh = built.fresh;

@@ -240,8 +240,8 @@ pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> io::Result<Plan> {
     hidden.append(&mut hide);
 
     // Every Mimir of this user: no pane of one reaches the files of another.
-    let current = Instance::of_pane(|name| (machine.variable)(name)?.into_string().ok())
-        .unwrap_or_default();
+    let current =
+        Instance::of_pane(|name| (machine.variable)(name)?.into_string().ok()).unwrap_or_default();
     for (directories, stays) in [
         (&bases.entries, kept_of_the_entries()),
         (

@@ -161,7 +161,8 @@ fn the_device_of_a_way_is_known_again_and_nothing_is_written() {
         name: "Key 1".to_owned(),
     };
     assert_eq!(
-        said.to_string().strip_prefix(mimir_proto::KEY_ALREADY_A_WAY),
+        said.to_string()
+            .strip_prefix(mimir_proto::KEY_ALREADY_A_WAY),
         Some("Key 1"),
         "the page reads the name out of the words"
     );

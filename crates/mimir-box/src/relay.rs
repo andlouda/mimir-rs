@@ -219,10 +219,7 @@ pub(crate) fn between(
         };
         let mut on = [
             PollFd::new(signals, PollFlags::IN),
-            PollFd::new(
-                &outer.terminal,
-                wants(typed.is_empty(), !shown.is_empty()),
-            ),
+            PollFd::new(&outer.terminal, wants(typed.is_empty(), !shown.is_empty())),
             PollFd::new(terminal, wants(shown.is_empty(), !typed.is_empty())),
         ];
         wait(&mut on, None)?;
@@ -237,8 +234,7 @@ pub(crate) fn between(
         // A terminal that has gone says so in every round, also while what was
         // typed before still waits for the program.
         if at_outer.intersects(hung_up)
-            || (at_outer.intersects(PollFlags::IN)
-                && typed.fill(&outer.terminal)? == Side::Gone)
+            || (at_outer.intersects(PollFlags::IN) && typed.fill(&outer.terminal)? == Side::Gone)
         {
             outer_is_there = false;
         }

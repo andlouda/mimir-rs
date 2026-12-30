@@ -48,10 +48,9 @@ pub(super) struct MasterAsked<'a> {
 
 /// Whether the vault has a master password, as its head says.
 pub(super) fn has_a_master(vault: &Vault) -> bool {
-    vault.ways().is_ok_and(|ways| {
-        ways.iter()
-            .any(|way| way.kind == WayKind::MasterPassword)
-    })
+    vault
+        .ways()
+        .is_ok_and(|ways| ways.iter().any(|way| way.kind == WayKind::MasterPassword))
 }
 
 /// What the hardware key of this way answers to the question of the way, for

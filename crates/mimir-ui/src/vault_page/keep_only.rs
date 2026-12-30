@@ -109,9 +109,7 @@ impl VaultPage {
             .collect();
         let proof_goes = match by {
             Some(ProofBy::Master) => false,
-            Some(ProofBy::Key) => self
-                .proving_key()
-                .is_none_or(|way| !self.has_answered(way)),
+            Some(ProofBy::Key) => self.proving_key().is_none_or(|way| !self.has_answered(way)),
             None => true,
         };
         let apart = |way: &&VaultWay| {
@@ -231,7 +229,11 @@ impl VaultPage {
                 .min_w_0()
                 .text_color(rgb(TEXT))
                 .child(state.into_owned());
-            let row = form_row(Some(Self::way_called(way)), value_column().child(line), false);
+            let row = form_row(
+                Some(Self::way_called(way)),
+                value_column().child(line),
+                false,
+            );
             self.push(blocks, row.mt(m(PAD_SMALL)));
         }
         let unanswered = ways

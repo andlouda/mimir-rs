@@ -145,7 +145,10 @@ fn a_new_master_password_by_key_is_a_new_key_of_the_vault() {
     assert_eq!(vault.master_wait().failed, 0);
     let now = vault.key_in_memory().unwrap();
     assert_ne!(now.as_slice(), old_key.as_slice());
-    assert_eq!(vault.proves_master(&secret(MASTER)), Err(SecretError::Wrong));
+    assert_eq!(
+        vault.proves_master(&secret(MASTER)),
+        Err(SecretError::Wrong)
+    );
     assert_eq!(vault.proves_master(&new), Ok(()));
     for (way, old) in keys.iter().zip(old_salts) {
         assert_ne!(vault.key_question(way).unwrap().salt, old);
@@ -211,6 +214,9 @@ fn a_vault_of_format_2_takes_a_new_master_password_by_key_too() {
         vault.set_master_by_key(&key, &proof, &secret(NEW_MASTER), &[]),
         Ok(())
     );
-    assert_eq!(vault.proves_master(&secret(MASTER)), Err(SecretError::Wrong));
+    assert_eq!(
+        vault.proves_master(&secret(MASTER)),
+        Err(SecretError::Wrong)
+    );
     assert_eq!(vault.proves_master(&secret(NEW_MASTER)), Ok(()));
 }

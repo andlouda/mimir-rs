@@ -13,7 +13,11 @@ fn the_messages_about_what_panes_run_in() {
     let open: Request = serde_json::from_value(open).unwrap();
     assert!(matches!(
         &open,
-        Request::OpenPaneIn { runtime: PaneRuntime::Plain, session: None, .. }
+        Request::OpenPaneIn {
+            runtime: PaneRuntime::Plain,
+            session: None,
+            ..
+        }
     ));
     let set: Request =
         serde_json::from_value(json!({"type": "set_pane_runtime", "runtime": "box"})).unwrap();
@@ -55,7 +59,10 @@ fn the_messages_about_what_panes_run_in() {
     };
     let written = json!({"type": "no_box", "why": "link_on_the_way", "link": "/a/link"});
     assert_eq!(serde_json::to_value(&refused).unwrap(), written);
-    assert_eq!(serde_json::from_value::<Response>(written).unwrap(), refused);
+    assert_eq!(
+        serde_json::from_value::<Response>(written).unwrap(),
+        refused
+    );
 }
 
 /// Fails if a word changes, or if what is written is not what `word` says.

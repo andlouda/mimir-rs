@@ -95,9 +95,8 @@ pub(super) fn script_reaches_a_terminal(command: &str) -> bool {
             return true;
         }
         if runs(is_interpreter) {
-            let names = |code: &String| {
-                names_a_program(code) || names_a_path(code) || joins_a_path(code)
-            };
+            let names =
+                |code: &String| names_a_program(code) || names_a_path(code) || joins_a_path(code);
             if has_strings && segment.targets.iter().any(names) {
                 return true;
             }

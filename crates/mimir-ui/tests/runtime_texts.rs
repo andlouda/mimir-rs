@@ -72,7 +72,10 @@ fn after_an_update_the_older_panes_are_closed_first() {
         ("en", "older panes first", "start Mimir again"),
     ] {
         let said = mimir_ui::text("runtime.why_program_replaced", locale);
-        let at = |words: &str| said.find(words).unwrap_or_else(|| panic!("{locale}: {said}"));
+        let at = |words: &str| {
+            said.find(words)
+                .unwrap_or_else(|| panic!("{locale}: {said}"))
+        };
         assert!(at(close) < at(start), "{locale}: {said}");
     }
 }
@@ -113,7 +116,11 @@ fn the_programs_mimir_starts_are_named_where_they_can_be_replaced() {
     assert!(!replaceable(&[], &[]).is_empty());
     let both = replaceable(&[mimir, tmux.clone()], &[tmux]);
     assert_eq!(both.matches("/home/u/brew/bin/tmux").count(), 2, "{both}");
-    assert_eq!(both.matches("/home/u/.local/bin/mimir").count(), 1, "{both}");
+    assert_eq!(
+        both.matches("/home/u/.local/bin/mimir").count(),
+        1,
+        "{both}"
+    );
 }
 
 /// Fails if a pane without a box is left out of the list, listed without its
@@ -137,7 +144,11 @@ fn every_pane_without_a_box_is_named_with_why() {
     different.dedup();
     assert_eq!(different.len(), said.len());
     let none = state(PaneRuntime::Box, None, vec![PaneRunsIn::boxed(PaneId(1))]);
-    assert_eq!(none.without_box().len(), 1, "that there is none is said too");
+    assert_eq!(
+        none.without_box().len(),
+        1,
+        "that there is none is said too"
+    );
 }
 
 /// Fails if one of the texts promises more than a box holds, or if what it
@@ -145,8 +156,16 @@ fn every_pane_without_a_box_is_named_with_why() {
 #[test]
 fn the_texts_stay_corrected() {
     let absolutes = [
-        "niemals", "nie ", "unerreichbar", "kein programm", "vollständig", "never", "unreachable",
-        "no program can", "nothing reaches", "completely",
+        "niemals",
+        "nie ",
+        "unerreichbar",
+        "kein programm",
+        "vollständig",
+        "never",
+        "unreachable",
+        "no program can",
+        "nothing reaches",
+        "completely",
     ];
     for locale in ["de", "en"] {
         for key in [
@@ -160,7 +179,10 @@ fn the_texts_stay_corrected() {
         ] {
             let said = mimir_ui::text(key, locale).to_lowercase();
             for absolute in absolutes {
-                assert!(!said.contains(absolute), "{locale} {key}, {absolute}: {said}");
+                assert!(
+                    !said.contains(absolute),
+                    "{locale} {key}, {absolute}: {said}"
+                );
             }
         }
         let differs = mimir_ui::text("runtime.differs", locale);
@@ -176,7 +198,10 @@ fn the_texts_stay_corrected() {
         for key in ["ai.pane_isolated", "tag.isolated_about"] {
             let said = mimir_ui::text(key, locale);
             assert!(said.contains("tmux"), "{locale} {key}: {said}");
-            assert!(said.to_lowercase().contains("box"), "{locale} {key}: {said}");
+            assert!(
+                said.to_lowercase().contains("box"),
+                "{locale} {key}: {said}"
+            );
         }
     }
     // The display only where there is one.

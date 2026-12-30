@@ -26,8 +26,8 @@ use crate::hooks::{self, HookState};
 use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_keys;
 use crate::host_sessions::{self, HostSessions};
-use crate::key_grant::KeyGrant;
 use crate::input_latch::{InputLatch, InputSource, Stamp};
+use crate::key_grant::KeyGrant;
 use crate::key_login::{KeyLogin, KeyPlaces};
 use crate::keyring::{Keyring, KeyringBackend};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
@@ -3733,8 +3733,14 @@ impl State {
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     let answer = with_new_key(vault, record.as_deref(), &core_log, || {
-                        let kept =
-                            by_key::keep_only_ways(&memory, vault, key, &proof, &drop, new.as_ref());
+                        let kept = by_key::keep_only_ways(
+                            &memory,
+                            vault,
+                            key,
+                            &proof,
+                            &drop,
+                            new.as_ref(),
+                        );
                         if kept.is_ok() {
                             // One line for the act, and one for each way
                             // that went, as for a way removed alone. No name

@@ -100,7 +100,10 @@ mod tests {
         let path = "/home/u/.local/bin:.::/usr/local/bin:/usr/bin";
         let both = ["/home/u/.local/bin/ps", "/usr/bin/ps", "./ps", "ps"];
         assert_eq!(found(path, &both), Some("/usr/bin/ps".into()));
-        assert_eq!(found(path, &both[..1]), Some("/home/u/.local/bin/ps".into()));
+        assert_eq!(
+            found(path, &both[..1]),
+            Some("/home/u/.local/bin/ps".into())
+        );
         assert_eq!(found(path, &["./ps", "ps"]), None);
         assert_eq!(found("", &both), None);
     }

@@ -653,9 +653,8 @@ impl Beside {
             }
             _ => matches!(disk.now, Now::Is(_)),
         };
-        let as_it_holds = |disk: &OnDisk| {
-            disk.apart.apart.is_empty() && !disk.apart_unread && pair_holds(disk)
-        };
+        let as_it_holds =
+            |disk: &OnDisk| disk.apart.apart.is_empty() && !disk.apart_unread && pair_holds(disk);
         if as_it_holds(&self.on_disk()) {
             return true;
         }

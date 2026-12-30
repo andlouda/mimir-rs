@@ -240,7 +240,10 @@ fn the_second_step_adds_the_key_that_is_plugged_in_instead(cx: &mut TestAppConte
     page.update(cx, |page, cx| page.set_view(view, cx));
     cx.run_until_parked();
     assert!(!shown(cx, "vault-form-swap-key"));
-    assert_eq!(done(&page, cx), Some(mimir_ui::text("vault.done_added", "en")));
+    assert_eq!(
+        done(&page, cx),
+        Some(mimir_ui::text("vault.done_added", "en"))
+    );
     // The proof was used: there is nothing to forget.
     assert_eq!(asked(&events), []);
 }

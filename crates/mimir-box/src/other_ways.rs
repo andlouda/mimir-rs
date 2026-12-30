@@ -132,10 +132,10 @@ mod tests {
                 Path::new("/srv/keys")
             ]
         );
-        assert_eq!(names("/home/u/work"), [
-            Path::new("/mnt/disk two/u/work"),
-            Path::new("/srv/work")
-        ]);
+        assert_eq!(
+            names("/home/u/work"),
+            [Path::new("/mnt/disk two/u/work"), Path::new("/srv/work")]
+        );
     }
 
     /// Fails if a place that is seen once has a second name, or if another

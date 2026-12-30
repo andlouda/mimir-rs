@@ -244,7 +244,9 @@ pub(crate) fn speaker(process: ProcessId, own: Option<&std::path::Path>) -> Opti
 /// number in each, the innermost last. `None` where the line is not there or
 /// does not read.
 pub(crate) fn takes_in_orphans(status: &str) -> Option<bool> {
-    let line = status.lines().find_map(|line| line.strip_prefix("NSpid:"))?;
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("NSpid:"))?;
     let numbers: Vec<u32> = line
         .split_whitespace()
         .map(|number| number.parse().ok())
@@ -503,7 +505,8 @@ mod tests {
     /// adapter, or if every process of a box does.
     #[test]
     fn who_takes_in_orphans_is_read_from_its_numbers() {
-        let status = |numbers: &str| format!("Name:\tx) NSpid: 1\nPid:\t7\nNSpid:\t{numbers}\nVmRSS:\t1\n");
+        let status =
+            |numbers: &str| format!("Name:\tx) NSpid: 1\nPid:\t7\nNSpid:\t{numbers}\nVmRSS:\t1\n");
         assert_eq!(takes_in_orphans(&status("4711\t1")), Some(true));
         assert_eq!(takes_in_orphans(&status("4711\t12\t1")), Some(true));
         assert_eq!(takes_in_orphans(&status("4711\t2")), Some(false));

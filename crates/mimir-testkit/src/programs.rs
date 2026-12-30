@@ -179,7 +179,10 @@ pub fn running_with(word: &str) -> usize {
         .expect("/proc")
         .flatten()
         .filter_map(|entry| std::fs::read(entry.path().join("cmdline")).ok())
-        .filter(|line| line.split(|byte| *byte == 0).any(|one| one == word.as_bytes()))
+        .filter(|line| {
+            line.split(|byte| *byte == 0)
+                .any(|one| one == word.as_bytes())
+        })
         .count()
 }
 

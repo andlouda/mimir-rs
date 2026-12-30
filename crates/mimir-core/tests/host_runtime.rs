@@ -137,7 +137,9 @@ async fn the_default_runs_without_a_box_where_there_is_none_and_says_why() {
             }
         }
     };
-    let end = timeout(Duration::from_secs(20), end).await.expect("in time");
+    let end = timeout(Duration::from_secs(20), end)
+        .await
+        .expect("in time");
     assert_eq!(end, Exit::Code(0));
     assert!(marker.exists());
 }

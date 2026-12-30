@@ -196,7 +196,10 @@ fn a_socket_in_a_directory_that_is_let_in_is_not_put_in_twice() {
     let plan = planned_with(&variable, &machine).unwrap();
     assert!(is_seen(&plan, socket));
     let login = plan.hide.iter().find(|one| one.writable).unwrap();
-    let in_gnupg = login.let_in.iter().filter(|one| one.name.starts_with("gnupg"));
+    let in_gnupg = login
+        .let_in
+        .iter()
+        .filter(|one| one.name.starts_with("gnupg"));
     assert_eq!(in_gnupg.count(), 1, "{:?}", login.let_in);
 }
 
@@ -315,7 +318,14 @@ fn every_way_to_a_place_is_held_from_the_outside_in() {
     }
     assert!(at("/home/u/.config").is_some() && at("/home/u/sockets").is_some());
     // Their own directories are the administrator's.
-    for fixed in ["/", "/home", "/home/u", "/run", "/run/user", "/run/user/1000"] {
+    for fixed in [
+        "/",
+        "/home",
+        "/home/u",
+        "/run",
+        "/run/user",
+        "/run/user/1000",
+    ] {
         assert_eq!(at(fixed), None, "{fixed}");
     }
 }
@@ -329,7 +339,10 @@ fn nothing_laid_beside_mimirs_directories_changes_what_a_box_is() {
     let (mimir, _) = names();
     let mut planted = mimir.clone();
     planted.push("-x");
-    assert!(!hides(&plan, Path::new("/home/u/.local/share").join(planted)));
+    assert!(!hides(
+        &plan,
+        Path::new("/home/u/.local/share").join(planted)
+    ));
     let mut shut = mimir.clone();
     shut.push("-shut");
     let shut = Path::new("/run/user/1000").join(shut);
@@ -337,7 +350,10 @@ fn nothing_laid_beside_mimirs_directories_changes_what_a_box_is() {
 
     let linked = |directory: &Path| {
         let own = directory == Path::new("/home/u/.local/share");
-        Ok(own.then(|| (mimir.clone(), What::Link)).into_iter().collect())
+        Ok(own
+            .then(|| (mimir.clone(), What::Link))
+            .into_iter()
+            .collect())
     };
     let variable = |name: &str| environment(name).map(OsString::from);
     let plan = planned_with(&variable, &linked).unwrap();
@@ -373,7 +389,10 @@ fn the_sockets_are_there_to_connect_and_the_ways_to_hosts_are_not() {
     ] {
         // Covered after its directory was let in.
         let login = plan.hide.iter().position(|one| one.writable);
-        let own = plan.hide.iter().position(|one| one.path == sockets.join(name));
+        let own = plan
+            .hide
+            .iter()
+            .position(|one| one.path == sockets.join(name));
         assert!(login.unwrap() < own.expect(name), "{name}");
         // And there before the first box, or it would not be hidden.
         assert!(made.contains(&sockets.join(name)), "{name}");

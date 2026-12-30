@@ -90,9 +90,7 @@ mod tests {
         let place = MemorySeals::open();
         let seals = Seals::new(place.clone());
         let rule = json!({"tool": "focus_pane"});
-        let counts = |seals: &Seals| {
-            matches!(seals.reading(), Reading::Open(opened) if opened.holds(RULE, ID, &rule))
-        };
+        let counts = |seals: &Seals| matches!(seals.reading(), Reading::Open(opened) if opened.holds(RULE, ID, &rule));
         assert!(seals.seal_written(RULE, ID, &rule));
         place.set_refuse_writes(true);
         assert!(!seals.take_back(RULE, ID));
