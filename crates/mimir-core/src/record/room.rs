@@ -166,7 +166,11 @@ impl RecordStore {
     /// done: once a minute ([`crate::log_ends::each_minute`]), so that a
     /// crash loses at most the counts of the last one.
     pub fn keep_counts(&self) {
-        self.keep_notes(&mut self.turn());
+        let mut turn = self.turn();
+        self.keep_notes(&mut turn);
+        // And how many wait for the vault, where the last ones came less than
+        // a second behind the last writing.
+        self.note_waiting(&mut turn, false);
     }
 
     /// The same behind something that was counted: at the `first` of its

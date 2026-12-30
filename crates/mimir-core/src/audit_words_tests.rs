@@ -11,7 +11,14 @@ use super::*;
 fn the_log_takes_every_word_there_is() {
     let lists: [&[&str]; 27] = [
         &[USER, HOOK, LOGIN, CORE, UNKNOWN],
-        &[HELLO, NO_HELLO, CORE_LINES_LOST, WAY_CONFIRMED, HOOK_CHECK],
+        &[
+            HELLO,
+            NO_HELLO,
+            CORE_LINES_LOST,
+            RECORD_NEVER_KEPT,
+            WAY_CONFIRMED,
+            HOOK_CHECK,
+        ],
         &Tool::NAMES,
         &ROLES,
         &USER_ACTIONS,
@@ -190,7 +197,10 @@ fn every_word_is_written_and_read_under_its_role() {
         .into_iter()
         .filter(|entry| {
             let line = encode(entry);
-            !AuditLog::takes(entry)
+            // The words of a change that may fail have a way of their own
+            // (`change`), and that one takes them.
+            let of_a_change = UsersChange::of_word(entry.tool).is_some();
+            AuditLog::takes(entry) == of_a_change
                 || !line
                     .and_then(|line| decode(line.trim_end().as_bytes()))
                     .is_some_and(|read| read.tool == entry.tool && read.role == entry.role)
@@ -216,6 +226,9 @@ fn every_line_with_a_writer_of_its_own_is_written_and_read() {
         reads(encode_peers(1, word, 2), word);
     }
     reads(encode_core_lines_lost(1, 1), CORE_LINES_LOST);
+    for count in [Some(7), None] {
+        reads(Some(encode_never_kept(1, count)), RECORD_NEVER_KEPT);
+    }
     reads(encode_dropped(1, Some(3), 2), "record_dropped");
     for tool in HOOK_EVENTS
         .into_iter()
@@ -253,10 +266,15 @@ fn every_word_of_the_vault_is_written_and_read() {
     let place = tempfile::tempdir().unwrap();
     let log = AuditLog::open(place.path()).unwrap();
     for word in VAULT_ACTIONS {
-        assert!(
-            log.record(&crate::vault_lock::vault_entry(word)).is_ok(),
-            "{word}"
-        );
+        match UsersChange::of_word(word) {
+            Some(change) => change::Intent::new(change)
+                .begin(&log)
+                .expect(word)
+                .succeeded(),
+            None => log
+                .record(&crate::vault_lock::vault_entry(word))
+                .expect(word),
+        }
     }
     let read = log.recent(VAULT_ACTIONS.len()).unwrap();
     assert_eq!((read.entries.len(), read.damaged), (VAULT_ACTIONS.len(), 0));

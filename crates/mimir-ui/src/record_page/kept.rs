@@ -13,7 +13,7 @@
 
 use gpui::{prelude::*, rgb, AnyElement, Div, FontWeight};
 use mimir_core::record::budget::{PANE_BYTES, PANE_HOUR_BYTES};
-use mimir_proto::RecordStatus;
+use mimir_proto::{RecordNeverKept, RecordStatus};
 use rust_i18n::t;
 
 use super::{block, note_block, said, RecordFor, RecordPage};
@@ -52,6 +52,9 @@ pub struct RecordKept {
     pub earlier_at: Option<u64>,
     /// The file beside the record that keeps those numbers, if any.
     pub limits_file: Option<String>,
+    /// Entries of earlier runs that waited for the vault and were never
+    /// recorded.
+    pub never_kept: Option<RecordNeverKept>,
 }
 
 impl Default for RecordKept {
@@ -74,6 +77,7 @@ impl Default for RecordKept {
             earlier_unwritten: 0,
             earlier_at: None,
             limits_file: None,
+            never_kept: None,
         }
     }
 }
@@ -107,6 +111,8 @@ impl RecordKept {
             kept.earlier_at = later(stored, earlier.unwritten_at_ms);
         }
         kept.limits_file.clone_from(&status.limits_file);
+        // Which pane they were of nobody can tell: said on every page.
+        kept.never_kept.clone_from(&status.never_kept);
         for limited in &status.limited {
             let Some(pane) = limited.pane else {
                 let unknown = kept.pushed_out_unknown.saturating_add(limited.pushed_out);
@@ -161,6 +167,9 @@ impl RecordKept {
             (utc_day(at), utc_time(at))
         };
         let mut lines = Vec::new();
+        if let Some(never_kept) = &self.never_kept {
+            lines.push((KeptLine::NeverKept, never_kept_text(never_kept)));
+        }
         if self.unwritten > 0 {
             let (day, time) = when(self.unwritten_at);
             let count = self.unwritten;
@@ -238,9 +247,32 @@ impl RecordKept {
     }
 }
 
+/// What an earlier run never recorded: how many and since when as far as its
+/// note said it, and that more may be missing where a note did not read.
+fn never_kept_text(never_kept: &RecordNeverKept) -> String {
+    let known = never_kept.since_ms.filter(|_| never_kept.entries > 0);
+    let Some(since) = known else {
+        return t!("record.never_kept_unknown").into_owned();
+    };
+    let mut text = t!(
+        "record.never_kept",
+        count = never_kept.entries,
+        day = utc_day(since),
+        time = utc_time(since)
+    )
+    .into_owned();
+    if never_kept.unread {
+        text.push(' ');
+        text.push_str(&t!("record.never_kept_unknown"));
+    }
+    text
+}
+
 /// A sentence of [`RecordKept::happened`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeptLine {
+    /// Entries of an earlier run were never recorded.
+    NeverKept,
     /// Entries could not be written.
     Unwritten,
     /// Entries of the panes of the page were pushed out.
@@ -258,13 +290,17 @@ impl KeptLine {
     fn is_a_warning(self) -> bool {
         matches!(
             self,
-            KeptLine::Unwritten | KeptLine::PushedOut | KeptLine::PushedOutUnknown
+            KeptLine::NeverKept
+                | KeptLine::Unwritten
+                | KeptLine::PushedOut
+                | KeptLine::PushedOutUnknown
         )
     }
 
     /// The name the page gives the sentence.
     pub fn selector(self) -> &'static str {
         match self {
+            KeptLine::NeverKept => "record-never-kept",
             KeptLine::Unwritten => "record-kept-unwritten",
             KeptLine::PushedOut => "record-kept-pushed",
             KeptLine::PushedOutUnknown => "record-kept-pushed-unknown",

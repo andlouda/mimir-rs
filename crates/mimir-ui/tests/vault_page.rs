@@ -4295,6 +4295,20 @@ fn what_the_key_says_decides_whether_there_is_a_field_for_the_pin(cx: &mut TestA
             "The master password is another way in.",
         ]
     );
+    // With hardware keys alone nothing opens it in this run: said plainly,
+    // however many there are. Fails without `only_keys_say`, or if a second
+    // key is named as a way in.
+    let over = view_of(&page, cx).key;
+    let shut = "Only hardware keys lead into this vault: once it is locked, it stays shut until \
+                you start Mimir again.";
+    for ways in [vec![desk_key()], vec![desk_key(), spare_key()]] {
+        let before = view_of(&page, cx);
+        set(&page, cx, with_ways(before, ways, over));
+        assert_eq!(key_says(&page, cx)[1..], [shut]);
+    }
+    let before = view_of(&page, cx);
+    let ways = vec![master_way(), desk_key()];
+    set(&page, cx, with_ways(before, ways, over));
 
     // This run cannot talk to hardware keys after all: one line says so.
     key_answers(&page, cx, KeyStatus::Unavailable);
@@ -7118,6 +7132,8 @@ fn locking(auto_lock: VaultAutoLock, locks_in_seconds: Option<u64>) -> VaultLock
         password_closed: false,
         suspend_watched: true,
         screen_lock_watched: false,
+        screen_saver_watched: false,
+        screen_lock_heard: false,
         held_instead: None,
         screen_lock_not_asked: false,
         memory: PROTECTED,
@@ -7169,6 +7185,13 @@ fn the_waits_and_the_choices_of_the_lock_are_said_in_both_languages() {
         "vault.auto_lock_nothing_noticed",
         "vault.auto_lock_held_not_sealed",
         "vault.auto_lock_held_no_screen_lock",
+        "vault.auto_lock_held_no_lock_yet",
+        "vault.auto_lock_saver_too",
+        "vault.auto_lock_saver_alone",
+        "vault.auto_lock_suspend_by_clocks",
+        "vault.auto_lock_suspend_not_noticed",
+        "vault.auto_lock_lock_heard",
+        "vault.auto_lock_lock_not_heard",
         "vault.locks_in",
         "vault.locks_never_by_time",
         "vault.master_failed",
@@ -7189,29 +7212,88 @@ fn the_waits_and_the_choices_of_the_lock_are_said_in_both_languages() {
 fn the_page_says_what_this_run_notices_as_the_core_says_it(cx: &mut TestAppContext) {
     let (page, cx, _events) = open(cx, open_with(vec![master_way()], Some(READY)));
     assert_eq!(page.read_with(cx, |page, _| page.noticed_says()), None);
-    for (suspend_watched, screen_lock_watched, key) in [
-        // logind is heard: a screen lock and a suspend.
-        (true, true, "vault.auto_lock_screen_noticed"),
-        // logind is not heard, the clocks still tell a suspend.
-        (true, false, "vault.auto_lock_screen_not_noticed"),
-        // Neither.
-        (false, false, "vault.auto_lock_nothing_noticed"),
-    ] {
+    // Suspend, logind, screen saver, a lock heard; and what is said. That
+    // Mimir listens and that it heard a lock are two sentences: fails if the
+    // first is taken for the second, or a source is named that is not there.
+    let (yet, heard) = ("lock_not_heard", "lock_heard");
+    let cases: [([bool; 4], &[&str]); 7] = [
+        ([true, true, false, false], &["screen_noticed", yet]),
+        ([true, true, false, true], &["screen_noticed", heard]),
+        (
+            [true, true, true, false],
+            &["screen_noticed", "saver_too", yet],
+        ),
+        // logind is not there, the screen saver is; the clocks tell a
+        // suspend, or nothing does.
+        (
+            [true, false, true, true],
+            &["saver_alone", "suspend_by_clocks", heard],
+        ),
+        (
+            [false, false, true, false],
+            &["saver_alone", "suspend_not_noticed", yet],
+        ),
+        // Neither is there.
+        ([true, false, false, false], &["screen_not_noticed"]),
+        ([false, false, false, false], &["nothing_noticed"]),
+    ];
+    for (now, keys) in cases {
+        let [suspend_watched, screen_lock_watched, screen_saver_watched, screen_lock_heard] = now;
         tell_locking(
             &page,
             cx,
             VaultLocking {
                 suspend_watched,
                 screen_lock_watched,
+                screen_saver_watched,
+                screen_lock_heard,
                 ..locking(VaultAutoLock::After30Minutes, Some(60))
             },
         );
+        let sentences: Vec<String> = keys
+            .iter()
+            .map(|key| mimir_ui::text(&format!("vault.auto_lock_{key}"), "en"))
+            .collect();
         assert_eq!(
             page.read_with(cx, |page, _| page.noticed_says()),
-            Some(mimir_ui::text(key, "en")),
-            "{key}"
+            Some(sentences.join(" ")),
+            "{keys:?}"
         );
-        assert!(shown(cx, "vault-auto-lock-noticed"), "{key}");
+        assert!(shown(cx, "vault-auto-lock-noticed"), "{keys:?}");
+    }
+}
+
+/// Where a source stands and no lock was heard yet, the line says how to try
+/// the locker; where none stands there is nothing to try. Fails if
+/// `held_instead_says` does not tell the two apart.
+#[gpui::test]
+fn the_page_says_that_the_choice_holds_once_a_lock_was_heard(cx: &mut TestAppContext) {
+    use mimir_proto::{VaultAutoLockHeld, VaultAutoLockWhy};
+    let (page, cx, _events) = open(cx, open_with(vec![master_way()], Some(READY)));
+    let thirty = auto_lock_text(VaultAutoLock::After30Minutes);
+    for (logind, saver, key) in [
+        (true, false, "vault.auto_lock_held_no_lock_yet"),
+        (false, true, "vault.auto_lock_held_no_lock_yet"),
+        (false, false, "vault.auto_lock_held_no_screen_lock"),
+    ] {
+        tell_locking(
+            &page,
+            cx,
+            VaultLocking {
+                screen_lock_watched: logind,
+                screen_saver_watched: saver,
+                held_instead: Some(VaultAutoLockHeld {
+                    auto_lock: VaultAutoLock::After30Minutes,
+                    why: VaultAutoLockWhy::ScreenLockNotHeard,
+                }),
+                ..locking(VaultAutoLock::OnlyScreenLockAndSuspend, Some(60))
+            },
+        );
+        assert_eq!(
+            page.read_with(cx, |page, _| page.held_instead_says()),
+            Some(mimir_ui::text(key, "en").replace("%{held}", &thirty)),
+            "{logind} {saver}"
+        );
     }
 }
 

@@ -367,7 +367,43 @@ fn needle(text: &str) -> String {
 }
 
 fn is_refused(entry: &LogRow) -> bool {
-    matches!(entry.outcome, LogOutcome::Refused(_))
+    matches!(entry.outcome, LogOutcome::Refused(_)) && !is_failed_change(entry)
+}
+
+/// Whether the entry is the second one about a change of the user's, which
+/// says that it failed (`mimir_core::audit::change`; and the removal of a
+/// host key, which has entries of its own). Nobody refused anything there.
+fn is_failed_change(entry: &LogRow) -> bool {
+    use mimir_core::audit;
+    let is_change = audit::change::UsersChange::of_word(&entry.tool).is_some()
+        || audit::HOST_KEY_ACTIONS.contains(&entry.tool.as_str());
+    is_change && matches!(&entry.outcome, LogOutcome::Refused(code) if code == "busy")
+}
+
+/// What became of what the entry speaks of, in words.
+fn came_of(entry: &LogRow) -> String {
+    if is_failed_change(entry) {
+        t!("audit.change_failed").into_owned()
+    } else {
+        outcome_text(&entry.outcome)
+    }
+}
+
+/// Where an address leads. The host is data: a client wrote it, or it came
+/// from a remote.
+fn address_text(address: &mimir_core::audit::LoggedAddress) -> String {
+    let Some(site) = address.site() else {
+        let bytes = address.unreadable_bytes().unwrap_or(0);
+        return t!("audit.address_unreadable", bytes = bytes).into_owned();
+    };
+    let site = as_data(site);
+    let said = match (address.has_path(), address.has_query()) {
+        (false, false) => t!("audit.address", address = site),
+        (true, false) => t!("audit.address_path", address = site),
+        (false, true) => t!("audit.address_query", address = site),
+        (true, true) => t!("audit.address_path_query", address = site),
+    };
+    said.into_owned()
 }
 
 /// [`passes`] with the text made ready once for many entries.
@@ -826,12 +862,8 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 let profile = as_data(entry.profile.as_deref()?);
                 Some(t!("audit.profile", profile = profile).into_owned())
             })
-            // A call that opened an address names it, as data: one a
-            // client wrote or one that was made from a remote.
-            .or_else(|| {
-                let address = as_data(entry.address.as_deref()?);
-                Some(t!("audit.address", address = address).into_owned())
-            }),
+            // A call that opened an address says where it leads.
+            .or_else(|| entry.address.as_ref().map(address_text)),
         level: entry
             .level
             .map(|level| t!("audit.level", level = level).into_owned()),
@@ -913,7 +945,7 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                     },
                 }
             ),
-            None => outcome_text(&entry.outcome),
+            None => came_of(entry),
         },
         refused: is_refused(entry),
     }
@@ -1190,9 +1222,10 @@ impl AuditPage {
         let mut done = 0;
         for entry in entries.iter().rev() {
             match entry.outcome {
-                LogOutcome::Refused(_) => refused += 1,
+                LogOutcome::Refused(_) if is_refused(entry) => refused += 1,
                 LogOutcome::Done => done += 1,
-                LogOutcome::Allowed
+                LogOutcome::Refused(_)
+                | LogOutcome::Allowed
                 | LogOutcome::Asked
                 | LogOutcome::ClientLeft
                 | LogOutcome::Unknown => {}

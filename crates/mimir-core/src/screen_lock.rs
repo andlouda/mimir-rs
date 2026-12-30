@@ -23,11 +23,20 @@
 //! (`crate::vault_lock::SleepWatch`).
 //!
 //! What it does not hear: a screen locker that does not tell logind that
-//! the screen is locked (neither `Lock` nor `LockedHint`). The page says so.
+//! the screen is locked (neither `Lock` nor `LockedHint`). The page says so,
+//! and until a lock was really heard "only on screen lock and suspend" does
+//! not count as "never by time" (`crate::screen_sources`). The screen saver of
+//! the desktop is a second source, heard the same way on the session bus
+//! (`crate::screen_saver`).
+//!
+//! Once the subscriptions stand the watcher reads `LockedHint` of the
+//! sessions it hears: a screen that is locked already locks the vault
+//! ([`Seen::FoundLocked`]). That is read and not heard, so it proves nothing
+//! of the locker.
 //!
 //! It sends nothing to the bus but the calls to find the session and the
-//! sessions of the user, the delay of the sleep, and the rules of what it
-//! wants to hear.
+//! sessions of the user, the question whether they are locked, the delay of
+//! the sleep, and the rules of what it wants to hear.
 //!
 //! Nothing hangs on it: without a bus, without logind, without a session,
 //! or once the connection is lost, the core is told that it watches
@@ -51,6 +60,8 @@ use zbus::export::futures_core::Stream;
 use zbus::message::Type as MessageType;
 use zbus::{Connection, MatchRule, Message, MessageStream, OwnedObjectPath, Variant};
 
+use crate::screen_sources::LockSource;
+
 /// The name of logind on the system bus. Only it may send what is heard.
 const LOGIND: &str = "org.freedesktop.login1";
 /// The object of logind's manager.
@@ -66,11 +77,13 @@ pub const RETRY_EVERY: Duration = Duration::from_secs(60);
 /// What the watcher has seen and the core not yet taken.
 const QUEUE: usize = 16;
 
-/// The bus on which logind is heard.
+/// The bus on which a screen lock is heard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScreenLockBus {
     /// The system bus of this machine, where logind is.
     System,
+    /// The bus of the user's desktop session, where its screen saver is.
+    Session,
     /// A bus at this address, for tests.
     Address(String),
 }
@@ -78,10 +91,13 @@ pub enum ScreenLockBus {
 /// What the watcher tells the core.
 #[derive(Debug)]
 pub(crate) enum Seen {
-    /// Whether the subscription to logind stands now.
+    /// Whether the subscription to this source stands now.
     Watching(bool),
-    /// The session was locked: `Lock`, or `LockedHint` became true.
+    /// The screen was locked, as the source said when it happened: `Lock`,
+    /// or `LockedHint` became true; or the screen saver became active.
     ScreenLocked,
+    /// It was locked already when the subscription began.
+    FoundLocked,
     /// The machine is about to sleep: `PrepareForSleep(true)`, with the
     /// delay logind granted, which the core drops once the vault is locked.
     Sleeping(Option<SleepDelay>),
@@ -105,20 +121,27 @@ enum Whose {
     Users(u32),
 }
 
-/// Starts the watcher on the current tokio runtime. It ends when the
-/// receiver is dropped.
-pub(crate) fn start(bus: ScreenLockBus) -> mpsc::Receiver<Seen> {
+/// Starts the watcher of this source on the current tokio runtime. It ends
+/// when the receiver is dropped.
+pub(crate) fn start(source: LockSource, bus: ScreenLockBus) -> mpsc::Receiver<Seen> {
     let (seen, receiver) = mpsc::channel(QUEUE);
-    tokio::spawn(watch(bus, seen));
+    tokio::spawn(watch(source, bus, seen));
     receiver
 }
 
-async fn watch(bus: ScreenLockBus, core: mpsc::Sender<Seen>) {
+async fn listen_to(source: LockSource, bus: &ScreenLockBus, core: &mpsc::Sender<Seen>) {
+    match source {
+        LockSource::Logind => listen(bus, core).await,
+        LockSource::ScreenSaver => crate::screen_saver::listen(bus, core).await,
+    }
+}
+
+async fn watch(source: LockSource, bus: ScreenLockBus, core: mpsc::Sender<Seen>) {
     loop {
         let tried = tokio::time::Instant::now();
         tokio::select! {
             () = core.closed() => return,
-            () = listen(&bus, &core) => {}
+            () = listen_to(source, &bus, &core) => {}
         }
         if core.send(Seen::Watching(false)).await.is_err() {
             return;
@@ -139,6 +162,8 @@ struct Listening {
     sleep: MessageStream,
     /// The delay of the next sleep, while logind grants one.
     delay: Option<SleepDelay>,
+    /// A session that is heard was locked already.
+    locked: bool,
 }
 
 /// What one message that came is.
@@ -158,6 +183,9 @@ async fn listen(bus: &ScreenLockBus, core: &mpsc::Sender<Seen>) {
         return;
     };
     if core.send(Seen::Watching(true)).await.is_err() {
+        return;
+    }
+    if listening.locked && core.send(Seen::FoundLocked).await.is_err() {
         return;
     }
     loop {
@@ -199,12 +227,18 @@ async fn listen(bus: &ScreenLockBus, core: &mpsc::Sender<Seen>) {
     }
 }
 
-async fn subscribe(bus: &ScreenLockBus) -> Option<Listening> {
+/// A connection to this bus; `None` where there is none.
+pub(crate) async fn connect(bus: &ScreenLockBus) -> Option<Connection> {
     let builder = match bus {
         ScreenLockBus::System => zbus::connection::Builder::system(),
+        ScreenLockBus::Session => zbus::connection::Builder::session(),
         ScreenLockBus::Address(address) => zbus::connection::Builder::address(address.as_str()),
     };
-    let connection = builder.build().await.ok()?;
+    builder.build().await.ok()
+}
+
+async fn subscribe(bus: &ScreenLockBus) -> Option<Listening> {
+    let connection = connect(bus).await?;
     let whose = match own_session(&connection).await {
         Some(session) => Whose::Own(session),
         None => {
@@ -227,6 +261,9 @@ async fn subscribe(bus: &ScreenLockBus) -> Option<Listening> {
     )
     .await?;
     let delay = delay_sleep(&connection).await;
+    // Read once the rules stand: a lock in between is heard or read here,
+    // and never missed.
+    let locked = is_locked_now(&connection, &whose).await;
     Some(Listening {
         connection,
         whose,
@@ -234,7 +271,42 @@ async fn subscribe(bus: &ScreenLockBus) -> Option<Listening> {
         hint,
         sleep,
         delay,
+        locked,
     })
+}
+
+/// Whether one of the sessions that are heard says now that it is locked. One
+/// that does not answer says nothing.
+async fn is_locked_now(connection: &Connection, whose: &Whose) -> bool {
+    let sessions = match whose {
+        Whose::Own(session) => vec![session.as_str().to_owned()],
+        Whose::Users(uid) => users_sessions(connection, *uid).await.unwrap_or_default(),
+    };
+    for session in &sessions {
+        if hint_of(connection, session).await {
+            return true;
+        }
+    }
+    false
+}
+
+/// `LockedHint` of a session, as logind has it now.
+async fn hint_of(connection: &Connection, session: &str) -> bool {
+    let asked = connection
+        .call_method(
+            Some(LOGIND),
+            session,
+            Some(PROPERTIES),
+            "Get",
+            &(SESSION, "LockedHint"),
+        )
+        .await;
+    let Ok(reply) = asked else {
+        return false;
+    };
+    let body = reply.body();
+    let hint = body.deserialize::<Variant<'_>>();
+    matches!(hint, Ok(Variant::Bool(true)))
 }
 
 /// The session of this process, as logind names it; `None` if it is in
@@ -347,7 +419,7 @@ fn signal<'a>(
 }
 
 /// The stream of what matches the rule, once the bus has taken the rule.
-async fn heard(
+pub(crate) async fn heard(
     connection: &Connection,
     rule: zbus::Result<MatchRule<'_>>,
 ) -> Option<MessageStream> {
@@ -356,7 +428,7 @@ async fn heard(
         .ok()
 }
 
-async fn next(stream: &mut MessageStream) -> Option<zbus::Result<Message>> {
+pub(crate) async fn next(stream: &mut MessageStream) -> Option<zbus::Result<Message>> {
     std::future::poll_fn(|context| Pin::new(&mut *stream).poll_next(context)).await
 }
 
@@ -375,3 +447,7 @@ fn locked_hint(message: &Message) -> bool {
 fn going_to_sleep(message: &Message) -> bool {
     message.body().deserialize::<bool>().unwrap_or(false)
 }
+
+#[cfg(test)]
+#[path = "screen_lock_tests.rs"]
+mod tests;

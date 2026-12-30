@@ -24,9 +24,9 @@
 //!    tries a second form: nothing is trimmed, nothing is put in another
 //!    case or another encoding.
 //! 4. **The limit of a run.** After [`WRONG_PER_RUN`] wrong PINs in one run
-//!    of the program the guard sends no more to its key, whatever the
-//!    key's count says. A right PIN in between does not take a wrong one
-//!    back.
+//!    of the program the guard sends no more, whatever the key's count says,
+//!    and also to a key that is plugged in afterwards. A right PIN in
+//!    between does not take a wrong one back.
 //! 5. **What cannot be a PIN is not sent** and costs no try: nothing at
 //!    all, fewer than four characters, more than 63 bytes, bytes that are
 //!    no text, and text with a control character in it.
@@ -71,9 +71,11 @@
 //!   then be the third in a row. That costs one try and a replug; it locks
 //!   nothing.
 //! - The wrong PINs of a run are counted by the guard. Whoever makes a
-//!   second guard for the same key in the same run starts that count
-//!   anew: one guard for each key, for as long as the program runs. The
-//!   reserve holds for any number of guards and runs.
+//!   second guard in the same run starts that count anew: one guard for
+//!   all keys, for as long as the program runs. Not one for each key: no
+//!   key says which one it is before it was sent a PIN, and after a wrong
+//!   one nobody knows which key refused it. The reserve holds for any
+//!   number of guards and runs.
 
 use std::fmt;
 
@@ -85,7 +87,7 @@ use crate::secrets::Secret;
 pub const RESERVE: u32 = 3;
 /// Below this many tries Mimir asks the user once more before it sends.
 pub const ASK_BELOW: u32 = 5;
-/// After this many wrong PINs in one run Mimir sends no more to that key.
+/// After this many wrong PINs in one run Mimir sends no more to any key.
 pub const WRONG_PER_RUN: u32 = 2;
 
 /// The tries of a key that was never wrong. FIDO2 gives a key no more, so

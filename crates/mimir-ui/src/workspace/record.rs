@@ -175,6 +175,15 @@ impl Workspace {
         }
     }
 
+    /// Whether what the page shows is of this machine, whose hooks are in the
+    /// settings files the window reads.
+    fn is_of_this_machine(&self, of: &RecordFor) -> bool {
+        match of {
+            RecordFor::Pane { pane, .. } => !self.pane_profiles.contains_key(pane),
+            RecordFor::Host { profile, .. } => profile.is_none(),
+        }
+    }
+
     /// Asks the core for the record the page shows, and where it lies, and
     /// hands both to the page.
     pub(super) fn read_record(&mut self, cx: &mut Context<Self>) {
@@ -223,6 +232,10 @@ impl Workspace {
                         state.level = Some(status.local);
                     }
                 }
+                state.level_waits = this.is_of_this_machine(&of)
+                    && state.level.is_some_and(|level| {
+                        crate::hooks_page::local_record_waits(&this.hooks_setup, level)
+                    });
                 match read {
                     Response::Record {
                         entries,

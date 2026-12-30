@@ -284,11 +284,16 @@ impl Notes {
     /// written beside the record ([`super::kept_notes`]), once an hour per
     /// pane and not once a line.
     pub fn counted(&mut self, pane: u64, now_ms: u64) -> bool {
+        self.counted_more(pane, 1, now_ms)
+    }
+
+    /// The same for several lines at once.
+    pub fn counted_more(&mut self, pane: u64, lines: u64, now_ms: u64) -> bool {
         let note = self.of(Some(pane));
         let first = note
             .over_budget_at
             .is_none_or(|last| last / HOUR_MS != now_ms / HOUR_MS);
-        note.over_budget = note.over_budget.saturating_add(1);
+        note.over_budget = note.over_budget.saturating_add(lines);
         note.over_budget_at = Some(now_ms);
         first
     }

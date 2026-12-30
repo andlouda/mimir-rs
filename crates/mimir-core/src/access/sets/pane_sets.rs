@@ -197,7 +197,7 @@ impl Gate {
         };
         let kept = self.keep_pane_sets(pane, &chosen, true, Some(given));
         if !was && !kept {
-            let _ = self.note_set(SET_OFF, Some(pane), set);
+            self.or_missing(self.note_set(SET_OFF, Some(pane), set));
         }
         // It was written, and another window may have taken it away since: that
         // one has said so in the log.
@@ -449,7 +449,7 @@ impl Gate {
         }
         let _ = self.keep_pane_sets(pane, &BTreeSet::new(), false, None);
         for set in on {
-            let _ = self.note_set(SET_OFF, Some(pane), &set);
+            self.or_missing(self.note_set(SET_OFF, Some(pane), &set));
         }
     }
 

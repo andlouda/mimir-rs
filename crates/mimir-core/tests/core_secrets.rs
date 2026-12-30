@@ -17,6 +17,8 @@ mod by_key;
 mod keep_only;
 #[path = "core_secrets/key_at_work.rs"]
 mod key_at_work;
+#[path = "core_secrets/one_guard.rs"]
+mod one_guard;
 #[path = "core_secrets/profile_secrets.rs"]
 mod profile_secrets;
 #[path = "core_secrets/same_key.rs"]
@@ -140,7 +142,7 @@ fn files(directory: &Path) -> Vec<PathBuf> {
 // two things more: it answers like a key of its own, so that the vault
 // can tell one key from another, and it can wait for a finger.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -174,6 +176,9 @@ struct Inside {
     /// The wrong PINs in a row, since the last right one and since the key
     /// was plugged in.
     row: u32,
+    /// The tries of the keys that are not plugged in now, by their number.
+    /// One that is not here was never wrong.
+    others: BTreeMap<u8, u32>,
     plugged: bool,
     /// A count the key claims in the place of its own.
     claims: Option<u32>,
@@ -217,6 +222,7 @@ impl StandIn {
                 number,
                 left: FULL,
                 row: 0,
+                others: BTreeMap::new(),
                 plugged: true,
                 claims: None,
                 mute: false,
@@ -284,9 +290,14 @@ impl StandIn {
     }
 
     /// Another key is plugged in where this one was, with the same PIN:
-    /// it answers, and its answers are its own.
+    /// it answers, its answers are its own, and so is its count.
     fn is_another_key_now(&self, number: u8) {
-        self.inside().number = number;
+        let mut inside = self.inside();
+        let (gone, left) = (inside.number, inside.left);
+        inside.others.insert(gone, left);
+        inside.left = inside.others.remove(&number).unwrap_or(FULL);
+        inside.row = 0;
+        inside.number = number;
     }
 
     fn asked_without_a_pin(&self, does: NoPin) {

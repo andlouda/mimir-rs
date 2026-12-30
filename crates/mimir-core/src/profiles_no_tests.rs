@@ -17,7 +17,9 @@ use crate::access::{
     Allows, Carried, Confirmation, Executor, Gate, PaneSession, Refusal, Reply, SET_ON,
 };
 use crate::audit::{AuditEntry, AuditError, AuditSink};
+use crate::hooks_left::{HooksLeft, KnownThere};
 use crate::seal::{MemorySeals, Seals};
+use crate::security_log::SecurityLog;
 use crate::sets::REVIEW;
 use crate::store::Store;
 
@@ -354,7 +356,9 @@ fn a_profile_that_gives_less_voids_every_yes_of_before_and_no_other_does() {
         assert!(!gate.add_rule_at(yes, &rule("server")), "vault {vault}");
 
         let yes = gate.clicked();
-        assert!(matches!(profiles.delete(&with.id), Response::Done));
+        let nothing_stays = HooksLeft::of(KnownThere::Nothing, None, &SecurityLog::default());
+        let deleted = profiles.delete(&with.id, &nothing_stays);
+        assert!(matches!(deleted, Response::Done));
         assert!(!gate.add_rule_at(yes, &rule("gone")), "vault {vault}");
         assert_eq!(gate.rules().len(), 1, "vault {vault}");
     }

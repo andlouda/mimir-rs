@@ -98,10 +98,10 @@ fn held<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Writes one entry. The page says what it says whether the log takes it or
-/// not.
+/// not; one it does not take is counted.
 fn log(setup: &HooksSetup, tool: &'static str) {
     if let Some(audit) = &setup.audit {
-        let _ = audit.record(&entry(tool));
+        audit.record_or_count(&entry(tool));
     }
 }
 

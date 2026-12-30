@@ -100,6 +100,15 @@ fn digest_of(hooks: &Value, permissions: &Value, switched_off: bool) -> String {
     text
 }
 
+/// Whether a digest of a settings file ([`digest_of`]) is one of a file with
+/// anything of Mimir's in it, a rule for permissions included. One of any
+/// other form counts as if it were.
+pub(crate) fn holds_something(digest: &str) -> bool {
+    [false, true]
+        .into_iter()
+        .all(|switched_off| digest_of(&Value::Null, &Value::Null, switched_off) != digest)
+}
+
 /// What Mimir last wrote into the settings file of a host or saw there as
 /// read, as the digest of its part, and whether the file could not be read
 /// since. Kept between two readings, and the digest between two runs

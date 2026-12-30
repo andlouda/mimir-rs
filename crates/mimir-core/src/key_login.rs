@@ -315,8 +315,8 @@ fn read_material(
 }
 
 /// Writes an entry about a key into the log of the logins, away from the
-/// runtime: `login_key_used` with the profile, `ssh_key_made` and
-/// `ssh_key_deleted` without. False if it could not be written.
+/// runtime: `login_key_used` with the profile, `ssh_key_made` without. False
+/// if it could not be written.
 pub(crate) async fn record_key_event(
     log: &Arc<AuditLog>,
     tool: &'static str,

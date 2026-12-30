@@ -269,9 +269,13 @@ async fn a_key_said_as_a_name_or_in_an_address_is_not_in_the_log() {
     let mut names = read.entries.iter().map(|entry| entry.client.as_str());
     let shown = format!("agent {hidden}");
     assert!(names.any(|name| name.starts_with(&shown)), "{read:?}");
-    let link = format!("https://example.com/?key={hidden}&next=1");
-    let has_link = |entry: &ReadEntry| entry.address.as_deref() == Some(link.as_str());
-    assert!(read.entries.iter().any(has_link), "the rest of it stays");
+    let has_link = |entry: &ReadEntry| {
+        let address = entry.address.as_ref();
+        address.is_some_and(|address| {
+            address.site() == Some("https://example.com") && address.has_query()
+        })
+    };
+    assert!(read.entries.iter().any(has_link), "where it led stays");
     let mut all = Vec::new();
     contents(logs.path(), &mut all);
     let all = String::from_utf8_lossy(&all);

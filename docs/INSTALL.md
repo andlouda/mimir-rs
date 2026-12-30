@@ -100,7 +100,7 @@ Die Vorgaben gelten, wenn die XDG-Variable fehlt oder keinen absoluten Pfad nenn
 | Beschreibung (AppStream) | `$XDG_DATA_HOME/metainfo/io.github.andlouda.Mimir.metainfo.xml` |
 | Lizenz, Urhebervermerk, Lizenztexte der Bausteine | `$XDG_DATA_HOME/doc/mimir/` (`LICENSE`, `NOTICE`, `THIRD-PARTY-LICENSES`) |
 | Manifest, vorige Version, Sperre | `$XDG_DATA_HOME/mimir-rs-install/` |
-| Mimirs Daten | `$XDG_DATA_HOME/mimir-rs/`, `mimir-rs-vault/`, `mimir-rs-record/` |
+| Mimirs Daten | `$XDG_DATA_HOME/mimir-rs/`, `mimir-rs-vault/`, `mimir-rs-record/`, `mimir-rs-record.limits.json` |
 | Schlüssel der KI-Clients (`client-keys/`), frühere Einstellungsdatei | `$XDG_CONFIG_HOME/mimir-rs/` (Vorgabe `~/.config`) |
 | Protokoll und Geometrie des Fensters | `$XDG_STATE_HOME/mimir-rs/` (Vorgabe `~/.local/state`) |
 | Sockets, nur solange Mimir läuft | `$XDG_RUNTIME_DIR/mimir-rs/` |

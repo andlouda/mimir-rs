@@ -206,7 +206,7 @@ Steht auf der Seite, dass Mimir von deinen Schlüsseln nicht weiß, ob sie versc
 
 ### Sperren
 
-**Tresor verschließen** sperrt sofort. Von selbst sperrt er sich nach 30 Minuten ohne Benutzung (wählbar: 5, 15, 30, 60 Minuten oder nur bei Bildschirmsperre und Ruhezustand). Eine Anmeldung, die ein Geheimnis liest, ist keine Benutzung. Er sperrt auch bei Bildschirmsperre und Ruhezustand. Manche Sperrprogramme melden sich nicht; dann sperrt nur die Zeit, und mit „nur bei Bildschirmsperre und Ruhezustand“ nur ein Ruhezustand. Bist du nicht sicher, wähle eine Zeit. Die Seite sagt, was in diesem Lauf bemerkt wird. Nach falschen Master-Passwörtern musst du immer länger warten.
+**Tresor verschließen** sperrt sofort. Von selbst sperrt er sich nach 30 Minuten ohne Benutzung (wählbar: 5, 15, 30, 60 Minuten oder nur bei Bildschirmsperre und Ruhezustand). Eine Anmeldung, die ein Geheimnis liest, ist keine Benutzung. Er sperrt auch bei Bildschirmsperre und Ruhezustand. Manche Sperrprogramme melden sich nicht; dann sperrt nur die Zeit. „Nur bei Bildschirmsperre und Ruhezustand“ gilt deshalb erst, wenn Mimir in diesem Lauf eine Bildschirmsperre gehört hat; bis dahin sperrt er sich auch nach 30 Minuten. Die Seite sagt, was in diesem Lauf bemerkt wird. Nach falschen Master-Passwörtern musst du immer länger warten.
 
 ### Löschen
 
@@ -332,7 +332,7 @@ Den **Verlauf** öffnest du mit Strg+Umschalt+H. Ohne Tresor liegt er unverschl�
 
 Die Seite **Protokoll** (Strg+Umschalt+L) zeigt, was KI-Clients getan haben: Zeit, Client, Werkzeug, Pane, Stufe und Ergebnis. Dazu, was du an ihrem Zugang und an den Hooks geschaltet hast, und jede Handlung am Tresor. Du kannst filtern und suchen.
 
-Nie darin steht, was ein Client getippt oder ausgeführt hat, und nichts, das ein Pane zeigt. Die Adresse eines Links, den ein Client öffnen wollte, steht dagegen ganz darin. Mimir schreibt keine Terminal-Ausgabe und keine Eingaben auf die Platte. Eine Ausnahme: Prompts und Antworten, wenn du ihre Aufzeichnung einschaltest.
+Nie darin steht, was ein Client getippt oder ausgeführt hat, und nichts, das ein Pane zeigt. Von einem Link, den ein Client öffnen wollte, steht nur darin, zu welchem Host er führt und ob ein Pfad oder eine Abfrage dabei war. Mimir schreibt keine Terminal-Ausgabe und keine Eingaben auf die Platte. Eine Ausnahme: Prompts und Antworten, wenn du ihre Aufzeichnung einschaltest.
 
 ## Einstellungen und was Mimir wo speichert
 
@@ -343,7 +343,7 @@ Die Seite **Einstellungen** nennt jede Datei und jedes Verzeichnis mit seinem Zw
 | Programme `mimir`, `mimir-hook` | `~/.local/bin/` |
 | Profile, Regeln, Namen, Ordner, Sitzungsliste | `~/.local/share/mimir-rs/` |
 | Tresor | `~/.local/share/mimir-rs-vault/` |
-| Aufzeichnung der Agenten | `~/.local/share/mimir-rs-record/` |
+| Aufzeichnung der Agenten | `~/.local/share/mimir-rs-record/`, daneben `mimir-rs-record.limits.json` |
 | Schlüssel der KI-Clients (unverschlüsselt, nur für dich lesbar) | `~/.config/mimir-rs/client-keys/` |
 | Protokoll, Aufteilung des Fensters | `~/.local/state/mimir-rs/` |
 | Sockets, solange Mimir läuft | `$XDG_RUNTIME_DIR/mimir-rs/` |

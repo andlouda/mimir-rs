@@ -46,7 +46,8 @@
 //! 5. writes one entry to the audit log, and gives up without changing a
 //!    file if that fails,
 //! 6. renames the backup and then the file into place. The file keeps its
-//!    mode; a new one gets 0600.
+//!    mode; a new one gets 0600. If that fails, a second entry says so
+//!    ([`crate::audit::change`]).
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
@@ -57,7 +58,12 @@ use std::path::{Path, PathBuf};
 use mimir_proto::RecordLevel;
 use serde_json::{json, Map, Value};
 
-use crate::audit::{AuditEntry, AuditOutcome, AuditSink, USER};
+use crate::audit::change::{Intent, UsersChange};
+use crate::audit::AuditSink;
+
+mod recording;
+
+pub use recording::{recording_gap, RecordingGap};
 
 /// The most bytes a settings file may have. Larger is no settings file
 /// this page reads or writes.
@@ -1100,18 +1106,28 @@ pub enum Change {
 /// [`crate::audit::HOOK_ACTIONS`], or of [`crate::audit::CHECK_ACTIONS`]
 /// for the checking hook.
 pub fn action(which: Which, change: Change) -> &'static str {
+    as_logged(which, change).word()
+}
+
+/// A write as the log tells of it: with a second entry if it fails.
+fn as_logged(which: Which, change: Change) -> UsersChange {
     match (which, change) {
-        (Which::User, Change::Written) => "hooks_user_written",
-        (Which::Mimir, Change::Written) => "hooks_mimir_written",
-        (Which::User, Change::RecommendedOn) => "hooks_user_recommended_on",
-        (Which::User, Change::RecommendedOff) => "hooks_user_recommended_off",
-        (Which::Mimir, Change::RecommendedOn) => "hooks_mimir_recommended_on",
-        (Which::Mimir, Change::RecommendedOff) => "hooks_mimir_recommended_off",
-        (Which::User, Change::CheckingOn) => "hooks_user_checking_on",
-        (Which::User, Change::CheckingOff) => "hooks_user_checking_off",
-        (Which::Mimir, Change::CheckingOn) => "hooks_mimir_checking_on",
-        (Which::Mimir, Change::CheckingOff) => "hooks_mimir_checking_off",
+        (Which::User, Change::Written) => UsersChange::HooksUserWritten,
+        (Which::Mimir, Change::Written) => UsersChange::HooksMimirWritten,
+        (Which::User, Change::RecommendedOn) => UsersChange::HooksUserRecommendedOn,
+        (Which::User, Change::RecommendedOff) => UsersChange::HooksUserRecommendedOff,
+        (Which::Mimir, Change::RecommendedOn) => UsersChange::HooksMimirRecommendedOn,
+        (Which::Mimir, Change::RecommendedOff) => UsersChange::HooksMimirRecommendedOff,
+        (Which::User, Change::CheckingOn) => UsersChange::HooksUserCheckingOn,
+        (Which::User, Change::CheckingOff) => UsersChange::HooksUserCheckingOff,
+        (Which::Mimir, Change::CheckingOn) => UsersChange::HooksMimirCheckingOn,
+        (Which::Mimir, Change::CheckingOff) => UsersChange::HooksMimirCheckingOff,
     }
+}
+
+/// The entry of the log for what the user asked for.
+fn intent(request: Request) -> Intent {
+    Intent::new(as_logged(request.which, request.change)).at(request.time)
 }
 
 /// The command of Mimir's recording hook on this machine ("Aufzeichnung
@@ -1491,33 +1507,15 @@ pub fn save_checking(
         return Ok(Saved::Unchanged);
     }
     let mode = named.as_ref().map_or(0o600, |named| named.mode() & 0o777);
-    let entry = AuditEntry {
-        time: request.time,
-        role: USER,
-        client: crate::access::WINDOW.to_owned(),
-        tool: action(request.which, request.change),
-        level: None,
-        pane: None,
-        profile: None,
-        key: None,
-        size: None,
-        address: None,
-        allowed_by: None,
-        named: false,
-        outcome: AuditOutcome::Done,
-        local_port: None,
-        remote_port: None,
-        ssh_key: None,
-    };
+    let intent = intent(request);
     let Some(content) = content else {
         // Nothing is changed that the log does not know of.
-        if audit.record(&entry).is_err() {
-            return Err(SaveError::Audit);
-        }
-        crate::writing::file(|| fs::remove_file(path))?;
+        intent
+            .carry_out(audit, || crate::writing::file(|| fs::remove_file(path)))
+            .map_err(|_| SaveError::Audit)??;
         return Ok(Saved::Written);
     };
-    write(path, current.as_deref(), &content, mode, &entry, audit)?;
+    write(path, current.as_deref(), &content, mode, intent, audit)?;
     Ok(Saved::Written)
 }
 
@@ -1926,25 +1924,8 @@ pub fn save(
         return Ok(Saved::Unchanged);
     };
     let mode = named.as_ref().map_or(0o600, |named| named.mode() & 0o777);
-    let entry = AuditEntry {
-        time: request.time,
-        role: USER,
-        client: crate::access::WINDOW.to_owned(),
-        tool: action(request.which, request.change),
-        level: None,
-        pane: None,
-        profile: None,
-        key: None,
-        size: None,
-        address: None,
-        allowed_by: None,
-        named: false,
-        outcome: AuditOutcome::Done,
-        local_port: None,
-        remote_port: None,
-        ssh_key: None,
-    };
-    write(path, current.as_deref(), &content, mode, &entry, audit)?;
+    let intent = intent(request);
+    write(path, current.as_deref(), &content, mode, intent, audit)?;
     Ok(Saved::Written)
 }
 
@@ -2019,10 +2000,10 @@ fn write(
     previous: Option<&[u8]>,
     content: &[u8],
     mode: u32,
-    entry: &AuditEntry,
+    intent: Intent,
     audit: &dyn AuditSink,
 ) -> Result<(), SaveError> {
-    crate::writing::file(|| write_uncounted(path, previous, content, mode, entry, audit))
+    crate::writing::file(|| write_uncounted(path, previous, content, mode, intent, audit))
 }
 
 fn write_uncounted(
@@ -2030,7 +2011,7 @@ fn write_uncounted(
     previous: Option<&[u8]>,
     content: &[u8],
     mode: u32,
-    entry: &AuditEntry,
+    intent: Intent,
     audit: &dyn AuditSink,
 ) -> Result<(), SaveError> {
     let parent = path
@@ -2062,34 +2043,49 @@ fn write_uncounted(
             return Err(error);
         }
     };
-    // Nothing is changed that the log does not know of.
-    if audit.record(entry).is_err() {
-        discard_backup(&backup);
-        file.discard();
-        return Err(SaveError::Audit);
+    // Nothing is changed that the log does not know of, and it hears of it
+    // if the change fails after that.
+    let put = intent.carry_out(audit, || {
+        put_in_place(path, previous, backup.as_ref(), &file)
+    });
+    match put {
+        Ok(Ok(())) => {}
+        Ok(Err(failed)) => {
+            // What is in its place already has no temporary name any more.
+            discard_backup(&backup);
+            file.discard();
+            return Err(failed);
+        }
+        Err(_) => {
+            discard_backup(&backup);
+            file.discard();
+            return Err(SaveError::Audit);
+        }
     }
+    if let Ok(directory) = File::open(parent) {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
+/// Renames the backup and the file into place, if the file still is what it
+/// was.
+fn put_in_place(
+    path: &Path,
+    previous: Option<&[u8]>,
+    backup: Option<&Prepared>,
+    file: &Prepared,
+) -> Result<(), SaveError> {
     // Preparing brought two files to the disk and an entry into the log,
     // which takes time: what Claude Code wrote into the file meanwhile is
     // not lost.
     let now = read_file(path).map(|found| found.map(|(bytes, _)| bytes));
     if now.as_ref().map(|found| found.as_deref()) != Ok(previous) {
-        discard_backup(&backup);
-        file.discard();
         return Err(SaveError::Changed);
     }
-    if let Some(backup) = &backup {
-        if let Err(error) = fs::rename(&backup.temporary, &backup.target) {
-            backup.discard();
-            file.discard();
-            return Err(error.into());
-        }
+    if let Some(backup) = backup {
+        fs::rename(&backup.temporary, &backup.target)?;
     }
-    if let Err(error) = fs::rename(&file.temporary, &file.target) {
-        file.discard();
-        return Err(error.into());
-    }
-    if let Ok(directory) = File::open(parent) {
-        let _ = directory.sync_all();
-    }
+    fs::rename(&file.temporary, &file.target)?;
     Ok(())
 }

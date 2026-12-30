@@ -338,7 +338,7 @@ impl Gate {
             let refusal = fixed(RefusalCode::RateLimited, TOO_MANY_HELLOS);
             if noted {
                 let outcome = AuditOutcome::Refused(refusal.code);
-                let _ = self.audit.record(&entry(outcome));
+                self.audit.record_or_count(&entry(outcome));
             }
             return Err(refused(None, refusal));
         }
@@ -451,9 +451,9 @@ impl Gate {
                 None => (self.name_of_nobody(knock.name), HELLO),
             };
             let role = role.map_or(UNKNOWN_ROLE, Role::name);
-            // Refused either way; the entry is written if it can be.
+            // Refused either way; an entry that cannot be written is counted.
             let entry = self.hello_entry(role, name, tool, AuditOutcome::Refused(refusal.code));
-            let _ = self.audit.record(&entry);
+            self.audit.record_or_count(&entry);
         }
         refused(None, refusal)
     }
@@ -480,7 +480,7 @@ impl Gate {
         if is_due(&mut self.state().clients.no_hello_noted, now) {
             let outcome = AuditOutcome::Refused(RefusalCode::Protocol);
             let entry = self.hello_entry(UNKNOWN_ROLE, UNNAMED.to_owned(), NO_HELLO, outcome);
-            let _ = self.audit.record(&entry);
+            self.audit.record_or_count(&entry);
         }
     }
 
@@ -495,7 +495,7 @@ impl Gate {
             allowed_by: id,
             ..self.hello_entry(client.role.name(), client.name.clone(), HELLO, outcome)
         };
-        let _ = self.audit.record(&entry);
+        self.audit.record_or_count(&entry);
         refused(None, fixed(RefusalCode::Busy, NO_PLACE))
     }
 

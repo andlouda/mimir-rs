@@ -29,6 +29,7 @@ pub(super) fn key_of(word: &str) -> Option<&'static str> {
         "vault_secret_stored" => "audit.tool_vault_secret_stored",
         "vault_secret_forgotten" => "audit.tool_vault_secret_forgotten",
         mimir_core::audit::CORE_LINES_LOST => "audit.tool_core_lines_lost",
+        mimir_core::audit::RECORD_NEVER_KEPT => "audit.tool_record_never_kept",
         _ => return None,
     })
 }

@@ -78,6 +78,7 @@ use chain::{Chain, HopLogin};
 pub use local_version::{Lacks, LocalSsh, OpenSshVersion};
 use one_below::listed_files;
 use own_connection::{OwnConnection, NO_CONNECTION};
+pub(crate) use standing::noted_on_host;
 pub(crate) use way_settings::{
     compared as settings_compared, fits as settings_fit, Compared as SettingsCompared,
 };
