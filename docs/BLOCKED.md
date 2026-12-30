@@ -5480,7 +5480,7 @@ Ersetzt die Punkte "N5, zum Teil" und "Offen gelassen: N8 bis N11" vom 27. Dezem
 
 Nicht abdecken kann es: die Zeiten in einer Sitzungsdatei (N11), was tmux sagt, und eine Isolation, von der Mimir nie erfuhr.
 
-## Der Vermerk der isolierten Panes: Betreten, Absturz, mehrere Mimir (29. Dezember 2026, Zweig `w-iso5`; geschrieben, nicht gebaut, nicht getestet)
+## Der Vermerk der isolierten Panes: Betreten, Absturz, mehrere Mimir (29. Dezember 2026, Zweig `w-iso5`; gebaut und getestet am 30. Dezember 2026)
 
 - **M1, für den Eigentümer, Frage:** Was gilt beim Betreten einer Sitzung von früher, wenn es einen Tresor gibt und der Vermerk kein Siegel trägt? **Entscheidung:** wie beim Fortsetzen: isoliert. **Folge:** Mit einem Tresor beginnt nach jedem Neustart von Mimir **jede** Sitzung, die schon da war, isoliert, auf diesem Rechner und auf Hosts, auch wenn du sie im letzten Lauf aufgehoben hattest oder sie nie isoliert war; du hebst sie auf, und das gilt bis zum Ende dieses Laufs. So bleibt es, bis es ein Siegel über den Vermerk gibt. Das Fenster sagt es einmal je Lauf. Du kannst es zurücknehmen; dann kann ein Programm mit deinen Rechten eine isoliert verlassene Sitzung zwischen zwei Läufen freigeben.
 - **M1, gemerkte Sitzungen auf Hosts:** Deren Liste trägt ein Siegel und sagt auch, ob eine Sitzung isoliert war. **Entscheidung:** Sie öffnet hier trotzdem nichts, damit überall dieselbe Regel gilt. Das wäre die erste Stelle, an der man es für dich bequemer machen könnte, ohne auf das Siegel über den Vermerk zu warten.
@@ -5498,7 +5498,7 @@ Nicht abdecken kann es: die Zeiten in einer Sitzungsdatei (N11), was tmux sagt, 
 - **L3 (N11), zum Teil geschlossen:** Eine Datei, die laut Dateisystem vor dem Ende der letzten Isolation angelegt wurde, setzt isoliert fort. Eine Kopie umgeht das weiter.
 - **L4, offen gelassen:** Der Raum der Prüfungen (`knocks.rs`) nach dem Namen des Clients zu ordnen geht an dieser Stelle nicht: Die Prüfung steht mit Absicht vor dem Tor, und dort ist der Name nur behauptet, der Schlüssel ungeprüft. Nach einem behaupteten Namen zu ordnen gäbe jedem Programm das Mittel, unter dem Namen des echten Clients dessen Platz zu nehmen. Es bräuchte eine Prüfung des Schlüssels im Tor ohne Eintrag und ohne Folgen vor der Prüfung der Abstammung.
 
-### Was ein Programm in einem anderen Pane erreicht, und was von `w-iso5` offen war (30. Dezember 2026, Zweig `w-iso6`; geschrieben, nicht gebaut, nicht getestet)
+### Was ein Programm in einem anderen Pane erreicht, und was von `w-iso5` offen war (30. Dezember 2026, Zweig `w-iso6`; gebaut und getestet am 30. Dezember 2026)
 
 - **Für den Eigentümer, wartet auf dein Ja:** Sollen Panes, die **isoliert beginnen** (Server-Profil, als isoliert geöffnet), ohne tmux laufen? Dann liest und tippt dort kein tmux-Befehl aus einem anderen Pane mehr. **Empfehlung:** ja. **Preis:** Endet Mimir oder reißt die Verbindung ab, endet auch das Programm in diesem Pane; wieder betreten geht nicht. Ein Pane, das du erst später isolierst, liegt schon in tmux und bleibt erreichbar. Nicht gebaut. Die beiden anderen Bauweisen (eigener tmux-Server, Verlauf leeren) und warum nicht: `docs/SPEC.md`, "Was Stufen und isolierte Panes begrenzen".
 - **S4, ersetzt "Offen bis zum Siegel" oben, Frage:** Ein entfernter Eintrag ließ mit einem Tresor den Agenten einer Sitzung ohne Pane als Client herein. **Entscheidung:** Es gilt dieselbe Regel wie beim Betreten: Jede tmux-Sitzung von vor diesem Start zählt, bis du sie geöffnet und ihre Isolation aufgehoben hast. **Folge für dich:** Mit einem Tresor wird nach jedem Start ein Client, der in einer solchen Sitzung läuft, abgewiesen, bis du das getan hast.
@@ -5557,7 +5557,7 @@ Nicht abdecken kann es: die Zeiten in einer Sitzungsdatei (N11), was tmux sagt, 
 - **Offen (niedrig):** Zwei Fenster wählen zugleich zwei verschiedene Sperrlisten für "nur sperren": Es gilt die zuletzt geschriebene.
 - **Offen (niedrig, braucht die Oberfläche):** Beim ersten Mal sagt das Fenster weiter nur ungefähr, warum es kein Ja gab (L4 bis L6 der Prüfung von `9f0e38b7`), und die Ablehnung eines alten Formulars durch den Kern kommt auf Englisch (L7).
 
-### Ein Ja schreibt nie an Ort und Stelle (29. Dezember 2026, Zweig `w-gv4`; geschrieben, nicht gebaut, nicht getestet)
+### Ein Ja schreibt nie an Ort und Stelle (29. Dezember 2026, Zweig `w-gv4`; gebaut und getestet am 30. Dezember 2026)
 
 - **Frage:** Die Entwurfsprüfung schlug vor, dass jedes Ja einen neuen Eintrag mit neuer Nummer schreibt und den alten zuletzt beendet. Überall? **Entscheidung:** Nein. Jedes Ja schreibt einen Entwurf mit eigenem Namen und setzt ihn in einem Schritt ein; jedes Nein nimmt vorher alle Entwürfe weg. Neue Nummern bleiben dort, wo es sie schon gab (Sets eines Panes, "nur sperren"). **Grund:** Sets, Vorlagen, Sperrlisten und Clients werden mit ihrer Nummer genannt, auch in versiegelten Profilen. Und löscht ein Nein den alten Eintrag, während der neue schon daliegt, wäre das Nein nach einem Abbruch ohne Siegel verloren.
 - **Frage:** Ein Ja bricht nach dem Siegel und vor dem Einsetzen ab. Gilt es? **Entscheidung:** Ja, wenn der Entwurf noch da ist, denn jedes Nein hätte ihn weggenommen; Mimir setzt ihn beim nächsten Ordnen der Siegel ein. Gab es vorher keinen Eintrag, geht das Siegel. **Folge:** Bis dahin gilt ein solcher Eintrag nicht. Der Entwicklermodus gilt erst ab dem Start danach.
@@ -5568,7 +5568,7 @@ Nicht abdecken kann es: die Zeiten in einer Sitzungsdatei (N11), was tmux sagt, 
 - **Offen (niedrig):** "Aufheben" für eine Sitzung ohne Pane und das Wegräumen unlesbarer Stufen löschen ihre Einträge weiter direkt. Ein Nein dazu ohne den Zug steht außer im Eintrag im Register, und das wird zuletzt angehoben. Profile, Selbstsperre und Stufe der Aufzeichnung schreibt der Kern im Zug, aber ohne Entwurf.
 - **Offen (niedrig):** L2 der Entwurfsprüfung: Wird das Verzeichnis der Notizen verschoben, während ein Fenster ein ungesagtes Nein hat, geht dessen Sperre mit dem alten Verzeichnis.
 
-### Nach der Prüfung von `w-gv4` (30. Dezember 2026, Zweig `w-gv4b`; geschrieben, nicht gebaut, nicht getestet)
+### Nach der Prüfung von `w-gv4` (30. Dezember 2026, Zweig `w-gv4b`; gebaut und getestet am 30. Dezember 2026)
 
 - **Frage** (B1): Ein Ja zu einem Set beendete jede andere Wahl der Sitzung, auch die eines Nein, das inzwischen kam; ohne Wahl entschied wieder das Profil, und das ausgeschaltete Set war an. Was darf ein Ja beenden? **Entscheidung:** nur, was es im Zug vor seinem Schreiben gelesen hat. Dazu steht ein Nein ohne den Zug immer auch neben dem Tresor, auch wenn gerade nichts an zu sein scheint, und auch das Isolieren. **Folge:** Hält ein fremdes Programm die Sperre, belegt auch das Ausschalten eines Sets, das nie an war, einen Platz im Register neben dem Tresor.
 - **Frage:** Wer sagt im Protokoll, was dabei ausgeht? **Entscheidung:** das Fenster mit dem Nein, für beide Wahlen, sofern beide zählten. Das Fenster mit dem Ja antwortet "nicht an" und schreibt nichts mehr.
@@ -5580,7 +5580,7 @@ Nicht abdecken kann es: die Zeiten in einer Sitzungsdatei (N11), was tmux sagt, 
 - **Nachgeprüft** (Punkt 7 der Prüfung): Ein Siegel, das ein Abbruch vor dem zweiten Blick stehen lässt, passt nach einem Nein zu demselben Eintrag nicht mehr. Ein Test hält das fest, mit Tresor und mit Vermerken.
 - **Offen (niedrig):** Vom Entwicklermodus gilt bei zwei Einträgen weiter der neueste. Mimir schreibt ihn an derselben Nummer, zwei entstehen also nur von außen.
 
-### Nach der Prüfung von `w-gv4b` (30. Dezember 2026, Zweig `w-gv4c`; geschrieben, nicht gebaut, nicht getestet)
+### Nach der Prüfung von `w-gv4b` (30. Dezember 2026, Zweig `w-gv4c`; gebaut und getestet am 30. Dezember 2026)
 
 - **Frage** ((a) der Prüfung, ersetzt die Antwort oben): Welche Änderung eines Profils ist ein Nein? **Entscheidung:** jede, von der nicht feststeht, dass sie nur gibt. Nur gibt: ein Set mehr, kein Server mehr, nach Agenten suchen, jetzt eigenständig, jetzt "nur sperren", Zwischenablage erlaubt. Kein Recht berühren: Name, tmux, Anordnung auf dem Host, abgelehntes Angebot der Hooks. Alles andere zählt, auch ein anderer Host und eine andere Sperrliste; vorher waren sie mit Absicht ausgenommen, aber ein versäumtes Nein ist schlimmer als ein Ja, das du noch einmal klickst. Ein neues Feld im Profil lässt sich nicht bauen, bevor jemand es einordnet. **Folge:** Auch "Hooks einrichten" auf einem Host macht ein Ja, das in diesem Moment in einem anderen Fenster wartet, zu nichts.
 - **Frage** (C-1, ersetzt C1 oben): Zwei Einträge zu "nur sperren" zählen und sagen Verschiedenes. Welcher bleibt? **Entscheidung:** keiner. Der Hook fragt, das steht im Register (ohne Tresor daneben) und einmal im Protokoll. **Folge:** Bricht Mimir genau zwischen dem neuen und dem alten Eintrag ab, wählst du "nur sperren" noch einmal, obwohl du es beide Male wolltest. **Grund:** Das Register nennt dann noch die alte Liste und der Zeitstempel ist fälschbar; so konnte eine weitere Liste gelten als die zuletzt gewählte. Sagen beide genau dasselbe, bleibt der neueste.
@@ -5589,7 +5589,7 @@ Nicht abdecken kann es: die Zeiten in einer Sitzungsdatei (N11), was tmux sagt, 
 - **Offen (niedrig, aus der Prüfung):** B-1: Im Protokoll kann ein Set zuletzt als "an" stehen, das ein Nein gerade verhindert hat; an ist es nicht. D-1: Nimmt ein Nein zu derselben Stufe den Entwurf eines Anhebens weg, bekommt der Eintrag das Siegel der alten, höheren Stufe; es gilt die niedrigere, und das Ordnen räumt auf.
 - **Ohne Test:** Zwischen Blick und Einsetzen beim Zurückschreiben einer Stufe (`level_back_in_place`) kommt keiner der Tests heran; der Grund steht an der Funktion.
 
-## Hooks ohne Mimir, Selbstsperre, PINs (30. Dezember 2026, Zweig `w-told`; geschrieben, nicht gebaut, nicht getestet)
+## Hooks ohne Mimir, Selbstsperre, PINs (30. Dezember 2026, Zweig `w-told`; gebaut und getestet am 30. Dezember 2026)
 
 Regeln in `docs/SPEC.md` ("Hooks ausschalten, Profil löschen", "Erst gehört, dann geglaubt", Obergrenze je Lauf bei den Hardware-Schlüsseln).
 
@@ -5601,7 +5601,7 @@ Regeln in `docs/SPEC.md` ("Hooks ausschalten, Profil löschen", "Erst gehört, d
 - **Frage:** Zählt eine Sitzung, die beim Abonnieren schon gesperrt ist, als gehört? **Entscheidung:** nein. Der Tresor sperrt, aber ein gelesener Zustand beweist nicht, dass eine Sperre gemeldet wird.
 - **Frage:** Ein Wächter je Hardware-Schlüssel statt einem für alle? **Entscheidung:** einer für alle. Vor einer PIN weist sich kein Schlüssel aus, und nach einer falschen weiß Mimir nicht, welches Gerät es war. **Folge:** Hat dein Tresor nur Hardware-Schlüssel, bleibt er nach zwei falschen PINs zu, bis du Mimir neu startest.
 
-## Das Protokoll und die Aufzeichnung sagen, was fehlt (30. Dezember 2026, Zweig `w-told`; geschrieben, nicht gebaut, nicht getestet)
+## Das Protokoll und die Aufzeichnung sagen, was fehlt (30. Dezember 2026, Zweig `w-told`; gebaut und getestet am 30. Dezember 2026)
 
 Regeln in `docs/SPEC.md` ("Das Protokoll des Kerns", "Aufzeichnung der Agenten", "Werkzeuge, die Adressen öffnen").
 
@@ -5613,7 +5613,7 @@ Regeln in `docs/SPEC.md` ("Das Protokoll des Kerns", "Aufzeichnung der Agenten",
 - **Frage:** Alte Zeilen mit ganzen Adressen umschreiben? **Entscheidung:** nein. Mimir ändert keine Zeile seines Protokolls; die Seite zeigt sie gekürzt, und sie gehen mit der ältesten Datei.
 - **Frage:** Eine höhere Stufe der Aufzeichnung ohne neuen Hook-Eintrag wirksam machen? **Entscheidung:** nein. Der Hook müsste dann immer Prompts schicken und Mimir sie verwerfen. Besser kommt an, was gewählt ist; die Seite sagt, dass die Wahl noch nicht gilt, und ein Knopf schreibt den Eintrag.
 
-## Derselbe Hardware-Schlüssel, zweimal (29. Dezember 2026, Zweig `w-vault3`; geschrieben, nicht gebaut, nicht getestet)
+## Derselbe Hardware-Schlüssel, zweimal (29. Dezember 2026, Zweig `w-vault3`; gebaut und getestet am 30. Dezember 2026)
 
 Regel in `docs/SPEC.md`, "Derselbe Hardware-Schlüssel wird nicht zweimal eingetragen". Entscheidung 20 ist damit geschlossen, was "doppelt wird blockiert" angeht.
 
@@ -5626,3 +5626,12 @@ Regel in `docs/SPEC.md`, "Derselbe Hardware-Schlüssel wird nicht zweimal einget
 - **Master-Passwort vergessen *und* ein Schlüssel verloren: geschlossen**, keine Frage mehr (geschrieben, nicht kompiliert, nicht getestet). "Nur behalten, was da ist" entfernt mit einem übrigen Zugang alle anderen in einer Handlung und setzt dabei auf Wunsch ein neues Master-Passwort. Regel in `docs/SPEC.md`. Selbst entschieden: Der Zugang, der beweist, muss selbst bleiben. Das Protokoll nennt keine Namen der entfernten Zugänge, weil es das nirgends tut; es hat je Zugang eine Zeile. Einen Tresor im Format 2 übernimmt man zuerst.
 - **Frage:** Wie liest sich ein eigenes Geheimnis, dessen erster Schreibvorgang begonnen wurde und dessen Datei fehlt? **Entscheidung:** je Geheimnis, in der Tabelle in `secrets/own.rs`: fehlend, wo es keinen anderen Zeugen gibt (Marken der Isolation, Aufzeichnung der Zugänge, Enden der Protokolle), sonst nie dagewesen. **Folge:** Fällt genau beim allerersten Schreiben der Protokoll-Enden der Strom aus, steht einmal `vault_log_cut` im Protokoll, obwohl nichts gekürzt wurde.
 - **Nicht bewiesen ohne deinen echten Schlüssel:** ob er für ein fremdes Credential 0x2E oder 0x22 meldet, und ob mit oder ohne Berührung. Die Worte der Bibliothek dafür sind aus ihrem Quelltext (`ctap-hid-fido2` 3.6.1, `ctapdef.rs`) abgeschrieben, nicht an einem Gerät gesehen. Meldet er etwas anderes, lehnt Mimir jeden zweiten Schlüssel ab: streng, aber lästig. Ebenso, ob der Tausch zweier Schlüssel in einem Lauf klappt und wie oft jeder dabei berührt werden will. Testplan G.3 bis G.4c.
+
+## Beim Bauen des Stapels vom 30. Dezember 2026 gefunden (`w-next`, `w-iso6`, `w-told`)
+
+- **Frage:** Ein Nein, das ohne Tresor zwischen zwei Sets-Einträge einer Sitzung fiel, schaltete drei Sets aus, und keine Zeile im Protokoll sagte es: Die Merkzettel der Einträge waren schon gelöscht, bevor gefragt wurde, ob beide galten. **Entscheidung:** erst fragen, dann löschen (`access/sets/taken.rs`).
+- **Frage:** Beginnt ein Pane isoliert, sagte das Fenster "Sie lesen, was ab hier kommt". Das stimmt nur für ein Pane, das nicht isoliert ist. **Entscheidung:** ein eigener Satz (`notice.pane_began_closed_isolated`).
+- **Frage:** Mimir hört seit `w-told` auch den Bildschirmschoner auf dem Sitzungsbus; die Seite Einstellungen nannte diese Verbindung nicht. **Entscheidung:** Sie steht jetzt dort.
+- **Frage:** Stehen beim ersten Anlegen des Registers zwei Wahlen von Sets für eine Sitzung da, beendete `w-gv4b` erst eine, und die andere galt. **Entscheidung:** Die Regel der Übernahme geht vor: nichts ist an, beide Einträge bleiben stehen. Geordnet wird erst, wenn es das Register gibt (`access/drafts.rs`).
+- **Offen:** Bei Schriftgröße 20 und einem Fenster von 640 Pixeln ist die Sidebar 417 Pixel breit (sie folgt der Schrift). Der Seite bleiben gut 220, und "Zurück zu den Panes" steht über dem Rand der Sidebar. Wer die Sidebar schmaler zieht, hat Platz. Sauber wäre eine Obergrenze nach der Breite des Fensters, solange niemand gezogen hat.
+- **Offen:** Die Wege des Tresors mit einem Hardware-Schlüssel sind im gebauten Programm nicht angesehen: Der Testmodus spricht mit keinem Schlüssel.

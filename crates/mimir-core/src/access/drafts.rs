@@ -29,10 +29,14 @@ impl Gate {
     /// for then nobody is in the middle of a yes; and not while the vault is
     /// locked, for then nobody can tell. Part of [`Gate::settle_seals`].
     pub(super) fn settle_drafts(&self, store: &Store) {
-        if store.prepared().is_empty()
-            && self.second_choices(store).is_empty()
-            && self.second_local_modes(store).0.is_empty()
-        {
+        // The opening that makes the register leaves every entry of before as it
+        // stands, and takes from two that nothing is on (`Gate::settle_limits`).
+        // Were one ended first, the other would count.
+        let taken_over =
+            !matches!(self.seals().reading(), Reading::Open(_)) || self.seals().limits_marked();
+        let are_single =
+            || self.second_choices(store).is_empty() && self.second_local_modes(store).0.is_empty();
+        if store.prepared().is_empty() && (!taken_over || are_single()) {
             return;
         }
         let turn = self.kept_turn();
@@ -45,6 +49,9 @@ impl Gate {
             for ready in store.prepared() {
                 self.settle_draft(store, &reading, &ready);
                 store.forget_prepared(&ready);
+            }
+            if !taken_over {
+                return false;
             }
             let second = self.second_choices(store);
             if !second.is_empty() {

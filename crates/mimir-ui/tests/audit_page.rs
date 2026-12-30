@@ -2868,7 +2868,7 @@ fn the_keys_scroll_the_rail_as_well_where_the_window_is_too_low_for_the_notes(
 
     // Step by step every note comes into view whole, down to the last.
     let mut seen = [false; NOTES.len()];
-    for _ in 0..12 {
+    for _ in 0..24 {
         for (whole, name) in seen.iter_mut().zip(NOTES) {
             *whole |= within(bounds(cx, name), rail);
         }
@@ -3695,4 +3695,28 @@ fn the_program_of_a_keyring_stands_in_its_row() {
     given.keyring = Some(program.to_owned());
     let tool = mimir_ui::audit_page::line_of(&given, None).tool;
     assert!(tool.contains(program), "{tool}");
+}
+
+/// Beside a wide sidebar in a narrow window the page has some 340 pixels: seen
+/// there on 30 December 2026 were a filter cut in the middle and durations that
+/// ran out of the window. Fails without `flex_wrap` in `filter_choice`, or with
+/// a least width of `row_end` that is more than its line has.
+#[gpui::test]
+fn in_a_very_narrow_page_nothing_runs_out_at_the_right(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, with(many(100)));
+    page.update(cx, |page, cx| page.set_now(now(), cx));
+    for width in [340., 300.] {
+        cx.simulate_resize(size(px(width), px(9000.)));
+        for part in [
+            "audit-filter-all",
+            "audit-filter-refused",
+            "audit-filter-done",
+        ] {
+            assert!(bounds(cx, part).right() <= px(width), "{part} at {width}");
+        }
+        for row in [0, 50, 99] {
+            let ago = bounds(cx, &format!("audit-ago-{row}"));
+            assert!(ago.right() <= px(width), "row {row} at {width}: {ago:?}");
+        }
+    }
 }

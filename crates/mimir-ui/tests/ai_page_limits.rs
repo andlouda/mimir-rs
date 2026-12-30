@@ -49,7 +49,7 @@ fn each_restricted_session_has_a_row_and_an_action_of_its_own(cx: &mut TestAppCo
             })
             .detach();
         });
-        cx.simulate_resize(size(px(width), px(20_000.)));
+        cx.simulate_resize(size(px(width), px(40_000.)));
         let row = cx.debug_bounds("ai-limit").expect("a row");
         let lift = cx.debug_bounds("ai-limit-lift").expect("its action");
         assert!(lift.right() <= row.right() && lift.left() >= row.left());

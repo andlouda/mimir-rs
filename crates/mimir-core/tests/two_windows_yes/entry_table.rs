@@ -27,6 +27,9 @@ use mimir_core::access::{DeveloperMode, OwnStanding, YES_NOT_TAKEN_BACK};
 use super::takings::{counting_rules, set_is_on};
 use super::*;
 
+/// The one kind of which a yes that broke off can leave two that count.
+const A_SET_OF_A_PANE: &str = "a set of a pane";
+
 struct Row {
     name: &'static str,
     /// What the user gave before; what the others are about.
@@ -137,7 +140,7 @@ static ROWS: [Row; 10] = [
         gained: |gate, set| counting_rules(gate, set).contains(&"git_status".to_owned()),
     },
     Row {
-        name: "a set of a pane",
+        name: A_SET_OF_A_PANE,
         given: |two| {
             let set = |name, rule| {
                 let set = two.one.add_set(two.one.clicked(), name).expect("a set");
@@ -307,6 +310,12 @@ fn holds_at(row: &'static Row, counts: Counts, happens: Happens, at: At) -> bool
     // The mark and the index are made by the first yes.
     let first = Allows::Host("first.example".to_owned());
     assert!(two.one.add_rule(&first), "{case}");
+    if happens == Happens::TheEnd && row.name == A_SET_OF_A_PANE {
+        // The start of every run makes the register, and only with it are two
+        // choices of sets settled. Not where the user says no: the register
+        // would hold that word as well, and here the entries hold it alone.
+        two.one.settle_seals();
+    }
     let id = (row.given)(&two);
     assert!((row.stands)(&two.one, &id), "{case}: given");
 

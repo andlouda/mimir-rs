@@ -1601,8 +1601,11 @@ impl AuditPage {
             .on_action(cx.listener(|this, _: &Next, _, cx| {
                 this.step_filter(true, cx);
             }))
-            .flex_none()
+            // In a column narrower than the three, the last go under the first.
+            .max_w_full()
+            .min_w_0()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(m(PAD_SMALL));
         for filter in AuditFilter::ALL {
@@ -1992,9 +1995,13 @@ fn row_end(with_ago: bool) -> Div {
     } else {
         WHO_MIN_WIDTH
     };
+    // Its least width decides when it goes to a line of its own, and is no
+    // more than that line has: the duration would run out of the window.
     div()
-        .flex_1()
-        .min_w(m(least))
+        .flex_basis(m(least))
+        .flex_grow(1.)
+        .flex_shrink(1.)
+        .min_w_0()
         .flex()
         .items_start()
         .gap(m(PAD))

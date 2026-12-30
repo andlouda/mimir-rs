@@ -88,6 +88,10 @@ impl Workspace {
             // The sessions of before are said once for all of them
             // ([`Workspace::isolated_record_incomplete`]).
             ClosedWhy::Lifted | ClosedWhy::Tail | ClosedWhy::BeforeTheRecord => return,
+            // Nobody reads on in a pane that is isolated right now.
+            ClosedWhy::Entered if self.isolated.contains(&pane) => {
+                t!("notice.pane_began_closed_isolated", pane = pane.0)
+            }
             ClosedWhy::Entered => t!("notice.pane_began_closed", pane = pane.0),
             ClosedWhy::Unjudged => t!("notice.pane_began_closed_unjudged", pane = pane.0),
             ClosedWhy::SessionUnjudged => t!("notice.pane_began_closed_session", pane = pane.0),

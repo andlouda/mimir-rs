@@ -2306,7 +2306,23 @@ async fn a_session_on_a_host_comes_back_isolated_where_the_record_proves_nothing
         }
         let place = tempfile::tempdir().unwrap();
         let data = place.path().join("data");
-        let (core, mut events) = core_for(&server, &data);
+        let vault = place.path().join("vault");
+        let starts = || {
+            Core::start(CoreOptions {
+                shell: "/bin/sh".into(),
+                data: Some(data.clone()),
+                vault: Some(vault.clone()),
+                ssh: Some(server.client()),
+                ..CoreOptions::default()
+            })
+        };
+        let master = || mimir_proto::SecretText::new("a master password of the test".to_owned());
+        let (core, mut events) = starts();
+        if has_vault {
+            // Before the profile, so that this carries its seal.
+            let set_up = core.request(Request::SetUpVault { master: master() }).await;
+            assert_eq!(set_up, Response::Done);
+        }
         let profile = stored(&core, &server, true).await;
         let Response::PaneOpened { pane } = open_on_host(&core, &profile.id).await else {
             panic!("no pane");
@@ -2321,17 +2337,12 @@ async fn a_session_on_a_host_comes_back_isolated_where_the_record_proves_nothing
             std::fs::write(left, b"").unwrap();
         }
 
-        let (core, mut events) = Core::start(CoreOptions {
-            shell: "/bin/sh".into(),
-            data: Some(data),
-            vault: Some(place.path().join("vault")),
-            ssh: Some(server.client()),
-            ..CoreOptions::default()
-        });
+        let (core, mut events) = starts();
         if has_vault {
-            let master = mimir_proto::SecretText::new("a master password of the test".to_owned());
-            let set_up = core.request(Request::SetUpVault { master }).await;
-            assert_eq!(set_up, Response::Done);
+            let opened = core
+                .request(Request::UnlockVault { master: master() })
+                .await;
+            assert_eq!(opened, Response::Done);
         }
         let Response::PaneOpened { pane } = take_up(&core, &profile.id, &name).await else {
             panic!("no pane");

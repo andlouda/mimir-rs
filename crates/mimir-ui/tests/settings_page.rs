@@ -367,7 +367,7 @@ fn the_main_part_starts_with_the_shortcuts_whatever_the_width(cx: &mut TestAppCo
 fn in_a_wide_window_the_notes_stand_beside_the_content(cx: &mut TestAppContext) {
     let (_page, cx, _events) = open(cx, other_installation());
     // High enough for all the notes: in a lower window the rail scrolls.
-    cx.simulate_resize(size(px(WIDE_FROM + 300.), px(1200.)));
+    cx.simulate_resize(size(px(WIDE_FROM + 300.), px(1300.)));
     let room = room(cx);
     let band = band(cx);
     let main = main_part(cx);

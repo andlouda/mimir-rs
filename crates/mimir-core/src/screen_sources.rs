@@ -76,7 +76,8 @@ mod tests {
     use super::*;
 
     /// Fails if a subscription alone counts as a lock that was heard, if one
-    /// that is lost or made anew keeps what the last one heard, or if one
+    /// that is lost or made anew keeps what the last one heard, if a late word
+    /// of a lost one counts, or if one
     /// source speaks for the other.
     #[test]
     fn only_a_lock_from_a_subscription_that_stands_is_heard() {
@@ -96,6 +97,9 @@ mod tests {
             // Lost, and made anew.
             locks.listening(one, false);
             assert!(!locks.heard() && !locks.stands(one));
+            // A word of the lost one that comes late says nothing.
+            locks.heard_from(one);
+            assert!(!locks.heard());
             locks.listening(one, true);
             assert!(!locks.heard());
         }

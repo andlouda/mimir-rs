@@ -4153,6 +4153,8 @@ fn a_lock_of_the_vault_empties_every_holder_of_its_content(cx: &mut TestAppConte
     type_a_profile_with_a_password(&mut setup, "not-a-real-password");
     // The master password, typed as the proof in a form of the vault.
     choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    // Tall enough for the whole page: a click needs its place in the window.
+    setup.cx.simulate_resize(size(px(1200.), px(4000.)));
     press(&mut setup, "vault-delete-vault");
     type_into_vault_field(&mut setup, "vault-proof-master", MASTER);
     assert_eq!(

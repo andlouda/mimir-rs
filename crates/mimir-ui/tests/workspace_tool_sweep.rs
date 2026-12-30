@@ -440,8 +440,11 @@ fn a_request_is_allowed_or_barred_and_never_both() {
     assert_eq!(all.len(), listed, "a request stands twice");
     // Every request there was when this was written (24 December 2026),
     // the three for the earlier sessions of an agent, the question whether a
-    // process runs in an isolated pane, and the form over a stored profile.
-    assert_eq!(listed, 99);
+    // process runs in an isolated pane, the form over a stored profile, and
+    // the four of 29 and 30 December 2026: a proof by one hardware key for
+    // another, taking it back, a master password by a key, and keeping only
+    // the ways into the vault that are here.
+    assert_eq!(listed, 103);
     // What only a page may read is among what may be asked at all.
     for name in STATUS_READS {
         assert!(MAY_BE_ASKED.contains(&name), "{name}");

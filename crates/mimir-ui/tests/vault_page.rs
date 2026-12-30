@@ -3327,10 +3327,10 @@ fn the_texts_of_the_ways_say_what_happens_in_both_languages() {
     assert_eq!(
         loses_text(4, &[]),
         "Deleting the vault loses what it keeps: 4 passwords and passphrases of profiles, \
-         and every way into it. None of it comes back."
+         the seals, the sealed record of the agents, and every way into it. None of it comes back."
     );
     assert!(loses_text(1, &[]).contains(": 1 password or passphrase of a profile,"));
-    assert!(loses_text(0, &[]).contains("no secret"));
+    assert!(loses_text(0, &[]).contains("keeps no password"));
     for count in [1, 4] {
         assert!(loses_text(count, &[]).contains("comes back"), "{count}");
     }
@@ -5815,7 +5815,12 @@ fn tab_walks_a_form_in_the_order_it_is_read(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-tab");
     cx.simulate_input("z");
     assert_eq!(typed_all(&page, cx).pin, 1, "what it held was selected");
-    cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
+    cx.simulate_keystrokes("shift-tab");
+    for choice in ["vault-proof-key-0", "vault-proof-by-master"] {
+        cx.simulate_keystrokes("shift-tab");
+        assert!(outlined(cx, choice), "{choice}");
+    }
+    cx.simulate_keystrokes("shift-tab shift-tab");
     assert!(outlined(cx, "vault-back"));
     cx.simulate_keystrokes("shift-tab");
     assert!(outlined(cx, "vault-lock"));
@@ -7002,7 +7007,8 @@ fn the_loss_of_a_vault_counts_its_keys_and_handles_besides_the_secrets_of_profil
     assert_eq!(
         only_keys,
         "Deleting the vault loses what it keeps: 1 SSH key in the vault, the handle of 1 SSH \
-         key on a hardware key, and every way into it. None of it comes back."
+         key on a hardware key, the seals, the sealed record of the agents, and every way into \
+         it. None of it comes back."
     );
     let all = loses_text(
         2,
