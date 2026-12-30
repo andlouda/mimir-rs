@@ -125,6 +125,11 @@ pub const SURFACE_RAISED: u32 = 0x1f2630;
 /// Hairlines: dividers between panes, between sidebar, panes and panel,
 /// the border of a menu.
 pub const LINE: u32 = 0x2b3340;
+/// The rule that opens a section of a page: as bright as faint text and no
+/// hue of its own, so that a page shows where its sections begin before a
+/// word of it is read (`crate::page_parts`). Every other line of a page is
+/// a hairline in [`LINE`].
+pub const HEAD_RULE: u32 = TEXT_FAINT;
 
 /// Text that is read: the title of the active pane, entries, answers.
 pub const TEXT: u32 = 0xd0d4dc;

@@ -2063,7 +2063,7 @@ fn day_row(index: usize, day: &str) -> Div {
     block()
         .debug_selector(move || format!("audit-day-{index}"))
         .mt(m(above))
-        .child(page::section(day.to_owned()).mt(m(0.)))
+        .child(crate::page_parts::day(day.to_owned()))
 }
 
 /// An entry of the log in the columns of the table: when, what became of
