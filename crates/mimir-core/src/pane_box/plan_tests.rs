@@ -184,6 +184,41 @@ fn the_agent_of_ssh_is_let_in_only_where_the_pane_has_it() {
     }
 }
 
+/// Finding N1: the agent of GnuPG as the agent of `ssh`. Fails if its socket is
+/// put in once more where its directory is there already: the box then fails.
+#[test]
+fn a_socket_in_a_directory_that_is_let_in_is_not_put_in_twice() {
+    let socket = "/run/user/1000/gnupg/S.gpg-agent.ssh";
+    let variable = |name: &str| match name {
+        "SSH_AUTH_SOCK" => Some(OsString::from(socket)),
+        _ => environment(name).map(OsString::from),
+    };
+    let plan = planned_with(&variable, &machine).unwrap();
+    assert!(is_seen(&plan, socket));
+    let login = plan.hide.iter().find(|one| one.writable).unwrap();
+    let in_gnupg = login.let_in.iter().filter(|one| one.name.starts_with("gnupg"));
+    assert_eq!(in_gnupg.count(), 1, "{:?}", login.let_in);
+}
+
+/// Fails if what is only read is left out where it lies in something that can
+/// be written: a program could then put its own in the place of the socket.
+#[test]
+fn what_is_only_read_stays_so_in_a_home_that_can_be_written() {
+    let variable = |name: &str| match name {
+        "HOME" => Some(OsString::from("/tmp/guest")),
+        "SSH_AUTH_SOCK" => Some(OsString::from("/tmp/guest/.ssh/agent")),
+        _ => None,
+    };
+    let plan = planned_with(&variable, &|_: &Path| Ok(Vec::new())).unwrap();
+    let names: Vec<_> = plan.own[0]
+        .let_in
+        .iter()
+        .map(|one| (one.name.to_str().unwrap(), one.read_only))
+        .filter(|(name, _)| name.starts_with("guest"))
+        .collect();
+    assert_eq!(names, [("guest", false), ("guest/.ssh/agent", true)]);
+}
+
 /// Fails if a home below `/tmp` (a test, a guest) is taken away with it.
 #[test]
 fn a_home_below_tmp_stays_the_home() {

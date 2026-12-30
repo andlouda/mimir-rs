@@ -366,8 +366,11 @@ fn put_in(top: &Path, let_in: Vec<(&LetIn, OwnedFd)>) -> io::Result<()> {
         let shown = top.join(&one.name);
         if is_directory(&inside)? {
             make(&shown)?;
-        } else {
-            let flags = OFlags::CREATE | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        } else if look_at(&shown)?.is_none() {
+            // Only where nothing is there: what lies in something that was put
+            // in before is there with it, and a socket or a program that runs
+            // cannot be opened to be written (finding N1).
+            let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC;
             rustix::fs::open(&shown, flags, Mode::RUSR | Mode::WUSR)?;
         }
         mount_bind_recursive(through(&inside), &shown)?;

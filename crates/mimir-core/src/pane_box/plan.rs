@@ -313,7 +313,10 @@ fn is_shared(path: &Path) -> bool {
     SHARED.iter().any(|shared| path.starts_with(shared))
 }
 
-/// What of these paths is let in below a directory.
+/// What of these paths is let in below a directory. One that lies in another
+/// and is let in the same way is there with it (`gnupg` and the socket of its
+/// agent for `ssh`; finding N1); one to be only read in a place that can be
+/// written stays, or it could be replaced.
 fn below(let_in: &[(PathBuf, bool)], directory: &Path) -> Vec<LetIn> {
     let mut found: Vec<LetIn> = Vec::new();
     for (path, read_only) in let_in {
@@ -330,7 +333,18 @@ fn below(let_in: &[(PathBuf, bool)], directory: &Path) -> Vec<LetIn> {
     }
     // One below another comes after it: it is bound into what is there.
     found.sort_by_key(|one| one.name.components().count());
-    found
+    let mut kept: Vec<LetIn> = Vec::new();
+    for one in found {
+        // The innermost of those around it decides what it would be there.
+        let around = kept
+            .iter()
+            .rev()
+            .find(|other| one.name.starts_with(&other.name));
+        if around.is_none_or(|other| other.read_only != one.read_only) {
+            kept.push(one);
+        }
+    }
+    kept
 }
 
 /// Every directory above these places that the user could move away, the

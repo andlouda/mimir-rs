@@ -79,8 +79,14 @@ impl Place {
         }
     }
 
-    /// Starts a script in a box, in a terminal as a pane has one.
+    /// Starts a script in a box, in a terminal as a pane has one. Without an
+    /// agent for `ssh`: that of whoever runs the tests may lie in `/tmp`.
     fn start(&self, script: &str) -> (Pty, Receiver<PtyEvent>) {
+        self.start_with_agent(script, "")
+    }
+
+    /// The same, with this as the socket of the agent.
+    fn start_with_agent(&self, script: &str, agent: &str) -> (Pty, Receiver<PtyEvent>) {
         let words = ["/bin/sh", "-c", script].map(str::to_owned).to_vec();
         let words = self.boxes().command(words).expect("a command");
         let mut command = PtyCommand::new(&words[0]);
@@ -90,7 +96,10 @@ impl Place {
         for name in ["HOME", "XDG_RUNTIME_DIR", "TMUX_TMPDIR"] {
             command = command.env(name, self.variable(name).expect("a place"));
         }
-        command = command.env("TMUX", "/x,1,0").env("DISPLAY", ":9");
+        command = command
+            .env("TMUX", "/x,1,0")
+            .env("DISPLAY", ":9")
+            .env("SSH_AUTH_SOCK", agent);
         Pty::spawn(command, SIZE).expect("a terminal")
     }
 
@@ -203,6 +212,32 @@ async fn a_program_in_a_box_sees_neither_tmux_nor_mimirs_files() {
     let data = mimir.data(variable).expect("a place");
     let script = format!("touch '{}/new' 2>/dev/null; echo $?", data.display());
     assert_eq!(place.says(&script).await.0, "1\n");
+}
+
+/// Finding N1. Fails if no box is made where GnuPG's agent is the agent of
+/// `ssh`, whose socket lies in a directory that is let in anyway: take the
+/// loop over `kept` out of `below` in `plan.rs` and the look at what is there
+/// out of `put_in` in `walls.rs`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_is_made_where_gnupg_is_the_agent_of_ssh() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    // A short name: a path of a socket has room for 107 bytes.
+    let gnupg = place.0.path().join("run/gnupg");
+    std::fs::create_dir_all(&gnupg).expect("made");
+    let socket = gnupg.join("s");
+    if let Err(error) = std::os::unix::net::UnixListener::bind(&socket) {
+        skip(&format!("no socket at {}: {error}", socket.display()));
+        return;
+    }
+    let script = "test -S \"$SSH_AUTH_SOCK\" && echo there";
+    let agent = socket.to_str().expect("a text");
+    let (_pty, mut events) = place.start_with_agent(script, agent);
+    let (said, exit) = to_the_end(&mut events).await;
+    let said = String::from_utf8_lossy(&said).into_owned();
+    assert_eq!((said.trim(), exit), ("there", Exit::Code(0)));
 }
 
 /// Findings A1, A3 and A4. Fails if a program in a box can put something of
