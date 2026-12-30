@@ -93,6 +93,7 @@ const ALL: &[Shortcut] = &[
     shortcut("ctrl-shift-c", "keys.copy", Scope::Pane),
     shortcut("ctrl-shift-v", "keys.paste", Scope::Pane),
     shortcut("ctrl-shift-f", "keys.search", Scope::Pane),
+    shortcut("ctrl-shift-f10", "keys.pane_menu", Scope::Pane),
     shortcut("shift-pageup", "keys.scroll_page_up", Scope::Pane),
     shortcut("shift-pagedown", "keys.scroll_page_down", Scope::Pane),
     shortcut("up", "keys.sidebar_up", Scope::Sidebar),

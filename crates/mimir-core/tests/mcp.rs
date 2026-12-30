@@ -278,6 +278,7 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             panes: panes(),
             isolated: 2,
             auto_mode: Vec::new(),
+            boxed: Vec::new(),
         },
         Tool::ReadPane { pane, .. } => ServerMessage::Content {
             id,
@@ -292,6 +293,7 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
                 id,
                 pane: 9,
                 auto_mode: false,
+                boxed: false,
             }
         }
         Tool::ListHostSessions { .. } => ServerMessage::HostSessions {
@@ -3005,6 +3007,7 @@ fn an_answer_of_the_wrong_kind_is_not_passed_on() {
                     id,
                     pane: 3,
                     auto_mode: false,
+                    boxed: false,
                 },
                 _ => ServerMessage::Content {
                     id,
@@ -3887,6 +3890,7 @@ fn every_answer_is_one_line_whatever_a_pane_shows() {
                 }],
                 isolated: 0,
                 auto_mode: Vec::new(),
+                boxed: Vec::new(),
             }),
         },
     );
@@ -4239,6 +4243,7 @@ fn the_whole_way_from_a_client_to_a_socket_and_back() {
                 id: 1,
                 pane: 5,
                 auto_mode: false,
+                boxed: false,
             }),
         ],
     );
@@ -4516,6 +4521,7 @@ fn an_answer_that_is_not_who_waits_does_not_pass_for_one() {
                 panes: panes(),
                 isolated: 0,
                 auto_mode: Vec::new(),
+                boxed: Vec::new(),
             })
         },
     );
@@ -5330,5 +5336,48 @@ fn no_answer_of_the_two_tools_is_handed_on_whatever_mimir_says() {
             text.contains(&format!("Mimir says: {HELD_BACK}")),
             "{name}: {text}"
         );
+    }
+}
+
+/// Field test of 30 December 2026: a pane a client opened ran in a box, and
+/// nothing said so. Fails if the answer to `open_pane` or `list_panes` does not
+/// name it, or if a pane without a box is said to have one.
+#[test]
+fn a_pane_in_a_box_is_said_to_be_in_one_with_what_is_different() {
+    for (tool, arguments) in [("open_pane", json!({})), ("list_panes", json!({}))] {
+        for in_a_box in [true, false] {
+            let served = run_with(
+                input(&[tool_call(1, tool, arguments.clone())]),
+                welcome,
+                move |id, tool| {
+                    Ok(match tool {
+                        Tool::OpenPane { .. } => ServerMessage::Opened {
+                            id,
+                            pane: 9,
+                            auto_mode: false,
+                            boxed: in_a_box,
+                        },
+                        _ => ServerMessage::Panes {
+                            id,
+                            panes: panes(),
+                            isolated: 0,
+                            auto_mode: Vec::new(),
+                            boxed: in_a_box.then_some(3).into_iter().collect(),
+                        },
+                    })
+                },
+            );
+            let result = result_of(served.only());
+            let told = &result["structuredContent"];
+            assert_eq!(told.get("boxed").is_some(), in_a_box, "{tool}: {told}");
+            let note = told.get("boxed_note").and_then(Value::as_str);
+            assert_eq!(note.is_some(), in_a_box, "{tool}: {told}");
+            if let Some(note) = note {
+                for word in ["sudo", "docker", "localhost", "Settings"] {
+                    assert!(note.contains(word), "{word}");
+                }
+                assert!(text_of(result).contains("sudo"));
+            }
+        }
     }
 }

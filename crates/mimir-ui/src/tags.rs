@@ -78,7 +78,7 @@ impl Tag {
 /// short the name is cut before it, so that a pane for maintenance is
 /// always known as one.
 pub fn server_tag() -> Tag {
-    Tag::quiet(t!("tag.server").into_owned())
+    steadfast("tag.server", TagLook::Quiet)
 }
 
 /// The tag of a profile in the list of the page SSH that has no kind yet
@@ -99,7 +99,7 @@ pub fn is_server(tag: &Tag) -> bool {
 /// before it, so that isolation is seen at every width. On a pane of a
 /// server it stands right after "Server".
 pub fn isolated_tag() -> Tag {
-    Tag::quiet(t!("tag.isolated").into_owned())
+    steadfast("tag.isolated", TagLook::Quiet)
 }
 
 /// The tag of an isolated pane in a header too narrow for its word
@@ -107,7 +107,7 @@ pub fn isolated_tag() -> Tag {
 /// sign alone, in the same hairline, with the word on hover
 /// ([`hover_words`]). It never gives way either.
 pub fn isolated_sign_tag() -> Tag {
-    Tag::quiet(t!("tag.isolated_sign").into_owned())
+    steadfast("tag.isolated_sign", TagLook::Quiet)
 }
 
 /// Whether a tag is the one of an isolated pane, as a word
@@ -121,7 +121,7 @@ pub fn is_isolated(tag: &Tag) -> bool {
 /// reaches it here either. In the look of "isolated", in words of its own, for
 /// this window has nothing to switch off. It never gives way.
 pub fn isolated_elsewhere_tag() -> Tag {
-    Tag::quiet(t!("tag.isolated_elsewhere").into_owned())
+    steadfast("tag.isolated_elsewhere", TagLook::Quiet)
 }
 
 /// The words a tag says on hover: what "isolated" means and what it does not,
@@ -133,6 +133,9 @@ pub fn hover_words(tag: &Tag) -> Option<String> {
     }
     if *tag == isolated_elsewhere_tag() {
         return Some(t!("tag.isolated_elsewhere_about").into_owned());
+    }
+    if *tag == box_tag() {
+        return Some(t!("tag.box_about").into_owned());
     }
     is_withheld(tag).then(|| t!("tag.withheld_about").into_owned())
 }
@@ -146,10 +149,7 @@ pub fn hover_words(tag: &Tag) -> Option<String> {
 /// short: the sidebar shows them whole at every width and text size. The
 /// rest is said on hover ([`hover_words`]).
 pub fn withheld_tag() -> Tag {
-    Tag {
-        text: t!("tag.withheld").into_owned(),
-        look: TagLook::Withheld,
-    }
+    steadfast("tag.withheld", TagLook::Withheld)
 }
 
 /// Whether a tag is the one of a pane a seal keeps back ([`withheld_tag`]).
@@ -168,10 +168,25 @@ pub fn is_steadfast(tag: &Tag) -> bool {
 /// The mark of a pane whose simple AI commands run unasked
 /// (`docs/SPEC.md`, "Einfache Befehle ohne Frage, je Pane").
 pub fn unasked_tag() -> Tag {
-    Tag {
-        text: t!("tag.simple_unasked").into_owned(),
-        look: TagLook::Unasked,
-    }
+    steadfast("tag.simple_unasked", TagLook::Unasked)
+}
+
+/// The mark of a pane in auto mode, or of one whose auto mode rests
+/// (`docs/SPEC.md`, "Automodus eines Panes").
+pub fn auto_mode_tag(rests: bool) -> Tag {
+    let key = if rests {
+        "tag.auto_mode_rests"
+    } else {
+        "tag.auto_mode"
+    };
+    steadfast(key, TagLook::Unasked)
+}
+
+/// The tag of a pane that runs in a box (`docs/SPEC.md`, "Laufzeit eines
+/// Panes"): what works elsewhere and not here is on purpose, and the hover
+/// says what. Quiet, and it gives way like the tags of the agent.
+pub fn box_tag() -> Tag {
+    Tag::quiet(t!("tag.box").into_owned())
 }
 
 /// Whether a tag keeps its place at every width: a steadfast one
@@ -182,12 +197,26 @@ pub fn never_gives_way(tag: &Tag) -> bool {
 
 /// The words of every tag that never gives way ([`never_gives_way`]), by
 /// their keys.
-const NEVER_GIVE_WAY: [&str; 4] = [
+const NEVER_GIVE_WAY: [&str; 8] = [
     "tag.server",
     "tag.isolated",
+    "tag.isolated_sign",
+    "tag.isolated_elsewhere",
     "tag.withheld",
     "tag.simple_unasked",
+    "tag.auto_mode",
+    "tag.auto_mode_rests",
 ];
+
+/// A tag that never gives way. All of them are made here, so that none is
+/// missing where the sidebar asks how wide the widest is.
+fn steadfast(key: &'static str, look: TagLook) -> Tag {
+    debug_assert!(NEVER_GIVE_WAY.contains(&key), "{key}");
+    Tag {
+        text: t!(key).into_owned(),
+        look,
+    }
+}
 
 /// How wide the widest single tag that never gives way is, at the default
 /// text size and in any language of the interface: a number that hangs on

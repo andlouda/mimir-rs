@@ -549,8 +549,11 @@ fn the_least_width_is_the_same_whatever_the_sidebar_shows(cx: &mut TestAppContex
         for key in [
             "tag.server",
             "tag.isolated",
+            "tag.isolated_elsewhere",
             "tag.withheld",
             "tag.simple_unasked",
+            "tag.auto_mode",
+            "tag.auto_mode_rests",
         ] {
             let mark = Tag {
                 text: mimir_ui::text(key, locale),

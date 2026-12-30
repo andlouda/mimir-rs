@@ -54,6 +54,7 @@ fn question() -> Confirmation {
         },
         tool: Tool::SendEnter { pane: 1 },
         check: None,
+        once: None,
     }
 }
 
@@ -404,6 +405,7 @@ async fn a_client_reaches_the_window_through_socket_gate_and_log() {
             panes: vec![pane(1)],
             isolated: 1,
             auto_mode: Vec::new(),
+            boxed: Vec::new(),
         }
     );
     // And the log says who did what: the refused hello, the client the user

@@ -610,3 +610,40 @@ fn the_menu_asks_the_owner_to_show_the_record_of_the_pane(cx: &mut TestAppContex
     // The pane shows no page itself: its owner does.
     assert_eq!(*events.borrow(), [TerminalViewEvent::RecordRequested]);
 }
+
+/// Fails if an entry of the menu can be reached with the pointer alone, if a
+/// key of the open menu reaches the program, or if the menu takes a key that
+/// opened no menu.
+#[gpui::test]
+fn the_menu_is_opened_walked_and_used_with_keys(cx: &mut TestAppContext) {
+    let (view, cx, events, _geometry) = open(cx);
+    run_ls(&view, cx, "one\r\ntwo\r\n");
+    events.borrow_mut().clear();
+
+    cx.simulate_keystrokes("ctrl-shift-f10");
+    assert!(cx.debug_bounds("context-menu").is_some());
+    // "Copy" is off without a selection, so the first is "Paste"; the next one
+    // is the output of the last command.
+    let chosen = |cx: &mut VisualTestContext| cx.debug_bounds("menu-chosen").expect("chosen");
+    let entry = |cx: &mut VisualTestContext, name| cx.debug_bounds(name).expect("an entry");
+    let paste = entry(cx, "menu-paste");
+    assert!(paste.contains(&chosen(cx).center()));
+    cx.simulate_keystrokes("down");
+    let output = entry(cx, "menu-copy-output");
+    assert!(output.contains(&chosen(cx).center()));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(clipboard(cx).as_deref(), Some("one\ntwo"));
+    assert!(cx.debug_bounds("context-menu").is_none());
+
+    // Up from the first is the last, and Escape or a letter only closes.
+    for key in ["escape", "x"] {
+        cx.simulate_keystrokes("ctrl-shift-f10 up");
+        let last = entry(cx, "menu-record");
+        assert!(last.contains(&chosen(cx).center()));
+        cx.simulate_keystrokes(key);
+        assert!(cx.debug_bounds("context-menu").is_none(), "{key}");
+    }
+    assert_eq!(*events.borrow(), []);
+    cx.simulate_keystrokes("x");
+    assert_eq!(*events.borrow(), [TerminalViewEvent::Input(b"x".to_vec())]);
+}

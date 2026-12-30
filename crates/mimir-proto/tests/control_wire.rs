@@ -1117,6 +1117,7 @@ fn what_mimir_answers() {
             ],
             isolated: 2,
             auto_mode: Vec::new(),
+            boxed: Vec::new(),
         },
         concat!(
             r#"{"type":"panes","id":7,"panes":["#,
@@ -1132,6 +1133,7 @@ fn what_mimir_answers() {
             panes: Vec::new(),
             isolated: 0,
             auto_mode: Vec::new(),
+            boxed: Vec::new(),
         },
         r#"{"type":"panes","id":8,"panes":[],"isolated":0}"#,
     );
@@ -1142,6 +1144,7 @@ fn what_mimir_answers() {
             panes: Vec::new(),
             isolated: 0,
             auto_mode: vec![2],
+            boxed: Vec::new(),
         },
         r#"{"type":"panes","id":8,"panes":[],"isolated":0,"auto_mode":[2]}"#,
     );
@@ -1203,6 +1206,7 @@ fn what_mimir_answers() {
             id: 7,
             pane: 9,
             auto_mode: false,
+            boxed: false,
         },
         r#"{"type":"opened","id":7,"pane":9}"#,
     );
@@ -1211,6 +1215,7 @@ fn what_mimir_answers() {
             id: 7,
             pane: 9,
             auto_mode: true,
+            boxed: false,
         },
         r#"{"type":"opened","id":7,"pane":9,"auto_mode":true}"#,
     );

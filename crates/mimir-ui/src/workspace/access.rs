@@ -1095,8 +1095,18 @@ impl Workspace {
                 t!("question.not_at_prompt")
             });
         }
+        // Why nothing that lasts is offered, and what would change it: said
+        // before the user looks for the answer that is not there.
+        if let Some(once) = &first.question.once {
+            text.push(' ');
+            text.push_str(&super::why_once::words(once));
+        }
         // Said where the answer is offered: what "for this pane" is.
         let offer = first.answer.offer();
+        if let Some(words) = super::why_once::no_always(offer, self.rules_are_kept()) {
+            text.push(' ');
+            text.push_str(&words);
+        }
         if matches!(offer, Offer::Tool | Offer::Pane | Offer::Command) {
             text.push(' ');
             text.push_str(&t!("question.pane_note"));
@@ -1143,6 +1153,13 @@ impl Workspace {
             });
         }
         Some(parts)
+    }
+
+    /// Whether a rule can be kept with its seal right now: not while the
+    /// vault is locked.
+    fn rules_are_kept(&self) -> bool {
+        let seals = self.ai_state.seals;
+        !seals.is_some_and(mimir_core::seal::SealState::waits_for_vault)
     }
 
     /// Answers the question `id`. Only a click on one of its answers or the
@@ -1390,10 +1407,7 @@ impl Workspace {
         });
         // While the vault is locked no rule can be kept with its seal: "always"
         // is not offered then (`docs/SPEC.md`, "Siegel über Einträge").
-        let rules_kept = !self
-            .ai_state
-            .seals
-            .is_some_and(mimir_core::seal::SealState::waits_for_vault);
+        let rules_kept = self.rules_are_kept();
         let command_always = (offer == Offer::Command && words > 0 && rules_kept).then(|| {
             button(
                 "ai-question-always",
@@ -2327,6 +2341,11 @@ impl Workspace {
     ) {
         if let Request::Input { pane, bytes } = &request {
             self.note_keys(*pane, bytes);
+            // An Enter sends a line off, whoever pressed it: "the last output"
+            // is what comes behind it, for the client and for the user.
+            if let Some(held) = self.panes.get(pane).filter(|_| bytes.contains(&b'\r')) {
+                held.view.update(cx, |view, _| view.line_sent_off());
+            }
         }
         let response = self.client.send_for_client(request);
         cx.spawn_in(window, async move |_, _| {

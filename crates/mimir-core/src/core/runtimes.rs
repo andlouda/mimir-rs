@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mimir_proto::{PaneId, PaneRunsIn, PaneRuntime, PlainWhy, Response, WhyNoBox};
+use mimir_proto::{Event, PaneId, PaneRunsIn, PaneRuntime, PlainWhy, Response, WhyNoBox};
 use tokio::sync::oneshot;
 
 use super::boxed_panes::BoxedInTmux;
@@ -181,6 +181,7 @@ impl State {
             return;
         }
         let (host, log) = (Arc::clone(&self.host), self.core_log.clone());
+        let events = self.events.clone();
         let on_a_host = self.pane_hosts.contains_key(&pane);
         let asked = self.asked_about(pane);
         tokio::spawn(async move {
@@ -194,6 +195,7 @@ impl State {
                 pane: Some(pane.0),
                 ..crate::vault_lock::vault_entry(word)
             };
+            let _ = events.send(Event::PaneRuns { runs: found }).await;
             // The log writes to the disk.
             let _ = tokio::task::spawn_blocking(move || log.after(entry)).await;
         });

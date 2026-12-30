@@ -25,7 +25,7 @@ use mimir_core::between_programs::BetweenPrograms;
 use mimir_core::limits::MachineItem;
 use mimir_core::security_log::SecurityLogState;
 use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, Tool};
-use mimir_proto::{PaneId, Request, Response};
+use mimir_proto::{PaneId, PaneRuntime, Request, Response};
 use rust_i18n::t;
 use tokio::sync::{mpsc, oneshot};
 
@@ -205,6 +205,23 @@ impl Executor for WindowExecutor {
                 } => Some((directory, homes)),
                 _ => None,
             }
+        })
+    }
+
+    fn boxed_panes(&self) -> Reply<'_, Vec<u64>> {
+        Box::pin(async move {
+            let Some(core) = self.core.as_ref() else {
+                return Vec::new();
+            };
+            let Response::PaneRuntimes { panes, .. } = core.request(Request::PaneRuntimes {}).await
+            else {
+                return Vec::new();
+            };
+            panes
+                .into_iter()
+                .filter(|one| one.runtime == PaneRuntime::Box)
+                .map(|one| one.pane.0)
+                .collect()
         })
     }
 

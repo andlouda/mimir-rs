@@ -469,6 +469,7 @@ fn question(tool: Tool) -> Confirmation {
         client: client(),
         tool,
         check: None,
+        once: None,
     }
 }
 
@@ -1505,6 +1506,7 @@ async fn a_pane_a_seal_keeps_back_is_refused_like_a_missing_one_until_the_vault_
             panes: vec![pane(1), pane(3)],
             isolated: 1,
             auto_mode: Vec::new(),
+            boxed: Vec::new(),
         }
     );
     assert_eq!(setup.gate.withheld_panes(), BTreeSet::from([2]));
@@ -1522,6 +1524,7 @@ async fn a_pane_a_seal_keeps_back_is_refused_like_a_missing_one_until_the_vault_
             panes: vec![pane(1), pane(2), pane(3)],
             isolated: 0,
             auto_mode: Vec::new(),
+            boxed: Vec::new(),
         }
     );
     assert!(setup.gate.withheld_panes().is_empty());
@@ -1593,6 +1596,7 @@ async fn the_list_of_panes_leaves_isolated_ones_out_and_counts_them() {
             panes: vec![pane(1), pane(2), pane(3)],
             isolated: 0,
             auto_mode: Vec::new(),
+            boxed: Vec::new(),
         }
     );
     assert_eq!(
@@ -1602,6 +1606,7 @@ async fn the_list_of_panes_leaves_isolated_ones_out_and_counts_them() {
             panes: vec![pane(2)],
             isolated: 2,
             auto_mode: Vec::new(),
+            boxed: Vec::new(),
         }
     );
 }
@@ -1650,6 +1655,7 @@ async fn the_list_of_panes_passes_on_agent_tmux_and_folder_and_still_leaves_isol
             ],
             isolated: 1,
             auto_mode: Vec::new(),
+            boxed: Vec::new(),
         }
     );
     // A look: nobody is asked, nothing is carried out, and the log names
@@ -2449,6 +2455,7 @@ async fn what_the_window_gives_back_reaches_the_client_if_it_fits_the_call() {
             id: ID,
             pane: OPENED,
             auto_mode: false,
+            boxed: false,
         }
     );
     assert_eq!(
@@ -5166,6 +5173,7 @@ async fn a_pane_whose_profile_entry_is_deleted_is_not_released() {
         panes: vec![pane(1), pane(3)],
         isolated: 1,
         auto_mode: Vec::new(),
+        boxed: Vec::new(),
     };
     assert_eq!(call(&setup, Tool::ListPanes {}).await, kept, "a server");
 

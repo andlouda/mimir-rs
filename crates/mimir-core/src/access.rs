@@ -419,6 +419,7 @@ mod lowered;
 mod machine;
 mod named_list;
 mod new_names;
+mod once;
 mod open_call;
 mod openings;
 mod own_forwards;
@@ -464,6 +465,7 @@ pub(crate) use named_list::stands_as_named;
 pub use named_list::{ListInForce, NamedList};
 pub use new_names::names_at_creation;
 use new_names::with_clean_name;
+pub use once::{OnceWhy, OnlyOnce};
 use open_call::{Carrying, OpenCall};
 pub use open_call::{MAX_LEFT_ALL_CLIENTS, MAX_LEFT_KEPT, MAX_LEFT_PER_CLIENT};
 use openings::is_open_host;
@@ -1571,6 +1573,8 @@ pub struct Confirmation {
     pub tool: Tool,
     /// What the gate found in the command or the line, if it judged one.
     pub check: Option<Check>,
+    /// Why nothing that lasts is offered; `None` where something is.
+    pub once: Option<OnlyOnce>,
 }
 
 impl fmt::Debug for Confirmation {
@@ -1583,6 +1587,7 @@ impl fmt::Debug for Confirmation {
             .field("tool", &self.tool.name())
             .field("pane", &self.tool.pane())
             .field("check", &self.check)
+            .field("once", &self.once)
             .finish_non_exhaustive()
     }
 }
@@ -1690,6 +1695,13 @@ pub trait Executor: Send + Sync + 'static {
     /// tell. The default cannot tell.
     fn shell_place(&self, _pane: u64) -> Reply<'_, Option<(String, Vec<String>)>> {
         Box::pin(async { None })
+    }
+
+    /// The panes that run in a box, as the core says it
+    /// (`mimir_proto::Request::PaneRuntimes`): told to a client with the pane, so
+    /// that it knows why it reaches less there. The default knows of none.
+    fn boxed_panes(&self) -> Reply<'_, Vec<u64>> {
+        Box::pin(async { Vec::new() })
     }
 
     /// The pane of this machine the process with this number runs in, proven
@@ -4884,6 +4896,7 @@ impl Gate {
             // to put a command into.
             let rests = !self.standing_counts();
             let offer = if rests { Offer::Once } else { offer };
+            let once = self.only_once(&asked_about, judged.as_ref(), offer, rests);
             let check = judged.map(|judged| judged.check).map(|check| {
                 if rests {
                     Check {
@@ -4902,6 +4915,7 @@ impl Gate {
                 check: check.filter(|check| {
                     !check.dangers.is_empty() || check.shown.is_some() || !check.words.is_empty()
                 }),
+                once,
             };
             // Dropped while the question stands (the client went or took
             // the call back): the log says it was not confirmed.
@@ -5155,10 +5169,12 @@ impl Gate {
             // marked so all the same, its number is not for the client.
             (Expected::Opened, Carried::Opened { pane }) if !self.is_isolated(pane) => {
                 let auto_mode = self.is_born_auto(pane).await;
+                let boxed = self.boxed_for_clients().await.contains(&pane);
                 Ok(ServerMessage::Opened {
                     id,
                     pane,
                     auto_mode,
+                    boxed,
                 })
             }
             // What each profile is for as it stands for clients (finding L6
@@ -5646,10 +5662,12 @@ impl Gate {
                 } else {
                     self.sets_to_offer(*pane)
                 };
-                // What auto mode of the pane would leave asked; only asked
-                // for where it is on.
+                // What auto mode of the pane would leave asked. It counts only
+                // where auto mode is on; elsewhere the question says it.
+                let of_the_list = command::auto_limits(command, &own, &ground);
+                let auto_would = !doubtful && of_the_list.is_empty();
                 let limits = if self.state().has_auto(*pane) {
-                    command::auto_limits(command, &own, &ground)
+                    of_the_list
                 } else {
                     vec![command::HardLimit::Unread]
                 };
@@ -5674,6 +5692,7 @@ impl Gate {
                             .remote_target()
                             .is_some_and(|target| self.is_target_of_a_profile(&target)),
                     auto_free: !doubtful && limits.is_empty(),
+                    auto_would,
                     why,
                     directory: stands.directory.clone(),
                     words: judgment.words,
@@ -5967,6 +5986,7 @@ impl Gate {
     /// panes, and the same number, as [`Gate::list`] tells.
     async fn pane_rights(&self, id: u64) -> Result<ServerMessage, Refusal> {
         let all = self.executor.panes().await.map_err(from_executor)?;
+        let in_boxes = self.boxed_for_clients().await;
         // Looked up after the executor has answered, as for the list.
         let hidden = self.isolated();
         let unasked = self.unasked_for_clients();
@@ -6009,6 +6029,14 @@ impl Gate {
         })
     }
 
+    /// The panes in a box, if the core says so in time: a word for the client,
+    /// on which nothing here hangs.
+    async fn boxed_for_clients(&self) -> Vec<u64> {
+        let patience = self.state().remotes_patience;
+        let told = timeout(patience, self.executor.boxed_panes()).await;
+        told.unwrap_or_default()
+    }
+
     /// `Tool::ListPanes`: the panes without the isolated ones, and how many
     /// of those there are. A folder that is not named by an id of the
     /// store's form is left out of a pane: nothing else reaches a client
@@ -6044,11 +6072,17 @@ impl Gate {
             .map(|info| info.pane)
             .filter(|pane| auto.contains(pane))
             .collect();
+        let boxed = panes
+            .iter()
+            .map(|info| info.pane)
+            .filter(|pane| in_boxes.contains(pane))
+            .collect();
         Ok(ServerMessage::Panes {
             id,
             panes,
             isolated: u32::try_from(hidden).unwrap_or(u32::MAX),
             auto_mode,
+            boxed,
         })
     }
 }
@@ -7284,6 +7318,9 @@ struct Judged {
     /// list: a pane in auto mode lets it run unasked (`auto_mode`). Never for
     /// Enter, text or another key.
     auto_free: bool,
+    /// The same, whether or not the pane is in auto mode now: for the words of
+    /// the question alone ([`once`]). Nothing runs because of it.
+    auto_would: bool,
     /// Why auto mode leaves it asked, in fixed words for the client.
     why: &'static str,
     /// Where the shell stood when it was judged, as the system said it.
@@ -7313,6 +7350,7 @@ impl Judged {
             only_remote: false,
             words: Vec::new(),
             auto_free: false,
+            auto_would: false,
             why: "",
             directory: None,
             line,

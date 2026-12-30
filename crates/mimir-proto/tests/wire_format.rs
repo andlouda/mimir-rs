@@ -269,6 +269,13 @@ fn events() {
         as_json(&Event::VaultTimeCountsAgain {}),
         json!({"type": "vault_time_counts_again"})
     );
+    // What a pane runs in: the pane and a word, nothing of its program.
+    assert_eq!(
+        as_json(&Event::PaneRuns {
+            runs: mimir_proto::PaneRunsIn::boxed(PaneId(3)),
+        }),
+        json!({"type": "pane_runs", "runs": {"pane": 3, "runtime": "box"}})
+    );
     // A login in a pane waits for the vault, or waits no longer: the pane
     // and nothing else, no profile, no host, no question of ssh.
     assert_eq!(

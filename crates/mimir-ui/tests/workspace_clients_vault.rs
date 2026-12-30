@@ -4358,3 +4358,60 @@ fn the_window_says_whether_the_program_of_a_pane_is_on_the_alternate_screen(
     });
     assert_eq!(alternate(&mut setup, active), None);
 }
+
+/// Field test of 30 December 2026: `read_pane` with `last_output` right after
+/// `run_command` said that no command had finished. The window took note of the
+/// Enter of the user alone. Fails if a client's Enter begins no output.
+#[gpui::test]
+fn the_output_of_a_command_a_client_ran_is_the_last_output(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let pane = PaneId(1);
+    setup.event(Event::Output {
+        pane,
+        bytes: b"$ ".to_vec(),
+    });
+    let ran = carry(
+        &mut setup,
+        Tool::RunCommand {
+            pane: 1,
+            command: "echo one".into(),
+        },
+    );
+    assert!(ran.is_ok(), "{ran:?}");
+    setup.event(Event::Output {
+        pane,
+        bytes: b"echo one\r\none\r\n$ ".to_vec(),
+    });
+    let last = carry(
+        &mut setup,
+        Tool::ReadPane {
+            pane: 1,
+            what: ReadWhat::LastOutput,
+            lines: None,
+            since: None,
+        },
+    );
+    let Ok(Carried::Content { text, complete, .. }) = last else {
+        panic!("{last:?}");
+    };
+    assert_eq!((text.as_str(), complete), ("one", true));
+}
+
+/// Fails if a pane the core says runs in a box has no tag that says so, or if
+/// one without a box has it.
+#[gpui::test]
+fn a_pane_in_a_box_says_so_in_its_header(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    setup.cx.simulate_resize(size(px(1600.), px(700.)));
+    redraw(&mut setup);
+    assert!(painted_at(&mut setup, "pane-tag-1-0").is_none());
+    setup.event(Event::PaneRuns {
+        runs: mimir_proto::PaneRunsIn::boxed(PaneId(1)),
+    });
+    redraw(&mut setup);
+    assert!(painted_at(&mut setup, "pane-tag-1-0").is_some());
+    assert!(painted_at(&mut setup, "pane-tag-2-0").is_none());
+    // The words behind it say what is different there.
+    let about = mimir_ui::tags::hover_words(&mimir_ui::tags::box_tag()).expect("words");
+    assert!(about.contains("sudo") && about.contains("localhost"));
+}

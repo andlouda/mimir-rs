@@ -1828,6 +1828,10 @@ pub enum ServerMessage {
         /// where none is.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         auto_mode: Vec<u64>,
+        /// Which of these panes run in a box, as the core says it. Left out
+        /// where none does, or where the core could not say.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        boxed: Vec<u64>,
     },
     /// No answer yet: Mimir has put the call with this id to the user, in its
     /// window, and waits for them. Only for `ClientMessage::CallWithNotice`,
@@ -1868,6 +1872,10 @@ pub enum ServerMessage {
         pane: u64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         auto_mode: bool,
+        /// It runs in a box (`docs/SPEC.md`, "Laufzeit eines Panes"). Left
+        /// out where it does not, or where the core could not say.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        boxed: bool,
     },
     /// The answer to `Tool::ListHostSessions`: the names of the sessions
     /// that run without a pane. `connected` is false if there is no

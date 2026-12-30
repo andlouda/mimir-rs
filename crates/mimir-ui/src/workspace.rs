@@ -113,6 +113,7 @@ mod tmux_offer;
 mod unreached;
 mod users_place;
 mod way_line;
+pub mod why_once;
 
 pub use agent::{
     agent_width, held_agent_width, AGENTS_EVERY, AGENT_EVERY, AGENT_LEAST, AGENT_MOST, AGENT_WIDTH,
@@ -939,6 +940,8 @@ pub struct Workspace {
     /// The core said that this machine makes no box in this run, for a reason
     /// of its own (`WhyNoBox::is_machines`).
     machine_has_no_box: bool,
+    /// The panes that run in a box, as the core said when it opened them.
+    boxed: HashSet<PaneId>,
     /// Where the text size that is shown is kept, for the settings page.
     text_size_kept: TextSizeKept,
     /// The name of the keyboard layout, for the digits behind shifted keys.
@@ -1406,6 +1409,7 @@ impl Workspace {
             text_size_entries: None,
             wished_runtime: None,
             machine_has_no_box: false,
+            boxed: HashSet::new(),
             text_size_kept: TextSizeKept::NoFile,
             keyboard_layout: cx.keyboard_layout().name().to_owned(),
             ssh: None,
@@ -3251,6 +3255,7 @@ impl Workspace {
                     self.not_kept.insert(pane);
                 }
             }
+            Event::PaneRuns { runs } => self.pane_runs_in(runs, cx),
             // Mimir's own words for a connection that was not made; the
             // end of the pane comes right after.
             Event::PaneUnreached { pane, failure } => {
@@ -4027,6 +4032,7 @@ impl Workspace {
         }
         self.sessions.remove(&id);
         self.pane_hosts.remove(&id);
+        self.boxed.remove(&id);
         self.wants_session.remove(&id);
         // A pane of a host that goes may leave its session behind, or have
         // taken it along: the host says which.
@@ -6390,7 +6396,7 @@ impl Workspace {
     /// "Server" first for a pane of a server, then "isolated" for an
     /// isolated pane (neither ever gives way), then the highest level of the
     /// pane where it is lower than the switches of the levels, then that sets
-    /// of approvals are on, then those of its agent with what the checking hook decided, tmux and the host
+    /// of approvals are on, then that it runs in a box, then those of its agent with what the checking hook decided, tmux and the host
     /// where one is given. The mark of simple commands that run unasked and the load
     /// are added where they stand.
     fn pane_tags(&self, pane: PaneId, host: Option<&str>) -> Vec<tags::Tag> {
@@ -6431,6 +6437,7 @@ impl Workspace {
             .chain(withheld)
             .chain(level)
             .chain(sets)
+            .chain(self.boxed.contains(&pane).then(tags::box_tag))
             .chain(tags::with_check_tag(
                 tags::agent_tags(self.agents.get(&pane), self.can_detach(pane), host),
                 self.host_hooks.pane_checks.get(&pane),

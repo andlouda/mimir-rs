@@ -34,7 +34,7 @@ use rust_i18n::t;
 
 use super::{EndAllAutoMode, ToggleAutoMode, Workspace, WorkspaceEvent};
 use crate::ai_page::AiState;
-use crate::tags::{Tag, TagLook};
+use crate::tags::Tag;
 
 /// So many panes are said with a sentence each; more in one.
 const SAID_EACH: usize = 2;
@@ -58,15 +58,9 @@ impl Workspace {
     /// The mark of a pane in auto mode; `None` for any other. While the
     /// standing approvals rest everything asks there too, and it says so.
     pub(super) fn auto_mode_tag(&self, pane: PaneId) -> Option<Tag> {
-        let text = if self.ai_state.auto_rests {
-            t!("tag.auto_mode_rests")
-        } else {
-            t!("tag.auto_mode")
-        };
-        self.in_auto_mode(pane).then(|| Tag {
-            text: text.into_owned(),
-            look: TagLook::Unasked,
-        })
+        let rests = self.ai_state.auto_rests;
+        self.in_auto_mode(pane)
+            .then(|| crate::tags::auto_mode_tag(rests))
     }
 
     /// The one mark of what AI commands may do in a pane without a question:

@@ -99,6 +99,8 @@ actions!(
         CopyLastOutput,
         /// Copies the selection without its line breaks.
         CopyAsOneLine,
+        /// Opens the menu of the pane at the cursor, for the arrow keys.
+        ShowMenu,
     ]
 );
 
@@ -285,6 +287,9 @@ const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
 /// command on the host, over the connection that stands.
 pub const REMOTE_FRESH: Duration = Duration::from_secs(30);
 
+/// The keys that open the menu of the pane, beside the menu key.
+const MENU_KEYS_OPEN: &str = "ctrl-shift-f10";
+
 /// Registers the key bindings of the terminal pane.
 pub fn init(cx: &mut App) {
     text_field::init(cx);
@@ -296,6 +301,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-enter", SearchNewer, Some(SEARCH_CONTEXT)),
         KeyBinding::new(COPY_KEYS, Copy, Some(KEY_CONTEXT)),
         KeyBinding::new(PASTE_KEYS, Paste, Some(KEY_CONTEXT)),
+        // The key a keyboard has for it, and one for those that have none.
+        // Shift+F10 stays with the program in the pane.
+        KeyBinding::new("menu", ShowMenu, Some(KEY_CONTEXT)),
+        KeyBinding::new(MENU_KEYS_OPEN, ShowMenu, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-pageup", ScrollPageUp, Some(KEY_CONTEXT)),
         KeyBinding::new("shift-pagedown", ScrollPageDown, Some(KEY_CONTEXT)),
     ]);
@@ -536,6 +545,10 @@ pub struct TerminalView {
     simple_commands_unasked: bool,
     /// Where the context menu was opened, in window coordinates.
     menu: Option<Point<Pixels>>,
+    /// The entry the keyboard stands on, in a menu that was opened with a key.
+    /// `None` in one the pointer opened: there a key closes the menu and does
+    /// its own work, as ever.
+    menu_choice: Option<usize>,
     /// The address on the web the context menu was opened over, as it
     /// stood then; the menu has an entry that copies it.
     menu_address: Option<String>,
@@ -603,6 +616,7 @@ impl TerminalView {
             detachable: false,
             simple_commands_unasked: false,
             menu: None,
+            menu_choice: None,
             menu_address: None,
             menu_reference: None,
             remote: None,
@@ -1273,6 +1287,11 @@ impl TerminalView {
         if keystroke.modifiers.platform {
             return;
         }
+        if self.menu_took_key(&keystroke.key, cx) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.menu.take().is_some() {
             cx.notify();
             // Escape only closes the menu; any other key also does its work.
@@ -1433,11 +1452,7 @@ impl TerminalView {
             }
             // Enter sends a line off: what follows is that command's output.
             if bytes.contains(&b'\r') {
-                self.terminal.mark_command_submitted();
-                // It may lead to another directory: the remote holds until
-                // the next occasion to ask.
-                self.remote_told = None;
-                self.remote_overtaken = self.remote_asked;
+                self.line_sent_off();
             }
             cx.emit(TerminalViewEvent::Input(bytes));
             cx.stop_propagation();
@@ -2351,6 +2366,16 @@ impl TerminalView {
         }
     }
 
+    /// A line was sent off to the program with Enter, by the user or by a
+    /// client: what follows is the output of that command.
+    pub(crate) fn line_sent_off(&mut self) {
+        self.terminal.mark_command_submitted();
+        // It may lead to another directory: the remote holds until the next
+        // occasion to ask.
+        self.remote_told = None;
+        self.remote_overtaken = self.remote_asked;
+    }
+
     fn copy_last_output_action(
         &mut self,
         _: &CopyLastOutput,
@@ -2648,6 +2673,7 @@ impl TerminalView {
                     _ => None,
                 };
                 self.menu = Some(position);
+                self.menu_choice = None;
                 self.link_pointer = None;
                 self.want_remote(cx);
                 cx.notify();
@@ -2656,20 +2682,8 @@ impl TerminalView {
         }
     }
 
-    /// The menu of a right click, opened at the pointer over everything
-    /// else in the window. It is as wide as its longest entry with the keys
-    /// beside it, in every language and at every text size, but never
-    /// wider than the window; where it would leave the window it opens to
-    /// the left of the pointer or above it, and is moved in as far as
-    /// needed. `room` is the width of the window.
-    fn context_menu(
-        &self,
-        scale: f32,
-        room: Pixels,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
-        let position = self.menu?;
-        let geometry = self.geometry?;
+    /// What the menu of the pane offers right now, in its order.
+    fn menu_entries(&self) -> Vec<MenuEntry> {
         let has_selection = self.selected_text().is_some_and(|text| !text.is_empty());
         let mut entries = Vec::with_capacity(10);
         // Only where the menu was opened over an address: the first entry
@@ -2781,6 +2795,79 @@ impl TerminalView {
                 action: |_, cx| cx.emit(TerminalViewEvent::DetachRequested),
             });
         }
+        entries
+    }
+
+    /// Opens the menu of the pane at the cursor, with the keyboard on its first
+    /// entry that can be chosen: every entry is there without a pointer. Not
+    /// while a question stands in the pane, which has the keys then.
+    fn show_menu(&mut self, _: &ShowMenu, _window: &mut Window, cx: &mut Context<Self>) {
+        let asked = self.close_question.is_some()
+            || self.held_back_paste.is_some()
+            || self.asks_before_login();
+        let Some(geometry) = self.geometry.filter(|_| !asked) else {
+            return;
+        };
+        let cursor = self.terminal.cursor();
+        let last = self.terminal.screen_lines().saturating_sub(1) as i32;
+        let row = (cursor.line + self.terminal.display_offset() as i32).clamp(0, last);
+        self.menu_address = None;
+        self.menu_reference = None;
+        self.menu = Some(point(
+            geometry.bounds.left() + geometry.cell_width * cursor.column as f32,
+            geometry.bounds.top() + geometry.cell_height * (row + 1) as f32,
+        ));
+        self.menu_choice = self.menu_entries().iter().position(|entry| entry.enabled);
+        cx.notify();
+    }
+
+    /// Whether a menu that was opened with a key took this one: the arrows go
+    /// from entry to entry and Enter chooses. No key of it reaches the program;
+    /// any other closes the menu, and nothing is typed by it either.
+    fn menu_took_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(chosen) = self.menu_choice.filter(|_| self.menu.is_some()) else {
+            return false;
+        };
+        let entries = self.menu_entries();
+        let open: Vec<usize> = (0..entries.len())
+            .filter(|at| entries[*at].enabled)
+            .collect();
+        let place = open.iter().position(|at| *at == chosen).unwrap_or(0);
+        let to = match key {
+            "down" | "tab" => (place + 1) % open.len().max(1),
+            "up" => (place + open.len().max(1) - 1) % open.len().max(1),
+            "home" => 0,
+            "end" => open.len().saturating_sub(1),
+            _ => {
+                self.menu = None;
+                self.menu_choice = None;
+                if let Some(entry) = entries.get(chosen).filter(|entry| entry.enabled) {
+                    if key == "enter" {
+                        (entry.action)(self, cx);
+                    }
+                }
+                return true;
+            }
+        };
+        self.menu_choice = open.get(to).copied();
+        true
+    }
+
+    /// The menu of a right click, opened at the pointer over everything
+    /// else in the window. It is as wide as its longest entry with the keys
+    /// beside it, in every language and at every text size, but never
+    /// wider than the window; where it would leave the window it opens to
+    /// the left of the pointer or above it, and is moved in as far as
+    /// needed. `room` is the width of the window.
+    fn context_menu(
+        &self,
+        scale: f32,
+        room: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let position = self.menu?;
+        let geometry = self.geometry?;
+        let entries = self.menu_entries();
         // As wide as the longest entry: the menu is in the terminal's type,
         // where every character takes one advance, so the width is counted
         // and not left to the room of the pane it was opened in.
@@ -2819,7 +2906,8 @@ impl TerminalView {
                     cx.notify();
                 }
             }));
-        for entry in entries {
+        for (at, entry) in entries.into_iter().enumerate() {
+            let is_chosen = self.menu_choice == Some(at);
             let MenuEntry {
                 selector,
                 label,
@@ -2853,6 +2941,19 @@ impl TerminalView {
                     }))
                     .when(enabled, |entry| {
                         entry.hover(|style| style.bg(rgb(MENU_HOVER)))
+                    })
+                    // Where the keyboard stands: the ground and a bar.
+                    .when(is_chosen, |entry| {
+                        entry.relative().bg(rgb(MENU_HOVER)).child(
+                            div()
+                                .debug_selector(|| "menu-chosen".into())
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .h_full()
+                                .w(theme::m(2.))
+                                .bg(rgb(FOREGROUND)),
+                        )
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -2957,6 +3058,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::copy_last_output_action))
+            .on_action(cx.listener(Self::show_menu))
             .on_action(cx.listener(Self::copy_as_one_line_action))
             .on_action(cx.listener(Self::scroll_page_up))
             .on_action(cx.listener(Self::scroll_page_down))

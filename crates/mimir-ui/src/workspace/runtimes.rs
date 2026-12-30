@@ -14,6 +14,19 @@ impl Workspace {
         self.notice = Some(crate::runtime_view::not_opened(why, link));
     }
 
+    /// The core says what a pane it has just opened runs in: a box is a tag of
+    /// the pane.
+    pub(super) fn pane_runs_in(&mut self, runs: mimir_proto::PaneRunsIn, cx: &mut Context<Self>) {
+        let changed = match runs.runtime {
+            PaneRuntime::Box => self.boxed.insert(runs.pane),
+            PaneRuntime::Plain => self.boxed.remove(&runs.pane),
+        };
+        if changed {
+            self.update_sidebar(cx);
+            cx.notify();
+        }
+    }
+
     /// Asks the core what every pane runs in, for the page Settings.
     pub(super) fn ask_runtimes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let response = self.client.send(Request::PaneRuntimes {});

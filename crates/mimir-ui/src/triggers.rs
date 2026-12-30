@@ -627,6 +627,7 @@ const ALL: &[Trigger] = &[
     entry("terminal::SearchNewer", READ_BACK),
     entry("terminal::CopyLastOutput", CLIPBOARD),
     entry("terminal::CopyAsOneLine", CLIPBOARD),
+    shown("terminal::ShowMenu", &["keys.pane_menu"], HAND),
     entry("menu:terminal.copy-address", CLIPBOARD),
     entry("menu:terminal.copy", CLIPBOARD),
     entry("menu:terminal.copy-one-line", CLIPBOARD),

@@ -2192,6 +2192,7 @@ fn ask_the_user(setup: &mut Setup, id: u64, tool: Tool) -> Verdict {
         },
         tool,
         check: None,
+        once: None,
     };
     setup
         .workspace
@@ -2820,6 +2821,7 @@ fn ask_with_check(
         },
         tool,
         check: Some(check),
+        once: None,
     };
     setup
         .workspace

@@ -749,6 +749,17 @@ impl Workspace {
         })
     }
 
+    /// The user has read that line; it does not come again for this profile.
+    pub(super) fn close_agent_forward(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let Some(profile) = self.pane_profiles.get(&pane).cloned() else {
+            return;
+        };
+        let host = crate::ai_page::as_data(&self.profile_label(&profile));
+        self.host_hooks.forward_read.insert(profile);
+        crate::closing::keep(t!("agent_forward.text", host = host).into_owned(), cx);
+        cx.notify();
+    }
+
     /// That line, between the header of the pane and its terminal.
     pub(super) fn agent_forward_line(&self, pane: PaneId) -> Option<Div> {
         if !self.agent_forward_shown(pane) {
@@ -758,7 +769,6 @@ impl Workspace {
         let host = crate::ai_page::as_data(&self.profile_label(&profile));
         let weak = self.weak.clone();
         let words = t!("agent_forward.text", host = host).into_owned();
-        let closed = words.clone();
         let read = div()
             .id("agent-forward-read")
             .debug_selector(|| "agent-forward-read".into())
@@ -770,13 +780,7 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 let _ = crate::triggers::agent_forward_read();
                 cx.stop_propagation();
-                let profile = profile.clone();
-                let words = closed.clone();
-                let _ = weak.update(cx, |this, cx| {
-                    this.host_hooks.forward_read.insert(profile);
-                    crate::closing::keep(words, cx);
-                    cx.notify();
-                });
+                let _ = weak.update(cx, |this, cx| this.close_agent_forward(pane, cx));
             })
             .child(t!("other_keys.dismiss").into_owned());
         Some(

@@ -810,6 +810,7 @@ async fn calls_are_answered_one_at_a_time_in_the_order_they_came() {
         id: 2,
         pane: 9,
         auto_mode: false,
+        boxed: false,
     });
     let mut client = Client::admitted(&setup.path).await;
 
@@ -1833,6 +1834,7 @@ async fn the_adapter_of_an_agent_reaches_the_gate() {
         id: 1,
         pane: 5,
         auto_mode: false,
+        boxed: false,
     };
     gate.say(opened.clone());
     let server = AccessServer::bind(&path, gate.clone()).expect("the server starts");

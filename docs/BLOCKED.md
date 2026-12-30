@@ -5813,3 +5813,12 @@ Die zweite Prüfung fand keinen Weg aus der Box, aber einen Kanal ohne Urteil (M
 10. **Die Suche nach Sockets verhindert keine Box mehr**, auch nicht wegen eines verschlossenen Verzeichnisses oder eines Sockets, der sich nicht verdecken ließ (über den Auftrag hinaus, dieselbe Klasse). Nur eine unlesbare Liste des Systems tut es noch.
 11. **Auch die Box hinter einer Shell ist bekannt** (M5), über tmux und den Elternprozess. Bei Panes, die Mimir selbst öffnet, startet tmux die Box ohne Shell.
 12. **Offen:** Dass ein Server in der Box die Prozessnummer 0 sieht, lässt sich nur mit einem Helfer im Prozess-Namensraum der Box beheben, der Rechte behält; der wäre ein neues Ziel für Programme darin. Zuerst sehen, ob Chromium und Playwright es brauchen. Ebenso offen: Seit die Wache Namen im Dateisystem selbst vergibt, könnte sie sich merken, welche Dateien die Box angelegt hat, und die leere Verbindung und den Kernel ab 6.5 dafür nicht mehr brauchen.
+
+## Ohne Maus, und was der Feldversuch fand (31. Dezember 2026)
+
+Regeln in `docs/SPEC.md`, "Ohne Maus", "Warum es nur Einmal gibt", "Die letzte Ausgabe" und "Ein Pane mit Box sagt es".
+
+- **Frage an den Eigentümer:** "Jede Funktion ohne Maus" und die ältere Regel "das Ja, das eine KI weiter lässt, ist nur ein Klick" widersprechen sich. **Entscheidung bis dahin:** Die ältere Regel gilt (die sicherere Fassung): die Leiste vor dem Aufheben, die Leiste der Einstellungsvorlagen und die dauerhaften Antworten auf die Frage eines Clients gehen nur mit dem Zeiger. Einmal erlauben und Ablehnen haben Tasten.
+- **Offen, sieben Lücken:** Text im Terminal auswählen, die Kante zwischen Panes ziehen, ein Pane verschieben, das Ja zum Angebot von tmux, das Angebot der Hooks auf einem Host, der Weg zu den bekannten Hosts aus einem Pane ohne Verbindung und "Testen" nach dem Anlegen eines Profils. Alle sieben haben noch keine Taste.
+- **Frage:** Welche Taste öffnet das Menü eines Panes? **Entscheidung:** die Menütaste und Strg+Umschalt+F10. Umschalt+F10 ist in Programmen belegt und bleibt bei ihnen.
+- **Frage:** Zählt das Enter eines Clients als Anfang einer letzten Ausgabe, auch für "Ausgabe des letzten Befehls" im Menü des Nutzers? **Entscheidung:** ja. Es ist die letzte Ausgabe im Pane, gleich wer sie auslöste.

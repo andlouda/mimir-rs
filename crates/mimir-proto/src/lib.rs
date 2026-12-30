@@ -3485,6 +3485,11 @@ pub enum Event {
         /// the pane entered it. A session that was just made is not.
         resumed: bool,
     },
+    /// What a pane that was just opened really runs in, once the core knows it:
+    /// the window marks a pane in a box. Only from a core that makes boxes.
+    PaneRuns {
+        runs: PaneRunsIn,
+    },
     /// A pane on a host did not get its connection: why, in Mimir's own
     /// words. Said once, right before `PaneExited`, and only when the
     /// step in which `ssh` makes the connection ended without it; never
