@@ -52,6 +52,8 @@ const COPIES_WHOLE: i64 = 0x9123_683E;
 /// The number of the directory such a copy can be made of: the first of a
 /// part of the disk that is kept by itself (a subvolume).
 const BEGINS_A_PART: u64 = 256;
+/// The most links that are followed on one way, as the kernel has it.
+const MOST_LINKS: usize = 40;
 /// The device every program asks for a new terminal.
 const NEW_TERMINAL: &str = "/dev/ptmx";
 /// An empty file that lies over what is no directory, for the time it is
@@ -201,18 +203,10 @@ fn say(file: &str, text: &str) -> io::Result<()> {
 fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
     // Before anything is mounted here: only what was there leads to a place
     // under another name.
-    let mounts = std::fs::read_to_string("/proc/self/mountinfo")
-        .and_then(|text| Mounts::read(&text).ok_or_else(|| io::ErrorKind::InvalidData.into()))
+    let mounts = std::fs::read("/proc/self/mountinfo")
+        .and_then(|text| Mounts::read(text).ok_or_else(|| io::ErrorKind::InvalidData.into()))
         .map_err(|error| Refused::at(Step::Mounts, error))?;
     let blank = make_blank().map_err(|error| Refused::at(Step::Mounts, error))?;
-    let refused = |path: &Path| {
-        let path = path.to_owned();
-        move |error: io::Error| Refused {
-            step: Step::Hide,
-            error,
-            path: Some(path),
-        }
-    };
     // Before anything is covered: a place of which the user can have a copy
     // made is hidden by no cover.
     for place in &plan.hide {
@@ -282,7 +276,7 @@ fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
         }
     }
     for socket in &plan.sockets {
-        cover_socket(socket, blank).map_err(refused(socket))?;
+        cover_socket(socket, &mounts, blank)?;
     }
     // Where the blank file was bound it stays.
     unmount(TERMINALS, UnmountFlags::DETACH)
@@ -292,6 +286,16 @@ fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
         only_read_mount(groups).map_err(refused(groups))?;
     }
     Ok(fresh)
+}
+
+/// That this place could not be hidden, for the error of the system.
+fn refused(path: &Path) -> impl FnOnce(io::Error) -> Refused {
+    let path = path.to_owned();
+    move |error| Refused {
+        step: Step::Hide,
+        error,
+        path: Some(path),
+    }
 }
 
 /// Makes the empty file for what is no directory, and says which file it is.
@@ -341,34 +345,52 @@ fn is_directory(of: &OwnedFd) -> io::Result<bool> {
 
 /// The other names under which this place, or a part of it, is seen right now
 /// (`crate::other_ways`). They are covered as well, and nothing of them stays.
+/// An error where one of them cannot be told or cannot be looked at and a
+/// program in the box could get there (finding L1).
 fn seen_elsewhere(path: &Path, mounts: &Mounts, blank: (u64, u64)) -> io::Result<Vec<PathBuf>> {
     let Some(under) = look_at(path)? else {
         return Ok(Vec::new());
     };
-    let this = identity(&under)?;
-    if this == blank {
+    if identity(&under)? == blank {
         return Ok(Vec::new());
     }
-    // Its own name, whatever links led to it.
-    let whole = std::fs::read_link(through(&under))?;
-    let mut names = Vec::new();
-    for name in mounts.other_names(&whole) {
-        // One behind a directory that is closed is on a disk of somebody
-        // else's (an engine for containers keeps such mounts).
-        let Ok(Some(other)) = look_at(&name) else {
-            continue;
-        };
-        // The same, or a part of it at a mount of its own. Anything else at
-        // that name lies over it already.
-        if identity(&other)? == this || mounts.begins_at(&name) {
-            names.push(name);
+    let mut names: Vec<PathBuf> = Vec::new();
+    // The place itself, and then each layer it is found in: a layer lies on
+    // a file system that may be mounted a second time itself.
+    let mut left = vec![under];
+    while let Some(under) = left.pop() {
+        let this = identity(&under)?;
+        // Its own name, whatever links led to it.
+        let whole = std::fs::read_link(through(&under))?;
+        for name in mounts.other_names(&whole) {
+            // One behind a closed directory of somebody else's is reached by
+            // nobody (an engine for containers keeps such mounts).
+            if !is_reached(&name)? {
+                continue;
+            }
+            let Some(other) = look_at(&name)? else {
+                continue;
+            };
+            // The same, or a part of it at a mount of its own. Anything else
+            // at that name lies over it already.
+            let is_it = identity(&other)? == this || mounts.begins_at(&name);
+            if is_it && !names.contains(&name) {
+                names.push(name);
+            }
         }
-    }
-    // In the layers of an overlay the same name is another file, with what
-    // was written to it: whatever is there is covered.
-    for name in mounts.layer_names(&whole) {
-        if matches!(look_at(&name), Ok(Some(_))) && !names.contains(&name) {
-            names.push(name);
+        // In the layers of an overlay the same name is another file, with
+        // what was written to it: whatever is there is covered.
+        let layers = mounts
+            .layer_names(&whole)
+            .ok_or_else(|| io::Error::other("a layer it is written into has no name here"))?;
+        for name in layers {
+            if names.contains(&name) || !is_reached(&name)? {
+                continue;
+            }
+            if let Some(layer) = look_at(&name)? {
+                names.push(name);
+                left.push(layer);
+            }
         }
     }
     Ok(names)
@@ -383,45 +405,65 @@ fn is_reached(path: &Path) -> io::Result<bool> {
         Ok(found) => Ok(found.is_some()),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             let user = rustix::process::geteuid().as_raw();
-            // The first directory above that says whose it is: the closed one
-            // itself, which can be asked about from the one above it.
-            let owner = path
-                .ancestors()
-                .skip(1)
-                .find_map(|above| rustix::fs::stat(above).ok())
-                .map(|seen| seen.st_uid);
-            if owner == Some(user) {
-                Err(error)
-            } else {
-                Ok(false)
+            match owner_of_what_is_closed(path, MOST_LINKS) {
+                Some(owner) if owner != user => Ok(false),
+                _ => Err(error),
             }
         }
         Err(error) => Err(error),
     }
 }
 
-/// Covers this name where a socket is there that can be reached.
-fn cover_socket(path: &Path, blank: (u64, u64)) -> io::Result<()> {
-    if !is_reached(path)? {
-        return Ok(());
+/// Whose the directory is that keeps the user from this path: the nearest one
+/// above it that can be asked about. A link on the way that leads behind the
+/// closed directory is followed by hand: the directory the link lies in says
+/// nothing of that one (finding L3). `None` where nobody can say.
+fn owner_of_what_is_closed(path: &Path, links: usize) -> Option<u32> {
+    for one in path.ancestors() {
+        if let Ok(seen) = rustix::fs::stat(one) {
+            return Some(seen.st_uid);
+        }
+        if let Ok(target) = std::fs::read_link(one) {
+            let behind = one.parent()?.join(target);
+            return owner_of_what_is_closed(&behind, links.checked_sub(1)?);
+        }
     }
-    let Some(under) = look_at(path)? else {
-        return Ok(());
-    };
-    let mode = rustix::fs::fstat(&under)?.st_mode;
-    if FileType::from_raw_mode(mode) != FileType::Socket {
+    None
+}
+
+/// Covers this name where a socket is there that can be reached, and every
+/// other name it has over a second mount or in a layer (finding M3).
+fn cover_socket(path: &Path, mounts: &Mounts, blank: (u64, u64)) -> Result<(), Refused> {
+    if !is_socket(path).map_err(refused(path))? {
         // Covered already, or the name is something else by now.
         return Ok(());
     }
-    drop(under);
-    cover(&Hide::whole(path), blank)
+    let elsewhere = seen_elsewhere(path, mounts, blank).map_err(refused(path))?;
+    for name in std::iter::once(path).chain(elsewhere.iter().map(PathBuf::as_path)) {
+        cover(&Hide::whole(name), blank).map_err(refused(name))?;
+    }
+    Ok(())
+}
+
+/// Whether a socket is at this name that a program in the box could reach.
+fn is_socket(path: &Path) -> io::Result<bool> {
+    if !is_reached(path)? {
+        return Ok(false);
+    }
+    let Some(under) = look_at(path)? else {
+        return Ok(false);
+    };
+    let mode = rustix::fs::fstat(&under)?.st_mode;
+    Ok(FileType::from_raw_mode(mode) == FileType::Socket)
 }
 
 /// Whether the user can have a copy made of the directories this place lies
 /// in, which would show it without any cover: on btrfs whoever owns the first
 /// directory of a subvolume can make a snapshot of all of it, also from inside
 /// a box, and no mount is copied along. A place that is not there, or on
-/// another kind of file system, has no such copy.
+/// another kind of file system, has no such copy. Where the first directory
+/// is not among those above (only a part of the subvolume is mounted there),
+/// nobody can say whose it is: that counts as theirs (finding L2).
 fn copy_leads_past(path: &Path) -> io::Result<bool> {
     let Some(under) = look_at(path)? else {
         return Ok(false);
@@ -438,16 +480,16 @@ fn copy_leads_past(path: &Path) -> io::Result<bool> {
     let mut above = path.parent();
     // Upwards to the first directory of the subvolume: the copy is made of
     // that one. Where another file system begins, or the top is reached,
-    // there was none below.
+    // it is not to be seen here.
     while number != BEGINS_A_PART {
         let Some(directory) = above else {
-            return Ok(false);
+            return Ok(true);
         };
         let seen = rustix::fs::stat(directory)?;
         #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
         let (on, this) = (seen.st_dev as u64, seen.st_ino as u64);
         if on != device {
-            return Ok(false);
+            return Ok(true);
         }
         number = this;
         owner = seen.st_uid;

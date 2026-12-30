@@ -20,17 +20,27 @@ use std::path::{Path, PathBuf};
 /// One mount: which file system, which directory of it, and where it is seen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Mount {
-    system: String,
+    system: Vec<u8>,
     part: PathBuf,
     at: PathBuf,
     /// What kind of file system it is, as the kernel names it.
-    kind: String,
+    kind: Vec<u8>,
     /// The directories an overlay is made of; none for every other kind.
-    layers: Vec<PathBuf>,
+    layers: Layers,
+}
+
+/// The directories an overlay names.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Layers {
+    /// Those that are named by a whole path.
+    named: Vec<PathBuf>,
+    /// The one that is written into is named so that its name leads nowhere
+    /// from here: what lies in it cannot be covered.
+    upper_is_lost: bool,
 }
 
 /// The kind of a mount that lays directories over each other.
-const OVERLAY: &str = "overlay";
+const OVERLAY: &[u8] = b"overlay";
 
 /// Every mount of this process, in the order they were made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,31 +48,36 @@ pub(crate) struct Mounts(Vec<Mount>);
 
 impl Mounts {
     /// Reads the text of `mountinfo`. `None` if a line does not read: then
-    /// nobody can say what is seen where.
-    pub(crate) fn read(text: &str) -> Option<Self> {
-        let mount = |line: &str| {
+    /// nobody can say what is seen where. As bytes: the kernel writes a name
+    /// as it is, also one that is no text (finding M4).
+    pub(crate) fn read(text: impl AsRef<[u8]>) -> Option<Self> {
+        let text = text.as_ref();
+        let text = text.strip_suffix(b"\n").unwrap_or(text);
+        let mount = |line: &[u8]| {
             // Blanks in names are written as digits, so this stands only
             // between the two halves of a line.
-            let (before, behind) = line.split_once(" - ")?;
-            let mut fields = before.split(' ').skip(2);
-            let mut about = behind.split(' ');
-            let kind = about.next().filter(|kind| !kind.is_empty())?.to_owned();
+            let between = line.windows(3).position(|part| part == b" - ")?;
+            let (before, behind) = (&line[..between], &line[between + 3..]);
+            let mut fields = before.split(|byte| *byte == b' ').skip(2);
+            let mut about = behind.split(|byte| *byte == b' ');
+            let kind = about.next().filter(|kind| !kind.is_empty())?.to_vec();
             // What it was mounted from; then its own settings.
             let settings = about.nth(1).unwrap_or_default();
             let layers = if kind == OVERLAY {
                 layers_in(settings)
             } else {
-                Vec::new()
+                Layers::default()
             };
             Some(Mount {
-                system: fields.next()?.to_owned(),
+                system: fields.next()?.to_vec(),
                 part: path_of(fields.next()?)?,
                 at: path_of(fields.next()?)?,
                 kind,
                 layers,
             })
         };
-        let mounts: Vec<Mount> = text.lines().map(mount).collect::<Option<_>>()?;
+        let lines = text.split(|byte| *byte == b'\n');
+        let mounts: Vec<Mount> = lines.map(mount).collect::<Option<_>>()?;
         (!mounts.is_empty()).then_some(Self(mounts))
     }
 
@@ -73,7 +88,10 @@ impl Mounts {
 
     /// Where mounts of this kind are, in the order they were made.
     pub(crate) fn of_kind(&self, kind: &str) -> Vec<PathBuf> {
-        let of_kind = self.0.iter().filter(|mount| mount.kind == kind);
+        let of_kind = self
+            .0
+            .iter()
+            .filter(|mount| mount.kind == kind.as_bytes());
         of_kind.map(|mount| mount.at.clone()).collect()
     }
 
@@ -93,20 +111,25 @@ impl Mounts {
     /// The names `place` has in the layers of the overlay it is on: none
     /// where it is on no overlay. Whether something is there under a name is
     /// the caller's to look; it is another file than the one the overlay
-    /// shows, so it cannot be told by what it is.
-    pub(crate) fn layer_names(&self, place: &Path) -> Vec<PathBuf> {
+    /// shows, so it cannot be told by what it is. `None` where the layer that
+    /// is written into has no name that leads there: the place is then seen
+    /// under a name nobody can say (finding L1).
+    pub(crate) fn layer_names(&self, place: &Path) -> Option<Vec<PathBuf>> {
         let Some((on, inside)) = self.on(place) else {
-            return Vec::new();
+            return Some(Vec::new());
         };
+        if on.layers.upper_is_lost {
+            return None;
+        }
         let below = inside.strip_prefix("/").unwrap_or(&inside);
         let mut names = Vec::new();
-        for layer in &on.layers {
+        for layer in &on.layers.named {
             let name = joined(layer, below);
             if !name.starts_with(place) && !names.contains(&name) {
                 names.push(name);
             }
         }
-        names
+        Some(names)
     }
 
     /// Every other name `place` can have, or that a part of it has. `place`
@@ -143,28 +166,70 @@ fn joined(path: &Path, rest: &Path) -> PathBuf {
 
 /// The directories an overlay names in its settings: the one that is written
 /// into and those below it. Only whole paths: one that is named from the
-/// directory of whoever mounted it leads nowhere from here.
-fn layers_in(settings: &str) -> Vec<PathBuf> {
-    let mut layers = Vec::new();
-    for setting in settings.split(',') {
-        let named = ["upperdir=", "lowerdir=", "lowerdir+=", "datadir+="]
-            .iter()
-            .find_map(|start| setting.strip_prefix(start));
-        for name in named.into_iter().flat_map(|named| named.split(':')) {
-            let layer = path_of(name).filter(|layer| layer.is_absolute());
-            if let Some(layer) = layer.filter(|layer| !layers.contains(layer)) {
-                layers.push(layer);
+/// directory of whoever mounted it leads nowhere from here. Of those below
+/// such a one is left out (`docs/SPEC.md` says so): nothing is written there.
+fn layers_in(settings: &[u8]) -> Layers {
+    let mut found = Layers::default();
+    for setting in settings.split(|byte| *byte == b',') {
+        let mut names: Vec<Vec<u8>> = Vec::new();
+        if let Some(upper) = setting.strip_prefix(b"upperdir=") {
+            match unescaped(upper).filter(|upper| upper.starts_with(b"/")) {
+                Some(upper) => {
+                    // Some kernels write a backslash before a colon here, and
+                    // some take it for a part of the name: both are looked at.
+                    names.extend(split_at_colons(&upper, false));
+                    names.push(upper);
+                }
+                None => found.upper_is_lost = true,
+            }
+        } else if let Some(below) = setting.strip_prefix(b"lowerdir=") {
+            let below = unescaped(below).unwrap_or_default();
+            names.extend(split_at_colons(&below, true));
+        } else if let Some(one) = setting
+            .strip_prefix(b"lowerdir+=")
+            .or_else(|| setting.strip_prefix(b"datadir+="))
+        {
+            names.extend(unescaped(one));
+        }
+        for name in names {
+            let layer = PathBuf::from(OsString::from_vec(name));
+            if layer.is_absolute() && !found.named.contains(&layer) {
+                found.named.push(layer);
             }
         }
     }
-    layers
+    found
 }
 
-/// A path as `mountinfo` writes it: blank, tab, line break and backslash
-/// stand there as three octal digits behind a backslash.
-fn path_of(field: &str) -> Option<PathBuf> {
+/// The names in a list of layers. A backslash takes the sign behind it as it
+/// is, so a colon behind one is a part of the name. Without `split` only the
+/// backslashes go.
+fn split_at_colons(list: &[u8], split: bool) -> Vec<Vec<u8>> {
+    let mut names = Vec::new();
+    let mut name = Vec::new();
+    let mut signs = list.iter().copied();
+    while let Some(sign) = signs.next() {
+        match sign {
+            b'\\' => name.extend(signs.next()),
+            b':' if split => names.push(std::mem::take(&mut name)),
+            other => name.push(other),
+        }
+    }
+    names.push(name);
+    names
+}
+
+/// A path as `mountinfo` writes it ([`unescaped`]).
+fn path_of(field: &[u8]) -> Option<PathBuf> {
+    unescaped(field).map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
+}
+
+/// What a field of `mountinfo` says: blank, tab, line break and backslash
+/// stand there as three octal digits behind a backslash, and in the settings
+/// of an overlay the comma as well.
+fn unescaped(field: &[u8]) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(field.len());
-    let mut rest = field.as_bytes();
+    let mut rest = field;
     while let Some((&byte, behind)) = rest.split_first() {
         rest = behind;
         if byte != b'\\' {
@@ -175,7 +240,7 @@ fn path_of(field: &str) -> Option<PathBuf> {
         bytes.push(u8::from_str_radix(digits, 8).ok()?);
         rest = &rest[3..];
     }
-    Some(PathBuf::from(OsString::from_vec(bytes)))
+    Some(bytes)
 }
 
 #[cfg(test)]
@@ -255,22 +320,71 @@ mod tests {
         let mounts = Mounts::read(LIVE).expect("a live system");
         assert_eq!(
             mounts.layer_names(Path::new("/home/u/.local/share/mimir")),
-            [
-                Path::new("/run/live/rootfs/a.squashfs/home/u/.local/share/mimir"),
-                Path::new("/run/live/rootfs/b c/home/u/.local/share/mimir"),
-                Path::new("/run/live/overlay/rw/home/u/.local/share/mimir"),
-            ]
+            Some(paths(&[
+                "/run/live/rootfs/a.squashfs/home/u/.local/share/mimir",
+                "/run/live/rootfs/b c/home/u/.local/share/mimir",
+                "/run/live/overlay/rw/home/u/.local/share/mimir",
+            ]))
         );
         // A part of an overlay that is mounted: the name inside it counts,
         // and a layer that is not named whole leads nowhere.
         assert_eq!(
             mounts.layer_names(Path::new("/mnt/part/x")),
-            [Path::new("/low/sub/x"), Path::new("/up/sub/x")]
+            Some(paths(&["/low/sub/x", "/up/sub/x"]))
         );
         // On no overlay: no layer.
-        assert!(mounts.layer_names(Path::new("/run/x")).is_empty());
+        assert_eq!(mounts.layer_names(Path::new("/run/x")), Some(Vec::new()));
         let machine = Mounts::read(MACHINE).expect("a machine");
-        assert!(machine.layer_names(Path::new("/home/u")).is_empty());
+        assert_eq!(machine.layer_names(Path::new("/home/u")), Some(Vec::new()));
+    }
+
+    fn paths(names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    /// Finding L1. Fails if an overlay whose upper layer cannot be named
+    /// counts as one without layers: a box would then claim to cover what is
+    /// seen under another name. Take `upper_is_lost` out of `layer_names`.
+    #[test]
+    fn an_overlay_whose_upper_layer_has_no_name_here_is_no_overlay_without_layers() {
+        for upper in ["upperdir=rw", "upperdir=/a\\0", "upperdir="] {
+            let line = format!("22 1 0:30 / / rw - overlay overlay rw,lowerdir=/low,{upper}\n");
+            let mounts = Mounts::read(&line).expect("a mount");
+            assert_eq!(mounts.layer_names(Path::new("/home/u")), None, "{upper}");
+        }
+        // One that is only read has none, and nothing is lost.
+        let only_read = "22 1 0:30 / / ro - overlay overlay ro,lowerdir=/low\n";
+        let mounts = Mounts::read(only_read).expect("a mount");
+        assert_eq!(
+            mounts.layer_names(Path::new("/x")),
+            Some(paths(&["/low/x"]))
+        );
+    }
+
+    /// Finding L1. Fails if a layer with a colon or a comma in its name is cut
+    /// there: split at every colon again, or before the digits are read.
+    #[test]
+    fn a_layer_with_a_colon_or_a_comma_in_its_name_is_found_whole() {
+        // As the kernel writes them: a backslash and a comma as digits.
+        let settings = "rw,lowerdir=/a\\134:b:/c\\054d,upperdir=/up:one";
+        let line = format!("22 1 0:30 / / rw - overlay overlay {settings}\n");
+        let mounts = Mounts::read(&line).expect("a mount");
+        let names = mounts.layer_names(Path::new("/x")).expect("the layers");
+        for whole in ["/a:b/x", "/c,d/x", "/up:one/x"] {
+            assert!(names.contains(&PathBuf::from(whole)), "{whole}: {names:?}");
+        }
+        assert_eq!(names.len(), 3, "{names:?}");
+    }
+
+    /// Finding M4. Fails if a mount whose name is no text makes the whole
+    /// listing one that does not read: any user can mount such a name (FUSE).
+    #[test]
+    fn a_mount_whose_name_is_no_text_is_read() {
+        let mut listing = MACHINE.as_bytes().to_vec();
+        listing.extend(b"44 22 8:1 /u /srv/a\xffb rw - ext4 /dev/sda1 rw\n");
+        let mounts = Mounts::read(listing).expect("a machine");
+        let name = PathBuf::from(OsString::from_vec(b"/srv/a\xffb/work".to_vec()));
+        assert!(mounts.other_names(Path::new("/home/u/work")).contains(&name));
     }
 
     /// Fails if a second mount of the terminals or of the processes of the
