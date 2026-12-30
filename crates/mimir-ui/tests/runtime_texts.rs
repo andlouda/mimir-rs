@@ -202,6 +202,10 @@ fn the_texts_stay_corrected() {
             "de" => ["anderen Rechnern", "Container", "Nameserver", "Schnappschüsse"],
             _ => ["other machines", "container", "name servers", "snapshots"],
         };
+        // Finding M3 of the review of `w-box6`: that a box can listen, and
+        // for whom that is a danger.
+        assert!(differs.contains("Port") || differs.contains("port"), "{locale}");
+        assert!(not_held.contains("Port") || not_held.contains("port"), "{locale}");
         for word in ["localhost", "X11", "io_uring", "nogroup", "6.5"] {
             assert!(differs.contains(word), "{locale}, {word}");
         }
@@ -247,14 +251,8 @@ fn a_failure_nothing_else_explains_names_step_place_and_error() {
     assert!(snapshot.contains("/home/u/.local/share/mimir-rs"), "{snapshot}");
     assert!(snapshot.contains("Btrfs"), "{snapshot}");
     assert!(!snapshot.contains("snapshot 0"), "{snapshot}");
-    // The search for sockets: a sentence of its own with the place, and none
-    // that sends the user to tidy up the list of the system.
-    let search = reason(why, Some("search 0 /home/u/a b"));
-    let linked = reason(why, Some("linked 0 /home/u/a b"));
-    for said in [&search, &linked] {
-        assert!(said.contains("/home/u/a b") && !said.contains("0 /"), "{said}");
-    }
-    assert_ne!(search, linked);
+    // The search for sockets fails only where the list of the system does not
+    // read: no sentence that sends the user to tidy it up.
     let unread = reason(why, Some("search 0 /proc/net/unix"));
     assert_eq!(
         unread.replace("search", "hide"),
@@ -292,7 +290,6 @@ fn the_sentence_in_the_pane_names_the_step_and_a_place_without_signs_that_steer(
         BoxStep::Hide,
         BoxStep::Snapshot,
         BoxStep::Search,
-        BoxStep::Linked,
     ];
     let mut all: Vec<String> = Vec::new();
     for step in steps {
@@ -316,12 +313,12 @@ fn a_box_that_ended_with_its_guard_says_so() {
     let said = |step: BoxStep| {
         sentence(&Refused {
             step,
-            error: std::io::Error::other("too many calls hang"),
+            error: std::io::Error::other("the guard broke off"),
             path: None,
         })
     };
     let (ended, not_made) = (said(BoxStep::Unguarded), said(BoxStep::Guard));
-    assert!(ended.contains("too many calls hang"), "{ended}");
+    assert!(ended.contains("the guard broke off"), "{ended}");
     assert!(not_made.contains(BoxStep::Guard.word()), "{not_made}");
     let first_words = |said: &str| said.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
     assert_ne!(first_words(&ended), first_words(&not_made));

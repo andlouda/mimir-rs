@@ -365,6 +365,13 @@ print(s.recv(1).decode())
 /// Fails if a program in the box takes a descriptor out of the outer process,
 /// on which a server in the box gets a handle, because that one connects to
 /// it: `1` (not permitted) for the descriptor and for its namespaces.
+///
+/// Two lines hold that (finding L1), and each has its own word here. The
+/// filter refuses the descriptor. The kernel refuses the namespaces, by the
+/// rule that would refuse the descriptor as well (`ptrace(2)`, "Ptrace access
+/// mode checking", 5.2: the outer process has rights the program lacks); no
+/// filter stands before `setns`. The last one is the user namespace both
+/// stand in: without that rule its answer would be `22`.
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_taken_out_of_the_outer_process() {
     let Some(place) = place() else { return };
@@ -382,10 +389,10 @@ handle = struct.unpack("i", c.getsockopt(socket.SOL_SOCKET, 77, 4))[0]
 for number in range(8):
     if libc.syscall(438, handle, number, 0) >= 0: print("taken")
 print(ctypes.get_errno())
-for space in [0x20000, 0x40000000, 0x20000000]:
+for space in [0x20000, 0x40000000, 0x20000000, 0x10000000]:
     print("entered" if libc.setns(handle, space) == 0 else ctypes.get_errno())
 "#;
-    assert_eq!(says(&place, code, &[]).await, "1\n1\n1\n1\n");
+    assert_eq!(says(&place, code, &[]).await, "1\n1\n1\n1\n1\n");
 }
 
 /// Finding M6. Fails if a sandbox in the box that has a network of its own (a
@@ -498,4 +505,157 @@ done.set(); other.join(); print("done")
     assert_eq!(says(&place, code, &[port]).await, "done\n");
     outside.set_nonblocking(true).expect("set");
     assert!(outside.accept().is_err(), "a connection reached the port outside");
+}
+
+/// Finding M1 of the review of `w-box6`. Fails if a packet can be steered
+/// after its address was judged: by a record beside the message (`22`), by an
+/// option of the socket (`92`), or by a message that is begun now and sent
+/// later (`95`); or if what ordinary programs set there does not work.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_steers_a_packet_after_its_address_was_judged() {
+    let Some(place) = place() else { return };
+    let code = r#"
+import socket, struct
+def tried(what):
+    try:
+        what(); print("done")
+    except OSError as e:
+        print(e.errno)
+a = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); a.bind(("127.0.0.1", 0)); at = a.getsockname()
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+pktinfo = struct.pack("i4s4s", 1, bytes(4), bytes(4))
+tried(lambda: u.sendmsg([b"x"], [(0, 8, pktinfo)], 0, at))
+tried(lambda: u.sendmsg([b"x"], [(0, 7, bytes(4))], 0, at))
+tried(lambda: u.sendmsg([b"x"], [(0, 1, struct.pack("i", 0x10))], 0, at))
+tried(lambda: u.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"lo"))
+tried(lambda: u.setsockopt(socket.IPPROTO_IP, 4, bytes(4)))
+tried(lambda: u.setsockopt(socket.IPPROTO_UDP, 1, 1))
+tried(lambda: u.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1))
+tried(lambda: u.sendto(b"x", socket.MSG_MORE, at))
+"#;
+    let expected = "22\n22\ndone\n92\n92\n92\ndone\n95\n";
+    assert_eq!(says(&place, code, &[]).await, expected);
+}
+
+/// Finding M3 of the review of `w-box6`. Fails if a program in a box takes the
+/// place of one outside: a port at another address where somebody outside
+/// listens (`localhost` is `::1` first), or a name that is no file. And if it
+/// cannot listen at a port of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_listens_at_no_place_of_somebody_outside() {
+    let Some(place) = place() else { return };
+    let outside = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let port = outside.local_addr().expect("an address").port().to_string();
+    let name = format!("mimir-listen-test-{}", std::process::id());
+    let code = r#"
+import socket, sys, time
+port, name = int(sys.argv[1]), "\0" + sys.argv[2]
+def tried(family, at):
+    try:
+        s = socket.socket(family)
+        if family != socket.AF_UNIX:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        s.bind(at); s.listen(4); print("listens"); return s
+    except OSError as e:
+        print(e.errno)
+tried(socket.AF_INET, ("127.0.0.2", port))
+if socket.has_ipv6: tried(socket.AF_INET6, ("::1", port))
+else: print(98)
+own = tried(socket.AF_INET, ("127.0.0.1", 0))
+s = tried(socket.AF_UNIX, name)
+c = socket.socket(socket.AF_UNIX); c.connect(name); print("found")
+time.sleep(4)
+"#;
+    let words = [port, name.clone()];
+    let looks = async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let at = SocketAddr::from_abstract_name(&name).expect("a name");
+        let error = std::os::unix::net::UnixStream::connect_addr(&at).err();
+        let refused = error.and_then(|error| error.raw_os_error());
+        (refused, UnixListener::bind_addr(&at).is_ok())
+    };
+    let (said, (refused, is_free)) = tokio::join!(says(&place, code, &words), looks);
+    assert_eq!(said, "98\n98\nlistens\nlistens\nfound\n");
+    // Outside nobody has that name.
+    assert_eq!(refused, Some(111));
+    assert!(is_free);
+}
+
+/// Finding M4 of the review of `w-box6`. Fails if a program that does not wait
+/// is told something else than without a box where the line of its own server
+/// is full (`115`, and the connection comes about once there is room), or if
+/// such a connection arrives anywhere once nobody listens there any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_to_a_full_line_waits_as_without_a_box() {
+    let Some(place) = place() else { return };
+    let code = r#"
+import select, socket, time
+def full():
+    a = socket.socket(); a.bind(("127.0.0.1", 0)); a.listen(0); kept = []
+    for _ in range(8):
+        c = socket.socket(); c.setblocking(False)
+        e = c.connect_ex(a.getsockname())
+        kept.append(c)
+        if e not in (0, 115): print("told", e)
+        if not select.select([], [c], [], 0.3)[1]: return a, kept, c
+    return a, kept, None
+a, kept, late = full()
+print("on its way" if late else "never full")
+taken = []
+a.settimeout(8)
+end = time.time() + 8
+while time.time() < end and not select.select([], [late], [], 0)[1]:
+    try: taken.append(a.accept()[0])
+    except OSError: break
+print("came about" if late.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0 and late.getpeername() else "failed")
+b, kept2, late = full()
+at = b.getsockname(); b.close(); time.sleep(0.5)
+n = socket.socket(); n.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); n.bind(at); n.listen(8); n.settimeout(5)
+try: n.accept(); print("arrived elsewhere")
+except OSError: print("taken back")
+"#;
+    assert_eq!(says(&place, code, &[]).await, "on its way\ncame about\ntaken back\n");
+}
+
+/// Finding M4 of the review of `w-box6`. Fails if a call that waits comes back
+/// with a part of a long stream, where without a box it sends all; if a
+/// program cannot say in a message who it is, or can say it is another; or if
+/// a signal it has a function for waits until the call is over (finding L6).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_goes_as_without_a_box() {
+    let Some(place) = place() else { return };
+    let code = r#"
+import os, signal, socket, struct, sys, time
+long = 5 * (1 << 20) + 3
+a, b = socket.socketpair()
+if os.fork() == 0:
+    a.close(); left = long
+    while left: left -= len(b.recv(1 << 16))
+    os._exit(0)
+b.close(); print(a.sendmsg([b"x" * long]) == long); os.wait()
+def says(pid):
+    c, d = socket.socketpair()
+    creds = struct.pack("iII", pid, os.getuid(), os.getgid())
+    try:
+        c.sendmsg([b"x"], [(socket.SOL_SOCKET, 2, creds)]); print(d.recv(1).decode())
+    except OSError as e:
+        print(e.errno)
+says(os.getpid()); says(os.getppid())
+c, d = socket.socketpair()
+c.setblocking(False)
+try:
+    while True: c.send(b"x" * 4096)
+except BlockingIOError: pass
+c.setblocking(True)
+signal.signal(signal.SIGUSR1, lambda *_: os.write(1, b"heard\n"))
+me = os.getpid()
+if os.fork() == 0:
+    c.close(); time.sleep(1); os.kill(me, signal.SIGUSR1); time.sleep(1); os.write(1, b"reads\n")
+    while d.recv(1 << 16): pass
+    os._exit(0)
+d.close(); c.sendmsg([b"y"]); c.close(); os.wait(); print("sent")
+"#;
+    let expected = "True\nx\n1\nheard\nreads\nsent\n";
+    assert_eq!(says(&place, code, &[]).await, expected);
 }

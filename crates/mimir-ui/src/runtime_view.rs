@@ -43,16 +43,9 @@ pub fn reason(why: WhyNoBox, link: Option<&str>) -> String {
 /// The word of the step at which a place lies where a snapshot leads past
 /// every cover (`mimir_box::Step::Snapshot`).
 const SNAPSHOT: &str = "snapshot";
-/// And of those at which a place could not be looked through for sockets, or
-/// a socket has a name nobody found (`Search`, `Linked`).
-const SEARCH: &str = "search";
-const LINKED: &str = "linked";
 /// And of the one at which the guard over what a program reaches did not
 /// come about (`Guard`).
 const GUARD: &str = "guard";
-/// The list of the system, which is no place somebody could open or tidy up:
-/// where it does not read, the sentence for every other step says so.
-const LISTING: &str = "/proc/net/unix";
 
 /// The sentence for a failure nothing else explains. `said` is what the box
 /// that was tried said of it (`mimir_proto::Response::NoBox`, `link`): the
@@ -71,8 +64,6 @@ fn unknown(said: Option<&str>) -> String {
     let at = place.unwrap_or("?");
     match step {
         SNAPSHOT => return t!("runtime.why_snapshot", place = at).into_owned(),
-        SEARCH if at != LISTING => return t!("runtime.why_search", place = at).into_owned(),
-        LINKED => return t!("runtime.why_linked", place = at).into_owned(),
         GUARD => return t!("runtime.why_guard").into_owned(),
         _ => {}
     }

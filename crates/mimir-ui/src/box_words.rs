@@ -19,6 +19,14 @@ pub fn code(ended: &Ended) -> u8 {
     code
 }
 
+/// Says in the pane, before its program starts, that Mimir will not believe
+/// what comes out of this box, and what helps
+/// (`mimir_core::pane_box::is_unknown_to_mimir`).
+pub fn say_that_nobody_is_heard() {
+    rust_i18n::set_locale(crate::locale_from(|name| std::env::var(name).ok()));
+    eprintln!("mimir: {}", t!("cli.box_not_heard"));
+}
+
 enum Said<'a> {
     Usage,
     Refused(&'a Refused),
@@ -53,7 +61,6 @@ pub fn sentence(refused: &Refused) -> String {
         (BoxStep::Root, _) => t!("cli.box_root"),
         (BoxStep::Snapshot, _) => t!("cli.box_snapshot", path = place),
         (BoxStep::Search, _) => t!("cli.box_search", path = place),
-        (BoxStep::Linked, _) => t!("cli.box_linked", path = place),
         (BoxStep::Guard, _) => t!("cli.box_guard"),
         (BoxStep::Outside, _) => t!("cli.box_no_terminal_outside"),
         (BoxStep::Namespaces | BoxStep::Numbers, _) => t!("cli.box_no_namespaces"),
