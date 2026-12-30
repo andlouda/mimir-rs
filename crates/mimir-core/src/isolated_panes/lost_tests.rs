@@ -221,6 +221,75 @@ fn an_entry_of_before_the_lost_run_proves_nothing_whatever_its_time() {
     assert!(!is_unproven(&opened(place.path()), OLD), "said since");
 }
 
+/// The agent of a session of before puts an entry on the disk while Mimir
+/// runs: of the time since the lost run, and lifted. Fails if
+/// `Known::is_unproven` or `Known::stood` goes by an entry that was not there
+/// when this run read the disk first (`Known::may_loosen` answering yes), also
+/// where it takes the file of one that was there and marked nothing.
+#[test]
+fn an_entry_that_appears_during_the_run_proves_nothing_and_ends_nothing() {
+    let place = tempfile::tempdir().unwrap();
+    let store = Store::open(place.path()).unwrap();
+    // An entry whose session is over, and one that stood.
+    let before = opened(place.path());
+    enters(&before, 5, "pane-5", None, Some(OTHER), false);
+    let over = before.note(6, Some("pane-6".to_owned()), None, Some(IsolatedHow::User), 1);
+    assert!(before.write(&over));
+    assert!(before.write(&before.gone(6, 2)));
+    let now = before.tick() + 1;
+    assert!(before.write(&before.retire(None, "pane-6", (now, now), &[])));
+    before.run.is_killed();
+    drop(before);
+
+    let panes = opened(place.path());
+    assert!(is_unproven(&panes, OLD));
+    assert!(panes.begins_isolated(None, "pane-5"));
+    let lost = horizon_of(&store).expect("whole").lost_before_ms;
+    let since = lost.expect("a lost run");
+    let planted = |session: &str, profile: Option<&str>, made: Made| {
+        serde_json::json!({
+            "pane": 9, "held_in": session, "profile": profile,
+            "session_made": made.at, "session_id": made.id,
+            "since_ms": since + 1, "until_ms": since + 2,
+            "ended": "lifted", "lifted_ms": since + 2, "how": "user",
+        })
+    };
+    let new = || Store::new_id().unwrap();
+    for (id, entry) in [
+        (new(), planted("pane-3", None, OLD)),
+        (over[0].clone(), planted("pane-3", None, OLD)),
+        (new(), planted("pane-5", None, OTHER)),
+        (new(), planted(ON_HOST, Some(PROFILE), OLD)),
+    ] {
+        store.put(KIND, &id, &entry).unwrap();
+    }
+    panes.refresh();
+    assert!(is_unproven(&panes, OLD), "a file proved it");
+    assert!(panes.begins_isolated_on_host(PROFILE, ON_HOST));
+    assert!(panes.begins_isolated(None, "pane-5"), "a file lifted it");
+    assert!(panes.left_here(Vec::new()).could_be("pane-5", Some(OTHER)));
+    assert!(panes.says_it_stood(None, "pane-5", Some(OTHER)));
+    // What this run notes itself counts all the same.
+    enters(&panes, 7, "pane-3", None, Some(OLD), true);
+    assert!(panes.speaks(Some(OLD)).1);
+}
+
+/// A start that does not get the turn of all runs cannot look at what the runs
+/// before it left. Fails if sessions of before count as proven then
+/// (`starts` without `lost_before`), or at the first start of all.
+#[test]
+fn a_start_that_cannot_look_at_the_runs_before_it_proves_nothing() {
+    let place = tempfile::tempdir().unwrap();
+    let store = Store::open(place.path()).unwrap();
+    opened(place.path()).ends();
+    let held = super::all_runs::Turn::take(&store).expect("nobody has it");
+    let panes = opened(place.path());
+    drop(held);
+    assert!(panes.lost_a_run() && !panes.lost_now());
+    assert!(is_unproven(&panes, OLD));
+    assert!(panes.begins_isolated_on_host(PROFILE, ON_HOST));
+}
+
 /// Another Mimir on the same directory was running when this one was started
 /// and found the lost run. Fails if `Known::read` does not take the time up.
 #[test]

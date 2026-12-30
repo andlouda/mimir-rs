@@ -268,6 +268,28 @@ pub enum TmuxSocket {
     Path(PathBuf),
 }
 
+impl TmuxSocket {
+    /// Whether the system says that no file lies in any place where tmux
+    /// would have put this socket. Any other answer is "it may": a file of
+    /// whatever kind, also one nobody listens at any more, and a place that
+    /// cannot be looked at. Looks at the disk, two files at most.
+    pub(crate) fn is_nowhere(&self) -> bool {
+        let user = rustix::process::getuid().as_raw();
+        let places = match self {
+            TmuxSocket::Path(path) => vec![path.clone()],
+            TmuxSocket::Name(name) => crate::instance::tmux_socket_places(
+                std::env::var_os("TMUX_TMPDIR").as_deref(),
+                user,
+                name,
+            ),
+        };
+        places.iter().all(|place| {
+            let found = std::fs::symlink_metadata(place);
+            found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        })
+    }
+}
+
 impl Default for TmuxServer {
     fn default() -> Self {
         Self {

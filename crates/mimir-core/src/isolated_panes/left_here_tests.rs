@@ -101,7 +101,9 @@ fn beside_a_vault_the_disk_alone_frees_no_session_that_was_left_isolated() {
             assert_eq!(left.could_be("pane-3", Some(OLD)), counts, "{what}");
             assert_eq!(left.could_be("pane-9", Some(OLD)), counts, "renamed");
             assert_eq!(left.is_empty(), !counts, "{what}");
-            assert!(left.names_none(), "no entry says so: {what}");
+            // An entry that is there names a session, whatever it says of it
+            // (`Known::names_no_session_here` looking at those that stood).
+            assert_eq!(left.names_none(), change.is_none(), "{what}");
             // One this run made is nobody's past; any other one may be.
             let left = panes.left_here(vec![NEW]);
             assert!(!left.could_be("pane-3", Some(NEW)), "{what}");
@@ -152,10 +154,42 @@ fn an_entry_that_does_not_read_keeps_the_agent_of_what_it_could_concern_out() {
         let panes = run(place.path(), &MemorySeals::not_set_up());
         let left = panes.left_here(vec![NEW]);
         assert!(!left.is_empty());
+        assert!(!left.names_none(), "nobody can say that: {damaged}");
         assert!(left.could_be("pane-3", Some(OLD)), "{damaged}");
         assert_eq!(left.could_be("pane-5", Some(OLD)), !names_it, "{damaged}");
         assert!(!left.could_be("pane-3", Some(NEW)), "made in this run");
     }
+}
+
+/// Beside a vault: an undated entry whose session is said to be over, and a
+/// new session under its name. Fails if one this run made itself counts as
+/// it (`known_here`).
+#[test]
+fn an_undated_entry_does_not_count_for_a_session_this_run_made_under_its_name() {
+    let place = tempfile::tempdir().unwrap();
+    left_and_changed(place.path(), None, over);
+    let panes = run(place.path(), &MemorySeals::locked());
+    let left = panes.left_here(vec![NEW]);
+    assert!(left.could_be("pane-3", Some(OLD)));
+    assert!(!left.could_be("pane-3", Some(NEW)), "made in this run");
+}
+
+/// Sessions on hosts say nothing of this machine: a machine without tmux
+/// whose user works in sessions on hosts names none here. Fails if
+/// `names_no_session_here` counts them, or if a session noted in this run
+/// alone does not count.
+#[test]
+fn only_a_session_of_this_machine_is_one_that_is_named_here() {
+    let place = tempfile::tempdir().unwrap();
+    let panes = run(place.path(), &MemorySeals::locked());
+    let how = Some(IsolatedHow::User);
+    let on_host = Some("mimir-01234567-0123456789ab".to_owned());
+    let profile = Some("0123456789abcdef0123456789abcdef".to_owned());
+    assert!(panes.write(&panes.note(3, on_host, profile, how, 1_000)));
+    assert!(panes.left_here(Vec::new()).names_none());
+    // Not written yet.
+    let _ = panes.note(4, Some("pane-4".to_owned()), None, how, 1_000);
+    assert!(!panes.left_here(Vec::new()).names_none());
 }
 
 /// A core without a place for its data never kept a record, so none is

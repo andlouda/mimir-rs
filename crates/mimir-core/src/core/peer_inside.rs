@@ -115,10 +115,13 @@ async fn placed_in(host: &dyn Host, roots: Vec<Root>, left: &LeftHere, pid: u32)
 /// in its own words that no server runs, none of them runs any more; every
 /// other "no" says nothing of them (finding N3 of the review of 27 December
 /// 2026: a server of another version, or one whose socket was removed, goes
-/// on with the agent in it). One exception: where there is no program `tmux`
-/// on this machine and no entry names such a session, there is only doubt
-/// about sessions nobody could have; else no client would ever come in again
-/// beside a vault, or after a run that was lost.
+/// on with the agent in it). One exception, and it needs all of it: there is
+/// no program `tmux` on this machine, no socket of Mimir's server lies where
+/// tmux would put it ([`Listed::NotInstalled`]), every entry reads, and none
+/// names a session of this machine, also none that is said to be lifted or
+/// over ([`LeftHere::names_none`]). Then there is only doubt about sessions
+/// nobody could have; else no client would ever come in again on such a
+/// machine beside a vault, or after a run that was lost.
 async fn first_processes(host: &dyn Host, roots: Vec<Root>, left: &LeftHere) -> (Vec<u32>, bool) {
     let mut processes = Vec::new();
     let mut all_known = true;

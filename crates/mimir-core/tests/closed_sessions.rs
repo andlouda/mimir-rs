@@ -760,7 +760,8 @@ async fn a_session_of_before_a_lost_run_begins_isolated_until_it_was_lifted_once
             assert_eq!(core.request(as_the_window).await, Response::Done);
             isolation(&core, pane, false).await;
         }
-        let said = seen.lock().unwrap().iter().filter(|event| **event == told).count();
+        let is_told = |event: &&Event| **event == told;
+        let said = seen.lock().unwrap().iter().filter(is_told).count();
         assert_eq!(said, times);
         timeout(PATIENCE, core.stop()).await.expect("stops in time");
     }

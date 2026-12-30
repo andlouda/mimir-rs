@@ -711,7 +711,8 @@ impl IsolatedPanes {
     /// began isolated and the window has not said a word about yet.
     pub(crate) fn isolated_now(&self) -> Vec<u64> {
         let known = self.known();
-        let mut panes: Vec<u64> = known.now.keys().chain(known.carried.keys()).copied().collect();
+        let now = known.now.keys();
+        let mut panes: Vec<u64> = now.chain(known.carried.keys()).copied().collect();
         panes.sort_unstable();
         panes.dedup();
         panes

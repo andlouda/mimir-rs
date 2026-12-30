@@ -26,6 +26,8 @@ pub(crate) struct LeftHere {
     doubted_by: Option<IsolatedPanes>,
     /// Whether anybody vouched for the record when it was looked at.
     vouched: bool,
+    /// See [`LeftHere::names_none`].
+    names_none: bool,
 }
 
 impl LeftHere {
@@ -33,10 +35,11 @@ impl LeftHere {
         self.stood.is_empty() && self.doubted_by.is_none()
     }
 
-    /// Whether no entry names a session that was left isolated: all there is,
+    /// Whether every entry reads and none names a session of this machine,
+    /// whatever it says of it (`Known::names_no_session_here`): all there is,
     /// is doubt about sessions tmux may list.
     pub(crate) fn names_none(&self) -> bool {
-        self.stood.is_empty()
+        self.names_none
     }
 
     /// Whether a session tmux lists under this name, with what tells it from
@@ -86,6 +89,7 @@ impl IsolatedPanes {
             known_here,
             doubted_by: is_in_doubt.then(|| self.clone()),
             vouched,
+            names_none: known.names_no_session_here(),
         }
     }
 }

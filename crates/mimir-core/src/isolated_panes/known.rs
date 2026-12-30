@@ -34,7 +34,8 @@
 //!   which it noted, not by any clock, and whatever the disk says.
 //! - Where this run noted nothing, an entry from the disk that stood is
 //!   overruled only by one that was lifted and **began after it had
-//!   ended**.
+//!   ended**, and that lay there when this run read the disk first
+//!   ([`Known::may_loosen`]): one that appears during the run ends nothing.
 //! - So that "after" holds across runs, **no time of an entry is ever
 //!   given twice or earlier than a time already in an entry**
 //!   ([`Known::tick`]): the times of this kind of entry are the wall clock
@@ -72,6 +73,10 @@ pub(super) struct Known {
     /// The entries that mark a session, by their ids. See the top of this
     /// file for how one gets in and out.
     marks: BTreeMap<String, PaneEntry>,
+    /// The ids of the entries that marked a session at the first reading of
+    /// this run; `None` before it. Only these and its own may loosen anything
+    /// ([`Known::may_loosen`]).
+    read_first: Option<BTreeSet<String>>,
     /// The sessions named by entries that did not read as a whole, at any
     /// reading of this run.
     half: BTreeSet<SessionKey>,
@@ -139,6 +144,7 @@ impl Known {
             disk: None,
             here: BTreeMap::new(),
             marks: BTreeMap::new(),
+            read_first: None,
             half: BTreeSet::new(),
             written: BTreeMap::new(),
             turns: 0,
@@ -256,6 +262,13 @@ impl Known {
     /// Takes a reading of the disk: it adds to the marks and never takes
     /// from them.
     pub(super) fn read(&mut self, disk: Option<Entries>) {
+        if self.read_first.is_none() {
+            // Nothing, where the disk could not be read then. Only those that
+            // are kept as marks: the others could still be rewritten.
+            let kept = disk.iter().flat_map(|entries| &entries.kept);
+            let marking = kept.filter(|kept| kept.entry.marks());
+            self.read_first = Some(marking.map(|kept| kept.id.clone()).collect());
+        }
         if let Some(entries) = &disk {
             self.heed(entries);
             for kept in &entries.kept {
@@ -399,9 +412,11 @@ impl Known {
     ///   start's find or an earlier one's ([`Known::lost_before`]), and no
     ///   entry that began since says how it stands with that same session.
     ///
-    /// Such an entry is one this run or a later one than the lost one wrote:
-    /// no time of an entry is given twice or earlier than that time
-    /// ([`Known::heed`]). What it says counts then, as for any session.
+    /// Such an entry is one this run noted, or one of a run between the lost
+    /// one and this one, which lay there when this run read the disk first
+    /// ([`Known::may_loosen`]): no time of an entry is given twice or earlier
+    /// than that time ([`Known::heed`]). What it says counts then, as for any
+    /// session. One that appears on the disk later is anybody's.
     pub(super) fn is_unproven(&self, vouched: bool, asked: Asked<'_>) -> bool {
         if !vouched {
             return true;
@@ -409,20 +424,32 @@ impl Known {
         let Some(lost) = self.lost_before else {
             return false;
         };
-        let is_since = |entry: &PaneEntry| entry.since_ms >= lost;
+        let is_since =
+            |id: &String, entry: &PaneEntry| entry.since_ms >= lost && self.may_loosen(id);
         match asked {
             // Nobody can say that it came later.
             Asked::Here(None) => true,
             Asked::Here(Some(made)) => {
-                let mut here = self.marks.values().filter(|entry| entry.profile.is_none());
+                let mut here = self
+                    .marks
+                    .iter()
+                    .filter(|(_, entry)| entry.profile.is_none());
                 made.at.saturating_mul(1000) < lost
-                    && !here.any(|entry| entry.made() == Some(made) && is_since(entry))
+                    && !here.any(|(id, entry)| entry.made() == Some(made) && is_since(id, entry))
             }
             Asked::OnHost(profile, held_in) => !self
                 .of(Some(profile), held_in)
                 .into_iter()
-                .any(|(_, entry)| is_since(entry)),
+                .any(|(id, entry)| is_since(id, entry)),
         }
+    }
+
+    /// Whether what an entry says may make anything less strict in this run:
+    /// this run wrote it, or it lay on the disk, as it is kept here, when this
+    /// run read it first. An entry that appears there later only adds.
+    fn may_loosen(&self, id: &str) -> bool {
+        let lay_there = |first: &BTreeSet<String>| first.contains(id);
+        self.written.contains_key(id) || self.read_first.as_ref().is_some_and(lay_there)
     }
 
     /// Whether a session of this machine that this run does not know itself may
@@ -445,6 +472,23 @@ impl Known {
             || self.lost_before.is_some()
             || self.could_concern_any()
             || self.half.iter().any(|(profile, _)| profile.is_none())
+    }
+
+    /// Whether everything the record has reads, and no entry in it, in this
+    /// run or on the disk, names a session of this machine at all: not one
+    /// that stood, and not one that is said to be lifted or over either. Then
+    /// there is only doubt about sessions nobody has heard of.
+    pub(super) fn names_no_session_here(&self) -> bool {
+        let Some(disk) = &self.disk else {
+            return false;
+        };
+        let names = |entry: &PaneEntry| entry.profile.is_none() && entry.held_in.is_some();
+        let mut of_the_run = self.marks.values().chain(self.here.values());
+        disk.unjudged == 0
+            && disk.half_read.is_empty()
+            && self.half.is_empty()
+            && !disk.kept.iter().any(|kept| names(&kept.entry))
+            && !of_the_run.any(names)
     }
 
     /// Whether the entries themselves say of this session that its isolation
@@ -502,7 +546,7 @@ impl Known {
     fn stood_by(&self, profile: Option<&str>, held_in: &str, vouched: bool) -> bool {
         let mut word = Word::default();
         for (id, entry) in self.of(profile, held_in) {
-            word.take(self.written.get(id).copied(), entry);
+            word.take(self.written.get(id).copied(), entry, self.may_loosen(id));
         }
         self.half_reads(profile, held_in) || word.stands(vouched)
     }
@@ -537,7 +581,8 @@ impl Known {
         for (id, held_in, entry) in of_it() {
             let turn = self.written.get(id).copied();
             let its = words.entry(held_in).or_default();
-            its.add(entry.made(), |word| word.take(turn, entry));
+            let may_loosen = self.may_loosen(id);
+            its.add(entry.made(), |word| word.take(turn, entry, may_loosen));
         }
         let half: BTreeSet<&str> = self
             .half
@@ -590,8 +635,10 @@ struct Word {
 }
 
 impl Word {
-    /// One more entry, and in which turn this run noted it, if it did.
-    fn take(&mut self, turn: Option<u64>, entry: &PaneEntry) {
+    /// One more entry, in which turn this run noted it, if it did, and
+    /// whether it may loosen anything ([`Known::may_loosen`]): a lifting that
+    /// may not says that a pane ran isolated there, and ends nothing.
+    fn take(&mut self, turn: Option<u64>, entry: &PaneEntry, may_loosen: bool) {
         let stood = entry.stood();
         let one = if stood {
             let until = entry.until_ms.unwrap_or(u64::MAX).max(entry.since_ms);
@@ -600,8 +647,10 @@ impl Word {
                 ..Word::default()
             }
         } else {
+            // One that began before everything ends nothing.
+            let since = if may_loosen { entry.since_ms } else { 0 };
             Word {
-                lifted_since: Some(entry.since_ms),
+                lifted_since: Some(since),
                 ..Word::default()
             }
         };

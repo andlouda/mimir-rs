@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mimir_core::audit::AuditLog;
+use mimir_core::isolated_panes::pane_records::KIND;
 use mimir_core::peer_lineage::{IsolationSeen, LineageCheck, PeerCheck, LOOKS_AT_ONCE};
+use mimir_core::store::Store;
 use mimir_core::{Core, CoreOptions, TmuxServer, TmuxSocket};
 use mimir_proto::{Event, IsolatedHow, PaneId, ReadScope, Request, Response};
 use tokio::sync::mpsc::Receiver;
@@ -462,16 +464,38 @@ async fn beside_a_vault_an_agent_that_rewrites_the_entry_of_its_session_is_no_cl
 }
 
 /// Beside a vault every session of before may have been left isolated, and
-/// only a list of tmux says that a program runs in none. Where there is no
-/// program `tmux` at all there is none to be in, and clients come in; with a
-/// tmux whose socket is not there nobody can say. Fails if `first_processes`
-/// takes the first for an unknown answer (no client would ever come in on a
-/// machine without tmux), or the second for "no server runs".
+/// only a list of tmux says that a program runs in none. A machine without
+/// tmux has none to be in, and clients come in, but only where everything says
+/// so (finding M1 of the review of 30 December 2026). Each case leaves one of
+/// the four pieces out, and nobody comes in. Fails if `first_processes` takes
+/// a machine without tmux for an unknown answer (no client would ever come
+/// in), and for each case:
+///
+/// - `Program`: if tmux's "no socket" counts as "no server runs";
+/// - `Socket`: if a missing program is enough (`TmuxSocket::is_nowhere` not
+///   asked): the server goes on when its program is moved away;
+/// - `Lifted`: if `LeftHere::names_none` looks at the sessions that stood
+///   alone, for nobody vouches for a lifting;
+/// - `Unread`: if it passes over an entry that does not read.
 #[tokio::test]
-async fn beside_a_vault_a_machine_without_tmux_lets_clients_in_and_one_without_its_socket_does_not()
-{
+async fn beside_a_vault_a_machine_without_tmux_lets_clients_in_only_where_everything_says_so() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum There {
+        Nothing,
+        Program,
+        Socket,
+        Lifted,
+        Unread,
+    }
     let own = Some(std::process::id());
-    for has_tmux in [false, true] {
+    for there in [
+        There::Nothing,
+        There::Socket,
+        There::Lifted,
+        There::Unread,
+        There::Program,
+    ] {
+        let has_tmux = there == There::Program;
         if has_tmux && mimir_testkit::programs::need("tmux").is_none() {
             return;
         }
@@ -494,11 +518,30 @@ async fn beside_a_vault_a_machine_without_tmux_lets_clients_in_and_one_without_i
         let _seen = kept(events);
         let log = Arc::new(AuditLog::open(&at("audit")).expect("a log"));
         let check = LineageCheck::new(core.clone(), Arc::default(), log);
-        assert!(!check.turns_away(own).await, "no vault yet: {has_tmux}");
+        assert!(!check.turns_away(own).await, "no vault yet: {there:?}");
         let master = mimir_proto::SecretText::new("a master password of the test".to_owned());
         let set_up = core.request(Request::SetUpVault { master }).await;
         assert_eq!(set_up, Response::Done);
-        assert_eq!(check.turns_away(own).await, has_tmux, "tmux: {has_tmux}");
+        let entry = match there {
+            There::Nothing | There::Program => None,
+            There::Socket => {
+                // Whatever lies there: this one nobody listens at.
+                std::fs::write(at("tmux.socket"), b"").unwrap();
+                None
+            }
+            There::Lifted => Some(serde_json::json!({
+                "pane": 3, "held_in": "pane-3", "since_ms": 5, "until_ms": 6,
+                "ended": "lifted", "lifted_ms": 6, "how": "user",
+            })),
+            There::Unread => Some(serde_json::json!({"pane": "three", "since_ms": 5})),
+        };
+        if let Some(entry) = entry {
+            let store = Store::open(&at("data")).unwrap();
+            let id = Store::new_id().unwrap();
+            store.put(KIND, &id, &entry).unwrap();
+        }
+        let away = check.turns_away(own).await;
+        assert_eq!(away, there != There::Nothing, "{there:?}");
         core.stop().await;
     }
 }

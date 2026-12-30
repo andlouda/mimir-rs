@@ -1094,8 +1094,11 @@ impl Host for LocalHost {
             let output = match timeout(TMUX_PATIENCE, spawn::output(&mut tmux)).await {
                 Ok(Ok(output)) => output,
                 // No program of that name, and not one that could not be
-                // started just now.
-                Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                // started just now; and no server it left behind.
+                Ok(Err(error))
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && self.tmux.socket.is_nowhere() =>
+                {
                     return Ok(Listed::NotInstalled)
                 }
                 Ok(Err(_)) => return Err(HostError::NotSupported("list its sessions")),
