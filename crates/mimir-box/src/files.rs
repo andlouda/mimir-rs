@@ -67,8 +67,11 @@ pub(crate) struct Files {
     by_name: Vec<Named>,
     /// The sockets that were asked about already and may be reached. Held,
     /// so that no other file gets their number.
-    known: Mutex<VecDeque<(Arc<OwnedFd>, (u64, u64))>>,
+    known: Mutex<VecDeque<Known>>,
 }
+
+/// A socket that may be reached, held, and its device and number.
+type Known = (Arc<OwnedFd>, (u64, u64));
 
 impl Files {
     /// Of the box whose first process runs under this number here, before it

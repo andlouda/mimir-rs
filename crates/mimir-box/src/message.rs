@@ -120,7 +120,7 @@ impl Sent {
         }
         let listed = read(thread, word(16)?, parts * 16)?;
         let mut stretches = Vec::with_capacity(parts);
-        for part in listed.chunks_exact(16) {
+        for part in listed.as_chunks::<16>().0 {
             let at = word_at(part, 0).ok_or(libc::EFAULT)?;
             let length = word_at(part, 8).ok_or(libc::EFAULT)?;
             // One that is negative for the kernel.
