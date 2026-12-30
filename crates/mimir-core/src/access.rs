@@ -96,8 +96,9 @@
 //! its dangers. The question before `send_enter` shows the line at the
 //! cursor as the screen shows it ([`Executor::cursor_line`]), and that
 //! line is judged the same way; so does the question before text with
-//! keys in it. No rule ever covers Enter. After the user's yes the gate
-//! looks once more ([`Gate::still_as_asked`]): the line has to be the one
+//! keys in it. No rule ever covers Enter; only auto mode of the pane does,
+//! for a line that is proven ([`Gate::enter_is_free`]). After the user's
+//! yes the gate looks once more ([`Gate::still_as_asked`]): the line has to be the one
 //! that was shown, and the shell of a command has to wait still, or
 //! nothing is sent.
 //!

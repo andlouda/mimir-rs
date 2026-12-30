@@ -1741,6 +1741,13 @@ impl Workspace {
                     "What a client may do in a pane is not for the window to carry out.",
                 )));
             }
+            // It lives in the gate, which ends it itself.
+            Tool::EndAutoMode { .. } => {
+                let _ = reply.send(Err(refusal(
+                    RefusalCode::Invalid,
+                    "Auto mode of a pane is not for the window to end.",
+                )));
+            }
             // The pane comes into view and is marked; the keyboard stays
             // where the user has it (`users_place`).
             Tool::FocusPane { pane: number } => {
