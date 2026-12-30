@@ -2733,6 +2733,12 @@ fn every_refusal_is_a_result_that_says_why() {
             ("send_enter", json!({"pane": 3})),
             "The user did not confirm this action in Mimir's window",
         ),
+        // Not a no: asked, and to be called again.
+        (
+            RefusalCode::Asked,
+            ("run_command", json!({"pane": 3, "command": "sudo ls"})),
+            "Nothing ran yet.",
+        ),
         (
             RefusalCode::Invalid,
             focus.clone(),

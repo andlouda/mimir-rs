@@ -609,6 +609,8 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         limits_lost: _,
         limits_not_kept: _,
         withheld_panes: _,
+        // Panes by their numbers, no entry of the log.
+        isolated_elsewhere: _,
         // What the user allowed for a pane alone: tools, keys and words the
         // user chose, no entry of the log.
         pane_permissions: _,

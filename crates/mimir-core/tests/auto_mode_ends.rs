@@ -259,6 +259,75 @@ async fn a_pane_opened_from_one_in_auto_mode_takes_it_over() {
     assert_eq!(entry.allowed_by.as_deref(), Some("from_pane:1"));
 }
 
+/// Finding M2 of the second review: the new pane took the first directory it
+/// was seen in for its own, which was the home. The production change this
+/// fails for: an heir with a wider floor than the pane it comes from, one that
+/// begins at home, or one that begins where that pane does not stand.
+#[tokio::test]
+async fn an_heir_begins_in_the_directory_of_its_origin_and_has_its_floor() {
+    let place = tempfile::tempdir().unwrap();
+    let project = place.path().join("proj");
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    let text = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    let stands_in = |swept: &Swept, directory: String| {
+        *swept.window.stands.lock().unwrap() = Some(directory);
+    };
+    let swept = swept();
+    stands_in(&swept, text(&project));
+    auto(&swept, PANE);
+    // The first look keeps where auto mode began; then the shell goes down.
+    let ls = |pane| Tool::RunCommand {
+        pane,
+        command: "ls".to_owned(),
+    };
+    swept.call(ls(PANE)).await;
+    stands_in(&swept, text(&project.join("src")));
+    assert!(heir(&swept, PANE).await);
+    let opened_in = swept.window.opened_in.lock().unwrap().clone();
+    assert_eq!(opened_in, Some(text(&project.join("src"))));
+
+    // Pane 9 is none the window of the tests lists, so the gate's own word on
+    // its ground is asked: the way of the hook asks the same.
+    let may = |directory: String| {
+        stands_in(&swept, directory.clone());
+        swept.gate.clone().auto_for_hooks(OPENED, Some(directory))
+    };
+    assert!(may(text(&project)).await, "where the origin began");
+    assert!(may(text(&project.join("src"))).await);
+    assert!(!may(text(place.path())).await, "above it");
+    assert!(!may("/home/dev".to_owned()).await, "the home");
+}
+
+/// The production change this fails for: a pane beside another one beginning
+/// at home where the system says where that one stands, or beginning in a
+/// directory that is not there, that is Mimir's, or that a pane on a host or
+/// an isolated one stands in.
+#[tokio::test]
+async fn a_pane_beside_another_begins_where_that_one_stands() {
+    let place = tempfile::tempdir().unwrap();
+    let there = place.path().to_str().unwrap().to_owned();
+    for (stands, begins) in [
+        (Some(there.clone()), true),
+        (Some(format!("{there}/gone")), false),
+        (Some("/home/dev/.local/share/mimir-rs".to_owned()), false),
+        (None, false),
+    ] {
+        let swept = swept();
+        *swept.window.stands.lock().unwrap() = stands.clone();
+        swept.call_on(CLIENT, open(Some(PANE))).await;
+        let opened_in = swept.window.opened_in.lock().unwrap().clone();
+        assert_eq!(opened_in, stands.filter(|_| begins));
+        assert_eq!(swept.window.carried.lock().unwrap().len(), 1, "opened");
+    }
+    let swept = swept();
+    *swept.window.stands.lock().unwrap() = Some(there);
+    swept
+        .gate
+        .set_pane_profile(PANE, "0123456789abcdef0123456789abcdef".to_owned());
+    swept.call_on(CLIENT, open(Some(PANE))).await;
+    assert_eq!(*swept.window.opened_in.lock().unwrap(), None, "a host's path");
+}
+
 /// The pane the client itself runs in counts before the one it names, and
 /// also where it names none. The production change this fails for: the
 /// owner's own case (an agent in an auto pane opens a pane) asking.
@@ -289,6 +358,14 @@ async fn the_pane_the_client_runs_in_counts_without_a_name() {
         assert_eq!(births.offer.contains(&OPENED), !inherits, "{runs_in:?}");
         swept.gate.auto_offer_settled(OPENED);
     }
+    // Where it is known that the client runs in a pane without auto mode,
+    // naming one that has it gives nothing.
+    *swept.window.runs_in.lock().unwrap() = Some(OTHER);
+    swept
+        .gate
+        .call_from(CLIENT, &client, 1, open(Some(PANE)))
+        .await;
+    assert!(swept.gate.auto_births().inherit.is_empty());
 }
 
 /// Finding M1: a pane opened beside one without auto mode got it without a

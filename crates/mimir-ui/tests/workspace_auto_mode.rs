@@ -302,6 +302,90 @@ fn a_pane_on_a_host_needs_the_switch_ssh(cx: &mut TestAppContext) {
     );
 }
 
+fn bar_says(setup: &mut Setup) -> String {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.lift_says())
+        .expect("a bar")
+}
+
+/// Findings M4 and L1 of the second review. The production change this fails
+/// for: the bar not saying that a client opened the pane, or when the vault
+/// locks by itself, and auto mode with it.
+#[gpui::test]
+fn the_bar_says_who_opened_the_pane_and_when_the_vault_locks(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let by_client = mimir_ui::text("lift.auto_opened_by_client", "en").replace("%{pane}", "2");
+    let minutes = mimir_ui::text("lift.auto_vault_minutes", "en").replace("%{minutes}", "30");
+    let open = AiState {
+        seals: Some(mimir_core::seal::SealState::Open {
+            rollback_checked: true,
+        }),
+        ..access_on()
+    };
+    says(&mut setup, open.clone());
+    // The user's own switch: nothing of a client.
+    setup.cx.dispatch_action(ToggleAutoMode);
+    let said = bar_says(&mut setup);
+    assert!(said.contains(&minutes), "{said}");
+    assert!(!said.contains(&by_client), "{said}");
+    press(&mut setup, "lift-keep");
+
+    says(
+        &mut setup,
+        AiState {
+            auto_offer: vec![2],
+            ..open
+        },
+    );
+    let said = bar_says(&mut setup);
+    assert!(said.starts_with(&by_client), "{said}");
+    assert!(said.contains(&minutes), "{said}");
+}
+
+/// The owner's observation: a pane a client opened beside one in a project
+/// began at home. The production change this fails for: the directory the gate
+/// says not reaching the core, or staying for the next pane.
+#[gpui::test]
+fn a_clients_pane_begins_where_the_gate_says(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let open = || Tool::OpenPane {
+        beside: Some(1),
+        side: None,
+        name: None,
+    };
+    let begins_in = |setup: &mut Setup| -> Vec<Option<String>> {
+        let requests = setup.core.take().into_iter();
+        requests
+            .filter_map(|request| match request {
+                Request::OpenPane { directory, .. } | Request::OpenPaneIn { directory, .. } => {
+                    Some(directory)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    setup.core.take();
+    let (reply, _answer) = tokio::sync::oneshot::channel();
+    let ask = Ask::OpenIn {
+        tool: open(),
+        directory: "/home/dev/jarvis".to_owned(),
+        reply,
+    };
+    setup.workspace.update_in(setup.cx, |workspace, window, cx| {
+        workspace.handle_ask(ask, window, cx)
+    });
+    setup.cx.run_until_parked();
+    assert_eq!(begins_in(&mut setup), [Some("/home/dev/jarvis".to_owned())]);
+
+    let (reply, _answer) = tokio::sync::oneshot::channel();
+    setup.workspace.update_in(setup.cx, |workspace, window, cx| {
+        workspace.handle_ask(Ask::CarryOut(open(), reply), window, cx)
+    });
+    setup.cx.run_until_parked();
+    assert_eq!(begins_in(&mut setup), [None]);
+}
+
 /// The production change this fails for: the bar promising less than auto
 /// mode lets through, or not saying what keeps being asked and how it ends.
 #[test]

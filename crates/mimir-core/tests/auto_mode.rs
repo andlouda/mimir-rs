@@ -244,28 +244,25 @@ async fn a_no_between_the_decision_and_the_command_stops_it() {
     }
 }
 
-/// The production change this fails for: Enter running unasked for a line
-/// that holds something of the hard list or was not read whole, or asking
-/// for a plain one in auto mode.
+/// Finding H2 of the second review: the row on the screen is not the line the
+/// shell keeps. The production change this fails for: Enter running unasked
+/// in a pane in auto mode, for whatever line.
 #[tokio::test]
-async fn enter_runs_unasked_only_for_a_line_that_is_known() {
+async fn enter_asks_every_time_in_auto_mode_too() {
     let swept = swept();
-    let enter = || Tool::SendEnter { pane: PANE };
-    swept.call(enter()).await;
-    assert_eq!(questions(&swept), 1, "without auto mode Enter always asks");
     auto(&swept);
-    for (line, asks) in [
-        ("$ cargo test", false),
-        ("$ rm -rf build", true),
-        ("$ sudo ls", true),
-        ("$ cp -r \\", true),
-        ("$ $X ls", true),
-        ("", true),
-    ] {
+    for line in ["$ cargo test", "$ !!", "$ rm -rf build", "done", "> EOF", ""] {
         *swept.window.line.lock().unwrap() = Some(line.to_owned());
-        let before = questions(&swept);
-        swept.call(enter()).await;
-        assert_eq!(questions(&swept) - before, usize::from(asks), "{line:?}");
+        for on_a_connection in [false, true] {
+            let before = questions(&swept);
+            let enter = Tool::SendEnter { pane: PANE };
+            if on_a_connection {
+                swept.call_on(7, enter).await;
+            } else {
+                swept.call(enter).await;
+            }
+            assert_eq!(questions(&swept), before + 1, "{line:?}");
+        }
     }
     // Text with its own Enter, and the keys of level 4, always ask.
     *swept.window.line.lock().unwrap() = Some("$ ".to_owned());
@@ -376,11 +373,62 @@ async fn while_the_approvals_rest_everything_asks_in_auto_mode_too() {
     swept.gate.take_on_machine(&[MachineItem::Standing]);
     run(&swept, "ls").await;
     assert_eq!(questions(&swept), 1);
-    assert!(!swept.gate.auto_for_hooks(PANE));
+    let hooks = swept.gate.clone();
+    assert!(!hooks.auto_for_hooks(PANE, Some(PROJECT.to_owned())).await);
     let ServerMessage::Access { auto_mode, .. } = swept.call(Tool::CurrentAccess {}).await else {
         panic!("no access");
     };
     assert!(auto_mode.is_empty(), "a client is told what holds");
+}
+
+/// Finding M1 of the second review: the hook took whatever directory its call
+/// named. The production change this fails for: the hook of an agent being
+/// let off where the gate would ask, because the call or the shell has left
+/// the directory auto mode began in, or nobody says where they stand.
+#[tokio::test]
+async fn a_hook_is_let_off_only_where_auto_mode_began_or_below() {
+    let swept = swept();
+    let lets = |pane: u64, directory: Option<&str>| {
+        let gate = swept.gate.clone();
+        gate.auto_for_hooks(pane, directory.map(str::to_owned))
+    };
+    assert!(!lets(PANE, Some(PROJECT)).await, "not in auto mode");
+    auto(&swept);
+    for (directory, may) in [
+        (Some(PROJECT), true),
+        (Some("/home/dev/project/crates"), true),
+        (Some("/home/dev/projects"), false),
+        (Some("/home/dev"), false),
+        (None, false),
+    ] {
+        assert_eq!(lets(PANE, directory).await, may, "{directory:?}");
+    }
+    assert!(!lets(2, Some(PROJECT)).await, "another pane");
+    stands_in(&swept, "/home/dev");
+    assert!(!lets(PANE, Some(PROJECT)).await, "the shell went elsewhere");
+}
+
+/// Finding H1 of the second review. The production change this fails for: a
+/// line of the shell's history, or a file read into the shell, running
+/// unasked by auto mode or by the switch for simple commands.
+#[tokio::test]
+async fn what_does_not_stand_on_the_line_asks_on_every_unasked_way() {
+    for simple in [false, true] {
+        let swept = swept();
+        if simple {
+            stands_in(&swept, PROJECT);
+            assert!(swept
+                .gate
+                .set_simple_commands_unticketed(PANE, PaneSite::Local, true));
+        } else {
+            auto(&swept);
+        }
+        for command in ["!!", "!sudo", "^a^b", "fc -s rm", "source x.sh", "r rm"] {
+            let before = questions(&swept);
+            run(&swept, command).await;
+            assert_eq!(questions(&swept), before + 1, "{command}, {simple}");
+        }
+    }
 }
 
 /// The production change this fails for: an answer about the panes not

@@ -2834,6 +2834,9 @@ fn the_guide_says_what_an_agent_has_to_know() {
         "Name a pane as you open it: pass `name` to `open_pane`, `connect_profile` or \
          `open_host_session`.",
         "`name_pane` and `rename_folder` ask the user every time.",
+        // What asks in auto mode too, and what to do then.
+        "call the same line again after the user's yes. Enter always asks",
+        "your own shell tool still asks for rm and ssh",
         // Pane numbers outlive a restart of Mimir as numbers of no pane.
         "A number is never given twice: one from before Mimir restarted names no pane.",
     ] {
@@ -2850,8 +2853,10 @@ fn the_guide_says_what_an_agent_has_to_know() {
     // twice, each a line of its own. The port forwards one more (64); the
     // tools for arranging the window two and the sessions of this machine
     // one (21 December 2026). The two tools for the earlier sessions of an
-    // agent two more (24 December 2026): what each does, a line each.
-    assert!(Gate::guide().lines().count() <= 68);
+    // agent two more (24 December 2026): what each does, a line each. Auto
+    // mode five (30 December 2026): an agent that does not know what asks
+    // there writes commands that ask.
+    assert!(Gate::guide().lines().count() <= 73);
     assert!(Gate::guide().is_ascii());
 }
 

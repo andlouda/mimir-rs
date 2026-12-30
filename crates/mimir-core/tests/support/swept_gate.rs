@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mimir_core::access::{
@@ -69,6 +70,23 @@ pub struct YesWindow {
     /// has asked for the panes so many times more. It asks at first and
     /// once more right before the call is carried out.
     pub meanwhile: Mutex<Option<(usize, Happens)>>,
+    /// Its user says no to every question.
+    pub says_no: AtomicBool,
+    /// Its user says nothing at all, and lets every question stand.
+    pub says_nothing: AtomicBool,
+    /// How many questions stand before the user right now.
+    pub standing: Arc<AtomicUsize>,
+    /// Where the last pane was opened in, where the gate said it.
+    pub opened_in: Mutex<Option<String>>,
+}
+
+/// A question that stands: gone from the window when it is dropped.
+struct StandsThere(Arc<AtomicUsize>);
+
+impl Drop for StandsThere {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 type Happens = Box<dyn FnOnce() + Send>;
@@ -158,7 +176,26 @@ impl Executor for YesWindow {
 
     fn confirm_offer(&self, question: Confirmation, _offer: Offer) -> Reply<'_, Verdict> {
         self.asked.lock().unwrap().push(question.tool);
-        Box::pin(async { Verdict::Once })
+        let said = if self.says_no.load(Ordering::SeqCst) {
+            Verdict::Refuse
+        } else {
+            Verdict::Once
+        };
+        let says_nothing = self.says_nothing.load(Ordering::SeqCst);
+        self.standing.fetch_add(1, Ordering::SeqCst);
+        let stands = StandsThere(Arc::clone(&self.standing));
+        Box::pin(async move {
+            let _stands = stands;
+            if says_nothing {
+                std::future::pending::<()>().await;
+            }
+            said
+        })
+    }
+
+    fn open_in(&self, tool: Tool, directory: String) -> Reply<'_, Result<Carried, Refusal>> {
+        *self.opened_in.lock().unwrap() = Some(directory);
+        self.carry_out(tool)
     }
 
     fn remotes(&self, panes: Vec<u64>) -> Reply<'_, Vec<(u64, String)>> {
@@ -220,6 +257,8 @@ impl AuditSink for Entries {
 /// The gate of a sweep and what stands behind it.
 pub struct Swept {
     pub gate: Arc<Gate>,
+    /// What the clock of the gate says, in milliseconds.
+    pub now: Arc<AtomicU64>,
     pub window: Arc<YesWindow>,
     pub log: Arc<Entries>,
     pub store: Arc<Store>,
@@ -238,7 +277,11 @@ pub fn swept() -> Swept {
     let place = MemorySeals::open();
     let seals = Seals::new(place.clone());
     let store = Arc::new(Store::open(directory.path()).expect("a store"));
-    let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = Arc::clone(&now);
+    let gate = Gate::with_clock(window.clone(), log.clone(), move || {
+        clock.load(Ordering::SeqCst)
+    });
     gate.set_settings_unticketed(AccessSettings {
         enabled: true,
         levels: Levels {
@@ -250,8 +293,11 @@ pub fn swept() -> Swept {
     });
     gate.use_seals(seals.clone());
     gate.use_store(store.clone(), directory.path().to_owned());
+    let gate = Arc::new(gate);
+    gate.answers_at_once();
     Swept {
-        gate: Arc::new(gate),
+        gate,
+        now,
         window,
         log,
         store,
