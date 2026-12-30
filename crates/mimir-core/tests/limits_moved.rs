@@ -348,17 +348,24 @@ fn no_state_of_the_old_data_and_no_break_ever_loses_a_restriction() {
 
 /// Two seals for one session, which no Mimir makes: the lowest level and no
 /// set, in the register alone. Fails if `sealed_limits` takes the last one it
-/// meets, or the higher one.
+/// meets, or the higher one; or if one of the two choices is ended before they
+/// are taken over (`Gate::settle_drafts`), for then the other one counts. That
+/// holds for two that say the same and where one says more.
 #[test]
 fn of_two_words_about_one_session_the_stricter_is_taken_over() {
-    for (first, second) in [(1, 4), (4, 1)] {
+    for (first, second, more) in [(1, 4, false), (4, 1, false), (4, 1, true)] {
         let setup = Setup::new(Vault::Open);
         for (id, highest) in [(PLANTED, first), (PROFILE, second)] {
             let value = json!({"profile": null, "session": "pane-1", "highest": highest});
             setup.plant(PANE_LEVEL_KIND, id, &value);
             assert!(setup.seals.seal_written(PANE_LEVEL_KIND, id, &value));
+            let mut sets = vec![REVIEW];
+            if more && id == PLANTED {
+                sets.push(PROFILE);
+            }
+            sets.sort_unstable();
             let value = json!({
-                "profile": null, "session": "pane-1", "created": MADE, "sets": [REVIEW]
+                "profile": null, "session": "pane-1", "created": MADE, "sets": sets
             });
             setup.plant(PANE_SETS_KIND, id, &value);
             assert!(setup.seals.seal_written(PANE_SETS_KIND, id, &value));
@@ -367,6 +374,7 @@ fn of_two_words_about_one_session_the_stricter_is_taken_over() {
         let kept = register(&setup.place);
         assert_eq!(level(Some(&kept), &[], &shown(1)), Level::Read);
         assert!(sets(Some(&kept), &[], &shown(1)).is_empty());
+        assert_eq!(setup.live(PANE_SETS_KIND).len(), 2, "left as they were");
     }
 }
 

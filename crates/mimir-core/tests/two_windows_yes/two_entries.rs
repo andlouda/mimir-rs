@@ -131,6 +131,9 @@ fn of_two_words_about_the_hook_the_register_does_not_choose_one() {
 fn of_two_choices_that_say_the_same_one_stays() {
     for vault in [true, false] {
         let two = Two::new(vault);
+        // As at the start of every run: the register is there. Without one
+        // nothing is on from then on (`limits_moved.rs`).
+        two.one.settle_seals();
         let set = two.one.add_set(two.one.clicked(), "Mine").expect("a set");
         assert!(two.one.add_set_rule(&set, &words("git diff")));
         assert!(two.one.set_pane_set_unticketed(1, &set, true));

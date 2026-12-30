@@ -16,6 +16,8 @@ fn a_window_whose_core_has_failed_holds_nothing_of_the_vault(cx: &mut TestAppCon
     *setup.core.ways.borrow_mut() = vec![master_way()];
     type_a_profile_with_a_password(&mut setup, "not-a-real-password");
     choose_in_sidebar(&mut setup, SidebarEvent::VaultRequested);
+    // Tall enough for the whole page: a click needs its place in the window.
+    setup.cx.simulate_resize(size(px(1200.), px(4000.)));
     press(&mut setup, "vault-delete-vault");
     type_into_vault_field(&mut setup, "vault-proof-master", MASTER);
     let holders = |setup: &mut Setup| {
