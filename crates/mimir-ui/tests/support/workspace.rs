@@ -374,8 +374,8 @@ impl CoreClient for FakeCore {
             } => {
                 self.opened_in.borrow_mut().push(runtime);
                 if let Some(why) = self.no_box.get() {
-                    let link = Some("/home/u/planted".to_owned())
-                        .filter(|_| why == mimir_proto::WhyNoBox::LinkOnTheWay);
+                    let link = (why == mimir_proto::WhyNoBox::LinkOnTheWay)
+.then(|| "/home/u/planted".to_owned());
                     return Box::pin(std::future::ready(Response::NoBox { why, link }));
                 }
                 Request::OpenPane {

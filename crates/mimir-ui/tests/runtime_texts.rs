@@ -110,7 +110,7 @@ fn the_program_always_gives_the_core_its_boxes() {
 fn the_programs_mimir_starts_are_named_where_they_can_be_replaced() {
     let mimir = std::path::PathBuf::from("/home/u/.local/bin/mimir");
     let tmux = std::path::PathBuf::from("/home/u/brew/bin/tmux");
-    let said = replaceable(&[mimir.clone()], &[]);
+    let said = replaceable(std::slice::from_ref(&mimir), &[]);
     assert!(said.contains("/home/u/.local/bin/mimir") && said.contains("/usr/local"));
     assert_ne!(replaceable(&[], &[]), said);
     assert!(!replaceable(&[], &[]).is_empty());
