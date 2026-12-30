@@ -102,10 +102,14 @@ async fn found_out(host: &dyn Host, asked: Asked) -> PaneRunsIn {
     runs_in(asked.pane, asked.started, of_session)
 }
 
-/// The link a reason speaks of, as it was found when the box was refused.
+/// What a reason speaks of, as it was found when the box was refused: the
+/// link, or for a failure nothing else explains what the box said of it.
 fn link_of(why: WhyNoBox, boxes: Option<&Boxes>) -> Option<String> {
-    let link = boxes.filter(|_| why == WhyNoBox::LinkOnTheWay)?.link()?;
-    Some(link.display().to_string())
+    match why {
+        WhyNoBox::LinkOnTheWay => Some(boxes?.link()?.display().to_string()),
+        WhyNoBox::Unknown => boxes?.said(),
+        _ => None,
+    }
 }
 
 impl State {

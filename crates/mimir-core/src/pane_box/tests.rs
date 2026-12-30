@@ -1,5 +1,6 @@
 use super::why::{said, why, Facts};
 use super::*;
+use mimir_box::Step;
 use rustix::io::Errno;
 
 fn words(words: &[&str]) -> Vec<OsString> {
@@ -275,6 +276,10 @@ fn the_reason_is_read_from_the_step_and_the_settings_of_the_system() {
         (Step::Namespaces, Errno::NOSPC, open, Unknown),
         (Step::Hide, Errno::ACCESS, restricted, Unknown),
         (Step::Hide, Errno::PERM, open, Unknown),
+        // Nor is what lies in the way of the search for sockets.
+        (Step::Search, Errno::ACCESS, restricted, Unknown),
+        (Step::Search, Errno::PERM, open, Unknown),
+        (Step::Linked, Errno::PERM, restricted, Unknown),
         (Step::Namespaces, Errno::PERM, off, NamespacesOff),
         (Step::Namespaces, Errno::PERM, open, Policy),
         (Step::Mounts, Errno::ACCESS, restricted, Policy),
@@ -342,4 +347,34 @@ fn only_a_reason_of_the_machine_is_kept() {
             WhyNoBox::Unknown
         ]
     );
+}
+
+/// The diagnosis ("Warum die Box ab Werk noch aus ist"). Fails if a box that
+/// was tried and failed does not say at which place, if a name with blanks is
+/// cut, if a line break in a name makes a second line, or if anything is kept
+/// that does not begin with a step.
+#[test]
+fn a_box_that_failed_says_the_step_the_error_and_the_place() {
+    use super::why::kept;
+    let refused = Refused {
+        step: Step::Hide,
+        error: Errno::BUSY.into(),
+        path: Some("/home/u/my project/a\nb".into()),
+    };
+    let line = said(&refused);
+    let busy = Errno::BUSY.raw_os_error();
+    assert_eq!(line, format!("hide {busy} /home/u/my project/a b"));
+    assert_eq!(kept(&format!("{line}\n")), Some(line.clone()));
+    // The reason is read as before, whatever follows the number.
+    assert_eq!(why(&line, &Facts::default()), WhyNoBox::Unknown);
+    let snapshot = Refused {
+        step: Step::Snapshot,
+        error: std::io::Error::other("x"),
+        path: Some("/home/u/.local/share/mimir-rs".into()),
+    };
+    assert_eq!(said(&snapshot), "snapshot 0 /home/u/.local/share/mimir-rs");
+    assert_eq!(why(&said(&snapshot), &Facts::default()), WhyNoBox::Unknown);
+    for other in ["", "anything 0", "  ", "hello hide 1"] {
+        assert_eq!(kept(other), None, "{other:?}");
+    }
 }

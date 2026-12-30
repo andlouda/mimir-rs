@@ -194,6 +194,27 @@ fn the_texts_stay_corrected() {
         for word in ["ssh", "~/.bashrc", "Docker", "sudo"] {
             assert!(not_held.contains(word), "{locale}, {word}");
         }
+        // What the search for sockets does not find (finding H1), as
+        // `docs/SPEC.md` lists it, and the snapshots that are there.
+        let gaps = match locale {
+            "de" => [
+                "umbenannt",
+                "verschoben",
+                "Container",
+                "relativen Namen",
+                "Schnappschüsse",
+            ],
+            _ => [
+                "renamed",
+                "moved",
+                "container",
+                "relative name",
+                "snapshots",
+            ],
+        };
+        for gap in gaps {
+            assert!(not_held.contains(gap), "{locale}, {gap}");
+        }
         // Isolation speaks of the box, and still names the way that is open.
         for key in ["ai.pane_isolated", "tag.isolated_about"] {
             let said = mimir_ui::text(key, locale);
@@ -206,4 +227,97 @@ fn the_texts_stay_corrected() {
     }
     // The display only where there is one.
     assert_eq!(always(true).len(), always(false).len() + 1);
+}
+
+/// The diagnosis ("Warum die Box ab Werk noch aus ist"). Fails if a failure
+/// nothing else explains is said without the step, the place and the error
+/// the box named, if a place with blanks is cut, or if the snapshot that
+/// leads past a box has no sentence of its own.
+#[test]
+fn a_failure_nothing_else_explains_names_step_place_and_error() {
+    let why = WhyNoBox::Unknown;
+    let bare = reason(why, None);
+    let said = reason(why, Some("hide 13 /home/u/my project/x"));
+    assert_ne!(said, bare);
+    let denied = std::io::Error::from_raw_os_error(13).to_string();
+    for word in ["hide", "/home/u/my project/x", denied.as_str()] {
+        assert!(said.contains(word), "{word}: {said}");
+    }
+    // Without a place, and without an error of the system.
+    let step_only = reason(why, Some("terminal 0"));
+    assert!(
+        step_only.contains("terminal") && step_only != bare,
+        "{step_only}"
+    );
+    assert!(reason(why, Some("mounts 13")).contains(denied.as_str()));
+    let placed = reason(why, Some("hide 0 /x"));
+    assert!(placed.contains("/x") && !placed.contains(denied.as_str()));
+    // The snapshot.
+    let snapshot = reason(why, Some("snapshot 0 /home/u/.local/share/mimir-rs"));
+    assert!(
+        snapshot.contains("/home/u/.local/share/mimir-rs"),
+        "{snapshot}"
+    );
+    assert!(snapshot.contains("Btrfs"), "{snapshot}");
+    assert!(!snapshot.contains("snapshot 0"), "{snapshot}");
+    // The search for sockets: a sentence of its own with the place, and none
+    // that sends the user to tidy up the list of the system.
+    let search = reason(why, Some("search 0 /home/u/a b"));
+    let linked = reason(why, Some("linked 0 /home/u/a b"));
+    for said in [&search, &linked] {
+        assert!(
+            said.contains("/home/u/a b") && !said.contains("0 /"),
+            "{said}"
+        );
+    }
+    assert_ne!(search, linked);
+    let unread = reason(why, Some("search 0 /proc/net/unix"));
+    assert_eq!(
+        unread.replace("search", "hide"),
+        reason(why, Some("hide 0 /proc/net/unix"))
+    );
+    // What does not read says no more than before.
+    assert_eq!(reason(why, Some("one-word")), bare);
+    // And on the page and in the notice.
+    let detail = "hide 13 /home/u/x";
+    let page = RuntimeState {
+        set: PaneRuntime::Box,
+        no_box: Some(why),
+        link: Some(detail.to_owned()),
+        panes: Vec::new(),
+    };
+    assert!(page.holds().contains("/home/u/x"));
+    assert!(not_opened(why, Some(detail)).contains("/home/u/x"));
+}
+
+/// Findings L6 and M4. Fails if the sentence in the pane leaves out the step
+/// or the place, if two steps that name a place say the same, or if a name a
+/// program chose steers the terminal the sentence is written to.
+#[test]
+fn the_sentence_in_the_pane_names_the_step_and_a_place_without_signs_that_steer() {
+    use mimir_core::pane_box::{BoxStep, Refused};
+    use mimir_ui::box_words::sentence;
+    let said = |step: BoxStep| {
+        sentence(&Refused {
+            step,
+            error: std::io::Error::other("why"),
+            path: Some("/home/u/a\u{1b}[2J\nb".into()),
+        })
+    };
+    let steps = [
+        BoxStep::Hide,
+        BoxStep::Snapshot,
+        BoxStep::Search,
+        BoxStep::Linked,
+    ];
+    let mut all: Vec<String> = Vec::new();
+    for step in steps {
+        let said = said(step);
+        assert!(said.contains(step.word()), "{said}");
+        assert!(said.contains("/home/u/a [2J b"), "{said:?}");
+        assert!(!said.contains(char::is_control), "{said:?}");
+        let without_the_word = said.replace(step.word(), "");
+        assert!(!all.contains(&without_the_word), "{said}");
+        all.push(without_the_word);
+    }
 }

@@ -3,143 +3,20 @@
 //! makes boxes for ordinary users, asks the program whether this one does,
 //! and says so as a skip where it does not.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use mimir_core::instance::Instance;
-use mimir_core::pane_box::Boxes;
-use mimir_core::pty::{Pty, PtyCommand, PtyEvent, PtySize};
+use mimir_core::pty::{Pty, PtyCommand, PtySize};
 use mimir_proto::Exit;
 use mimir_testkit::programs::running_with as running;
 use mimir_testkit::skip;
-use tokio::sync::mpsc::Receiver;
-use tokio::time::timeout;
 
-const SIZE: PtySize = PtySize {
-    columns: 100,
-    rows: 30,
-};
-const PATIENCE: Duration = Duration::from_secs(20);
+#[path = "support/pane_box.rs"]
+mod support;
 
-fn program() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_mimir"))
-}
-
-/// A home, a runtime directory and a place for tmux, each with something in
-/// it that no program in a box may see.
-struct Place(tempfile::TempDir);
-
-impl Place {
-    fn new() -> Self {
-        // Not below `/tmp`: a box has one of its own.
-        let place = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"));
-        let place = Self(place.expect("a directory"));
-        let variable = |name: &str| place.variable(name);
-        let mimir = Instance::PRODUCTION;
-        for directory in [
-            mimir.data(variable),
-            mimir.vault(variable),
-            mimir.state(variable),
-            mimir.runtime(variable),
-        ] {
-            let directory = directory.expect("a place");
-            std::fs::create_dir_all(&directory).expect("made");
-            std::fs::write(directory.join("seen-from-inside"), "x").expect("written");
-        }
-        let server = mimir.tmux_socket(variable, mimir_core::own_user());
-        std::fs::create_dir_all(server.parent().expect("a directory")).expect("made");
-        std::fs::write(server, "x").expect("written");
-        place
-    }
-
-    fn variable(&self, name: &str) -> Option<String> {
-        let at = |name: &str| self.0.path().join(name).to_str().map(str::to_owned);
-        match name {
-            "HOME" => at("home"),
-            "XDG_RUNTIME_DIR" => at("run"),
-            "TMUX_TMPDIR" => at("tmux"),
-            _ => None,
-        }
-    }
-
-    fn boxes(&self) -> Boxes {
-        Boxes::new(program(), |name| self.variable(name))
-    }
-
-    /// Whether this machine makes boxes; says a skip where it does not.
-    fn can(&self) -> bool {
-        match self.boxes().can() {
-            Ok(()) => true,
-            // Only the machine's own no is a reason to skip.
-            Err(why) => {
-                assert!(why.is_machines(), "a box failed: {}", why.word());
-                skip(&format!("this machine makes no box: {}", why.word()));
-                false
-            }
-        }
-    }
-
-    /// Starts a script in a box, in a terminal as a pane has one. Without an
-    /// agent for `ssh`: that of whoever runs the tests may lie in `/tmp`.
-    fn start(&self, script: &str) -> (Pty, Receiver<PtyEvent>) {
-        self.start_with_agent(script, "")
-    }
-
-    /// The same, with this as the socket of the agent.
-    fn start_with_agent(&self, script: &str, agent: &str) -> (Pty, Receiver<PtyEvent>) {
-        let words = ["/bin/sh", "-c", script].map(str::to_owned).to_vec();
-        let words = self.boxes().command(words).expect("a command");
-        let mut command = PtyCommand::new(&words[0]);
-        for word in &words[1..] {
-            command = command.arg(word);
-        }
-        for name in ["HOME", "XDG_RUNTIME_DIR", "TMUX_TMPDIR"] {
-            command = command.env(name, self.variable(name).expect("a place"));
-        }
-        command = command
-            .env("TMUX", "/x,1,0")
-            .env("DISPLAY", ":9")
-            .env("SSH_AUTH_SOCK", agent);
-        Pty::spawn(command, SIZE).expect("a terminal")
-    }
-
-    /// What a script says in a box, and how the box ends.
-    async fn says(&self, script: &str) -> (String, Exit) {
-        let (_pty, mut events) = self.start(script);
-        let (said, exit) = to_the_end(&mut events).await;
-        (String::from_utf8_lossy(&said).replace("\r\n", "\n"), exit)
-    }
-}
-
-/// Everything that is said until the program has ended.
-async fn to_the_end(events: &mut Receiver<PtyEvent>) -> (Vec<u8>, Exit) {
-    let mut said = Vec::new();
-    loop {
-        match timeout(PATIENCE, events.recv()).await {
-            Ok(Some(PtyEvent::Output(bytes))) => said.extend(bytes),
-            Ok(Some(PtyEvent::Exited(exit))) => return (said, exit),
-            Ok(Some(_)) => {}
-            Ok(None) => panic!("no end: {}", String::from_utf8_lossy(&said)),
-            Err(_) => panic!("too late: {}", String::from_utf8_lossy(&said)),
-        }
-    }
-}
-
-/// Reads on until this text was said.
-async fn until(events: &mut Receiver<PtyEvent>, text: &str) -> Vec<u8> {
-    let mut said: Vec<u8> = Vec::new();
-    loop {
-        let found = said.windows(text.len()).any(|part| part == text.as_bytes());
-        if found {
-            return said;
-        }
-        match timeout(PATIENCE, events.recv()).await {
-            Ok(Some(PtyEvent::Output(bytes))) => said.extend(bytes),
-            other => panic!("{other:?} after {}", String::from_utf8_lossy(&said)),
-        }
-    }
-}
+use support::{program, to_the_end, until, Place, PATIENCE, SIZE};
 
 /// Fails if a box that cannot be made (here: there is no terminal) starts its
 /// program without one, or says nothing.
@@ -311,19 +188,29 @@ async fn a_box_has_a_tmp_of_its_own_and_takes_it_away() {
     let outside = Path::new("/tmp").join(format!("{word}-outside"));
     std::fs::write(&outside, "x").expect("written");
     let script = format!(
-        "ls -A /tmp | wc -l; ls -A /dev/shm | wc -l; echo x > /tmp/{word}; cat /tmp/{word}"
+        "ls -A /tmp | wc -l; ls -A /dev/shm | wc -l; echo x > /tmp/{word}; cat /tmp/{word}; \
+         echo y > /dev/shm/{word}; cat /dev/shm/{word}"
     );
     let (said, exit) = place.says(&script).await;
     std::fs::remove_file(&outside).expect("removed");
-    assert_eq!((said.as_str(), exit), ("0\n0\nx\n", Exit::Code(0)));
-    assert!(!Path::new("/tmp").join(&word).exists());
-    assert_eq!(left_in_tmp(&word), 0, "the box left its directory behind");
+    assert_eq!((said.as_str(), exit), ("0\n0\nx\ny\n", Exit::Code(0)));
+    // The second lies below the cover on the devices, and comes off by
+    // another way than the first (finding L7).
+    for shared in ["/tmp", "/dev/shm"] {
+        assert!(!Path::new(shared).join(&word).exists(), "{shared}");
+        assert_eq!(left_in(shared, &word), 0, "left behind in {shared}");
+    }
 }
 
 /// The directories in `/tmp` in which a program made this file.
 fn left_in_tmp(word: &str) -> usize {
-    std::fs::read_dir("/tmp")
-        .expect("/tmp")
+    left_in("/tmp", word)
+}
+
+/// The same for any of the directories a box has for itself.
+fn left_in(shared: &str, word: &str) -> usize {
+    std::fs::read_dir(shared)
+        .expect("a shared directory")
         .flatten()
         .filter(|entry| entry.path().join(word).exists())
         .count()

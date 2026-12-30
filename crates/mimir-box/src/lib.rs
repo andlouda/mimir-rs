@@ -80,11 +80,22 @@ pub enum Step {
     Program,
     /// The user is root, for whom there are no walls.
     Root,
+    /// One of the places that are to be hidden lies where the user can have
+    /// a copy of everything made (a snapshot), which no cover lies on.
+    Snapshot,
+    /// The places where sockets lie could not be looked through: one of them
+    /// is closed, or there is too much in them.
+    Search,
+    /// A socket that is not let in has a second name nobody found.
+    Linked,
 }
 
 impl Step {
     /// Every step.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
+        Self::Search,
+        Self::Linked,
+        Self::Snapshot,
         Self::Root,
         Self::Outside,
         Self::Namespaces,
@@ -110,6 +121,9 @@ impl Step {
             Self::Start => "start",
             Self::Program => "program",
             Self::Root => "root",
+            Self::Snapshot => "snapshot",
+            Self::Search => "search",
+            Self::Linked => "linked",
         }
     }
 
