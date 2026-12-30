@@ -40,7 +40,7 @@
 //! | Times are UTC. Durations count up to ...             |                  |
 //! | Time     Result                   Tool        Pane   | What the log     |
 //! | 2026-12-19 ----------------------------------------- | holds            |
-//! | 14:03:07 x refused: level is off  write_text  pane 3 | ...              |
+//! | 14:03:07 x refused: no valid key  write_text  pane 3 | ...              |
 //! | 14:03:05 o allowed                write_text  pane 3 |                  |
 //! | 14:03:02 v done                   list_panes         | Kept in          |
 //! | 2026-12-18 ----------------------------------------- | /home/../audit   |
@@ -137,6 +137,7 @@
 //! the buttons and the field are small.
 
 mod core_log;
+mod heard;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -208,8 +209,8 @@ const TIME_COLUMN: f32 = INDENT * 4.;
 /// The column with what became of a call: 24 cells, 2 for the mark and 22
 /// for the words. Longer ones take another line, between two words.
 const RESULT_COLUMN: f32 = INDENT * 12.;
-/// As wide as it gets where the row has room to spare: 30 cells, for "refused:
-/// you did not confirm" on one line.
+/// As wide as it gets where the row has room to spare: 30 cells, so that the
+/// longest words for a refusal take two lines and not three.
 const RESULT_COLUMN_MOST: f32 = INDENT * 15.;
 /// The mark before the words, and the blank after it: 2 cells.
 const MARK_COLUMN: f32 = INDENT;
@@ -385,6 +386,7 @@ fn fits(entry: &LogRow, filter: AuditFilter, needle: &str) -> bool {
 fn holds(entry: &LogRow, needle: &str) -> bool {
     as_data(&entry.client).to_lowercase().contains(needle)
         || client_text(entry).to_lowercase().contains(needle)
+        || (is_nameless(entry) && t!("audit.unnamed").to_lowercase().contains(needle))
         || as_data(&entry.tool).to_lowercase().contains(needle)
         || tool_text(entry).to_lowercase().contains(needle)
         || entry
@@ -507,7 +509,17 @@ pub fn tool_text(entry: &LogRow) -> String {
             "login_key_used" => t!("audit.tool_login_key_used").into_owned(),
             "ssh_key_made" => t!("audit.tool_ssh_key_made").into_owned(),
             "ssh_key_deleted" => t!("audit.tool_ssh_key_deleted").into_owned(),
-            _ => as_data(&entry.tool),
+            word => match heard::accepted_key(word) {
+                Some(key) => t!(key).into_owned(),
+                None => as_data(&entry.tool),
+            },
+        };
+    }
+    // What a hook of Claude Code told Mimir.
+    if entry.role == mimir_core::audit::HOOK {
+        return match heard::hook_key(&entry.tool) {
+            Some(key) => t!(key).into_owned(),
+            None => as_data(&entry.tool),
         };
     }
     // A client that gave its place among the connections to another.
@@ -649,6 +661,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "rights_taken_over" => "audit.tool_rights_taken_over",
         "seals_confirmed_together" => "audit.tool_seals_confirmed_together",
         "session_limits_lifted" => "audit.tool_session_limits_lifted",
+        "yes_held_up" => "audit.tool_yes_held_up",
+        "yes_not_taken_back" => "audit.tool_yes_not_taken_back",
         mimir_core::audit::KEYRING_FROM_PANE => "audit.tool_keyring_from_pane",
         mimir_core::audit::KEYRING_UNREAD => "audit.tool_keyring_unread",
         word => match core_log::key_of(word) {
@@ -699,10 +713,27 @@ fn way_text(way: &mimir_core::audit::WayDetails) -> String {
     .into_owned()
 }
 
+/// What the core writes in the place of a name that cannot be used
+/// (`mimir_core::access`). No client of the user's can be called so.
+const NAMELESS: &str = "unnamed";
+
+/// Whether the name the core gives for a client is none.
+pub(crate) fn is_no_name(name: &str) -> bool {
+    name.is_empty() || name == NAMELESS
+}
+
+/// Whether an entry names nobody.
+fn is_nameless(entry: &LogRow) -> bool {
+    is_no_name(&entry.client)
+}
+
 /// The name of whoever did it. What the user did in the window is said in words;
 /// any other name is data.
 fn client_text(entry: &LogRow) -> String {
-    if entry.role == mimir_core::audit::USER && entry.client == mimir_core::access::WINDOW {
+    if is_nameless(entry) {
+        // The row says so in words of its own.
+        String::new()
+    } else if entry.role == mimir_core::audit::USER && entry.client == mimir_core::access::WINDOW {
         t!("audit.in_the_window").into_owned()
     } else {
         as_data(&entry.client)

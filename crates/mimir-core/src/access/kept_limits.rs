@@ -15,7 +15,7 @@ use mimir_proto::control::Level;
 use super::levels::{read_levels, LevelValue, SessionPlace};
 use super::limits::restricted;
 use super::sets::PaneSetsValue;
-use super::{called, live_value, Clicked, Gate};
+use super::{called, live_value, Clicked, Gate, PANE_LEVEL_KIND};
 use crate::audit::AuditEntry;
 use crate::seal::Reading;
 use crate::sets::{PANE_SETS_KIND, SET_KIND};
@@ -184,14 +184,22 @@ impl Gate {
             };
             let (levels, sets) = entries();
             let highest = levels.known_for(&place);
-            self.free_from_other_levels(&store, &place);
+            // Only what is there now ends, and no word of a "no" that comes
+            // meanwhile without the turn.
+            let of_this_session = |sets: &PaneSetsValue| {
+                sets.profile == place.profile && sets.session == place.session
+            };
+            let ended = self.choice_ids(&store, of_this_session);
+            for id in self.levels_sealed_for_others(&store, &place) {
+                let _ = store.delete(PANE_LEVEL_KIND, &id);
+            }
             let ids: Vec<String> =
                 self.level_ids_where(&store, |level: &LevelValue| level.is_for(&place));
             for id in ids {
                 self.end_level(&store, &id);
             }
-            self.end_pane_sets(&store, |_, sets| {
-                sets.profile == place.profile && sets.session == place.session
+            self.end_pane_sets(&store, |id, sets| {
+                ended.contains(id) && of_this_session(sets)
             });
             let (left, left_sets) = entries();
             let is_gone =

@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use mimir_core::access::{
-    Carried, Clicked, Confirmation, Executor, Gate, Offer, Refusal, Reply, Shown, Unconfirmed,
-    UserChange, Verdict,
+    Carried, Clicked, Confirmation, Executor, Gate, HeldUp, Offer, Refusal, Reply, Shown,
+    Unconfirmed, UserChange, Verdict,
 };
 use mimir_core::access_server::{AccessServer, Connected, Limits};
 use mimir_core::audit::AuditLog;
@@ -478,10 +478,12 @@ pub struct GateWork {
     jobs: std::sync::mpsc::Sender<Job>,
     /// Told of every yes of the user's that came to nothing
     /// ([`GateWork::tell_void`]).
-    void: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
+    void: Arc<OnceLock<TellVoid>>,
 }
 
 type Job = Box<dyn FnOnce() + Send>;
+/// Handed what kept the yes from being written, where the gate knows it.
+type TellVoid = Box<dyn Fn(Option<HeldUp>) + Send + Sync>;
 
 impl GateWork {
     /// Starts the thread. An error if the system gives none.
@@ -506,8 +508,9 @@ impl GateWork {
     /// more and the gate did not do it: the log took no entry, or the user
     /// took something away after the yes. Called on the thread. An isolation
     /// that stays is told by its own answer ([`GateWork::lift`]).
-    /// The first one who asks for it is told.
-    pub fn tell_void(&self, tell: impl Fn() + Send + Sync + 'static) {
+    /// The first one who asks for it is told, with what was in the way of the
+    /// yes if it was another program (`mimir_core::access::HeldUp`).
+    pub fn tell_void(&self, tell: impl Fn(Option<HeldUp>) + Send + Sync + 'static) {
         let _ = self.void.set(Box::new(tell));
     }
 
@@ -539,7 +542,7 @@ impl GateWork {
             let void = Arc::clone(&self.void);
             self.push(move || {
                 if !carried_out(&gate, change, clicked) {
-                    came_to_nothing(&void);
+                    came_to_nothing(&void, gate.take_turn_missed());
                 }
                 after();
             });
@@ -598,8 +601,9 @@ impl GateWork {
             // One from before was told, or was no yes given here.
             let _ = gate.take_turn_missed();
             change(&gate, clicked);
-            if gate.take_turn_missed() {
-                came_to_nothing(&void);
+            let held_up = gate.take_turn_missed();
+            if held_up.is_some() {
+                came_to_nothing(&void, held_up);
             }
         });
     }
@@ -616,7 +620,7 @@ impl GateWork {
         let void = Arc::clone(&self.void);
         self.push(move || {
             if !change(&gate, clicked) {
-                came_to_nothing(&void);
+                came_to_nothing(&void, gate.take_turn_missed());
             }
         });
     }
@@ -674,7 +678,7 @@ impl GateWork {
         let void = Arc::clone(&self.void);
         self.push(move || {
             if !gate.set_settings_ticketed(settings(gate.settings()), clicked) {
-                came_to_nothing(&void);
+                came_to_nothing(&void, gate.take_turn_missed());
             }
             after();
         });
@@ -717,9 +721,9 @@ impl GateWork {
     }
 }
 
-fn came_to_nothing(void: &OnceLock<Box<dyn Fn() + Send + Sync>>) {
+fn came_to_nothing(void: &OnceLock<TellVoid>, held_up: Option<HeldUp>) {
     if let Some(tell) = void.get() {
-        tell();
+        tell(held_up);
     }
 }
 

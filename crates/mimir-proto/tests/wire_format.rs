@@ -1424,6 +1424,12 @@ fn the_requests_about_the_vault_and_their_answers() {
     );
     assert_eq!(as_json(&ErrorCode::NoHardLinks), json!("no_hard_links"));
     assert_eq!(
+        as_json(&ErrorCode::KeyAlreadyAWay),
+        json!("key_already_a_way")
+    );
+    assert_eq!(as_json(&ErrorCode::KeysNotApart), json!("keys_not_apart"));
+    assert_eq!(as_json(&ErrorCode::ProofOver), json!("proof_over"));
+    assert_eq!(
         as_json(&ErrorCode::MemoryUnprotected),
         json!("memory_unprotected")
     );
@@ -1635,13 +1641,86 @@ fn requests_that_manage_the_vault() -> Vec<(Request, Value)> {
                 "proof": {"by": "master", "master": TYPED_MASTER},
             }),
         ),
+        // Any way in may set a further one (decision of the owner of 29
+        // December 2026).
+        (
+            Request::ProveForVaultKey {
+                way: KEY_WAY.to_owned(),
+                pin: typed(TYPED_PIN),
+                confirmed: false,
+            },
+            json!({
+                "type": "prove_for_vault_key",
+                "way": KEY_WAY,
+                "pin": TYPED_PIN,
+                "confirmed": false,
+            }),
+        ),
+        (
+            Request::ForgetVaultProof {},
+            json!({"type": "forget_vault_proof"}),
+        ),
+        (
+            Request::SetMasterByKey {
+                way: KEY_WAY.to_owned(),
+                pin: typed(TYPED_PIN),
+                confirmed: true,
+                new: typed(TYPED_NEW_MASTER),
+            },
+            json!({
+                "type": "set_master_by_key",
+                "way": KEY_WAY,
+                "pin": TYPED_PIN,
+                "confirmed": true,
+                "new": TYPED_NEW_MASTER,
+            }),
+        ),
+        (
+            Request::KeepOnlyVaultWays {
+                proof: VaultProof::Before {},
+                drop: vec![KEY_WAY.to_owned()],
+                new: Some(typed(TYPED_NEW_MASTER)),
+            },
+            json!({
+                "type": "keep_only_vault_ways",
+                "proof": {"by": "before"},
+                "drop": [KEY_WAY],
+                "new": TYPED_NEW_MASTER,
+            }),
+        ),
+        (
+            // Without a new master password there is no word of one.
+            Request::KeepOnlyVaultWays {
+                proof: VaultProof::Before {},
+                drop: vec![KEY_WAY.to_owned()],
+                new: None,
+            },
+            json!({
+                "type": "keep_only_vault_ways",
+                "proof": {"by": "before"},
+                "drop": [KEY_WAY],
+            }),
+        ),
     ]
+}
+
+#[test]
+fn a_proof_from_before_says_nothing_but_that() {
+    let before = VaultProof::Before {};
+    assert_eq!(as_json(&before), json!({"by": "before"}));
+    let read = |wire: Value| serde_json::from_value::<VaultProof>(wire);
+    assert_eq!(read(json!({"by": "before"})).unwrap(), before);
+    assert!(read(json!({"by": "before", "way": KEY_WAY})).is_err());
+    let kept = Response::VaultProofKept { seconds: 120 };
+    let wire = json!({"type": "vault_proof_kept", "seconds": 120});
+    assert_eq!(as_json(&kept), wire);
+    assert_eq!(serde_json::from_value::<Response>(wire).unwrap(), kept);
 }
 
 #[test]
 fn the_requests_that_manage_the_vault_survive_writing_and_reading() {
     let requests = requests_that_manage_the_vault();
-    assert_eq!(requests.len(), 11);
+    assert_eq!(requests.len(), 16);
     for (request, wire) in requests {
         assert_eq!(as_json(&request), wire, "{request:?}");
         // Read back from the value and from a line of text, as on a socket.
@@ -1942,6 +2021,9 @@ fn an_ai_client_has_no_tool_that_manages_the_vault_or_reaches_a_hardware_key() {
             "open_vault_unprotected",
             "start_seals_anew",
             "make_record_key_anew",
+            "prove_for_vault_key",
+            "forget_vault_proof",
+            "set_master_by_key",
         ]
     );
     for (name, (_, wire)) in names.iter().zip(&requests) {
@@ -2349,4 +2431,32 @@ fn the_question_about_the_load_of_the_hosts_of_all_panes_and_its_answer() {
             "{odd}"
         );
     }
+}
+
+// Fails if an answer without the field is refused, or read as "the keys are
+// different devices": that is what the page recommends to remove the master
+// password on.
+#[test]
+fn an_answer_that_does_not_name_the_keys_apart_reads_as_not_known() {
+    let health = |more: Value| {
+        let mut health = json!({
+            "layout": "current", "missing": [], "rolled_back": [], "foreign": [],
+            "deleted_while_locked": [], "keys_to_ask": [], "keys_answered": [],
+            "keys_without_pin": [], "keys_pin_changed": [], "keys_pin_claimed": [],
+            "record_orphaned": false, "ways_changed": false, "ways_interrupted": false,
+            "ways_unvouched": false, "ways_differing": [], "record_set_aside": 0,
+            "new_key_gives_up": [],
+        });
+        if !more.is_null() {
+            health["keys_apart"] = more;
+        }
+        health
+    };
+    let read = |sent: Value| serde_json::from_value::<mimir_proto::VaultHealth>(sent).unwrap();
+    let without = read(health(Value::Null));
+    assert!(without.keys_apart.is_empty());
+    assert_eq!(as_json(&without), health(Value::Null), "nothing is added");
+    let with = read(health(json!(["w-1", "w-2"])));
+    assert_eq!(with.keys_apart, ["w-1", "w-2"]);
+    assert_eq!(as_json(&with), health(json!(["w-1", "w-2"])));
 }

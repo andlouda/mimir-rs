@@ -44,7 +44,13 @@
 //!
 //! What was taken from AI clients lies in a file and a note of its own, under
 //! the same rule ([`clients`]).
+//!
+//! A "no" of a window that does not get the lock is never written into that
+//! file, for whoever has the lock may have read it already and writes it as a
+//! whole: it gets a file of its own beside it, which every look takes in
+//! ([`apart`]).
 
+mod apart;
 pub(crate) mod clients;
 mod draft;
 mod heard;
@@ -53,6 +59,7 @@ mod note;
 mod turn;
 mod witness;
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -61,7 +68,7 @@ use serde_json::Value;
 
 use super::{lock, HeldNote, HELD_KIND};
 use crate::audit::is_profile_id;
-use crate::limits::register::{beside_as_written, beside_read, NotKept, Word};
+use crate::limits::register::{beside_read, NotKept, Word};
 use crate::limits::writes::{count_begins, write_after, MOST_BELIEVED};
 use crate::limits::{Limits, Take};
 use crate::store::{Store, StoreError};
@@ -110,6 +117,9 @@ pub(super) struct Said {
     pub(super) of: Option<u64>,
     /// Something was lost and the log has not heard it.
     pub(super) unsaid: bool,
+    /// The files of a "no" without the turn that this was read with
+    /// ([`apart`]): once it is written they go. Never kept, and in no note.
+    pub(super) apart: BTreeSet<String>,
 }
 
 impl Said {
@@ -120,6 +130,7 @@ impl Said {
             limits: Some(Limits::after_a_loss().counting_from(count_begins())),
             of,
             unsaid: true,
+            apart: BTreeSet::new(),
         }
     }
 
@@ -133,8 +144,10 @@ impl Said {
     }
 }
 
-/// What it says.
+/// What it says. One stands at a time and it is not kept in lists, so the
+/// size of the first word costs nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Now {
     Is(Said),
     /// There has to be one, and what is there is not it.
@@ -183,32 +196,34 @@ struct OnDisk {
     /// What the two say where they fit, whatever this run has seen before.
     fits: Option<Said>,
     now: Now,
+    /// What was said without the turn beside them ([`apart`]).
+    apart: Said,
+    /// Some of that cannot be opened right now.
+    apart_unread: bool,
 }
 
 impl OnDisk {
-    const UNREAD: Self = Self {
-        write: 0,
-        digest: None,
-        fits: None,
-        now: Now::Unread,
-    };
-
-    fn fitting(write: u64, digest: Option<String>, said: Said) -> Self {
+    fn of(write: u64, digest: Option<String>, fits: Option<Said>, now: Now) -> Self {
         Self {
             write,
             digest,
-            fits: Some(said.clone()),
-            now: Now::Is(said),
+            fits,
+            now,
+            apart: Said::default(),
+            apart_unread: false,
         }
     }
 
+    fn unread() -> Self {
+        Self::of(0, None, None, Now::Unread)
+    }
+
+    fn fitting(write: u64, digest: Option<String>, said: Said) -> Self {
+        Self::of(write, digest, Some(said.clone()), Now::Is(said))
+    }
+
     fn lost(write: u64, digest: Option<String>) -> Self {
-        Self {
-            write,
-            digest,
-            fits: None,
-            now: Now::Lost,
-        }
+        Self::of(write, digest, None, Now::Lost)
     }
 }
 
@@ -234,6 +249,8 @@ pub(super) struct Beside {
     gave_up: Mutex<Option<Instant>>,
     /// What other windows wrote here, as far as this run has looked.
     heard: Mutex<heard::Heard>,
+    /// What this run said without the turn, and where.
+    of_this_run: Mutex<apart::OfThisRun>,
 }
 
 impl Beside {
@@ -257,6 +274,7 @@ impl Beside {
             owed: AtomicBool::new(false),
             gave_up: Mutex::default(),
             heard: Mutex::default(),
+            of_this_run: Mutex::default(),
         }
     }
 
@@ -272,7 +290,11 @@ impl Beside {
     /// seen, or none where it has seen one, is a loss, whatever it says: the
     /// numbers never go down, and a note always stays. So is another pair with
     /// the number of the one it has seen.
+    ///
+    /// With what was said without the turn, which is read first: whoever takes
+    /// that into the pair writes the pair, and only then removes it.
     fn on_disk(&self) -> OnDisk {
+        let files = self.files_apart();
         let mut disk = self.read_files();
         if disk.now != Now::Unread {
             // One out of all proportion in a note that does not fit is no number
@@ -286,6 +308,8 @@ impl Beside {
                 disk.now = Now::Lost;
             }
         }
+        let last = disk.write.max(self.seen.load(Ordering::SeqCst));
+        (disk.apart, disk.apart_unread) = self.apart_of(files, last);
         self.hear(&disk);
         disk
     }
@@ -319,12 +343,12 @@ impl Beside {
                     .map(|value| value.to_string().into_bytes()),
             ),
             Err(StoreError::Damaged { .. }) => None,
-            Err(_) => return OnDisk::UNREAD,
+            Err(_) => return OnDisk::unread(),
         };
         let note = match store.get::<HeldNote>(HELD_KIND, self.ids.1) {
             Ok(entry) => entry.and_then(|entry| entry.value).map(|note| note.entry),
             Err(StoreError::Damaged { .. }) => Some(String::new()),
-            Err(_) => return OnDisk::UNREAD,
+            Err(_) => return OnDisk::unread(),
         };
         let digest = content
             .as_ref()
@@ -358,8 +382,13 @@ impl Beside {
     /// What it says, with the files as they were read just now: what this run
     /// wrote is the last word, on the disk or not. A pair that fits and stands
     /// in its place restricts as well: it is an older one somebody put back,
-    /// or a "no" of a run that found a loss and had to count anew.
+    /// or a "no" of a run that found a loss and had to count anew. And always
+    /// what was said without the turn.
     fn with(&self, disk: &OnDisk) -> Now {
+        self.with_those_apart(self.with_memory(disk), disk)
+    }
+
+    fn with_memory(&self, disk: &OnDisk) -> Now {
         match lock(&self.memory).as_ref() {
             Some(wrote) if self.is_last(wrote, disk) => {
                 let mut said = wrote.said.clone();
@@ -428,7 +457,10 @@ impl Beside {
     /// note that does not fit is no such pair: the count begins above every one
     /// a window may have read before, or that loss would be found twice
     /// (finding L2 of the review of `0e331409..e6c2b5b2`).
+    ///
+    /// The files `said` was read with go once it is on the disk, and no others.
     fn put_down(&self, mut said: Said) -> bool {
+        let apart = std::mem::take(&mut said.apart);
         // What is remembered has to be what is read back, or every look finds a
         // change.
         said.limits = said.limits.map(Limits::kept_beside);
@@ -465,7 +497,7 @@ impl Beside {
         if let Some(wrote) = lock(&self.memory).as_mut() {
             wrote.on_disk = written;
         }
-        written
+        written && self.are_taken_in(&apart)
     }
 
     /// When one of the two files was last written, as the later of them says; 0
@@ -493,9 +525,7 @@ impl Beside {
         };
         let content = match &said.limits {
             Some(limits) => {
-                let value = beside_as_written(limits)
-                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-                let Some(value) = value else {
+                let Some(value) = apart::as_entry(limits) else {
                     return false;
                 };
                 Some(value)
@@ -523,9 +553,8 @@ impl Beside {
 
     /// Says these words to it, and makes it where there is none. What
     /// restricts holds for this run also where it could not be written
-    /// (`Err`); what lifts does not. Over a loss that was found without the
-    /// turn nothing is written: it could be half a write of somebody else's,
-    /// and the note of the level keeps the word.
+    /// (`Err`); what lifts does not. Without the turn what restricts goes into
+    /// a file of its own ([`Beside::say_apart`]).
     ///
     /// `heard`: what this window had heard of the others at the click. If one
     /// of them restricted something since, what lifts is not done
@@ -535,22 +564,18 @@ impl Beside {
     pub(super) fn say(&self, words: &[Word], heard: u64) -> Result<(), NotKept> {
         let gives = |word: &Word| matches!(word, Word::Give(_));
         self.alone(|alone| {
-            if alone.is_none() && words.iter().all(gives) {
-                return Err(NotKept::Overtaken);
-            }
-            let now = self.with(&self.on_disk());
+            let Some(alone) = alone else {
+                return self.say_apart(words);
+            };
+            let now = self.now_in_turn(alone);
             let lost = now == Now::Lost;
-            if lost && alone.is_none() {
-                return Err(NotKept::Vault);
-            }
             if lost {
                 self.hear_loss();
             }
             let Some(before) = now.written_down() else {
                 return Err(NotKept::Vault);
             };
-            let overtaken = alone.is_none() || self.overtaken() != heard;
-            let late = words.iter().any(gives) && overtaken;
+            let late = words.iter().any(gives) && self.overtaken() != heard;
             let apply = |only: fn(&Word) -> bool| {
                 let mut limits = before.limits.clone().unwrap_or_default();
                 let mut answer = Ok(());
@@ -571,18 +596,19 @@ impl Beside {
             } else {
                 apply(|_| true)
             };
-            // What is only in memory is tried again with every word.
-            if said == before && !lost && self.is_written() {
+            // What is only in memory is tried again with every word, and what
+            // lies apart is taken in.
+            if said == before && !lost && before.apart.is_empty() && self.is_written() {
                 return answer;
             }
-            if self.write_by(said, alone) {
+            if self.write(said, alone) {
                 return answer;
             }
             // A lift that is not written down is none. Tried once more: the
             // note may be there already without its file.
             let (taken, _) = apply(|word| matches!(word, Word::Take(_)));
             if words.iter().any(gives) {
-                let _ = self.write_by(taken, alone);
+                let _ = self.write(taken, alone);
             }
             Err(NotKept::Vault)
         })
@@ -601,6 +627,7 @@ impl Beside {
                     limits: rest,
                     of: None,
                     unsaid: seen.unsaid,
+                    apart: seen.apart.clone(),
                 };
                 let _ = self.write(left, alone);
             }
@@ -609,9 +636,10 @@ impl Beside {
 
     /// Makes the files say what holds: what this run could not write is tried
     /// again, what somebody changed since is put back from memory, and where
-    /// nobody remembers it the loss is written down. `true` if it is on the
-    /// disk as it holds. A loss stands for everything the register of the vault
-    /// said up to the last write that is noted. Nothing without the turn.
+    /// nobody remembers it the loss is written down. What was said without the
+    /// turn is taken in. `true` if it is on the disk as it holds. A loss stands
+    /// for everything the register of the vault said up to the last write that is
+    /// noted. Nothing without the turn.
     pub(super) fn repair(&self) -> bool {
         if self.store().is_none() {
             // There are no files that could say anything else.
@@ -619,7 +647,7 @@ impl Beside {
                 .as_ref()
                 .is_none_or(|wrote| wrote.on_disk);
         }
-        let as_it_holds = |disk: &OnDisk| match lock(&self.memory).as_ref() {
+        let pair_holds = |disk: &OnDisk| match lock(&self.memory).as_ref() {
             Some(wrote) if self.is_last(wrote, disk) => {
                 wrote.on_disk
                     && disk.write == wrote.write
@@ -627,6 +655,8 @@ impl Beside {
             }
             _ => matches!(disk.now, Now::Is(_)),
         };
+        let as_it_holds =
+            |disk: &OnDisk| disk.apart.apart.is_empty() && !disk.apart_unread && pair_holds(disk);
         if as_it_holds(&self.on_disk()) {
             return true;
         }
@@ -641,9 +671,10 @@ impl Beside {
             if disk.now == Now::Unread {
                 return false;
             }
-            let changed = lock(&self.memory)
-                .as_ref()
-                .is_some_and(|wrote| wrote.on_disk && self.is_last(wrote, &disk));
+            let changed = !pair_holds(&disk)
+                && lock(&self.memory)
+                    .as_ref()
+                    .is_some_and(|wrote| wrote.on_disk && self.is_last(wrote, &disk));
             let now = self.with(&disk);
             let lost = now == Now::Lost;
             let Some(mut said) = now.written_down() else {

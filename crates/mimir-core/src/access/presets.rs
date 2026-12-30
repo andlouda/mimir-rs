@@ -286,7 +286,7 @@ impl Gate {
             return Err(NotSaved::Full);
         }
         let id = Store::new_id().map_err(|_| NotSaved::NotKept)?;
-        self.write_preset(clicked, &id, &own)?;
+        self.write_preset(clicked, &id, &own, None)?;
         Ok(id)
     }
 
@@ -302,20 +302,32 @@ impl Gate {
         if self.rights_wait_for_vault() {
             return Err(NotSaved::VaultLocked);
         }
-        let own = self.own_that_counts(id).ok_or(NotSaved::NoSuchPreset)?;
+        let store = self.store().ok_or(NotSaved::NoSuchPreset)?;
+        let from = self.counting(&store, PRESET_KIND, id);
+        let from = from.ok_or(NotSaved::NoSuchPreset)?;
+        let own = OwnPreset::sound_in(&from).ok_or(NotSaved::NoSuchPreset)?;
         let own = OwnPreset::named(name, note, own.holds).ok_or(NotSaved::NoName)?;
-        self.write_preset(clicked, id, &own)
+        self.write_preset(clicked, id, &own, Some(&from))
     }
 
     /// Logs, writes and seals an own preset; none without its entry in the
-    /// log, and none if the user took something away since `clicked`.
-    fn write_preset(&self, clicked: Clicked, id: &str, own: &OwnPreset) -> Result<(), NotSaved> {
+    /// log, and none if the user took something away since `clicked`, or if the
+    /// one it was made from (`from`; `None` for a new one) says something else
+    /// by now or is gone.
+    fn write_preset(
+        &self,
+        clicked: Clicked,
+        id: &str,
+        own: &OwnPreset,
+        from: Option<&serde_json::Value>,
+    ) -> Result<(), NotSaved> {
         let store = self.store().ok_or(NotSaved::NotKept)?;
         if !self.note_preset(PRESET_SAVED, id) {
             return Err(NotSaved::NotKept);
         }
         let written = self.gives(clicked.seen, |yes| {
-            self.put_yes(yes, &store, PRESET_KIND, id, own)
+            from.is_none_or(|from| self.still_says(&store, PRESET_KIND, id, from))
+                && self.put_yes(yes, &store, PRESET_KIND, id, own)
         });
         match written {
             Some(true) => Ok(()),
@@ -327,7 +339,8 @@ impl Gate {
     /// What holds stays as it is. `true` if one was there and is gone.
     ///
     /// It counts as a taking: a yes that still waits may be about this very
-    /// preset.
+    /// preset. It waits for no other window: none can put a preset it is
+    /// writing in its place any more ([`Gate::tell`]).
     pub fn remove_preset(&self, id: &str) -> bool {
         let Some(store) = self.store().filter(|_| is_profile_id(id)) else {
             return false;
@@ -336,17 +349,15 @@ impl Gate {
         {
             self.say_no();
             let _turn = self.kept_turn();
-            self.all_windows(|_| {
-                if unread(&store).iter().any(|unread| unread == id) {
-                    self.seals().dropped(PRESET_KIND, id);
-                    match store.delete_unread(PRESET_KIND, id) {
-                        Ok(()) => click.removed += 1,
-                        Err(_) => click.failed = true,
-                    }
-                } else {
-                    self.drop_and_delete(&store, PRESET_KIND, id, &mut click);
+            if unread(&store).iter().any(|unread| unread == id) {
+                self.seals().dropped(PRESET_KIND, id);
+                match store.delete_unread(PRESET_KIND, id) {
+                    Ok(()) => click.removed += 1,
+                    Err(_) => click.failed = true,
                 }
-            });
+            } else {
+                self.drop_and_delete(&store, PRESET_KIND, id, &mut click);
+            }
         }
         if click.removed > 0 {
             // It is gone whether the entry can be written or not.

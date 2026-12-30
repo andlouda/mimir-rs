@@ -310,7 +310,7 @@ impl Gate {
         // off; one that cannot be lifted has the whole list again.
         let remove = |yes: Yes<'_>| {
             let gone = says().as_ref() == Some(&list)
-                && store.delete(BAR_KIND, id).is_ok()
+                && self.end_yes(yes, &store, BAR_KIND, id)
                 && self.seals().unseal(BAR_KIND, id);
             if !gone || self.lift_bar_list(id, yes) {
                 return gone;
@@ -324,9 +324,9 @@ impl Gate {
     }
 
     /// Changes a bar list that carries its seal the way `change` says, and
-    /// seals what comes of it. If the seal cannot be made, the one that
-    /// stands holds beside the shorter entry: nothing is given. `gone`: the
-    /// rule that leaves the list, also where only a register has it still.
+    /// seals what comes of it. If one of the two cannot be, the entry and its
+    /// seal stay as they were ([`Gate::put_yes`]). `gone`: the rule that leaves
+    /// the list, also where only a register has it still.
     fn change_bar(
         &self,
         clicked: Clicked,
@@ -354,6 +354,10 @@ impl Gate {
         // The register last: it bars on by itself until then, also where the run
         // breaks off, and the page offers the rule once more.
         let write = |yes: Yes<'_>| {
+            let is_the_same = |from: &Value| self.still_says(&store, BAR_KIND, id, from);
+            if !read.counted().is_some_and(is_the_same) {
+                return false;
+            }
             if !self.put_yes(yes, &store, BAR_KIND, id, &list) {
                 return false;
             }

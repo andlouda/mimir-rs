@@ -479,7 +479,7 @@ impl Gate {
             return None;
         }
         let id = Store::new_id().ok()?;
-        self.write_set(&store, &id, set, action, clicked)
+        self.write_set(&store, &id, set, action, clicked, None)
             .then_some(id)
     }
 
@@ -559,11 +559,14 @@ impl Gate {
         let Some(mut set) = read.counted_as::<SetValue>().filter(SetValue::is_sound) else {
             return false;
         };
-        change(&mut set) && set.is_sound() && self.write_set(&store, id, &set, action, clicked)
+        change(&mut set)
+            && set.is_sound()
+            && self.write_set(&store, id, &set, action, clicked, read.counted())
     }
 
     /// Logs, writes and seals a set. No right without its entry in the log,
-    /// and none if the user took something away since `clicked`.
+    /// and none if the user took something away since `clicked`, or if what it
+    /// was made from (`from`; `None` for a new one) says something else by now.
     fn write_set(
         &self,
         store: &Arc<Store>,
@@ -571,8 +574,12 @@ impl Gate {
         set: &SetValue,
         action: &'static str,
         clicked: Clicked,
+        from: Option<&serde_json::Value>,
     ) -> bool {
-        let written = |yes: Yes<'_>| self.put_yes(yes, store, SET_KIND, id, set);
+        let written = |yes: Yes<'_>| {
+            from.is_none_or(|from| self.still_says(store, SET_KIND, id, from))
+                && self.put_yes(yes, store, SET_KIND, id, set)
+        };
         self.note_set(action, None, id) && self.gives(clicked.seen, written) == Some(true)
     }
 

@@ -39,8 +39,14 @@
 //!   given twice or earlier than a time already in an entry**
 //!   ([`Known::tick`]): the times of this kind of entry are the wall clock
 //!   or, while that is behind, one millisecond after the last one.
+//! - **Beside a vault a lifting from the disk ends nothing**
+//!   ([`Known::vouched`]): the entries carry no seal, and what carries none
+//!   only makes things stricter (finding M1 of the review of 28 December
+//!   2026).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use mimir_proto::RecordIncomplete;
 
 use super::by_made::ByMade;
 use super::pane_records::{Entries, Horizon, Made, PaneEntry, SessionKey};
@@ -66,6 +72,9 @@ pub(super) struct Known {
     /// The entries that mark a session, by their ids. See the top of this
     /// file for how one gets in and out.
     marks: BTreeMap<String, PaneEntry>,
+    /// The entries of a session that the disk says is over, by their ids: as
+    /// it said when this run first read them. Not one this run retired.
+    over: BTreeMap<String, PaneEntry>,
     /// The sessions named by entries that did not read as a whole, at any
     /// reading of this run.
     half: BTreeSet<SessionKey>,
@@ -85,23 +94,41 @@ pub(super) struct Known {
     /// The panes that began closed: they entered a session of before this
     /// run, or one nobody can say that of.
     pub(super) entered: HashSet<u64>,
-    /// The ids of the entries that are in the count of [`Known::horizon`],
-    /// whether or not they are on the disk yet (`super::writing`).
-    pub(super) counted: BTreeSet<String>,
+    /// The sessions this run made on hosts, by their names.
+    pub(super) made_on_hosts: HashSet<String>,
+    /// Whether the entries may say that something did not run isolated
+    /// (`super::vouched`), as it was when somebody looked last: the task of
+    /// the core asks, and that look can read the disk.
+    pub(super) vouched: bool,
+    /// The ids of the entries that have a file, as far as this run knows.
+    there: BTreeSet<String>,
+    /// The ids of the entries that are in the count the disk has
+    /// ([`Horizon::entries`]), whoever put them into it and whether or not
+    /// they have a file yet (`super::writing`).
+    counted: BTreeSet<String>,
+    /// Which beginning of the record that count is of.
+    count_of: Option<u64>,
+    /// The ids of the entries that changed since they were written last.
+    pub(super) unwritten: BTreeSet<String>,
     /// The ids of the entries whose last write failed: what the disk says
     /// of them is missing or old.
     pub(super) owed: BTreeSet<String>,
-    /// The entry that says since when the record is whole, as it is to
-    /// stand once every entry is written; `None` where the record was not
-    /// whole when this run had begun.
-    pub(super) horizon: Option<Horizon>,
-    /// That entry was taken off the disk, because something is owed.
-    pub(super) withdrawn: bool,
+    /// The entry that says since when the record is whole, as this run took
+    /// it off the disk, because something is owed.
+    pub(super) withdrawn: Option<Horizon>,
+    /// This run could not look at what the runs before it left, so nothing
+    /// says that the record is whole.
+    pub(super) unsure: bool,
+    /// This start found a run that ended without a word or owed something, and
+    /// began the record anew over it: before this time a pane may have run
+    /// isolated that nobody knows of ([`is_lost`]).
+    pub(super) lost_before: Option<u64>,
     /// Since when the record was whole as this run found it at its start;
     /// `None` where it was not. Nothing on the disk changes it later.
     pub(super) speaks_since: Option<u64>,
-    /// This start began the record anew, and the window was not told yet.
-    pub(super) begun_anew: bool,
+    /// This start began the record anew, why, and the window was not told
+    /// yet.
+    pub(super) begun_anew: Option<RecordIncomplete>,
 }
 
 impl Known {
@@ -110,6 +137,7 @@ impl Known {
             disk: None,
             here: BTreeMap::new(),
             marks: BTreeMap::new(),
+            over: BTreeMap::new(),
             half: BTreeSet::new(),
             written: BTreeMap::new(),
             turns: 0,
@@ -118,12 +146,19 @@ impl Known {
             said_unread: None,
             carried: HashSet::new(),
             entered: HashSet::new(),
+            made_on_hosts: HashSet::new(),
+            // What nobody has looked at yet is not vouched for.
+            vouched: false,
+            there: BTreeSet::new(),
             counted: BTreeSet::new(),
+            count_of: None,
+            unwritten: BTreeSet::new(),
             owed: BTreeSet::new(),
-            horizon: None,
-            withdrawn: false,
+            withdrawn: None,
+            unsure: false,
+            lost_before: None,
             speaks_since: None,
-            begun_anew: false,
+            begun_anew: None,
         }
     }
 
@@ -132,12 +167,57 @@ impl Known {
         let Some(disk) = &self.disk else {
             return;
         };
-        self.counted = disk.kept.iter().map(|kept| kept.id.clone()).collect();
-        // A count that does not fit is never carried on: a later entry could
-        // make it fit by chance.
-        self.horizon = disk.horizon().filter(|_| disk.is_whole());
-        let reads = disk.unjudged == 0 && disk.half_read.is_empty();
+        self.count_of = disk.known_since_ms;
+        let reads = disk.unjudged == 0 && disk.half_read.is_empty() && !self.unsure;
         self.speaks_since = disk.known_since_ms.filter(|_| reads && disk.is_whole());
+    }
+
+    /// The disk has this count. One of another beginning than the one this
+    /// run knew was made anew from the files that were there, so it has every
+    /// entry with a file: whoever counts looks here first, and nobody writes
+    /// one without the turn of all runs.
+    pub(super) fn sees(&mut self, horizon: &Horizon) {
+        if self.count_of != Some(horizon.known_since_ms) {
+            self.count_of = Some(horizon.known_since_ms);
+            self.counted = self.there.clone();
+        }
+    }
+
+    /// Which entries of this run are missing in the count: those with a
+    /// file, and those that are to get one now.
+    pub(super) fn uncounted(&self, ids: &[String]) -> BTreeSet<String> {
+        let to_write = ids.iter().chain(&self.owed).chain(&self.there);
+        to_write
+            .filter(|id| self.here.contains_key(*id) && !self.counted.contains(*id))
+            .cloned()
+            .collect()
+    }
+
+    /// These are in the count of the disk now.
+    pub(super) fn are_counted(&mut self, ids: BTreeSet<String>) {
+        self.counted.extend(ids);
+    }
+
+    /// The entry as it is to be written now.
+    pub(super) fn written_out(&mut self, id: &str) -> Option<PaneEntry> {
+        self.unwritten.remove(id);
+        self.here.get(id).cloned()
+    }
+
+    /// What became of that.
+    pub(super) fn was_written(&mut self, id: &str, written: bool) {
+        if written {
+            self.owed.remove(id);
+            self.there.insert(id.to_owned());
+        } else {
+            self.owed.insert(id.to_owned());
+        }
+    }
+
+    /// Whether the next run would miss something this one noted, or the
+    /// word that the record is whole.
+    pub(super) fn owes_the_disk(&self) -> bool {
+        !self.unwritten.is_empty() || !self.owed.is_empty() || self.withdrawn.is_some()
     }
 
     /// A time for an entry: the wall clock as the caller read it, or, if
@@ -172,11 +252,24 @@ impl Known {
         if let Some(entries) = &disk {
             self.heed(entries);
             for kept in &entries.kept {
+                // One this run did not write is in the count, or is to be
+                // missed there: whoever put it there answers for that. Its
+                // own is in it only once it was counted, also if this reading
+                // comes between its file and the word that it is written.
+                let is_new = self.there.insert(kept.id.clone());
+                if is_new && !self.here.contains_key(&kept.id) {
+                    self.counted.insert(kept.id.clone());
+                }
                 // What this run wrote, retired or knows already is not the
                 // disk's to change.
                 let known = self.here.contains_key(&kept.id) || self.marks.contains_key(&kept.id);
-                if kept.entry.marks() && !known {
+                if known {
+                    continue;
+                }
+                if kept.entry.marks() {
                     self.marks.insert(kept.id.clone(), kept.entry.clone());
+                } else if kept.entry.held_in.is_some() && !self.over.contains_key(&kept.id) {
+                    self.over.insert(kept.id.clone(), kept.entry.clone());
                 }
             }
             self.half.extend(entries.half_read.iter().cloned());
@@ -194,6 +287,7 @@ impl Known {
         } else {
             self.marks.remove(&period.id);
         }
+        self.unwritten.insert(period.id.clone());
         self.here.insert(period.id.clone(), period.entry);
         vec![period.id]
     }
@@ -202,6 +296,7 @@ impl Known {
     /// as what was.
     pub(super) fn retired(&mut self, id: String, entry: PaneEntry) {
         self.marks.remove(&id);
+        self.unwritten.insert(id.clone());
         self.here.insert(id, entry);
     }
 
@@ -252,8 +347,58 @@ impl Known {
         self.disk.as_ref().is_none_or(|disk| disk.unjudged > 0)
     }
 
+    /// Whether this run itself noted last how it stands with a session of
+    /// this profile: one with this time and id, or, where the entry says
+    /// neither, one of this name. Exactly the same time and id, not only ones
+    /// that could be: this is asked for what opens.
+    pub(super) fn spoke_of(
+        &self,
+        profile: Option<&str>,
+        held_in: &str,
+        made: Option<Made>,
+    ) -> bool {
+        self.marks
+            .iter()
+            .filter(|(id, entry)| {
+                self.written.contains_key(*id) && entry.profile.as_deref() == profile
+            })
+            .any(|(_, entry)| match entry.made() {
+                Some(its) => made == Some(its),
+                None => entry.held_in.as_deref() == Some(held_in),
+            })
+    }
+
+    /// What tells the sessions of a profile from every other of which this run
+    /// itself noted how it stands with them.
+    pub(super) fn noted_sessions<'a>(
+        &'a self,
+        profile: Option<&'a str>,
+    ) -> impl Iterator<Item = Made> + 'a {
+        self.marks
+            .iter()
+            .filter(move |(id, entry)| {
+                self.written.contains_key(*id) && entry.profile.as_deref() == profile
+            })
+            .filter_map(|(_, entry)| entry.made())
+    }
+
+    /// The entries of a profile whose session only the disk says is over, and
+    /// of which this run noted nothing itself.
+    pub(super) fn said_over<'a>(
+        &'a self,
+        profile: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a PaneEntry> + 'a {
+        self.over
+            .values()
+            .filter(move |entry| entry.profile.as_deref() == profile)
+            .filter(move |entry| {
+                let held_in = entry.held_in.as_deref();
+                held_in.is_some_and(|held_in| !self.spoke_of(profile, held_in, entry.made()))
+            })
+    }
+
     /// What this run noted last of a session, if it noted anything.
-    fn noted_here(&self, profile: Option<&str>, held_in: &str) -> Option<&PaneEntry> {
+    pub(super) fn noted_here(&self, profile: Option<&str>, held_in: &str) -> Option<&PaneEntry> {
         self.of(profile, held_in)
             .into_iter()
             .filter_map(|(id, entry)| Some((*self.written.get(id)?, entry)))
@@ -265,19 +410,33 @@ impl Known {
     /// isolation stood ([`Known::stood`]), or entries that do not read
     /// could say so and this run noted nothing of the session itself.
     pub(super) fn left_isolated(&self, profile: Option<&str>, held_in: &str) -> bool {
-        self.stood(profile, held_in)
-            || (self.could_concern_any() && self.noted_here(profile, held_in).is_none())
+        self.stood(profile, held_in) || self.unread_could_say_so(profile, held_in)
+    }
+
+    /// The same as the entries have it, whether or not they may say that it
+    /// was lifted ([`Known::vouched`]): for before it is known whether the
+    /// session is there at all.
+    pub(super) fn said_isolated(&self, profile: Option<&str>, held_in: &str) -> bool {
+        self.stood_by(profile, held_in, true) || self.unread_could_say_so(profile, held_in)
+    }
+
+    fn unread_could_say_so(&self, profile: Option<&str>, held_in: &str) -> bool {
+        self.could_concern_any() && self.noted_here(profile, held_in).is_none()
     }
 
     /// Whether the isolation of this session stood when a pane showed it
     /// last, as far as the entries that read say it. See the top of this
     /// file for the rule.
     pub(super) fn stood(&self, profile: Option<&str>, held_in: &str) -> bool {
+        self.stood_by(profile, held_in, self.vouched)
+    }
+
+    fn stood_by(&self, profile: Option<&str>, held_in: &str, vouched: bool) -> bool {
         let mut word = Word::default();
         for (id, entry) in self.of(profile, held_in) {
             word.take(self.written.get(id).copied(), entry);
         }
-        self.half_reads(profile, held_in) || word.stands()
+        self.half_reads(profile, held_in) || word.stands(vouched)
     }
 
     /// The entries that mark a session of this profile, each with whether
@@ -291,6 +450,15 @@ impl Known {
     /// The task of the core asks this, so each entry is looked at once for
     /// all of them and not once for each (finding N10).
     pub(super) fn standing(&self, profile: Option<&str>) -> Vec<(&PaneEntry, bool)> {
+        self.standing_by(profile, self.vouched)
+    }
+
+    /// The same for a record that somebody vouches for or not.
+    pub(super) fn standing_by(
+        &self,
+        profile: Option<&str>,
+        vouched: bool,
+    ) -> Vec<(&PaneEntry, bool)> {
         let of_it = move || {
             self.marks
                 .iter()
@@ -315,7 +483,7 @@ impl Known {
             for part in its.flat_map(|its| its.could_be(made)) {
                 word.join(part);
             }
-            word.stands()
+            word.stands(vouched)
         };
         of_it()
             .map(|(_, held_in, entry)| {
@@ -326,6 +494,21 @@ impl Known {
             })
             .collect()
     }
+}
+
+/// **The one rule of when what the record says or lacks of a session of before
+/// is no word at all**, so that it counts as isolated unless this run knows it
+/// itself: nobody vouches for the record (`super::vouched`), or the session
+/// is of the time of a run nobody knows everything of ([`is_lost`]). `made` is
+/// what tells the session from every other; without it nobody can say that it
+/// came later.
+pub(super) fn is_unproven(vouched: bool, lost_before: Option<u64>, made: Option<Made>) -> bool {
+    !vouched || is_lost(lost_before, made)
+}
+
+/// The second half of [`is_unproven`].
+pub(super) fn is_lost(lost_before: Option<u64>, made: Option<Made>) -> bool {
+    lost_before.is_some_and(|lost| made.is_none_or(|made| made.at.saturating_mul(1000) < lost))
 }
 
 /// What entries, of one session, say of its isolation: what this run noted
@@ -372,9 +555,13 @@ impl Word {
         self.stood_until = self.stood_until.max(other.stood_until);
     }
 
-    fn stands(&self) -> bool {
+    /// `vouched`: whether a lifting may be believed that only the disk says.
+    /// Where it may not, any entry says that a pane ran isolated there, and
+    /// none that this is over.
+    fn stands(&self, vouched: bool) -> bool {
         match (self.noted, self.stood_until) {
             (Some((_, stood)), _) => stood,
+            (None, until) if !vouched => until.is_some() || self.lifted_since.is_some(),
             (None, Some(until)) => self.lifted_since.is_none_or(|since| since <= until),
             (None, None) => false,
         }

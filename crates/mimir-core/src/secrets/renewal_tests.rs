@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::tests::{crash_at_every_step, put_all, Found};
+use super::tests::{crash_at_every_step, denies_all, put_all, Found};
 use super::*;
 use crate::limits::register::{Register, BARS_NAME, LIMITS_NAME};
 use crate::limits::{Limits, Take};
@@ -46,7 +46,14 @@ fn add_key(vault: &Vault, pin: PinBound) -> Way {
     let question = KeyQuestion::for_new_key(vec![0xC0, 1]).unwrap();
     let answer = Secret::new(vec![5; KEY_LENGTH]);
     vault
-        .add_protected_hardware_key("Key", &question.credential, question.salt, &answer, pin)
+        .add_protected_hardware_key(
+            "Key",
+            &question.credential,
+            question.salt,
+            &answer,
+            pin,
+            &denies_all(vault).unwrap(),
+        )
         .unwrap()
 }
 

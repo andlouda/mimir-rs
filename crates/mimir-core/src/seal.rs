@@ -88,6 +88,7 @@ pub use limits::{HowKept, LIMITS_LOST};
 mod known;
 pub(crate) mod limits;
 mod taken_over;
+mod void;
 
 pub use known::KNOWN_KIND;
 pub use taken_over::TAKEN_OVER_FILE;
@@ -1074,6 +1075,11 @@ pub enum Reading {
 }
 
 impl Reading {
+    /// Whether this value would count as the entry `id` of `kind`.
+    pub(crate) fn vouches_for(&self, kind: &str, id: &str, value: &Value) -> bool {
+        self.cover(kind, id, value).is_some()
+    }
+
     /// Whether this value of the entry `id` of `kind` counts under this
     /// reading: without a vault always, while the seals cannot be checked
     /// never, with the vault open only if it carries its seal.
@@ -1318,6 +1324,9 @@ struct Inner {
     /// What the window wrote while the vault was locked, for the next
     /// opening in this run. In memory only.
     pending: Mutex<Vec<Pending>>,
+    /// The seals of a yes that is none, which the vault did not let go
+    /// ([`void`]).
+    void: Mutex<void::Void>,
     /// The entries that wait for the user's confirmation since a missing
     /// vault was said to be gone. They count for nothing without a vault;
     /// with a new one its seals decide.
@@ -1479,6 +1488,7 @@ impl Seals {
             seen,
             remembered: Mutex::new(None),
             pending: Mutex::new(Vec::new()),
+            void: Mutex::default(),
             held: Mutex::default(),
             without_vault: AtomicBool::new(false),
             at_set_up: Mutex::default(),
@@ -1607,7 +1617,10 @@ impl Seals {
                 true
             });
             match done {
-                Some((changed, true)) => opened = changed,
+                Some((changed, true)) => {
+                    opened = changed;
+                    inner.void_is_gone(&pending);
+                }
                 // Kept for the next try; what is in memory is what the
                 // vault keeps.
                 _ => {
@@ -1616,6 +1629,8 @@ impl Seals {
                 }
             }
         }
+        // But for a seal that is none: that one counts for nothing meanwhile.
+        inner.without_void(&mut opened);
         let opened = Arc::new(opened);
         *lock(&inner.remembered) = Some(remember(&opened));
         *lock(&inner.cached_at) = stamp;
@@ -1735,6 +1750,7 @@ impl Seals {
             .unwrap_or_default();
         let index = carried_over(&key, &remembered);
         lock(&inner.pending).clear();
+        lock(&inner.void).clear();
         inner.end();
         if !write_index(inner.vault.as_ref(), &index) {
             return false;
@@ -1977,6 +1993,7 @@ impl Seals {
             inner.limits.ended();
             inner.seen.ended();
             lock(&inner.pending).clear();
+            lock(&inner.void).clear();
         }
     }
 
@@ -2071,7 +2088,9 @@ impl Seals {
             Reading::Held(_) => return self.release_held(kind, id, Some(content)),
             Reading::Unsealed | Reading::Withheld(_) => return false,
         }
-        self.change(inner, |opened| {
+        // An older seal of the entry that is none is replaced by this one.
+        let was_void = lock(&inner.void).remove(&(kind.to_owned(), id.to_owned()));
+        let is_sealed = self.change(inner, |opened| {
             let content = sealed_content(kind, content);
             let record = SealRecord {
                 kind: kind.to_owned(),
@@ -2086,7 +2105,14 @@ impl Seals {
             }
             opened.index.seals.insert(place, record);
             true
-        })
+        });
+        if is_sealed {
+            inner.is_sealed_anew(kind, id);
+        } else if was_void {
+            lock(&inner.void).insert((kind.to_owned(), id.to_owned()));
+            *lock(&inner.cache) = None;
+        }
+        is_sealed
     }
 
     /// Whether the index has no room for one more seal. An entry of the
@@ -2111,11 +2137,16 @@ impl Seals {
                 // Asked of the vault, not of the copy of this window: another
                 // one may have made the seal.
                 let mut had_none = false;
-                self.change(inner, |opened| {
+                let dropped = self.change(inner, |opened| {
                     let place = (kind.to_owned(), id.to_owned());
                     had_none = opened.index.seals.remove(&place).is_none();
                     !had_none
-                }) || had_none
+                });
+                let is_gone = dropped || had_none;
+                if is_gone {
+                    inner.is_sealed_anew(kind, id);
+                }
+                is_gone
             }
         }
     }
@@ -2260,10 +2291,11 @@ impl Seals {
         };
         let _turn = lock(&inner.turn);
         let stamp = inner.vault.stamp(INDEX_NAME);
-        let Some((opened, written)) = change_index(inner.vault.as_ref(), &current.key, &mut change)
-        else {
+        let changed = change_index(inner.vault.as_ref(), &current.key, &mut change);
+        let Some((mut opened, written)) = changed else {
             return false;
         };
+        inner.without_void(&mut opened);
         let opened = Arc::new(opened);
         *lock(&inner.remembered) = Some(remember(&opened));
         *lock(&inner.cached_at) = stamp;

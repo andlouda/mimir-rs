@@ -411,7 +411,7 @@ pub const RECORD_ACTIONS: [&str; 6] = [
 /// alone and name nothing: no path, no secret, no name of one, no way in,
 /// nothing that was typed. Only a secret kept for a profile or forgotten
 /// names that profile, by its id.
-pub const VAULT_ACTIONS: [&str; 44] = [
+pub const VAULT_ACTIONS: [&str; 48] = [
     "vault_exported",
     "vault_imported",
     "vault_master_wrong",
@@ -452,6 +452,10 @@ pub const VAULT_ACTIONS: [&str; 44] = [
     "vault_locked_asked",
     "vault_key_added",
     "vault_master_changed",
+    "vault_key_added_by_key",
+    "vault_master_changed_by_key",
+    "vault_master_set_by_key",
+    "vault_ways_kept_only",
     "vault_taken_over",
     "vault_deleted",
     "vault_secret_stored",
@@ -481,10 +485,13 @@ pub const PEER_ACTIONS: [&str; 2] = ["peer_in_isolated_pane", "peer_not_placed"]
 /// (`seals_confirmed_together`, `crate::access::Gate::confirm_noted`; one
 /// `seal_confirmed` follows for each). And the user lifted what they had
 /// restricted in a session no pane shows any more
-/// (`session_limits_lifted`, `crate::access::Gate::lift_kept_limit`). They
-/// belong to the role [`USER`] alone and name nothing, but for the last one
-/// the profile of the host.
-pub const SEAL_ACTIONS: [&str; 7] = [
+/// (`session_limits_lifted`, `crate::access::Gate::lift_kept_limit`). And two
+/// about a yes that came to nothing (`crate::access::HeldUp`): something on
+/// this machine keeps every yes from being written (`yes_held_up`), and the
+/// vault kept the seal of one that was taken back (`yes_not_taken_back`). They
+/// belong to the role [`USER`] alone and name nothing, but for the lifted
+/// session the profile of the host.
+pub const SEAL_ACTIONS: [&str; 9] = [
     "seal_confirmed",
     "seal_discarded",
     "seals_started_anew",
@@ -492,6 +499,8 @@ pub const SEAL_ACTIONS: [&str; 7] = [
     "rights_taken_over",
     "seals_confirmed_together",
     "session_limits_lifted",
+    crate::access::YES_HELD_UP,
+    crate::access::YES_NOT_TAKEN_BACK,
 ];
 /// The words of the entries the core writes when somebody answered as the
 /// system's keyring and Mimir did not use it (`crate::keyring_guard`): it

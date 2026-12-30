@@ -109,6 +109,8 @@ impl Gate {
         let Some(session) = self.state().sessions.get(&pane).cloned() else {
             return;
         };
+        // Another window may have sealed a choice since this one looked.
+        self.seals().look_again();
         let told = !matches!(self.seals().reading(), Reading::Withheld(_));
         let on = if told {
             self.pane_sets_as_written()
@@ -159,6 +161,7 @@ impl Gate {
         if let Some(bound) = bound {
             self.restrict_set(&session, set, &bound);
         }
+        let mut between_two = BTreeSet::new();
         match mine.as_slice() {
             [(id, value, stored)] => {
                 let sets = without(&value.sets);
@@ -222,9 +225,20 @@ impl Gate {
                         two.iter().any(|(old, _, _)| old == known)
                     });
                 }
+                // Where all of them count, another window is in the middle of a
+                // yes, or one broke off there: what it had before and what it
+                // was given are off by this click, and nobody else says so.
+                let all_count = two.iter().all(|(old, _, stored)| {
+                    let vouched = reading.vouches_for(PANE_SETS_KIND, old, stored);
+                    told && vouched
+                });
+                if click.chose && all_count {
+                    between_two.extend(two.iter().flat_map(|(_, value, _)| value.sets.clone()));
+                }
             }
         }
         click.sets_off = match set {
+            _ if !between_two.is_empty() => between_two.into_iter().collect(),
             Some(set) if on.contains(set) || (!told && click.chose) => vec![set.to_owned()],
             Some(_) => Vec::new(),
             None => on.into_iter().collect(),

@@ -5,9 +5,10 @@
 //!
 //! Whoever has the turn has an [`Alone`], and only [`of_all_windows`] makes one.
 //! What can make less of what is restricted asks for it, so a yes, a loss that
-//! counts as said or a draft that goes cannot be written without it. What is
-//! written without the turn restricts no less than what is there
-//! ([`Beside::write_no`]).
+//! counts as said or a draft that goes cannot be written without it. A "no"
+//! without the turn is written into a file of its own ([`Beside::say_apart`]);
+//! only the draft of the end of a vault is written into its place all the same,
+//! and restricts no less than what is there ([`Beside::write_no`]).
 //!
 //! The lock is one for the whole directory, and it is not the same thread's
 //! twice: a step that takes the turn inside another one has the outer one's
@@ -48,9 +49,14 @@ pub(crate) enum Waits<'a> {
     Whole,
     /// A moment ([`A_MOMENT`]), for a "no" at a click: the window stands still
     /// meanwhile, and it is written without the turn as well. It was told before
-    /// ([`super::later_no`]), so it wins either way. A step inside it that
-    /// writes a register asks for the turn itself then.
+    /// ([`super::later_no`]), so it wins against every yes either way. The moment
+    /// is for another "no": two that write less into one entry at the same time
+    /// would write over each other. A step inside it that writes a register asks
+    /// for the turn itself then.
     Briefly,
+    /// The same where no register holds the word: nothing inside it asks again,
+    /// and what the entry says is kept beside the vault as well ([`goes_without`]).
+    OnceBriefly,
     /// A whole patience, as long as this says so: a yes that a "no" voided waits
     /// no longer, for that "no" stands behind it.
     While(&'a dyn Fn() -> bool),
@@ -71,7 +77,7 @@ impl Waits<'_> {
     ) -> Option<line_file::Held<'f>> {
         let behind = gave_up.is_some_and(|at| at.elapsed() < LOG_HELD_MEMORY);
         let patience = match self {
-            Waits::Briefly => A_MOMENT,
+            Waits::Briefly | Waits::OnceBriefly => A_MOMENT,
             _ if behind => LOG_ENTRY_BEHIND,
             _ => crate::audit::RECORD_PATIENCE,
         };
@@ -79,7 +85,7 @@ impl Waits<'_> {
         loop {
             let step = match self {
                 Waits::While(_) => deadline.at_most(LOOKS_EVERY),
-                Waits::Whole | Waits::Briefly => deadline,
+                Waits::Whole | Waits::Briefly | Waits::OnceBriefly => deadline,
             };
             match line_file::alone(directory, step, &mut None) {
                 Ok(held) => {
@@ -164,8 +170,8 @@ pub(crate) fn of_all_windows<T>(
 }
 
 /// Whether this thread is in a step that waited for the turn at this store and
-/// did not get it. Another window may be in the middle of a yes then, and write
-/// over an entry.
+/// did not get it. Another window may be writing a "no" of its own into the same
+/// entry then, and write over this one.
 pub(crate) fn goes_without(store: &Arc<Store>) -> bool {
     let of = Arc::as_ptr(store).addr();
     IN_TURN.with(|turns| {
@@ -193,9 +199,11 @@ impl Beside {
         self.put_down(said)
     }
 
-    /// Writes a "no" without the turn: with everything that is there already.
-    /// What does not fit may be half a write of another window, and is not
-    /// written down as a loss.
+    /// Writes the draft of an end without the turn: with everything that is
+    /// there already. What does not fit may be half a write of another window,
+    /// and is not written down as a loss. Whoever has the turn may write over it;
+    /// the window that asked for the end goes by its memory then
+    /// ([`super::draft`]). No "no" of the user's goes this way.
     fn write_no(&self, mut said: Said) -> bool {
         let there = match self.with(&self.on_disk()) {
             Now::Is(there) => there.limits,
@@ -210,8 +218,8 @@ impl Beside {
         self.put_down(said)
     }
 
-    /// For what restricts and is written in any case: whole with the turn, and
-    /// beside what is there without it.
+    /// For the draft of an end, which is written in any case: whole with the
+    /// turn, and with what is there without it.
     pub(super) fn write_by(&self, said: Said, turn: Option<Alone<'_>>) -> bool {
         match turn {
             Some(turn) => self.write(said, turn),

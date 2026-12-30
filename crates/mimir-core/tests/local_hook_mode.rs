@@ -146,7 +146,7 @@ fn a_yes_the_vault_takes_half_of_lifts_nothing() {
 /// The same where nothing but the register holds an entry down whose seal still
 /// stands: the vault took the "no" of the register and refused the seal's end.
 /// The yes goes seal first, register last, and the vault takes only the first
-/// one or two of its writes: the end of the older seal, then the new one.
+/// one or two of its writes: the new seal, then the end of the older one.
 /// Fails if a yes that comes to nothing leaves the register lifted
 /// (`Gate::local_hook_only_bar_by`), or its seal behind
 /// (`Gate::lift_hook_or_unseal`): the hook only barred then, and the user was
@@ -385,6 +385,94 @@ fn switching_a_planted_mode_off_brings_no_older_one_back() {
     assert!(gate.discard(gate.clicked_away(shown), shown));
     assert_eq!(gate.local_hook_mode().says, None, "it asks");
     assert!(setup.live(LOCAL_MODE_KIND).is_empty());
+}
+
+/// The user confirms a newer entry on the page "AI" while their older one with
+/// another list still counts. Fails if `Gate::confirm_local_mode` leaves the
+/// older one: two that count and differ hold back both, and the user was told
+/// that the mode is on.
+#[test]
+fn confirming_another_mode_ends_the_older_one() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    assert!(gate.local_hook_only_bar(gate.clicked(), None));
+    let mine = gate.add_bar_list("Mine").expect("a list");
+    let later = "ffffffffffffffffffffffffffffffff";
+    let planted = json!({"hooks_mode": "only_bar", "bar_set": mine});
+    setup.plant(LOCAL_MODE_KIND, later, &planted);
+    let listed = gate.unconfirmed();
+    let shown = listed
+        .iter()
+        .find(|entry| entry.kind == SealedKind::LocalHookMode)
+        .expect("listed");
+    assert!(gate.confirm(gate.clicked(), shown));
+    assert_eq!(setup.live(LOCAL_MODE_KIND), [later]);
+    let mode = gate.local_hook_mode();
+    assert!(mode.counts);
+    assert_eq!(mode.says.expect("one").bar_set, Some(mine));
+}
+
+/// Finding C-1 of the review of `w-gv4b`: two entries with their seals name
+/// different lists, and the register names one of them. Fails if the settling
+/// chooses that one, or the newest (`Gate::settle_local_modes`), if the log does
+/// not say once that the hook asks, or if the entry the register named holds
+/// again once it is put back with its seal.
+#[test]
+fn of_two_sealed_modes_that_differ_the_settling_keeps_neither() {
+    let mut setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    gate.settle_seals();
+    let mine = gate.add_bar_list("Mine").expect("a list");
+    assert!(gate.local_hook_only_bar(gate.clicked(), None));
+    let own = setup.live(LOCAL_MODE_KIND).remove(0);
+    let old = setup.on_disk(LOCAL_MODE_KIND, &own).unwrap();
+    let planted = json!({"hooks_mode": "only_bar", "bar_set": mine});
+    setup.plant(LOCAL_MODE_KIND, PLANTED, &planted);
+    let sealed = |id: &str, value| setup.seals.seal_written(LOCAL_MODE_KIND, id, value);
+    assert!(sealed(PLANTED, &planted));
+    assert!(!only_bars(&gate), "in dispute");
+
+    gate.settle_seals();
+    assert!(setup.live(LOCAL_MODE_KIND).is_empty());
+    assert_eq!(gate.local_hook_mode().says, None, "it asks");
+    let asks = |setup: &Setup| {
+        let said = setup.said();
+        said.iter().filter(|word| **word == LOCAL_ASKS).count()
+    };
+    assert_eq!(asks(&setup), 1);
+    setup.plant(LOCAL_MODE_KIND, &own, &old);
+    assert!(sealed(&own, &old));
+    assert!(!only_bars(&gate), "put back");
+    gate.settle_seals();
+    assert_eq!(asks(&setup), 1, "once");
+    let gate = setup.restart();
+    assert!(!only_bars(&gate), "restarted");
+
+    // It waits on the page like one without its seal, and the user can choose.
+    let listed = gate.unconfirmed();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(gate.confirm(gate.clicked(), &listed[0]));
+    assert!(only_bars(&gate) && only_bars(&setup.restart()));
+}
+
+/// Two entries that say the very same are no dispute. Fails if the hook asks for
+/// them, if both stay, or if the log says anything.
+#[test]
+fn of_two_modes_that_say_the_same_one_stays() {
+    let setup = Setup::new(Vault::Open);
+    let gate = setup.start();
+    gate.settle_seals();
+    assert!(gate.local_hook_only_bar(gate.clicked(), None));
+    let own = setup.live(LOCAL_MODE_KIND).remove(0);
+    let same = setup.on_disk(LOCAL_MODE_KIND, &own).unwrap();
+    setup.plant(LOCAL_MODE_KIND, PLANTED, &same);
+    assert!(setup.seals.seal_written(LOCAL_MODE_KIND, PLANTED, &same));
+    let said = setup.said();
+    assert!(only_bars(&gate));
+    gate.settle_seals();
+    assert_eq!(setup.live(LOCAL_MODE_KIND).len(), 1);
+    assert!(only_bars(&gate));
+    assert_eq!(setup.said(), said);
 }
 
 /// Finding H4.3 of the review of the fixes of 25 December 2026: the user takes

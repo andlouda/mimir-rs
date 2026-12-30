@@ -920,10 +920,10 @@ const FILES_OF_THE_BARS: [&str; 3] = [
     "mimir-core/src/access/named_list.rs",
 ];
 
-/// Those, the two that seal, confirm and lower entries of every kind, and the
-/// one that takes them over into the register. And the one that lists what is
-/// restricted for the page, which only reads.
-const MAY_NAME_THE_BARS: [&str; 7] = [
+/// Those, the two that seal, confirm and lower entries of every kind, the one
+/// every yes is written in, and the one that takes them over into the register.
+/// And the one that lists what is restricted for the page, which only reads.
+const MAY_NAME_THE_BARS: [&str; 8] = [
     FILES_OF_THE_BARS[0],
     FILES_OF_THE_BARS[1],
     FILES_OF_THE_BARS[2],
@@ -931,6 +931,7 @@ const MAY_NAME_THE_BARS: [&str; 7] = [
     "mimir-core/src/access/limits.rs",
     "mimir-core/src/access/lowered.rs",
     "mimir-core/src/access/restrictions.rs",
+    "mimir-core/src/access/yes.rs",
 ];
 
 /// The functions in them that take a rule out or have the hook ask less.

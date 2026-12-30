@@ -5,6 +5,7 @@
 //!
 //! No secret in this file is anyone's: the words are made up for the tests.
 
+use super::tests::denies_all;
 use super::way_pins::WaysStand;
 use super::*;
 
@@ -33,6 +34,7 @@ fn add_key(vault: &Vault, seed: u8, pin: Option<PinBound>) -> Way {
             question.salt,
             &answer,
             pin,
+            &denies_all(vault).unwrap(),
         ),
         None => vault.add_hardware_key(&name, &question.credential, question.salt, &answer),
     }

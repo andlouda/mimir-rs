@@ -156,6 +156,29 @@ pub enum ClosedWhy {
     BeforeTheRecord,
 }
 
+/// Why Mimir's record of the panes that ran isolated does not speak for
+/// every session (`Event::IsolatedRecordIncomplete`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordIncomplete {
+    /// A session of before this run was entered closed to clients: the
+    /// record does not reach back to it ([`ClosedWhy::BeforeTheRecord`]).
+    BeforeTheRecord,
+    /// There is a vault, and the record carries no seal: every session of
+    /// before this run begins isolated.
+    Unsealed,
+    /// Entries were missing or changed when Mimir started, and the record
+    /// begins there.
+    Changed,
+    /// An earlier run ended without a word (a crash, a power cut): what ran
+    /// isolated in it is not known, and the record begins with this start.
+    EndedWithoutAWord,
+    /// An earlier run ended in order, but could not bring everything about
+    /// the panes that ran isolated to the disk; the record begins with this
+    /// start.
+    NotAllWritten,
+}
+
 impl Request {
     /// The pane a request touches, if it names one. Whoever lets requests
     /// in from outside the window refuses the ones for an isolated pane.
@@ -235,8 +258,12 @@ impl Request {
             | Request::VaultWays {}
             | Request::HardwareKey {}
             | Request::UnlockVaultWithKey { .. }
+            | Request::ProveForVaultKey { .. }
+            | Request::ForgetVaultProof {}
+            | Request::SetMasterByKey { .. }
             | Request::AddVaultKey { .. }
             | Request::RemoveVaultWay { .. }
+            | Request::KeepOnlyVaultWays { .. }
             | Request::ChangeMasterPassword { .. }
             | Request::VaultHealth {}
             | Request::AnswerForNewVaultKey { .. }
@@ -700,6 +727,14 @@ pub struct VaultHealth {
     /// itself: when they were added, asking the key without the PIN could
     /// not be tried (nobody touched it a third time), so it is a claim.
     pub keys_pin_claimed: Vec<VaultWay>,
+    /// The ids of the hardware keys that are known to be another device
+    /// than every other hardware key of the vault: each was asked for the
+    /// others when it was added, and denied them. One that is not in it was
+    /// added before Mimir asked, or what the vault keeps of its ways is
+    /// lost or says something else. Known only while the vault is open; left
+    /// out where there is none, which reads as "not known".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys_apart: Vec<String>,
     /// The record of the agents has a public key beside it and the open
     /// vault has no key for it: nothing is recorded to disk and nothing is
     /// read until the vault it belongs to is back, or the user makes the
@@ -1059,6 +1094,11 @@ pub enum VaultProof {
         pin: SecretText,
         confirmed: bool,
     },
+    /// What was proved before with a hardware key
+    /// (`Request::ProveForVaultKey`): only for `Request::AddVaultKey`, with
+    /// the new key plugged in in the place of the proving one. Every other
+    /// request refuses it.
+    Before {},
 }
 
 /// What the hardware key that is plugged in says about itself. Asking
@@ -2356,8 +2396,34 @@ pub enum Request {
         pin: SecretText,
         confirmed: bool,
     },
+    /// Proves a hardware key that is a way into the open vault, before it is
+    /// unplugged for a new one: the core remembers it for one key added
+    /// (`VaultProof::Before`), for a short time, in this opening of the vault
+    /// and for three attempts at most. Never written anywhere. No tool of
+    /// the control interface sends this. Answered `Response::VaultProofKept`.
+    ProveForVaultKey {
+        way: String,
+        pin: SecretText,
+        confirmed: bool,
+    },
+    /// Forgets what `ProveForVaultKey` proved: the user cancels. Answered
+    /// `Response::Done`, whether there was something or not.
+    ForgetVaultProof {},
+    /// Sets a master password with a hardware key that is a way in as the
+    /// proof. The vault has to be open. Where it has a master password this
+    /// is `ChangeMasterPassword` with another proof: the vault gets a new
+    /// key, and every hardware key has to have answered first
+    /// (`AnswerForNewVaultKey`). Where it has none it gets one as a way
+    /// more. No tool of the control interface sends this.
+    SetMasterByKey {
+        way: String,
+        pin: SecretText,
+        confirmed: bool,
+        new: SecretText,
+    },
     /// Makes the hardware key that is plugged in a way into the vault.
-    /// The vault has to be open. The user touches the key twice.
+    /// The vault has to be open. The key is asked first whether it is a way
+    /// already, then the user touches it for what makes it one.
     AddVaultKey {
         proof: VaultProof,
         /// What the user calls the key.
@@ -2372,6 +2438,21 @@ pub enum Request {
     /// proof has to be the master password, and every hardware key that
     /// stays has to have answered first (`AnswerForNewVaultKey`).
     RemoveVaultWay { proof: VaultProof, way: String },
+    /// Removes several ways into the open vault in one step, exactly these,
+    /// and sets a master password with it if there is a `new` one: the way
+    /// out where the master password is forgotten and a key is lost at the
+    /// same time (`docs/SPEC.md`, "Nur behalten, was da ist"). `proof` is a
+    /// way that stays; every hardware key that stays has to have answered
+    /// first (`AnswerForNewVaultKey`), and a master password that stays as
+    /// it is has to be the proof. Refused, with nothing written, if too
+    /// little would be left. Answered with `Response::VaultWays`. No tool of
+    /// the control interface sends this.
+    KeepOnlyVaultWays {
+        proof: VaultProof,
+        drop: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new: Option<SecretText>,
+    },
     /// Gives the vault another master password. The vault does not have
     /// to be open. A vault of format 3 gets a new key with it, and every
     /// hardware key has to have answered first (`AnswerForNewVaultKey`).
@@ -2685,6 +2766,10 @@ pub enum Request {
     DeleteSshKey { id: String },
 }
 
+/// What the message of [`ErrorCode::KeyAlreadyAWay`] begins with. The rest
+/// of it is the name of the way, as the user gave it: data, one plain line.
+pub const KEY_ALREADY_A_WAY: &str = "this hardware key is a way into the vault already: ";
+
 /// Why a request was not carried out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2710,6 +2795,17 @@ pub enum ErrorCode {
     /// The way cannot be removed: too few ways into the vault would be
     /// left.
     TooFewWays,
+    /// The hardware key that was to be added is a way into the vault
+    /// already: it answered for it. The message is [`KEY_ALREADY_A_WAY`]
+    /// and what the user called it. Nothing was made or written.
+    KeyAlreadyAWay,
+    /// The master password stays: the hardware keys that would be left are
+    /// not known to be different devices (`VaultHealth::keys_apart`).
+    KeysNotApart,
+    /// What was proved before does not count any more (used, its time over,
+    /// the vault locked since, cancelled, too many failed attempts), or not
+    /// for this. No key was asked for anything.
+    ProofOver,
     /// The vault gets a new key with this, and a hardware key that stays
     /// has not answered for it yet (`AnswerForNewVaultKey`).
     KeysNeeded,
@@ -2914,6 +3010,11 @@ pub enum Response {
         /// The name of the vault: what has to be typed out to delete it.
         name: String,
         ways: Vec<VaultWay>,
+    },
+    /// The answer to `Request::ProveForVaultKey`: the key proved itself, and
+    /// for how long that counts for a key that is added.
+    VaultProofKept {
+        seconds: u32,
     },
     /// The vault was written into the export file: how many secrets.
     VaultExported {
@@ -3374,13 +3475,11 @@ pub enum Event {
         files: u32,
     },
     /// Mimir's record of the panes that ran isolated does not say of every
-    /// session that no pane ran isolated in it. `begun_anew`: entries were
-    /// missing or changed when Mimir started, and the record begins there.
-    /// Otherwise a session of before this run was entered closed for it
-    /// ([`ClosedWhy::BeforeTheRecord`]). Each at most once in a run. Goes to
-    /// the window only.
+    /// session that no pane ran isolated in it, and why. What a session that
+    /// was entered brought up, and what the start found, each at most once
+    /// in a run. Goes to the window only.
     IsolatedRecordIncomplete {
-        begun_anew: bool,
+        why: RecordIncomplete,
     },
     /// A program that connected to the socket of the control interface
     /// was turned away before it was greeted: it runs inside an isolated

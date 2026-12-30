@@ -105,6 +105,72 @@ fn the_yes_is_a_click_after_the_rest_and_never_a_key(cx: &mut TestAppContext) {
     assert_eq!(dropped, Vec::<u64>::new());
 }
 
+/// The page "AI" said "Simple commands run unasked" from the switch of the
+/// pane alone, while under "Production" every command asks.
+///
+/// Fails if `pane_rows` does not hand on that the approvals rest.
+#[gpui::test]
+fn a_pane_is_not_said_to_run_commands_unasked_while_the_approvals_rest(cx: &mut TestAppContext) {
+    use mimir_core::access::DeveloperMode;
+    use mimir_core::presets::plan::{Gives, HookEntry, Posture};
+    use mimir_core::presets::Standing;
+    let mut setup = open(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    let said = |setup: &mut Setup, standing: Option<Standing>| {
+        let posture = Posture {
+            levels: Some(BuiltIn::Everyday.preset().levels),
+            standing,
+            developer: Some(DeveloperMode::LEAST),
+            hook_asks: true,
+            hook_entry: HookEntry::Fits,
+            record: mimir_proto::RecordLevel::Actions,
+            vault_lock: None,
+            gives: Gives::Possible,
+        };
+        let state = mimir_ui::ai_page::AiState {
+            simple_commands_unasked: [1].into(),
+            presets: Some(mimir_ui::preset_view::PresetsState {
+                chosen: None,
+                own: Vec::new(),
+                posture,
+                comes_back: StandingList::of(Vec::new()),
+                unasked_on_hosts: 0,
+            }),
+            ..access_on()
+        };
+        setup.workspace.update(setup.cx, |workspace, cx| {
+            workspace.set_ai_state(state, 1_766_160_000_000, cx)
+        });
+        setup.cx.run_until_parked();
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            workspace.ai_page().expect("the page AI").read(cx).panes()[0].words()
+        })
+    };
+    let unasked = mimir_ui::text("ai.pane_simple", "en");
+    let asks = mimir_ui::text("ai.pane_asks", "en");
+    assert_eq!(said(&mut setup, Some(Standing::Counts)), unasked);
+    assert_eq!(said(&mut setup, Some(Standing::Held)), asks);
+    // Nothing could be read since the start: level 1 at most, and it asks.
+    assert_eq!(said(&mut setup, None), asks);
+
+    // The owner has not said how the approvals stand: the strict words, not
+    // a claim. Fails if `pane_rows` takes "not known" for "they count".
+    assert_eq!(said(&mut setup, Some(Standing::Counts)), unasked);
+    let not_known = mimir_ui::ai_page::AiState {
+        simple_commands_unasked: [1].into(),
+        presets: None,
+        ..access_on()
+    };
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.set_ai_state(not_known, 1_766_160_000_000, cx)
+    });
+    setup.cx.run_until_parked();
+    let words = setup.workspace.read_with(setup.cx, |workspace, cx| {
+        workspace.ai_page().expect("the page AI").read(cx).panes()[0].words()
+    });
+    assert_eq!(words, asks);
+}
+
 /// Fails if "leave it so" waits, or if the time passes for a yes.
 #[gpui::test]
 fn a_no_and_the_time_end_it_without_a_yes(cx: &mut TestAppContext) {

@@ -18,6 +18,7 @@ fn entering(new: bool) -> Entering {
         isolated: false,
         new,
         asked_s: ASKED_S,
+        spoken: false,
     }
 }
 
@@ -25,6 +26,7 @@ fn there(session: Option<Made>, speaks_since: Option<u64>) -> Arrived {
     Arrived {
         came: Came::There(session),
         speaks_since,
+        vouched: true,
     }
 }
 
@@ -49,6 +51,7 @@ fn a_session_that_appeared_while_the_start_waited_is_isolated() {
     let unknown = Arrived {
         came: Came::Unknown,
         speaks_since: Some(0),
+        vouched: true,
     };
     assert_eq!(begins(entering(false), unknown), isolated);
     // It is no pane of this run's own either, for `may_lift`.
@@ -58,6 +61,7 @@ fn a_session_that_appeared_while_the_start_waited_is_isolated() {
     let own = Arrived {
         came: Came::Made(None),
         speaks_since: None,
+        vouched: false,
     };
     assert_eq!(begins(entering(false), own), (None, false));
     assert!(judged(entering(false), own, &[], &[], true).new);
@@ -65,13 +69,14 @@ fn a_session_that_appeared_while_the_start_waited_is_isolated() {
     let nowhere = Arrived {
         came: Came::Nowhere,
         speaks_since: None,
+        vouched: false,
     };
     assert_eq!(begins(entering(false), nowhere), (None, false));
 }
 
 /// Finding M1: fails if a session of before is open although the record does
 /// not reach back to it, or cannot speak at all (`speaks_since` is `None`
-/// with a vault, and where the record was not whole).
+/// where the record was not whole; beside a vault see the test below).
 #[test]
 fn a_session_of_before_is_open_only_where_the_record_is_whole_since_before_it() {
     let before = (Some(ClosedWhy::BeforeTheRecord), false);
@@ -95,6 +100,37 @@ fn a_session_of_before_is_open_only_where_the_record_is_whole_since_before_it() 
     // A core that never kept a record misses none.
     let without = judged(entering(false), there(session, None), &[], &[], false);
     assert_eq!(without.closed, None);
+}
+
+/// Finding M1 of the review of 28 December 2026: beside a vault an entry that
+/// was removed (with the count corrected) left a session of before closed and
+/// not isolated. Fails if `judged` isolates nothing for a record nobody
+/// vouches for, or if what this run knows itself does not count then.
+#[test]
+fn while_nobody_vouches_for_the_record_a_session_of_before_is_isolated() {
+    let session = Some(made(900, 4));
+    let unsealed = Arrived {
+        vouched: false,
+        ..there(session, None)
+    };
+    let isolated = (Some(ClosedWhy::BeforeTheRecord), true);
+    assert_eq!(begins(entering(false), unsealed), isolated);
+    // Why it is closed stays what was known before.
+    let mut marked = entering(false);
+    marked.closed = Some(ClosedWhy::Entered);
+    let entered = (Some(ClosedWhy::Entered), true);
+    assert_eq!(begins(marked, unsealed), entered);
+
+    // A pane of this run made it, or this run noted last how it stands.
+    let own = [made(900, 4)];
+    let ours = judged(entering(false), unsealed, &[], &own, true);
+    assert_eq!((ours.closed, ours.isolated), (None, false));
+    let mut lifted = marked;
+    lifted.spoken = true;
+    assert_eq!(begins(lifted, unsealed), (Some(ClosedWhy::Entered), false));
+    // A core that never kept a record misses none.
+    let without = judged(entering(false), unsealed, &[], &[], false);
+    assert_eq!((without.closed, without.isolated), (None, false));
 }
 
 /// Fails if the session is told by the name it was asked by: by what tmux

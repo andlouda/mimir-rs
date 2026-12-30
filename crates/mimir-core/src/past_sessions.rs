@@ -94,6 +94,9 @@ pub(crate) struct Listed {
     /// names a time, or nothing was read at all. Empty where no end was
     /// read (`with_content` off).
     pub(crate) began_ms: Vec<Option<u64>>,
+    /// For each of them that has such a time: when the host says its file was
+    /// made ([`Host::file_born_ms`]).
+    pub(crate) born_ms: Vec<Option<u64>>,
 }
 
 /// Where Claude Code keeps the sessions of all working directories, below
@@ -146,13 +149,42 @@ pub(crate) async fn list(
     } else {
         Vec::new()
     };
+    let born_ms = births(host, &sessions, &began_ms).await;
     Ok(Listed {
         readable: true,
         sessions,
         more,
         began_ms,
+        born_ms,
     })
 }
+
+/// When the files of these sessions were made, for those whose lines say when
+/// they began: the others resume isolated whatever this says. All of it
+/// within [`SUMMARIES_PATIENCE`]. `None` only where the host says that it does
+/// not know: a question that failed counts as "before everything"
+/// ([`NOT_TOLD`]).
+async fn births(
+    host: &dyn Host,
+    sessions: &[PastSession],
+    began_ms: &[Option<u64>],
+) -> Vec<Option<u64>> {
+    let until = Instant::now() + SUMMARIES_PATIENCE;
+    let mut born_ms = vec![None; began_ms.len()];
+    for ((session, began), born) in sessions.iter().zip(began_ms).zip(&mut born_ms) {
+        let file = file_of(&session.project, &session.session);
+        let (Some(_), Some(file)) = (began, file) else {
+            continue;
+        };
+        let told = timeout_at(until, host.file_born_ms(&file)).await;
+        *born = told.unwrap_or(Ok(NOT_TOLD)).unwrap_or(NOT_TOLD);
+    }
+    born_ms
+}
+
+/// When a file was made whose host failed to say it, or did not in time: at
+/// the beginning of time, so that its session resumes isolated.
+const NOT_TOLD: Option<u64> = Some(0);
 
 /// The sessions among the files of a listing, the one changed last first,
 /// at most [`MAX_PAST_SESSIONS`], and how many more there were. Sessions
@@ -280,8 +312,8 @@ pub(crate) async fn resume_line(
 }
 
 /// What is known of the times of a session file: its time of change from
-/// the listing of its directory, and `began_ms` as the read of its end
-/// gave it. `None` where the host does not list the file.
+/// the listing of its directory, when it was made, and `began_ms` as the
+/// read of its end gave it. `None` where the host does not list the file.
 async fn times_of(
     host: &dyn Host,
     project: &str,
@@ -291,9 +323,11 @@ async fn times_of(
     let directory = HomePath::new([CLAUDE_DIRECTORY, PROJECTS_DIRECTORY, project])?;
     let listed = host.list_files(&directory).await.ok()?;
     let file = listed.into_iter().find(|file| file.name == name)?;
+    let place = HomePath::new([CLAUDE_DIRECTORY, PROJECTS_DIRECTORY, project, name])?;
     Some(FileTimes {
         modified_ms: file.modified_ms,
         began_ms,
+        born_ms: host.file_born_ms(&place).await.unwrap_or(NOT_TOLD),
     })
 }
 
@@ -403,6 +437,9 @@ pub(crate) fn line_for(directory: &str, session: &str) -> Option<String> {
     let line = format!("cd {word} && {}", command.join(" "));
     (!line.chars().any(char::is_control)).then_some(line)
 }
+
+#[cfg(test)]
+mod births_tests;
 
 #[cfg(test)]
 #[path = "past_sessions_tests.rs"]

@@ -1,25 +1,27 @@
 //! What the page "Vault" recommends about the ways in (`docs/SPEC.md`,
 //! "Empfehlung unter der Liste der Zugänge"): a hardware key where there is
-//! none, and a second one beside the first.
+//! none, a second one beside the first, and the removal of the master
+//! password once two of them are there.
 //!
 //! It stands under the list of ways, one at a time, and can be passed over:
-//! nothing here happens by itself. It has no action of its own: it stands
-//! right under the one that adds a key.
+//! nothing here happens by itself. It has no action of its own: what it
+//! recommends is done in the list right above it, with the proof and the
+//! warning of that form.
 //!
-//! With two of them the owner wants the removal of the master password
-//! recommended. That waits (decision 20 of 25 December 2026): Mimir counts
-//! entries, and one device that was added twice is two of them. Who followed
-//! the advice then and lost that device lost every secret. The page says why
-//! it recommends nothing until the same key is refused a second time.
-//!
-//! The master password can still be removed from its row. What that means is
-//! said in the form.
+//! The removal of the master password is recommended only where the core
+//! says that the keys are different devices (`VaultHealth::keys_apart`;
+//! decision 20 of the owner). Whoever removed it over one device that was
+//! added twice would lose every secret with that device. With one key left
+//! a new master password can be set and another key added (`super::by_key`),
+//! so nobody is left on it. Where the core does not know the keys to be
+//! different devices, the page says so and what to do; it never guesses.
 
 use gpui::{div, prelude::*, rgb, AnyElement};
-use mimir_proto::{VaultLayout, VaultWayKind};
+use mimir_proto::{ErrorCode, VaultLayout, VaultWay, VaultWayKind, KEY_ALREADY_A_WAY};
 use rust_i18n::t;
 
-use super::{block, form_row, said, value_column, Form, VaultPage};
+use super::{block, form_row, form_sentence, said, value_column, Form, VaultPage};
+use crate::ai_page::as_data;
 use crate::theme::{m, PAD, PAD_SMALL, TEXT};
 
 /// What the page recommends.
@@ -29,8 +31,10 @@ enum Advice {
     FirstKey,
     /// A second hardware key beside the only one.
     SecondKey,
-    /// None: why the removal of the master password is not recommended.
-    MasterStays,
+    /// The removal of the master password: the keys are different devices.
+    RemoveMaster,
+    /// None: these keys are not known to be different devices.
+    KeysNotApart(Vec<VaultWay>),
 }
 
 impl VaultPage {
@@ -47,15 +51,13 @@ impl VaultPage {
             };
             return self.can_open(&Form::AddKey).then_some(advice);
         }
+        // Until the core has said how the vault stands, nothing is known of
+        // the keys: neither that they are different nor that they are not.
+        let health = self.health.as_ref()?;
         // An older format gets no new key when a way goes: the page offers
-        // the takeover first.
-        let old = self
-            .health
-            .as_ref()
-            .is_some_and(|health| health.layout == VaultLayout::Old);
-        // Without the master password a run that cannot talk to hardware
-        // keys could not open the vault again.
-        if old || !self.keys_usable() {
+        // the takeover first. And without the master password a run that
+        // cannot talk to hardware keys could not open the vault again.
+        if health.layout == VaultLayout::Old || !self.keys_usable() {
             return None;
         }
         let way = self
@@ -65,8 +67,30 @@ impl VaultPage {
             .find(|way| way.kind == VaultWayKind::MasterPassword)?
             .id
             .clone();
-        self.can_open(&Form::RemoveWay { way })
-            .then_some(Advice::MasterStays)
+        if !self.can_open(&Form::RemoveWay { way }) {
+            return None;
+        }
+        let unknown = self.keys_not_apart();
+        if !unknown.is_empty() {
+            return Some(Advice::KeysNotApart(unknown));
+        }
+        // The file of the vault says something else than the vault: the page
+        // says that above, and a key named there may not open it.
+        let doubtful =
+            health.ways_changed || health.ways_unvouched || !health.keys_pin_changed.is_empty();
+        (!doubtful).then_some(Advice::RemoveMaster)
+    }
+
+    /// The hardware keys that are not known to be another device than each
+    /// of the others, as the core last said; none while it has said nothing.
+    fn keys_not_apart(&self) -> Vec<VaultWay> {
+        let Some(health) = &self.health else {
+            return Vec::new();
+        };
+        self.key_ways()
+            .filter(|way| !health.keys_apart.contains(&way.id))
+            .cloned()
+            .collect()
     }
 
     /// The recommendation, under the list of ways: what is recommended, as
@@ -75,21 +99,27 @@ impl VaultPage {
         let Some(advice) = self.advice() else {
             return;
         };
-        let (what, why) = match &advice {
-            Advice::FirstKey => (t!("vault.advice_first_key").into_owned(), None),
+        let (selector, what, why) = match &advice {
+            Advice::FirstKey => (
+                "vault-advice-first-key",
+                t!("vault.advice_first_key").into_owned(),
+                None,
+            ),
             Advice::SecondKey => (
+                "vault-advice-second-key",
                 t!("vault.advice_second_key").into_owned(),
                 Some(t!("vault.advice_second_key_why").into_owned()),
             ),
-            Advice::MasterStays => (
-                t!("vault.advice_master_stays").into_owned(),
-                Some(t!("vault.advice_master_stays_why").into_owned()),
+            Advice::RemoveMaster => (
+                "vault-advice-remove-master",
+                t!("vault.advice_remove_master").into_owned(),
+                Some(t!("vault.advice_remove_master_why").into_owned()),
             ),
-        };
-        let selector = match &advice {
-            Advice::FirstKey => "vault-advice-first-key",
-            Advice::SecondKey => "vault-advice-second-key",
-            Advice::MasterStays => "vault-advice-master-stays",
+            Advice::KeysNotApart(keys) => (
+                "vault-advice-keys-not-apart",
+                t!("vault.keys_not_apart", names = Self::key_names(keys)).into_owned(),
+                Some(t!("vault.keys_not_apart_why").into_owned()),
+            ),
         };
         let words = div()
             .debug_selector(move || selector.into())
@@ -109,5 +139,71 @@ impl VaultPage {
             .debug_selector(|| "vault-remove-key-lost".into());
         let row = form_row(None, value_column().child(lost), false);
         self.push(blocks, row.mt(m(PAD)));
+    }
+
+    /// In the same form, where the core would refuse because the keys are
+    /// not known to be different devices: which, and what to do. Whether
+    /// the form may be sent as far as that goes.
+    pub(super) fn not_apart_block(&mut self, blocks: &mut Vec<AnyElement>) -> bool {
+        let unknown = self.keys_not_apart();
+        if unknown.is_empty() {
+            return true;
+        }
+        let words = div()
+            .debug_selector(|| "vault-remove-not-apart".into())
+            .flex()
+            .flex_col()
+            .gap(m(PAD_SMALL))
+            .child(
+                said(t!("vault.keys_not_apart", names = Self::key_names(&unknown)).into_owned())
+                    .text_color(rgb(TEXT)),
+            )
+            .child(said(t!("vault.keys_not_apart_why").into_owned()));
+        let row = form_row(None, value_column().child(words), true);
+        self.push(blocks, row.mt(m(PAD)));
+        false
+    }
+
+    /// In the form that adds a key, before its first touch: the key is
+    /// asked for every hardware key that is a way in already. Nothing where
+    /// there is none.
+    pub(super) fn asked_first_block(&mut self, blocks: &mut Vec<AnyElement>) {
+        let count = self.key_ways().count();
+        if count == 0 {
+            return;
+        }
+        let words = t!("vault.asked_first", count = count).into_owned();
+        self.push(blocks, form_sentence("vault-asked-first", words).mt(m(PAD)));
+    }
+
+    /// How often a key that is to be added is asked before anything is made
+    /// on it: once for each hardware key that is a way in.
+    pub(super) fn asked_first(&self) -> u8 {
+        u8::try_from(self.key_ways().count()).unwrap_or(u8::MAX)
+    }
+
+    /// The words of the core with a refusal, before
+    /// [`VaultPage::refuse`]: which way in the key that was to be added is
+    /// already. Every other refusal has none the page would show.
+    pub fn refused_with(&mut self, code: ErrorCode, message: &str) {
+        self.already = (code == ErrorCode::KeyAlreadyAWay)
+            .then(|| message.strip_prefix(KEY_ALREADY_A_WAY))
+            .flatten()
+            .map(as_data);
+    }
+
+    /// What the page says where the key is a way in already, with its name
+    /// where the core gave one.
+    pub(super) fn key_already_text(&self) -> String {
+        let said = if matches!(self.shown_form(), Some(Form::SwapKey)) {
+            // Most likely the proving key is still plugged in.
+            t!("vault.key_not_swapped").into_owned()
+        } else {
+            t!("vault.key_already").into_owned()
+        };
+        match self.already.as_deref().filter(|name| !name.is_empty()) {
+            Some(name) => format!("{} {said}", t!("vault.key_already_name", name = name)),
+            None => said,
+        }
     }
 }

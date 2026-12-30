@@ -201,6 +201,7 @@ impl Beside {
                 left.as_well(limits);
             }
             left.unsaid |= before.unsaid;
+            left.apart = before.apart;
             self.write(left, alone) && draft.write(Said::default(), alone)
         })
     }

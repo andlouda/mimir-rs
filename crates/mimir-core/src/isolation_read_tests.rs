@@ -32,6 +32,7 @@ fn changed(modified_ms: u64) -> Option<FileTimes> {
     Some(FileTimes {
         modified_ms,
         began_ms: None,
+        born_ms: None,
     })
 }
 
@@ -39,7 +40,35 @@ fn whole(began_ms: u64, modified_ms: u64) -> Option<FileTimes> {
     Some(FileTimes {
         modified_ms,
         began_ms: Some(began_ms),
+        born_ms: None,
     })
+}
+
+// Finding N11 of the review of 27 December 2026: the times in a session file
+// are the agent's own. Fails if `resume_isolated` believes lines that name a
+// time after the last isolation although the file system says that the file
+// was there before it ended (`is_born_after` left out), or if a file whose
+// making nobody knows is held to be older than it says.
+#[test]
+fn a_file_that_was_there_before_the_isolation_ended_resumes_isolated_whatever_it_says() {
+    let over = known(vec![ran(10 * DAY, Some(11 * DAY))]);
+    let forged = |born_ms: Option<u64>| {
+        let times = whole(12 * DAY, 13 * DAY).map(|times| FileTimes { born_ms, ..times });
+        resume_isolated(&over, false, times, NOW)
+    };
+    for before in [DAY, 10 * DAY, 11 * DAY, 11 * DAY + MARGIN_MS] {
+        assert!(forged(Some(before)), "{before}");
+    }
+    assert!(!forged(Some(11 * DAY + MARGIN_MS + 1)));
+    // Copied later than it began: nothing against it.
+    assert!(!forged(Some(20 * DAY)));
+    assert!(!forged(None));
+    // It never makes anything less strict.
+    let early = whole(DAY, 13 * DAY).map(|times| FileTimes {
+        born_ms: Some(20 * DAY),
+        ..times
+    });
+    assert!(resume_isolated(&over, false, early, NOW));
 }
 
 /// A record of a pane isolated from day 10 until the user lifted that on

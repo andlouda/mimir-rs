@@ -1377,7 +1377,7 @@ fn a_way_is_removed_with_a_proof_and_a_way_the_core_keeps_is_said_to_stay(cx: &m
     assert_eq!(setup.core.take(), [remove()]);
     let said = vault_problem(&mut setup).unwrap_or_default();
     assert!(said.contains("the master password"), "{said}");
-    assert!(said.contains("at least two other ways in"), "{said}");
+    assert!(said.contains("at least two hardware keys"), "{said}");
     assert_eq!(notice_of(&mut setup), None);
     assert_eq!(setup.core.ways.borrow().len(), 2);
     assert!(painted(&mut setup, "vault-form-remove"));
@@ -2241,7 +2241,7 @@ fn the_developer_mode_is_marked_at_the_top_of_the_window_while_it_is_on(cx: &mut
         .workspace
         .read_with(setup.cx, |workspace, _| workspace.developer_mark())
         .unwrap();
-    assert!(mark.contains("SSH"), "{mark}");
+    assert!(mark.contains("a plain ssh"), "{mark}");
     setup.workspace.update_in(setup.cx, |workspace, _, cx| {
         workspace.set_ai_state(access_on(), 1_766_160_001_000, cx)
     });
@@ -3370,7 +3370,9 @@ fn a_pane_gone_with_the_machine_comes_back_in_its_place_and_directory_said_to_be
         "{words:?}"
     );
     assert!(
-        words.iter().any(|line| line.contains("no history")),
+        words
+            .iter()
+            .any(|line| line.contains("its output was not kept")),
         "{words:?}"
     );
     assert_eq!(restarted_words_of(&mut setup, 1), None);

@@ -237,6 +237,10 @@ pub struct FileTimes {
     /// whole file was read and no line of it could hide an earlier one:
     /// then the session did not begin before it. `None` otherwise.
     pub began_ms: Option<u64>,
+    /// When the file system says the file was made; `None` where it does not
+    /// say. The one time here that the agent does not write itself, and so
+    /// the one that is asked beside its lines: it only makes stricter.
+    pub born_ms: Option<u64>,
 }
 
 /// Whether resuming a session opens its pane isolated (`docs/SPEC.md`,
@@ -250,6 +254,11 @@ pub struct FileTimes {
 /// When its file was changed last is no evidence: an agent that was idle
 /// while its pane ran isolated writes nothing, and what it showed is in the
 /// file all the same (finding H1 of the review of 27 December 2026).
+///
+/// And the lines are the agent's own word: a file the file system says was
+/// there before the last isolation ended is none of a session that began
+/// after it, whatever its lines name (finding N11 of the same review). A
+/// copy of the file gets around that.
 ///
 /// `known` is what is known of the machine of the session
 /// ([`intervals_on`]); `on_host` says that the machine is not this one;
@@ -280,7 +289,9 @@ pub fn resume_isolated(
         let late = now_ms.saturating_add(MARGIN_MS);
         let sound =
             over <= late && began <= late && file.modified_ms.saturating_add(MARGIN_MS) >= began;
-        Some(sound && began > over.saturating_add(MARGIN_MS))
+        let after = over.saturating_add(MARGIN_MS);
+        let is_born_after = file.born_ms.is_none_or(|born| born > after);
+        Some(sound && began > after && is_born_after)
     };
     ran_after_all_of_it() != Some(true)
 }

@@ -9,9 +9,25 @@
 //! which somebody holds the turn of all windows wait for it, three seconds at a
 //! time.
 
+#[path = "two_windows_yes/broken_off.rs"]
+mod broken_off;
+#[path = "two_windows_yes/by_entry.rs"]
+mod by_entry;
+#[path = "two_windows_yes/entry_table.rs"]
+mod entry_table;
+#[path = "two_windows_yes/held_up.rs"]
+mod held_up;
 #[path = "two_windows_yes/last_word.rs"]
 mod last_word;
+#[path = "two_windows_yes/on_a_host.rs"]
+mod on_a_host;
+#[path = "two_windows_yes/seal_again.rs"]
+mod seal_again;
+#[path = "two_windows_yes/still_says.rs"]
+mod still_says;
 mod takings;
+#[path = "two_windows_yes/two_entries.rs"]
+mod two_entries;
 
 use std::fs::File;
 use std::path::Path;
@@ -58,29 +74,77 @@ impl AuditSink for Log {
     }
 }
 
+impl Log {
+    fn times_said(&self, word: &str) -> usize {
+        let said = self.said.lock().unwrap();
+        said.iter().filter(|said| **said == word).count()
+    }
+}
+
+/// What says whether an entry counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Counts {
+    /// The seals of an open vault.
+    Sealed,
+    /// The notes of a run without one.
+    Noted,
+    /// Nothing: a run without a place for a vault.
+    AsStored,
+}
+
 /// The window the user says yes in (`one`), and the one they say no in.
 struct Two {
+    counts: Counts,
     directory: tempfile::TempDir,
     store: Arc<Store>,
     log: Arc<Log>,
+    /// The log of the other window.
+    log_of_other: Arc<Log>,
     place: Arc<MemorySeals>,
     one: Arc<Gate>,
     other: Arc<Gate>,
     /// Done by the store of the first window at one of its next writes: after
     /// this many of them.
-    at_write: Arc<Mutex<Option<(usize, Step)>>>,
+    at_write: AtWrite,
+}
+
+type AtWrite = Arc<Mutex<Option<(usize, Step)>>>;
+
+/// The store of the first window, which does that step.
+fn store_with(directory: &Path, at_write: &AtWrite) -> Store {
+    let waiting = at_write.clone();
+    // A store asks for the time right before it writes.
+    let store = Store::open_with_clock(directory, move || {
+        let step = {
+            let mut waiting = waiting.lock().unwrap();
+            let now = waiting.as_mut().is_some_and(|(left, _)| {
+                let now = *left == 0;
+                *left = left.saturating_sub(1);
+                now
+            });
+            now.then(|| waiting.take()).flatten()
+        };
+        if let Some((_, step)) = step {
+            step();
+        }
+        1_000_000
+    });
+    store.unwrap()
 }
 
 fn window(
     directory: &Path,
     store: Store,
     place: &Arc<MemorySeals>,
-    vault: bool,
+    counts: Counts,
     log: &Arc<Log>,
 ) -> Arc<Gate> {
     let store = Arc::new(store);
-    let seals = Seals::new(place.clone());
-    if !vault {
+    let seals = match counts {
+        Counts::Sealed | Counts::Noted => Seals::new(place.clone()),
+        Counts::AsStored => Seals::none(),
+    };
+    if counts == Counts::Noted {
         seals.load_held(&store, false);
     }
     let gate = Gate::with_clock(Arc::new(Window), log.clone(), || 1_000_000);
@@ -108,48 +172,87 @@ fn window(
 
 impl Two {
     fn new(vault: bool) -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let place = if vault {
+        Self::counting(if vault { Counts::Sealed } else { Counts::Noted })
+    }
+
+    fn counting(counts: Counts) -> Self {
+        // Below the target directory: every write is brought to the disk.
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        std::fs::create_dir_all(base).unwrap();
+        let directory = tempfile::tempdir_in(base).unwrap();
+        let place = if counts == Counts::Sealed {
             MemorySeals::open()
         } else {
             MemorySeals::not_set_up()
         };
         let others = place.another_window();
-        if vault {
+        if counts == Counts::Sealed {
             others.unlock();
         }
         let log = Arc::new(Log::default());
-        let at_write: Arc<Mutex<Option<(usize, Step)>>> = Arc::default();
-        let waiting = at_write.clone();
-        // A store asks for the time right before it writes.
-        let store = Store::open_with_clock(directory.path(), move || {
-            let step = {
-                let mut waiting = waiting.lock().unwrap();
-                let now = waiting.as_mut().is_some_and(|(left, _)| {
-                    let now = *left == 0;
-                    *left = left.saturating_sub(1);
-                    now
-                });
-                now.then(|| waiting.take()).flatten()
-            };
-            if let Some((_, step)) = step {
-                step();
-            }
-            1_000_000
-        });
+        let at_write = AtWrite::default();
         let path = directory.path();
-        let one = window(path, store.unwrap(), &place, vault, &log);
+        let one = window(path, store_with(path, &at_write), &place, counts, &log);
         let store = Store::open(path).unwrap();
-        let other = window(path, store, &others, vault, &Arc::default());
+        let log_of_other = Arc::new(Log::default());
+        let other = window(path, store, &others, counts, &log_of_other);
         Self {
+            counts,
             at_write,
             store: Arc::new(Store::open(directory.path()).unwrap()),
             directory,
             log,
+            log_of_other,
             place,
             one,
             other,
         }
+    }
+
+    /// A new run: it knows what is on the disk and in the vault, and no more.
+    fn starts_anew(&self) -> Arc<Gate> {
+        self.starts_anew_with(&Arc::default())
+    }
+
+    /// The same with this log.
+    fn starts_anew_with(&self, log: &Arc<Log>) -> Arc<Gate> {
+        let place = self.place.another_window();
+        if self.counts == Counts::Sealed {
+            place.unlock();
+        }
+        let store = Store::open(self.directory.path()).unwrap();
+        let path = self.directory.path();
+        window(path, store, &place, self.counts, log)
+    }
+
+    /// The first window ends and starts again, so it knows what was written
+    /// beside it.
+    fn first_starts_again(&mut self) {
+        let path = self.directory.path();
+        let store = store_with(path, &self.at_write);
+        self.one = window(path, store, &self.place, self.counts, &self.log);
+    }
+
+    /// The seals or notes of a run beside the two windows, for what somebody
+    /// does without a gate.
+    fn seals(&self) -> Seals {
+        let place = self.place.another_window();
+        if self.counts == Counts::Sealed {
+            place.unlock();
+        }
+        let seals = Seals::new(place);
+        if self.counts == Counts::Noted {
+            seals.load_held(&self.store, false);
+        }
+        seals
+    }
+
+    /// The first window does this, and is ended in the middle of it if a step
+    /// that was put there panics: as with a process that is killed, no line of it
+    /// is done any more, and its locks are free. `None` then.
+    fn may_break_off<T>(&self, step: impl FnOnce(&Gate) -> T) -> Option<T> {
+        let one = std::panic::AssertUnwindSafe(|| step(&self.one));
+        std::panic::catch_unwind(one).ok()
     }
 
     /// The other window does this while the first one writes `at` into the log.
@@ -191,8 +294,7 @@ impl Two {
     }
 
     fn times_said(&self, word: &str) -> usize {
-        let said = self.log.said.lock().unwrap();
-        said.iter().filter(|said| **said == word).count()
+        self.log.times_said(word)
     }
 }
 
@@ -376,20 +478,20 @@ fn without_the_turn_of_all_windows_only_a_no_is_written() {
 
     let host = Allows::Host("example.org".to_owned());
     assert!(!two.one.add_rule(&host));
-    assert!(two.one.take_turn_missed());
-    assert!(!two.one.take_turn_missed(), "said once");
+    assert!(two.one.take_turn_missed().is_some());
+    assert!(two.one.take_turn_missed().is_none(), "said once");
     assert_eq!(two.one.rules().len(), 1);
     assert!(two.one.remove_rule(&id), "a no is a no");
     assert!(two.one.rules().is_empty());
 
     held.unlock().unwrap();
     assert!(two.one.add_rule(&host));
-    assert!(!two.one.take_turn_missed());
+    assert!(two.one.take_turn_missed().is_none());
 }
 
 /// The first window stands still in the middle of its yes, so the other one
-/// waits for the turn in vain and says no without it. Fails if
-/// `Gate::seal_yes` does not look once more after the seal.
+/// says no without the turn. Fails if a "no" leaves the draft of that yes where
+/// it is (`Store::withdraw_prepared` in `LaterNo`).
 #[test]
 fn a_no_that_comes_in_the_middle_of_a_yes_takes_it_back() {
     let two = Two::new(true);
@@ -406,22 +508,23 @@ fn a_no_that_comes_in_the_middle_of_a_yes_takes_it_back() {
 }
 
 /// The same without a vault, where a note stands for the seal: the no comes
-/// when that note is about to be written. Fails if `Gate::seal_yes` leaves the
-/// note, or throws away what the user can still confirm. The hook is the kind
-/// that was not taken back at all.
+/// when that note is about to be written. A rule that was new leaves nothing. An
+/// entry the user confirmed was there before, and waits as it did: fails if
+/// `Gate::seal_yes` leaves the note, or throws away what the user can still
+/// confirm. The hook is the kind that was not taken back at all.
 #[test]
-fn a_yes_that_is_taken_back_without_a_vault_waits_to_be_confirmed() {
+fn a_yes_that_is_taken_back_without_a_vault_leaves_what_was_there() {
     let two = Two::new(false);
     // The mark of a no is made by the first yes.
     assert!(two.one.add_rule(&Allows::Host("example.org".to_owned())));
-    // The mark is tried, then the entry, then its note.
+    // The mark is tried, then the draft is written, then its note.
     two.at_write(2);
     assert!(!two.one.add_rule(&a_tool()));
     assert!(two.at_write.lock().unwrap().is_none(), "the no came");
     assert_eq!(two.one.rules().len(), 1);
     let listed = two.one.unconfirmed();
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    assert!(two.one.confirm(two.one.clicked(), &listed[0]));
+    assert!(listed.is_empty(), "{listed:?}");
+    assert!(two.one.add_rule(&a_tool()));
     assert_eq!(two.one.rules().len(), 2);
 
     let mode = json!({"hooks_mode": "only_bar"});
@@ -573,7 +676,7 @@ fn a_no_that_cannot_be_told_still_wins() {
     assert!(two.other.remove_rule(&id));
     assert!(two.other.limits_not_kept(), "the page says it");
     assert!(!two.one.add_rule_at(yes, &a_tool()));
-    assert!(two.one.take_turn_missed());
+    assert!(two.one.take_turn_missed().is_some());
     assert!(two.one.rules().is_empty());
 
     mode(0o700);
@@ -656,126 +759,4 @@ fn what_a_register_holds_waits_for_its_turn() {
         two.one.finish(begun);
     });
     assert_eq!(two.one.pane_level(1), Level::Read);
-}
-
-/// Without a vault an entry is all there is of these, and the yes of the first
-/// window is in the middle of writing it when the no comes: it goes on after the
-/// other window waited for the turn in vain, writes over that entry and never
-/// looks again. Tried at each of its writes, for the no has to hold at all of
-/// them. Fails if `Gate::restrict` keeps the word in the entry alone where the
-/// turn did not come (without `goes_without_the_turn`).
-#[test]
-fn without_a_vault_a_no_outlives_a_yes_that_is_being_written() {
-    let mut came = [0; 2];
-    for writes in 1..=3 {
-        let two = Two::new(false);
-        let (mine, later) = (words("make clean"), words("make distclean"));
-        let list = two.one.add_bar_list("Mine").expect("a list");
-        assert!(two.one.add_bar_rule(&list, &mine));
-        two.no_at_write(
-            writes,
-            UserChange::BarRuleAdded {
-                list: list.clone(),
-                rule: later.clone(),
-            },
-        );
-        let _ = two.one.remove_bar_rule(two.one.clicked(), &list, &mine);
-        if two.came_at_write() {
-            came[0] += 1;
-            for window in [&two.one, &two.other] {
-                let lists = window.bar_lists();
-                let kept = lists.iter().find(|kept| kept.id == list).expect("it");
-                assert!(kept.rules.contains(&later), "at write {writes}");
-            }
-            // It can be taken out like every other.
-            let clicked = two.one.clicked();
-            assert!(two.one.remove_bar_rule(clicked, &list, &later));
-            let lists = two.other.bar_lists();
-            assert!(lists.iter().all(|kept| !kept.rules.contains(&later)));
-        }
-
-        let two = Two::new(false);
-        let level = |highest| UserChange::PaneLevel { pane: 1, highest };
-        two.one.finish(two.one.begin(level(Level::Write)));
-        two.no_at_write(writes, level(Level::Read));
-        let raised = two.one.finish(two.one.begin_unticketed(level(Level::Run)));
-        if two.came_at_write() {
-            came[1] += 1;
-            assert!(!raised, "at write {writes}");
-            for window in [&two.one, &two.other] {
-                assert_eq!(window.pane_level(1), Level::Read, "at write {writes}");
-            }
-            assert!(two.one.finish(two.one.begin_unticketed(level(Level::Run))));
-            assert_eq!(two.other.pane_level(1), Level::Run);
-        }
-    }
-    assert!(came.iter().all(|came| *came > 0), "{came:?}");
-}
-
-/// The same for a set that is switched off while the first window switches
-/// another one on, which ends the choice of before last of all.
-#[test]
-fn without_a_vault_a_set_stays_off_while_another_one_goes_on() {
-    let mut came = 0;
-    for writes in 1..=5 {
-        let two = Two::new(false);
-        let set = |name| two.one.add_set(two.one.clicked(), name).expect("a set");
-        let (off, on) = (set("Off"), set("On"));
-        assert!(two.one.add_set_rule(&off, &words("git diff")));
-        assert!(two.one.add_set_rule(&on, &words("git status")));
-        assert!(two.one.set_pane_set_unticketed(1, &off, true));
-        two.no_at_write(
-            writes,
-            UserChange::PaneSet {
-                pane: 1,
-                set: off.clone(),
-                on: false,
-            },
-        );
-        let _ = two.one.set_pane_set_unticketed(1, &on, true);
-        if two.came_at_write() {
-            came += 1;
-            for window in [&two.one, &two.other] {
-                let sets = window.pane_sets();
-                let is_on = sets.get(&1).is_some_and(|sets| sets.on.contains(&off));
-                assert!(!is_on, "at write {writes}");
-            }
-        }
-    }
-    assert!(came > 0);
-}
-
-/// Another program has the turn for a moment, and there is no vault. Fails if
-/// one of these goes on without the turn after a moment
-/// (`Gate::all_windows_for`): then the yes the other window is writing goes over
-/// the entry.
-#[test]
-fn without_a_vault_what_an_entry_alone_holds_waits_for_the_turn() {
-    let two = Two::new(false);
-    let list = two.one.add_bar_list("Mine").expect("a list");
-    let level = UserChange::PaneLevel {
-        pane: 1,
-        highest: Level::Read,
-    };
-    let rule = UserChange::BarRuleAdded {
-        list,
-        rule: words("make clean"),
-    };
-    for change in [level, rule] {
-        let held = File::open(two.directory.path()).unwrap();
-        held.lock().unwrap();
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(400));
-                held.unlock().unwrap();
-            });
-            let began = Instant::now();
-            let begun = two.one.begin(change);
-            assert!(began.elapsed() > Duration::from_millis(300));
-            two.one.finish(begun);
-        });
-    }
-    assert_eq!(two.one.pane_level(1), Level::Read);
-    // With the turn the entry says it, and nothing is kept beside it.
-    assert!(!two.directory.path().join(BESIDE_KIND).exists());
 }

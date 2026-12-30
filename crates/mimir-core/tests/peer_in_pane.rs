@@ -347,6 +347,80 @@ async fn those_the_log_could_not_take_are_in_the_number_it_takes_later() {
     core.stop().await;
 }
 
+/// The session of an agent is left isolated, and before the next start the
+/// agent writes into the entry that the session is over, or that the user
+/// lifted it. Beside a vault it is no client all the same; without one the
+/// entry counts as it stands. Fails if `peer_inside` goes by the marks alone
+/// (`LeftHere::unsealed`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn beside_a_vault_an_agent_that_rewrites_the_entry_of_its_session_is_no_client() {
+    if mimir_testkit::programs::need("tmux").is_none() {
+        return;
+    }
+    for (has_vault, field) in [
+        (true, "session_over_ms"),
+        (true, "lifted_ms"),
+        (false, "session_over_ms"),
+    ] {
+        let place = tempfile::tempdir().unwrap();
+        let at = |name: &str| place.path().join(name);
+        let _tmux = mimir_testkit::tmux::Guard::at(at("tmux.socket"));
+        let start = || {
+            Core::start(CoreOptions {
+                shell: "/bin/sh".into(),
+                tmux: TmuxServer {
+                    socket: TmuxSocket::Path(at("tmux.socket")),
+                    ..TmuxServer::default()
+                },
+                data: Some(at("data")),
+                vault: has_vault.then(|| at("vault")),
+                ..CoreOptions::default()
+            })
+        };
+        let (core, events) = start();
+        let _seen = kept(events);
+        if has_vault {
+            let master = mimir_proto::SecretText::new("a master password of the test".to_owned());
+            let set_up = core.request(Request::SetUpVault { master }).await;
+            assert_eq!(set_up, Response::Done);
+        }
+        let (pane, inside) = pane_with_a_child(&core, Some("pane-4")).await;
+        let (_other, beside) = pane_with_a_child(&core, Some("pane-5")).await;
+        isolation(&core, pane, true).await;
+        timeout(PATIENCE, core.stop()).await.expect("stops in time");
+
+        let mut forged = 0;
+        for found in std::fs::read_dir(at("data").join("isolated_pane")).unwrap() {
+            let file = found.unwrap().path();
+            if file.extension().is_none_or(|ending| ending != "json") {
+                continue;
+            }
+            let bytes = std::fs::read(&file).unwrap();
+            let mut entry: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            if entry["value"]["held_in"] != "pane-4" {
+                continue;
+            }
+            let value = &mut entry["value"];
+            value[field] = value["until_ms"].clone();
+            if field == "lifted_ms" {
+                value["ended"] = "lifted".into();
+            }
+            std::fs::write(&file, serde_json::to_vec(&entry).unwrap()).unwrap();
+            forged += 1;
+        }
+        assert_eq!(forged, 1);
+
+        let (core, events) = start();
+        let _seen = kept(events);
+        let log = Arc::new(AuditLog::open(&at("audit")).expect("a log"));
+        let check = LineageCheck::new(core.clone(), Arc::default(), log);
+        let away = check.turns_away(Some(inside)).await;
+        assert_eq!(away, has_vault, "{field}, a vault: {has_vault}");
+        assert!(!check.turns_away(Some(beside)).await, "another session");
+        core.stop().await;
+    }
+}
+
 /// Finding M3 of the same review: the pane of an isolated session is
 /// detached, or Mimir is started again and nobody opens it. The agent in it
 /// goes on, and connected with its own key it read every other pane. Fails

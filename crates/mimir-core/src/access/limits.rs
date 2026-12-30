@@ -185,6 +185,15 @@ impl Gate {
         }
     }
 
+    /// The same where no entry says it: then it is beside the vault, also where
+    /// there is none.
+    pub(super) fn restrict_level_alone(&self, place: &SessionPlace, highest: Level) {
+        if highest < Level::Run {
+            let take = Take::AtMost(shown(&place_of(place), None), highest);
+            let _ = self.seals().limits_take(&[take]);
+        }
+    }
+
     /// A note says this of the level of a session: into the register, if it
     /// takes it now.
     pub(super) fn take_in_level(&self, place: &SessionPlace, highest: Level, stays: bool) {
@@ -221,6 +230,11 @@ impl Gate {
     /// A set was switched off in a session, or every set (`None`). `on`: what
     /// was on until then, or what the entry says of it while no seal can be
     /// checked: it only bounds.
+    ///
+    /// Without the turn of all windows the word is kept beside the vault
+    /// whatever is on right now: in the middle of a yes of another window two
+    /// choices stand for the session, and nothing is on only until one of them
+    /// goes (finding B1 of the review of `w-gv4`).
     pub(super) fn restrict_set(
         &self,
         session: &PaneSession,
@@ -237,9 +251,10 @@ impl Gate {
         };
         let told = !matches!(self.seals().reading(), Reading::Withheld(_));
         let nothing_on = on.is_empty() && !kept.iter().any(bounds_some);
-        // Without a register the entry says it, if nobody can write over that.
-        let by_entry = kept.is_empty() && !self.goes_without_the_turn();
-        if told && (by_entry || nothing_on) {
+        // Without a register the entry says it. Both only if nobody else can be
+        // writing what stands there.
+        let by_entry = kept.is_empty();
+        if told && (by_entry || nothing_on) && !self.goes_without_the_turn() {
             return;
         }
         self.restrict(match set {

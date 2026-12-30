@@ -546,6 +546,7 @@ impl Gate {
         });
         let begun = begun.flatten();
         drop(turn);
+        self.log_of_yeses();
         if let Some(begun) = &begun {
             self.has_begun(begun);
         }
@@ -602,6 +603,7 @@ impl Gate {
             self.set_settings_in_turn(settings, &turn, Some(yes))
         });
         drop(turn);
+        self.log_of_yeses();
         let Some(done) = done else {
             return false;
         };

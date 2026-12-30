@@ -386,9 +386,11 @@ impl Gate {
     /// question whether anything was taken since until the last write. Nothing
     /// here waits for the log. So is the turn of all windows.
     fn open_confirmed(&self, asked: Asked, clicked: Clicked) -> PresetOpened {
-        let _turn = self.kept_turn();
-        self.yes_in_turn(clicked.seen, |yes| self.open_in_turn(asked, clicked, yes))
-            .unwrap_or(PresetOpened::Overtaken)
+        let turn = self.kept_turn();
+        let opened = self.yes_in_turn(clicked.seen, |yes| self.open_in_turn(asked, clicked, yes));
+        drop(turn);
+        self.log_of_yeses();
+        opened.unwrap_or(PresetOpened::Overtaken)
     }
 
     fn open_in_turn(&self, asked: Asked, clicked: Clicked, yes: Yes<'_>) -> PresetOpened {

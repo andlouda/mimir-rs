@@ -409,6 +409,13 @@ pub fn host_file_text(file: &HostSettingsFile) -> (&'static str, String) {
         }
     };
     match file.read_only {
+        // Where `~/.claude` is a link the core does not look at the file and
+        // hands on neither a problem nor hooks: nothing says it is valid.
+        Some(HostFileReadOnly::Link)
+            if file.exists && file.problem.is_none() && file.hooks.is_none() =>
+        {
+            (MISSING_MARK, t!("hooks.state_link").into_owned())
+        }
         Some(HostFileReadOnly::Link) => {
             (MISSING_MARK, format!("{text}; {}", t!("hooks.state_link")))
         }
@@ -691,6 +698,12 @@ impl HooksPage {
                     marked(mark, state).debug_selector(move || selector),
                 ),
             );
+        }
+        let decides = host
+            .checking
+            .as_ref()
+            .filter(|checking| super::check_entry::has_a_say(checking));
+        if let Some(checking) = decides {
             // What the hook does at all.
             let selector = name("mode");
             let mode = super::check_entry::as_wish(checking.entry, mode_text(checking.mode));
