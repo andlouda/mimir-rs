@@ -489,6 +489,15 @@ fn main() -> ExitCode {
         Arc::new(boxes)
     });
     core_options.pane_runtime = settings.pane_runtime;
+    // The helpers Mimir starts itself, found now and for the whole run, before
+    // a program runs in a pane; and which of them, or this program, the user
+    // could replace.
+    let mut replaceable = mimir_core::helpers::settle();
+    replaceable.extend(
+        std::env::current_exe()
+            .ok()
+            .filter(|program| mimir_core::who_writes::user_can_replace(program)),
+    );
     // The hardware key at a USB port, as a way into the vault. A run that
     // a test drives gets none unless the test asks for it. A build without
     // the feature has none either: the core then answers "unavailable", and
@@ -959,6 +968,7 @@ fn main() -> ExitCode {
             instance: instance::current().name().map(str::to_owned),
             production,
             installation,
+            replaceable,
             started_with: StartedWith {
                 last_end: before.as_ref().map(|before| before.end),
                 no_mark,

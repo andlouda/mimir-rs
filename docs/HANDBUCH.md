@@ -71,10 +71,13 @@ In einer Box ist anders:
 
 - `sudo`, `su` und andere Programme mit eigenen Rechten wirken nicht. Brauchst du sie, öffne ein Pane ohne Box.
 - `ps` und `kill` sehen nur dieses Pane.
+- `/tmp` gehört diesem Pane allein und wird mit ihm gelöscht. Was ein anderes Pane sehen soll, legst du ins Heimatverzeichnis.
 - Es gibt keinen Sitzungsbus (Helfer für den Schlüsselbund, `systemctl --user`) und keine Programme mit Fenster.
 - **Endet das Pane, endet alles, was darin gestartet wurde**, auch mit `nohup`. Einen Dienst, der weiterlaufen soll, startest du in einem Pane ohne Box.
 
-Was eine Box nicht hält, steht auf derselben Seite: zum Beispiel `ssh` auf denselben Rechner oder eine Datei, die ein Programm schreibt und die du später ausführst.
+Was eine Box nicht hält, steht auf derselben Seite. Das Wichtigste: Dein Heimatverzeichnis teilen sich alle Panes. Eine Datei, die ein Programm dort schreibt und die du später ausführst, läuft dann ohne Box, auch `~/.bashrc`.
+
+Kommt eine Box aus einem anderen Grund nicht zustande als dem, dass der Rechner keine baut, öffnet das Pane nicht, und Mimir sagt warum. Liegt `mimir` in `~/.local/bin`, kann ein Programm ohne Box es dort ersetzen; sicherer ist `/usr/local/bin`.
 
 ### Die Agenten im Blick
 

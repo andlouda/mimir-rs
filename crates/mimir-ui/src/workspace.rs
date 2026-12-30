@@ -877,6 +877,9 @@ pub struct Workspace {
     /// What the user asked for the pane that is requested right now, and for
     /// it alone (`runtimes`).
     wished_runtime: Option<mimir_proto::PaneRuntime>,
+    /// The core said that this machine makes no box in this run, for a reason
+    /// of its own (`WhyNoBox::is_machines`).
+    machine_has_no_box: bool,
     /// Where the text size that is shown is kept, for the settings page.
     text_size_kept: TextSizeKept,
     /// The name of the keyboard layout, for the digits behind shifted keys.
@@ -1322,6 +1325,7 @@ impl Workspace {
             text_size_file: None,
             text_size_entries: None,
             wished_runtime: None,
+            machine_has_no_box: false,
             text_size_kept: TextSizeKept::NoFile,
             keyboard_layout: cx.keyboard_layout().name().to_owned(),
             ssh: None,
@@ -3561,7 +3565,7 @@ impl Workspace {
         if let Some(name) = &name {
             self.opening.insert(name.clone());
         }
-        let request = self.request_for_pane(session);
+        let request = self.request_for_pane(session, by_client);
         let response = self.client.send(request);
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
@@ -3607,6 +3611,12 @@ impl Workspace {
                             Some(t!("notice.tmux_missing", reason = message).into_owned());
                         this.request_pane(placement, None, opened, window, cx);
                         cx.notify();
+                    }
+                    // A client's pane, on a machine that makes none in this
+                    // run: it opens as every other pane does there.
+                    Response::NoBox { why } if by_client && why.is_machines() => {
+                        this.machine_has_no_box = true;
+                        this.request_pane(placement, name, opened, window, cx);
                     }
                     // Never without one instead: that is the user's to ask
                     // for, on the page Settings.
@@ -4217,6 +4227,7 @@ impl Workspace {
                     }
                 });
             self.ai = Some((page, closed));
+            self.ask_runtimes(window, cx);
             self.tell_open_page(cx);
             // What the page shows may be old: its owner is asked.
             cx.emit(WorkspaceEvent::Ai(AiPageEvent::StateRequested));

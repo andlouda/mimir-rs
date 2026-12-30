@@ -59,6 +59,10 @@ const VAULT: &str = "vault";
 #[derive(Default)]
 struct FakeCore {
     requests: RefCell<Vec<Request>>,
+    /// The runtimes panes were asked for in, where one was named.
+    opened_in: RefCell<Vec<mimir_proto::PaneRuntime>>,
+    /// Why this core makes no box, for a pane that is asked for in one.
+    no_box: Cell<Option<mimir_proto::WhyNoBox>>,
     /// The requests that came as a client's (`send_for_client`), in their
     /// order; each is among `requests` as well.
     for_clients: RefCell<Vec<Request>>,
@@ -357,6 +361,31 @@ impl FakeCore {
 
 impl CoreClient for FakeCore {
     fn send(&self, request: Request) -> Pin<Box<dyn Future<Output = Response>>> {
+        // A pane that is asked for in one runtime is noted as every other
+        // pane, and the runtime beside it (`opened_in`).
+        let request = match request {
+            Request::OpenPaneIn {
+                runtime,
+                command,
+                directory,
+                session,
+                columns,
+                rows,
+            } => {
+                self.opened_in.borrow_mut().push(runtime);
+                if let Some(why) = self.no_box.get() {
+                    return Box::pin(std::future::ready(Response::NoBox { why }));
+                }
+                Request::OpenPane {
+                    command,
+                    directory,
+                    session,
+                    columns,
+                    rows,
+                }
+            }
+            other => other,
+        };
         if matches!(request, Request::UploadToPane { .. }) && self.upload_hangs.get() {
             self.requests.borrow_mut().push(request);
             return Box::pin(std::future::pending());

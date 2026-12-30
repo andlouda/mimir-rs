@@ -19,6 +19,10 @@ impl Workspace {
                     return;
                 };
                 let state = RuntimeState { set, no_box, panes };
+                if let Some((page, _)) = &this.ai {
+                    let state = state.clone();
+                    page.update(cx, |page, cx| page.set_runtimes(state, cx));
+                }
                 if let Some((page, _)) = &this.settings {
                     let display = std::env::var_os("DISPLAY").is_some_and(|name| !name.is_empty());
                     page.update(cx, |page, cx| page.set_runtimes(state, display, cx));
@@ -66,11 +70,23 @@ impl Workspace {
         self.wished_runtime = None;
     }
 
-    /// The request for a new pane, in what the user asked for it alone or in
-    /// what is set.
-    pub(super) fn request_for_pane(&mut self, session: Option<String>) -> Request {
+    /// The request for a new pane: in what the user asked for it alone; in a
+    /// box for one a client opens, whatever is set, wherever this machine
+    /// makes one; else in what is set. A client has no way to ask for one
+    /// without a box.
+    pub(super) fn request_for_pane(
+        &mut self,
+        session: Option<String>,
+        by_client: bool,
+    ) -> Request {
         let (columns, rows) = (FIRST_COLUMNS, FIRST_ROWS);
-        match self.wished_runtime.take() {
+        // A session that runs already keeps what it has.
+        let is_new = session
+            .as_ref()
+            .is_none_or(|name| self.made_here.contains(name));
+        let for_client = (by_client && is_new && !self.machine_has_no_box)
+            .then_some(PaneRuntime::Box);
+        match self.wished_runtime.take().or(for_client) {
             Some(runtime) => Request::OpenPaneIn {
                 runtime,
                 command: None,

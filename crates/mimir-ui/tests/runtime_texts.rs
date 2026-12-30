@@ -3,7 +3,7 @@
 //! so each test asks for its text by name or stays with the fallback.
 
 use mimir_proto::{PaneId, PaneRunsIn, PaneRuntime, PlainWhy, WhyNoBox};
-use mimir_ui::runtime_view::{always, reason, RuntimeState};
+use mimir_ui::runtime_view::{always, reason, replaceable, RuntimeState};
 
 fn state(set: PaneRuntime, no_box: Option<WhyNoBox>, panes: Vec<PaneRunsIn>) -> RuntimeState {
     RuntimeState { set, no_box, panes }
@@ -18,9 +18,22 @@ fn a_box_that_cannot_be_made_is_never_said_to_hold() {
         let cannot = state(PaneRuntime::Box, Some(why), Vec::new());
         assert_ne!(cannot.holds(), holds);
         assert!(cannot.holds().contains(&reason(why)), "{why:?}");
-        assert!(cannot.holds().contains("tmux"));
+        // Panes open without one only for the machine's own reasons, and
+        // only then does the page say that they do.
+        assert_eq!(cannot.holds().contains("tmux"), why.is_machines());
         assert!(!cannot.can_box());
     }
+}
+
+/// Fails if a program that can be replaced is not named, or if nothing is
+/// said where there is none.
+#[test]
+fn the_programs_mimir_starts_are_named_where_they_can_be_replaced() {
+    let mimir = std::path::PathBuf::from("/home/u/.local/bin/mimir");
+    let said = replaceable(&[mimir]);
+    assert!(said.contains("/home/u/.local/bin/mimir") && said.contains("/usr/local"));
+    assert_ne!(replaceable(&[]), said);
+    assert!(!replaceable(&[]).is_empty());
 }
 
 /// Fails if a pane without a box is left out of the list, listed without its

@@ -23,6 +23,10 @@ pub fn reason(why: WhyNoBox) -> String {
         WhyNoBox::Policy => t!("runtime.why_policy"),
         WhyNoBox::NoProc => t!("runtime.why_no_proc"),
         WhyNoBox::Host => t!("runtime.why_host"),
+        WhyNoBox::Root => t!("runtime.why_root"),
+        WhyNoBox::NoProgram => t!("runtime.why_no_program"),
+        WhyNoBox::ProgramReplaced => t!("runtime.why_program_replaced"),
+        WhyNoBox::TooSlow => t!("runtime.why_too_slow"),
         WhyNoBox::Unknown => t!("runtime.why_unknown"),
     }
     .into_owned()
@@ -44,8 +48,12 @@ impl RuntimeState {
     pub fn holds(&self) -> String {
         match (self.set, self.no_box) {
             (PaneRuntime::Box, None) => t!("runtime.new_box").into_owned(),
-            (PaneRuntime::Box, Some(why)) => {
+            (PaneRuntime::Box, Some(why)) if why.is_machines() => {
                 t!("runtime.new_cannot", reason = reason(why)).into_owned()
+            }
+            // Not the machine's word: no pane opens without a box for it.
+            (PaneRuntime::Box, Some(why)) => {
+                t!("runtime.new_refused", reason = reason(why)).into_owned()
             }
             (PaneRuntime::Plain, _) => t!("runtime.new_plain").into_owned(),
         }
@@ -75,6 +83,19 @@ impl RuntimeState {
     pub fn can_box(&self) -> bool {
         self.no_box.is_none()
     }
+}
+
+/// Which of the programs Mimir starts itself, outside every box, a program of
+/// the user could replace, its own among them; or that there is none.
+pub fn replaceable(programs: &[std::path::PathBuf]) -> String {
+    if programs.is_empty() {
+        return t!("runtime.programs_safe").into_owned();
+    }
+    let named: Vec<String> = programs
+        .iter()
+        .map(|program| program.display().to_string())
+        .collect();
+    t!("runtime.programs_replaceable", programs = named.join(", ")).into_owned()
 }
 
 /// What stands under it whatever is set: what a box does not hold, and what

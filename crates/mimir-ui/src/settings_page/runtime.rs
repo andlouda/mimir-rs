@@ -6,7 +6,7 @@
 use mimir_proto::PaneRuntime;
 
 use super::*;
-use crate::runtime_view::{always, RuntimeState};
+use crate::runtime_view::{always, replaceable, RuntimeState};
 
 /// What the section shows, as the owner of the page said it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,57 +33,75 @@ impl SettingsPage {
     }
 
     /// The rows of the section; none while nothing is known.
-    pub(super) fn runtime_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+    pub(super) fn runtime_rows(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Div> {
         let Some(Shown { state, display }) = &self.runtimes else {
             return Vec::new();
         };
         let title = page::section(t!("runtime.title").into_owned())
             .debug_selector(|| "settings-runtime".into());
-        let mut choice = div().flex().flex_wrap().gap(m(PAD_SMALL)).py(m(PAD_SMALL));
-        for runtime in [PaneRuntime::Box, PaneRuntime::Plain] {
-            let label = match runtime {
-                PaneRuntime::Box => t!("runtime.box"),
-                PaneRuntime::Plain => t!("runtime.plain"),
-            };
-            let event = SettingsPageEvent::PaneRuntimeChosen(runtime);
-            let chosen = state.set == runtime;
-            choice = choice.child(button(runtime.word(), label.into_owned(), chosen, event, cx));
-        }
-        // The one way to a pane without a box while the others have one: the
-        // user's own click.
-        let open = SettingsPageEvent::PaneWithoutBoxRequested;
-        let label = t!("runtime.open_plain").into_owned();
-        choice = choice.child(button("open-plain", label, false, open, cx));
-        let mut rows = vec![title, page::note(state.holds()), choice];
+        let [boxed, plain, open] = &self.runtime_focus;
+        let choice = [
+            (
+                "box",
+                t!("runtime.box"),
+                state.set == PaneRuntime::Box,
+                SettingsPageEvent::PaneRuntimeChosen(PaneRuntime::Box),
+                boxed,
+            ),
+            (
+                "plain",
+                t!("runtime.plain"),
+                state.set == PaneRuntime::Plain,
+                SettingsPageEvent::PaneRuntimeChosen(PaneRuntime::Plain),
+                plain,
+            ),
+            // The one way to a pane without a box while the others have one:
+            // the user's own click.
+            (
+                "open-plain",
+                t!("runtime.open_plain"),
+                false,
+                SettingsPageEvent::PaneWithoutBoxRequested,
+                open,
+            ),
+        ];
+        let buttons: Vec<_> = choice
+            .into_iter()
+            .map(|(name, label, chosen, event, focus)| {
+                let button = div()
+                    .id(SharedString::from(format!("settings-runtime-{name}")))
+                    .debug_selector(move || format!("settings-runtime-{name}"))
+                    .track_focus(focus)
+                    // The keys of a button on this page: Enter and space.
+                    .key_context(COPY_CONTEXT)
+                    .on_action(cx.listener(move |_, _: &Press, _, cx| cx.emit(event)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |_, _, _, cx| cx.emit(event)),
+                    );
+                let tone = if chosen { Tone::Primary } else { Tone::Plain };
+                page::button_look(button, tone, focus.is_focused(window))
+                    .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
+                    .child(label.into_owned())
+            })
+            .collect();
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .gap(m(PAD_SMALL))
+            .py(m(PAD_SMALL))
+            .children(buttons);
+        let mut rows = vec![title, page::note(state.holds()), buttons];
         for (index, line) in state.without_box().into_iter().enumerate() {
             let line = div().text_color(rgb(TEXT)).child(line);
             rows.push(line.debug_selector(move || format!("settings-runtime-pane-{index}")));
         }
-        for line in always(*display) {
-            rows.push(page::note(line).mt(m(PAD_SMALL)));
-        }
+        let below = always(*display)
+            .into_iter()
+            .chain([replaceable(&self.info.replaceable)]);
+        rows.extend(below.map(|line| page::note(line).mt(m(PAD_SMALL))));
         rows.into_iter()
             .map(|row| row.max_w(m(READING_WIDTH)))
             .collect()
     }
-}
-
-fn button(
-    name: &'static str,
-    label: String,
-    chosen: bool,
-    event: SettingsPageEvent,
-    cx: &mut Context<SettingsPage>,
-) -> Stateful<Div> {
-    let pressed = div()
-        .id(SharedString::from(format!("settings-runtime-{name}")))
-        .debug_selector(move || format!("settings-runtime-{name}"))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |_, _, _, cx| cx.emit(event)),
-        );
-    let tone = if chosen { Tone::Primary } else { Tone::Plain };
-    page::button_look(pressed, tone, false)
-        .hover(|style| style.bg(rgb(SURFACE_RAISED)).text_color(rgb(TEXT)))
-        .child(label)
 }

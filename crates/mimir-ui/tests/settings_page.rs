@@ -77,6 +77,7 @@ fn other_installation() -> SettingsInfo {
         instance: Some("dev".to_owned()),
         production: Some(PathBuf::from("/home/user/.local/share/mimir-rs")),
         installation: None,
+        replaceable: Vec::new(),
         started_with: Default::default(),
     }
 }

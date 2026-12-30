@@ -6763,6 +6763,7 @@ impl State {
             let pane = self.adopt(opened, size.columns, size.rows, clipboard_write);
             self.typed_into.existed_before(pane, taken);
             self.pane_hosts.insert(pane, Arc::clone(&host));
+            self.note_runtime(pane);
             self.remote_sessions.insert(pane, session.clone());
             if let Some(mark) = &mark {
                 self.pane_marks.insert(pane, mark.clone());
@@ -6796,6 +6797,7 @@ impl State {
         let opened = Session::new(Backend::Staged(staged), from_stages);
         let pane = self.adopt(opened, size.columns, size.rows, clipboard_write);
         self.pane_hosts.insert(pane, Arc::clone(&host));
+        self.note_runtime(pane);
         if let Some(mark) = &mark {
             self.pane_marks.insert(pane, mark.clone());
         }

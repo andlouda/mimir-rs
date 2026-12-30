@@ -138,17 +138,22 @@ impl State {
         });
     }
 
-    /// The line of the log for a pane of this machine that was opened, with
-    /// what it really runs in. Only for a core that makes boxes: without
-    /// them there is nothing to tell apart.
+    /// The line of the log for a pane that was opened, with what it really
+    /// runs in; one on a host has no box. Only for a core that makes boxes:
+    /// without them there is nothing to tell apart.
     pub(super) fn note_runtime(&self, pane: PaneId) {
         if self.options.boxes.is_none() {
             return;
         }
         let (host, log) = (Arc::clone(&self.host), self.core_log.clone());
+        let on_a_host = self.pane_hosts.contains_key(&pane);
         let asked = self.asked_about(pane);
         tokio::spawn(async move {
-            let found = found_out(host.as_ref(), asked).await;
+            let found = if on_a_host {
+                PaneRunsIn::plain(pane, PlainWhy::NoBox(WhyNoBox::Host))
+            } else {
+                found_out(host.as_ref(), asked).await
+            };
             let word = PANE_OPENED[usize::from(found.runtime == PaneRuntime::Plain)];
             let entry = AuditEntry {
                 pane: Some(pane.0),
