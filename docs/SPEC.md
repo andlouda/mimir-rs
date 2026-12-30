@@ -2947,7 +2947,7 @@ Alles davon bis auf die letzten beiden ist aus dem Quelltext gelesen, nicht ausp
 
 - **Live-Systeme:** die Schichten des Overlays werden mit verdeckt ("was ein Overlay in seinen Schichten zeigt"), und `/run` ist als Ganzes verdeckt.
 - **Btrfs:** keine Box, wo ein Schnappschuss vorbeiführte ("Kein Schnappschuss führt vorbei").
-- **Systembus, LXD, Incus, libvirt** und die Klasse dahinter: `/run` und `/dev` nach einer Liste dessen, was hineindarf, und jeder Socket mit Namen, an dem gerade jemand lauscht und den die Suche findet ("Wer lauscht", mit den Grenzen dort). Zwei Tests gehen die Box dafür von innen ab und scheitern an allem, was nicht auf der Liste steht (`crates/mimir-ui/tests/pane_box.rs`).
+- **Systembus, LXD, Incus, libvirt** und die Klasse dahinter: `/run` und `/dev` nach einer Liste dessen, was hineindarf, und jeder Socket mit Namen, an dem gerade jemand lauscht und den die Suche findet ("Wer lauscht", mit den Grenzen dort). Zwei Tests gehen die Box dafür von innen ab und scheitern an allem, was nicht auf der Liste steht (`crates/mimir-ui/tests/pane_box_sockets.rs`).
 - **Ein zweites `/dev/pts`** und ein zweites `/proc` werden gesucht und verdeckt.
 - **Die Diagnose:** Die Box, die Mimir zur Probe baut, nennt Schritt, Fehlernummer und Ort; Seite und Hinweis sagen sie (`runtime.why_unknown_at`). Scheitert später die Box eines Panes, obwohl die Probe gelang, steht der Satz mit Schritt, Ort und Fehler nur in diesem Pane, nicht auf der Seite (Befund L6).
 

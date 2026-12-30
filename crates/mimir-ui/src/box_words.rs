@@ -36,24 +36,30 @@ impl Said<'_> {
 /// Why there is no box, or no program in it.
 pub fn sentence(refused: &Refused) -> String {
     let reason = refused.error.to_string();
+    // Any program can give a socket or a directory its name: what steers a
+    // terminal is not handed on to the one of the pane.
+    let place = refused.path.as_ref().map_or_else(
+        || "?".to_owned(),
+        |path| path.to_string_lossy().replace(char::is_control, " "),
+    );
     let why = match (refused.step, &refused.path) {
         (BoxStep::Program, _) => {
             return t!("cli.box_no_program", reason = reason).into_owned();
         }
         (BoxStep::Root, _) => t!("cli.box_root"),
-        (BoxStep::Snapshot, path) => {
-            let place = path.as_ref().map(|path| path.display().to_string());
-            t!("cli.box_snapshot", path = place.unwrap_or_else(|| "?".to_owned()))
-        }
+        (BoxStep::Snapshot, _) => t!("cli.box_snapshot", path = place),
+        (BoxStep::Search, _) => t!("cli.box_search", path = place),
+        (BoxStep::Linked, _) => t!("cli.box_linked", path = place),
         (BoxStep::Outside, _) => t!("cli.box_no_terminal_outside"),
         (BoxStep::Namespaces | BoxStep::Numbers, _) => t!("cli.box_no_namespaces"),
-        (BoxStep::Hide, Some(path)) => {
-            t!("cli.box_not_hidden", path = path.display().to_string())
-        }
+        (BoxStep::Hide, Some(_)) => t!("cli.box_not_hidden", path = place),
         (BoxStep::Mounts | BoxStep::Hide, _) => t!("cli.box_no_mounts"),
         (BoxStep::Terminal, _) => t!("cli.box_no_terminal"),
         (BoxStep::Proc, _) => t!("cli.box_no_proc"),
         (BoxStep::Start, _) => t!("cli.box_no_first"),
     };
-    t!("cli.box_not_made", why = why, reason = reason).into_owned()
+    // The step as well: a box that fails after the one that was tried did not
+    // is told of here alone (finding L6).
+    let step = refused.step.word();
+    t!("cli.box_not_made", why = why, step = step, reason = reason).into_owned()
 }

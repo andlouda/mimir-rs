@@ -3,143 +3,20 @@
 //! makes boxes for ordinary users, asks the program whether this one does,
 //! and says so as a skip where it does not.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use mimir_core::instance::Instance;
-use mimir_core::pane_box::Boxes;
-use mimir_core::pty::{Pty, PtyCommand, PtyEvent, PtySize};
+use mimir_core::pty::{Pty, PtyCommand, PtySize};
 use mimir_proto::Exit;
 use mimir_testkit::programs::running_with as running;
 use mimir_testkit::skip;
-use tokio::sync::mpsc::Receiver;
-use tokio::time::timeout;
 
-const SIZE: PtySize = PtySize {
-    columns: 100,
-    rows: 30,
-};
-const PATIENCE: Duration = Duration::from_secs(20);
+#[path = "support/pane_box.rs"]
+mod support;
 
-fn program() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_mimir"))
-}
-
-/// A home, a runtime directory and a place for tmux, each with something in
-/// it that no program in a box may see.
-struct Place(tempfile::TempDir);
-
-impl Place {
-    fn new() -> Self {
-        // Not below `/tmp`: a box has one of its own.
-        let place = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"));
-        let place = Self(place.expect("a directory"));
-        let variable = |name: &str| place.variable(name);
-        let mimir = Instance::PRODUCTION;
-        for directory in [
-            mimir.data(variable),
-            mimir.vault(variable),
-            mimir.state(variable),
-            mimir.runtime(variable),
-        ] {
-            let directory = directory.expect("a place");
-            std::fs::create_dir_all(&directory).expect("made");
-            std::fs::write(directory.join("seen-from-inside"), "x").expect("written");
-        }
-        let server = mimir.tmux_socket(variable, mimir_core::own_user());
-        std::fs::create_dir_all(server.parent().expect("a directory")).expect("made");
-        std::fs::write(server, "x").expect("written");
-        place
-    }
-
-    fn variable(&self, name: &str) -> Option<String> {
-        let at = |name: &str| self.0.path().join(name).to_str().map(str::to_owned);
-        match name {
-            "HOME" => at("home"),
-            "XDG_RUNTIME_DIR" => at("run"),
-            "TMUX_TMPDIR" => at("tmux"),
-            _ => None,
-        }
-    }
-
-    fn boxes(&self) -> Boxes {
-        Boxes::new(program(), |name| self.variable(name))
-    }
-
-    /// Whether this machine makes boxes; says a skip where it does not.
-    fn can(&self) -> bool {
-        match self.boxes().can() {
-            Ok(()) => true,
-            // Only the machine's own no is a reason to skip.
-            Err(why) => {
-                assert!(why.is_machines(), "a box failed: {}", why.word());
-                skip(&format!("this machine makes no box: {}", why.word()));
-                false
-            }
-        }
-    }
-
-    /// Starts a script in a box, in a terminal as a pane has one. Without an
-    /// agent for `ssh`: that of whoever runs the tests may lie in `/tmp`.
-    fn start(&self, script: &str) -> (Pty, Receiver<PtyEvent>) {
-        self.start_with_agent(script, "")
-    }
-
-    /// The same, with this as the socket of the agent.
-    fn start_with_agent(&self, script: &str, agent: &str) -> (Pty, Receiver<PtyEvent>) {
-        let words = ["/bin/sh", "-c", script].map(str::to_owned).to_vec();
-        let words = self.boxes().command(words).expect("a command");
-        let mut command = PtyCommand::new(&words[0]);
-        for word in &words[1..] {
-            command = command.arg(word);
-        }
-        for name in ["HOME", "XDG_RUNTIME_DIR", "TMUX_TMPDIR"] {
-            command = command.env(name, self.variable(name).expect("a place"));
-        }
-        command = command
-            .env("TMUX", "/x,1,0")
-            .env("DISPLAY", ":9")
-            .env("SSH_AUTH_SOCK", agent);
-        Pty::spawn(command, SIZE).expect("a terminal")
-    }
-
-    /// What a script says in a box, and how the box ends.
-    async fn says(&self, script: &str) -> (String, Exit) {
-        let (_pty, mut events) = self.start(script);
-        let (said, exit) = to_the_end(&mut events).await;
-        (String::from_utf8_lossy(&said).replace("\r\n", "\n"), exit)
-    }
-}
-
-/// Everything that is said until the program has ended.
-async fn to_the_end(events: &mut Receiver<PtyEvent>) -> (Vec<u8>, Exit) {
-    let mut said = Vec::new();
-    loop {
-        match timeout(PATIENCE, events.recv()).await {
-            Ok(Some(PtyEvent::Output(bytes))) => said.extend(bytes),
-            Ok(Some(PtyEvent::Exited(exit))) => return (said, exit),
-            Ok(Some(_)) => {}
-            Ok(None) => panic!("no end: {}", String::from_utf8_lossy(&said)),
-            Err(_) => panic!("too late: {}", String::from_utf8_lossy(&said)),
-        }
-    }
-}
-
-/// Reads on until this text was said.
-async fn until(events: &mut Receiver<PtyEvent>, text: &str) -> Vec<u8> {
-    let mut said: Vec<u8> = Vec::new();
-    loop {
-        let found = said.windows(text.len()).any(|part| part == text.as_bytes());
-        if found {
-            return said;
-        }
-        match timeout(PATIENCE, events.recv()).await {
-            Ok(Some(PtyEvent::Output(bytes))) => said.extend(bytes),
-            other => panic!("{other:?} after {}", String::from_utf8_lossy(&said)),
-        }
-    }
-}
+use support::{program, to_the_end, until, Place, PATIENCE, SIZE};
 
 /// Fails if a box that cannot be made (here: there is no terminal) starts its
 /// program without one, or says nothing.
@@ -311,19 +188,29 @@ async fn a_box_has_a_tmp_of_its_own_and_takes_it_away() {
     let outside = Path::new("/tmp").join(format!("{word}-outside"));
     std::fs::write(&outside, "x").expect("written");
     let script = format!(
-        "ls -A /tmp | wc -l; ls -A /dev/shm | wc -l; echo x > /tmp/{word}; cat /tmp/{word}"
+        "ls -A /tmp | wc -l; ls -A /dev/shm | wc -l; echo x > /tmp/{word}; cat /tmp/{word}; \
+         echo y > /dev/shm/{word}; cat /dev/shm/{word}"
     );
     let (said, exit) = place.says(&script).await;
     std::fs::remove_file(&outside).expect("removed");
-    assert_eq!((said.as_str(), exit), ("0\n0\nx\n", Exit::Code(0)));
-    assert!(!Path::new("/tmp").join(&word).exists());
-    assert_eq!(left_in_tmp(&word), 0, "the box left its directory behind");
+    assert_eq!((said.as_str(), exit), ("0\n0\nx\ny\n", Exit::Code(0)));
+    // The second lies below the cover on the devices, and comes off by
+    // another way than the first (finding L7).
+    for shared in ["/tmp", "/dev/shm"] {
+        assert!(!Path::new(shared).join(&word).exists(), "{shared}");
+        assert_eq!(left_in(shared, &word), 0, "left behind in {shared}");
+    }
 }
 
 /// The directories in `/tmp` in which a program made this file.
 fn left_in_tmp(word: &str) -> usize {
-    std::fs::read_dir("/tmp")
-        .expect("/tmp")
+    left_in("/tmp", word)
+}
+
+/// The same for any of the directories a box has for itself.
+fn left_in(shared: &str, word: &str) -> usize {
+    std::fs::read_dir(shared)
+        .expect("a shared directory")
         .flatten()
         .filter(|entry| entry.path().join(word).exists())
         .count()
@@ -510,172 +397,4 @@ async fn nothing_of_a_box_outlives_it() {
         assert!(began.elapsed() < PATIENCE, "it runs on without a pane");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-}
-
-/// What a box has in a directory, by name.
-async fn listed(place: &Place, directory: &str) -> Vec<String> {
-    let script = format!("ls -A '{directory}' 2>/dev/null");
-    let (said, _) = place.says(&script).await;
-    said.lines().map(str::to_owned).collect()
-}
-
-/// The rule for the devices and the services of the machine ("Warum die Box
-/// ab Werk noch aus ist"): the box lets in a list, and everything else is
-/// not there. Walks the box from inside. Fails for a name nobody let in: take
-/// the cover on `/dev` or on `/run` out of `pane_box/plan.rs`
-/// (`of_the_machine`), or let a name more in there without saying it here.
-#[tokio::test(flavor = "multi_thread")]
-async fn of_the_devices_and_services_only_what_is_let_in_is_there() {
-    let place = Place::new();
-    if !place.can() {
-        return;
-    }
-    let mut devices = listed(&place, "/dev").await;
-    devices.sort();
-    let every_program_needs = [
-        "fd", "full", "null", "ptmx", "pts", "random", "shm", "stderr", "stdin", "stdout", "tty",
-        "urandom", "zero",
-    ];
-    assert_eq!(devices, every_program_needs, "the devices of a box");
-    // And they work: a device behind a mount that forbids devices opens not.
-    let script = "echo x > /dev/null && head -c 1 /dev/zero | wc -c && \
-                  head -c 4 /dev/urandom | wc -c && test -t 0 < /dev/tty && \
-                  readlink /dev/fd && echo ok > /dev/stdout";
-    let (said, exit) = place.says(script).await;
-    let said: Vec<&str> = said.lines().map(str::trim).collect();
-    assert_eq!(said, ["1", "4", "/proc/self/fd", "ok"]);
-    assert_eq!(exit, Exit::Code(0));
-
-    let user = mimir_core::own_user().to_string();
-    let services = [
-        "systemd",
-        "NetworkManager",
-        "resolvconf",
-        "avahi-daemon",
-        "nscd",
-        "utmp",
-        "udev",
-        "media",
-        "wrappers",
-        "setuid-programs",
-        "privileged",
-        "user",
-        "current-system",
-        "booted-system",
-        "opengl-driver",
-        "opengl-driver-32",
-    ];
-    // Where the file with the servers for names lies there, its directories
-    // are there with it.
-    let servers = std::fs::canonicalize("/etc/resolv.conf").ok();
-    let of_servers = servers
-        .as_deref()
-        .and_then(|file| file.strip_prefix("/run").ok())
-        .and_then(|below| below.components().next())
-        .map(|first| first.as_os_str().to_string_lossy().into_owned());
-    for name in listed(&place, "/run").await {
-        let is_let_in = services.contains(&name.as_str()) || of_servers.as_ref() == Some(&name);
-        assert!(is_let_in, "/run/{name} is seen in a box");
-    }
-    for name in listed(&place, "/run/systemd").await {
-        assert!(["resolve", "userdb"].contains(&name.as_str()), "{name}");
-    }
-    for name in listed(&place, "/run/user").await {
-        assert_eq!(name, user, "the directory of another login");
-    }
-    // The bus of the system by its two names.
-    let script = "test -e /run/dbus/system_bus_socket || test -e /var/run/dbus/system_bus_socket; \
-                  echo $?";
-    assert_eq!(place.says(script).await.0, "1\n");
-}
-
-/// The names at which programs of this machine have sockets right now.
-fn listening_now() -> Vec<String> {
-    let listing = std::fs::read_to_string("/proc/net/unix").expect("the sockets of the machine");
-    // Seven fields, with more than one blank between some, then the name to
-    // the end of the line.
-    let name = |line: &str| {
-        let mut rest = line;
-        for _ in 0..7 {
-            rest = rest.trim_start_matches(' ');
-            rest = &rest[rest.find(' ')?..];
-        }
-        let name = rest.strip_prefix(' ')?;
-        name.starts_with('/').then(|| name.to_owned())
-    };
-    listing.lines().filter_map(name).collect()
-}
-
-/// The rule for whoever listens: of the sockets with a name that were there
-/// when the box was made, a program in it reaches those that are let in and
-/// no other, wherever they lie. Walks the list of the system from inside.
-/// Fails for one nobody let in: take `plan.sockets` out of `walls.rs`
-/// (`lay_out`), or the two covers of `of_the_machine` out of `plan.rs`.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_program_in_a_box_reaches_no_socket_that_is_not_let_in() {
-    let place = Place::new();
-    if !place.can() {
-        return;
-    }
-    // One in the home that a box must not reach, there before the box is.
-    let home = PathBuf::from(place.variable("HOME").expect("a home"));
-    std::fs::create_dir_all(&home).expect("made");
-    let outside = home.join("s");
-    let Ok(_listener) = std::os::unix::net::UnixListener::bind(&outside) else {
-        skip(&format!("no socket at {}", outside.display()));
-        return;
-    };
-    let before = listening_now();
-    assert!(
-        before.iter().any(|name| Path::new(name) == outside),
-        "the system lists it"
-    );
-    // Every socket with a name the system lists that is one inside as well.
-    let script = "while read -r a b c d e f g name; do \
-                  case \"$name\" in /*) test -S \"$name\" && echo \"$name\";; esac; \
-                  done < /proc/net/unix; echo end";
-    let (said, exit) = place.says(script).await;
-    assert_eq!(exit, Exit::Code(0));
-    assert!(said.ends_with("end\n"), "{said}");
-
-    let variable = |name: &str| place.variable(name);
-    let user = mimir_core::own_user();
-    let sockets = Instance::PRODUCTION.runtime(variable).expect("a place");
-    let mimirs = sockets.file_name().expect("a name").to_string_lossy();
-    let login = format!("/run/user/{user}");
-    let is_let_in = |name: &str| {
-        let path = Path::new(name);
-        // The sockets of a Mimir for its panes and the agent of GnuPG, in
-        // the directory of the login of the system or of this test.
-        let in_login = [Path::new(&login), sockets.parent().expect("a directory")]
-            .iter()
-            .any(|base| {
-                let below = path.strip_prefix(base).ok();
-                let first = below.and_then(|below| below.components().next());
-                first.is_some_and(|first| {
-                    let first = first.as_os_str().to_string_lossy();
-                    first == "gnupg" || first == mimirs || first.starts_with(&format!("{mimirs}-"))
-                })
-            });
-        // What looks up names of machines and users.
-        let looks_up = [
-            "/run/systemd/resolve",
-            "/run/systemd/userdb",
-            "/run/avahi-daemon/socket",
-            "/run/nscd/socket",
-        ]
-        .iter()
-        .any(|allowed| path.starts_with(allowed));
-        in_login || looks_up
-    };
-    for name in said.lines().filter(|line| *line != "end") {
-        // What began to listen after the box was made is not its promise.
-        if before.iter().any(|known| known == name) {
-            assert!(is_let_in(name), "{name} is reached from a box");
-        }
-    }
-    assert!(
-        !said.lines().any(|name| Path::new(name) == outside),
-        "the socket in the home is reached"
-    );
 }
