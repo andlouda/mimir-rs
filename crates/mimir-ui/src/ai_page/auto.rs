@@ -12,6 +12,16 @@ use crate::page_layout::PARAGRAPH_GAP;
 use crate::theme::{m, PAD, TEXT};
 
 impl AiPage {
+    /// The core said how the vault locks itself: auto mode ends with it.
+    pub fn set_vault_locks(
+        &mut self,
+        locks: Option<mimir_proto::VaultAutoLock>,
+        cx: &mut Context<Self>,
+    ) {
+        self.vault_locks = locks;
+        cx.notify();
+    }
+
     pub(super) fn auto_blocks(
         &mut self,
         blocks: &mut Vec<AnyElement>,
@@ -54,6 +64,14 @@ impl AiPage {
                     .children(all_off.map(|button| div().flex_none().child(button))),
             );
         self.push(blocks, line);
+        // Before the user relies on it, whether a pane is in it now or not.
+        if let Some(locks) = crate::workspace::vault_lock_words(self.vault_locks) {
+            let locks = prose(locks).debug_selector(|| "ai-auto-vault".into());
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(locks));
+        }
+        let own_shell = prose(t!("ai.auto_own_shell").into_owned())
+            .debug_selector(|| "ai-auto-own-shell".into());
+        self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(own_shell));
         let never = prose(t!("ai.auto_never_seen").into_owned())
             .debug_selector(|| "ai-auto-never-seen".into());
         self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(never));

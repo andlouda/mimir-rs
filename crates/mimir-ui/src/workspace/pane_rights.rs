@@ -124,4 +124,11 @@ impl Workspace {
             _ => false,
         }
     }
+
+    /// The mark of a pane whose session the user isolated in another window,
+    /// as the gate said last; `None` for any other.
+    pub(super) fn isolated_elsewhere_tag(&self, pane: PaneId) -> Option<crate::tags::Tag> {
+        let is_so = self.ai_state.isolated_elsewhere.contains(&pane.0);
+        is_so.then(crate::tags::isolated_elsewhere_tag)
+    }
 }

@@ -112,6 +112,18 @@ impl Executor for WindowExecutor {
         })
     }
 
+    fn open_in(&self, tool: Tool, directory: String) -> Reply<'_, Result<Carried, Refusal>> {
+        Box::pin(async move {
+            let (reply, answer) = oneshot::channel();
+            let ask = Ask::OpenIn {
+                tool,
+                directory,
+                reply,
+            };
+            self.ask(ask, answer).await?
+        })
+    }
+
     fn confirm_offer(&self, question: Confirmation, offer: Offer) -> Reply<'_, Verdict> {
         self.ask_user(question, offer, Shown::default())
     }
@@ -438,6 +450,9 @@ impl Access {
         let log = Arc::new(AuditLog::open(log_directory).map_err(start_failed)?);
         let executor = WindowExecutor::new(asks, WINDOW_PATIENCE).with_core(core.clone());
         let gate = Arc::new(Gate::new(Arc::new(executor), log.clone()));
+        // A question about a command in a pane in auto mode stands on without
+        // the call it was put for.
+        gate.answers_at_once();
         // The checking hooks of the agents in the panes ask it as well; only
         // in the program, where the core that answers them is this one.
         if core.is_some() {
@@ -877,6 +892,7 @@ pub fn ai_state(
         taken_over_at: taken_over.at,
         noted: access.gate.noted_unconfirmed(),
         withheld_panes: access.gate.withheld_panes(),
+        isolated_elsewhere: access.gate.isolated_elsewhere(),
         isolated_by_seal: access.gate.isolated_by_seal(),
         released_sessions: access.gate.released_sessions(),
         own_patterns: access.gate.own_patterns(),

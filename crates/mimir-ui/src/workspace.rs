@@ -118,6 +118,7 @@ pub use agent::{
 pub use access::{
     time_left_text, visible_text, Ask, ANSWER_REST, BLANK_RUN, QUESTION_LINES, QUESTION_SHARE,
 };
+pub(crate) use auto_mode::vault_lock_words;
 pub use branch::BRANCHES_EVERY;
 pub use hosts_without_pane::HOSTS_WITHOUT_PANE_EVERY;
 pub use past_sessions::{Patience as ResumePatience, HELD_BACK};
@@ -1001,6 +1002,12 @@ pub struct Workspace {
     /// The panes an AI client opened about whose auto mode the window has
     /// told the gate or asked the user: each once; see `auto_mode`.
     auto_settled: std::collections::BTreeSet<u64>,
+    /// How the vault locks itself, as the core said it last: auto mode of
+    /// every pane ends with it; see `auto_mode`. `None` until it said so.
+    vault_locks: Option<mimir_proto::VaultAutoLock>,
+    /// Where the pane a client is just having opened begins
+    /// ([`Ask::OpenIn`]).
+    wished_directory: Option<String>,
     /// What that page works with: the two files, Mimir's hook and the
     /// audit log, as the owner said.
     hooks_setup: HooksSetup,
@@ -1406,6 +1413,8 @@ impl Workspace {
             lifts_asked: 0,
             lift_confirmed: None,
             auto_settled: std::collections::BTreeSet::new(),
+            vault_locks: None,
+            wished_directory: None,
             hooks_setup: HooksSetup::default(),
             vault_state: None,
             vault_shell_settings: Vec::new(),
@@ -3589,7 +3598,9 @@ impl Workspace {
         if let Some(name) = &name {
             self.opening.insert(name.clone());
         }
-        let request = self.request_for_pane(session, by_client);
+        // For this pane and no other; kept for the second try below.
+        let directory = self.wished_directory.take();
+        let request = self.request_for_pane(session, by_client, directory.clone());
         let response = self.client.send(request);
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
@@ -3633,6 +3644,7 @@ impl Workspace {
                         this.persistence = Persistence::None;
                         this.notice =
                             Some(t!("notice.tmux_missing", reason = message).into_owned());
+                        this.wished_directory = directory;
                         this.request_pane(placement, None, opened, window, cx);
                         cx.notify();
                     }
@@ -3640,6 +3652,7 @@ impl Workspace {
                     // run: it opens as every other pane does there.
                     Response::NoBox { why, .. } if by_client && why.is_machines() => {
                         this.machine_has_no_box = true;
+                        this.wished_directory = directory;
                         this.request_pane(placement, name, opened, window, cx);
                     }
                     // Never without one instead: that is the user's to ask
@@ -4203,9 +4216,11 @@ impl Workspace {
             let state = self.ai_state.clone();
             let rows = self.pane_rows();
             let now = self.ai_now;
+            let vault_locks = self.vault_locks;
             let page = cx.new(|cx| {
                 let mut page = AiPage::new(state, cx);
                 page.set_panes(rows, cx);
+                page.set_vault_locks(vault_locks, cx);
                 if let Some(now) = now {
                     page.set_now(now, cx);
                 }
@@ -4731,6 +4746,7 @@ impl Workspace {
                     }
                     // The time without use was kept: the page marks it.
                     Response::VaultLocking { locking } => {
+                        this.vault_locks_by_itself(&locking, cx);
                         if let Some((page, _)) = &this.vault {
                             page.update(cx, |page, cx| page.set_locking(locking, cx));
                         }
@@ -4888,7 +4904,11 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let said = response.await;
             let _ = this.update(cx, |this, cx| {
-                if let (Some((page, _)), Response::VaultLocking { locking }) = (&this.vault, said) {
+                let Response::VaultLocking { locking } = said else {
+                    return;
+                };
+                this.vault_locks_by_itself(&locking, cx);
+                if let Some((page, _)) = &this.vault {
                     page.update(cx, |page, cx| page.set_locking(locking, cx));
                 }
             });
@@ -6350,7 +6370,11 @@ impl Workspace {
     /// are added where they stand.
     fn pane_tags(&self, pane: PaneId, host: Option<&str>) -> Vec<tags::Tag> {
         let server = self.is_server_pane(pane).then(tags::server_tag);
-        let isolated = self.isolated.contains(&pane).then(tags::isolated_tag);
+        let isolated = self
+            .isolated
+            .contains(&pane)
+            .then(tags::isolated_tag)
+            .or_else(|| self.isolated_elsewhere_tag(pane));
         // Kept back by a seal until the vault is open: a mark of its own,
         // never the user's isolation.
         let withheld = self.is_withheld(pane).then(tags::withheld_tag);
@@ -7851,6 +7875,7 @@ impl Workspace {
             .into_iter()
             .chain(self.is_server_pane(pane).then(tags::server_tag))
             .chain(self.isolated.contains(&pane).then(isolated))
+            .chain(self.isolated_elsewhere_tag(pane))
             .chain(self.is_withheld(pane).then(tags::withheld_tag))
     }
 

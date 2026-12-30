@@ -348,11 +348,7 @@ impl Workspace {
             // Where the pane runs is said by the window from what it knows
             // itself; nothing a program or a client wrote stands in it.
             Widening::AutoMode { pane } => (
-                if self.is_local_pane(PaneId(*pane)) {
-                    t!("lift.auto_local", pane = *pane).into_owned()
-                } else {
-                    t!("lift.auto_host", pane = *pane).into_owned()
-                },
+                self.auto_lift_words(PaneId(*pane)),
                 t!("lift.auto_yes").into_owned(),
             ),
             // Without a client nobody can connect: said here, where the user

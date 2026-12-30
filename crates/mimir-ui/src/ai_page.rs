@@ -305,6 +305,9 @@ pub struct AiState {
     /// (`Gate::withheld_panes`): the window marks them as locked until the
     /// vault is open, apart from the panes the user isolated.
     pub withheld_panes: std::collections::BTreeSet<u64>,
+    /// The panes whose session the user isolated in another window
+    /// (`Gate::isolated_elsewhere`): no client reaches them here either.
+    pub isolated_elsewhere: std::collections::BTreeSet<u64>,
     /// The remembered sessions, by name, a seal keeps isolated while their
     /// entry is gone or says otherwise, or that nothing can be told of
     /// them yet (`Gate::isolated_by_seal`). The window isolates a pane that
@@ -810,6 +813,7 @@ pub fn outcome_text(outcome: &LogOutcome) -> String {
         "barred" => t!("ai.refused_barred").into_owned(),
         "locked" => t!("ai.refused_locked").into_owned(),
         "key" => t!("ai.refused_key").into_owned(),
+        "asked" => t!("ai.refused_asked").into_owned(),
         other => {
             let code = as_data(other);
             t!("ai.refused_other", code = code).into_owned()
@@ -1452,6 +1456,9 @@ pub struct AiPage {
     state: AiState,
     /// What the panes run in, as the core said it; `None` until then.
     runtimes: Option<crate::runtime_view::RuntimeState>,
+    /// How the vault locks itself, for what is said of auto mode; `None`
+    /// until the core said it.
+    vault_locks: Option<mimir_proto::VaultAutoLock>,
     /// Every open pane with what an AI may do in it now, as the window put
     /// it together.
     panes: Vec<PaneRow>,
@@ -1552,6 +1559,7 @@ impl AiPage {
             panes: Vec::new(),
             now: None,
             runtimes: None,
+            vault_locks: None,
             asked: None,
             shown_rules: Vec::new(),
             shown_seals: Vec::new(),

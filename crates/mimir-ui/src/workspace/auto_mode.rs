@@ -28,7 +28,8 @@
 
 use gpui::Context;
 use mimir_core::access::{AutoEnd, PaneSite, Widening};
-use mimir_proto::PaneId;
+use mimir_core::seal::SealState;
+use mimir_proto::{PaneId, Request, Response, VaultAutoLock, VaultLocking};
 use rust_i18n::t;
 
 use super::{EndAllAutoMode, ToggleAutoMode, Workspace, WorkspaceEvent};
@@ -37,6 +38,16 @@ use crate::tags::{Tag, TagLook};
 
 /// So many panes are said with a sentence each; more in one.
 const SAID_EACH: usize = 2;
+
+/// When the vault locks by itself, and that auto mode ends with it; `None`
+/// where nobody said yet how it does, and without a vault.
+pub(crate) fn vault_lock_words(locks: Option<VaultAutoLock>) -> Option<String> {
+    let said = match locks?.minutes() {
+        Some(minutes) => t!("lift.auto_vault_minutes", minutes = minutes),
+        None => t!("lift.auto_vault_screen"),
+    };
+    Some(said.into_owned())
+}
 
 impl Workspace {
     /// Whether the pane is in auto mode, as the gate said last.
@@ -63,6 +74,68 @@ impl Workspace {
     pub(super) fn unasked_tag(&self, pane: PaneId) -> Option<Tag> {
         self.auto_mode_tag(pane)
             .or_else(|| self.simple_commands_tag(pane))
+    }
+
+    /// What the bar says before auto mode goes on: that a client opened the
+    /// pane, where one did; what it lets through and what it keeps; and when
+    /// the vault locks by itself, for auto mode of every pane ends with that
+    /// (finding M4 of the second review). Fixed words, a pane number and a
+    /// number of minutes: nothing a client wrote.
+    pub(super) fn auto_lift_words(&self, pane: PaneId) -> String {
+        let by_a_client = self
+            .auto_settled
+            .contains(&pane.0)
+            .then(|| t!("lift.auto_opened_by_client", pane = pane.0).into_owned());
+        let what = if self.is_local_pane(pane) {
+            t!("lift.auto_local", pane = pane.0)
+        } else {
+            t!("lift.auto_host", pane = pane.0)
+        };
+        let said = [
+            by_a_client,
+            Some(what.into_owned()),
+            vault_lock_words(self.vault_locks),
+        ];
+        said.into_iter().flatten().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The core said how the vault locks itself: the bar and the page "AI"
+    /// say it before the user relies on auto mode.
+    pub(super) fn vault_locks_by_itself(
+        &mut self,
+        locking: &VaultLocking,
+        cx: &mut Context<Self>,
+    ) {
+        // The time that holds, where it is not the one that was chosen.
+        let holds = locking
+            .held_instead
+            .as_ref()
+            .map_or(locking.auto_lock, |held| held.auto_lock);
+        if self.vault_locks == Some(holds) {
+            return;
+        }
+        self.vault_locks = Some(holds);
+        if let Some((page, _)) = &self.ai {
+            page.update(cx, |page, cx| page.set_vault_locks(Some(holds), cx));
+        }
+        cx.notify();
+    }
+
+    /// The vault has just been opened, or there is one and nobody asked yet:
+    /// the core is asked how it locks itself, before the user can switch auto
+    /// mode on.
+    fn ask_how_the_vault_locks(&mut self, before: &AiState, now: &AiState, cx: &mut Context<Self>) {
+        let is_open = |state: &AiState| matches!(state.seals, Some(SealState::Open { .. }));
+        if !is_open(now) || is_open(before) {
+            return;
+        }
+        let asked = self.client.send(Request::VaultLocking {});
+        cx.spawn(async move |this, cx| {
+            if let Response::VaultLocking { locking } = asked.await {
+                let _ = this.update(cx, |this, cx| this.vault_locks_by_itself(&locking, cx));
+            }
+        })
+        .detach();
     }
 
     fn site_of(&self, pane: PaneId) -> PaneSite {
@@ -177,6 +250,7 @@ impl Workspace {
         now: &AiState,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.ask_how_the_vault_locks(before, now, cx);
         let changed = before.auto_mode != now.auto_mode || before.auto_rests != now.auto_rests;
         if let Some(said) = self.auto_mode_words(before, now) {
             self.note = Some(said);
