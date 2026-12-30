@@ -13,7 +13,8 @@ use gpui::{
 use mimir_ui::page_layout::{PageLayout, SECTION_GAP};
 use mimir_ui::page_parts::{self, Status, HEAD_RULE_ABOVE};
 use mimir_ui::theme::{
-    self, m, AgentState, FAILED, HEAD_RULE, LINE, MONO_FONT, ROW_HEIGHT, TEXT_LINE, TEXT_SIZE,
+    self, m, AgentState, FAILED, HEAD_RULE, LINE, MONO_FONT, ROW_HEIGHT, TEXT, TEXT_LINE,
+    TEXT_MUTED, TEXT_SIZE,
 };
 
 /// How high the block above the head is.
@@ -268,4 +269,97 @@ fn the_list_of_the_sections_knows_which_marks_it_shows() {
     assert_eq!(layout.marks_used(), [Status::On, Status::Risky]);
     layout.begin();
     assert!(layout.marks_used().is_empty());
+}
+
+// The marks of "on" and "off" (seen in the built program on 30 December
+// 2026: as characters of the typeface they were thin and uneven, and the
+// hollow one read like a missing glyph).
+
+/// The two bars side by side, each in the cell of a mark.
+struct Bars;
+
+impl Render for Bars {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .font_family(MONO_FONT)
+            .text_size(m(TEXT_SIZE))
+            .line_height(m(TEXT_LINE))
+            .child(page_parts::mark(Status::On).debug_selector(|| "on".into()))
+            .child(page_parts::mark(Status::Off).debug_selector(|| "off".into()))
+    }
+}
+
+/// The rectangle around all of these.
+fn around(parts: &[Bounds<Pixels>]) -> Bounds<Pixels> {
+    let first = *parts.first().expect("something was painted");
+    parts.iter().fold(first, |all, part| all.union(part))
+}
+
+/// Fails if a bar is a character again, if the two differ in size, if the
+/// hollow one is filled or the filled one hollow, or if a stroke is wider
+/// than the two pixels a page may paint under its band.
+#[gpui::test]
+fn on_is_a_filled_bar_and_off_its_hollow_twin_and_both_are_drawn(cx: &mut TestAppContext) {
+    let (_bars, cx) = cx.add_window_view(|_window, _cx| Bars);
+    cx.simulate_resize(size(px(200.), px(100.)));
+    cx.run_until_parked();
+    let (on_cell, off_cell) = (bounds(cx, "on"), bounds(cx, "off"));
+    assert!(near(on_cell.size.width, off_cell.size.width), "one cell");
+
+    let within = |cell: Bounds<Pixels>, strokes: Vec<Bounds<Pixels>>| -> Vec<Bounds<Pixels>> {
+        let inside = |stroke: &Bounds<Pixels>| {
+            stroke.left() >= cell.left() - px(0.5) && stroke.right() <= cell.right() + px(0.5)
+        };
+        strokes.into_iter().filter(inside).collect()
+    };
+    let on = within(on_cell, filled_with(cx, TEXT));
+    let off = within(off_cell, filled_with(cx, TEXT_MUTED));
+    assert!(!on.is_empty(), "the bar of on is painted");
+    assert!(!off.is_empty(), "the bar of off is painted");
+    for stroke in on.iter().chain(&off) {
+        let least = f32::from(stroke.size.width).min(f32::from(stroke.size.height));
+        assert!(least <= 2.5, "more than a stroke: {stroke:?}");
+    }
+    let (on_bar, off_bar) = (around(&on), around(&off));
+    assert!(
+        near(on_bar.size.width, off_bar.size.width)
+            && near(on_bar.size.height, off_bar.size.height),
+        "twins: {on_bar:?}, {off_bar:?}"
+    );
+    assert!(on_bar.size.height > on_bar.size.width, "a bar: {on_bar:?}");
+    // Filled: the strokes of "on" cover its whole rectangle. Hollow: the
+    // strokes of "off" are its frame and leave the middle free.
+    let area = |part: &Bounds<Pixels>| f32::from(part.size.width) * f32::from(part.size.height);
+    let covered: f32 = on.iter().map(area).sum();
+    assert!((covered - area(&on_bar)).abs() < 2., "{on:?} in {on_bar:?}");
+    let middle = off_bar.center();
+    assert!(
+        off.iter().all(|stroke| !stroke.contains(&middle)),
+        "the bar of off is hollow: {off:?}"
+    );
+}
+
+/// Fails if a mark without words at the end of a head stops short of the
+/// edge where the words of another head end (it stood 8 pixels left of it).
+#[gpui::test]
+fn a_sign_without_words_ends_where_the_words_of_a_head_end(cx: &mut TestAppContext) {
+    let cx = open(cx, Some((Status::Off, String::new())), 700.);
+    let head = bounds(cx, "head");
+    let sign = around(&filled_with(cx, TEXT_MUTED));
+    assert!(near(sign.right(), head.right()), "{sign:?} in {head:?}");
+    assert!(near(head.size.height, px(ROW_HEIGHT)), "{head:?}");
+}
+
+/// What is missing or to be looked at is never a bare mark in a head: the
+/// word of the legend stands beside it where the page has none of its own.
+#[test]
+fn a_head_says_in_words_what_is_missing_or_to_be_looked_at() {
+    for status in Status::ALL {
+        let (same, words) = page_parts::head_standing(status);
+        assert_eq!(same, status);
+        let bare = matches!(status, Status::On | Status::Off);
+        assert_eq!(words.is_empty(), bare, "{status:?}: {words}");
+    }
 }

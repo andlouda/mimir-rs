@@ -43,14 +43,15 @@
 //!
 //! [`Status`] is what a page can say of a thing without a sentence: it is
 //! on, it is off, it is missing, it should be looked at, it failed. Each
-//! has a mark of its own outline, a glyph of the terminal's typeface in a
-//! cell of two characters ([`mark`]): a filled bar, a hollow bar, a dash, a
-//! triangle, a cross. Bars, because discs are the marks of agents
-//! (`theme::AgentState`) and a drawn square is a control. The colours are
-//! those of text; only what failed has the red lamp, which stays reserved
-//! for it. A mark never stands alone where the words fit beside it
-//! ([`standing`]), and the words keep the brightness their page gave them:
-//! a mark adds to what is said and takes nothing from it.
+//! has a mark of its own outline in a cell of two characters ([`mark`]): a
+//! filled bar and its hollow twin, drawn from strokes two pixels wide, and
+//! a dash, a triangle and a cross from the terminal's typeface. Bars,
+//! because discs are the marks of agents (`theme::AgentState`) and a drawn
+//! square is a control. The colours are those of text; only what failed
+//! has the red lamp, which stays reserved for it. A mark adds to what is
+//! said and takes nothing from it: the words beside it keep the brightness
+//! their page gave them ([`standing`]). What the marks mean is said on
+//! every page that shows one ([`legend`], [`legend_line`]).
 //!
 //! A page gives a section a state only where it holds the fact. No mark is
 //! a guess.
@@ -123,9 +124,11 @@ impl Status {
         }
     }
 
-    /// The mark: a filled bar, a hollow bar, a dash, a triangle, the cross
-    /// of what failed. All five are in the terminal's typeface and differ
-    /// in outline, so that none rests on a colour.
+    /// The mark as a character: a filled bar, a hollow bar, a dash, a
+    /// triangle, the cross of what failed. All five differ in outline, so
+    /// that none rests on a colour. A page draws the two bars instead of
+    /// writing them ([`mark`]): their characters are thin in the terminal's
+    /// typeface. The others are written.
     pub const fn mark(self) -> &'static str {
         match self {
             Status::On => "\u{25ae}",
@@ -166,12 +169,46 @@ impl Status {
     }
 }
 
+/// How wide and how high the bar of "on" and "off" is drawn, at the default
+/// text size: as high as a capital letter of the terminal's type and a
+/// little, half as wide.
+const BAR: (f32, f32) = (6., 12.);
+/// How wide a stroke of a drawn mark is. The filled bar is three of them
+/// side by side: nothing a page paints under its band is wider than this,
+/// so that no page fills an area (`tests/settings_page.rs`,
+/// `the_page_paints_no_background`).
+const STROKE: f32 = 2.;
+
+/// The sign of a status, as wide as it is and no wider: for "on" a filled
+/// bar and for "off" its hollow twin, both drawn, because the characters of
+/// the typeface for them are thin and uneven and read like a missing glyph
+/// (seen in the built program on 30 December 2026); for the others the
+/// character of [`Status::mark`]. It stands in the middle of a line of the
+/// page's type.
+fn sign(status: Status, colour: u32) -> Div {
+    let line = div().flex_none().h(m(TEXT_LINE)).flex().items_center();
+    let bar = || div().flex_none().w(m(BAR.0)).h(m(BAR.1));
+    match status {
+        Status::On => {
+            let strokes = (0..3).map(|_| div().w(m(STROKE)).h_full().bg(rgb(colour)));
+            line.child(bar().flex().children(strokes))
+        }
+        Status::Off => line.child(bar().border_1().border_color(rgb(colour))),
+        Status::Missing | Status::Risky | Status::Failed => {
+            line.text_color(rgb(colour)).child(status.mark())
+        }
+    }
+}
+
 /// The mark of a status in its cell. The cell is as wide for every mark,
 /// so that what stands behind marks starts at one edge.
 pub fn mark(status: Status) -> Div {
-    mark_room()
-        .text_color(rgb(status.colour()))
-        .child(status.mark())
+    mark_in(status, status.colour())
+}
+
+/// The same in another colour than the status has by itself.
+fn mark_in(status: Status, colour: u32) -> Div {
+    mark_room().child(sign(status, colour))
 }
 
 /// The cell of a mark with nothing in it: for a row without a state in a
@@ -183,29 +220,47 @@ pub fn mark_room() -> Div {
 /// A mark and the words that say the same. The words keep the colour they
 /// are given from outside; what is to be looked at and what failed is set
 /// in bold. Where the words do not fit in one line the further lines start
-/// where the first one does.
+/// where the first one does. Without words the sign stands alone and takes
+/// only its own width, so that at the right end of a head it ends where
+/// words would end.
 pub fn standing(status: Status, words: String) -> Div {
-    said(mark(status), status, words)
+    said(status, status.colour(), words)
 }
 
 /// The same with mark and words in one colour, for a page that gave such
 /// words a colour of their own before they had a mark.
 pub fn standing_in(status: Status, words: String, colour: u32) -> Div {
-    said(mark(status).text_color(rgb(colour)), status, words).text_color(rgb(colour))
+    said(status, colour, words).text_color(rgb(colour))
 }
 
-/// A mark in its cell and its words beside it. Without words the mark
-/// stands alone: in the head of a section whose rows say the rest.
-fn said(mark: Div, status: Status, words: String) -> Div {
-    let words = (!words.is_empty()).then(|| {
-        div()
-            .min_w_0()
-            .when(status.stands_out(), |text| {
-                text.font_weight(FontWeight::BOLD)
-            })
-            .child(words)
-    });
-    div().flex().items_start().child(mark).children(words)
+/// A mark in its cell and its words beside it, or the sign alone.
+fn said(status: Status, colour: u32, words: String) -> Div {
+    if words.is_empty() {
+        return sign(status, colour);
+    }
+    let words = div()
+        .min_w_0()
+        .when(status.stands_out(), |text| {
+            text.font_weight(FontWeight::BOLD)
+        })
+        .child(words);
+    div()
+        .flex()
+        .items_start()
+        .child(mark_in(status, colour))
+        .child(words)
+}
+
+/// How a head says a state for which its page has no words of its own: with
+/// the word of the legend for what is missing, to be looked at or failed,
+/// so that such a mark never stands bare; for on and off with the sign
+/// alone, because the rows under the head say the rest.
+pub fn head_standing(status: Status) -> (Status, String) {
+    let words = match status {
+        Status::On | Status::Off => String::new(),
+        Status::Missing | Status::Risky | Status::Failed => status.name(),
+    };
+    (status, words)
 }
 
 /// A value behind the cell of its mark, for a table in which some rows
@@ -254,11 +309,14 @@ pub fn section_head(title: String, stands: Option<(Status, String)>) -> Div {
         .line_height(m(ROW_HEIGHT))
         .text_color(rgb(TEXT))
         .child(title);
+    // The words are as bright as text that is read; the sign keeps the
+    // colour of its status.
     let stands = stands.map(|(status, words)| {
-        standing(status, words)
+        div()
             .flex_none()
             .max_w_full()
             .text_color(rgb(TEXT))
+            .child(standing(status, words))
     });
     div()
         .relative()
@@ -362,20 +420,28 @@ pub fn day(name: String) -> Div {
         .child(page::rule().flex_1())
 }
 
-/// What the marks mean, one line each, small and faint because it is read
-/// once: under the list of the sections of a page that uses them. Only the
-/// marks named are explained.
-pub fn legend(used: &[Status]) -> Div {
-    let lines = Status::ALL
+/// The marks a legend explains: the four a page uses for a state, whatever
+/// the sections of this page show (a mark may stand in a row and in no
+/// head), and the cross only where something on the page failed.
+fn explained(used: &[Status]) -> impl Iterator<Item = Div> + '_ {
+    Status::ALL
         .into_iter()
-        .filter(|status| used.contains(status))
+        .filter(move |status| *status != Status::Failed || used.contains(status))
         .map(|status| {
             div()
+                .flex_none()
+                .max_w_full()
                 .flex()
                 .items_start()
                 .child(mark(status))
                 .child(div().min_w_0().child(status.name()))
-        });
+        })
+}
+
+/// What the marks mean, one line each, small and faint because it is read
+/// once: under the list of the sections of a page that uses marks. `used`
+/// are the marks of that page's sections.
+pub fn legend(used: &[Status]) -> Div {
     div()
         .flex_none()
         .flex()
@@ -383,5 +449,21 @@ pub fn legend(used: &[Status]) -> Div {
         .gap(m(LINE_GAP))
         .text_size(m(TEXT_SMALL))
         .text_color(rgb(TEXT_FAINT))
-        .children(lines)
+        .children(explained(used))
+}
+
+/// The same side by side, taking further lines where the page is narrow:
+/// for the bar that names the section where the list has no room. A page
+/// that shows marks says what they mean at every width.
+pub fn legend_line(used: &[Status]) -> Div {
+    div()
+        .flex_none()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap_x(m(ENTRY_GAP))
+        .gap_y(m(LINE_GAP))
+        .text_size(m(TEXT_SMALL))
+        .text_color(rgb(TEXT_FAINT))
+        .children(explained(used))
 }
