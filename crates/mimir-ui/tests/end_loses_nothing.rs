@@ -217,7 +217,9 @@ fn an_end_in_which_a_write_failed_is_not_clean() {
 /// Fails if a new writer appears that the end does not know of.
 #[test]
 fn every_writer_is_known_to_the_end() {
-    const NOT_COUNTED: [(&str, &str); 5] = [
+    const NOT_COUNTED: [(&str, &str); 6] = [
+        // It runs in the hook of a panic, where a lock of Mimir's may be held.
+        ("mimir-core/src/crash_report.rs", "a report, takes no lock"),
         ("mimir-core/src/installer/way.rs", "another program"),
         ("mimir-core/src/run_lock.rs", "an empty file, at the start"),
         ("mimir-core/src/ssh_keys.rs", "for one login, then removed"),

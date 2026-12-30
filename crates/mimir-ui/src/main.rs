@@ -16,6 +16,7 @@ use gpui_platform::application;
 use mimir_core::access::{AccessSettings, PaneSession, SealedKind, UserChange};
 use mimir_core::audit::AuditSink;
 use mimir_core::claude_hooks;
+use mimir_core::crash_report;
 use mimir_core::data_place::DataPlace;
 use mimir_core::installed::{self, Layout, WhereToLook};
 use mimir_core::instance::{self, Instance};
@@ -291,11 +292,22 @@ fn main() -> ExitCode {
     if let Some(marks) = paths.run_marks() {
         if let (true, Some(state)) = (only_run.keeps_the_window(), marks.parent()) {
             let read = run_mark::Before::read(state);
-            standing.extend(read.end.notice());
+            standing.extend(read.notice());
             before = Some(read);
         }
         match RunMark::write(&marks) {
-            Ok(mark) => mark_of_run = Some(mark),
+            Ok(mark) => {
+                // From here on a panic leaves a report the user can read, by
+                // the id of this run (`mimir_core::crash_report`).
+                if let Some(reports) = paths.crash_reports() {
+                    if only_run.keeps_the_window() {
+                        crash_report::tidy(&reports);
+                    }
+                    let report = crash_report::file_of(&reports, mark.run());
+                    crash_report::write_to(report, env!("CARGO_PKG_VERSION"));
+                }
+                mark_of_run = Some(mark);
+            }
             Err(error) => no_mark = Some(error.to_string()),
         }
     } else {
@@ -984,6 +996,7 @@ fn main() -> ExitCode {
             loose,
             started_with: StartedWith {
                 last_end: before.as_ref().map(|before| before.end),
+                crash_reports: paths.crash_reports().as_deref().map(run_mark::reports_row),
                 no_mark,
                 ..StartedWith::gather(&at_start, this_program(), arguments_given())
             },

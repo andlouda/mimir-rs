@@ -94,6 +94,41 @@ fn a_killed_run_is_said_by_the_next_and_by_no_later_one() {
     assert_eq!(last_end(place.path()), LastEnd::Clean);
 }
 
+/// The window says whether the run that did not end cleanly left a report of
+/// an error of its own, and names the file. Fails if a report of another run
+/// counts for it, or if nothing is said where there is none.
+#[test]
+fn an_unclean_end_is_said_with_its_report() {
+    use mimir_core::crash_report::{file_of, DIRECTORY as REPORTS};
+    let place = tempfile::tempdir().unwrap();
+    let mut run = run(place.path());
+    run.kill().unwrap();
+    run.wait().unwrap();
+    let reports = place.path().join(REPORTS);
+    create_dir_all(&reports).unwrap();
+    write(file_of(&reports, "another-run"), "a report").unwrap();
+    let none = Before::read(place.path()).notice().unwrap();
+    assert!(none.contains("no crash report"), "{none}");
+    assert!(none.contains("did not end cleanly"), "{none}");
+
+    let mark = read_dir(place.path().join(DIRECTORY)).unwrap().next();
+    let mark = mark.unwrap().unwrap().path();
+    let its_own = file_of(&reports, mark.file_stem().unwrap().to_str().unwrap());
+    write(&its_own, "a report").unwrap();
+    let said = Before::read(place.path()).notice().unwrap();
+    assert!(said.contains(its_own.to_str().unwrap()), "{said}");
+    assert!(!said.contains("no crash report"), "{said}");
+
+    // The page names how many there are, and one of them.
+    let row = mimir_ui::run_mark::reports_row(&reports);
+    assert!(row.starts_with("2, ") && row.contains(REPORTS), "{row}");
+    let nothing = mimir_ui::run_mark::reports_row(&place.path().join("nowhere"));
+    assert!(nothing.starts_with("none"), "{nothing}");
+    Before::read(place.path()).said();
+    assert_eq!(Before::read(place.path()).notice(), None);
+    assert!(its_own.exists(), "saying it takes no report away");
+}
+
 /// Seen in the built program: a start that failed had read the marks and
 /// taken them away, and nobody heard of the unclean end.
 ///

@@ -350,6 +350,9 @@ pub struct StartedWith {
     /// this run has no mark, if it has none. `None` in a run beside the one
     /// that keeps the window, which does not ask.
     pub last_end: Option<crate::run_mark::LastEnd>,
+    /// The reports of crashes there were when this run began, in words
+    /// (`crate::run_mark::reports_row`).
+    pub crash_reports: Option<String>,
     pub no_mark: Option<String>,
 }
 
@@ -403,6 +406,7 @@ impl StartedWith {
             features: features(),
             vault_shut: at_start.vault_shut(),
             last_end: None,
+            crash_reports: None,
             no_mark: None,
         }
     }
@@ -554,6 +558,13 @@ pub fn rows(started: &StartedWith) -> Vec<Row> {
             Standing::Warning
         };
         rows.push(row(text("settings.last_end"), end.row(), standing));
+    }
+    if let Some(reports) = &started.crash_reports {
+        rows.push(row(
+            text("settings.crash_reports"),
+            shown_value(reports),
+            Standing::Plain,
+        ));
     }
     if let Some(reason) = &started.no_mark {
         rows.push(row(

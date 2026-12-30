@@ -611,7 +611,7 @@ fn window(core: Core, local: PaneId, mut asks: mpsc::Receiver<Ask>) {
                 Ask::ForwardOfAClient { answer, .. } => {
                     let _ = answer.send(false);
                 }
-                Ask::Withdraw { .. } => {}
+                Ask::Withdraw { .. } | Ask::NoMoreThanOnce(_) => {}
             }
         }
     });
@@ -1276,7 +1276,8 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // host, which Mimir had kept without saying so.
     // And one on 30 December 2026 for the same reason: what the limits of
     // the record left out.
-    assert_eq!(PlaceKind::ALL.len(), 59);
+    // And the reports of Mimir's own errors, on the same day.
+    assert_eq!(PlaceKind::ALL.len(), 60);
     let keys = place(PlaceKind::AiClientKeys, "/c/mimir-rs/client-keys");
     assert!(keys.holds(Path::new("/c/mimir-rs/client-keys/ab.key")));
     let clients = place(PlaceKind::AiClients, "/d/mimir-rs/ai_client");
@@ -1294,6 +1295,8 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     assert!(!limits.holds(Path::new("/d/mimir-rs/pane_level/ab.json")));
     let marks = place(PlaceKind::RunMarks, "/s/mimir-rs/runs");
     assert!(marks.holds(Path::new("/s/mimir-rs/runs/ab.json")));
+    let reports = place(PlaceKind::CrashReports, "/s/mimir-rs/crash-reports");
+    assert!(reports.holds(Path::new("/s/mimir-rs/crash-reports/ab.txt")));
     let mode = place(PlaceKind::LocalHookMode, "/d/mimir-rs/local_hook_mode");
     assert!(mode.holds(Path::new("/d/mimir-rs/local_hook_mode/ab.json")));
     let bars = place(PlaceKind::BarLists, "/d/mimir-rs/bar_set");

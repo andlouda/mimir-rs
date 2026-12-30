@@ -111,6 +111,7 @@ pub enum LastEnd {
 #[derive(Debug)]
 pub struct RunMark {
     file: PathBuf,
+    run: String,
 }
 
 impl RunMark {
@@ -121,7 +122,14 @@ impl RunMark {
         let file = directory.join(format!("{}{ENDING}", mark.run));
         let bytes = serde_json::to_vec(&mark).map_err(io::Error::other)?;
         mimir_core::whole_file::write(&file, &bytes)?;
-        Ok(Self { file })
+        let run = mark.run;
+        Ok(Self { file, run })
+    }
+
+    /// The random id of the run: the report of a crash carries it too
+    /// (`mimir_core::crash_report`), so the next start knows whose it is.
+    pub fn run(&self) -> &str {
+        &self.run
     }
 
     /// The end was clean: the last thing a run does. Dropped without this,
@@ -144,6 +152,8 @@ impl RunMark {
 pub struct Before {
     pub end: LastEnd,
     files: Vec<PathBuf>,
+    /// The report of a run that did not end cleanly, where it left one.
+    report: Option<PathBuf>,
 }
 
 impl Before {
@@ -180,12 +190,36 @@ impl Before {
 
     fn unclean(&mut self, file: PathBuf) {
         self.end = LastEnd::NotClean;
+        let state = file.parent().and_then(Path::parent);
+        let run = file.file_stem().and_then(|run| run.to_str());
+        if let (Some(state), Some(run)) = (state, run) {
+            let reports = state.join(mimir_core::crash_report::DIRECTORY);
+            let report = mimir_core::crash_report::file_of(&reports, run);
+            if fs::symlink_metadata(&report).is_ok_and(|data| data.is_file()) {
+                self.report = Some(report);
+            }
+        }
         self.files.push(file);
     }
 
     fn untold(mut self) -> Self {
         self.end = LastEnd::Untold;
         self
+    }
+
+    /// What stays said in the window for the whole run: how it ended, and
+    /// after an end that was not clean whether Mimir left a report of an error
+    /// of its own, and where.
+    pub fn notice(&self) -> Option<String> {
+        let end = self.end.notice()?;
+        if self.end != LastEnd::NotClean {
+            return Some(end);
+        }
+        let report = match &self.report {
+            Some(file) => t!("notice.end_report", file = file.display().to_string()),
+            None => t!("notice.end_no_report"),
+        };
+        Some(format!("{end} {report}"))
     }
 
     /// The window that says it is open: what was read goes, so that each
@@ -217,6 +251,21 @@ impl LastEnd {
             Self::Untold => t!("settings.last_end_untold"),
         }
         .into_owned()
+    }
+}
+
+/// The reports of crashes there are, for the settings page: how many, and the
+/// newest.
+pub fn reports_row(directory: &Path) -> String {
+    let reports = mimir_core::crash_report::reports(directory);
+    match reports.first() {
+        None => t!("settings.crash_reports_none").into_owned(),
+        Some(newest) => t!(
+            "settings.crash_reports_some",
+            count = reports.len(),
+            file = newest.display().to_string()
+        )
+        .into_owned(),
     }
 }
 

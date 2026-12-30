@@ -397,6 +397,8 @@ pub enum PlaceKind {
     /// yet, one entry each.
     /// The marks of the runs whose end was not clean yet, one file each.
     RunMarks,
+    /// The reports of Mimir's own errors, one file for each run that had one.
+    CrashReports,
     /// The level of the record of the agents for this machine, as one
     /// entry.
     RecordLevel,
@@ -456,7 +458,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 59] = [
+    pub const ALL: [PlaceKind; 60] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -501,6 +503,7 @@ impl PlaceKind {
         PlaceKind::KnownEntries,
         PlaceKind::RightsTakenOver,
         PlaceKind::RunMarks,
+        PlaceKind::CrashReports,
         PlaceKind::RecordLevel,
         PlaceKind::HookLog,
         PlaceKind::LoginLog,
@@ -568,6 +571,7 @@ impl PlaceKind {
             | PlaceKind::AwaitsConfirmation
             | PlaceKind::KnownEntries
             | PlaceKind::RunMarks
+            | PlaceKind::CrashReports
             | PlaceKind::RecordLevel
             | PlaceKind::HookLog
             | PlaceKind::LoginLog
@@ -685,6 +689,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::KnownEntries => "settings.place_known_entries",
         PlaceKind::RightsTakenOver => "settings.place_rights_taken_over",
         PlaceKind::RunMarks => "settings.place_run_marks",
+        PlaceKind::CrashReports => "settings.place_crash_reports",
         PlaceKind::RecordLevel => "settings.place_record_level",
         PlaceKind::HookLog => "settings.place_hook_log",
         PlaceKind::LoginLog => "settings.place_login_log",

@@ -937,6 +937,7 @@ fn every_place_says_in_both_languages_what_is_kept_there() {
         PlaceKind::KnownEntries,
         PlaceKind::RightsTakenOver,
         PlaceKind::RunMarks,
+        PlaceKind::CrashReports,
         PlaceKind::RecordLevel,
         PlaceKind::HookLog,
         PlaceKind::LoginLog,

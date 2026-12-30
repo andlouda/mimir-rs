@@ -16,6 +16,7 @@ pub mod connect_failure;
 #[cfg(feature = "test-mode")]
 pub mod control;
 mod core;
+pub mod crash_report;
 pub mod data_place;
 pub mod deadlines;
 mod end_now;

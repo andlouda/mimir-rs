@@ -17,8 +17,11 @@
 //! - the place in Mimir's own source (file and line), which is known when
 //!   the program is built and holds nothing of a run.
 //!
+//! Once the window's run knows its places, the same goes into a report on the
+//! disk, with the frames of the program ([`crate::crash_report`]).
+//!
 //! Not the message, not the name of the thread (a name can be made from
-//! data one day), no backtrace. `mimir-hook` prints nothing at all
+//! data one day), no backtrace here. `mimir-hook` prints nothing at all
 //! (`crates/mimir-hook/src/main.rs`): Claude Code would read it.
 
 use std::io::Write;
@@ -29,8 +32,8 @@ pub const SENTENCE: &str =
 
 /// Replaces the panic hook of this process. Call it first thing.
 ///
-/// The hook neither allocates more than one short line nor panics itself:
-/// a standard error that is closed is passed over.
+/// The hook does not panic itself: a standard error that is closed is passed
+/// over, and so is a report that cannot be written.
 pub fn install() {
     std::panic::set_hook(Box::new(|info| {
         let mut out = std::io::stderr().lock();
@@ -38,5 +41,8 @@ pub fn install() {
             Some(place) => writeln!(out, "{SENTENCE} ({}:{})", place.file(), place.line()),
             None => writeln!(out, "{SENTENCE}"),
         };
+        drop(out);
+        // The same for the user to read, where this run keeps a report.
+        crate::crash_report::note(info);
     }));
 }

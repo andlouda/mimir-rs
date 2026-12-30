@@ -68,6 +68,13 @@ impl Paths {
         Some(geometry.with_file_name(crate::run_mark::DIRECTORY))
     }
 
+    /// Where a run leaves a report of an error of its own
+    /// (`mimir_core::crash_report`): beside the marks.
+    pub fn crash_reports(&self) -> Option<PathBuf> {
+        let geometry = self.geometry.as_deref()?;
+        Some(geometry.with_file_name(mimir_core::crash_report::DIRECTORY))
+    }
+
     /// Where the core notes what it took over once without a vault
     /// (`mimir_core::seal::TAKEN_OVER_FILE`): beside the geometry, in the
     /// state of this device.
@@ -322,6 +329,7 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
             .map(|geometry| geometry.with_file_name(mimir_core::run_lock::LOCK_FILE)),
     );
     place(PlaceKind::RunMarks, paths.run_marks());
+    place(PlaceKind::CrashReports, paths.crash_reports());
     place(PlaceKind::RightsTakenOver, paths.rights_taken_over());
     place(
         PlaceKind::VaultMarker,
