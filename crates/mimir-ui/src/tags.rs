@@ -132,7 +132,7 @@ pub fn hover_words(tag: &Tag) -> Option<String> {
 /// no seal that can be checked now. It is no isolation the user chose, so
 /// it looks different from "isolated": a dashed hairline ([`TagLook::Withheld`])
 /// and words of its own. Like "isolated" it never gives way, so its words are
-/// short: the sidebar keeps the whole room for them at every text size. The
+/// short: the sidebar shows them whole at every width and text size. The
 /// rest is said on hover ([`hover_words`]).
 pub fn withheld_tag() -> Tag {
     Tag {
@@ -152,6 +152,44 @@ pub fn is_withheld(tag: &Tag) -> bool {
 /// gives way either.
 pub fn is_steadfast(tag: &Tag) -> bool {
     is_server(tag) || is_isolated(tag) || is_withheld(tag)
+}
+
+/// The mark of a pane whose simple AI commands run unasked
+/// (`docs/SPEC.md`, "Einfache Befehle ohne Frage, je Pane").
+pub fn unasked_tag() -> Tag {
+    Tag {
+        text: t!("tag.simple_unasked").into_owned(),
+        look: TagLook::Unasked,
+    }
+}
+
+/// Whether a tag keeps its place at every width: a steadfast one
+/// ([`is_steadfast`]) or the mark of what an AI may do unasked.
+pub fn never_gives_way(tag: &Tag) -> bool {
+    tag.look == TagLook::Unasked || is_steadfast(tag)
+}
+
+/// The words of every tag that never gives way ([`never_gives_way`]), by
+/// their keys.
+const NEVER_GIVE_WAY: [&str; 4] = [
+    "tag.server",
+    "tag.isolated",
+    "tag.withheld",
+    "tag.simple_unasked",
+];
+
+/// How wide the widest single tag that never gives way is, at the default
+/// text size and in any language of the interface: a number that hangs on
+/// no pane and stays when the language changes.
+pub fn widest_never_giving_way() -> f32 {
+    let mut widest = 0_f32;
+    for locale in ["de", "en"] {
+        for key in NEVER_GIVE_WAY {
+            let tag = Tag::quiet(t!(key, locale = locale).into_owned());
+            widest = widest.max(tag_width(&tag));
+        }
+    }
+    widest
 }
 
 /// The tag of a pane with a highest level of its own that is lower than what
