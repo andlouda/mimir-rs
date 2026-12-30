@@ -4975,14 +4975,15 @@ impl SshPage {
         }
     }
 
-    /// The start of a group of the editor: its name on a rule.
+    /// The start of a group of the editor: its name under a bright rule.
     fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String) {
         self.layout.section(title.clone(), blocks.len());
         let section = page::section(title);
         // The first group stands right under the band, as the names of the
-        // columns do in the list.
+        // columns do in the list: with the room of the main part's edge it
+        // has what its rule needs to stand clear of the line above.
         let section = if blocks.is_empty() {
-            section.mt(m(0.))
+            section.mt(m(crate::page_parts::FIRST_SECTION_GAP - PAD))
         } else {
             section
         };

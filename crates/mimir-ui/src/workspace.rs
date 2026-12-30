@@ -76,6 +76,7 @@ mod arrange;
 mod asking_bar;
 mod bars;
 mod branch;
+pub mod button_hint;
 mod client_forwards;
 mod client_key;
 mod closed;
@@ -8879,7 +8880,7 @@ impl Element for Arranger {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
@@ -8910,6 +8911,15 @@ impl Element for Arranger {
                 agent_out: agent_out && active == Some(*pane),
             };
             paint_button(*button, *place, look, scale, window, cx);
+        }
+        // The button under the pointer says what it does, and for the pane
+        // with the keyboard the keys that do the same. Not while something
+        // is dragged: the pointer is on its way elsewhere then.
+        let mut buttons = prepaint.buttons.iter();
+        let pointed = buttons.find(|(pane, button, _)| hovered == Some((*pane, *button)));
+        if let Some((pane, button, place)) = pointed.filter(|_| drag_cursor.is_none()) {
+            let with_keys = active == Some(*pane);
+            button_hint::paint(*button, with_keys, *place, bounds, scale, window, cx);
         }
         if let Some(drop_zone) = drop_zone {
             window.paint_quad(fill(drop_zone, rgba(DROP_ZONE)));

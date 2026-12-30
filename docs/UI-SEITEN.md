@@ -6,6 +6,8 @@ Entwurf zu Block U1 (27. Dezember 2026). Anlass, in den Worten des Eigentümers:
 
 Eine Seite ist gebaut wie ein Pane und wird gelesen wie eine Handbuchseite: Der Inhalt beginnt immer an derselben linken Kante, Abstände sagen, was zusammengehört, und rechts steht, wo man ist. Keine Karten, keine Flächen, keine neuen Farben: Mit Software-Rendering kostet jede gemalte Fläche Zeit bei jedem Tastendruck.
 
+Seit dem 30. Dezember 2026 (Wort des Eigentümers: "die Sektionen und das Layout muss auch klar erkennbar sein") trägt eine Seite ihren Aufbau mit drei Linien und ihren Zustand mit Zeichen; siehe "Die Teile einer Seite". Rechts steht seitdem nicht nur, wo man ist, sondern auch, wie jeder Abschnitt steht.
+
 Die Liste der Abschnitte steht **rechts** vom Inhalt, nicht links. Links steht schon die Sidebar; zwei Listen nebeneinander läsen sich als eine. Außerdem springt der Inhalt so bei keiner Stufe zur Seite.
 
 ## Maße
@@ -34,7 +36,55 @@ Alle Maße gelten bei Schriftgröße 14 und wachsen mit der Schrift.
 | breit | 940 | dazu die Liste der Abschnitte |
 | sehr breit | 1314 | dazu die Randspalte |
 
-Name eines Abschnitts: DejaVu Sans 17 (die eine Überschriftengröße des Programms) in der Farbe von Text, mit Linie bis zum Rand. Fließtext: DejaVu Sans 14 auf 21. Namen, Pfade, Werte: DejaVu Sans Mono 14 auf 18.
+Name der Seite in der Kopfzeile: DejaVu Sans Mono 14, fett. Name eines Abschnitts: DejaVu Sans 17 (die eine Überschriftengröße des Programms), fett, in der Farbe von Text, unter der hellen Linie. Name einer Gruppe: DejaVu Sans Mono 14 in der Farbe von Text, auf einer Haarlinie. Spaltenkopf: DejaVu Sans Mono 12, blass, auf einer Haarlinie. Fließtext: DejaVu Sans 14 auf 21. Namen, Pfade, Werte: DejaVu Sans Mono 14 auf 18.
+
+## Die Teile einer Seite
+
+Unter der Kopfzeile baut jede Seite aus denselben Teilen (`crates/mimir-ui/src/page_parts.rs`); `page::section` ruft den Kopf von dort, sodass keine Seite einen anderen haben kann.
+
+| Teil | Funktion | Was es ist |
+| --- | --- | --- |
+| Kopf der Seite | `page::band`, `page::band_title` | Name der Seite (fett) und ihre Aktionen; eine Zeile, wo sie passt |
+| Kopf eines Abschnitts | `section_head(Name, Stand)` | helle Linie im Raum darüber, Name, rechts der Stand |
+| Zweck | `purpose(Text)` | ein Satz unter dem Kopf: wofür der Abschnitt da ist |
+| Was gerade gilt | `lead(Text)` | ein Satz, hell wie gelesener Text |
+| Gruppe | `group(Name)` | Name einer Gruppe von Zeilen, auf einer Haarlinie |
+| Spaltenköpfe | `names()` | Zeile der Spaltennamen einer Tabelle, auf einer Haarlinie |
+| Zeile | `row(Name, Wert)`, `ledger(Zeile)` | Name und Wert, mit Haarlinie darunter |
+| Zeichen | `mark(Stand)`, `standing(Stand, Worte)`, `marked(Stand, Wert)` | das Zeichen in seiner Zelle; Zeichen mit Worten; Wert hinter der Zelle |
+| Hilfe | `help(Text)` | ein erklärender Satz in Lesebreite |
+| Tag | `day(Name)` | Tag über den Einträgen eines Protokolls, auf feiner Linie |
+| Legende | `legend(Zeichen)` | was die gezeigten Zeichen bedeuten, unter der Liste der Abschnitte |
+
+Drei Linien, drei Bedeutungen:
+
+| Linie | Bedeutet |
+| --- | --- |
+| helle Linie (`HEAD_RULE`) über die Breite des Inhalts | ein Abschnitt beginnt |
+| Haarlinie unter einer Zeile von Namen | eine Tabelle beginnt: Das sind ihre Zeilen |
+| Haarlinie unter einer Zeile | eine Zeile aus Name und Wert endet |
+
+Die helle Linie wird 4 Pixel über dem Kopf gemalt und nimmt keinen Platz; der Kopf bleibt eine Zeile hoch mit 32 Pixeln darüber. Der erste Abschnitt einer Seite hat 16 Pixel über sich (`FIRST_SECTION_GAP`), damit seine Linie frei von der Linie unter der Kopfzeile steht.
+
+Fünf Zeichen (`page_parts::Status`), Glyphen der Terminal-Schrift, nie gefüllte Flächen:
+
+| Zeichen | Stand | Farbe |
+| --- | --- | --- |
+| ▮ | an oder vorhanden | Text |
+| ▯ | aus | gedämpft |
+| – | nicht da oder nicht bekannt | Text |
+| ▲ | ansehen: so gewählt oder so vorgefunden, und weiter oder anders als der sichere Zustand | Text, Worte fett |
+| ✕ | fehlgeschlagen oder abgelehnt | Rot (die Lampe) |
+
+Balken, weil Scheiben die Zeichen der Agenten sind (○ arbeitet, ● wartet) und ein gezeichnetes Quadrat eine Bedienung ist (Filter im Protokoll). Balken, Strich, Dreieck und Kreuz unterscheiden sich im Umriss; die Liste liest sich ohne Farbe. Bernstein bleibt "ein Agent wartet"; "ansehen" ist Form und Gewicht, keine dritte Lampe.
+
+Regeln für Zeichen:
+
+1. Ein Zeichen kommt zu den Worten hinzu und ersetzt keines. Die Worte behalten die Helligkeit, die die Seite ihnen gab.
+2. Kein Zeichen wird geraten. Die Seite gibt einem Abschnitt nur dann einen Stand, wenn sie die Tatsache hält (`PageLayout::section_marked`).
+3. Die Liste der Abschnitte ist die Tafel der Seite: vor jedem Namen das Zeichen, darunter die Legende der gezeigten Zeichen. In der Leiste steht das Zeichen des gelesenen Abschnitts.
+
+Stand der Seite "Einstellungen": Zeichen tragen "Vorlage" (gewählt, keine gewählt, ansehen, wo etwas von der gewählten abweicht), "Worin Panes laufen" (in einer Box; ansehen ohne Box, wenn keine gemacht wird oder ein offenes Pane keine hat), "Installiertes Programm" (ist das installierte und jede Datei passt; ansehen bei Abweichung; nicht da ohne Installation) und "Womit dieser Lauf gestartet wurde" (ansehen, wo eine Zeile warnt). Die übrigen Abschnitte sind Listen und Beschreibungen ohne Zustand.
 
 ## Skizzen
 

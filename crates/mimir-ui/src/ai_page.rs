@@ -2287,8 +2287,24 @@ impl AiPage {
 
     /// The name of a section, and its place in the list of the sections.
     fn section(&mut self, blocks: &mut Vec<AnyElement>, title: String) {
-        self.layout.section(title.clone(), blocks.len());
-        self.push(blocks, block().child(page::section(title)));
+        self.section_marked(blocks, title, None);
+    }
+
+    /// The same for a section of which the page holds how it stands: its
+    /// mark is in the head and in the list of the sections
+    /// (`crate::page_parts`). The switch under the head says the same in
+    /// words; the mark adds to it and replaces nothing.
+    fn section_marked(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        title: String,
+        status: Option<crate::page_parts::Status>,
+    ) {
+        self.layout
+            .section_marked(title.clone(), blocks.len(), status);
+        let stands = status.map(|status| (status, String::new()));
+        let head = crate::page_parts::section_head(title, stands);
+        self.push(blocks, block().child(head));
     }
 
     /// What holds in a section right now, the first thing under its name.
@@ -2352,8 +2368,12 @@ impl AiPage {
                 .text_size(m(TEXT_SMALL))
                 .child(t!("ai.as_of", day = day, time = time).into_owned())
         });
+        // The first section is the access itself: on where a client can
+        // connect right now, off otherwise, as the switch under it shows.
+        let access = crate::page_parts::Status::of(self.admits());
+        let title = t!("ai.access").into_owned();
         self.layout
-            .section(t!("ai.access").into_owned(), blocks.len());
+            .section_marked(title, blocks.len(), Some(access));
         let summary = block()
             .mt(m(PAD))
             .flex()
@@ -2843,7 +2863,15 @@ impl AiPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.section(blocks, t!("ai.developer_title").into_owned());
+        // To be looked at while it is on, as the switch under the head was
+        // left: with it whole kinds of actions pass with one switch each.
+        let stands = if self.state.developer.on {
+            crate::page_parts::Status::Risky
+        } else {
+            crate::page_parts::Status::Off
+        };
+        let title = t!("ai.developer_title").into_owned();
+        self.section_marked(blocks, title, Some(stands));
         self.push(
             blocks,
             block().child(prose(t!("ai.developer_what").into_owned())),
