@@ -22,6 +22,7 @@ use mimir_proto::WhyNoBox;
 
 use plan::Bases;
 
+pub(crate) mod inside;
 mod plan;
 mod why;
 

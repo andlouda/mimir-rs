@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use mimir_proto::{
-    pane_session_number, ErrorCode, Event, Exit, HostCapabilities, PaneAgent, PaneId, Request,
-    Response,
+    pane_session_number, ErrorCode, Event, Exit, HostCapabilities, PaneAgent, PaneId, PaneRuntime,
+    Request, Response,
 };
 use mimir_proto::{AgentEvent, AgentEventKind};
 
@@ -23,7 +23,7 @@ use crate::harden::Hardened;
 use crate::hardware_key::{Attempt, Authenticator, Guard, Held, KeyError, RESERVE};
 use crate::hook_server::HookListener;
 use crate::hooks::{self, HookState};
-use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
+use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec, Wanted};
 use crate::host_keys;
 use crate::host_sessions::{self, HostSessions};
 use crate::key_grant::KeyGrant;
@@ -93,6 +93,10 @@ pub struct CoreOptions {
     pub environment: Vec<(String, Option<String>)>,
     /// The tmux that keeps the sessions of panes opened with one.
     pub tmux: TmuxServer,
+    /// What makes the boxes the panes of this machine run in (`docs/SPEC.md`,
+    /// "Laufzeit eines Panes"). Without it they run without one, as in any
+    /// other terminal.
+    pub boxes: Option<Arc<crate::pane_box::Boxes>>,
     /// Where the core keeps its data as single entries (SSH profiles
     /// first). Without it everything that needs stored data is refused.
     pub data: Option<PathBuf>,
@@ -307,6 +311,7 @@ impl Default for CoreOptions {
             scrollback: TerminalOptions::default().scrollback,
             environment: Vec::new(),
             tmux: TmuxServer::default(),
+            boxes: None,
             data: None,
             place: None,
             ssh_directory: None,
@@ -815,6 +820,10 @@ impl Core {
         // sessions of agents are kept there.
         let host = match &options.home {
             Some(home) => host.home(home.clone()),
+            None => host,
+        };
+        let host = match &options.boxes {
+            Some(boxes) => host.boxes(Arc::clone(boxes)),
             None => host,
         };
         Self::start_on(options, Arc::new(host))
@@ -4887,16 +4896,17 @@ impl State {
         // becomes no pane: the session may have been there before.
         let named = session.is_some();
         let host = Arc::clone(&self.host);
-        let open: start::Open = match mark.clone() {
-            Some(mark) => {
-                let hooks = PaneHooks {
-                    mark,
-                    socket: self.hook_socket.clone(),
-                };
-                Box::new(move || host.open_with_hooks(spec, &hooks))
-            }
-            None => Box::new(move || host.open(spec)),
-        };
+        let hooks = mark.clone().map(|mark| PaneHooks {
+            mark,
+            socket: self.hook_socket.clone(),
+        });
+        // Isolated or not: every pane gets the same (`docs/SPEC.md`,
+        // "Laufzeit eines Panes").
+        let wanted = Wanted::AsSet(match &self.options.boxes {
+            Some(_) => PaneRuntime::Box,
+            None => PaneRuntime::Plain,
+        });
+        let open: start::Open = Box::new(move || host.open_in(spec, hooks.as_ref(), wanted));
         let after: start::After = Box::new(
             move |state: &mut State,
                   opened: Result<Session, HostError>,

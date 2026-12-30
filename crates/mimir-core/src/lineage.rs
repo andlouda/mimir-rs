@@ -209,6 +209,12 @@ pub(crate) fn of_peer(peer: &tokio::net::unix::UCred) -> Option<ProcessId> {
 ///
 /// The direct parent and none further up: there stand the programs that
 /// started the agent, and beneath the agent everything it runs.
+///
+/// Nor a parent that is the first process of a process namespace, as the
+/// box of a pane has one (`crate::pane_box`): every process there that loses
+/// its parent becomes its child, so that it stands above an adapter says
+/// nothing about who started it. In a box it is `mimir` itself, the same for
+/// every pane.
 pub(crate) fn speaker(process: ProcessId, own: Option<&std::path::Path>) -> Option<ProcessId> {
     let program = std::fs::read_link(format!("/proc/{}/exe", process.number));
     if !process.still_runs() {
@@ -228,7 +234,23 @@ pub(crate) fn speaker(process: ProcessId, own: Option<&std::path::Path>) -> Opti
     if speaks_for_itself {
         return Some(process);
     }
-    ancestry(process, seen_in_proc)?.get(1).copied()
+    let parent = ancestry(process, seen_in_proc)?.get(1).copied()?;
+    let status = std::fs::read_to_string(format!("/proc/{}/status", parent.number)).ok()?;
+    (!takes_in_orphans(&status)? && parent.still_runs()).then_some(parent)
+}
+
+/// Whether the process of this `/proc/<pid>/status` is the first one of a
+/// process namespace below the one it is read in: the line `NSpid` has its
+/// number in each, the innermost last. `None` where the line is not there or
+/// does not read.
+pub(crate) fn takes_in_orphans(status: &str) -> Option<bool> {
+    let line = status.lines().find_map(|line| line.strip_prefix("NSpid:"))?;
+    let numbers: Vec<u32> = line
+        .split_whitespace()
+        .map(|number| number.parse().ok())
+        .collect::<Option<_>>()?;
+    let innermost = numbers.last()?;
+    Some(numbers.len() > 1 && *innermost == 1)
 }
 
 /// The file a process was started from.
@@ -423,6 +445,55 @@ mod tests {
         let ring = [(20, 21, 5), (21, 20, 5)];
         assert_eq!(below(process(20, 5), &ring), None);
         assert_eq!(below(process(4242, 5), &ring), None);
+    }
+
+    /// Fails if the first process inside a box counts as whoever started an
+    /// adapter, or if every process of a box does.
+    #[test]
+    fn who_takes_in_orphans_is_read_from_its_numbers() {
+        let status = |numbers: &str| format!("Name:\tx) NSpid: 1\nPid:\t7\nNSpid:\t{numbers}\nVmRSS:\t1\n");
+        assert_eq!(takes_in_orphans(&status("4711\t1")), Some(true));
+        assert_eq!(takes_in_orphans(&status("4711\t12\t1")), Some(true));
+        assert_eq!(takes_in_orphans(&status("4711\t2")), Some(false));
+        assert_eq!(takes_in_orphans(&status("4711")), Some(false));
+        // The first process of the system: read as before.
+        assert_eq!(takes_in_orphans(&status("1")), Some(false));
+        assert_eq!(takes_in_orphans(&status("")), None);
+        assert_eq!(takes_in_orphans(&status("4711\tx")), None);
+        assert_eq!(takes_in_orphans("Name:\tx\n"), None);
+    }
+
+    /// `docs/SPEC.md`, "Wer ist wer": the way up goes through both processes
+    /// of a box, which are the program of Mimir (700 is Mimir itself), and a
+    /// process that lost its parent does not leave it.
+    ///
+    /// Fails if the walk ends at a process because it is Mimir's program and
+    /// not because it is this very process: then 810 would not be found.
+    #[test]
+    fn an_agent_in_a_box_is_found_below_the_first_process_of_its_pane() {
+        // 810 `mimir box`, 811 the first one inside, 812 the agent, 813 its
+        // adapter; 820 was orphaned and taken in by 811. 910 to 912 are the
+        // box of another pane.
+        let processes = [
+            (700, 1, 100),
+            (810, 700, 200),
+            (811, 810, 210),
+            (812, 811, 220),
+            (813, 812, 230),
+            (820, 811, 240),
+            (910, 700, 300),
+            (911, 910, 310),
+            (912, 911, 320),
+        ];
+        let stops = [1, 700];
+        let roots = |peer| {
+            let line = ancestry_below(peer, &stops, machine(&processes)).expect("a whole line");
+            let in_line = |root: u32| crate::peer_lineage::comes_from(&line, &[root]);
+            (in_line(810), in_line(910))
+        };
+        assert_eq!(roots(process(813, 230)), (true, false));
+        assert_eq!(roots(process(820, 240)), (true, false));
+        assert_eq!(roots(process(912, 320)), (false, true));
     }
 
     /// Finding M13: the number of a process that ended was given to another
