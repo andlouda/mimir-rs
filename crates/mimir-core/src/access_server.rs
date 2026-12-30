@@ -124,6 +124,7 @@ use tokio::time::timeout;
 use crate::access::{ClientInfo, Knock, Peer, Service};
 use crate::peer_lineage::PeerCheck;
 
+mod asking;
 pub(crate) mod knocks;
 mod seats;
 
@@ -715,8 +716,9 @@ async fn attend(
                 return;
             }
         };
-        let (id, tool) = match next {
-            Ok(Incoming::Message(ClientMessage::Call { id, tool })) => (id, tool),
+        let (id, tool, wants_notice) = match next {
+            Ok(Incoming::Message(ClientMessage::Call { id, tool })) => (id, tool, false),
+            Ok(Incoming::Message(ClientMessage::CallWithNotice { id, tool })) => (id, tool, true),
             Ok(Incoming::Message(ClientMessage::Hello { .. })) => {
                 let refusal = refused(None, RefusalCode::Protocol, SECOND_HELLO);
                 send(stream, &refusal).await;
@@ -754,13 +756,9 @@ async fn attend(
         }
         last = Some(id);
 
-        let answer = tokio::select! {
-            biased;
-            answer = shared
-                .service
-                .call_from(listed.connection, &listed.client, id, tool) => answer,
-            // Returning drops the future of the call.
-            () = gone(stream.get_ref()) => return,
+        let answered = asking::answered(stream, shared, listed, id, tool, wants_notice).await;
+        let Some(answer) = answered else {
+            return;
         };
         let line = if id_of(&answer) == Some(id) {
             encode(&answer)
@@ -812,7 +810,9 @@ async fn greet<'a>(
             name,
             key,
         }) => (protocol, role, name, key),
-        Incoming::Message(ClientMessage::Call { id, .. }) => {
+        Incoming::Message(
+            ClientMessage::Call { id, .. } | ClientMessage::CallWithNotice { id, .. },
+        ) => {
             let refusal = refused(Some(id), RefusalCode::Protocol, HELLO_FIRST);
             send(stream, &refusal).await;
             return None;
@@ -1051,6 +1051,8 @@ fn id_of(message: &ServerMessage) -> Option<u64> {
         | ServerMessage::Forwards { id, .. }
         | ServerMessage::AgentSessions { id, .. }
         | ServerMessage::Resumed { id, .. } => Some(*id),
+        // No answer: nothing the service gives back may be one.
+        ServerMessage::Asking { .. } => None,
         ServerMessage::Refused { id, .. } => *id,
     }
 }

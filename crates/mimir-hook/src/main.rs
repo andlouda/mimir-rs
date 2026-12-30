@@ -68,6 +68,7 @@ use mimir_judge::names::DIRECTORY;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+mod answerer;
 mod check;
 mod home;
 mod record;

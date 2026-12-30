@@ -66,6 +66,10 @@ fn the_list_holds_the_shortcuts_of_the_window_of_a_pane_of_the_sidebar_and_of_th
             // Simple AI commands unasked in the active pane, or asked again
             // (21 December 2026).
             "ctrl-shift-x",
+            // Auto mode of the active pane, and off in every pane (30
+            // December 2026).
+            "ctrl-shift-t",
+            "ctrl-shift-alt-t",
             // The page "Verlauf" of the active pane (22 December 2026).
             "ctrl-shift-h",
             "ctrl-shift-y",

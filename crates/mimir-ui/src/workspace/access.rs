@@ -119,6 +119,14 @@ pub enum Ask {
     Panes(oneshot::Sender<Vec<PaneInfo>>),
     /// Carry out a tool that passed every check of the gate.
     CarryOut(Tool, Answer),
+    /// The same for `Tool::OpenPane`, with a pane that begins in this
+    /// directory of this machine: where the shell of the pane it comes from
+    /// stands. The gate says it, as the system told it; no client names one.
+    OpenIn {
+        tool: Tool,
+        directory: String,
+        reply: Answer,
+    },
     /// The Git remote of the directory each of these panes works in, for the
     /// panes whose remote is known. Panes that are isolated or gone are
     /// not asked and not answered.
@@ -508,6 +516,16 @@ impl Workspace {
                 let _ = reply.send(self.pane_infos());
             }
             Ask::CarryOut(tool, reply) => self.carry_out(tool, reply, window, cx),
+            Ask::OpenIn {
+                tool,
+                directory,
+                reply,
+            } => {
+                self.wished_directory = Some(directory);
+                self.carry_out(tool, reply, window, cx);
+                // For that pane and no other, also if none was asked for.
+                self.wished_directory = None;
+            }
             Ask::Remotes { panes, answer } => self.remotes_for(panes, answer, window, cx),
             Ask::ShellWaits { pane, answer } => self.shell_waits_for(pane, answer, window, cx),
             Ask::CursorLine { pane, answer } => {
@@ -1746,6 +1764,13 @@ impl Workspace {
                 let _ = reply.send(Err(refusal(
                     RefusalCode::Invalid,
                     "What a client may do in a pane is not for the window to carry out.",
+                )));
+            }
+            // It lives in the gate, which ends it itself.
+            Tool::EndAutoMode { .. } => {
+                let _ = reply.send(Err(refusal(
+                    RefusalCode::Invalid,
+                    "Auto mode of a pane is not for the window to end.",
                 )));
             }
             // The pane comes into view and is marked; the keyboard stays

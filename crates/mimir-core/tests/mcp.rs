@@ -61,7 +61,7 @@ impl Connection for Fake {
         self.heard.borrow_mut().push(message.clone());
         match message {
             ClientMessage::Hello { .. } => Ok(self.hello.clone()),
-            ClientMessage::Call { id, tool } => {
+            ClientMessage::Call { id, tool } | ClientMessage::CallWithNotice { id, tool } => {
                 let mut answer = self.answer.borrow_mut();
                 (*answer)(*id, tool)
             }
@@ -275,6 +275,7 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             id,
             panes: panes(),
             isolated: 2,
+            auto_mode: Vec::new(),
         },
         Tool::ReadPane { pane, .. } => ServerMessage::Content {
             id,
@@ -285,7 +286,11 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
             blanked: 0,
         },
         Tool::OpenPane { .. } | Tool::ConnectProfile { .. } | Tool::OpenHostSession { .. } => {
-            ServerMessage::Opened { id, pane: 9 }
+            ServerMessage::Opened {
+                id,
+                pane: 9,
+                auto_mode: false,
+            }
         }
         Tool::ListHostSessions { .. } => ServerMessage::HostSessions {
             id,
@@ -337,6 +342,7 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
                     pane: 1,
                     highest: None,
                     simple_commands_unasked: true,
+                    auto_mode: false,
                     permissions: 2,
                     approval_sets: vec!["MR review".to_owned()],
                 },
@@ -344,6 +350,7 @@ fn obliging(id: u64, tool: &Tool) -> io::Result<ServerMessage> {
                     pane: 2,
                     highest: Some(Level::Write),
                     simple_commands_unasked: false,
+                    auto_mode: false,
                     permissions: 0,
                     approval_sets: Vec::new(),
                 },
@@ -400,6 +407,7 @@ fn access(id: u64) -> ServerMessage {
         tools,
         // Pane 1 lets simple commands run unasked, as `panes` says.
         simple_commands_unasked: vec![1],
+        auto_mode: Vec::new(),
     }
 }
 
@@ -998,6 +1006,11 @@ fn every_call() -> Vec<(&'static str, Value, Tool)> {
                 session: "0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e".into(),
                 name: Some("resumed".into()),
             },
+        ),
+        (
+            "end_auto_mode",
+            json!({"pane": 3}),
+            Tool::EndAutoMode { pane: 3 },
         ),
     ]
 }
@@ -2720,6 +2733,12 @@ fn every_refusal_is_a_result_that_says_why() {
             ("send_enter", json!({"pane": 3})),
             "The user did not confirm this action in Mimir's window",
         ),
+        // Not a no: asked, and to be called again.
+        (
+            RefusalCode::Asked,
+            ("run_command", json!({"pane": 3, "command": "sudo ls"})),
+            "Nothing ran yet.",
+        ),
         (
             RefusalCode::Invalid,
             focus.clone(),
@@ -2980,7 +2999,11 @@ fn an_answer_of_the_wrong_kind_is_not_passed_on() {
                     marker: None,
                     blanked: 0,
                 },
-                3 => ServerMessage::Opened { id, pane: 3 },
+                3 => ServerMessage::Opened {
+                    id,
+                    pane: 3,
+                    auto_mode: false,
+                },
                 _ => ServerMessage::Content {
                     id,
                     pane: 1,
@@ -3861,6 +3884,7 @@ fn every_answer_is_one_line_whatever_a_pane_shows() {
                     simple_commands_unasked: false,
                 }],
                 isolated: 0,
+                auto_mode: Vec::new(),
             }),
         },
     );
@@ -4209,7 +4233,11 @@ fn the_whole_way_from_a_client_to_a_socket_and_back() {
         listener,
         vec![
             line_of(&greeting),
-            line_of(&ServerMessage::Opened { id: 1, pane: 5 }),
+            line_of(&ServerMessage::Opened {
+                id: 1,
+                pane: 5,
+                auto_mode: false,
+            }),
         ],
     );
     let mut output = Vec::new();
@@ -4483,6 +4511,7 @@ fn an_answer_that_is_not_who_waits_does_not_pass_for_one() {
                 id,
                 panes: panes(),
                 isolated: 0,
+                auto_mode: Vec::new(),
             })
         },
     );

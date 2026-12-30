@@ -395,6 +395,8 @@ fn each_level_names_the_tools_it_covers() {
             "resize_split",
             "set_width",
             "move_pane",
+            // The no to auto mode of a pane (30 December 2026).
+            "end_auto_mode",
             "detach_pane",
             "open_reference",
             "open_link",
@@ -848,6 +850,7 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         limits_lost: false,
         limits_not_kept: false,
         withheld_panes: Default::default(),
+        isolated_elsewhere: Default::default(),
         // Session names and ids of entries, no entry of the log.
         isolated_by_seal: Default::default(),
         released_sessions: Default::default(),

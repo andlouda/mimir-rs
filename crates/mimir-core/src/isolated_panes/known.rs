@@ -618,7 +618,7 @@ pub(super) enum Asked<'a> {
 /// last; or, from the disk alone, that one stood, unless a lifting began
 /// after it had ended.
 #[derive(Debug, Default)]
-struct Word {
+pub(super) struct Word {
     /// The turn in which this run noted one of them last, and whether that
     /// one stood.
     noted: Option<(u64, bool)>,
@@ -633,7 +633,7 @@ impl Word {
     /// One more entry, in which turn this run noted it, if it did, and
     /// whether it may loosen anything ([`Known::may_loosen`]): a lifting that
     /// may not says that a pane ran isolated there, and ends nothing.
-    fn take(&mut self, turn: Option<u64>, entry: &PaneEntry, may_loosen: bool) {
+    pub(super) fn take(&mut self, turn: Option<u64>, entry: &PaneEntry, may_loosen: bool) {
         let stood = entry.stood();
         let one = if stood {
             let until = entry.until_ms.unwrap_or(u64::MAX).max(entry.since_ms);
@@ -665,7 +665,7 @@ impl Word {
     /// `vouched`: whether a lifting may be believed that only the disk says.
     /// Where it may not, any entry says that a pane ran isolated there, and
     /// none that this is over.
-    fn stands(&self, vouched: bool) -> bool {
+    pub(super) fn stands(&self, vouched: bool) -> bool {
         match (self.noted, self.stood_until) {
             (Some((_, stood)), _) => stood,
             (None, until) if !vouched => until.is_some() || self.lifted_since.is_some(),

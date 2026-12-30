@@ -56,9 +56,9 @@ pub use own_rules::{
 };
 
 pub use mimir_judge::call::{
-    hook_output, is_directory, judged_fields, reason, verdict, verdict_only_bar, Call, Decision,
-    Verdict, DIRECTORY, HOME, MAX_CHECK_LINE, MAX_FIELD, MAX_HOMES, MAX_INPUT, MODED_VERSION,
-    NEWER, PERMISSION_MODE, PLACED_VERSION, RULES, TOOLS,
+    auto_leaves_out, hook_output, is_directory, judged_fields, reason, verdict, verdict_only_bar,
+    Call, Decision, Verdict, DIRECTORY, HOME, HOOKS_FOLLOW_AUTO_MODE, MAX_CHECK_LINE, MAX_FIELD,
+    MAX_HOMES, MAX_INPUT, MODED_VERSION, NEWER, PERMISSION_MODE, PLACED_VERSION, RULES, TOOLS,
 };
 
 /// The matcher of the group of the checking hook: letters and `|` only,
@@ -429,6 +429,34 @@ pub fn verdict_on(call: &Call, reading: &PatternReading) -> Verdict {
 /// which hold cannot be left behind on the way.
 pub async fn verdict_within(call: Call, reading: PatternReading, patience: Duration) -> Verdict {
     let work = tokio::task::spawn_blocking(move || verdict_on(&call, &reading));
+    match tokio::time::timeout(patience, work).await {
+        Ok(Ok(verdict)) => verdict,
+        _ => Verdict::ask("late"),
+    }
+}
+
+/// [`verdict_on`] for an agent in a pane the user has in auto mode: where
+/// that leaves the question out ([`auto_leaves_out`]), [`Verdict::AUTO`]. Not
+/// where it cannot be said which of the user's patterns hold.
+pub fn verdict_in_auto(call: &Call, reading: &PatternReading) -> Verdict {
+    let verdict = verdict_on(call, reading);
+    let patterns = reading.patterns.iter();
+    let own: Vec<Vec<String>> = patterns.map(|own| own.words.clone()).collect();
+    if !reading.doubtful && auto_leaves_out(call, &own, &verdict) {
+        Verdict::AUTO
+    } else {
+        verdict
+    }
+}
+
+/// [`verdict_in_auto`] away from the runtime, within `patience`, as
+/// [`verdict_within`].
+pub async fn auto_verdict_within(
+    call: Call,
+    reading: PatternReading,
+    patience: Duration,
+) -> Verdict {
+    let work = tokio::task::spawn_blocking(move || verdict_in_auto(&call, &reading));
     match tokio::time::timeout(patience, work).await {
         Ok(Ok(verdict)) => verdict,
         _ => Verdict::ask("late"),

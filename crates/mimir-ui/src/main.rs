@@ -1045,6 +1045,11 @@ fn main() -> ExitCode {
     // The window is gone and its last picture is written: a Mimir started
     // now keeps the window, while the programs here are still ending.
     drop(only_run);
+    // Auto mode of the panes ends with the run, and the log says so.
+    if let Some(access) = &access_at_the_end {
+        let gate = Arc::clone(&access.gate);
+        gate_work_at_the_end.push(move || gate.end_auto_with_the_run());
+    }
     // What the user changed last about the access of clients is written.
     if let Some(access) = &access_at_the_end {
         gate_work_at_the_end.log_what_is_owed(&access.gate);
@@ -1976,6 +1981,48 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             gate_work.change(&access.gate, change, shows_it());
                         }
                     }
+                    // The same for auto mode of a pane.
+                    WorkspaceEvent::AutoMode { pane, on, site } => {
+                        if let Some(access) = &access {
+                            let change = UserChange::AutoMode {
+                                pane: pane.0,
+                                site: *site,
+                                on: *on,
+                            };
+                            gate_work.change(&access.gate, change, shows_it());
+                        }
+                    }
+                    // A pane an AI client opened beside one in auto mode:
+                    // the gate looks up itself whether it takes it over.
+                    WorkspaceEvent::AutoInherit { pane } => {
+                        if let Some(access) = &access {
+                            let gate = Arc::clone(&access.gate);
+                            let (pane, after) = (pane.0, shows_it());
+                            gate_work.push(move || {
+                                gate.inherit_auto_mode(pane);
+                                after();
+                            });
+                        }
+                    }
+                    WorkspaceEvent::AutoOfferSettled { pane } => {
+                        if let Some(access) = &access {
+                            access.gate.auto_offer_settled(pane.0);
+                        }
+                    }
+                    // Off in each pane it is on in, at once: the gate says
+                    // which those are, whatever the window last heard.
+                    WorkspaceEvent::AutoModeAllOff => {
+                        if let Some(access) = &access {
+                            for pane in access.gate.auto_switched() {
+                                let change = UserChange::AutoMode {
+                                    pane,
+                                    site: mimir_core::access::PaneSite::Local,
+                                    on: false,
+                                };
+                                gate_work.change(&access.gate, change, shows_it());
+                            }
+                        }
+                    }
                     // The bar lists of the checking hook. A rule that is
                     // put in holds at once; the rest once the gate has
                     // logged and kept it.
@@ -2294,6 +2341,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                 AiPageEvent::StateRequested
                                 | AiPageEvent::PaneIsolationToggled(_)
                                 | AiPageEvent::PaneSimpleToggled(_)
+                                | AiPageEvent::AutoModeAllOff
                                 | AiPageEvent::LogRequested
                                 | AiPageEvent::HooksRequested
                                 | AiPageEvent::VaultRequested
@@ -2390,7 +2438,16 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     // through is read anew below, and the marks of the
                     // panes follow at once. The seals of what the user
                     // took away while it was locked go now.
+                    // And auto mode of the panes ends with a vault that is
+                    // locked, in every window: it does not come back.
                     WorkspaceEvent::VaultChanged => {
+                        if let Some(access) = &access {
+                            if access.gate.rights_wait_for_vault() {
+                                access.gate.vault_was_locked();
+                            }
+                            let gate = Arc::clone(&access.gate);
+                            gate_work.push(move || gate.log_auto_ends());
+                        }
                         if let (false, Some(access)) = (beside, &access) {
                             gate_work.settle(&access.gate, shows_it());
                         }

@@ -403,6 +403,7 @@ async fn a_client_reaches_the_window_through_socket_gate_and_log() {
             id: 1,
             panes: vec![pane(1)],
             isolated: 1,
+            auto_mode: Vec::new(),
         }
     );
     // And the log says who did what: the refused hello, the client the user
@@ -583,6 +584,14 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         patterns_place: _,
         // Pane numbers only, no entry of the log.
         simple_commands_unasked: _,
+        // The panes in auto mode, why it ended last in each, and those a
+        // client opened: pane numbers and fixed words, no entry of the log.
+        auto_mode: _,
+        auto_rests: _,
+        auto_ended: _,
+        auto_inherit: _,
+        auto_offer: _,
+        auto_barred: _,
         // What holds, and the settings presets by id and name: no entry of
         // the log.
         presets: _,
@@ -600,6 +609,8 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         limits_lost: _,
         limits_not_kept: _,
         withheld_panes: _,
+        // Panes by their numbers, no entry of the log.
+        isolated_elsewhere: _,
         // What the user allowed for a pane alone: tools, keys and words the
         // user chose, no entry of the log.
         pane_permissions: _,

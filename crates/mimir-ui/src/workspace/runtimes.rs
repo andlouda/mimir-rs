@@ -89,8 +89,14 @@ impl Workspace {
     /// The request for a new pane: in what the user asked for it alone; in a
     /// box for one a client opens, whatever is set, wherever this machine
     /// makes one; else in what is set. A client has no way to ask for one
-    /// without a box.
-    pub(super) fn request_for_pane(&mut self, session: Option<String>, by_client: bool) -> Request {
+    /// without a box. `directory`: where the gate said that a client's pane
+    /// begins; else at home.
+    pub(super) fn request_for_pane(
+        &mut self,
+        session: Option<String>,
+        by_client: bool,
+        directory: Option<String>,
+    ) -> Request {
         let (columns, rows) = (FIRST_COLUMNS, FIRST_ROWS);
         // A session that runs already keeps what it has.
         let is_new = session
@@ -102,14 +108,14 @@ impl Workspace {
             Some(runtime) => Request::OpenPaneIn {
                 runtime,
                 command: None,
-                directory: None,
+                directory,
                 session,
                 columns,
                 rows,
             },
             None => Request::OpenPane {
                 command: None,
-                directory: None,
+                directory,
                 session,
                 columns,
                 rows,

@@ -12,7 +12,7 @@ use crate::limits::Limit;
 
 mod judging;
 
-pub use judging::{verdict, verdict_only_bar};
+pub use judging::{auto_leaves_out, verdict, verdict_only_bar};
 
 /// The tools the hook checks, as Claude Code names them, in the order of
 /// the matcher.
@@ -147,6 +147,29 @@ pub const RULES: [&str; 34] = [
     "program_unreadable",
 ];
 
+/// **The owner's switch, off until he says otherwise** (finding M1 of the
+/// second review of auto mode, 30 December 2026; `docs/SPEC.md`, "Automodus
+/// eines Panes", "Hooks"; the question is in `docs/BLOCKED.md`): whether the
+/// checking hooks leave their questions about `rm` and about another machine
+/// out for an agent in a pane in auto mode.
+///
+/// - `false`: every hook asks as it did before there was auto mode. On this
+///   machine its own verdict stands whatever the socket says (finding Q1 of
+///   the sixth review), and Mimir says the word `auto` to nobody.
+/// - `true`: the word counts, bounded by what the gate checks (auto mode, and
+///   that neither the shell nor the call has left the directory auto mode
+///   began in) and on this machine by what `mimir_hook` checks itself as well
+///   (the hard list, and who answers).
+///
+/// It holds for the hooks on a host too. There the scripts ask about `rm` and
+/// other machines only because Mimir says so, but the pane is known by its
+/// mark alone, which a program of the same user on the host can read out of
+/// another pane; on this machine the line of parents of the caller is held
+/// against it.
+///
+/// Switching it on is this one line. Both ways are tested whatever it says.
+pub const HOOKS_FOLLOW_AUTO_MODE: bool = false;
+
 /// What the hook tells Claude Code. There is no "allow".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Decision {
@@ -213,6 +236,14 @@ impl Verdict {
         rule: "none",
     };
 
+    /// No decision, where the rules would ask and the user has the pane of
+    /// the agent in auto mode (`docs/SPEC.md`, "Automodus eines Panes",
+    /// "Hooks"). Never an "allow": Claude Code's own rules apply.
+    pub const AUTO: Verdict = Verdict {
+        decision: Decision::None,
+        rule: "pane_auto",
+    };
+
     pub fn deny(rule: &str) -> Self {
         Self {
             decision: Decision::Deny,
@@ -227,22 +258,40 @@ impl Verdict {
         }
     }
 
-    /// The line the socket answers with.
+    /// The line the socket of this machine answers with. A question that is
+    /// left out for auto mode has a word of its own, `auto`: the hook here
+    /// holds its own question against any `none`
+    /// (`mimir_hook::check`), and one of before does not read the word and
+    /// asks.
     pub fn answer_line(&self) -> String {
         match self.decision {
+            Decision::None if *self == Self::AUTO => "auto\n".to_owned(),
             Decision::None => "none\n".to_owned(),
             decision => format!("{} {}\n", decision.word(), self.rule),
         }
     }
 
-    /// An answer as the hook reads it: exactly `deny <rule>`, `ask <rule>`
-    /// or `none`, with its line break, the rule one of [`RULES`]. `None`
-    /// for anything else.
+    /// The line the scripts on a host are answered with. They ask about
+    /// `rm` and other machines only because Mimir says so, so "no decision"
+    /// is enough for them, in whichever version they are.
+    pub fn host_answer_line(&self) -> String {
+        match self.decision {
+            Decision::None => Self::NONE.answer_line(),
+            _ => self.answer_line(),
+        }
+    }
+
+    /// An answer as the hook reads it: exactly `deny <rule>`, `ask <rule>`,
+    /// `none` or `auto`, with its line break, the rule one of [`RULES`].
+    /// `None` for anything else.
     pub fn parse_answer(told: &[u8]) -> Option<Self> {
         let text = std::str::from_utf8(told).ok()?;
         let line = text.strip_suffix('\n')?;
         if line == "none" {
             return Some(Self::NONE);
+        }
+        if line == "auto" {
+            return Some(Self::AUTO);
         }
         let (word, rule) = line.split_once(' ')?;
         let rule = RULES.iter().find(|known| **known == rule)?;

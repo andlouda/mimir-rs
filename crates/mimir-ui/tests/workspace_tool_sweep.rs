@@ -90,7 +90,7 @@ const MAY_BE_ASKED: [&str; 55] = [
 ];
 
 /// The requests no tool may cause, each with what it would reach.
-const NEVER_ASKED: [(&str, &str); 51] = [
+const NEVER_ASKED: [(&str, &str); 53] = [
     ("SetPaneRuntime", "the boxes of all panes to come"),
     ("SetUpVault", "the vault"),
     ("UnlockVault", "the vault"),
@@ -128,6 +128,10 @@ const NEVER_ASKED: [(&str, &str); 51] = [
     ("SetLocalRecordLevel", "the record of the agents"),
     ("KeepIsolation", "the isolation of a pane"),
     ("FromIsolatedPane", "which panes are isolated"),
+    // The gate asks these two of the core itself, never the window for a
+    // tool (`mimir_ui::access::WindowExecutor`).
+    ("ShellPlace", "where the shell of a pane stands"),
+    ("PaneOfProcess", "in which pane a program runs"),
     ("SaveProfile", "the profiles"),
     ("SaveProfileForm", "the profiles"),
     ("DeleteProfile", "the profiles"),
@@ -336,7 +340,7 @@ fn no_tool_the_window_carries_out_asks_the_core_for_what_no_tool_may_reach(
         // The gate answers these itself: the window is never handed them.
         if matches!(
             tool.name(),
-            "list_panes" | "wait_for" | "current_access" | "list_pane_rights"
+            "list_panes" | "wait_for" | "current_access" | "list_pane_rights" | "end_auto_mode"
         ) {
             continue;
         }
@@ -449,8 +453,9 @@ fn a_request_is_allowed_or_barred_and_never_both() {
     // another, taking it back, a master password by a key, and keeping only
     // the ways into the vault that are here; and the three about what a pane
     // runs in: opening one in a named runtime, asking what each runs in, and
-    // whether this machine makes a box.
-    assert_eq!(listed, 106);
+    // whether this machine makes a box; and the two the gate asks for auto
+    // mode: where the shell of a pane stands, and which pane a client runs in.
+    assert_eq!(listed, 108);
     // What only a page may read is among what may be asked at all.
     for name in STATUS_READS {
         assert!(MAY_BE_ASKED.contains(&name), "{name}");

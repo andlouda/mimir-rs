@@ -2074,7 +2074,7 @@ async fn connection(mut stream: UnixStream, shared: Arc<Shared>, _slot: OwnedSem
             )
             .await;
             if let Some(verdict) = checked {
-                let answer = verdict.answer_line();
+                let answer = verdict.host_answer_line();
                 let _ = timeout(
                     hook_server::WRITE_PATIENCE,
                     stream.write_all(answer.as_bytes()),

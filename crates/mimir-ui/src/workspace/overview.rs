@@ -62,6 +62,7 @@ impl Workspace {
                     minimized: self.is_minimized(pane),
                     isolated: self.isolated.contains(&pane),
                     simple_commands_unasked: self.simple_commands_unasked(pane),
+                    auto_mode: self.in_auto_mode(pane),
                     server: self.is_server_pane(pane),
                     ending: self.ended.get(&pane).map(|exit| match exit {
                         Exit::Lost => Ending::Unreachable,

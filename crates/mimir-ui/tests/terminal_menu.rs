@@ -479,6 +479,16 @@ fn entries_with_words(
         ),
         ("menu-public-key", words("menu.public_key"), None),
         ("menu-simple-commands", simple, Some("ctrl-shift-x")),
+        (
+            "menu-auto-mode",
+            words("menu.auto_mode"),
+            Some("ctrl-shift-t"),
+        ),
+        (
+            "menu-auto-all-off",
+            words("menu.auto_all_off"),
+            Some("ctrl-shift-alt-t"),
+        ),
         ("menu-record", words("menu.record"), Some("ctrl-shift-h")),
     ]
 }

@@ -74,6 +74,7 @@ mod access;
 mod agent;
 mod arrange;
 mod asking_bar;
+mod auto_mode;
 mod bars;
 mod branch;
 pub mod button_hint;
@@ -120,6 +121,7 @@ pub use agent::{
 pub use access::{
     time_left_text, visible_text, Ask, ANSWER_REST, BLANK_RUN, QUESTION_LINES, QUESTION_SHARE,
 };
+pub(crate) use auto_mode::vault_lock_words;
 pub use branch::BRANCHES_EVERY;
 pub use hosts_without_pane::HOSTS_WITHOUT_PANE_EVERY;
 pub use past_sessions::{Patience as ResumePatience, HELD_BACK};
@@ -165,6 +167,11 @@ actions!(
         /// Asks the core to let simple AI commands run unasked in the
         /// active pane, or to have them asked again.
         ToggleSimpleCommands,
+        /// Asks the core to put the active pane into auto mode (confirmed
+        /// in the bar that comes), or ends its auto mode at once.
+        ToggleAutoMode,
+        /// Ends auto mode of every pane at once.
+        EndAllAutoMode,
         /// Shows the page "Verlauf" with the record of what the agents of
         /// the active pane did.
         ShowRecord,
@@ -298,6 +305,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(
             terminal::SIMPLE_COMMANDS_KEYS,
             ToggleSimpleCommands,
+            Some(KEY_CONTEXT),
+        ),
+        KeyBinding::new(terminal::AUTO_MODE_KEYS, ToggleAutoMode, Some(KEY_CONTEXT)),
+        KeyBinding::new(
+            terminal::AUTO_ALL_OFF_KEYS,
+            EndAllAutoMode,
             Some(KEY_CONTEXT),
         ),
         KeyBinding::new(terminal::RECORD_KEYS, ShowRecord, Some(KEY_CONTEXT)),
@@ -486,6 +499,23 @@ pub enum WorkspaceEvent {
         on: bool,
         site: mimir_core::access::PaneSite,
     },
+    /// The user wants a pane in auto mode (`on`, after the bar that asks),
+    /// or out of it. Only the gate decides, and says so in the next state
+    /// of AI access.
+    AutoMode {
+        pane: PaneId,
+        on: bool,
+        site: mimir_core::access::PaneSite,
+    },
+    /// The gate said that this pane, which an AI client opened, takes auto
+    /// mode over from the pane it was opened beside: now is the moment. The
+    /// gate decides again and logs it.
+    AutoInherit { pane: PaneId },
+    /// The window asks the user about auto mode of this pane, which an AI
+    /// client opened: the gate offers it no more.
+    AutoOfferSettled { pane: PaneId },
+    /// The user ends auto mode of every pane, at once.
+    AutoModeAllOff,
     /// The user asked for something on the page about AI that the
     /// workspace does not decide: a switch, a disconnect. Or that page was
     /// opened and asks for what is true now.
@@ -988,6 +1018,15 @@ pub struct Workspace {
     /// What the user has just confirmed there, for the moment in which the
     /// window does it.
     lift_confirmed: Option<mimir_core::access::Widening>,
+    /// The panes an AI client opened about whose auto mode the window has
+    /// told the gate or asked the user: each once; see `auto_mode`.
+    auto_settled: std::collections::BTreeSet<u64>,
+    /// How the vault locks itself, as the core said it last: auto mode of
+    /// every pane ends with it; see `auto_mode`. `None` until it said so.
+    vault_locks: Option<mimir_proto::VaultAutoLock>,
+    /// Where the pane a client is just having opened begins
+    /// ([`Ask::OpenIn`]).
+    wished_directory: Option<String>,
     /// What that page works with: the two files, Mimir's hook and the
     /// audit log, as the owner said.
     hooks_setup: HooksSetup,
@@ -1393,6 +1432,9 @@ impl Workspace {
             preset_asked: None,
             lifts_asked: 0,
             lift_confirmed: None,
+            auto_settled: std::collections::BTreeSet::new(),
+            vault_locks: None,
+            wished_directory: None,
             hooks_setup: HooksSetup::default(),
             vault_state: None,
             vault_shell_settings: Vec::new(),
@@ -1857,6 +1899,10 @@ impl Workspace {
         // The marks of the panes whose simple AI commands run unasked, and
         // the words of their menus, follow what the gate says.
         if self.simple_commands_changed(&before, &state) {
+            self.update_sidebar(cx);
+            cx.notify();
+        }
+        if self.auto_mode_changed(&before, &state, cx) {
             self.update_sidebar(cx);
             cx.notify();
         }
@@ -3572,7 +3618,9 @@ impl Workspace {
         if let Some(name) = &name {
             self.opening.insert(name.clone());
         }
-        let request = self.request_for_pane(session, by_client);
+        // For this pane and no other; kept for the second try below.
+        let directory = self.wished_directory.take();
+        let request = self.request_for_pane(session, by_client, directory.clone());
         let response = self.client.send(request);
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
@@ -3616,6 +3664,7 @@ impl Workspace {
                         this.persistence = Persistence::None;
                         this.notice =
                             Some(t!("notice.tmux_missing", reason = message).into_owned());
+                        this.wished_directory = directory;
                         this.request_pane(placement, None, opened, window, cx);
                         cx.notify();
                     }
@@ -3623,6 +3672,7 @@ impl Workspace {
                     // run: it opens as every other pane does there.
                     Response::NoBox { why, .. } if by_client && why.is_machines() => {
                         this.machine_has_no_box = true;
+                        this.wished_directory = directory;
                         this.request_pane(placement, name, opened, window, cx);
                     }
                     // Never without one instead: that is the user's to ask
@@ -4191,9 +4241,11 @@ impl Workspace {
             let state = self.ai_state.clone();
             let rows = self.pane_rows();
             let now = self.ai_now;
+            let vault_locks = self.vault_locks;
             let page = cx.new(|cx| {
                 let mut page = AiPage::new(state, cx);
                 page.set_panes(rows, cx);
+                page.set_vault_locks(vault_locks, cx);
                 if let Some(now) = now {
                     page.set_now(now, cx);
                 }
@@ -4719,6 +4771,7 @@ impl Workspace {
                     }
                     // The time without use was kept: the page marks it.
                     Response::VaultLocking { locking } => {
+                        this.vault_locks_by_itself(&locking, cx);
                         if let Some((page, _)) = &this.vault {
                             page.update(cx, |page, cx| page.set_locking(locking, cx));
                         }
@@ -4876,7 +4929,11 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let said = response.await;
             let _ = this.update(cx, |this, cx| {
-                if let (Some((page, _)), Response::VaultLocking { locking }) = (&this.vault, said) {
+                let Response::VaultLocking { locking } = said else {
+                    return;
+                };
+                this.vault_locks_by_itself(&locking, cx);
+                if let Some((page, _)) = &this.vault {
                     page.update(cx, |page, cx| page.set_locking(locking, cx));
                 }
             });
@@ -6321,7 +6378,7 @@ impl Workspace {
             // pane of a server and the tags of the agent with what the
             // checking hook decided ("Hooks prüfen (PreToolUse)").
             tags: self
-                .simple_commands_tag(pane)
+                .unasked_tag(pane)
                 .into_iter()
                 .chain(self.pane_tags(pane, None))
                 .collect(),
@@ -6338,7 +6395,11 @@ impl Workspace {
     /// are added where they stand.
     fn pane_tags(&self, pane: PaneId, host: Option<&str>) -> Vec<tags::Tag> {
         let server = self.is_server_pane(pane).then(tags::server_tag);
-        let isolated = self.isolated.contains(&pane).then(tags::isolated_tag);
+        let isolated = self
+            .isolated
+            .contains(&pane)
+            .then(tags::isolated_tag)
+            .or_else(|| self.isolated_elsewhere_tag(pane));
         // Kept back by a seal until the vault is open: a mark of its own,
         // never the user's isolation.
         let withheld = self.is_withheld(pane).then(tags::withheld_tag);
@@ -7213,6 +7274,8 @@ impl Workspace {
                 self.answer_way(pane, *connect, window, cx);
             }
             TerminalViewEvent::SimpleCommandsRequested => self.toggle_simple_commands_of(pane, cx),
+            TerminalViewEvent::AutoModeRequested => self.toggle_auto_mode_of(pane, cx),
+            TerminalViewEvent::AutoAllOffRequested => self.auto_mode_all_off(cx),
             TerminalViewEvent::PublicKeyRequested => self.open_key_picker(pane, cx),
             // The record of the pane whose menu it was, as the action in
             // the agent panel shows it for the active pane.
@@ -7837,10 +7900,11 @@ impl Workspace {
         pane: PaneId,
         isolated: fn() -> tags::Tag,
     ) -> impl Iterator<Item = tags::Tag> {
-        self.simple_commands_tag(pane)
+        self.unasked_tag(pane)
             .into_iter()
             .chain(self.is_server_pane(pane).then(tags::server_tag))
             .chain(self.isolated.contains(&pane).then(isolated))
+            .chain(self.isolated_elsewhere_tag(pane))
             .chain(self.is_withheld(pane).then(tags::withheld_tag))
     }
 
@@ -8106,7 +8170,9 @@ impl Workspace {
         });
         // The mark that the user lets simple AI commands run unasked here
         // stands first and never gives way: the name is cut before it.
-        let unasked = self.simple_commands_tag(id);
+        // Auto mode says more than the switch for simple commands: where
+        // both are on, its mark is the one that never gives way.
+        let unasked = self.unasked_tag(id);
         // The tags stand at the right end, before the buttons, and give way
         // first: whole or not at all, in the room the name leaves.
         let tags = self.header_tags(id);
@@ -8690,6 +8756,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_sessions))
             .on_action(cx.listener(Self::toggle_isolation))
             .on_action(cx.listener(Self::toggle_simple_commands))
+            .on_action(cx.listener(Self::toggle_auto_mode))
+            .on_action(cx.listener(Self::end_all_auto_mode))
             .on_action(cx.listener(Self::show_active_record))
             .on_action(cx.listener(Self::allow_ai))
             .on_action(cx.listener(Self::refuse_ai))

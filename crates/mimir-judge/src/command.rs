@@ -49,6 +49,7 @@ mod environment;
 mod escapes;
 mod fallback;
 mod glob;
+mod hard;
 mod hook_files;
 mod lexing;
 mod named;
@@ -58,6 +59,7 @@ mod place;
 mod private_keys;
 mod program;
 mod reach;
+mod recalled;
 mod rule_words;
 mod segment;
 mod shapes;
@@ -71,6 +73,7 @@ use environment::{
 };
 use escapes::{as_written_named, decode_escapes};
 use glob::{expand_braces, Glob, Piece};
+pub use hard::{auto_limits, auto_limits_shown, rm_is_wide, Ground, HardLimit};
 use lexing::{flatten, lex, Found, Segment};
 pub use own_names::{
     at_home, directory_is_protected, holds_protected_files, names_hook_file, names_hook_file_of,

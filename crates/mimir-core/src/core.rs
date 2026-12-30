@@ -4348,6 +4348,22 @@ impl State {
                 });
                 return;
             }
+            Request::ShellPlace { pane } => {
+                self.shell_place(pane, reply);
+                return;
+            }
+            Request::PaneOfProcess { pid } => {
+                // As the question about isolated panes: Mimir's alone.
+                if stamp.is_client() {
+                    let _ = reply.send(error(
+                        ErrorCode::Invalid,
+                        "in which pane a process runs is asked by Mimir alone",
+                    ));
+                    return;
+                }
+                self.pane_of_process(pid, reply);
+                return;
+            }
             Request::TmuxOffer { pane } => {
                 self.offer_tmux(pane, reply);
                 return;
@@ -9530,6 +9546,7 @@ mod pane_root;
 mod past_sessions;
 mod peer_inside;
 mod runtimes;
+mod shell_place;
 mod start;
 mod typed_into;
 

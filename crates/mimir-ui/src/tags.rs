@@ -116,12 +116,23 @@ pub fn is_isolated(tag: &Tag) -> bool {
     *tag == isolated_tag() || *tag == isolated_sign_tag()
 }
 
+/// The tag of a pane whose session the user isolated in another window
+/// (`docs/SPEC.md`, "Dieselbe Sitzung in zwei Fenstern"): no AI client
+/// reaches it here either. In the look of "isolated", in words of its own, for
+/// this window has nothing to switch off. It never gives way.
+pub fn isolated_elsewhere_tag() -> Tag {
+    Tag::quiet(t!("tag.isolated_elsewhere").into_owned())
+}
+
 /// The words a tag says on hover: what "isolated" means and what it does not,
 /// for the word and for its sign, beginning with the word, and until when a pane
 /// is withheld; `None` for a tag that says all in its own words.
 pub fn hover_words(tag: &Tag) -> Option<String> {
     if is_isolated(tag) {
         return Some(t!("tag.isolated_about").into_owned());
+    }
+    if *tag == isolated_elsewhere_tag() {
+        return Some(t!("tag.isolated_elsewhere_about").into_owned());
     }
     is_withheld(tag).then(|| t!("tag.withheld_about").into_owned())
 }
@@ -151,7 +162,7 @@ pub fn is_withheld(tag: &Tag) -> bool {
 /// that run unasked has a look of its own ([`TagLook::Unasked`]) and never
 /// gives way either.
 pub fn is_steadfast(tag: &Tag) -> bool {
-    is_server(tag) || is_isolated(tag) || is_withheld(tag)
+    is_server(tag) || is_isolated(tag) || *tag == isolated_elsewhere_tag() || is_withheld(tag)
 }
 
 /// The mark of a pane whose simple AI commands run unasked

@@ -497,6 +497,14 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(HostError::NotSupported("say where a process works")) })
     }
 
+    /// The home of the user the panes of this host run as, and what it
+    /// resolves to where that is another path: absolute paths. Empty where
+    /// the host does not tell; then nobody may take a directory for one that
+    /// is no home.
+    fn login_homes(&self) -> Answer<'_, Result<Vec<String>, HostError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// Whether `path` is a directory on the host that a program could start
     /// in right now. `None` if the host cannot tell; then the path is used
     /// as it is.
@@ -1337,6 +1345,22 @@ impl Host for LocalHost {
         })
     }
 
+    /// The home this program was told, which its shells get too.
+    fn login_homes(&self) -> Answer<'_, Result<Vec<String>, HostError>> {
+        Box::pin(async move {
+            let Some(home) = self.home.clone() else {
+                return Ok(Vec::new());
+            };
+            let resolved = tokio::fs::canonicalize(&home).await.ok();
+            Ok(homes_of(
+                [Some(home), resolved]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|home| directory_text(home.as_os_str().as_bytes())),
+            ))
+        })
+    }
+
     /// Asked of the system: a directory that cannot be looked at is none a
     /// program could start in either.
     fn is_directory<'a>(&'a self, path: &'a str) -> Answer<'a, Option<bool>> {
@@ -1742,6 +1766,17 @@ pub(crate) fn directory_text(told: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(told).ok()?;
     let fits = text.starts_with('/') && text.len() <= MAX_DIRECTORY_BYTES;
     (fits && !text.chars().any(char::is_control)).then(|| text.to_owned())
+}
+
+/// The homes of a user, each once, without the root: that is nobody's.
+pub(crate) fn homes_of(told: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut homes: Vec<String> = Vec::new();
+    for home in told {
+        if home.len() > 1 && !homes.contains(&home) {
+            homes.push(home);
+        }
+    }
+    homes
 }
 
 /// The most bytes of what a host tells about a shell and its children.

@@ -86,6 +86,7 @@ fn place(tool: &Tool) -> usize {
         Tool::ListPaneRights {} => 48,
         Tool::ListAgentSessions { .. } => 49,
         Tool::ResumeAgentSession { .. } => 50,
+        Tool::EndAutoMode { .. } => 51,
     }
 }
 
@@ -352,6 +353,10 @@ fn every_tool() -> Vec<(Tool, &'static str)> {
                 name: None,
             },
             r#"{"type":"resume_agent_session","profile":"local","project":"-home-u-proj","session":"0b7d1c9e-5a3f-4c21-9d8e-7f6a5b4c3d2e"}"#,
+        ),
+        (
+            Tool::EndAutoMode { pane: 3 },
+            r#"{"type":"end_auto_mode","pane":3}"#,
         ),
     ]
 }
@@ -770,6 +775,8 @@ fn the_level_of_every_tool() {
         (Tool::CurrentAccess {}, Level::Read),
         // And so is what holds in the panes a client may see.
         (Tool::ListPaneRights {}, Level::Read),
+        // The no to auto mode of a pane, which nobody asks about.
+        (Tool::EndAutoMode { pane: 3 }, Level::Navigate),
         (
             Tool::ReadRecord {
                 pane: 3,
@@ -1109,6 +1116,7 @@ fn what_mimir_answers() {
                 },
             ],
             isolated: 2,
+            auto_mode: Vec::new(),
         },
         concat!(
             r#"{"type":"panes","id":7,"panes":["#,
@@ -1123,8 +1131,38 @@ fn what_mimir_answers() {
             id: 8,
             panes: Vec::new(),
             isolated: 0,
+            auto_mode: Vec::new(),
         },
         r#"{"type":"panes","id":8,"panes":[],"isolated":0}"#,
+    );
+    // The panes in auto mode, only where there are some.
+    pinned(
+        &ServerMessage::Panes {
+            id: 8,
+            panes: Vec::new(),
+            isolated: 0,
+            auto_mode: vec![2],
+        },
+        r#"{"type":"panes","id":8,"panes":[],"isolated":0,"auto_mode":[2]}"#,
+    );
+    // The word before the answer, for a call that asked for it.
+    pinned(
+        &ServerMessage::Asking {
+            id: 8,
+            pane: Some(2),
+        },
+        r#"{"type":"asking","id":8,"pane":2}"#,
+    );
+    pinned(
+        &ServerMessage::Asking { id: 8, pane: None },
+        r#"{"type":"asking","id":8}"#,
+    );
+    pinned(
+        &ClientMessage::CallWithNotice {
+            id: 8,
+            tool: Tool::ListPanes {},
+        },
+        r#"{"type":"call_with_notice","id":8,"tool":{"type":"list_panes"}}"#,
     );
     pinned(
         &ServerMessage::Content {
@@ -1161,8 +1199,20 @@ fn what_mimir_answers() {
         r#"{"type":"content","id":9,"pane":3,"text":"b","complete":false,"marker":17}"#,
     );
     pinned(
-        &ServerMessage::Opened { id: 7, pane: 9 },
+        &ServerMessage::Opened {
+            id: 7,
+            pane: 9,
+            auto_mode: false,
+        },
         r#"{"type":"opened","id":7,"pane":9}"#,
+    );
+    pinned(
+        &ServerMessage::Opened {
+            id: 7,
+            pane: 9,
+            auto_mode: true,
+        },
+        r#"{"type":"opened","id":7,"pane":9,"auto_mode":true}"#,
     );
     pinned(
         &ServerMessage::Refused {
@@ -1221,6 +1271,7 @@ fn the_words_of_the_small_types() {
     pinned(&RefusalCode::Barred, r#""barred""#);
     pinned(&RefusalCode::Locked, r#""locked""#);
     pinned(&RefusalCode::Key, r#""key""#);
+    pinned(&RefusalCode::Asked, r#""asked""#);
     pinned(&RefusalCode::RateLimited, r#""rate_limited""#);
     pinned(&Side::Right, r#""right""#);
     pinned(&Side::Below, r#""below""#);
@@ -2327,6 +2378,7 @@ fn the_answer_of_current_access_has_its_form() {
                 asks: false,
             }],
             simple_commands_unasked: Vec::new(),
+            auto_mode: Vec::new(),
         },
         r#"{"type":"access","id":4,"levels":{"read":true,"navigate":true,"write":false,"run":false},"tools":[{"tool":"list_panes","level":1,"allowed":true,"asks":false}]}"#,
     );
@@ -2338,8 +2390,21 @@ fn the_answer_of_current_access_has_its_form() {
             levels: Levels::default(),
             tools: Vec::new(),
             simple_commands_unasked: vec![2, 7],
+            auto_mode: Vec::new(),
         },
         r#"{"type":"access","id":5,"levels":{"read":true,"navigate":true,"write":false,"run":false},"tools":[],"simple_commands_unasked":[2,7]}"#,
+    );
+    // The panes in auto mode, only where there are some (30 December 2026):
+    // without one the answer is byte for byte the old one, as above.
+    pinned(
+        &ServerMessage::Access {
+            id: 6,
+            levels: Levels::default(),
+            tools: Vec::new(),
+            simple_commands_unasked: Vec::new(),
+            auto_mode: vec![3],
+        },
+        r#"{"type":"access","id":6,"levels":{"read":true,"navigate":true,"write":false,"run":false},"tools":[],"auto_mode":[3]}"#,
     );
     refused::<Tool>(r#"{"type":"current_access","pane":1}"#);
     refused::<Tool>(r#"{"type":"current_access","rules":true}"#);
@@ -2354,6 +2419,7 @@ fn the_rights_in_the_panes_are_numbers_and_a_switch_and_take_no_argument() {
                 pane: 2,
                 highest: None,
                 simple_commands_unasked: true,
+                auto_mode: false,
                 permissions: 3,
                 approval_sets: Vec::new(),
             }],
@@ -2370,13 +2436,14 @@ fn the_rights_in_the_panes_are_numbers_and_a_switch_and_take_no_argument() {
                 pane: 4,
                 highest: Some(Level::Read),
                 simple_commands_unasked: false,
+                auto_mode: true,
                 permissions: 0,
                 approval_sets: Vec::new(),
             }],
             isolated: 0,
             approval_sets: Vec::new(),
         },
-        r#"{"type":"pane_rights","id":7,"panes":[{"pane":4,"highest":1,"simple_commands_unasked":false,"permissions":0}],"isolated":0}"#,
+        r#"{"type":"pane_rights","id":7,"panes":[{"pane":4,"highest":1,"simple_commands_unasked":false,"auto_mode":true,"permissions":0}],"isolated":0}"#,
     );
     // Sets of approvals by their names and how many rules they have.
     pinned(
@@ -2386,6 +2453,7 @@ fn the_rights_in_the_panes_are_numbers_and_a_switch_and_take_no_argument() {
                 pane: 4,
                 highest: None,
                 simple_commands_unasked: false,
+                auto_mode: false,
                 permissions: 0,
                 approval_sets: vec!["MR review".to_owned()],
             }],
@@ -2431,6 +2499,7 @@ fn every_tool_has_its_plain_form_and_says_whether_it_may_ask() {
         ("focus_pane", false),
         ("current_access", false),
         ("list_pane_rights", false),
+        ("end_auto_mode", false),
         ("list_forwards", false),
         ("add_forward", true),
         // Since 24 December 2026 (finding L3): a forward the client did
