@@ -5683,3 +5683,12 @@ Regel in `docs/SPEC.md`, "Jede Ursache hat ihre eigene Meldung und eine Zeile im
 - **Frage an den Eigentümer:** Die Abnahme im Bericht sagt, Stufe 3 "übersteht einen Neustart". Die Regel hier sagt das Gegenteil: Nach jedem Start sind der Zugang und die Stufen 3 und 4 aus, nur ein Ausschalten bleibt. **Entscheidung bis dahin:** Die Regel bleibt (die sicherere Fassung); nach dem Neustart lässt sich die Stufe wieder einschalten, mit einem neuen Ja.
 - **Frage:** Fragt das Fenster nach einer Stufe, deren Ja nichts werden kann? **Entscheidung:** nein, es sagt den Grund und den Weg. Ausgenommen ist, was trotz gesperrtem Tresor geht (das Register wurde in diesem Lauf gelesen, und die Stufe ist nicht weggenommen).
 - **Offen:** "Immer" als Antwort auf die Frage eines Clients, aus dem nichts wurde, sagt das Fenster weiter nicht; der Kern kennt die Ursache jetzt, aber niemand fragt danach.
+
+## Die Breite der Sidebar gehört dem Nutzer (30. Dezember 2026, Zweig `w-side`)
+
+Regel in `docs/SPEC.md`, "Sidebar", "Breite".
+
+- **Frage:** Ein Kennzeichen, das nie weicht, hat keinen Platz, und die Kante darf sich nicht bewegen. Was gibt nach? **Entscheidung:** die Höhe. Der Name wird bis auf sechs Zeichen gekürzt (wie der Name eines Hosts), dann stehen die Kennzeichen ganz in einer Zeile darunter.
+- **Frage:** Soll der Eintrag eines Agenten seine Höhe wechseln, wenn ein Werkzeug anläuft? **Entscheidung:** nein. Der Platz für ein Werkzeug wird immer mitgerechnet; nur ein ungewöhnlich langer Name ändert die Höhe.
+- **Frage:** Die kleinste Breite steigt damit von 96 auf 122 Pixel (Schriftgröße 14). **Entscheidung:** ja, damit ein Kennzeichen immer in eine Zeile passt. Eine früher schmaler gezogene Breite bleibt beim Start, wie sie war; dort bricht ein Kennzeichen in sich um.
+- **Gefunden:** "Tresor zu" bekam in der Sidebar Platz, wurde aber nie gezeichnet. **Entscheidung:** Es steht jetzt da, wie die anderen.
