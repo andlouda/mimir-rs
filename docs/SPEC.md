@@ -2787,7 +2787,10 @@ Alle Schritte vor dem Programm müssen gelingen, sonst endet die Box mit einem S
 - in Mimirs Laufzeitverzeichnis die Unterverzeichnisse `ssh` (geteilte SSH-Verbindungen) und `ssh-keys` (kurzlebige Dateien einer Anmeldung);
 - der Sitzungsbus und `systemd` des Nutzers, der Bus für Bedienungshilfen;
 - die Sockets der Anzeige (Wayland, `/tmp/.X11-unix`, die X-Berechtigung) und die Steuersockets verbreiteter Fensterverwaltungen;
-- die Sockets von Docker und Podman, auch die ohne Root-Rechte und der in `DOCKER_HOST`.
+- die Sockets von Docker und Podman, auch die ohne Root-Rechte und der in `DOCKER_HOST`;
+- `/dev/input` und `/dev/uinput`: Wer in der Gruppe `input` ist (auf Raspberry Pi OS der erste Nutzer), läse dort sonst jede Taste.
+
+Nur noch lesbar ist `/sys/fs/cgroup`: Wer in eine Prozessgruppe schreiben darf, die dem Nutzer gehört, kann alle Prozesse darin beenden, auch die anderer Panes.
 
 Aus der Umgebung verschwinden die Variablen, die dorthin zeigen: `TMUX`, `TMUX_PANE`, `DBUS_SESSION_BUS_ADDRESS`, `WAYLAND_DISPLAY`, `DISPLAY`, `XAUTHORITY` und die der Fensterverwaltungen.
 
@@ -2811,6 +2814,8 @@ Aus der Umgebung verschwinden die Variablen, die dorthin zeigen: `TMUX`, `TMUX_P
 - Tasten und Bildschirm unter X11 oder Xwayland, wo eine Anzeige läuft: Der X-Server hört auch auf einen Socket ohne Dateinamen.
 - Das Netz und Sockets ohne Dateinamen: Beides teilen sich alle Panes.
 - Andere Sockets im Laufzeitverzeichnis (Ton, GnuPG, SSH-Agent) und solche, die erst nach dem Start des Panes entstehen, etwa ein neu gestarteter Wayland-Server. Dasselbe gilt für ein Verzeichnis eines Mimir, das nach dem Start des Panes gelöscht und neu angelegt wird.
+- Ein Verzeichnis, das über einen zweiten Weg erreichbar ist (etwa ein zweiter Mount desselben Laufwerks): Verdeckt wird der Ort, den Mimir kennt.
+- Das Beenden über Prozessgruppen: Ein Programm kann sich in einem eigenen Namensraum eine neue Sicht auf seine Gruppe einhängen. Gehört sie dem Nutzer, kann es alles darin beenden (nicht lesen und nicht hineintippen).
 - Root, der Kernel und Panes ohne Box: Ein Programm in einem Pane ohne Box erreicht jedes andere Pane.
 
 **Was in der Box anders ist:** `sudo`, `su` und jedes andere Programm mit Setuid-Recht wirken nicht. `ps` und `kill` sehen nur das eigene Pane. Dateien von root erscheinen als `nobody`. Es gibt keinen Schlüsselbund, kein `systemctl --user` und keine Programme mit Fenster. **Mit dem Programm des Panes endet alles, was es gestartet hat**, auch ein Prozess im Hintergrund, den `nohup` oder ein doppelter Fork sonst überleben ließe.
@@ -2830,7 +2835,7 @@ Von außen ist der erste Prozess eines Panes mit Box der äußere (`mimir box`);
 
 ### Stand
 
-Wird mit jedem Paket nachgeführt. Der Stand des ersten Pakets steht unten unter "Stand der Box".
+(30. Dezember 2026.) **Geschrieben, nicht gebaut und nicht gemessen:** `mimir box` mit allen Schritten; die Frage, ob ein Rechner eine Box baut, und warum nicht; die Laufzeit hinter der Host-Schnittstelle (`can_box`, `open_in`, `runtime_of`); die Regeln aus "Wer ist wer". **Noch nicht eingeschaltet:** Das Programm gibt dem Kern keine Boxen mit (`CoreOptions::boxes`), jedes Pane läuft also weiter ohne Box, und die Sätze auf der Seite "KI" gelten unverändert. **Es fehlen:** die Einstellung `pane_runtime`, die Wahl je Pane, der Knopf "ohne Box öffnen", die Liste der Panes ohne Box mit Grund auf den Seiten "KI" und "Einstellungen", die Laufzeit in den Werkzeugen der KI-Clients und im Audit-Log. Eingeschaltet wird erst, wenn das alles da ist: Sonst verlöre der Nutzer `sudo` in jedem Pane, ohne zu sehen warum und ohne es ändern zu können.
 
 ## Isolation: was über ein Terminal hinaus gilt
 

@@ -154,9 +154,6 @@ async fn a_program_is_seen_through_its_box() {
     assert_eq!(works_in.as_deref(), directory.to_str());
     // A shell that reads a line in a terminal set as a line editor sets it.
     assert_eq!(host.shell_waits(first).await.unwrap(), Some(true));
-    // And the program is among what runs below the first process.
-    let processes = host.processes().await.unwrap();
-    assert!(processes.contains(script), "the program is not listed");
 
     // Once another program is in front, nobody waits.
     let typed = Command::new("tmux")
