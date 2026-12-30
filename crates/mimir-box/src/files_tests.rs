@@ -99,8 +99,10 @@ fn a_listener_of_the_box_is_asked_once() {
     let files = files(Vec::new(), Vec::new());
     let first = judged(&files, &place.at("s"), &members);
     let own = sys::new_socket(libc::AF_UNIX, libc::SOCK_STREAM).expect("a socket");
-    let to = address_through(&held(&place.at("s")));
-    if sys::connect_to(own.as_fd(), &to).is_ok() && sys::listener_of(own.as_fd()).is_err() {
+    // Held for as long as it is reached through its number.
+    let file = held(&place.at("s"));
+    sys::connect_to(own.as_fd(), &address_through(&file)).expect("connected");
+    if sys::listener_of(own.as_fd()).is_err() {
         eprintln!("SKIP: this kernel does not say who listens (before 6.5)");
         return;
     }

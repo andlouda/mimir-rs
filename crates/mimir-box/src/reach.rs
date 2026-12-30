@@ -352,7 +352,7 @@ pub(crate) enum Leads {
     Here,
     ToEverybody,
     /// Nowhere, with the error the system has for it.
-    Nowhere(i32),
+    NoWay(i32),
 }
 
 /// What can be said of an address without asking the system.
@@ -410,11 +410,11 @@ pub(crate) fn route_answer(answer: &[u8]) -> Option<Leads> {
             3..=5 => Leads::ToEverybody,
             // No way there, by the word of the table: the system says the
             // same to whoever tries.
-            _ => Leads::Nowhere(libc::ENETUNREACH),
+            _ => Leads::NoWay(libc::ENETUNREACH),
         }),
         AN_ERROR => {
             let error = i32::from_ne_bytes(answer.get(16..20)?.try_into().ok()?);
-            (error < 0).then(|| Leads::Nowhere(-error))
+            (error < 0).then(|| Leads::NoWay(-error))
         }
         _ => None,
     }
@@ -441,7 +441,7 @@ fn machine(
 ) -> Verdict {
     match leads(to, scope) {
         Some(Leads::Away) => Verdict::Go,
-        Some(Leads::Nowhere(error)) => Verdict::No(error),
+        Some(Leads::NoWay(error)) => Verdict::No(error),
         Some(Leads::ToEverybody) | None => Verdict::No(libc::EACCES),
         Some(Leads::Here) => here(to, port, about, connects, around),
     }

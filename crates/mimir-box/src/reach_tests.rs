@@ -107,13 +107,13 @@ fn the_question_about_a_route_and_its_answer() {
     assert_eq!(route_answer(&answer(24, 3)), Some(Leads::ToEverybody));
     assert_eq!(
         route_answer(&answer(24, 7)),
-        Some(Leads::Nowhere(libc::ENETUNREACH))
+        Some(Leads::NoWay(libc::ENETUNREACH))
     );
     let mut refused = answer(2, 0);
     refused[16..20].copy_from_slice(&(-libc::EHOSTUNREACH).to_ne_bytes());
     assert_eq!(
         route_answer(&refused),
-        Some(Leads::Nowhere(libc::EHOSTUNREACH))
+        Some(Leads::NoWay(libc::EHOSTUNREACH))
     );
     assert_eq!(route_answer(&answer(3, 1)), None);
     assert_eq!(route_answer(&[0; 8]), None);
