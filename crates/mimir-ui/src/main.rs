@@ -488,6 +488,7 @@ fn main() -> ExitCode {
     let program = std::env::current_exe().unwrap_or_default();
     let boxes = mimir_core::pane_box::Boxes::new(program, variable);
     core_options.boxes = Some(Arc::new(boxes));
+    mimir_core::pane_box::remove_what_boxes_left();
     core_options.pane_runtime = settings.pane_runtime;
     // The helpers Mimir starts itself, found now and for the whole run, before
     // a program runs in a pane; and which of them, or this program, the user

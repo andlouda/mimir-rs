@@ -53,6 +53,8 @@ const LINK: &str = "--link";
 const NAME: &str = "mimir";
 /// How long a box that is tried may take.
 const TRY_PATIENCE: Duration = Duration::from_secs(5);
+/// How old the directory of a box has to be before it counts as left behind.
+const YOUNG: Duration = Duration::from_secs(60);
 /// The most that is read of what it says.
 const MOST_SAID: u64 = 256;
 
@@ -440,6 +442,21 @@ fn started_outside(
         }
     }
     programs
+}
+
+/// Removes what boxes left in `/tmp` and `/dev/shm` whose outer process was
+/// killed (finding N7), beside whoever calls this: it may be much. For the
+/// start of a run.
+pub fn remove_what_boxes_left() {
+    let removes = || {
+        for shared in plan::SHARED {
+            // What stays is only in the way: the next start tries again.
+            let _ = mimir_box::remove_left_in(Path::new(shared), YOUNG);
+        }
+    };
+    let _ = std::thread::Builder::new()
+        .name("left-by-boxes".to_owned())
+        .spawn(removes);
 }
 
 /// Which file lies at a path.

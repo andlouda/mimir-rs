@@ -34,7 +34,7 @@ use rustix::pty::OpenptFlags;
 use rustix::rand::GetRandomFlags;
 
 use crate::other_ways::Mounts;
-use crate::{sys, Refused, Step};
+use crate::{left_behind, sys, Refused, Step};
 
 /// Where the terminals are.
 const TERMINALS: &str = "/dev/pts";
@@ -388,6 +388,8 @@ pub(crate) struct Fresh {
     shared: OwnedFd,
     name: String,
     path: PathBuf,
+    /// Says that its box is there (`crate::left_behind`).
+    _held: Option<OwnedFd>,
 }
 
 impl Fresh {
@@ -435,7 +437,9 @@ fn replace(own: &Own) -> io::Result<Option<Fresh>> {
         name,
         // Nothing is mounted yet that would have to come off.
         path: PathBuf::new(),
+        _held: None,
     };
+    fresh._held = Some(left_behind::hold(&fresh.shared, &fresh.name)?);
     mount_bind(fresh.outside(), through(&fresh.shared))?;
     fresh.path = own.path.clone();
     put_in(&own.path, let_in)?;

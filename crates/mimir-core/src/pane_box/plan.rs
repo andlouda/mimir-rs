@@ -39,7 +39,7 @@ pub(super) const FORGET: [&str; 15] = [
 
 /// The directories every program of the machine shares, of which each box has
 /// its own.
-const SHARED: [&str; 2] = ["/tmp", "/dev/shm"];
+pub(super) const SHARED: [&str; 2] = ["/tmp", "/dev/shm"];
 /// Ways of the whole machine to have a program started outside or to reach
 /// another terminal, and where it hands out keys as they are pressed and
 /// takes made-up ones, for whoever is in the group for it.

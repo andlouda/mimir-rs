@@ -297,30 +297,40 @@ async fn a_box_has_a_tmp_of_its_own_and_takes_it_away() {
     std::fs::remove_file(&outside).expect("removed");
     assert_eq!((said.as_str(), exit), ("0\n0\nx\n", Exit::Code(0)));
     assert!(!Path::new("/tmp").join(&word).exists());
-    let left = std::fs::read_dir("/tmp")
-        .expect("/tmp")
-        .flatten()
-        .any(|entry| entry.path().join(&word).exists());
-    assert!(!left, "the box left its directory behind");
+    assert_eq!(left_in_tmp(&word), 0, "the box left its directory behind");
 }
 
-/// Finding A8. Fails if a program that does not care about the hang-up runs
-/// on after its pane has gone.
+/// The directories in `/tmp` in which a program made this file.
+fn left_in_tmp(word: &str) -> usize {
+    std::fs::read_dir("/tmp")
+        .expect("/tmp")
+        .flatten()
+        .filter(|entry| entry.path().join(word).exists())
+        .count()
+}
+
+/// Finding N7. Fails if the box of a program that does not care about the
+/// hang-up leaves its `/tmp` behind: with as long inside (`AFTER_THE_TERMINAL`
+/// in `relay.rs`) as the core gives the outer process (`HANGUP_GRACE` in
+/// `pty.rs`). That the program itself ends is no proof here, the core sees to
+/// that; for a session of tmux see `pane_box_tmux.rs`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_program_that_ignores_the_end_of_its_pane_ends_all_the_same() {
+async fn a_program_that_ignores_the_end_of_its_pane_leaves_nothing_in_tmp() {
     let place = Place::new();
     if !place.can() {
         return;
     }
     let word = format!("8{}", std::process::id());
-    let script = format!("trap '' HUP TERM INT; echo ready; exec sleep {word}");
+    let script =
+        format!("trap '' HUP TERM INT; echo x > /tmp/{word}; echo ready; exec sleep {word}");
     let (pty, mut events) = place.start(&script);
     until(&mut events, "ready").await;
+    assert_eq!(left_in_tmp(&word), 1, "its own `/tmp` lies there meanwhile");
     drop(events);
     pty.close();
     let began = std::time::Instant::now();
-    while running(&word) > 0 {
-        assert!(began.elapsed() < PATIENCE, "it runs on without a pane");
+    while running(&word) > 0 || left_in_tmp(&word) > 0 {
+        assert!(began.elapsed() < PATIENCE, "it runs on, or left its files");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }

@@ -30,11 +30,13 @@ use std::process::{Command, ExitStatus, Stdio};
 use rustix::pipe::PipeFlags;
 use rustix::process::{DumpableBehavior, Pid, Signal, WaitOptions};
 
+mod left_behind;
 mod other_ways;
 mod relay;
 mod sys;
 mod walls;
 
+pub use left_behind::remove_left_in;
 pub use walls::{Hide, LetIn, Own, Plan, FRESH};
 
 /// The exit code of a box that was not made.

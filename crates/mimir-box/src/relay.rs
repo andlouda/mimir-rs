@@ -28,8 +28,10 @@ const MOST_ON_THE_WAY: usize = 64 << 10;
 /// How long what the program wrote last is offered to a terminal that takes
 /// nothing, once the program has ended.
 const LAST_WORDS: Duration = Duration::from_secs(2);
-/// How long the program has to end once the terminal of its pane is gone.
-const AFTER_THE_TERMINAL: Duration = Duration::from_secs(2);
+/// How long the program has to end once the terminal of its pane is gone. Less
+/// than whoever closed the pane gives this process (two seconds in Mimir's
+/// core): it still has to remove the box's own `/tmp` (finding N7).
+const AFTER_THE_TERMINAL: Duration = Duration::from_secs(1);
 
 /// The terminal of the pane, as this process was started in it.
 pub(crate) struct Outer {

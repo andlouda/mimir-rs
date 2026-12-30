@@ -129,6 +129,43 @@ fn a_home_that_is_closed_right_now_still_has_its_ways_held() {
     }
 }
 
+/// Finding N7. Fails if what a killed box left stays for ever, or if anything
+/// else goes: the directory of a box that runs, one that is just being made,
+/// another name, or what a link of such a name leads to.
+#[test]
+fn only_what_a_box_left_that_is_gone_is_removed() {
+    use rustix::fs::{flock, FlockOperation};
+    let place = tempfile::tempdir().unwrap();
+    let at = |name: &str| place.path().join(name);
+    let made = |name: &str| {
+        std::fs::create_dir(at(name)).unwrap();
+        std::fs::write(at(name).join("file"), "x").unwrap();
+    };
+    let (left, runs) = ("mimir-box-00000000000000aa", "mimir-box-00000000000000bb");
+    let link = "mimir-box-00000000000000cc";
+    let others = ["mimir-box-notes", "project"];
+    for name in [left, runs].into_iter().chain(others) {
+        made(name);
+    }
+    std::os::unix::fs::symlink(at("project"), at(link)).unwrap();
+    // The outer process of a box holds this.
+    let held = std::fs::File::open(at(runs)).unwrap();
+    flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
+
+    mimir_box::remove_left_in(place.path(), YOUNG).unwrap();
+    assert!(at(left).exists(), "it may be one that is just being made");
+    mimir_box::remove_left_in(place.path(), Duration::ZERO).unwrap();
+    assert!(!at(left).exists());
+    for name in [runs].into_iter().chain(others) {
+        assert!(at(name).join("file").exists(), "{name}");
+    }
+    assert!(at(link).is_symlink());
+    // And once its process is gone, however it ended, that one goes too.
+    drop(held);
+    mimir_box::remove_left_in(place.path(), Duration::ZERO).unwrap();
+    assert!(!at(runs).exists());
+}
+
 /// Fails if a place of the core gets lost on the way, if a word of the
 /// program is taken for one of the box, or if the program changes.
 #[test]
