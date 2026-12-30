@@ -67,7 +67,8 @@ impl Setup {
     }
 
     fn yes(&self, ticket: u64) -> Result<Vec<Widening>, WideningRefused> {
-        self.gate.confirm_widenings(Ticket(ticket), AnswerWay::Click)
+        self.gate
+            .confirm_widenings(Ticket(ticket), AnswerWay::Click)
     }
 
     /// The one change that follows the yes: these levels on, the rest as
@@ -95,7 +96,9 @@ impl Setup {
     /// The levels the log says the user confirmed, in its order.
     fn confirmed(&self) -> Vec<Option<u8>> {
         let entries = self.log.entries.lock().unwrap();
-        let lines = entries.iter().filter(|entry| entry.tool == "level_confirmed");
+        let lines = entries
+            .iter()
+            .filter(|entry| entry.tool == "level_confirmed");
         lines.map(|entry| entry.level).collect()
     }
 }
