@@ -207,3 +207,42 @@ fn the_texts_stay_corrected() {
     // The display only where there is one.
     assert_eq!(always(true).len(), always(false).len() + 1);
 }
+
+/// The diagnosis ("Warum die Box ab Werk noch aus ist"). Fails if a failure
+/// nothing else explains is said without the step, the place and the error
+/// the box named, if a place with blanks is cut, or if the snapshot that
+/// leads past a box has no sentence of its own.
+#[test]
+fn a_failure_nothing_else_explains_names_step_place_and_error() {
+    let why = WhyNoBox::Unknown;
+    let bare = reason(why, None);
+    let said = reason(why, Some("hide 13 /home/u/my project/x"));
+    assert_ne!(said, bare);
+    let denied = std::io::Error::from_raw_os_error(13).to_string();
+    for word in ["hide", "/home/u/my project/x", denied.as_str()] {
+        assert!(said.contains(word), "{word}: {said}");
+    }
+    // Without a place, and without an error of the system.
+    let step_only = reason(why, Some("terminal 0"));
+    assert!(step_only.contains("terminal") && step_only != bare, "{step_only}");
+    assert!(reason(why, Some("mounts 13")).contains(denied.as_str()));
+    let placed = reason(why, Some("hide 0 /x"));
+    assert!(placed.contains("/x") && !placed.contains(denied.as_str()));
+    // The snapshot.
+    let snapshot = reason(why, Some("snapshot 0 /home/u/.local/share/mimir-rs"));
+    assert!(snapshot.contains("/home/u/.local/share/mimir-rs"), "{snapshot}");
+    assert!(snapshot.contains("Btrfs"), "{snapshot}");
+    assert!(!snapshot.contains("snapshot 0"), "{snapshot}");
+    // What does not read says no more than before.
+    assert_eq!(reason(why, Some("one-word")), bare);
+    // And on the page and in the notice.
+    let detail = "hide 13 /home/u/x";
+    let page = RuntimeState {
+        set: PaneRuntime::Box,
+        no_box: Some(why),
+        link: Some(detail.to_owned()),
+        panes: Vec::new(),
+    };
+    assert!(page.holds().contains("/home/u/x"));
+    assert!(not_opened(why, Some(detail)).contains("/home/u/x"));
+}

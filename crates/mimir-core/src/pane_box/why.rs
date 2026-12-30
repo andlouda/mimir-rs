@@ -7,11 +7,29 @@ use mimir_box::{Refused, Step};
 use mimir_proto::WhyNoBox;
 use rustix::io::Errno;
 
-/// The line a box that was tried says about its failure: the step and the
-/// number of the error (0 where the system gave none).
+/// The line a box that was tried says about its failure: the step, the
+/// number of the error (0 where the system gave none) and, where the failure
+/// has one, the place, which may hold blanks and stands last for that. A line
+/// break in a name would end the line: it is written as a blank.
 pub(super) fn said(refused: &Refused) -> String {
     let error = refused.error.raw_os_error().unwrap_or(0);
-    format!("{} {error}", refused.step.word())
+    let mut line = format!("{} {error}", refused.step.word());
+    if let Some(path) = &refused.path {
+        line.push(' ');
+        let name = path.to_string_lossy();
+        line.extend(name.chars().map(|sign| if sign.is_control() { ' ' } else { sign }));
+    }
+    line
+}
+
+/// What of such a line is kept for the user where the reason is no other
+/// than [`WhyNoBox::Unknown`]: the line itself, where it begins with a step.
+/// The window makes its sentence from it (`mimir_ui::runtime_view`).
+pub(super) fn kept(line: &str) -> Option<String> {
+    let line = line.trim();
+    let step = line.split_whitespace().next().and_then(Step::of_word)?;
+    // Only what `said` writes: it begins with a step.
+    line.starts_with(step.word()).then(|| line.to_owned())
 }
 
 /// What the system says of namespaces for ordinary users. `None` where it

@@ -35,7 +35,46 @@ pub fn reason(why: WhyNoBox, link: Option<&str>) -> String {
             t!("runtime.why_link_on_the_way", link = link.unwrap_or("?"))
         }
         WhyNoBox::TooSlow => t!("runtime.why_too_slow"),
-        WhyNoBox::Unknown => t!("runtime.why_unknown"),
+        WhyNoBox::Unknown => return unknown(link),
+    }
+    .into_owned()
+}
+
+/// The word of the step at which a place lies where a snapshot leads past
+/// every cover (`mimir_box::Step::Snapshot`).
+const SNAPSHOT: &str = "snapshot";
+
+/// The sentence for a failure nothing else explains. `said` is what the box
+/// that was tried said of it (`mimir_proto::Response::NoBox`, `link`): the
+/// step, the number of the error and the place. Without it, or where it does
+/// not read, the sentence says only that it is not known.
+fn unknown(said: Option<&str>) -> String {
+    let unnamed = || t!("runtime.why_unknown").into_owned();
+    let Some(said) = said else {
+        return unnamed();
+    };
+    let mut words = said.splitn(3, ' ');
+    let (Some(step), Some(number)) = (words.next(), words.next()) else {
+        return unnamed();
+    };
+    let place = words.next().map(str::trim).filter(|place| !place.is_empty());
+    if step == SNAPSHOT {
+        let place = place.unwrap_or("?");
+        return t!("runtime.why_snapshot", place = place).into_owned();
+    }
+    // What the system calls the error, in its own words; nothing for 0.
+    let error = number
+        .parse::<i32>()
+        .ok()
+        .filter(|number| *number != 0)
+        .map(|number| std::io::Error::from_raw_os_error(number).to_string());
+    match (place, error) {
+        (Some(place), Some(error)) => {
+            t!("runtime.why_unknown_at", step = step, place = place, error = error)
+        }
+        (Some(place), None) => t!("runtime.why_unknown_place", step = step, place = place),
+        (None, Some(error)) => t!("runtime.why_unknown_step", step = step, error = error),
+        (None, None) => t!("runtime.why_unknown_only_step", step = step),
     }
     .into_owned()
 }

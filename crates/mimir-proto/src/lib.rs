@@ -2982,8 +2982,12 @@ pub enum Response {
     /// Whether one opens without a box is the user's to say.
     NoBox {
         why: WhyNoBox,
-        /// The link of [`WhyNoBox::LinkOnTheWay`]; missing for every other
-        /// reason.
+        /// What the reason speaks of. For [`WhyNoBox::LinkOnTheWay`] the
+        /// link. For [`WhyNoBox::Unknown`], where the box that was tried
+        /// said it: the word of the step that failed, the number of the
+        /// error of the system (0 where it gave none) and, where the failure
+        /// has one, the place, with a blank between; the place stands last
+        /// and may hold blanks. Missing for every other reason.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link: Option<String>,
     },

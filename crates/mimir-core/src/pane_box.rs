@@ -56,7 +56,7 @@ const TRY_PATIENCE: Duration = Duration::from_secs(5);
 /// How old the directory of a box has to be before it counts as left behind.
 const YOUNG: Duration = Duration::from_secs(60);
 /// The most that is read of what it says.
-const MOST_SAID: u64 = 256;
+const MOST_SAID: u64 = 1024;
 
 /// How a run as `mimir box` ended.
 #[derive(Debug)]
@@ -195,8 +195,22 @@ fn planned(
         variable,
         list: &in_directory,
         can_change: &crate::who_writes::can_change,
+        sockets: &sockets_of_the_machine,
+        names: &|link| std::fs::read_link(link).ok(),
+        whole: &|name| std::fs::canonicalize(name).ok(),
     };
     plan::plan(bases, &machine)
+}
+
+/// Where the system lists every socket of the machine with its name.
+const LISTENING: &str = "/proc/net/unix";
+
+/// The names at which programs of the machine have sockets right now. An
+/// error where the system does not say: a box would then be made without
+/// knowing who listens.
+fn sockets_of_the_machine() -> io::Result<Vec<PathBuf>> {
+    let listing = std::fs::read_to_string(LISTENING)?;
+    Ok(plan::names_of_sockets(&listing))
 }
 
 /// What lies in a directory; nothing where there is none.
@@ -249,6 +263,10 @@ pub struct Boxes {
     tried: Mutex<Option<Result<(), WhyNoBox>>>,
     /// The link on the way to one of `make` that was found last.
     link: Mutex<Option<PathBuf>>,
+    /// What the box that was tried last said of its failure, where the
+    /// reason is no other than [`WhyNoBox::Unknown`]: step, number of the
+    /// error and place (`why::said`).
+    said: Mutex<Option<String>>,
 }
 
 impl Boxes {
@@ -294,6 +312,7 @@ impl Boxes {
             settled: OnceLock::new(),
             tried: Mutex::new(None),
             link: Mutex::new(None),
+            said: Mutex::new(None),
         }
     }
 
@@ -358,6 +377,15 @@ impl Boxes {
         link.clone()
     }
 
+    /// What the box that was tried last said where nothing else says why it
+    /// failed ([`WhyNoBox::Unknown`]): the word of the step, the number of
+    /// the error and, where there is one, the place, in that order with a
+    /// blank between. Without asking anew.
+    pub fn said(&self) -> Option<String> {
+        let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        said.clone()
+    }
+
     /// Where Mimir's directories are, for every box of this run, with their
     /// links resolved. Not before it is known that nobody can lay one
     /// elsewhere, or it would be settled on what a program chose.
@@ -376,7 +404,14 @@ impl Boxes {
         }
     }
 
+    /// Keeps what a box that was tried said, or forgets what the last said.
+    fn keep(&self, said: Option<String>) {
+        *self.said.lock().unwrap_or_else(PoisonError::into_inner) = said;
+    }
+
     fn try_one(&self) -> Result<(), WhyNoBox> {
+        // What an earlier one said is no word about this one.
+        self.keep(None);
         self.is_the_same_program()?;
         self.make_missing();
         // As they are now, and settled by the first real box: this one runs
@@ -410,11 +445,17 @@ impl Boxes {
         if status.success() {
             return Ok(());
         }
-        let mut said = String::new();
+        let mut said = Vec::new();
         if let Some(stdout) = child.stdout.take() {
-            let _ = io::Read::read_to_string(&mut io::Read::take(stdout, MOST_SAID), &mut said);
+            let _ = io::Read::read_to_end(&mut io::Read::take(stdout, MOST_SAID), &mut said);
         }
-        Err(why::why(&said, &why::Facts::of_this_machine()))
+        // A name may be cut in the middle of a sign.
+        let said = String::from_utf8_lossy(&said);
+        let reason = why::why(&said, &why::Facts::of_this_machine());
+        if reason == WhyNoBox::Unknown {
+            self.keep(why::kept(&said));
+        }
+        Err(reason)
     }
 
     /// Whether the file at the path of the program is still the one this run

@@ -41,6 +41,10 @@ pub fn sentence(refused: &Refused) -> String {
             return t!("cli.box_no_program", reason = reason).into_owned();
         }
         (BoxStep::Root, _) => t!("cli.box_root"),
+        (BoxStep::Snapshot, path) => {
+            let place = path.as_ref().map(|path| path.display().to_string());
+            t!("cli.box_snapshot", path = place.unwrap_or_else(|| "?".to_owned()))
+        }
         (BoxStep::Outside, _) => t!("cli.box_no_terminal_outside"),
         (BoxStep::Namespaces | BoxStep::Numbers, _) => t!("cli.box_no_namespaces"),
         (BoxStep::Hide, Some(path)) => {
