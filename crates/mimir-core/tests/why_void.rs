@@ -17,9 +17,11 @@ use mimir_core::access::{
     WIDENING_REST_MS,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditLog, AuditSink, VoidDetails, YES_VOID};
+use mimir_core::data_place::DataPlace;
 use mimir_core::limits::register::LIMITS_NAME;
 use mimir_core::limits::MachineItem;
 use mimir_core::seal::{MemorySeals, Seals, INDEX_NAME};
+use mimir_core::sets::MAX_PANE_SETS;
 use mimir_core::store::Store;
 use mimir_proto::control::{Level, Levels};
 use takings::{Window, MADE, SESSION};
@@ -261,6 +263,134 @@ fn a_level_waits_for_a_vault_nobody_opened_since_the_start() {
     one.gate.settle_seals();
     one.confirms_one(Widening::LevelOn(Level::Write));
     assert_eq!(one.switches_write_on(), Ok(()));
+}
+
+/// What the page "AI" says before it asks. Fails if a level is asked about whose
+/// yes could only come to nothing, or if one is held back that the register was
+/// read to leave alone.
+#[test]
+fn the_levels_that_wait_are_told_before_the_question() {
+    let waiting = |gate: &Gate| {
+        let wait = gate.levels_wait()?;
+        let levels = Level::ALL.into_iter();
+        let levels: Vec<Level> = levels.filter(|level| wait.levels.allows(*level)).collect();
+        Some((levels, wait.why))
+    };
+    let first = setup();
+    assert_eq!(waiting(&first.gate), None, "the vault is open");
+    // It was read in this run: nothing is taken, and level 3 goes on.
+    first.vault.lock();
+    assert_eq!(waiting(&first.gate), None);
+    first.confirms_one(Widening::LevelOn(Level::Write));
+    assert_eq!(first.switches_write_on(), Ok(()));
+    // Taken while it is locked, it can only be given back in the vault.
+    first
+        .gate
+        .take_on_machine(&[MachineItem::Level(Level::Write)]);
+    let locked = |levels: &[Level]| Some((levels.to_vec(), VoidReason::VaultLocked));
+    assert_eq!(waiting(&first.gate), locked(&[Level::Write]));
+    first.vault.unlock();
+    first.gate.settle_seals();
+    assert_eq!(waiting(&first.gate), None);
+
+    // A run in which it was not opened yet: nobody can tell of any above 1.
+    first.vault.lock();
+    let next = window(&first.directory, &first.vault, &first.log, &first.now);
+    let above_1 = [Level::Navigate, Level::Write, Level::Run];
+    assert_eq!(waiting(&next), locked(&above_1));
+    first.vault.unlock();
+    next.settle_seals();
+    assert_eq!(waiting(&next), None);
+}
+
+/// The place for data cannot be used in this run. Fails if the switch is said to have
+/// worked and the level stays off, as it was.
+#[test]
+fn a_level_without_a_place_for_data_is_told() {
+    let settings = AccessSettings {
+        enabled: false,
+        levels: Levels {
+            write: true,
+            ..LEVELS_1_AND_2
+        },
+    };
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = now.clone();
+    let gate = Gate::with_clock(Arc::new(Window), Arc::new(Log::default()), move || {
+        clock.load(Ordering::SeqCst)
+    });
+    // A file stands where the directory should be.
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let place = DataPlace::of_program(Some(file.path()));
+    gate.use_place(&place);
+    assert!(gate.data_unusable());
+    let wait = gate.levels_wait().map(|wait| wait.why);
+    assert_eq!(wait, Some(VoidReason::NoPlace));
+    let clicked = gate.clicked();
+    for (nth, level) in [Level::Navigate, Level::Write].into_iter().enumerate() {
+        let ticket = Ticket(nth as u64 + 1);
+        assert!(gate.ask_to_widen(ticket, Widening::LevelOn(level)));
+        now.fetch_add(WIDENING_REST_MS, Ordering::SeqCst);
+        gate.confirm_widening(ticket, AnswerWay::Click).unwrap();
+    }
+    assert!(!gate.set_settings_ticketed(settings, clicked));
+    assert_eq!(gate.take_void_or(clicked).reason, VoidReason::NoPlace);
+    assert!(!gate.settings().levels.write);
+}
+
+/// Fails if one set more than can be is said to be a mistake of the user's yes.
+#[test]
+fn a_pane_with_as_many_sets_as_can_be_says_so() {
+    let one = setup();
+    let on = |set: &str| UserChange::PaneSet {
+        pane: 1,
+        set: set.to_owned(),
+        on: true,
+    };
+    for number in 0..=MAX_PANE_SETS {
+        let set = one
+            .gate
+            .add_set(one.gate.clicked(), &format!("Set {number}"));
+        let change = on(&set.expect("a set"));
+        one.confirms(&change);
+        let said = one.carries_out(change, one.gate.clicked());
+        let said = said.map_err(|void| void.reason);
+        let expected = if number < MAX_PANE_SETS {
+            Ok(())
+        } else {
+            Err(VoidReason::SetsFull)
+        };
+        assert_eq!(said, expected, "{number}");
+    }
+}
+
+/// The directory of the data takes no lock: here it is not there any more, which
+/// is what a program can make of it without a file system that knows no locks.
+/// Fails if somebody is said to hold it, or if the error is lost.
+#[test]
+fn a_directory_that_takes_no_lock_is_not_a_held_one() {
+    let one = setup();
+    one.confirms_one(Widening::LevelOn(Level::Write));
+    let (data, away) = (
+        one.directory.path(),
+        one.directory.path().with_extension("away"),
+    );
+    std::fs::rename(data, &away).unwrap();
+    let said = one.switches_write_on();
+    std::fs::rename(&away, data).unwrap();
+    let void = said.expect_err("nothing is given");
+    assert_eq!(void.reason, VoidReason::NoLock, "{void:?}");
+    let trouble = void.trouble.expect("what the system said");
+    assert_eq!(trouble.kind, std::io::ErrorKind::NotFound);
+}
+
+/// Fails if a yes that worked, or one nobody can explain, is given a cause.
+#[test]
+fn what_nobody_can_explain_is_said_so() {
+    let one = setup();
+    let clicked = one.gate.clicked();
+    let void = one.gate.take_void_or(clicked);
+    assert_eq!(void.reason, VoidReason::Unknown);
 }
 
 /// Fails if a register or an index that does not read is said to be a locked

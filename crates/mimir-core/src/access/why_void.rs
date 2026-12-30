@@ -10,10 +10,14 @@
 
 use std::path::PathBuf;
 
+use mimir_proto::control::{Level, Levels};
+
 use super::at_click::Seen;
+use super::machine::with_level;
 use super::{Clicked, Gate, PaneSite};
 use crate::audit::{AuditError, LogStep, VoidDetails};
 use crate::limits::register::{Moment, Word};
+use crate::limits::MachineItem;
 use crate::seal::limits::Unsaid;
 use crate::seal::{Reading, SealState};
 use crate::store::StoreError;
@@ -221,6 +225,14 @@ impl Void {
     }
 }
 
+/// Levels a yes would not switch on, and why ([`Gate::levels_wait`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LevelsWait {
+    /// These, each marked as on.
+    pub levels: Levels,
+    pub why: VoidReason,
+}
+
 impl Gate {
     /// The yes is void for this. Always `false`, for whoever answers whether it
     /// was carried out.
@@ -229,11 +241,14 @@ impl Gate {
         false
     }
 
-    /// Whether a yes has to wait for the vault ([`Gate::rights_wait_for_vault`]),
-    /// and it is void then.
-    pub(super) fn yes_waits_for_vault(&self) -> bool {
+    /// Why a right entry has to wait for the vault
+    /// ([`Gate::rights_wait_for_vault`]); `None` where it does not.
+    fn why_vault_is_waited_for(&self) -> Option<VoidReason> {
         let state = self.seal_state();
-        let reason = match state {
+        if !state.waits_for_vault() {
+            return None;
+        }
+        Some(match state {
             SealState::Gone => VoidReason::VaultGone,
             // The seals read, and what the user restricted does not.
             SealState::Unreadable if matches!(self.seals().reading(), Reading::Open(_)) => {
@@ -241,12 +256,47 @@ impl Gate {
             }
             SealState::Unreadable => VoidReason::SealsUnreadable,
             _ => VoidReason::VaultLocked,
-        };
-        let waits = state.waits_for_vault();
-        if waits {
-            self.yes_is_void(reason);
+        })
+    }
+
+    /// Whether a yes has to wait for the vault, and it is void then.
+    pub(super) fn yes_waits_for_vault(&self) -> bool {
+        let why = self.why_vault_is_waited_for();
+        if let Some(why) = why {
+            self.yes_is_void(why);
         }
-        waits
+        why.is_some()
+    }
+
+    /// The levels nothing the user says to the gate can switch on right now:
+    /// for the page "AI" to say so before it asks. The gate decides it anew when
+    /// a yes comes ([`Gate::set_settings_ticketed`]).
+    ///
+    /// Only those that are taken on the machine, or that nobody can tell of: one
+    /// the register was read to leave alone goes on also after the vault locked
+    /// itself.
+    pub fn levels_wait(&self) -> Option<LevelsWait> {
+        let why = if self.data_unusable() {
+            VoidReason::NoPlace
+        } else {
+            self.why_vault_is_waited_for()?
+        };
+        let machine = self.machine_in_force();
+        let mut levels = Levels {
+            read: false,
+            navigate: false,
+            write: false,
+            run: false,
+        };
+        for level in Level::ALL {
+            if machine.is_taken(MachineItem::Level(level)) {
+                levels = with_level(levels, level, true);
+            }
+        }
+        Level::ALL
+            .into_iter()
+            .any(|level| levels.allows(level))
+            .then_some(LevelsWait { levels, why })
     }
 
     /// Whether the log took the entry a yes needs first. Without it the yes is
@@ -337,5 +387,39 @@ impl Gate {
             .audit
             .record_void((self.clock)(), &VoidDetails::of(void));
         self.or_missing(said.is_ok());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether another window's "no" is told by its mark, by the list of clients
+    /// or by the register: each alone has its reason, and one of this window goes
+    /// before all of them.
+    #[test]
+    fn what_was_taken_is_told_by_where_it_is_seen() {
+        let seen = Seen {
+            takes: 0,
+            elsewhere: Moment::default(),
+            clients: 0,
+            nos: 0,
+        };
+        let reason = |now: Seen| Void::between(seen, now).map(|void| void.reason);
+        assert_eq!(reason(seen), None);
+        let elsewhere = Seen {
+            elsewhere: Moment::default().with_beside(1),
+            ..seen
+        };
+        assert_eq!(reason(elsewhere), Some(VoidReason::TakenInRegister));
+        let clients = Seen {
+            clients: 1,
+            ..elsewhere
+        };
+        assert_eq!(reason(clients), Some(VoidReason::ClientsTaken));
+        let nos = Seen { nos: 1, ..clients };
+        assert_eq!(reason(nos), Some(VoidReason::TakenElsewhere));
+        let takes = Seen { takes: 1, ..nos };
+        assert_eq!(reason(takes), Some(VoidReason::TakenHere));
     }
 }

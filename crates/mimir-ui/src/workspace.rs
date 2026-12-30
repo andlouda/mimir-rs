@@ -758,6 +758,9 @@ pub struct Workspace {
     /// their wish, what an AI client did. It is said in the same place and
     /// without the colour of a failure, and a failure is read first.
     note: Option<String>,
+    /// What the window said last about a yes that came to nothing
+    /// (`said`): it goes with the next question.
+    void_said: Option<String>,
     /// The data directory does not open: what the window says about it for
     /// as long as it runs, in a bar of its own before every other notice
     /// (`standing`). While it is there every pane begins isolated.
@@ -1287,6 +1290,7 @@ impl Workspace {
             placements: HashMap::new(),
             notice: None,
             note: None,
+            void_said: None,
             vault_wanted: HashMap::new(),
             keyring_asked: HashMap::new(),
             room: None,
@@ -1805,6 +1809,10 @@ impl Workspace {
         // the vault takes them away without a restart.
         let withheld_changed = self.ai_state.withheld_panes != state.withheld_panes;
         let before = std::mem::replace(&mut self.ai_state, state.clone());
+        if before.levels_wait.is_some() && state.levels_wait.is_none() {
+            self.take_back_void();
+            cx.notify();
+        }
         // A pane that shows a session a seal keeps isolated is isolated as
         // soon as the gate can tell (the vault opened), once in the run.
         if before.isolated_by_seal != state.isolated_by_seal {

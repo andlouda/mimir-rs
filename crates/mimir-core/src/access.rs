@@ -467,7 +467,7 @@ pub use sets::{
 };
 pub use standing::{Approval, StandingList};
 pub use taken_over::{TakenOver, SEALS_CONFIRMED_TOGETHER};
-pub use why_void::{Void, VoidReason};
+pub use why_void::{LevelsWait, Void, VoidReason};
 pub use widening::{Ticket, Widening, WideningRefused, WIDENING_PATIENCE_MS, WIDENING_REST_MS};
 use yes::Yes;
 

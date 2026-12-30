@@ -287,6 +287,21 @@ fn a_log_that_cannot_be_written_is_named_with_its_place() {
     assert!(!one.gate.settings().levels.write);
 }
 
+/// Another program holds the log until the patience is over. Fails if that is
+/// said to be a log that cannot be written, or if the level goes on.
+#[test]
+fn a_log_somebody_holds_is_named_as_held() {
+    let directory = tempfile::tempdir().unwrap();
+    let one = setup(directory.path());
+    let other = std::fs::File::open(directory.path().join("log")).unwrap();
+    other.lock().unwrap();
+    one.yes(Widening::LevelOn(Level::Write));
+    one.switches_write_on();
+    other.unlock().unwrap();
+    assert_eq!(one.void(), [VoidReason::LogHeld]);
+    assert!(!one.gate.settings().levels.write);
+}
+
 /// The order of a lifting (`mimir_ui::gate_changes::lift`): the user's yes,
 /// the mark of the core, the gate. Fails if the gate is asked before the core
 /// has answered, or although the core could not write; if a gate that does

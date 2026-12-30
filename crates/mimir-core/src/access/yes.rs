@@ -564,3 +564,70 @@ impl Gate {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use mimir_proto::control::{PaneInfo, Tool};
+    use serde_json::json;
+
+    use super::super::{Carried, Confirmation, Executor, Refusal, Reply, VoidReason, RULE_KIND};
+    use super::*;
+    use crate::audit::{AuditEntry, AuditError, AuditSink};
+
+    struct Log;
+
+    impl AuditSink for Log {
+        fn record(&self, _entry: &AuditEntry) -> Result<(), AuditError> {
+            Ok(())
+        }
+    }
+
+    /// The window is asked nothing here.
+    struct Window;
+
+    impl Executor for Window {
+        fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn carry_out(&self, _tool: Tool) -> Reply<'_, Result<Carried, Refusal>> {
+            Box::pin(async { Ok(Carried::Done) })
+        }
+
+        fn confirm(&self, _question: Confirmation) -> Reply<'_, bool> {
+            Box::pin(async { false })
+        }
+    }
+
+    /// Something takes the draft of a yes away right before it is put in its
+    /// place, without a mark. Fails if the entry is written, or if that has no
+    /// reason of its own; the third time in a row it is no coincidence.
+    #[test]
+    fn a_draft_that_is_gone_is_no_entry_and_says_so() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(directory.path()).unwrap());
+        let gate = Gate::with_clock(Arc::new(Window), Arc::new(Log), || 1_000_000);
+        gate.use_store(store.clone(), directory.path().to_owned());
+        let id = "aa11aa11aa11aa11aa11aa11aa11aa11";
+        let reasons = [
+            VoidReason::DraftGone,
+            VoidReason::DraftGone,
+            VoidReason::MarksChange,
+        ];
+        for reason in reasons {
+            gate.a_yes_begins();
+            let turn = gate.kept_turn();
+            let put = gate.yes_in_turn(gate.clicked().seen, |yes| {
+                let ready = store.prepare(RULE_KIND, id, Some(&json!({"tool": "a"})));
+                assert!(store.withdraw_prepared());
+                gate.put_draft(yes, &store, &ready.unwrap())
+            });
+            drop(turn);
+            assert_eq!(put, Some(false));
+            assert!(live_value(&store, RULE_KIND, id).is_none());
+            assert_eq!(gate.take_void().map(|void| void.reason), Some(reason));
+        }
+    }
+}

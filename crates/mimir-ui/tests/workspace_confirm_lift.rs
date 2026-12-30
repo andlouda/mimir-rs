@@ -389,6 +389,76 @@ fn a_level_is_switched_on_only_after_the_bar_and_off_at_once(cx: &mut TestAppCon
     );
 }
 
+/// The report of the owner of 30 December 2026: the vault was locked, the bar
+/// asked for level 3 every time, and every yes came to nothing. Fails if the
+/// window asks for what the gate cannot give, says nothing instead, holds back a
+/// level that can go on, or keeps saying it once the vault is open.
+#[gpui::test]
+fn a_level_that_waits_for_the_vault_is_not_asked_about(cx: &mut TestAppContext) {
+    use mimir_core::access::{LevelsWait, VoidReason};
+    use mimir_proto::control::Levels;
+    let mut setup = open_two(cx);
+    let state = |levels_wait: Option<LevelsWait>| mimir_ui::ai_page::AiState {
+        levels_wait,
+        ..Default::default()
+    };
+    let wait = LevelsWait {
+        levels: Levels {
+            read: false,
+            navigate: false,
+            write: true,
+            run: false,
+        },
+        why: VoidReason::VaultLocked,
+    };
+    let set = |setup: &mut Setup, state| {
+        setup.workspace.update(setup.cx, |workspace, cx| {
+            workspace.set_ai_state(state, 1, cx)
+        });
+        setup.cx.run_until_parked();
+    };
+    set(&mut setup, state(Some(wait)));
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    setup.cx.simulate_resize(size(px(1200.), px(9000.)));
+    setup.cx.run_until_parked();
+    assert!(setup.cx.debug_bounds("ai-levels-wait").is_some());
+    assert!(setup.cx.debug_bounds("ai-levels-vault").is_some());
+    let events = told(&mut setup);
+    let page = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.ai_page().cloned())
+        .expect("the page is shown");
+    let toggle = |setup: &mut Setup, level| {
+        page.update(setup.cx, |_, cx| {
+            cx.emit(AiPageEvent::LevelToggled(level, true))
+        });
+        setup.cx.run_until_parked();
+    };
+    toggle(&mut setup, Level::Write);
+    assert_eq!(lift_asked(&mut setup), None);
+    assert_eq!(decided(&events), []);
+    let said = notice_of(&mut setup).expect("the window says why");
+    assert!(
+        said.contains(&mimir_ui::text("void.vault_locked", "en")),
+        "{said}"
+    );
+    // Another level is asked about, and what was said before goes.
+    toggle(&mut setup, Level::Run);
+    assert_eq!(lift_asked(&mut setup), Some(Widening::LevelOn(Level::Run)));
+    assert_eq!(notice_of(&mut setup), None);
+
+    toggle(&mut setup, Level::Write);
+    assert!(notice_of(&mut setup).is_some());
+    set(&mut setup, state(None));
+    assert_eq!(notice_of(&mut setup), None, "the vault is open");
+    assert!(setup.cx.debug_bounds("ai-levels-wait").is_none());
+    toggle(&mut setup, Level::Write);
+    assert_eq!(
+        lift_asked(&mut setup),
+        Some(Widening::LevelOn(Level::Write))
+    );
+}
+
 /// Making a client gives an AI more: the bar asks first, for exactly this
 /// name and level. Removing one is passed on at once. What goes into the
 /// clipboard is the command that names the key file, never the key.

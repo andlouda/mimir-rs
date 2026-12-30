@@ -50,6 +50,7 @@ use super::{
     AccessSettings, AnswerWay, Begun, Clicked, Gate, StandingList, UserChange, USER_ROLE, WINDOW,
 };
 use crate::audit::{AuditEntry, AuditError, AuditOutcome};
+use crate::limits::MachineItem;
 
 /// For how long a ticket has to have stood before its yes counts, by the
 /// gate's clock: the rest of every question.
@@ -688,6 +689,15 @@ impl Gate {
         }
         if !self.use_grants(&wanted) {
             return false;
+        }
+        // Without a place for data nothing can give the level back, and nothing
+        // says so either: it would stay off, and the user would hear nothing.
+        let is_held = |level: Level| {
+            wanted.contains(&Widening::LevelOn(level))
+                && self.machine_in_force().is_taken(MachineItem::Level(level))
+        };
+        if self.data_unusable() && Level::ALL.into_iter().any(is_held) {
+            return self.no_yes(VoidReason::NoPlace);
         }
         let turn = self.kept_turn();
         let done = self.yes_in_turn(clicked.seen, |yes| {

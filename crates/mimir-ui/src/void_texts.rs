@@ -4,9 +4,10 @@
 //! it says the same: the notice at the bottom, a pane that stays isolated, a
 //! settings preset, and the line on the page "Log".
 
-use mimir_core::access::{Void, VoidReason};
+use mimir_core::access::{LevelsWait, Void, VoidReason};
 use mimir_core::audit::VoidDetails;
 use mimir_core::sets::MAX_PANE_SETS;
+use mimir_proto::control::Level;
 use rust_i18n::t;
 
 use crate::ai_page::as_data;
@@ -31,6 +32,32 @@ pub fn lift_void(pane: u64, void: &Void) -> String {
 /// The same about a settings preset of which nothing opened.
 pub fn preset_void(void: &Void) -> String {
     t!("preset.void", why = why_text(void)).into_owned()
+}
+
+/// What the page "AI" says beside the switches of levels no yes can switch on
+/// right now.
+pub fn levels_wait(wait: LevelsWait) -> String {
+    let names: Vec<String> = Level::ALL
+        .into_iter()
+        .filter(|level| wait.levels.allows(*level))
+        .map(|level| level.number().to_string())
+        .collect();
+    t!(
+        "ai.levels_wait",
+        levels = names.join(", "),
+        why = why_text(&wait.why.into())
+    )
+    .into_owned()
+}
+
+/// What the window says to a click on one of them, in the place of the question.
+pub fn level_waits(level: Level, why: VoidReason) -> String {
+    t!(
+        "notice.level_waits",
+        level = level.number(),
+        why = why_text(&why.into())
+    )
+    .into_owned()
 }
 
 /// What the page "Log" says of its line: the same sentence, and the error and

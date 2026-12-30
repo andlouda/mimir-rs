@@ -828,6 +828,7 @@ pub fn ai_state(
         developer,
         developer_withheld: developer.on && !access.gate.developer().on,
         seals: Some(access.gate.seal_state()),
+        levels_wait: access.gate.levels_wait(),
         unconfirmed: access.gate.unconfirmed(),
         kept_limits: access.gate.kept_limits(),
         limits_lost: access.gate.limits_lost(),

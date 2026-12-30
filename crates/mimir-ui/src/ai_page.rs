@@ -102,8 +102,9 @@ use gpui::{
     ScrollHandle, Stateful, Window,
 };
 use mimir_core::access::{
-    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, KeptLimit, ListedClient, ListedSet,
-    MadeClient, OwnPattern, PanePermission, PaneSets, Rule, SealedBefore, SealedKind, Unconfirmed,
+    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, KeptLimit, LevelsWait, ListedClient,
+    ListedSet, MadeClient, OwnPattern, PanePermission, PaneSets, Rule, SealedBefore, SealedKind,
+    Unconfirmed, VoidReason,
 };
 use mimir_core::between_programs::{BetweenPrograms, MadeKeys, Memory};
 use mimir_core::command::{Danger, Pattern};
@@ -272,6 +273,9 @@ pub struct AiState {
     /// (`Gate::seal_state`): no vault, locked, open. `None` until the owner
     /// said it; the page then shows nothing about seals.
     pub seals: Option<SealState>,
+    /// The levels no yes can switch on right now, and why
+    /// (`Gate::levels_wait`): the page says so, and the window does not ask.
+    pub levels_wait: Option<LevelsWait>,
     /// The entries without a valid seal, for the user to confirm or take
     /// away (`Gate::unconfirmed`). Empty unless the vault is open, or
     /// entries wait since one ended.
@@ -1269,6 +1273,8 @@ enum Stop {
     OpenHooks,
     /// The way to the page "Vault", from the part about seals.
     OpenVault,
+    /// The same way, from the switches of the levels.
+    OpenVaultForLevels,
     /// The action, from the part about seals, that says the missing vault
     /// is gone.
     VaultGone,
@@ -1989,6 +1995,7 @@ impl AiPage {
                     | Stop::OpenLog
                     | Stop::OpenHooks
                     | Stop::OpenVault
+                    | Stop::OpenVaultForLevels
                     | Stop::VaultGone
                     | Stop::SealsAnew
                     | Stop::SealNoted
@@ -2357,6 +2364,9 @@ impl AiPage {
         };
         let standing = page_layout::standing(&named(true), &named(false));
         self.standing(blocks, standing, "ai-levels-standing");
+        if let Some(wait) = self.state.levels_wait {
+            self.levels_wait_blocks(blocks, wait, window, cx);
+        }
         let intro = prose(t!("ai.levels_intro").into_owned());
         self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(intro));
 
@@ -2405,6 +2415,34 @@ impl AiPage {
                 .child(detail);
             self.push(blocks, level_block);
         }
+    }
+
+    /// That some levels cannot be switched on right now, why, and the way to
+    /// the page "Vault" where that is what helps.
+    fn levels_wait_blocks(
+        &mut self,
+        blocks: &mut Vec<AnyElement>,
+        wait: LevelsWait,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let said = crate::void_texts::levels_wait(wait);
+        self.standing(blocks, said, "ai-levels-wait");
+        if wait.why != VoidReason::VaultLocked {
+            return;
+        }
+        let open = self.button(
+            Button {
+                stop: Stop::OpenVaultForLevels,
+                act: Act::OpenVault,
+                selector: "ai-levels-vault",
+                label: t!("ai.seals_open_vault").into_owned(),
+                tone: Tone::Framed,
+            },
+            window,
+            cx,
+        );
+        self.push(blocks, block().mt(m(PARAGRAPH_GAP)).flex().child(open));
     }
 
     /// What no switch changes, and how many panes are isolated right now.

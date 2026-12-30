@@ -248,8 +248,8 @@ pub fn say_what_came_to_nothing(
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(why) = voids.recv().await {
             let said = yes_void(&why);
-            let shown = cx
-                .update(|cx| window.update(cx, |workspace, _, cx| workspace.show_notice(said, cx)));
+            let shown =
+                cx.update(|cx| window.update(cx, |workspace, _, cx| workspace.say_void(said, cx)));
             if shown.is_err() {
                 break;
             }
