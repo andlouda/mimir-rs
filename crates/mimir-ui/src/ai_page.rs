@@ -2373,12 +2373,19 @@ impl AiPage {
         let access = crate::page_parts::Status::of(self.admits());
         let title = t!("ai.access").into_owned();
         self.layout
-            .section_marked(title, blocks.len(), Some(access));
+            .section_marked(title.clone(), blocks.len(), Some(access));
+        // It has the head every section has, in the same block as the
+        // sentence, so that no block and no stop of Tab changes its place.
+        // The sentence under it stays the one loud thing on the page.
+        let stands = crate::page_parts::head_standing(access);
+        let head = crate::page_parts::section_head(title, Some(stands))
+            .mt(m(crate::page_parts::FIRST_SECTION_GAP))
+            .debug_selector(|| "ai-access-head".into());
         let summary = block()
-            .mt(m(PAD))
             .flex()
             .flex_col()
             .gap(m(PAD_SMALL))
+            .child(head)
             .child(sentence)
             .children(reason)
             .children(test)
