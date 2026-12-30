@@ -184,6 +184,12 @@ fn a_session_the_core_wants_isolated_comes_back_in_an_isolated_pane(cx: &mut Tes
 
     assert_eq!(typings(&mut setup), [typing_of(3, Some(LINE))]);
     assert_eq!(isolated(&mut setup), [3]);
+    // Written down as what it is: Mimir did it, for want of proof. Fails if
+    // the pane is not among the `unproven` ones there.
+    let how = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.isolation_began(PaneId(3))
+    });
+    assert_eq!(how, mimir_proto::IsolatedHow::Unproven);
 }
 
 // R3-M2. Fails if every resume isolates its pane (drop the look at

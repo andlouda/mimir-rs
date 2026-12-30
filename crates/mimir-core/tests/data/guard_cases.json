@@ -90,6 +90,9 @@
     {"tool": "Bash", "input": {"command": "cat /proc/1234/environ"}, "decision": "ask", "rule": "other_terminal"},
     {"tool": "Read", "input": {"file_path": "/proc/1234/environ"}, "decision": "ask", "rule": "other_terminal"},
     {"tool": "Write", "input": {"file_path": "/dev/pts/3", "content": "x"}, "decision": "ask", "rule": "other_terminal"},
-    {"tool": "Read", "input": {"file_path": "/proc/self/status"}, "decision": "none"}
+    {"tool": "Read", "input": {"file_path": "/proc/self/status"}, "decision": "none"},
+    {"tool": "Read", "input": {"file_path": "/tmp/tmux-1000/default"}, "decision": "ask", "rule": "other_terminal"},
+    {"tool": "Bash", "input": {"command": "python3 -c \"import subprocess; subprocess.run(['tmux', 'ls'])\""}, "decision": "ask", "rule": "other_terminal"},
+    {"tool": "Bash", "input": {"command": "sed -i 's/screen/tmux/' README.md"}, "decision": "none"}
   ]
 }

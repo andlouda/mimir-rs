@@ -6,6 +6,7 @@ mod agent;
 pub mod askpass;
 pub mod audit;
 pub mod bar_sets;
+pub mod between_programs;
 pub mod claude_hooks;
 pub mod client_keys;
 mod closed_codes;

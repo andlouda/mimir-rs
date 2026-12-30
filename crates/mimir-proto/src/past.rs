@@ -103,12 +103,15 @@ fn undecided() -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IsolatedBy {
-    /// The user isolated it in the window (also where the window did so
-    /// for a session that is resumed isolated).
+    /// The user isolated it in the window. In an entry of before 30 December
+    /// 2026 also where Mimir did so for a session it resumed isolated.
     User,
     /// It began isolated: it shows a session that was isolated when its
     /// last pane went, or its profile is one of a server.
     Began,
+    /// Mimir isolated it because it could not rule out that its session ran
+    /// isolated ([`crate::IsolatedHow::Unproven`]).
+    Unproven,
 }
 
 /// How the isolation of a pane ended.

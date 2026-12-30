@@ -21,6 +21,7 @@
 //! environment says ([`VARIABLE`]) counts only for `mimir mcp`, which has
 //! to reach the Mimir that started its pane.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -272,6 +273,28 @@ impl Instance {
     }
 }
 
+/// Every place where the socket of a server of this name (`tmux -L`) of this
+/// user can lie: below `TMUX_TMPDIR`, whatever it says, and below `/tmp`,
+/// which tmux takes where the variable is not set or names no directory. For
+/// whoever has to know that there is none; [`Instance::tmux_socket`] names the
+/// one to expect.
+pub(crate) fn tmux_socket_places(
+    tmux_tmpdir: Option<&OsStr>,
+    user: u32,
+    name: &str,
+) -> Vec<PathBuf> {
+    let below = |directory: &OsStr| {
+        let sockets = PathBuf::from(directory).join(format!("tmux-{user}"));
+        sockets.join(name)
+    };
+    let named = tmux_tmpdir.filter(|directory| !directory.is_empty());
+    named
+        .into_iter()
+        .chain([OsStr::new("/tmp")])
+        .map(below)
+        .collect()
+}
+
 fn absolute(variable: impl Fn(&str) -> Option<String>, name: &str) -> Option<PathBuf> {
     variable(name)
         .map(PathBuf::from)
@@ -292,6 +315,10 @@ fn below_home(
 fn user_data(variable: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     below_home(variable, "XDG_DATA_HOME", &[".local", "share"])
 }
+
+#[cfg(test)]
+#[path = "instance_socket_tests.rs"]
+mod socket_tests;
 
 #[cfg(test)]
 mod tests {

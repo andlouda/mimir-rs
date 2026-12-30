@@ -76,6 +76,13 @@ pub enum Listed {
     /// know (a server of another version, no permission): it says nothing
     /// about any session.
     Refused,
+    /// Mimir finds no program `tmux` on this machine, **and** no socket of its
+    /// server lies where tmux would have put it: a server goes on when the
+    /// program is moved away, or is not on the path of this run. For every
+    /// question about a session that is known the same as no answer; but where
+    /// no entry names one, nobody can be in one either
+    /// (`core/peer_inside.rs`). Only this machine says it.
+    NotInstalled,
 }
 
 /// What tmux's "no" means, by the words it wrote (finding N3 of the review

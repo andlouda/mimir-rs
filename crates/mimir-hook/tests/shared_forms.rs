@@ -192,7 +192,11 @@ fn the_lists_of_the_seventh_review_hold_whatever_the_socket_says() {
     not_asked_by(&socket, &["not_variables"], "variables");
     asked_by(&socket, &["undecided"], "undecided");
     // Finding R5: what reaches another terminal.
-    asked_by(&socket, &["other_terminal"], "other_terminal");
+    asked_by(
+        &socket,
+        &["other_terminal", "other_terminal_unread"],
+        "other_terminal",
+    );
     not_asked_by(&socket, &["not_other_terminal"], "other_terminal");
     // Finding J18 of the review of 24 December 2026: a shell among the
     // arguments of a wrapped program is no shell that text is piped into.

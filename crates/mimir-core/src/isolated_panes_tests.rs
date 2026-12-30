@@ -782,7 +782,7 @@ fn an_entry_that_is_missing_or_was_put_there_makes_the_record_begin_anew() {
 #[test]
 fn a_pane_the_core_began_isolated_is_isolated_at_once() {
     let panes = IsolatedPanes::of(Place::NoPlace);
-    panes.carried(6);
+    panes.carried(6, false);
     assert_eq!(panes.isolated_now(), [6]);
     let session = || Some("pane-6".to_owned());
     let _ = panes.note(6, session(), None, Some(IsolatedHow::Carried), 1_000);

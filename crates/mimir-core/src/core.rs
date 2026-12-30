@@ -268,6 +268,28 @@ pub enum TmuxSocket {
     Path(PathBuf),
 }
 
+impl TmuxSocket {
+    /// Whether the system says that no file lies in any place where tmux
+    /// would have put this socket. Any other answer is "it may": a file of
+    /// whatever kind, also one nobody listens at any more, and a place that
+    /// cannot be looked at. Looks at the disk, two files at most.
+    pub(crate) fn is_nowhere(&self) -> bool {
+        let user = rustix::process::getuid().as_raw();
+        let places = match self {
+            TmuxSocket::Path(path) => vec![path.clone()],
+            TmuxSocket::Name(name) => crate::instance::tmux_socket_places(
+                std::env::var_os("TMUX_TMPDIR").as_deref(),
+                user,
+                name,
+            ),
+        };
+        places.iter().all(|place| {
+            let found = std::fs::symlink_metadata(place);
+            found.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        })
+    }
+}
+
 impl Default for TmuxServer {
     fn default() -> Self {
         Self {
@@ -447,6 +469,9 @@ enum Envelope {
         /// The entry of the session says that its pane was isolated
         /// (`Event::PaneWasIsolated`).
         was_isolated: bool,
+        /// No entry says that it was: nothing proves otherwise
+        /// (`IsolatedHow::Unproven`).
+        is_unproven: bool,
         /// The session is, or cannot be told from, one a pane ran isolated
         /// in under another name (`closed::entered_on_host`): the pane
         /// begins closed as that one.
@@ -1086,6 +1111,7 @@ impl Core {
             vault_seen,
             vault_markers,
             begins_isolated: false,
+            begins_unproven: false,
             begins_closed: None,
             enters_new: false,
             made_here: Vec::new(),
@@ -1724,6 +1750,9 @@ struct State {
     /// (`pane::start`). Set around the one call that opens it and nowhere
     /// else.
     begins_isolated: bool,
+    /// Where it begins isolated: no entry says that the isolation of its
+    /// session stood, and nothing proves that it did not. Set with it.
+    begins_unproven: bool,
     /// The panes that have taken text (`core/typed_into.rs`).
     typed_into: typed_into::TypedInto,
     /// The record of the isolated panes, read only (`isolation_read.rs`).
@@ -2120,6 +2149,7 @@ async fn serve(
                 test,
                 isolated,
                 was_isolated,
+                is_unproven,
                 as_marked,
                 once,
                 seen,
@@ -2134,6 +2164,7 @@ async fn serve(
                 // client for that moment (finding C10 of the review of 24
                 // December 2026).
                 state.begins_isolated = was_isolated;
+                state.begins_unproven = is_unproven;
                 state.begins_closed = as_marked.then_some(mimir_proto::ClosedWhy::SessionUnjudged);
                 let opened = state.open_on_host(*profile, session, size, test, isolated, said);
                 state.not_entering();
@@ -5650,6 +5681,7 @@ impl State {
             terminal.close_to_clients();
         }
         let begins_isolated = std::mem::take(&mut self.begins_isolated);
+        let is_unproven = std::mem::take(&mut self.begins_unproven);
         let pane = PaneId(self.numbers.give());
         let handle = pane::start(
             pane,
@@ -5667,7 +5699,7 @@ impl State {
         // the pane when it says so, this is no isolation "until the pane
         // is placed".
         if begins_isolated {
-            self.isolated_panes.carried(pane.0);
+            self.isolated_panes.carried(pane.0, is_unproven);
         }
         if marked.is_some() && !std::mem::take(&mut self.enters_new) {
             self.isolated_panes.entered(pane.0);
@@ -6309,13 +6341,19 @@ impl State {
                         closed.refresh();
                         let was_isolated = remembered.was_isolated(name)
                             || closed.begins_isolated_on_host(id.as_str(), name);
-                        Ok((profile, known, was_isolated, seen))
+                        // What one of the two says, and not what follows
+                        // where neither proves anything.
+                        let is_said = remembered
+                            .isolated()
+                            .is_some_and(|names| names.contains(name))
+                            || closed.says_it_stood(Some(id.as_str()), name, None);
+                        Ok((profile, (known, was_isolated, !is_said), seen))
                     }
-                    None => Ok((profile, false, false, seen)),
+                    None => Ok((profile, (false, false, false), seen)),
                 }
             });
-            let (profile, known, mut was_isolated, mut seen) = match read.await {
-                Ok(Ok((profile, known, was, seen))) => (Box::new(profile), known, was, seen),
+            let (profile, (known, mut was_isolated, is_unproven), mut seen) = match read.await {
+                Ok(Ok((profile, was, seen))) => (Box::new(profile), was, seen),
                 Ok(Err(response)) => {
                     let _ = reply.send(response);
                     return;
@@ -6362,6 +6400,7 @@ impl State {
                         test: way == Way::Test,
                         isolated: way == Way::IsolatedPane,
                         was_isolated,
+                        is_unproven,
                         as_marked,
                         once,
                         seen: Box::new(seen),

@@ -322,6 +322,7 @@ fn what_is_taken_away_from_ahead_of_the_clock_leaves_its_time() {
         known_since_ms: time,
         accounted_ms: 0,
         entries: 0,
+        lost_before_ms: None,
     };
     store.put(KIND, HORIZON_ID, &ahead).unwrap();
     let panes = opened(place.path());
@@ -458,6 +459,7 @@ fn a_beginning_ahead_of_the_clock_is_not_known_and_not_begun_anew() {
         known_since_ms: crate::record_clock::now_ms() + 2 * AHEAD_MS,
         accounted_ms: 0,
         entries: 0,
+        lost_before_ms: None,
     };
     store.put(KIND, HORIZON_ID, &ahead).unwrap();
     let panes = opened(place.path());

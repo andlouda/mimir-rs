@@ -122,6 +122,7 @@ fn told_record(told: Record) -> ToldRecord {
                 | IsolatedHow::Carried
                 | IsolatedHow::Provisional
                 | IsolatedHow::PlaceUnusable => IsolatedBy::Began,
+                IsolatedHow::Unproven => IsolatedBy::Unproven,
             },
             ended: entry.ended.map(|ended| match ended {
                 Ended::Lifted => IsolationEnd::Lifted,

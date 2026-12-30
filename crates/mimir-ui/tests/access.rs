@@ -573,6 +573,8 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         ai_clients: _,
         clients: _,
         isolated: _,
+        // Two words of the kernel, no entry of the log.
+        between_programs: _,
         test_interface: _,
         rules: _,
         rules_place: _,

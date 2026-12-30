@@ -42,6 +42,8 @@ enum Tmux {
     NoSocket,
     /// It runs and says no for another reason.
     Refuses,
+    /// There is no such program.
+    Missing,
     /// It cannot be started, or does not answer.
     Fails,
     /// It was started and says nothing as long as anybody waits.
@@ -145,6 +147,7 @@ impl Host for Scripted {
                 | Tmux::NoServer
                 | Tmux::NoSocket
                 | Tmux::Refuses
+                | Tmux::Missing
                 | Tmux::Fails
                 | Tmux::Waits => Vec::new(),
             }
@@ -169,6 +172,7 @@ impl Host for Scripted {
                 Tmux::NoServer => Ok(Listed::NoServer),
                 Tmux::NoSocket => Ok(Listed::NoSocket),
                 Tmux::Refuses => Ok(Listed::Refused),
+                Tmux::Missing => Ok(Listed::NotInstalled),
                 Tmux::Fails => Err(HostError::Spawn("scripted: no answer".to_owned())),
             }
         })
@@ -417,6 +421,8 @@ fn a_session_listed_under_another_name_with_what_tells_the_marked_one_is_the_mar
     };
     assert_eq!(seen_in(&stood, Some(&Listed::Partial), "pane-5"), unjudged);
     assert_eq!(seen_in(&stood, None, "pane-5"), unjudged);
+    let missing = Some(&Listed::NotInstalled);
+    assert_eq!(seen_in(&stood, missing, "pane-5"), unjudged);
     assert_eq!(seen_in(&stood, Some(&Listed::Refused), "pane-5"), unjudged);
     for absent in [Listed::NoServer, Listed::NoSocket] {
         assert_eq!(seen_in(&stood, Some(&absent), "pane-5"), UNJUDGED);
@@ -687,6 +693,8 @@ async fn only_tmuxs_own_word_that_no_server_runs_ends_the_look_at_a_session_left
         (Tmux::Refuses, true),
         (Tmux::Partial, true),
         (Tmux::Fails, true),
+        // An entry names a session: a program that went is no evidence.
+        (Tmux::Missing, true),
     ];
     for (tmux, isolated) in cases {
         host.now(tmux.clone());
