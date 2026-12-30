@@ -203,6 +203,7 @@ fn how_an_isolation_began_and_ended_has_its_own_words() {
         let words: Vec<String> = [
             "sessions.record_by_user",
             "sessions.record_by_began",
+            "sessions.record_by_unproven",
             "sessions.record_ended_lifted",
             "sessions.record_ended_gone",
         ]

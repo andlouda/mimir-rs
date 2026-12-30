@@ -99,17 +99,21 @@ impl Workspace {
     /// How the isolation of a pane came, for the core that writes down
     /// which pane runs isolated: only until the window knows whose pane it
     /// is, because of what its profile is for, carried over from the pane
-    /// that showed its session before, or by the user.
+    /// that showed its session before, because nothing proves that its session
+    /// did not run so, or by the user. Where the core itself began the pane
+    /// isolated, it knows better which of these it was, and its word goes
+    /// before this one.
     pub fn isolation_began(&self, pane: PaneId) -> IsolatedHow {
         if self.unclaimed.contains(&pane) {
             IsolatedHow::Provisional
         } else if self.is_server_pane(pane) {
             IsolatedHow::Profile
-        } else if self.was_isolated.contains(&pane) {
+        } else if self.was_isolated.contains(&pane) && self.data_unusable.is_some() {
             // With a data directory that does not open every pane begins so.
-            if self.data_unusable.is_some() {
-                return IsolatedHow::PlaceUnusable;
-            }
+            IsolatedHow::PlaceUnusable
+        } else if self.unproven.contains(&pane) {
+            IsolatedHow::Unproven
+        } else if self.was_isolated.contains(&pane) {
             IsolatedHow::Carried
         } else {
             IsolatedHow::User
@@ -139,6 +143,7 @@ impl Workspace {
         let (said, is_failure) = match why {
             RecordIncomplete::BeforeTheRecord => (t!("notice.isolated_record_before"), false),
             RecordIncomplete::Unsealed => (t!("notice.isolated_record_unsealed"), false),
+            RecordIncomplete::LostEarlier => (t!("notice.isolated_record_lost_earlier"), false),
             RecordIncomplete::Changed => (t!("notice.isolated_record_anew"), true),
             RecordIncomplete::EndedWithoutAWord => {
                 (t!("notice.isolated_record_unfinished"), true)

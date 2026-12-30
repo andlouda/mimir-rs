@@ -93,14 +93,16 @@ Was dir mehr gibt (Zugang einschalten, Stufe einschalten, Isolation aufheben), b
 
 ## Isolierte Panes
 
-- Für KI-Clients gibt es ein isoliertes Pane nicht. Sie erfahren nur die Anzahl.
+- Mimir gibt ein isoliertes Pane keinem KI-Client: kein Lesen, kein Tippen, keine Aufzeichnung davon. Clients erfahren nur die Anzahl. Ein Client, der in einem isolierten Pane läuft, wird abgewiesen, solange er sich nicht absichtlich daraus löst.
 - Desktop-Meldungen nennen nichts daraus.
 - Panes eines Server-Profils beginnen isoliert.
 - Isolieren wirkt sofort, Aufheben braucht deine Bestätigung. Danach bleibt das bis dahin Angezeigte für Clients verborgen.
 - Mimir merkt sich über einen Neustart hinweg, welche tmux-Sitzungen isoliert waren. Steigst du wieder in eine ein, bleibt alles bis dahin für Clients verborgen, auch wenn du die Isolation aufgehoben hattest.
-- **Grenze:** Dieser Vermerk trägt noch kein eigenes Siegel. Ein Programm mit deinen Dateirechten kann ihn ändern. Deshalb beginnt mit einem Tresor nach jedem Start von Mimir jede Sitzung, die schon da war, isoliert, auch wenn du die Isolation vorher aufgehoben hattest; dein Aufheben gilt bis zum Ende dieses Laufs. Ohne Tresor gilt das nur in dem Lauf nach einem Absturz.
+- **Grenze:** Dieser Vermerk trägt noch kein eigenes Siegel. Ein Programm mit deinen Dateirechten kann ihn ändern. Deshalb beginnt mit einem Tresor nach jedem Start von Mimir jede Sitzung, die schon da war, isoliert, auch wenn du die Isolation vorher aufgehoben hattest; dein Aufheben gilt bis zum Ende dieses Laufs. Ein KI-Client, der in einer solchen Sitzung läuft, wird bis dahin abgewiesen. Ohne Tresor beginnt eine Sitzung nach einem Absturz von Mimir einmal isoliert; hebst du das auf, bleibt es dabei.
 - **Grenze:** Ein Programm, das im Pane selbst läuft, ist davon nicht betroffen.
-- **Grenze:** Ein Programm, das ein Client in einem anderen Pane startet, läuft mit deinen Rechten und kann die Isolation umgehen, zum Beispiel über tmux.
+- **Grenze:** Ein Befehl in einem anderen Pane ist ein Programm mit deinen Rechten, gleich wer ihn gestartet hat. Er kann ein isoliertes Pane erreichen: über tmux (lesen samt Verlauf, tippen, mitschneiden), über sein Terminal oder über seine Prozesse. Mimir fragt bei jedem solchen Befehl, den es sieht (Hook, `run_command`, getippte Zeile) und erkennt, auch in Code auf der Zeile (`python3 -c …`). Es ist ein Netz, keine Mauer: Eine Skriptdatei oder ein zusammengesetztes Wort erkennt es nicht. Wo kein Hook prüft (Hooks aus, ein Agent, den Mimir nicht prüft, ein autonomer Host), fragt niemand.
+- **Was eine Mauer ist:** ein anderer Nutzer, ein anderer Host oder ein Container.
+- Die Seite "KI" zeigt, was dieser Rechner dazu erlaubt: ob ein Programm den Speicher eines anderen lesen und ob es in sein eigenes Terminal tippen kann.
 - Die Aufzeichnung der Agenten läuft auch in isolierten Panes, für dich.
 
 ## Das Protokoll
@@ -131,6 +133,8 @@ Jede Zeile nennt einen Test, der die Aussage prüft. Ein Test zeigt die Fälle, 
 | Ohne den Schlüssel eines Clients kommt niemand herein | `mimir-core/tests/client_keys.rs::without_the_key_of_a_client_nobody_is_let_in` |
 | Ohne Eintrag im Protokoll wird kein Aufruf ausgeführt | `mimir-core/tests/access.rs::a_log_that_cannot_be_written_stops_the_call_before_the_window` |
 | Ein isoliertes Pane wird auf jeder Stufe verweigert | `mimir-core/tests/access.rs::an_isolated_pane_is_refused_whatever_the_levels_are` |
+| Nach einem Befehl, der ein anderes Terminal erreicht und den Mimir erkennt, wird gefragt | `mimir-judge/tests/shared_forms.rs::what_reaches_another_terminal_is_asked_about_every_time_and_is_never_simple` |
+| Mit einem Tresor ist ein Agent aus einer Sitzung von früher kein Client, auch wenn ihr Vermerk entfernt wurde | `mimir-core/tests/peer_in_pane.rs::beside_a_vault_an_agent_that_rewrites_the_entry_of_its_session_is_no_client` |
 | Nach dem Aufheben bleibt für Clients verborgen, was vorher zu sehen war | `mimir-core/tests/reading.rs::a_read_gives_nothing_of_the_time_before_the_isolation_was_lifted` |
 | Aufheben braucht deine Bestätigung | `mimir-core/tests/widening.rs::an_isolation_is_lifted_only_with_a_confirmed_ticket_and_only_once` |
 | Desktop-Meldungen nennen nichts aus einem isolierten Pane | `mimir-ui/tests/desktop_notice.rs::the_pane_in_front_and_an_isolated_pane_get_none` |

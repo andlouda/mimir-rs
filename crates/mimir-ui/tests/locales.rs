@@ -484,9 +484,10 @@ fn texts_that_said_what_the_program_does_not_do_stay_corrected() {
         ("en", "ai.log_where", "Everything", "Exceptions"),
         ("de", "ai.access_help", "jeder seiner Aufrufe", "ohne dass er"),
         ("en", "ai.access_help", "every call it makes", "without a line"),
-        // No tool reaches an isolated pane; a program of the user's can.
-        ("de", "ai.rule_isolation", "nie erreichbar", "über tmux"),
-        ("en", "ai.rule_isolation", "never reachable", "through tmux"),
+        // Mimir gives an isolated pane to no client; a program of the user's
+        // can reach it (`tests/isolation_texts.rs` holds every text to that).
+        ("de", "ai.rule_isolation", "nie erreichbar", "keinem KI-Client"),
+        ("en", "ai.rule_isolation", "never reachable", "no AI client"),
         ("de", "ai.dangers_net", "Verlass ist auf", "Stufe 4 aus"),
         ("en", "ai.dangers_net", "are what holds", "level 4 off"),
         // The developer mode lets a plain ssh through.

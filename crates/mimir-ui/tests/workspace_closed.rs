@@ -324,6 +324,10 @@ fn the_user_is_told_that_the_record_is_not_complete(cx: &mut TestAppContext) {
             RecordIncomplete::Unsealed,
             "notice.isolated_record_unsealed",
         ),
+        (
+            RecordIncomplete::LostEarlier,
+            "notice.isolated_record_lost_earlier",
+        ),
     ] {
         setup.event(Event::IsolatedRecordIncomplete { why });
         let said = notice(&mut setup).expect("a word");

@@ -534,8 +534,12 @@ impl Workspace {
         // Where the core said so the session comes back isolated: the pane
         // is isolated as the user's own isolation, before the core is asked
         // anything for it (finding R3-M2): kept with its session, and lifted
-        // only by the user's confirmed yes.
+        // only by the user's confirmed yes. Written down as what it is: Mimir
+        // isolated it, because nothing proves that the session did not run so.
         if wanted.isolated {
+            if !self.isolated.contains(&pane) {
+                self.unproven.insert(pane);
+            }
             self.decided_by_user(pane, true, cx);
         }
         self.past.tries += 1;

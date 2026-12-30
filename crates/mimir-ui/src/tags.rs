@@ -93,8 +93,8 @@ pub fn is_server(tag: &Tag) -> bool {
     *tag == server_tag()
 }
 
-/// The tag of an isolated pane (`docs/SPEC.md`, "Isolierte Panes"): no AI
-/// client reaches it. Quiet like "Server", for it is no state that waits
+/// The tag of an isolated pane (`docs/SPEC.md`, "Isolierte Panes"): Mimir
+/// gives it to no AI client. Quiet like "Server", for it is no state that waits
 /// for the user, and like "Server" it never gives way: the name is cut
 /// before it, so that isolation is seen at every width. On a pane of a
 /// server it stands right after "Server".
@@ -116,10 +116,11 @@ pub fn is_isolated(tag: &Tag) -> bool {
     *tag == isolated_tag() || *tag == isolated_sign_tag()
 }
 
-/// The words a tag says on hover: the word of "isolated" where only its
-/// sign stands; `None` for a tag that says all in its own words.
+/// The words a tag says on hover: what "isolated" means and what it does not,
+/// for the word and for its sign, beginning with the word; `None` for a tag
+/// that says all in its own words.
 pub fn hover_words(tag: &Tag) -> Option<String> {
-    (*tag == isolated_sign_tag()).then(|| t!("tag.isolated").into_owned())
+    is_isolated(tag).then(|| t!("tag.isolated_about").into_owned())
 }
 
 /// The tag of a pane a seal keeps from AI clients until the vault is open
@@ -415,6 +416,9 @@ pub fn chip_with_hover(tag: &Tag, selector: String) -> AnyElement {
     }
 }
 
+/// How wide the words of a tag on hover are laid out.
+const HOVER_WIDTH: f32 = 320.;
+
 /// The words of a tag on hover: small, in a hairline on the raised
 /// surface, like the tag they explain.
 struct HoverWords {
@@ -432,7 +436,9 @@ impl Render for HoverWords {
             .bg(rgb(SURFACE_RAISED))
             .text_size(m(TEXT_SMALL))
             .text_color(rgb(TEXT_MUTED))
-            .whitespace_nowrap()
+            // A width of its own: a tooltip is given the least room its
+            // words fit in, and these are a sentence.
+            .w(m(HOVER_WIDTH))
             .child(self.words.clone())
     }
 }

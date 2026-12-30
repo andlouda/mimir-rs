@@ -21,6 +21,7 @@ use mimir_core::access::{
 use mimir_core::access_server::{AccessServer, Connected, Limits};
 use mimir_core::audit::AuditLog;
 use mimir_core::audit::ReadOutcome;
+use mimir_core::between_programs::BetweenPrograms;
 use mimir_core::limits::MachineItem;
 use mimir_core::security_log::SecurityLogState;
 use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, Tool};
@@ -755,6 +756,7 @@ pub fn ai_state(
             return AiState {
                 unavailable: Some(reason.to_owned()),
                 isolated,
+                between_programs: BetweenPrograms::here(),
                 test_interface,
                 command,
                 ..AiState::default()
@@ -786,6 +788,7 @@ pub fn ai_state(
         client_commands: Default::default(),
         clients_in_doubt: access.gate.clients_in_doubt(),
         isolated,
+        between_programs: BetweenPrograms::here(),
         test_interface,
         rules: access.gate.rules_as_left(),
         rules_place: access.gate.rules_place(),

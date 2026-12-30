@@ -820,6 +820,8 @@ fn the_state_of_the_page_has_no_place_for_an_entry_of_the_log() {
         ai_clients: Vec::new(),
         clients: two_clients(),
         isolated: 0,
+        // Two words of the kernel, no entry of the log.
+        between_programs: Default::default(),
         test_interface: false,
         rules: Vec::new(),
         rules_place: None,
@@ -1129,6 +1131,52 @@ fn the_page_says_how_many_panes_are_isolated(cx: &mut TestAppContext) {
     assert_eq!(some.origin, none.origin);
     assert!(above(bounds(cx, "ai-level-4"), some));
     assert!(above(some, bounds(cx, "ai-command")));
+}
+
+/// Beside the rule of the isolated panes stands what this machine lets one
+/// program of the user do to another. Fails if the page does not show it, if
+/// two words of the kernel share a sentence, or if a sentence leaves out what
+/// it means for an isolated pane.
+#[gpui::test]
+fn the_page_says_what_this_machine_lets_other_programs_do(cx: &mut TestAppContext) {
+    use mimir_core::between_programs::{BetweenPrograms, MadeKeys, Memory};
+    use mimir_ui::ai_page::between_programs_text;
+
+    let (_page, cx, _events) = open(cx, ready());
+    let isolated = bounds(cx, "ai-isolated");
+    let memory = bounds(cx, "ai-machine-memory");
+    assert!(above(isolated, memory));
+    assert!(above(memory, bounds(cx, "ai-machine-keys")));
+
+    let mut said = std::collections::BTreeSet::new();
+    for memory in [
+        Memory::OfAny,
+        Memory::OfItsChildren,
+        Memory::WithAdminRights,
+        Memory::OfNone,
+        Memory::NotKnown,
+    ] {
+        let machine = BetweenPrograms {
+            memory,
+            made_keys: MadeKeys::NotKnown,
+        };
+        said.insert(between_programs_text(machine)[0].clone());
+    }
+    for made_keys in [
+        MadeKeys::IntoItsOwn,
+        MadeKeys::WithAdminRights,
+        MadeKeys::NotKnown,
+    ] {
+        let machine = BetweenPrograms {
+            memory: Memory::NotKnown,
+            made_keys,
+        };
+        said.insert(between_programs_text(machine)[1].clone());
+    }
+    assert_eq!(said.len(), 8, "{said:?}");
+    for sentence in said {
+        assert!(sentence.contains("isolated pane"), "{sentence}");
+    }
 }
 
 // Connecting an agent.

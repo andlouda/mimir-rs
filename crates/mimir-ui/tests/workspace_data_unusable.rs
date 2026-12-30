@@ -91,6 +91,13 @@ fn a_session_from_before_the_run_that_nothing_kept_names_begins_isolated(cx: &mu
         cx,
     };
     assert_eq!(layout_of(&mut setup).isolated, ["pane-2"]);
+    // Nothing says that it was isolated: the core writes that word down, and
+    // not that the isolation was carried over.
+    let pane = isolated(&mut setup)[0];
+    let how = setup.workspace.read_with(setup.cx, |workspace, _| {
+        workspace.isolation_began(PaneId(pane))
+    });
+    assert_eq!(how, mimir_proto::IsolatedHow::Unproven);
 }
 
 /// A run that keeps no list (a workspace built directly, as tests do)
