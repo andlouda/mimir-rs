@@ -5,9 +5,9 @@
 # session of the user: own servers, empty environment, own HOME.
 #
 # Test 6 (`!243` opens the merge request) clicks for real; what would open a
-# browser is a stand-in for xdg-open in a directory of the run that stands
-# first in the PATH of the program: it opens nothing and writes its words
-# into a file.
+# browser is a stand-in the program is told of (--test-link-opener): it opens
+# nothing and writes its words into a file. Not by PATH: the program takes its
+# helpers from where only the administrator writes, whatever stands first.
 #
 # With MIMIR_REQUIRE_ALL=1 a step that is skipped fails the run.
 #
@@ -42,21 +42,21 @@ screenshot() { # <png path>
 # The tmux of a test run: the server behind the private socket directory.
 test_tmux() { run tmux -L mimir -f /dev/null "$@"; }
 
-# The stand-in for xdg-open: the number of its words and then each word, a
+# The stand-in for the browser: the number of its words and then each word, a
 # line each, appended to $W/opened. Nothing is opened.
 stand_in_opener() {
   mkdir -p "$W/bin"
-  cat >"$W/bin/xdg-open" <<OPENER
+  cat >"$W/bin/opener" <<OPENER
 #!/bin/sh
 printf '%s\\n' "\$#" "\$@" >>'$W/opened'
 OPENER
-  chmod 700 "$W/bin/xdg-open"
+  chmod 700 "$W/bin/opener"
 }
 
 start_mimir() { # sets APP
   stand_in_opener
-  spawn_app "$W/mimir.log" env SHELL=/bin/bash PATH="$W/bin:/usr/bin:/bin" \
-    "$MIMIR" --test-socket "$SOCKET" --test-position "$WINDOW_X,$WINDOW_Y"
+  spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" --test-socket "$SOCKET" \
+    --test-link-opener "$W/bin/opener" --test-position "$WINDOW_X,$WINDOW_Y"
 }
 
 acceptance() { # <label> <phase>

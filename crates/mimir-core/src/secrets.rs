@@ -5972,6 +5972,10 @@ mod low_tests;
 mod witness_tests;
 
 #[cfg(test)]
+#[path = "secrets/empty_place_tests.rs"]
+mod empty_place_tests;
+
+#[cfg(test)]
 #[path = "secrets/only_way_tests.rs"]
 mod only_way_tests;
 

@@ -30,13 +30,15 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use mimir_proto::{ForwardProblem, HostHooksForward, PortForward};
+use mimir_proto::{ForwardProblem, HostHooksForward, PaneRuntime, PortForward, WhyNoBox};
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::core::{TmuxServer, TmuxSocket};
 use crate::pane::{Backend, Closing};
+use crate::pane_box::inside::program_of_pane;
+use crate::pane_box::{all_in_boxes, Boxes, ASKED_OF_TMUX};
 use crate::pane_mark::PaneMark;
 use crate::pty::{ProcessNumber, Pty, PtyCommand, PtyError, PtyEvent, PtySize};
 use crate::remote_hooks::{HookSender, HostSettings};
@@ -224,18 +226,92 @@ pub enum HostError {
     /// Mimir did not start the login, for this reason in its own words.
     #[error("Mimir did not start the login; the pane says why")]
     Unreached(mimir_proto::ssh::ConnectFailure),
+    /// A box was wanted for this pane and there is none here. Nothing was
+    /// started.
+    #[error("no box can be made here ({}); nothing was started", .0.word())]
+    NoBox(WhyNoBox),
+}
+
+/// Which runtime somebody wants for a program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    /// What the settings say. Where the machine itself makes no box the
+    /// program runs without one, and the reason is told
+    /// ([`RunsIn::why_no_box`]); any other reason starts nothing.
+    AsSet(PaneRuntime),
+    /// This one and no other.
+    Exactly(PaneRuntime),
+}
+
+/// What a program was started in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunsIn {
+    pub runtime: PaneRuntime,
+    /// Why it is no box although the settings say so.
+    pub why_no_box: Option<WhyNoBox>,
+}
+
+impl RunsIn {
+    /// As it was wanted.
+    fn plainly(runtime: PaneRuntime) -> Self {
+        Self {
+            runtime,
+            why_no_box: None,
+        }
+    }
+}
+
+impl Wanted {
+    /// What a program is started in on a host that says this about boxes. It
+    /// is asked only where a box is wanted.
+    fn with(self, can: impl FnOnce() -> Result<(), WhyNoBox>) -> Result<RunsIn, HostError> {
+        match self {
+            Self::AsSet(PaneRuntime::Plain) | Self::Exactly(PaneRuntime::Plain) => {
+                Ok(RunsIn::plainly(PaneRuntime::Plain))
+            }
+            Self::AsSet(PaneRuntime::Box) => match can() {
+                Ok(()) => Ok(RunsIn::plainly(PaneRuntime::Box)),
+                // Only the machine's own no makes a pane plain that nobody
+                // asked to be. Whatever else was in the way may be a
+                // program's doing (finding A5).
+                Err(why) if why.is_machines() => Ok(RunsIn {
+                    runtime: PaneRuntime::Plain,
+                    why_no_box: Some(why),
+                }),
+                Err(why) => Err(HostError::NoBox(why)),
+            },
+            Self::Exactly(PaneRuntime::Box) => can()
+                .map(|()| RunsIn::plainly(PaneRuntime::Box))
+                .map_err(HostError::NoBox),
+        }
+    }
 }
 
 /// A program that runs on a host, and what it writes.
 pub struct Session {
     backend: Backend,
+    runs_in: RunsIn,
     /// Output and the end of the program.
     pub events: mpsc::Receiver<PtyEvent>,
 }
 
 impl Session {
     pub(crate) fn new(backend: Backend, events: mpsc::Receiver<PtyEvent>) -> Self {
-        Self { backend, events }
+        Self {
+            backend,
+            runs_in: RunsIn::plainly(PaneRuntime::Plain),
+            events,
+        }
+    }
+
+    fn running_in(self, runs_in: RunsIn) -> Self {
+        Self { runs_in, ..self }
+    }
+
+    /// What this start would have run its program in. A session that was
+    /// there before keeps what it has: ask [`Host::runtime_of`].
+    pub fn runs_in(&self) -> RunsIn {
+        self.runs_in
     }
 
     /// See [`Backend::entered`].
@@ -310,6 +386,41 @@ pub trait Host: Send + Sync + 'static {
     /// puts neither there.
     fn open_with_hooks(&self, spec: SessionSpec, _hooks: &PaneHooks) -> Result<Session, HostError> {
         self.open(spec)
+    }
+
+    /// Whether the host runs a pane in a box of its own, and if not, why
+    /// (`docs/SPEC.md`, "Laufzeit eines Panes"). Asked, never assumed; a
+    /// host that finds it out once in a run may take a moment for it.
+    fn can_box(&self) -> Answer<'_, Result<(), WhyNoBox>> {
+        Box::pin(async { Err(WhyNoBox::Host) })
+    }
+
+    /// Starts a program as [`Host::open`] and [`Host::open_with_hooks`] do,
+    /// in the runtime that is wanted. What it runs in then is
+    /// [`Session::runs_in`]. Where a box is wanted for this pane and the
+    /// host makes none, nothing is started ([`HostError::NoBox`]).
+    fn open_in(
+        &self,
+        spec: SessionSpec,
+        hooks: Option<&PaneHooks>,
+        wanted: Wanted,
+    ) -> Result<Session, HostError> {
+        let runs_in = wanted.with(|| Err(WhyNoBox::Host))?;
+        let opened = match hooks {
+            Some(hooks) => self.open_with_hooks(spec, hooks),
+            None => self.open(spec),
+        }?;
+        Ok(opened.running_in(runs_in))
+    }
+
+    /// What the first program of a session on this host was started in, by
+    /// the word of the server that keeps the session: the answer for one
+    /// that is taken up again. `None` if there is no such session.
+    fn runtime_of<'a>(
+        &'a self,
+        _session: &'a str,
+    ) -> Answer<'a, Result<Option<PaneRuntime>, HostError>> {
+        Box::pin(async { Ok(Some(PaneRuntime::Plain)) })
     }
 
     /// The names of the sessions on the host, sorted; none where sessions
@@ -704,6 +815,8 @@ pub struct LocalHost {
     /// The home directory of the user. Files are listed and read below it
     /// and nowhere else; without it none are.
     home: Option<PathBuf>,
+    /// What makes the boxes of the panes; without it there are none.
+    boxes: Option<Arc<Boxes>>,
 }
 
 impl LocalHost {
@@ -722,6 +835,28 @@ impl LocalHost {
             tmux,
             environment,
             home: None,
+            boxes: None,
+        }
+    }
+
+    /// Tells the host what makes the boxes of its panes. Without it the host
+    /// has no program for them, and a pane that is wanted in one is refused.
+    pub fn boxes(mut self, boxes: Arc<Boxes>) -> Self {
+        self.boxes = Some(boxes);
+        self
+    }
+
+    /// The command line of a program in what it runs in. An error, and never
+    /// the program alone, where a box cannot be written down.
+    fn in_runtime(&self, program: Vec<String>, runs_in: RunsIn) -> Result<Vec<String>, HostError> {
+        match runs_in.runtime {
+            PaneRuntime::Plain => Ok(program),
+            PaneRuntime::Box => self
+                .boxes
+                .as_ref()
+                .ok_or(WhyNoBox::NoProgram)
+                .and_then(|boxes| boxes.command(program))
+                .map_err(HostError::NoBox),
         }
     }
 
@@ -792,6 +927,7 @@ impl LocalHost {
         &self,
         spec: SessionSpec,
         hooks: Option<&PaneHooks>,
+        runs_in: RunsIn,
     ) -> Result<Session, HostError> {
         if spec.command.as_ref().is_some_and(Vec::is_empty) {
             return Err(HostError::Invalid("the command is empty".to_owned()));
@@ -810,16 +946,27 @@ impl LocalHost {
             let words = before_shell(true).iter().map(|word| (*word).to_owned());
             spec.command = Some(words.chain([shell]).collect());
         }
-        match spec.session.clone() {
-            Some(session) => self.open_in_tmux(&session, spec, hooks),
-            None => self.open_plain(spec, hooks),
+        // The box stands outermost: what gives the program its limit for
+        // core files back belongs to the program.
+        if runs_in.runtime == PaneRuntime::Box {
+            let program = spec
+                .command
+                .unwrap_or_else(|| vec![self.shell.to_string_lossy().into_owned()]);
+            let program = crate::harden::program_with_core_limit(program);
+            spec.command = Some(self.in_runtime(program, runs_in)?);
         }
+        let opened = match spec.session.clone() {
+            Some(session) => self.open_in_tmux(&session, spec, hooks, runs_in),
+            None => self.open_plain(spec, hooks, runs_in),
+        }?;
+        Ok(opened.running_in(runs_in))
     }
 
     fn open_plain(
         &self,
         spec: SessionSpec,
         hooks: Option<&PaneHooks>,
+        runs_in: RunsIn,
     ) -> Result<Session, HostError> {
         let mut process = match spec.command.as_deref() {
             Some([program, arguments @ ..]) => arguments
@@ -842,8 +989,10 @@ impl LocalHost {
         let (pty, events) = Pty::spawn(process, spec.size)
             .map_err(|failure| HostError::Spawn(failure.to_string()))?;
         // The user's own programs dump core as they did before Mimir set
-        // its own limit to 0 (`crate::harden`).
-        if let Some(pid) = pty.process_id() {
+        // its own limit to 0 (`crate::harden`). In a box they were given
+        // theirs with the command.
+        let plain = runs_in.runtime == PaneRuntime::Plain;
+        if let Some(pid) = pty.process_id().filter(|_| plain) {
             crate::harden::give_back_core_limit(pid);
         }
         Ok(Session::new(Backend::Pty(pty), events))
@@ -854,14 +1003,19 @@ impl LocalHost {
         session: &str,
         spec: SessionSpec,
         hooks: Option<&PaneHooks>,
+        runs_in: RunsIn,
     ) -> Result<Session, HostError> {
         let shell = self.shell.to_string_lossy().into_owned();
+        let program = spec.command.unwrap_or_else(|| vec![shell]);
+        let program = match runs_in.runtime {
+            // The user's own limit for core files (`crate::harden`).
+            PaneRuntime::Plain => crate::harden::program_with_core_limit(program),
+            // Within the box already.
+            PaneRuntime::Box => program,
+        };
         let mut tmux = TmuxCommand::new(session, Arc::clone(&self.gate))
             .tmux_program(&self.tmux.program)
-            // The user's own limit for core files (`crate::harden`).
-            .program(crate::harden::program_with_core_limit(
-                spec.command.unwrap_or_else(|| vec![shell]),
-            ))
+            .program(program)
             .history_limit(spec.scrollback);
         tmux = match &self.tmux.socket {
             TmuxSocket::Name(name) => tmux.socket_name(name.clone()),
@@ -935,11 +1089,64 @@ impl Host for LocalHost {
     }
 
     fn open(&self, spec: SessionSpec) -> Result<Session, HostError> {
-        self.open_here(spec, None)
+        self.open_here(spec, None, RunsIn::plainly(PaneRuntime::Plain))
     }
 
     fn open_with_hooks(&self, spec: SessionSpec, hooks: &PaneHooks) -> Result<Session, HostError> {
-        self.open_here(spec, Some(hooks))
+        self.open_here(spec, Some(hooks), RunsIn::plainly(PaneRuntime::Plain))
+    }
+
+    /// Tried once in a run, away from the runtime.
+    fn can_box(&self) -> Answer<'_, Result<(), WhyNoBox>> {
+        let boxes = self.boxes.clone();
+        Box::pin(async move {
+            let Some(boxes) = boxes else {
+                return Err(WhyNoBox::NoProgram);
+            };
+            tokio::task::spawn_blocking(move || boxes.can())
+                .await
+                .unwrap_or(Err(WhyNoBox::Unknown))
+        })
+    }
+
+    /// Starts programs, and the first time a box that is only tried: not for
+    /// the core's own task.
+    fn open_in(
+        &self,
+        spec: SessionSpec,
+        hooks: Option<&PaneHooks>,
+        wanted: Wanted,
+    ) -> Result<Session, HostError> {
+        let runs_in = wanted.with(|| match &self.boxes {
+            Some(boxes) => boxes.can(),
+            None => Err(WhyNoBox::NoProgram),
+        })?;
+        self.open_here(spec, hooks, runs_in)
+    }
+
+    /// By the command tmux says it started the pane with. A pane of which
+    /// that cannot be read as a box counts as one without.
+    fn runtime_of<'a>(
+        &'a self,
+        session: &'a str,
+    ) -> Answer<'a, Result<Option<PaneRuntime>, HostError>> {
+        Box::pin(async move {
+            check_session(session).map_err(|failure| HostError::Invalid(failure.to_string()))?;
+            let target = format!("={session}:");
+            let mut tmux = self.tmux(&["list-panes", "-s", "-t", &target, "-F", ASKED_OF_TMUX]);
+            match timeout(TMUX_PATIENCE, spawn::output(&mut tmux)).await {
+                Ok(Ok(output)) if output.status.success() => {
+                    let said = String::from_utf8_lossy(&output.stdout);
+                    Ok(Some(if all_in_boxes(&said) {
+                        PaneRuntime::Box
+                    } else {
+                        PaneRuntime::Plain
+                    }))
+                }
+                Ok(_) => Ok(None),
+                Err(_) => Err(HostError::Spawn("tmux did not answer in time".to_owned())),
+            }
+        })
     }
 
     fn sessions(&self) -> Answer<'_, Vec<String>> {
@@ -1007,7 +1214,7 @@ impl Host for LocalHost {
 
     fn processes(&self) -> Answer<'_, Result<String, HostError>> {
         Box::pin(async move {
-            let mut ps = tokio::process::Command::new("ps");
+            let mut ps = tokio::process::Command::new(crate::helpers::path_of("ps"));
             ps.args(["-eo", "pid=,ppid=,args="])
                 // The same columns and signs whatever language the user
                 // reads.
@@ -1058,9 +1265,14 @@ impl Host for LocalHost {
     }
 
     /// What the system itself says of the process. It says nothing of one
-    /// that is gone or that is another user's.
+    /// that is gone or that is another user's. Of the box of a pane it is
+    /// asked for the program in it: the box itself works nowhere.
     fn working_directory(&self, process: u32) -> Answer<'_, Result<Option<String>, HostError>> {
         Box::pin(async move {
+            let inside = on_disk(move || Ok(program_of_pane(process))).await?;
+            let Some(process) = inside.map(|pane| pane.program) else {
+                return Ok(None);
+            };
             let link = tokio::fs::read_link(format!("/proc/{process}/cwd")).await;
             Ok(link
                 .ok()
@@ -1159,8 +1371,18 @@ impl Host for LocalHost {
     /// terminal ([`shell_listing`]).
     fn shell_waits(&self, process: u32) -> Answer<'_, Result<Option<bool>, HostError>> {
         Box::pin(async move {
-            let told = on_disk(move || Ok(shell_listing(process))).await?;
-            Ok(shell_waits_in(&told))
+            // The shell in the box of the pane, not the box. A box whose
+            // program is not known waits for nothing.
+            let listed = move || {
+                // Bounded: a terminal is opened, and what a program without a
+                // box calls one may never answer.
+                Ok(crate::lineage::bounded(move || {
+                    let pane = program_of_pane(process)?;
+                    Some(shell_listing(pane.program, &pane.terminals))
+                }))
+            };
+            let told = on_disk(listed).await?;
+            Ok(told.map_or(Some(false), |told| shell_waits_in(&told)))
         })
     }
 
@@ -1348,7 +1570,7 @@ async fn git_said(directory: &str, arguments: &[&str]) -> Result<Option<Vec<u8>>
 /// no `filter.*`, `diff.*`, `gpg.*` or `merge.*` of a repository is used,
 /// and an alias never stands in the place of a command Git has.
 fn git_in(directory: &str, arguments: &[&str]) -> tokio::process::Command {
-    let mut git = tokio::process::Command::new("git");
+    let mut git = tokio::process::Command::new(crate::helpers::path_of("git"));
     git.args(["--no-pager", "-c", "core.fsmonitor=false"])
         .args(["-c", "core.hooksPath=/dev/null", "-C"])
         .arg(directory)
@@ -1485,7 +1707,11 @@ const PTS_MAJOR: u32 = 136;
 /// Nothing if the process is gone. A listing that grows past
 /// [`MAX_SHELL_LISTING`] is handed over as far as it got, without its
 /// `termios` line: it reads as no.
-fn shell_listing(process: u32) -> Vec<u8> {
+///
+/// `terminals` is the directory in which the terminal of the process is found
+/// by its number. Never through the process itself: it can hang what it likes
+/// there (`crate::pane_box::inside`).
+fn shell_listing(process: u32, terminals: &str) -> Vec<u8> {
     let Ok(stat) = std::fs::read(format!("/proc/{process}/stat")) else {
         return Vec::new();
     };
@@ -1523,7 +1749,7 @@ fn shell_listing(process: u32) -> Vec<u8> {
             return told;
         }
     }
-    match terminal_modes(terminal) {
+    match terminal_modes(terminals, terminal) {
         Some((canonical, echo)) => {
             let sign = |on: bool| if on { "" } else { "-" };
             told.extend_from_slice(
@@ -1559,14 +1785,15 @@ fn pts_number(terminal: i64) -> Option<u32> {
 /// and shows what is typed (`ECHO`), as the system says it now. `None` if
 /// it is no pseudo terminal or cannot be read. The terminal is opened only
 /// to be asked: never as the controlling terminal of this process, never
-/// waiting, and it has to be the very device the number names.
-fn terminal_modes(terminal: i64) -> Option<(bool, bool)> {
+/// waiting, and it has to be the very device the number names. `terminals` is
+/// the directory of terminals the number counts in.
+fn terminal_modes(terminals: &str, terminal: i64) -> Option<(bool, bool)> {
     use rustix::fs::{FileType, Mode, OFlags};
     use rustix::termios::LocalModes;
 
     let number = pts_number(terminal)?;
     let opened = rustix::fs::open(
-        format!("/dev/pts/{number}").as_str(),
+        format!("{terminals}/{number}").as_str(),
         OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )
@@ -1589,11 +1816,15 @@ fn terminal_modes(terminal: i64) -> Option<(bool, bool)> {
 /// or shows what is typed. `false` for a process that is gone, or whose
 /// terminal cannot be asked: whoever waits for a terminal does not wait
 /// for that one.
+///
+/// Only for a program Mimir started itself and in no box (`ssh`): it is
+/// asked by the path on this machine, because `ssh` lets nobody look through
+/// it.
 pub(crate) fn terminal_reads_lines(process: u32) -> bool {
     std::fs::read(format!("/proc/{process}/stat"))
         .ok()
         .and_then(|stat| stat_fields(&stat))
-        .and_then(|fields| terminal_modes(fields.terminal))
+        .and_then(|fields| terminal_modes("/dev/pts", fields.terminal))
         .is_some_and(|(lines, echo)| lines || echo)
 }
 
@@ -1948,8 +2179,8 @@ mod tests {
         // Git is started in this one place and nowhere else in the
         // programs: every crate is read, at any depth (finding TQ-5: only
         // this file was). To see it fail: write
-        // `let _ = std::process::Command::new("git");` into any other file,
-        // for example `forge.rs`.
+        // `let _ = std::process::Command::new(path_of("git"));` into any
+        // other file, for example `forge.rs`.
         let sources = mimir_testkit::sources::production_sources(
             &mimir_testkit::sources::program_crates()
                 .iter()
@@ -1965,13 +2196,15 @@ mod tests {
             .flat_map(|source| {
                 source
                     .lines()
-                    .filter(|(_, line)| line.contains("Command::new(\"git\")"))
+                    .filter(|(_, line)| {
+                        line.contains("Command::new(\"git\")") || line.contains("path_of(\"git\")")
+                    })
                     .map(|(number, line)| format!("{}:{number}: {line}", source.name))
             })
             .collect();
         assert_eq!(started.len(), 1, "{started:#?}");
         assert!(
-            started[0].ends_with("let mut git = tokio::process::Command::new(\"git\");"),
+            started[0].contains("tokio::process::Command::new(crate::helpers::path_of(\"git\"));"),
             "{started:#?}"
         );
     }

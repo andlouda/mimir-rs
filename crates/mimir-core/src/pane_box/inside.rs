@@ -1,0 +1,195 @@
+//! The program of a pane behind its box, seen from outside (`docs/SPEC.md`,
+//! "Wer ist wer"): the first process of the pane is `mimir box`, below it is
+//! the first process inside, and below that the program somebody asks about
+//! (whether its shell waits, where it works).
+
+use crate::lineage::{takes_in_orphans, DELETED};
+
+/// The device number of `/dev/pts/0`, as `stat` says it. The terminal of the
+/// program is the first one in the box, so this is its number in every box.
+const FIRST_TERMINAL: i64 = 136 << 8;
+
+/// The program of a pane, and where its terminal is found by its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InPane {
+    pub(crate) program: u32,
+    /// Every box counts its terminals from 0, so `/dev/pts/0` of this machine
+    /// is another one. The way leads through the **outer** process: no
+    /// program inside can see it, attach to it or change its mounts, while a
+    /// program can hang anything into a namespace of its own, a link to
+    /// another terminal or a file system that never answers (finding B1).
+    pub(crate) terminals: String,
+}
+
+/// What a line of `/proc/<pid>/stat` says that is needed here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct One {
+    number: u32,
+    parent: u32,
+    session: u32,
+    terminal: i64,
+}
+
+impl One {
+    /// The name of the program stands in brackets and may hold anything.
+    fn read(stat: &str) -> Option<Self> {
+        let number = stat.split_once(" (")?.0.parse().ok()?;
+        // state, parent, group, session, terminal.
+        let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
+        let parent = fields.next()?.parse().ok()?;
+        let session = fields.nth(1)?.parse().ok()?;
+        let terminal = fields.next()?.parse().ok()?;
+        Some(Self {
+            number,
+            parent,
+            session,
+            terminal,
+        })
+    }
+}
+
+/// The program in the box `outer` is the outer process of. `None` while there
+/// is none, or where nobody can say which it is.
+///
+/// Among the children of the first process inside are also those it took in.
+/// The program is the one that leads the session of the first terminal: only
+/// one process does.
+fn program_below(
+    outer: u32,
+    processes: &[One],
+    is_first_inside: impl Fn(u32) -> bool,
+) -> Option<InPane> {
+    let below = |parent: u32| processes.iter().filter(move |one| one.parent == parent);
+    let first = below(outer).find(|one| is_first_inside(one.number))?;
+    let mut leads = below(first.number)
+        .filter(|one| one.session == one.number && one.terminal == FIRST_TERMINAL);
+    let program = leads.next()?;
+    leads.next().is_none().then(|| InPane {
+        program: program.number,
+        terminals: format!("/proc/{outer}/root/dev/pts"),
+    })
+}
+
+/// Whether a process is the outer one of a box: this program, started as
+/// one. Asked of the first process of a pane only.
+fn is_outer(process: u32) -> bool {
+    let Ok(program) = std::fs::read_link(format!("/proc/{process}/exe")) else {
+        return false;
+    };
+    let program = program.to_string_lossy().into_owned();
+    let program = program.strip_suffix(DELETED).unwrap_or(&program);
+    let Ok(line) = std::fs::read(format!("/proc/{process}/cmdline")) else {
+        return false;
+    };
+    program.rsplit('/').next() == Some(super::NAME)
+        && line.split(|byte| *byte == 0).nth(1) == Some(super::WORD.as_bytes())
+}
+
+/// The process to ask about where `process` is the first one of a pane: the
+/// program in its box, or the process itself where it is no box. `None` for
+/// a box whose program cannot be told: whoever asks gets no answer, and
+/// never one about the box itself.
+pub(crate) fn program_of_pane(process: u32) -> Option<InPane> {
+    if !is_outer(process) {
+        return Some(InPane {
+            program: process,
+            terminals: "/dev/pts".to_owned(),
+        });
+    }
+    let processes: Vec<One> = std::fs::read_dir("/proc")
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            name.as_encoded_bytes().iter().all(u8::is_ascii_digit)
+        })
+        .filter_map(|entry| std::fs::read(entry.path().join("stat")).ok())
+        .filter_map(|stat| One::read(&String::from_utf8_lossy(&stat)))
+        .collect();
+    program_below(process, &processes, |number| {
+        std::fs::read_to_string(format!("/proc/{number}/status"))
+            .ok()
+            .and_then(|status| takes_in_orphans(&status))
+            == Some(true)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stat(number: u32, name: &str, parent: u32, session: u32, terminal: i64) -> One {
+        let line = format!("{number} ({name}) S {parent} {number} {session} {terminal} -1 0 0");
+        One::read(&line).expect("a line")
+    }
+
+    /// Fails if a process that was taken in is given out for the program, or
+    /// one of another box.
+    #[test]
+    fn the_program_leads_the_session_of_the_first_terminal() {
+        let first = FIRST_TERMINAL;
+        let mut processes = vec![
+            stat(10, "mimir", 1, 10, first + 4),
+            stat(11, "mimir", 10, 11, 0),
+            stat(12, "a) (b", 11, 12, first),
+            // Started by the program and taken in: of its session, in a
+            // session of its own, and one with another terminal.
+            stat(13, "sleep", 11, 12, first),
+            stat(14, "server", 11, 14, 0),
+            stat(15, "script", 11, 15, first + 1),
+            stat(20, "mimir", 1, 20, first + 5),
+            stat(21, "mimir", 20, 21, 0),
+            stat(22, "bash", 21, 22, first),
+        ];
+        let inside = |number| number == 11 || number == 21;
+        // Finding B1: the terminals through the outer process, never through
+        // the program, which hangs there whatever it likes.
+        for (outer, program) in [(10, 12), (20, 22)] {
+            let expected = InPane {
+                program,
+                terminals: format!("/proc/{outer}/root/dev/pts"),
+            };
+            assert_eq!(program_below(outer, &processes, inside), Some(expected));
+        }
+        assert_eq!(program_below(12, &processes, inside), None);
+        // Not there yet, and two that cannot be told apart.
+        assert_eq!(program_below(10, &processes[..2], inside), None);
+        processes.push(stat(16, "x", 11, 16, first));
+        assert_eq!(program_below(10, &processes, inside), None);
+    }
+
+    /// Finding B1, in the whole core. Fails if a path leads through the root of
+    /// a process at any other place: write `format!("/proc/{program}/root")`
+    /// into `host.rs`.
+    #[test]
+    fn no_other_path_leads_through_the_root_of_a_process() {
+        use mimir_testkit::sources::{production_sources, AtLeast};
+        let floor = AtLeast {
+            files: 90,
+            bytes: 1_000_000,
+        };
+        let sources = production_sources(&["mimir-core"], floor);
+        let through: Vec<&str> = sources
+            .iter()
+            .flat_map(|source| source.lines().map(|(_, line)| line))
+            .filter(|line| line.contains("}/root"))
+            .collect();
+        assert_eq!(
+            through,
+            ["terminals: format!(\"/proc/{outer}/root/dev/pts\"),"]
+        );
+    }
+
+    /// Fails if a pane without a box is asked about another process.
+    #[test]
+    fn a_process_that_is_no_box_is_asked_about_itself() {
+        let me = std::process::id();
+        for number in [me, u32::MAX] {
+            let pane = program_of_pane(number).unwrap();
+            assert_eq!(pane.program, number);
+            assert_eq!(pane.terminals, "/dev/pts");
+        }
+        assert_eq!(One::read("x"), None);
+        assert_eq!(One::read("1 (x) S 0"), None);
+    }
+}

@@ -78,6 +78,7 @@ fn a_chosen_text_size_is_written_and_the_other_settings_stay_as_they_were() {
             rendering: Rendering::Software,
             persistence: Persistence::None,
             text_size: size(18),
+            ..Settings::default()
         })
     );
     let written: serde_json::Value =

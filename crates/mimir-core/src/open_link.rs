@@ -49,9 +49,27 @@ pub enum OpenLinkError {
 pub fn open_link(url: &str, environment: &[(String, Option<String>)]) -> Result<(), OpenLinkError> {
     let launchers = LAUNCHERS
         .iter()
-        .map(|words| words.iter().map(|word| (*word).to_owned()).collect())
+        .filter_map(|words| {
+            let (program, arguments) = words.split_first()?;
+            // Outside every pane: by its whole path (`crate::helpers`).
+            let program = crate::helpers::path_of(program).to_str()?.to_owned();
+            let arguments = arguments.iter().map(|word| (*word).to_owned());
+            Some(std::iter::once(program).chain(arguments).collect())
+        })
         .collect();
     open_with(launchers, url, environment).map(drop)
+}
+
+/// The same in a run that a test drives (`docs/SPEC.md`, "Testmodus"): with
+/// this program and no other, so that no test opens the user's browser.
+#[cfg(feature = "test-mode")]
+pub fn open_link_with(
+    program: &std::path::Path,
+    url: &str,
+    environment: &[(String, Option<String>)],
+) -> Result<(), OpenLinkError> {
+    let launcher = vec![program.to_string_lossy().into_owned()];
+    open_with(vec![launcher], url, environment).map(drop)
 }
 
 /// [`open_link`] with these launchers. The thread ends with the launcher

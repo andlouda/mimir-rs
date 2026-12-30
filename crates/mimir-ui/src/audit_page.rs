@@ -598,6 +598,8 @@ pub fn tool_text(entry: &LogRow) -> String {
         "hooks_host_cleared" => "audit.tool_hooks_host_cleared",
         "host_key_removed" => "audit.tool_host_key_removed",
         mimir_core::audit::WAY_CONFIRMED => "audit.tool_way_confirmed",
+        "pane_opened_box" => "audit.tool_pane_opened_box",
+        "pane_opened_plain" => "audit.tool_pane_opened_plain",
         "simple_commands_on" => "audit.tool_simple_commands_on",
         "simple_commands_off" => "audit.tool_simple_commands_off",
         "developer_mode_on" => "audit.tool_developer_mode_on",

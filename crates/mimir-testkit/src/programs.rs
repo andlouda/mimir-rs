@@ -168,6 +168,24 @@ pub fn need_all(names: &[&str]) -> bool {
     all
 }
 
+/// How many processes run with this word on their command line: for a test that
+/// starts one with a word nobody else has.
+///
+/// # Panics
+///
+/// When `/proc` cannot be read.
+pub fn running_with(word: &str) -> usize {
+    std::fs::read_dir("/proc")
+        .expect("/proc")
+        .flatten()
+        .filter_map(|entry| std::fs::read(entry.path().join("cmdline")).ok())
+        .filter(|line| {
+            line.split(|byte| *byte == 0)
+                .any(|one| one == word.as_bytes())
+        })
+        .count()
+}
+
 /// The words of a skip for this program.
 pub fn missing(name: &str) -> String {
     format!(

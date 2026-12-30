@@ -15,6 +15,30 @@ Diese Punkte halten die Arbeit nicht auf, bleiben aber ohne Häkchen.
 | 5 | OpenTelemetry als zusätzliche Quelle (Token, Kosten, Fehler der API) | deine Wahl unter den Möglichkeiten im Abschnitt "OpenTelemetry als zusätzliche Quelle: wartet auf den Eigentümer" |
 | 6 | Mitschnitt des Terminals für Panes ohne Claude Code | deine Bestätigung des Entwurfs im Abschnitt "Mitschnitt des Terminals: wartet auf den Eigentümer" |
 | 7 | Aufzeichnung der Agenten verschlüsselt ablegen | deine Wahl im Abschnitt "Aufzeichnung der Agenten: Entscheidungen beim Bau", Punkt 4 |
+| 8 | Container (podman) und microVM (Kata) als weitere Laufzeiten eines Panes | dein Ja, "Container-Verwaltung" in `CLAUDE.md` aus "Nicht bauen" zu nehmen; beides kommt erst nach dem MVP (Abschnitt "Laufzeit eines Panes: Entscheidungen beim Bau") |
+
+## Laufzeit eines Panes: Entscheidungen beim Bau (30. Dezember 2026)
+
+Zu `docs/SPEC.md`, "Laufzeit eines Panes". Deine Vorgabe: Jedes Pane läuft in einer eigenen Box, vielleicht später wahlweise in einem Container oder einer microVM.
+
+1. **Container und microVM: jetzt nicht.** `CLAUDE.md` schließt "Container-Verwaltung" aus, und beides braucht ein Abbild, eingehängte Ordner und einen eigenen Weg für die Hooks. Die Laufzeit ist so gebaut, dass beide später als weitere Werte dazukommen können. Dafür brauche ich dein Ja (Tabelle oben, Nummer 8), und es kommt nach dem MVP.
+2. **Frage: Darf Mimir jetzt `unsafe` enthalten?** Eigene Namensräume und ein Kindprozess mit eigenem Terminal gehen in Rust nicht ohne. Entschieden: ja, aber nur in einem eigenen kleinen Crate (`mimir-box`) und dort nur in einer Datei (`src/sys.rs`), jede Stelle mit Begründung. Alle anderen Crates verbieten es weiter. Neu als direkte Abhängigkeit ist `libc` (schon im Bestand), für zwei Dinge, die `rustix` nicht anbietet: `signalfd` und `sigprocmask`.
+3. **Frage: Was geschieht mit Prozessen im Hintergrund, wenn das Pane endet?** Entschieden: Sie enden mit. Das folgt aus der eigenen Prozesswelt, und es ist die sicherere Seite: Nichts aus einer Box läuft unbemerkt weiter. Wer einen Dienst aus einem Pane heraus dauerhaft starten will, öffnet es ohne Box.
+4. **Frage: Verdeckt die Box auch andere Wege als tmux, auf denen ein Programm draußen etwas starten kann?** Entschieden: ja, wo der Ort bekannt ist: Podman und Docker ohne Root-Rechte, die Steuersockets von Sway, i3, Hyprland, Niri und Wayfire, der Bus für Bedienungshilfen. Der Auftrag nannte nur Docker, Sitzungsbus, systemd und die Anzeige.
+5. **Frage: Welche Helfer nimmt Mimir, wenn es zwei gibt (`~/.local/bin/tmux` und `/usr/bin/tmux`)?** Entschieden: den, den du nicht beschreiben kannst, auch wenn `PATH` den anderen zuerst nennt. Sonst startete Mimir, was ein Programm dort zuletzt abgelegt hat.
+6. **Frage: Soll jede Box ein eigenes `/tmp` haben?** Entschieden: ja, nach der Prüfung. In `/tmp` liegen Sockets, die in andere Panes führen. Der Preis: Zwei Panes tauschen Dateien nicht mehr über `/tmp` aus.
+7. **Frage: Was, wenn eine Box scheitert und der Rechner eigentlich welche baut?** Entschieden: Das Pane öffnet nicht. Sonst könnte ein Programm die Boxen für alle späteren Panes abschalten.
+8. **Frage: Darf ein KI-Client gelten, dessen Adapter seinen Elternprozess verloren hat?** Entschieden: nein, wenn er an ein Programm angepinnt ist. Der erste Prozess eines Namensraums nimmt alle Verwaisten auf und sagt nichts darüber, wer sie gestartet hat.
+
+### Nach der dritten Prüfung (30. Dezember 2026, Zweig `w-box2`; geschrieben, nicht gebaut, nicht getestet)
+
+Für alle Punkte derselbe Grund: Sicherheit und Stabilität zuerst, im Fehlerfall sperren.
+
+- **Frage** (N4): Ein Update legt eine neue Datei an die Stelle von `mimir`. Der Kernel nimmt dabei den Schutz auf diesem Namen in jeder älteren Box weg, und ein Programm darin kann das neue `mimir` ersetzen. Wird die Installation jetzt umgebaut? **Entscheidung:** nein, nicht vor dem MVP; ein anderer Ort des Programms beträfe Installation, Starter und Hooks zugleich. Bis dahin öffnet nach einem Update kein Pane mit Box, und der Text sagt: zuerst die älteren Panes schließen, dann Mimir neu starten. **Offen nach dem MVP:** das Programm in einem eigenen Verzeichnis, das als Verzeichnis nur lesbar eingehängt ist (das übersteht das Ersetzen einer Datei darin), und `~/.local/bin/mimir` nur noch ein Link dorthin, den Mimir selbst nie startet.
+- **Frage** (N6): Was, wenn ein Link auf dem Weg zu Mimirs Verzeichnissen liegt, den du ändern kannst (etwa `~/.local/share -> /data/share`)? **Entscheidung:** Dann öffnet kein Pane mit Box. Eine Box kann einen Link nicht festhalten; ein Programm legte ihn um, und Tresor, Einträge und Aufzeichnung lägen danach offen. Der Text nennt den Link und die Abhilfe: ein echtes Verzeichnis daraus machen, oder `XDG_DATA_HOME` oder `XDG_CONFIG_HOME` auf den echten Ort zeigen lassen. Ein Pane ohne Box bleibt dein Klick.
+- **Frage** (N8): Mimirs eigene Programmdatei fehlt schon beim Start. Laufen die Panes dann ohne Box? **Entscheidung:** nein, sie öffnen nicht. Bisher galt das als Wort des Rechners, und jedes Pane lief still ohne.
+- **Frage:** Bekommt das Werkzeug `open_pane` eine Angabe `runtime`? **Entscheidung:** nein. Das Pane eines Clients wird immer in einer Box verlangt; das ist strenger als jede Rückfrage. Auch der Neustart eines Panes in der anderen Laufzeit ist nicht gebaut. Beides steht in der Spezifikation als bekannte Lücke.
+- **Bleibt offen (niedrig):** Ist `mimir` nicht installiert, kann ein Programm in einer Box in `~/.local/bin` eines ablegen: Was es nicht gibt, lässt sich nicht festhalten. Dasselbe gilt für jeden anderen Befehl dort, wie für `~/.bashrc`.
 
 ## Empfehlung zum Master-Passwort auf der Seite Tresor (24. Dezember 2026)
 

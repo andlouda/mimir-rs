@@ -108,6 +108,7 @@ use crate::theme::{
 mod closed;
 mod limits;
 mod presets;
+mod runtime;
 
 pub use presets::PresetRequest;
 
@@ -224,6 +225,12 @@ pub struct SettingsInfo {
     /// Where the installation of this user is written down, and what of
     /// this program to compare it with. The page looks there itself.
     pub installation: Option<WhereToLook>,
+    /// The programs Mimir starts outside every box, its own among them, that
+    /// lie where the user can put another one (`mimir_core::helpers`).
+    pub replaceable: Vec<PathBuf>,
+    /// Those of them that a program in a box can replace too
+    /// (`mimir_core::who_writes::link_the_user_can_move`).
+    pub loose: Vec<PathBuf>,
     /// What this run was started with: the program and its owner, the
     /// arguments, the variables that decide what is loaded and where
     /// things are kept, and the features of the build
@@ -746,10 +753,19 @@ pub enum SettingsPageEvent {
     TextSizeChosen(TextSize),
     /// The user wants the SSH profiles of their own Mimir in this instance.
     CopyProfilesRequested,
+    /// The user chose what new panes on this machine run in. The owner tells
+    /// the core and keeps it.
+    PaneRuntimeChosen(mimir_proto::PaneRuntime),
+    /// The user wants one pane without a box, whatever is set.
+    PaneWithoutBoxRequested,
 }
 
 pub struct SettingsPage {
     info: SettingsInfo,
+    /// What panes run in, as the owner said; `None` until then.
+    runtimes: Option<runtime::Shown>,
+    /// The keyboard on the three buttons there.
+    runtime_focus: [FocusHandle; 3],
     /// The text size the window is drawn at, as the owner said or the user
     /// chose last.
     text_size: TextSize,
@@ -814,6 +830,8 @@ impl SettingsPage {
         }
         let mut page = Self {
             info,
+            runtimes: None,
+            runtime_focus: std::array::from_fn(|_| cx.focus_handle()),
             text_size: TextSize::DEFAULT,
             text_size_kept: TextSizeKept::InFile,
             size_focus: cx.focus_handle(),
@@ -974,6 +992,9 @@ impl SettingsPage {
         }
         if self.info.production.is_some() {
             stops.push(&self.copy_focus);
+        }
+        if self.runtimes.is_some() {
+            stops.extend(&self.runtime_focus);
         }
         let at = stops
             .iter()
@@ -1428,6 +1449,7 @@ impl SettingsPage {
         installation.extend(self.instance(window, cx));
         let sections = [
             (t!("preset.title"), presets),
+            (t!("runtime.title"), self.runtime_rows(window, cx)),
             (t!("settings.shortcuts"), shortcuts),
             (t!("settings.installation"), installation),
             (t!("settings.installed"), self.installed_program()),

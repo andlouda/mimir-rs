@@ -302,7 +302,10 @@ mod tests {
     /// Every crate that is linked into Mimir is read, and the hook program
     /// too. That one is a process of its own, which opens no terminal and so
     /// has none to hand on; what it may start is one program, `getent`, in
-    /// one place ([`OF_THE_HOOK`]). The two files that may are told
+    /// one place ([`OF_THE_HOOK`]). Not read is `mimir-box`: what it starts,
+    /// it starts in a process of its own (`mimir box`), which holds no
+    /// terminal of another pane and marks what it was handed as closed on
+    /// exec first. The two files that may are told
     /// by what they hold, not by their names: the one with the turn itself,
     /// and the one that opens the terminal. Finding TQ-5: a file was cut at
     /// its first test module, and only the core was read. To see it fail:

@@ -209,6 +209,28 @@ fn the_configuration_of_a_test_counts_only_with_the_socket_of_a_test() {
     );
 }
 
+/// Fails if a run that a test drives could start the browser of the user: with
+/// `Starts::Browser` for one that names no program. And if the switch counts
+/// in the program somebody works with.
+#[cfg(feature = "test-mode")]
+#[test]
+fn a_run_that_a_test_drives_never_opens_the_browser_of_the_user() {
+    use mimir_ui::link_opener::Starts;
+    let starts = |list: &[&str]| match arguments(list) {
+        Ok(Command::Run(options)) => Starts::in_run(&options),
+        other => panic!("{other:?}"),
+    };
+    let socket = ["--test-socket", "/run/user/1000/mimir-test.sock"];
+    let opener = ["--test-link-opener", "/work/bin/opener"];
+    assert_eq!(starts(&socket), Starts::Nothing);
+    assert_eq!(
+        starts(&[socket, opener].concat()),
+        Starts::Instead(PathBuf::from("/work/bin/opener"))
+    );
+    assert_eq!(starts(&opener), Starts::Browser);
+    assert_eq!(starts(&[]), Starts::Browser);
+}
+
 #[test]
 fn the_word_mcp_starts_the_server_for_agents_and_takes_nothing_else() {
     let mcp = |key_file: Option<&str>| {
