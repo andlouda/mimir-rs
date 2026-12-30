@@ -511,3 +511,171 @@ async fn nothing_of_a_box_outlives_it() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// What a box has in a directory, by name.
+async fn listed(place: &Place, directory: &str) -> Vec<String> {
+    let script = format!("ls -A '{directory}' 2>/dev/null");
+    let (said, _) = place.says(&script).await;
+    said.lines().map(str::to_owned).collect()
+}
+
+/// The rule for the devices and the services of the machine ("Warum die Box
+/// ab Werk noch aus ist"): the box lets in a list, and everything else is
+/// not there. Walks the box from inside. Fails for a name nobody let in: take
+/// the cover on `/dev` or on `/run` out of `pane_box/plan.rs`
+/// (`of_the_machine`), or let a name more in there without saying it here.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_the_devices_and_services_only_what_is_let_in_is_there() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    let mut devices = listed(&place, "/dev").await;
+    devices.sort();
+    let every_program_needs = [
+        "fd", "full", "null", "ptmx", "pts", "random", "shm", "stderr", "stdin", "stdout", "tty",
+        "urandom", "zero",
+    ];
+    assert_eq!(devices, every_program_needs, "the devices of a box");
+    // And they work: a device behind a mount that forbids devices opens not.
+    let script = "echo x > /dev/null && head -c 1 /dev/zero | wc -c && \
+                  head -c 4 /dev/urandom | wc -c && test -t 0 < /dev/tty && \
+                  readlink /dev/fd && echo ok > /dev/stdout";
+    let (said, exit) = place.says(script).await;
+    let said: Vec<&str> = said.lines().map(str::trim).collect();
+    assert_eq!(said, ["1", "4", "/proc/self/fd", "ok"]);
+    assert_eq!(exit, Exit::Code(0));
+
+    let user = mimir_core::own_user().to_string();
+    let services = [
+        "systemd",
+        "NetworkManager",
+        "resolvconf",
+        "avahi-daemon",
+        "nscd",
+        "utmp",
+        "udev",
+        "media",
+        "wrappers",
+        "setuid-programs",
+        "privileged",
+        "user",
+        "current-system",
+        "booted-system",
+        "opengl-driver",
+        "opengl-driver-32",
+    ];
+    // Where the file with the servers for names lies there, its directories
+    // are there with it.
+    let servers = std::fs::canonicalize("/etc/resolv.conf").ok();
+    let of_servers = servers
+        .as_deref()
+        .and_then(|file| file.strip_prefix("/run").ok())
+        .and_then(|below| below.components().next())
+        .map(|first| first.as_os_str().to_string_lossy().into_owned());
+    for name in listed(&place, "/run").await {
+        let is_let_in = services.contains(&name.as_str()) || of_servers.as_ref() == Some(&name);
+        assert!(is_let_in, "/run/{name} is seen in a box");
+    }
+    for name in listed(&place, "/run/systemd").await {
+        assert!(["resolve", "userdb"].contains(&name.as_str()), "{name}");
+    }
+    for name in listed(&place, "/run/user").await {
+        assert_eq!(name, user, "the directory of another login");
+    }
+    // The bus of the system by its two names.
+    let script = "test -e /run/dbus/system_bus_socket || test -e /var/run/dbus/system_bus_socket; \
+                  echo $?";
+    assert_eq!(place.says(script).await.0, "1\n");
+}
+
+/// The names at which programs of this machine have sockets right now.
+fn listening_now() -> Vec<String> {
+    let listing = std::fs::read_to_string("/proc/net/unix").expect("the sockets of the machine");
+    // Seven fields, with more than one blank between some, then the name to
+    // the end of the line.
+    let name = |line: &str| {
+        let mut rest = line;
+        for _ in 0..7 {
+            rest = rest.trim_start_matches(' ');
+            rest = &rest[rest.find(' ')?..];
+        }
+        let name = rest.strip_prefix(' ')?;
+        name.starts_with('/').then(|| name.to_owned())
+    };
+    listing.lines().filter_map(name).collect()
+}
+
+/// The rule for whoever listens: of the sockets with a name that were there
+/// when the box was made, a program in it reaches those that are let in and
+/// no other, wherever they lie. Walks the list of the system from inside.
+/// Fails for one nobody let in: take `plan.sockets` out of `walls.rs`
+/// (`lay_out`), or the two covers of `of_the_machine` out of `plan.rs`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_in_a_box_reaches_no_socket_that_is_not_let_in() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    // One in the home that a box must not reach, there before the box is.
+    let home = PathBuf::from(place.variable("HOME").expect("a home"));
+    std::fs::create_dir_all(&home).expect("made");
+    let outside = home.join("s");
+    let Ok(_listener) = std::os::unix::net::UnixListener::bind(&outside) else {
+        skip(&format!("no socket at {}", outside.display()));
+        return;
+    };
+    let before = listening_now();
+    assert!(
+        before.iter().any(|name| Path::new(name) == outside),
+        "the system lists it"
+    );
+    // Every socket with a name the system lists that is one inside as well.
+    let script = "while read -r a b c d e f g name; do \
+                  case \"$name\" in /*) test -S \"$name\" && echo \"$name\";; esac; \
+                  done < /proc/net/unix; echo end";
+    let (said, exit) = place.says(script).await;
+    assert_eq!(exit, Exit::Code(0));
+    assert!(said.ends_with("end\n"), "{said}");
+
+    let variable = |name: &str| place.variable(name);
+    let user = mimir_core::own_user();
+    let sockets = Instance::PRODUCTION.runtime(variable).expect("a place");
+    let mimirs = sockets.file_name().expect("a name").to_string_lossy();
+    let login = format!("/run/user/{user}");
+    let is_let_in = |name: &str| {
+        let path = Path::new(name);
+        // The sockets of a Mimir for its panes and the agent of GnuPG, in
+        // the directory of the login of the system or of this test.
+        let in_login = [Path::new(&login), sockets.parent().expect("a directory")]
+            .iter()
+            .any(|base| {
+                let below = path.strip_prefix(base).ok();
+                let first = below.and_then(|below| below.components().next());
+                first.is_some_and(|first| {
+                    let first = first.as_os_str().to_string_lossy();
+                    first == "gnupg" || first == mimirs || first.starts_with(&format!("{mimirs}-"))
+                })
+            });
+        // What looks up names of machines and users.
+        let looks_up = [
+            "/run/systemd/resolve",
+            "/run/systemd/userdb",
+            "/run/avahi-daemon/socket",
+            "/run/nscd/socket",
+        ]
+        .iter()
+        .any(|allowed| path.starts_with(allowed));
+        in_login || looks_up
+    };
+    for name in said.lines().filter(|line| *line != "end") {
+        // What began to listen after the box was made is not its promise.
+        if before.iter().any(|known| known == name) {
+            assert!(is_let_in(name), "{name} is reached from a box");
+        }
+    }
+    assert!(
+        !said.lines().any(|name| Path::new(name) == outside),
+        "the socket in the home is reached"
+    );
+}
