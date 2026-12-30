@@ -37,7 +37,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Clicked, Gate, PaneSession, SessionPlace, Taken, Unconfirmed, UserChange, Yes};
+use super::{
+    Clicked, Gate, PaneSession, SessionPlace, Taken, Unconfirmed, UserChange, Void, VoidReason, Yes,
+};
 use crate::audit::is_profile_id;
 use crate::seal::{Reading, Verified};
 use crate::sets::{
@@ -513,7 +515,10 @@ impl Gate {
     /// waited for since.
     pub(super) fn add_set_rule_at(&self, clicked: Clicked, id: &str, words: &[String]) -> bool {
         self.change_set(clicked, id, SET_SAVED, |set| {
-            !set.unconfirmed && set.add_beginning(words)
+            if set.unconfirmed {
+                return self.no_yes(VoidReason::Changed);
+            }
+            set.add_beginning(words) || self.no_yes(VoidReason::SetFull)
         })
     }
 
@@ -544,20 +549,21 @@ impl Gate {
         action: &'static str,
         change: impl FnOnce(&mut SetValue) -> bool,
     ) -> bool {
-        if id == REVIEW || self.rights_wait_for_vault() {
+        if id == REVIEW || self.yes_waits_for_vault() {
             return false;
         }
         let Some(store) = self.store() else {
-            return false;
+            return self.no_yes(VoidReason::NoPlace);
         };
         // What is read below is written back with the change: not if the
         // user took something away since the click ([`Gate::gives`]).
         let read = match self.seals().reading().entry(&store, SET_KIND, id) {
             Ok(Some(read)) => read,
-            _ => return false,
+            Ok(None) => return self.no_yes(VoidReason::Changed),
+            Err(error) => return self.no_yes(Void::of_store(&error)),
         };
         let Some(mut set) = read.counted_as::<SetValue>().filter(SetValue::is_sound) else {
-            return false;
+            return self.no_yes(VoidReason::Changed);
         };
         change(&mut set)
             && set.is_sound()

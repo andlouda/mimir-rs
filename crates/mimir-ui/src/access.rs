@@ -102,6 +102,13 @@ impl Executor for WindowExecutor {
         })
     }
 
+    fn no_more_than_once(&self, why: Void) -> Reply<'_, ()> {
+        Box::pin(async move {
+            // A window that is gone has nobody to tell.
+            let _ = self.asks.send(Ask::NoMoreThanOnce(why)).await;
+        })
+    }
+
     fn confirm_offer(&self, question: Confirmation, offer: Offer) -> Reply<'_, Verdict> {
         self.ask_user(question, offer, Shown::default())
     }

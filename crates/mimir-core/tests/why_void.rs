@@ -21,7 +21,7 @@ use mimir_core::data_place::DataPlace;
 use mimir_core::limits::register::LIMITS_NAME;
 use mimir_core::limits::MachineItem;
 use mimir_core::seal::{MemorySeals, Seals, INDEX_NAME};
-use mimir_core::sets::MAX_PANE_SETS;
+use mimir_core::sets::{MAX_PANE_SETS, MAX_RULES};
 use mimir_core::store::Store;
 use mimir_proto::control::{Level, Levels};
 use takings::{Window, MADE, SESSION};
@@ -632,4 +632,20 @@ fn every_reason_has_a_word_of_its_own() {
     words.sort_unstable();
     words.dedup();
     assert_eq!(words.len(), all);
+}
+
+/// A set with as many rules as it can have. Fails if the reason is missing, or
+/// is the one of a pane with too many sets.
+#[test]
+fn a_set_that_is_full_says_so() {
+    let setup = setup();
+    for number in 0..MAX_RULES {
+        let words = ["git".to_owned(), format!("one-{number}")];
+        assert!(setup.gate.add_set_rule(&setup.set, &words), "{number}");
+    }
+    setup.gate.a_yes_begins();
+    let words = ["git".to_owned(), "more".to_owned()];
+    assert!(!setup.gate.add_set_rule(&setup.set, &words));
+    let why = setup.gate.take_void().map(|void| void.reason);
+    assert_eq!(why, Some(VoidReason::SetFull));
 }

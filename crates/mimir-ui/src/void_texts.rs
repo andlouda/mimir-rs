@@ -6,7 +6,7 @@
 
 use mimir_core::access::{LevelsWait, Void, VoidReason};
 use mimir_core::audit::VoidDetails;
-use mimir_core::sets::MAX_PANE_SETS;
+use mimir_core::sets::{MAX_PANE_SETS, MAX_RULES};
 use mimir_proto::control::Level;
 use rust_i18n::t;
 
@@ -22,6 +22,12 @@ pub fn why_text(void: &Void) -> String {
 /// What the window says at the bottom about a yes that came to nothing.
 pub fn yes_void(void: &Void) -> String {
     t!("notice.yes_void", why = why_text(void)).into_owned()
+}
+
+/// The same about an answer to the question of a client that said more than
+/// "once" and was no more than that.
+pub fn once_only(void: &Void) -> String {
+    t!("notice.once_only", why = why_text(void)).into_owned()
 }
 
 /// The same about the isolation of a pane that did not end.
@@ -118,6 +124,7 @@ fn reason_text(reason: VoidReason, place: Option<String>, error: Option<String>)
         VoidReason::PaneNotOpen => t!("void.pane_not_open"),
         VoidReason::HostNotFree => t!("void.host_not_free"),
         VoidReason::SetsFull => t!("void.sets_full", count = MAX_PANE_SETS),
+        VoidReason::SetFull => t!("void.set_full", count = MAX_RULES),
         VoidReason::NoPlace => t!("void.no_place"),
         VoidReason::Unknown => t!("void.unknown"),
     }

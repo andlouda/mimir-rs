@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use mimir_core::access::{
     AccessSettings, Allows, Approval, Carried, ClientInfo, Confirmation, DeveloperMode, Executor,
-    Gate, Offer, PaneSession, PaneSite, Refusal, Reply, Role, Service, Shown, Verdict,
+    Gate, Offer, PaneSession, PaneSite, Refusal, Reply, Role, Service, Shown, Verdict, Void,
+    VoidReason,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditOutcome, AuditSink};
 use mimir_core::limits::MachineItem;
@@ -47,6 +48,10 @@ struct Window {
     answer: Mutex<Verdict>,
     asked: Mutex<Vec<(Confirmation, Offer)>>,
     carried_out: Mutex<Vec<Tool>>,
+    /// What happens while the question stands, before it is answered.
+    while_asked: Mutex<Option<Step>>,
+    /// Why an answer that said more was a yes to one call.
+    told: Mutex<Vec<VoidReason>>,
 }
 
 impl Executor for Window {
@@ -78,8 +83,17 @@ impl Executor for Window {
 
     fn ask_user(&self, question: Confirmation, offer: Offer, _: Shown) -> Reply<'_, Verdict> {
         self.asked.lock().unwrap().push((question, offer));
+        let step = self.while_asked.lock().unwrap().take();
+        if let Some(step) = step {
+            step();
+        }
         let answer = *self.answer.lock().unwrap();
         Box::pin(async move { answer })
+    }
+
+    fn no_more_than_once(&self, why: Void) -> Reply<'_, ()> {
+        self.told.lock().unwrap().push(why.reason);
+        Box::pin(async {})
     }
 
     fn shell_waits(&self, _pane: u64) -> Reply<'_, Option<bool>> {
@@ -104,6 +118,8 @@ fn window_over(
         answer: Mutex::new(Verdict::Refuse),
         asked: Mutex::default(),
         carried_out: Mutex::default(),
+        while_asked: Mutex::default(),
+        told: Mutex::default(),
     });
     let log = Arc::new(Log::default());
     let gate = Gate::with_clock(window.clone(), log.clone(), || 1_000_000);
@@ -439,4 +455,81 @@ async fn the_list_of_what_comes_back_names_all_of_it() {
 
     assert!(setup.gate.add_set_rule(&given.set, &words("git log")));
     assert_ne!(setup.gate.standing_list(), list);
+}
+
+/// Says it to the call, and answers with why no more than this call came of it.
+async fn said_of(setup: &Setup, verdict: Verdict, tool: Tool, step: Step) -> Vec<VoidReason> {
+    setup.answers(verdict);
+    *setup.window.while_asked.lock().unwrap() = Some(step);
+    let before = setup.window.carried_out.lock().unwrap().len();
+    let answer = setup.call(tool).await;
+    assert!(
+        matches!(answer, ServerMessage::Done { .. }),
+        "{verdict:?}: a yes to this call all the same: {answer:?}"
+    );
+    assert_eq!(setup.window.carried_out.lock().unwrap().len(), before + 1);
+    std::mem::take(&mut *setup.window.told.lock().unwrap())
+}
+
+/// An answer that says more than "once" and comes to nothing beyond the call is
+/// told, with the reason (`docs/SPEC.md`, "Jede Ursache hat ihre eigene
+/// Meldung"). Before, only the next question showed it. Fails for an answer
+/// whose failure `Gate::keep` swallows, and if one that counts is told of.
+#[tokio::test]
+async fn an_answer_for_good_that_comes_to_nothing_is_told_with_its_reason() {
+    let lasting = || {
+        [
+            (Verdict::CommandAlways(2), command("git status")),
+            (Verdict::CommandForPane(1), command("git log")),
+            (Verdict::Always, close()),
+            (Verdict::ForPane, close()),
+            (Verdict::Always, link()),
+        ]
+    };
+    for (verdict, tool) in lasting() {
+        let nothing: Step = Box::new(|| {});
+        let told = said_of(&setup(), verdict, tool, nothing).await;
+        assert!(told.is_empty(), "{verdict:?} counts: {told:?}");
+    }
+    // The user has the approvals rest while the question stands.
+    for (verdict, tool) in lasting() {
+        let setup = setup();
+        let gate = Arc::clone(&setup.gate);
+        let rest: Step = Box::new(move || {
+            gate.take_on_machine(&[STANDING]);
+        });
+        let told = said_of(&setup, verdict, tool.clone(), rest).await;
+        assert_eq!(told, [VoidReason::TakenHere], "{verdict:?}");
+        assert!(setup.count_again());
+        assert!(!setup.runs_unasked(tool).await, "{verdict:?} gave nothing");
+    }
+    // A rule needs the seal of the vault, and that is locked meanwhile.
+    for (verdict, tool) in [
+        (Verdict::CommandAlways(2), command("git status")),
+        (Verdict::Always, close()),
+        (Verdict::Always, link()),
+    ] {
+        let setup = setup();
+        let place = Arc::clone(&setup.place);
+        let lock: Step = Box::new(move || place.lock());
+        let told = said_of(&setup, verdict, tool, lock).await;
+        assert_eq!(told, [VoidReason::VaultLocked], "{verdict:?}");
+        assert!(setup.gate.rules().is_empty());
+    }
+    // The vault takes no write.
+    let full = setup();
+    let place = Arc::clone(&full.place);
+    let refuse: Step = Box::new(move || place.set_refuse_writes(true));
+    let told = said_of(&full, Verdict::Always, close(), refuse).await;
+    assert_eq!(told, [VoidReason::SealNotMade]);
+
+    // "Once" says no more than it is.
+    let once = setup();
+    let gate = Arc::clone(&once.gate);
+    let rest: Step = Box::new(move || {
+        gate.take_on_machine(&[STANDING]);
+    });
+    assert!(said_of(&once, Verdict::Once, close(), rest)
+        .await
+        .is_empty());
 }

@@ -112,6 +112,8 @@ reasons! {
     HostNotFree = "host_not_free",
     /// As many sets are on in the pane as can be.
     SetsFull = "sets_full",
+    /// The set has as many rules as it can.
+    SetFull = "set_full",
     /// There is no place for data that can be used.
     NoPlace = "no_place",
     /// Nothing said why: a mistake in Mimir.

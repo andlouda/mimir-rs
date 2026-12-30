@@ -21,7 +21,7 @@
 //! `Workspace::told_agents`).
 
 use mimir_core::access::{
-    AnswerWay, Carried, Check, Confirmation, Offer, Refusal, Role, Shown, Verdict,
+    AnswerWay, Carried, Check, Confirmation, Offer, Refusal, Role, Shown, Verdict, Void,
 };
 use mimir_proto::control::{
     AgentInfo, Change, FolderInfo, NamedKey, PaneInfo, ProfileInfo, RefusalCode, Side, Tool,
@@ -187,6 +187,9 @@ pub enum Ask {
     /// client is gone or the time is up. A yes that came later would carry
     /// nothing out, so the question leaves the window.
     Withdraw { id: u64 },
+    /// The user answered a question with more than "once", and no more came of
+    /// it: said at the bottom, with why.
+    NoMoreThanOnce(Void),
 }
 
 /// A question that waits for the user.
@@ -573,6 +576,10 @@ impl Workspace {
                 answer,
             } => {
                 let _ = answer.send(self.is_forward_of_a_client(&profile, local_port));
+            }
+            Ask::NoMoreThanOnce(why) => {
+                let said = crate::void_texts::once_only(&why);
+                self.say_void(said, why.reason.is_the_log(), cx);
             }
             Ask::Withdraw { id } => {
                 // Dropping the question tells whoever asked that it is gone.

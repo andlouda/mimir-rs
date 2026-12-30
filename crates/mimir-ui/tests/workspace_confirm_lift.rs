@@ -571,7 +571,11 @@ fn all_levels_go_on_after_one_yes_to_one_bar_that_names_each(cx: &mut TestAppCon
             _ => None,
         })
         .collect();
-    assert_eq!(asked, std::slice::from_ref(&list), "one ticket, for the list");
+    assert_eq!(
+        asked,
+        std::slice::from_ref(&list),
+        "one ticket, for the list"
+    );
     // The bar names each level, with what a client does with it.
     let says = setup
         .workspace

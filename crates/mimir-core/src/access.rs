@@ -755,6 +755,13 @@ pub enum Verdict {
     CommandIntoSet { words: usize, set: usize },
 }
 
+impl Verdict {
+    /// Whether it says more than a yes to this one call.
+    pub fn lasts(self) -> bool {
+        !matches!(self, Verdict::Once | Verdict::Refuse)
+    }
+}
+
 /// Which answers a question offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Offer {
@@ -1598,6 +1605,14 @@ pub trait Executor: Send + Sync + 'static {
         let mut shown = shown;
         shown.now();
         self.confirm_offer(question, offer)
+    }
+
+    /// The user answered a question with more than "once", and no more than
+    /// that came of it (`docs/SPEC.md`, "Jede Ursache hat ihre eigene Meldung"):
+    /// for the window to say why. The call itself goes on. The default says it
+    /// to nobody.
+    fn no_more_than_once(&self, _why: Void) -> Reply<'_, ()> {
+        Box::pin(async {})
     }
 
     /// The Git remote `origin` of the directory each of these panes works
@@ -3553,7 +3568,7 @@ impl Gate {
     /// written if the user took anything away since ([`Gate::gives`];
     /// finding M3 of the review of 26 December 2026).
     pub fn add_rule_at(&self, clicked: Clicked, allows: &Allows) -> bool {
-        if self.rights_wait_for_vault() {
+        if self.yes_waits_for_vault() {
             return false;
         }
         let allows = match allows {
@@ -3568,7 +3583,7 @@ impl Gate {
             return true;
         }
         let Some(store) = self.store() else {
-            return false;
+            return self.no_yes(VoidReason::NoPlace);
         };
         let Ok(id) = Store::new_id() else {
             return false;
@@ -4763,6 +4778,7 @@ impl Gate {
             // Dropped while the question stands (the client went or took
             // the call back): the log says it was not confirmed.
             open.stands(AuditOutcome::Refused(RefusalCode::NotConfirmed));
+            let asked_at = self.clicked();
             let (verdict, way) = self.ask_user(question, offer).await;
             // The moment of the answer: what the user takes away from here on
             // is the later word, whatever is waited for in between.
@@ -4775,7 +4791,10 @@ impl Gate {
             }
             // While the approvals rest, also since the question was put, a yes
             // that would last is a yes to this call and to nothing more.
+            let mut only_once = None;
             let verdict = if verdict != Verdict::Refuse && (rests || !self.standing_counts()) {
+                // The question offered no more while they rested before it.
+                only_once = verdict.lasts().then(|| self.approvals_rest_since(asked_at));
                 Verdict::Once
             } else {
                 verdict
@@ -4801,7 +4820,7 @@ impl Gate {
             // The log says by which way the yes came, so that a yes
             // nobody gave can be found (`answer_way`).
             open.allowed_by_the_user(way);
-            answered = Some((verdict, words, sets, isolations, clicked));
+            answered = Some((verdict, only_once, words, sets, isolations, clicked));
         }
         // Right before the call is carried out, on every path: access, the
         // level and the pane are looked at once more. The user may have
@@ -4816,13 +4835,17 @@ impl Gate {
                 return Err(fixed(RefusalCode::Invalid, APPROVALS_REST));
             }
         }
-        if let Some((verdict, words, sets, isolations, clicked)) = answered {
+        if let Some((verdict, only_once, words, sets, isolations, clicked)) = answered {
             // Only now is a permission kept: one for a pane that was
             // isolated while the question stood would outlast the isolation.
             let opening = opening.as_ref();
-            self.keep(
+            let kept = self.keep(
                 record, &tool, opening, verdict, &words, &sets, isolations, clicked,
             );
+            if let Some(why) = only_once.or(kept.err()) {
+                self.executor.no_more_than_once(why.clone()).await;
+                self.note_void(&why);
+            }
             // And what the user said yes to: the line, or the waiting
             // shell.
             self.still_as_asked(&tool, line_asked.as_deref()).await?;
@@ -5209,42 +5232,52 @@ impl Gate {
         sets: &[SetOffered],
         isolations: u64,
         clicked: Clicked,
-    ) {
+    ) -> Result<(), Void> {
+        if !verdict.lasts() {
+            return Ok(());
+        }
+        self.a_yes_begins();
         if self.isolations(tool) != isolations {
-            return;
+            return Err(VoidReason::PaneNotOpen.into());
         }
         // If a rule cannot be kept the call is still carried out, as the
-        // user said yes; the page shows what is kept.
+        // user said yes, and the window says why no more came of it.
+        let written = |done: bool| {
+            if done {
+                Ok(())
+            } else {
+                Err(self.take_void_or(clicked))
+            }
+        };
         let allows = match verdict {
-            Verdict::Once | Verdict::Refuse => return,
+            Verdict::Once | Verdict::Refuse => return Ok(()),
             Verdict::CommandAlways(count) => {
-                let _ = self.add_rule_at(clicked, &Allows::Command(words[..count].to_vec()));
-                return;
+                let beginning = Allows::Command(words[..count].to_vec());
+                return written(self.add_rule_at(clicked, &beginning));
             }
             Verdict::Always => {
                 let allows = match opening {
                     Some(opening) => Allows::Host(opening.host.clone()),
                     None => Allows::Tool(tool.name().to_owned()),
                 };
-                let _ = self.add_rule_at(clicked, &allows);
-                return;
+                return written(self.add_rule_at(clicked, &allows));
             }
             // Only into a set the question named.
             Verdict::CommandIntoSet { words: count, set } => {
-                if let Some(set) = sets.get(set) {
-                    let _ = self.add_set_rule_at(clicked, &set.id, &words[..count]);
-                }
-                return;
+                let set = sets.get(set);
+                return written(
+                    set.is_some_and(|set| self.add_set_rule_at(clicked, &set.id, &words[..count])),
+                );
             }
             Verdict::CommandForPane(count) => InPane::Command(words[..count].to_vec()),
             Verdict::ForPane => InPane::of(tool),
         };
         let Some(pane) = tool.pane() else {
-            return;
+            return Err(VoidReason::Unknown.into());
         };
         let look = self.look_at_machine();
         if !look.standing_counts() {
-            return;
+            return Err(self.approvals_rest_since(clicked));
         }
         let older_count = self.pane_permissions_count(&look);
         // It lives in this window alone, and a "no" of another one that came
@@ -5255,8 +5288,13 @@ impl Gate {
         let now = state.isolations.get(&pane).copied().unwrap_or(0);
         let hidden = state.isolated.contains(&pane) || state.lacks(pane);
         // Taking the permissions of the pane away needs this lock as well.
-        let later_no = state.seen() != clicked.seen;
-        if now == isolations && !hidden && !later_no {
+        if now != isolations || hidden {
+            return Err(VoidReason::PaneNotOpen.into());
+        }
+        if let Some(later_no) = Void::between(clicked.seen, state.seen()) {
+            return Err(later_no);
+        }
+        {
             // What another window ended does not come back with a new one.
             if !older_count {
                 state.pane_allowed.clear();
@@ -5270,6 +5308,17 @@ impl Gate {
                 allows,
             });
         }
+        Ok(())
+    }
+
+    /// Why nothing that lasts can be allowed: the vault has to be opened, or the
+    /// user has the approvals rest since `clicked`.
+    fn approvals_rest_since(&self, clicked: Clicked) -> Void {
+        if self.yes_waits_for_vault() {
+            return self.take_void_or(clicked);
+        }
+        let taken = Void::between(clicked.seen, self.clicked().seen);
+        taken.unwrap_or(VoidReason::Changed.into())
     }
 
     /// What lets a call of level 4 through without a question: `"pane"` if

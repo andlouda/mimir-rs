@@ -8,6 +8,7 @@
 
 include!("support/workspace.rs");
 
+use mimir_core::access::{Void, VoidReason};
 use mimir_testkit::sources::{production_sources, AtLeast};
 use mimir_ui::workspace::MessageKind;
 
@@ -388,4 +389,25 @@ fn the_control_and_its_key_have_words_in_both_languages() {
         mimir_ui::text("notice.close", "de"),
         mimir_ui::text("notice.close", "en")
     );
+}
+
+/// An answer to the question of a client that said more than "once" and came
+/// to nothing beyond that is said, with the reason of the gate and what to do.
+/// Fails if the window drops what the gate tells it.
+#[gpui::test]
+fn an_answer_that_counts_only_once_is_said_with_its_reason(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let why = Void::from(VoidReason::VaultLocked);
+    setup
+        .workspace
+        .update_in(setup.cx, |workspace, window, cx| {
+            workspace.handle_ask(Ask::NoMoreThanOnce(why.clone()), window, cx);
+        });
+    let said = notice_of(&mut setup).expect("something is said");
+    assert_eq!(said, mimir_ui::void_texts::once_only(&why));
+    assert!(
+        said.contains(&mimir_ui::void_texts::why_text(&why)),
+        "{said}"
+    );
+    assert!(!said.contains("notice."), "a text that is there: {said}");
 }
