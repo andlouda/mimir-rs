@@ -225,9 +225,13 @@ use crate::tags::{self, Tag};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{
     m, raster, scale, AgentKind, AgentState, DROP_VEIL, FAILED, GAP, INDENT, LINE, MONO_FONT,
-    ON_LAMP, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH, SURFACE,
-    SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL, WAITING,
+    ON_LAMP, PAD, PAD_SMALL, RADIUS, ROW_HEIGHT, SIDEBAR_WIDTH, SURFACE, SURFACE_RAISED, TEXT,
+    TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, TEXT_SMALL, WAITING,
 };
+
+mod pane_line;
+
+pub use pane_line::least_width;
 
 actions!(
     sidebar,
@@ -1781,22 +1785,19 @@ impl Sidebar {
     }
 
     /// How wide the sidebar is, in pixels: as the user made it, or its
-    /// width at first, which follows the text size; never so narrow that a
-    /// mark that never gives way is cut ([`marks_width_of`]), also where a
-    /// pane with such a mark comes or the text size grows after the edge
-    /// was dragged. The other limits are its owner's to keep.
+    /// width at first, which follows the text size. Nothing it shows is
+    /// asked: what happens in a pane never moves the edge (`docs/SPEC.md`,
+    /// "Sidebar", "Breite"). A mark that never gives way and has no room
+    /// beside its name stands under it (`sidebar/pane_line.rs`). The limits
+    /// are its owner's to keep.
     pub fn width(&self) -> f32 {
-        self.dragged
-            .unwrap_or(SIDEBAR_WIDTH * self.scale)
-            .max(marks_width_of(&self.lines()) * self.scale)
+        self.dragged.unwrap_or(SIDEBAR_WIDTH * self.scale)
     }
 
-    /// The least width the edge can be dragged to, in pixels: room for a
-    /// mark and a few characters, and for the marks of every line that
-    /// never give way ("Server", "isolated", what an AI may do unasked)
-    /// whole, at this text size (`docs/SPEC.md`, "Sidebar", "Breite").
+    /// The least width the edge can be dragged to, in pixels at this text
+    /// size ([`least_width`]): the same whatever the sidebar shows.
     pub fn least_width(&self) -> f32 {
-        least_width_of(&self.lines()) * self.scale
+        least_width() * self.scale
     }
 
     /// What is kept of the width over a restart: the width the user made,
@@ -1879,6 +1880,21 @@ impl Sidebar {
     pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
         if self.dragged != Some(width) {
             self.dragged = Some(width);
+            cx.notify();
+        }
+    }
+
+    /// The width the user chose, or `None` while the sidebar has its width
+    /// at first, which follows the text size.
+    pub fn chosen_width(&self) -> Option<f32> {
+        self.dragged
+    }
+
+    /// Goes back to what [`Sidebar::chosen_width`] said before a drag that
+    /// is given up: a sidebar nobody dragged is one nobody dragged again.
+    pub fn put_width_back(&mut self, chosen: Option<f32>, cx: &mut Context<Self>) {
+        if self.dragged != chosen {
+            self.dragged = chosen;
             cx.notify();
         }
     }
@@ -3562,116 +3578,7 @@ impl Sidebar {
                     )
             }
             Line::Agent(agent) | Line::Pane(agent) | Line::InFolder(agent) => {
-                let pane = agent.pane;
-                // The mark that the user lets simple AI commands run
-                // unasked here stands right after the label and never gives
-                // way, and "Server" and "isolated" after it never do either:
-                // the label is cut first. The other tags, and in a folder the
-                // host, take the room the label leaves: they give way before
-                // it, whole or not at all.
-                let (fixed, mut wanted): (Vec<Tag>, Vec<Tag>) =
-                    agent.tags.iter().cloned().partition(|tag| {
-                        tag.look == tags::TagLook::Unasked || tags::is_steadfast(tag)
-                    });
-                if let Some(host) = &agent.host {
-                    wanted.push(Tag {
-                        text: host.clone(),
-                        look: tags::TagLook::Quiet,
-                    });
-                }
-                let room = width
-                    - GAP
-                    - left
-                    - PAD
-                    - 2. * PAD_SMALL
-                    - CELL
-                    - CELL * agent.label.chars().count().min(LABEL_KEPT) as f32
-                    - running_width(agent)
-                    - fixed
-                        .iter()
-                        .map(|tag| tags::TAG_GAP + tags::tag_width(tag))
-                        .sum::<f32>();
-                let shown = tags::fitting(&wanted, room);
-                let unasked = fixed
-                    .iter()
-                    .find(|tag| tag.look == tags::TagLook::Unasked)
-                    .map(|tag| tags::chip(tag, format!("sidebar-simple-{}", pane.0)));
-                let server = fixed
-                    .iter()
-                    .find(|tag| tags::is_server(tag))
-                    .map(|tag| tags::chip(tag, format!("sidebar-server-{}", pane.0)));
-                let isolated = fixed
-                    .iter()
-                    .find(|tag| tags::is_isolated(tag))
-                    .map(|tag| tags::chip(tag, format!("sidebar-isolated-{}", pane.0)));
-                let tag_row = (!shown.is_empty()).then(|| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .flex()
-                        .items_center()
-                        .gap(m(tags::TAG_GAP))
-                        .children(shown.iter().enumerate().map(|(place, tag)| {
-                            tags::chip(tag, format!("sidebar-tag-{}-{place}", pane.0))
-                        }))
-                });
-                // The digit stands at the very start of the line, in the
-                // room the indentation leaves.
-                let digit = agent.digit.map(|digit| {
-                    div()
-                        .debug_selector(move || format!("sidebar-digit-{digit}"))
-                        .absolute()
-                        .left(m(PAD))
-                        .top_0()
-                        .h_full()
-                        .flex()
-                        .items_center()
-                        .text_size(m(TEXT_SMALL))
-                        .text_color(rgb(TEXT_FAINT))
-                        .child(digit.to_string())
-                });
-                // The tile has padding of its own; the marks still stand
-                // two steps in.
-                row.pl(m(left - PAD_SMALL))
-                    .relative()
-                    .when(self.active == Some(pane), |row| row.bg(rgb(SURFACE_RAISED)))
-                    .children(digit)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(m(tags::TAG_GAP))
-                            .child(state_tile(agent))
-                            .children(unasked)
-                            .children(server)
-                            .children(isolated)
-                            .children(tag_row),
-                    )
-                    .children(right_end(agent))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            // The owner gives the keyboard to the pane; it
-                            // does not stop at the sidebar on the way.
-                            window.prevent_default();
-                            this.clicked(Target::Pane(pane), window, cx);
-                            // And the row may follow the pointer into a
-                            // folder or out of one.
-                            if event.click_count <= 1 {
-                                this.hold_row(Dragged::Pane(pane), event.position, false);
-                            }
-                        }),
-                    )
-                    // What can be done with the pane: its folder.
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, _, _, cx| {
-                            this.show_choices(About::Pane(pane), cx);
-                        }),
-                    )
+                self.pane_line(row, agent, left, width, cx)
             }
             Line::Folder {
                 id,
@@ -3976,8 +3883,13 @@ impl Sidebar {
                         .invisible()
                         .group_hover(group.clone(), |style| style.visible())
                 };
-                row.pl(m(left))
-                    .gap(m(0.))
+                let named = div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .child(mark)
+                    .child(name);
+                let row = row
                     .group(group)
                     // Room above the first of them, so that they are not
                     // read as part of the host above.
@@ -3985,27 +3897,8 @@ impl Sidebar {
                     // As bright as the name of a host: this name is read to
                     // be chosen. Brighter where the keyboard is, as under
                     // the pointer.
-                    .text_color(rgb(if on_cursor { TEXT } else { TEXT_MUTED }))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .child(mark)
-                            .child(name)
-                            // A server says so right after its name; the
-                            // tag stays whole, the name is cut first.
-                            .children(profile.server.then(|| {
-                                tags::chip(
-                                    &tags::server_tag(),
-                                    format!("sidebar-profile-{place}-server-chip"),
-                                )
-                                .debug_selector(move || format!("sidebar-profile-{place}-server"))
-                                .flex_none()
-                                .ml(m(tags::TAG_GAP))
-                            })),
-                    )
-                    .child(words)
+                    .text_color(rgb(if on_cursor { TEXT } else { TEXT_MUTED }));
+                pane_line::profile_line(row, profile, place, width, named, words)
                     // Nothing answers the right button here: there is
                     // nothing on this line to end or to delete.
                     .on_mouse_down(
@@ -4026,9 +3919,6 @@ impl Sidebar {
         }
     }
 }
-
-/// How many characters of a label a row keeps before its tags have room.
-const LABEL_KEPT: usize = 12;
 
 /// How many characters of its name the line of a host keeps beside the
 /// tag of its hooks (all of a shorter name): enough to tell the hosts
@@ -4063,56 +3953,6 @@ fn marks_width(without_pane: usize, folded: bool, tally: Tally) -> f32 {
         (Some(one), None) | (None, Some(one)) => PAD + one,
         (Some(sessions), Some(folded)) => PAD + sessions + PAD + folded,
     }
-}
-
-/// How wide what runs is at the end of a row, at the default text size.
-/// The least width of the sidebar at the default text size: room for a
-/// mark and a few characters ([`SIDEBAR_MIN_WIDTH`]), and on every line of
-/// a pane for its marks that never give way, whole, beside the mark of
-/// its state and what runs at its end: the label gives way first, to
-/// nothing. The same sums as the room of a line in [`Sidebar::line_row`],
-/// with no room for the label.
-pub fn least_width_of(lines: &[Line]) -> f32 {
-    marks_width_of(lines).max(SIDEBAR_MIN_WIDTH)
-}
-
-/// The width at the default text size the lines need for their marks that
-/// never give way, whole; 0 where no line has one.
-pub fn marks_width_of(lines: &[Line]) -> f32 {
-    lines
-        .iter()
-        .filter_map(|line| match line {
-            Line::Agent(agent) | Line::Pane(agent) | Line::InFolder(agent) => {
-                let fixed: f32 = agent
-                    .tags
-                    .iter()
-                    .filter(|tag| tag.look == tags::TagLook::Unasked || tags::is_steadfast(tag))
-                    .map(|tag| tags::TAG_GAP + tags::tag_width(tag))
-                    .sum();
-                (fixed > 0.).then(|| {
-                    let left = PAD - OUTLINE + INDENT * line.depth() as f32;
-                    GAP + left + PAD + 2. * PAD_SMALL + CELL + running_width(agent) + fixed
-                })
-            }
-            _ => None,
-        })
-        .fold(0., f32::max)
-        .ceil()
-}
-
-fn running_width(agent: &AgentRow) -> f32 {
-    if agent.minimized {
-        return CELL + PAD;
-    }
-    if agent.state != Some(AgentState::Working) {
-        return 0.;
-    }
-    agent.tool.as_ref().map_or(0., |tool| {
-        let duration = tool.running_for.map_or(0, |running_for| {
-            format_duration(running_for).chars().count()
-        });
-        PAD + (tool.name.chars().count() + duration + 1) as f32 * CELL_SMALL + PAD
-    })
 }
 
 /// The name of a choice for tests.

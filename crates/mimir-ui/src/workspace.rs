@@ -614,6 +614,10 @@ enum Drag {
         /// The widest the sidebar may get in this drag: half of what it
         /// and the panes had together.
         most: f32,
+        /// The width the user had chosen until then, if they had chosen one:
+        /// what giving up the drag goes back to. The width at first follows
+        /// the text size, and a number in its place would not.
+        chosen: Option<f32>,
     },
 }
 
@@ -7596,6 +7600,7 @@ impl Workspace {
             pressed: f32::from(position.x),
             start,
             most: shared / 2.,
+            chosen: self.sidebar.read(cx).chosen_width(),
         });
         cx.notify();
     }
@@ -7871,6 +7876,7 @@ impl Workspace {
                 pressed,
                 start,
                 most,
+                ..
             } => {
                 // The edge has moved as far as the pointer has since it
                 // took hold. Nothing here is read from the last frame.
@@ -7963,9 +7969,9 @@ impl Workspace {
             } => {
                 self.move_border(pane, edge, start);
             }
-            Drag::Sidebar { start, .. } => {
+            Drag::Sidebar { chosen, .. } => {
                 self.sidebar
-                    .update(cx, |sidebar, cx| sidebar.set_width(start, cx));
+                    .update(cx, |sidebar, cx| sidebar.put_width_back(chosen, cx));
             }
             Drag::Pane { .. } => {}
         }

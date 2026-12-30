@@ -22,7 +22,7 @@ use rust_i18n::t;
 
 use super::{ToggleSimpleCommands, Workspace, WorkspaceEvent};
 use crate::ai_page::AiState;
-use crate::tags::{Tag, TagLook};
+use crate::tags::{self, Tag};
 
 impl Workspace {
     /// Whether simple AI commands run unasked in this pane, as the gate
@@ -34,10 +34,7 @@ impl Workspace {
     /// The mark of a pane whose simple AI commands run unasked; `None` for
     /// one that asks.
     pub(super) fn simple_commands_tag(&self, pane: PaneId) -> Option<Tag> {
-        self.simple_commands_unasked(pane).then(|| Tag {
-            text: t!("tag.simple_unasked").into_owned(),
-            look: TagLook::Unasked,
-        })
+        self.simple_commands_unasked(pane).then(tags::unasked_tag)
     }
 
     /// Asks the gate to switch simple AI commands in a pane the other way
