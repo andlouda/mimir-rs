@@ -3533,7 +3533,7 @@ fn a_client_sets_the_widths_of_the_sidebar_and_the_agent_panel_within_their_limi
     // No narrower than it shows something, no wider than half of what it
     // shares with the panes.
     let least = width_of(&mut setup, WindowPart::Sidebar, 1);
-    assert_eq!(least, mimir_ui::theme::SIDEBAR_MIN_WIDTH.round() as u32);
+    assert_eq!(least, mimir_ui::sidebar::least_width().round() as u32);
     let most = width_of(&mut setup, WindowPart::Sidebar, 4000);
     assert!(most < 4000 && (most as f32) <= window / 2. + 1., "{most}");
     assert!((sidebar_now(&mut setup) - most as f32).abs() < 0.5);

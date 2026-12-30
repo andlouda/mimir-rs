@@ -115,9 +115,10 @@ fn the_places_that_explain_isolation_say_what_it_does_not_hold() {
     }
 }
 
-/// The sidebar never gives way for this mark, so it takes its width from every
-/// page: "locked until vault" made it 417 of 640 pixels at text size 20. Fails
-/// if the mark grows again, or if it no longer says on hover what it means.
+/// This mark never gives way in the sidebar, whose least width follows the
+/// longest such mark: "locked until vault" once made it 417 of 640 pixels at
+/// text size 20. Fails if the mark grows again, or if it no longer says on
+/// hover what it means.
 #[test]
 fn the_mark_of_a_withheld_pane_is_short_and_explained_on_hover() {
     let tag = mimir_ui::tags::withheld_tag();
