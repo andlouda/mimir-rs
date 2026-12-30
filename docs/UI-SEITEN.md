@@ -66,7 +66,7 @@ Drei Linien, drei Bedeutungen:
 
 Die helle Linie wird 4 Pixel über dem Kopf gemalt und nimmt keinen Platz; der Kopf bleibt eine Zeile hoch mit 32 Pixeln darüber. Der erste Abschnitt einer Seite hat 16 Pixel über sich (`FIRST_SECTION_GAP`), damit seine Linie frei von der Linie unter der Kopfzeile steht.
 
-Fünf Zeichen (`page_parts::Status`), Glyphen der Terminal-Schrift, nie gefüllte Flächen:
+Fünf Zeichen (`page_parts::Status`). Die beiden Balken werden gezeichnet (6 mal 12 Pixel bei Schriftgröße 14; der gefüllte aus drei Strichen von 2 Pixeln, damit kein gemaltes Rechteck breiter ist als zwei Pixel; der hohle als Rahmen derselben Größe), die anderen kommen aus der Terminal-Schrift:
 
 | Zeichen | Stand | Farbe |
 | --- | --- | --- |
@@ -82,9 +82,10 @@ Regeln für Zeichen:
 
 1. Ein Zeichen kommt zu den Worten hinzu und ersetzt keines. Die Worte behalten die Helligkeit, die die Seite ihnen gab.
 2. Kein Zeichen wird geraten. Die Seite gibt einem Abschnitt nur dann einen Stand, wenn sie die Tatsache hält (`PageLayout::section_marked`).
-3. Die Liste der Abschnitte ist die Tafel der Seite: vor jedem Namen das Zeichen, darunter die Legende der gezeigten Zeichen. In der Leiste steht das Zeichen des gelesenen Abschnitts.
+3. Die Liste der Abschnitte ist die Tafel der Seite: vor jedem Namen das Zeichen, darunter die Legende. Sie nennt immer die vier Zeichen eines Zustands, weil eines auch nur in einer Zeile stehen kann, und das Kreuz, wo etwas fehlgeschlagen ist. In der Leiste steht das Zeichen des gelesenen Abschnitts und in einer eigenen Zeile dieselbe Legende (`legend_line`).
+4. Im Kopf eines Abschnitts steht "nicht da" oder "ansehen" nie als bloßes Zeichen: Dahinter steht, was abweicht oder wohin zu sehen ist, sonst das Wort der Legende (`head_standing`). "An" und "aus" dürfen allein stehen; ein Zeichen ohne Worte endet an der rechten Kante.
 
-Stand der Seite "Einstellungen": Zeichen tragen "Vorlage" (gewählt, keine gewählt, ansehen, wo etwas von der gewählten abweicht), "Worin Panes laufen" (in einer Box; ansehen ohne Box, wenn keine gemacht wird oder ein offenes Pane keine hat), "Installiertes Programm" (ist das installierte und jede Datei passt; ansehen bei Abweichung; nicht da ohne Installation) und "Womit dieser Lauf gestartet wurde" (ansehen, wo eine Zeile warnt). Die übrigen Abschnitte sind Listen und Beschreibungen ohne Zustand.
+Stand der Seite "Einstellungen": Zeichen tragen "Vorlage" (an, wenn eine gewählt ist; aus, wenn keine; "weicht ab", wo etwas von der gewählten abweicht; welche gewählt ist, sagt die Zeile darunter), "Worin Panes laufen" (in einer Box; ansehen ohne Box, wenn keine gemacht wird oder ein offenes Pane keine hat), "Installiertes Programm" (ist das installierte und jede Datei passt; ansehen bei Abweichung; nicht da ohne Installation) und "Womit dieser Lauf gestartet wurde" (ansehen, wo eine Zeile warnt). Die übrigen Abschnitte sind Listen und Beschreibungen ohne Zustand.
 
 ## Skizzen
 
