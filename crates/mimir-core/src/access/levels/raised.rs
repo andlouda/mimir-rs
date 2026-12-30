@@ -7,7 +7,7 @@ use mimir_proto::control::Level;
 use serde_json::Value;
 
 use super::super::limits::says_once_given;
-use super::super::{live_value, Gate, PANE_LEVEL_KIND};
+use super::super::{live_value, Gate, VoidReason, PANE_LEVEL_KIND};
 use super::{read_levels, LevelValue, Raise, SessionPlace};
 use crate::seal::limits::InForce;
 use crate::seal::Reading;
@@ -67,7 +67,7 @@ impl Gate {
         let Raise { place, highest, .. } = *raise;
         self.gives_whole(raise.seen, |yes| {
             if self.level_as_written(raise.pane) != raise.from {
-                return false;
+                return self.no_yes(VoidReason::Changed);
             }
             let before = read_levels(store, &self.seals()).known_for(place);
             let ids = self.level_ids(store, place);
@@ -82,7 +82,7 @@ impl Gate {
                 let raised = serde_json::to_value(LevelValue::of(place, highest));
                 match (id, raised) {
                     (Ok(id), Ok(raised)) => Some((id, raised)),
-                    _ => return false,
+                    _ => return self.no_yes(VoidReason::EntryNotWritten),
                 }
             };
             let entries_say_it = || {

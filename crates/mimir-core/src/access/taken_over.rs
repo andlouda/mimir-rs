@@ -2,7 +2,7 @@
 //! what waits for its seal once a vault is set up (`docs/SPEC.md`, "Ohne
 //! Tresor"; `crate::seal`, the module `taken_over`).
 
-use super::{Clicked, Gate, SealedKind, Unconfirmed};
+use super::{Clicked, Gate, SealedKind, Unconfirmed, VoidReason};
 use crate::seal::Reading;
 
 /// What the audit log calls the user having every entry sealed at once that
@@ -108,8 +108,12 @@ impl Gate {
     /// calls this: there is no tool for it, and there must never be one.
     pub fn confirm_noted(&self, clicked: Clicked, shown: &[Unconfirmed]) -> usize {
         let Some(store) = self.store() else {
+            self.yes_is_void(VoidReason::NoPlace);
             return 0;
         };
+        if self.yes_waits_for_vault() {
+            return 0;
+        }
         let noted = self.noted_unconfirmed();
         let asked: Vec<&Unconfirmed> = shown
             .iter()
@@ -119,6 +123,9 @@ impl Gate {
                 })
             })
             .collect();
+        if asked.len() < shown.len() {
+            self.yes_is_void(VoidReason::Changed);
+        }
         if asked.is_empty() || !self.note_user(SEALS_CONFIRMED_TOGETHER) {
             return 0;
         }

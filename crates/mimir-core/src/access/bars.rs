@@ -378,6 +378,6 @@ impl Gate {
             allowed_by: Some(named_in_log(list)),
             ..self.pane_entry(0, action)
         };
-        self.audit.record(&entry).is_ok()
+        self.is_logged(self.audit.record(&entry))
     }
 }

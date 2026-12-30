@@ -173,7 +173,7 @@ impl Gate {
             allowed_by: list.map(named_in_log),
             ..self.pane_entry(0, LOCAL_ONLY_BAR)
         };
-        self.audit.record(&entry).is_ok()
+        self.is_logged(self.audit.record(&entry))
     }
 
     /// The same for an entry the user confirms on the page "AI".

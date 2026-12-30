@@ -45,10 +45,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use mimir_proto::control::Level;
 
 use super::at_click::Seen;
+use super::why_void::{Void, VoidReason};
 use super::{
     AccessSettings, AnswerWay, Begun, Clicked, Gate, StandingList, UserChange, USER_ROLE, WINDOW,
 };
-use crate::audit::{AuditEntry, AuditOutcome};
+use crate::audit::{AuditEntry, AuditError, AuditOutcome};
 
 /// For how long a ticket has to have stood before its yes counts, by the
 /// gate's clock: the rest of every question.
@@ -185,12 +186,26 @@ struct Asked {
 }
 
 impl Asked {
-    fn is_overtaken(&self, now: Seen) -> bool {
-        if self.is_list {
+    /// What was taken away since that ends the question, if anything was.
+    fn overtaken_by(&self, now: Seen) -> Option<Void> {
+        let is_ended = if self.is_list {
             self.seen != now
         } else {
             self.seen.differs_elsewhere(&now)
-        }
+        };
+        // A "no" of this window does not end one that is no list.
+        let takes = if self.is_list {
+            self.seen.takes
+        } else {
+            now.takes
+        };
+        let seen = Seen { takes, ..self.seen };
+        let void = is_ended.then(|| Void::between(seen, now));
+        void.map(|void| void.unwrap_or(VoidReason::Unknown.into()))
+    }
+
+    fn widenings(&self) -> Vec<Widening> {
+        self.list.iter().map(|(what, _)| what.clone()).collect()
     }
 }
 
@@ -204,6 +219,15 @@ struct Granted {
     from: Option<Level>,
 }
 
+/// A yes the gate did not take. The change it was for finds no grant, and this
+/// is why.
+#[derive(Debug)]
+struct RefusedYes {
+    /// What it was to; empty where the gate knows no such question.
+    list: Vec<Widening>,
+    void: Void,
+}
+
 /// What the gate keeps of tickets.
 #[derive(Debug, Default)]
 pub(super) struct Widenings {
@@ -213,6 +237,9 @@ pub(super) struct Widenings {
     asked: BTreeMap<u64, Asked>,
     /// What was confirmed and logged and has not been used.
     granted: Vec<Granted>,
+    /// The yeses that were refused and whose change did not come yet, the
+    /// oldest first: for the words the user is told, and nothing else.
+    refused: Vec<RefusedYes>,
     /// The panes whose isolation the window made itself, before it knew
     /// whose pane it is: letting such a one go needs no ticket.
     unclaimed: BTreeSet<u64>,
@@ -230,6 +257,56 @@ impl Widenings {
         self.granted.retain(|granted| granted.until >= now);
         let place = self.granted.iter().position(|kept| kept.what == *what)?;
         Some(self.granted.remove(place))
+    }
+
+    /// Uses up the grants for all of these, or none of them and says why.
+    fn take_all(&mut self, wanted: &[Widening], now: u64) -> Result<Vec<Granted>, Void> {
+        let is_granted = |what: &Widening| {
+            let mut granted = self.granted.iter();
+            granted.any(|kept| kept.what == *what && kept.until >= now)
+        };
+        if let Some(missing) = wanted.iter().find(|what| !is_granted(what)) {
+            let void = self.why_not_granted(missing, now);
+            self.granted.retain(|granted| granted.until >= now);
+            return Err(void);
+        }
+        let taken = wanted.iter().filter_map(|what| self.take(what, now));
+        Ok(taken.collect())
+    }
+
+    /// Keeps why a yes was not taken, for the change that follows it.
+    fn refuse(&mut self, list: Vec<Widening>, void: Void) {
+        if self.refused.len() >= MOST_TICKETS {
+            self.refused.remove(0);
+        }
+        self.refused.push(RefusedYes { list, void });
+    }
+
+    /// The question about these was asked anew, or its yes was taken: what was
+    /// refused before is not why one of them is missing.
+    fn forget_refused(&mut self, list: &[(Widening, Option<Level>)]) {
+        self.refused.retain(|refused| {
+            let is_about = |what: &Widening| list.iter().any(|(asked, _)| asked == what);
+            !refused.list.is_empty() && !refused.list.iter().any(is_about)
+        });
+    }
+
+    /// Why there is no grant for this: its yes was refused, or none was given,
+    /// or it is too long ago.
+    fn why_not_granted(&mut self, what: &Widening, now: u64) -> Void {
+        let last = |is_it: &dyn Fn(&RefusedYes) -> bool| self.refused.iter().rposition(is_it);
+        let place = last(&|refused| refused.list.contains(what))
+            .or_else(|| last(&|refused| refused.list.is_empty()));
+        if let Some(place) = place {
+            return self.refused.remove(place).void;
+        }
+        let ran_out = self.granted.iter().find(|granted| granted.what == *what);
+        match ran_out {
+            Some(granted) => {
+                Void::from(VoidReason::ConfirmedTooLongAgo).counted(granted.until, now)
+            }
+            None => VoidReason::NotConfirmed.into(),
+        }
     }
 }
 
@@ -270,6 +347,7 @@ impl Gate {
             return false;
         }
         kept.last = ticket.0;
+        kept.forget_refused(&list);
         kept.asked
             .retain(|_, asked| now.saturating_sub(asked.at) <= WIDENING_PATIENCE_MS);
         while kept.asked.len() >= MOST_TICKETS {
@@ -315,6 +393,9 @@ impl Gate {
     /// If the log does not take one of them nothing is granted. Those before
     /// it stand in the log then, and say no more than the entry of a single
     /// widening does: that the user said yes, not what came of it.
+    ///
+    /// Why it was refused is kept for the change that follows: that one finds no
+    /// grant, and the user is told the first cause ([`Gate::take_void`]).
     pub fn confirm_widenings(
         &self,
         ticket: Ticket,
@@ -329,27 +410,39 @@ impl Gate {
             let mut state = self.state();
             let seen_now = state.seen();
             let kept = &mut state.widenings;
-            let Some(asked) = kept.asked.get(&ticket.0) else {
+            // One that is too early stands on; any other is used from here on,
+            // whatever the log says.
+            let Some(asked) = kept.asked.remove(&ticket.0) else {
+                let reason = if ticket.0 > kept.last {
+                    VoidReason::QuestionUnknown
+                } else {
+                    VoidReason::QuestionGone
+                };
+                kept.refuse(Vec::new(), reason.into());
                 return Err(WideningRefused::NoSuchTicket);
             };
             let stood = now.saturating_sub(asked.at);
-            let overtaken = asked.is_overtaken(seen_now);
-            if stood > WIDENING_PATIENCE_MS || overtaken {
-                kept.asked.remove(&ticket.0);
+            let too_old = (stood > WIDENING_PATIENCE_MS)
+                .then(|| Void::from(VoidReason::QuestionTooOld).counted(WIDENING_PATIENCE_MS, stood));
+            if let Some(void) = too_old.or_else(|| asked.overtaken_by(seen_now)) {
+                kept.refuse(asked.widenings(), void);
                 return Err(WideningRefused::NoSuchTicket);
             }
             if stood < WIDENING_REST_MS {
+                let void = Void::from(VoidReason::TooEarly).counted(WIDENING_REST_MS, stood);
+                kept.refuse(asked.widenings(), void);
+                kept.asked.insert(ticket.0, asked);
                 return Err(WideningRefused::TooEarly);
             }
-            // Used from here on, whatever the log says.
-            match kept.asked.remove(&ticket.0) {
-                Some(asked) => asked.list,
-                None => return Err(WideningRefused::NoSuchTicket),
-            }
+            kept.forget_refused(&asked.list);
+            asked.list
         };
         for (what, _) in &list {
             // No entry, no widening.
-            if !self.note_confirmed(what, way, now) {
+            if let Err(why) = self.note_confirmed(what, way, now) {
+                let list = list.iter().map(|(what, _)| what.clone()).collect();
+                let void = Void::of_log(&why);
+                self.state().widenings.refuse(list, void);
                 return Err(WideningRefused::NotLogged);
             }
         }
@@ -378,8 +471,12 @@ impl Gate {
     }
 
     /// Writes the entry that says the user confirmed this widening, and how.
-    /// `false` if the log does not take it.
-    fn note_confirmed(&self, what: &Widening, way: AnswerWay, now: u64) -> bool {
+    fn note_confirmed(
+        &self,
+        what: &Widening,
+        way: AnswerWay,
+        now: u64,
+    ) -> Result<(), AuditError> {
         let entry = AuditEntry {
             time: now,
             role: USER_ROLE,
@@ -398,7 +495,7 @@ impl Gate {
             remote_port: None,
             ssh_key: None,
         };
-        self.audit.record(&entry).is_ok()
+        self.audit.record(&entry)
     }
 
     /// Says whether the isolation of a pane is one the window made itself
@@ -512,12 +609,13 @@ impl Gate {
     /// changes, and the grant is used up all the same (finding M1 of the
     /// review of 25 December 2026, for changes that wait for their ticket). The
     /// same where another program holds the turn of all windows
-    /// ([`Gate::take_turn_missed`]).
+    /// ([`Gate::take_void`] says which it was).
     ///
     /// A level is raised only from where it stood when the user was asked:
     /// another window may have raised it since, and of two raises the smaller
     /// one holds ([`Gate::lowers_after_all`]).
     pub fn begin_ticketed(&self, change: UserChange, clicked: Clicked) -> Option<Begun> {
+        self.a_yes_begins();
         let grants = self.take_grants(&self.widenings_of(&change))?;
         // A change raises one level at most.
         let asked_from = grants.iter().find_map(|granted| granted.from);
@@ -531,6 +629,8 @@ impl Gate {
             // An isolation that came in this very moment is not lifted by an
             // older yes: one look with the mark.
             if !yes.is_last_in(&state) {
+                drop(state);
+                self.yes_is_overtaken_here(yes);
                 return None;
             }
             // An isolation that is let go is nobody's any more, and one that
@@ -562,21 +662,15 @@ impl Gate {
     /// The same, with what was confirmed. `None` if one is missing.
     fn take_grants(&self, wanted: &[Widening]) -> Option<Vec<Granted>> {
         let now = (self.clock)();
-        let mut state = self.state();
-        let kept = &mut state.widenings;
-        kept.granted.retain(|granted| granted.until >= now);
-        let all_there = wanted
-            .iter()
-            .all(|what| kept.granted.iter().any(|granted| granted.what == *what));
-        if !all_there {
-            return None;
-        }
-        Some(
-            wanted
-                .iter()
-                .filter_map(|what| kept.take(what, now))
-                .collect(),
-        )
+        let taken = self.state().widenings.take_all(wanted, now);
+        taken.map_err(|void| self.yes_is_void(void)).ok()
+    }
+
+    /// The yes to a list was refused ([`Gate::confirm_widenings`]), and no change
+    /// follows that would say why.
+    pub(super) fn list_was_refused(&self) {
+        let last = self.state().widenings.refused.pop();
+        self.yes_is_void(last.map_or(VoidReason::NotConfirmed.into(), |refused| refused.void));
     }
 
     /// [`Gate::set_settings`] for what the user switches in the running
@@ -585,6 +679,7 @@ impl Gate {
     /// nothing changes, if a confirmation is missing or the user took
     /// anything away since `clicked` ([`Gate::begin_ticketed`]).
     pub fn set_settings_ticketed(&self, settings: AccessSettings, clicked: Clicked) -> bool {
+        self.a_yes_begins();
         let before = self.settings();
         let mut wanted = Vec::new();
         if settings.enabled && !before.enabled {
@@ -607,6 +702,9 @@ impl Gate {
         let Some(done) = done else {
             return false;
         };
+        if done {
+            self.misses.is_written();
+        }
         self.log_machine_takings();
         done
     }

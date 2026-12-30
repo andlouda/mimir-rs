@@ -23,7 +23,8 @@
 //! made already, `Gate::settle_drafts` finishes the step.
 //!
 //! Where the mark of a "no" cannot be written, no yes is ([`LaterNo::works`]).
-//! What keeps every yes from being written is told (`super::held_up`).
+//! Whatever keeps this one or every one from being written is told
+//! (`super::why_void`, `super::held_up`).
 //!
 //! [`LaterNo::works`]: crate::seal::beside::later_no::LaterNo::works
 //!
@@ -35,7 +36,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::at_click::Seen;
-use super::held_up::{by_the_marks, HeldUpBy};
+use super::why_void::{Void, VoidReason};
 use super::{live_value, Gate, State, UserChange, BAR_KIND, DANGER_KIND, PANE_LEVEL_KIND};
 use crate::limits::register::Moment;
 use crate::seal::beside::{Alone, Waits};
@@ -196,15 +197,22 @@ impl Gate {
         self.seals().limits_look();
         self.hear_of_others();
         let now = self.state().seen();
-        if now.takes == seen.takes && now.nos != seen.nos {
-            self.yes_is_held_up(HeldUpBy::MarksChange);
+        if let Some(void) = Void::between(seen, now) {
+            self.yes_is_void(void);
         }
         now != seen
     }
 
+    /// The user took something away in this window since the yes: found in a
+    /// look at the state that is over by now.
+    pub(super) fn yes_is_overtaken_here(&self, yes: Yes<'_>) {
+        let (seen, now) = (yes.seen.takes, self.state().takes);
+        self.yes_is_void(Void::from(VoidReason::TakenHere).counted(seen, now));
+    }
+
     /// Does a step that gives, in the turn of all windows and only if the user
     /// took nothing away since `seen`. `None`, and nothing done, otherwise, and
-    /// where another program holds that turn ([`Gate::take_turn_missed`]).
+    /// where another program holds that turn ([`Gate::take_void`] says which).
     /// Called with the turn at the disk ([`Gate::kept_turn`]).
     pub(super) fn yes_in_turn<T>(&self, seen: Seen, step: impl FnOnce(Yes<'_>) -> T) -> Option<T> {
         self.all_windows_unless_a_no(seen.takes, |alone| {
@@ -214,7 +222,7 @@ impl Gate {
             };
             // Where no "no" could be told, nobody knows whether there was one.
             if let Err(why) = self.later_no.works(self.store().as_ref(), alone) {
-                self.yes_is_held_up(by_the_marks(why));
+                self.yes_lacks_its_marks(why);
                 return None;
             }
             if self.was_overtaken(seen) {
@@ -300,10 +308,11 @@ impl Gate {
         written: &T,
     ) -> bool {
         let Ok(content) = serde_json::to_value(written) else {
+            self.yes_is_void(VoidReason::EntryNotWritten);
             return false;
         };
         let before = self.counting(store, kind, id);
-        let Ok(ready) = store.prepare(kind, id, Some(&content)) else {
+        let Some(ready) = self.stored(store.prepare(kind, id, Some(&content))) else {
             return false;
         };
         if !self.stands(yes) {
@@ -311,6 +320,9 @@ impl Gate {
             return false;
         }
         let is_sealed = self.make_seal(kind, id, &content);
+        if !is_sealed {
+            self.seal_is_missing();
+        }
         if is_sealed && self.put_draft(yes, store, &ready) {
             return true;
         }
@@ -339,8 +351,8 @@ impl Gate {
         id: &str,
         content: &Value,
     ) -> bool {
-        let ready = store.prepare(kind, id, Some(content));
-        ready.is_ok_and(|ready| self.place_draft(yes, store, &ready))
+        let ready = self.stored(store.prepare(kind, id, Some(content)));
+        ready.is_some_and(|ready| self.place_draft(yes, store, &ready))
     }
 
     /// Deletes an entry whose end gives, in the same way: its deletion mark is
@@ -349,8 +361,8 @@ impl Gate {
         if !is_entry(store, kind, id) {
             return true;
         }
-        let ready = store.prepare(kind, id, None);
-        ready.is_ok_and(|ready| self.place_draft(yes, store, &ready))
+        let ready = self.stored(store.prepare(kind, id, None));
+        ready.is_some_and(|ready| self.place_draft(yes, store, &ready))
     }
 
     /// The same with its seal. `true` if the entry was there and is gone now.
@@ -379,8 +391,15 @@ impl Gate {
         id: &str,
     ) -> bool {
         let seals = self.seals();
+        let unseal = || {
+            let is_gone = seals.unseal(kind, id);
+            if !is_gone {
+                self.seal_is_missing();
+            }
+            is_gone
+        };
         if !is_entry(store, kind, id) {
-            return self.stands(yes) && seals.unseal(kind, id);
+            return self.stands(yes) && unseal();
         }
         let reading = seals.reading();
         // What the seal keeps holds, whatever the entry says by now.
@@ -390,10 +409,10 @@ impl Gate {
         };
         let before = kept.or_else(|| self.counting(store, kind, id));
         let waited = matches!(&reading, Reading::Held(held) if held.has(kind, id));
-        let Ok(ready) = store.prepare(kind, id, None) else {
+        let Some(ready) = self.stored(store.prepare(kind, id, None)) else {
             return false;
         };
-        if !self.stands(yes) || !seals.unseal(kind, id) {
+        if !self.stands(yes) || !unseal() {
             store.forget_prepared(&ready);
             return false;
         }
@@ -424,16 +443,16 @@ impl Gate {
     /// The last step of a yes. `false` if a "no" took the draft away, or if the
     /// disk does not take it.
     fn put_draft(&self, yes: Yes<'_>, store: &Store, ready: &Prepared) -> bool {
-        match store.put_in_place(ready) {
-            Ok(true) => {
+        match self.stored(store.put_in_place(ready)) {
+            Some(true) => {
                 self.misses.is_written();
                 true
             }
-            Ok(false) => {
+            Some(false) => {
                 self.yes_lost_its_draft(yes.seen);
                 false
             }
-            Err(_) => false,
+            None => false,
         }
     }
 
@@ -474,7 +493,11 @@ impl Gate {
         id: &str,
         written: &T,
     ) -> bool {
-        if !self.stands(yes) || !self.make_seal(kind, id, written) {
+        if !self.stands(yes) {
+            return false;
+        }
+        if !self.make_seal(kind, id, written) {
+            self.seal_is_missing();
             return false;
         }
         if self.stands(yes) || HOLDS_BACK_BY_ITS_SEAL.contains(&kind) {
@@ -499,17 +522,26 @@ impl Gate {
     pub(super) fn stands(&self, yes: Yes<'_>) -> bool {
         self.hear_of_others();
         if self.later_no.is_held_back(self.store().as_ref(), yes.alone) {
-            self.yes_is_held_up(HeldUpBy::MarksLock);
+            self.yes_is_void(VoidReason::MarksLock);
             return false;
         }
-        let (is_last, is_unmarked) = {
+        let (takes, nos) = {
             let state = self.state();
-            (yes.is_last_in(&state), state.nos_heard == yes.seen.nos)
+            (state.takes, state.nos_heard)
         };
-        if is_last && !is_unmarked {
-            self.yes_is_held_up(HeldUpBy::MarksChange);
+        // Only these two: what a register and the clients say is asked with the
+        // write itself.
+        let now = Seen {
+            takes,
+            nos,
+            ..yes.seen
+        };
+        let void = Void::between(yes.seen, now);
+        let stands = void.is_none();
+        if let Some(void) = void {
+            self.yes_is_void(void);
         }
-        is_last && is_unmarked
+        stands
     }
 
     /// Seals an entry that gives nothing: one that takes, one that says what

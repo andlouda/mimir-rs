@@ -260,11 +260,13 @@ impl Gate {
         if items.is_empty() {
             return true;
         }
-        if self.rights_wait_for_vault() {
+        // Where it was not open since the start every level above 1 counts as
+        // taken here, so every yes to one of them comes by and ends here.
+        if self.yes_waits_for_vault() {
             return false;
         }
         let words: Vec<Word> = items.iter().map(|item| Word::Give(item.give())).collect();
-        self.seals().limits_say(&words, clicked)
+        self.yes_lifts(&words, clicked)
     }
 
     /// Puts the settings of this run to these, with the turn at the disk. A
@@ -292,7 +294,7 @@ impl Gate {
         };
         let (goes_on, goes_off) = (of(true), of(false));
         let done = self.levels_on_in_turn(&goes_on, &[], &look, clicked, yes);
-        let (done, untold) = {
+        let (may, untold) = {
             let mut state = self.state();
             // Off is a word like every other that takes: a yes from before it
             // that still waits for its turn is not carried out.
@@ -302,8 +304,12 @@ impl Gate {
             if may {
                 state.settings.enabled = settings.enabled;
             }
-            (done && may, ends.then(|| state.took_away()))
+            (may, ends.then(|| state.took_away()))
         };
+        if let (false, Some(yes)) = (may, yes) {
+            self.yes_is_overtaken_here(yes);
+        }
+        let done = done && may;
         if let Some(untold) = untold {
             self.tell(untold);
         }
@@ -333,8 +339,9 @@ impl Gate {
             return false;
         }
         let mut state = self.state();
-        if yes.is_some_and(|yes| !yes.is_last_in(&state)) {
+        if let Some(yes) = yes.filter(|yes| !yes.is_last_in(&state)) {
             drop(state);
+            self.yes_is_overtaken_here(yes);
             if !gives.is_empty() {
                 let _ = self.limits_take_items(&gives);
             }
