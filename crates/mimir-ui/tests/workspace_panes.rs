@@ -67,8 +67,8 @@ fn a_window_whose_core_has_failed_says_so_and_keeps_its_panes(cx: &mut TestAppCo
     assert!(!emptied.get(), "the program does not quit with the word");
     let said = |setup: &mut Setup| {
         setup.workspace.update(setup.cx, |workspace, cx| {
-            // Neither a click nor a later word takes it away.
-            workspace.dismiss_notice(cx);
+            // No later word takes it away; only the user closes it
+            // (`workspace_said.rs`).
             workspace.show_notice("something else".to_owned(), cx);
             assert!(workspace.notice_is_failure());
             workspace.notice().map(str::to_owned)

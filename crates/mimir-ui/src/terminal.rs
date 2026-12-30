@@ -1195,7 +1195,11 @@ impl TerminalView {
                         .text_size(theme::m(theme::TEXT_SMALL))
                         .text_color(rgb(theme::TEXT_MUTED))
                         .child(found),
-                ),
+                )
+                .child(crate::closing::control(
+                    "terminal-search-close".to_owned(),
+                    cx.listener(|this, _, window, cx| this.close_search(window, cx)),
+                )),
         )
     }
 
@@ -1483,7 +1487,7 @@ impl TerminalView {
     }
 
     /// The question about a held back paste, laid over the pane.
-    fn paste_question(&self) -> Option<impl IntoElement> {
+    fn paste_question(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let text = self.held_back_paste.as_ref()?;
         let lines = text.lines().count();
         let question = if lines == 1 {
@@ -1516,7 +1520,27 @@ impl TerminalView {
                         .flex()
                         .gap_4()
                         .child(t!("paste.confirm").into_owned())
-                        .child(t!("paste.cancel").into_owned()),
+                        // The no has a button as well as its key; the yes
+                        // stays with the keyboard.
+                        .child(
+                            div()
+                                .debug_selector(|| "paste-answer-cancel".into())
+                                .flex_none()
+                                .px_2()
+                                .border_1()
+                                .border_color(rgb(QUESTION_BORDER))
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                        this.held_back_paste = None;
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(t!("paste.cancel").into_owned()),
+                        ),
                 ),
         )
     }
@@ -2926,7 +2950,7 @@ impl Render for TerminalView {
             .relative()
             .child(TerminalElement { view: cx.entity() })
             .children(self.link_target_line(scale))
-            .children(self.paste_question())
+            .children(self.paste_question(cx))
             .children(self.close_question_bar(cx))
             .children(self.keys_question_bar(cx))
             .children(self.way_question_bar(cx))

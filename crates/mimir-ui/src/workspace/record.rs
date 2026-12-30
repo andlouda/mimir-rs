@@ -298,7 +298,8 @@ impl Workspace {
     /// is ([`Workspace::vault_holders`]). A read of the record still on its
     /// way is dropped ([`Workspace::read_record`]), and the page "Verlauf"
     /// is read again: sealed with the vault, it says now that the vault is
-    /// locked. `true` if secrets the user had typed went with it.
+    /// locked. So does the list of the messages the user closed, which may
+    /// name hosts. `true` if secrets the user had typed went with it.
     ///
     /// Called where `Event::VaultLocked` is taken, and where
     /// `Event::CoreFailed` is (finding R1 of the seventh review), and nowhere
@@ -309,6 +310,7 @@ impl Workspace {
         for holder in self.vault_holders() {
             typed_went |= holder.tell_locked(cx);
         }
+        crate::closing::forget(cx);
         self.read_record(cx);
         typed_went
     }

@@ -8267,3 +8267,23 @@ fn the_sections_are_reached_by_the_bar_and_the_keys(cx: &mut TestAppContext) {
     let back = bounds(cx, "vault-delete-section");
     assert!(back.top() >= there.top(), "{back:?}, before {there:?}");
 }
+
+/// `docs/SPEC.md`, "Jede Meldung lässt sich schließen": what is said under
+/// the band has a control and a key. Fails without `close_problem`.
+#[gpui::test]
+fn what_is_said_under_the_band_can_be_closed(cx: &mut TestAppContext) {
+    let (page, cx, _events) = open(cx, unlocked());
+    // The click gives the page the keyboard, for the key below.
+    click(cx, "vault-lock");
+    refuse(&page, cx, VaultRefusal::Failed);
+    click(cx, "vault-problem-close");
+    assert!(!shown(cx, "vault-problem"));
+    // It fails once more, and is said once more.
+    refuse(&page, cx, VaultRefusal::Failed);
+    assert!(shown(cx, "vault-problem"));
+    cx.dispatch_action(mimir_ui::closing::CloseMessage);
+    cx.run_until_parked();
+    assert!(!shown(cx, "vault-problem"));
+    let closed = cx.update(|_, cx| mimir_ui::closing::closed(cx).to_vec());
+    assert_eq!(closed, [FAILED, FAILED]);
+}

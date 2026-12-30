@@ -297,3 +297,18 @@ fn a_key_press_brings_a_pane_that_was_scrolled_back_to_its_end(cx: &mut TestAppC
     );
     assert!(repaints.get() >= 1, "the pane shows another part now");
 }
+
+/// `docs/SPEC.md`, "Jede Meldung lässt sich schließen": the no has a button
+/// beside its key. Fails while its words are only words.
+#[gpui::test]
+fn the_question_about_a_paste_is_left_with_the_pointer(cx: &mut TestAppContext) {
+    let (view, cx, events) = open(cx, Terminal::new(80, 24, 100));
+    view.update(cx, |view, cx| view.ask_to_paste("one\ntwo".into(), cx));
+    let cancel = cx
+        .debug_bounds("paste-answer-cancel")
+        .expect("a button for the no");
+    cx.simulate_click(cancel.center(), Modifiers::none());
+    assert!(cx.debug_bounds("paste-question").is_none());
+    assert!(view.read_with(cx, |view, _| view.held_back_paste().is_none()));
+    assert!(pastes(&events).is_empty(), "nothing was pasted");
+}

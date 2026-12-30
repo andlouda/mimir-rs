@@ -99,6 +99,7 @@ pub use host::{
 };
 pub use record::{record_level_text, three_switches_text};
 
+use crate::closing::{self, CloseMessage};
 use crate::page::{self, Tone};
 use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
@@ -286,6 +287,9 @@ pub enum HooksPageEvent {
     HostApplyRequested { profile: String, plan: String },
     /// The user does not want the plan for this profile.
     HostPlanDropped { profile: String },
+    /// The user closes what the last setup or removal on the host of this
+    /// profile came to. Nothing on the host changes.
+    HostOutcomeClosed { profile: String },
     /// The user chose the level of the record of the agents
     /// ("Aufzeichnung der Agenten") of the host of this profile, or with
     /// `None` of this machine. Prompts only after the yes to the warning.
@@ -832,6 +836,39 @@ impl HooksPage {
             file.outcome = Some(outcome);
         }
         cx.notify();
+    }
+
+    /// The user closes what the page says came of an action on a file.
+    fn close_outcome(&mut self, which: Which, cx: &mut Context<Self>) {
+        let outcome = self.file_mut(which).and_then(|file| file.outcome.take());
+        if let Some(outcome) = outcome {
+            closing::keep(outcome_text(&outcome), cx);
+            cx.notify();
+        }
+    }
+
+    /// The same for a host. Its owner keeps the outcome.
+    fn close_host_outcome(&mut self, profile: &str, cx: &mut Context<Self>) {
+        let host = self.hosts.iter().find(|host| host.hooks.profile == profile);
+        if let Some(outcome) = host.and_then(|host| host.outcome.as_ref()) {
+            closing::keep(host::host_outcome_text(outcome), cx);
+            let profile = profile.to_owned();
+            cx.emit(HooksPageEvent::HostOutcomeClosed { profile });
+        }
+    }
+
+    /// The key: closes the first such message of the page, or leaves the
+    /// key to the window.
+    fn close_message(&mut self, _: &CloseMessage, _: &mut Window, cx: &mut Context<Self>) {
+        let file = self.files.iter().find(|file| file.outcome.is_some());
+        let host = self.hosts.iter().find(|host| host.outcome.is_some());
+        if let Some(which) = file.map(|file| file.which) {
+            self.close_outcome(which, cx);
+        } else if let Some(profile) = host.map(|host| host.hooks.profile.clone()) {
+            self.close_host_outcome(&profile, cx);
+        } else {
+            cx.propagate();
+        }
     }
 
     /// The level of the record of the agents on this machine, as the core
@@ -2171,10 +2208,14 @@ impl HooksPage {
                 Outcome::Saved { .. } | Outcome::FileRemoved | Outcome::Unchanged => ON_MARK,
                 _ => FAILED_MARK,
             };
+            let close = closing::control(
+                format!("hooks-{tag}-note-close"),
+                cx.listener(move |this, _, _, cx| this.close_outcome(which, cx)),
+            );
             stops.push(
                 blocks,
                 false,
-                marked(mark, outcome_text(outcome))
+                closing::row(marked(mark, outcome_text(outcome)), close)
                     .mt(m(PAD_SMALL))
                     .text_color(rgb(TEXT))
                     .debug_selector(move || format!("hooks-{tag}-note")),
@@ -2611,6 +2652,7 @@ impl Render for HooksPage {
             .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::focus_next))
             .on_action(cx.listener(Self::focus_previous))
+            .on_action(cx.listener(Self::close_message))
             .font_family(MONO_FONT)
             .text_size(m(TEXT_SIZE))
             .line_height(m(TEXT_LINE))

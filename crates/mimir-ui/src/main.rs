@@ -1548,17 +1548,16 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     true
                 });
             }
+            // Each on its own, so that the user closes them one by one.
             if !notices.is_empty() {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.show_notice(notices.join(" · "), cx)
-                });
+                workspace.update(cx, |workspace, cx| workspace.set_start_notices(notices, cx));
             }
             if vault_is_shut {
                 workspace.update(cx, |workspace, _| workspace.set_vault_shut_by_start());
             }
             if !standing.is_empty() {
                 workspace.update(cx, |workspace, cx| {
-                    workspace.set_standing_notice(Some(standing.join(" · ")), cx)
+                    workspace.set_standing_notices(standing, cx)
                 });
             }
             window.focus(&workspace.focus_handle(cx), cx);

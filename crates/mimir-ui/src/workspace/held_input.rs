@@ -13,7 +13,7 @@ use mimir_proto::{ErrorCode, PaneId, Request, Response};
 use rust_i18n::t;
 
 use super::Workspace;
-use crate::theme;
+use crate::{closing, theme};
 
 impl Workspace {
     /// Sends what the user typed or dropped into a pane to the core, and
@@ -57,6 +57,10 @@ impl Workspace {
                     number
                 });
                 *last = number.max(*last);
+                // Closed, and refused once more: said again.
+                if self.input_held_closed.contains_key(&pane) {
+                    cx.notify();
+                }
             }
             Response::Done
                 if self
@@ -65,6 +69,7 @@ impl Workspace {
                     .is_some_and(|last| number > *last) =>
             {
                 self.input_held.remove(&pane);
+                self.input_held_closed.remove(&pane);
                 cx.notify();
             }
             _ => {}
@@ -76,11 +81,34 @@ impl Workspace {
         self.input_held.contains_key(&pane)
     }
 
+    /// Whether the pane shows that: not where the user closed it and no
+    /// input sent since was refused.
+    pub(super) fn shows_held_input(&self, pane: PaneId) -> bool {
+        self.input_held.get(&pane).is_some_and(|last| {
+            let closed = self.input_held_closed.get(&pane);
+            closed.is_none_or(|closed| last > closed)
+        })
+    }
+
+    /// The user closes the line. What was not taken stays untaken, and
+    /// nothing of an AI client goes into the pane until input arrives.
+    pub(super) fn close_held_input(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        self.input_held_closed.insert(pane, self.inputs_sent);
+        let words = [t!("pane.input_held_title"), t!("pane.input_held_what")];
+        closing::keep(words.join(" "), cx);
+        cx.notify();
+    }
+
     /// The line in a pane that did not take what was typed.
     pub(super) fn held_input_line(&self, pane: PaneId) -> Option<Stateful<gpui::Div>> {
-        if !self.says_input_is_held(pane) {
+        if !self.shows_held_input(pane) {
             return None;
         }
+        let weak = self.weak.clone();
+        let selector = format!("pane-input-held-close-{pane}");
+        let close = closing::control(selector, move |_, _, cx| {
+            let _ = weak.update(cx, |this, cx| this.close_held_input(pane, cx));
+        });
         Some(
             div()
                 .id(("pane-input-held", pane.0 as usize))
@@ -104,11 +132,12 @@ impl Workspace {
                 .font_family(theme::PROSE_FONT)
                 .text_size(theme::m(theme::PROSE_SIZE))
                 .line_height(theme::m(theme::PROSE_LINE))
-                .child(
+                .child(closing::row(
                     div()
                         .font_weight(FontWeight::BOLD)
                         .child(t!("pane.input_held_title").into_owned()),
-                )
+                    close,
+                ))
                 .child(div().child(t!("pane.input_held_what").into_owned())),
         )
     }

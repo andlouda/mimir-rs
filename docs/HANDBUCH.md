@@ -58,6 +58,9 @@ Ein Pane ist ein Terminal.
 | Sidebar zeigen oder verbergen | Strg+Umschalt+B |
 | Agent-Panel zeigen oder verbergen | Strg+Umschalt+P |
 | Im Verlauf suchen | Strg+Umschalt+F |
+| Die oberste Meldung schließen | Strg+Umschalt+J |
+
+Jede Meldung hat einen Knopf **Schließen**. Schließen ändert nichts an dem, was sie sagt. Geschlossene Meldungen stehen bis zum Ende von Mimir auf der Seite **Einstellungen**.
 
 Läuft in einem Pane noch ein Programm, fragt Mimir vor dem Schließen: **Schließen**, **Trennen** oder **Abbrechen**. Trennen beendet nichts. Die Sitzung steht danach in der Sidebar als "ohne Pane". Du kannst sie wieder öffnen oder beenden.
 
@@ -361,7 +364,7 @@ Einstellungen wie `rendering` (Zeichnen) und `persistence` (tmux) ändert man zu
 | Pane "nicht erreichbar" | Enter drücken. |
 | `ssh` fragt trotz gespeichertem Passwort im Pane | Ist der Tresor offen? Ist OpenSSH mindestens 8.5? Die Zeile über dem Pane nennt eine störende SSH-Einstellung. |
 | Der Tresor bleibt in diesem Lauf zu | Mimir wurde mit `LD_PRELOAD`, `LD_AUDIT` oder `LD_LIBRARY_PATH` gestartet. Ohne diese Variable starten. |
-| Mimir kann sein Datenverzeichnis nicht benutzen | Der Hinweis im Fenster nennt den Befehl, der es behebt. Bis dahin gilt überall das Strengste, und vieles wird nicht gespeichert. |
+| Mimir kann sein Datenverzeichnis nicht benutzen | Der Hinweis im Fenster nennt den Befehl, der es behebt; geschlossen steht er noch auf der Seite Einstellungen. Bis dahin gilt überall das Strengste, und vieles wird nicht gespeichert. |
 | "Ein anderes Mimir läuft schon" | Das zweite Fenster merkt sich keine Sitzungen. Für ein eigenes zweites Mimir `--instance` benutzen. |
 | Hooks an, aber keine Ereignisse | Seite Hooks ansehen; sie nennt den Grund. Oft verbietet der Server die Weiterleitung von Sockets. |
 | Die Installation wird abgelehnt | Siehe [`INSTALL.md`](INSTALL.md), "Wenn etwas schiefgeht". |

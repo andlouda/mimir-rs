@@ -13,19 +13,14 @@ include!("support/workspace.rs");
 /// not set the standing notice, and if `Workspace::notice` does not show it
 /// before an ordinary notice.
 #[gpui::test]
-fn a_window_whose_core_hangs_says_so_and_cannot_have_it_clicked_away(cx: &mut TestAppContext) {
+fn a_window_whose_core_hangs_says_so_before_anything_else_until_it_is_closed(
+    cx: &mut TestAppContext,
+) {
     let mut setup = open_two(cx);
 
     setup.event(Event::CoreStalled {});
 
     let said = notice_of(&mut setup).expect("the window says it");
-    assert_eq!(said, mimir_ui::text("notice.core_stalled", "en"));
-    // Clicking the notice away leaves it: nothing else says that the core
-    // hangs and the vault is locked.
-    setup.workspace.update(setup.cx, |workspace, cx| {
-        workspace.dismiss_notice(cx);
-    });
-    let said = notice_of(&mut setup).expect("the window still says it");
     assert_eq!(said, mimir_ui::text("notice.core_stalled", "en"));
     // Something ordinary that goes wrong afterwards does not stand in
     // front of it.
@@ -34,6 +29,11 @@ fn a_window_whose_core_hangs_says_so_and_cannot_have_it_clicked_away(cx: &mut Te
     });
     let said = notice_of(&mut setup).expect("the window still says it");
     assert_eq!(said, mimir_ui::text("notice.core_stalled", "en"));
+    // The user can close it (the owner's rule of 30 December 2026).
+    setup.workspace.update(setup.cx, |workspace, cx| {
+        workspace.dismiss_notice(cx);
+    });
+    assert_eq!(notice_of(&mut setup).as_deref(), Some("something else"));
 }
 
 /// The window lets go of what the vault gave, also if the word of the lock
@@ -110,16 +110,17 @@ fn that_the_vault_locks_by_time_again_is_said_and_can_be_clicked_away(cx: &mut T
     assert_ne!(notice_of(&mut setup), Some(words));
 }
 
-/// Finding WT-M5: a watch that cannot run is said for the rest of the run,
-/// and the window holds nothing of the vault. Fails without the handler of
-/// `Event::VaultWatchFailed`.
+/// Finding WT-M5: a watch that cannot run is said until the user closes it
+/// (the owner's rule of 30 December 2026), and the window holds nothing of
+/// the vault. Fails without the handler of `Event::VaultWatchFailed`.
 #[gpui::test]
-fn a_watch_that_cannot_run_is_said_and_cannot_be_clicked_away(cx: &mut TestAppContext) {
+fn a_watch_that_cannot_run_is_said_until_it_is_closed(cx: &mut TestAppContext) {
     let mut setup = open_two(cx);
     setup.event(Event::VaultWatchFailed {});
+    let words = mimir_ui::text("notice.vault_watch_failed", "en");
+    assert_eq!(notice_of(&mut setup), Some(words.clone()));
     setup.workspace.update(setup.cx, |workspace, cx| {
         workspace.dismiss_notice(cx);
     });
-    let said = notice_of(&mut setup).expect("the window still says it");
-    assert_eq!(said, mimir_ui::text("notice.vault_watch_failed", "en"));
+    assert_ne!(notice_of(&mut setup), Some(words));
 }

@@ -110,10 +110,14 @@ fn without_a_kept_list_no_session_is_isolated_for_lack_of_a_name(cx: &mut TestAp
 
 /// Finding SO-16 of the review of 25 December 2026: the standing notice
 /// was the last in line, and any failure, notice or note hid it. Fails
-/// where it has no bar of its own (`standing_bar` in `render`), and where
-/// `dismiss_notice` or another notice takes it away.
+/// where it has no place of its own (`said` in `workspace/said.rs`), and
+/// where another notice, or closing another one, takes it away. Since the
+/// owner's rule of 30 December 2026 its own control closes it
+/// (`workspace_said.rs`).
 #[gpui::test]
-fn the_standing_notice_has_a_bar_of_its_own_and_is_not_clicked_away(cx: &mut TestAppContext) {
+fn the_standing_notice_has_a_bar_of_its_own_and_no_other_notice_takes_it_away(
+    cx: &mut TestAppContext,
+) {
     let setup = open_two(cx);
     setup.workspace.update(setup.cx, |workspace, cx| {
         assert_eq!(workspace.unusable_data_notice(), None);

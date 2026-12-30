@@ -492,6 +492,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The user read what the last setup or removal on a host came to.
+    pub(super) fn close_host_outcome(&mut self, profile: &str, cx: &mut Context<Self>) {
+        if let Some(state) = self.host_hooks.hosts.get_mut(profile) {
+            state.outcome = None;
+        }
+        self.tell_host_hooks(cx);
+        cx.notify();
+    }
+
     /// The sections of the page "Hooks": every host whose switch is on,
     /// where Claude Code was found or that is given the user's SSH agent,
     /// and every host the user asked about,
@@ -748,6 +757,8 @@ impl Workspace {
         let profile = self.pane_profiles.get(&pane)?.clone();
         let host = crate::ai_page::as_data(&self.profile_label(&profile));
         let weak = self.weak.clone();
+        let words = t!("agent_forward.text", host = host).into_owned();
+        let closed = words.clone();
         let read = div()
             .id("agent-forward-read")
             .debug_selector(|| "agent-forward-read".into())
@@ -760,8 +771,10 @@ impl Workspace {
                 let _ = crate::triggers::agent_forward_read();
                 cx.stop_propagation();
                 let profile = profile.clone();
+                let words = closed.clone();
                 let _ = weak.update(cx, |this, cx| {
                     this.host_hooks.forward_read.insert(profile);
+                    crate::closing::keep(words, cx);
                     cx.notify();
                 });
             })
@@ -783,12 +796,7 @@ impl Workspace {
                 .font_family(theme::PROSE_FONT)
                 .text_size(theme::m(theme::PROSE_SIZE))
                 .line_height(theme::m(theme::PROSE_LINE))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(t!("agent_forward.text", host = host).into_owned()),
-                )
+                .child(div().flex_1().min_w_0().child(words))
                 .child(read),
         )
     }

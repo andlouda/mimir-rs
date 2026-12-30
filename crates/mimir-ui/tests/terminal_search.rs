@@ -260,3 +260,17 @@ fn the_search_key_goes_back_into_an_open_search(cx: &mut TestAppContext) {
     assert_eq!(query(&view, cx).as_deref(), Some("needle"));
     assert_eq!(input(&events), b"x");
 }
+
+/// The search has a visible way out beside Escape (`docs/SPEC.md`, "Jede
+/// Meldung lässt sich schließen").
+#[gpui::test]
+fn the_search_is_closed_with_the_pointer(cx: &mut TestAppContext) {
+    let (view, cx, _events) = open(cx, &sixty_lines());
+    cx.simulate_keystrokes("ctrl-shift-f");
+    let close = cx
+        .debug_bounds("terminal-search-close")
+        .expect("a control that closes it");
+    cx.simulate_click(close.center(), gpui::Modifiers::none());
+    assert_eq!(query(&view, cx), None);
+    assert!(cx.debug_bounds("terminal-search").is_none());
+}
