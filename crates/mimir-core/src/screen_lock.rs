@@ -447,3 +447,7 @@ fn locked_hint(message: &Message) -> bool {
 fn going_to_sleep(message: &Message) -> bool {
     message.body().deserialize::<bool>().unwrap_or(false)
 }
+
+#[cfg(test)]
+#[path = "screen_lock_tests.rs"]
+mod tests;

@@ -1,7 +1,8 @@
 //! "Only on screen lock and suspend" is believed once a lock was heard
-//! (`docs/SPEC.md`, "Erst gehört, dann geglaubt"), and a screen that is locked
-//! already locks the vault. The time itself, with both sources, is in the
-//! tests of `src/vault_watch.rs`: here is what the core says of it.
+//! (`docs/SPEC.md`, "Erst gehört, dann geglaubt"). The time itself, with both
+//! sources, is in the tests of `src/vault_watch.rs`: here is what the core says
+//! of it. That a screen which is locked already is found is in
+//! `src/screen_lock_tests.rs`.
 
 use mimir_proto::{VaultAutoLock, VaultAutoLockHeld, VaultAutoLockWhy};
 
@@ -59,48 +60,6 @@ async fn the_choice_holds_from_the_first_lock_logind_says_until_the_bus_is_gone(
 
     drop(bus);
     until_watched(&core, false).await;
-    locks_by_time(&core).await;
-    drop(core);
-}
-
-/// The session as logind has it: locked already. It says so only once the test
-/// lets it, so that the vault is open by then.
-struct LockedSession(Arc<tokio::sync::Semaphore>);
-
-#[zbus::interface(name = "org.freedesktop.login1.Session")]
-impl LockedSession {
-    #[zbus(property)]
-    async fn locked_hint(&self) -> bool {
-        let _let_go = self.0.acquire().await;
-        true
-    }
-}
-
-/// Fails if `LockedHint` is not read when the subscription begins
-/// (`is_locked_now` in `src/screen_lock.rs`), and if reading it counts as
-/// having heard a lock.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_that_is_locked_already_locks_the_vault_and_proves_nothing() {
-    let Some(bus) = private_bus().await else {
-        return;
-    };
-    let (logind, _asked) = logind(&bus).await;
-    let opened = Arc::new(tokio::sync::Semaphore::new(0));
-    let session = LockedSession(Arc::clone(&opened));
-    logind
-        .object_server()
-        .at(SESSION_PATH, session)
-        .await
-        .expect("the session is on the bus");
-    let places = places();
-    let (core, mut locks) = start(&places, Some(ScreenLockBus::Address(bus.address.clone())));
-    set_up(&core).await;
-    // Nothing locked it so far: logind has not answered yet.
-    opened.add_permits(1);
-    assert_eq!(told(&mut locks).await, VaultLockReason::ScreenLock);
-    until_watched(&core, true).await;
-    unlock(&core).await;
-    choose_only_the_screen(&core).await;
     locks_by_time(&core).await;
     drop(core);
 }
