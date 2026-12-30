@@ -248,8 +248,12 @@ pub fn say_what_came_to_nothing(
     cx.spawn(async move |cx: &mut AsyncApp| {
         while let Some(why) = voids.recv().await {
             let said = yes_void(&why);
-            let shown =
-                cx.update(|cx| window.update(cx, |workspace, _, cx| workspace.say_void(said, cx)));
+            let is_the_log = why.reason.is_the_log();
+            let shown = cx.update(|cx| {
+                window.update(cx, |workspace, _, cx| {
+                    workspace.say_void(said, is_the_log, cx)
+                })
+            });
             if shown.is_err() {
                 break;
             }
@@ -275,7 +279,7 @@ pub fn say_what_is_not_logged(
             if now > before {
                 let said = t!("notice.core_log_unwritten", count = now).into_owned();
                 let shown = cx.update(|cx| {
-                    window.update(cx, |workspace, _, cx| workspace.show_notice(said, cx))
+                    window.update(cx, |workspace, _, cx| workspace.say_unwritten(said, cx))
                 });
                 if shown.is_err() {
                     break;

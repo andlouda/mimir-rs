@@ -117,10 +117,13 @@ pub fn is_isolated(tag: &Tag) -> bool {
 }
 
 /// The words a tag says on hover: what "isolated" means and what it does not,
-/// for the word and for its sign, beginning with the word; `None` for a tag
-/// that says all in its own words.
+/// for the word and for its sign, beginning with the word, and until when a pane
+/// is withheld; `None` for a tag that says all in its own words.
 pub fn hover_words(tag: &Tag) -> Option<String> {
-    is_isolated(tag).then(|| t!("tag.isolated_about").into_owned())
+    if is_isolated(tag) {
+        return Some(t!("tag.isolated_about").into_owned());
+    }
+    is_withheld(tag).then(|| t!("tag.withheld_about").into_owned())
 }
 
 /// The tag of a pane a seal keeps from AI clients until the vault is open
@@ -128,7 +131,9 @@ pub fn hover_words(tag: &Tag) -> Option<String> {
 /// verbergen"): the entry that said its session was not isolated carries
 /// no seal that can be checked now. It is no isolation the user chose, so
 /// it looks different from "isolated": a dashed hairline ([`TagLook::Withheld`])
-/// and words of its own. Like "isolated" it never gives way.
+/// and words of its own. Like "isolated" it never gives way, so its words are
+/// short: the sidebar keeps the whole room for them at every text size. The
+/// rest is said on hover ([`hover_words`]).
 pub fn withheld_tag() -> Tag {
     Tag {
         text: t!("tag.withheld").into_owned(),

@@ -164,7 +164,7 @@ impl Workspace {
         {
             if wait.levels.allows(*level) {
                 let said = crate::void_texts::level_waits(*level, wait.why);
-                self.say_void(said, cx);
+                self.say_void(said, false, cx);
                 return;
             }
         }

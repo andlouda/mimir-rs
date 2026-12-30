@@ -3946,7 +3946,7 @@ fn a_pane_a_seal_keeps_back_is_marked_apart_from_the_users_isolation(cx: &mut Te
     });
     setup.cx.run_until_parked();
 
-    let withheld = "locked until vault".to_owned();
+    let withheld = "vault shut".to_owned();
     let isolated_word = "isolated".to_owned();
     let header = header_tags_of(&mut setup, 2);
     assert!(

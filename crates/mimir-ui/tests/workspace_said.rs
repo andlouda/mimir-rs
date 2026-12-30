@@ -127,6 +127,29 @@ fn what_was_closed_is_forgotten_when_the_vault_is_locked(cx: &mut TestAppContext
     assert_eq!(notice_of(&mut setup).as_deref(), Some("still there"));
 }
 
+/// The log takes no entry, so a yes comes to nothing, and the line about that is
+/// missing as well. Fails if the count of missing lines stands in the place of
+/// the reason ("what Mimir did holds all the same" is wrong of a yes), or if it
+/// is not said where the reason is another one or none.
+#[gpui::test]
+fn a_missing_line_never_hides_why_a_yes_came_to_nothing(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let mut after = |void: Option<bool>| {
+        setup.workspace.update(setup.cx, |workspace, cx| {
+            if let Some(is_the_log) = void {
+                workspace.say_void("why".to_owned(), is_the_log, cx);
+            } else {
+                workspace.show_notice("else".to_owned(), cx);
+            }
+            workspace.say_unwritten("lines are missing".to_owned(), cx);
+        });
+        notice_of(&mut setup).expect("something is said")
+    };
+    assert_eq!(after(Some(true)), "why");
+    assert_eq!(after(Some(false)), "why lines are missing");
+    assert_eq!(after(None), "lines are missing");
+}
+
 /// The case the owner met: the notice about an end that was not clean.
 #[gpui::test]
 fn the_notice_of_an_end_that_was_not_clean_is_closed_by_pointer_and_by_key(
