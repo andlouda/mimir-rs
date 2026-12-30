@@ -187,13 +187,34 @@ pub fn replaceable(programs: &[PathBuf], loose: &[PathBuf]) -> String {
 /// does not work in one. `display`: a display is there whose server also
 /// listens where no box can hide it.
 pub fn always(display: bool) -> Vec<String> {
-    let mut said = vec![
-        t!("runtime.differs").into_owned(),
-        t!("runtime.ends_with_it").into_owned(),
-        t!("runtime.not_held").into_owned(),
-    ];
-    if display {
-        said.push(t!("runtime.not_held_display").into_owned());
-    }
+    let parts = always_in_parts(display);
+    let mut said = vec![parts.differs, parts.ends];
+    said.extend(parts.not_held);
     said
+}
+
+/// What [`always`] says, by what it is about, for a page that gives each
+/// part a name of its own: the same sentences, none more and none less.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Always {
+    /// What is different in a box.
+    pub differs: String,
+    /// What ends with a pane in a box.
+    pub ends: String,
+    /// What a box does not hold: one sentence, and a second where a display
+    /// is there whose server also listens where no box can hide it.
+    pub not_held: Vec<String>,
+}
+
+/// [`always`] in its parts.
+pub fn always_in_parts(display: bool) -> Always {
+    let mut not_held = vec![t!("runtime.not_held").into_owned()];
+    if display {
+        not_held.push(t!("runtime.not_held_display").into_owned());
+    }
+    Always {
+        differs: t!("runtime.differs").into_owned(),
+        ends: t!("runtime.ends_with_it").into_owned(),
+        not_held,
+    }
 }

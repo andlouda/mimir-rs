@@ -756,8 +756,12 @@ fn the_section_and_its_lines_show_their_marks(cx: &mut TestAppContext) {
 
     cx.simulate_resize(size(px(MEDIUM_FROM - 100.), px(TALL)));
     cx.run_until_parked();
-    // No list here: the bar names the section, with its mark.
+    // No list here: the bar names the section, with its mark, and says on
+    // a line of its own what the marks mean.
     assert!(painted(cx, "settings-section-bar-mark").is_some());
+    let bar = painted(cx, "settings-section-bar").expect("the bar");
+    let legend = painted(cx, "settings-section-bar-legend").expect("its legend");
+    assert!(legend.top() >= bar.top() && legend.bottom() <= bar.bottom() + px(0.5));
     let name = painted(cx, "settings-preset-name").expect("a name");
     for line in 0..6 {
         let value = painted(cx, &format!("settings-preset-now-{line}")).expect("a value");

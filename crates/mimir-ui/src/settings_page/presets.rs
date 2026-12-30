@@ -267,16 +267,17 @@ impl SettingsPage {
     /// holds.
     pub(super) fn preset_stands(&self) -> Option<(Status, String)> {
         let state = &self.presets.as_ref()?.state;
+        // Which preset is chosen, or that none is, says the line right
+        // under the head: the head carries the mark and does not say it a
+        // second time. That something differs is the one thing it adds.
         if state.chosen.is_none() {
-            return Some((Status::Off, t!("preset.none_chosen").into_owned()));
+            return Some((Status::Off, String::new()));
         }
         let mut holding = preset_view::holding(state).into_iter();
-        let status = if holding.any(|line| line.preset.is_some()) {
-            Status::Risky
-        } else {
-            Status::On
-        };
-        Some((status, t!("preset.chosen").into_owned()))
+        if holding.any(|line| line.preset.is_some()) {
+            return Some((Status::Risky, t!("preset.differs").into_owned()));
+        }
+        Some((Status::On, String::new()))
     }
 
     /// The section, or nothing until the owner said what holds.

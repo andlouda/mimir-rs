@@ -50,7 +50,7 @@ impl SettingsPage {
             (t!("settings.places"), None, self.places(step, cx)),
             (
                 t!("settings.started_with"),
-                self.started_status(),
+                self.started_stands().map(|(status, _)| status),
                 self.started_with(),
             ),
             (t!("settings.closed_messages"), None, closed::rows(cx)),
@@ -221,9 +221,9 @@ impl SettingsPage {
         if self.info.installation.is_none() {
             return Vec::new();
         }
-        let stands = self
-            .installed_status()
-            .map(|status| (status, String::new()));
+        // What is missing or to be looked at never stands as a bare mark:
+        // the head says it in the word of the legend, the row under it why.
+        let stands = self.installed_status().map(page_parts::head_standing);
         let title = page_parts::section_head(t!("settings.installed").into_owned(), stands)
             .debug_selector(|| "settings-installed".into());
         let about = page_parts::purpose(t!("settings.installed_about").into_owned());
@@ -351,13 +351,19 @@ impl SettingsPage {
     }
 
     /// How what this run was started with stands: to be looked at where a
-    /// row is one the user should see. No mark otherwise: the section then
-    /// says nothing that asks for a look.
-    fn started_status(&self) -> Option<Status> {
+    /// row is one the user should see, with the names of those rows, so
+    /// that the mark says where to look. The names are labels of the page
+    /// and names of variables from Mimir's own list, never a value. No mark
+    /// otherwise: the section then says nothing that asks for a look.
+    fn started_stands(&self) -> Option<(Status, String)> {
         use crate::started_with::Standing;
-        let rows = crate::started_with::rows(&self.info.started_with);
-        let warns = rows.iter().any(|row| row.standing == Standing::Warning);
-        warns.then_some(Status::Risky)
+        let mut names: Vec<String> = Vec::new();
+        for row in crate::started_with::rows(&self.info.started_with) {
+            if row.standing == Standing::Warning && !names.contains(&row.name) {
+                names.push(row.name);
+            }
+        }
+        (!names.is_empty()).then(|| (Status::Risky, names.join(", ")))
     }
 
     /// The section "What this run was started with"
@@ -367,7 +373,7 @@ impl SettingsPage {
     /// is not there steps back.
     fn started_with(&self) -> Vec<Div> {
         use crate::started_with::Standing;
-        let stands = self.started_status().map(|status| (status, String::new()));
+        let stands = self.started_stands();
         let title = page_parts::section_head(t!("settings.started_with").into_owned(), stands)
             .debug_selector(|| "settings-started-with".into());
         let about = page_parts::purpose(t!("settings.started_with_about").into_owned());
