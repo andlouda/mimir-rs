@@ -21,7 +21,7 @@ use super::{
     COLUMN_GAP, FAILED_MARK, KEPT_MARK,
 };
 use crate::ai_page::as_data;
-use crate::page::Tone;
+use crate::page::{self, Tone};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{m, PAD, PAD_SMALL, TEXT, TEXT_FAINT, TEXT_MUTED};
 
