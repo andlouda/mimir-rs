@@ -113,6 +113,14 @@ pub trait PeerCheck: Send + Sync + 'static {
     fn turns_away_admitted(&self, pid: Option<u32>) -> Checked<'_> {
         self.turns_away(pid)
     }
+
+    /// Whether this process is the first one of a pane with a box, by what
+    /// the core knows of its panes: then, and only then, its word counts for
+    /// whom it connected (`crate::arrived`). Whoever knows of no panes knows
+    /// of no such process.
+    fn is_box(&self, _process: u32) -> Checked<'_> {
+        Box::pin(async { false })
+    }
 }
 
 /// The process `pid` and its parents, up to and without the first process of
@@ -365,5 +373,9 @@ impl PeerCheck for LineageCheck {
             let said = self.asked(pid).await;
             self.told(said).await
         })
+    }
+
+    fn is_box(&self, process: u32) -> Checked<'_> {
+        Box::pin(self.core.is_box(process))
     }
 }

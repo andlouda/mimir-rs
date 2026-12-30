@@ -581,6 +581,18 @@ pub(crate) fn all_in_boxes(answer: &str) -> bool {
     !answer.is_empty() && answer.lines().all(|line| line == "1")
 }
 
+/// The first processes of the panes that are in a box, from an answer with
+/// one line for each pane: what tmux says to [`ASKED_OF_TMUX`], a blank, and
+/// the number of its first process. A line that does not read is no such
+/// pane.
+pub(crate) fn boxed_among(answer: &str) -> Vec<u32> {
+    answer
+        .lines()
+        .filter_map(|line| line.strip_prefix("1 ")?.parse().ok())
+        .filter(|process| *process != 0)
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "pane_box/tests.rs"]
 mod tests;

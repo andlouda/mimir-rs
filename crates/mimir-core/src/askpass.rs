@@ -718,8 +718,10 @@ async fn serve(mut bound: AskpassListener, shared: Arc<Shared>) {
                 // it descends from is asked by its number and its start,
                 // read now, before the number can be another's.
                 let peer = stream.peer_cred().ok().filter(|peer| peer.uid() == me);
-                let sender = peer.and_then(|peer| lineage::of_connection(&stream, &peer));
-                let Some(sender) = sender else {
+                // By the word of the system alone: the `ssh` this serves runs
+                // outside every box, and whoever connects from inside one is
+                // the outer process of that box, which descends from no login.
+                let Some(sender) = peer.and_then(|peer| lineage::of_peer(&peer)) else {
                     continue;
                 };
                 if let Ok(slot) = Arc::clone(&free).try_acquire_owned() {

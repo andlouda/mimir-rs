@@ -331,12 +331,15 @@ async fn serve(listener: UnixListener, shared: Arc<Shared>) {
                 if connections.len() >= MAX_CONNECTIONS {
                     continue;
                 }
-                // Only this user, and only a process the system names.
+                // Only this user, and only a process the system names, by its
+                // word alone: the `ssh` this serves runs outside every box.
                 let peer = stream
                     .peer_cred()
                     .ok()
                     .filter(|peer| peer.uid() == me)
-                    .and_then(|peer| crate::lineage::number_of_connection(&stream, &peer));
+                    .and_then(|peer| peer.pid())
+                    .and_then(|pid| u32::try_from(pid).ok())
+                    .filter(|pid| *pid > 0);
                 let Some(peer) = peer else {
                     continue;
                 };

@@ -249,6 +249,16 @@ fn a_session_is_in_a_box_only_if_every_pane_of_it_is() {
     }
 }
 
+/// Fails if a pane without a box, or a line that does not read, counts as one
+/// with a box: the word of its first process would be believed.
+#[test]
+fn only_panes_in_a_box_have_a_first_process_whose_word_counts() {
+    assert_eq!(boxed_among("1 4711\n0 815\n1 9\n"), [4711, 9]);
+    for other in ["", "0 7\n", "1\n", "1 \n", "1 0\n", "1 x\n", "11 7\n", "1  7\n", " 1 7\n"] {
+        assert!(boxed_among(other).is_empty(), "{other:?}");
+    }
+}
+
 /// Fails if a reason is guessed from one sign where another says more.
 #[test]
 fn the_reason_is_read_from_the_step_and_the_settings_of_the_system() {

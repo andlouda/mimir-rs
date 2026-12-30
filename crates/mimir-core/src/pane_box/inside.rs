@@ -82,7 +82,38 @@ fn is_outer(process: u32) -> bool {
         return false;
     };
     program.rsplit('/').next() == Some(super::NAME)
-        && line.split(|byte| *byte == 0).nth(1) == Some(super::WORD.as_bytes())
+        && is_a_box_by_its_words(&line)
+}
+
+/// Whether a process that connects is the outer one of a box and says for
+/// nobody that it does: such a word counts for nobody (`crate::arrived`).
+///
+/// By what it was started as, and not by the file of its program: that one
+/// may not be readable, or be another since an update. Asked of any process
+/// of the user, so the name the kernel keeps comes first, and only of a
+/// `mimir` the words are read, which lie in its memory. Where they do not
+/// read, it counts as one: a program that hides what it is speaks for nobody.
+/// No program in a box can change what its outer process was started as.
+pub(crate) fn was_started_as_box(process: u32) -> bool {
+    let Ok(stat) = std::fs::read(format!("/proc/{process}/stat")) else {
+        return true;
+    };
+    if called(&String::from_utf8_lossy(&stat)) != Some(super::NAME) {
+        return false;
+    }
+    let words = crate::lineage::bounded(move || std::fs::read(format!("/proc/{process}/cmdline")).ok());
+    words.is_none_or(|words| words.is_empty() || is_a_box_by_its_words(&words))
+}
+
+/// The name of the program in a line of `stat`, which stands in brackets and
+/// may hold anything.
+fn called(stat: &str) -> Option<&str> {
+    let (_, behind) = stat.split_once('(')?;
+    Some(behind.rsplit_once(')')?.0)
+}
+
+fn is_a_box_by_its_words(words: &[u8]) -> bool {
+    words.split(|byte| *byte == 0).nth(1) == Some(super::WORD.as_bytes())
 }
 
 /// The process to ask about where `process` is the first one of a pane: the
@@ -178,6 +209,21 @@ mod tests {
             through,
             ["terminals: format!(\"/proc/{outer}/root/dev/pts\"),"]
         );
+    }
+
+    /// Fails if an outer process that says for nobody that it connects speaks
+    /// for itself, or if `mimir mcp` or any other program counts as one.
+    #[test]
+    fn a_box_is_told_by_what_it_was_started_as() {
+        assert_eq!(called("7 (mimir) S 1"), Some("mimir"));
+        assert_eq!(called("7 (a) (b) S 1"), Some("a) (b"));
+        assert_eq!(called("7 mimir S 1"), None);
+        assert!(is_a_box_by_its_words(b"/usr/bin/mimir\0box\0--\0sh\0"));
+        assert!(!is_a_box_by_its_words(b"/usr/bin/mimir\0mcp\0box\0"));
+        assert!(!is_a_box_by_its_words(b"box\0"));
+        assert!(!was_started_as_box(std::process::id()));
+        // One that is gone is nobody.
+        assert!(was_started_as_box(u32::MAX));
     }
 
     /// Fails if a pane without a box is asked about another process.

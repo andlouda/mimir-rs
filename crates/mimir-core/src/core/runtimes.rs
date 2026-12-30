@@ -7,6 +7,7 @@ use std::sync::Arc;
 use mimir_proto::{PaneId, PaneRunsIn, PaneRuntime, PlainWhy, Response, WhyNoBox};
 use tokio::sync::oneshot;
 
+use super::boxed_panes::BoxedInTmux;
 use super::State;
 use crate::audit::{AuditEntry, PANE_OPENED};
 use crate::host::{Host, RunsIn, Wanted};
@@ -24,6 +25,8 @@ pub(super) struct Runtimes {
     asked: HashMap<Option<String>, PaneRuntime>,
     /// How each pane of this machine was started.
     started: HashMap<PaneId, RunsIn>,
+    /// What tmux said of the first processes of its panes.
+    pub(super) boxed: Arc<BoxedInTmux>,
 }
 
 impl Runtimes {
@@ -52,6 +55,13 @@ impl Runtimes {
 
     pub(super) fn started(&mut self, pane: PaneId, runs_in: RunsIn) {
         self.started.insert(pane, runs_in);
+    }
+
+    /// Whether the core itself started this pane in a box.
+    pub(super) fn was_started_in_a_box(&self, pane: PaneId) -> bool {
+        self.started
+            .get(&pane)
+            .is_some_and(|started| started.runtime == PaneRuntime::Box)
     }
 
     pub(super) fn forget(&mut self, pane: PaneId) {
