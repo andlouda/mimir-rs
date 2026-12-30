@@ -77,7 +77,7 @@ In einer Box ist anders:
 
 Was eine Box nicht hält, steht auf derselben Seite. Das Wichtigste: Dein Heimatverzeichnis teilen sich alle Panes. Eine Datei, die ein Programm dort schreibt und die du später ausführst, läuft dann ohne Box, auch `~/.bashrc`.
 
-Kommt eine Box aus einem anderen Grund nicht zustande als dem, dass der Rechner keine baut, öffnet das Pane nicht, und Mimir sagt warum. Liegt `mimir` in `~/.local/bin`, kann ein Programm ohne Box es dort ersetzen; sicherer ist `/usr/local/bin`.
+Kommt eine Box aus einem anderen Grund nicht zustande als dem, dass der Rechner keine baut, öffnet das Pane nicht, und Mimir sagt warum. **Nach einem Update** schließt du zuerst die älteren Panes und startest dann Mimir neu. **Führt ein Link zu Mimirs Verzeichnissen** (etwa `~/.local/share`), den du ändern kannst, öffnet kein Pane mit Box: Mach ein echtes Verzeichnis daraus, oder lass `XDG_DATA_HOME` oder `XDG_CONFIG_HOME` auf den echten Ort zeigen. Liegt `mimir` in `~/.local/bin`, kann ein Programm ohne Box es dort ersetzen; sicherer ist `/usr/local/bin`.
 
 ### Die Agenten im Blick
 
