@@ -1,0 +1,339 @@
+//! The box of a pane, made for real by the built program (`docs/SPEC.md`,
+//! "Laufzeit eines Panes"). Every test but the first two needs a machine that
+//! makes boxes for ordinary users, asks the program whether this one does,
+//! and says so as a skip where it does not.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use mimir_core::instance::Instance;
+use mimir_core::pane_box::Boxes;
+use mimir_core::pty::{Pty, PtyCommand, PtyEvent, PtySize};
+use mimir_proto::Exit;
+use mimir_testkit::skip;
+use tokio::sync::mpsc::Receiver;
+use tokio::time::timeout;
+
+const SIZE: PtySize = PtySize {
+    columns: 100,
+    rows: 30,
+};
+const PATIENCE: Duration = Duration::from_secs(20);
+
+fn program() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_mimir"))
+}
+
+/// A home, a runtime directory and a place for tmux, each with something in
+/// it that no program in a box may see.
+struct Place(tempfile::TempDir);
+
+impl Place {
+    fn new() -> Self {
+        let place = Self(tempfile::tempdir().expect("a directory"));
+        let variable = |name: &str| place.variable(name);
+        let mimir = Instance::PRODUCTION;
+        for directory in [
+            mimir.data(variable),
+            mimir.vault(variable),
+            mimir.state(variable),
+            mimir.runtime(variable),
+        ] {
+            let directory = directory.expect("a place");
+            std::fs::create_dir_all(&directory).expect("made");
+            std::fs::write(directory.join("seen-from-inside"), "x").expect("written");
+        }
+        let server = mimir.tmux_socket(variable, mimir_core::own_user());
+        std::fs::create_dir_all(server.parent().expect("a directory")).expect("made");
+        std::fs::write(server, "x").expect("written");
+        place
+    }
+
+    fn variable(&self, name: &str) -> Option<String> {
+        let at = |name: &str| self.0.path().join(name).to_str().map(str::to_owned);
+        match name {
+            "HOME" => at("home"),
+            "XDG_RUNTIME_DIR" => at("run"),
+            "TMUX_TMPDIR" => at("tmux"),
+            _ => None,
+        }
+    }
+
+    fn boxes(&self) -> Boxes {
+        Boxes::new(program(), |name| self.variable(name))
+    }
+
+    /// Whether this machine makes boxes; says a skip where it does not.
+    fn can(&self) -> bool {
+        match self.boxes().can() {
+            Ok(()) => true,
+            Err(why) => {
+                skip(&format!("this machine makes no box: {}", why.word()));
+                false
+            }
+        }
+    }
+
+    /// Starts a script in a box, in a terminal as a pane has one.
+    fn start(&self, script: &str) -> (Pty, Receiver<PtyEvent>) {
+        let words = ["/bin/sh", "-c", script].map(str::to_owned).to_vec();
+        let words = self.boxes().command(words).expect("a command");
+        let mut command = PtyCommand::new(&words[0]);
+        for word in &words[1..] {
+            command = command.arg(word);
+        }
+        for name in ["HOME", "XDG_RUNTIME_DIR", "TMUX_TMPDIR"] {
+            command = command.env(name, self.variable(name).expect("a place"));
+        }
+        command = command.env("TMUX", "/x,1,0").env("DISPLAY", ":9");
+        Pty::spawn(command, SIZE).expect("a terminal")
+    }
+
+    /// What a script says in a box, and how the box ends.
+    async fn says(&self, script: &str) -> (String, Exit) {
+        let (_pty, mut events) = self.start(script);
+        let (said, exit) = to_the_end(&mut events).await;
+        (String::from_utf8_lossy(&said).replace("\r\n", "\n"), exit)
+    }
+}
+
+/// Everything that is said until the program has ended.
+async fn to_the_end(events: &mut Receiver<PtyEvent>) -> (Vec<u8>, Exit) {
+    let mut said = Vec::new();
+    loop {
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(PtyEvent::Output(bytes))) => said.extend(bytes),
+            Ok(Some(PtyEvent::Exited(exit))) => return (said, exit),
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("no end: {}", String::from_utf8_lossy(&said)),
+            Err(_) => panic!("too late: {}", String::from_utf8_lossy(&said)),
+        }
+    }
+}
+
+/// Reads on until this text was said.
+async fn until(events: &mut Receiver<PtyEvent>, text: &str) -> Vec<u8> {
+    let mut said: Vec<u8> = Vec::new();
+    loop {
+        let found = said.windows(text.len()).any(|part| part == text.as_bytes());
+        if found {
+            return said;
+        }
+        match timeout(PATIENCE, events.recv()).await {
+            Ok(Some(PtyEvent::Output(bytes))) => said.extend(bytes),
+            other => panic!("{other:?} after {}", String::from_utf8_lossy(&said)),
+        }
+    }
+}
+
+/// Fails if a box that cannot be made (here: there is no terminal) starts its
+/// program without one, or says nothing.
+#[test]
+fn a_box_that_is_not_made_runs_nothing_and_says_why() {
+    let place = tempfile::tempdir().expect("a directory");
+    let marker = place.path().join("ran");
+    let ended = Command::new(program())
+        .args(["box", "--", "touch"])
+        .arg(&marker)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .expect("it starts");
+    assert_eq!(ended.status.code(), Some(125));
+    assert!(!marker.exists(), "the program ran without a box");
+    let said = String::from_utf8_lossy(&ended.stderr);
+    assert!(said.contains("was not started"), "{said}");
+}
+
+/// Fails if arguments that are not complete start anything, or if the part
+/// that runs inside can be started without a box around it.
+#[test]
+fn nothing_runs_for_wrong_arguments_or_without_the_outer_process() {
+    let place = tempfile::tempdir().expect("a directory");
+    let marker = place.path().join("ran");
+    for before in [&["box", "touch"][..], &["box", "--first", "/", "touch"]] {
+        let ended = Command::new(program())
+            .args(before)
+            .arg(&marker)
+            .stdin(Stdio::null())
+            .output()
+            .expect("it starts");
+        assert_eq!(ended.status.code(), Some(125), "{before:?}");
+        assert!(!marker.exists(), "{before:?}");
+    }
+}
+
+/// Fails if one of the places of the plan is not covered: take a line out of
+/// `pane_box/plan.rs`, or the `cover` out of `walls.rs`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_in_a_box_sees_neither_tmux_nor_mimirs_files() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    let variable = |name: &str| place.variable(name);
+    let mimir = Instance::PRODUCTION;
+    let user = mimir_core::own_user();
+    let count = |path: &Path| format!("ls -A '{}' | grep -vx claude | wc -l;", path.display());
+    let server = mimir.tmux_socket(variable, user);
+    let script = [
+        count(server.parent().expect("a directory")),
+        count(&mimir.data(variable).expect("a place")),
+        count(&mimir.vault(variable).expect("a place")),
+        count(&mimir.state(variable).expect("a place")),
+        format!("ls -A /tmp/tmux-{user} 2>/dev/null | wc -l;"),
+        format!("ls -A /run/user/{user}/systemd 2>/dev/null | wc -l;"),
+    ]
+    .concat();
+    let (said, exit) = place.says(&script).await;
+    assert_eq!(said, "0\n0\n0\n0\n0\n0\n");
+    assert_eq!(exit, Exit::Code(0));
+
+    // The sockets stay where a program of the pane looks for them.
+    let sockets = mimir.runtime(variable).expect("a place");
+    let script = format!("cat '{}/seen-from-inside'", sockets.display());
+    assert_eq!(place.says(&script).await.0, "x");
+
+    // And nothing can be written into what is covered.
+    let data = mimir.data(variable).expect("a place");
+    let script = format!("touch '{}/new' 2>/dev/null; echo $?", data.display());
+    assert_eq!(place.says(&script).await.0, "1\n");
+}
+
+/// Fails if the box has the `/proc` or the terminals of outside, or if a
+/// process outside can be reached by its number.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_in_a_box_knows_only_its_own_processes_and_terminal() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    let me = std::process::id();
+    // A number in the box may by chance be the one of this test outside: the
+    // command line tells them apart.
+    let script = format!(
+        "tr '\\0' ' ' < /proc/1/cmdline | cut -d' ' -f1-3; \
+         ls -d /proc/[0-9]* | wc -l; \
+         ls /dev/pts | tr '\\n' ' '; echo; \
+         tty; \
+         kill -0 {me} 2>/dev/null || echo unreachable; \
+         echo ${{TMUX:-none}} ${{DISPLAY:-none}}"
+    );
+    let (said, _) = place.says(&script).await;
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines[0], "mimir box --first");
+    let processes: usize = lines[1].trim().parse().expect("a number");
+    assert!(processes <= 5, "{said}");
+    assert_eq!(lines[2].trim(), "0 ptmx");
+    assert_eq!(lines[3], "/dev/pts/0");
+    assert_eq!(lines[4], "unreachable");
+    assert_eq!(lines[5], "none none");
+}
+
+/// Fails if the relay changes, drops or adds a byte in either direction: a
+/// program that echoes every byte there is gives them back.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_byte_passes_the_relay_unchanged_both_ways() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    let bytes: Vec<u8> = (0..=255).cycle().take(1024).collect();
+    let (pty, mut events) = place.start("stty raw -echo; echo ready; head -c 1024");
+    let before = until(&mut events, "ready\n").await;
+    assert!(before.ends_with(b"ready\n"), "raw: no \\r is added");
+    pty.try_write(bytes.clone()).expect("taken");
+    let (said, exit) = to_the_end(&mut events).await;
+    assert!(said == bytes, "{} of {} bytes", said.len(), bytes.len());
+    assert_eq!(exit, Exit::Code(0));
+}
+
+/// Fails if the terminal inside does not begin with the size of the pane, or
+/// does not follow it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_size_of_the_pane_reaches_the_program() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    let script = "trap 'stty size; exit 0' WINCH; stty size; echo ready; \
+                  while :; do sleep 0.1; done";
+    let (pty, mut events) = place.start(script);
+    let before = until(&mut events, "ready").await;
+    let before = String::from_utf8_lossy(&before).into_owned();
+    assert!(before.contains("30 100"), "{before}");
+    let size = PtySize {
+        columns: 77,
+        rows: 21,
+    };
+    pty.resize(size).expect("a size");
+    let (said, exit) = to_the_end(&mut events).await;
+    let said = String::from_utf8_lossy(&said).into_owned();
+    assert!(said.contains("21 77"), "{said}");
+    assert_eq!(exit, Exit::Code(0));
+}
+
+/// Fails if the code of the program is lost on its way through two
+/// processes, or if a program that is missing looks like one that ended well.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_box_ends_as_its_program_ends() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    assert_eq!(place.says("exit 7").await.1, Exit::Code(7));
+    assert_eq!(place.says("kill -TERM $$").await.1, Exit::Code(143));
+    assert_eq!(place.says("exec /nonexistent/x").await.1, Exit::Code(127));
+}
+
+/// Fails if `Ctrl-C` does nothing to a program that has no handler for it: as
+/// process 1 of the box it would not end.
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_c_ends_a_program_without_a_handler() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    let (pty, mut events) = place.start("echo ready; exec sleep 1000");
+    until(&mut events, "ready").await;
+    // The shell has said it a moment before it becomes the other program.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    pty.try_write(vec![3]).expect("taken");
+    let (_, exit) = to_the_end(&mut events).await;
+    assert_eq!(exit, Exit::Code(130));
+}
+
+/// The processes whose command line holds this word.
+fn running(word: &str) -> usize {
+    std::fs::read_dir("/proc")
+        .expect("/proc")
+        .flatten()
+        .filter_map(|entry| std::fs::read(entry.path().join("cmdline")).ok())
+        .filter(|line| String::from_utf8_lossy(line).split('\0').any(|one| one == word))
+        .count()
+}
+
+/// Fails if something of a box runs on after its program has ended, or after
+/// its pane has gone: the number is one no other process sleeps for.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_of_a_box_outlives_it() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    let word = format!("9{}", std::process::id());
+    let script = format!("(setsid sleep {word} &); sleep 0.3; exit 0");
+    assert_eq!(place.says(&script).await.1, Exit::Code(0));
+    assert_eq!(running(&word), 0, "it was orphaned and runs on");
+
+    let (pty, mut events) = place.start(&format!("echo ready; exec sleep {word}"));
+    until(&mut events, "ready").await;
+    drop(events);
+    pty.close();
+    let began = std::time::Instant::now();
+    while running(&word) > 0 {
+        assert!(began.elapsed() < PATIENCE, "it runs on without a pane");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
