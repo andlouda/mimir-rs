@@ -87,7 +87,7 @@ const MAY_BE_ASKED: [&str; 53] = [
 ];
 
 /// The requests no tool may cause, each with what it would reach.
-const NEVER_ASKED: [(&str, &str); 45] = [
+const NEVER_ASKED: [(&str, &str); 46] = [
     ("SetUpVault", "the vault"),
     ("UnlockVault", "the vault"),
     ("LockVault", "the vault"),
@@ -121,6 +121,7 @@ const NEVER_ASKED: [(&str, &str); 45] = [
     ("KeepIsolation", "the isolation of a pane"),
     ("FromIsolatedPane", "which panes are isolated"),
     ("SaveProfile", "the profiles"),
+    ("SaveProfileForm", "the profiles"),
     ("DeleteProfile", "the profiles"),
     ("ImportGoProfiles", "the profiles"),
     ("CopyProductionProfiles", "the profiles"),

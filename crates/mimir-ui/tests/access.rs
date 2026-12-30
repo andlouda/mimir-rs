@@ -594,6 +594,7 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         kept_limits: _,
         // Yes or no, no entry of the log.
         limits_lost: _,
+        limits_not_kept: _,
         withheld_panes: _,
         // What the user allowed for a pane alone: tools, keys and words the
         // user chose, no entry of the log.
@@ -618,6 +619,34 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         seals_left: _,
         seals_full: _,
     } = state;
+}
+
+/// The directory with the marks takes no file, and the user takes something
+/// away. Fails if the page "AI" is not told that no other window heard of it
+/// (`limits_not_kept` in `ai_state`), or goes on being told once it is written.
+/// Not as root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_page_about_ai_is_told_of_a_no_that_is_not_kept_yet() {
+    use mimir_core::seal::HELD_KIND;
+    use mimir_core::store::Store;
+
+    let places = Places::new();
+    let (asks, _window) = mpsc::channel(8);
+    let access = Access::start(asks, &places.log(), &places.socket()).expect("it starts");
+    let data = places.directory.path().join("data");
+    let store = Arc::new(Store::open(&data).unwrap());
+    access.gate.use_store(store, data.clone());
+    let marks = data.join(HELD_KIND);
+    std::fs::create_dir_all(&marks).unwrap();
+    let mode = |mode| {
+        std::fs::set_permissions(&marks, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    assert!(!ai_state(Ok(&access), 0, false, None).limits_not_kept);
+    mode(0o500);
+    access.gate.set_isolated(1, true);
+    assert!(ai_state(Ok(&access), 0, false, None).limits_not_kept);
+    mode(0o700);
+    assert!(!ai_state(Ok(&access), 0, false, None).limits_not_kept);
 }
 
 #[test]

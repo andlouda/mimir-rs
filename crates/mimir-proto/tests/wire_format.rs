@@ -885,6 +885,14 @@ fn the_requests_about_ssh_profiles_and_their_answers() {
     assert_eq!(json["type"], "save_profile");
     assert_eq!(json["profile"]["port"], 22);
     assert_eq!(serde_json::from_value::<Request>(json).unwrap(), save);
+    let save = Request::SaveProfileForm {
+        profile: Box::default(),
+        opened: Box::default(),
+    };
+    let json = serde_json::to_value(&save).unwrap();
+    assert_eq!(json["type"], "save_profile_form");
+    assert_eq!(json["opened"]["port"], 22);
+    assert_eq!(serde_json::from_value::<Request>(json).unwrap(), save);
     assert!(serde_json::from_str::<Request>(r#"{"type":"list_profiles","more":1}"#).is_err());
 
     let refused = Response::ProfileRefused {

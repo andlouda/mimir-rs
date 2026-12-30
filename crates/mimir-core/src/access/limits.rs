@@ -28,6 +28,7 @@ use crate::bar_sets::{rules_known_in, BAR_KIND};
 use crate::limits::moved::{no_others, shown, switched_on, Choice, Old};
 use crate::limits::register::{Moment, Word};
 use crate::limits::{Give, Limits, Place, Take};
+use crate::seal::beside::goes_without;
 use crate::seal::limits::InForce;
 use crate::seal::{HowKept, Opened, Reading};
 use crate::sets::PANE_SETS_KIND;
@@ -161,8 +162,20 @@ impl Gate {
 
     /// Says a word that restricts. One the vault does not take holds by its
     /// entry as well, or beside the vault, and is taken in at the next opening.
+    ///
+    /// Where the turn of all windows did not come the entry is no place for it:
+    /// a yes that is in the middle of its write in another window may write over
+    /// it, and never looks again. Then it is beside the vault in any case, also
+    /// where there is none (finding N1 of the review of `9f0e38b7`).
     fn restrict(&self, take: Take) -> HowKept {
+        if self.goes_without_the_turn() {
+            return self.seals().limits_take(&[take]);
+        }
         self.seals().limits_restrict(take)
+    }
+
+    fn goes_without_the_turn(&self) -> bool {
+        self.store().is_some_and(|store| goes_without(&store))
     }
 
     /// The user lowers the level of a session, or gives it one while its
@@ -219,7 +232,10 @@ impl Gate {
                 .is_some_and(|sets| !sets.is_empty())
         };
         let told = !matches!(self.seals().reading(), Reading::Withheld(_));
-        if told && (kept.is_empty() || (on.is_empty() && !kept.iter().any(bounds_some))) {
+        let nothing_on = on.is_empty() && !kept.iter().any(bounds_some);
+        // Without a register the entry says it, if nobody can write over that.
+        let by_entry = kept.is_empty() && !self.goes_without_the_turn();
+        if told && (by_entry || nothing_on) {
             return;
         }
         self.restrict(match set {

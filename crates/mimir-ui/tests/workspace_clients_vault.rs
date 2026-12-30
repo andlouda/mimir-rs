@@ -124,6 +124,74 @@ fn a_profile_saved_without_a_typed_secret_asks_the_vault_for_nothing(cx: &mut Te
     assert_eq!(notice_of(&mut setup), None);
 }
 
+/// The form of a host is open, another window makes the host a server, and this
+/// window hears of it: the form still says what the host was for. Fails if
+/// `Workspace::form_is_older` lets it through, at the first Save or at the
+/// second; or if the form does not send what it was opened with, which is all
+/// the core has to go by.
+#[gpui::test]
+fn a_form_that_is_older_than_the_profile_is_not_sent_however_often_it_is_saved(
+    cx: &mut TestAppContext,
+) {
+    use mimir_proto::ssh::SshPurpose;
+    let mut setup = open_two(cx);
+    // Tall enough for the whole page, the editor included.
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(4000.)));
+    let host = SshProfile {
+        auth: SshAuth::Password,
+        purpose: Some(SshPurpose::AgentHost),
+        agent_host: true,
+        ..build_box()
+    };
+    setup.core.profiles.borrow_mut().push(host.clone());
+    setup.core.kept.borrow_mut().push(KeptSecret {
+        profile: host.id.clone(),
+        slot: SecretSlot::Login,
+    });
+    let saves = |asked: Vec<Request>| -> Vec<Request> {
+        let is_save = |request: &Request| {
+            matches!(
+                request,
+                Request::SaveProfile { .. } | Request::SaveProfileForm { .. }
+            )
+        };
+        asked.into_iter().filter(is_save).collect()
+    };
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-edit-0");
+
+    let server = SshProfile {
+        purpose: Some(SshPurpose::Server),
+        agent_host: false,
+        ..host.clone()
+    };
+    *setup.core.profiles.borrow_mut() = vec![server.clone()];
+    // The window lists the profiles again, and the form stays open.
+    press(&mut setup, "ssh-forget");
+    press(&mut setup, "ssh-forget-yes");
+    setup.core.take();
+    for time in ["first", "second"] {
+        press(&mut setup, "ssh-save");
+        assert_eq!(saves(setup.core.take()), [], "{time}");
+        let said = mimir_ui::text("notice.profile_changed_since", "en");
+        assert_eq!(notice_of(&mut setup), Some(said), "{time}");
+    }
+    assert_eq!(*setup.core.profiles.borrow(), [server]);
+
+    // As it was when the form was opened it is sent, with that beside it.
+    *setup.core.profiles.borrow_mut() = vec![host.clone()];
+    choose_in_sidebar(&mut setup, SidebarEvent::SshRequested);
+    press(&mut setup, "ssh-save");
+    let sent = saves(setup.core.take());
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Request::SaveProfileForm { opened, .. }] if **opened == host
+        ),
+        "{sent:?}"
+    );
+}
+
 #[gpui::test]
 fn a_kept_secret_is_named_at_its_profile_and_forgotten_when_the_user_says_so(
     cx: &mut TestAppContext,

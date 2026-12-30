@@ -277,6 +277,9 @@ pub struct AiState {
     /// What was restricted is lost, and every session is at the lowest level
     /// until the user raises it (`Gate::limits_lost`).
     pub limits_lost: bool,
+    /// Something the user took away is written nowhere yet, or no other window
+    /// could be told of it (`Gate::limits_not_kept`).
+    pub limits_not_kept: bool,
     /// The entries Mimir took over once without a vault and that still say
     /// what they said then (`Gate::taken_over`): they count without the
     /// user having been asked, so the page lists them.
@@ -2885,6 +2888,12 @@ impl AiPage {
                 .text_color(rgb(TEXT))
                 .debug_selector(|| "ai-limits-lost".into());
             self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(lost));
+        }
+        if self.state.limits_not_kept {
+            let not_kept = prose(t!("ai.limits_not_kept").into_owned())
+                .text_color(rgb(TEXT))
+                .debug_selector(|| "ai-limits-not-kept".into());
+            self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(not_kept));
         }
         // Seals that could not go with their entries: said, with what that
         // means until they are gone.

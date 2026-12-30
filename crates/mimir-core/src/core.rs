@@ -3043,7 +3043,13 @@ impl State {
                 answer_later(reply, move || profiles.list_for_window());
                 return;
             }
-            Request::SaveProfile { profile } => {
+            save @ (Request::SaveProfile { .. } | Request::SaveProfileForm { .. }) => {
+                let (profile, opened) = match save {
+                    Request::SaveProfile { profile } => (profile, None),
+                    Request::SaveProfileForm { profile, opened } => (profile, Some(opened)),
+                    // Nothing else comes here.
+                    _ => return,
+                };
                 // Whoever switches the search for agents off for a host
                 // means from now on, not from the next pane on. (Also if
                 // the profile is refused: then the host is not asked,
@@ -3084,7 +3090,8 @@ impl State {
                         // that cannot be made sure, nothing is saved
                         // (`crate::hop_secrets`).
                         // Asked only of a profile that would be saved.
-                        let overtaken = profiles.is_overtaken(&profile);
+                        let opened = opened.as_deref();
+                        let overtaken = profiles.is_overtaken(&profile, opened);
                         let left = (!overtaken && crate::ssh_profile::check(&profile).is_ok())
                             .then(|| {
                                 let cleared = sources_to_clear(&profiles, &sources, &profile.id);
@@ -3105,7 +3112,7 @@ impl State {
                                      about ({left:?})"
                                 ),
                             ),
-                            None => profiles.save_from_window(&profile),
+                            None => profiles.save_from_window(&profile, opened),
                         };
                         // A jump host that is gone takes its secret along,
                         // before the window hears of the save: what it

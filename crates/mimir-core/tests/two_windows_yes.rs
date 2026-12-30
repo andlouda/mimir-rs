@@ -25,7 +25,7 @@ use mimir_core::bar_sets::LOCAL_MODE_KIND;
 use mimir_core::limits::MachineItem;
 use mimir_core::presets::plan::HookEntry;
 use mimir_core::presets::PRESET_KIND;
-use mimir_core::seal::{MemorySeals, Seals, HELD_KIND, INDEX_NAME};
+use mimir_core::seal::{MemorySeals, Seals, BESIDE_KIND, HELD_KIND, INDEX_NAME};
 use mimir_core::store::testing::RawStore;
 use mimir_core::store::Store;
 use mimir_proto::control::{Level, Levels};
@@ -159,11 +159,21 @@ impl Two {
     /// The other window isolates a pane when the first one is about to write
     /// for the time after `writes` more.
     fn at_write(&self, writes: usize) {
+        self.no_at_write(writes, isolated(9));
+    }
+
+    /// The same with another no.
+    fn no_at_write(&self, writes: usize, no: UserChange) {
         let other = self.other.clone();
         let no = move || {
-            other.finish(other.begin(isolated(9)));
+            other.finish(other.begin(no));
         };
         *self.at_write.lock().unwrap() = Some((writes, Box::new(no)));
+    }
+
+    /// Whether that moment came. If not it never does.
+    fn came_at_write(&self) -> bool {
+        self.at_write.lock().unwrap().take().is_none()
     }
 
     fn the_no_came(&self) {
@@ -541,8 +551,11 @@ fn a_no_at_a_click_does_not_wait_for_another_program() {
 }
 
 /// The directory with the marks takes no file any more, so the no of the other
-/// window is told to nobody. Fails if an older yes goes through all the same
-/// (`LaterNo::works`), or if nobody is told. Not as root.
+/// window is told to nobody. Then it takes them again, and nobody asks the
+/// window with the no for anything. Fails if an older yes goes through all the
+/// same (`LaterNo::works`), also in the moment before the no is told
+/// (`LaterNo::is_held_back`), or if Mimir does not tell it by itself
+/// (`LaterNo::try_again`): no yes is ever written then. Not as root.
 #[test]
 fn a_no_that_cannot_be_told_still_wins() {
     use std::os::unix::fs::PermissionsExt;
@@ -562,8 +575,17 @@ fn a_no_that_cannot_be_told_still_wins() {
     assert!(two.one.rules().is_empty());
 
     mode(0o700);
-    assert!(!two.other.limits_not_kept(), "told late");
+    assert!(!two.one.add_rule_at(yes, &a_tool()), "not told yet");
+    // The other window is not touched from here on: it tells it by itself, and
+    // only then a new yes is one.
+    let host = Allows::Host("example.org".to_owned());
+    let until = Instant::now() + Duration::from_secs(20);
+    while !two.one.add_rule(&host) {
+        assert!(Instant::now() < until, "nobody tried again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert!(!two.one.add_rule_at(yes, &a_tool()), "and heard");
+    assert!(!two.other.limits_not_kept(), "told late");
     assert!(two.one.add_rule(&a_tool()));
 }
 
@@ -632,4 +654,126 @@ fn what_a_register_holds_waits_for_its_turn() {
         two.one.finish(begun);
     });
     assert_eq!(two.one.pane_level(1), Level::Read);
+}
+
+/// Without a vault an entry is all there is of these, and the yes of the first
+/// window is in the middle of writing it when the no comes: it goes on after the
+/// other window waited for the turn in vain, writes over that entry and never
+/// looks again. Tried at each of its writes, for the no has to hold at all of
+/// them. Fails if `Gate::restrict` keeps the word in the entry alone where the
+/// turn did not come (without `goes_without_the_turn`).
+#[test]
+fn without_a_vault_a_no_outlives_a_yes_that_is_being_written() {
+    let mut came = [0; 2];
+    for writes in 1..=3 {
+        let two = Two::new(false);
+        let (mine, later) = (words("make clean"), words("make distclean"));
+        let list = two.one.add_bar_list("Mine").expect("a list");
+        assert!(two.one.add_bar_rule(&list, &mine));
+        two.no_at_write(
+            writes,
+            UserChange::BarRuleAdded {
+                list: list.clone(),
+                rule: later.clone(),
+            },
+        );
+        let _ = two.one.remove_bar_rule(two.one.clicked(), &list, &mine);
+        if two.came_at_write() {
+            came[0] += 1;
+            for window in [&two.one, &two.other] {
+                let lists = window.bar_lists();
+                let kept = lists.iter().find(|kept| kept.id == list).expect("it");
+                assert!(kept.rules.contains(&later), "at write {writes}");
+            }
+            // It can be taken out like every other.
+            let clicked = two.one.clicked();
+            assert!(two.one.remove_bar_rule(clicked, &list, &later));
+            let lists = two.other.bar_lists();
+            assert!(lists.iter().all(|kept| !kept.rules.contains(&later)));
+        }
+
+        let two = Two::new(false);
+        let level = |highest| UserChange::PaneLevel { pane: 1, highest };
+        two.one.finish(two.one.begin(level(Level::Write)));
+        two.no_at_write(writes, level(Level::Read));
+        let raised = two.one.finish(two.one.begin_unticketed(level(Level::Run)));
+        if two.came_at_write() {
+            came[1] += 1;
+            assert!(!raised, "at write {writes}");
+            for window in [&two.one, &two.other] {
+                assert_eq!(window.pane_level(1), Level::Read, "at write {writes}");
+            }
+            assert!(two.one.finish(two.one.begin_unticketed(level(Level::Run))));
+            assert_eq!(two.other.pane_level(1), Level::Run);
+        }
+    }
+    assert!(came.iter().all(|came| *came > 0), "{came:?}");
+}
+
+/// The same for a set that is switched off while the first window switches
+/// another one on, which ends the choice of before last of all.
+#[test]
+fn without_a_vault_a_set_stays_off_while_another_one_goes_on() {
+    let mut came = 0;
+    for writes in 1..=5 {
+        let two = Two::new(false);
+        let set = |name| two.one.add_set(two.one.clicked(), name).expect("a set");
+        let (off, on) = (set("Off"), set("On"));
+        assert!(two.one.add_set_rule(&off, &words("git diff")));
+        assert!(two.one.add_set_rule(&on, &words("git status")));
+        assert!(two.one.set_pane_set_unticketed(1, &off, true));
+        two.no_at_write(
+            writes,
+            UserChange::PaneSet {
+                pane: 1,
+                set: off.clone(),
+                on: false,
+            },
+        );
+        let _ = two.one.set_pane_set_unticketed(1, &on, true);
+        if two.came_at_write() {
+            came += 1;
+            for window in [&two.one, &two.other] {
+                let sets = window.pane_sets();
+                let is_on = sets.get(&1).is_some_and(|sets| sets.on.contains(&off));
+                assert!(!is_on, "at write {writes}");
+            }
+        }
+    }
+    assert!(came > 0);
+}
+
+/// Another program has the turn for a moment, and there is no vault. Fails if
+/// one of these goes on without the turn after a moment
+/// (`Gate::all_windows_for`): then the yes the other window is writing goes over
+/// the entry.
+#[test]
+fn without_a_vault_what_an_entry_alone_holds_waits_for_the_turn() {
+    let two = Two::new(false);
+    let list = two.one.add_bar_list("Mine").expect("a list");
+    let level = UserChange::PaneLevel {
+        pane: 1,
+        highest: Level::Read,
+    };
+    let rule = UserChange::BarRuleAdded {
+        list,
+        rule: words("make clean"),
+    };
+    for change in [level, rule] {
+        let held = File::open(two.directory.path()).unwrap();
+        held.lock().unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(400));
+                held.unlock().unwrap();
+            });
+            let began = Instant::now();
+            let begun = two.one.begin(change);
+            assert!(began.elapsed() > Duration::from_millis(300));
+            two.one.finish(begun);
+        });
+    }
+    assert_eq!(two.one.pane_level(1), Level::Read);
+    // With the turn the entry says it, and nothing is kept beside it.
+    assert!(!two.directory.path().join(BESIDE_KIND).exists());
 }

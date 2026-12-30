@@ -163,6 +163,18 @@ pub(crate) fn of_all_windows<T>(
     done
 }
 
+/// Whether this thread is in a step that waited for the turn at this store and
+/// did not get it. Another window may be in the middle of a yes then, and write
+/// over an entry.
+pub(crate) fn goes_without(store: &Arc<Store>) -> bool {
+    let of = Arc::as_ptr(store).addr();
+    IN_TURN.with(|turns| {
+        let turns = turns.borrow();
+        let turn = turns.iter().rev().find(|(at, _)| *at == of);
+        turn.is_some_and(|(_, alone)| !alone)
+    })
+}
+
 impl Beside {
     /// The turn of all windows at the files beside the vault
     /// ([`of_all_windows`]).

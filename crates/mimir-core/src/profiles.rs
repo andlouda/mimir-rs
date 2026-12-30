@@ -418,17 +418,25 @@ impl Profiles {
     /// as far as the seal goes. The window sends a whole profile, so a save on
     /// top of an older one would take back whatever another window restricted.
     ///
+    /// A form goes by what it was `opened` with, whatever was listed since: the
+    /// window lists again after a refusal, and the form stays open (finding N3 of
+    /// the review of `9f0e38b7`). `None` for a save without one, of what the
+    /// window was told last.
+    ///
     /// A save that makes the profile a server is never too old: no AI reaches
     /// that host afterwards, whatever else it says.
-    pub(crate) fn is_overtaken(&self, profile: &SshProfile) -> bool {
+    pub(crate) fn is_overtaken(&self, profile: &SshProfile, opened: Option<&SshProfile>) -> bool {
         if profile.purpose == Some(SshPurpose::Server) {
             return false;
+        }
+        if opened.is_some_and(|opened| opened.id != profile.id) {
+            return true;
         }
         let Ok(store) = self.store() else {
             return false;
         };
         let told = self.told.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(told) = told.get(&profile.id) else {
+        let Some(told) = opened.or_else(|| told.get(&profile.id)) else {
             return false;
         };
         match store.get::<SshProfile>(KIND, &profile.id) {
@@ -448,13 +456,17 @@ impl Profiles {
     /// what the window goes by and written in one turn of all windows, so an
     /// older form never writes over what another window said since. Without
     /// that turn only a server is saved.
-    pub(crate) fn save_from_window(&self, profile: &SshProfile) -> Response {
+    pub(crate) fn save_from_window(
+        &self,
+        profile: &SshProfile,
+        opened: Option<&SshProfile>,
+    ) -> Response {
         let save = |alone: bool| {
             let is_new = profile.id.is_empty();
             if !is_new && !alone && profile.purpose != Some(SshPurpose::Server) {
                 return unavailable(NOT_ALONE.to_owned());
             }
-            if !is_new && self.is_overtaken(profile) {
+            if !is_new && self.is_overtaken(profile, opened) {
                 return changed_since();
             }
             self.save(profile)

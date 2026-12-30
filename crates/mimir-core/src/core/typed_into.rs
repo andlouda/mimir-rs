@@ -107,6 +107,7 @@ fn kind_of(request: &Request) -> Kind {
         | Request::Host { .. }
         | Request::ListProfiles { .. }
         | Request::SaveProfile { .. }
+        | Request::SaveProfileForm { .. }
         | Request::DeleteProfile { .. }
         | Request::ListKeys { .. }
         | Request::ImportGoProfiles { .. }

@@ -216,6 +216,7 @@ impl Request {
             | Request::Host {}
             | Request::ListProfiles {}
             | Request::SaveProfile { .. }
+            | Request::SaveProfileForm { .. }
             | Request::DeleteProfile { .. }
             | Request::ListKeys {}
             | Request::ImportGoProfiles {}
@@ -2245,6 +2246,13 @@ pub enum Request {
     /// and the core gives it its id; with an id it replaces the profile
     /// that has it. A profile never holds a secret.
     SaveProfile { profile: Box<ssh::SshProfile> },
+    /// The same from a form over a profile that is stored: `opened` is what the
+    /// form was opened with. Refused where the store says something else by now,
+    /// however often the profiles were listed since.
+    SaveProfileForm {
+        profile: Box<ssh::SshProfile>,
+        opened: Box<ssh::SshProfile>,
+    },
     /// Deletes a profile. One that is not there is gone already.
     DeleteProfile { id: String },
     /// The private keys on this machine a profile can name: where they
