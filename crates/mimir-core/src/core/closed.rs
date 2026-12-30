@@ -681,8 +681,8 @@ impl State {
         if let Some(arrived) = arrived {
             let marks = self.isolated_panes.marked(None);
             let keeps = self.isolated_panes.keeps();
-            entering.spoken = session
-                .is_some_and(|name| self.isolated_panes.spoke_of(name, arrived.came.made()));
+            entering.spoken =
+                session.is_some_and(|name| self.isolated_panes.spoke_of(name, arrived.came.made()));
             entering = entered::judged(entering, arrived, &marks, &self.made_here, keeps);
             if let Came::Made(Some(made)) = arrived.came {
                 self.made_here.push(made);

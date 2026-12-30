@@ -41,7 +41,11 @@ fn show(gate: &Gate) {
 
 fn switch(set: &str, on: bool) -> UserChange {
     let set = set.to_owned();
-    UserChange::PaneSet { pane: PANE, set, on }
+    UserChange::PaneSet {
+        pane: PANE,
+        set,
+        on,
+    }
 }
 
 impl Two {

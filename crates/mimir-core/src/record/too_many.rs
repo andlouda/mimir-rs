@@ -106,9 +106,7 @@ impl RecordStore {
     pub fn too_many(&self, missed: &Missed, now_ms: u64) {
         {
             let mut turn = self.turn();
-            let first = turn
-                .notes
-                .counted_more(missed.pane, missed.entries, now_ms);
+            let first = turn.notes.counted_more(missed.pane, missed.entries, now_ms);
             self.keep_notes_soon(&mut turn, first);
         }
         // One that cannot be written is counted there.

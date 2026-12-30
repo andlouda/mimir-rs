@@ -2089,19 +2089,79 @@ fn nothing_an_address_carries_is_in_the_log() {
     let cases: [(String, Option<&str>, bool, bool); 15] = [
         // A port is where it leads; a user before the host never is, with a
         // password or without one.
-        ("https://example.org:8443".to_owned(), Some("https://example.org:8443"), false, false),
-        (format!("https://{carries}@example.org:8443/a"), None, false, false),
-        (format!("https://Example.org:8443/{carries}"), Some("https://example.org:8443"), true, false),
-        (format!("http://example.org?t={carries}"), Some("http://example.org"), false, true),
-        (format!("https://example.org/?t={carries}"), Some("https://example.org"), false, true),
-        (format!("https://example.org/a?t={carries}#{carries}"), Some("https://example.org"), true, true),
+        (
+            "https://example.org:8443".to_owned(),
+            Some("https://example.org:8443"),
+            false,
+            false,
+        ),
+        (
+            format!("https://{carries}@example.org:8443/a"),
+            None,
+            false,
+            false,
+        ),
+        (
+            format!("https://Example.org:8443/{carries}"),
+            Some("https://example.org:8443"),
+            true,
+            false,
+        ),
+        (
+            format!("http://example.org?t={carries}"),
+            Some("http://example.org"),
+            false,
+            true,
+        ),
+        (
+            format!("https://example.org/?t={carries}"),
+            Some("https://example.org"),
+            false,
+            true,
+        ),
+        (
+            format!("https://example.org/a?t={carries}#{carries}"),
+            Some("https://example.org"),
+            true,
+            true,
+        ),
         // A question mark in a fragment begins no query.
-        (format!("https://example.org#{carries}?{carries}"), Some("https://example.org"), false, false),
-        ("https://example.org/".to_owned(), Some("https://example.org"), false, false),
-        (format!("https://user:{carries}@example.org/"), None, false, false),
-        (format!("https://example.org/{carries}\nb"), None, false, false),
-        (format!("https://example.org/{carries}\u{1b}[31m"), None, false, false),
-        (format!("https://ex\u{e4}mple.org/{carries}"), None, false, false),
+        (
+            format!("https://example.org#{carries}?{carries}"),
+            Some("https://example.org"),
+            false,
+            false,
+        ),
+        (
+            "https://example.org/".to_owned(),
+            Some("https://example.org"),
+            false,
+            false,
+        ),
+        (
+            format!("https://user:{carries}@example.org/"),
+            None,
+            false,
+            false,
+        ),
+        (
+            format!("https://example.org/{carries}\nb"),
+            None,
+            false,
+            false,
+        ),
+        (
+            format!("https://example.org/{carries}\u{1b}[31m"),
+            None,
+            false,
+            false,
+        ),
+        (
+            format!("https://ex\u{e4}mple.org/{carries}"),
+            None,
+            false,
+            false,
+        ),
         (format!("javascript:{carries}"), None, false, false),
         (String::new(), None, false, false),
         (too_long, None, false, false),
@@ -2116,7 +2176,11 @@ fn nothing_an_address_carries_is_in_the_log() {
         assert_eq!(read.damaged, 0, "{line}");
         let logged = read.entries[0].address.as_ref().expect("an address");
         assert_eq!(logged.site(), site, "{line}");
-        assert_eq!((logged.has_path(), logged.has_query()), (path, query), "{line}");
+        assert_eq!(
+            (logged.has_path(), logged.has_query()),
+            (path, query),
+            "{line}"
+        );
         let bytes = site.is_none().then_some(address.len() as u64);
         assert_eq!(logged.unreadable_bytes(), bytes, "{line}");
     }
@@ -2127,7 +2191,10 @@ fn nothing_an_address_carries_is_in_the_log() {
 #[test]
 fn a_whole_address_of_an_earlier_mimir_is_read_as_where_it_leads() {
     let setup = setup();
-    setup.log.record(&opened(START, "https://example.org")).unwrap();
+    setup
+        .log
+        .record(&opened(START, "https://example.org"))
+        .unwrap();
     let file = setup.root.join(CURRENT);
     let whole = "\"https://example.org/a?token=x\"";
     let line = text(&file).replace("\"https://example.org\"", whole);

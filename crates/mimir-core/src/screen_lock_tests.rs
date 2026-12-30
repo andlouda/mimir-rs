@@ -31,7 +31,13 @@ impl Manager {
     fn list_sessions(&self) -> Vec<(String, u32, String, String, OwnedObjectPath)> {
         let me = rustix::process::getuid().as_raw();
         let path = OwnedObjectPath::try_from(SESSION_PATH).unwrap();
-        vec![("31".to_owned(), me, "me".to_owned(), "seat0".to_owned(), path)]
+        vec![(
+            "31".to_owned(),
+            me,
+            "me".to_owned(),
+            "seat0".to_owned(),
+            path,
+        )]
     }
 }
 

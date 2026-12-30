@@ -45,9 +45,8 @@ impl State {
         // December 2026). Away from here: whether the record is vouched for
         // is looked up, and that can read the disk.
         let (panes, made_here) = (self.isolated_panes.clone(), self.made_here.clone());
-        let look = async move {
-            tokio::task::spawn_blocking(move || panes.left_here(made_here)).await
-        };
+        let look =
+            async move { tokio::task::spawn_blocking(move || panes.left_here(made_here)).await };
         let host = Arc::clone(&self.host);
         let events = self.events.clone();
         let told_away = Arc::clone(&self.told_away);

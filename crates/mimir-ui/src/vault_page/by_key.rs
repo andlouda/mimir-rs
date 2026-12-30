@@ -52,7 +52,10 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.shown_form().is_some_and(|form| self.has_a_choice(form)) {
+        if !self
+            .shown_form()
+            .is_some_and(|form| self.has_a_choice(form))
+        {
             return;
         }
         let by_key = self.proof_by() == Some(ProofBy::Key);
@@ -123,7 +126,10 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.shown_form().is_some_and(|form| self.has_a_choice(form)) {
+        if !self
+            .shown_form()
+            .is_some_and(|form| self.has_a_choice(form))
+        {
             let mut options = div().flex().flex_wrap().items_start().gap(m(PAD_SMALL));
             for option in self.key_options(true, window, cx) {
                 options = options.child(option);

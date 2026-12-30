@@ -1337,10 +1337,7 @@ fn a_file_that_went_with_checking_is_said_to_be_gone(cx: &mut TestAppContext) {
     );
     click(cx, "hooks-mimir-checking");
     assert!(!made.exists());
-    assert_eq!(
-        outcome(&page, cx, Which::Mimir),
-        Some(Outcome::FileRemoved)
-    );
+    assert_eq!(outcome(&page, cx, Which::Mimir), Some(Outcome::FileRemoved));
     assert_eq!(
         hooks_page::outcome_text(&Outcome::FileRemoved),
         mimir_ui::text("hooks.removed_file_gone", "en")
@@ -1721,43 +1718,58 @@ fn the_level_of_the_record_is_chosen_per_host_and_prompts_only_after_the_warning
 /// Fails if `record_gap_blocks` is left out, if the click changes anything but
 /// Mimir's recording entries, or if a level that holds is said not to.
 #[gpui::test]
-fn a_level_the_hooks_do_not_send_yet_is_said_and_set_right_with_one_click(
-    cx: &mut TestAppContext,
-) {
+fn a_level_the_hooks_do_not_send_yet_is_said_and_set_right_with_one_click(cx: &mut TestAppContext) {
     use mimir_proto::RecordLevel;
     let home = Home::new();
     let own = json!({"Stop": [{"hooks": [{"type": "command", "command": "/usr/local/bin/mine"}]}]});
     let reporting = add_recommended(&own, &home.command()).unwrap();
     let at = |level| claude_hooks::add_recording(&reporting, &home.program(), level).unwrap();
     let file = |hooks: Value| json!({"model": "opus", "hooks": hooks});
-    put(&home.user_file(), &file(at(RecordLevel::Actions)).to_string());
+    put(
+        &home.user_file(),
+        &file(at(RecordLevel::Actions)).to_string(),
+    );
     let (page, cx, _events) = open(cx, home.setup());
     let (gap, button) = (
         "hooks-record-local-gap-user",
         "hooks-record-local-in-force-user",
     );
     assert!(!shown(cx, gap) && !shown(cx, button));
-    assert!(!hooks_page::local_record_waits(&home.setup(), RecordLevel::Actions));
+    assert!(!hooks_page::local_record_waits(
+        &home.setup(),
+        RecordLevel::Actions
+    ));
 
     // Chosen: it does not hold yet, and the page of the record says so too.
-    page.update(cx, |page, cx| page.set_record_level(RecordLevel::Prompts, cx));
+    page.update(cx, |page, cx| {
+        page.set_record_level(RecordLevel::Prompts, cx)
+    });
     cx.run_until_parked();
     assert!(shown(cx, gap) && shown(cx, button));
     // Mimir's own file holds none of its hooks: nothing to set right there.
     assert!(!shown(cx, "hooks-record-local-gap-mimir"));
-    assert!(hooks_page::local_record_waits(&home.setup(), RecordLevel::Prompts));
+    assert!(hooks_page::local_record_waits(
+        &home.setup(),
+        RecordLevel::Prompts
+    ));
     click(cx, button);
     cx.run_until_parked();
     assert_eq!(parsed(&home.user_file()), file(at(RecordLevel::Prompts)));
     assert!(!shown(cx, gap) && !shown(cx, button));
-    assert!(!hooks_page::local_record_waits(&home.setup(), RecordLevel::Prompts));
+    assert!(!hooks_page::local_record_waits(
+        &home.setup(),
+        RecordLevel::Prompts
+    ));
     assert_eq!(home.logged(), ["hooks_user_recommended_on"]);
 
     // Less than the hooks send holds at once; that they send more is said.
     page.update(cx, |page, cx| page.set_record_level(RecordLevel::Off, cx));
     cx.run_until_parked();
     assert!(shown(cx, gap));
-    assert!(!hooks_page::local_record_waits(&home.setup(), RecordLevel::Off));
+    assert!(!hooks_page::local_record_waits(
+        &home.setup(),
+        RecordLevel::Off
+    ));
     click(cx, button);
     cx.run_until_parked();
     assert_eq!(parsed(&home.user_file()), file(reporting.clone()));

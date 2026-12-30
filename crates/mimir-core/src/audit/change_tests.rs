@@ -65,7 +65,10 @@ fn every_change_that_fails_has_a_second_entry_and_no_other_has() {
         let all = entries(&log);
         assert_eq!(all.len(), 3, "{change:?}");
         let (first, second) = (&all[1], &all[2]);
-        assert_eq!((&first.outcome, &second.outcome), (&ReadOutcome::Done, &failed()));
+        assert_eq!(
+            (&first.outcome, &second.outcome),
+            (&ReadOutcome::Done, &failed())
+        );
         assert_eq!(second.tool, change.word());
         let beside = |entry: &ReadEntry| {
             (
@@ -105,12 +108,14 @@ fn where_nobody_says_what_came_of_it_the_log_says_that() {
     let log = AuditLog::open(place.path()).unwrap();
     drop(intent(UsersChange::VaultExported).begin(&log).unwrap());
     let broke_off = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        intent(UsersChange::VaultImported).carry_out(&log, || -> Result<(), ()> {
-            panic!("in the middle of it")
-        })
+        intent(UsersChange::VaultImported)
+            .carry_out(&log, || -> Result<(), ()> { panic!("in the middle of it") })
     }));
     assert!(broke_off.is_err());
-    let outcomes: Vec<ReadOutcome> = entries(&log).into_iter().map(|entry| entry.outcome).collect();
+    let outcomes: Vec<ReadOutcome> = entries(&log)
+        .into_iter()
+        .map(|entry| entry.outcome)
+        .collect();
     let (done, unknown) = (ReadOutcome::Done, ReadOutcome::Unknown);
     assert_eq!(outcomes, [done.clone(), unknown.clone(), done, unknown]);
 }
@@ -176,9 +181,20 @@ async fn a_change_on_a_task_owes_its_second_entry_too() {
     let log = Arc::new(AuditLog::open(place.path()).unwrap());
     let given = || intent(UsersChange::LoginSecretGiven);
     BegunAside::begin(given(), &log).await.unwrap().succeeded();
-    BegunAside::begin(given(), &log).await.unwrap().failed().await;
-    BegunAside::begin(given(), &log).await.unwrap().not_known().await;
-    let outcomes: Vec<ReadOutcome> = entries(&log).into_iter().map(|entry| entry.outcome).collect();
+    BegunAside::begin(given(), &log)
+        .await
+        .unwrap()
+        .failed()
+        .await;
+    BegunAside::begin(given(), &log)
+        .await
+        .unwrap()
+        .not_known()
+        .await;
+    let outcomes: Vec<ReadOutcome> = entries(&log)
+        .into_iter()
+        .map(|entry| entry.outcome)
+        .collect();
     let (done, unknown) = (ReadOutcome::Done, ReadOutcome::Unknown);
     assert_eq!(
         outcomes,
@@ -192,5 +208,8 @@ async fn a_change_on_a_task_owes_its_second_entry_too() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert_eq!(entries(&log).last().map(|entry| entry.outcome.clone()), Some(unknown));
+    assert_eq!(
+        entries(&log).last().map(|entry| entry.outcome.clone()),
+        Some(unknown)
+    );
 }

@@ -167,7 +167,8 @@ fn once_the_vault_was_opened_nothing_says_that_something_is_missing() {
     run.unlocked().unwrap();
     assert_eq!(notes(place.path()), Vec::<PathBuf>::new());
     // Nothing waits any more, so nothing is noted either.
-    run.append(&entry(7, at + 1, "sealed at once"), at + 1).unwrap();
+    run.append(&entry(7, at + 1, "sealed at once"), at + 1)
+        .unwrap();
     assert_eq!(notes(place.path()), Vec::<PathBuf>::new());
     run.ends(at + 2);
     drop(run);
@@ -273,7 +274,9 @@ fn what_came_too_fast_stands_in_the_record_as_a_number() {
     // The hour of the pane is spent: 16 KiB.
     let long = "x".repeat(1000);
     for number in 0..30 {
-        store.append(&entry(3, at + number, &long), at + number).unwrap();
+        store
+            .append(&entry(3, at + number, &long), at + number)
+            .unwrap();
     }
     let over = |store: &RecordStore| -> u64 {
         let limited = store.limited();
@@ -293,6 +296,9 @@ fn what_came_too_fast_stands_in_the_record_as_a_number() {
     let scope = RecordScope::Pane { pane: PaneId(3) };
     let read = store.read(&scope, at + 200, 5000).unwrap();
     let last = read.entries.last().expect("an entry");
-    assert_eq!((last.event.as_str(), last.subject.as_deref()), (TOO_MANY_EVENT, Some("137")));
+    assert_eq!(
+        (last.event.as_str(), last.subject.as_deref()),
+        (TOO_MANY_EVENT, Some("137"))
+    );
     assert!(!last.from_host);
 }

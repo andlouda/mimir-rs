@@ -249,7 +249,10 @@ impl Left {
         match waits {
             Some(waits) => {
                 says.entries = says.entries.saturating_add(waits.entries);
-                says.since = Some(says.since.map_or(waits.since, |since| since.min(waits.since)));
+                says.since = Some(
+                    says.since
+                        .map_or(waits.since, |since| since.min(waits.since)),
+                );
             }
             None => says.unread = true,
         }

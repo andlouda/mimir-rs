@@ -194,8 +194,7 @@ impl Beside {
     }
 
     fn write_apart(&self, limits: Limits) -> bool {
-        let (Some(store), Ok(id), Some(value)) =
-            (self.store(), Store::new_id(), as_entry(&limits))
+        let (Some(store), Ok(id), Some(value)) = (self.store(), Store::new_id(), as_entry(&limits))
         else {
             return false;
         };

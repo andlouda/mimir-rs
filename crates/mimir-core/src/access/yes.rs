@@ -485,9 +485,9 @@ impl Gate {
         let seals = self.seals();
         let is_gone = seals.take_back(kind, id);
         let waits = matches!(seals.reading(), Reading::Held(_))
-            && self.store().is_some_and(|store| {
-                seals.hold(&store, vec![(kind.to_owned(), id.to_owned())])
-            });
+            && self
+                .store()
+                .is_some_and(|store| seals.hold(&store, vec![(kind.to_owned(), id.to_owned())]));
         if !is_gone && !waits {
             self.misses.is_not_taken_back();
         }

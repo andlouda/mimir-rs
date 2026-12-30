@@ -127,10 +127,7 @@ fn while_nobody_vouches_for_the_record_a_session_of_before_is_isolated() {
     assert_eq!((ours.closed, ours.isolated), (None, false));
     let mut lifted = marked;
     lifted.spoken = true;
-    assert_eq!(
-        begins(lifted, unsealed),
-        (Some(ClosedWhy::Entered), false)
-    );
+    assert_eq!(begins(lifted, unsealed), (Some(ClosedWhy::Entered), false));
     // A core that never kept a record misses none.
     let without = judged(entering(false), unsealed, &[], &[], false);
     assert_eq!((without.closed, without.isolated), (None, false));

@@ -28,8 +28,8 @@ use crate::hooks_left::{HooksLeft, KnownThere};
 use crate::host::{Host, HostError, LocalHost, PaneHooks, Session, SessionSpec};
 use crate::host_keys;
 use crate::host_sessions::{self, HostSessions};
-use crate::key_grant::KeyGrant;
 use crate::input_latch::{InputLatch, InputSource, Stamp};
+use crate::key_grant::KeyGrant;
 use crate::key_login::{KeyLogin, KeyPlaces};
 use crate::keyring::{Keyring, KeyringBackend};
 use crate::pane::{self, Backend, Closing, Command, PaneHandle, Staged, Stages};
@@ -3729,8 +3729,14 @@ impl State {
                 answer_later(reply, move || {
                     let (vault, key) = (vault.as_deref(), key.as_deref());
                     let answer = with_new_key(vault, record.as_deref(), &core_log, || {
-                        let kept =
-                            by_key::keep_only_ways(&memory, vault, key, &proof, &drop, new.as_ref());
+                        let kept = by_key::keep_only_ways(
+                            &memory,
+                            vault,
+                            key,
+                            &proof,
+                            &drop,
+                            new.as_ref(),
+                        );
                         if kept.is_ok() {
                             // One line for the act, and one for each way
                             // that went, as for a way removed alone. No name
@@ -7000,16 +7006,14 @@ async fn carry_out(
         // said in words, and the page shows the disagreement from what was
         // just read on the host.
         return match switched {
-            Response::Error { code, message } if writes => {
-                error(
-                    code,
-                    format!(
-                        "{message}; the settings file on the host was written already, only \
+            Response::Error { code, message } if writes => error(
+                code,
+                format!(
+                    "{message}; the settings file on the host was written already, only \
                          the switch of the profile was not moved: the page Hooks says what \
                          stands on the host"
-                    ),
-                )
-            }
+                ),
+            ),
             other => other,
         };
     }

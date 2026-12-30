@@ -432,7 +432,12 @@ fn texts_that_said_what_the_program_does_not_do_stay_corrected() {
         ("en", "ssh.purpose_help", "ends the", "asks you once more"),
         // The claims without an exception that had one: a hook outside a
         // pane does not ask, and an autonomous host asks now and then.
-        ("de", "hooks.note_check_here", "immer", "Außerhalb eines Panes"),
+        (
+            "de",
+            "hooks.note_check_here",
+            "immer",
+            "Außerhalb eines Panes",
+        ),
         ("en", "hooks.note_check_here", "always", "Outside a pane"),
         (
             "de",
@@ -449,10 +454,30 @@ fn texts_that_said_what_the_program_does_not_do_stay_corrected() {
         ("de", "hooks.note_check", "Überall", "nennen"),
         ("en", "hooks.note_check", "Everywhere", "that name"),
         // The hook knows a list of dangers, not every danger.
-        ("de", "hooks.mode_ask", "allem Gefährlichen", "die Mimir kennt"),
-        ("en", "hooks.mode_ask", "everything dangerous", "Mimir knows"),
-        ("de", "hooks.local_waits", "allem Gefährlichen", "die Mimir kennt"),
-        ("en", "hooks.local_waits", "everything dangerous", "Mimir knows"),
+        (
+            "de",
+            "hooks.mode_ask",
+            "allem Gefährlichen",
+            "die Mimir kennt",
+        ),
+        (
+            "en",
+            "hooks.mode_ask",
+            "everything dangerous",
+            "Mimir knows",
+        ),
+        (
+            "de",
+            "hooks.local_waits",
+            "allem Gefährlichen",
+            "die Mimir kennt",
+        ),
+        (
+            "en",
+            "hooks.local_waits",
+            "everything dangerous",
+            "Mimir knows",
+        ),
         // A set-up writes a note as well, and a removal does not look at
         // everything.
         (
@@ -482,8 +507,18 @@ fn texts_that_said_what_the_program_does_not_do_stay_corrected() {
         // The log leaves out calls over the rate and drops its oldest file.
         ("de", "ai.log_where", "Alles, was", "Ausnahmen"),
         ("en", "ai.log_where", "Everything", "Exceptions"),
-        ("de", "ai.access_help", "jeder seiner Aufrufe", "ohne dass er"),
-        ("en", "ai.access_help", "every call it makes", "without a line"),
+        (
+            "de",
+            "ai.access_help",
+            "jeder seiner Aufrufe",
+            "ohne dass er",
+        ),
+        (
+            "en",
+            "ai.access_help",
+            "every call it makes",
+            "without a line",
+        ),
         // No tool reaches an isolated pane; a program of the user's can.
         ("de", "ai.rule_isolation", "nie erreichbar", "über tmux"),
         ("en", "ai.rule_isolation", "never reachable", "through tmux"),
@@ -493,7 +528,12 @@ fn texts_that_said_what_the_program_does_not_do_stay_corrected() {
         ("de", "question.danger", "fragt immer", "Keine Regel"),
         ("en", "question.danger", "always asks", "No rule"),
         ("de", "ai.dangers_what", "nennt (", "Eine Ausnahme"),
-        ("en", "ai.dangers_what", "names SSH files is", "One exception"),
+        (
+            "en",
+            "ai.dangers_what",
+            "names SSH files is",
+            "One exception",
+        ),
     ] {
         let text = mimir_ui::text(key, locale);
         assert!(!text.contains(gone), "{locale} {key}, {gone}: {text}");

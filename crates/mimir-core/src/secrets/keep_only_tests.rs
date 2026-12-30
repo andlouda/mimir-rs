@@ -114,13 +114,19 @@ fn one_key_that_is_here_sets_a_password_and_drops_the_key_that_is_lost() {
         assert_eq!(ways[0].kind, WayKind::MasterPassword);
         assert_eq!(ways[0].id != ids.master, master_named);
         assert_eq!(ways[1].id, ids.here);
-        assert_ne!(vault.key_in_memory().unwrap().as_slice(), old_key.as_slice());
+        assert_ne!(
+            vault.key_in_memory().unwrap().as_slice(),
+            old_key.as_slice()
+        );
         assert_eq!(vault.ways_stand(), Ok(WaysStand::Same));
         assert_eq!(vault.keys_apart(), Ok(vec![ids.here.clone()]));
         assert!(vault.findings().unwrap().is_clean());
         assert_eq!(register().read(false), restricted);
         assert_eq!(vault.proves_master(&secret(NEW_MASTER)), Ok(()));
-        assert_eq!(vault.proves_master(&secret(MASTER)), Err(SecretError::Wrong));
+        assert_eq!(
+            vault.proves_master(&secret(MASTER)),
+            Err(SecretError::Wrong)
+        );
         let now = answer(&vault, &ids.here);
         assert_eq!(vault.proves_key(&ids.here, &now), Ok(()));
         assert_eq!(

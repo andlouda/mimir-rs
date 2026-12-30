@@ -203,9 +203,7 @@ impl IsolatedPanes {
             accounted_ms: entries.accounted_ms,
             entries: entries.entries,
         };
-        if !turn.begins(horizon.known_since_ms)
-            || store.put(KIND, HORIZON_ID, &horizon).is_err()
-        {
+        if !turn.begins(horizon.known_since_ms) || store.put(KIND, HORIZON_ID, &horizon).is_err() {
             return;
         }
         for (id, _) in &going {

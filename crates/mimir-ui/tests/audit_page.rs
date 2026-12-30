@@ -3625,12 +3625,17 @@ fn a_row_of_a_link_says_where_it_led_and_nothing_it_carried() {
                 LogOutcome::Done,
             )
         };
-        audit_page::line_of(&opened, None).pane.expect("the address")
+        audit_page::line_of(&opened, None)
+            .pane
+            .expect("the address")
     };
     let site = "address https://example.org";
     assert_eq!(row("https://example.org/"), site);
     assert_eq!(row("https://example.org/a"), format!("{site}, with a path"));
-    assert_eq!(row("https://example.org/?t=1"), format!("{site}, with a query"));
+    assert_eq!(
+        row("https://example.org/?t=1"),
+        format!("{site}, with a query")
+    );
     assert_eq!(
         row("https://example.org/a?t=1"),
         format!("{site}, with a path and a query")

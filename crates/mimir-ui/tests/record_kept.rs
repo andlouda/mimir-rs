@@ -305,7 +305,11 @@ fn an_entry_about_what_came_too_fast_says_how_many() {
     };
     let row = record_page::row_of(&entry, None);
     assert_eq!(row.result, mimir_ui::text("record.event_too_many", "en"));
-    assert!(row.what.contains("137") && row.what != "137", "{}", row.what);
+    assert!(
+        row.what.contains("137") && row.what != "137",
+        "{}",
+        row.what
+    );
     assert!(row.failed && !row.from_host);
 }
 

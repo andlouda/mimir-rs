@@ -13,7 +13,10 @@ const ONLY: VaultAutoLock = VaultAutoLock::OnlyScreenLockAndSuspend;
 
 async fn choose_only_the_screen(core: &Core) {
     let chosen = ask(core, Request::SetVaultAutoLock { auto_lock: ONLY }).await;
-    assert!(matches!(chosen, Response::VaultLocking { .. }), "{chosen:?}");
+    assert!(
+        matches!(chosen, Response::VaultLocking { .. }),
+        "{chosen:?}"
+    );
 }
 
 /// The time holds: at most 30 minutes, with the reason.
@@ -76,7 +79,13 @@ async fn until_saver_watched(core: &Core, watched: bool) {
 
 async fn emit_active(saver: &Connection, active: bool) {
     saver
-        .emit_signal(None::<&str>, "/ScreenSaver", SAVER, "ActiveChanged", &active)
+        .emit_signal(
+            None::<&str>,
+            "/ScreenSaver",
+            SAVER,
+            "ActiveChanged",
+            &active,
+        )
         .await
         .unwrap();
 }
@@ -99,7 +108,10 @@ async fn the_screen_saver_of_the_desktop_is_heard_while_it_is_there() {
     let (core, mut locks) = start_with(&places, None, on);
     set_up(&core).await;
     until_saver_watched(&core, true).await;
-    assert!(!locking(&core).await.screen_lock_watched, "logind is not there");
+    assert!(
+        !locking(&core).await.screen_lock_watched,
+        "logind is not there"
+    );
     choose_only_the_screen(&core).await;
     locks_by_time(&core).await;
 

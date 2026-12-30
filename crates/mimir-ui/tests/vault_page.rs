@@ -7219,7 +7219,10 @@ fn the_page_says_what_this_run_notices_as_the_core_says_it(cx: &mut TestAppConte
     let cases: [([bool; 4], &[&str]); 7] = [
         ([true, true, false, false], &["screen_noticed", yet]),
         ([true, true, false, true], &["screen_noticed", heard]),
-        ([true, true, true, false], &["screen_noticed", "saver_too", yet]),
+        (
+            [true, true, true, false],
+            &["screen_noticed", "saver_too", yet],
+        ),
         // logind is not there, the screen saver is; the clocks tell a
         // suspend, or nothing does.
         (

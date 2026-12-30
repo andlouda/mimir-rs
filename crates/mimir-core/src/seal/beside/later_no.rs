@@ -142,11 +142,7 @@ impl LaterNo {
     /// "no" of the other window from this one. The word that stands is never
     /// written again: it may be another one by now. And no window may have one it
     /// could not write yet ([`Self::is_held_back`]).
-    pub(crate) fn works(
-        &self,
-        store: Option<&Arc<Store>>,
-        turn: Alone<'_>,
-    ) -> Result<(), NoYes> {
+    pub(crate) fn works(&self, store: Option<&Arc<Store>>, turn: Alone<'_>) -> Result<(), NoYes> {
         let Some(store) = store else {
             return Ok(());
         };

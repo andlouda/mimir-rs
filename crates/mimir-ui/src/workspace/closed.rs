@@ -140,9 +140,7 @@ impl Workspace {
             RecordIncomplete::BeforeTheRecord => (t!("notice.isolated_record_before"), false),
             RecordIncomplete::Unsealed => (t!("notice.isolated_record_unsealed"), false),
             RecordIncomplete::Changed => (t!("notice.isolated_record_anew"), true),
-            RecordIncomplete::EndedWithoutAWord => {
-                (t!("notice.isolated_record_unfinished"), true)
-            }
+            RecordIncomplete::EndedWithoutAWord => (t!("notice.isolated_record_unfinished"), true),
             RecordIncomplete::NotAllWritten => (t!("notice.isolated_record_unwritten"), true),
         };
         if is_failure {

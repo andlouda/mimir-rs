@@ -95,8 +95,7 @@ impl Gate {
                 });
                 let own = own.as_ref().map(|(id, _)| id);
                 let mut others = ids.iter().filter(|id| Some(*id) != own);
-                written
-                    && others.all(|id| self.is_gone_with_seal(yes, store, PANE_LEVEL_KIND, id))
+                written && others.all(|id| self.is_gone_with_seal(yes, store, PANE_LEVEL_KIND, id))
             };
             let done = entries_say_it()
                 && self.lift_level(place, highest, yes)

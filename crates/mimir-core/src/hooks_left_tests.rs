@@ -123,7 +123,10 @@ fn a_deleted_profile_says_what_stays_on_its_host_in_every_case() {
 #[test]
 fn a_profile_that_does_not_read_counts_as_one_with_hooks() {
     let world = World::with(false, None);
-    world.store.put(KIND, ID, &json!({"no": "profile"})).unwrap();
+    world
+        .store
+        .put(KIND, ID, &json!({"no": "profile"}))
+        .unwrap();
     let deleted = world.profiles.delete(ID, &world.left(KnownThere::NotKnown));
     assert_eq!(deleted, Response::Done);
     assert_eq!(world.entries().len(), 1);
