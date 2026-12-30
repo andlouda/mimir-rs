@@ -764,6 +764,7 @@ pub fn limit_of(choice: VaultAutoLock) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audit::change::{Intent, UsersChange};
     use crate::audit::{AuditLog, AuditSink};
 
     const SECOND: Duration = Duration::from_secs(1);
@@ -1221,6 +1222,10 @@ mod tests {
         assert_eq!(told.try_recv(), Ok(unproved));
     }
 
+    /// Every word about the vault and the seals, each by its own way: what has
+    /// happened as a plain entry, a change that may fail through
+    /// [`UsersChange`]. Fails if the log refuses one of them, and if a word of
+    /// a change goes the plain way.
     #[test]
     fn the_entries_about_the_vault_are_taken_by_the_log() {
         let place = tempfile::tempdir().unwrap();
@@ -1234,7 +1239,6 @@ mod tests {
             "vault_locked_key_unproved",
             "vault_locked_core_ended",
             "vault_locked_unnamed",
-            "vault_auto_lock_changed",
             crate::record::KEY_SWAPPED_WORD,
             crate::record::KEY_ORPHANED_WORD,
             "vault_seals_unreadable",
@@ -1246,15 +1250,27 @@ mod tests {
             "vault_attempts_damaged",
             "vault_opened_unprotected",
             "vault_way_removed",
-            "seals_started_anew",
         ];
         let changes = crate::vault_changes::VaultChange::ALL;
-        let tools: Vec<&str> = tools
+        let mut tools: Vec<&str> = tools
             .into_iter()
             .chain(changes.map(crate::vault_changes::VaultChange::word))
             .collect();
         for &tool in &tools {
             log.record(&vault_entry(tool)).unwrap();
+        }
+        let of_the_vault = |change: &UsersChange| {
+            let word = change.word();
+            word.starts_with("vault_") || word.starts_with("seals_")
+        };
+        for change in UsersChange::ALL.iter().copied().filter(of_the_vault) {
+            let word = change.word();
+            assert!(log.record(&vault_entry(word)).is_err(), "{word}");
+            Intent::new(change).begin(&log).unwrap().succeeded();
+            tools.push(word);
+        }
+        for word in ["vault_auto_lock_changed", "seals_started_anew"] {
+            assert!(tools.contains(&word), "{word} was not tried");
         }
         let read = log.recent(tools.len()).unwrap();
         assert_eq!(read.damaged, 0);
