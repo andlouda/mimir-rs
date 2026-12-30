@@ -142,9 +142,25 @@ impl Workspace {
     }
 
     /// Tells the user why a yes came to nothing, or could only come to nothing.
-    pub fn say_void(&mut self, why: String, cx: &mut Context<Self>) {
+    /// `is_the_log`: because the log takes no entry.
+    pub fn say_void(&mut self, why: String, is_the_log: bool, cx: &mut Context<Self>) {
         self.void_said = Some(why.clone());
+        self.void_is_the_log = is_the_log;
         self.show_notice(why, cx);
+    }
+
+    /// Tells the user that lines of a log could not be written. Where the window
+    /// has just said why a yes came to nothing that stays: the line about it is
+    /// the one that is missing, and "what Mimir did holds all the same" would be
+    /// wrong of it. Where the log was the reason its words say all of this.
+    pub fn say_unwritten(&mut self, said: String, cx: &mut Context<Self>) {
+        let void = self.void_said.as_ref();
+        let Some(void) = void.filter(|void| self.notice.as_ref() == Some(*void)) else {
+            return self.show_notice(said, cx);
+        };
+        if !self.void_is_the_log {
+            self.show_notice(format!("{void} {said}"), cx);
+        }
     }
 
     /// What was said about the last yes is over: another question is asked, or
