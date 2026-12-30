@@ -173,6 +173,11 @@ fn on_a_host_auto_mode_needs_the_switch_ssh_and_ends_with_it() {
 #[test]
 fn auto_mode_is_in_no_store_and_ends_with_the_run() {
     let swept = swept();
+    // A gate that opens a store notes which rights in it carry no seal: that
+    // is told apart from what auto mode writes.
+    let first_look = Gate::new(swept.window.clone(), swept.log.clone());
+    first_look.use_seals(swept.seals.clone());
+    first_look.use_store(swept.store.clone(), swept.directory.path().to_owned());
     let before = swept.protected();
     auto(&swept, PANE);
     let second = Gate::new(swept.window.clone(), swept.log.clone());

@@ -5,11 +5,11 @@
 
 use std::sync::{Arc, OnceLock, Weak};
 
+use mimir_judge::call::is_directory;
 use tokio::time::timeout;
 
 use super::super::Gate;
 use crate::command::{Ground, Place};
-use crate::guard::is_directory;
 
 /// The directory the shell stood in at the first look since auto mode began.
 /// A pane that took auto mode over has that of the pane it took it over from,

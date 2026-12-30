@@ -172,8 +172,14 @@ async fn a_program_on_this_machine_never_writes_to_the_clipboard() {
 /// opened in, or one the program in it says.
 #[tokio::test]
 async fn the_core_says_where_the_shell_of_a_pane_stands() {
-    let (core, mut events) = start();
     let place = tempfile::tempdir().unwrap();
+    // The program says the home; a core that was told none says none, and then
+    // nothing is "below" for the judge (`Ground::floor`).
+    let (core, mut events) = Core::start(CoreOptions {
+        shell: "/bin/sh".into(),
+        home: Some(place.path().to_owned()),
+        ..CoreOptions::default()
+    });
     let directory = place.path().canonicalize().unwrap();
     let script = format!(
         "cd '{}'; printf '\\033]7;file:///etc\\007there'; exec sleep 30",
