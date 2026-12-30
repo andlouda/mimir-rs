@@ -18,7 +18,7 @@
 //! started. There is no way from here to a program without a box.
 //!
 //! This crate knows no path of Mimir's and no text for the user: which places
-//! are hidden is the caller's to say ([`Hide`]), and so is the sentence.
+//! are hidden is the caller's to say ([`Plan`]), and so is the sentence.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -28,14 +28,14 @@ use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio};
 
 use rustix::pipe::PipeFlags;
-use rustix::process::{Pid, Signal, WaitOptions};
+use rustix::process::{DumpableBehavior, Pid, Signal, WaitOptions};
 
 mod other_ways;
 mod relay;
 mod sys;
 mod walls;
 
-pub use walls::Hide;
+pub use walls::{Hide, LetIn, Own, Plan, FRESH};
 
 /// The exit code of a box that was not made.
 pub const NOT_MADE: u8 = 125;
@@ -76,11 +76,14 @@ pub enum Step {
     Start,
     /// The program of the pane.
     Program,
+    /// The user is root, for whom there are no walls.
+    Root,
 }
 
 impl Step {
-    /// Every step, in their order.
-    pub const ALL: [Self; 9] = [
+    /// Every step.
+    pub const ALL: [Self; 10] = [
+        Self::Root,
         Self::Outside,
         Self::Namespaces,
         Self::Numbers,
@@ -104,6 +107,7 @@ impl Step {
             Self::Proc => "proc",
             Self::Start => "start",
             Self::Program => "program",
+            Self::Root => "root",
         }
     }
 
@@ -152,8 +156,8 @@ impl Refused {
 /// What a box is made for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
-    /// The places that are not to be seen inside.
-    pub hide: Vec<Hide>,
+    /// What is put in the place of what is outside.
+    pub plan: Plan,
     /// The variables that lead to them.
     pub forget: Vec<OsString>,
     /// The words that make this program the first process inside: what comes
@@ -172,7 +176,9 @@ pub fn run(job: &Job) -> Result<u8, Refused> {
     sys::hand_on_no_descriptor().map_err(|error| Refused::at(Step::Outside, error))?;
     let directory = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let outer = relay::Outer::of_this_process().map_err(|error| Refused::at(Step::Outside, error))?;
-    let terminal = walls::build(&job.hide)?;
+    let built = walls::build(&job.plan)?;
+    // Removed at the end of this function, once the box is gone.
+    let _fresh = built.fresh;
     // Held back from here on: a change of size between the look below and
     // the first round of the relay is seen by the relay.
     let mut heard = HANDED_ON.to_vec();
@@ -180,10 +186,16 @@ pub fn run(job: &Job) -> Result<u8, Refused> {
     let signals = sys::Signals::instead_of_handlers(&heard)
         .map_err(|error| Refused::at(Step::Terminal, error))?;
     outer
-        .shape(&terminal.theirs)
+        .shape(&built.theirs)
         .map_err(|error| Refused::at(Step::Terminal, error))?;
-    let child = start_inside(job, &directory, terminal.theirs)?;
-    relay::between(&outer, terminal.ours, &signals, child)
+    let mut child = start_inside(job, &directory, built.theirs)?;
+    let ended = relay::between(&outer, built.ours, &signals, &mut child);
+    if ended.is_err() {
+        // Without the relay the box has no terminal: it ends with it.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    ended
         .map(code_of)
         .map_err(|error| Refused::at(Step::Start, error))
 }
@@ -193,8 +205,9 @@ pub fn run(job: &Job) -> Result<u8, Refused> {
 /// at once and well.
 pub fn try_out(job: &Job) -> Result<(), Refused> {
     sys::hand_on_no_descriptor().map_err(|error| Refused::at(Step::Outside, error))?;
-    let terminal = walls::build(&job.hide)?;
-    let mut child = start_inside(job, &PathBuf::from("/"), terminal.theirs)?;
+    let built = walls::build(&job.plan)?;
+    let _fresh = built.fresh;
+    let mut child = start_inside(job, &PathBuf::from("/"), built.theirs)?;
     let ended = child
         .wait()
         .map_err(|error| Refused::at(Step::Start, error))?;
@@ -264,6 +277,11 @@ pub fn first_inside(directory: PathBuf, program: &[OsString]) -> Result<u8, Refu
             io::ErrorKind::InvalidInput.into(),
         ));
     };
+    // Nobody in the box attaches to this process: it could be made to forget
+    // that it ends with the outer one. The mark goes with `exec`, so the
+    // program can be looked into as anywhere.
+    rustix::process::set_dumpable_behavior(DumpableBehavior::NotDumpable)
+        .map_err(|error| at_start(error.into()))?;
     let mut heard = HANDED_ON.to_vec();
     heard.push(Signal::CHILD);
     let signals = sys::Signals::instead_of_handlers(&heard).map_err(at_start)?;

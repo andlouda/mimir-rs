@@ -29,9 +29,16 @@ impl Place {
     /// `None`, said as a skip, where the machine lacks something.
     fn new() -> Option<(Self, LocalHost)> {
         mimir_testkit::programs::need("tmux")?;
-        let directory = tempfile::tempdir().expect("a directory");
+        // Not below `/tmp`: a box has one of its own. The path of a socket has
+        // room for 107 bytes, so its name is short.
+        let directory =
+            tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a directory");
+        if directory.path().as_os_str().len() > 100 {
+            skip("the build directory has too long a path for a socket of tmux");
+            return None;
+        }
         let place = Self {
-            _tmux: Guard::at(directory.path().join("tmux.socket")),
+            _tmux: Guard::at(directory.path().join("s")),
             directory,
         };
         let home = place.directory.path().to_str().expect("a text").to_owned();
@@ -40,6 +47,8 @@ impl Place {
         })
         .hiding_server(place.socket());
         if let Err(why) = boxes.can() {
+            // Only the machine's own no is a reason to skip.
+            assert!(why.is_machines(), "a box failed: {}", why.word());
             skip(&format!("this machine makes no box: {}", why.word()));
             return None;
         }
@@ -52,7 +61,7 @@ impl Place {
     }
 
     fn socket(&self) -> PathBuf {
-        self.directory.path().join("tmux.socket")
+        self.directory.path().join("s")
     }
 
     /// Opens a session whose program is this script.
@@ -132,6 +141,16 @@ async fn what_a_session_runs_in_is_known_from_the_server_that_keeps_it() {
     assert_eq!(said("boxed").await.unwrap(), Some(PaneRuntime::Box));
     assert_eq!(said("plain").await.unwrap(), Some(PaneRuntime::Plain));
     assert_eq!(said("nobody").await.unwrap(), None);
+    // Finding B4: a command with a line break is one command, also where the
+    // second line reads like another.
+    let lines = "echo x > lines\nsleep 600";
+    let _lines = place.open(&host, "lines", lines, PaneRuntime::Box);
+    let fake = "echo x > fake\n: /x/mimir box ; sleep 600";
+    let _fake = place.open(&host, "fake", fake, PaneRuntime::Plain);
+    place.written("lines").await;
+    place.written("fake").await;
+    assert_eq!(said("lines").await.unwrap(), Some(PaneRuntime::Box));
+    assert_eq!(said("fake").await.unwrap(), Some(PaneRuntime::Plain));
 }
 
 /// Fails if Mimir asks the box instead of the program in it: the box works
@@ -152,8 +171,13 @@ async fn a_program_is_seen_through_its_box() {
     let works_in = host.working_directory(first).await.unwrap();
     let directory = std::fs::canonicalize(place.directory.path()).expect("a path");
     assert_eq!(works_in.as_deref(), directory.to_str());
-    // A shell that reads a line in a terminal set as a line editor sets it.
-    assert_eq!(host.shell_waits(first).await.unwrap(), Some(true));
+    // A shell that reads a line in a terminal set as a line editor sets it. It
+    // says `ready` a moment before it reads.
+    let began = Instant::now();
+    while host.shell_waits(first).await.unwrap() != Some(true) {
+        assert!(began.elapsed() < PATIENCE, "the shell does not count as waiting");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     // Once another program is in front, nobody waits.
     let typed = Command::new("tmux")

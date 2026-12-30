@@ -15,16 +15,69 @@ fn boxes() -> Boxes {
     Boxes::new(PathBuf::from("/nonexistent/bin/mimir"), place)
 }
 
+/// Boxes with a file for their program, in a directory with a home beside it.
+fn with_a_program() -> (Boxes, tempfile::TempDir) {
+    let place = tempfile::tempdir().unwrap();
+    let program = place.path().join("mimir");
+    std::fs::write(&program, "one").unwrap();
+    let home = place.path().join("home").to_str().unwrap().to_owned();
+    let boxes = Boxes::new(program, |name| (name == "HOME").then(|| home.clone()));
+    (boxes, place)
+}
+
+/// Finding A1. Fails if a file that was laid at the path of the program is
+/// started, or if one that is gone is taken for a machine that cannot.
+#[test]
+fn another_program_at_the_same_path_makes_no_box() {
+    let (boxes, _place) = with_a_program();
+    let sh = || vec!["sh".to_owned()];
+    assert!(boxes.command(sh()).is_ok());
+    let beside = boxes.program.with_extension("new");
+    std::fs::write(&beside, "another").unwrap();
+    std::fs::rename(&beside, &boxes.program).unwrap();
+    assert_eq!(boxes.command(sh()), Err(WhyNoBox::ProgramReplaced));
+    assert_eq!(boxes.can(), Err(WhyNoBox::ProgramReplaced));
+    std::fs::remove_file(&boxes.program).unwrap();
+    assert_eq!(boxes.can(), Err(WhyNoBox::ProgramReplaced));
+    // And it is asked again: a restart is not the only way back.
+    assert_eq!(boxes.known(), None);
+    assert!(!WhyNoBox::ProgramReplaced.is_machines());
+}
+
+/// Finding A4. Fails if a link that is laid elsewhere after the first box
+/// moves what the next one hides.
+#[test]
+fn where_mimirs_directories_are_is_settled_before_the_first_box() {
+    let place = tempfile::tempdir().unwrap();
+    let at = |name: &str| place.path().join(name);
+    for name in ["real", "other"] {
+        std::fs::create_dir(at(name)).unwrap();
+    }
+    std::os::unix::fs::symlink(at("real"), at("home")).unwrap();
+    std::fs::write(at("mimir"), "one").unwrap();
+    let home = at("home").to_str().unwrap().to_owned();
+    let boxes = Boxes::new(at("mimir"), |name| (name == "HOME").then(|| home.clone()));
+    let first = boxes.command(vec!["sh".to_owned()]).unwrap();
+    std::fs::remove_file(at("home")).unwrap();
+    std::os::unix::fs::symlink(at("other"), at("home")).unwrap();
+    assert_eq!(boxes.command(vec!["sh".to_owned()]).unwrap(), first);
+    let real = std::fs::canonicalize(at("real")).unwrap();
+    assert!(first.iter().any(|word| Path::new(word).starts_with(&real)));
+    assert!(!first.iter().any(|word| Path::new(word).starts_with(&home)));
+}
+
 /// Fails if a place of the core gets lost on the way, if a word of the
 /// program is taken for one of the box, or if the program changes.
 #[test]
 fn the_command_of_a_box_is_read_as_it_was_written() {
     let program = ["/bin/x", "--try", "--", "--tmux", "a b"].map(str::to_owned);
-    let line = boxes().command(program.to_vec()).expect("a command");
-    assert_eq!(line[..2], ["/nonexistent/bin/mimir", WORD]);
+    let boxes = with_a_program();
+    let line = boxes.0.command(program.to_vec()).expect("a command");
+    assert_eq!(line[0], boxes.0.program.to_str().unwrap());
+    assert_eq!(line[1], WORD);
     let read = read(line[2..].iter().map(OsString::from).collect());
     let expected = Asked::Run {
-        bases: boxes().bases,
+        bases: boxes.0.settled().clone(),
         program: program.iter().map(OsString::from).collect(),
     };
     assert_eq!(read, Some(expected));
@@ -53,20 +106,16 @@ fn arguments_that_are_not_said_exactly_so_are_none() {
     assert_eq!(read(words(&["--end", "/"])), Some(Asked::End));
 }
 
-/// Fails if a pane that was opened without a box is said to have one: only
-/// the first two words count, and only of what tmux says.
+/// Fails if a session with a pane that is in no box is said to be in one, or
+/// if an answer nobody expects (an older tmux) counts as yes. What tmux makes
+/// of the question is tested with a real one (`mimir-ui`,
+/// `tests/pane_box_tmux.rs`).
 #[test]
-fn a_session_was_opened_in_a_box_only_if_tmux_started_one() {
-    assert!(started_in_a_box("/usr/local/bin/mimir box --state /s -- sh"));
-    for other in [
-        "",
-        "/bin/sh -c 'mimir box -- sh'",
-        "/usr/local/bin/mimir mcp",
-        "/usr/local/bin/mimir",
-        "/usr/local/bin/mimir-hook box",
-        "/bin/bash box",
-    ] {
-        assert!(!started_in_a_box(other), "{other}");
+fn a_session_is_in_a_box_only_if_every_pane_of_it_is() {
+    assert!(all_in_boxes("1\n"));
+    assert!(all_in_boxes("1\n1\n"));
+    for other in ["", "0\n", "1\n0\n", "#{m/r:x}\n", "1 \n", "\n"] {
+        assert!(!all_in_boxes(other), "{other:?}");
     }
 }
 
@@ -90,7 +139,13 @@ fn the_reason_is_read_from_the_step_and_the_settings_of_the_system() {
         ..open
     };
     for (line, facts, reason) in [
-        (refused(Step::Namespaces, Errno::NOSPC), open, WhyNoBox::NamespacesOff),
+        (refused(Step::Namespaces, Errno::NOSYS), open, WhyNoBox::NamespacesOff),
+        // What a program of the user can bring about is no word of the
+        // machine (finding A5).
+        (refused(Step::Namespaces, Errno::NOSPC), open, WhyNoBox::Unknown),
+        (refused(Step::Hide, Errno::ACCESS), restricted, WhyNoBox::Unknown),
+        (refused(Step::Hide, Errno::PERM), open, WhyNoBox::Unknown),
+        ("root 0".to_owned(), open, WhyNoBox::Root),
         (refused(Step::Namespaces, Errno::PERM), off, WhyNoBox::NamespacesOff),
         (refused(Step::Namespaces, Errno::PERM), open, WhyNoBox::Policy),
         (refused(Step::Mounts, Errno::ACCESS), restricted, WhyNoBox::Policy),
@@ -123,12 +178,31 @@ fn the_settings_of_the_system_are_read_by_their_names() {
     assert!(!with("kernel/apparmor_restrict_unprivileged_userns", "0\n").restricted);
 }
 
-/// Fails if a machine whose program cannot even be started counts as one
-/// that makes boxes, or if it is asked a second time.
+/// Fails if a run without a program for its boxes counts as one that makes
+/// them, or if that is asked a second time. And findings A5 and A11: fails if
+/// a box that was tried and failed for a reason that is not the machine's is
+/// kept as an answer, or ever makes a pane plain.
 #[test]
-fn a_box_that_cannot_be_tried_is_none() {
-    let boxes = boxes();
-    assert_eq!(boxes.known(), None);
-    assert_eq!(boxes.can(), Err(WhyNoBox::Unknown));
-    assert_eq!(boxes.known(), Some(Err(WhyNoBox::Unknown)));
+fn only_a_reason_of_the_machine_is_kept() {
+    let without = boxes();
+    assert_eq!(without.known(), None);
+    assert_eq!(without.can(), Err(WhyNoBox::NoProgram));
+    assert_eq!(without.known(), Some(Err(WhyNoBox::NoProgram)));
+
+    // A file that is no program: it cannot be started.
+    let (broken, _place) = with_a_program();
+    assert_eq!(broken.can(), Err(WhyNoBox::Unknown));
+    assert_eq!(broken.known(), None);
+    let not_the_machines: Vec<WhyNoBox> = WhyNoBox::ALL
+        .into_iter()
+        .filter(|why| !why.is_machines())
+        .collect();
+    assert_eq!(
+        not_the_machines,
+        [
+            WhyNoBox::ProgramReplaced,
+            WhyNoBox::TooSlow,
+            WhyNoBox::Unknown
+        ]
+    );
 }

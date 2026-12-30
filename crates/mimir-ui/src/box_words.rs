@@ -40,6 +40,7 @@ pub fn sentence(refused: &Refused) -> String {
         (BoxStep::Program, _) => {
             return t!("cli.box_no_program", reason = reason).into_owned();
         }
+        (BoxStep::Root, _) => t!("cli.box_root"),
         (BoxStep::Outside, _) => t!("cli.box_no_terminal_outside"),
         (BoxStep::Namespaces | BoxStep::Numbers, _) => t!("cli.box_no_namespaces"),
         (BoxStep::Hide, Some(path)) => {

@@ -261,13 +261,52 @@ pub(crate) struct ProgramFile {
     pub(crate) inode: u64,
 }
 
+/// How long a file may take that a program of the user names.
+const FILE_PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
+/// How many of those may hang at once. One more is not asked for at all.
+const MOST_HANGING: usize = 8;
+
+/// Does `work`, which follows a path a program of the user chose, and gives
+/// up after [`FILE_PATIENCE`]: behind such a path can lie a file system of the
+/// program's own that never answers, and the system lets nobody take back a
+/// call into it (finding B2 of the review of 30 December 2026). The thread
+/// that hangs is left behind; at most [`MOST_HANGING`] are. `None` for every
+/// one of these: nothing is known then.
+pub(crate) fn bounded<T: Send + 'static>(
+    work: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    struct Place;
+    impl Drop for Place {
+        fn drop(&mut self) {
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let before = RUNNING.fetch_add(1, Ordering::SeqCst);
+    let place = Place;
+    if before >= MOST_HANGING {
+        return None;
+    }
+    let (tells, told) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("asks-a-program".to_owned())
+        .spawn(move || {
+            let _place = place;
+            let _ = tells.send(work());
+        })
+        .ok()?;
+    told.recv_timeout(FILE_PATIENCE).ok().flatten()
+}
+
 /// The file this process runs right now: its path as the system names it,
 /// and which file it is, asked through the process and not by the path, where
-/// another file may stand by now. `None` if it cannot be read, is gone, or if
-/// the number is another process's.
+/// another file may stand by now. `None` if it cannot be read, is gone, if
+/// the number is another process's, or if it does not answer in time.
 pub(crate) fn program_file_of(process: ProcessId) -> Option<ProgramFile> {
     use std::os::unix::fs::MetadataExt as _;
-    let about = std::fs::metadata(format!("/proc/{}/exe", process.number)).ok()?;
+    let exe = format!("/proc/{}/exe", process.number);
+    let about = bounded(move || std::fs::metadata(exe).ok())?;
     let path = program_of(process)?;
     (!path.to_string_lossy().ends_with(DELETED)).then(|| ProgramFile {
         path,
@@ -278,7 +317,8 @@ pub(crate) fn program_file_of(process: ProcessId) -> Option<ProgramFile> {
 
 /// The file itself, opened through the process.
 pub(crate) fn open_program_of(process: ProcessId) -> Option<std::fs::File> {
-    let file = std::fs::File::open(format!("/proc/{}/exe", process.number)).ok()?;
+    let exe = format!("/proc/{}/exe", process.number);
+    let file = bounded(move || std::fs::File::open(exe).ok())?;
     process.still_runs().then_some(file)
 }
 
@@ -445,6 +485,18 @@ mod tests {
         let ring = [(20, 21, 5), (21, 20, 5)];
         assert_eq!(below(process(20, 5), &ring), None);
         assert_eq!(below(process(4242, 5), &ring), None);
+    }
+
+    /// Finding B2. Fails if whoever asks waits for a file that never answers.
+    /// (One that hangs is enough here: the bound is shared by the program.)
+    #[test]
+    fn a_file_that_does_not_answer_is_waited_for_only_so_long() {
+        assert_eq!(bounded(|| Some(7)), Some(7));
+        assert_eq!(bounded(|| None::<u32>), None);
+        let (_held, never) = std::sync::mpsc::channel::<u32>();
+        let began = std::time::Instant::now();
+        assert_eq!(bounded(move || never.recv().ok()), None);
+        assert!(began.elapsed() < std::time::Duration::from_secs(10));
     }
 
     /// Fails if the first process inside a box counts as whoever started an

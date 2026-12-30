@@ -303,7 +303,7 @@ impl TmuxSocket {
 impl Default for TmuxServer {
     fn default() -> Self {
         Self {
-            program: PathBuf::from("tmux"),
+            program: crate::helpers::path_of("tmux"),
             socket: TmuxSocket::Name(crate::instance::current().tmux_server()),
         }
     }
@@ -337,7 +337,7 @@ impl Default for CoreOptions {
             record: None,
             askpass: None,
             ssh_keys: None,
-            ssh_keygen: PathBuf::from("ssh-keygen"),
+            ssh_keygen: crate::helpers::path_of("ssh-keygen"),
             keyring: None,
             screen_lock_bus: None,
             memory: Hardened::WHOLE,

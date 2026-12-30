@@ -14,7 +14,7 @@ use mimir_proto::{Exit, PaneRunsIn, PaneRuntime, PlainWhy, Request, Response, Wh
 use tokio::time::timeout;
 
 /// This machine with a program for its boxes that is not there: it can make
-/// none, and says so for a reason nobody knows.
+/// none in this run.
 fn machine() -> LocalHost {
     let boxes = Boxes::new("/nonexistent/bin/mimir".into(), |_| None);
     LocalHost::new("/bin/sh".into(), TmuxServer::default(), Vec::new()).boxes(Arc::new(boxes))
@@ -48,10 +48,34 @@ async fn a_box_that_is_wanted_and_cannot_be_made_starts_nothing() {
     let refused = machine().open_in(touches(&marker), None, wanted);
     assert!(matches!(
         refused.err(),
-        Some(HostError::NoBox(WhyNoBox::Unknown))
+        Some(HostError::NoBox(WhyNoBox::NoProgram))
     ));
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!marker.exists(), "it ran without a box");
+}
+
+/// Findings A5 and A11. Fails if anything but the machine's own no makes the
+/// default open a pane without a box: here the program of the boxes is a file
+/// that cannot be started, as a program of the user could have left it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_that_fails_for_another_reason_starts_nothing_by_default_either() {
+    let place = tempfile::tempdir().expect("a directory");
+    let marker = place.path().join("ran");
+    let program = place.path().join("mimir");
+    std::fs::write(&program, "no program").expect("written");
+    let boxes = Arc::new(Boxes::new(program, |_| None));
+    let host =
+        LocalHost::new("/bin/sh".into(), TmuxServer::default(), Vec::new()).boxes(boxes);
+    let refused = host.open_in(touches(&marker), None, Wanted::AsSet(PaneRuntime::Box));
+    match refused.err() {
+        Some(HostError::NoBox(why)) => assert!(!why.is_machines(), "{why:?}"),
+        other => panic!("{other:?}"),
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!marker.exists(), "it ran without a box");
+    // The user's own wish still opens one.
+    let wanted = Wanted::Exactly(PaneRuntime::Plain);
+    assert!(host.open_in(touches(&marker), None, wanted).is_ok());
 }
 
 /// Fails if the default does not fall back, or falls back without saying so.
@@ -65,7 +89,7 @@ async fn the_default_runs_without_a_box_where_there_is_none_and_says_why() {
         .open_in(touches(&marker), None, wanted)
         .expect("a program");
     assert_eq!(session.runs_in().runtime, PaneRuntime::Plain);
-    assert_eq!(session.runs_in().why_no_box, Some(WhyNoBox::Unknown));
+    assert_eq!(session.runs_in().why_no_box, Some(WhyNoBox::NoProgram));
     let end = async {
         loop {
             match session.events.recv().await {
@@ -78,7 +102,7 @@ async fn the_default_runs_without_a_box_where_there_is_none_and_says_why() {
     let end = timeout(Duration::from_secs(20), end).await.expect("in time");
     assert_eq!(end, Exit::Code(0));
     assert!(marker.exists());
-    assert_eq!(host.can_box().await, Err(WhyNoBox::Unknown));
+    assert_eq!(host.can_box().await, Err(WhyNoBox::NoProgram));
 }
 
 /// The same through the core. Fails if a box that was asked for opens as
@@ -106,7 +130,7 @@ async fn the_core_says_which_panes_have_no_box_and_why() {
         columns: 80,
         rows: 24,
     };
-    let why = WhyNoBox::Unknown;
+    let why = WhyNoBox::NoProgram;
     assert_eq!(
         core.request(open_in(PaneRuntime::Box)).await,
         Response::NoBox { why }

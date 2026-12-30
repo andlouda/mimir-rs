@@ -1,21 +1,28 @@
-//! Which places a program in a box does not see (`docs/SPEC.md`, "Wie die
+//! What a program in a box finds of what is outside (`docs/SPEC.md`, "Wie die
 //! Box gebaut ist"). Worked out from directories, the environment and what
-//! lies in a few directories; nothing is changed here, so it can be tested
-//! as it is.
+//! lies in a few directories; nothing is changed here, so it can be tested as
+//! it is.
+//!
+//! The shared places (`/tmp`, `/dev/shm`, the directory of the login) are
+//! given by a list of what is **let in**: a list of what is hidden there
+//! always forgets a socket (findings A6, A7 and A10 of the review of 30
+//! December 2026). The home of the user is shared, and there the directories
+//! of Mimir are hidden one by one.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use mimir_box::Hide;
+use mimir_box::{Hide, LetIn, Own, Plan};
 
 use crate::instance::{self, Instance};
 
-/// The variables that lead to what is hidden: with them a program would try
-/// a door that is not there.
-pub(super) const FORGET: [&str; 14] = [
+/// The variables that lead to what is not there: with them a program would
+/// try a door that is gone.
+pub(super) const FORGET: [&str; 15] = [
     "TMUX",
     "TMUX_PANE",
+    "STY",
     "DBUS_SESSION_BUS_ADDRESS",
     "DBUS_STARTER_ADDRESS",
     "DBUS_STARTER_BUS_TYPE",
@@ -30,31 +37,27 @@ pub(super) const FORGET: [&str; 14] = [
     "NIRI_SOCKET",
 ];
 
-/// In the directory of the login: a way to have a program started outside.
-const STARTS_OUTSIDE: [&str; 5] = ["bus", "systemd", "at-spi", "docker.sock", "podman"];
-/// The same for the whole machine.
-const STARTS_OUTSIDE_HERE: [&str; 4] = [
+/// The directories every program of the machine shares, of which each box has
+/// its own.
+const SHARED: [&str; 2] = ["/tmp", "/dev/shm"];
+/// Ways of the whole machine to have a program started outside or to reach
+/// another terminal, and where it hands out keys as they are pressed and
+/// takes made-up ones, for whoever is in the group for it.
+const OF_THE_MACHINE: [&str; 7] = [
     "/run/docker.sock",
     "/var/run/docker.sock",
     "/run/podman",
     "/run/containerd",
+    "/run/screen",
+    "/dev/input",
+    "/dev/uinput",
 ];
-/// How the sockets of the display and of what manages its windows begin.
-const OF_THE_DISPLAY: [&str; 7] = [
-    "wayland-",
-    "sway-ipc.",
-    "i3",
-    "hypr",
-    "niri.",
-    "wayfire",
-    ".mutter-Xwaylandauth",
-];
-/// Where X11 has its sockets, and where the system hands out keys as they
-/// are pressed and takes made-up ones, for whoever is in the group for it.
-const SCREEN_AND_KEYS: [&str; 3] = ["/tmp/.X11-unix", "/dev/input", "/dev/uinput"];
+/// What of the directory of the login is let in beside Mimir's sockets and
+/// the agent of `ssh`: the agent of GnuPG, for signed commits.
+const OF_THE_LOGIN: &str = "gnupg";
 
-/// The directories in which every Mimir of the user keeps its own, and the
-/// sockets of its tmux server.
+/// The directories in which every Mimir of the user keeps its own, the
+/// sockets of its tmux server and its programs.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct Bases {
     /// Beside each other: the entries, the vault, the record.
@@ -66,6 +69,8 @@ pub(super) struct Bases {
     pub(super) sockets: Vec<PathBuf>,
     /// Sockets of tmux servers.
     pub(super) tmux: Vec<PathBuf>,
+    /// Programs that Mimir or an agent starts outside: `mimir`, `mimir-hook`.
+    pub(super) programs: Vec<PathBuf>,
 }
 
 impl Bases {
@@ -91,20 +96,27 @@ impl Bases {
                 user,
                 &mimir.tmux_server(),
             ),
+            programs: Vec::new(),
         }
+    }
+
+    /// Each list, for whoever does the same with all of them.
+    pub(super) fn lists(&mut self) -> [&mut Vec<PathBuf>; 6] {
+        [
+            &mut self.entries,
+            &mut self.settings,
+            &mut self.state,
+            &mut self.sockets,
+            &mut self.tmux,
+            &mut self.programs,
+        ]
     }
 
     /// These and others: whoever started the box may have another
     /// environment than the box itself.
-    pub(super) fn and(mut self, others: Self) -> Self {
-        for (mine, more) in [
-            (&mut self.entries, others.entries),
-            (&mut self.settings, others.settings),
-            (&mut self.state, others.state),
-            (&mut self.sockets, others.sockets),
-            (&mut self.tmux, others.tmux),
-        ] {
-            for path in more {
+    pub(super) fn and(mut self, mut others: Self) -> Self {
+        for (mine, more) in self.lists().into_iter().zip(others.lists()) {
+            for path in std::mem::take(more) {
                 if !mine.contains(&path) {
                     mine.push(path);
                 }
@@ -114,22 +126,92 @@ impl Bases {
     }
 }
 
-/// What lies in a directory, by name, and whether each is a directory. None
-/// where the directory is not there.
-pub(super) type List<'a> = &'a dyn Fn(&Path) -> io::Result<Vec<(OsString, bool)>>;
+/// What an entry of a directory is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum What {
+    Directory,
+    Link,
+    Other,
+}
 
-/// Everything a program in the box does not see. A place that is not there
-/// may be among it. An error where a directory is there and cannot be read:
-/// what lies in it would then be hidden from nobody.
-pub(super) fn plan(
-    bases: &Bases,
-    variable: impl Fn(&str) -> Option<OsString>,
-    user: u32,
-    list: List<'_>,
-) -> io::Result<Vec<Hide>> {
-    let mut hide: Vec<Hide> = Vec::new();
-    // All of them, of every Mimir of this user: no pane of one reaches the
-    // files of another.
+/// What the plan asks of the machine.
+pub(super) struct Machine<'a> {
+    pub(super) user: u32,
+    pub(super) variable: &'a dyn Fn(&str) -> Option<OsString>,
+    /// What lies in a directory, by name. Nothing where there is none.
+    pub(super) list: &'a dyn Fn(&Path) -> io::Result<Vec<(OsString, What)>>,
+    /// Whether the user can make, rename and remove entries of a directory.
+    pub(super) can_write: &'a dyn Fn(&Path) -> bool,
+}
+
+/// What the box is built of. A place that is not there may be among it. An
+/// error where a directory with Mimir's own is there and cannot be read: what
+/// lies in it would then be hidden from nobody.
+pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> io::Result<Plan> {
+    let path_in = |name: &str| {
+        (machine.variable)(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let mut let_in = Vec::new();
+    let mut hide = Vec::new();
+    let mut read_only = bases.programs.clone();
+    // Whose way must not be moved: these and everything above them.
+    let mut held: Vec<PathBuf> = bases.programs.clone();
+
+    // The directories of the login. Mimir's sockets are let in as a
+    // directory: a Mimir that is started anew makes new ones there. To be
+    // read only: whoever could replace `control.sock` would hear every client
+    // and every hook of every pane (finding A3).
+    for base in &bases.sockets {
+        let mut inside = Vec::new();
+        for name in of_mimir((machine.list)(base)?, None) {
+            let sockets = base.join(&name);
+            // One that cannot be read is not let in: nobody could say which
+            // directories lie beside the sockets.
+            let Ok(beside) = (machine.list)(&sockets) else {
+                continue;
+            };
+            inside.push(PathBuf::from(name));
+            // Shared SSH connections, the hooks of hosts, files of a login.
+            // Not what a link leads to: Mimir makes none there.
+            for (name, what) in beside {
+                if what == What::Directory {
+                    hide.push(Hide::whole(sockets.join(name)));
+                }
+            }
+        }
+        inside.push(PathBuf::from(OF_THE_LOGIN));
+        let_in.extend(inside.iter().map(|name| (base.join(name), true)));
+        held.push(base.clone());
+    }
+    let_in.extend(path_in("SSH_AUTH_SOCK").map(|path| (path, true)));
+    // A home below `/tmp` is the home all the same, and so are programs there.
+    let_in.extend(path_in("HOME").map(|path| (path, false)));
+    let_in.extend(bases.programs.iter().map(|path| (path.clone(), true)));
+
+    let own = SHARED
+        .map(|path| Own {
+            path: PathBuf::from(path),
+            let_in: below(&let_in, Path::new(path)),
+        })
+        .to_vec();
+    // Before what is hidden in what they let in.
+    let logins = bases
+        .sockets
+        .iter()
+        .filter(|base| !is_shared(base))
+        .map(|base| Hide {
+            path: base.clone(),
+            let_in: below(&let_in, base),
+            writable: true,
+        });
+    let mut hidden: Vec<Hide> = logins.collect();
+    hidden.append(&mut hide);
+
+    // Every Mimir of this user: no pane of one reaches the files of another.
+    let current = Instance::of_pane(|name| (machine.variable)(name)?.into_string().ok())
+        .unwrap_or_default();
     for (directories, stays) in [
         (&bases.entries, kept_of_the_entries()),
         (
@@ -139,75 +221,106 @@ pub(super) fn plan(
         (&bases.state, None),
     ] {
         for base in directories {
-            for name in of_mimir(list(base)?) {
+            let found = (machine.list)(base)?;
+            if found.iter().any(|one| is_installation(one)) {
+                read_only.push(base.join(instance::INSTALLATION));
+            }
+            for name in of_mimir(found, Some(&current)) {
                 // Of the vault and the record nothing stays, whatever it is
                 // called.
                 let stays = stays.clone().filter(|_| !is_vault_or_record(&name));
-                hide.push(Hide {
-                    path: base.join(name),
-                    keep: stays.into_iter().collect(),
+                hidden.push(Hide {
+                    path: base.join(&name),
+                    let_in: stays
+                        .map(|name| LetIn {
+                            name: PathBuf::from(name),
+                            read_only: true,
+                        })
+                        .into_iter()
+                        .collect(),
+                    writable: false,
                 });
             }
-        }
-    }
-    for base in &bases.sockets {
-        let found = list(base)?;
-        let begins = |name: &OsStr, with: &[&str]| {
-            name.to_str()
-                .is_some_and(|name| with.iter().any(|start| name.starts_with(start)))
-        };
-        for (name, _) in &found {
-            if begins(name, &OF_THE_DISPLAY) {
-                hide.push(Hide::whole(base.join(name)));
-            }
-        }
-        hide.extend(STARTS_OUTSIDE.map(|name| Hide::whole(base.join(name))));
-        // The sockets of Mimir stay, in their directory: a Mimir that is
-        // started anew makes new ones there. The directories beside them
-        // (shared SSH connections, files of a login) do not.
-        for name in of_mimir(found) {
-            let sockets = base.join(name);
-            for (inside, is_directory) in list(&sockets)? {
-                if is_directory {
-                    hide.push(Hide::whole(sockets.join(inside)));
-                }
-            }
+            held.push(base.join(instance::INSTALLATION));
         }
     }
     // The directory of all servers of the user, whatever they are called. A
     // server Mimir was told to use elsewhere has its socket hidden alone.
-    let of_the_user = format!("tmux-{user}");
+    let of_the_user = format!("tmux-{}", machine.user);
     for socket in &bases.tmux {
         let directory = socket
             .parent()
             .filter(|parent| parent.file_name() == Some(OsStr::new(&of_the_user)));
-        hide.push(Hide::whole(directory.unwrap_or(socket)));
+        let place = directory.unwrap_or(socket);
+        hidden.push(Hide::whole(place));
+        held.push(place.to_owned());
     }
-    hide.extend(SCREEN_AND_KEYS.map(Hide::whole));
-    hide.extend(STARTS_OUTSIDE_HERE.map(Hide::whole));
-    let path_in = |name: &str| {
-        variable(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    hide.extend(path_in("XAUTHORITY").map(Hide::whole));
-    hide.extend(path_in("HOME").map(|home| Hide::whole(home.join(".Xauthority"))));
+    hidden.extend(OF_THE_MACHINE.map(Hide::whole));
+    hidden.extend(path_in("XAUTHORITY").map(Hide::whole));
+    hidden.extend(path_in("HOME").map(|home| Hide::whole(home.join(".Xauthority"))));
     for (name, start) in [
         ("DOCKER_HOST", "unix://"),
         ("CONTAINER_HOST", "unix://"),
         ("DBUS_SESSION_BUS_ADDRESS", "unix:path="),
     ] {
-        hide.extend(socket_in(variable(name), start).map(Hide::whole));
+        hidden.extend(socket_in((machine.variable)(name), start).map(Hide::whole));
     }
     let mut seen = Vec::new();
-    hide.retain(|one| {
+    hidden.retain(|one| {
         let new = !seen.contains(&one.path);
         if new {
             seen.push(one.path.clone());
         }
         new
     });
-    Ok(hide)
+    Ok(Plan {
+        own,
+        hold: ways_to(&held, machine.can_write),
+        read_only,
+        hide: hidden,
+    })
+}
+
+/// Whether a path lies in one of the directories a box has for itself.
+fn is_shared(path: &Path) -> bool {
+    SHARED.iter().any(|shared| path.starts_with(shared))
+}
+
+/// What of these paths is let in below a directory.
+fn below(let_in: &[(PathBuf, bool)], directory: &Path) -> Vec<LetIn> {
+    let mut found: Vec<LetIn> = Vec::new();
+    for (path, read_only) in let_in {
+        let Ok(name) = path.strip_prefix(directory) else {
+            continue;
+        };
+        if name.as_os_str().is_empty() || found.iter().any(|one| one.name == name) {
+            continue;
+        }
+        found.push(LetIn {
+            name: name.to_owned(),
+            read_only: *read_only,
+        });
+    }
+    // One below another comes after it: it is bound into what is there.
+    found.sort_by_key(|one| one.name.components().count());
+    found
+}
+
+/// Every directory above these places that the user could move away, the
+/// outer ones first: one whose own directory they can write into (finding A4;
+/// `mimir_box::Plan::hold`).
+fn ways_to(places: &[PathBuf], can_write: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut ways: Vec<PathBuf> = Vec::new();
+    for place in places {
+        for way in place.ancestors().skip(1) {
+            let movable = way.parent().is_some_and(can_write);
+            if movable && !ways.iter().any(|known| known == way) {
+                ways.push(way.to_owned());
+            }
+        }
+    }
+    ways.sort_by_key(|way| way.components().count());
+    ways
 }
 
 /// The directory of the settings Mimir writes for Claude Code, by its name
@@ -224,14 +337,37 @@ fn is_vault_or_record(name: &OsStr) -> bool {
         .is_none_or(|name| name.ends_with("-vault") || mimir_judge::names::is_a_record(name))
 }
 
-/// Those of these names that are directories of a Mimir, but for the
-/// installation, which is no secret and of which the programs of a pane are
-/// a part.
-fn of_mimir(found: Vec<(OsString, bool)>) -> impl Iterator<Item = OsString> {
-    found.into_iter().map(|(name, _)| name).filter(|name| {
-        name.to_str().is_some_and(|name| {
+/// The installation: no secret, and the programs of a pane are a part of it.
+fn is_installation((name, what): &(OsString, What)) -> bool {
+    *what == What::Directory && name == instance::INSTALLATION
+}
+
+/// Those of these entries that are directories of a Mimir. A link of such a
+/// name is followed only where it is one of `current`: anybody of the user's
+/// can lay a link `mimir-rs-x` to the home, and every box would hide the home
+/// (finding A5).
+fn of_mimir(
+    found: Vec<(OsString, What)>,
+    current: Option<&Instance>,
+) -> impl Iterator<Item = OsString> {
+    // Its directories by their names, whatever they are below.
+    let root = |name: &str| (name == "HOME").then(|| "/".to_owned());
+    let own: Vec<OsString> = current
+        .into_iter()
+        .flat_map(|mimir| [mimir.data(root), mimir.vault(root), mimir.record(root)])
+        .flatten()
+        .filter_map(|path| Some(path.file_name()?.to_owned()))
+        .collect();
+    found.into_iter().filter_map(move |(name, what)| {
+        let of_mimir = name.to_str().is_some_and(|name| {
             mimir_judge::names::is_a_directory(name) && name != instance::INSTALLATION
-        })
+        });
+        let counts = match what {
+            What::Directory => true,
+            What::Link => own.contains(&name),
+            What::Other => false,
+        };
+        (of_mimir && counts).then_some(name)
     })
 }
 

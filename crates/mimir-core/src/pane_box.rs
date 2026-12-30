@@ -9,18 +9,18 @@
 //! a second thread cannot leave its namespaces, and one that is not dumpable
 //! (`crate::harden`) cannot set up the numbers of the new one.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use mimir_box::{Job, Step};
 use mimir_proto::WhyNoBox;
 
-use plan::Bases;
+use plan::{Bases, What};
 
 pub(crate) mod inside;
 mod plan;
@@ -44,6 +44,8 @@ const SETTINGS: &str = "--settings";
 const STATE: &str = "--state";
 const SOCKETS: &str = "--sockets";
 const TMUX: &str = "--tmux";
+/// A program that is started outside and must not be changed from inside.
+const STARTED: &str = "--program";
 /// What the file of the program is called.
 const NAME: &str = "mimir";
 /// How long a box that is tried may take.
@@ -153,6 +155,7 @@ fn places_behind<'a>(bases: &'a mut Bases, switch: &str) -> Option<&'a mut Vec<P
         STATE => Some(&mut bases.state),
         SOCKETS => Some(&mut bases.sockets),
         TMUX => Some(&mut bases.tmux),
+        STARTED => Some(&mut bases.programs),
         _ => None,
     }
 }
@@ -162,25 +165,27 @@ fn places_behind<'a>(bases: &'a mut Bases, switch: &str) -> Option<&'a mut Vec<P
 fn job(bases: &Bases, first: &str, program: Vec<OsString>) -> Result<Job, Refused> {
     let user = crate::own_user();
     let here = Bases::of(|name| std::env::var(name).ok(), user);
-    let variable = |name: &str| std::env::var_os(name);
-    let hide = plan::plan(&bases.clone().and(here), variable, user, &in_directory).map_err(
-        |error| Refused {
-            step: Step::Hide,
-            error,
-            path: None,
-        },
-    )?;
+    let machine = plan::Machine {
+        user,
+        variable: &|name| std::env::var_os(name),
+        list: &in_directory,
+        can_write: &crate::who_writes::can_write,
+    };
+    let plan = plan::plan(&bases.clone().and(here), &machine).map_err(|error| Refused {
+        step: Step::Hide,
+        error,
+        path: None,
+    })?;
     Ok(Job {
-        hide,
+        plan,
         forget: plan::FORGET.map(OsString::from).to_vec(),
         first: vec![WORD.into(), first.into()],
         program,
     })
 }
 
-/// What lies in a directory; nothing where there is none. A link counts as
-/// what it leads to.
-fn in_directory(directory: &Path) -> io::Result<Vec<(OsString, bool)>> {
+/// What lies in a directory; nothing where there is none.
+fn in_directory(directory: &Path) -> io::Result<Vec<(OsString, What)>> {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error)
@@ -196,8 +201,15 @@ fn in_directory(directory: &Path) -> io::Result<Vec<(OsString, bool)>> {
     entries
         .map(|entry| {
             let entry = entry?;
-            let is_directory = std::fs::metadata(entry.path()).is_ok_and(|about| about.is_dir());
-            Ok((entry.file_name(), is_directory))
+            let kind = entry.file_type()?;
+            let what = if kind.is_dir() {
+                What::Directory
+            } else if kind.is_symlink() {
+                What::Link
+            } else {
+                What::Other
+            };
+            Ok((entry.file_name(), what))
         })
         .collect()
 }
@@ -208,11 +220,18 @@ fn in_directory(directory: &Path) -> io::Result<Vec<(OsString, bool)>> {
 pub struct Boxes {
     /// The program `mimir`.
     program: PathBuf,
+    /// Which file lay there when this run began.
+    file: Option<(u64, u64)>,
     bases: Bases,
     /// What is hidden has to be there before: a directory that is made later
     /// would be seen in every box that is older.
     make: Vec<PathBuf>,
-    tried: OnceLock<Result<(), WhyNoBox>>,
+    /// The bases without a link in their paths, as they were before the first
+    /// box: a link that is laid somewhere else afterwards moves nothing.
+    settled: OnceLock<Bases>,
+    /// The answer of the machine: that it makes boxes, or a reason of its own
+    /// not to. Every other failure is asked anew (finding A5).
+    tried: Mutex<Option<Result<(), WhyNoBox>>>,
 }
 
 impl Boxes {
@@ -236,11 +255,29 @@ impl Boxes {
             make.push(sockets.join(crate::ssh_keys::RUNTIME_DIRECTORY));
             make.push(sockets.join(crate::remote_hooks::HOST_SOCKETS));
         }
+        let user = crate::own_user();
+        // Without it the first tmux server of the user would make it later,
+        // and be seen in the boxes that are older (finding A7). The one below
+        // `/tmp` is in no box.
+        if variable("TMUX_TMPDIR").is_some_and(|directory| Path::new(&directory).is_dir()) {
+            let socket = mimir.tmux_socket(&variable, user);
+            make.extend(socket.parent().map(Path::to_owned));
+        }
+        // A path without links names the file itself: a link that is laid
+        // elsewhere later does not lead to another program.
+        let program = std::fs::canonicalize(&program).unwrap_or(program);
+        let mut bases = Bases::of(variable, user);
+        bases.programs = vec![program.clone()];
+        bases
+            .programs
+            .extend(crate::claude_hooks::hook_program_path(&program));
         Self {
+            file: which_file(&program),
             program,
-            bases: Bases::of(variable, crate::own_user()),
+            bases,
             make,
-            tried: OnceLock::new(),
+            settled: OnceLock::new(),
+            tried: Mutex::new(None),
         }
     }
 
@@ -251,19 +288,56 @@ impl Boxes {
         self
     }
 
-    /// Whether this machine makes a box: tried once in a run, with every
-    /// step, by the program that makes them. Waits for it, so not for the
-    /// core's own task.
+    /// Whether this machine makes a box: tried with every step, by the program
+    /// that makes them. Waits for it, so not for the core's own task. Tried
+    /// once where the machine itself answers, and again at the next question
+    /// where something else was in the way: that says nothing about the next
+    /// time, and a program may have brought it about.
     pub fn can(&self) -> Result<(), WhyNoBox> {
-        *self.tried.get_or_init(|| self.try_one())
+        let mut tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = *tried {
+            return known;
+        }
+        let now = self.try_one();
+        if now.map_or_else(WhyNoBox::is_machines, |()| true) {
+            *tried = Some(now);
+        }
+        now
     }
 
-    /// The same if it was asked before, without waiting.
+    /// The answer of the machine if it is known, without waiting.
     pub fn known(&self) -> Option<Result<(), WhyNoBox>> {
-        self.tried.get().copied()
+        *self.tried.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Where Mimir's directories are, for every box of this run. The first
+    /// time they are made where they are missing, and their links resolved.
+    fn settled(&self) -> &Bases {
+        self.make_missing();
+        self.settled.get_or_init(|| {
+            let mut bases = self.bases.clone();
+            for path in bases.lists().into_iter().flatten() {
+                if let Ok(whole) = std::fs::canonicalize(&*path) {
+                    *path = whole;
+                }
+            }
+            bases
+        })
+    }
+
+    fn make_missing(&self) {
+        for directory in &self.make {
+            // One that cannot be made is not made later either, or not by
+            // this user.
+            let _ = std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(directory);
+        }
     }
 
     fn try_one(&self) -> Result<(), WhyNoBox> {
+        self.is_the_same_program()?;
         let mut command = std::process::Command::new(&self.program);
         command
             .arg(WORD)
@@ -282,10 +356,10 @@ impl Boxes {
                 Ok(None) if Instant::now() < until => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                _ => {
+                late => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(WhyNoBox::Unknown);
+                    return Err(late.map_or(WhyNoBox::Unknown, |_| WhyNoBox::TooSlow));
                 }
             }
         };
@@ -299,34 +373,40 @@ impl Boxes {
         Err(why::why(&said, &why::Facts::of_this_machine()))
     }
 
-    /// The command line that runs `program` in a box. Makes the directories
-    /// that are to be hidden, where they are not there yet. `None` where a
-    /// path is no text and cannot be handed on: there is no box then.
-    pub fn command(&self, program: Vec<String>) -> Option<Vec<String>> {
-        for directory in &self.make {
-            // One that cannot be made is not made later either, or not by
-            // this user.
-            let _ = std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(directory);
+    /// Whether the file at the path of the program is still the one this run
+    /// was started from. Another one would run outside every box (finding A1).
+    fn is_the_same_program(&self) -> Result<(), WhyNoBox> {
+        match (self.file, which_file(&self.program)) {
+            (Some(then), Some(now)) if then == now => Ok(()),
+            (None, None) => Err(WhyNoBox::NoProgram),
+            _ => Err(WhyNoBox::ProgramReplaced),
         }
-        let mut words = vec![self.program.to_str()?.to_owned(), WORD.to_owned()];
-        words.extend(self.places()?);
+    }
+
+    /// The command line that runs `program` in a box. Makes the directories
+    /// that are to be hidden, where they are not there yet.
+    pub fn command(&self, program: Vec<String>) -> Result<Vec<String>, WhyNoBox> {
+        self.is_the_same_program()?;
+        // A path that is no text cannot be handed on.
+        let mimir = self.program.to_str().ok_or(WhyNoBox::Unknown)?;
+        let mut words = vec![mimir.to_owned(), WORD.to_owned()];
+        words.extend(self.places().ok_or(WhyNoBox::Unknown)?);
         words.push(PROGRAM.to_owned());
         words.extend(program);
-        Some(words)
+        Ok(words)
     }
 
     /// The places of this run as switches.
     fn places(&self) -> Option<Vec<String>> {
+        let bases = self.settled();
         let mut words = Vec::new();
         for (switch, places) in [
-            (ENTRIES, &self.bases.entries),
-            (SETTINGS, &self.bases.settings),
-            (STATE, &self.bases.state),
-            (SOCKETS, &self.bases.sockets),
-            (TMUX, &self.bases.tmux),
+            (ENTRIES, &bases.entries),
+            (SETTINGS, &bases.settings),
+            (STATE, &bases.state),
+            (SOCKETS, &bases.sockets),
+            (TMUX, &bases.tmux),
+            (STARTED, &bases.programs),
         ] {
             for place in places {
                 words.push(switch.to_owned());
@@ -337,16 +417,29 @@ impl Boxes {
     }
 }
 
-/// Whether the command tmux says it started a pane with
-/// (`#{pane_start_command}`) is one of [`Boxes::command`]: what the pane was
-/// opened as, also after Mimir was started anew. Only for what tmux itself
-/// hands out: what a process says of itself proves nothing. tmux puts words
-/// with signs of a shell in quotes; a program at such a path is not
-/// recognised, and the pane then counts as one without a box.
-pub(crate) fn started_in_a_box(command: &str) -> bool {
-    let mut words = command.split(' ');
-    let program = words.next().map(Path::new).and_then(Path::file_name);
-    program == Some(OsStr::new(NAME)) && words.next() == Some(WORD)
+/// Which file lies at a path.
+fn which_file(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let about = std::fs::metadata(path).ok()?;
+    Some((about.dev(), about.ino()))
+}
+
+/// What tmux is asked about each pane of a session: `1` where the command it
+/// started the pane with begins as [`Boxes::command`] writes it, with the
+/// program `mimir` and the word `box`. That says what the pane was opened as,
+/// also after Mimir was started anew; what a process says of itself proves
+/// nothing.
+///
+/// tmux compares, and not Mimir: a command may hold line breaks, and one line
+/// of the answer would then not be one pane (finding B4). tmux puts a path
+/// with signs of a shell in quotes; such a program is not recognised, and the
+/// pane then counts as one without a box.
+pub(crate) const ASKED_OF_TMUX: &str = "#{m/r:^[^ ]*/mimir box ,#{pane_start_command}}";
+
+/// Reads the answer: whether every pane of the session is in a box. One that
+/// somebody split off by hand is not.
+pub(crate) fn all_in_boxes(answer: &str) -> bool {
+    !answer.is_empty() && answer.lines().all(|line| line == "1")
 }
 
 #[cfg(test)]

@@ -28,6 +28,8 @@ const MOST_ON_THE_WAY: usize = 64 << 10;
 /// How long what the program wrote last is offered to a terminal that takes
 /// nothing, once the program has ended.
 const LAST_WORDS: Duration = Duration::from_secs(2);
+/// How long the program has to end once the terminal of its pane is gone.
+const AFTER_THE_TERMINAL: Duration = Duration::from_secs(2);
 
 /// The terminal of the pane, as this process was started in it.
 pub(crate) struct Outer {
@@ -150,18 +152,21 @@ fn wait(on: &mut [PollFd<'_>], at_most: Option<Duration>) -> io::Result<()> {
 /// terminal in the box.
 ///
 /// When the terminal of the pane goes, the one inside goes: the program
-/// hears it as at any terminal (`SIGHUP`), and whether it ends is its own to
-/// decide.
+/// hears it as at any terminal (`SIGHUP`) and gets [`AFTER_THE_TERMINAL`].
+/// Then the box ends, whatever the program does with the signal: a program
+/// that went on without its pane would be one nobody can place any more
+/// (finding A8 of the review of 30 December 2026).
 pub(crate) fn between(
     outer: &Outer,
     inside: OwnedFd,
     signals: &Signals,
-    mut child: Child,
+    child: &mut Child,
 ) -> io::Result<ExitStatus> {
     outer.make_raw()?;
     let first = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
     let mut inside = Some(inside);
     let mut outer_is_there = true;
+    let mut ends_at = None;
     let mut typed = OnTheWay::default();
     let mut shown = OnTheWay::default();
     let ended = loop {
@@ -180,6 +185,9 @@ pub(crate) fn between(
                     if let Some(first) = first {
                         let _ = kill_process(first, other);
                     }
+                    // The pane is closed, also where its terminal still
+                    // stands for a moment.
+                    outer_is_there &= other != Signal::HUP;
                 }
             }
         }
@@ -188,10 +196,18 @@ pub(crate) fn between(
         }
         if !outer_is_there {
             inside = None;
+            let until = *ends_at.get_or_insert_with(|| Instant::now() + AFTER_THE_TERMINAL);
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                // Process 1 of the box: the kernel ends everything in it.
+                child.kill()?;
+                break child.wait()?;
+            }
+            wait(&mut [PollFd::new(signals, PollFlags::IN)], Some(left))?;
+            continue;
         }
         let Some(terminal) = &inside else {
-            wait_for(signals)?;
-            continue;
+            return Err(io::ErrorKind::BrokenPipe.into());
         };
         let wants = |read: bool, write: bool| {
             let mut flags = PollFlags::empty();

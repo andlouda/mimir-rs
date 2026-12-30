@@ -25,6 +25,7 @@ pub mod guard;
 pub mod handed_key;
 pub mod harden;
 pub mod hardware_key;
+pub mod helpers;
 pub mod hook_program;
 pub mod hook_server;
 pub mod hooks;
@@ -118,6 +119,7 @@ pub mod vault_marker;
 pub mod vault_seen;
 pub mod vault_watch;
 pub mod vault_ways_log;
+pub mod who_writes;
 pub mod whole_file;
 pub mod writing;
 

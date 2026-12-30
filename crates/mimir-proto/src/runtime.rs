@@ -89,19 +89,48 @@ pub enum WhyNoBox {
     NoProc,
     /// The pane is on a host: boxes there are not built.
     Host,
-    /// It failed, and nothing says why.
+    /// Mimir runs as root, for whom a box has no walls.
+    Root,
+    /// This run does not know the file of its own program, which makes them.
+    NoProgram,
+    /// The file of Mimir's program is another one since it started.
+    ProgramReplaced,
+    /// The box that was tried took too long.
+    TooSlow,
+    /// It failed, and nothing says why: something could not be hidden, or a
+    /// directory could not be read.
     Unknown,
 }
 
 impl WhyNoBox {
     /// Every reason there is.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 9] = [
         Self::NamespacesOff,
         Self::Policy,
         Self::NoProc,
         Self::Host,
+        Self::Root,
+        Self::NoProgram,
+        Self::ProgramReplaced,
+        Self::TooSlow,
         Self::Unknown,
     ];
+
+    /// Whether the machine itself says no, for as long as this run lasts.
+    /// Only then does a pane that is to have a box as it is set open without
+    /// one. Everything else can be brought about by a program of the user: it
+    /// opens nothing, and the user decides.
+    pub fn is_machines(self) -> bool {
+        match self {
+            Self::NamespacesOff
+            | Self::Policy
+            | Self::NoProc
+            | Self::Host
+            | Self::Root
+            | Self::NoProgram => true,
+            Self::ProgramReplaced | Self::TooSlow | Self::Unknown => false,
+        }
+    }
 
     /// The word for it in messages.
     pub fn word(self) -> &'static str {
@@ -110,6 +139,10 @@ impl WhyNoBox {
             Self::Policy => "policy",
             Self::NoProc => "no_proc",
             Self::Host => "host",
+            Self::Root => "root",
+            Self::NoProgram => "no_program",
+            Self::ProgramReplaced => "program_replaced",
+            Self::TooSlow => "too_slow",
             Self::Unknown => "unknown",
         }
     }

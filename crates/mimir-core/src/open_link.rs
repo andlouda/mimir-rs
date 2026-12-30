@@ -49,7 +49,13 @@ pub enum OpenLinkError {
 pub fn open_link(url: &str, environment: &[(String, Option<String>)]) -> Result<(), OpenLinkError> {
     let launchers = LAUNCHERS
         .iter()
-        .map(|words| words.iter().map(|word| (*word).to_owned()).collect())
+        .filter_map(|words| {
+            let (program, arguments) = words.split_first()?;
+            // Outside every pane: by its whole path (`crate::helpers`).
+            let program = crate::helpers::path_of(program).to_str()?.to_owned();
+            let arguments = arguments.iter().map(|word| (*word).to_owned());
+            Some(std::iter::once(program).chain(arguments).collect())
+        })
         .collect();
     open_with(launchers, url, environment).map(drop)
 }

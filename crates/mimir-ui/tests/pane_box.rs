@@ -31,7 +31,9 @@ struct Place(tempfile::TempDir);
 
 impl Place {
     fn new() -> Self {
-        let place = Self(tempfile::tempdir().expect("a directory"));
+        // Not below `/tmp`: a box has one of its own.
+        let place = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"));
+        let place = Self(place.expect("a directory"));
         let variable = |name: &str| place.variable(name);
         let mimir = Instance::PRODUCTION;
         for directory in [
@@ -68,7 +70,9 @@ impl Place {
     fn can(&self) -> bool {
         match self.boxes().can() {
             Ok(()) => true,
+            // Only the machine's own no is a reason to skip.
             Err(why) => {
+                assert!(why.is_machines(), "a box failed: {}", why.word());
                 skip(&format!("this machine makes no box: {}", why.word()));
                 false
             }
@@ -199,6 +203,91 @@ async fn a_program_in_a_box_sees_neither_tmux_nor_mimirs_files() {
     let data = mimir.data(variable).expect("a place");
     let script = format!("touch '{}/new' 2>/dev/null; echo $?", data.display());
     assert_eq!(place.says(&script).await.0, "1\n");
+}
+
+/// Findings A1, A3 and A4. Fails if a program in a box can put something of
+/// its own in the place of Mimir's sockets or programs, or can move the
+/// directories above what is covered: take `put_in`'s `close_mount`, `hold`
+/// or `close` out of `walls.rs`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_in_a_box_moves_and_replaces_nothing_of_mimirs() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    let variable = |name: &str| place.variable(name);
+    let sockets = Instance::PRODUCTION.runtime(variable).expect("a place");
+    let home = variable("HOME").expect("a home");
+    let mimir = program();
+    let mimir = mimir.display();
+    let socket = sockets.join("seen-from-inside");
+    let socket = socket.display();
+    let tries = [
+        format!("rm -f '{socket}'"),
+        format!("mv '{socket}' '{socket}.x'"),
+        format!("touch '{}/new.sock'", sockets.display()),
+        format!("mv '{home}/.local/share' '{home}/.local/x'"),
+        format!("mv '{home}/.local' '{home}/x'"),
+        format!("mv '{home}/.config' '{home}/x'"),
+        format!("rm -f '{mimir}'"),
+        format!("mv '{mimir}' '{mimir}.x'"),
+        format!("touch '{mimir}'"),
+    ];
+    let script: String = tries
+        .iter()
+        .map(|one| format!("{one} 2>/dev/null && echo done || echo refused; "))
+        .collect();
+    let (said, _) = place.says(&script).await;
+    let expected = "refused\n".repeat(tries.len());
+    assert_eq!(said, expected, "{tries:#?}");
+    // And the home is still the user's to write in.
+    let script = format!("touch '{home}/mine' && echo done");
+    assert_eq!(place.says(&script).await.0, "done\n");
+}
+
+/// Fails if a box shares `/tmp` or `/dev/shm`, or if its own is left behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_has_a_tmp_of_its_own_and_takes_it_away() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    let word = format!("mimir-test-{}", std::process::id());
+    let outside = Path::new("/tmp").join(format!("{word}-outside"));
+    std::fs::write(&outside, "x").expect("written");
+    let script = format!(
+        "ls -A /tmp | wc -l; ls -A /dev/shm | wc -l; echo x > /tmp/{word}; cat /tmp/{word}"
+    );
+    let (said, exit) = place.says(&script).await;
+    std::fs::remove_file(&outside).expect("removed");
+    assert_eq!((said.as_str(), exit), ("0\n0\nx\n", Exit::Code(0)));
+    assert!(!Path::new("/tmp").join(&word).exists());
+    let left = std::fs::read_dir("/tmp")
+        .expect("/tmp")
+        .flatten()
+        .any(|entry| entry.path().join(&word).exists());
+    assert!(!left, "the box left its directory behind");
+}
+
+/// Finding A8. Fails if a program that does not care about the hang-up runs
+/// on after its pane has gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_ignores_the_end_of_its_pane_ends_all_the_same() {
+    let place = Place::new();
+    if !place.can() {
+        return;
+    }
+    let word = format!("8{}", std::process::id());
+    let script = format!("trap '' HUP TERM INT; echo ready; exec sleep {word}");
+    let (pty, mut events) = place.start(&script);
+    until(&mut events, "ready").await;
+    drop(events);
+    pty.close();
+    let began = std::time::Instant::now();
+    while running(&word) > 0 {
+        assert!(began.elapsed() < PATIENCE, "it runs on without a pane");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// Fails if the box has the `/proc` or the terminals of outside, or if a

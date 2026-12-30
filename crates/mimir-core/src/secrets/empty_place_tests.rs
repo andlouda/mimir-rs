@@ -21,7 +21,10 @@ fn an_empty_directory_is_no_vault_and_never_was_one() {
     let place = tempfile::tempdir().unwrap();
     let home = place.path().to_str().unwrap().to_owned();
     let variable = |name: &str| (name == "HOME").then(|| home.clone());
-    let boxes = Boxes::new(PathBuf::from("/nonexistent/bin/mimir"), variable);
+    // Any file: it is only looked at.
+    let program: PathBuf = place.path().join("mimir");
+    fs::write(&program, "x").unwrap();
+    let boxes = Boxes::new(program, variable);
     let mimir = crate::instance::current();
     let (vault, data) = (mimir.vault(variable).unwrap(), mimir.data(variable).unwrap());
     let before = Vault::open(&vault).layout().unwrap();

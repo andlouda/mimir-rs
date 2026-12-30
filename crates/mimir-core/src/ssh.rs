@@ -582,7 +582,7 @@ impl SshClient {
     /// The system's `ssh` with the user's own files.
     pub fn for_user(control_directory: PathBuf) -> Self {
         Self {
-            program: PathBuf::from("ssh"),
+            program: crate::helpers::path_of("ssh"),
             config: None,
             known_hosts: None,
             own_known_hosts: None,

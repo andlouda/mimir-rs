@@ -58,12 +58,17 @@ pub(super) fn why(line: &str, facts: &Facts) -> WhyNoBox {
     let is = |errors: &[Errno]| errors.iter().any(|one| Some(one.raw_os_error()) == error);
     let forbidden = is(&[Errno::PERM, Errno::ACCESS]);
     match step {
-        Some(Step::Namespaces) if is(&[Errno::NOSPC, Errno::USERS, Errno::NOSYS, Errno::INVAL]) => {
-            WhyNoBox::NamespacesOff
-        }
+        Some(Step::Root) => WhyNoBox::Root,
+        // A kernel without them. That none are left (`ENOSPC`) is another
+        // matter: a program of the user can use them up, and the settings
+        // above say where there are none for anybody.
+        Some(Step::Namespaces) if is(&[Errno::NOSYS, Errno::INVAL]) => WhyNoBox::NamespacesOff,
         // AppArmor lets the namespace be made and takes the rights in it
-        // away: then the first step that needs one fails.
-        Some(_) if forbidden && facts.restricted => WhyNoBox::Policy,
+        // away: then the first step that needs one fails. Not a place that
+        // could not be hidden: a directory the user shut says the same.
+        Some(Step::Numbers | Step::Mounts | Step::Proc) if forbidden && facts.restricted => {
+            WhyNoBox::Policy
+        }
         Some(Step::Namespaces) if forbidden => WhyNoBox::Policy,
         // The kernel gives a new `/proc` only to whoever sees all of the one
         // that is there; in a container parts of it are covered.

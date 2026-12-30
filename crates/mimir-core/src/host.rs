@@ -38,7 +38,7 @@ use tokio::time::timeout;
 use crate::core::{TmuxServer, TmuxSocket};
 use crate::pane::{Backend, Closing};
 use crate::pane_box::inside::program_of_pane;
-use crate::pane_box::{started_in_a_box, Boxes};
+use crate::pane_box::{all_in_boxes, Boxes, ASKED_OF_TMUX};
 use crate::pane_mark::PaneMark;
 use crate::pty::{ProcessNumber, Pty, PtyCommand, PtyError, PtyEvent, PtySize};
 use crate::remote_hooks::{HookSender, HostSettings};
@@ -235,8 +235,9 @@ pub enum HostError {
 /// Which runtime somebody wants for a program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wanted {
-    /// What the settings say. Where the host makes no box the program runs
-    /// without one, and the reason is told ([`RunsIn::why_no_box`]).
+    /// What the settings say. Where the machine itself makes no box the
+    /// program runs without one, and the reason is told
+    /// ([`RunsIn::why_no_box`]); any other reason starts nothing.
     AsSet(PaneRuntime),
     /// This one and no other.
     Exactly(PaneRuntime),
@@ -268,13 +269,17 @@ impl Wanted {
             Self::AsSet(PaneRuntime::Plain) | Self::Exactly(PaneRuntime::Plain) => {
                 Ok(RunsIn::plainly(PaneRuntime::Plain))
             }
-            Self::AsSet(PaneRuntime::Box) => Ok(match can() {
-                Ok(()) => RunsIn::plainly(PaneRuntime::Box),
-                Err(why) => RunsIn {
+            Self::AsSet(PaneRuntime::Box) => match can() {
+                Ok(()) => Ok(RunsIn::plainly(PaneRuntime::Box)),
+                // Only the machine's own no makes a pane plain that nobody
+                // asked to be. Whatever else was in the way may be a
+                // program's doing (finding A5).
+                Err(why) if why.is_machines() => Ok(RunsIn {
                     runtime: PaneRuntime::Plain,
                     why_no_box: Some(why),
-                },
-            }),
+                }),
+                Err(why) => Err(HostError::NoBox(why)),
+            },
             Self::Exactly(PaneRuntime::Box) => can()
                 .map(|()| RunsIn::plainly(PaneRuntime::Box))
                 .map_err(HostError::NoBox),
@@ -849,8 +854,9 @@ impl LocalHost {
             PaneRuntime::Box => self
                 .boxes
                 .as_ref()
+                .ok_or(WhyNoBox::NoProgram)
                 .and_then(|boxes| boxes.command(program))
-                .ok_or(HostError::NoBox(WhyNoBox::Unknown)),
+                .map_err(HostError::NoBox),
         }
     }
 
@@ -1095,7 +1101,7 @@ impl Host for LocalHost {
         let boxes = self.boxes.clone();
         Box::pin(async move {
             let Some(boxes) = boxes else {
-                return Err(WhyNoBox::Unknown);
+                return Err(WhyNoBox::NoProgram);
             };
             tokio::task::spawn_blocking(move || boxes.can())
                 .await
@@ -1113,7 +1119,7 @@ impl Host for LocalHost {
     ) -> Result<Session, HostError> {
         let runs_in = wanted.with(|| match &self.boxes {
             Some(boxes) => boxes.can(),
-            None => Err(WhyNoBox::Unknown),
+            None => Err(WhyNoBox::NoProgram),
         })?;
         self.open_here(spec, hooks, runs_in)
     }
@@ -1133,15 +1139,12 @@ impl Host for LocalHost {
                 "-t",
                 &target,
                 "-F",
-                "#{pane_start_command}",
+                ASKED_OF_TMUX,
             ]);
             match timeout(TMUX_PATIENCE, spawn::output(&mut tmux)).await {
                 Ok(Ok(output)) if output.status.success() => {
-                    // Every pane of the session: one that somebody split off
-                    // by hand is without a box.
-                    let said = String::from_utf8_lossy(&output.stdout).into_owned();
-                    let all = !said.is_empty() && said.lines().all(started_in_a_box);
-                    Ok(Some(if all {
+                    let said = String::from_utf8_lossy(&output.stdout);
+                    Ok(Some(if all_in_boxes(&said) {
                         PaneRuntime::Box
                     } else {
                         PaneRuntime::Plain
@@ -1218,7 +1221,7 @@ impl Host for LocalHost {
 
     fn processes(&self) -> Answer<'_, Result<String, HostError>> {
         Box::pin(async move {
-            let mut ps = tokio::process::Command::new("ps");
+            let mut ps = tokio::process::Command::new(crate::helpers::path_of("ps"));
             ps.args(["-eo", "pid=,ppid=,args="])
                 // The same columns and signs whatever language the user
                 // reads.
@@ -1274,7 +1277,7 @@ impl Host for LocalHost {
     fn working_directory(&self, process: u32) -> Answer<'_, Result<Option<String>, HostError>> {
         Box::pin(async move {
             let inside = on_disk(move || Ok(program_of_pane(process))).await?;
-            let Some(process) = inside else {
+            let Some(process) = inside.map(|pane| pane.program) else {
                 return Ok(None);
             };
             let link = tokio::fs::read_link(format!("/proc/{process}/cwd")).await;
@@ -1377,7 +1380,15 @@ impl Host for LocalHost {
         Box::pin(async move {
             // The shell in the box of the pane, not the box. A box whose
             // program is not known waits for nothing.
-            let told = on_disk(move || Ok(program_of_pane(process).map(shell_listing))).await?;
+            let listed = move || {
+                // Bounded: a terminal is opened, and what a program without a
+                // box calls one may never answer.
+                Ok(crate::lineage::bounded(move || {
+                    let pane = program_of_pane(process)?;
+                    Some(shell_listing(pane.program, &pane.terminals))
+                }))
+            };
+            let told = on_disk(listed).await?;
             Ok(told.map_or(Some(false), |told| shell_waits_in(&told)))
         })
     }
@@ -1566,7 +1577,7 @@ async fn git_said(directory: &str, arguments: &[&str]) -> Result<Option<Vec<u8>>
 /// no `filter.*`, `diff.*`, `gpg.*` or `merge.*` of a repository is used,
 /// and an alias never stands in the place of a command Git has.
 fn git_in(directory: &str, arguments: &[&str]) -> tokio::process::Command {
-    let mut git = tokio::process::Command::new("git");
+    let mut git = tokio::process::Command::new(crate::helpers::path_of("git"));
     git.args(["--no-pager", "-c", "core.fsmonitor=false"])
         .args(["-c", "core.hooksPath=/dev/null", "-C"])
         .arg(directory)
@@ -1703,7 +1714,11 @@ const PTS_MAJOR: u32 = 136;
 /// Nothing if the process is gone. A listing that grows past
 /// [`MAX_SHELL_LISTING`] is handed over as far as it got, without its
 /// `termios` line: it reads as no.
-fn shell_listing(process: u32) -> Vec<u8> {
+///
+/// `terminals` is the directory in which the terminal of the process is found
+/// by its number. Never through the process itself: it can hang what it likes
+/// there (`crate::pane_box::inside`).
+fn shell_listing(process: u32, terminals: &str) -> Vec<u8> {
     let Ok(stat) = std::fs::read(format!("/proc/{process}/stat")) else {
         return Vec::new();
     };
@@ -1741,10 +1756,7 @@ fn shell_listing(process: u32) -> Vec<u8> {
             return told;
         }
     }
-    // Through the process, not by the path here: every box counts its
-    // terminals from 0 (`crate::pane_box`), and `/dev/pts/0` of this machine
-    // is another one. Where that is not allowed nothing is known.
-    match terminal_modes(&format!("/proc/{process}/root/dev/pts"), terminal) {
+    match terminal_modes(terminals, terminal) {
         Some((canonical, echo)) => {
             let sign = |on: bool| if on { "" } else { "-" };
             told.extend_from_slice(
@@ -2174,8 +2186,8 @@ mod tests {
         // Git is started in this one place and nowhere else in the
         // programs: every crate is read, at any depth (finding TQ-5: only
         // this file was). To see it fail: write
-        // `let _ = std::process::Command::new("git");` into any other file,
-        // for example `forge.rs`.
+        // `let _ = std::process::Command::new(path_of("git"));` into any
+        // other file, for example `forge.rs`.
         let sources = mimir_testkit::sources::production_sources(
             &mimir_testkit::sources::program_crates()
                 .iter()
@@ -2191,13 +2203,15 @@ mod tests {
             .flat_map(|source| {
                 source
                     .lines()
-                    .filter(|(_, line)| line.contains("Command::new(\"git\")"))
+                    .filter(|(_, line)| {
+                        line.contains("Command::new(\"git\")") || line.contains("path_of(\"git\")")
+                    })
                     .map(|(number, line)| format!("{}:{number}: {line}", source.name))
             })
             .collect();
         assert_eq!(started.len(), 1, "{started:#?}");
         assert!(
-            started[0].ends_with("let mut git = tokio::process::Command::new(\"git\");"),
+            started[0].contains("tokio::process::Command::new(crate::helpers::path_of(\"git\"));"),
             "{started:#?}"
         );
     }

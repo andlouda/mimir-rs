@@ -1,5 +1,5 @@
-//! The walls of the box: the namespaces, what is covered in them, and a
-//! directory of terminals of its own.
+//! The walls of the box: the namespaces, what a program finds in place of
+//! what is outside, and a directory of terminals of its own.
 //!
 //! Everything here happens in the outer process, before anything is started
 //! inside. Each step fails closed: the caller ends, and nothing runs.
@@ -10,20 +10,28 @@
 //! as an ambient one, and `no_new_privs` keeps it so. In a user namespace of
 //! its own making a program has that capability, but the kernel locks the
 //! mounts it takes along there (`MNT_LOCKED`): they come off together or not
-//! at all.
+//! at all. For root none of this holds, so there is no box for root.
+//!
+//! **Why it cannot move them away.** The kernel refuses to rename, remove or
+//! replace a directory entry that is a mount point in the namespace of
+//! whoever asks (`EBUSY`: `is_local_mountpoint`, asked in `vfs_rename`,
+//! `vfs_rmdir` and `vfs_unlink`), under whatever name it is reached. A cover
+//! is one; the directories above it are not by themselves. So every one of
+//! them that the user could rename is bound onto itself ([`Plan::hold`]).
 
-use std::ffi::{CStr, OsStr, OsString};
+use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{FileType, Mode, OFlags, StatVfsMountFlags};
 use rustix::io::Errno;
 use rustix::mount::{
-    mount, mount_bind, mount_change, mount_remount, unmount, MountFlags, MountPropagationFlags,
-    UnmountFlags,
+    mount, mount_bind, mount_bind_recursive, mount_change, mount_remount, unmount, MountFlags,
+    MountPropagationFlags, UnmountFlags,
 };
 use rustix::pty::OpenptFlags;
+use rustix::rand::GetRandomFlags;
 
 use crate::other_ways::Mounts;
 use crate::{sys, Refused, Step};
@@ -44,19 +52,42 @@ const CONTROL_GROUPS: [&str; 3] = [
     "/sys/fs/cgroup/unified",
     "/sys/fs/cgroup/systemd",
 ];
+/// How the directory begins that a box has in the place of a shared one.
+pub const FRESH: &str = "mimir-box-";
 /// What nobody needs on a mount that only covers something.
 const INERT: MountFlags = MountFlags::NOSUID
     .union(MountFlags::NODEV)
     .union(MountFlags::NOEXEC);
+
+/// Something of a place that is let in where the rest is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LetIn {
+    /// Its name from the place downwards, also over several directories. One
+    /// that is not there, that is a link or that cannot be reached is passed
+    /// over: then it is not there inside.
+    pub name: PathBuf,
+    /// Nothing in it can be made, replaced or removed. A socket still takes
+    /// connections.
+    pub read_only: bool,
+}
+
+/// A shared directory the box has for itself: an empty one, made in the same
+/// place outside, and removed at the end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Own {
+    pub path: PathBuf,
+    pub let_in: Vec<LetIn>,
+}
 
 /// A place that is not to be seen inside.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hide {
     /// A directory, a file or a socket. One that is not there is passed over.
     pub path: PathBuf,
-    /// Names directly in the directory that stay, to be read only. One that
-    /// is not there, or is no directory, is passed over.
-    pub keep: Vec<OsString>,
+    pub let_in: Vec<LetIn>,
+    /// The empty directory that lies over it can be written into: it is the
+    /// box's own, small, and gone with it.
+    pub writable: bool,
 }
 
 impl Hide {
@@ -64,25 +95,43 @@ impl Hide {
     pub fn whole(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
-            keep: Vec::new(),
+            let_in: Vec::new(),
+            writable: false,
         }
     }
 }
 
-/// A terminal inside the box: the end this process holds, and the end the
-/// program gets.
-pub(crate) struct Terminal {
+/// What a box is built of, in the order it is done. Every path is whole.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Plan {
+    pub own: Vec<Own>,
+    /// Directories that cannot be moved away, the outer ones first.
+    pub hold: Vec<PathBuf>,
+    /// Files and directories nothing in the box changes.
+    pub read_only: Vec<PathBuf>,
+    pub hide: Vec<Hide>,
+}
+
+/// What was built: a terminal inside the box, with the end this process holds
+/// and the end the program gets.
+pub(crate) struct Built {
     pub(crate) ours: OwnedFd,
     pub(crate) theirs: OwnedFd,
+    /// Removed when this goes, so it has to outlive the box.
+    pub(crate) fresh: Vec<Fresh>,
 }
 
 /// Builds the box around this process and opens a terminal in it.
-pub(crate) fn build(hide: &[Hide]) -> Result<Terminal, Refused> {
+pub(crate) fn build(plan: &Plan) -> Result<Built, Refused> {
     let at = |step: Step| move |error: io::Error| Refused::at(step, error);
     // Before the namespaces are left: afterwards the numbers are not mapped
     // yet, and the system would name the one it has for nobody.
     let user = rustix::process::geteuid().as_raw();
     let group = rustix::process::getegid().as_raw();
+    if user == 0 {
+        let why = io::Error::other("root keeps every right in a box");
+        return Err(Refused::at(Step::Root, why));
+    }
     sys::leave_the_namespaces().map_err(at(Step::Namespaces))?;
     // The kernel takes the group only from a process that has given up
     // changing its further groups. Those stay in force for access.
@@ -91,13 +140,15 @@ pub(crate) fn build(hide: &[Hide]) -> Result<Terminal, Refused> {
     say("/proc/self/gid_map", &format!("{group} {group} 1")).map_err(at(Step::Numbers))?;
     // Nothing mounted from here on is seen outside, and nothing mounted
     // outside comes in.
-    mount_change(
-        "/",
-        MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
-    )
-    .map_err(|error| Refused::at(Step::Mounts, error.into()))?;
-    cover_all(hide)?;
-    open_terminal().map_err(at(Step::Terminal))
+    let alone = MountPropagationFlags::PRIVATE | MountPropagationFlags::REC;
+    mount_change("/", alone).map_err(|error| Refused::at(Step::Mounts, error.into()))?;
+    let fresh = lay_out(plan)?;
+    let (ours, theirs) = open_terminal().map_err(at(Step::Terminal))?;
+    Ok(Built {
+        ours,
+        theirs,
+        fresh,
+    })
 }
 
 /// Writes one of the small files that set a namespace up. The kernel wants
@@ -112,69 +163,70 @@ fn say(file: &str, text: &str) -> io::Result<()> {
     }
 }
 
-/// Covers every one of these places.
-fn cover_all(hide: &[Hide]) -> Result<(), Refused> {
+/// Does everything the plan says. Gives back the directories that were made
+/// outside; where a step fails they are removed at once.
+fn lay_out(plan: &Plan) -> Result<Vec<Fresh>, Refused> {
     // Before anything is mounted here: only what was there leads to a place
     // under another name.
     let mounts = std::fs::read_to_string("/proc/self/mountinfo")
         .and_then(|text| Mounts::read(&text).ok_or_else(|| io::ErrorKind::InvalidData.into()))
         .map_err(|error| Refused::at(Step::Mounts, error))?;
-    let blank = || -> io::Result<(u64, u64)> {
-        mount(
-            "tmpfs",
-            TERMINALS,
-            "tmpfs",
-            INERT,
-            Some(c"mode=0700,size=64k"),
-        )?;
-        // For nobody to read or write; bound read-only below, so that its
-        // owner cannot open it up either.
-        let made = rustix::fs::open(
-            BLANK,
-            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?;
-        identity(&made)
-    };
-    let blank = blank().map_err(|error| Refused::at(Step::Mounts, error))?;
-    for place in hide {
-        let refused = |path: &Path, error: io::Error| Refused {
+    let blank = make_blank().map_err(|error| Refused::at(Step::Mounts, error))?;
+    let refused = |path: &Path| {
+        let path = path.to_owned();
+        move |error: io::Error| Refused {
             step: Step::Hide,
             error,
-            path: Some(path.to_owned()),
-        };
-        let elsewhere = seen_elsewhere(&place.path, &mounts, blank)
-            .map_err(|error| refused(&place.path, error))?;
-        cover(place, blank).map_err(|error| refused(&place.path, error))?;
+            path: Some(path),
+        }
+    };
+    let mut fresh = Vec::new();
+    for own in &plan.own {
+        let elsewhere = seen_elsewhere(&own.path, &mounts, blank).map_err(refused(&own.path))?;
+        fresh.extend(replace(own).map_err(refused(&own.path))?);
         for other in elsewhere {
-            let other = Hide::whole(other);
-            cover(&other, blank).map_err(|error| refused(&other.path, error))?;
+            cover(&Hide::whole(&other), blank).map_err(refused(&other))?;
+        }
+    }
+    for path in &plan.hold {
+        hold(path).map_err(refused(path))?;
+    }
+    for path in &plan.read_only {
+        let elsewhere = seen_elsewhere(path, &mounts, blank).map_err(refused(path))?;
+        for path in std::iter::once(path).chain(&elsewhere) {
+            close(path).map_err(refused(path))?;
+        }
+    }
+    for place in &plan.hide {
+        let elsewhere =
+            seen_elsewhere(&place.path, &mounts, blank).map_err(refused(&place.path))?;
+        cover(place, blank).map_err(refused(&place.path))?;
+        for other in elsewhere {
+            cover(&Hide::whole(&other), blank).map_err(refused(&other))?;
         }
     }
     // Where the blank file was bound it stays.
     unmount(TERMINALS, UnmountFlags::DETACH)
         .map_err(|error| Refused::at(Step::Mounts, error.into()))?;
     for groups in CONTROL_GROUPS {
-        only_read(Path::new(groups)).map_err(|error| Refused {
-            step: Step::Hide,
-            error,
-            path: Some(PathBuf::from(groups)),
-        })?;
+        let groups = Path::new(groups);
+        only_read_mount(groups).map_err(refused(groups))?;
     }
-    Ok(())
+    Ok(fresh)
 }
 
-/// Makes a mount that is there one that is only read. A place that is no
-/// mount is left as it is.
-fn only_read(path: &Path) -> io::Result<()> {
-    let Some(seen) = look_at(path)? else {
-        return Ok(());
-    };
-    match close_mount(path, flags_of(&seen)?) {
-        // Not a mount: nothing of the kind is there.
-        Err(error) if error.raw_os_error() == Some(Errno::INVAL.raw_os_error()) => Ok(()),
-        other => other,
-    }
+/// Makes the empty file for what is no directory, and says which file it is.
+fn make_blank() -> io::Result<(u64, u64)> {
+    let settings = Some(c"mode=0700,size=64k");
+    mount("tmpfs", TERMINALS, "tmpfs", INERT, settings)?;
+    // For nobody to read or write; bound read-only below, so that its owner
+    // cannot open it up either.
+    let made = rustix::fs::open(
+        BLANK,
+        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    identity(&made)
 }
 
 /// The path of an open descriptor of this process, which leads to exactly
@@ -199,16 +251,18 @@ fn identity(of: &OwnedFd) -> io::Result<(u64, u64)> {
     let seen = rustix::fs::fstat(of)?;
     // The width of the device number is not the same on every platform.
     #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
-    Ok((seen.st_dev as u64, seen.st_ino as u64))
+    let identity = (seen.st_dev as u64, seen.st_ino as u64);
+    Ok(identity)
+}
+
+fn is_directory(of: &OwnedFd) -> io::Result<bool> {
+    let mode = rustix::fs::fstat(of)?.st_mode;
+    Ok(FileType::from_raw_mode(mode) == FileType::Directory)
 }
 
 /// The other names under which this place, or a part of it, is seen right now
 /// (`crate::other_ways`). They are covered as well, and nothing of them stays.
-fn seen_elsewhere(
-    path: &Path,
-    mounts: &Mounts,
-    blank: (u64, u64),
-) -> io::Result<Vec<PathBuf>> {
+fn seen_elsewhere(path: &Path, mounts: &Mounts, blank: (u64, u64)) -> io::Result<Vec<PathBuf>> {
     let Some(under) = look_at(path)? else {
         return Ok(Vec::new());
     };
@@ -234,63 +288,187 @@ fn seen_elsewhere(
     Ok(names)
 }
 
-/// Covers one place, and looks afterwards whether it is covered.
-fn cover(place: &Hide, blank: (u64, u64)) -> io::Result<()> {
-    let Some(under) = look_at(&place.path)? else {
-        return Ok(());
-    };
-    // Covered under another name of it (`/run` and `/var/run`).
-    if identity(&under)? == blank {
-        return Ok(());
-    }
-    let is_directory =
-        FileType::from_raw_mode(rustix::fs::fstat(&under)?.st_mode) == FileType::Directory;
-    if is_directory {
-        cover_directory(&place.path, &under, &place.keep)?;
-    } else {
-        mount_bind(BLANK, through(&under))?;
-        close_mount(&place.path, MountFlags::empty())?;
-    }
-    match look_at(&place.path)? {
-        Some(now) if identity(&now)? != identity(&under)? => Ok(()),
+/// Whether a place now leads to something else than before.
+fn has_changed(path: &Path, before: (u64, u64)) -> io::Result<()> {
+    match look_at(path)? {
+        Some(now) if identity(&now)? != before => Ok(()),
         // The name leads to what was to be covered: it was changed while
         // this ran, or the mount went somewhere else.
         _ => Err(io::Error::other("it can still be seen")),
     }
 }
 
-/// Lays an empty directory over one, with what is to stay let in.
-fn cover_directory(path: &Path, under: &OwnedFd, keep: &[OsString]) -> io::Result<()> {
-    // Opened before anything lies over them.
-    let mut kept = Vec::new();
-    for name in keep {
-        if let Some(inside) = kept_in(under, name)? {
-            kept.push((name, inside));
+/// Covers one place, and looks afterwards whether it is covered.
+fn cover(place: &Hide, blank: (u64, u64)) -> io::Result<()> {
+    let Some(under) = look_at(&place.path)? else {
+        return Ok(());
+    };
+    let before = identity(&under)?;
+    // Covered under another name of it (`/run` and `/var/run`).
+    if before == blank {
+        return Ok(());
+    }
+    if is_directory(&under)? {
+        // Opened before anything lies over them.
+        let let_in = opened(&under, &place.let_in)?;
+        let settings = Some(c"mode=0700,size=1m");
+        mount("tmpfs", through(&under), "tmpfs", INERT, settings)?;
+        put_in(&place.path, let_in)?;
+        if !place.writable {
+            close_mount(&place.path, MountFlags::empty())?;
         }
+    } else {
+        mount_bind(BLANK, through(&under))?;
+        close_mount(&place.path, MountFlags::empty())?;
     }
-    mount(
-        "tmpfs",
-        through(under),
-        "tmpfs",
-        INERT,
-        Some(c"mode=0700,size=64k"),
-    )?;
-    for (name, inside) in kept {
-        let shown = path.join(name);
-        rustix::fs::mkdir(&shown, Mode::RWXU)?;
-        mount_bind(through(&inside), &shown)?;
-        close_mount(&shown, flags_of(&inside)?)?;
-    }
-    close_mount(path, MountFlags::empty())
+    has_changed(&place.path, before)
 }
 
-/// A directory in the one that is covered, if it is there and no link.
-fn kept_in(under: &OwnedFd, name: &OsStr) -> io::Result<Option<OwnedFd>> {
-    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    match rustix::fs::openat(under, name, flags, Mode::empty()) {
-        Ok(inside) => Ok(Some(inside)),
-        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => Ok(None),
-        Err(error) => Err(error.into()),
+/// Opens what is let in of a place. A link is not followed: it could name
+/// anything.
+fn opened<'a>(under: &OwnedFd, let_in: &'a [LetIn]) -> io::Result<Vec<(&'a LetIn, OwnedFd)>> {
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut found = Vec::new();
+    for one in let_in {
+        let plain = one
+            .name
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+        if !plain || one.name.as_os_str().is_empty() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        match rustix::fs::openat(under, &one.name, flags, Mode::empty()) {
+            Ok(inside) => {
+                let mode = rustix::fs::fstat(&inside)?.st_mode;
+                if FileType::from_raw_mode(mode) != FileType::Symlink {
+                    found.push((one, inside));
+                }
+            }
+            Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::ACCESS) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(found)
+}
+
+/// Binds what was opened to its name below `top`, which is empty.
+fn put_in(top: &Path, let_in: Vec<(&LetIn, OwnedFd)>) -> io::Result<()> {
+    let make = |directory: &Path| match rustix::fs::mkdir(directory, Mode::RWXU) {
+        Ok(()) | Err(Errno::EXIST) => Ok(()),
+        Err(error) => Err(io::Error::from(error)),
+    };
+    for (one, inside) in let_in {
+        let mut above = top.to_owned();
+        for part in one.name.parent().into_iter().flat_map(Path::components) {
+            above.push(part);
+            make(&above)?;
+        }
+        let shown = top.join(&one.name);
+        if is_directory(&inside)? {
+            make(&shown)?;
+        } else {
+            let flags = OFlags::CREATE | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            rustix::fs::open(&shown, flags, Mode::RUSR | Mode::WUSR)?;
+        }
+        mount_bind_recursive(through(&inside), &shown)?;
+        if one.read_only {
+            close_mount(&shown, flags_of(&inside)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// A directory of a box, made where the shared one is that it takes the place
+/// of. Goes with this value.
+pub(crate) struct Fresh {
+    /// The shared directory itself, past what lies over it here.
+    shared: OwnedFd,
+    name: String,
+    path: PathBuf,
+}
+
+impl Fresh {
+    /// Its path past the mount on it.
+    fn outside(&self) -> String {
+        format!("{}/{}", through(&self.shared), self.name)
+    }
+}
+
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        // What was let in comes off first, or its files would be removed.
+        // Where that is not certain nothing is touched, and the directory
+        // stays.
+        let is_bare = || -> io::Result<bool> {
+            if self.path.as_os_str().is_empty() {
+                return Ok(true);
+            }
+            unmount(&self.path, UnmountFlags::DETACH)?;
+            let shared = identity(&self.shared)?;
+            Ok(look_at(&self.path)?.is_some_and(|now| identity(&now).ok() == Some(shared)))
+        };
+        if is_bare().unwrap_or(false) {
+            let _ = std::fs::remove_dir_all(self.outside());
+        }
+    }
+}
+
+/// Gives the box a directory of its own in the place of a shared one.
+fn replace(own: &Own) -> io::Result<Option<Fresh>> {
+    let Some(shared) = look_at(&own.path)? else {
+        return Ok(None);
+    };
+    let before = identity(&shared)?;
+    let let_in = opened(&shared, &own.let_in)?;
+    let mut random = [0_u8; 8];
+    if rustix::rand::getrandom(&mut random, GetRandomFlags::empty())? != random.len() {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    let name = format!("{FRESH}{:016x}", u64::from_ne_bytes(random));
+    // For the user alone from the start, and never one that is there.
+    rustix::fs::mkdirat(&shared, &name, Mode::RWXU)?;
+    let mut fresh = Fresh {
+        shared,
+        name,
+        // Nothing is mounted yet that would have to come off.
+        path: PathBuf::new(),
+    };
+    mount_bind(fresh.outside(), through(&fresh.shared))?;
+    fresh.path = own.path.clone();
+    put_in(&own.path, let_in)?;
+    has_changed(&own.path, before)?;
+    Ok(Some(fresh))
+}
+
+/// Makes a directory one that cannot be renamed or removed in the box: a
+/// mount point, with itself on it.
+fn hold(path: &Path) -> io::Result<()> {
+    if let Some(directory) = look_at(path)? {
+        mount_bind_recursive(through(&directory), through(&directory))?;
+    }
+    Ok(())
+}
+
+/// The same for a file or a directory whose content is not to change either.
+fn close(path: &Path) -> io::Result<()> {
+    if let Some(place) = look_at(path)? {
+        mount_bind_recursive(through(&place), through(&place))?;
+        let flags = MountFlags::BIND | MountFlags::RDONLY | flags_of(&place)?;
+        mount_remount(path, flags, c"")?;
+    }
+    Ok(())
+}
+
+/// Makes a mount that is there one that is only read. A place that is no
+/// mount is left as it is.
+fn only_read_mount(path: &Path) -> io::Result<()> {
+    let Some(seen) = look_at(path)? else {
+        return Ok(());
+    };
+    match close_mount(path, flags_of(&seen)?) {
+        // Not a mount: nothing of the kind is there.
+        Err(error) if error.raw_os_error() == Some(Errno::INVAL.raw_os_error()) => Ok(()),
+        other => other,
     }
 }
 
@@ -300,6 +478,10 @@ fn flags_of(inside: &OwnedFd) -> io::Result<MountFlags> {
     let seen = rustix::fs::fstatvfs(inside)?.f_flag;
     let mut flags = MountFlags::empty();
     for (has, flag) in [
+        (StatVfsMountFlags::RDONLY, MountFlags::RDONLY),
+        (StatVfsMountFlags::NOSUID, MountFlags::NOSUID),
+        (StatVfsMountFlags::NODEV, MountFlags::NODEV),
+        (StatVfsMountFlags::NOEXEC, MountFlags::NOEXEC),
         (StatVfsMountFlags::NOATIME, MountFlags::NOATIME),
         (StatVfsMountFlags::NODIRATIME, MountFlags::NODIRATIME),
         (StatVfsMountFlags::RELATIME, MountFlags::RELATIME),
@@ -319,8 +501,8 @@ fn close_mount(path: &Path, with: MountFlags) -> io::Result<()> {
 }
 
 /// Mounts a directory of terminals that only this box has and opens the
-/// first one in it.
-fn open_terminal() -> io::Result<Terminal> {
+/// first one in it: our end, and the program's.
+fn open_terminal() -> io::Result<(OwnedFd, OwnedFd)> {
     mount(
         "devpts",
         TERMINALS,
@@ -340,7 +522,7 @@ fn open_terminal() -> io::Result<Terminal> {
     // this very terminal.
     let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
     let theirs = rustix::pty::ioctl_tiocgptpeer(ours.as_fd(), flags)?;
-    Ok(Terminal { ours, theirs })
+    Ok((ours, theirs))
 }
 
 /// What the first process inside does before it becomes one: it gets mounts

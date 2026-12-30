@@ -9,6 +9,18 @@ use crate::lineage::{takes_in_orphans, DELETED};
 /// program is the first one in the box, so this is its number in every box.
 const FIRST_TERMINAL: i64 = 136 << 8;
 
+/// The program of a pane, and where its terminal is found by its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InPane {
+    pub(crate) program: u32,
+    /// Every box counts its terminals from 0, so `/dev/pts/0` of this machine
+    /// is another one. The way leads through the **outer** process: no
+    /// program inside can see it, attach to it or change its mounts, while a
+    /// program can hang anything into a namespace of its own, a link to
+    /// another terminal or a file system that never answers (finding B1).
+    pub(crate) terminals: String,
+}
+
 /// What a line of `/proc/<pid>/stat` says that is needed here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct One {
@@ -74,9 +86,12 @@ fn is_outer(process: u32) -> bool {
 /// program in its box, or the process itself where it is no box. `None` for
 /// a box whose program cannot be told: whoever asks gets no answer, and
 /// never one about the box itself.
-pub(crate) fn program_of_pane(process: u32) -> Option<u32> {
+pub(crate) fn program_of_pane(process: u32) -> Option<InPane> {
     if !is_outer(process) {
-        return Some(process);
+        return Some(InPane {
+            program: process,
+            terminals: "/dev/pts".to_owned(),
+        });
     }
     let processes: Vec<One> = std::fs::read_dir("/proc")
         .ok()?
@@ -88,11 +103,15 @@ pub(crate) fn program_of_pane(process: u32) -> Option<u32> {
         .filter_map(|entry| std::fs::read(entry.path().join("stat")).ok())
         .filter_map(|stat| One::read(&String::from_utf8_lossy(&stat)))
         .collect();
-    program_below(process, &processes, |number| {
+    let program = program_below(process, &processes, |number| {
         std::fs::read_to_string(format!("/proc/{number}/status"))
             .ok()
             .and_then(|status| takes_in_orphans(&status))
             == Some(true)
+    })?;
+    Some(InPane {
+        program,
+        terminals: format!("/proc/{process}/root/dev/pts"),
     })
 }
 
@@ -137,8 +156,11 @@ mod tests {
     #[test]
     fn a_process_that_is_no_box_is_asked_about_itself() {
         let me = std::process::id();
-        assert_eq!(program_of_pane(me), Some(me));
-        assert_eq!(program_of_pane(u32::MAX), Some(u32::MAX));
+        for number in [me, u32::MAX] {
+            let pane = program_of_pane(number).unwrap();
+            assert_eq!(pane.program, number);
+            assert_eq!(pane.terminals, "/dev/pts");
+        }
         assert_eq!(One::read("x"), None);
         assert_eq!(One::read("1 (x) S 0"), None);
     }
