@@ -17,6 +17,7 @@ use mimir_ui::session_list::TakeOver;
 use mimir_ui::settings_entries::{take_over, SettingsEntries, KEYS, KIND};
 use mimir_ui::startup::{Persistence, Rendering, Settings};
 use mimir_ui::theme::TextSize;
+use mimir_ui::window_bar::WindowBar;
 use serde_json::{json, Value};
 
 fn size(pixels: u32) -> TextSize {
@@ -105,6 +106,7 @@ fn the_settings_file_of_before_is_taken_over_with_every_value() {
             ("persistence".to_owned(), json!("none")),
             ("rendering".to_owned(), json!("software")),
             ("text_size".to_owned(), json!(18)),
+            ("window_bar".to_owned(), Value::Null),
         ]
     );
     let (after, refused) = settings.load().unwrap();
@@ -118,6 +120,8 @@ fn the_settings_file_of_before_is_taken_over_with_every_value() {
             // A file of before does not know it: the box.
             pane_runtime: PaneRuntime::Plain,
             text_size: size(18),
+            // A file of before does not know it either: Mimir's default.
+            window_bar: WindowBar::Auto,
         }
     );
 }
@@ -161,6 +165,7 @@ fn a_setting_the_file_did_not_have_is_null_and_has_its_default() {
             ("persistence".to_owned(), Value::Null),
             ("rendering".to_owned(), Value::Null),
             ("text_size".to_owned(), json!(20)),
+            ("window_bar".to_owned(), Value::Null),
         ]
     );
     let (loaded, _) = settings.load().unwrap();
@@ -222,7 +227,13 @@ fn every_setting_gets_an_entry_of_its_own_with_null_at_the_first_start() {
     let keys: Vec<&str> = kept.iter().map(|(key, ..)| key.as_str()).collect();
     assert_eq!(
         keys,
-        ["pane_runtime", "persistence", "rendering", "text_size"]
+        [
+            "pane_runtime",
+            "persistence",
+            "rendering",
+            "text_size",
+            "window_bar"
+        ]
     );
     assert!(kept.iter().all(|(_, value, ..)| value.is_null()));
     assert_eq!(settings.load().unwrap(), (Settings::default(), Vec::new()));
@@ -258,6 +269,44 @@ fn what_panes_run_in_is_kept_and_an_unknown_word_is_the_box() {
     assert_eq!(loaded.pane_runtime, PaneRuntime::Box);
     assert_eq!(refused.len(), 1);
     assert_eq!(refused[0].key, "pane_runtime");
+}
+
+/// Fails if the choice of who draws the bar of the window is not kept in
+/// its one entry, or if a word nobody knows is taken for anything but the
+/// default, without a word about it (`docs/SPEC.md`, "Fensterleiste und Tabs
+/// der Agenten").
+#[test]
+fn who_draws_the_bar_of_the_window_is_kept_and_an_unknown_word_is_the_default() {
+    let places = places();
+    let store = store(&places);
+    let settings = SettingsEntries::new(store.clone());
+    settings.fill_missing().unwrap();
+    assert_eq!(settings.load().unwrap().0.window_bar, WindowBar::Auto);
+
+    for choice in [
+        WindowBar::Mimir,
+        WindowBar::System,
+        WindowBar::Auto,
+        WindowBar::Mimir,
+    ] {
+        settings.save_window_bar(choice).unwrap();
+        assert_eq!(settings.load().unwrap().0.window_bar, choice);
+    }
+    let kept = entries(&store);
+    assert_eq!(kept.len(), KEYS.len(), "no second entry");
+    let (_, value, id, _) = kept
+        .into_iter()
+        .find(|(key, ..)| key == "window_bar")
+        .unwrap();
+    assert_eq!(value, json!("mimir"));
+
+    store
+        .put(KIND, &id, &json!({ "key": "window_bar", "value": "none" }))
+        .unwrap();
+    let (loaded, refused) = settings.load().unwrap();
+    assert_eq!(loaded.window_bar, WindowBar::Auto);
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].key, "window_bar");
 }
 
 #[test]

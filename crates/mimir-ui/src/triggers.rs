@@ -43,6 +43,7 @@ use crate::sidebar::{Choice, SidebarEvent};
 use crate::ssh_page::SshPageEvent;
 use crate::terminal::{CloseChoice, TerminalViewEvent};
 use crate::vault_page::VaultPageEvent;
+use crate::window_bar::{Control, Gesture};
 use crate::workspace::HeaderButton;
 
 /// One function the user can trigger.
@@ -123,6 +124,9 @@ pub enum Reason {
     NotUserTriggered,
     /// Resuming an earlier session of an agent.
     IsolatedSessions,
+    /// The window itself: moving, resizing, minimising, maximising and
+    /// closing it, and choosing who draws its bar.
+    WindowFrame,
 }
 
 const PARITY_DECISIONS: &str =
@@ -130,7 +134,7 @@ const PARITY_DECISIONS: &str =
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Reason; 20] = [
+    pub const ALL: [Reason; 21] = [
         Reason::Vault,
         Reason::SshKeys,
         Reason::Hooks,
@@ -151,6 +155,7 @@ impl Reason {
         Reason::RootOnHost,
         Reason::NotUserTriggered,
         Reason::IsolatedSessions,
+        Reason::WindowFrame,
     ];
 
     /// Why there is no tool.
@@ -259,6 +264,13 @@ impl Reason {
                  resumes one, on the page of sessions; the tools list_agent_sessions and \
                  resume_agent_session are there and refuse every call."
             }
+            Reason::WindowFrame => {
+                "Moving, resizing, minimising, maximising and closing the window and \
+                 choosing who draws its bar were the operating system's until Mimir drew \
+                 the bar itself, and never a function of Mimir. The window is where the \
+                 user sees and approves what a client does; a client that could hide or \
+                 close it would take that place away."
+            }
         }
     }
 
@@ -331,6 +343,11 @@ impl Reason {
                 "docs/SPEC.md, \"Ausnahmen von der Werkzeugregel\" (Frühere Sitzungen) \
                  and \"Werkzeuge für frühere Sitzungen\"; docs/BLOCKED.md, \
                  \"w-resume-5, Pforte\""
+            }
+            Reason::WindowFrame => {
+                "docs/SPEC.md, \"Ausnahmen von der Werkzeugregel\" (Das Fenster selbst) and \
+                 \"Fensterleiste und Tabs der Agenten\"; docs/BLOCKED.md, \"Fensterleiste und \
+                 Tabs der Agenten\""
             }
         }
     }
@@ -434,6 +451,7 @@ const AUDIT: Parity = Parity::Exception(Reason::AuditLog);
 const CLIPBOARD: Parity = Parity::Exception(Reason::Clipboard);
 const OWN_QUESTION: Parity = Parity::Exception(Reason::OwnQuestion);
 const NOT_USER: Parity = Parity::Exception(Reason::NotUserTriggered);
+const WINDOW: Parity = Parity::Exception(Reason::WindowFrame);
 
 const FOCUS: Parity = tools(&["focus_pane"]);
 const READ_BACK: Parity = tools(&["read_pane"]);
@@ -604,6 +622,27 @@ const ALL: &[Trigger] = &[
     // the action in the agent panel.
     entry("menu:terminal.record", READ_RECORD),
     entry("pointer:click-pane", FOCUS),
+    // The strip at the top of the window (`workspace/titlebar.rs`). A tab
+    // gives its pane the keyboard as its line in the sidebar does, and so
+    // do the two keys that walk the tabs.
+    shown("agent_tabs::NextAgent", &["keys.next_agent"], FOCUS),
+    shown("agent_tabs::PreviousAgent", &["keys.previous_agent"], FOCUS),
+    entry("click:agent-tab", FOCUS),
+    // The count of the tabs without a slot: the inbox where one of them
+    // waits, as the lamp of the sidebar; the overview otherwise.
+    entry("click:agent-tabs.more-waiting", tools(&["show_inbox"])),
+    entry("click:agent-tabs.more", OVERVIEWS),
+    // The window itself, where Mimir draws its bar: what the operating
+    // system's bar did.
+    entry("click:window.minimise", WINDOW),
+    entry("click:window.maximise", WINDOW),
+    entry("click:window.restore", WINDOW),
+    entry("click:window.leave-fullscreen", WINDOW),
+    entry("click:window.close", WINDOW),
+    entry("pointer:window.move", WINDOW),
+    entry("pointer:window.resize", WINDOW),
+    entry("pointer:window.menu", WINDOW),
+    entry("pointer:window.zoom", WINDOW),
     entry("pointer:terminal-select-and-middle-paste", CLIPBOARD),
     entry("pointer:terminal-wheel", READ_BACK),
     entry("pointer:terminal-mouse-reports", HAND),
@@ -908,6 +947,8 @@ const ALL: &[Trigger] = &[
     // the user's to say (docs/SPEC.md, "Laufzeit eines Panes").
     entry("event:SettingsPageEvent.PaneRuntimeChosen", RIGHTS),
     entry("event:SettingsPageEvent.PaneWithoutBoxRequested", RIGHTS),
+    // Who draws the bar of the window: a thing of the window itself.
+    entry("event:SettingsPageEvent.WindowBarChosen", WINDOW),
     // The button that shows the whole list of what Mimir is built from in
     // the place of the page's content, and closes it: it changes what the
     // page shows and nothing else. A client reads the same list with
@@ -1444,6 +1485,47 @@ pub fn settings_page_event(event: &SettingsPageEvent) -> &'static str {
         SettingsPageEvent::PaneWithoutBoxRequested => {
             on_list!("event:SettingsPageEvent.PaneWithoutBoxRequested")
         }
+        SettingsPageEvent::WindowBarChosen(_) => {
+            on_list!("event:SettingsPageEvent.WindowBarChosen")
+        }
+    }
+}
+
+/// The entry of a click on the tab of an agent in the strip at the top of
+/// the window.
+pub fn agent_tab() -> &'static str {
+    on_list!("click:agent-tab")
+}
+
+/// The entry of a click on the count of the tabs without a slot; `waits`:
+/// one of them waits for the user.
+pub fn agent_tabs_more(waits: bool) -> &'static str {
+    if waits {
+        on_list!("click:agent-tabs.more-waiting")
+    } else {
+        on_list!("click:agent-tabs.more")
+    }
+}
+
+/// The entry of a control of the window at the end of that strip.
+pub fn window_control(control: Control) -> &'static str {
+    match control {
+        Control::Minimise => on_list!("click:window.minimise"),
+        Control::Maximise => on_list!("click:window.maximise"),
+        Control::Restore => on_list!("click:window.restore"),
+        Control::LeaveFullscreen => on_list!("click:window.leave-fullscreen"),
+        Control::Close => on_list!("click:window.close"),
+    }
+}
+
+/// The entry of what the pointer does to the window on that strip and at
+/// the edges of the window.
+pub fn window_gesture(gesture: Gesture) -> &'static str {
+    match gesture {
+        Gesture::Move => on_list!("pointer:window.move"),
+        Gesture::Resize => on_list!("pointer:window.resize"),
+        Gesture::Menu => on_list!("pointer:window.menu"),
+        Gesture::Zoom => on_list!("pointer:window.zoom"),
     }
 }
 

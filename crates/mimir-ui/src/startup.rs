@@ -333,6 +333,9 @@ pub struct Settings {
     pub pane_runtime: mimir_proto::PaneRuntime,
     /// How large the text is in the whole window.
     pub text_size: TextSize,
+    /// Who draws the bar of the window (`docs/SPEC.md`, "Fensterleiste und
+    /// Tabs der Agenten").
+    pub window_bar: crate::window_bar::WindowBar,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

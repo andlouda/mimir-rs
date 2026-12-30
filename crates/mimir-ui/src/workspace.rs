@@ -107,6 +107,7 @@ mod shown;
 mod simple_commands;
 mod ssh_keys;
 mod standing;
+mod titlebar;
 mod tmux_offer;
 mod unreached;
 mod users_place;
@@ -338,6 +339,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-up", FocusUp, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-down", FocusDown, Some(KEY_CONTEXT)),
     ]);
+    // The two keys that walk the tabs of the agents (`titlebar`).
+    cx.bind_keys(crate::agent_tabs::keys(KEY_CONTEXT));
 }
 
 /// What a workspace starts with.
@@ -935,6 +938,9 @@ pub struct Workspace {
     /// The page "Sessions", and what is held for resuming an earlier
     /// session of Claude Code (`past_sessions`).
     past: past_sessions::Past,
+    /// The strip at the top of the window: the tabs of the agents, and the
+    /// bar of the window where Mimir draws it (`titlebar`).
+    strip: titlebar::Strip,
     changed_key_of: Option<PaneId>,
     /// How many times the vault was locked while this window ran. A read
     /// of something sealed with the vault that was asked for before a lock
@@ -1370,6 +1376,7 @@ impl Workspace {
             record: None,
             known_hosts: None,
             past: past_sessions::Past::default(),
+            strip: titlebar::Strip::default(),
             changed_key_of: None,
             vault_locks: 0,
             vault_clipboard: cx.new(|_| VaultClipboard::default()),
@@ -4112,6 +4119,9 @@ impl Workspace {
                         this.choose_pane_runtime(*runtime, window, cx)
                     }
                     SettingsPageEvent::PaneWithoutBoxRequested => this.open_without_box(window, cx),
+                    SettingsPageEvent::WindowBarChosen(choice) => {
+                        this.choose_window_bar(*choice, window, cx)
+                    }
                 },
             );
             // Ends with the page.
@@ -4126,6 +4136,8 @@ impl Workspace {
             // list of what it keeps.
             self.ask_keyring(window, cx);
             self.ask_runtimes(window, cx);
+            // Who draws the bar of the window, and why (`titlebar`).
+            self.tell_window_bar(window, cx);
             // What holds may have changed since the gate was last asked.
             cx.emit(WorkspaceEvent::Ai(AiPageEvent::StateRequested));
         }
@@ -6527,6 +6539,9 @@ impl Workspace {
             profiles,
             folders,
         };
+        // The strip at the top of the window shows the same rows: a tab for
+        // each one with an agent (`titlebar`).
+        self.tell_tabs(&overview, cx);
         let active = self.active;
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.set_overview(overview, cx);
@@ -8692,7 +8707,16 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::focus_right))
             .on_action(cx.listener(Self::focus_up))
             .on_action(cx.listener(Self::focus_down))
+            .on_action(cx.listener(Self::next_agent))
+            .on_action(cx.listener(Self::previous_agent))
             .capture_key_down(cx.listener(Self::cancel_on_escape))
+            // Where the window would show what lies behind it, its whole
+            // ground is painted; and the strip of the agents stands first,
+            // in the place of the system's bar or under it (`titlebar`).
+            .when(self.paints_ground(window), |window_root| {
+                window_root.bg(rgb(theme::GROUND))
+            })
+            .children(self.window_strip(window, cx))
             .children(self.developer_mark().map(|mark| {
                 // While the developer mode is on, the top of the window says
                 // so, always in the same place.
@@ -8719,6 +8743,9 @@ impl Render for Workspace {
             .children(self.connection_test_bar(cx))
             // What the window says, below what it asks (`said`).
             .children(self.said_bars(cx))
+            // Last, over everything: the edges of a window whose bar Mimir
+            // draws (`titlebar`).
+            .children(self.window_edges(window, cx))
     }
 }
 

@@ -130,8 +130,10 @@ mod presets;
 mod runtime;
 mod sections;
 mod shortcut_rows;
+mod window_bar;
 
 pub use presets::PresetRequest;
+pub use window_bar::Shown as WindowBarShown;
 
 actions!(
     settings_page,
@@ -784,6 +786,9 @@ pub enum SettingsPageEvent {
     PaneRuntimeChosen(mimir_proto::PaneRuntime),
     /// The user wants one pane without a box, whatever is set.
     PaneWithoutBoxRequested,
+    /// The user chose who draws the bar of the window. The owner asks the
+    /// window system and keeps it.
+    WindowBarChosen(crate::window_bar::WindowBar),
 }
 
 pub struct SettingsPage {
@@ -792,6 +797,11 @@ pub struct SettingsPage {
     runtimes: Option<runtime::Shown>,
     /// The keyboard on the three buttons there.
     runtime_focus: [FocusHandle; 3],
+    /// Who draws the bar of the window, as the owner said; `None` until
+    /// then, and the section is not there.
+    window_bar: Option<window_bar::Shown>,
+    /// The keyboard on the three choices there.
+    window_bar_focus: [FocusHandle; 3],
     /// The text size the window is drawn at, as the owner said or the user
     /// chose last.
     text_size: TextSize,
@@ -858,6 +868,8 @@ impl SettingsPage {
             info,
             runtimes: None,
             runtime_focus: std::array::from_fn(|_| cx.focus_handle()),
+            window_bar: None,
+            window_bar_focus: std::array::from_fn(|_| cx.focus_handle()),
             text_size: TextSize::DEFAULT,
             text_size_kept: TextSizeKept::InFile,
             size_focus: cx.focus_handle(),
@@ -973,8 +985,9 @@ impl SettingsPage {
     }
 
     /// Tab: from the page to the text size, then to the presets, then to the
-    /// button that copies the profiles where there is one, and back to the
-    /// page.
+    /// button that copies the profiles where there is one, then to what
+    /// panes run in and to who draws the bar of the window where the page
+    /// says them, and back to the page.
     fn focus_next(&mut self, _: &FocusNext, window: &mut Window, cx: &mut Context<Self>) {
         self.move_focus(1, window, cx);
     }
@@ -995,6 +1008,10 @@ impl SettingsPage {
         }
         if self.runtimes.is_some() {
             stops.extend(&self.runtime_focus);
+        }
+        // Last: every stop of before keeps its place in the round.
+        if self.window_bar.is_some() {
+            stops.extend(&self.window_bar_focus);
         }
         let at = stops
             .iter()

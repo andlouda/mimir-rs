@@ -437,9 +437,9 @@ const READ_AND_ACCEPTED: [(&str, &str); 3] = [
     ),
     (
         "settings.place_settings",
-        "The text size and what panes run in are written by this page, the time of the vault by the page “Vault” or a \
-         settings preset; the other two you change by hand in their file, and that takes effect at \
-         the next start.",
+        "The text size, what panes run in and who draws the bar of the window are written by this \
+         page, the time of the vault by the page “Vault” or a settings preset; rendering and \
+         persistence you change by hand in their file, and that takes effect at the next start.",
     ),
 ];
 

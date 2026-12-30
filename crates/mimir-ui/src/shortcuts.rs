@@ -60,6 +60,16 @@ const ALL: &[Shortcut] = &[
     shortcut("ctrl-shift-down", "keys.focus_down", Scope::Window),
     shortcut("ctrl-shift-1", "keys.pane_by_digit", Scope::Window),
     shortcut("alt-1", "keys.pane_by_digit", Scope::Window),
+    shortcut(
+        crate::agent_tabs::NEXT_KEYS,
+        "keys.next_agent",
+        Scope::Window,
+    ),
+    shortcut(
+        crate::agent_tabs::PREVIOUS_KEYS,
+        "keys.previous_agent",
+        Scope::Window,
+    ),
     shortcut("ctrl-shift-b", "keys.toggle_sidebar", Scope::Window),
     shortcut("ctrl-shift-p", "keys.toggle_agent_panel", Scope::Window),
     shortcut("ctrl-shift-i", "keys.toggle_isolation", Scope::Window),

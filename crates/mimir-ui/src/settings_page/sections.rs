@@ -4,10 +4,10 @@
 //!
 //! Where the page holds the fact, a section says how it stands: in its
 //! head, and in the list of the sections beside the content
-//! ([`crate::page_layout::PageLayout::section_marked`]). Four sections do:
-//! the preset, what panes run in, the installed program, and what this run
-//! was started with. The others are lists and descriptions and have no
-//! state; they get no mark.
+//! ([`crate::page_layout::PageLayout::section_marked`]). Five sections do:
+//! the preset, what panes run in, the bar of the window, the installed
+//! program, and what this run was started with. The others are lists and
+//! descriptions and have no state; they get no mark.
 
 use super::*;
 
@@ -39,6 +39,11 @@ impl SettingsPage {
                 t!("runtime.title"),
                 self.runtime_stands().map(|(status, _)| status),
                 self.runtime_rows(window, cx),
+            ),
+            (
+                t!("window_bar.title"),
+                self.window_bar_stands().map(|(status, _)| status),
+                self.window_bar_rows(window, cx),
             ),
             (t!("settings.shortcuts"), None, shortcuts),
             (t!("settings.installation"), None, installation),

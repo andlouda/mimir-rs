@@ -215,8 +215,9 @@ impl Workspace {
     }
 
     /// Gives a pane the keyboard, and brings it back first if it is
-    /// minimised.
-    fn go_to_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+    /// minimised. The way of a row of the overview and of a tab of the
+    /// strip at the top of the window (`titlebar`).
+    pub(super) fn go_to_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if !self.panes.contains_key(&pane) {
             return;
         }
