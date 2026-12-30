@@ -116,7 +116,7 @@ Sieh es an, wenn ein Agent Zugang hatte. Ein Ja zu einer Zeit, in der du nicht a
 
 ## Bekannte Lücken dieses Stands
 
-- **Zwei Mimir-Fenster zugleich.** Ein Nein gewinnt in den geprüften Fällen gegen ein älteres Ja. Nicht bewiesen ist es für einen Absturz oder Stromausfall mitten im Schreiben und dann, wenn ein anderes Programm Mimirs Dateien festhält. Wer sicher gehen will, arbeitet mit einem Fenster.
+- **Zwei Mimir-Fenster zugleich.** Ein Nein gewinnt in den geprüften Fällen gegen ein älteres Ja, auch wenn Mimir mitten in diesem Ja beendet wird und wenn ein anderes Programm Mimirs Dateien festhält. Die Tests spielen das Ende eines Laufs nach, keinen Stromausfall. Sagst du ein Nein, während ein anderes Programm die Dateien festhält, liegt es in einer eigenen Datei; löscht ein Programm mit deinen Rechten die, bevor Mimir sie übernommen hat, und läuft dabei kein Mimir, fällt das nicht auf.
 - **Frühere Sitzungen.** Wann eine Sitzung begann, schreibt der Agent selbst in ihre Datei. Trägt er eine falsche, spätere Zeit ein, kann Mimir sie ohne Isolation fortsetzen. Wo das Dateisystem sagt, wann eine Datei angelegt wurde, braucht er dafür eine neue Datei; eine Kopie genügt. Mit einem Tresor kommt jede isoliert zurück.
 - **Viele Verbindungen auf einmal.** Mimir prüft höchstens 16 neue Verbindungen von KI-Clients zugleich. Ein Programm, das viele Prozesse startet, kann deinen Client dabei verdrängen.
 - **Der Vermerk über isolierte Sitzungen** trägt kein Siegel; siehe "Isolierte Panes".

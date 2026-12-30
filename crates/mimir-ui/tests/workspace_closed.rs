@@ -192,6 +192,16 @@ fn the_window_says_how_an_isolation_came(cx: &mut TestAppContext) {
         rows: 24,
     });
     assert_eq!(began(&mut setup, 3), IsolatedHow::Carried);
+
+    // What it showed before is closed, and nobody reads on in it. Fails if the
+    // user is told that clients read what comes from here on.
+    setup.event(Event::PaneClosedToClients {
+        pane: PaneId(3),
+        why: ClosedWhy::Entered,
+    });
+    let said = notice_of(&mut setup).expect("the user is told");
+    let expected = mimir_ui::text("notice.pane_began_closed_isolated", "en");
+    assert_eq!(said, expected.replace("%{pane}", "3"));
 }
 
 /// Entries that do not read, and a client that was turned away, are told
