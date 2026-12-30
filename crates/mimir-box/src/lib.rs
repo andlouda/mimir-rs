@@ -17,6 +17,11 @@
 //! Every step fails closed: [`Refused`] says which one, and no program was
 //! started. There is no way from here to a program without a box.
 //!
+//! The walls hide files. What a program reaches at the moment it connects
+//! (a name that is no file, a port of this machine, a socket under a name it
+//! got later) is the guard's ([`guard`], [`reach`]): a filter over the first
+//! process inside and everything below it, answered by the outer process.
+//!
 //! This crate knows no path of Mimir's and no text for the user: which places
 //! are hidden is the caller's to say ([`Plan`]), and so is the sentence.
 
@@ -30,13 +35,16 @@ use std::process::{Command, ExitStatus, Stdio};
 use rustix::pipe::PipeFlags;
 use rustix::process::{DumpableBehavior, Pid, Signal, WaitOptions};
 
+mod guard;
 mod left_behind;
 mod other_ways;
+mod reach;
 mod relay;
 mod sys;
 mod walls;
 
 pub use left_behind::remove_left_in;
+pub use reach::vouched_by;
 pub use walls::{Hide, LetIn, Own, Plan, FRESH};
 
 /// The exit code of a box that was not made.
@@ -88,11 +96,16 @@ pub enum Step {
     Search,
     /// A socket that is not let in has a second name nobody found.
     Linked,
+    /// The guard over what a program reaches: the kernel is too old for it
+    /// (before 5.19), forbids it, or the first process inside did not hand
+    /// it over.
+    Guard,
 }
 
 impl Step {
     /// Every step.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
+        Self::Guard,
         Self::Search,
         Self::Linked,
         Self::Snapshot,
@@ -124,6 +137,7 @@ impl Step {
             Self::Snapshot => "snapshot",
             Self::Search => "search",
             Self::Linked => "linked",
+            Self::Guard => "guard",
         }
     }
 
@@ -252,8 +266,14 @@ fn start_inside(
     // was covered, or in the `/proc` of outside, and an open directory leads
     // past every mount. The first one inside goes there again by its name.
     std::env::set_current_dir("/").map_err(at)?;
+    let at_guard = |error: io::Error| Refused::at(Step::Guard, error);
+    let mut hand_over = guard::HandOver::new().map_err(at_guard)?;
+    let (Some(words), Some(kept)) = (hand_over.words(), hand_over.theirs.take()) else {
+        return Err(at_guard(io::ErrorKind::InvalidData.into()));
+    };
     let mut command = Command::new("/proc/self/exe");
     command
+        .env(guard::HANDED, words)
         .arg0("mimir")
         .args(&job.first)
         .arg(directory)
@@ -264,18 +284,30 @@ fn start_inside(
     for name in &job.forget {
         command.env_remove(name);
     }
-    let started = sys::start_first(&mut command, walls::enter, tells);
+    let started = sys::start_first(&mut command, walls::enter, tells, kept);
     // With the command go this process's copies of the terminal inside, so
     // that its end is heard, and of the pipe.
     drop(command);
-    started.map_err(|error| {
+    let mut child = started.map_err(|error| {
         let mut step = [0_u8; 1];
         let step = match File::from(told).read(&mut step) {
             Ok(1) => Step::of_number(step[0]),
             _ => None,
         };
         Refused::at(step.unwrap_or(Step::Start), error)
-    })
+    })?;
+    // Nothing runs inside before the guard is in this process's hands: the
+    // first one inside waits for it. Without it there is no box.
+    let guarded = hand_over
+        .take(child.id())
+        .and_then(|listener| Ok((listener, reach::Around::of(child.id(), &job.plan)?)))
+        .and_then(|(listener, around)| guard::watch(listener, around));
+    if let Err(error) = guarded {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(at_guard(error));
+    }
+    Ok(child)
 }
 
 /// What the first process inside does: it starts the program in
@@ -294,6 +326,9 @@ pub fn first_inside(directory: PathBuf, program: &[OsString]) -> Result<u8, Refu
             io::ErrorKind::InvalidInput.into(),
         ));
     };
+    // Before anything else: from here on this process, and everything it
+    // starts, reaches only what the outer process allows (`guard`).
+    guard::raise().map_err(|error| Refused::at(Step::Guard, error))?;
     // Nobody in the box attaches to this process: it could be made to forget
     // that it ends with the outer one. The mark goes with `exec`, so the
     // program can be looked into as anywhere.
@@ -308,7 +343,7 @@ pub fn first_inside(directory: PathBuf, program: &[OsString]) -> Result<u8, Refu
     let _ = std::env::set_current_dir(directory)
         .or_else(|error| home.map_or(Err(error), std::env::set_current_dir));
     let mut command = Command::new(name);
-    command.args(arguments);
+    command.args(arguments).env_remove(guard::HANDED);
     let child = sys::start_on_its_terminal(&mut command, &HANDED_ON)
         .map_err(|error| Refused::at(Step::Program, error))?;
     let child = i32::try_from(child.id())

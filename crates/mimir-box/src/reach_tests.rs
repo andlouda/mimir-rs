@@ -1,0 +1,120 @@
+//! What the guard reads before it judges: the lists of the system and the
+//! addresses a call names. Nothing here makes a box.
+
+use super::*;
+
+/// The line the system writes for a socket with a name that is no file.
+fn line(socket: u64, shown: &str) -> String {
+    format!("0000000040bf21d5: 00000002 00000000 00010000 0001 01 {socket} {shown}\n")
+}
+
+/// Fails if a socket of that name is missed, if one whose name only looks
+/// the same in the list is left out, or if a line a program wrote into the
+/// list through a name of its own is taken for a socket.
+#[test]
+fn every_socket_shown_under_a_name_is_found_and_nothing_else_is() {
+    let list = [
+        "Num       RefCount Protocol Flags    Type St Inode Path\n".to_owned(),
+        line(11, "@x11"),
+        line(12, "/run/user/1000/bus"),
+        line(13, "@a@b"),
+        line(14, "@other"),
+    ]
+    .concat();
+    assert_eq!(named_so(list.as_bytes(), b"x11"), vec![Some(11)]);
+    // The byte 0 and the sign `@` look the same in the list.
+    assert_eq!(named_so(list.as_bytes(), b"a\0b"), vec![Some(13)]);
+    assert_eq!(named_so(list.as_bytes(), b"a@b"), vec![Some(13)]);
+    assert!(named_so(list.as_bytes(), b"nobody").is_empty());
+    // A name with a line break in it ends like the name asked for: the line
+    // does not read as one of the kernel, and counts as a socket nobody
+    // knows.
+    let forged = [list.clone(), line(15, "@p\n9 @x11")].concat();
+    assert_eq!(named_so(forged.as_bytes(), b"x11"), vec![Some(11), None]);
+}
+
+/// Fails if a listener at a port is missed in either list, or a socket that
+/// only has the port as its own end of a connection counts as one.
+#[test]
+fn the_sockets_at_a_port_are_read_from_the_lists_of_the_system() {
+    let head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+    let listens = "  12: 0100007F:DBA9 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4529356 1 0000000004d751b4 100 0 0 10 0\n";
+    let connected = "  13: 0100007F:DBA9 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 77 1 0000000004d751b4 100 0 0 10 0\n";
+    let list = [head, listens, connected].concat();
+    assert_eq!(at_port(&list, 0xDBA9, true), vec![Some(4_529_356)]);
+    assert_eq!(at_port(&list, 0xDBA9, false), vec![Some(4_529_356), Some(77)]);
+    assert!(at_port(&list, 0xDBAA, true).is_empty());
+    let cut = [head, "  12: 0100007F:DBA9 00000000:0000 0A\n"].concat();
+    assert_eq!(at_port(&cut, 0xDBA9, true), vec![None]);
+}
+
+/// Fails if an address that reaches this machine is taken for one of the
+/// network, or the other way round, before the system is asked.
+#[test]
+fn what_an_address_says_of_itself_is_read_before_the_system_is_asked() {
+    let of = |text: &str| leads_by_itself(text.parse().expect("an address"));
+    for here in ["127.0.0.1", "127.8.9.10", "0.0.0.0", "::1", "::"] {
+        assert_eq!(of(here), Some(Leads::Here), "{here}");
+    }
+    for all in ["224.0.0.251", "255.255.255.255", "ff02::fb"] {
+        assert_eq!(of(all), Some(Leads::ToEverybody), "{all}");
+    }
+    for asked in ["192.168.1.5", "8.8.8.8", "2001:db8::1", "fe80::1"] {
+        assert_eq!(of(asked), None, "{asked}");
+    }
+    // An address of the older kind in the dress of the newer one.
+    let dressed = [&[10_u8, 0][..], &[0, 80], &[0; 4], &[0; 10], &[0xff, 0xff, 127, 0, 0, 1], &[0; 4]].concat();
+    let (to, port, _) = newer(&dressed).expect("reads");
+    assert_eq!((leads_by_itself(to), port), (Some(Leads::Here), 80));
+}
+
+/// Fails if the question about a route is not what the kernel reads, or its
+/// answer is read wrongly: a way to this machine would count as one away.
+#[test]
+fn the_question_about_a_route_and_its_answer() {
+    let question = route_question("192.168.1.5".parse().expect("an address"), 0);
+    assert_eq!(question.len(), 16 + 12 + 8);
+    assert_eq!(u32::from_ne_bytes(question[..4].try_into().expect("four")), 36);
+    assert_eq!(u16::from_ne_bytes(question[4..6].try_into().expect("two")), 26);
+    assert_eq!((question[16], question[17]), (libc::AF_INET as u8, 32));
+    assert_eq!(&question[32..], &[192, 168, 1, 5]);
+    let newer = route_question("fe80::1".parse().expect("an address"), 3);
+    assert_eq!(newer.len(), 16 + 12 + 20 + 8);
+    assert_eq!(newer[17], 128);
+    let answer = |kind: u16, at_23: u8| {
+        let mut answer = vec![0_u8; 28];
+        answer[4..6].copy_from_slice(&kind.to_ne_bytes());
+        answer[23] = at_23;
+        answer
+    };
+    assert_eq!(route_answer(&answer(24, 1)), Some(Leads::Away));
+    assert_eq!(route_answer(&answer(24, 2)), Some(Leads::Here));
+    assert_eq!(route_answer(&answer(24, 3)), Some(Leads::ToEverybody));
+    assert_eq!(route_answer(&answer(24, 7)), Some(Leads::Nowhere(libc::ENETUNREACH)));
+    let mut refused = answer(2, 0);
+    refused[16..20].copy_from_slice(&(-libc::EHOSTUNREACH).to_ne_bytes());
+    assert_eq!(route_answer(&refused), Some(Leads::Nowhere(libc::EHOSTUNREACH)));
+    assert_eq!(route_answer(&answer(3, 1)), None);
+    assert_eq!(route_answer(&[0; 8]), None);
+}
+
+/// Fails if the name servers of the machine are not read, or a word that is
+/// no address is taken for one.
+#[test]
+fn the_name_servers_of_the_machine() {
+    let text = "# made by somebody\nnameserver 127.0.0.53\noptions edns0\nnameserver fe80::1%eth0\nnameserver nobody\nsearch lan\n";
+    let read: Vec<String> = name_servers_in(text).iter().map(ToString::to_string).collect();
+    assert_eq!(read, ["127.0.0.53", "fe80::1"]);
+}
+
+/// Fails if a name that says who made a connection is read from a name
+/// that is not exactly one, or not written as it is read.
+#[test]
+fn the_name_that_says_who_connected() {
+    let name = vouching_name(4711, 815, 3);
+    assert_eq!(&name[..3], &[(libc::AF_UNIX as u16).to_ne_bytes()[0], (libc::AF_UNIX as u16).to_ne_bytes()[1], 0]);
+    assert_eq!(vouched_by(&name[3..]), Some((4711, 815)));
+    for other in [&b"mimir-box:4711:815"[..], b"mimir-box:4711:815:3:9", b"mimir-box:a:815:3", b"x:1:2:3", b""] {
+        assert_eq!(vouched_by(other), None);
+    }
+}
