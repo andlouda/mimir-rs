@@ -80,6 +80,15 @@ fn planned_with(
     variable: &dyn Fn(&str) -> Option<OsString>,
     list: &dyn Fn(&Path) -> Found,
 ) -> io::Result<Plan> {
+    planned_where(variable, list, &|| Ok(Vec::new()))
+}
+
+/// The same on a machine where programs listen at these names.
+fn planned_where(
+    variable: &dyn Fn(&str) -> Option<OsString>,
+    list: &dyn Fn(&Path) -> Found,
+    sockets: &dyn Fn() -> io::Result<Vec<PathBuf>>,
+) -> io::Result<Plan> {
     let mut bases = Bases::of(|name| variable(name)?.into_string().ok(), USER);
     // Its own program, and a helper that is reached over a link.
     bases.programs = vec!["/home/u/.local/bin/mimir".into(), HELPER.into()];
@@ -91,6 +100,13 @@ fn planned_with(
             variable,
             list,
             can_change: &changes,
+            sockets,
+            names: &|link| {
+                (link == Path::new("/run/current-system")).then(|| "/nix/store/x-system".into())
+            },
+            whole: &|name| {
+                (name == Path::new("/etc/resolv.conf")).then(|| "/run/connman/resolv.conf".into())
+            },
         },
     )
 }
@@ -422,4 +438,229 @@ fn the_places_of_two_environments_count_together() {
         assert!(both.entries.contains(path));
     }
     assert_eq!(one.clone().and(one.clone()), one);
+}
+
+/// The class behind the system bus, LXD, Incus and libvirt ("Warum die Box ab
+/// Werk noch aus ist"). Fails if `/run` is given by what is hidden again, so
+/// that the next service nobody thought of is seen: take the cover on `RUN`
+/// out of `of_the_machine`, or put a name into `OF_RUN`.
+#[test]
+fn of_the_services_of_the_machine_only_what_is_named_is_there() {
+    let plan = planned();
+    for path in [
+        "/run/dbus/system_bus_socket",
+        "/run/libvirt/libvirt-sock",
+        "/run/incus/unix.socket",
+        "/run/lxd-installer.socket",
+        "/run/pcscd/pcscd.comm",
+        "/run/snapd.socket",
+        "/run/cups/cups.sock",
+        "/run/containerd/containerd.sock",
+        "/run/systemd/private",
+        "/run/systemd/journal/socket",
+        "/run/user/1001/bus",
+        "/run/live/overlay/rw/home/u",
+        "/run/secrets/anything",
+        "/run/a-service-of-tomorrow.sock",
+        "/var/lib/lxd/unix.socket",
+        "/var/lib/incus/unix.socket",
+    ] {
+        assert!(!is_seen(&plan, path), "{path} is seen");
+    }
+    for path in [
+        "/run/systemd/resolve/stub-resolv.conf",
+        "/run/avahi-daemon/socket",
+        "/run/media/u/stick/file",
+        // Where the file with the servers for names really lies.
+        "/run/connman/resolv.conf",
+        "/run/user/1000/gnupg/S.gpg-agent",
+    ] {
+        assert!(is_seen(&plan, path), "{path} is not let in");
+    }
+    assert!(!is_seen(&plan, "/run/connman/anything-else"));
+    // Before the directory of the login, which is let in and then covered
+    // itself: the other way round the list of the login would be gone.
+    let at = |path: &str| plan.hide.iter().position(|one| one.path == Path::new(path));
+    assert!(at("/run").unwrap() < at("/run/user/1000").unwrap());
+    let run = &plan.hide[at("/run").unwrap()];
+    assert!(!run.writable);
+    // Only what the user is to write stays to be written.
+    for one in &run.let_in {
+        let written = ["user/1000", "media", "wrappers", "setuid-programs", "privileged"];
+        let is_written = written.iter().any(|name| one.name == Path::new(name));
+        assert_eq!(one.read_only, !is_written, "{one:?}");
+    }
+}
+
+/// Fails if the programs of a system that lie behind a link in `/run` (NixOS)
+/// are gone in a box, if any other link there is made anew, or if the older
+/// name of the directory is covered where it is the same directory.
+#[test]
+fn links_to_the_programs_of_the_system_are_made_anew() {
+    let list = |directory: &Path| -> Found {
+        match directory.to_str().unwrap() {
+            "/run" => Ok(vec![
+                ("current-system".into(), What::Link),
+                ("shm".into(), What::Link),
+                ("booted-system".into(), What::Directory),
+            ]),
+            "/var" => Ok(vec![("run".into(), What::Link)]),
+            _ => machine(directory),
+        }
+    };
+    let variable = |name: &str| environment(name).map(OsString::from);
+    let plan = planned_with(&variable, &list).unwrap();
+    let run = plan.hide.iter().find(|one| one.path == Path::new("/run"));
+    assert_eq!(
+        run.unwrap().links,
+        [(
+            PathBuf::from("current-system"),
+            PathBuf::from("/nix/store/x-system")
+        )]
+    );
+    assert!(!hides(&plan, "/var/run"));
+
+    // An older system: the directory under its older name is one of its own.
+    let list = |directory: &Path| -> Found {
+        match directory.to_str().unwrap() {
+            "/var" => Ok(vec![("run".into(), What::Directory)]),
+            _ => machine(directory),
+        }
+    };
+    let plan = planned_with(&variable, &list).unwrap();
+    assert!(hides(&plan, "/var/run"));
+    assert!(!is_seen(&plan, "/var/run/dbus/system_bus_socket"));
+    assert!(is_seen(&plan, "/var/run/nscd/socket"));
+}
+
+/// Fails if the devices are given by what is hidden again (a hardware key, a
+/// serial line or what is plugged in tomorrow is then there), if one that
+/// every program needs is gone or closed to be only read, or if the links
+/// every program expects are missing: take the cover on `DEVICES` out of
+/// `of_the_machine`.
+#[test]
+fn of_the_devices_only_what_every_program_needs_is_there() {
+    let plan = planned();
+    for path in [
+        "/dev/hidraw0",
+        "/dev/bus/usb/001/004",
+        "/dev/ttyUSB0",
+        "/dev/ttyACM0",
+        "/dev/input/event3",
+        "/dev/uinput",
+        "/dev/sda",
+        "/dev/video0",
+        "/dev/snd/controlC0",
+        "/dev/mqueue/anything",
+        "/dev/kvm",
+        "/dev/a-device-of-tomorrow",
+    ] {
+        assert!(!is_seen(&plan, path), "{path} is seen");
+    }
+    for path in ["/dev/null", "/dev/urandom", "/dev/tty", "/dev/ptmx", "/dev/pts/0"] {
+        assert!(is_seen(&plan, path), "{path} is not let in");
+    }
+    let devices = plan.hide.iter().find(|one| one.path == Path::new("/dev"));
+    let devices = devices.unwrap();
+    assert!(!devices.writable);
+    // A mount that is only read opens no device.
+    assert!(devices.let_in.iter().all(|one| !one.read_only));
+    let names: Vec<_> = devices.links.iter().map(|(name, _)| name.clone()).collect();
+    assert_eq!(
+        names,
+        ["fd", "stdin", "stdout", "stderr"].map(PathBuf::from)
+    );
+
+    // Where the device for new terminals is a link (in a container), it is
+    // made as one and not looked for as a device.
+    let list = |directory: &Path| -> Found {
+        match directory.to_str().unwrap() {
+            "/dev" => Ok(vec![("ptmx".into(), What::Link), ("null".into(), What::Other)]),
+            _ => machine(directory),
+        }
+    };
+    let variable = |name: &str| environment(name).map(OsString::from);
+    let plan = planned_with(&variable, &list).unwrap();
+    let devices = plan.hide.iter().find(|one| one.path == Path::new("/dev"));
+    let devices = devices.unwrap();
+    assert!(devices.let_in.iter().all(|one| one.name != Path::new("ptmx")));
+    assert!(devices
+        .links
+        .contains(&(PathBuf::from("ptmx"), PathBuf::from("pts/ptmx"))));
+}
+
+/// The rule for whoever listens: what is not let in is covered, wherever it
+/// lies. Fails if a socket in the home or of a service is left reachable, if
+/// one a pane needs is covered, or if a variable that names a whole directory
+/// lets everything below it in: take `is_let_in` out of `plan`.
+#[test]
+fn whoever_listens_and_is_not_let_in_is_covered() {
+    let sockets = Instance::PRODUCTION.runtime(text).unwrap();
+    let control = sockets.join("control.sock");
+    let listening = move || -> io::Result<Vec<PathBuf>> {
+        Ok(vec![
+            "/home/u/.cache/nvim/server.sock".into(),
+            "/var/lib/sss/pipes/private/sbus".into(),
+            "/home/u/.gnupg/S.gpg-agent".into(),
+            "/home/u/.gnupg/planted".into(),
+            "/home/u/.gnupg/deeper/S.gpg-agent".into(),
+            "/run/user/1000/gnupg/d.abc/S.gpg-agent".into(),
+            "/tmp/ssh-abc/agent.7".into(),
+            "/tmp/ssh-abc/agent.8".into(),
+            control.clone(),
+        ])
+    };
+    let variable = |name: &str| environment(name).map(OsString::from);
+    let plan = planned_where(&variable, &machine, &listening).unwrap();
+    let covered: Vec<&str> = plan.sockets.iter().map(|one| one.to_str().unwrap()).collect();
+    assert_eq!(
+        covered,
+        [
+            "/home/u/.cache/nvim/server.sock",
+            "/var/lib/sss/pipes/private/sbus",
+            "/home/u/.gnupg/planted",
+            "/home/u/.gnupg/deeper/S.gpg-agent",
+            "/tmp/ssh-abc/agent.8",
+        ]
+    );
+
+    // A variable that names everything lets nothing more in.
+    let everything = |name: &str| match name {
+        "SSH_AUTH_SOCK" | "GNUPGHOME" => Some(OsString::from("/")),
+        _ => environment(name).map(OsString::from),
+    };
+    let plan = planned_where(&everything, &machine, &listening).unwrap();
+    assert!(plan
+        .sockets
+        .contains(&PathBuf::from("/home/u/.cache/nvim/server.sock")));
+    assert!(plan
+        .sockets
+        .contains(&PathBuf::from("/var/lib/sss/pipes/private/sbus")));
+
+    // Where the system does not say who listens, no box is made.
+    let unknown = || -> io::Result<Vec<PathBuf>> { Err(io::ErrorKind::NotFound.into()) };
+    assert!(planned_where(&variable, &machine, &unknown).is_err());
+}
+
+/// Fails if a name is cut at a blank, if a socket without a name or one in no
+/// directory counts, or if the head of the listing is read as a socket.
+#[test]
+fn the_names_of_sockets_are_read_to_the_end_of_the_line() {
+    let listing = "\
+Num       RefCount Protocol Flags    Type St Inode Path
+0000000000000000: 00000002 00000000 00010000 0001 01 21837 /run/dbus/system_bus_socket
+0000000000000000: 00000002 00000000 00010000 0001 01 30112 @/tmp/.X11-unix/X0
+0000000000000000: 00000003 00000000 00000000 0001 03 40991
+0000000000000000: 00000002 00000000 00010000 0001 01 51077 /home/u/my project/dev.sock
+0000000000000000: 00000002 00000000 00000000 0002 01 51078 relative.sock
+0000000000000000: 00000002 00000000 00010000 0001 01 21837 /run/dbus/system_bus_socket
+";
+    assert_eq!(
+        names_of_sockets(listing),
+        [
+            Path::new("/run/dbus/system_bus_socket"),
+            Path::new("/home/u/my project/dev.sock"),
+        ]
+    );
+    assert!(names_of_sockets("").is_empty());
 }
