@@ -447,8 +447,10 @@ fn a_request_is_allowed_or_barred_and_never_both() {
     // process runs in an isolated pane, the form over a stored profile, and
     // the four of 29 and 30 December 2026: a proof by one hardware key for
     // another, taking it back, a master password by a key, and keeping only
-    // the ways into the vault that are here.
-    assert_eq!(listed, 103);
+    // the ways into the vault that are here; and the three about what a pane
+    // runs in: opening one in a named runtime, asking what each runs in, and
+    // whether this machine makes a box.
+    assert_eq!(listed, 106);
     // What only a page may read is among what may be asked at all.
     for name in STATUS_READS {
         assert!(MAY_BE_ASKED.contains(&name), "{name}");
