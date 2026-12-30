@@ -2892,16 +2892,57 @@ Aus der Umgebung verschwinden die Variablen, die dorthin zeigen: `TMUX`, `TMUX_P
 
 **Kein Filter für Systemaufrufe (seccomp) in diesem Paket.** In der eigenen Prozesswelt kann ein Programm nur Prozesse seines eigenen Panes verfolgen und beenden. Das schadet keinem anderen, und Debugger gehen weiter.
 
+### Die Wache am Ort des Zugriffs
+
+(30. Dezember 2026; Vorgabe des Eigentümers: "es muss alles sicher und stabil sein fuers MVP". Geschrieben, nie gebaut und nie gelaufen; was hier steht, ist am Quelltext und an den Handbuchseiten des Kernels geprüft, Aussagen aus dem Gedächtnis sind so markiert.)
+
+**Warum.** Die Wände verdecken Dateinamen, so wie sie sind, wenn die Box entsteht. Ein Programm erreicht einen Dienst aber in dem Moment, in dem es sich verbindet, und nicht nur über Dateinamen: über einen Namen, der keine Datei ist (abstrakter Socket; der X-Server lauscht an einem), über einen Port dieses Rechners, über einen Socket, der seinen Namen erst später bekam (umbenannt, verlinkt, nach dem Öffnen des Panes angelegt). Diese Klasse schließt keine Liste von Namen. Sie wird dort geschlossen, wo der Zugriff geschieht.
+
+**Wie.**
+
+- **Ein Filter des Kernels** (seccomp) liegt über dem ersten Prozess in der Box und allem, was er startet. Er lässt sich nicht abnehmen. Jeder Aufruf, der sagt, wohin etwas geht (`connect`, `sendmsg`, `sendmmsg`, und `sendto` mit Adresse), hält an, und der äußere Prozess (`mimir box`) wird gefragt.
+- **Der äußere Prozess macht den Aufruf selbst.** Wohin ein Aufruf zeigt, steht im Speicher des Programms, und ein zweiter Thread kann es ändern, nachdem jemand hingesehen hat; ließe man den Aufruf danach weiterlaufen, läse der Kernel es noch einmal. Deshalb wird die Adresse einmal kopiert, beurteilt, und der Aufruf mit der Kopie auf einem zweiten Deskriptor desselben Sockets gemacht. Das Programm bekommt das Ergebnis. Nach einem Blick in den Speicher wird nie etwas durchgelassen.
+- **Was der Filter allein entscheidet**, braucht keinen Blick in den Speicher: Einen Socket gibt es nur für diesen Rechner (`AF_UNIX`), für das Netz (`AF_INET`, `AF_INET6`, ohne SCTP) und für Fragen an den Kernel nach Routen und Sockets. `io_uring`, über das sich am Filter vorbei senden ließe, gibt es in einer Box nicht. Programme für eine andere Wortbreite (32 Bit) bekommen für jeden Aufruf "gibt es nicht".
+- **Fehlt die Wache, gibt es keine Box** (Schritt `guard`): auf einem Kernel vor 5.19, wo eine Richtlinie den Filter verbietet, oder wenn der erste Prozess sie nicht übergibt. Endet der äußere Prozess, scheitert jeder angehaltene Aufruf, und die Box endet mit ihm.
+
+**Was erlaubt ist** (eine Liste; alles andere scheitert mit "nicht erlaubt"):
+
+| Wohin | Erlaubt |
+| --- | --- |
+| Socket mit Dateinamen, der hineingelassen wurde (Mimirs Steuer- und Hook-Socket, SSH- und GnuPG-Agent, die sieben Sockets für Namen und Nutzer) | ja. Die Datei wird so geöffnet, wie das Programm sie sieht, und festgehalten; verbunden wird durch genau diese Datei. Verglichen wird mit dem, was jetzt an den hineingelassenen Namen liegt, also auch nach einem Neustart des Dienstes. |
+| Socket mit Dateinamen, an dem ein Prozess dieser Box lauscht (tmux in der Box, ein Sprachserver) | ja, ab Kernel 6.5: Der Kernel sagt an der Verbindung selbst, welcher Prozess zu lauschen begann, mit einem Griff, der dieser Prozess bleibt (`SO_PEERPIDFD`). Lauscht dort jemand von außerhalb, wird die Verbindung sofort beendet, ohne dass ein Byte gesendet wurde. |
+| Jeder andere Socket mit Dateinamen | nein, unter welchem Namen auch immer er erreicht wird |
+| Socket ohne Dateinamen (abstrakt) | nur, wenn jeder Socket dieses Namens in der Liste des Systems einem Prozess dieser Box gehört. X11 und der Sitzungsbus also nicht. |
+| Dieser Rechner über irgendeine seiner Adressen (`127.0.0.1`, `::1`, `0.0.0.0`, die eigene Adresse im Netz) | nur ein Port, an dem niemand lauscht, der nicht zu dieser Box gehört (der Entwicklungsserver und der Test im selben Pane gehen), und Port 53 der Nameserver aus `/etc/resolv.conf` |
+| Alle auf einmal (Broadcast, Multicast) | nein |
+| Das Netz | wie ohne Box, auch Container und virtuelle Maschinen auf diesem Rechner, die eine eigene Adresse haben |
+| Der Kernel (Routen, Sockets) | ja; andere Prozesse auf diesem Weg nicht |
+
+**Wer verbunden hat.** Weil der äußere Prozess verbindet, nennt das System ihn als Gegenseite. Bevor er einen Socket mit etwas Hineingelassenem verbindet, gibt er dem Socket deshalb einen Namen ohne Datei, der sagt, für welchen Prozess er verbindet (`mimir-box:<äußerer>:<Prozess>:<Zähler>`). Mimirs Kern liest ihn (`lineage::number_of_connection`) und glaubt ihm nur, wenn drei Dinge stimmen: Der Name nennt genau den Prozess, den das System als Gegenseite nennt; dieser Prozess ist dieses Programm (Gerät und Inode seiner Datei); der genannte Prozess stammt von ihm ab. Sonst steht der Prozess, den das System nennt, für sich selbst. Ein Programm in einer Box kann den Namen nicht fälschen: Einen Socket, der schon einen Namen hat, verbindet die Wache mit nichts Hineingelassenem. Anpinnen, Abstammung und Isolation sehen damit dieselben Prozesse wie ohne Wache.
+
+**Was sie kostet.**
+
+- Jede neue Verbindung und jedes `sendmsg` geht einmal durch den äußeren Prozess (Größenordnung Zehntelmillisekunden, eine Verbindung zu einem eigenen Port dieses Rechners einige Millisekunden; nicht gemessen). `write`, `send` und `read` auf einer stehenden Verbindung berührt die Wache nicht.
+- Ein Programm, das mit `sendmsg` sehr viel sendet (gRPC, .NET), wird langsamer. Mehr als 1 MiB je Aufruf geht nicht auf einmal: Ein Strom bekommt gesagt, wie viel ging; eine einzelne größere Nachricht scheitert.
+- Zwischen zwei Panes geht nichts mehr über `localhost` und nichts über Sockets: ein Server in einem Pane, der Aufruf in einem anderen. Im selben Pane geht es.
+- Ein Socket im Heimatverzeichnis, an dem ein Programm der Box lauscht, ist auf einem Kernel vor 6.5 (Debian 12 ab Werk) aus der Box nicht erreichbar; ebenso überall einer, dessen lauschender Prozess sich danach beendet hat (`ssh` mit `ControlPersist`: es verbindet dann neu). Datagramm-Sockets mit Dateinamen gehen nur zu Hineingelassenem.
+- Kein `io_uring`, keine 32-Bit-Programme, kein SCTP, keine anderen Arten von Sockets (Bluetooth, CAN, `AF_PACKET`, `AF_ALG`). Ein Programm, das selbst einen solchen Filter mit Rückfrage setzt (manche Sandkästen), bekommt "belegt".
+- `Strg+C` wirkt auf ein Programm, das das Signal selbst behandelt, erst, wenn ein gerade laufender Verbindungsaufbau zu Ende ist (der Kernel lässt einen angenommenen Aufruf nur für tödliche Signale los).
+- Ein Programm, das mit dem Signal für eine geschlossene Leitung rechnet, bekommt es vom äußeren Prozess nachgereicht, also einen Augenblick später.
+
+**Was sie nicht hält.** Dienste auf anderen Rechnern, auch Container und virtuelle Maschinen dieses Rechners mit eigener Adresse. Die Nameserver des Rechners (gewollt). Was die Agenten und die Sockets für Namen und Nutzer selbst tun (gewollt). Einen Lauscher, der einen Port übernimmt, in dem Augenblick zwischen dem Blick in die Liste und der Verbindung (Millisekunden; herbeiführen kann das nur, wer außerhalb der Box lauscht). Prozesse der Box in einem eigenen Prozess-Namensraum zählen nicht als "diese Box": Was sie anbieten, ist aus der Box nicht erreichbar (strenger, nicht offener). Alles, was kein Senden ist: Dateien im Heimatverzeichnis, der Schlüsselring der Sitzung.
+
+**Die Suche nach Sockets bleibt als zweite Linie** ("Wer lauscht"): Ein verdeckter Socket wird gar nicht erst berührt, während die Wache bei einem fremden Socket mit Dateinamen erst nach dem Verbinden weiß, wer lauscht, und dann sofort beendet. Was dort unter "Die Grenze" steht, hält jetzt die Wache.
+
 ### Was die Box nicht hält
 
 - `ssh` aus dem Pane auf denselben Rechner: Das ist eine neue Anmeldung ohne Box.
 - **Das Heimatverzeichnis:** Alle Panes teilen es und können darin schreiben. Eine Datei, die ein Programm schreibt und die du oder ein Programm von dir später ausführt, läuft dann ohne Box (`~/.bashrc`, Git-Hooks; auch `~/.ssh/config`, die das `ssh` liest, das Mimir für einen Host startet).
 - Die Schlüssel der KI-Clients (`client-keys` neben den Einstellungen): In jeder Box lesbar, geschützt durch das Anpinnen.
 - Ein Programm, dem du Docker oder `sudo` ohne Passwort auf anderem Weg gibst.
-- Tasten und Bildschirm unter X11 oder Xwayland, wo eine Anzeige läuft: Der X-Server hört auch auf einen Socket ohne Dateinamen.
-- Das Netz und Sockets ohne Dateinamen: Beides teilen sich alle Panes.
-- GnuPG und der SSH-Agent: Jedes Pane kann sie benutzen. Und ein Socket im Heimatverzeichnis oder unter `/var`, an dem erst nach dem Öffnen des Panes jemand zu lauschen beginnt oder den die Suche nicht fand, weil sein Verzeichnis umbenannt oder verschoben wurde (die genaue Liste: "Wer lauscht", "Die Grenze").
-- Was über das Netz dieses Rechners erreichbar ist (ein Dienst auf `localhost`: Docker über TCP, CUPS, ein Entwicklungsserver).
+- Das Netz zu anderen Rechnern: Das teilen sich alle Panes. (Sockets ohne Dateinamen, also auch X11 und Xwayland, hält seit dem 30. Dezember 2026 die Wache.)
+- GnuPG und der SSH-Agent: Jedes Pane kann sie benutzen.
+- Ein Dienst dieses Rechners, der eine eigene Adresse hat (ein Container, eine virtuelle Maschine): Für die Wache ist das ein anderer Rechner. Was an einer Adresse dieses Rechners selbst lauscht, hält sie ("Die Wache am Ort des Zugriffs").
 - Was unter einer Decke gelöscht und neu angelegt wird: Der Kernel nimmt die Decke dann weg. Das kann nur ein Programm, bei dem sie nicht liegt, und es betrifft einzeln Verdecktes (ein neu gestartetes Docker, ein von Mimir neu angelegtes Verzeichnis), nicht `/tmp` und nicht das Laufzeitverzeichnis.
 - Mimirs Programm nach einem Update, in jeder Box, die älter ist (siehe "Welches Programm die Box ist").
 - `/var/tmp`: Alle Panes teilen es.
@@ -2910,7 +2951,7 @@ Aus der Umgebung verschwinden die Variablen, die dorthin zeigen: `TMUX`, `TMUX_P
 - Das Beenden über Prozessgruppen: Ein Programm kann sich in einem eigenen Namensraum eine neue Sicht auf seine Gruppe einhängen. Gehört sie dem Nutzer, kann es alles darin beenden (nicht lesen und nicht hineintippen).
 - Root, der Kernel und Panes ohne Box: Ein Programm in einem Pane ohne Box erreicht jedes andere Pane.
 
-**Was in der Box anders ist:** `sudo`, `su` und jedes andere Programm mit Setuid-Recht wirken nicht. `ps` und `kill` sehen nur das eigene Pane. Dateien von root erscheinen als `nobody`. Zwei Panes teilen sich keinen gemeinsamen Speicher, keine Semaphore und keine Nachrichtenschlangen nach System V mehr (ein Datenbankserver in einem Pane und ein Werkzeug in einem anderen, das so mit ihm spricht, finden sich nicht). Es gibt keinen Schlüsselbund, kein `systemctl --user` und keine Programme mit Fenster. **Mit dem Programm des Panes endet alles, was es gestartet hat**, auch ein Prozess im Hintergrund, den `nohup` oder ein doppelter Fork sonst überleben ließe. Geht das Terminal des Panes weg (geschlossen, Sitzung beendet), bekommt das Programm das Signal dafür und eine Sekunde; dann beendet der äußere Prozess die Box, was das Programm auch mit dem Signal tut (Befund A8), und räumt ihr `/tmp` weg. Der Kern wartet bei einem Pane ohne tmux zwei Sekunden, bevor er den äußeren Prozess selbst beendet (Befund N7).
+**Was in der Box anders ist:** `sudo`, `su` und jedes andere Programm mit Setuid-Recht wirken nicht (`sudo` bricht schon ab, weil seine eigenen Dateien dort `nobody` gehören). **Die weiteren Gruppen des Nutzers** zeigt `id` als `nogroup`, und wechseln lassen sie sich nicht (`newgrp`, `sg`): Ein gewöhnlicher Nutzer kann in seinem Namensraum nur eine Gruppe benennen, und `setgroups` ist dort gesperrt (`user_namespaces(7)`). Die Zugriffsrechte, die sie geben, sollten für Dateien bleiben (aus dem Gedächtnis; am gebauten Programm zu prüfen); was über sie erreichbar wäre und ein Socket ist (Docker, libvirt), ist verdeckt. Also: kein `sudo`, kein Docker, und Programme, die ihre Gruppe prüfen (`dialout`, `kvm`), sehen sie nicht. Was die Wache kostet, steht in ihrem Abschnitt. `ps` und `kill` sehen nur das eigene Pane. Dateien von root erscheinen als `nobody`. Zwei Panes teilen sich keinen gemeinsamen Speicher, keine Semaphore und keine Nachrichtenschlangen nach System V mehr (ein Datenbankserver in einem Pane und ein Werkzeug in einem anderen, das so mit ihm spricht, finden sich nicht). Es gibt keinen Schlüsselbund, kein `systemctl --user` und keine Programme mit Fenster. **Mit dem Programm des Panes endet alles, was es gestartet hat**, auch ein Prozess im Hintergrund, den `nohup` oder ein doppelter Fork sonst überleben ließe. Geht das Terminal des Panes weg (geschlossen, Sitzung beendet), bekommt das Programm das Signal dafür und eine Sekunde; dann beendet der äußere Prozess die Box, was das Programm auch mit dem Signal tut (Befund A8), und räumt ihr `/tmp` weg. Der Kern wartet bei einem Pane ohne tmux zwei Sekunden, bevor er den äußeren Prozess selbst beendet (Befund N7).
 
 ### Wer ist wer
 
@@ -2918,7 +2959,7 @@ Von außen ist der erste Prozess eines Panes mit Box der äußere (`mimir box`);
 
 - **Mimir selbst wird nur an der Nummer des laufenden Kerns erkannt** (`peer_lineage`), nicht an Name oder Pfad des Programms. `mimir box` ist dasselbe Programm, beendet die Kette der Eltern also nicht: Ein Agent in einem isolierten Pane mit Box wird weiter dort gefunden.
 - **Ein doppelter Fork verlässt die Kette nicht mehr.** Verwaiste Prozesse fallen an Prozess 1 der Box, und der gehört zum Pane.
-- **Die Nummer am Socket** übersetzt der Kernel in die Zählung dessen, der fragt. Eine Nummer, die er nicht nennen kann, kommt als 0 an und wird abgewiesen.
+- **Die Nummer am Socket** übersetzt der Kernel in die Zählung dessen, der fragt. Eine Nummer, die er nicht nennen kann, kommt als 0 an und wird abgewiesen. Seit der Wache ist die Gegenseite einer Verbindung aus einer Box der äußere Prozess; für wen er verbunden hat, sagt der Name des Sockets ("Die Wache am Ort des Zugriffs", "Wer verbunden hat").
 - **Das Anpinnen** vergleicht Pfad, Gerät, Inode und Inhalt des Programms. Einen Pfad kann ein Programm in einem eigenen Namensraum fälschen, die drei anderen nicht. **Neu:** Ist der Elternprozess von `mimir mcp` der erste Prozess eines Namensraums, spricht der Adapter für niemanden: Dorthin fällt jeder Verwaiste, und wer ihn gestartet hat, sagt der Kernel nicht mehr.
 - **Die Passwort-Hilfe** gibt nur Nachkommen des `ssh`, das Mimir gestartet hat. Das läuft außerhalb jeder Box.
 - **Die Nummer eines Terminals** (`/dev/pts/<n>`) zählt in jeder Box von vorn. Wer den Zustand des Terminals eines Panes mit Box liest, öffnet es deshalb durch den **äußeren** Prozess (`/proc/<äußerer>/root/dev/pts/0`), nie durch das Programm: Das kann sich in einem eigenen Namensraum alles an diese Stelle hängen, auch ein Dateisystem, das nie antwortet (Befund B1).
@@ -2942,6 +2983,8 @@ Von außen ist der erste Prozess eines Panes mit Box der äußere (`mimir box`);
 - Auf x86-64 ist nichts davon gelaufen.
 
 Alles davon bis auf die letzten beiden ist aus dem Quelltext gelesen, nicht ausprobiert.
+
+**Stand nach der Wache (30. Dezember 2026, Zweig `w-box5`, nie gebaut):** Sockets ohne Dateinamen, Dienste auf `localhost` und Sockets, die die Suche nicht findet, sind nicht mehr "gesagt und offen", sondern von der Wache gehalten. Zwischen der Box und "ab Werk an" steht damit: (1) dieser Zweig gebaut, mit den Tests in echten Boxen grün und keinem übersprungen (`pane_box_reach.rs`); (2) `mimir mcp`, Hooks, Passwort-Hilfe und Mimirs SSH-Agent in einer echten Box gesehen, jetzt über die Wache und den Namen, der sagt, wer verbunden hat; (3) ein Lauf auf x86-64; (4) ein zweiter Leser für `guard.rs`, `reach.rs` und `sys.rs`; (5) die Zeit, die gewöhnliche Arbeit mit Wache braucht (cargo, git, ein Testlauf mit vielen Verbindungen zu `localhost`), gemessen; (6) das Wort des Eigentümers zu den Kosten oben und zu dem, was offen bleibt (Schlüsselring der Sitzung, Heimatverzeichnis, Kernel vor 6.5).
 
 **Geschrieben, nicht gebaut und nicht gelaufen** (30. Dezember 2026, Zweig `w-box3`; die Box bleibt ab Werk aus, bis ein Lauf es belegt):
 
