@@ -21,8 +21,8 @@
 //! (a name that is no file, a port of this machine, a socket under a name it
 //! got later) is the guard's ([`guard`]): a filter over the first process
 //! inside and everything below it ([`filter`]), answered by the outer
-//! process, which judges ([`reach`], [`files`], [`members`]) and makes the
-//! call itself ([`calls`]).
+//! process, which judges ([`reach`], [`ports`], [`files`], [`members`]) and
+//! makes the call itself ([`calls`], with [`message`] and [`binds`]).
 //!
 //! This crate knows no path of Mimir's and no text for the user: which places
 //! are hidden is the caller's to say ([`Plan`]), and so is the sentence.
@@ -37,14 +37,17 @@ use std::process::{Command, ExitStatus, Stdio};
 use rustix::pipe::PipeFlags;
 use rustix::process::{DumpableBehavior, Pid, Signal, WaitOptions};
 
+mod binds;
 mod calls;
 mod files;
 mod filter;
 mod guard;
 mod left_behind;
 mod members;
+mod message;
 mod other_ways;
 mod plan;
+mod ports;
 mod reach;
 mod relay;
 mod sys;
@@ -99,11 +102,8 @@ pub enum Step {
     /// One of the places that are to be hidden lies where the user can have
     /// a copy of everything made (a snapshot), which no cover lies on.
     Snapshot,
-    /// The places where sockets lie could not be looked through: one of them
-    /// is closed, or there is too much in them.
+    /// The system did not say which sockets there are.
     Search,
-    /// A socket that is not let in has a second name nobody found.
-    Linked,
     /// The guard over what a program reaches: the kernel is too old for it
     /// (before 5.19), forbids it, or the first process inside did not hand
     /// it over.
@@ -114,11 +114,10 @@ pub enum Step {
 
 impl Step {
     /// Every step.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 14] = [
         Self::Unguarded,
         Self::Guard,
         Self::Search,
-        Self::Linked,
         Self::Snapshot,
         Self::Root,
         Self::Outside,
@@ -147,7 +146,6 @@ impl Step {
             Self::Root => "root",
             Self::Snapshot => "snapshot",
             Self::Search => "search",
-            Self::Linked => "linked",
             Self::Guard => "guard",
             Self::Unguarded => "unguarded",
         }

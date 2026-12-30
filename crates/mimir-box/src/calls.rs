@@ -10,45 +10,32 @@
 //! with it: a message is sent with a flag of its own, and for a connection
 //! the switch is set for that one system call.
 //!
-//! **What a program says is hostile.** Lengths and counts are bounded before
-//! anything is reserved for them, and no sum of them can run over.
+//! **What a program says is hostile** ([`crate::message`]).
 
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::fs::OFlags;
 
+use crate::binds::Stand;
 use crate::files::address_through;
-use crate::reach::{self, About, Around, Verdict};
+use crate::members::said_in;
+use crate::message::{address_at, errno, Sent, MESSAGE};
+use crate::reach::{self, About, Around, Place, Verdict};
 use crate::sys::{self, Asked};
 
-/// The most bytes of one call that are sent on. A stream is told that fewer
-/// went; a message that is longer than this is refused.
-const MOST_BYTES: usize = 1 << 20;
-/// The most a call carries beside its bytes.
-const MOST_BESIDE: usize = 64 << 10;
-/// The most descriptors that go with a message, as the kernel has it.
-const MOST_CARRIED: usize = 253;
-/// The most parts one message is made of, as the kernel has it.
-const MOST_PARTS: usize = 1024;
-/// The longest address there is.
-const LONGEST_ADDRESS: usize = 128;
-/// How long the record of a message is (`struct msghdr` on a machine with
-/// words of 64 bits).
-const MESSAGE: usize = 56;
-/// How long a connection to a port of this machine may be on its way. The
-/// kernel answers within the call; it says nothing only where the line of
-/// the listener is full, and asks again after a second. By then the listener
-/// can be another one: so it is taken back long before that, and tried anew
-/// after a while.
-const ARRIVES_WITHIN: Duration = Duration::from_millis(30);
-const A_WHILE: Duration = Duration::from_millis(100);
+/// How long is waited for a connection to a port of this box before the
+/// program is told that it is on its way. The kernel is done with one within
+/// the call where the line of the listener has room.
+const AT_ONCE: Duration = Duration::from_millis(5);
 /// How long until a call is tried again of which nobody says when it can go
 /// on: a listener whose line was full, a receiver that has room for others.
-const A_MOMENT: Duration = Duration::from_millis(20);
+pub(crate) const A_MOMENT: Duration = Duration::from_millis(20);
+/// How much of a stream is sent in one try. Then others have their turn.
+const MOST_IN_ONE_TRY: usize = 4 << 20;
 /// How often a name is thought up for a socket before it is given up.
 const NAMES_TRIED: usize = 8;
 /// The signals by which somebody ends a program or a call that takes too
@@ -60,6 +47,11 @@ const ENDS_A_CALL: [i32; 5] = [
     libc::SIGALRM,
     libc::SIGTERM,
 ];
+/// What the kernel itself answers to a call that waited when a signal came
+/// (`ERESTARTSYS`). A program never sees the number: on the way back to it the
+/// kernel lets the signal have its way (a stop, a function of the program) and
+/// then makes the call again or gives `EINTR`, as the program has asked for.
+const AS_THE_KERNEL_WOULD: i32 = 512;
 
 /// A call whose words were copied.
 pub(crate) struct Call {
@@ -69,6 +61,8 @@ pub(crate) struct Call {
     process: u32,
     /// The process, for the signal a closed connection has.
     handle: OwnedFd,
+    /// Closed before `listeners`: a connection on its way ends before the
+    /// place it goes to is anybody else's.
     socket: OwnedFd,
     about: About,
     /// Whether the program waits on this socket.
@@ -76,6 +70,11 @@ pub(crate) struct Call {
     /// Until when, where it said so.
     until: Option<Instant>,
     what: What,
+    /// The sockets of the box that listen where a connection of this machine
+    /// is on its way to. While they are held nobody else gets the port, and
+    /// the kernel can go on asking there, as without a box, for as long as it
+    /// takes.
+    listeners: Vec<OwnedFd>,
 }
 
 enum What {
@@ -84,23 +83,11 @@ enum What {
         /// The connection is on its way: what is left is to hear how it went.
         on_its_way: bool,
     },
+    /// Gives the socket a name.
+    Name {
+        address: Vec<u8>,
+    },
     Send(Sent),
-}
-
-/// What a call that sends carries.
-#[derive(Default)]
-struct Sent {
-    bytes: Vec<u8>,
-    /// How many of them have gone.
-    gone: usize,
-    flags: i32,
-    address: Option<Vec<u8>>,
-    beside: Vec<u8>,
-    /// The descriptors that go with the message, until it is sent.
-    carried: Vec<OwnedFd>,
-    /// Where the number of bytes is written for a call that sends several
-    /// messages; it then answers with the number of messages.
-    counted_at: Option<u64>,
 }
 
 /// What came of a try.
@@ -110,6 +97,10 @@ pub(crate) enum Outcome {
     /// Whoever made it is gone.
     Gone,
     Waits(Box<Call>, Reason),
+    /// The call is over with this error, and its connection goes on: it has
+    /// to be looked after until it has come about or not
+    /// ([`Call::is_listened_to`]).
+    GoesOn(Box<Call>, i32),
 }
 
 /// When a call that waits is tried again.
@@ -119,6 +110,16 @@ pub(crate) enum Reason {
     Socket,
     /// After this time.
     Time(Duration),
+}
+
+/// What came of a try at sending.
+enum Sending {
+    Over(Result<i64, i32>),
+    /// There is no room now.
+    NoRoom,
+    /// There is more, and others wait.
+    More,
+    Gone,
 }
 
 impl Call {
@@ -138,33 +139,40 @@ impl Call {
         let socket = sys::descriptor_of(handle.as_fd(), number).map_err(errno)?;
         let about = About::of(socket.as_fd()).map_err(|_| libc::ENOTSOCK)?;
         let arguments = asked.arguments;
-        let what = if asked.call as libc::c_long == libc::SYS_connect {
-            let address = address_at(thread, arguments[1], arguments[2])?.ok_or(libc::EFAULT)?;
-            What::Connect {
-                address,
+        let what = match asked.call as libc::c_long {
+            libc::SYS_connect => What::Connect {
+                address: address_at(thread, arguments[1], arguments[2])?.ok_or(libc::EFAULT)?,
                 on_its_way: false,
+            },
+            libc::SYS_bind => What::Name {
+                address: address_at(thread, arguments[1], arguments[2])?.ok_or(libc::EINVAL)?,
+            },
+            libc::SYS_sendto => {
+                let mut sent = Sent::of_bytes(arguments[1], arguments[2], about.kind)?;
+                sent.flags = arguments[3] as i32;
+                sent.address = address_at(thread, arguments[4], arguments[5])?;
+                What::Send(sent)
             }
-        } else if asked.call as libc::c_long == libc::SYS_sendto {
-            let length = usize::try_from(arguments[2]).map_err(|_| libc::EINVAL)?;
-            let mut sent = Sent::default();
-            sent.take_bytes(thread, &[(arguments[1], length)], about.kind)?;
-            sent.flags = arguments[3] as i32;
-            sent.address = address_at(thread, arguments[4], arguments[5])?;
-            What::Send(sent)
-        } else {
-            let several = asked.call as libc::c_long == libc::SYS_sendmmsg;
-            if several && arguments[2] as u32 == 0 {
-                let _ = sys::answer(listener, asked.id, Ok(0));
-                return Ok(None);
+            other => {
+                let several = other == libc::SYS_sendmmsg;
+                if several && arguments[2] as u32 == 0 {
+                    let _ = sys::answer(listener, asked.id, Ok(0));
+                    return Ok(None);
+                }
+                let handle = handle.as_fd();
+                let mut sent = Sent::of_a_message(thread, process, handle, arguments[1], about.kind)?;
+                sent.flags = arguments[if several { 3 } else { 2 }] as i32;
+                if several {
+                    let counted_at = arguments[1].checked_add(MESSAGE as u64);
+                    sent.counted_at = Some(counted_at.ok_or(libc::EFAULT)?);
+                }
+                What::Send(sent)
             }
-            let mut sent = Sent::of_a_message(thread, handle.as_fd(), arguments[1], about.kind)?;
-            sent.flags = arguments[if several { 3 } else { 2 }] as i32;
-            if several {
-                let counted_at = arguments[1].checked_add(MESSAGE as u64);
-                sent.counted_at = Some(counted_at.ok_or(libc::EFAULT)?);
-            }
-            What::Send(sent)
         };
+        if let What::Send(sent) = &what {
+            let is_of_the_network = matches!(about.domain, libc::AF_INET | libc::AF_INET6);
+            Sent::flags_go_on(sent.flags, about.kind, is_of_the_network)?;
+        }
         // Everything was read from who asked, and not from somebody who got
         // its number since.
         if !sys::still_asked(listener, asked.id) {
@@ -183,6 +191,7 @@ impl Call {
             waits,
             until: patience.and_then(|patience| Instant::now().checked_add(patience)),
             what,
+            listeners: Vec::new(),
         }))
     }
 
@@ -190,7 +199,7 @@ impl Call {
     /// may lie where nothing answers.
     pub(crate) fn names_a_file(&self) -> bool {
         let address = match &self.what {
-            What::Connect { address, .. } => Some(address),
+            What::Connect { address, .. } | What::Name { address } => Some(address),
             What::Send(sent) => sent.address.as_ref(),
         };
         address.is_some_and(|address| reach::names_a_file(&self.about, address))
@@ -205,16 +214,17 @@ impl Call {
         self.until
     }
 
-    /// Whether a signal has come that ends the call. The kernel holds every
-    /// signal back that is not deadly until the call was answered.
-    pub(crate) fn is_interrupted(&self) -> bool {
-        std::fs::read_to_string(format!("/proc/{}/status", self.thread))
-            .is_ok_and(|status| ends_a_call(&status))
+    /// Whether a signal has come that the call has to make room for, and what
+    /// is answered then. The kernel holds every signal back that is not deadly
+    /// until the call was answered.
+    pub(crate) fn interruption(&self) -> Option<i32> {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.thread)).ok()?;
+        interruption_in(&status, self.until.is_some())
     }
 
     /// The answer to a call that is given up while it waits: what has gone of
     /// a stream, or this error.
-    pub(crate) fn given_up(self, error: i32) -> Result<i64, i32> {
+    pub(crate) fn given_up(&self, error: i32) -> Result<i64, i32> {
         match &self.what {
             What::Send(sent) if sent.gone > 0 => self.sent_so_far(sent),
             _ => Err(error),
@@ -222,22 +232,46 @@ impl Call {
     }
 
     /// The answer to one whose time is over ([`Call::until`]).
-    pub(crate) fn out_of_time(self) -> Result<i64, i32> {
+    pub(crate) fn out_of_time(&self) -> Result<i64, i32> {
         // `socket(7)`, SO_SNDTIMEO.
         let error = match self.what {
-            What::Connect { .. } => libc::EINPROGRESS,
             What::Send(_) => libc::EAGAIN,
+            What::Connect { .. } | What::Name { .. } => libc::EINPROGRESS,
         };
         self.given_up(error)
     }
 
+    /// Whether a connection to a port of the box is on its way: it must not
+    /// be left alone, or it would arrive at whoever listens there later.
+    pub(crate) fn is_under_way_here(&self) -> bool {
+        !self.listeners.is_empty() && matches!(self.what, What::Connect { on_its_way: true, .. })
+    }
+
+    /// Whether a process of the box still listens where it goes. True for
+    /// every other call.
+    pub(crate) fn is_listened_to(&self, around: &Around) -> bool {
+        self.listeners.is_empty() || self.listeners.iter().any(|one| around.is_held(one.as_fd()))
+    }
+
+    /// Whether a process of the box still has the socket open.
+    pub(crate) fn is_wanted(&self, around: &Around) -> bool {
+        around.is_held(self.socket())
+    }
+
+    /// Takes a connection back that is on its way: no kind of address does
+    /// that.
+    pub(crate) fn take_back(&self) {
+        let nowhere = [0_u8; 16];
+        let _ = sys::connect_to(self.socket(), &nowhere);
+    }
+
     /// Judges it and makes it, as far as that goes without waiting.
     pub(crate) fn attempt(mut self, listener: BorrowedFd<'_>, around: &Around) -> Outcome {
-        let is_on_its_way = matches!(&self.what, What::Connect { on_its_way: true, .. });
-        if is_on_its_way {
+        if matches!(&self.what, What::Connect { on_its_way: true, .. }) {
             return self.hear_how_it_went();
         }
         let (address, connects) = match &self.what {
+            What::Name { address } => return self.name_it(address, listener, around),
             What::Connect { address, .. } => (Some(address), true),
             What::Send(sent) => (sent.address.as_ref(), false),
         };
@@ -250,16 +284,18 @@ impl Call {
         }
         // Held until the call was made: the address leads through it.
         let mut through: Option<Arc<OwnedFd>> = None;
-        let mut at_once = false;
+        let mut instead: Option<Vec<u8>> = None;
         match verdict {
             Verdict::Go => {}
-            Verdict::Here => at_once = true,
+            Verdict::To(address) => instead = Some(address),
+            Verdict::Here(listeners) => self.listeners = listeners,
             Verdict::Through { file, let_in } => {
                 if connects && let_in {
                     if let Err(error) = vouch(self.socket(), std::process::id(), self.process) {
                         return Outcome::Done(Err(error));
                     }
                 }
+                instead = Some(address_through(&file));
                 through = Some(file);
             }
             Verdict::Lost => return Outcome::Done(self.lost()),
@@ -269,15 +305,14 @@ impl Call {
             Verdict::Later => return Outcome::Done(Err(libc::EAGAIN)),
             Verdict::No(error) => return Outcome::Done(self.given_up(error)),
         }
-        let through = through.map(|file| (address_through(&file), file));
-        let address = through.as_ref().map(|(address, _)| address.as_slice());
-        if connects {
-            self.connect(address, at_once)
+        let made = if connects {
+            self.connect(instead.as_deref())
         } else {
-            let made = self.send(address);
-            match made {
-                Some(answer) => Outcome::Done(answer),
-                None => {
+            match self.send(instead.as_deref(), listener) {
+                Sending::Over(answer) => Outcome::Done(answer),
+                Sending::Gone => Outcome::Gone,
+                Sending::More => Outcome::Waits(Box::new(self), Reason::Time(Duration::ZERO)),
+                Sending::NoRoom => {
                     // A receiver that is full says nothing through the socket
                     // of whoever sends to its address.
                     let reason = if self.names_somebody() {
@@ -288,15 +323,42 @@ impl Call {
                     Outcome::Waits(Box::new(self), reason)
                 }
             }
-        }
+        };
+        drop(through);
+        made
     }
 
     fn names_somebody(&self) -> bool {
         matches!(&self.what, What::Send(sent) if sent.address.is_some())
     }
 
-    /// Connects, to `instead` where the address leads through a file.
-    fn connect(mut self, instead: Option<&[u8]>, at_once: bool) -> Outcome {
+    /// Gives the socket its name.
+    fn name_it(&self, address: &[u8], listener: BorrowedFd<'_>, around: &Around) -> Outcome {
+        let place = reach::place(&self.about, address, around);
+        // Where it stands is looked up first, and below it is asked whether it
+        // was still that thread.
+        let stand = match place {
+            Place::File => match Stand::of(self.thread) {
+                Ok(stand) => Some(stand),
+                Err(error) => return Outcome::Done(Err(errno(error))),
+            },
+            _ => None,
+        };
+        if !sys::still_asked(listener, self.id) {
+            return Outcome::Gone;
+        }
+        let named = match (place, stand) {
+            (Place::At(address), _) => sys::name(self.socket(), &address),
+            (Place::File, Some(stand)) => stand.name(self.socket(), address),
+            (Place::File, None) => return Outcome::Done(Err(libc::EACCES)),
+            (Place::No(error), _) => return Outcome::Done(Err(error)),
+        };
+        Outcome::Done(named.map(|()| 0).map_err(errno))
+    }
+
+    /// Connects, to `instead` where that is another address than the one that
+    /// was written.
+    fn connect(mut self, instead: Option<&[u8]>) -> Outcome {
         let What::Connect {
             address,
             on_its_way,
@@ -312,26 +374,23 @@ impl Call {
             Ok(()) => return Outcome::Done(Ok(0)),
             Err(error) => errno(error),
         };
+        let is_here = !self.listeners.is_empty();
         match error {
-            libc::EINPROGRESS if at_once => {
-                if can_go_on(self.socket.as_fd(), ARRIVES_WITHIN) {
-                    return self.hear_how_it_went();
-                }
-                // Taken back: no kind of address takes a connection away.
-                let nowhere = [0_u8; 16];
-                let _ = sys::connect_to(self.socket.as_fd(), &nowhere);
-                if self.waits {
-                    Outcome::Waits(Box::new(self), Reason::Time(A_WHILE))
-                } else {
-                    Outcome::Done(Err(libc::ECONNREFUSED))
-                }
+            libc::EINPROGRESS if is_here && can_go_on(self.socket.as_fd(), AT_ONCE) => {
+                self.hear_how_it_went()
             }
             // Begun by this call, or by one before it that was interrupted.
-            libc::EINPROGRESS | libc::EALREADY if self.waits && !at_once => {
+            libc::EINPROGRESS | libc::EALREADY if self.waits => {
                 *on_its_way = true;
                 Outcome::Waits(Box::new(self), Reason::Socket)
             }
-            // The line of the listener is full.
+            // The line of the listener is full. The kernel asks again by
+            // itself; the program is told what it is told without a box.
+            libc::EINPROGRESS if is_here => {
+                *on_its_way = true;
+                Outcome::GoesOn(Box::new(self), error)
+            }
+            // The same at a socket of this machine.
             libc::EAGAIN if self.waits && self.about.domain == libc::AF_UNIX => {
                 Outcome::Waits(Box::new(self), Reason::Time(A_MOMENT))
             }
@@ -352,94 +411,96 @@ impl Call {
         })
     }
 
-    /// Sends what is left, to `instead` where the address leads through a
-    /// file. `None` where it has to wait.
-    fn send(&mut self, instead: Option<&[u8]>) -> Option<Result<i64, i32>> {
+    /// Sends what is left, to `instead` where that is another address than the
+    /// one that was written.
+    fn send(&mut self, instead: Option<&[u8]>, listener: BorrowedFd<'_>) -> Sending {
         let is_a_stream = self.about.kind == libc::SOCK_STREAM;
         let What::Send(sent) = &mut self.what else {
-            return Some(Err(libc::EACCES));
+            return Sending::Over(Err(libc::EACCES));
         };
-        if sent.flags & libc::MSG_FASTOPEN != 0 {
-            // It would connect as well, and may be put off (`CONNECT_LATER`
-            // of the filter). A program that asks for it does without.
-            return Some(Err(libc::EOPNOTSUPP));
-        }
         let waits = self.waits && sent.flags & libc::MSG_DONTWAIT == 0;
         // The bytes are read before the call returns, never later (finding
         // L4): the option that asks for it does not exist in a box, and
         // without it the flag says nothing.
-        let flags = (sent.flags | libc::MSG_DONTWAIT) & !libc::MSG_ZEROCOPY;
+        let all_flags = (sent.flags | libc::MSG_DONTWAIT) & !libc::MSG_ZEROCOPY;
+        let began_at = sent.gone;
         loop {
+            let bytes = match sys::read_from(self.thread, &sent.next_piece()) {
+                Ok(bytes) => bytes,
+                // What was readable before has gone, as the kernel says it.
+                Err(_) if sent.gone > 0 => break,
+                Err(error) => return Sending::Over(Err(errno(error))),
+            };
+            // Read from who asked, and not from somebody who got its number.
+            if !sys::still_asked(listener, self.id) {
+                return Sending::Gone;
+            }
+            let is_last = sent.gone + bytes.len() >= sent.whole;
+            // The byte that is urgent is the last one of all.
+            let flags = if is_last {
+                all_flags
+            } else {
+                all_flags & !libc::MSG_OOB
+            };
             let address = instead.or(sent.address.as_deref());
-            let left = &sent.bytes[sent.gone..];
-            match sys::send(self.socket.as_fd(), left, flags, address, &sent.beside) {
+            match sys::send(self.socket.as_fd(), &bytes, flags, address, &sent.beside) {
                 Ok(went) => {
                     sent.gone += went;
                     // What goes beside the bytes has gone with the first.
                     sent.beside.clear();
                     sent.carried.clear();
-                    let is_all = sent.gone >= sent.bytes.len() || went == 0;
-                    if is_all || !is_a_stream || !waits {
+                    if sent.gone >= sent.whole || went == 0 || !is_a_stream {
+                        break;
+                    }
+                    if sent.gone - began_at >= MOST_IN_ONE_TRY {
+                        if waits {
+                            return Sending::More;
+                        }
                         break;
                     }
                 }
                 Err(error) => match errno(error) {
                     libc::EINTR => {}
-                    libc::EAGAIN if waits => return None,
+                    libc::EAGAIN if waits => return Sending::NoRoom,
                     _ if sent.gone > 0 => break,
                     error => {
                         if error == libc::EPIPE && sent.flags & libc::MSG_NOSIGNAL == 0 {
                             // The signal the program would have got.
                             sys::reach(self.handle.as_fd(), libc::SIGPIPE);
                         }
-                        return Some(Err(error));
+                        return Sending::Over(Err(error));
                     }
                 },
             }
         }
-        match &self.what {
-            What::Send(sent) => Some(self.sent_so_far(sent)),
-            What::Connect { .. } => None,
-        }
+        // Something has gone: the error is never asked for.
+        Sending::Over(match &self.what {
+            What::Send(sent) => self.sent_so_far(sent),
+            _ => Err(libc::EACCES),
+        })
     }
 
     /// The answer to a message nobody was there to take.
-    fn lost(mut self) -> Result<i64, i32> {
-        if let What::Send(sent) = &mut self.what {
-            sent.gone = sent.bytes.len();
-        }
+    fn lost(&self) -> Result<i64, i32> {
         match &self.what {
-            What::Send(sent) => self.sent_so_far(sent),
-            What::Connect { .. } => Err(libc::ECONNREFUSED),
+            What::Send(sent) => self.answer_of(sent, sent.whole),
+            _ => Err(libc::ECONNREFUSED),
         }
     }
 
     /// The answer to a call of which this much has gone.
     fn sent_so_far(&self, sent: &Sent) -> Result<i64, i32> {
+        self.answer_of(sent, sent.gone)
+    }
+
+    fn answer_of(&self, sent: &Sent, gone: usize) -> Result<i64, i32> {
         let Some(counted_at) = sent.counted_at else {
-            return i64::try_from(sent.gone).map_err(|_| libc::EIO);
+            return i64::try_from(gone).map_err(|_| libc::EIO);
         };
-        let count = u32::try_from(sent.gone).unwrap_or(u32::MAX).to_ne_bytes();
+        let count = u32::try_from(gone).unwrap_or(u32::MAX).to_ne_bytes();
         sys::write_to(self.thread, counted_at, &count).map_err(errno)?;
         Ok(1)
     }
-}
-
-/// Copies an address. `None` where the call names none.
-fn address_at(thread: u32, at: u64, length: u64) -> Result<Option<Vec<u8>>, i32> {
-    // The kernel takes the length as a number of 32 bits.
-    let length = length as u32 as usize;
-    if at == 0 || length == 0 {
-        return Ok(None);
-    }
-    if !(2..=LONGEST_ADDRESS).contains(&length) {
-        return Err(libc::EINVAL);
-    }
-    read(thread, at, length).map(Some)
-}
-
-fn read(thread: u32, at: u64, length: usize) -> Result<Vec<u8>, i32> {
-    sys::read_from(thread, &[(at, length)]).map_err(errno)
 }
 
 /// Does `work`, a system call that would wait, with the switch of the socket
@@ -510,135 +571,30 @@ pub(crate) fn vouch(socket: BorrowedFd<'_>, outer: u32, process: u32) -> Result<
     Err(libc::EACCES)
 }
 
-impl Sent {
-    /// Reads a record of a message (`struct msghdr`) and what it points to.
-    fn of_a_message(
-        thread: u32,
-        handle: BorrowedFd<'_>,
-        at: u64,
-        kind: i32,
-    ) -> Result<Self, i32> {
-        let record = read(thread, at, MESSAGE)?;
-        let word = |at: usize| word_at(&record, at).ok_or(libc::EFAULT);
-        let parts = usize::try_from(word(24)?).map_err(|_| libc::EMSGSIZE)?;
-        if parts > MOST_PARTS {
-            return Err(libc::EMSGSIZE);
-        }
-        let listed = read(thread, word(16)?, parts * 16)?;
-        let mut stretches = Vec::with_capacity(parts);
-        for part in listed.chunks_exact(16) {
-            let at = word_at(part, 0).ok_or(libc::EFAULT)?;
-            let length = word_at(part, 8).ok_or(libc::EFAULT)?;
-            stretches.push((at, usize::try_from(length).map_err(|_| libc::EINVAL)?));
-        }
-        let mut sent = Self::default();
-        sent.take_bytes(thread, &stretches, kind)?;
-        let beside = usize::try_from(word(40)?).map_err(|_| libc::ENOBUFS)?;
-        if beside > MOST_BESIDE {
-            return Err(libc::ENOBUFS);
-        }
-        if word(32)? != 0 && beside > 0 {
-            sent.beside = read(thread, word(32)?, beside)?;
-            sent.carry(handle)?;
-        }
-        sent.address = address_at(thread, word(0)?, word(8)?)?;
-        Ok(sent)
-    }
-
-    /// Reads the bytes. Of a stream only the first [`MOST_BYTES`]: the
-    /// program is told how many went and sends the rest. A message cannot be
-    /// cut.
-    fn take_bytes(&mut self, thread: u32, stretches: &[(u64, usize)], kind: i32) -> Result<(), i32> {
-        let mut left = MOST_BYTES;
-        let mut taken = Vec::new();
-        for (at, length) in stretches {
-            if *length > left && kind != libc::SOCK_STREAM {
-                return Err(libc::EMSGSIZE);
-            }
-            let length = (*length).min(left);
-            left -= length;
-            if length > 0 {
-                taken.push((*at, length));
-            }
-        }
-        self.bytes = sys::read_from(thread, &taken).map_err(errno)?;
-        Ok(())
-    }
-
-    /// Descriptors that go with a message are numbers of the program. Each
-    /// is taken from it, and its number here is written in its place.
-    ///
-    /// The records are read as the kernel reads them (`CMSG_NXTHDR`): what is
-    /// behind the last whole one is nothing. Every length is one the program
-    /// wrote (finding L2: a sum of two of them ran over).
-    fn carry(&mut self, handle: BorrowedFd<'_>) -> Result<(), i32> {
-        // `struct cmsghdr`: a length of 8 bytes, the level, the kind, then
-        // what it carries; each begins at a multiple of 8.
-        const HEAD: usize = 16;
-        let mut at = 0_usize;
-        while let Some(length) = word_at(&self.beside, at) {
-            if self.beside.len() - at < HEAD {
-                break;
-            }
-            let length = usize::try_from(length).map_err(|_| libc::EINVAL)?;
-            let end = at.checked_add(length).ok_or(libc::EINVAL)?;
-            if length < HEAD || end > self.beside.len() {
-                return Err(libc::EINVAL);
-            }
-            let carries = number_at(&self.beside, at + 8) == Some(libc::SOL_SOCKET)
-                && number_at(&self.beside, at + 12) == Some(libc::SCM_RIGHTS);
-            let mut one = at + HEAD;
-            while carries && one + 4 <= end {
-                if self.carried.len() == MOST_CARRIED {
-                    return Err(libc::EINVAL);
-                }
-                let theirs = number_at(&self.beside, one).ok_or(libc::EINVAL)?;
-                let ours = sys::descriptor_of(handle, theirs).map_err(errno)?;
-                self.beside[one..one + 4].copy_from_slice(&ours.as_raw_fd().to_ne_bytes());
-                self.carried.push(ours);
-                one += 4;
-            }
-            // `end` is no more than what was read, so this cannot run over.
-            at = end.next_multiple_of(8);
-        }
-        Ok(())
-    }
-}
-
-/// The eight bytes from here on, as a number.
-fn word_at(bytes: &[u8], from: usize) -> Option<u64> {
-    let word = bytes.get(from..from.checked_add(8)?)?;
-    Some(u64::from_ne_bytes(word.try_into().ok()?))
-}
-
-/// The four bytes from here on, as a number.
-fn number_at(bytes: &[u8], from: usize) -> Option<i32> {
-    let number = bytes.get(from..from.checked_add(4)?)?;
-    Some(i32::from_ne_bytes(number.try_into().ok()?))
-}
-
-/// Whether what the system says of a thread (`/proc/<thread>/status`) has one
-/// of the signals in it that end a call ([`ENDS_A_CALL`]): come, for the
-/// thread or its process, and not held back by it.
-pub(crate) fn ends_a_call(status: &str) -> bool {
-    let set = |word: &str| {
-        let line = status.lines().find_map(|line| line.strip_prefix(word))?;
-        u64::from_str_radix(line.trim(), 16).ok()
-    };
-    let (Some(its), Some(shared), Some(held_back)) =
-        (set("SigPnd:"), set("ShdPnd:"), set("SigBlk:"))
-    else {
-        return false;
-    };
+/// What is answered to a call of a thread because of the signals that have
+/// come for it, by what the system says of it (`/proc/<thread>/status`).
+/// `None`: it waits on. `is_timed`: the program has said how long it waits.
+///
+/// Where the process has one thread, that one gets every signal, and the call
+/// ends as the kernel would end it ([`AS_THE_KERNEL_WOULD`]): `Ctrl-Z` stops
+/// the program, a function of its own for a signal runs, and then the call
+/// goes on. With a time set it is `EINTR` (`signal(7)`). In a process with
+/// several threads nobody can say from here which one gets a signal, and one
+/// that got none would see the kernel's own number: there a call ends only by
+/// the signals somebody sends to end it.
+pub(crate) fn interruption_in(status: &str, is_timed: bool) -> Option<i32> {
+    let set = |word: &str| u64::from_str_radix(said_in(status, word)?, 16).ok();
+    let come = (set("SigPnd:")? | set("ShdPnd:")?) & !set("SigBlk:")?;
     let ends = ENDS_A_CALL
         .iter()
         .fold(0_u64, |all, signal| all | (1 << (signal - 1)));
-    (its | shared) & !held_back & ends != 0
-}
-
-/// The number the system has for an error; "not allowed" where it has none.
-pub(crate) fn errno(error: io::Error) -> i32 {
-    error.raw_os_error().unwrap_or(libc::EACCES)
+    let is_alone = said_in(status, "Threads:") == Some("1");
+    match (come != 0, is_alone) {
+        (true, true) if is_timed => Some(libc::EINTR),
+        (true, true) => Some(AS_THE_KERNEL_WOULD),
+        (true, false) if come & ends != 0 => Some(libc::EINTR),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

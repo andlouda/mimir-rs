@@ -218,7 +218,11 @@ fn lay_out(plan: &Plan) -> Result<(Vec<Fresh>, Laid), Refused> {
         }
     }
     for socket in &plan.sockets {
-        cover_socket(socket, &mounts, blank)?;
+        // The second line: the guard judges a socket by its file, whatever
+        // name leads there (`crate::files`). One that cannot be covered makes
+        // no box fail, or any program could keep every box from being made
+        // with a socket behind a directory it has closed.
+        let _ = cover_socket(socket, &mounts, blank);
     }
     // Where the blank file was bound it stays.
     unmount(TERMINALS, UnmountFlags::DETACH)
@@ -228,7 +232,7 @@ fn lay_out(plan: &Plan) -> Result<(Vec<Fresh>, Laid), Refused> {
         only_read_mount(groups).map_err(refused(groups))?;
     }
     let laid = laying
-        .finished()
+        .finished(&plan.answers)
         .map_err(|error| Refused::at(Step::Mounts, error))?;
     Ok((fresh, laid))
 }
@@ -378,14 +382,14 @@ fn owner_of_what_is_closed(path: &Path, links: usize) -> Option<u32> {
 
 /// Covers this name where a socket is there that can be reached, and every
 /// other name it has over a second mount or in a layer (finding M3).
-fn cover_socket(path: &Path, mounts: &Mounts, blank: (u64, u64)) -> Result<(), Refused> {
-    if !is_socket(path).map_err(refused(path))? {
+fn cover_socket(path: &Path, mounts: &Mounts, blank: (u64, u64)) -> io::Result<()> {
+    if !is_socket(path)? {
         // Covered already, or the name is something else by now.
         return Ok(());
     }
-    let elsewhere = seen_elsewhere(path, mounts, blank).map_err(refused(path))?;
+    let elsewhere = seen_elsewhere(path, mounts, blank)?;
     for name in std::iter::once(path).chain(elsewhere.iter().map(PathBuf::as_path)) {
-        cover_whole(name, blank).map_err(refused(name))?;
+        cover_whole(name, blank)?;
     }
     Ok(())
 }

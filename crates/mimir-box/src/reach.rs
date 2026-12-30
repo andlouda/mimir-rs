@@ -8,7 +8,8 @@
 //!   name ([`crate::files`]).
 //! - **A socket with a name that is no file** (abstract): only where every
 //!   socket that can be reached under that name is held by a process of this
-//!   box.
+//!   box. Such a name a program gives a socket is one of this box alone
+//!   ([`Names`]).
 //! - **This machine, by any of its addresses:** only to a port on which
 //!   nobody listens who is not of this box, and to the name servers the
 //!   machine is set up with.
@@ -18,6 +19,10 @@
 //!   over that way: not.
 //! - **A network a program of the box made for itself** (a sandbox in the
 //!   box): there is nothing in it but what the box put there ([`About`]).
+//!
+//! Where a program may **listen** is judged here as well ([`place`]): at no
+//! name and at no port that somebody outside is, or could be, expected at by
+//! that name.
 //!
 //! Whatever cannot be told is not allowed.
 
@@ -30,21 +35,22 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::files::Files;
-use crate::members::Members;
+use crate::members::{number_of_socket, Members};
 use crate::plan::{Laid, Named};
+use crate::ports::{self, AtPort};
 use crate::sys;
 
-/// Where the system lists the sockets of this machine, and those of the
-/// network that are open.
+/// Where the system lists the sockets of this machine.
 const SOCKETS: &str = "/proc/net/unix";
-const LISTENING: [&str; 2] = ["/proc/net/tcp", "/proc/net/tcp6"];
-const BOUND: [&str; 2] = ["/proc/net/udp", "/proc/net/udp6"];
-/// What the first of these lists says of a socket at which somebody listens
+/// What this list says of a socket at which somebody listens
 /// (`__SO_ACCEPTCON`), and of one that takes single messages (`SOCK_DGRAM`).
 const LISTENS: u64 = 0x1_0000;
 const TAKES_MESSAGES: u64 = 2;
 /// Where the machine says whom it asks for names.
 const NAME_SERVERS: &str = "/etc/resolv.conf";
+/// How long the address of a socket of this machine can be
+/// (`struct sockaddr_un`).
+const LONGEST_NAME: usize = 110;
 /// The port names are asked at.
 const NAMES: u16 = 53;
 /// How the name begins that says who made a connection.
@@ -60,6 +66,7 @@ const TO_THIS_MACHINE: u8 = 2;
 pub(crate) struct Around {
     members: Members,
     files: Files,
+    names: Names,
     /// The network of the machine, in which the outer process stands.
     network: Option<u64>,
 }
@@ -72,8 +79,49 @@ impl Around {
         Ok(Self {
             members: Members::of(first)?,
             files: Files::of(first, laid, by_name)?,
+            names: Names::new()?,
             network: sys::network_of(own.as_fd()).ok(),
         })
+    }
+}
+
+impl Around {
+    /// Whether a process of the box has this socket open.
+    pub(crate) fn is_held(&self, socket: BorrowedFd<'_>) -> bool {
+        number_of_socket(socket).is_some_and(|number| self.members.take(number).is_some())
+    }
+}
+
+/// The names of this box that are no files (finding M3). The kernel has one
+/// row of such names for the whole machine, and whoever takes one first has
+/// it: a program in a box could sit where a service outside is expected. So
+/// what a program names `x` gets a beginning no other box has and nobody
+/// guesses, both when it is given and when it is looked for. A program that
+/// asks for the name of its socket sees it with that beginning.
+pub(crate) struct Names(Vec<u8>);
+
+impl Names {
+    fn new() -> io::Result<Self> {
+        let mut secret = [0_u8; 8];
+        let filled = rustix::rand::getrandom(&mut secret, rustix::rand::GetRandomFlags::empty())?;
+        if filled != secret.len() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let beginning = format!("{:016x}:", u64::from_ne_bytes(secret));
+        Ok(Self(beginning.into_bytes()))
+    }
+
+    /// The address of this name in the box: one that has the beginning
+    /// already (a program hands on what `getsockname` said) stays. `None`
+    /// where it is too long with it.
+    pub(crate) fn inside(&self, name: &[u8]) -> Option<Vec<u8>> {
+        let mut address = (libc::AF_UNIX as u16).to_ne_bytes().to_vec();
+        address.push(0);
+        if !name.starts_with(&self.0) {
+            address.extend(&self.0);
+        }
+        address.extend(name);
+        (address.len() <= LONGEST_NAME).then_some(address)
     }
 }
 
@@ -104,6 +152,12 @@ impl About {
         })
     }
 
+    /// Whether it is one for the echo of `ping`: the kernel answers, and there
+    /// are no ports.
+    fn is_an_echo(&self) -> bool {
+        matches!(self.protocol, libc::IPPROTO_ICMP | libc::IPPROTO_ICMPV6)
+    }
+
     /// Whether it belongs to a network the box made. Where nobody can say,
     /// it belongs to the machine's.
     fn is_elsewhere(&self, around: &Around) -> bool {
@@ -115,10 +169,13 @@ impl About {
 pub(crate) enum Verdict {
     /// The call is made with the address as it was copied.
     Go,
-    /// The same to a port of this machine at which this box listens now. A
-    /// connection comes about at once there or not at all: none is left on
-    /// its way, or it would arrive at whoever listens later.
-    Here,
+    /// The call is made with this address.
+    To(Vec<u8>),
+    /// The first again, to a port of this machine at which this box listens
+    /// now. These are the sockets that do, held: while they are, nobody else
+    /// gets their place, and a connection that is still on its way arrives
+    /// at them or nowhere.
+    Here(Vec<OwnedFd>),
     /// Nobody is there to take the message: it is lost, and the program is
     /// told that it went, as the system tells it.
     Lost,
@@ -171,23 +228,11 @@ pub(crate) fn judge(
             }
         },
         libc::AF_UNIX => Verdict::No(libc::EINVAL),
-        libc::AF_INET | libc::AF_INET6 => {
-            // A socket of the newer kind takes an address of the older one,
-            // and a call that sends takes one without a kind for the older.
-            let as_older = family == libc::AF_INET || (family == libc::AF_UNSPEC && domain == libc::AF_INET);
-            let read = if as_older {
-                older(address)
-            } else if family == libc::AF_INET6 && domain == libc::AF_INET6 {
-                newer(address)
-            } else {
-                None
-            };
-            match read {
-                Some(_) if about.is_elsewhere(around) => Verdict::Go,
-                Some((to, port, scope)) => machine(to, port, scope, about, connects, around),
-                None => Verdict::No(libc::EAFNOSUPPORT),
-            }
-        }
+        libc::AF_INET | libc::AF_INET6 => match of_the_network(domain, family, address) {
+            Some(_) if about.is_elsewhere(around) => Verdict::Go,
+            Some((to, port, scope)) => machine(to, port, scope, about, connects, around),
+            None => Verdict::No(libc::EAFNOSUPPORT),
+        },
         libc::AF_NETLINK if family == libc::AF_NETLINK => {
             // The kernel has the number 0; every other is a process.
             match address.get(4..8) {
@@ -199,9 +244,82 @@ pub(crate) fn judge(
     }
 }
 
+/// Where a program may give its socket a name or a port.
+pub(crate) enum Place {
+    /// With this address.
+    At(Vec<u8>),
+    /// At a name in the file system, as the program sees it: it makes a new
+    /// file there or fails, and takes the place of nothing.
+    File,
+    /// The call fails with this error.
+    No(i32),
+}
+
+/// Judges the address of a call that gives a socket its name (finding M3).
+///
+/// A name that is no file becomes one of the box. A **port** can be had: a
+/// server for the browser is what panes are for, and whoever is outside can
+/// reach it. But not one at which somebody outside is already, at whatever
+/// address: the system would give out `[::1]:3000` beside `127.0.0.1:3000`,
+/// and `localhost` would lead to the box.
+pub(crate) fn place(about: &About, address: &[u8], around: &Around) -> Place {
+    let Some(family) = address.get(..2) else {
+        return Place::No(libc::EINVAL);
+    };
+    let family = i32::from(u16::from_ne_bytes([family[0], family[1]]));
+    let as_it_is = || Place::At(address.to_vec());
+    match about.domain {
+        libc::AF_UNIX if family == libc::AF_UNIX => match &address[2..] {
+            // The kernel picks a name nobody has.
+            [] => as_it_is(),
+            [0, ..] if about.is_elsewhere(around) => as_it_is(),
+            [0, name @ ..] => around
+                .names
+                .inside(name)
+                .map_or(Place::No(libc::EINVAL), Place::At),
+            _ => Place::File,
+        },
+        libc::AF_INET | libc::AF_INET6 => {
+            let Some((_, port, _)) = of_the_network(about.domain, family, address) else {
+                return Place::No(libc::EAFNOSUPPORT);
+            };
+            if port == 0 || about.is_elsewhere(around) || about.is_an_echo() {
+                return as_it_is();
+            }
+            let there = if about.kind == libc::SOCK_DGRAM {
+                ports::bound_at(port)
+            } else {
+                ports::listening_at(port)
+            };
+            match there {
+                Ok(there) if held(&there, around).is_some() => as_it_is(),
+                Ok(_) => Place::No(libc::EADDRINUSE),
+                Err(_) => Place::No(libc::EACCES),
+            }
+        }
+        // The number of a socket that speaks with the kernel.
+        libc::AF_NETLINK => as_it_is(),
+        _ => Place::No(libc::EACCES),
+    }
+}
+
 /// Whether a socket name in these bytes names a file: judged by opening it.
 pub(crate) fn names_a_file(about: &About, address: &[u8]) -> bool {
     about.domain == libc::AF_UNIX && address.get(2).is_some_and(|first| *first != 0)
+}
+
+/// Reads an address for a socket of the network. A socket of the newer kind
+/// takes an address of the older one, and one of the older kind takes an
+/// address without a kind for one.
+fn of_the_network(domain: i32, family: i32, address: &[u8]) -> Option<(IpAddr, u16, u32)> {
+    let is_older = family == libc::AF_INET || (family == libc::AF_UNSPEC && domain == libc::AF_INET);
+    if is_older {
+        older(address)
+    } else if family == libc::AF_INET6 && domain == libc::AF_INET6 {
+        newer(address)
+    } else {
+        None
+    }
 }
 
 /// An address of the older kind: four bytes and a port.
@@ -305,8 +423,9 @@ fn leads(to: IpAddr, scope: u32) -> Option<Leads> {
     if let Some(known) = leads_by_itself(to) {
         return Some(known);
     }
+    let socket = sys::ask_the_kernel(libc::NETLINK_ROUTE, &route_question(to, scope)).ok()?;
     let mut answer = [0_u8; 4096];
-    let length = sys::ask_about_routes(&route_question(to, scope), &mut answer).ok()?;
+    let length = sys::hear(socket.as_fd(), &mut answer).ok()?;
     route_answer(answer.get(..length)?)
 }
 
@@ -332,8 +451,7 @@ fn here(to: IpAddr, port: u16, about: &About, connects: bool, around: &Around) -
     if port == NAMES && name_servers().contains(&to) {
         return Verdict::Go;
     }
-    if matches!(about.protocol, libc::IPPROTO_ICMP | libc::IPPROTO_ICMPV6) {
-        // The echo of `ping`: the kernel answers, and there are no ports.
+    if about.is_an_echo() {
         return Verdict::Go;
     }
     let takes_messages = match about.kind {
@@ -341,22 +459,19 @@ fn here(to: IpAddr, port: u16, about: &About, connects: bool, around: &Around) -
         libc::SOCK_DGRAM => true,
         _ => return Verdict::No(libc::EACCES),
     };
-    let lists = if takes_messages { BOUND } else { LISTENING };
-    let mut open = Vec::new();
-    for list in lists {
-        match std::fs::read_to_string(list) {
-            Ok(text) => open.extend(at_port(&text, port, !takes_messages)),
-            // A machine without the newer kind of address has no such list.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Verdict::No(libc::EACCES),
-        }
-    }
-    of_a_port(open.is_empty(), takes_messages, connects, || {
-        all_of_the_box(&open, around)
-    })
+    let there = if takes_messages {
+        ports::bound_at(port)
+    } else {
+        ports::listening_at(port)
+    };
+    let Ok(there) = there else {
+        return Verdict::No(libc::EACCES);
+    };
+    of_a_port(there.is_empty(), takes_messages, connects, || held(&there, around))
 }
 
 /// What is said of a port of this machine, by whether nobody is there.
+/// `held` gives the sockets there where the box has every one of them open.
 ///
 /// A socket for single messages is never **connected** to this machine
 /// (finding M3): it would stay connected to the port, and `write` on it, of
@@ -366,7 +481,7 @@ pub(crate) fn of_a_port(
     nobody: bool,
     takes_messages: bool,
     connects: bool,
-    is_of_the_box: impl FnOnce() -> bool,
+    held: impl FnOnce() -> Option<Vec<OwnedFd>>,
 ) -> Verdict {
     match (nobody, takes_messages && connects) {
         // What the system would say, without asking it, so that nobody can
@@ -375,32 +490,12 @@ pub(crate) fn of_a_port(
         (true, false) if takes_messages => Verdict::Lost,
         (true, false) => Verdict::No(libc::ECONNREFUSED),
         (false, true) => Verdict::No(libc::EACCES),
-        (false, false) if !is_of_the_box() => Verdict::No(libc::EACCES),
-        (false, false) if takes_messages => Verdict::Go,
-        (false, false) => Verdict::Here,
+        (false, false) => match held() {
+            None => Verdict::No(libc::EACCES),
+            Some(_) if takes_messages => Verdict::Go,
+            Some(held) => Verdict::Here(held),
+        },
     }
-}
-
-/// The sockets a list of the system has at this port, by their numbers.
-/// `None` for a line that names the port and does not read: the caller then
-/// has one it cannot find in the box.
-pub(crate) fn at_port(list: &str, port: u16, listens_only: bool) -> Vec<Option<u64>> {
-    let wanted = format!(":{port:04X}");
-    list.lines()
-        .skip(1)
-        .filter_map(|line| {
-            let words: Vec<&str> = line.split_whitespace().collect();
-            let local = words.get(1)?;
-            if !local.ends_with(&wanted) {
-                return None;
-            }
-            // `0A`: it listens.
-            if listens_only && words.get(3) != Some(&"0A") {
-                return None;
-            }
-            Some(words.get(9).and_then(|number| number.parse().ok()))
-        })
-        .collect()
 }
 
 /// The name servers the machine is set up with.
@@ -420,19 +515,29 @@ pub(crate) fn name_servers_in(text: &str) -> Vec<IpAddr> {
         .collect()
 }
 
-/// A name that is no file.
+/// A name that is no file: the one of this box, or as it was written where
+/// the box has none so called: the kernel names a socket by itself that has
+/// asked for no name.
 fn no_file(name: &[u8], around: &Around) -> Verdict {
     let Ok(list) = std::fs::read(SOCKETS) else {
         return Verdict::No(libc::EACCES);
     };
+    if let Some(address) = around.names.inside(name) {
+        let named = named_so(&list, &address[3..]);
+        if !named.is_empty() {
+            return match held(&named, around) {
+                Some(_) => Verdict::To(address),
+                None => Verdict::No(libc::EACCES),
+            };
+        }
+    }
     let named = named_so(&list, name);
     if named.is_empty() {
         return Verdict::No(libc::ECONNREFUSED);
     }
-    if all_of_the_box(&named, around) {
-        Verdict::Go
-    } else {
-        Verdict::No(libc::EACCES)
+    match held(&named, around) {
+        Some(_) => Verdict::Go,
+        None => Verdict::No(libc::EACCES),
     }
 }
 
@@ -473,14 +578,13 @@ fn socket_in(before: &[u8]) -> Option<(u64, bool)> {
     Some((socket.parse().ok()?, is_reached))
 }
 
-/// Whether every one of these sockets is held by a process of the box.
-fn all_of_the_box(sockets: &[Option<u64>], around: &Around) -> bool {
-    let Ok(held) = around.members.sockets() else {
-        return false;
-    };
+/// These sockets, each taken from a process of the box that has it open.
+/// `None` where one of them is nobody's in the box.
+fn held(sockets: &AtPort, around: &Around) -> Option<Vec<OwnedFd>> {
     sockets
         .iter()
-        .all(|socket| socket.is_some_and(|socket| held.contains(&socket)))
+        .map(|socket| around.members.take((*socket)?))
+        .collect()
 }
 
 /// The name a socket gets that the outer process connects for a process of

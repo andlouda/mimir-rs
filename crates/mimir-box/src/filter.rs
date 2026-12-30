@@ -39,13 +39,47 @@ const SECOND_WAY: u32 = 0x4000_0000;
 /// The part of the second argument of `socket` that says the kind; the rest
 /// are switches (`SOCK_CLOEXEC`, `SOCK_NONBLOCK`).
 const KIND_OF_SOCKET: u32 = 0xf;
-/// The option after which a send may leave its bytes where they are and read
-/// them later (`asm-generic/socket.h`): the outer process sends from a copy
-/// that is gone by then.
-const ZERO_COPY: u32 = 60;
-/// The option after which a connection is made by the first `write` and not
-/// by `connect` (`linux/tcp.h`): whoever listens by then was never judged.
-const CONNECT_LATER: u32 = 30;
+/// The options of a socket a program in a box may set, by their level, each
+/// with the marks of its place in the filter. Everything else does not exist
+/// (`ENOPROTOOPT`), as with a kernel that does not know it.
+///
+/// By a list, because an option can change where a call goes **after** the
+/// outer process has judged it (finding M1): over which interface or by which
+/// way a packet leaves (`SO_BINDTODEVICE`, `SO_MARK`, `IP_OPTIONS`,
+/// `IPV6_RTHDR`, a standing `IPV6_PKTINFO`), as whom a socket speaks
+/// (`IP_TRANSPARENT`), when a message or a connection really leaves
+/// (`UDP_CORK`, `SO_TXTIME`, `TCP_FASTOPEN_CONNECT`), who of several listeners
+/// gets a connection (the programs for `SO_REUSEPORT`), or whether the bytes
+/// are read after the call (`SO_ZEROCOPY`). What is here sets sizes, times and
+/// marks of one connection, or what a program is told of what it receives. The
+/// names stand in `filter_tests.rs`.
+const OPTIONS: [(i32, &str, &[u32]); 6] = [
+    (
+        libc::SOL_SOCKET,
+        "of a socket",
+        &[
+            2, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 18, 19, 20, 21, 26, 27, 29, 32, 33, 34, 35, 37,
+            40, 42, 44, 46, 47, 63, 64, 65, 66, 67, 69, 70, 72, 73, 74, 76,
+        ],
+    ),
+    (
+        libc::IPPROTO_TCP,
+        "of tcp",
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 16, 17, 18, 23, 25, 27, 36],
+    ),
+    (
+        libc::IPPROTO_IP,
+        "of ip",
+        &[1, 2, 6, 7, 8, 10, 11, 12, 13, 14, 20, 21, 24, 25, 26, 33, 34, 49],
+    ),
+    (
+        libc::IPPROTO_IPV6,
+        "of ipv6",
+        &[16, 18, 19, 23, 24, 25, 26, 29, 31, 49, 51, 60, 62, 66, 67, 70, 73, 74],
+    ),
+    (libc::IPPROTO_UDP, "of udp", &[103, 104]),
+    (libc::SOL_NETLINK, "of the kernel", &[1, 2, 3, 4, 5, 10, 11, 12]),
+];
 
 /// Where a line of the filter goes on.
 #[derive(Debug, Clone, Copy)]
@@ -77,15 +111,15 @@ fn call(number: libc::c_long) -> u32 {
 /// The filter. `None` on a machine it is not written for: no box there.
 ///
 /// In words: a program of another kind of machine gets "no such call" for
-/// everything. `io_uring` does not exist. `connect`, `sendmsg` and
+/// everything. `io_uring` does not exist. `connect`, `bind`, `sendmsg` and
 /// `sendmmsg` are asked about, and `sendto` where it names an address. A new
 /// socket is of this machine (`AF_UNIX`), of the network, or speaks with the
 /// kernel about routes and sockets; no other kind exists. Of the network
 /// there are TCP, UDP and the echo of `ping`, by a list: SCTP, DCCP and
 /// UDP-Lite have connections or ports of their own that nobody judges, and
 /// MPTCP listens at sockets the lists of the system name otherwise (programs
-/// fall back to TCP). Two options of a socket do not exist ([`ZERO_COPY`],
-/// [`CONNECT_LATER`]), and nobody takes a descriptor out of another process.
+/// fall back to TCP). Of the options of a socket there is a list
+/// ([`OPTIONS`]), and nobody takes a descriptor out of another process.
 /// Everything else goes on as without a filter.
 pub(crate) fn filter() -> Option<Vec<Rule>> {
     use Line::{Give, IfAtLeast, IfEqual, Keep, Load, Mark};
@@ -111,12 +145,16 @@ pub(crate) fn filter() -> Option<Vec<Rule>> {
         IfEqual(call(libc::SYS_io_uring_setup), Next, To::Mark("no ring")),
         fail(libc::ENOSYS),
         Mark("no ring"),
-        // A second line behind the kernel's own: a server in the box gets a
-        // handle on the outer process, which connects to it.
+        // A second line beside the kernel's own: a server in the box gets a
+        // handle on the outer process, which connects to it. The kernel lets
+        // nobody look into a process that has rights in the same user
+        // namespace which the one that looks lacks (`ptrace(2)`, "Ptrace
+        // access mode checking", 5.2), and the outer process has them all.
         IfEqual(call(libc::SYS_pidfd_getfd), Next, To::Mark("no taking")),
         fail(libc::EPERM),
         Mark("no taking"),
         IfEqual(call(libc::SYS_connect), ask, Next),
+        IfEqual(call(libc::SYS_bind), ask, Next),
         IfEqual(call(libc::SYS_sendmsg), ask, Next),
         IfEqual(call(libc::SYS_sendmmsg), ask, Next),
         IfEqual(call(libc::SYS_sendto), Next, To::Mark("not sendto")),
@@ -128,19 +166,9 @@ pub(crate) fn filter() -> Option<Vec<Rule>> {
         Load(argument_at(4) + 4),
         IfEqual(0, pass, ask),
         Mark("not sendto"),
-        IfEqual(call(libc::SYS_setsockopt), Next, To::Mark("no option")),
-        Load(argument_at(1)),
-        IfEqual(libc::SOL_SOCKET as u32, To::Mark("of a socket"), Next),
-        IfEqual(libc::IPPROTO_TCP as u32, To::Mark("of tcp"), pass),
-        Mark("of a socket"),
-        Load(argument_at(2)),
-        IfEqual(ZERO_COPY, To::Mark("no such option"), pass),
-        Mark("of tcp"),
-        Load(argument_at(2)),
-        IfEqual(CONNECT_LATER, Next, pass),
-        Mark("no such option"),
-        fail(libc::ENOPROTOOPT),
-        Mark("no option"),
+    ]);
+    lines.extend(options());
+    lines.extend([
         IfEqual(call(libc::SYS_socket), Next, pass),
         Load(argument_at(0)),
         IfEqual(libc::AF_UNIX as u32, pass, Next),
@@ -177,6 +205,29 @@ pub(crate) fn filter() -> Option<Vec<Rule>> {
         Give(LET),
     ]);
     put_together(&lines)
+}
+
+/// The lines for `setsockopt`. The level and the option are numbers in the
+/// arguments, so the filter decides alone.
+fn options() -> Vec<Line> {
+    use Line::{Give, IfEqual, Load, Mark};
+    use To::Next;
+    let mut lines = vec![
+        IfEqual(call(libc::SYS_setsockopt), Next, To::Mark("no option")),
+        Load(argument_at(1)),
+    ];
+    for (level, mark, _) in OPTIONS {
+        lines.push(IfEqual(level.unsigned_abs(), To::Mark(mark), Next));
+    }
+    lines.push(fail(libc::ENOPROTOOPT));
+    for (_, mark, options) in OPTIONS {
+        lines.extend([Mark(mark), Load(argument_at(2))]);
+        let good = |option: &u32| IfEqual(*option, To::Mark("a good option"), Next);
+        lines.extend(options.iter().map(good));
+        lines.push(fail(libc::ENOPROTOOPT));
+    }
+    lines.extend([Mark("a good option"), Give(LET), Mark("no option")]);
+    lines
 }
 
 /// Counts the distances. `None` where a mark is missing, lies behind, or

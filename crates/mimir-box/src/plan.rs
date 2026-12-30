@@ -82,14 +82,21 @@ pub struct Plan {
     pub sockets: Vec<PathBuf>,
     /// Who may be reached outside by the name it listens at.
     pub by_name: Vec<Named>,
+    /// Directories that are let in for the sockets in them: whoever listens
+    /// there now is reached, also a service that was started again. In every
+    /// other directory that is let in a socket counts only by [`Plan::by_name`]
+    /// (finding L4: what a service puts there later was let in with it).
+    pub answers: Vec<PathBuf>,
 }
 
 /// What the walls have laid that the guard asks about, taken once they stand
 /// and before anything runs inside.
 #[derive(Default)]
 pub(crate) struct Laid {
-    /// What was let in, held as the box shows it, and whether nothing in it
-    /// can be made or replaced from inside.
+    /// What was let in, held as the box shows it, and whether a socket that
+    /// lies in it is let in with it: only in a directory for that
+    /// ([`Plan::answers`]) in which nothing can be made or replaced from
+    /// inside.
     pub(crate) let_in: Vec<(OwnedFd, bool)>,
     /// The directories that are the box's own to write in, each on a mount of
     /// its own, and which directory it is.
@@ -116,8 +123,8 @@ impl Laying {
     }
 
     /// Opens what was let in as it is seen now. What another cover lies on by
-    /// now is not let in.
-    pub(crate) fn finished(self) -> io::Result<Laid> {
+    /// now is not let in. `answers` as in [`Plan::answers`].
+    pub(crate) fn finished(self, answers: &[PathBuf]) -> io::Result<Laid> {
         let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mut let_in = Vec::new();
         for (path, which, closed) in self.let_in {
@@ -125,7 +132,8 @@ impl Laying {
                 continue;
             };
             if identity(&seen)? == which {
-                let_in.push((seen, closed));
+                let counts = closed && answers.iter().any(|one| path.starts_with(one));
+                let_in.push((seen, counts));
             }
         }
         Ok(Laid {

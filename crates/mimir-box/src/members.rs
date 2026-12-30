@@ -6,11 +6,14 @@
 //! box, or in one that a process of the box made below it (a sandbox inside
 //! the box). Whatever cannot be told is not of the box.
 
-use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use rustix::fs::FileType;
 
 use crate::sys;
 
@@ -18,18 +21,25 @@ use crate::sys;
 /// The first process of such a namespace takes in whoever loses its parent,
 /// so the way out of one is as long as its forks are deep.
 const MOST_ABOVE: usize = 256;
+/// Of how many sockets it is noted where they were found.
+const MOST_NOTED: usize = 256;
 
 /// The processes of the box.
 pub(crate) struct Members {
     /// The process namespace of the box, as the system names it.
     space: OsString,
+    /// Where a socket was found last: the process, and its number there.
+    seen: Mutex<HashMap<u64, (u32, i32)>>,
 }
 
 impl Members {
     /// Of the box whose first process runs under this number here.
     pub(crate) fn of(first: u32) -> io::Result<Self> {
         let space = std::fs::read_link(format!("/proc/{first}/ns/pid"))?.into_os_string();
-        Ok(Self { space })
+        Ok(Self {
+            space,
+            seen: Mutex::default(),
+        })
     }
 
     /// Of a box no process stands in, for the tests of what is refused.
@@ -37,6 +47,7 @@ impl Members {
     pub(crate) fn nobody() -> Self {
         Self {
             space: OsString::from("pid:[1]"),
+            seen: Mutex::default(),
         }
     }
 
@@ -88,40 +99,88 @@ impl Members {
         self.has(number) && sys::reach(handle.as_fd(), 0)
     }
 
-    /// The sockets the processes of the box hold, by their numbers.
-    pub(crate) fn sockets(&self) -> io::Result<HashSet<u64>> {
-        let mut held = HashSet::new();
-        for process in std::fs::read_dir("/proc")? {
-            let process = process?.path();
-            let number = process
-                .file_name()
-                .and_then(OsStr::to_str)
-                .and_then(|name| name.parse::<u32>().ok());
-            if number.is_some_and(|number| self.has(number)) {
-                sockets_of(&process, &mut held);
+    /// A second descriptor of the socket with this number, where a process of
+    /// the box has it open; `None` where none does.
+    ///
+    /// The processes of the box are walked for it once. Where it was found is
+    /// noted and looked at first the next time: not believed, but taken from
+    /// there again and compared, so that a note that is out of date finds
+    /// nothing and never the wrong one.
+    pub(crate) fn take(&self, socket: u64) -> Option<OwnedFd> {
+        let noted = self.seen().get(&socket).copied();
+        if let Some((process, number)) = noted {
+            if let Some(taken) = self.take_from(process, number, socket) {
+                return Some(taken);
+            }
+            self.seen().remove(&socket);
+        }
+        for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+            let name = entry.file_name();
+            let Some(process) = name.to_str().and_then(|name| name.parse().ok()) else {
+                continue;
+            };
+            if !self.has(process) {
+                continue;
+            }
+            let Some(number) = number_of(&entry.path(), socket) else {
+                continue;
+            };
+            if let Some(taken) = self.take_from(process, number, socket) {
+                let mut seen = self.seen();
+                if seen.len() >= MOST_NOTED {
+                    seen.clear();
+                }
+                seen.insert(socket, (process, number));
+                return Some(taken);
             }
         }
-        Ok(held)
+        None
+    }
+
+    /// What a process of the box has open under this number, if it is this
+    /// socket.
+    fn take_from(&self, process: u32, number: i32, socket: u64) -> Option<OwnedFd> {
+        // The handle first: it stays this process, whatever happens to its
+        // number while it is looked at.
+        let handle = sys::handle_of(process).ok()?;
+        if !self.has(process) || !sys::reach(handle.as_fd(), 0) {
+            return None;
+        }
+        let taken = sys::descriptor_of(handle.as_fd(), number).ok()?;
+        (number_of_socket(taken.as_fd()) == Some(socket)).then_some(taken)
+    }
+
+    fn seen(&self) -> MutexGuard<'_, HashMap<u64, (u32, i32)>> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-/// Adds the sockets of the process with this directory in `/proc`. One that
-/// has ended holds nothing.
-fn sockets_of(process: &Path, held: &mut HashSet<u64>) {
-    let Ok(open) = std::fs::read_dir(process.join("fd")) else {
-        return;
-    };
-    for one in open.flatten() {
-        let Ok(what) = std::fs::read_link(one.path()) else {
-            continue;
-        };
-        let number = what
-            .to_str()
-            .and_then(|what| what.strip_prefix("socket:["))
-            .and_then(|what| what.strip_suffix(']'))
-            .and_then(|number| number.parse().ok());
-        held.extend(number);
-    }
+/// Under which number the process with this directory in `/proc` has the
+/// socket open. One that has ended has nothing open.
+fn number_of(process: &Path, socket: u64) -> Option<i32> {
+    let wanted = format!("socket:[{socket}]");
+    let open = std::fs::read_dir(process.join("fd")).ok()?;
+    let mut open = open.flatten();
+    open.find_map(|one| {
+        let what = std::fs::read_link(one.path()).ok()?;
+        if what.as_os_str() != wanted.as_str() {
+            return None;
+        }
+        one.file_name().to_str()?.parse().ok()
+    })
+}
+
+/// The number of a socket, as the lists of the system have it. `None` for
+/// what is no socket.
+pub(crate) fn number_of_socket(socket: BorrowedFd<'_>) -> Option<u64> {
+    let about = rustix::fs::fstat(socket).ok()?;
+    let is_one = FileType::from_raw_mode(about.st_mode) == FileType::Socket;
+    is_one.then_some(about.st_ino)
+}
+
+/// What stands behind this word in what the system says line by line.
+pub(crate) fn said_in<'a>(status: &'a str, word: &str) -> Option<&'a str> {
+    Some(status.lines().find_map(|line| line.strip_prefix(word))?.trim())
 }
 
 /// What the system says of a descriptor of this process behind this word
@@ -129,8 +188,7 @@ fn sockets_of(process: &Path, held: &mut HashSet<u64>) {
 pub(crate) fn said_of(descriptor: BorrowedFd<'_>, word: &str) -> Option<String> {
     let about = format!("/proc/self/fdinfo/{}", descriptor.as_raw_fd());
     let about = std::fs::read_to_string(about).ok()?;
-    let said = about.lines().find_map(|line| line.strip_prefix(word))?;
-    Some(said.trim().to_owned())
+    said_in(&about, word).map(str::to_owned)
 }
 
 /// The parent of a process and when it started.
@@ -176,7 +234,31 @@ mod tests {
         let another = Members::nobody();
         assert!(!another.has(me));
         assert!(!another.has(u32::MAX));
-        assert!(another.sockets().expect("the processes").is_empty());
+    }
+
+    /// Fails if a socket is not found where a process of the box has it open,
+    /// if a note of where it was is believed after it was closed and another
+    /// one has its number there, or if a socket counts that only a process
+    /// outside has open.
+    #[test]
+    fn a_socket_is_taken_from_whoever_of_the_box_has_it_open_now() {
+        use std::os::unix::net::UnixStream;
+        let mine = Members::of(std::process::id()).expect("this process");
+        let (socket, _other) = UnixStream::pair().expect("a pair");
+        let number = number_of_socket(socket.as_fd()).expect("a socket");
+        for _ in 0..2 {
+            let taken = mine.take(number).expect("it is open here");
+            assert_eq!(number_of_socket(taken.as_fd()), Some(number));
+        }
+        assert!(Members::nobody().take(number).is_none());
+        // A note that is wrong finds nothing by itself.
+        let (another, _end) = UnixStream::pair().expect("a pair");
+        let place = (std::process::id(), another.as_raw_fd());
+        mine.seen().insert(number, place);
+        let taken = mine.take(number).expect("found again");
+        assert_eq!(number_of_socket(taken.as_fd()), Some(number));
+        drop((taken, socket));
+        assert!(mine.take(number).is_none());
     }
 
     /// Fails if a word of what the system says of a descriptor is read

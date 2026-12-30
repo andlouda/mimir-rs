@@ -8,8 +8,9 @@
 //! that is held:
 //!
 //! 1. It is a socket that was let in: the very file that was let in when the
-//!    box was made, or one that lies now in a directory that was let in and
-//!    in which no program in a box can make anything.
+//!    box was made, or one that lies now in a directory that was let in for
+//!    the sockets in it and in which no program in a box can make anything
+//!    ([`crate::plan::Plan::answers`]).
 //! 2. It lies on a mount that is the box's own (its `/tmp`, its `/dev/shm`,
 //!    its directory of the login): the kernel neither renames nor links a
 //!    file from one mount to another, so a program of this box made it.
@@ -53,8 +54,9 @@ struct Held {
     file: OwnedFd,
     which: (u64, u64),
     kind: FileType,
-    /// Nothing in it can be made or replaced from inside a box.
-    closed: bool,
+    /// A directory whose sockets are let in with it, and in which nothing
+    /// can be made or replaced from inside a box.
+    answers: bool,
 }
 
 /// What the guard knows of the files of its box.
@@ -87,12 +89,12 @@ impl Files {
         let let_in = laid
             .let_in
             .into_iter()
-            .map(|(file, closed)| {
+            .map(|(file, answers)| {
                 Ok(Held {
                     which: identity(&file)?,
                     kind: kind_of(&file)?,
                     file,
-                    closed,
+                    answers,
                 })
             })
             .collect::<io::Result<_>>()?;
@@ -190,7 +192,7 @@ impl Files {
         self.let_in.iter().any(|held| {
             held.which == which
                 || (held.kind == FileType::Directory
-                    && held.closed
+                    && held.answers
                     && lies_below(&held.file, which, DEPTH, &mut left))
         })
     }

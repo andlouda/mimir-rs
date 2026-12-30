@@ -44,6 +44,15 @@ pub(crate) fn leave_the_mounts() -> Result<(), Errno> {
     unsafe { rustix::thread::unshare_unsafe(UnshareFlags::NEWNS) }
 }
 
+/// Gives the thread that calls a root, a working directory and a mask for new
+/// files of its own (`CLONE_FS`), which no other thread of this process has
+/// with it any more. Allowed in a process with more than one thread.
+pub(crate) fn leave_the_place() -> io::Result<()> {
+    // SAFETY: as above: `UnshareFlags::FILES` is not among the flags.
+    unsafe { rustix::thread::unshare_unsafe(UnshareFlags::FS) }?;
+    Ok(())
+}
+
 /// Marks every open descriptor but the standard three as closed on `exec`:
 /// what whoever started us left open does not get into the box.
 pub(crate) fn hand_on_no_descriptor() -> io::Result<()> {
@@ -639,14 +648,20 @@ pub(crate) fn send(
     checked_size(unsafe { libc::sendmsg(socket.as_raw_fd(), &message, flags | libc::MSG_NOSIGNAL) })
 }
 
-/// Asks the system one question about its routes and reads the answer.
-pub(crate) fn ask_about_routes(question: &[u8], answer: &mut [u8]) -> io::Result<usize> {
+/// Asks the kernel one question over this protocol of `AF_NETLINK`; the answer
+/// is read from what is given back ([`hear`]).
+pub(crate) fn ask_the_kernel(protocol: i32, question: &[u8]) -> io::Result<OwnedFd> {
     // SAFETY: a system call with three numbers.
     let socket = owned(libc::c_long::from(checked_int(unsafe {
-        libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::NETLINK_ROUTE)
+        libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, protocol)
     })?))?;
     // SAFETY: the kernel reads `question`, which lives through the call.
     checked_size(unsafe { libc::send(socket.as_raw_fd(), question.as_ptr().cast(), question.len(), 0) })?;
+    Ok(socket)
+}
+
+/// Reads the next piece of an answer of the kernel.
+pub(crate) fn hear(socket: BorrowedFd<'_>, answer: &mut [u8]) -> io::Result<usize> {
     // SAFETY: the kernel writes at most as many bytes as `answer` has.
     checked_size(unsafe { libc::recv(socket.as_raw_fd(), answer.as_mut_ptr().cast(), answer.len(), 0) })
 }

@@ -57,6 +57,8 @@ fn socket(domain: i32, kind: i32, protocol: i32) -> u32 {
 fn every_call_that_names_an_address_is_asked_about() {
     let none = [0_u64; 6];
     assert_eq!(of_this_machine(libc::SYS_connect, none), ASK);
+    // Where a program listens is judged as well (finding M3).
+    assert_eq!(of_this_machine(libc::SYS_bind, none), ASK);
     assert_eq!(of_this_machine(libc::SYS_sendmsg, none), ASK);
     assert_eq!(of_this_machine(libc::SYS_sendmmsg, none), ASK);
     // `sendto` without an address is what `send` and `write` are.
@@ -68,7 +70,7 @@ fn every_call_that_names_an_address_is_asked_about() {
     for call in [
         libc::SYS_read,
         libc::SYS_write,
-        libc::SYS_bind,
+        libc::SYS_listen,
         libc::SYS_accept4,
     ] {
         assert_eq!(of_this_machine(call, none), LET, "{call}");
@@ -124,24 +126,206 @@ fn only_the_kinds_of_sockets_the_guard_can_judge_exist() {
     }
 }
 
-/// Finding L4, and the same mistake beside it. Fails if a send may read its
-/// bytes after it was answered, or if a connection may be put off past the
-/// judgement (`TCP_FASTOPEN_CONNECT`); or if another option does not work.
+/// What `setsockopt` with this level and option gets.
+fn option(level: i32, which: i32) -> u32 {
+    let arguments = [3, level as u64, which as u64, 0x1000, 4, 0];
+    of_this_machine(libc::SYS_setsockopt, arguments)
+}
+
+/// Finding M1, and L4 of the review before. Fails if an option exists in a box
+/// that steers a packet after its address was judged, puts off what was
+/// judged, or reads the bytes after the call. Each by its number in the
+/// headers of the kernel (`asm-generic/socket.h`, `linux/in.h`,
+/// `linux/in6.h`, `linux/tcp.h`, `linux/udp.h`).
 #[test]
-fn the_two_options_that_put_off_what_was_judged_do_not_exist() {
-    let option = |level: i32, which: u32| {
-        let arguments = [3, level as u64, u64::from(which), 0x1000, 4, 0];
-        of_this_machine(libc::SYS_setsockopt, arguments)
-    };
+fn no_option_exists_that_steers_or_puts_off_what_was_judged() {
     let none = fails_with(libc::ENOPROTOOPT);
-    assert_eq!(option(libc::SOL_SOCKET, ZERO_COPY), none);
-    assert_eq!(option(libc::IPPROTO_TCP, CONNECT_LATER), none);
-    assert_eq!(CONNECT_LATER, libc::TCP_FASTOPEN_CONNECT as u32);
-    assert_eq!(option(libc::SOL_SOCKET, libc::SO_REUSEADDR as u32), LET);
-    assert_eq!(option(libc::SOL_SOCKET, CONNECT_LATER), LET);
-    assert_eq!(option(libc::IPPROTO_TCP, libc::TCP_NODELAY as u32), LET);
-    assert_eq!(option(libc::IPPROTO_TCP, ZERO_COPY), LET);
-    assert_eq!(option(libc::IPPROTO_IPV6, libc::IPV6_V6ONLY as u32), LET);
+    let (socket, ip, ipv6) = (libc::SOL_SOCKET, libc::IPPROTO_IP, libc::IPPROTO_IPV6);
+    let (tcp, udp) = (libc::IPPROTO_TCP, libc::IPPROTO_UDP);
+    for (level, which, name) in [
+        (socket, 5, "SO_DONTROUTE"),
+        (socket, 25, "SO_BINDTODEVICE"),
+        (socket, 36, "SO_MARK"),
+        (socket, 50, "SO_ATTACH_BPF"),
+        (socket, 51, "SO_ATTACH_REUSEPORT_CBPF"),
+        (socket, 52, "SO_ATTACH_REUSEPORT_EBPF"),
+        (socket, 60, "SO_ZEROCOPY"),
+        (socket, 61, "SO_TXTIME"),
+        (socket, 62, "SO_BINDTOIFINDEX"),
+        (ip, 3, "IP_HDRINCL"),
+        (ip, 4, "IP_OPTIONS"),
+        (ip, 9, "IP_PKTOPTIONS"),
+        (ip, 15, "IP_FREEBIND"),
+        (ip, 19, "IP_TRANSPARENT"),
+        (ip, 32, "IP_MULTICAST_IF"),
+        (ip, 35, "IP_ADD_MEMBERSHIP"),
+        (ip, 50, "IP_UNICAST_IF"),
+        (ipv6, 1, "IPV6_ADDRFORM"),
+        (ipv6, 5, "IPV6_2292RTHDR"),
+        (ipv6, 6, "IPV6_2292PKTOPTIONS"),
+        (ipv6, 17, "IPV6_MULTICAST_IF"),
+        (ipv6, 20, "IPV6_JOIN_GROUP"),
+        (ipv6, 50, "IPV6_PKTINFO"),
+        (ipv6, 54, "IPV6_HOPOPTS"),
+        (ipv6, 55, "IPV6_RTHDRDSTOPTS"),
+        (ipv6, 57, "IPV6_RTHDR"),
+        (ipv6, 59, "IPV6_DSTOPTS"),
+        (ipv6, 75, "IPV6_TRANSPARENT"),
+        (ipv6, 76, "IPV6_UNICAST_IF"),
+        (ipv6, 78, "IPV6_FREEBIND"),
+        (tcp, 19, "TCP_REPAIR"),
+        (tcp, 30, "TCP_FASTOPEN_CONNECT"),
+        (tcp, 31, "TCP_ULP"),
+        (udp, 1, "UDP_CORK"),
+        (udp, 100, "UDP_ENCAP"),
+        // Levels nobody looked at.
+        (255, 1, "ICMP_FILTER"),
+        (libc::SOL_TLS, 1, "TLS_TX"),
+        (284, 1, "of MPTCP"),
+        // Beyond every list.
+        (socket, 1000, "nothing"),
+        (-1, 2, "nothing"),
+    ] {
+        assert_eq!(option(level, which), none, "{name}");
+    }
+}
+
+/// Fails if an option ordinary programs set does not exist in a box: those a
+/// server, a client, a resolver, `ssh` and the runtimes of the usual languages
+/// set. And if the list has one that is not named in one of these two tests.
+#[test]
+fn the_options_ordinary_programs_set_are_there() {
+    let socket = [
+        (2, "SO_REUSEADDR"),
+        (6, "SO_BROADCAST"),
+        (7, "SO_SNDBUF"),
+        (8, "SO_RCVBUF"),
+        (9, "SO_KEEPALIVE"),
+        (10, "SO_OOBINLINE"),
+        (11, "SO_NO_CHECK"),
+        (12, "SO_PRIORITY"),
+        (13, "SO_LINGER"),
+        (15, "SO_REUSEPORT"),
+        (16, "SO_PASSCRED"),
+        (18, "SO_RCVLOWAT"),
+        (19, "SO_SNDLOWAT"),
+        (20, "SO_RCVTIMEO"),
+        (21, "SO_SNDTIMEO"),
+        (26, "SO_ATTACH_FILTER"),
+        (27, "SO_DETACH_FILTER"),
+        (29, "SO_TIMESTAMP"),
+        (32, "SO_SNDBUFFORCE"),
+        (33, "SO_RCVBUFFORCE"),
+        (34, "SO_PASSSEC"),
+        (35, "SO_TIMESTAMPNS"),
+        (37, "SO_TIMESTAMPING"),
+        (40, "SO_RXQ_OVFL"),
+        (42, "SO_PEEK_OFF"),
+        (44, "SO_LOCK_FILTER"),
+        (46, "SO_BUSY_POLL"),
+        (47, "SO_MAX_PACING_RATE"),
+        (63, "SO_TIMESTAMP_NEW"),
+        (64, "SO_TIMESTAMPNS_NEW"),
+        (65, "SO_TIMESTAMPING_NEW"),
+        (66, "SO_RCVTIMEO_NEW"),
+        (67, "SO_SNDTIMEO_NEW"),
+        (69, "SO_PREFER_BUSY_POLL"),
+        (70, "SO_BUSY_POLL_BUDGET"),
+        (72, "SO_BUF_LOCK"),
+        (73, "SO_RESERVE_MEM"),
+        (74, "SO_TXREHASH"),
+        (76, "SO_PASSPIDFD"),
+    ];
+    let tcp = [
+        (1, "TCP_NODELAY"),
+        (2, "TCP_MAXSEG"),
+        (3, "TCP_CORK"),
+        (4, "TCP_KEEPIDLE"),
+        (5, "TCP_KEEPINTVL"),
+        (6, "TCP_KEEPCNT"),
+        (7, "TCP_SYNCNT"),
+        (8, "TCP_LINGER2"),
+        (9, "TCP_DEFER_ACCEPT"),
+        (10, "TCP_WINDOW_CLAMP"),
+        (12, "TCP_QUICKACK"),
+        (13, "TCP_CONGESTION"),
+        (16, "TCP_THIN_LINEAR_TIMEOUTS"),
+        (17, "TCP_THIN_DUPACK"),
+        (18, "TCP_USER_TIMEOUT"),
+        (23, "TCP_FASTOPEN, of a listener"),
+        (25, "TCP_NOTSENT_LOWAT"),
+        (27, "TCP_SAVE_SYN"),
+        (36, "TCP_INQ"),
+    ];
+    // Where a name is also one of what goes beside a message, the option
+    // only asks to be told of it (`ip(7)`, IP_PKTINFO, IP_RETOPTS).
+    let ip = [
+        (1, "IP_TOS"),
+        (2, "IP_TTL"),
+        (6, "IP_RECVOPTS"),
+        (7, "IP_RETOPTS"),
+        (8, "IP_PKTINFO"),
+        (10, "IP_MTU_DISCOVER"),
+        (11, "IP_RECVERR"),
+        (12, "IP_RECVTTL"),
+        (13, "IP_RECVTOS"),
+        (14, "IP_MTU"),
+        (20, "IP_RECVORIGDSTADDR"),
+        (21, "IP_MINTTL"),
+        (24, "IP_BIND_ADDRESS_NO_PORT"),
+        (25, "IP_RECVFRAGSIZE"),
+        (26, "IP_RECVERR_RFC4884"),
+        (33, "IP_MULTICAST_TTL"),
+        (34, "IP_MULTICAST_LOOP"),
+        (49, "IP_MULTICAST_ALL"),
+    ];
+    let ipv6 = [
+        (16, "IPV6_UNICAST_HOPS"),
+        (18, "IPV6_MULTICAST_HOPS"),
+        (19, "IPV6_MULTICAST_LOOP"),
+        (23, "IPV6_MTU_DISCOVER"),
+        (24, "IPV6_MTU"),
+        (25, "IPV6_RECVERR"),
+        (26, "IPV6_V6ONLY"),
+        (29, "IPV6_MULTICAST_ALL"),
+        (31, "IPV6_RECVERR_RFC4884"),
+        (49, "IPV6_RECVPKTINFO"),
+        (51, "IPV6_RECVHOPLIMIT"),
+        (60, "IPV6_RECVPATHMTU"),
+        (62, "IPV6_DONTFRAG"),
+        (66, "IPV6_RECVTCLASS"),
+        (67, "IPV6_TCLASS"),
+        (70, "IPV6_AUTOFLOWLABEL"),
+        (73, "IPV6_MINHOPCOUNT"),
+        (74, "IPV6_RECVORIGDSTADDR"),
+    ];
+    let udp = [(103, "UDP_SEGMENT"), (104, "UDP_GRO")];
+    let kernel = [
+        (1, "NETLINK_ADD_MEMBERSHIP"),
+        (2, "NETLINK_DROP_MEMBERSHIP"),
+        (3, "NETLINK_PKTINFO"),
+        (4, "NETLINK_BROADCAST_ERROR"),
+        (5, "NETLINK_NO_ENOBUFS"),
+        (10, "NETLINK_CAP_ACK"),
+        (11, "NETLINK_EXT_ACK"),
+        (12, "NETLINK_GET_STRICT_CHK"),
+    ];
+    let all: [(i32, &[(i32, &str)]); 6] = [
+        (libc::SOL_SOCKET, &socket),
+        (libc::IPPROTO_TCP, &tcp),
+        (libc::IPPROTO_IP, &ip),
+        (libc::IPPROTO_IPV6, &ipv6),
+        (libc::IPPROTO_UDP, &udp),
+        (libc::SOL_NETLINK, &kernel),
+    ];
+    for ((level, options), (listed_level, _, listed)) in all.into_iter().zip(OPTIONS) {
+        assert_eq!(level, listed_level);
+        for (which, name) in options {
+            assert_eq!(option(level, *which), LET, "{name}");
+        }
+        let named: Vec<u32> = options.iter().map(|(which, _)| *which as u32).collect();
+        assert_eq!(listed, named, "each has its name here");
+    }
 }
 
 /// Fails if the second way to send exists, or if a program of another kind

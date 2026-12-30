@@ -49,21 +49,6 @@ fn only_a_socket_that_can_be_reached_counts() {
     assert_eq!(named_so(unread.as_bytes(), b"x11"), vec![None]);
 }
 
-/// Fails if a listener at a port is missed in either list, or a socket that
-/// only has the port as its own end of a connection counts as one.
-#[test]
-fn the_sockets_at_a_port_are_read_from_the_lists_of_the_system() {
-    let head = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
-    let listens = "  12: 0100007F:DBA9 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4529356 1 0000000004d751b4 100 0 0 10 0\n";
-    let connected = "  13: 0100007F:DBA9 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 77 1 0000000004d751b4 100 0 0 10 0\n";
-    let list = [head, listens, connected].concat();
-    assert_eq!(at_port(&list, 0xDBA9, true), vec![Some(4_529_356)]);
-    assert_eq!(at_port(&list, 0xDBA9, false), vec![Some(4_529_356), Some(77)]);
-    assert!(at_port(&list, 0xDBAA, true).is_empty());
-    let cut = [head, "  12: 0100007F:DBA9 00000000:0000 0A\n"].concat();
-    assert_eq!(at_port(&cut, 0xDBA9, true), vec![None]);
-}
-
 /// Fails if an address that reaches this machine is taken for one of the
 /// network, or the other way round, before the system is asked.
 #[test]
@@ -162,9 +147,9 @@ fn the_name_that_says_who_connected() {
 #[test]
 fn what_is_said_of_a_port_of_this_machine() {
     let said = |nobody, messages, connects, is_ours: bool| {
-        match of_a_port(nobody, messages, connects, || is_ours) {
+        match of_a_port(nobody, messages, connects, || is_ours.then(Vec::new)) {
             Verdict::Go => "go",
-            Verdict::Here => "here",
+            Verdict::Here(_) => "here",
             Verdict::Lost => "lost",
             Verdict::No(libc::ECONNREFUSED) => "nobody",
             Verdict::No(libc::EACCES) => "no",
@@ -208,4 +193,103 @@ fn a_network_the_box_made_is_its_own() {
     about.network = ours;
     around.network = None;
     assert!(refused(judge(&about, &to, me, true, &around)));
+}
+
+/// Finding M3. Fails if two boxes, or a box and the machine, share a name that
+/// is no file; if a program that hands on the name the system told it does not
+/// find its socket; or if a name can say who made a connection, which is the
+/// outer process's to say.
+#[test]
+fn a_name_that_is_no_file_is_one_of_this_box() {
+    let (one, another) = (Names::new().expect("a name"), Names::new().expect("a name"));
+    let address = one.inside(b"service").expect("fits");
+    assert_eq!(&address[..3], &[&(libc::AF_UNIX as u16).to_ne_bytes()[..], &[0]].concat());
+    assert!(address.ends_with(b":service") && address.len() == 3 + 17 + 7);
+    assert_ne!(another.inside(b"service").expect("fits"), address);
+    assert_eq!(one.inside(&address[3..]), Some(address.clone()));
+    assert_ne!(another.inside(&address[3..]), Some(address));
+    let forged = vouching_name(4711, 815, 3);
+    let named = one.inside(&forged[3..]).expect("fits");
+    assert_eq!(vouched_by(&named[3..]), Vouched::Nothing);
+    assert!(one.inside(&[b'x'; 90]).is_some());
+    assert_eq!(one.inside(&[b'x'; 91]), None);
+}
+
+fn port_of(port: u16, family: i32) -> Vec<u8> {
+    let kind = u16::try_from(family).expect("a kind").to_ne_bytes();
+    [&kind[..], &port.to_be_bytes(), &[0; 24]].concat()
+}
+
+/// Finding M3. Fails if a program in a box gets a port at which somebody
+/// outside listens or takes messages, at another address of the machine too;
+/// if it does not get one that is free or its own; or if a name in the file
+/// system is given without a look at where the program stands.
+#[test]
+fn where_a_program_may_listen() {
+    use std::net::{TcpListener, UdpSocket};
+    let me = std::process::id();
+    let around = Around::of(me, Laid::default(), Vec::new()).expect("around");
+    let outside = Around {
+        members: Members::nobody(),
+        ..Around::of(me, Laid::default(), Vec::new()).expect("around")
+    };
+    let about = |domain, kind| {
+        let socket = sys::new_socket(domain, kind).expect("a socket");
+        About::of(socket.as_fd()).expect("about it")
+    };
+    let listens = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let taken = listens.local_addr().expect("an address").port();
+    let hears = UdpSocket::bind("127.0.0.1:0").expect("bound");
+    let heard_at = hears.local_addr().expect("an address").port();
+    for (kind, port) in [(libc::SOCK_STREAM, taken), (libc::SOCK_DGRAM, heard_at)] {
+        for domain in [libc::AF_INET, libc::AF_INET6] {
+            let Ok(socket) = sys::new_socket(domain, kind) else {
+                // A machine without the newer kind of address.
+                continue;
+            };
+            let about = About::of(socket.as_fd()).expect("about it");
+            let at = |port, around| place(&about, &port_of(port, domain), around);
+            assert!(matches!(at(port, &outside), Place::No(libc::EADDRINUSE)));
+            assert!(matches!(at(port, &around), Place::At(_)));
+            assert!(matches!(at(0, &outside), Place::At(_)));
+        }
+    }
+    let unix = about(libc::AF_UNIX, libc::SOCK_STREAM);
+    let named = |rest: &[u8]| {
+        let address = [&(libc::AF_UNIX as u16).to_ne_bytes()[..], rest].concat();
+        place(&unix, &address, &around)
+    };
+    assert!(matches!(named(b"/tmp/x\0"), Place::File));
+    assert!(matches!(named(b"x"), Place::File));
+    assert!(matches!(named(b""), Place::At(at) if at.len() == 2));
+    let inside = around.names.inside(b"x");
+    assert!(matches!(named(b"\0x"), Place::At(at) if Some(&at) == inside.as_ref()));
+    assert!(matches!(named(&[0; 100]), Place::No(libc::EINVAL)));
+}
+
+/// Fails if a name of this box is not found by the name the program knows, or
+/// if one of outside is reached or counts as nobody's.
+#[test]
+fn a_name_that_is_no_file_leads_to_the_socket_of_the_box() {
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener};
+    let me = std::process::id();
+    let around = Around::of(me, Laid::default(), Vec::new()).expect("around");
+    let name = format!("mimir-inside-{me}");
+    let inside = around.names.inside(name.as_bytes()).expect("fits");
+    let bound = |name: &[u8]| {
+        let at = SocketAddr::from_abstract_name(name).expect("a name");
+        UnixListener::bind_addr(&at).expect("bound")
+    };
+    assert!(matches!(no_file(name.as_bytes(), &around), Verdict::No(libc::ECONNREFUSED)));
+    let _plain = bound(name.as_bytes());
+    // This test stands in the place of the box: what it holds is the box's.
+    assert!(matches!(no_file(name.as_bytes(), &around), Verdict::Go));
+    let _own = bound(&inside[3..]);
+    assert!(matches!(no_file(name.as_bytes(), &around), Verdict::To(at) if at == inside));
+    let outside = Around {
+        members: Members::nobody(),
+        ..around
+    };
+    assert!(matches!(no_file(name.as_bytes(), &outside), Verdict::No(libc::EACCES)));
 }
