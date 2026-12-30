@@ -1274,7 +1274,9 @@ fn a_place_holds_what_its_kind_reaches_and_nothing_beside() {
     // chosen last.
     // One came on 29 December 2026: how the hooks last stood on each SSH
     // host, which Mimir had kept without saying so.
-    assert_eq!(PlaceKind::ALL.len(), 58);
+    // And one on 30 December 2026 for the same reason: what the limits of
+    // the record left out.
+    assert_eq!(PlaceKind::ALL.len(), 59);
     let keys = place(PlaceKind::AiClientKeys, "/c/mimir-rs/client-keys");
     assert!(keys.holds(Path::new("/c/mimir-rs/client-keys/ab.key")));
     let clients = place(PlaceKind::AiClients, "/d/mimir-rs/ai_client");
@@ -1432,6 +1434,34 @@ fn what_is_kept_about_the_hooks_on_a_host_is_listed() {
         .map(|place| place.kind)
         .collect();
     assert_eq!(holding, [PlaceKind::HostHooksSeen]);
+}
+
+/// The file with what the limits of the record left out lies beside the
+/// directory of the record, and is written only once something was left out:
+/// the run above never saw it, and the page did not list it.
+///
+/// Fails if the place goes from `places`, or if the core keeps the file
+/// somewhere else than where the page looks.
+#[test]
+fn what_the_limits_of_the_record_left_out_is_listed() {
+    let paths = Paths::from_environment(|name| (name == "HOME").then(|| "/home/u".to_owned()));
+    let places = places::places(&paths, &Running::default());
+    let record = paths.record.as_deref().expect("a place for the record");
+    let file = mimir_core::record::kept_notes::place(record);
+    assert_eq!(
+        file,
+        Path::new("/home/u/.local/share/mimir-rs-record.limits.json")
+    );
+    // And the name it is written under first.
+    let beside = Path::new("/home/u/.local/share/mimir-rs-record.limits.json.1a2b");
+    for path in [file.as_path(), beside] {
+        let holding: Vec<PlaceKind> = places
+            .iter()
+            .filter(|place| place.holds(path))
+            .map(|place| place.kind)
+            .collect();
+        assert_eq!(holding, [PlaceKind::RecordLimits], "{}", path.display());
+    }
 }
 
 #[test]

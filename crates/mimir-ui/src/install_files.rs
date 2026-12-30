@@ -264,9 +264,9 @@ fn uninstall(
     }
     match data {
         Some((data, quiet)) => {
-            let (directories, result) = data.remove(&quiet);
-            for directory in directories {
-                say(&t!("install.data_removed", path = directory.display()));
+            let (places, result) = data.remove(&quiet);
+            for place in places {
+                say(&t!("install.data_removed", path = place.display()));
             }
             if let Err(problem) = result {
                 return refuse(&problem);
@@ -323,15 +323,15 @@ fn ask_for_data(
         return Err(());
     }
     let data = Data::find(layout, variable).map_err(refused)?;
-    if data.directories.is_empty() {
+    if data.places().next().is_none() {
         say(&t!("install.data_none"));
         return Ok(None);
     }
     // From here on no Mimir can start as the one that keeps the window.
     let quiet = data.quiet().map_err(refused)?;
     say(&t!("install.data_question"));
-    for directory in &data.directories {
-        say(&format!("  {}", directory.display()));
+    for place in data.places() {
+        say(&format!("  {}", place.display()));
     }
     say(&t!("install.data_lost"));
     say(&t!(

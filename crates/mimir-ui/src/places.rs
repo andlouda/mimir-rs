@@ -337,6 +337,14 @@ pub fn places(paths: &Paths, running: &Running) -> Vec<Place> {
     );
     place(PlaceKind::Vault, paths.vault.clone());
     place(PlaceKind::Record, paths.record.clone());
+    // Beside the directory of the record, and not in it.
+    place(
+        PlaceKind::RecordLimits,
+        paths
+            .record
+            .as_deref()
+            .map(mimir_core::record::kept_notes::place),
+    );
     place(
         PlaceKind::ClaudeSettings,
         paths

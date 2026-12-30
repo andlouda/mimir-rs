@@ -420,6 +420,9 @@ pub enum PlaceKind {
     /// profile: a digest for each agent, nothing of the file itself
     /// (`mimir_core`, `ssh/standing.rs`).
     HostHooksSeen,
+    /// What the limits of the record left out, as numbers: a file beside the
+    /// directory of the record (`mimir_core::record::kept_notes`).
+    RecordLimits,
 }
 
 /// What of the disk a place stands for. The settings page shows the path;
@@ -443,7 +446,7 @@ pub enum Reach {
 
 impl PlaceKind {
     /// Every kind of place, in the order of the enum.
-    pub const ALL: [PlaceKind; 58] = [
+    pub const ALL: [PlaceKind; 59] = [
         PlaceKind::Layout,
         PlaceKind::Profiles,
         PlaceKind::TmuxSocket,
@@ -502,6 +505,7 @@ impl PlaceKind {
         PlaceKind::LastWays,
         PlaceKind::IsolatedPanes,
         PlaceKind::HostHooksSeen,
+        PlaceKind::RecordLimits,
     ];
 
     /// What of the disk a place of this kind stands for.
@@ -525,7 +529,8 @@ impl PlaceKind {
             | PlaceKind::SealsMade
             | PlaceKind::TakenOver
             | PlaceKind::NotTakenOver
-            | PlaceKind::CoreUnwritten => Reach::File,
+            | PlaceKind::CoreUnwritten
+            | PlaceKind::RecordLimits => Reach::File,
             PlaceKind::Profiles
             | PlaceKind::OpenSessions
             | PlaceKind::Settings
@@ -640,6 +645,7 @@ pub fn place_key(kind: PlaceKind) -> &'static str {
         PlaceKind::Vault => "settings.place_vault",
         PlaceKind::ClaudeSettings => "settings.place_claude",
         PlaceKind::Record => "settings.place_record",
+        PlaceKind::RecordLimits => "settings.place_record_limits",
         PlaceKind::OpenSessions => "settings.place_open_sessions",
         PlaceKind::Settings => "settings.place_settings",
         PlaceKind::TakenOver => "settings.place_taken_over",

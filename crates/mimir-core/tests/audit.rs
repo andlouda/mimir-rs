@@ -2086,7 +2086,11 @@ fn nothing_an_address_carries_is_in_the_log() {
     let carries = "s3cret"; // gitleaks:allow (test dummy, not a key)
     let too_long = format!("https://example.org/{carries}/{}", "a".repeat(2048));
     // The address, where it leads, and whether it has a path and a query.
-    let cases: [(String, Option<&str>, bool, bool); 13] = [
+    let cases: [(String, Option<&str>, bool, bool); 15] = [
+        // A port is where it leads; a user before the host never is, with a
+        // password or without one.
+        ("https://example.org:8443".to_owned(), Some("https://example.org:8443"), false, false),
+        (format!("https://{carries}@example.org:8443/a"), None, false, false),
         (format!("https://Example.org:8443/{carries}"), Some("https://example.org:8443"), true, false),
         (format!("http://example.org?t={carries}"), Some("http://example.org"), false, true),
         (format!("https://example.org/?t={carries}"), Some("https://example.org"), false, true),
