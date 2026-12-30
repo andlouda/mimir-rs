@@ -289,7 +289,6 @@ fn the_reason_is_read_from_the_step_and_the_settings_of_the_system() {
         // Nor is what lies in the way of the search for sockets.
         (Step::Search, Errno::ACCESS, restricted, Unknown),
         (Step::Search, Errno::PERM, open, Unknown),
-        (Step::Linked, Errno::PERM, restricted, Unknown),
         (Step::Namespaces, Errno::PERM, off, NamespacesOff),
         (Step::Namespaces, Errno::PERM, open, Policy),
         (Step::Mounts, Errno::ACCESS, restricted, Policy),

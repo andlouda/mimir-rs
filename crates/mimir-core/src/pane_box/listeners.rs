@@ -8,9 +8,12 @@
 //! socket is a file, so it is looked for as one as well: where the names of
 //! the list lie, beside those that lead to nothing, and in `~/.ssh`.
 //!
-//! That is a search with bounds and no proof. At a bound no box is made,
-//! never a thinner one; what the search cannot find is said in `docs/SPEC.md`
-//! and on the page Settings.
+//! That is a search with bounds and no proof, and a second line: what a
+//! program in a box reaches is judged by the guard, by the socket itself and
+//! never by a name (`mimir_box`, `files`). So the search covers what it finds
+//! and stops nothing. Until the guard was there a bound, a closed directory
+//! or a second name nobody found made no box; any program of the user could
+//! bring that about and keep every pane from opening.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -21,10 +24,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use mimir_box::{Refused, Step};
-use rustix::fs::Access;
-use rustix::io::Errno;
 
-use crate::who_writes::{can_change, is_open_to_the_user};
+use crate::who_writes::can_change;
 
 /// Where the system lists every socket of the machine with its name.
 const LISTING: &str = "/proc/net/unix";
@@ -40,12 +41,16 @@ const DEEP_IN_ALWAYS: usize = 2;
 pub(super) struct Limits {
     pub(super) entries: usize,
     pub(super) patience: Duration,
+    /// How many names are given back. Each is a mount in the box, of which a
+    /// machine makes no endless number.
+    pub(super) names: usize,
 }
 
 /// Less than a box that is tried may take as a whole.
 pub(super) const LIMITS: Limits = Limits {
     entries: 100_000,
     patience: Duration::from_secs(2),
+    names: 1024,
 };
 
 /// What the search is told of the box.
@@ -55,17 +60,20 @@ pub(super) struct Question<'q> {
     /// Whether the box shows what lies at a path: nothing is looked for where
     /// it does not.
     pub(super) is_shown: &'q dyn Fn(&Path) -> bool,
-    /// Whether a socket of this name may be reached.
-    pub(super) is_let_in: &'q dyn Fn(&Path) -> bool,
 }
 
-/// Every name at which a program of the machine may be listening right now:
+/// The names at which programs of the machine may be listening right now:
 /// those the system lists, and every socket the search finds. Those that are
-/// let in are among them.
+/// let in are among them. An error only where the system does not say which
+/// sockets there are.
 pub(super) fn of_the_machine(question: &Question<'_>) -> Result<Vec<PathBuf>, Refused> {
-    let listing =
-        std::fs::read(LISTING).map_err(|error| unsearched(Path::new(LISTING), error))?;
-    found(&listing, question, LIMITS)
+    let unread = |error: io::Error| Refused {
+        step: Step::Search,
+        error,
+        path: Some(PathBuf::from(LISTING)),
+    };
+    let listing = std::fs::read(LISTING).map_err(unread)?;
+    found(&listing, question, LIMITS).map_err(unread)
 }
 
 /// The same for this listing and these limits.
@@ -73,8 +81,7 @@ pub(super) fn found(
     listing: &[u8],
     question: &Question<'_>,
     limits: Limits,
-) -> Result<Vec<PathBuf>, Refused> {
-    let mut names: Vec<PathBuf> = Vec::new();
+) -> io::Result<Vec<PathBuf>> {
     let mut search = Search {
         question,
         limits,
@@ -83,45 +90,31 @@ pub(super) fn found(
         done: HashMap::new(),
         found: Vec::new(),
     };
-    let listed =
-        names_of_sockets(listing).map_err(|error| unsearched(Path::new(LISTING), error))?;
-    for name in listed {
+    let mut names: Vec<PathBuf> = Vec::new();
+    for name in names_of_sockets(listing)? {
+        if search.is_at_its_end() {
+            // Still a name to cover, only not one to look around for.
+            names.push(name);
+            continue;
+        }
         let name = without_links_above(name);
         for (directory, deep) in places_of(&name) {
-            search.below(&directory, deep)?;
+            search.below(&directory, deep);
         }
-        if !names.contains(&name) {
-            names.push(name);
-        }
+        names.push(name);
     }
     for directory in question.always {
-        match std::fs::canonicalize(directory) {
-            Ok(whole) => search.below(&whole, DEEP_IN_ALWAYS)?,
-            Err(error) if is_gone(&error) => {}
-            Err(error) => return Err(unsearched(directory, error)),
+        if let Ok(whole) = std::fs::canonicalize(directory) {
+            search.below(&whole, DEEP_IN_ALWAYS);
         }
     }
-    for name in search.found {
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    every_name_is_known(&names, question)?;
-    Ok(names)
-}
-
-/// That this place could not be looked through.
-fn unsearched(path: &Path, error: io::Error) -> Refused {
-    Refused {
-        step: Step::Search,
-        error,
-        path: Some(path.to_owned()),
-    }
-}
-
-/// Whether an error says that there is nothing (any more).
-fn is_gone(error: &io::Error) -> bool {
-    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+    // What was found first: it is there.
+    let mut seen = HashSet::new();
+    let mut all: Vec<PathBuf> = names;
+    all.extend(search.found);
+    all.retain(|name| (question.is_shown)(name) && seen.insert(name.clone()));
+    all.truncate(limits.names);
+    Ok(all)
 }
 
 /// The names in the list of the system: the eighth field of a line, to its
@@ -152,14 +145,13 @@ pub(super) fn names_of_sockets(listing: &[u8]) -> io::Result<Vec<PathBuf>> {
         before.push(b'\n');
         before.extend_from_slice(line);
     }
-    let mut names: Vec<PathBuf> = Vec::new();
-    for name in all {
-        let name = PathBuf::from(OsString::from_vec(name));
-        if name.is_absolute() && !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    Ok(names)
+    // A program can have very many: each is looked at once.
+    let mut seen = HashSet::new();
+    Ok(all
+        .into_iter()
+        .map(|name| PathBuf::from(OsString::from_vec(name)))
+        .filter(|name| name.is_absolute() && seen.insert(name.clone()))
+        .collect())
 }
 
 /// The name in a line as the kernel writes it, empty for a socket without
@@ -251,21 +243,17 @@ struct Search<'s> {
 impl Search<'_> {
     /// Looks through `top` and, for `deep` above 1, the directories in it.
     /// No link is followed. Not on another file system: nothing is renamed
-    /// across two.
-    fn below(&mut self, top: &Path, deep: usize) -> Result<(), Refused> {
+    /// across two. What cannot be looked at is passed over, and at a bound the
+    /// search has what it has.
+    fn below(&mut self, top: &Path, deep: usize) {
         let mut device = None;
         let mut left = vec![(top.to_owned(), deep)];
         while let Some((directory, deep)) = left.pop() {
             if !(self.question.is_shown)(&directory) {
                 continue;
             }
-            let about = match std::fs::symlink_metadata(&directory) {
-                Ok(about) => about,
-                Err(error) => {
-                    let above = directory.parent().unwrap_or(&directory);
-                    passed_over(above, &directory, error)?;
-                    continue;
-                }
+            let Ok(about) = std::fs::symlink_metadata(&directory) else {
+                continue;
             };
             let this = (about.dev(), about.ino());
             if !about.is_dir()
@@ -275,115 +263,29 @@ impl Search<'_> {
                 continue;
             }
             self.done.insert(this, deep);
-            let entries = match std::fs::read_dir(&directory) {
-                Ok(entries) => entries,
-                Err(error) => {
-                    passed_over(&directory, &directory, error)?;
-                    continue;
-                }
+            let Ok(entries) = std::fs::read_dir(&directory) else {
+                continue;
             };
-            for entry in entries {
-                let entry = entry.map_err(|error| unsearched(&directory, error))?;
-                self.count(&directory)?;
-                let path = entry.path();
-                let kind = match entry.file_type() {
-                    Ok(kind) => kind,
-                    Err(error) => {
-                        passed_over(&directory, &path, error)?;
-                        continue;
-                    }
+            for entry in entries.flatten() {
+                if self.is_at_its_end() {
+                    return;
+                }
+                self.entries += 1;
+                let Ok(kind) = entry.file_type() else {
+                    continue;
                 };
                 if kind.is_socket() {
-                    if !self.found.contains(&path) {
-                        self.found.push(path);
-                    }
+                    self.found.push(entry.path());
                 } else if deep > 1 && kind.is_dir() {
-                    left.push((path, deep - 1));
+                    left.push((entry.path(), deep - 1));
                 }
             }
         }
-        Ok(())
     }
 
-    /// One entry more. An error at the bound: whatever lies behind it would
-    /// be reached from the box.
-    fn count(&mut self, directory: &Path) -> Result<(), Refused> {
-        self.entries += 1;
-        if self.entries > self.limits.entries {
-            let why = io::Error::other("too much lies there to look through for sockets");
-            return Err(unsearched(directory, why));
-        }
-        if Instant::now() > self.until {
-            let why = io::Error::other("looking for sockets took too long");
-            return Err(unsearched(directory, why));
-        }
-        Ok(())
-    }
-}
-
-/// What to do about a place that cannot be looked at. Passed over where it is
-/// gone, where its file system answers nobody any more, and where somebody
-/// else's directory `closed` keeps this user out. Not where the user could
-/// open that directory again, also from inside a box.
-fn passed_over(closed: &Path, place: &Path, error: io::Error) -> Result<(), Refused> {
-    let answers_nobody = error.raw_os_error() == Some(Errno::NOTCONN.raw_os_error());
-    let is_closed = error.kind() == ErrorKind::PermissionDenied;
-    if is_gone(&error) || answers_nobody || (is_closed && !can_change(closed)) {
-        Ok(())
-    } else {
-        Err(unsearched(place, error))
-    }
-}
-
-/// A socket that has more than one name, and those that are known.
-struct Linked {
-    links: u64,
-    /// By directory and name in it: one name over two mounts is one.
-    names: HashSet<((u64, u64), OsString)>,
-    path: PathBuf,
-}
-
-/// Whether of every socket that is not let in, and that the user could
-/// connect to, each name is among these. The file system counts them; it does
-/// not say where they are, so one that is missing makes no box.
-fn every_name_is_known(names: &[PathBuf], question: &Question<'_>) -> Result<(), Refused> {
-    let mut linked: HashMap<(u64, u64), Linked> = HashMap::new();
-    for name in names {
-        if !(question.is_shown)(name) || (question.is_let_in)(name) {
-            continue;
-        }
-        // One that is gone by now, or behind a closed directory: whoever
-        // covers it looks at it again.
-        let Ok(about) = std::fs::symlink_metadata(name) else {
-            continue;
-        };
-        let counts = about.file_type().is_socket()
-            && about.nlink() > 1
-            && is_open_to_the_user(name, Access::WRITE_OK);
-        let directory = name.parent().and_then(|above| above.metadata().ok());
-        let (true, Some(directory), Some(file)) = (counts, directory, name.file_name()) else {
-            continue;
-        };
-        let one = linked
-            .entry((about.dev(), about.ino()))
-            .or_insert_with(|| Linked {
-                links: about.nlink(),
-                names: HashSet::new(),
-                path: name.clone(),
-            });
-        one.names
-            .insert(((directory.dev(), directory.ino()), file.to_owned()));
-    }
-    let unknown = linked
-        .into_values()
-        .find(|one| u64::try_from(one.names.len()).unwrap_or(u64::MAX) < one.links);
-    match unknown {
-        Some(one) => Err(Refused {
-            step: Step::Linked,
-            error: io::Error::other("it has another name that was not found"),
-            path: Some(one.path),
-        }),
-        None => Ok(()),
+    /// Whether it has looked at as much, or for as long, as it may.
+    fn is_at_its_end(&self) -> bool {
+        self.entries >= self.limits.entries || Instant::now() > self.until
     }
 }
 

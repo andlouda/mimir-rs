@@ -723,8 +723,6 @@ fn the_search_for_sockets_is_told_what_the_box_shows() {
             assert!(!(question.is_shown)(Path::new(hidden)), "{hidden}");
         }
         assert!(!(question.is_shown)(&data));
-        assert!((question.is_let_in)(Path::new("/tmp/ssh-abc/agent.7")));
-        assert!(!(question.is_let_in)(Path::new("/home/u/.ssh/cm-host")));
         asked.set(true);
         Ok(vec!["/home/u/.ssh/cm-host".into()])
     };
@@ -787,6 +785,13 @@ fn the_guard_is_told_who_may_be_reached_by_its_name() {
         one.name.starts_with("/home") && !known.iter().any(|name| one.name == Path::new(name))
     });
     assert_eq!(others.count(), 0);
+    // Finding L4: only directories that are for panes let their sockets in.
+    let answers = |at: &Path| plan.answers.iter().any(|one| at.starts_with(one));
+    assert!(answers(&Instance::PRODUCTION.runtime(text).unwrap().join("control.sock")));
+    assert!(answers(Path::new("/run/user/1000/gnupg/S.gpg-agent")));
+    for beside in ["/run/systemd/userdb/x", "/run/systemd/resolve/x", "/run/user/1000/bus"] {
+        assert!(!answers(Path::new(beside)), "{beside}");
+    }
     // `S.` is the beginning of a name in that directory, no directory.
     let of_gnupg = plan.by_name.iter().find(|one| one.begins).expect("one");
     assert!(of_gnupg.name.to_str().is_some_and(|name| name.ends_with("/S.")));
