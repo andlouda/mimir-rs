@@ -157,8 +157,8 @@ impl IsolatedPanes {
         // record that is not as it has to be, also an empty folder: the one
         // entry of it could not be written (`writing`, finding N2).
         self.known().begun_anew = left_by_a_run.or(otherwise);
-        let is_lost = left_by_a_run.is_some()
-            || (entries.known_since_ms.is_none() && otherwise.is_some());
+        let is_lost =
+            left_by_a_run.is_some() || (entries.known_since_ms.is_none() && otherwise.is_some());
         if is_lost || entries.lost_before_ms.is_some() {
             // Until it is written down again, for every session of before.
             let mut known = self.known();
@@ -230,9 +230,7 @@ impl IsolatedPanes {
             entries: entries.entries,
             lost_before_ms: entries.lost_before_ms,
         };
-        if !turn.begins(horizon.known_since_ms)
-            || store.put(KIND, HORIZON_ID, &horizon).is_err()
-        {
+        if !turn.begins(horizon.known_since_ms) || store.put(KIND, HORIZON_ID, &horizon).is_err() {
             return;
         }
         for (id, _) in &going {

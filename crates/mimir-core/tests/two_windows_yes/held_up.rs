@@ -30,12 +30,9 @@ fn a_lock_that_is_held_is_named_from_the_second_time_on() {
     let data = two.directory.path().to_owned();
     let marks = data.join(HELD_KIND);
     let host = Allows::Host("example.org".to_owned());
-    for (nth, (place, by)) in [
-        (data, HeldUpBy::DataLock),
-        (marks, HeldUpBy::MarksLock),
-    ]
-    .into_iter()
-    .enumerate()
+    for (nth, (place, by)) in [(data, HeldUpBy::DataLock), (marks, HeldUpBy::MarksLock)]
+        .into_iter()
+        .enumerate()
     {
         let held = File::open(&place).unwrap();
         held.lock_shared().unwrap();

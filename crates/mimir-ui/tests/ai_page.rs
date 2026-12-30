@@ -2911,7 +2911,10 @@ fn what_holds_in_a_pane_is_said_in_words_and_what_was_allowed_there_is_named() {
     let different: BTreeSet<&String> = words.iter().collect();
     assert_eq!(different.len(), words.len(), "{words:?}");
     for reached_by_none in &words[1..] {
-        assert!(reached_by_none.contains("No AI client reaches"), "{words:?}");
+        assert!(
+            reached_by_none.contains("No AI client reaches"),
+            "{words:?}"
+        );
     }
     let simple = PaneRow {
         simple: true,

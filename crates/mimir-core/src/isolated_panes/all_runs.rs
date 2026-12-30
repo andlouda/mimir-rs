@@ -57,8 +57,8 @@ fn folder_of(store: &Store) -> PathBuf {
 /// waiting for the other end of a pipe somebody put there.
 fn open_private(options: &mut OpenOptions, file: &Path) -> io::Result<File> {
     let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-    let flags = i32::try_from(flags.bits())
-        .map_err(|_| io::Error::from(io::ErrorKind::Unsupported))?;
+    let flags =
+        i32::try_from(flags.bits()).map_err(|_| io::Error::from(io::ErrorKind::Unsupported))?;
     options.mode(0o600).custom_flags(flags).open(file)
 }
 

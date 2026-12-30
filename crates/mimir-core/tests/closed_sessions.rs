@@ -756,7 +756,11 @@ async fn a_session_of_before_a_lost_run_begins_isolated_until_it_was_lifted_once
         assert_eq!(began(&seen, pane).await, (isolated, true));
         if isolated {
             let (isolated, how) = (true, IsolatedHow::Carried);
-            let as_the_window = Request::SealRecord { pane, isolated, how };
+            let as_the_window = Request::SealRecord {
+                pane,
+                isolated,
+                how,
+            };
             assert_eq!(core.request(as_the_window).await, Response::Done);
             isolation(&core, pane, false).await;
         }

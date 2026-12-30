@@ -1337,10 +1337,7 @@ fn a_file_that_went_with_checking_is_said_to_be_gone(cx: &mut TestAppContext) {
     );
     click(cx, "hooks-mimir-checking");
     assert!(!made.exists());
-    assert_eq!(
-        outcome(&page, cx, Which::Mimir),
-        Some(Outcome::FileRemoved)
-    );
+    assert_eq!(outcome(&page, cx, Which::Mimir), Some(Outcome::FileRemoved));
     assert_eq!(
         hooks_page::outcome_text(&Outcome::FileRemoved),
         mimir_ui::text("hooks.removed_file_gone", "en")

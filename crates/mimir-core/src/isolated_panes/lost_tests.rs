@@ -233,7 +233,13 @@ fn an_entry_that_appears_during_the_run_proves_nothing_and_ends_nothing() {
     // An entry whose session is over, and one that stood.
     let before = opened(place.path());
     enters(&before, 5, "pane-5", None, Some(OTHER), false);
-    let over = before.note(6, Some("pane-6".to_owned()), None, Some(IsolatedHow::User), 1);
+    let over = before.note(
+        6,
+        Some("pane-6".to_owned()),
+        None,
+        Some(IsolatedHow::User),
+        1,
+    );
     assert!(before.write(&over));
     assert!(before.write(&before.gone(6, 2)));
     let now = before.tick() + 1;
@@ -381,5 +387,8 @@ fn an_entry_with_a_word_nobody_knows_keeps_its_session_isolated() {
     let panes = opened(place.path());
     assert_eq!(panes.unread_to_say(), Some(1), "and it is said");
     assert!(panes.begins_isolated(None, "pane-3"));
-    assert!(!panes.begins_isolated(None, "pane-4"), "it names its session");
+    assert!(
+        !panes.begins_isolated(None, "pane-4"),
+        "it names its session"
+    );
 }

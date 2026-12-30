@@ -257,9 +257,10 @@ fn apart_among(kept: &Kept, ways: &[WayOnDisk]) -> Vec<String> {
         .filter(|id| {
             vouched.contains(*id)
                 && kept.keys.contains_key(*id)
-                && ids.iter().filter(|other| other != id).all(|other| {
-                    vouched.contains(other) && (names(id, other) || names(other, id))
-                })
+                && ids
+                    .iter()
+                    .filter(|other| other != id)
+                    .all(|other| vouched.contains(other) && (names(id, other) || names(other, id)))
         })
         .cloned()
         .collect()

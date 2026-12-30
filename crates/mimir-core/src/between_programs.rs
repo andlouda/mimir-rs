@@ -94,6 +94,8 @@ impl BetweenPrograms {
 /// What a setting says, without the end of its line.
 fn said(file: &Path) -> io::Result<String> {
     let mut text = String::new();
-    File::open(file)?.take(MAX_BYTES).read_to_string(&mut text)?;
+    File::open(file)?
+        .take(MAX_BYTES)
+        .read_to_string(&mut text)?;
     Ok(text.trim().to_owned())
 }
