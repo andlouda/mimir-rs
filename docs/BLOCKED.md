@@ -5683,3 +5683,13 @@ Regel in `docs/SPEC.md`, "Jede Ursache hat ihre eigene Meldung und eine Zeile im
 - **Frage an den Eigentümer:** Die Abnahme im Bericht sagt, Stufe 3 "übersteht einen Neustart". Die Regel hier sagt das Gegenteil: Nach jedem Start sind der Zugang und die Stufen 3 und 4 aus, nur ein Ausschalten bleibt. **Entscheidung bis dahin:** Die Regel bleibt (die sicherere Fassung); nach dem Neustart lässt sich die Stufe wieder einschalten, mit einem neuen Ja.
 - **Frage:** Fragt das Fenster nach einer Stufe, deren Ja nichts werden kann? **Entscheidung:** nein, es sagt den Grund und den Weg. Ausgenommen ist, was trotz gesperrtem Tresor geht (das Register wurde in diesem Lauf gelesen, und die Stufe ist nicht weggenommen).
 - **Offen:** "Immer" als Antwort auf die Frage eines Clients, aus dem nichts wurde, sagt das Fenster weiter nicht; der Kern kennt die Ursache jetzt, aber niemand fragt danach.
+
+## Alle Stufen mit einem Ja (30. Dezember 2026, Zweig `w-all2`)
+
+Regel in `docs/SPEC.md`, "Alle Stufen mit einem Ja"; Befunde der Prüfung von `w-all`.
+
+- **Frage** (H1): Was nimmt "Alle Stufen ausschalten", wenn die Seite eine Stufe schon als aus zeigt? **Entscheidung:** alle vier, immer; in einem anderen Fenster kann sie an sein. Deshalb steht die Aktion auch da, wenn hier alles aus ist.
+- **Frage** (M1): Gilt "Kein Ja, bevor das Ende zu sehen war" nur für die Liste? **Entscheidung:** für jede Leiste, die einer KI mehr gibt. Auch ein einzelner Satz passt in ein niedriges Fenster mit großer Schrift nicht ganz.
+- **Frage** (L7): Es ist nur noch eine Stufe aus. **Entscheidung:** Das Fenster fragt wie ihr eigener Schalter. Dann gilt auch dessen Regel: Ein Nein in diesem Fenster zwischen Frage und Ja beendet die Frage nicht, eines in einem anderen schon.
+- **Bleibt** (L6): War eine genannte Stufe am Tor schon an, bleibt ihre Gewährung bis zu zehn Sekunden unbenutzt liegen. Jede spätere Änderung braucht ihre eigene Leiste und ihr eigenes Ja.
+- **Offen:** War der Tresor seit dem Start nicht offen, fehlt im Audit-Log die Zeile für eine Stufe, die "Alle Stufen ausschalten" nimmt und die in diesem Lauf nicht an war: Der Kern hält sie da schon für weggenommen (`mark_on_machine`). Bei den Einstellungsvorlagen ist es genauso.
