@@ -59,6 +59,7 @@ use mimir_ui::startup::{
 };
 use mimir_ui::terminal;
 use mimir_ui::theme::TextSize;
+use mimir_ui::window_bar::{close_ask, wanted, Framing, WindowBar, WindowSystem};
 use mimir_ui::workspace::Ask;
 use mimir_ui::workspace::{self, FirstPanes, Workspace, WorkspaceEvent};
 use rust_i18n::t;
@@ -1007,6 +1008,7 @@ fn main() -> ExitCode {
         standing,
         vault_is_shut,
         text_size: settings.text_size,
+        window_bar: settings.window_bar,
         settings_refused,
         keep_at,
         kept_settings,
@@ -1129,6 +1131,8 @@ struct Start {
     settings_info: SettingsInfo,
     /// How large the text is, as the settings file says.
     text_size: TextSize,
+    /// Who draws the bar of the window, as the settings say.
+    window_bar: WindowBar,
     /// Whether the settings file was refused at the start. Then a text size
     /// the user chooses is not written into it.
     settings_refused: bool,
@@ -1307,6 +1311,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         software,
         settings_info,
         text_size,
+        window_bar,
         settings_refused,
         keep_at,
         kept_settings,
@@ -1385,6 +1390,15 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 title: Some(window_title(test_interface).into()),
                 ..Default::default()
             }),
+            // Whose the bar of the window is: Mimir's, with the tabs of the
+            // agents in it, where the setting and the window system allow
+            // (`mimir_ui::window_bar`). The window system may answer
+            // otherwise; the window reads what holds.
+            window_decorations: Some(wanted(
+                window_bar,
+                WindowSystem::named(cx.compositor_name()),
+                software,
+            )),
             ..Default::default()
         };
         (options, places)
@@ -1541,6 +1555,18 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 }
                 workspace.set_link_opener(Rc::new(link_opener));
                 workspace.set_host(&host, cx);
+                // The strip of the agents at the top of the window, and
+                // who draws the bar of the window. The title the system's
+                // bar shows stands in the strip where that bar is gone and
+                // the title says more than the name of the program.
+                let says_more = instance::current().name().is_some() || test_interface;
+                let framing = Framing {
+                    title: says_more.then(|| window_title(test_interface)),
+                    choice: window_bar,
+                    system: WindowSystem::named(cx.compositor_name()),
+                    software,
+                };
+                workspace.frame_window(framing, window, cx);
                 // The text size applies before the first frame, and the
                 // settings page keeps a new choice where it came from: as
                 // an entry, or in the file of before while that could not
@@ -1589,14 +1615,22 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                     .detach();
                 });
                 // Closed by the user, the window is gone before the program
-                // ends: this is the last moment to look at it.
-                let workspace = workspace.downgrade();
-                window.on_window_should_close(cx, move |window, cx| {
-                    let _ = workspace.read_with(cx, |workspace, cx| {
+                // ends: this is the last moment to look at it. The control
+                // of Mimir's own bar asks the very same before it removes
+                // the window (`Workspace::close_window`), so that both
+                // ways out are one.
+                let weak = workspace.downgrade();
+                let asked = close_ask(move |window, cx| {
+                    let _ = weak.read_with(cx, |workspace, cx| {
                         keeping.borrow_mut().look(workspace, window, cx);
                     });
                     true
                 });
+                let for_the_strip = asked.clone();
+                workspace.update(cx, |workspace, _| {
+                    workspace.ask_before_the_window_closes(for_the_strip);
+                });
+                window.on_window_should_close(cx, move |window, cx| asked(window, cx));
             }
             // Each on its own, so that the user closes them one by one.
             if !notices.is_empty() {

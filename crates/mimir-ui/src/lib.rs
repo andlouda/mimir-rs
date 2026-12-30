@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod agent_panel;
+pub mod agent_tabs;
 pub mod ai_page;
 pub mod answer_rest;
 pub mod audit_page;
@@ -74,6 +75,7 @@ pub mod vault_content;
 pub mod vault_page;
 pub mod void_texts;
 pub mod way;
+pub mod window_bar;
 pub mod workspace;
 
 /// The name of Mimir for the desktop: of its windows (Wayland app id, X11

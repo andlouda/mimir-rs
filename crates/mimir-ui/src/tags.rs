@@ -412,12 +412,21 @@ pub fn chip_with_hover(tag: &Tag, selector: String) -> AnyElement {
     match hover_words(tag) {
         Some(words) => chip(tag, selector.clone())
             .id(selector)
-            .tooltip(move |_, cx| {
-                let words = words.clone();
-                cx.new(|_| HoverWords { words }).into()
-            })
+            .tooltip(hover(vec![words]))
             .into_any_element(),
         None => chip(tag, selector).into_any_element(),
+    }
+}
+
+/// What builds the words something says on hover, a line each, in the look
+/// of the words of a tag: for `tooltip` of an element with an id. The strip
+/// at the top of the window says what a tab and a control of the window
+/// are with it (`crate::workspace`), so that every hover in the chrome
+/// looks the same.
+pub fn hover(lines: Vec<String>) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+    move |_, cx| {
+        let lines = lines.clone();
+        cx.new(|_| HoverWords { lines }).into()
     }
 }
 
@@ -427,7 +436,7 @@ const HOVER_WIDTH: f32 = 320.;
 /// The words of a tag on hover: small, in a hairline on the raised
 /// surface, like the tag they explain.
 struct HoverWords {
-    words: String,
+    lines: Vec<String>,
 }
 
 impl Render for HoverWords {
@@ -444,7 +453,7 @@ impl Render for HoverWords {
             // A width of its own: a tooltip is given the least room its
             // words fit in, and these are a sentence.
             .w(m(HOVER_WIDTH))
-            .child(self.words.clone())
+            .children(self.lines.iter().cloned().map(|line| div().child(line)))
     }
 }
 

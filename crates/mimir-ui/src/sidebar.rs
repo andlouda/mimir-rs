@@ -778,6 +778,17 @@ impl Tally {
         tally
     }
 
+    /// What these rows hold, wherever they stand: for the strip of the
+    /// agents, which counts the tabs it has no room for the way a folded
+    /// group is counted here (`crate::agent_tabs`).
+    pub fn of_rows<'a>(rows: impl IntoIterator<Item = &'a AgentRow>) -> Self {
+        let mut tally = Self::default();
+        for row in rows {
+            tally.count(std::slice::from_ref(row));
+        }
+        tally
+    }
+
     fn count(&mut self, rows: &[AgentRow]) {
         for row in rows {
             self.rows += 1;
@@ -1554,9 +1565,9 @@ fn keys_width(shortcut: &str) -> f32 {
 }
 
 /// The mark of a pane that is minimised: a stroke on the ground line.
-const MINIMIZED_MARK: &str = "\u{2581}";
+pub(crate) const MINIMIZED_MARK: &str = "\u{2581}";
 /// The name of the program, the same in every language.
-const NAME: &str = "Mimir";
+pub(crate) const NAME: &str = "Mimir";
 /// How large the mark is drawn in its row, in pixels.
 const LOGO_SIZE: f32 = 16.;
 /// From where a line with a mark starts to where its words start: the mark
@@ -4267,8 +4278,10 @@ fn key_hint(tag: &'static str, shortcut: &str) -> Div {
 
 /// The mark and the label of a pane. A state that lights a lamp makes the
 /// two a lit tile; the other states only differ in their mark and in how
-/// bright they are.
-fn state_tile(agent: &AgentRow) -> Div {
+/// bright they are. The tab of an agent at the top of the window is built
+/// around the same tile (`crate::agent_tabs`), so that one pane looks the
+/// same in both places.
+pub(crate) fn state_tile(agent: &AgentRow) -> Div {
     let lamp = agent.state.and_then(AgentState::lamp);
     let colour = match (agent.state, lamp) {
         (_, Some(_)) => ON_LAMP,
