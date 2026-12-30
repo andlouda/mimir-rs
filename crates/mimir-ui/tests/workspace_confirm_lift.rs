@@ -771,6 +771,47 @@ fn no_yes_to_levels_before_the_end_of_the_bar_was_seen(cx: &mut TestAppContext) 
     assert_eq!(decided(&events).len(), 2, "confirmed, and passed on");
 }
 
+/// Seen in the built program at 640 wide with the largest text: without the yes
+/// the answers were lower, so the end of the text was in view for one frame,
+/// and the yes that came with it pushed two lines out of sight. Fails if at any
+/// height of the window a yes is offered to a text whose end does not show.
+#[gpui::test]
+fn the_yes_never_pushes_the_end_of_the_text_out_of_sight(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    let (mut offered, mut hidden) = (0, 0);
+    // Wide enough for both answers beside the words, and too narrow for that.
+    let widths = [480., 640., 700.];
+    for (width, height) in widths
+        .into_iter()
+        .flat_map(|width| (240..1600).step_by(20).map(move |height| (width, height)))
+    {
+        ask_for_all_four(&mut setup, width, height as f32);
+        let text = setup.cx.debug_bounds("lift-text").expect("a text");
+        let whole = setup.cx.debug_bounds("lift-text-whole").expect("lines");
+        let shows = whole.bottom() <= text.bottom() + px(1.);
+        let yes = setup.cx.debug_bounds("lift-confirm").is_some();
+        assert_eq!(yes, shows, "{width} {height}: {whole:?} in {text:?}");
+        if yes {
+            offered += 1;
+        } else {
+            hidden += 1;
+        }
+        press(&mut setup, "lift-keep");
+        assert!(lift_asked_all(&mut setup).is_empty());
+    }
+    assert!(offered > 0 && hidden > 0, "{offered} and {hidden}");
+}
+
+/// The words in the place of the yes stand over those that keep their room.
+/// Fails if they need more than there is.
+#[test]
+fn the_words_before_the_yes_fit_the_room_of_those_after_it() {
+    for locale in ["de", "en"] {
+        let long = |key| mimir_ui::text(key, locale).chars().count();
+        assert!(long("lift.read_to_end") < long("lift.by_click"), "{locale}");
+    }
+}
+
 /// The same guard stands before a single thing: there is one bar. Fails if a
 /// text of its own is offered a yes while its end is out of sight.
 #[gpui::test]

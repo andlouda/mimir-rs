@@ -13,7 +13,10 @@
 //! - From then on it has to stand for [`ANSWER_REST`] in the active window.
 //!
 //! The bar takes [`QUESTION_SHARE`] of the window at most. Its text scrolls
-//! in what the answers below it leave.
+//! in what the answers below it leave. These take the same room whether the
+//! yes is there or not: seen in the built program, the end of a text was in
+//! view for the one frame without the yes, and the yes that came with it
+//! pushed it out again, unread and confirmable.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -167,14 +170,27 @@ impl Workspace {
                 )
         };
         let keep = button(names.no, no, false);
-        let confirm = offered
-            .then(|| button(names.yes, yes, true).when(!counts, |button| button.opacity(0.5)));
-        let how = if !free {
-            t!("lift.question_first")
-        } else if !offered {
-            t!("lift.read_to_end")
+        let confirm = if offered {
+            button(names.yes, yes, true)
+                .when(!counts, |button| button.opacity(0.5))
+                .into_any_element()
         } else {
-            t!("lift.by_click")
+            // Its room, and nothing to see or to click.
+            let room = div().flex_none().px(theme::m(theme::PAD)).border_1();
+            room.invisible().child(yes).into_any_element()
+        };
+        let how = if free {
+            // The words that will stand here once the yes does keep their room.
+            let by_click = div().child(t!("lift.by_click").into_owned());
+            let read_on = div().absolute().top_0().left_0().w_full();
+            div()
+                .relative()
+                .child(by_click.when(!offered, |words| words.invisible()))
+                .when(!offered, |how| {
+                    how.child(read_on.child(t!("lift.read_to_end").into_owned()))
+                })
+        } else {
+            div().child(t!("lift.question_first").into_owned())
         };
         let line = names.line;
         let text = div()
@@ -186,6 +202,7 @@ impl Workspace {
             .track_scroll(&looked.scroll)
             .child(
                 div()
+                    .debug_selector(move || format!("{}-whole", names.text))
                     .w_full()
                     .flex()
                     .flex_col()
@@ -224,14 +241,9 @@ impl Workspace {
             .flex_wrap()
             .items_start()
             .gap(theme::m(theme::PAD))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(theme::m(HOW_WIDTH))
-                    .child(how.into_owned()),
-            )
+            .child(div().flex_1().min_w(theme::m(HOW_WIDTH)).child(how))
             .child(keep)
-            .children(confirm);
+            .child(confirm);
         div()
             .debug_selector(move || names.bar.into())
             .flex_shrink_0()
