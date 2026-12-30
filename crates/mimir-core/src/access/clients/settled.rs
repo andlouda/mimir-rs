@@ -12,9 +12,9 @@ use std::collections::BTreeSet;
 use mimir_proto::control::Level;
 use serde_json::Value;
 
-use crate::access::{Clicked, Gate, Widening};
+use crate::access::{Clicked, Gate, VoidReason, Widening};
 use crate::client_keys::{ClientValue, CLIENT_KIND};
-use crate::seal::beside::clients::{ClientNo, ClientNos};
+use crate::seal::beside::clients::{ClientNo, ClientNos, InTurn};
 use crate::seal::{Opened, Reading};
 use crate::store::{Store, StoreError};
 
@@ -156,18 +156,30 @@ impl Gate {
     /// ([`Gate::clients_in_doubt`]). Gives, so it needs its ticket
     /// ([`Widening::ClientsChecked`]) and the open vault.
     pub fn clients_are_checked(&self, clicked: Clicked) -> bool {
-        if !self.use_grants(&[Widening::ClientsChecked]) || self.rights_wait_for_vault() {
+        if !self.use_grants(&[Widening::ClientsChecked]) || self.yes_waits_for_vault() {
             return false;
         }
         // What is known to have been taken goes with its seals first, and the
         // list only if all of it did (finding N7).
         let Some(settled) = self.settle_clients() else {
+            self.seal_is_missing();
             return false;
         };
+        let clear = |turn: &InTurn<'_>| {
+            let is_cleared = turn.clear_settled(&settled);
+            if !is_cleared {
+                // Another window took something meanwhile, or the list could not
+                // be written.
+                self.yes_is_void(if turn.now() == settled {
+                    VoidReason::EntryNotWritten
+                } else {
+                    VoidReason::ClientsTaken
+                });
+            }
+            is_cleared
+        };
         let done = self.note_user(CLIENTS_CHECKED)
-            && self.gives(clicked.seen, |_| {
-                self.client_nos.turn(|turn| turn.clear_settled(&settled))
-            }) == Some(true);
+            && self.gives(clicked.seen, |_| self.client_nos.turn(clear)) == Some(true);
         self.look_at_clients();
         done
     }

@@ -2,6 +2,7 @@
 
 use super::super::at_click::Seen;
 use super::super::limits::narrow_sets;
+use super::super::why_void::VoidReason;
 use super::*;
 
 /// What a yes to a choice of sets goes by.
@@ -166,7 +167,7 @@ impl Gate {
     /// review of `w-gv4`).
     pub(in crate::access) fn switch_pane_set_on(&self, pane: u64, set: &str, seen: Seen) -> bool {
         let _turn = self.switching();
-        if self.rights_wait_for_vault() {
+        if self.yes_waits_for_vault() {
             return false;
         }
         let counting = self.counting_sets();
@@ -179,18 +180,20 @@ impl Gate {
         // What does not count is not carried on into a sealed choice.
         chosen.retain(|id| counting.iter().any(|known| known.id == *id));
         let was = chosen.contains(set);
-        let may = counting.iter().any(|known| known.id == set)
-            && !self.hidden_panes().contains(&pane)
-            && !self.state().closed.contains(&pane)
-            && (was || chosen.len() < MAX_PANE_SETS);
-        if !may {
-            return false;
+        if !counting.iter().any(|known| known.id == set) {
+            return self.no_yes(VoidReason::Changed);
+        }
+        if self.hidden_panes().contains(&pane) || self.state().closed.contains(&pane) {
+            return self.no_yes(VoidReason::PaneNotOpen);
+        }
+        if !was && chosen.len() >= MAX_PANE_SETS {
+            return self.no_yes(VoidReason::SetsFull);
         }
         if !was && !self.note_set(SET_ON, Some(pane), set) {
             return false;
         }
         chosen.insert(set.to_owned());
-        let still = || on_now() == before;
+        let still = || on_now() == before || self.no_yes(VoidReason::Changed);
         let given = Given {
             seen,
             still: &still,
@@ -201,7 +204,7 @@ impl Gate {
         }
         // It was written, and another window may have taken it away since: that
         // one has said so in the log.
-        kept && on_now().contains(set)
+        kept && (on_now().contains(set) || self.no_yes(VoidReason::Changed))
     }
 
     /// Writes the choice for a pane, sealed at once where there is a vault;
@@ -274,12 +277,12 @@ impl Gate {
         chosen: &BTreeSet<String>,
         given: Option<Given<'_>>,
     ) -> bool {
-        let Ok(id) = Store::new_id() else {
+        let Some(id) = self.stored(Store::new_id()) else {
             return false;
         };
         let value = PaneSetsValue::of(session, chosen);
         if !value.is_sound() {
-            return false;
+            return self.no_yes(VoidReason::Changed);
         }
         let of_this_session =
             |known: &PaneSetsValue| known.names(session.profile.as_deref(), &session.session);

@@ -35,8 +35,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mimir_core::access::{
-    AccessSettings, Allows, Gate, PaneSession, PaneSite, UserChange, DEVELOPER_KIND, PRESET_SAVED,
-    SET_SAVED, SWITCH_KIND,
+    AccessSettings, Allows, Gate, PaneSession, PaneSite, UserChange, VoidReason, DEVELOPER_KIND,
+    PRESET_SAVED, SET_SAVED, SWITCH_KIND,
 };
 use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::bar_sets::LOCAL_MODE_KIND;
@@ -478,15 +478,16 @@ fn without_the_turn_of_all_windows_only_a_no_is_written() {
 
     let host = Allows::Host("example.org".to_owned());
     assert!(!two.one.add_rule(&host));
-    assert!(two.one.take_turn_missed().is_some());
-    assert!(two.one.take_turn_missed().is_none(), "said once");
+    let why = two.one.take_void().map(|void| void.reason);
+    assert_eq!(why, Some(VoidReason::DataLock));
+    assert!(two.one.take_void().is_none(), "said once");
     assert_eq!(two.one.rules().len(), 1);
     assert!(two.one.remove_rule(&id), "a no is a no");
     assert!(two.one.rules().is_empty());
 
     held.unlock().unwrap();
     assert!(two.one.add_rule(&host));
-    assert!(two.one.take_turn_missed().is_none());
+    assert!(two.one.take_void().is_none());
 }
 
 /// The first window stands still in the middle of its yes, so the other one
@@ -676,7 +677,10 @@ fn a_no_that_cannot_be_told_still_wins() {
     assert!(two.other.remove_rule(&id));
     assert!(two.other.limits_not_kept(), "the page says it");
     assert!(!two.one.add_rule_at(yes, &a_tool()));
-    assert!(two.one.take_turn_missed().is_some());
+    let why = two.one.take_void().expect("a reason");
+    assert_eq!(why.reason, VoidReason::MarksUnwritable);
+    let kind = why.trouble.map(|trouble| trouble.kind);
+    assert_eq!(kind, Some(std::io::ErrorKind::PermissionDenied));
     assert!(two.one.rules().is_empty());
 
     mode(0o700);

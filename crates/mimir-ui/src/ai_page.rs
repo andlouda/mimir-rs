@@ -500,6 +500,8 @@ pub struct LogRow {
     pub host_key: Option<mimir_core::audit::HostKeyDetails>,
     /// Which way no seal vouched for the user said yes to.
     pub way: Option<mimir_core::audit::WayDetails>,
+    /// Why a yes of the user's came to nothing.
+    pub void: Option<mimir_core::audit::VoidDetails>,
     /// The program that answered as the system's keyring: data.
     pub keyring: Option<String>,
     /// How many of the same this entry stands for, if it says so.

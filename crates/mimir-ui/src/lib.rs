@@ -69,6 +69,7 @@ pub mod theme;
 pub mod triggers;
 pub mod vault_content;
 pub mod vault_page;
+pub mod void_texts;
 pub mod way;
 pub mod workspace;
 

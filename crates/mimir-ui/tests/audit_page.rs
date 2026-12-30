@@ -56,6 +56,7 @@ fn entry(
     LogRow {
         host_key: None,
         way: None,
+        void: None,
         keyring: None,
         count: None,
         time,

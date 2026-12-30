@@ -6,16 +6,19 @@
 //! of 26 December 2026).
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mimir_core::access::{
-    AccessSettings, AnswerWay, Gate, PaneSite, Ticket, UserChange, Widening, WIDENING_REST_MS,
+    AccessSettings, AnswerWay, Gate, PaneSite, Ticket, UserChange, Void, VoidReason, Widening,
+    WIDENING_REST_MS,
 };
-use mimir_core::audit::AuditLog;
-use mimir_proto::control::Levels;
+use mimir_core::audit::{AuditLog, YES_VOID};
+use mimir_core::seal::{MemorySeals, Seals};
+use mimir_core::store::Store;
+use mimir_proto::control::{Level, Levels};
 use mimir_ui::access::{GateWork, WindowExecutor};
 
 const LONG: Duration = Duration::from_secs(20);
@@ -34,8 +37,9 @@ struct Setup {
     work: GateWork,
     now: Arc<AtomicU64>,
     tickets: AtomicU64,
-    /// How many yeses came to nothing.
-    void: Arc<AtomicUsize>,
+    log: Arc<AuditLog>,
+    /// The yeses that came to nothing, as the window was told.
+    void: Arc<Mutex<Vec<Void>>>,
 }
 
 fn setup(directory: &Path) -> Setup {
@@ -44,19 +48,18 @@ fn setup(directory: &Path) -> Setup {
     let executor = Arc::new(WindowExecutor::new(asks, Duration::from_millis(50)));
     let now = Arc::new(AtomicU64::new(1_766_160_000_000));
     let clock = now.clone();
-    let gate = Gate::with_clock(executor, log, move || clock.load(Ordering::SeqCst));
+    let gate = Gate::with_clock(executor, log.clone(), move || clock.load(Ordering::SeqCst));
     gate.set_settings_unticketed(READ_ONLY);
     let work = GateWork::start().expect("a thread");
-    let void = Arc::new(AtomicUsize::new(0));
-    let counted = void.clone();
-    work.tell_void(move |_| {
-        counted.fetch_add(1, Ordering::SeqCst);
-    });
+    let void = Arc::new(Mutex::new(Vec::new()));
+    let told = void.clone();
+    work.tell_void(move |why| told.lock().unwrap().push(why));
     Setup {
         gate: Arc::new(gate),
         work,
         now,
         tickets: AtomicU64::new(0),
+        log,
         void,
     }
 }
@@ -79,8 +82,34 @@ impl Setup {
         go
     }
 
-    fn void(&self) -> usize {
-        self.void.load(Ordering::SeqCst)
+    /// Why each of them did, in their order.
+    fn void(&self) -> Vec<VoidReason> {
+        let void = self.void.lock().unwrap();
+        void.iter().map(|void| void.reason).collect()
+    }
+
+    /// The same as the log has it.
+    fn void_in_log(&self) -> Vec<VoidReason> {
+        let recent = self.log.recent(100).unwrap();
+        assert_eq!(recent.damaged, 0);
+        let lines = recent.entries.iter().filter(|entry| entry.tool == YES_VOID);
+        let details = lines.map(|entry| entry.void.as_ref().expect("why"));
+        details
+            .map(|void| void.reason().expect("a reason"))
+            .collect()
+    }
+
+    /// The user switches level 3 on.
+    fn switches_write_on(&self) {
+        let with_write = |now: AccessSettings| AccessSettings {
+            levels: Levels {
+                write: true,
+                ..now.levels
+            },
+            ..now
+        };
+        self.work.switch(&self.gate, true, with_write, || {});
+        assert!(self.work.done_within(LONG));
     }
 }
 
@@ -90,6 +119,11 @@ impl Setup {
 #[test]
 fn the_moment_of_a_yes_is_the_click_and_a_void_one_is_told() {
     for later_no in [true, false] {
+        let expected = if later_no {
+            vec![VoidReason::TakenHere]
+        } else {
+            Vec::new()
+        };
         let directory = tempfile::tempdir().unwrap();
         let one = setup(directory.path());
         let go = one.held();
@@ -106,12 +140,13 @@ fn the_moment_of_a_yes_is_the_click_and_a_void_one_is_told() {
         go.send(()).unwrap();
         assert!(one.work.done_within(LONG));
         assert_eq!(one.gate.simple_commands_unasked(1), !later_no);
-        assert_eq!(one.void(), usize::from(later_no));
+        assert_eq!(one.void(), expected);
+        assert_eq!(one.void_in_log(), expected);
 
         let directory = tempfile::tempdir().unwrap();
         let one = setup(directory.path());
         let go = one.held();
-        one.yes(Widening::LevelOn(mimir_proto::control::Level::Run));
+        one.yes(Widening::LevelOn(Level::Run));
         let with_run = |now: AccessSettings| AccessSettings {
             levels: Levels {
                 run: true,
@@ -126,7 +161,8 @@ fn the_moment_of_a_yes_is_the_click_and_a_void_one_is_told() {
         go.send(()).unwrap();
         assert!(one.work.done_within(LONG));
         assert_eq!(one.gate.settings().levels.run, !later_no);
-        assert_eq!(one.void(), usize::from(later_no));
+        assert_eq!(one.void(), expected);
+        assert_eq!(one.void_in_log(), expected);
 
         // An isolation says it itself, for its pane. One the window made
         // before it knew whose pane it is needs the ticket as well once the
@@ -138,53 +174,117 @@ fn the_moment_of_a_yes_is_the_click_and_a_void_one_is_told() {
         let (tell, told) = channel();
         let answer = tell.clone();
         one.work.lift(&one.gate, 1, move |lifted| {
-            let _ = answer.send(lifted);
+            let _ = answer.send(lifted.map_err(|void| void.reason));
         });
-        assert_eq!(told.recv_timeout(LONG), Ok(false), "nobody said yes");
+        let nobody = Err(VoidReason::NotConfirmed);
+        assert_eq!(told.recv_timeout(LONG), Ok(nobody), "nobody said yes");
         assert!(one.gate.is_isolated(1));
         let go = one.held();
         one.yes(Widening::IsolationLifted { pane: 1 });
         one.work.lift(&one.gate, 1, move |lifted| {
-            let _ = tell.send(lifted);
+            let _ = tell.send(lifted.map_err(|void| void.reason));
         });
         if later_no {
             one.gate.set_isolated(5, true);
         }
         go.send(()).unwrap();
-        assert_eq!(told.recv_timeout(LONG), Ok(!later_no));
+        let came = if later_no {
+            Err(VoidReason::TakenHere)
+        } else {
+            Ok(())
+        };
+        assert_eq!(told.recv_timeout(LONG), Ok(came));
         assert_eq!(one.gate.is_isolated(1), later_no);
-        assert_eq!(one.void(), 0);
+        assert!(one.void().is_empty(), "its own answer says it");
+        assert!(one.work.done_within(LONG));
+        let mut logged = vec![VoidReason::NotConfirmed];
+        logged.extend(expected);
+        assert_eq!(one.void_in_log(), logged);
     }
 }
 
-/// Finding M4 of the review of 29 December 2026: something keeps every yes from
-/// being written. Fails if the window goes on saying "confirm it once more"
-/// (`mimir_ui::gate_changes::why_void`), or does not say where it is.
+/// The report of the owner of 30 December 2026: "Write" is confirmed, and every
+/// time the window says that the yes was overtaken or something held the data.
+/// A vault that was not opened since the start is enough. Fails if the window
+/// hears anything but that, if the level goes on, or if it does not go on once
+/// the vault is open.
 #[test]
-fn what_keeps_every_yes_from_being_written_is_named() {
-    use mimir_core::access::{HeldUp, HeldUpBy};
-    use mimir_ui::gate_changes::why_void;
-    let once_more = why_void(None);
-    let mut said = Vec::new();
-    for by in [
-        HeldUpBy::DataLock,
-        HeldUpBy::MarksUnwritable,
-        HeldUpBy::MarksChange,
-    ] {
-        let held_up = |again| HeldUp {
-            by,
-            place: "/data/of/mimir".into(),
-            again,
-        };
-        assert_eq!(why_void(Some(&held_up(false))), once_more);
-        let plain = why_void(Some(&held_up(true)));
-        assert!(plain.contains("/data/of/mimir"), "{plain}");
-        said.push(plain);
+fn a_level_confirmed_while_the_vault_is_locked_says_to_open_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let one = setup(directory.path());
+    let data = directory.path().join("data");
+    let vault = MemorySeals::locked();
+    one.gate.use_seals(Seals::new(vault.clone()));
+    one.gate
+        .use_store(Arc::new(Store::open(&data).unwrap()), data);
+    for times in 1..=2 {
+        one.yes(Widening::LevelOn(Level::Write));
+        one.switches_write_on();
+        assert_eq!(one.void(), vec![VoidReason::VaultLocked; times]);
+        assert_eq!(one.void_in_log(), one.void());
+        assert!(!one.gate.settings().levels.write);
     }
-    said.push(once_more);
-    said.sort();
-    said.dedup();
-    assert_eq!(said.len(), 4, "{said:?}");
+    vault.unlock();
+    one.gate.settle_seals();
+    one.yes(Widening::LevelOn(Level::Write));
+    one.switches_write_on();
+    assert_eq!(one.void().len(), 2, "{:?}", one.void());
+    assert!(one.gate.settings().levels.write);
+}
+
+/// The yes itself is refused, and the change that follows finds no grant. Fails
+/// if the user hears "nobody confirmed it" and not the first cause, or hears of
+/// the cause of an older question.
+#[test]
+fn a_refused_yes_is_the_reason_of_the_change_that_follows() {
+    let directory = tempfile::tempdir().unwrap();
+    let one = setup(directory.path());
+    let write = || Widening::LevelOn(Level::Write);
+
+    // Before the rest of the question is over.
+    assert!(one.gate.ask_to_widen(Ticket(1), write()));
+    one.work.confirm(&one.gate, Ticket(1), AnswerWay::Click);
+    one.switches_write_on();
+    // One the gate was never asked with, and one that is gone.
+    one.work.confirm(&one.gate, Ticket(9), AnswerWay::Click);
+    one.switches_write_on();
+    one.gate.withdraw_widening(Ticket(1));
+    one.work.confirm(&one.gate, Ticket(1), AnswerWay::Click);
+    one.switches_write_on();
+    // One refused, and then asked anew and never answered.
+    assert!(one.gate.ask_to_widen(Ticket(2), write()));
+    one.work.confirm(&one.gate, Ticket(2), AnswerWay::Click);
+    assert!(one.work.done_within(LONG));
+    assert!(one.gate.ask_to_widen(Ticket(3), write()));
+    one.switches_write_on();
+
+    let expected = [
+        VoidReason::TooEarly,
+        VoidReason::QuestionUnknown,
+        VoidReason::QuestionGone,
+        VoidReason::NotConfirmed,
+    ];
+    assert_eq!(one.void(), expected);
+    assert!(!one.gate.settings().levels.write);
+}
+
+/// The file of the log cannot be written: a directory stands in its place.
+/// Fails if the window is not told that it is the log, where it is and that it
+/// cannot be written, or if the level goes on without its entry.
+#[test]
+fn a_log_that_cannot_be_written_is_named_with_its_place() {
+    let directory = tempfile::tempdir().unwrap();
+    let one = setup(directory.path());
+    let place = directory.path().join("log");
+    let file = place.join("audit.log");
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir(&file).unwrap();
+    one.yes(Widening::LevelOn(Level::Write));
+    one.switches_write_on();
+    assert_eq!(one.void(), [VoidReason::LogUnwritable]);
+    let void = one.void.lock().unwrap()[0].clone();
+    assert_eq!(void.place.as_deref(), Some(one.log.directory()));
+    assert!(!one.gate.settings().levels.write);
 }
 
 /// The order of a lifting (`mimir_ui::gate_changes::lift`): the user's yes,
@@ -244,6 +344,9 @@ async fn an_isolation_is_lifted_by_the_core_first_and_then_by_the_gate() {
         Response::Done
     };
     let came = lift_in_order(&one.work, at_gate, pane, meanwhile).await;
-    assert_eq!(came, Lifted::NotByTheGate);
+    let Lifted::NotByTheGate(why) = came else {
+        panic!("{came:?}");
+    };
+    assert_eq!(why.reason, VoidReason::TakenHere);
     assert!(one.gate.is_isolated(1));
 }

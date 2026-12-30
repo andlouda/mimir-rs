@@ -380,7 +380,7 @@ impl Gate {
             allowed_by: Some(preset.named_in_log()),
             ..self.pane_entry(0, action)
         };
-        self.audit.record(&entry).is_ok()
+        self.is_logged(self.audit.record(&entry))
     }
 }
 

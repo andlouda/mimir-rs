@@ -17,7 +17,7 @@
 //! How long it waits is a matter of what it is for ([`Waits`]): a program that
 //! stands still with the lock must not hold up a "no" at the window's thread.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::ErrorKind;
 use std::marker::PhantomData;
@@ -30,6 +30,7 @@ use crate::deadlines::{LOG_ENTRY_BEHIND, LOG_HELD_MEMORY};
 use crate::line_file;
 use crate::patience::Deadline;
 use crate::store::Store;
+use crate::trouble::Trouble;
 
 /// Every other window waits. It ends with the turn it was made in.
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +41,22 @@ thread_local! {
     /// the store and not by its directory: two windows are two stores, also in
     /// a test that has both on one thread.
     static IN_TURN: RefCell<Vec<(usize, bool)>> = const { RefCell::new(Vec::new()) };
+    /// Why this thread did not get the last turn it asked for ([`why_none`]).
+    static WHY_NONE: Cell<Option<Trouble>> = const { Cell::new(None) };
+}
+
+/// Why this thread did not get the turn it last asked for: [`Trouble::is_held`]
+/// where somebody else had it to the end. Asked in the step that goes without,
+/// for the words the user is told; nothing is decided by it. `None` after one
+/// it got.
+pub(crate) fn why_none() -> Option<Trouble> {
+    WHY_NONE.with(Cell::get)
+}
+
+/// Notes it, and is no turn.
+fn none_for<T>(source: &std::io::Error) -> Option<T> {
+    WHY_NONE.with(|why| why.set(Some(Trouble::from(source))));
+    None
 }
 
 /// How long somebody waits for the turn.
@@ -90,11 +107,14 @@ impl Waits<'_> {
             match line_file::alone(directory, step, &mut None) {
                 Ok(held) => {
                     *gave_up = None;
+                    WHY_NONE.with(|why| why.set(None));
                     return Some(held);
                 }
-                Err(source) if source.kind() == ErrorKind::TimedOut => {}
+                Err(source) if source.kind() == ErrorKind::TimedOut => {
+                    let _ = none_for::<()>(&source);
+                }
                 // A directory that takes no lock at all: no use in waiting.
-                Err(_) => return None,
+                Err(source) => return none_for(&source),
             }
             if deadline.is_over() {
                 // Only who waited a whole patience knows that somebody stands
@@ -154,7 +174,7 @@ pub(crate) fn of_all_windows<T>(
     if let Some((_, alone)) = outer {
         return step(alone.then_some(Alone(PhantomData)));
     }
-    let directory = File::open(store.directory()).ok();
+    let directory = File::open(store.directory()).map_or_else(|source| none_for(&source), Some);
     let mut waited = *lock(gave_up);
     let held = directory
         .as_ref()

@@ -207,6 +207,7 @@ fn row_of_the_user() -> LogRow {
         named: false,
         host_key: None,
         way: None,
+        void: None,
         keyring: None,
         count: None,
         outcome: mimir_ui::ai_page::LogOutcome::Done,

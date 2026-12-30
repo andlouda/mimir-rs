@@ -168,14 +168,21 @@ pub fn open_preset(
     cx: &mut App,
 ) {
     let (tell, told) = oneshot::channel();
-    work.give(gate, move |gate, clicked| {
-        let _ = tell.send(gate.open_preset(Ticket(ticket), way, clicked));
-        after();
-    });
+    work.give_and_say(
+        gate,
+        move |gate, clicked| gate.open_preset(Ticket(ticket), way, clicked),
+        // Said with the rest of the answer, and not as a notice beside it.
+        move |opened, why| {
+            let _ = tell.send((opened, why.cloned()));
+            after();
+        },
+    );
     let workspace = workspace.downgrade();
     cx.spawn(async move |cx| {
-        if let Ok(opened) = told.await {
-            let _ = workspace.update(cx, |workspace, cx| workspace.preset_opened(&opened, cx));
+        if let Ok((opened, why)) = told.await {
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.preset_opened(&opened, why.as_ref(), cx);
+            });
         }
     })
     .detach();

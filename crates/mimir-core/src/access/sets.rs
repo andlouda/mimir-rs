@@ -591,7 +591,7 @@ impl Gate {
             allowed_by: Some(sets::named_in_log(set)),
             ..self.pane_entry(0, action)
         };
-        self.audit.record(&entry).is_ok()
+        self.is_logged(self.audit.record(&entry))
     }
 
     /// Writes, for a choice of sets the user confirms on the page "AI", that

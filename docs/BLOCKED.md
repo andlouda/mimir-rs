@@ -5645,3 +5645,12 @@ Regel in `docs/SPEC.md`, "Jede Meldung lässt sich schließen".
 - **Frage:** Ein Pane nimmt keine Eingabe an, und die Zeile darüber ist geschlossen. **Entscheidung:** Die nächste Eingabe, die nicht ankommt, zeigt sie wieder; sonst tippte man blind.
 - **Frage:** Soll die Leiste nach einem nicht sauberen Ende kürzer sein und auf die Einstellungen verweisen? **Entscheidung:** nein. Die Zeile "Letztes Ende" dort sagt nicht alles, was die Leiste sagt (was an Rechten fehlen kann).
 - **Offen:** Das Angebot, Hooks auf einem Host einzurichten, hat "Nein", aber keine Taste: Dieses Nein wird gespeichert, und eine Taste zum Schließen soll nichts Dauerhaftes tun.
+
+## Warum ein Ja nichts wurde (30. Dezember 2026, Zweig `w-yes`; geschrieben, nicht kompiliert, nicht getestet)
+
+Regel in `docs/SPEC.md`, "Jede Ursache hat ihre eigene Meldung und eine Zeile im Protokoll".
+
+- **Frage:** Mehrere Dinge scheitern nacheinander. Welches nennt das Fenster? **Entscheidung:** das erste je Ja, je Thread gemerkt. Was danach scheitert, scheitert daran.
+- **Frage:** Ab wann nennt das Fenster eine gehaltene Sperre? Bisher beim zweiten Mal. **Entscheidung:** beim ersten, denn der Satz stimmt auch dann. Nur "jemand ändert die Marke jedes Mal" bleibt beim dritten. Das Wort `yes_held_up` im Protokoll kommt wie bisher.
+- **Frage:** Darf der Ort im Protokoll stehen? **Entscheidung:** ja, nur ein Verzeichnis von Mimir selbst, nie der Name einer Datei zu einem Eintrag (er ist dessen Nummer).
+- **Offen:** "Immer" als Antwort auf die Frage eines Clients, aus dem nichts wurde, sagt das Fenster weiter nicht; der Kern kennt die Ursache jetzt, aber niemand fragt danach.

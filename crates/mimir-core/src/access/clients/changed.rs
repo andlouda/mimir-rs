@@ -12,7 +12,7 @@ use super::{
     CLIENT_REMOVED, CLIENT_UNPINNED,
 };
 use crate::access::at_click::{Click, Seen};
-use crate::access::{live_value, Clicked, Gate, UserChange, Widening, Yes};
+use crate::access::{live_value, Clicked, Gate, UserChange, VoidReason, Widening, Yes};
 use crate::audit::{is_profile_id, AuditEntry};
 use crate::client_keys::{
     is_shell, named_in_log, remove_key_file, write_key_file, ClientKey, ClientValue, CLIENT_KIND,
@@ -299,7 +299,7 @@ impl Gate {
         click: &Click,
     ) -> bool {
         let Some(before) = click.level_before else {
-            return false;
+            return self.no_yes(VoidReason::Changed);
         };
         if highest > before {
             let levels = (click.asked_from.or(Some(before)), Some(highest));
@@ -356,25 +356,25 @@ impl Gate {
         seen: Seen,
         change: impl FnOnce(&mut ClientValue) -> bool,
     ) -> bool {
-        if self.rights_wait_for_vault() {
+        if self.yes_waits_for_vault() {
             return false;
         }
         let Some(store) = self.store() else {
-            return false;
+            return self.no_yes(VoidReason::NoPlace);
         };
         let read = match self.seals().reading().entry(&store, CLIENT_KIND, client) {
             Ok(Some(read)) => read,
-            _ => return false,
+            _ => return self.no_yes(VoidReason::Changed),
         };
         let Some(before) = read
             .counted_as::<ClientValue>()
             .filter(ClientValue::is_sound)
         else {
-            return false;
+            return self.no_yes(VoidReason::Changed);
         };
         let mut value = before.clone();
         if !change(&mut value) {
-            return false;
+            return self.no_yes(VoidReason::Changed);
         }
         let mut write = |turn: &InTurn<'_>, yes: Yes<'_>| {
             // Another window may have lowered or removed it since the click,
@@ -382,18 +382,24 @@ impl Gate {
             let there = self.seals().reading().entry(&store, CLIENT_KIND, client);
             let is_the_same = matches!(there, Ok(Some(read))
                 if read.counted_as::<ClientValue>().as_ref() == Some(&before));
-            if !turn.is_alone() || turn.overtaken() != seen.clients || !is_the_same {
-                return false;
+            if !turn.is_alone() {
+                return self.no_yes(VoidReason::DataLock);
+            }
+            if turn.overtaken() != seen.clients {
+                return self.no_yes(VoidReason::ClientsTaken);
+            }
+            if !is_the_same {
+                return self.no_yes(VoidReason::Changed);
             }
             let nos = turn.now();
             if self.client_nos.is_removed(&nos, client) {
-                return false;
+                return self.no_yes(VoidReason::ClientsTaken);
             }
             // Another window raised it since the user was asked: this older yes
             // does not go past that (L1 of the review of `9f0e38b7`).
             let now = self.client_nos.at_most(&nos, client, before.highest);
             if from.is_some_and(|from| from != now) {
-                return false;
+                return self.no_yes(VoidReason::Changed);
             }
             let raised = value.highest;
             let kept = self.client_nos.at_most(&nos, client, raised);
@@ -406,7 +412,10 @@ impl Gate {
             // may count, and the lower level is what holds it down (finding L2
             // of the review of 28 December 2026).
             self.put_yes(yes, &store, CLIENT_KIND, client, &value)
-                && (action != CLIENT_LEVEL || kept == raised || turn.lift(client, kept))
+                && (action != CLIENT_LEVEL
+                    || kept == raised
+                    || turn.lift(client, kept)
+                    || self.no_yes(VoidReason::EntryNotWritten))
         };
         let done = self.note_client(action, client, level)
             && self.gives(seen, |yes| self.client_nos.turn(|turn| write(turn, yes))) == Some(true);
@@ -423,6 +432,6 @@ impl Gate {
             allowed_by: Some(named_in_log(client)),
             ..self.pane_entry(0, action)
         };
-        self.audit.record(&entry).is_ok()
+        self.is_logged(self.audit.record(&entry))
     }
 }

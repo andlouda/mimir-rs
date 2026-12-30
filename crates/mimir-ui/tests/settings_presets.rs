@@ -405,9 +405,24 @@ fn what_could_not_be_kept_is_said_by_name() {
         at: Opening::DeveloperOn,
         left_open: vec![Opening::StandingCounts],
     };
-    let said = preset_view::opened_text(&failed);
+    let said = preset_view::opened_text(&failed, None);
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[1].contains(&mimir_ui::text("preset.item_standing", "en")));
+
+    // Why, where the gate says it. Fails if "something changed since" is said
+    // for a vault that is locked.
+    let why = mimir_core::access::VoidReason::VaultLocked.into();
+    let locked = mimir_ui::text("void.vault_locked", "en");
+    let said = preset_view::opened_text(&failed, Some(&why));
+    assert_eq!((said.len(), &said[1]), (3, &locked), "{said:?}");
+    for opened in [
+        mimir_core::access::PresetOpened::Overtaken,
+        mimir_core::access::PresetOpened::NotLogged,
+    ] {
+        let said = preset_view::opened_text(&opened, Some(&why));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].ends_with(&locked), "{said:?}");
+    }
 }
 
 /// The owner's words stay until the user looks at another preset, also when

@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use super::at_click::Seen;
 use super::limits::place_of;
-use super::{live_value, Begun, Gate, Taken, UserChange, Yes, PANE_LEVEL_KIND};
+use super::{live_value, Begun, Gate, Taken, UserChange, VoidReason, Yes, PANE_LEVEL_KIND};
 use crate::audit::is_profile_id;
 use crate::limits::Limits;
 use crate::seal::limits::{InForce, Registers};
@@ -343,7 +343,7 @@ impl Gate {
         let _turn = self.switching();
         let before = begun.click.level_before.unwrap_or(Level::Run);
         let raises = highest > before;
-        if raises && self.rights_wait_for_vault() {
+        if raises && self.yes_waits_for_vault() {
             return false;
         }
         let (closed, place, store) = {
@@ -355,14 +355,10 @@ impl Gate {
             )
         };
         if closed {
-            return false;
+            return self.no_yes(VoidReason::PaneNotOpen);
         }
-        if raises
-            && self
-                .audit
-                .record(&self.pane_entry(pane, level_word(highest)))
-                .is_err()
-        {
+        let entry = self.pane_entry(pane, level_word(highest));
+        if raises && !self.is_logged(self.audit.record(&entry)) {
             return false;
         }
         let kept_on_disk = place.is_some() && store.is_some();
@@ -417,6 +413,10 @@ impl Gate {
         };
         if unsaid {
             self.note_level(pane, now);
+        }
+        if raises && now != highest {
+            // Where nothing before it said why: the register still says less.
+            self.yes_is_void(VoidReason::RegisterNotWritten);
         }
         now == highest
     }
@@ -640,6 +640,8 @@ impl Gate {
     fn settle_unreadable_levels(&self, store: &Arc<Store>, raise: &Raise<'_>) -> Option<Level> {
         let reading = read_levels(store, &self.seals());
         if reading.blind {
+            // The entries of the levels cannot be listed.
+            self.yes_is_void(VoidReason::EntryNotWritten);
             return None;
         }
         if reading.unreadable.is_empty() {
@@ -653,13 +655,19 @@ impl Gate {
             .cloned()
             .collect();
         let settle = || {
+            if self.level_as_written(raise.pane) != raise.from {
+                return self.no_yes(VoidReason::Changed);
+            }
             let mut open = open.iter();
-            self.level_as_written(raise.pane) == raise.from
-                && open.all(|place| self.level_at_most(store, place, Level::Read))
+            let done = open.all(|place| self.level_at_most(store, place, Level::Read))
                 && reading.unreadable.iter().all(|id| {
                     self.seals().unseal(PANE_LEVEL_KIND, id)
-                        && store.delete(PANE_LEVEL_KIND, id).is_ok()
-                })
+                        && self.stored(store.delete(PANE_LEVEL_KIND, id)).is_some()
+                });
+            if !done {
+                self.seal_is_missing();
+            }
+            done
         };
         let settled = |_: Yes<'_>| settle().then(|| self.level_as_written(raise.pane));
         self.gives(raise.seen, settled).flatten()
