@@ -2445,6 +2445,8 @@ impl Gate {
         if begun.refused {
             return false;
         }
+        // What is compared below is what every window wrote by now.
+        self.seals().look_again();
         // A seal the vault did not let go at the click: tried once more
         // here, where waiting keeps nobody, and not only at the next
         // opening (finding E9 of the third review of 24 December 2026).
@@ -2532,8 +2534,31 @@ impl Gate {
         if let Some(number) = begun.taken {
             self.state().taken.remove(&number);
         }
+        let done = done || self.lowers_after_all(&begun);
         self.ring();
         done
+    }
+
+    /// A raise came to nothing because another window had raised the same level
+    /// since, and by more: then what the user chose here is a lower one, and
+    /// that always holds. So the smaller of two raises stands, whichever of the
+    /// two came first, and the level is never above the user's last choice (L1
+    /// of the review of `9f0e38b7`). `true` if it has the level they chose now.
+    fn lowers_after_all(&self, begun: &Begun) -> bool {
+        let (now, highest) = match &begun.change {
+            UserChange::PaneLevel { pane, highest } => {
+                (Some(self.level_as_written(*pane)), *highest)
+            }
+            UserChange::ClientLevel { client, highest } => {
+                let now = self.client_to_change(client);
+                (now.map(|now| now.highest), *highest)
+            }
+            _ => return false,
+        };
+        let was_a_raise = |before| highest > before;
+        begun.click.level_before.is_some_and(was_a_raise)
+            && now.is_some_and(|now| now > highest)
+            && self.finish(self.begin(begun.change.clone()))
     }
 
     /// Whether no client may reach this pane right now: the user isolated
@@ -3262,9 +3287,10 @@ impl Gate {
 
     /// The developer mode as it holds right now (`docs/SPEC.md`, "Siegel
     /// über Einträge, die Rechte geben oder etwas verbergen"): without a
-    /// vault as the user left it; with the vault open only if its entry
-    /// carries its seal and says the same; else, and while the vault is
-    /// locked, off. The switches beside `on` are as the user left them.
+    /// vault as the user left it, and no more than its entry says by now; with
+    /// the vault open only if its entry carries its seal and says the same;
+    /// else, and while the vault is locked, off. The switches beside `on` are
+    /// as the user left them.
     ///
     /// What the user has just switched off is off, also while that is not
     /// written down yet ([`Gate::begin`]).
@@ -3286,18 +3312,39 @@ impl Gate {
             return mode;
         }
         let off = DeveloperMode { on: false, ..mode };
-        let reading = match seals.reading() {
-            Reading::Unsealed => return mode,
-            Reading::Withheld(_) => return off,
-            reading @ (Reading::Open(_) | Reading::Held(_)) => reading,
-        };
-        let Some(store) = store else {
+        let reading = seals.reading();
+        let unsealed = matches!(reading, Reading::Unsealed);
+        if matches!(reading, Reading::Withheld(_)) {
             return off;
+        }
+        let Some(store) = store else {
+            // Nothing is kept anywhere, so there is no other window either.
+            return if unsealed { mode } else { off };
         };
         // One read of its entry: the seal is checked over what is compared.
-        match read_developer(&store, &reading) {
+        // Also where there are no seals: another window may have switched it off
+        // since this one read it (finding H1 of the review of 29 December 2026).
+        let read = read_developer(&store, &reading);
+        if !read.as_ref().is_some_and(|(_, stored)| stored.ssh_free()) {
+            self.ssh_ended_elsewhere();
+        }
+        match read {
+            Some((_, stored)) if unsealed => mode.at_most(stored),
             Some((read, stored)) if stored == mode && read.counts() => mode,
             _ => off,
+        }
+    }
+
+    /// The developer mode or its switch SSH went off in another window, or its
+    /// entry is gone. The switches of panes on hosts that live in the memory of
+    /// this one end with it, and do not come back with the mode; those with an
+    /// entry the other window ended ([`Gate::end_ssh_switches`]). A click of
+    /// this window's own does that itself, with its word in the log.
+    fn ssh_ended_elsewhere(&self) {
+        let mut state = self.state();
+        let is_ours = |taken: &Taken| matches!(taken, Taken::Developer { .. });
+        if !state.taken.values().any(is_ours) {
+            state.simple.retain(|_, site| *site == PaneSite::Local);
         }
     }
 
@@ -3347,8 +3394,6 @@ impl Gate {
             return mode;
         };
         match read_developer(&store, &reading) {
-            // Without seals at all an entry counts as this run was told.
-            None if matches!(reading, Reading::Unsealed) => mode,
             None => DeveloperMode::default(),
             Some((read, stored)) if read.counts() => DeveloperMode {
                 on: mode.on && stored.on,
@@ -3861,14 +3906,14 @@ impl Gate {
             SealedKind::PaneSets => {
                 self.keep_choice_of_other_session(&store, id, &now.content)
                     && sealed(yes, PANE_SETS_KIND)
-                    && self.lift_confirmed_sets(&now.content, clicked.seen)
+                    && self.lift_confirmed_sets(&now.content, yes)
             }
             SealedKind::BarList => sealed(yes, BAR_KIND),
             // The seal first: the register is what holds an older one down. If
             // that may not be lifted any more, the seal goes again.
             SealedKind::LocalHookMode => limits::list_of_mode(&now.content).is_some_and(|list| {
                 let sealed = sealed(yes, LOCAL_MODE_KIND);
-                sealed && self.lift_hook_or_unseal(id, list.as_deref(), clicked.seen)
+                sealed && self.lift_hook_or_unseal(id, list.as_deref(), yes)
             }),
             // The user says the change was theirs: the entry as the page
             // showed it is sealed, or the seal of one that is gone goes.
@@ -3881,7 +3926,8 @@ impl Gate {
             }
             SealedKind::BarListRemoved => {
                 if now.content.is_null() {
-                    self.lift_bar_list(id, clicked.seen) && seals.unseal(BAR_KIND, id)
+                    // The register last: it bars on where the seal stays.
+                    seals.unseal(BAR_KIND, id) && self.lift_bar_list(id, yes)
                 } else {
                     sealed(yes, BAR_KIND)
                 }
@@ -4042,8 +4088,8 @@ impl Gate {
             }
             // Kept: what its seal keeps goes back into the store.
             SealedKind::PaneLevelRemoved => put_back(PANE_LEVEL_KIND),
-            SealedKind::BarList => given(&|_| {
-                self.lift_bar_list(id, clicked.seen) && self.delete_with_seal(&store, BAR_KIND, id)
+            SealedKind::BarList => given(&|yes| {
+                self.delete_with_seal(&store, BAR_KIND, id) && self.lift_bar_list(id, yes)
             }),
             // Every entry of the mode, as the choice on the page "Hooks" does
             // it: an older one with its seal would hold again behind the one

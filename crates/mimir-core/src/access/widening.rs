@@ -171,8 +171,9 @@ pub enum WideningRefused {
 /// What was asked under one ticket.
 #[derive(Debug)]
 struct Asked {
-    /// Never empty, and nothing twice.
-    list: Vec<Widening>,
+    /// Never empty, and nothing twice. Each with the level the user saw then,
+    /// where it raises one ([`Gate::level_seen`]).
+    list: Vec<(Widening, Option<Level>)>,
     /// When it was asked, by the gate's clock.
     at: u64,
     /// What the user had taken away by then.
@@ -193,6 +194,16 @@ impl Asked {
     }
 }
 
+/// One widening the user confirmed.
+#[derive(Debug)]
+struct Granted {
+    what: Widening,
+    /// The last moment it can be used.
+    until: u64,
+    /// As in [`Asked::list`].
+    from: Option<Level>,
+}
+
 /// What the gate keeps of tickets.
 #[derive(Debug, Default)]
 pub(super) struct Widenings {
@@ -200,8 +211,8 @@ pub(super) struct Widenings {
     last: u64,
     /// The tickets that stand, by their number.
     asked: BTreeMap<u64, Asked>,
-    /// What was confirmed and logged and has not been used: until when.
-    granted: Vec<(Widening, u64)>,
+    /// What was confirmed and logged and has not been used.
+    granted: Vec<Granted>,
     /// The panes whose isolation the window made itself, before it knew
     /// whose pane it is: letting such a one go needs no ticket.
     unclaimed: BTreeSet<u64>,
@@ -215,15 +226,10 @@ impl Widenings {
 
     /// Uses up the grant for this widening, if there is one that still
     /// counts at `now`.
-    fn take(&mut self, what: &Widening, now: u64) -> bool {
-        self.granted.retain(|(_, until)| *until >= now);
-        match self.granted.iter().position(|(granted, _)| granted == what) {
-            Some(place) => {
-                self.granted.remove(place);
-                true
-            }
-            None => false,
-        }
+    fn take(&mut self, what: &Widening, now: u64) -> Option<Granted> {
+        self.granted.retain(|granted| granted.until >= now);
+        let place = self.granted.iter().position(|kept| kept.what == *what)?;
+        Some(self.granted.remove(place))
     }
 }
 
@@ -253,6 +259,11 @@ impl Gate {
         }
         let now = (self.clock)();
         let seen = self.clicked().seen;
+        let list = list.into_iter().map(|what| {
+            let from = self.level_seen(&what);
+            (what, from)
+        });
+        let list = list.collect();
         let mut state = self.state();
         let kept = &mut state.widenings;
         if ticket.0 <= kept.last {
@@ -336,16 +347,34 @@ impl Gate {
                 None => return Err(WideningRefused::NoSuchTicket),
             }
         };
-        for what in &list {
+        for (what, _) in &list {
             // No entry, no widening.
             if !self.note_confirmed(what, way, now) {
                 return Err(WideningRefused::NotLogged);
             }
         }
         let until = (self.clock)().saturating_add(GRANT_MS);
-        let granted = list.iter().map(|what| (what.clone(), until));
+        let granted = list.iter().map(|(what, from)| Granted {
+            what: what.clone(),
+            until,
+            from: *from,
+        });
         self.state().widenings.granted.extend(granted);
-        Ok(list)
+        Ok(list.into_iter().map(|(what, _)| what).collect())
+    }
+
+    /// The level the page shows right now of what this would raise; `None` for
+    /// whatever raises none.
+    fn level_seen(&self, what: &Widening) -> Option<Level> {
+        match what {
+            Widening::PaneLevelRaised { pane, .. } => {
+                Some(self.pane_levels().get(pane).copied().unwrap_or(Level::Run))
+            }
+            Widening::ClientLevelRaised { client, .. } => {
+                self.client_to_change(client).map(|now| now.highest)
+            }
+            _ => None,
+        }
     }
 
     /// Writes the entry that says the user confirmed this widening, and how.
@@ -484,10 +513,14 @@ impl Gate {
     /// review of 25 December 2026, for changes that wait for their ticket). The
     /// same where another program holds the turn of all windows
     /// ([`Gate::take_turn_missed`]).
+    ///
+    /// A level is raised only from where it stood when the user was asked:
+    /// another window may have raised it since, and of two raises the smaller
+    /// one holds ([`Gate::lowers_after_all`]).
     pub fn begin_ticketed(&self, change: UserChange, clicked: Clicked) -> Option<Begun> {
-        if !self.use_grants(&self.widenings_of(&change)) {
-            return None;
-        }
+        let grants = self.take_grants(&self.widenings_of(&change))?;
+        // A change raises one level at most.
+        let asked_from = grants.iter().find_map(|granted| granted.from);
         // The question and the change are one step against a click.
         let turn = self.kept_turn();
         let begun = self.yes_in_turn(clicked.seen, |yes| {
@@ -507,7 +540,9 @@ impl Gate {
                     state.widenings.unclaimed.remove(pane);
                 }
             }
-            Some(self.to_disk(self.mark(change, raises, state)))
+            let mut begun = self.to_disk(self.mark(change, raises, state));
+            begun.click.asked_from = asked_from;
+            Some(begun)
         });
         let begun = begun.flatten();
         drop(turn);
@@ -520,19 +555,27 @@ impl Gate {
     /// Uses up the grants for all of these, or for none of them if one is
     /// missing.
     pub(super) fn use_grants(&self, wanted: &[Widening]) -> bool {
+        self.take_grants(wanted).is_some()
+    }
+
+    /// The same, with what was confirmed. `None` if one is missing.
+    fn take_grants(&self, wanted: &[Widening]) -> Option<Vec<Granted>> {
         let now = (self.clock)();
         let mut state = self.state();
         let kept = &mut state.widenings;
-        kept.granted.retain(|(_, until)| *until >= now);
+        kept.granted.retain(|granted| granted.until >= now);
         let all_there = wanted
             .iter()
-            .all(|what| kept.granted.iter().any(|(granted, _)| granted == what));
-        if all_there {
-            for what in wanted {
-                kept.take(what, now);
-            }
+            .all(|what| kept.granted.iter().any(|granted| granted.what == *what));
+        if !all_there {
+            return None;
         }
-        all_there
+        Some(
+            wanted
+                .iter()
+                .filter_map(|what| kept.take(what, now))
+                .collect(),
+        )
     }
 
     /// [`Gate::set_settings`] for what the user switches in the running

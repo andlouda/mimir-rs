@@ -9,6 +9,8 @@
 //! which somebody holds the turn of all windows wait for it, three seconds at a
 //! time.
 
+#[path = "two_windows_yes/last_word.rs"]
+mod last_word;
 mod takings;
 
 use std::fs::File;

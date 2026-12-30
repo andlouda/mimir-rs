@@ -374,6 +374,8 @@ impl Gate {
     async fn recognise(&self, knock: &Knock<'_>) -> Result<(String, Admitted), NotLetIn> {
         let no_key = || NotLetIn::plain(RefusalCode::Key, NO_KEY);
         let store = self.store().ok_or_else(no_key)?;
+        // Another window may have taken the seal of this client away.
+        self.seals().look_again();
         let reading = self.seals().reading();
         if matches!(reading, Reading::Withheld(_)) {
             return Err(NotLetIn::plain(RefusalCode::Locked, LIST_LOCKED));
@@ -387,12 +389,11 @@ impl Gate {
         if nos.doubt {
             return Err(NotLetIn::plain(RefusalCode::Key, LIST_IN_DOUBT));
         }
-        let mut removed = self.state().clients.removed.clone();
-        removed.extend(nos.removed.iter().cloned());
+        let removed = self.state().clients.removed.clone();
         let mut found = None;
         for (id, value) in counting_clients(&store, &reading) {
             let same = value.digest().is_some_and(|kept| kept.is_same(&said));
-            if same && !removed.contains(&id) {
+            if same && !removed.contains(&id) && !self.client_nos.is_removed(&nos, &id) {
                 found = Some((id, value));
             }
         }
@@ -545,7 +546,7 @@ impl Gate {
             _ => return Err(gone()),
         };
         let nos = self.client_nos.now();
-        if nos.doubt || nos.removed.contains(&id) {
+        if nos.doubt || self.client_nos.is_removed(&nos, &id) {
             return Err(gone());
         }
         let store = self.store().ok_or_else(gone)?;
@@ -586,8 +587,11 @@ impl Gate {
 
     /// Whether whoever is on this connection may make a call of this tool at
     /// all. The one place that checks the level of a client; every other
-    /// check stands beside it, and the strictest holds.
+    /// check stands beside it, and the strictest holds. Every call begins with
+    /// it, so here the seals are looked at again: another window may have taken
+    /// one away.
     pub(super) fn within_client(&self, connection: u64, tool: &Tool) -> Result<(), Refusal> {
+        self.seals().look_again();
         match self.highest_on(connection) {
             Ok(highest) if tool.level() <= highest => Ok(()),
             Ok(_) => Err(fixed(RefusalCode::Level, CLIENT_LEVEL_LOW)),
@@ -661,14 +665,15 @@ impl Gate {
             .into_iter()
             .map(|read| {
                 let most = self.client_level(&nos, read.id(), Level::Run);
-                (read, most)
+                let is_removed = self.client_nos.is_removed(&nos, read.id());
+                (read, most, is_removed)
             })
             .collect();
         let state = self.state();
         let file_of = |id: &str| key_file_of(state.clients.key_files.as_deref()?, id);
         let mut listed: Vec<ListedClient> = entries
             .into_iter()
-            .map(|(read, most)| {
+            .map(|(read, most, is_removed)| {
                 let id = read.id().to_owned();
                 let spoke = state.clients.spoke.get(&id);
                 let spoke = spoke.and_then(|program| program.path.to_str().map(str::to_owned));
@@ -677,7 +682,7 @@ impl Gate {
                     Some(value) => ListedClient {
                         counts: read.counts()
                             && !nos.doubt
-                            && !nos.removed.contains(&id)
+                            && !is_removed
                             && !state.clients.removed.contains(&id),
                         name: value.name,
                         highest: value.highest.min(most),

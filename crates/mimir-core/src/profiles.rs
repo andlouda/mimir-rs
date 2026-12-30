@@ -424,9 +424,11 @@ impl Profiles {
     /// window was told last.
     ///
     /// A save that makes the profile a server is never too old: no AI reaches
-    /// that host afterwards, whatever else it says.
-    pub(crate) fn is_overtaken(&self, profile: &SshProfile, opened: Option<&SshProfile>) -> bool {
-        if profile.purpose == Some(SshPurpose::Server) {
+    /// that host afterwards, whatever else it says. Of one that was a server
+    /// already an older form would only give the host back what another window
+    /// took from it (L2 of the review of `9f0e38b7`).
+    fn is_overtaken(&self, profile: &SshProfile, opened: Option<&SshProfile>) -> bool {
+        if self.becomes_a_server(profile) {
             return false;
         }
         if opened.is_some_and(|opened| opened.id != profile.id) {
@@ -452,24 +454,40 @@ impl Profiles {
         }
     }
 
+    /// Whether this save makes a server of a profile that is none as it is
+    /// stored.
+    fn becomes_a_server(&self, profile: &SshProfile) -> bool {
+        let is_server = |purpose| purpose == Some(SshPurpose::Server);
+        let was_one = || {
+            let stored = self.store().ok()?.get::<SshProfile>(KIND, &profile.id);
+            Some(is_server(stored.ok()??.value?.purpose))
+        };
+        is_server(profile.purpose) && !was_one().unwrap_or(false)
+    }
+
     /// [`Profiles::save`] for what the user saves in the window: compared with
     /// what the window goes by and written in one turn of all windows, so an
     /// older form never writes over what another window said since. Without
-    /// that turn only a server is saved.
+    /// that turn a profile can only be made a server.
+    ///
+    /// `first` is done in that turn once the form is known not to be too old:
+    /// what has to be gone before the profile says something else. Where it
+    /// answers, nothing is saved.
     pub(crate) fn save_from_window(
         &self,
         profile: &SshProfile,
         opened: Option<&SshProfile>,
+        first: impl FnOnce() -> Option<Response>,
     ) -> Response {
         let save = |alone: bool| {
             let is_new = profile.id.is_empty();
-            if !is_new && !alone && profile.purpose != Some(SshPurpose::Server) {
+            if !is_new && !alone && !self.becomes_a_server(profile) {
                 return unavailable(NOT_ALONE.to_owned());
             }
             if !is_new && self.is_overtaken(profile, opened) {
                 return changed_since();
             }
-            self.save(profile)
+            first().unwrap_or_else(|| self.save(profile))
         };
         match &self.store {
             Ok(store) => self
@@ -580,14 +598,22 @@ impl Profiles {
     /// Changes the profile with this id as it is stored and saves it, as
     /// the window would: for a switch the core sets itself (the hooks of a
     /// host). The stored profile is read and written here and goes nowhere
-    /// else; the save is sealed by the rule of [`Profiles::save`].
+    /// else; the save is sealed by the rule of [`Profiles::save`]. Read and
+    /// written in one turn of all windows, and not without it: another one may
+    /// be restricting this very profile.
     pub(crate) fn update(&self, id: &str, change: impl FnOnce(&mut SshProfile)) -> Response {
-        let mut stored = match self.stored(id) {
-            Ok(stored) => stored,
-            Err(refused) => return refused,
-        };
-        change(&mut stored);
-        self.save(&stored)
+        let store = self.store.as_ref().ok();
+        self.turn.turn(store, Waits::Whole, |alone| {
+            if alone.is_none() {
+                return unavailable(NOT_ALONE.to_owned());
+            }
+            let mut stored = match self.stored(id) {
+                Ok(stored) => stored,
+                Err(refused) => return refused,
+            };
+            change(&mut stored);
+            self.save(&stored)
+        })
     }
 
     /// Whether [`Profiles::update`] can switch the hooks of this profile to
@@ -832,21 +858,25 @@ impl Profiles {
         }
     }
 
-    /// Deletes a profile; one that is not there is gone already.
+    /// Deletes a profile; one that is not there is gone already. In the turn of
+    /// all windows, so that a save another one is in the middle of does not
+    /// bring it back; it goes also where that turn does not come.
     pub(crate) fn delete(&self, id: &str) -> Response {
-        let store = match self.store() {
+        let store = match &self.store {
             Ok(store) => store,
-            Err(response) => return response,
+            Err(reason) => return unavailable(reason.clone()),
         };
-        match store.delete(KIND, id) {
-            Ok(_) => {
-                // A copy of the file put back counts for nothing.
-                self.seals.dropped(KIND, id);
-                Response::Done
+        self.turn.turn(Some(store), Waits::Whole, |_| {
+            match store.delete(KIND, id) {
+                Ok(_) => {
+                    // A copy of the file put back counts for nothing.
+                    self.seals.dropped(KIND, id);
+                    Response::Done
+                }
+                Err(StoreError::InvalidId) => invalid("this is no id of a profile"),
+                Err(failure) => unavailable(failure.to_string()),
             }
-            Err(StoreError::InvalidId) => invalid("this is no id of a profile"),
-            Err(failure) => unavailable(failure.to_string()),
-        }
+        })
     }
 }
 

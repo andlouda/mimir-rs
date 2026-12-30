@@ -701,6 +701,36 @@ fn a_raise_that_cannot_be_written_beside_the_vault_is_none() {
     assert!(gate.set_pane_level_unticketed(1, Level::Run));
 }
 
+/// A vault ended, so an entry and the register beside it both say the level, and
+/// the user raises it a little. The disk takes the entry and not the register.
+/// Fails if the raise lifts the register before the entry says the new level
+/// (`Gate::raise_level`): between the two nothing would hold the session down;
+/// or if the entry is not put back as it was where the register was not lifted
+/// (`Gate::put_levels_back`).
+#[test]
+fn a_raise_the_register_does_not_take_leaves_entry_and_register() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (setup, gate) = at_write(true);
+    end_vault(&setup);
+    assert!(gate.set_pane_level_unticketed(1, Level::Read));
+    let entries = || -> Vec<Value> {
+        let ids = setup.live(PANE_LEVEL_KIND);
+        let read = |id: &String| setup.on_disk(PANE_LEVEL_KIND, id);
+        ids.iter().filter_map(read).collect()
+    };
+    let before = entries();
+    let place = setup.directory.path().join(BESIDE_KIND);
+    let mode = |mode| std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    assert!(!gate.set_pane_level_unticketed(1, Level::Navigate));
+    mode(0o700).unwrap();
+    assert_eq!(gate.pane_level(1), Level::Read);
+    assert_eq!(entries(), before);
+    assert!(gate.set_pane_level_unticketed(1, Level::Navigate));
+    assert_eq!(gate.pane_level(1), Level::Navigate);
+}
+
 /// The same review, M3. Fails if a loss is said nowhere, or at every look.
 #[test]
 fn a_loss_is_found_once_and_shown_until_it_is_over() {

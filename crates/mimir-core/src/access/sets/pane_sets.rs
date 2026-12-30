@@ -276,7 +276,7 @@ impl Gate {
             // The register comes last: it holds down an older choice whose seal
             // still stands, also if the run breaks off before.
             let counts = self.put_yes(yes, store, PANE_SETS_KIND, &id, &value);
-            if counts && self.lift_sets(session, chosen, seen) {
+            if counts && self.lift_sets(session, chosen, yes) {
                 end_the_others();
                 return true;
             }
