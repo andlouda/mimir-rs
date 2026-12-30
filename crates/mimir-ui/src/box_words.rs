@@ -46,6 +46,10 @@ pub fn sentence(refused: &Refused) -> String {
         (BoxStep::Program, _) => {
             return t!("cli.box_no_program", reason = reason).into_owned();
         }
+        // This one was made, and has ended since.
+        (BoxStep::Unguarded, _) => {
+            return t!("cli.box_unguarded", reason = reason).into_owned();
+        }
         (BoxStep::Root, _) => t!("cli.box_root"),
         (BoxStep::Snapshot, _) => t!("cli.box_snapshot", path = place),
         (BoxStep::Search, _) => t!("cli.box_search", path = place),

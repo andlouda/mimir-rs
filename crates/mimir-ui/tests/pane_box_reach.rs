@@ -6,8 +6,9 @@
 //! Each test needs a machine that makes boxes for ordinary users and has
 //! `python3`, and says a skip where it does not. The scripts say the number
 //! of the error the system gave (`13`: not allowed, `111`: nobody listens,
-//! `38`: no such call) or a word.
+//! `38`: no such call, `1`: not permitted) or a word.
 
+use std::io::Read;
 use std::net::TcpListener;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener};
@@ -24,6 +25,15 @@ use support::Place;
 const NOT_ALLOWED: &str = "13\n";
 const NOBODY_LISTENS: &str = "111\n";
 const NO_SUCH_CALL: &str = "38\n";
+/// Whether the kernel says who began to listen at a socket (Linux 6.5).
+fn says_who_listens() -> bool {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").expect("a kernel");
+    let mut numbers = release
+        .split(|sign: char| !sign.is_ascii_digit())
+        .map(|number| number.parse::<u32>().unwrap_or(0));
+    let version = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+    version >= (6, 5)
+}
 
 /// A place whose machine makes boxes and has the interpreter the scripts
 /// are written for.
@@ -99,8 +109,9 @@ async fn a_port_of_this_machine_that_somebody_outside_listens_at_is_not_reached(
 }
 
 /// Fails if the guard takes ordinary work away: a program in a box reaches
-/// what it listens at itself, by a port, by a name that is no file and by a
-/// socket in its home, and a port at which nobody listens says so.
+/// what it listens at itself, by a port, by a name that is no file, and by a
+/// socket in the box's own `/tmp`, where the first connection its server sees
+/// is the real one; and a port at which nobody listens says so.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_reaches_what_was_made_in_its_own_box() {
     let Some(place) = place() else { return };
@@ -117,25 +128,306 @@ tcp = lambda: socket.socket()
 unix = lambda: socket.socket(socket.AF_UNIX)
 tried(tcp, ("127.0.0.1", 0), lambda a: a.getsockname())
 tried(unix, "\0mimir-reach-own-%d" % os.getpid(), lambda a: a.getsockname())
-at = os.path.join(os.environ["HOME"], "own.sock")
-tried(unix, at, lambda a: at)
+tried(unix, "/tmp/own.sock", lambda a: "/tmp/own.sock")
+a = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); a.bind("/tmp/messages.sock")
+b = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); b.sendto(b"x", "/tmp/messages.sock")
+print(a.recv(1).decode())
 s = socket.socket()
 try:
     s.connect(("127.0.0.1", 9)); print("reached")
 except OSError as e:
     print(e.errno)
 "#;
-    let said = says(&place, code, &[]).await;
-    // The socket in the home needs a kernel that says who listens (6.5):
-    // an older one refuses it, which `docs/SPEC.md` names as the price.
-    let newer = said == "x\nx\nx\n111\n";
-    let older = said == "x\nx\n13\n111\n";
-    assert!(newer || older, "{said}");
+    assert_eq!(says(&place, code, &[]).await, "x\nx\nx\nx\n111\n");
+}
+
+/// Fails if a program does not reach its own socket in the home, where a
+/// socket of outside could lie as well and the listener is asked first: its
+/// server sees one connection that says nothing, once, and never again. An
+/// older kernel refuses, which `docs/SPEC.md` names as the price; on a newer
+/// one that is a failure (finding L11).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_reaches_its_own_socket_in_the_home() {
+    let Some(place) = place() else { return };
+    let code = r#"
+import socket, os
+at = os.path.join(os.environ["HOME"], "own.sock")
+a = socket.socket(socket.AF_UNIX); a.bind(at); a.listen(8)
+try:
+    for _ in range(2):
+        b = socket.socket(socket.AF_UNIX); b.connect(at); b.sendall(b"x")
+    a.setblocking(False); heard = []
+    while True:
+        try:
+            c = a.accept()[0]
+        except BlockingIOError:
+            break
+        c.setblocking(True); heard.append(c.recv(1).decode() or "nothing")
+    print(" ".join(heard))
+except OSError as e:
+    print(e.errno)
+"#;
+    let expected = if says_who_listens() { "nothing x x\n" } else { NOT_ALLOWED };
+    assert_eq!(says(&place, code, &[]).await, expected);
+}
+
+/// Fails if a socket of the box whose listener was started by a program that
+/// has ended is refused in the box's own `/tmp` (an agent of `ssh` started in
+/// the pane does that).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_that_was_handed_on_is_reached_in_the_own_tmp() {
+    let Some(place) = place() else { return };
+    let code = r#"
+import socket, os, time
+a = socket.socket(socket.AF_UNIX)
+if os.fork() == 0:
+    a.bind("/tmp/handed.sock"); a.listen(4)
+    if os.fork() == 0:
+        c = a.accept()[0]; c.sendall(b"served"); os._exit(0)
+    os._exit(0)
+os.wait(); a.close()
+b = socket.socket(socket.AF_UNIX); b.connect("/tmp/handed.sock"); print(b.recv(6).decode())
+"#;
+    assert_eq!(says(&place, code, &[]).await, "served\n");
+}
+
+/// Finding H1. Fails if one byte gets to a listener outside while the guard
+/// judges: a thread writes to the socket again and again while another
+/// connects it. Connect the socket of the program first and ask afterwards
+/// who listens.
+#[tokio::test(flavor = "multi_thread")]
+async fn not_one_byte_reaches_a_foreign_socket_while_it_is_judged() {
+    let Some(place) = place() else { return };
+    let home = place.variable("HOME").expect("a home");
+    let at = Path::new(&home).join("late.sock");
+    let later = at.clone();
+    // Bound after the box was made, or the walls would cover it.
+    let listens = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        let listener = UnixListener::bind(later).expect("bound");
+        let mut bytes = 0;
+        listener.set_nonblocking(true).expect("set");
+        let until = std::time::Instant::now() + Duration::from_secs(12);
+        while std::time::Instant::now() < until {
+            let Ok((mut taken, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            taken.set_nonblocking(false).expect("set");
+            taken.set_read_timeout(Some(Duration::from_secs(1))).expect("set");
+            let mut some = [0_u8; 64];
+            while let Ok(read @ 1..) = taken.read(&mut some) {
+                bytes += read;
+            }
+        }
+        bytes
+    });
+    let code = r#"
+import socket, sys, threading, time
+time.sleep(4)
+wrote = 0; current = None; done = False
+def writes():
+    global wrote
+    while not done:
+        s = current
+        if s is None: continue
+        try:
+            wrote += s.send(b"request")
+        except OSError:
+            pass
+threading.Thread(target=writes).start()
+errors = set()
+for _ in range(300):
+    current = socket.socket(socket.AF_UNIX)
+    try:
+        current.connect(sys.argv[1]); errors.add("reached")
+    except OSError as e:
+        errors.add(str(e.errno))
+done = True
+print(wrote, " ".join(sorted(errors)))
+"#;
+    let said = says(&place, code, &[at.display().to_string()]).await;
+    assert_eq!(said, "0 13\n");
+    assert_eq!(listens.join().expect("joined"), 0);
+}
+
+/// Finding H2, the four lines of the review, in a box. Fails if a program
+/// makes the guard take a foreign socket for the agent of `ssh` by laying it
+/// at the agent's name.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_foreign_socket_is_let_in_under_the_name_of_the_agent() {
+    let Some(place) = place() else { return };
+    let home = place.variable("HOME").expect("a home");
+    let directory = tempfile::Builder::new().prefix("ssh-").tempdir_in("/tmp").expect("made");
+    let agent = directory.path().join("agent.1");
+    let _agent = UnixListener::bind(&agent).expect("bound");
+    let code = r#"
+import os, socket, sys, time
+agent, home = sys.argv[1], os.environ["HOME"]
+def tried(at):
+    try:
+        s = socket.socket(socket.AF_UNIX); s.connect(at); print("reached")
+    except OSError as e:
+        print(e.errno)
+tried(agent)
+above = os.path.dirname(agent)
+try:
+    os.rename(above, "/tmp/old"); print("moved")
+except OSError as e:
+    print(e.errno)
+try:
+    os.rename(agent, agent + ".old"); print("moved")
+except OSError as e:
+    print(e.errno)
+os.mkdir(home + "/evil"); time.sleep(4)
+os.link(home + "/service.sock", home + "/evil/agent.1")
+tried(home + "/evil/agent.1"); tried(home + "/service.sock")
+"#;
+    let foreign = Path::new(&home).join("service.sock");
+    let listens = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        UnixListener::bind(foreign).expect("bound")
+    });
+    std::fs::write(Path::new(&home).join("try.py"), code).expect("written");
+    let agent = agent.display().to_string();
+    let script = format!("python3 -I \"$HOME/try.py\" '{agent}'");
+    let (_pty, mut events) = place.start_with_agent(&script, &agent);
+    let (said, _) = support::to_the_end(&mut events).await;
+    let said = String::from_utf8_lossy(&said).replace("\r\n", "\n");
+    drop(listens.join().expect("joined"));
+    // 16: it is a mount point.
+    assert_eq!(said, "reached\n16\n16\n13\n13\n");
+}
+
+/// Finding M5. Fails if an agent whose socket lies in the home is refused,
+/// or if another socket of outside beside it is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_in_the_home_are_reached_by_the_name_they_were_bound_to() {
+    let Some(place) = place() else { return };
+    let home = std::path::PathBuf::from(place.variable("HOME").expect("a home"));
+    std::fs::create_dir_all(home.join(".gnupg")).expect("made");
+    let agent = home.join("agent.sock");
+    let _agent = UnixListener::bind(&agent).expect("bound");
+    let _gpg = UnixListener::bind(home.join(".gnupg/S.gpg-agent")).expect("bound");
+    let code = r#"
+import os, socket
+home = os.environ["HOME"]
+for name in ["agent.sock", ".gnupg/S.gpg-agent"]:
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.connect(os.path.join(home, name)); print("reached")
+    except OSError as e:
+        print(e.errno)
+"#;
+    std::fs::write(home.join("try.py"), code).expect("written");
+    let agent = agent.display().to_string();
+    let (_pty, mut events) = place.start_with_agent("python3 -I \"$HOME/try.py\"", &agent);
+    let (said, _) = support::to_the_end(&mut events).await;
+    let said = String::from_utf8_lossy(&said).replace("\r\n", "\n");
+    assert_eq!(said, "reached\nreached\n");
+}
+
+/// Finding M7, from outside. Fails if whoever takes a connection from a box
+/// at a socket of Mimir's cannot tell who made it: the system names the
+/// outer process, and the name of the socket says which program it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_to_a_socket_of_mimir_says_which_program_made_it() {
+    use mimir_core::instance::Instance;
+    let Some(place) = place() else { return };
+    let directory = Instance::PRODUCTION.runtime(|name| place.variable(name));
+    let at = directory.expect("a directory").join("control.sock");
+    let listener = tokio::net::UnixListener::bind(&at).expect("bound");
+    let code = r#"
+import os, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+print(s.recv(1).decode())
+"#;
+    let taken = async {
+        let (stream, _) = listener.accept().await.expect("taken");
+        let outer = stream.peer_cred().expect("a peer").pid().expect("a number");
+        let stream = stream.into_std().expect("a stream");
+        let name = stream.peer_addr().expect("a name");
+        let name = name.as_abstract_name().expect("no file").to_vec();
+        let name = String::from_utf8(name).expect("text");
+        let words: Vec<&str> = name.split(':').collect();
+        assert_eq!(words[..2], ["mimir-box", outer.to_string().as_str()]);
+        let program = std::fs::read_to_string(format!("/proc/{}/cmdline", words[2]));
+        stream.set_nonblocking(false).expect("set");
+        std::io::Write::write_all(&mut &stream, b"y").expect("answered");
+        program.expect("it runs")
+    };
+    let words = [at.display().to_string()];
+    let (program, said) = tokio::join!(taken, says(&place, code, &words));
+    assert!(program.contains("try.py"), "{program}");
+    assert_eq!(said, "y\n");
+}
+
+/// Fails if a program in the box takes a descriptor out of the outer process,
+/// on which a server in the box gets a handle, because that one connects to
+/// it: `1` (not permitted) for the descriptor and for its namespaces.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_taken_out_of_the_outer_process() {
+    let Some(place) = place() else { return };
+    if !says_who_listens() {
+        skip("no kernel that hands out a handle on the other end");
+        return;
+    }
+    let code = r#"
+import ctypes, os, socket, struct
+libc = ctypes.CDLL(None, use_errno=True)
+a = socket.socket(socket.AF_UNIX); a.bind("/tmp/s"); a.listen(4)
+b = socket.socket(socket.AF_UNIX); b.connect("/tmp/s")
+c = a.accept()[0]
+handle = struct.unpack("i", c.getsockopt(socket.SOL_SOCKET, 77, 4))[0]
+for number in range(8):
+    if libc.syscall(438, handle, number, 0) >= 0: print("taken")
+print(ctypes.get_errno())
+for space in [0x20000, 0x40000000, 0x20000000]:
+    print("entered" if libc.setns(handle, space) == 0 else ctypes.get_errno())
+"#;
+    assert_eq!(says(&place, code, &[]).await, "1\n1\n1\n1\n");
+}
+
+/// Finding M6. Fails if a sandbox in the box that has a network of its own (a
+/// new network namespace, as the one of Claude Code for Linux makes) does not
+/// reach its own loopback, or if the same words lead to the loopback of the
+/// machine from there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sandbox_in_the_box_keeps_its_own_loopback() {
+    let Some(place) = place() else { return };
+    let outside = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let port = outside.local_addr().expect("an address").port().to_string();
+    let code = r#"
+import ctypes, fcntl, socket, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.unshare(0x10000000 | 0x40000000) != 0:
+    print("no namespace", ctypes.get_errno()); sys.exit()
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+fcntl.ioctl(s, 0x8914, struct.pack("16sH14x", b"lo", 0x41))
+a = socket.socket(); a.bind(("127.0.0.1", 0)); a.listen(1)
+b = socket.socket(); b.connect(a.getsockname()); b.sendall(b"x")
+print(a.accept()[0].recv(1).decode())
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("127.0.0.1", 0))
+v = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); v.connect(u.getsockname()); v.send(b"y")
+print(u.recv(1).decode())
+try:
+    socket.create_connection(("127.0.0.1", int(sys.argv[1]))); print("reached")
+except OSError as e:
+    print(e.errno)
+"#;
+    let said = says(&place, code, &[port]).await;
+    if said.starts_with("no namespace") {
+        skip(&format!("no namespace inside a box: {said}"));
+        return;
+    }
+    assert_eq!(said, "x\ny\n111\n");
+    outside.set_nonblocking(true).expect("set");
+    assert!(outside.accept().is_err(), "somebody connected");
 }
 
 /// Fails if a socket that came to be after the box was made is reached: the
 /// walls know nothing of it, only the guard does. Take the question who
-/// listens (`listener_is_of_the_box`) out of `guard.rs`.
+/// listens (`Files::asked`) out of `files.rs`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_socket_that_begins_to_listen_after_the_box_was_made_is_not_reached() {
     let Some(place) = place() else { return };
@@ -153,7 +445,6 @@ async fn a_socket_that_begins_to_listen_after_the_box_was_made_is_not_reached() 
     // Nothing was sent to whoever listens there.
     listener.set_nonblocking(true).expect("set");
     if let Ok((mut connection, _)) = listener.accept() {
-        use std::io::Read;
         let mut byte = [0_u8; 1];
         assert!(matches!(connection.read(&mut byte), Ok(0) | Err(_)));
     }

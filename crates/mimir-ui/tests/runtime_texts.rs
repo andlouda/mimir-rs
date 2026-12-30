@@ -305,3 +305,24 @@ fn the_sentence_in_the_pane_names_the_step_and_a_place_without_signs_that_steer(
         all.push(without_the_word);
     }
 }
+
+/// Finding L8. Fails if a box that ended because its guard did is said to
+/// have never been made, or without the reason: its program ran, and what it
+/// was doing is lost.
+#[test]
+fn a_box_that_ended_with_its_guard_says_so() {
+    use mimir_core::pane_box::{BoxStep, Refused};
+    use mimir_ui::box_words::sentence;
+    let said = |step: BoxStep| {
+        sentence(&Refused {
+            step,
+            error: std::io::Error::other("too many calls hang"),
+            path: None,
+        })
+    };
+    let (ended, not_made) = (said(BoxStep::Unguarded), said(BoxStep::Guard));
+    assert!(ended.contains("too many calls hang"), "{ended}");
+    assert!(not_made.contains(BoxStep::Guard.word()), "{not_made}");
+    let first_words = |said: &str| said.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
+    assert_ne!(first_words(&ended), first_words(&not_made));
+}
