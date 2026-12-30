@@ -42,6 +42,7 @@ pub mod record_page;
 pub mod refusal;
 pub mod run_mark;
 pub mod session_list;
+pub mod runtime_view;
 pub mod sessions_page;
 pub mod settings_entries;
 pub mod settings_page;

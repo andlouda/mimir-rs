@@ -312,6 +312,9 @@ impl FakeCore {
                         | Request::SecretSources {}
                         // And what Mimir holds in it, asked with them.
                         | Request::KeyringEntries {}
+                        // Asked with them for the page Settings: what the
+                        // panes run in.
+                        | Request::PaneRuntimes {}
                         | Request::Agents {}
                         // Nor the question where in Git the panes work,
                         // which is asked again and again as well.

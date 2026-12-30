@@ -1,0 +1,91 @@
+//! What Mimir says about what panes run in (`docs/SPEC.md`, "Laufzeit eines
+//! Panes"). One language per program: the language is one for the process,
+//! so each test asks for its text by name or stays with the fallback.
+
+use mimir_proto::{PaneId, PaneRunsIn, PaneRuntime, PlainWhy, WhyNoBox};
+use mimir_ui::runtime_view::{always, reason, RuntimeState};
+
+fn state(set: PaneRuntime, no_box: Option<WhyNoBox>, panes: Vec<PaneRunsIn>) -> RuntimeState {
+    RuntimeState { set, no_box, panes }
+}
+
+/// Fails if a box that cannot be made is said to be there, or if the reason
+/// is left out.
+#[test]
+fn a_box_that_cannot_be_made_is_never_said_to_hold() {
+    let holds = state(PaneRuntime::Box, None, Vec::new()).holds();
+    for why in WhyNoBox::ALL {
+        let cannot = state(PaneRuntime::Box, Some(why), Vec::new());
+        assert_ne!(cannot.holds(), holds);
+        assert!(cannot.holds().contains(&reason(why)), "{why:?}");
+        assert!(cannot.holds().contains("tmux"));
+        assert!(!cannot.can_box());
+    }
+}
+
+/// Fails if a pane without a box is left out of the list, listed without its
+/// reason, or if a boxed one is listed.
+#[test]
+fn every_pane_without_a_box_is_named_with_why() {
+    let panes = vec![
+        PaneRunsIn::boxed(PaneId(1)),
+        PaneRunsIn::plain(PaneId(22), PlainWhy::Chosen),
+        PaneRunsIn::plain(PaneId(33), PlainWhy::NoBox(WhyNoBox::Host)),
+        PaneRunsIn::plain(PaneId(44), PlainWhy::StartedSo),
+        PaneRunsIn::plain(PaneId(55), PlainWhy::NotKnown),
+    ];
+    let said = state(PaneRuntime::Box, None, panes).without_box();
+    assert_eq!(said.len(), 4);
+    for (line, pane) in said.iter().zip(["22", "33", "44", "55"]) {
+        assert!(line.contains(pane), "{line}");
+    }
+    assert!(said[1].contains(&reason(WhyNoBox::Host)));
+    let mut different = said.clone();
+    different.dedup();
+    assert_eq!(different.len(), said.len());
+    let none = state(PaneRuntime::Box, None, vec![PaneRunsIn::boxed(PaneId(1))]);
+    assert_eq!(none.without_box().len(), 1, "that there is none is said too");
+}
+
+/// Fails if one of the texts promises more than a box holds, or if what it
+/// does not hold or what stops working in it is no longer said.
+#[test]
+fn the_texts_stay_corrected() {
+    let absolutes = [
+        "niemals", "nie ", "unerreichbar", "kein programm", "vollständig", "never", "unreachable",
+        "no program can", "nothing reaches", "completely",
+    ];
+    for locale in ["de", "en"] {
+        for key in [
+            "runtime.new_box",
+            "runtime.new_plain",
+            "runtime.new_cannot",
+            "runtime.not_held",
+            "ai.rule_isolation_beside",
+            "ai.pane_isolated",
+            "tag.isolated_about",
+        ] {
+            let said = mimir_ui::text(key, locale).to_lowercase();
+            for absolute in absolutes {
+                assert!(!said.contains(absolute), "{locale} {key}, {absolute}: {said}");
+            }
+        }
+        let differs = mimir_ui::text("runtime.differs", locale);
+        for word in ["sudo", "ps", "kill", "systemctl --user"] {
+            assert!(differs.contains(word), "{locale}, {word}");
+        }
+        assert!(mimir_ui::text("runtime.ends_with_it", locale).contains("nohup"));
+        let not_held = mimir_ui::text("runtime.not_held", locale);
+        for word in ["ssh", "~/.bashrc", "Docker", "sudo"] {
+            assert!(not_held.contains(word), "{locale}, {word}");
+        }
+        // Isolation speaks of the box, and still names the way that is open.
+        for key in ["ai.pane_isolated", "tag.isolated_about"] {
+            let said = mimir_ui::text(key, locale);
+            assert!(said.contains("tmux"), "{locale} {key}: {said}");
+            assert!(said.to_lowercase().contains("box"), "{locale} {key}: {said}");
+        }
+    }
+    // The display only where there is one.
+    assert_eq!(always(true).len(), always(false).len() + 1);
+}

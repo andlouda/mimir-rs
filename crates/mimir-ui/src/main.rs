@@ -479,6 +479,16 @@ fn main() -> ExitCode {
     // The record of what the agents did: beside the entries and the vault,
     // never among them, and on this device only.
     core_options.record = paths.record.clone();
+    // What the panes on this machine run in (`docs/SPEC.md`, "Laufzeit eines
+    // Panes"): boxes made by this very program, and what the user set.
+    // Whether the machine makes any is asked when the first pane opens; a
+    // program whose path nobody can tell makes none, and the page Settings
+    // then says so of every pane.
+    core_options.boxes = std::env::current_exe().ok().map(|program| {
+        let boxes = mimir_core::pane_box::Boxes::new(program, variable);
+        Arc::new(boxes)
+    });
+    core_options.pane_runtime = settings.pane_runtime;
     // The hardware key at a USB port, as a way into the vault. A run that
     // a test drives gets none unless the test asks for it. A build without
     // the feature has none either: the core then answers "unavailable", and

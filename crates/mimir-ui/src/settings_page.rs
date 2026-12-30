@@ -107,6 +107,7 @@ use crate::theme::{
 
 mod limits;
 mod presets;
+mod runtime;
 
 pub use presets::PresetRequest;
 
@@ -737,10 +738,17 @@ pub enum SettingsPageEvent {
     TextSizeChosen(TextSize),
     /// The user wants the SSH profiles of their own Mimir in this instance.
     CopyProfilesRequested,
+    /// The user chose what new panes on this machine run in. The owner tells
+    /// the core and keeps it.
+    PaneRuntimeChosen(mimir_proto::PaneRuntime),
+    /// The user wants one pane without a box, whatever is set.
+    PaneWithoutBoxRequested,
 }
 
 pub struct SettingsPage {
     info: SettingsInfo,
+    /// What panes run in, as the owner said; `None` until then.
+    runtimes: Option<runtime::Shown>,
     /// The text size the window is drawn at, as the owner said or the user
     /// chose last.
     text_size: TextSize,
@@ -805,6 +813,7 @@ impl SettingsPage {
         }
         let mut page = Self {
             info,
+            runtimes: None,
             text_size: TextSize::DEFAULT,
             text_size_kept: TextSizeKept::InFile,
             size_focus: cx.focus_handle(),
@@ -1415,6 +1424,7 @@ impl SettingsPage {
         installation.extend(self.instance(window, cx));
         let sections = [
             (t!("preset.title"), presets),
+            (t!("runtime.title"), self.runtime_rows(cx)),
             (t!("settings.shortcuts"), shortcuts),
             (t!("settings.installation"), installation),
             (t!("settings.installed"), self.installed_program()),

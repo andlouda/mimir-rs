@@ -902,6 +902,10 @@ const ALL: &[Trigger] = &[
     // The bar with everything a preset opens (`workspace/presets.rs`).
     entry("click:preset-bar.answer", RIGHTS),
     entry("event:SettingsPageEvent.CopyProfilesRequested", PROFILES),
+    // What panes run in: a pane without a box reaches every other, so it is
+    // the user's to say (docs/SPEC.md, "Laufzeit eines Panes").
+    entry("event:SettingsPageEvent.PaneRuntimeChosen", RIGHTS),
+    entry("event:SettingsPageEvent.PaneWithoutBoxRequested", RIGHTS),
     // The button that shows the whole list of what Mimir is built from in
     // the place of the page's content, and closes it: it changes what the
     // page shows and nothing else. A client reads the same list with
@@ -1428,6 +1432,12 @@ pub fn settings_page_event(event: &SettingsPageEvent) -> &'static str {
         SettingsPageEvent::TextSizeChosen(_) => on_list!("event:SettingsPageEvent.TextSizeChosen"),
         SettingsPageEvent::CopyProfilesRequested => {
             on_list!("event:SettingsPageEvent.CopyProfilesRequested")
+        }
+        SettingsPageEvent::PaneRuntimeChosen(_) => {
+            on_list!("event:SettingsPageEvent.PaneRuntimeChosen")
+        }
+        SettingsPageEvent::PaneWithoutBoxRequested => {
+            on_list!("event:SettingsPageEvent.PaneWithoutBoxRequested")
         }
     }
 }

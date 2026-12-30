@@ -312,6 +312,9 @@ pub enum Persistence {
 pub struct Settings {
     pub rendering: Rendering,
     pub persistence: Persistence,
+    /// What the panes on this machine run in, where nobody asks for one pane
+    /// alone (`docs/SPEC.md`, "Laufzeit eines Panes").
+    pub pane_runtime: mimir_proto::PaneRuntime,
     /// How large the text is in the whole window.
     pub text_size: TextSize,
 }

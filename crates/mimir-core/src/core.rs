@@ -98,7 +98,8 @@ pub struct CoreOptions {
     /// other terminal.
     pub boxes: Option<Arc<crate::pane_box::Boxes>>,
     /// What they run in where nobody asks for one pane alone; a request
-    /// changes it (`Request::SetPaneRuntime`). Of no effect without `boxes`.
+    /// changes it (`Request::SetPaneRuntime`). Without `boxes` they run
+    /// without one, and the core says that none can be made.
     pub pane_runtime: PaneRuntime,
     /// Where the core keeps its data as single entries (SSH profiles
     /// first). Without it everything that needs stored data is refused.
@@ -4952,8 +4953,7 @@ impl State {
         });
         // Isolated or not: every pane gets the same (`docs/SPEC.md`,
         // "Laufzeit eines Panes").
-        let has_boxes = self.options.boxes.is_some();
-        let wanted = self.runtimes.wanted(session.as_deref(), has_boxes);
+        let wanted = self.runtimes.wanted(session.as_deref());
         let open: start::Open = Box::new(move || host.open_in(spec, hooks.as_ref(), wanted));
         let after: start::After = Box::new(
             move |state: &mut State,

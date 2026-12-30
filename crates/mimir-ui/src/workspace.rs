@@ -94,6 +94,7 @@ mod presets;
 mod reads;
 mod record;
 mod restarted;
+mod runtimes;
 mod shell_tag;
 // What the window tells a test of itself, and the few things only a test
 // does in it: only in a program built with test mode (docs/SPEC.md,
@@ -873,6 +874,9 @@ pub struct Workspace {
     /// The settings as entries, where a chosen text size is kept since the
     /// settings file was taken over. Wins over `text_size_file`.
     text_size_entries: Option<SettingsEntries>,
+    /// What the user asked for the pane that is requested right now, and for
+    /// it alone (`runtimes`).
+    wished_runtime: Option<mimir_proto::PaneRuntime>,
     /// Where the text size that is shown is kept, for the settings page.
     text_size_kept: TextSizeKept,
     /// The name of the keyboard layout, for the digits behind shifted keys.
@@ -1317,6 +1321,7 @@ impl Workspace {
             text_size: TextSize::DEFAULT,
             text_size_file: None,
             text_size_entries: None,
+            wished_runtime: None,
             text_size_kept: TextSizeKept::NoFile,
             keyboard_layout: cx.keyboard_layout().name().to_owned(),
             ssh: None,
@@ -3556,13 +3561,8 @@ impl Workspace {
         if let Some(name) = &name {
             self.opening.insert(name.clone());
         }
-        let response = self.client.send(Request::OpenPane {
-            command: None,
-            directory: None,
-            session,
-            columns: FIRST_COLUMNS,
-            rows: FIRST_ROWS,
-        });
+        let request = self.request_for_pane(session);
+        let response = self.client.send(request);
         self.awaited += 1;
         cx.spawn_in(window, async move |this, cx| {
             let response = response.await;
@@ -3606,6 +3606,20 @@ impl Workspace {
                         this.notice =
                             Some(t!("notice.tmux_missing", reason = message).into_owned());
                         this.request_pane(placement, None, opened, window, cx);
+                        cx.notify();
+                    }
+                    // Never without one instead: that is the user's to ask
+                    // for, on the page Settings.
+                    Response::NoBox { why } => {
+                        let reason = crate::runtime_view::reason(why);
+                        this.notice = Some(t!("notice.no_box", reason = reason).into_owned());
+                        if let Some((_, opened)) = opened {
+                            let _ = opened.send(Err(Refusal {
+                                code: RefusalCode::Busy,
+                                message: "No box can be made for the pane; none was opened."
+                                    .to_owned(),
+                            }));
+                        }
                         cx.notify();
                     }
                     Response::Error { message, .. } => {
@@ -4079,6 +4093,12 @@ impl Workspace {
                     SettingsPageEvent::CopyProfilesRequested => {
                         this.copy_production_profiles(window, cx)
                     }
+                    SettingsPageEvent::PaneRuntimeChosen(runtime) => {
+                        this.choose_pane_runtime(*runtime, window, cx)
+                    }
+                    SettingsPageEvent::PaneWithoutBoxRequested => {
+                        this.open_without_box(window, cx)
+                    }
                 },
             );
             // Ends with the page.
@@ -4092,6 +4112,7 @@ impl Workspace {
             // What Mimir holds in the system's keyring, read anew for the
             // list of what it keeps.
             self.ask_keyring(window, cx);
+            self.ask_runtimes(window, cx);
             // What holds may have changed since the gate was last asked.
             cx.emit(WorkspaceEvent::Ai(AiPageEvent::StateRequested));
         }

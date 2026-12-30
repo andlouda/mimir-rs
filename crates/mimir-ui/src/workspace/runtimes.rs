@@ -1,0 +1,91 @@
+//! What panes run in, for the window (`docs/SPEC.md`, "Laufzeit eines
+//! Panes"): the page Settings gets what the core says, the user's choice goes
+//! to the core and into the settings, and one pane is opened without a box
+//! where the user asks for it by a click.
+
+use mimir_proto::PaneRuntime;
+
+use super::*;
+use crate::runtime_view::RuntimeState;
+
+impl Workspace {
+    /// Asks the core what every pane runs in, for the page Settings.
+    pub(super) fn ask_runtimes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let response = self.client.send(Request::PaneRuntimes {});
+        cx.spawn_in(window, async move |this, cx| {
+            let response = response.await;
+            let _ = this.update(cx, |this, cx| {
+                let Response::PaneRuntimes { set, no_box, panes } = response else {
+                    return;
+                };
+                let state = RuntimeState { set, no_box, panes };
+                if let Some((page, _)) = &this.settings {
+                    let display = std::env::var_os("DISPLAY").is_some_and(|name| !name.is_empty());
+                    page.update(cx, |page, cx| page.set_runtimes(state, display, cx));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The user chose what new panes run in: the core is told, and the choice
+    /// is kept. Where it cannot be kept, the user hears that it ends with
+    /// this run.
+    pub(super) fn choose_pane_runtime(
+        &mut self,
+        runtime: PaneRuntime,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kept = match &self.text_size_entries {
+            Some(entries) => entries
+                .save_pane_runtime(runtime)
+                .map_err(|error| error.to_string()),
+            None => Err(t!("notice.runtime_no_place").into_owned()),
+        };
+        if let Err(reason) = kept {
+            self.notice = Some(t!("notice.runtime_not_kept", reason = reason).into_owned());
+        }
+        let told = self.client.send(Request::SetPaneRuntime { runtime });
+        cx.spawn_in(window, async move |this, cx| {
+            let _ = told.await;
+            // What holds is the core's to say, and not what was clicked.
+            let _ = this.update_in(cx, |this, window, cx| this.ask_runtimes(window, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The user wants one pane without a box. Only from their own click: no
+    /// call of a client leads here.
+    pub(super) fn open_without_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings(window, cx);
+        self.wished_runtime = Some(PaneRuntime::Plain);
+        self.open_pane(None, window, cx);
+        // For that pane and no other, also if none was asked for.
+        self.wished_runtime = None;
+    }
+
+    /// The request for a new pane, in what the user asked for it alone or in
+    /// what is set.
+    pub(super) fn request_for_pane(&mut self, session: Option<String>) -> Request {
+        let (columns, rows) = (FIRST_COLUMNS, FIRST_ROWS);
+        match self.wished_runtime.take() {
+            Some(runtime) => Request::OpenPaneIn {
+                runtime,
+                command: None,
+                directory: None,
+                session,
+                columns,
+                rows,
+            },
+            None => Request::OpenPane {
+                command: None,
+                directory: None,
+                session,
+                columns,
+                rows,
+            },
+        }
+    }
+}

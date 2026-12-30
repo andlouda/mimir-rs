@@ -63,6 +63,19 @@ Läuft in einem Pane noch ein Programm, fragt Mimir vor dem Schließen: **Schlie
 
 In der Sidebar kannst du **Ordner** anlegen und Panes hineinziehen. Ein Ordner sortiert nur. Entfernst du ihn, bleiben seine Panes offen.
 
+### Worin Panes laufen
+
+Neue Panes auf diesem Rechner laufen in einer **Box**. Ein Programm darin erreicht weder tmux noch das Terminal noch die Prozesse eines anderen Panes. Auf der Seite **Einstellungen** unter "Worin Panes laufen" stellst du das um, öffnest ein einzelnes Pane ohne Box und siehst, welche Panes ohne Box laufen und warum. Auf SSH-Hosts gibt es noch keine Boxen.
+
+In einer Box ist anders:
+
+- `sudo`, `su` und andere Programme mit eigenen Rechten wirken nicht. Brauchst du sie, öffne ein Pane ohne Box.
+- `ps` und `kill` sehen nur dieses Pane.
+- Es gibt keinen Sitzungsbus (Helfer für den Schlüsselbund, `systemctl --user`) und keine Programme mit Fenster.
+- **Endet das Pane, endet alles, was darin gestartet wurde**, auch mit `nohup`. Einen Dienst, der weiterlaufen soll, startest du in einem Pane ohne Box.
+
+Was eine Box nicht hält, steht auf derselben Seite: zum Beispiel `ssh` auf denselben Rechner oder eine Datei, die ein Programm schreibt und die du später ausführst.
+
 ### Die Agenten im Blick
 
 Zustand, Antworten und Meldungen gibt es für Claude Code. OpenCode erkennt Mimir bisher nur.
@@ -292,7 +305,7 @@ Ein isoliertes Pane gibt Mimir keinem KI-Client: kein Lesen, kein Tippen, keine 
 
 Ein Agent, den du selbst in einem isolierten Pane startest, liest dort weiter, was er liest. Die Isolation betrifft nur den Weg über Mimir.
 
-Ein Befehl in einem anderen Pane ist ein Programm von dir. Er kann ein isoliertes Pane weiter erreichen: über tmux, über sein Terminal oder über seine Prozesse. Mimir fragt bei jedem solchen Befehl, den es sieht und erkennt, und nennt den Grund. Wo kein Hook prüft (Hooks aus, ein Agent, den Mimir nicht prüft, ein autonomer Host), fragt niemand. Muss ein Pane vor einem Agenten sicher sein, lass den Agenten unter einem anderen Nutzer, auf einem anderen Host oder in einem Container laufen. Was dieser Rechner dazu erlaubt, steht auf der Seite **KI** neben der Regel.
+Ein Befehl in einem Pane ohne Box ist ein Programm von dir wie jedes andere. Er kann ein isoliertes Pane weiter erreichen: über tmux, über sein Terminal oder über seine Prozesse. Aus einem Pane mit Box sind diese Wege zu ("Worin Panes laufen"). Mimir fragt bei jedem solchen Befehl, den es sieht und erkennt, und nennt den Grund. Wo kein Hook prüft (Hooks aus, ein Agent, den Mimir nicht prüft, ein autonomer Host), fragt niemand. Muss ein Pane vor einem Agenten sicher sein, lass den Agenten unter einem anderen Nutzer, auf einem anderen Host oder in einem Container laufen. Was dieser Rechner dazu erlaubt, steht auf der Seite **KI** neben der Regel.
 
 Hast du einen Tresor, beginnt nach jedem Start von Mimir jede tmux-Sitzung von früher isoliert. Ein KI-Client, der in einer solchen Sitzung läuft, wird abgewiesen, bis du sie geöffnet und ihre Isolation aufgehoben hast.
 
@@ -358,6 +371,7 @@ Einstellungen wie `rendering` (Zeichnen) und `persistence` (tmux) ändert man zu
 | Flackern oder stehende Zeilen beim Scrollen | `mimir --render software`; Paket `mesa-vulkan-drivers` installieren. |
 | Spalten stehen nicht untereinander | Paket `fonts-dejavu-core` installieren. |
 | Programme enden mit Mimir | tmux 3.2 oder neuer installieren. |
+| `sudo` geht in einem Pane nicht | Das Pane läuft in einer Box. Seite **Einstellungen**, "Ein Pane ohne Box öffnen". |
 | Pane "nicht erreichbar" | Enter drücken. |
 | `ssh` fragt trotz gespeichertem Passwort im Pane | Ist der Tresor offen? Ist OpenSSH mindestens 8.5? Die Zeile über dem Pane nennt eine störende SSH-Einstellung. |
 | Der Tresor bleibt in diesem Lauf zu | Mimir wurde mit `LD_PRELOAD`, `LD_AUDIT` oder `LD_LIBRARY_PATH` gestartet. Ohne diese Variable starten. |

@@ -3702,6 +3702,12 @@ impl SshPage {
             t!("ssh.session_ends").into_owned(),
             t!("ssh.note_session_ends").into_owned(),
         ));
+        // What a pane of any profile runs in: there is no choice yet.
+        let runtime = note(
+            t!("ssh.runtime_plain").into_owned(),
+            t!("ssh.note_runtime_plain").into_owned(),
+        );
+        notes.push(runtime.debug_selector(|| "ssh-runtime".into()));
         if self.secrets_in_file {
             let secrets = note(
                 t!("ssh.note_secrets").into_owned(),

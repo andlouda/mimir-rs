@@ -40,14 +40,12 @@ impl Runtimes {
         };
     }
 
-    /// What the pane that is started now is wanted in. A core that was given
-    /// nothing to make boxes with (`has_boxes`) opens as any terminal does,
-    /// unless a box is asked for.
-    pub(super) fn wanted(&mut self, session: Option<&str>, has_boxes: bool) -> Wanted {
+    /// What the pane that is started now is wanted in. A host that was given
+    /// nothing to make boxes with says itself that it cannot.
+    pub(super) fn wanted(&mut self, session: Option<&str>) -> Wanted {
         match self.asked.remove(&session.map(str::to_owned)) {
             Some(runtime) => Wanted::Exactly(runtime),
-            None if has_boxes => Wanted::AsSet(self.set),
-            None => Wanted::AsSet(PaneRuntime::Plain),
+            None => Wanted::AsSet(self.set),
         }
     }
 
@@ -208,25 +206,18 @@ mod tests {
     fn a_wish_holds_for_one_start_and_no_other() {
         let mut runtimes = Runtimes::default();
         let as_set = Wanted::AsSet(PaneRuntime::Box);
-        assert_eq!(runtimes.wanted(Some("pane-1"), true), as_set);
+        assert_eq!(runtimes.wanted(Some("pane-1")), as_set);
         runtimes.ask(Some("pane-1"), Some(PaneRuntime::Plain));
-        assert_eq!(runtimes.wanted(Some("pane-2"), true), as_set);
+        assert_eq!(runtimes.wanted(Some("pane-2")), as_set);
         let plain = Wanted::Exactly(PaneRuntime::Plain);
-        assert_eq!(runtimes.wanted(Some("pane-1"), true), plain);
-        assert_eq!(runtimes.wanted(Some("pane-1"), true), as_set);
+        assert_eq!(runtimes.wanted(Some("pane-1")), plain);
+        assert_eq!(runtimes.wanted(Some("pane-1")), as_set);
         // Asked again without a wish: the old one is gone.
         runtimes.ask(None, Some(PaneRuntime::Plain));
         runtimes.ask(None, None);
-        assert_eq!(runtimes.wanted(None, true), as_set);
-        // What is set holds for all, and a core without boxes has none.
-        assert_eq!(
-            runtimes.wanted(None, false),
-            Wanted::AsSet(PaneRuntime::Plain)
-        );
+        assert_eq!(runtimes.wanted(None), as_set);
+        // What is set holds for all.
         runtimes.set(PaneRuntime::Plain);
-        assert_eq!(
-            runtimes.wanted(None, true),
-            Wanted::AsSet(PaneRuntime::Plain)
-        );
+        assert_eq!(runtimes.wanted(None), Wanted::AsSet(PaneRuntime::Plain));
     }
 }
