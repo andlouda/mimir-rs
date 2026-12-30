@@ -76,8 +76,8 @@ impl SessionsPage {
 
     /// The names of the columns of the first line of a session.
     pub(super) fn column_heads() -> Div {
-        block()
-            .mt(m(PAD))
+        // On a hairline, as on every page: what follows are the rows.
+        let names = crate::page_parts::ledger(div())
             .flex()
             .items_center()
             .gap(m(PAD))
@@ -90,7 +90,8 @@ impl SessionsPage {
             )
             .child(page::column_head(
                 t!("sessions.column_directory").into_owned(),
-            ))
+            ));
+        block().mt(m(PAD)).child(names)
     }
 
     /// One session: its line, and under it what was typed last.
