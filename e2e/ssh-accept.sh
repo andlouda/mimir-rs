@@ -22,8 +22,8 @@
 #
 # Test 6 (`!243` opens the merge request) runs here as well: the project is
 # a directory on the "host", the remote is asked through the side channel,
-# and what would open a browser is a stand-in for xdg-open first in the PATH
-# of the program (as in e2e/run.sh).
+# and what would open a browser is a stand-in the program is told of
+# (--test-link-opener, as in e2e/run.sh).
 #
 # With MIMIR_REQUIRE_ALL=1 a step that is skipped fails the run.
 #
@@ -231,16 +231,16 @@ prepare_host_home() {
 }
 
 start_mimir() { # sets APP
-  # The stand-in for xdg-open: the number of its words and then each word,
+  # The stand-in for the browser: the number of its words and then each word,
   # a line each, appended to $W/opened. Nothing is opened.
   mkdir -p "$W/bin"
-  cat >"$W/bin/xdg-open" <<OPENER
+  cat >"$W/bin/opener" <<OPENER
 #!/bin/sh
 printf '%s\\n' "\$#" "\$@" >>'$W/opened'
 OPENER
-  chmod 700 "$W/bin/xdg-open"
-  spawn_app "$W/mimir.log" env SHELL=/bin/bash PATH="$W/bin:/usr/bin:/bin" \
-    "$MIMIR" --test-socket "$SOCKET" \
+  chmod 700 "$W/bin/opener"
+  spawn_app "$W/mimir.log" env SHELL=/bin/bash "$MIMIR" \
+    --test-socket "$SOCKET" --test-link-opener "$W/bin/opener" \
     --test-ssh-config "$W/ssh_config" --test-position "$WINDOW_X,$WINDOW_Y"
 }
 

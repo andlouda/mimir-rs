@@ -33,7 +33,7 @@ pub struct Options {
     pub rendering: Option<Rendering>,
     /// Test mode: the socket of the control interface.
     ///
-    /// This field and the four below exist only in a program built with
+    /// This field and the five below exist only in a program built with
     /// the feature `test-mode` (`docs/SPEC.md`, "Testmodus"). A release
     /// program has neither them nor their switches: there is nothing a
     /// changed start line could switch on.
@@ -52,6 +52,11 @@ pub struct Options {
     /// ([`Options::ssh_config_of_a_test`]).
     #[cfg(feature = "test-mode")]
     pub test_ssh_config: Option<PathBuf>,
+    /// Test mode: the program that gets the address of a link in the place of
+    /// the user's browser. It counts only together with the socket of a test
+    /// ([`Options::link_opener_of_a_test`]).
+    #[cfg(feature = "test-mode")]
+    pub test_link_opener: Option<PathBuf>,
     /// Test mode: the program may talk to the hardware key that is plugged
     /// in. Without it a run in test mode has no key.
     #[cfg(feature = "test-mode")]
@@ -100,6 +105,13 @@ impl Options {
     pub fn ssh_config_of_a_test(&self) -> Option<&Path> {
         self.test_socket.as_ref()?;
         self.test_ssh_config.as_deref()
+    }
+
+    /// The program that gets the address of a link in a run a test drives;
+    /// without one such a run opens none ([`crate::link_opener::Starts`]).
+    pub fn link_opener_of_a_test(&self) -> Option<&Path> {
+        self.test_socket.as_ref()?;
+        self.test_link_opener.as_deref()
     }
 }
 
@@ -264,6 +276,10 @@ pub fn parse_arguments(arguments: impl IntoIterator<Item = String>) -> Result<Co
             #[cfg(feature = "test-mode")]
             "--test-ssh-config" => {
                 options.test_ssh_config = Some(PathBuf::from(value_of(name)?));
+            }
+            #[cfg(feature = "test-mode")]
+            "--test-link-opener" => {
+                options.test_link_opener = Some(PathBuf::from(value_of(name)?));
             }
             #[cfg(feature = "test-mode")]
             "--test-position" => {

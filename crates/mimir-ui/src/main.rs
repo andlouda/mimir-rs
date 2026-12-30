@@ -40,7 +40,7 @@ use mimir_ui::hooks_page::HooksSetup;
 use mimir_ui::install_files;
 use mimir_ui::isolation_marks::{self, Outcome};
 use mimir_ui::layout::{Fixed, Kept, Screen, Seen, WindowState};
-use mimir_ui::link_opener::SystemLinkOpener;
+use mimir_ui::link_opener::{Starts, SystemLinkOpener};
 use mimir_ui::only_run::OnlyRun;
 use mimir_ui::pane_folders::PaneFolders;
 use mimir_ui::pane_names::{PaneNames, SessionKey};
@@ -599,8 +599,10 @@ fn main() -> ExitCode {
     }
 
     // A browser the user opens a link with is started like a program of a
-    // pane, not with what was set for this window.
-    let link_opener = SystemLinkOpener::new(core_options.environment.clone());
+    // pane, not with what was set for this window. A run that a test drives
+    // starts none.
+    let starts = Starts::in_run(&options);
+    let link_opener = SystemLinkOpener::new(starts, core_options.environment.clone());
 
     // The core has threads of its own; the interface keeps the main thread.
     let runtime = match tokio::runtime::Builder::new_multi_thread()
