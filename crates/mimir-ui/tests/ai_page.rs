@@ -1588,8 +1588,9 @@ fn tab_reaches_the_way_to_the_log_last_and_enter_and_space_take_it(cx: &mut Test
     cx.focus(&page);
     assert!(outlined(cx, "ai-back") && !outlined(cx, "ai-open-log"));
 
-    // With the switch of the developer mode between the levels and Copy.
-    cx.simulate_keystrokes("tab tab tab tab tab tab tab");
+    // With the two actions for all levels before the levels, and the
+    // switch of the developer mode between the levels and Copy.
+    cx.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
     assert!(outlined(cx, "ai-copy") && !outlined(cx, "ai-open-log"));
     // The way to the hooks stands before the way to the log.
     cx.simulate_keystrokes("tab");
@@ -1762,9 +1763,11 @@ fn tab_reaches_every_control_in_the_order_of_the_page_and_space_presses(cx: &mut
     let (page, cx, events) = open(cx, busy());
 
     // The keyboard comes to the page and goes on to the way back. From
-    // there: the main switch, the four levels, Copy.
+    // there: the main switch, the two actions for all levels (added on 30
+    // December 2026), the four levels, Copy.
     cx.focus(&page);
     cx.simulate_keystrokes("tab space");
+    cx.simulate_keystrokes("tab space tab enter");
     cx.simulate_keystrokes("tab space tab enter tab space tab enter");
     // The developer mode (added on 20 December 2026), then Copy.
     cx.simulate_keystrokes("tab space");
@@ -1773,6 +1776,9 @@ fn tab_reaches_every_control_in_the_order_of_the_page_and_space_presses(cx: &mut
         *events.borrow(),
         [
             AiPageEvent::AccessToggled(false),
+            // Each names what is not yet so, as the page shows it.
+            AiPageEvent::LevelsOn(vec![Level::Write, Level::Run]),
+            AiPageEvent::LevelsOff(vec![Level::Read, Level::Navigate]),
             AiPageEvent::LevelToggled(Level::Read, false),
             AiPageEvent::LevelToggled(Level::Navigate, false),
             AiPageEvent::LevelToggled(Level::Write, true),
@@ -1790,24 +1796,24 @@ fn tab_reaches_every_control_in_the_order_of_the_page_and_space_presses(cx: &mut
     assert!(asks(&page, cx));
     cx.simulate_keystrokes("escape tab space");
     assert!(!asks(&page, cx));
-    assert_eq!(events.borrow().len(), 8);
-    assert_eq!(events.borrow()[7], AiPageEvent::HooksRequested);
+    assert_eq!(events.borrow().len(), 10);
+    assert_eq!(events.borrow()[9], AiPageEvent::HooksRequested);
     cx.simulate_keystrokes("tab space");
-    assert_eq!(events.borrow().len(), 9);
-    assert_eq!(events.borrow()[8], AiPageEvent::LogRequested);
+    assert_eq!(events.borrow().len(), 11);
+    assert_eq!(events.borrow()[10], AiPageEvent::LogRequested);
 
     // From the last control Tab goes round to the first, the way back.
     cx.simulate_keystrokes("tab enter");
-    assert_eq!(events.borrow().len(), 10);
-    assert_eq!(events.borrow()[9], AiPageEvent::Closed);
+    assert_eq!(events.borrow().len(), 12);
+    assert_eq!(events.borrow()[11], AiPageEvent::Closed);
 
     // And back with Shift: the way to the log, the way to the hooks, the
     // clients, Copy.
     cx.simulate_keystrokes("shift-tab space shift-tab space shift-tab shift-tab space");
-    assert_eq!(events.borrow().len(), 13);
-    assert_eq!(events.borrow()[10], AiPageEvent::LogRequested);
-    assert_eq!(events.borrow()[11], AiPageEvent::HooksRequested);
-    assert_eq!(events.borrow()[12], AiPageEvent::CommandCopied);
+    assert_eq!(events.borrow().len(), 15);
+    assert_eq!(events.borrow()[12], AiPageEvent::LogRequested);
+    assert_eq!(events.borrow()[13], AiPageEvent::HooksRequested);
+    assert_eq!(events.borrow()[14], AiPageEvent::CommandCopied);
 }
 
 #[gpui::test]
@@ -1825,8 +1831,13 @@ fn the_keyboard_shows_where_it_is_and_arrives_on_nothing_that_switches(cx: &mut 
 
     cx.simulate_keystrokes("tab");
     assert!(outlined(cx, "ai-access") && !outlined(cx, "ai-back"));
+    // The two actions for all levels stand before the four switches.
     cx.simulate_keystrokes("tab");
-    assert!(outlined(cx, "ai-level-1") && !outlined(cx, "ai-access"));
+    assert!(outlined(cx, "ai-levels-all-on") && !outlined(cx, "ai-access"));
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "ai-levels-all-off") && !outlined(cx, "ai-levels-all-on"));
+    cx.simulate_keystrokes("tab");
+    assert!(outlined(cx, "ai-level-1") && !outlined(cx, "ai-levels-all-off"));
     // The fourth level, the developer mode, then Copy.
     cx.simulate_keystrokes("tab tab tab tab");
     assert!(outlined(cx, "ai-developer") && !outlined(cx, "ai-level-4"));
@@ -3334,4 +3345,47 @@ fn no_line_ends_inside_an_option(cx: &mut TestAppContext) {
     assert_eq!(breaks(&whole_options(said), cx), 0);
     assert_eq!(whole_options(said).replace('\u{2060}', ""), said);
     assert_eq!(whole_options("a well-known  word"), "a well-known  word");
+}
+
+// All levels at once (`docs/SPEC.md`, "Alle Stufen mit einem Ja").
+
+/// Fails if the action names a level that is on already, or one too few.
+#[gpui::test]
+fn all_levels_on_asks_for_exactly_those_that_are_off(cx: &mut TestAppContext) {
+    let (page, cx, events) = open(cx, ready());
+    click(cx, "ai-levels-all-on");
+    assert_eq!(
+        *events.borrow(),
+        [AiPageEvent::LevelsOn(vec![Level::Write, Level::Run])]
+    );
+    // Nothing moved by itself: the owner has not answered.
+    assert_eq!(state_of(&page, cx).levels, Levels::default());
+}
+
+/// Fails if switching all off names a level that is off already.
+#[gpui::test]
+fn all_levels_off_names_exactly_those_that_are_on(cx: &mut TestAppContext) {
+    let (_page, cx, events) = open(cx, ready());
+    click(cx, "ai-levels-all-off");
+    assert_eq!(
+        *events.borrow(),
+        [AiPageEvent::LevelsOff(vec![Level::Read, Level::Navigate])]
+    );
+}
+
+/// Each action is there only while it has something to do.
+#[gpui::test]
+fn an_action_for_all_levels_with_nothing_to_do_is_not_shown(cx: &mut TestAppContext) {
+    let all = |on: bool| Levels {
+        read: on,
+        navigate: on,
+        write: on,
+        run: on,
+    };
+    let with = |levels: Levels| AiState { levels, ..ready() };
+    let (page, cx, events) = open(cx, with(all(true)));
+    assert!(!shown(cx, "ai-levels-all-on") && shown(cx, "ai-levels-all-off"));
+    set(&page, cx, with(all(false)));
+    assert!(shown(cx, "ai-levels-all-on") && !shown(cx, "ai-levels-all-off"));
+    assert!(events.borrow().is_empty());
 }

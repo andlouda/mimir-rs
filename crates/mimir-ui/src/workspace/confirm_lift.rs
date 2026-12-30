@@ -39,6 +39,12 @@
 //! (`mimir_core::access::Widening`); the window's own rest is the first
 //! of two.
 //!
+//! One bar can ask for several levels at once (`docs/SPEC.md`, "Alle
+//! Stufen mit einem Ja"): the action "all levels on" of the page "AI". It
+//! names each level on a line of its own, the gate holds one ticket for
+//! the list ([`WorkspaceEvent::WideningsAsked`]), and the one yes is for
+//! all of them or for none.
+//!
 //! This does not close made input (a program can press the second chord
 //! as well; that waits for the owner's decision on the hardware key,
 //! `docs/BLOCKED.md`). It removes the path of one key press, and what was
@@ -67,6 +73,13 @@ pub(super) struct Lift {
     /// the gate.
     id: u64,
     what: Widening,
+    /// What else the same yes is asked for, in the order the bar names it:
+    /// empty but for the levels the page "AI" wants on all at once, of which
+    /// `what` is the first.
+    more: Vec<Widening>,
+    /// Whether the gate holds the ticket as one for a list, whatever its
+    /// length: then anything taken away since the question ends it.
+    is_list: bool,
     /// The switch of the page "AI" that asked for it, to be passed on with
     /// the yes; `None` for what the window does itself (an isolation, the
     /// simple commands of a pane).
@@ -91,18 +104,48 @@ impl Workspace {
         page: Option<AiPageEvent>,
         cx: &mut Context<Self>,
     ) {
+        self.put_lift(what, Vec::new(), false, page, cx);
+    }
+
+    /// The same for several things with one yes, each named on a line of
+    /// its own: all of them or none. Nothing is asked for an empty list.
+    fn ask_to_lift_all(&mut self, list: Vec<Widening>, page: AiPageEvent, cx: &mut Context<Self>) {
+        let mut list = list.into_iter();
+        if let Some(first) = list.next() {
+            self.put_lift(first, list.collect(), true, Some(page), cx);
+        }
+    }
+
+    fn put_lift(
+        &mut self,
+        what: Widening,
+        more: Vec<Widening>,
+        is_list: bool,
+        page: Option<AiPageEvent>,
+        cx: &mut Context<Self>,
+    ) {
         self.drop_lift(cx);
         self.drop_preset_question(cx);
         self.take_back_void();
         self.lifts_asked = self.lifts_asked.wrapping_add(1);
         let id = self.lifts_asked;
-        cx.emit(WorkspaceEvent::WideningAsked {
-            ticket: id,
-            what: what.clone(),
-        });
+        if is_list {
+            let all = std::iter::once(&what).chain(&more);
+            cx.emit(WorkspaceEvent::WideningsAsked {
+                ticket: id,
+                what: all.cloned().collect(),
+            });
+        } else {
+            cx.emit(WorkspaceEvent::WideningAsked {
+                ticket: id,
+                what: what.clone(),
+            });
+        }
         self.lifting = Some(Lift {
             id,
             what,
+            more,
+            is_list,
             page,
             standing: Cell::default(),
         });
@@ -135,10 +178,19 @@ impl Workspace {
         self.lifting.as_ref().map(|lift| lift.what.clone())
     }
 
+    /// Everything the one yes of the bar is asked for, if it stands: one
+    /// thing but for the levels asked for all at once. For tests.
+    pub fn lift_asked_all(&self) -> Vec<Widening> {
+        let lift = self.lifting.iter();
+        lift.flat_map(|lift| std::iter::once(&lift.what).chain(&lift.more))
+            .cloned()
+            .collect()
+    }
+
     /// What the bar says it asks about, if it stands. For tests.
     pub fn lift_says(&self) -> Option<String> {
         let lift = self.lifting.as_ref()?;
-        Some(self.lift_words(&lift.what).0)
+        Some(self.lift_lines(lift).0.join(" "))
     }
 
     /// A pane is gone: nothing is asked about it any more.
@@ -168,10 +220,41 @@ impl Workspace {
                 return;
             }
         }
+        if let AiPageEvent::LevelsOn(levels) = event {
+            self.page_asks_for_levels(levels, cx);
+            return;
+        }
         match self.widening_of_page(event) {
             Some(what) => self.ask_to_lift(what, Some(event.clone()), cx),
             None => cx.emit(WorkspaceEvent::Ai(event.clone())),
         }
+    }
+
+    /// The page "AI" wants these levels on with one yes. Asked about are
+    /// those of them that are off as the window knows the state, each once,
+    /// lowest first; the event that follows the yes names exactly those. If
+    /// one of them cannot be switched on right now nothing is asked, as with
+    /// its own switch: the yes would come to nothing for all of them.
+    fn page_asks_for_levels(&mut self, levels: &[Level], cx: &mut Context<Self>) {
+        let off: Vec<Level> = Level::ALL
+            .into_iter()
+            .filter(|level| levels.contains(level) && !self.ai_state.levels.allows(*level))
+            .collect();
+        if off.is_empty() {
+            return;
+        }
+        let waits = self.ai_state.levels_wait;
+        let waiting = waits.and_then(|wait| {
+            let held = off.iter().find(|level| wait.levels.allows(**level));
+            held.map(|level| (*level, wait.why))
+        });
+        if let Some((level, why)) = waiting {
+            let said = crate::void_texts::level_waits(level, why);
+            self.say_void(said, false, cx);
+            return;
+        }
+        let list = off.iter().copied().map(Widening::LevelOn).collect();
+        self.ask_to_lift_all(list, AiPageEvent::LevelsOn(off), cx);
     }
 
     /// What a switch of the page "AI" would give an AI, as the window knows
@@ -324,6 +407,27 @@ impl Workspace {
         clients.find(|client| client.id == id)
     }
 
+    /// What the bar says, line by line, and the words on its yes: one line
+    /// but for a list, which has a line before its entries, one for each
+    /// entry and one after them.
+    fn lift_lines(&self, lift: &Lift) -> (Vec<String>, String) {
+        if !lift.is_list {
+            let (asks, yes) = self.lift_words(&lift.what);
+            return (vec![asks], yes);
+        }
+        let asked = std::iter::once(&lift.what).chain(&lift.more);
+        let entries = asked.map(|what| match what {
+            Widening::LevelOn(level) => crate::ai_page::level_in_short(*level),
+            // Only levels are asked for as a list here; anything else is
+            // said as its own bar says it.
+            other => self.lift_words(other).0,
+        });
+        let mut lines = vec![t!("lift.levels").into_owned()];
+        lines.extend(entries);
+        lines.push(t!("lift.levels_then").into_owned());
+        (lines, t!("lift.levels_yes").into_owned())
+    }
+
     /// What the bar says for a widening, and the words on its yes.
     fn lift_words(&self, what: &Widening) -> (String, String) {
         // The switch SSH of the developer mode is on already, and comes with
@@ -421,7 +525,7 @@ impl Workspace {
             }
         }
         let counts = offered && lift.standing.get().takes_yes(now);
-        let (asks, yes) = self.lift_words(&lift.what);
+        let (mut lines, yes) = self.lift_lines(lift);
         let button = |name: &'static str, label: String| {
             div()
                 .id(name)
@@ -457,11 +561,20 @@ impl Workspace {
                     }),
                 )
         });
-        let text = if offered {
-            format!("{asks} {}", t!("lift.by_click"))
+        let how = if offered {
+            t!("lift.by_click")
         } else {
-            format!("{asks} {}", t!("lift.question_first"))
+            t!("lift.question_first")
         };
+        // How to answer follows what is asked, in the same paragraph.
+        let last = lines.pop().unwrap_or_default();
+        lines.push(format!("{last} {how}"));
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .children(lines.into_iter().map(|line| div().child(line)));
         Some(
             div()
                 .debug_selector(|| "lift".into())
@@ -478,7 +591,7 @@ impl Workspace {
                 .font_family(theme::PROSE_FONT)
                 .text_size(theme::m(theme::PROSE_SIZE))
                 .line_height(theme::m(theme::PROSE_LINE))
-                .child(div().flex_1().min_w_0().child(text))
+                .child(text)
                 .child(keep)
                 .children(confirm),
         )

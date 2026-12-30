@@ -1871,6 +1871,14 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             access.gate.ask_to_widen(ticket, what.clone());
                         }
                     }
+                    // One ticket for a list: every level the user wants on
+                    // at once. One yes, an entry for each, all or none.
+                    WorkspaceEvent::WideningsAsked { ticket, what } => {
+                        if let Some(access) = &access {
+                            let ticket = mimir_core::access::Ticket(*ticket);
+                            access.gate.ask_to_widen_all(ticket, what.clone());
+                        }
+                    }
                     WorkspaceEvent::WideningDropped { ticket } => {
                         if let Some(access) = &access {
                             access
@@ -1984,6 +1992,35 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                                         },
                                         shows_it(),
                                     );
+                                }
+                                // Every level of the list on, after the one
+                                // yes to all of them: the gate takes it only
+                                // with a grant for each that goes on, and
+                                // switches all of them on in one write or
+                                // none. A level that is not on the list is
+                                // left as it is.
+                                AiPageEvent::LevelsOn(levels) => {
+                                    let levels = levels.clone();
+                                    let widens = levels
+                                        .iter()
+                                        .any(|level| !settings.levels.allows(*level));
+                                    gate_work.switch(
+                                        &access.gate,
+                                        widens,
+                                        move |now| AccessSettings {
+                                            levels: levels.iter().fold(now.levels, |all, level| {
+                                                with_level(all, *level, true)
+                                            }),
+                                            ..now
+                                        },
+                                        shows_it(),
+                                    );
+                                }
+                                // Every level of the list off, for the
+                                // machine and at once, as one switch does
+                                // it for its own.
+                                AiPageEvent::LevelsOff(levels) => {
+                                    gate_work.levels_off(&access.gate, levels, shows_it());
                                 }
                                 AiPageEvent::DisconnectRequested => access.disconnect_all(),
                                 // A rule the user removed holds no longer

@@ -718,6 +718,23 @@ impl GateWork {
         });
     }
 
+    /// The same for several levels at once: all of them are off before
+    /// anything else is done, in one taking.
+    pub fn levels_off(
+        &self,
+        gate: &Arc<Gate>,
+        levels: &[Level],
+        after: impl FnOnce() + Send + 'static,
+    ) {
+        let items: Vec<MachineItem> = levels.iter().copied().map(MachineItem::Level).collect();
+        gate.take_on_machine(&items);
+        let gate = Arc::clone(gate);
+        self.push(move || {
+            gate.log_machine_takings();
+            after();
+        });
+    }
+
     /// Has the gate bring the seals in line with what the user took away
     /// while the vault was locked, in this run or an earlier one
     /// (`Gate::settle_seals`), after everything before it; then `after` is

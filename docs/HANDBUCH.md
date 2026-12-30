@@ -265,6 +265,8 @@ Der Zugang wird nicht gespeichert: Nach jedem Start ist er aus. Eine Stufe, die 
 
 Die Stufen 1 und 2 gelten, sobald der Zugang an ist. Auf der Seite KI steht jedes Werkzeug unter seiner Stufe. Du kannst für ein einzelnes Pane eine niedrigere höchste Stufe setzen.
 
+Über den vier Schaltern stehen zwei Aktionen. "Alle Stufen einschalten" fragt einmal für alle Stufen, die aus sind, nennt jede und schaltet sie nach deinem Ja zusammen ein: alle oder keine. "Alle Stufen ausschalten" gilt sofort und ohne Frage. Keine der beiden schaltet den Zugang, und nach jedem Start von Mimir sind die Stufen 3 und 4 wieder aus. Gibt es einen Tresor, muss er offen sein, bevor sich eine Stufe einschalten lässt.
+
 ### Bestätigungen
 
 Bei Aufrufen der Stufe 4 fragt Mimir unten im Fenster: wer, was, in welchem Pane. Auch manche Aufrufe darunter fragen, zum Beispiel Text in ein Pane, dessen Shell nicht nachweislich wartet.

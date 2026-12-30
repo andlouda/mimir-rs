@@ -525,3 +525,161 @@ fn a_client_is_made_only_after_the_bar_and_removed_at_once(cx: &mut TestAppConte
     assert_eq!(lift_asked(&mut setup), None);
     assert_eq!(decided(&events).last(), Some(&WorkspaceEvent::Ai(remove)));
 }
+
+// All levels with one yes (`docs/SPEC.md`, "Alle Stufen mit einem Ja").
+
+fn lift_asked_all(setup: &mut Setup) -> Vec<Widening> {
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.lift_asked_all())
+}
+
+/// The page "AI" of the workspace, with what it asks of its owner.
+fn ai_page_of(setup: &mut Setup) -> gpui::Entity<mimir_ui::ai_page::AiPage> {
+    choose_in_sidebar(setup, SidebarEvent::AiRequested);
+    setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.ai_page().cloned())
+        .expect("the page is shown")
+}
+
+/// One bar, one ticket for the list, one yes; the change that follows names
+/// exactly what the bar named. Fails if the window asks about a level that is
+/// on already, asks level by level, or passes on more than it asked about.
+#[gpui::test]
+fn all_levels_go_on_after_one_yes_to_one_bar_that_names_each(cx: &mut TestAppContext) {
+    use mimir_proto::control::Level;
+    use mimir_ui::ai_page::AiPageEvent;
+    let mut setup = open_two(cx);
+    let page = ai_page_of(&mut setup);
+    let events = told(&mut setup);
+    // Reading and navigating are on already: the page may be a frame old,
+    // and the window asks only for what is off as it knows the state.
+    let wanted = vec![Level::Navigate, Level::Write, Level::Run];
+    page.update(setup.cx, |_, cx| cx.emit(AiPageEvent::LevelsOn(wanted)));
+    setup.cx.run_until_parked();
+
+    let list = vec![
+        Widening::LevelOn(Level::Write),
+        Widening::LevelOn(Level::Run),
+    ];
+    assert_eq!(lift_asked_all(&mut setup), list);
+    assert_eq!(decided(&events), [], "nothing happens before the yes");
+    let asked: Vec<_> = (events.borrow().iter())
+        .filter_map(|event| match event {
+            WorkspaceEvent::WideningsAsked { what, .. } => Some(what.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [list.clone()], "one ticket, for the list");
+    // The bar names each level, with what a client does with it.
+    let says = setup
+        .workspace
+        .read_with(setup.cx, |workspace, _| workspace.lift_says())
+        .expect("the bar stands");
+    for level in ["lift.level_write_short", "lift.level_run_short"] {
+        assert!(says.contains(&mimir_ui::text(level, "en")), "{says}");
+    }
+    for level in ["lift.level_read_short", "lift.level_navigate_short"] {
+        assert!(!says.contains(&mimir_ui::text(level, "en")), "{says}");
+    }
+
+    confirm_lift(&mut setup);
+    assert_eq!(
+        decided(&events),
+        [
+            confirmed_by_click(Widening::LevelOn(Level::Write)),
+            WorkspaceEvent::Ai(AiPageEvent::LevelsOn(vec![Level::Write, Level::Run])),
+        ]
+    );
+}
+
+/// "Leave it as it is" ends the question, and nothing is passed on. Fails if
+/// a no to the list still switches something.
+#[gpui::test]
+fn a_no_to_all_levels_switches_none(cx: &mut TestAppContext) {
+    use mimir_proto::control::Level;
+    use mimir_ui::ai_page::AiPageEvent;
+    let mut setup = open_two(cx);
+    let page = ai_page_of(&mut setup);
+    let events = told(&mut setup);
+    let wanted = vec![Level::Write, Level::Run];
+    page.update(setup.cx, |_, cx| cx.emit(AiPageEvent::LevelsOn(wanted)));
+    setup.cx.run_until_parked();
+    assert_eq!(lift_asked_all(&mut setup).len(), 2);
+    setup.cx.update(|window, _| window.activate_window());
+    setup.cx.run_until_parked();
+    press(&mut setup, "lift-keep");
+    assert!(lift_asked_all(&mut setup).is_empty());
+    assert_eq!(decided(&events), []);
+    let dropped = (events.borrow().iter())
+        .filter(|event| matches!(event, WorkspaceEvent::WideningDropped { .. }))
+        .count();
+    assert_eq!(dropped, 1, "the gate hears that the ticket is gone");
+}
+
+/// Switching all off is a no: passed on at once, without a bar.
+#[gpui::test]
+fn all_levels_go_off_at_one_click_without_a_bar(cx: &mut TestAppContext) {
+    use mimir_proto::control::Level;
+    use mimir_ui::ai_page::AiPageEvent;
+    let mut setup = open_two(cx);
+    let page = ai_page_of(&mut setup);
+    let events = told(&mut setup);
+    let off = AiPageEvent::LevelsOff(vec![Level::Read, Level::Navigate]);
+    let sent = off.clone();
+    page.update(setup.cx, |_, cx| cx.emit(sent));
+    setup.cx.run_until_parked();
+    assert!(lift_asked_all(&mut setup).is_empty());
+    assert_eq!(decided(&events), [WorkspaceEvent::Ai(off)]);
+}
+
+/// As with one switch (the owner's report of 30 December 2026): if one of the
+/// levels waits for the vault, the window does not ask for any of them and
+/// says what helps. Fails if a yes is asked for that can only come to nothing.
+#[gpui::test]
+fn all_levels_are_not_asked_about_while_one_of_them_waits_for_the_vault(cx: &mut TestAppContext) {
+    use mimir_core::access::{LevelsWait, VoidReason};
+    use mimir_proto::control::{Level, Levels};
+    use mimir_ui::ai_page::AiPageEvent;
+    let mut setup = open_two(cx);
+    let wait = LevelsWait {
+        levels: Levels {
+            read: false,
+            navigate: false,
+            write: false,
+            run: true,
+        },
+        why: VoidReason::VaultLocked,
+    };
+    let state = |levels_wait| mimir_ui::ai_page::AiState {
+        levels_wait,
+        ..Default::default()
+    };
+    let set = |setup: &mut Setup, state| {
+        setup.workspace.update(setup.cx, |workspace, cx| {
+            workspace.set_ai_state(state, 1, cx)
+        });
+        setup.cx.run_until_parked();
+    };
+    set(&mut setup, state(Some(wait)));
+    let page = ai_page_of(&mut setup);
+    let events = told(&mut setup);
+    let ask = |setup: &mut Setup| {
+        let wanted = vec![Level::Write, Level::Run];
+        page.update(setup.cx, |_, cx| cx.emit(AiPageEvent::LevelsOn(wanted)));
+        setup.cx.run_until_parked();
+    };
+    ask(&mut setup);
+    assert!(lift_asked_all(&mut setup).is_empty());
+    assert_eq!(decided(&events), []);
+    let said = notice_of(&mut setup).expect("the window says why");
+    assert!(
+        said.contains(&mimir_ui::text("void.vault_locked", "en")),
+        "{said}"
+    );
+    // With the vault open the same click asks for both.
+    set(&mut setup, state(None));
+    ask(&mut setup);
+    assert_eq!(lift_asked_all(&mut setup).len(), 2);
+}

@@ -3811,7 +3811,7 @@ fn confirmed_by_click(what: mimir_core::access::Widening) -> WorkspaceEvent {
 }
 
 /// What the window told its owner that decides something: without the
-/// asking itself (`WideningAsked`, `WideningDropped`), and with every
+/// asking itself (`WideningAsked`, `WideningsAsked`, `WideningDropped`), and with every
 /// ticket as 0, so that a test need not count the bars.
 fn decided(events: &Rc<RefCell<Vec<WorkspaceEvent>>>) -> Vec<WorkspaceEvent> {
     events
@@ -3821,6 +3821,7 @@ fn decided(events: &Rc<RefCell<Vec<WorkspaceEvent>>>) -> Vec<WorkspaceEvent> {
             !matches!(
                 event,
                 WorkspaceEvent::WideningAsked { .. }
+                    | WorkspaceEvent::WideningsAsked { .. }
                     | WorkspaceEvent::WideningDropped { .. }
                     | WorkspaceEvent::LiftWanted { .. }
             )
