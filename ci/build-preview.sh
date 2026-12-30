@@ -93,7 +93,14 @@ if [ "$PROFILE" = release ]; then
   esac
   mkdir -p -- "$symbols"
   cp -- "$built/mimir" "$symbols/mimir-$number"
-  strip --strip-all -- "$built/mimir"
+  # Beside what cargo made, never over it: a second run without a change would
+  # find a program without names there and keep that.
+  staged="$built/without-names"
+  rm -rf -- "$staged"
+  mkdir -- "$staged"
+  strip --strip-all -o "$staged/mimir" -- "$built/mimir"
+  cp -- "$built/mimir-hook" "$staged/mimir-hook"
+  built="$staged"
 else
   build build -p mimir-ui -p mimir-hook
 fi
