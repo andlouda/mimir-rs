@@ -1,5 +1,6 @@
 use super::why::{said, why, Facts};
 use super::*;
+use mimir_box::Step;
 use rustix::io::Errno;
 
 fn words(words: &[&str]) -> Vec<OsString> {
@@ -275,6 +276,10 @@ fn the_reason_is_read_from_the_step_and_the_settings_of_the_system() {
         (Step::Namespaces, Errno::NOSPC, open, Unknown),
         (Step::Hide, Errno::ACCESS, restricted, Unknown),
         (Step::Hide, Errno::PERM, open, Unknown),
+        // Nor is what lies in the way of the search for sockets.
+        (Step::Search, Errno::ACCESS, restricted, Unknown),
+        (Step::Search, Errno::PERM, open, Unknown),
+        (Step::Linked, Errno::PERM, restricted, Unknown),
         (Step::Namespaces, Errno::PERM, off, NamespacesOff),
         (Step::Namespaces, Errno::PERM, open, Policy),
         (Step::Mounts, Errno::ACCESS, restricted, Policy),

@@ -3,7 +3,8 @@
 //! pane, and what the core knows about it ([`Boxes`]).
 //!
 //! How a box is made is `mimir_box`'s; which places it hides is worked out in
-//! [`plan`], why a machine makes none in [`why`].
+//! [`plan`], who listens on this machine in [`listeners`], why a machine makes
+//! none in [`why`].
 //!
 //! `mimir box` has to run before anything else in the process: a process with
 //! a second thread cannot leave its namespaces, and one that is not dumpable
@@ -17,13 +18,14 @@ use std::process::Stdio;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use mimir_box::{Job, Step};
+use mimir_box::Job;
 use mimir_proto::WhyNoBox;
 
 use crate::installed::Layout;
 use plan::{Bases, Found, What};
 
 pub(crate) mod inside;
+mod listeners;
 mod plan;
 mod why;
 
@@ -168,15 +170,17 @@ fn places_behind<'a>(bases: &'a mut Bases, switch: &str) -> Option<&'a mut Vec<P
 /// The job of a box: what it hides, worked out from what the core said and
 /// from the environment of this process.
 fn job(bases: &Bases, first: &str, program: Vec<OsString>) -> Result<Job, Refused> {
+    // Before the machine is looked at: that root has no box is a word about
+    // the machine, and nothing found on the way there may stand before it.
+    if crate::own_user() == 0 {
+        return Err(Refused {
+            step: BoxStep::Root,
+            error: io::Error::other("root keeps every right in a box"),
+            path: None,
+        });
+    }
     let here = Bases::of(|name| std::env::var(name).ok(), crate::own_user());
-    let plan =
-        planned(&bases.clone().and(here), &|name| std::env::var_os(name)).map_err(|error| {
-            Refused {
-                step: Step::Hide,
-                error,
-                path: None,
-            }
-        })?;
+    let plan = planned(&bases.clone().and(here), &|name| std::env::var_os(name))?;
     Ok(Job {
         plan,
         forget: plan::FORGET.map(OsString::from).to_vec(),
@@ -189,28 +193,17 @@ fn job(bases: &Bases, first: &str, program: Vec<OsString>) -> Result<Job, Refuse
 fn planned(
     bases: &Bases,
     variable: &dyn Fn(&str) -> Option<OsString>,
-) -> io::Result<mimir_box::Plan> {
+) -> Result<mimir_box::Plan, Refused> {
     let machine = plan::Machine {
         user: crate::own_user(),
         variable,
         list: &in_directory,
         can_change: &crate::who_writes::can_change,
-        sockets: &sockets_of_the_machine,
+        sockets: &listeners::of_the_machine,
         names: &|link| std::fs::read_link(link).ok(),
         whole: &|name| std::fs::canonicalize(name).ok(),
     };
     plan::plan(bases, &machine)
-}
-
-/// Where the system lists every socket of the machine with its name.
-const LISTENING: &str = "/proc/net/unix";
-
-/// The names at which programs of the machine have sockets right now. An
-/// error where the system does not say: a box would then be made without
-/// knowing who listens.
-fn sockets_of_the_machine() -> io::Result<Vec<PathBuf>> {
-    let listing = std::fs::read_to_string(LISTENING)?;
-    Ok(plan::names_of_sockets(&listing))
 }
 
 /// What lies in a directory; nothing where there is none.
@@ -438,6 +431,8 @@ impl Boxes {
                 late => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    // It had no time to take its directories away.
+                    remove_what_a_late_box_left();
                     return Err(late.map_or(WhyNoBox::Unknown, |_| WhyNoBox::TooSlow));
                 }
             }
@@ -533,15 +528,32 @@ fn started_outside(
 /// killed (finding N7), beside whoever calls this: it may be much. For the
 /// start of a run.
 pub fn remove_what_boxes_left() {
-    let removes = || {
-        for shared in plan::SHARED {
-            // What stays is only in the way: the next start tries again.
-            let _ = mimir_box::remove_left_in(Path::new(shared), YOUNG);
-        }
-    };
+    beside_the_caller(remove_left_by_boxes);
+}
+
+/// The same for a box that was tried and ended for being slow, as soon as
+/// what it left is old enough to be told from one that is being made
+/// (finding L5).
+fn remove_what_a_late_box_left() {
+    beside_the_caller(|| {
+        std::thread::sleep(YOUNG + Duration::from_secs(1));
+        remove_left_by_boxes();
+    });
+}
+
+fn remove_left_by_boxes() {
+    for shared in plan::SHARED {
+        // What stays is only in the way: the next start tries again.
+        let _ = mimir_box::remove_left_in(Path::new(shared), YOUNG);
+    }
+}
+
+/// Runs this on a thread of its own. Where there is none, it is left for the
+/// next start.
+fn beside_the_caller(work: fn()) {
     let _ = std::thread::Builder::new()
         .name("left-by-boxes".to_owned())
-        .spawn(removes);
+        .spawn(work);
 }
 
 /// Which file lies at a path.

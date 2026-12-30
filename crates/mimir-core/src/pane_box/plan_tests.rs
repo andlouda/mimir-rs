@@ -79,7 +79,7 @@ fn changes(directory: &Path) -> bool {
 fn planned_with(
     variable: &dyn Fn(&str) -> Option<OsString>,
     list: &dyn Fn(&Path) -> Found,
-) -> io::Result<Plan> {
+) -> Result<Plan, Refused> {
     planned_where(variable, list, &|| Ok(Vec::new()))
 }
 
@@ -88,7 +88,21 @@ fn planned_where(
     variable: &dyn Fn(&str) -> Option<OsString>,
     list: &dyn Fn(&Path) -> Found,
     sockets: &dyn Fn() -> io::Result<Vec<PathBuf>>,
-) -> io::Result<Plan> {
+) -> Result<Plan, Refused> {
+    let unread = |error: io::Error| Refused {
+        step: Step::Search,
+        error,
+        path: None,
+    };
+    planned_asking(variable, list, &|_| sockets().map_err(unread))
+}
+
+/// The same where the search for sockets is this one.
+fn planned_asking(
+    variable: &dyn Fn(&str) -> Option<OsString>,
+    list: &dyn Fn(&Path) -> Found,
+    sockets: &dyn Fn(&Question<'_>) -> Result<Vec<PathBuf>, Refused>,
+) -> Result<Plan, Refused> {
     let mut bases = Bases::of(|name| variable(name)?.into_string().ok(), USER);
     // Its own program, and a helper that is reached over a link.
     bases.programs = vec!["/home/u/.local/bin/mimir".into(), HELPER.into()];
@@ -421,7 +435,10 @@ fn the_sockets_are_there_to_connect_and_the_ways_to_hosts_are_not() {
 fn a_directory_that_cannot_be_read_makes_no_plan() {
     let list = |_: &Path| -> Found { Err(io::ErrorKind::PermissionDenied.into()) };
     let variable = |name: &str| environment(name).map(OsString::from);
-    assert!(planned_with(&variable, &list).is_err());
+    let refused = planned_with(&variable, &list).expect_err("no plan");
+    // And the refusal names one: without it nobody knows what to open.
+    assert_eq!(refused.step, Step::Hide);
+    assert!(refused.path.is_some());
 }
 
 /// Fails if what the box itself sees in its environment takes the place of
@@ -462,8 +479,13 @@ fn of_the_services_of_the_machine_only_what_is_named_is_there() {
         "/run/live/overlay/rw/home/u",
         "/run/secrets/anything",
         "/run/a-service-of-tomorrow.sock",
+        // The directories: a service that starts later makes its socket in
+        // one that is covered already (finding M5).
         "/var/lib/lxd/unix.socket",
+        "/var/lib/lxd/a-name-of-tomorrow",
         "/var/lib/incus/unix.socket",
+        "/var/snap/lxd/common/lxd/unix.socket.user",
+        "/var/lib/libvirt/qemu/anything",
     ] {
         assert!(!is_seen(&plan, path), "{path} is seen");
     }
@@ -642,25 +664,97 @@ fn whoever_listens_and_is_not_let_in_is_covered() {
     assert!(planned_where(&variable, &machine, &unknown).is_err());
 }
 
-/// Fails if a name is cut at a blank, if a socket without a name or one in no
-/// directory counts, or if the head of the listing is read as a socket.
+/// Finding M2. Fails if a socket through which names of machines and users
+/// are looked up is covered (`.local` names, users of a directory service), or
+/// if one that lies beside it and does more is let in: take `LOOK_UP_NAMES`
+/// out of `plan`, or let their directories in.
 #[test]
-fn the_names_of_sockets_are_read_to_the_end_of_the_line() {
-    let listing = "\
-Num       RefCount Protocol Flags    Type St Inode Path
-0000000000000000: 00000002 00000000 00010000 0001 01 21837 /run/dbus/system_bus_socket
-0000000000000000: 00000002 00000000 00010000 0001 01 30112 @/tmp/.X11-unix/X0
-0000000000000000: 00000003 00000000 00000000 0001 03 40991
-0000000000000000: 00000002 00000000 00010000 0001 01 51077 /home/u/my project/dev.sock
-0000000000000000: 00000002 00000000 00000000 0002 01 51078 relative.sock
-0000000000000000: 00000002 00000000 00010000 0001 01 21837 /run/dbus/system_bus_socket
-";
-    assert_eq!(
-        names_of_sockets(listing),
-        [
-            Path::new("/run/dbus/system_bus_socket"),
-            Path::new("/home/u/my project/dev.sock"),
-        ]
+fn what_looks_up_names_is_let_in_by_its_own_name_and_nothing_beside_it() {
+    let needed = [
+        "/run/systemd/resolve/io.systemd.Resolve",
+        "/run/avahi-daemon/socket",
+        "/run/nscd/socket",
+        "/run/systemd/userdb/io.systemd.Multiplexer",
+        "/run/systemd/userdb/io.systemd.DynamicUser",
+        "/run/systemd/userdb/io.systemd.Home",
+        "/var/lib/sss/pipes/nss",
+    ];
+    let beside = [
+        "/run/systemd/resolve/io.systemd.Resolve.Monitor",
+        "/run/systemd/userdb/planted",
+        "/var/lib/sss/pipes/pam",
+        "/var/lib/sss/pipes/ssh",
+        "/var/lib/sss/pipes/private/pam",
+    ];
+    let older = ["/var/run/nscd/socket", "/var/run/avahi-daemon/socket"];
+    let listening = move || -> io::Result<Vec<PathBuf>> {
+        let all = needed.iter().chain(&beside).chain(&older);
+        Ok(all.map(PathBuf::from).collect())
+    };
+    let variable = |name: &str| environment(name).map(OsString::from);
+    let plan = planned_where(&variable, &machine, &listening).unwrap();
+    assert_eq!(plan.sockets, beside.map(PathBuf::from));
+    // And no cover hides what is let in.
+    for name in needed {
+        assert!(is_seen(&plan, name), "{name}");
+    }
+}
+
+/// Finding H1. Fails if the search is not told what the box shows: it would
+/// look through what is covered, or not through what is there. And if `~/.ssh`
+/// is not looked through in any case.
+#[test]
+fn the_search_for_sockets_is_told_what_the_box_shows() {
+    let variable = |name: &str| environment(name).map(OsString::from);
+    let data = Instance::PRODUCTION.data(text).unwrap();
+    let asked = std::cell::Cell::new(false);
+    let search = |question: &Question<'_>| -> Result<Vec<PathBuf>, Refused> {
+        assert_eq!(question.always, [PathBuf::from("/home/u/.ssh")]);
+        for shown in [
+            "/home/u",
+            "/home/u/.ssh",
+            "/var/lib/sss/pipes",
+            "/run/systemd/userdb",
+            "/run/user/1000/gnupg",
+        ] {
+            assert!((question.is_shown)(Path::new(shown)), "{shown}");
+        }
+        for hidden in ["/tmp/x", "/dev/shm", "/run/dbus", "/var/lib/lxd"] {
+            assert!(!(question.is_shown)(Path::new(hidden)), "{hidden}");
+        }
+        assert!(!(question.is_shown)(&data));
+        assert!((question.is_let_in)(Path::new("/tmp/ssh-abc/agent.7")));
+        assert!(!(question.is_let_in)(Path::new("/home/u/.ssh/cm-host")));
+        asked.set(true);
+        Ok(vec!["/home/u/.ssh/cm-host".into()])
+    };
+    let plan = planned_asking(&variable, &machine, &search).unwrap();
+    assert!(asked.get());
+    assert_eq!(plan.sockets, [Path::new("/home/u/.ssh/cm-host")]);
+}
+
+/// Fails if what is let in is compared by one name only where the way to it
+/// leads over a link: what listens is found under its real name, and the
+/// agent of `ssh` would be covered.
+#[test]
+fn what_is_let_in_is_let_in_under_its_real_name_too() {
+    let variable = |name: &str| match name {
+        "HOME" => Some(OsString::from("/home/u")),
+        "SSH_AUTH_SOCK" => Some(OsString::from("/home/u/run/agent")),
+        _ => None,
+    };
+    let bases = Bases::of(|name| variable(name)?.into_string().ok(), USER);
+    let plan = plan(
+        &bases,
+        &Machine {
+            user: USER,
+            variable: &variable,
+            list: &|_: &Path| Ok(Vec::new()),
+            can_change: &changes,
+            sockets: &|_| Ok(vec!["/data/u/run/agent".into(), "/data/u/run/other".into()]),
+            names: &|_| None,
+            whole: &|name| (name == Path::new("/home/u/run")).then(|| "/data/u/run".into()),
+        },
     );
-    assert!(names_of_sockets("").is_empty());
+    assert_eq!(plan.unwrap().sockets, [Path::new("/data/u/run/other")]);
 }

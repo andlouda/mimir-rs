@@ -14,7 +14,8 @@
 //! round of 30 December 2026 on "Warum die Box ab Werk noch aus ist"): a list
 //! of what is let in, and everything else is not there. And for every name at
 //! which a program listens right now, wherever it lies: what is not let in is
-//! covered ([`Machine::sockets`]). A list of the services somebody knew
+//! covered ([`Machine::sockets`], and [`super::listeners`] for sockets that
+//! are called otherwise by now). A list of the services somebody knew
 //! (`docker.sock`) had forgotten the bus of the system, LXD, Incus, libvirt,
 //! the reader of smart cards and the devices of hardware keys.
 
@@ -22,8 +23,9 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use mimir_box::{Hide, LetIn, Own, Plan};
+use mimir_box::{Hide, LetIn, Own, Plan, Refused, Step};
 
+use super::listeners::Question;
 use crate::instance::{self, Instance};
 
 /// The variables that lead to what is not there: with them a program would
@@ -90,6 +92,19 @@ const OF_RUN: [(&str, bool); 13] = [
     ("setuid-programs", false),
     ("privileged", false),
 ];
+/// The sockets the C library asks when it looks up the name of a machine or
+/// of a user, each by its whole name: `nss-resolve`, `nss-mdns`, `nscd`,
+/// `nss-systemd` and `sssd`. Nothing else in their directories is let in, for
+/// sockets lie beside them that start something or check a password.
+const LOOK_UP_NAMES: [&str; 7] = [
+    "/run/systemd/resolve/io.systemd.Resolve",
+    "/run/avahi-daemon/socket",
+    "/run/nscd/socket",
+    "/run/systemd/userdb/io.systemd.Multiplexer",
+    "/run/systemd/userdb/io.systemd.DynamicUser",
+    "/run/systemd/userdb/io.systemd.Home",
+    "/var/lib/sss/pipes/nss",
+];
 /// Links there that lead to the programs of such a system: made anew with
 /// what they name.
 const LINKS_OF_RUN: [&str; 4] = [
@@ -122,15 +137,19 @@ const LINKS_OF_DEVICES: [(&str, &str); 4] = [
 /// The device for new terminals, and what it names where it is a link.
 const NEW_TERMINAL: (&str, &str) = ("ptmx", "pts/ptmx");
 /// Services of the whole machine that listen outside [`RUN`] and may begin to
-/// listen after a box was made. What listens when it is made is found by
-/// [`Machine::sockets`], whatever it is called.
-const LISTEN_ELSEWHERE: [&str; 5] = [
-    "/var/lib/lxd/unix.socket",
-    "/var/lib/incus/unix.socket",
-    "/var/snap/lxd/common/lxd/unix.socket",
-    "/var/snap/lxd/common/lxd/unix.socket.user",
+/// listen after a box was made: the directories they do it in, not the
+/// sockets, which a service makes anew when it starts (finding M5). What
+/// listens when the box is made is found by [`Machine::sockets`], whatever it
+/// is called.
+const LISTEN_ELSEWHERE: [&str; 4] = [
+    "/var/lib/lxd",
+    "/var/lib/incus",
+    "/var/snap/lxd/common/lxd",
     "/var/lib/libvirt",
 ];
+/// Where `ssh` puts the sockets of shared connections in the home, as most
+/// users name it. Looked through for sockets whatever is listed.
+const OF_SSH: &str = ".ssh";
 
 /// The directories in which every Mimir of the user keeps its own, the
 /// sockets of its tmux server and its programs.
@@ -247,10 +266,10 @@ pub(super) struct Machine<'a> {
     /// Whether the user can make, rename and remove entries of a directory,
     /// now or after a `chmod` of their own (`crate::who_writes`).
     pub(super) can_change: &'a dyn Fn(&Path) -> bool,
-    /// Every name at which a program of the machine has a socket right now
-    /// ([`names_of_sockets`]). An error where nobody can say: then no box is
+    /// Every name at which a program of the machine may be listening right now
+    /// (`super::listeners`). An error where nobody can say: then no box is
     /// made.
-    pub(super) sockets: &'a dyn Fn() -> io::Result<Vec<PathBuf>>,
+    pub(super) sockets: &'a dyn Fn(&Question<'_>) -> Result<Vec<PathBuf>, Refused>,
     /// What a link names, as it is written. `None` for what is no link.
     pub(super) names: &'a dyn Fn(&Path) -> Option<PathBuf>,
     /// The whole path of what a name leads to, without a link in it. `None`
@@ -258,35 +277,32 @@ pub(super) struct Machine<'a> {
     pub(super) whole: &'a dyn Fn(&Path) -> Option<PathBuf>,
 }
 
-/// The names in what the system lists of its sockets (`/proc/net/unix`): the
-/// eighth field of a line, to its end. A socket without a name has none, and
-/// one whose name is in no directory (it begins with `@`) or is not whole
-/// cannot be covered: those are left out here and said in `docs/SPEC.md`.
-pub(super) fn names_of_sockets(listing: &str) -> Vec<PathBuf> {
-    let mut names: Vec<PathBuf> = Vec::new();
-    for line in listing.lines() {
-        let mut rest = line;
-        let mut fields = 0;
-        while fields < 7 {
-            rest = rest.trim_start_matches(' ');
-            let Some(end) = rest.find(' ') else {
-                break;
-            };
-            rest = &rest[end..];
-            fields += 1;
-        }
-        let name = Path::new(rest.strip_prefix(' ').unwrap_or(rest));
-        if fields == 7 && name.is_absolute() && !names.iter().any(|known| known == name) {
-            names.push(name.to_owned());
-        }
+impl Machine<'_> {
+    /// What lies in a directory; the refusal names the one that does not say.
+    fn listed(&self, directory: &Path) -> Result<Vec<(OsString, What)>, Refused> {
+        (self.list)(directory).map_err(|error| Refused {
+            step: Step::Hide,
+            error,
+            path: Some(directory.to_owned()),
+        })
     }
-    names
+
+    /// A name as it is given, and with the links in its directories resolved:
+    /// what listens is found under the second (`super::listeners`). The last
+    /// part is never followed, for a link there could name anything.
+    fn both_names(&self, name: PathBuf) -> impl Iterator<Item = PathBuf> {
+        let directory = name.parent().and_then(|directory| (self.whole)(directory));
+        let real = directory
+            .zip(name.file_name())
+            .map(|(directory, file)| directory.join(file));
+        std::iter::once(name).chain(real)
+    }
 }
 
 /// What the box is built of. A place that is not there may be among it. An
 /// error where a directory with Mimir's own is there and cannot be read: what
 /// lies in it would then be hidden from nobody.
-pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> io::Result<Plan> {
+pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> Result<Plan, Refused> {
     let path_in = |name: &str| {
         (machine.variable)(name)
             .map(PathBuf::from)
@@ -309,7 +325,7 @@ pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> io::Result<Plan> {
     // and every hook of every pane (finding A3).
     for base in &bases.sockets {
         let mut inside = Vec::new();
-        for name in of_mimir((machine.list)(base)?, None) {
+        for name in of_mimir(machine.listed(base)?, None) {
             let sockets = base.join(&name);
             // One that cannot be read is not let in: nobody could say which
             // directories lie beside the sockets.
@@ -338,22 +354,42 @@ pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> io::Result<Plan> {
     let outside_a_login = |path: &PathBuf| !bases.sockets.iter().any(|base| path.starts_with(base));
     let agent = path_in("SSH_AUTH_SOCK").filter(outside_a_login);
     of_run.extend(agent.map(|path| (path, true)));
-    // The agent of `ssh` by its one name, and those of GnuPG where they have
-    // no directory of a login, by theirs. Not what lies below: a variable
-    // that names `/` would let every socket of the machine in.
-    let agent = path_in("SSH_AUTH_SOCK");
+    // Each by its one name: the agent of `ssh`, and what looks up names. And
+    // the agents of GnuPG where they have no directory of a login, by theirs.
+    // Not what lies below: a variable that names `/` would let every socket of
+    // the machine in.
+    let looks_up = LOOK_UP_NAMES.iter().map(PathBuf::from);
+    let under_the_older_name = LOOK_UP_NAMES.iter().filter_map(|name| {
+        let below = Path::new(name).strip_prefix(RUN).ok()?;
+        Some(Path::new(OLD_RUN).join(below))
+    });
+    let by_name: Vec<PathBuf> = path_in("SSH_AUTH_SOCK")
+        .into_iter()
+        .chain(looks_up)
+        .chain(under_the_older_name)
+        .flat_map(|name| machine.both_names(name))
+        .collect();
+    let whole = |directory: PathBuf| {
+        let real = (machine.whole)(&directory);
+        std::iter::once(directory).chain(real)
+    };
     let of_gnupg: Vec<PathBuf> = path_in("GNUPGHOME")
         .into_iter()
         .chain(path_in("HOME").map(|home| home.join(".gnupg")))
+        .flat_map(whole)
         .collect();
+    let listens: Vec<PathBuf> = listens.into_iter().flat_map(whole).collect();
     let is_let_in = |name: &Path| {
-        let is_agent = agent.as_deref() == Some(name);
         let is_gnupgs = name
             .file_name()
             .and_then(OsStr::to_str)
             .is_some_and(|file| file.starts_with(SOCKETS_OF_GNUPG))
-            && name.parent().is_some_and(|above| of_gnupg.iter().any(|home| home == above));
-        is_agent || is_gnupgs || listens.iter().any(|allowed| name.starts_with(allowed))
+            && name
+                .parent()
+                .is_some_and(|above| of_gnupg.iter().any(|home| home == above));
+        by_name.iter().any(|allowed| allowed == name)
+            || is_gnupgs
+            || listens.iter().any(|allowed| name.starts_with(allowed))
     };
     // A home below `/tmp` is the home all the same, and so are programs there.
     let_in.extend(path_in("HOME").map(|path| (path, false)));
@@ -393,7 +429,7 @@ pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> io::Result<Plan> {
         (&bases.state, None),
     ] {
         for base in directories {
-            let found = (machine.list)(base)?;
+            let found = machine.listed(base)?;
             if found.iter().any(is_installation) {
                 read_only.push(base.join(instance::INSTALLATION));
             }
@@ -450,10 +486,19 @@ pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> io::Result<Plan> {
     // Whatever listens right now and is not let in, wherever it lies. What
     // is in a directory that is covered is gone with it, and `mimir_box`
     // passes it over.
-    let sockets = (machine.sockets)()?
+    let always: Vec<PathBuf> = path_in("HOME")
+        .map(|home| home.join(OF_SSH))
         .into_iter()
-        .filter(|name| !is_let_in(name))
         .collect();
+    let shows = |path: &Path| is_shown(&own, &hidden, path);
+    let sockets = (machine.sockets)(&Question {
+        always: &always,
+        is_shown: &shows,
+        is_let_in: &is_let_in,
+    })?
+    .into_iter()
+    .filter(|name| !is_let_in(name))
+    .collect();
     Ok(Plan {
         own,
         hold: ways_to(&held, machine.can_change),
@@ -466,7 +511,7 @@ pub(super) fn plan(bases: &Bases, machine: &Machine<'_>) -> io::Result<Plan> {
 /// The covers on the two directories of the whole machine, with what is let
 /// in of each. `of_run` is what this user needs of [`RUN`] beside what every
 /// user does.
-fn of_the_machine(machine: &Machine<'_>, of_run: &[(PathBuf, bool)]) -> io::Result<Vec<Hide>> {
+fn of_the_machine(machine: &Machine<'_>, of_run: &[(PathBuf, bool)]) -> Result<Vec<Hide>, Refused> {
     let run = Path::new(RUN);
     let mut let_in: Vec<(PathBuf, bool)> = OF_RUN
         .iter()
@@ -476,9 +521,9 @@ fn of_the_machine(machine: &Machine<'_>, of_run: &[(PathBuf, bool)]) -> io::Resu
     // The file with the servers for names, where it lies there.
     let servers = (machine.whole)(Path::new(NAME_SERVERS));
     let_in.extend(servers.filter(|file| file.starts_with(run)).map(|file| (file, true)));
-    let links_in = |directory: &Path, wanted: &[&str]| -> io::Result<Vec<(PathBuf, PathBuf)>> {
+    let links_in = |directory: &Path, wanted: &[&str]| -> Result<Vec<(PathBuf, PathBuf)>, Refused> {
         let mut links = Vec::new();
-        for (name, what) in (machine.list)(directory)? {
+        for (name, what) in machine.listed(directory)? {
             let is_wanted = name.to_str().is_some_and(|name| wanted.contains(&name));
             if what != What::Link || !is_wanted {
                 continue;
@@ -499,7 +544,7 @@ fn of_the_machine(machine: &Machine<'_>, of_run: &[(PathBuf, bool)]) -> io::Resu
     // may show themselves there. As a link it leads to the cover above.
     let old = Path::new(OLD_RUN);
     let beside = match old.parent() {
-        Some(above) => (machine.list)(above)?,
+        Some(above) => machine.listed(above)?,
         None => Vec::new(),
     };
     let is_its_own = beside.iter().any(|(known, what)| {
@@ -520,7 +565,7 @@ fn of_the_machine(machine: &Machine<'_>, of_run: &[(PathBuf, bool)]) -> io::Resu
     // The devices. Not to be only read: a mount that is closed so lets no
     // device be opened, and none of these is the user's to change.
     let devices = Path::new(DEVICES);
-    let found = (machine.list)(devices)?;
+    let found = machine.listed(devices)?;
     let is_link = |name: &str| {
         found
             .iter()
@@ -547,6 +592,19 @@ fn of_the_machine(machine: &Machine<'_>, of_run: &[(PathBuf, bool)]) -> io::Resu
         links,
     });
     Ok(covers)
+}
+
+/// Whether what lies at a path outside is there inside under the same name, by
+/// these directories of its own and these covers.
+fn is_shown(own: &[Own], hidden: &[Hide], path: &Path) -> bool {
+    let stays = |top: &Path, let_in: &[LetIn]| {
+        !path.starts_with(top)
+            || let_in
+                .iter()
+                .any(|one| path.starts_with(top.join(&one.name)))
+    };
+    own.iter().all(|one| stays(&one.path, &one.let_in))
+        && hidden.iter().all(|one| stays(&one.path, &one.let_in))
 }
 
 /// Whether a path lies in one of the directories a box has for itself.

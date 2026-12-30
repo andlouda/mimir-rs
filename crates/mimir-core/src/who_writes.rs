@@ -25,7 +25,7 @@ pub(crate) fn can_change(directory: &Path) -> bool {
 /// Whether the system lets the user do this with it, or it is theirs. The
 /// system is asked, so rights beyond the mode count too. What is there and
 /// cannot be looked at counts as theirs.
-fn is_open_to_the_user(path: &Path, access: Access) -> bool {
+pub(crate) fn is_open_to_the_user(path: &Path, access: Access) -> bool {
     if rustix::fs::access(path, access).is_ok() {
         return true;
     }
