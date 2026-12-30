@@ -137,11 +137,21 @@ fn nothing_but_the_gate_says_a_word_that_lifts() {
             "mimir-core/src/seal/limits/how_kept.rs",
         ]
     );
+    // Three ways in: without asking what came of it, with why it was not said,
+    // and the gate's own over that one, for a yes.
+    assert_eq!(naming(".limits_say("), ["mimir-core/src/access/limits.rs"]);
     assert_eq!(
-        naming(".limits_say("),
+        naming(".limits_lift("),
+        [
+            "mimir-core/src/access/why_void.rs",
+            "mimir-core/src/seal/limits.rs",
+        ]
+    );
+    assert_eq!(
+        naming(".yes_lifts("),
         [
             "mimir-core/src/access/limits.rs",
-            "mimir-core/src/access/machine.rs",
+            "mimir-core/src/access/machine.rs"
         ]
     );
 }

@@ -94,14 +94,25 @@ pub fn control(
         .child(t!("notice.close").into_owned())
 }
 
+/// The least room words have beside the control: a long word and a short one.
+const ROOM_FOR_WORDS: f32 = 120.;
+
 /// What is said, with its control at the end of the row and level with its
-/// first line. The words take the room the control leaves, and wrap in it.
+/// first line. The words take the room the control leaves, and wrap in it;
+/// where that is less than [`ROOM_FOR_WORDS`] the control stands below them.
 pub fn row(said: impl IntoElement, control: Stateful<Div>) -> Div {
     div()
         .w_full()
         .flex()
+        .flex_wrap()
         .items_start()
         .gap(theme::m(theme::PAD))
-        .child(div().flex_1().min_w_0().child(said))
-        .child(control)
+        .child(
+            div()
+                .flex_1()
+                .flex_basis(theme::m(ROOM_FOR_WORDS))
+                .min_w_0()
+                .child(said),
+        )
+        .child(control.ml_auto())
 }

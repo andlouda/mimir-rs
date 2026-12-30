@@ -899,7 +899,10 @@ fn is_of_the_control_interface(name: &str) -> bool {
 /// `vault_lock` hold neither the record nor the vault: how much is recorded and
 /// after what time the vault locks, read to say whether a preset still holds;
 /// nothing there is set by the gate.
-const MODULES_OF_THE_GATE: [&str; 21] = [
+const MODULES_OF_THE_GATE: [&str; 22] = [
+    // The kind and the number of an error of the system, and nothing else: why a
+    // yes could not be written.
+    "trouble",
     "access",
     "audit",
     "client_keys",
