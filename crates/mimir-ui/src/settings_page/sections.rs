@@ -221,7 +221,9 @@ impl SettingsPage {
         if self.info.installation.is_none() {
             return Vec::new();
         }
-        let stands = self.installed_status().map(|status| (status, String::new()));
+        let stands = self
+            .installed_status()
+            .map(|status| (status, String::new()));
         let title = page_parts::section_head(t!("settings.installed").into_owned(), stands)
             .debug_selector(|| "settings-installed".into());
         let about = page_parts::purpose(t!("settings.installed_about").into_owned());

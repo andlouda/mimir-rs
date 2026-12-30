@@ -27,15 +27,9 @@
 //! part that scrolls ([`main_part`]), because the scroll handle counts them.
 //! The list, the bar and the keys follow from that.
 //!
-//! # The list of the sections is the board of the page
-//!
-//! A page that holds the fact says with a section how it stands
-//! ([`PageLayout::section_marked`]): on, off, missing, to be looked at,
-//! failed ([`crate::page_parts::Status`]). The list then shows the mark of
-//! each section before its name, and the bar the mark of the one that is
-//! read. Scrolling does not take the list away, so the states of a whole
-//! page are in sight at once. A section without a known state has no mark;
-//! none is ever guessed.
+//! The list is the board of the page as well: a page that holds the fact
+//! says how a section stands ([`PageLayout::section_marked`]), and the list
+//! and the bar show its mark. No mark is ever guessed.
 
 use std::cell::Cell;
 use std::collections::HashSet;

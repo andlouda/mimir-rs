@@ -2242,7 +2242,8 @@ impl AiPage {
         title: String,
         status: Option<crate::page_parts::Status>,
     ) {
-        self.layout.section_marked(title.clone(), blocks.len(), status);
+        self.layout
+            .section_marked(title.clone(), blocks.len(), status);
         let stands = status.map(|status| (status, String::new()));
         let head = crate::page_parts::section_head(title, stands);
         self.push(blocks, block().child(head));
@@ -2313,7 +2314,8 @@ impl AiPage {
         // connect right now, off otherwise, as the switch under it shows.
         let access = crate::page_parts::Status::of(self.admits());
         let title = t!("ai.access").into_owned();
-        self.layout.section_marked(title, blocks.len(), Some(access));
+        self.layout
+            .section_marked(title, blocks.len(), Some(access));
         let summary = block()
             .mt(m(PAD))
             .flex()

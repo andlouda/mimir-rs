@@ -507,7 +507,9 @@ impl TabStops {
         // The first one stands right under the band.
         let first = blocks.is_empty();
         let title = page::section(title)
-            .when(first, |title| title.mt(m(crate::page_parts::FIRST_SECTION_GAP)))
+            .when(first, |title| {
+                title.mt(m(crate::page_parts::FIRST_SECTION_GAP))
+            })
             .debug_selector(move || selector);
         self.push(blocks, false, title);
     }

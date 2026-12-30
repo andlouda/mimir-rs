@@ -29,8 +29,7 @@ impl Render for Sheet {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let head = page_parts::section_head("Installed program".to_owned(), self.stands.clone())
             .debug_selector(|| "head".into());
-        let group =
-            page_parts::group("In the window".to_owned()).debug_selector(|| "group".into());
+        let group = page_parts::group("In the window".to_owned()).debug_selector(|| "group".into());
         let value = div().debug_selector(|| "value".into()).child("in software");
         let row = page_parts::row("Window is drawn", value).debug_selector(|| "row".into());
         div()
@@ -145,7 +144,10 @@ fn the_legend_has_words_for_every_mark_in_both_languages() {
             .map(|key| mimir_ui::text(key, locale))
             .collect();
         for text in &texts {
-            assert!(!text.is_empty() && !text.starts_with("page."), "{locale}: {text}");
+            assert!(
+                !text.is_empty() && !text.starts_with("page."),
+                "{locale}: {text}"
+            );
         }
         texts.sort();
         texts.dedup();

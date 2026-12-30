@@ -200,7 +200,9 @@ fn said(mark: Div, status: Status, words: String) -> Div {
     let words = (!words.is_empty()).then(|| {
         div()
             .min_w_0()
-            .when(status.stands_out(), |text| text.font_weight(FontWeight::BOLD))
+            .when(status.stands_out(), |text| {
+                text.font_weight(FontWeight::BOLD)
+            })
             .child(words)
     });
     div().flex().items_start().child(mark).children(words)
