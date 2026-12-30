@@ -170,13 +170,13 @@ fn through(descriptor: &OwnedFd) -> String {
     format!("/proc/self/fd/{}", descriptor.as_raw_fd())
 }
 
-/// Opens a place without reading it. `None` where there is nothing this user
-/// could reach.
+/// Opens a place without reading it. `None` where there is nothing. A place
+/// behind a directory that is closed to the user is an error: if the
+/// directory is the user's, a program inside could open it again.
 fn look_at(path: &Path) -> io::Result<Option<OwnedFd>> {
     match rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()) {
         Ok(opened) => Ok(Some(opened)),
-        // What the user cannot get to, a program of the user cannot either.
-        Err(Errno::NOENT | Errno::NOTDIR | Errno::ACCESS | Errno::LOOP) => Ok(None),
+        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
