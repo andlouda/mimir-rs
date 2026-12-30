@@ -36,6 +36,7 @@ use crate::pane_mark::PaneMark;
 use crate::pane_numbers::PaneNumbers;
 use crate::profiles::{Profiles, Unverified};
 use crate::pty::{Kept, ProcessNumber, PtyEvent, PtySize};
+use crate::record::too_many::TooMany;
 use crate::record::{self, AgentRecord, RecordRate, RecordSite, RecordStore};
 use crate::remote_hooks::{self, HookSender, HookServing, HostSettings, Planned};
 use crate::retired_hosts::RetiredHosts;
@@ -934,10 +935,21 @@ impl Core {
             .map(|store| store.with_drop_log(record::AuditDrops::into_log(events_log)))
             // What the limits did in earlier runs is kept beside the record.
             .map(record::RecordStore::with_kept_notes)
+            // That entries wait for the vault stands on the disk as a number,
+            // and what an earlier run left there is said below.
+            .map(record::RecordStore::with_waiting_note)
             .map(Arc::new);
         if let Some(record_store) = &record_store {
-            let record_store = Arc::clone(record_store);
-            tokio::task::spawn_blocking(move || record_store.tidy(crate::hook_server::now_ms()));
+            let (record_store, log) = (Arc::clone(record_store), core_log.clone());
+            tokio::task::spawn_blocking(move || {
+                let now = crate::hook_server::now_ms();
+                if let Some(never_kept) = record_store.never_kept() {
+                    // Written, or counted as missing: said either way.
+                    log.never_kept(now, never_kept.count());
+                    record_store.never_kept_is_logged();
+                }
+                record_store.tidy(now);
+            });
         }
         // Every wrong master password, by whatever way it was typed, is an
         // entry of the log (`docs/SPEC.md`, "Selbstsperre des Tresors").
@@ -1129,6 +1141,7 @@ impl Core {
             record_store,
             record_local,
             record_rate: RecordRate::default(),
+            record_too_many: TooMany::default(),
             record_line: crate::in_order::InOrder::default(),
             record_dropped: 0,
             data_store: store,
@@ -1303,7 +1316,7 @@ async fn record_status(
     let place = store
         .as_ref()
         .map(|store| store.directory().to_string_lossy().into_owned());
-    let (bytes, seal, limited, earlier, notes_file) = match store {
+    let (bytes, seal, limited, earlier, notes_file, never_kept) = match store {
         Some(store) => tokio::task::spawn_blocking(move || {
             (
                 store.bytes(),
@@ -1311,6 +1324,7 @@ async fn record_status(
                 store.limited(),
                 store.earlier(),
                 store.notes_file(),
+                store.never_kept(),
             )
         })
         .await
@@ -1366,6 +1380,11 @@ async fn record_status(
             unwritten_at_ms: earlier.unwritten_at,
         }),
         limits_file: notes_file.map(|file| file.to_string_lossy().into_owned()),
+        never_kept: never_kept.map(|never_kept| mimir_proto::RecordNeverKept {
+            entries: never_kept.entries,
+            since_ms: never_kept.since,
+            unread: never_kept.unread,
+        }),
     }
 }
 
@@ -1849,6 +1868,8 @@ struct State {
     record_local: Arc<crate::record_level::Local>,
     /// How many entries of each pane came in the current second.
     record_rate: RecordRate,
+    /// Those beyond the rate that the record does not say yet.
+    record_too_many: TooMany,
     /// Entries dropped since the start: beyond the rate, or kept by no
     /// level.
     record_dropped: u64,
@@ -2053,10 +2074,14 @@ async fn run(
     };
     let (record, core_log) = (state.record_store.clone(), state.core_log.clone());
     let kept_in = state.vault.clone();
+    let too_many = state.record_too_many.rest();
     finish(state).await;
     // After the panes, whose last lines may still have come.
     let _ = tokio::task::spawn_blocking(move || {
         if let Some(record) = &record {
+            for missed in &too_many {
+                record.too_many(missed, crate::record_clock::now_ms());
+            }
             record.ends(crate::hook_server::now_ms());
         }
         // What could not be written so far: the last try of this run.
@@ -5059,8 +5084,11 @@ impl State {
             self.record_dropped += 1;
             return;
         };
-        if !self.record_rate.take(pane.0, std::time::Instant::now()) {
+        let now = std::time::Instant::now();
+        self.say_too_many(now);
+        if !self.record_rate.take(pane.0, now) {
             self.record_dropped += 1;
+            self.record_too_many.refused(&entry, now);
             return;
         }
         self.record_line.push(move || {
@@ -5068,6 +5096,20 @@ impl State {
             // store counts it, and the page "Verlauf" says how many.
             let _ = store.append(&entry, at_ms);
         });
+    }
+
+    /// Has the record say how many entries of a pane came too fast, once there
+    /// is room again (`crate::record::too_many`).
+    fn say_too_many(&mut self, now: std::time::Instant) {
+        let Some(store) = &self.record_store else {
+            return;
+        };
+        for missed in self.record_too_many.due(now) {
+            let store = Arc::clone(store);
+            let at_ms = crate::record_clock::now_ms();
+            self.record_line
+                .push(move || store.too_many(&missed, at_ms));
+        }
     }
 
     /// Seals (`seal`) or removes the record of before the seal: only on
@@ -7456,6 +7498,7 @@ impl State {
 
     /// Once a minute, on a thread of its own: [`crate::log_ends::each_minute`].
     fn each_minute(&mut self, now: std::time::Instant) {
+        self.say_too_many(now);
         let due = self
             .ends_kept
             .is_none_or(|last| now.duration_since(last) >= crate::log_ends::KEEP_EVERY);

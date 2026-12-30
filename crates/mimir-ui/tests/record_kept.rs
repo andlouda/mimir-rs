@@ -65,6 +65,7 @@ fn status(limited: Vec<RecordLimited>) -> RecordStatus {
         limited,
         earlier: None,
         limits_file: None,
+        never_kept: None,
     }
 }
 
@@ -257,6 +258,55 @@ fn what_earlier_runs_counted_is_told_as_theirs_and_the_file_is_named() {
     let plain = RecordKept::of(&status(Vec::new()), &pane(3));
     assert!(!plain.note_text().contains("limits.json"));
     assert!(plain.happened().is_empty());
+}
+
+// Fails without the `status.never_kept` step of `RecordKept::of`, if a note
+// that did not read is told as nothing missing, or if a number stands without
+// the time of its run.
+#[test]
+fn what_waited_for_the_vault_in_an_earlier_run_is_said_first_on_every_page() {
+    use mimir_proto::RecordNeverKept;
+    rust_i18n::set_locale("en");
+    let told = |entries, since_ms, unread| {
+        let status = RecordStatus {
+            never_kept: Some(RecordNeverKept {
+                entries,
+                since_ms,
+                unread,
+            }),
+            ..status(vec![limited(Some(3), 5, 0, NOW)])
+        };
+        for of in [pane(3), host()] {
+            let (line, _) = RecordKept::of(&status, &of).happened().remove(0);
+            assert_eq!(line, KeptLine::NeverKept);
+        }
+        RecordKept::of(&status, &pane(4)).happened().remove(0).1
+    };
+    let unknown = mimir_ui::text("record.never_kept_unknown", "en");
+    let whole = told(42, Some(NOW), false);
+    assert!(whole.contains("42") && whole.contains("UTC"), "{whole}");
+    assert!(!whole.contains(&unknown), "{whole}");
+    let part = told(42, Some(NOW), true);
+    assert!(part.contains("42") && part.contains(&unknown), "{part}");
+    assert_eq!(told(0, None, true), unknown);
+}
+
+// Fails if the entry of Mimir's own about what came too fast is shown as its
+// code, without the number, or as an entry of the host.
+#[test]
+fn an_entry_about_what_came_too_fast_says_how_many() {
+    rust_i18n::set_locale("en");
+    let entry = mimir_proto::RecordEntry {
+        time: NOW,
+        pane: 3,
+        event: mimir_core::record::TOO_MANY_EVENT.to_owned(),
+        subject: Some("137".to_owned()),
+        ..Default::default()
+    };
+    let row = record_page::row_of(&entry, None);
+    assert_eq!(row.result, mimir_ui::text("record.event_too_many", "en"));
+    assert!(row.what.contains("137") && row.what != "137", "{}", row.what);
+    assert!(row.failed && !row.from_host);
 }
 
 // Review of 27 December 2026, M3. Fails if entries that could not be written

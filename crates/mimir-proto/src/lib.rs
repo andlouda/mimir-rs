@@ -1842,8 +1842,10 @@ pub struct RecordEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// The event of Claude Code (`PostToolUse`, …), `Check` for a verdict
-    /// of Mimir's checking hook, or `PermissionMode` for the mode the agent
-    /// runs in from now on, which `source` names.
+    /// of Mimir's checking hook, `PermissionMode` for the mode the agent
+    /// runs in from now on, which `source` names, or `TooMany` where Mimir
+    /// says how many entries came too fast to be recorded, which `subject`
+    /// names.
     pub event: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
@@ -1971,6 +1973,26 @@ pub struct RecordStatus {
     /// run: plain, counts only. `None` if this run keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits_file: Option<String>,
+    /// Entries of earlier runs that were never recorded, because the vault
+    /// they waited for was not opened in time, as this run found it at its
+    /// start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub never_kept: Option<RecordNeverKept>,
+}
+
+/// Entries of the record that earlier runs never recorded. The numbers come
+/// from files nobody vouches for: they can only say that something is missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordNeverKept {
+    /// How many at least; zero where no file said a number.
+    pub entries: u64,
+    /// When the first of them came, in milliseconds since the Unix epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+    /// A file did not read: how many more there were is not known.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
 }
 
 /// What the limits of the record did to one pane since the start of the
