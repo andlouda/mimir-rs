@@ -167,6 +167,68 @@ async fn a_program_on_this_machine_never_writes_to_the_clipboard() {
     }
 }
 
+/// For auto mode of a pane (`docs/SPEC.md`, "Automodus eines Panes"). The
+/// production change this fails for: the directory being the one the pane was
+/// opened in, or one the program in it says.
+#[tokio::test]
+async fn the_core_says_where_the_shell_of_a_pane_stands() {
+    let (core, mut events) = start();
+    let place = tempfile::tempdir().unwrap();
+    let directory = place.path().canonicalize().unwrap();
+    let script = format!(
+        "cd '{}'; printf '\\033]7;file:///etc\\007there'; exec sleep 30",
+        directory.display()
+    );
+    let pane = open(&core, &script).await;
+    output_until(&mut events, pane, "there").await;
+    let Response::ShellPlace {
+        directory: told,
+        homes,
+    } = core.request(Request::ShellPlace { pane }).await
+    else {
+        panic!("no answer");
+    };
+    assert_eq!(told.as_deref(), directory.to_str());
+    assert!(!homes.is_empty(), "the home of the user is known");
+    assert!(homes.iter().all(|home| home.starts_with('/')), "{homes:?}");
+
+    let unknown = core
+        .request(Request::ShellPlace { pane: PaneId(9999) })
+        .await;
+    assert!(is_error(&unknown, ErrorCode::UnknownPane), "{unknown:?}");
+    core.stop().await;
+}
+
+/// The production change this fails for: a process of no pane, or of nobody,
+/// being given one, or one of a pane being given another.
+#[tokio::test]
+async fn the_core_says_in_which_pane_a_process_runs() {
+    let (core, mut events) = start();
+    let _other = open(&core, "exec sleep 30").await;
+    let place = tempfile::tempdir().unwrap();
+    let number = place.path().join("inner.pid");
+    // A child of a child of the first process.
+    let script = format!(
+        "sh -c 'sleep 30 & echo $! >{}; echo ready; wait'; true",
+        number.display()
+    );
+    let pane = open(&core, &script).await;
+    output_until(&mut events, pane, "ready").await;
+    let inner: u32 = std::fs::read_to_string(&number)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    for (pid, expected) in [(inner, Some(pane)), (std::process::id(), None), (0, None)] {
+        assert_eq!(
+            core.request(Request::PaneOfProcess { pid }).await,
+            Response::PaneOfProcess { pane: expected },
+            "{pid}"
+        );
+    }
+    core.stop().await;
+}
+
 #[tokio::test]
 async fn the_load_of_this_machine_is_told_for_each_of_its_panes_and_none_without_panes() {
     let (core, _events) = start();

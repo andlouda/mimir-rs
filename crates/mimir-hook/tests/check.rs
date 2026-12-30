@@ -304,6 +304,42 @@ fn a_socket_in_mimirs_place_lifts_nothing_the_program_decides_itself() {
     }
 }
 
+/// The pane is in auto mode (`docs/SPEC.md`, "Automodus eines Panes"): the
+/// program leaves out its own question about `rm` below the directory of the
+/// call and about other machines, and nothing else. The production change
+/// this fails for: the word lifting a denial or a question of the hard list,
+/// or lifting nothing.
+#[test]
+fn auto_mode_of_the_pane_leaves_out_two_questions_and_no_more() {
+    for (command, wanted) in [
+        ("rm -rf build", None),
+        ("ssh build@host uptime", None),
+        ("rm -rf /", Some("ask")),
+        ("rm -rf ../other", Some("ask")),
+        ("cd / && rm -rf etc", Some("ask")),
+        ("sudo ls", Some("ask")),
+        ("ssh host 'rm -rf /'", Some("ask")),
+        ("rm ~/.ssh/id_ed25519", Some("deny")),
+        ("cat ~/.ssh/id_ed25519", Some("deny")),
+    ] {
+        for (answer, in_auto) in [("auto\n", true), ("none\n", false)] {
+            let (_place, socket) = private_place();
+            answer_once(&socket, move |_, mut stream| {
+                let _ = stream.write_all(answer.as_bytes());
+            });
+            let input = event("Bash", &json!({ "command": command }));
+            let (output, _) = check(Some(&socket), &input);
+            let said = told(&output).map(|(decision, _)| decision);
+            let wanted = if in_auto {
+                wanted
+            } else {
+                wanted.or(Some("ask"))
+            };
+            assert_eq!(said.as_deref(), wanted, "{command}, {answer:?}");
+        }
+    }
+}
+
 /// Padding beyond what fits into a line to Mimir, and a Mimir that never
 /// answers, make no question of a denial (as finding P6 for the scripts).
 #[test]

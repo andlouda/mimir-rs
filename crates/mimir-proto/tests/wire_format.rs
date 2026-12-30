@@ -995,6 +995,8 @@ fn a_request_says_which_pane_it_touches() {
         // Whether the shell waits says what runs in the pane: refused for
         // an isolated pane like everything else about it.
         Request::ShellWaits { pane },
+        // And so does where it stands.
+        Request::ShellPlace { pane },
     ];
     for request in touching {
         assert_eq!(request.pane(), Some(pane), "{request:?}");
@@ -2106,6 +2108,44 @@ fn the_question_whether_the_shell_of_a_pane_waits_and_its_answer() {
             json!({"type": "shell_waits", "waits": written})
         );
     }
+}
+
+/// What the gate asks for a pane in auto mode. The production change this
+/// fails for: the question about a process being let in from outside, where
+/// it would tell an isolated pane.
+#[test]
+fn the_questions_where_a_shell_stands_and_where_a_process_runs_and_their_answers() {
+    use mimir_proto::reach::Reach;
+
+    let place = Request::ShellPlace { pane: PaneId(3) };
+    let written = json!({"type": "shell_place", "pane": 3});
+    assert_eq!(as_json(&place), written);
+    assert_eq!(request(written), place);
+    assert_eq!(place.reach(), Reach::Pane(PaneId(3)));
+    assert_eq!(
+        as_json(&Response::ShellPlace {
+            directory: Some("/home/dev/project".into()),
+            homes: vec!["/home/dev".into()],
+        }),
+        json!({
+            "type": "shell_place",
+            "directory": "/home/dev/project",
+            "homes": ["/home/dev"],
+        })
+    );
+
+    let process = Request::PaneOfProcess { pid: 4711 };
+    let written = json!({"type": "pane_of_process", "pid": 4711});
+    assert_eq!(as_json(&process), written);
+    assert_eq!(request(written), process);
+    assert_eq!(process.reach(), Reach::WindowOnly);
+    assert_eq!(process.pane(), None);
+    assert_eq!(
+        as_json(&Response::PaneOfProcess {
+            pane: Some(PaneId(3))
+        }),
+        json!({"type": "pane_of_process", "pane": 3})
+    );
 }
 
 #[test]

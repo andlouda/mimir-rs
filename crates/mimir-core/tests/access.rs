@@ -719,6 +719,9 @@ fn every_tool(pane: u64) -> Vec<Tool> {
             until: None,
             timeout_ms: 1,
         },
+        // So does the end of auto mode, which the gate carries out itself
+        // (`tests/auto_mode.rs`).
+        Tool::EndAutoMode { pane },
         // What the client may do: no pane, nothing of the window.
         Tool::CurrentAccess {},
         // What holds in the panes it may see: names none.
@@ -778,13 +781,15 @@ fn the_calls_of_these_tests_cover_every_tool() {
     let on_a_pane = tools_on(1);
     assert!(on_a_pane.iter().all(|tool| tool.pane() == Some(1)));
     // The calls that stand before them in `every_tool` name no pane. The
-    // one exception: the wait names a pane but stands with the others,
-    // because it reaches no window; its own tests are below.
+    // two exceptions: the wait and the end of auto mode name a pane but
+    // stand with the others, because they reach no window; each has tests
+    // of its own.
+    let of_the_gate = |name: &str| matches!(name, "wait_for" | "end_auto_mode");
     let every = every_tool(1);
     let without_a_pane = &every[..every.len() - on_a_pane.len()];
     for tool in without_a_pane {
         assert!(
-            (tool.pane().is_none() || tool.name() == "wait_for") && tool.second_pane().is_none(),
+            (tool.pane().is_none() || of_the_gate(tool.name())) && tool.second_pane().is_none(),
             "{} names a pane and is not among the calls on a pane",
             tool.name()
         );
@@ -795,11 +800,11 @@ fn the_calls_of_these_tests_cover_every_tool() {
         let among = on_a_pane.iter().any(|tool| tool.name() == name);
         assert_eq!(
             tool_sweep::takes_a_pane(name),
-            among || name == "wait_for",
+            among || of_the_gate(name),
             "{name}: whether it can name a pane, and whether it is called on one"
         );
         for field in tool_sweep::PANE_FIELDS {
-            if name != "wait_for" && tool_sweep::takes_pane_in(name, field) {
+            if !of_the_gate(name) && tool_sweep::takes_pane_in(name, field) {
                 assert!(
                     on_a_pane.iter().any(|tool| {
                         tool.name() == name
@@ -1499,6 +1504,7 @@ async fn a_pane_a_seal_keeps_back_is_refused_like_a_missing_one_until_the_vault_
             id: ID,
             panes: vec![pane(1), pane(3)],
             isolated: 1,
+            auto_mode: Vec::new(),
         }
     );
     assert_eq!(setup.gate.withheld_panes(), BTreeSet::from([2]));
@@ -1515,6 +1521,7 @@ async fn a_pane_a_seal_keeps_back_is_refused_like_a_missing_one_until_the_vault_
             id: ID,
             panes: vec![pane(1), pane(2), pane(3)],
             isolated: 0,
+            auto_mode: Vec::new(),
         }
     );
     assert!(setup.gate.withheld_panes().is_empty());
@@ -1585,6 +1592,7 @@ async fn the_list_of_panes_leaves_isolated_ones_out_and_counts_them() {
             id: ID,
             panes: vec![pane(1), pane(2), pane(3)],
             isolated: 0,
+            auto_mode: Vec::new(),
         }
     );
     assert_eq!(
@@ -1593,6 +1601,7 @@ async fn the_list_of_panes_leaves_isolated_ones_out_and_counts_them() {
             id: ID,
             panes: vec![pane(2)],
             isolated: 2,
+            auto_mode: Vec::new(),
         }
     );
 }
@@ -1640,6 +1649,7 @@ async fn the_list_of_panes_passes_on_agent_tmux_and_folder_and_still_leaves_isol
                 },
             ],
             isolated: 1,
+            auto_mode: Vec::new(),
         }
     );
     // A look: nobody is asked, nothing is carried out, and the log names
@@ -2438,6 +2448,7 @@ async fn what_the_window_gives_back_reaches_the_client_if_it_fits_the_call() {
         ServerMessage::Opened {
             id: ID,
             pane: OPENED,
+            auto_mode: false,
         }
     );
     assert_eq!(
@@ -4855,14 +4866,17 @@ async fn current_access_tells_the_levels_and_each_tool_and_nothing_of_a_pane() {
         levels: told,
         tools,
         simple_commands_unasked,
+        auto_mode,
     } = answer.clone()
     else {
         panic!("not the access: {answer:?}");
     };
     assert_eq!(id, ID);
     assert_eq!(told, levels);
-    // No pane lets simple commands run unasked: no pane is named.
+    // No pane lets simple commands run unasked or is in auto mode: no pane
+    // is named.
     assert!(simple_commands_unasked.is_empty());
+    assert!(auto_mode.is_empty());
     let names: Vec<&str> = tools.iter().map(|each| each.tool.as_str()).collect();
     assert_eq!(names, Tool::NAMES);
     for each in &tools {
@@ -5146,6 +5160,7 @@ async fn a_pane_whose_profile_entry_is_deleted_is_not_released() {
         id: ID,
         panes: vec![pane(1), pane(3)],
         isolated: 1,
+        auto_mode: Vec::new(),
     };
     assert_eq!(call(&setup, Tool::ListPanes {}).await, kept, "a server");
 

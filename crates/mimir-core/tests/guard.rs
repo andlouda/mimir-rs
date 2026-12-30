@@ -249,6 +249,23 @@ fn the_answer_is_one_line_of_fixed_words() {
     assert_eq!(Verdict::deny("ssh_files").answer_line(), "deny ssh_files\n");
     assert_eq!(Verdict::ask("rm").answer_line(), "ask rm\n");
     assert_eq!(Verdict::NONE.answer_line(), "none\n");
+    // Auto mode of the pane: a word of its own on this machine, and on a
+    // host the one its scripts know.
+    assert_eq!(Verdict::AUTO.answer_line(), "auto\n");
+    assert_eq!(Verdict::AUTO.host_answer_line(), "none\n");
+    assert_eq!(Verdict::parse_answer(b"auto\n"), Some(Verdict::AUTO));
+    for told in [
+        &b"auto x\n"[..],
+        b"ask pane_auto\n",
+        b"deny pane_auto\n",
+        b"none pane_auto\n",
+    ] {
+        assert_ne!(
+            Verdict::parse_answer(told),
+            Some(Verdict::AUTO),
+            "{told:?}"
+        );
+    }
     for told in [
         &b"allow x\n"[..],
         b"deny\n",

@@ -223,6 +223,19 @@ impl Service for Gate {
         self.gave_way.lock().unwrap().push(connection);
     }
 
+    /// Every call that wants to hear of it is one the user is asked about.
+    fn call_telling<'a>(
+        &'a self,
+        _connection: u64,
+        client: &'a ClientInfo,
+        id: u64,
+        tool: Tool,
+        told: oneshot::Sender<()>,
+    ) -> Reply<'a, ServerMessage> {
+        let _ = told.send(());
+        self.call(client, id, tool)
+    }
+
     fn call<'a>(&'a self, client: &'a ClientInfo, id: u64, tool: Tool) -> Reply<'a, ServerMessage> {
         Box::pin(async move {
             self.asked.lock().unwrap().push(Asked::Call {
@@ -793,7 +806,11 @@ async fn a_client_without_a_hello_in_time_is_disconnected() {
 async fn calls_are_answered_one_at_a_time_in_the_order_they_came() {
     let mut setup = serve();
     let release = setup.gate.hold();
-    setup.gate.say(ServerMessage::Opened { id: 2, pane: 9 });
+    setup.gate.say(ServerMessage::Opened {
+        id: 2,
+        pane: 9,
+        auto_mode: false,
+    });
     let mut client = Client::admitted(&setup.path).await;
 
     // Three calls in one go.
@@ -835,6 +852,44 @@ async fn calls_are_answered_one_at_a_time_in_the_order_they_came() {
             tool: Tool::SendEnter { pane: 3 },
         }
     );
+}
+
+/// The production change this fails for: a client that asked to hear of a
+/// question hearing of it only with the answer, a client that did not ask
+/// hearing of it, or the call outliving a client that goes.
+#[tokio::test]
+async fn a_client_that_wants_to_hears_that_the_user_is_asked_before_the_answer() {
+    let mut setup = serve();
+    let release = setup.gate.hold();
+    let mut client = Client::admitted(&setup.path).await;
+    let telling = |id: u64| {
+        let tool: Value = serde_json::from_str(ENTER).unwrap();
+        json!({"type": "call_with_notice", "id": id, "tool": tool}).to_string()
+    };
+    client.send_line(&telling(1)).await;
+    assert_eq!(
+        client.answer().await,
+        json!({"type": "asking", "id": 1, "pane": 3})
+    );
+    assert_eq!(next_held(&mut setup.held).await, Held::Waiting(1));
+    release
+        .send(ServerMessage::Done {
+            id: 1,
+            changed: None,
+        })
+        .unwrap();
+    assert_eq!(client.answer().await, done(1));
+
+    // The plain form has the one answer, as ever.
+    assert_eq!(client.ask(&call(2, ENTER)).await, done(2));
+
+    // Whoever goes takes the call along.
+    let _release = setup.gate.hold();
+    client.send_line(&telling(3)).await;
+    assert_eq!(client.answer().await["type"], "asking");
+    assert_eq!(next_held(&mut setup.held).await, Held::Waiting(3));
+    drop(client);
+    assert_eq!(next_held(&mut setup.held).await, Held::Dropped(3));
 }
 
 #[tokio::test]
@@ -1774,7 +1829,12 @@ async fn the_adapter_of_an_agent_reaches_the_gate() {
     std::fs::create_dir(home).unwrap();
     std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (gate, _held) = Gate::new();
-    gate.say(ServerMessage::Opened { id: 1, pane: 5 });
+    let opened = ServerMessage::Opened {
+        id: 1,
+        pane: 5,
+        auto_mode: false,
+    };
+    gate.say(opened.clone());
     let server = AccessServer::bind(&path, gate.clone()).expect("the server starts");
 
     let hello = ClientMessage::Hello {
@@ -1806,7 +1866,7 @@ async fn the_adapter_of_an_agent_reaches_the_gate() {
         .expect("the client reaches the server");
 
     assert_eq!(welcomed, welcome());
-    assert_eq!(answer, ServerMessage::Opened { id: 1, pane: 5 });
+    assert_eq!(answer, opened);
     assert_eq!(
         gate.asked(),
         [
