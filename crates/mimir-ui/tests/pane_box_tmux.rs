@@ -4,7 +4,7 @@
 //! of its own; without it, or on a machine that makes no box, the tests say
 //! a skip.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ use mimir_core::pane_box::Boxes;
 use mimir_core::pty::PtySize;
 use mimir_core::{TmuxServer, TmuxSocket};
 use mimir_proto::PaneRuntime;
+use mimir_testkit::programs::running_with;
 use mimir_testkit::skip;
 use mimir_testkit::tmux::Guard;
 
@@ -31,14 +32,14 @@ impl Place {
         mimir_testkit::programs::need("tmux")?;
         // Not below `/tmp`: a box has one of its own. The path of a socket has
         // room for 107 bytes, so its name is short.
-        let directory =
-            tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a directory");
+        let below = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let directory = tempfile::tempdir_in(below).expect("a directory");
         if directory.path().as_os_str().len() > 100 {
             skip("the build directory has too long a path for a socket of tmux");
             return None;
         }
         let place = Self {
-            _tmux: Guard::at(directory.path().join("s")),
+            _tmux: Guard::in_target(below, directory.path().join("s")),
             directory,
         };
         let home = place.directory.path().to_str().expect("a text").to_owned();
@@ -152,6 +153,33 @@ async fn what_a_session_runs_in_is_known_from_the_server_that_keeps_it() {
     place.written("fake").await;
     assert_eq!(said("lines").await.unwrap(), Some(PaneRuntime::Box));
     assert_eq!(said("fake").await.unwrap(), Some(PaneRuntime::Plain));
+}
+
+/// Finding A8, where it was open: tmux ends a session with a hang-up and
+/// nothing more. Fails if a program that does not care about it runs on
+/// without its pane: take the end after `AFTER_THE_TERMINAL` out of `between`
+/// in `relay.rs`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_ignores_the_hang_up_ends_with_its_session() {
+    let Some((place, host)) = Place::new() else {
+        return;
+    };
+    let word = format!("7{}", std::process::id());
+    let script = format!("trap '' HUP TERM INT; echo x > ready; exec sleep {word}");
+    let _session = place.open(&host, "stubborn", &script, PaneRuntime::Box);
+    place.written("ready").await;
+    let began = Instant::now();
+    while running_with(&word) == 0 {
+        assert!(began.elapsed() < PATIENCE, "it never became `sleep`");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    host.end_session("stubborn").await.expect("ended");
+    let began = Instant::now();
+    while running_with(&word) > 0 {
+        let long = began.elapsed() > Duration::from_secs(3);
+        assert!(!long, "it runs on without its session");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Fails if Mimir asks the box instead of the program in it: the box works

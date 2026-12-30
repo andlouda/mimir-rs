@@ -11,6 +11,7 @@ use mimir_core::instance::Instance;
 use mimir_core::pane_box::Boxes;
 use mimir_core::pty::{Pty, PtyCommand, PtyEvent, PtySize};
 use mimir_proto::Exit;
+use mimir_testkit::programs::running_with as running;
 use mimir_testkit::skip;
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
@@ -280,6 +281,25 @@ async fn a_program_in_a_box_moves_and_replaces_nothing_of_mimirs() {
     assert_eq!(place.says(&script).await.0, "done\n");
 }
 
+/// Finding A9, by the built program: `unshare -r` makes this user root of a
+/// namespace, as in a container. Fails if a box is made for root.
+#[test]
+fn for_root_no_box_is_made_and_the_program_says_that_it_is_root() {
+    let place = Place::new();
+    if !place.can() || mimir_testkit::programs::need("unshare").is_none() {
+        return;
+    }
+    let mut tried = Command::new("unshare");
+    tried.arg("-r").arg(program()).args(["box", "--try"]);
+    for name in ["HOME", "XDG_RUNTIME_DIR", "TMUX_TMPDIR"] {
+        tried.env(name, place.variable(name).expect("a place"));
+    }
+    let ended = tried.stdin(Stdio::null()).output().expect("it starts");
+    assert_eq!(ended.status.code(), Some(125));
+    let said = String::from_utf8_lossy(&ended.stdout).into_owned();
+    assert!(said.starts_with("root "), "{said}");
+}
+
 /// Fails if a box shares `/tmp` or `/dev/shm`, or if its own is left behind.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_box_has_a_tmp_of_its_own_and_takes_it_away() {
@@ -436,16 +456,6 @@ async fn ctrl_c_ends_a_program_without_a_handler() {
     pty.try_write(vec![3]).expect("taken");
     let (_, exit) = to_the_end(&mut events).await;
     assert_eq!(exit, Exit::Code(130));
-}
-
-/// The processes whose command line holds this word.
-fn running(word: &str) -> usize {
-    std::fs::read_dir("/proc")
-        .expect("/proc")
-        .flatten()
-        .filter_map(|entry| std::fs::read(entry.path().join("cmdline")).ok())
-        .filter(|line| String::from_utf8_lossy(line).split('\0').any(|one| one == word))
-        .count()
 }
 
 /// Fails if something of a box runs on after its program has ended, or after

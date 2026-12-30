@@ -362,6 +362,17 @@ mod tests {
         assert_eq!(refused(Step::Mounts, io::ErrorKind::NotFound), 125);
     }
 
+    /// Finding A9. Fails if root gets a box, whose walls would not hold, or if
+    /// anybody else gets another number in it than outside.
+    #[test]
+    fn root_is_refused_and_everybody_else_stays_who_they_are() {
+        let refused = walls::numbers(0, 1000).expect_err("no box for root");
+        assert_eq!(refused.step, Step::Root);
+        assert_eq!(refused.code(), NOT_MADE);
+        let numbers = walls::numbers(1000, 0).expect("a box");
+        assert_eq!(numbers, ("1000 1000 1".to_owned(), "0 0 1".to_owned()));
+    }
+
     /// Fails if the first process inside runs its program where there is no
     /// box: this test is not process 1.
     #[test]

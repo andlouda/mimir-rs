@@ -128,16 +128,13 @@ pub(crate) fn build(plan: &Plan) -> Result<Built, Refused> {
     // yet, and the system would name the one it has for nobody.
     let user = rustix::process::geteuid().as_raw();
     let group = rustix::process::getegid().as_raw();
-    if user == 0 {
-        let why = io::Error::other("root keeps every right in a box");
-        return Err(Refused::at(Step::Root, why));
-    }
+    let (user, group) = numbers(user, group)?;
     sys::leave_the_namespaces().map_err(at(Step::Namespaces))?;
     // The kernel takes the group only from a process that has given up
     // changing its further groups. Those stay in force for access.
     say("/proc/self/setgroups", "deny").map_err(at(Step::Numbers))?;
-    say("/proc/self/uid_map", &format!("{user} {user} 1")).map_err(at(Step::Numbers))?;
-    say("/proc/self/gid_map", &format!("{group} {group} 1")).map_err(at(Step::Numbers))?;
+    say("/proc/self/uid_map", &user).map_err(at(Step::Numbers))?;
+    say("/proc/self/gid_map", &group).map_err(at(Step::Numbers))?;
     // Nothing mounted from here on is seen outside, and nothing mounted
     // outside comes in.
     let alone = MountPropagationFlags::PRIVATE | MountPropagationFlags::REC;
@@ -149,6 +146,19 @@ pub(crate) fn build(plan: &Plan) -> Result<Built, Refused> {
         theirs,
         fresh,
     })
+}
+
+/// What the namespace is told of the numbers of the user and the group: each
+/// stays what it is, and there is no other. Nothing for root, who would keep
+/// every right in the box and could take the walls down (finding A9): without
+/// these lines there is no way on.
+pub(crate) fn numbers(user: u32, group: u32) -> Result<(String, String), Refused> {
+    if user == 0 {
+        let why = io::Error::other("root keeps every right in a box");
+        return Err(Refused::at(Step::Root, why));
+    }
+    let only = |number: u32| format!("{number} {number} 1");
+    Ok((only(user), only(group)))
 }
 
 /// Writes one of the small files that set a namespace up. The kernel wants

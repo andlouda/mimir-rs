@@ -58,13 +58,16 @@ fn program_below(
     outer: u32,
     processes: &[One],
     is_first_inside: impl Fn(u32) -> bool,
-) -> Option<u32> {
+) -> Option<InPane> {
     let below = |parent: u32| processes.iter().filter(move |one| one.parent == parent);
     let first = below(outer).find(|one| is_first_inside(one.number))?;
     let mut leads = below(first.number)
         .filter(|one| one.session == one.number && one.terminal == FIRST_TERMINAL);
     let program = leads.next()?;
-    leads.next().is_none().then_some(program.number)
+    leads.next().is_none().then(|| InPane {
+        program: program.number,
+        terminals: format!("/proc/{outer}/root/dev/pts"),
+    })
 }
 
 /// Whether a process is the outer one of a box: this program, started as
@@ -103,15 +106,11 @@ pub(crate) fn program_of_pane(process: u32) -> Option<InPane> {
         .filter_map(|entry| std::fs::read(entry.path().join("stat")).ok())
         .filter_map(|stat| One::read(&String::from_utf8_lossy(&stat)))
         .collect();
-    let program = program_below(process, &processes, |number| {
+    program_below(process, &processes, |number| {
         std::fs::read_to_string(format!("/proc/{number}/status"))
             .ok()
             .and_then(|status| takes_in_orphans(&status))
             == Some(true)
-    })?;
-    Some(InPane {
-        program,
-        terminals: format!("/proc/{process}/root/dev/pts"),
     })
 }
 
@@ -143,13 +142,42 @@ mod tests {
             stat(22, "bash", 21, 22, first),
         ];
         let inside = |number| number == 11 || number == 21;
-        assert_eq!(program_below(10, &processes, inside), Some(12));
-        assert_eq!(program_below(20, &processes, inside), Some(22));
+        // Finding B1: the terminals through the outer process, never through
+        // the program, which hangs there whatever it likes.
+        for (outer, program) in [(10, 12), (20, 22)] {
+            let expected = InPane {
+                program,
+                terminals: format!("/proc/{outer}/root/dev/pts"),
+            };
+            assert_eq!(program_below(outer, &processes, inside), Some(expected));
+        }
         assert_eq!(program_below(12, &processes, inside), None);
         // Not there yet, and two that cannot be told apart.
         assert_eq!(program_below(10, &processes[..2], inside), None);
         processes.push(stat(16, "x", 11, 16, first));
         assert_eq!(program_below(10, &processes, inside), None);
+    }
+
+    /// Finding B1, in the whole core. Fails if a path leads through the root of
+    /// a process at any other place: write `format!("/proc/{program}/root")`
+    /// into `host.rs`.
+    #[test]
+    fn no_other_path_leads_through_the_root_of_a_process() {
+        use mimir_testkit::sources::{production_sources, AtLeast};
+        let floor = AtLeast {
+            files: 90,
+            bytes: 1_000_000,
+        };
+        let sources = production_sources(&["mimir-core"], floor);
+        let through: Vec<&str> = sources
+            .iter()
+            .flat_map(|source| source.lines().map(|(_, line)| line))
+            .filter(|line| line.contains("}/root"))
+            .collect();
+        assert_eq!(
+            through,
+            ["terminals: format!(\"/proc/{outer}/root/dev/pts\"),"]
+        );
     }
 
     /// Fails if a pane without a box is asked about another process.
