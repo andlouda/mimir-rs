@@ -418,11 +418,6 @@ impl Workspace {
             (Widening::IsolationLifted { pane }, None) => {
                 self.isolate_by_user(PaneId(*pane), false, cx)
             }
-            (Widening::SimpleCommandsUnasked { pane }, None) => {
-                if !self.simple_commands_unasked(PaneId(*pane)) {
-                    self.toggle_simple_commands_of(PaneId(*pane), cx);
-                }
-            }
             (Widening::AutoMode { pane }, None) => self.auto_mode_confirmed(PaneId(*pane), cx),
             // Only the page asks for the others.
             (_, None) => {}

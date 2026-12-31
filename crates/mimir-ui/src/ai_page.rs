@@ -102,9 +102,9 @@ use gpui::{
     ScrollHandle, Stateful, Window,
 };
 use mimir_core::access::{
-    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, KeptLimit, LevelsWait, ListedClient,
-    ListedSet, MadeClient, OwnPattern, PanePermission, PaneSets, Rule, SealedBefore, SealedKind,
-    Unconfirmed, VoidReason,
+    Allows, DeveloperMode, DeveloperSwitch, IsolatedBySeal, KeptLimit, LevelSince, LevelsWait,
+    ListedClient, ListedSet, MadeClient, OwnPattern, PanePermission, PaneSets, Rule, SealedBefore,
+    SealedKind, TalkMark, Unconfirmed, VoidReason,
 };
 use mimir_core::between_programs::{BetweenPrograms, MadeKeys, Memory};
 use mimir_core::command::{Danger, Pattern};
@@ -116,7 +116,7 @@ use rust_i18n::t;
 use crate::page;
 use crate::page_layout::{
     self, explained, LaidOut, PageLayout, CONTENT_WIDTH, ENTRY_GAP, LINE_GAP, PARAGRAPH_GAP,
-    READING_WIDTH, SECTION_GAP,
+    READING_WIDTH,
 };
 use crate::shortcuts;
 use crate::text_field::{self, TextField, TextFieldEvent};
@@ -128,11 +128,13 @@ use crate::theme::{
 
 mod auto;
 mod keys;
+mod levels;
 mod limits;
 mod sets;
 
 use keys::ClientControl;
 pub use keys::{client_program_text, client_says};
+pub use levels::{level_stands, talked_to_text};
 pub use limits::{file_stays_text, limit_text};
 use sets::SetControl;
 pub use sets::{rule_text, set_name};
@@ -234,6 +236,12 @@ pub struct AiState {
     pub enabled: bool,
     /// Which levels are switched on.
     pub levels: Levels,
+    /// Since when each level is on, and whether the user switched it on in
+    /// this run (`Gate::levels_since`).
+    pub levels_since: std::collections::BTreeMap<Level, LevelSince>,
+    /// What named the agent that text and Enter went to unasked, for each
+    /// pane (`Gate::agents_talked_to`).
+    pub agents_talked_to: std::collections::BTreeMap<u64, TalkMark>,
     /// The socket clients connect to, for the user to see where it is.
     pub socket: Option<PathBuf>,
     /// The command line that adds Mimir to Claude Code, to be read and
@@ -567,11 +575,12 @@ pub enum AiPageEvent {
     Closed,
     /// The user switched the access on or off.
     AccessToggled(bool),
-    /// The user switched one level on or off.
+    /// The user switched one level on or off. No control of the page asks
+    /// for it any more: the window uses it for a list of one.
     LevelToggled(Level, bool),
-    /// The user wants these levels on, all of them with one yes: those the
-    /// page showed as off at the click, never empty (`docs/SPEC.md`, "Alle
-    /// Stufen mit einem Ja").
+    /// The user wants these levels on, all of them with one yes, never
+    /// empty (`docs/SPEC.md`, "Alle Stufen mit einem Ja"). The window sends
+    /// it after the yes to the one switch, for the levels its bar named.
     LevelsOn(Vec<Level>),
     /// The user wants every level off now. It names none: what this page
     /// shows as off can be on in another window.
@@ -615,8 +624,8 @@ pub enum AiPageEvent {
     /// The user wants this pane isolated, or no longer: the window does
     /// what its key for the active pane does.
     PaneIsolationToggled(u64),
-    /// The user wants simple commands to run unasked in this pane, or asked
-    /// again: the window asks the gate, as from the menu of the pane.
+    /// The user wants simple commands asked about again in this pane, where
+    /// they still run unasked from before. There is no way on any more.
     PaneSimpleToggled(u64),
     /// The user ends auto mode of every pane: the window does what its key
     /// for that does.
@@ -1252,16 +1261,6 @@ pub fn log_keys() -> Option<String> {
         .map(|shortcut| shortcuts::display(shortcut.keys))
 }
 
-/// The name of a level's switch for tests.
-fn level_selector(level: Level) -> &'static str {
-    match level {
-        Level::Read => "ai-level-1",
-        Level::Navigate => "ai-level-2",
-        Level::Write => "ai-level-3",
-        Level::Run => "ai-level-4",
-    }
-}
-
 /// Why less is in force than the switches and lists of the page say: the
 /// approvals rest, by the user's word or because nothing could be read since
 /// the start. `None` where they count.
@@ -1284,8 +1283,8 @@ pub(crate) fn level_name(level: Level) -> String {
 }
 
 /// A level in one line for a question that names several: its number, its
-/// name and, in short, what a client does with it. The whole of it stands at
-/// its switch ([`level_meaning`]).
+/// name and, in short, what a client does with it. The whole of it stands on
+/// the page, in the part about the levels ([`level_meaning`]).
 pub(crate) fn level_in_short(level: Level) -> String {
     let means = match level {
         Level::Read => t!("lift.level_read_short"),
@@ -1302,7 +1301,7 @@ pub(crate) fn level_in_short(level: Level) -> String {
     .into_owned()
 }
 
-/// What switching a level on means for the user, beyond the list of tools.
+/// What a level that is on means for the user, beyond the list of tools.
 fn level_meaning(level: Level) -> String {
     match level {
         Level::Read => t!("ai.level_read_means").into_owned(),
@@ -1323,11 +1322,8 @@ enum Stop {
     Details,
     /// The main switch.
     Access,
-    /// The action that switches every level on that is off, and the one
-    /// that switches every level off.
-    AllLevelsOn,
+    /// The action that switches every level off.
     AllLevelsOff,
-    Level(Level),
     CopyCommand,
     /// The action that asks whether to disconnect every client.
     Disconnect,
@@ -1398,12 +1394,8 @@ enum Stop {
 enum Act {
     Close,
     ToggleAccess,
-    /// Every level that is off goes on (after the user's yes to the bar);
-    /// which those are is read from the state at the click.
-    AllLevelsOn,
     /// Every level goes off, whatever the state says.
     AllLevelsOff,
-    ToggleLevel(Level),
     CopyCommand,
     AskDisconnect,
     Answer {
@@ -1448,7 +1440,7 @@ enum Act {
 enum PaneControl {
     /// The switch "isolated".
     Isolated,
-    /// The switch "simple commands without a question".
+    /// The action that ends "simple commands without a question".
     Simple,
     /// The action that takes away what was allowed for the pane.
     TakePermissions,
@@ -1752,14 +1744,6 @@ impl AiPage {
         self.state.unavailable.is_none()
     }
 
-    /// The levels whose switch shows "off", lowest first.
-    fn levels_off(&self) -> Vec<Level> {
-        let levels = Level::ALL.into_iter();
-        levels
-            .filter(|level| !self.state.levels.allows(*level))
-            .collect()
-    }
-
     /// Whether a client can connect right now. Where none can in this run,
     /// the main switch does not show "on", whatever is stored: what is
     /// shown as off is off.
@@ -1925,20 +1909,6 @@ impl AiPage {
             Act::ToggleAccess => {
                 if self.switchable() {
                     cx.emit(AiPageEvent::AccessToggled(!self.state.enabled));
-                }
-            }
-            Act::ToggleLevel(level) => {
-                if self.switchable() {
-                    let on = self.state.levels.allows(level);
-                    cx.emit(AiPageEvent::LevelToggled(level, !on));
-                }
-            }
-            Act::AllLevelsOn => {
-                // Those that are off, as the page shows them now. Nothing to
-                // do is no event.
-                let levels = self.levels_off();
-                if self.switchable() && !levels.is_empty() {
-                    cx.emit(AiPageEvent::LevelsOn(levels));
                 }
             }
             Act::AllLevelsOff => {
@@ -2148,9 +2118,8 @@ impl AiPage {
                     | Stop::Yes
                     | Stop::No
                     | Stop::Access
-                    | Stop::AllLevelsOn
+                    | Stop::Open
                     | Stop::AllLevelsOff
-                    | Stop::Level(_)
                     | Stop::Rule(_)
                     | Stop::Pane(..)
                     | Stop::AutoAllOff
@@ -2522,81 +2491,9 @@ impl AiPage {
         self.push(blocks, access);
     }
 
-    /// The four levels: each a switch, the tools it covers by their names,
-    /// and what switching it on means.
-    fn level_blocks(
-        &mut self,
-        blocks: &mut Vec<AnyElement>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.section(blocks, t!("ai.levels_title").into_owned());
-        let named = |on: bool| -> Vec<String> {
-            Level::ALL
-                .into_iter()
-                .filter(|level| self.state.levels.allows(*level) == on)
-                .map(level_name)
-                .collect()
-        };
-        let standing = page_layout::standing(&named(true), &named(false));
-        self.standing(blocks, standing, "ai-levels-standing");
-        if let Some(wait) = self.state.levels_wait {
-            self.levels_wait_blocks(blocks, wait, window, cx);
-        }
-        let intro = prose(t!("ai.levels_intro").into_owned());
-        self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(intro));
-        self.all_levels_block(blocks, window, cx);
-
-        for level in Level::ALL {
-            let on = self.state.levels.allows(level);
-            let number = level.number();
-            let name = level_name(level);
-            let label = t!("ai.level_label", number = number, name = name).into_owned();
-            let selector = level_selector(level);
-            let switch = self.switch(
-                Switch {
-                    stop: Stop::Level(level),
-                    act: Act::ToggleLevel(level),
-                    selector,
-                    label: label.clone(),
-                    on,
-                },
-                window,
-                cx,
-            );
-            let lines = level_tools(level);
-            let tools = page_layout::entries()
-                .debug_selector(move || format!("{selector}-tools"))
-                .children(
-                    lines
-                        .iter()
-                        .enumerate()
-                        .map(|(index, tool)| tool_row(selector, index, tool, &label)),
-                );
-            // What the level covers and means hangs under its name.
-            let detail = div()
-                .pl(m(HANG))
-                .pr(m(PAD))
-                .flex()
-                .flex_col()
-                .gap(m(ENTRY_GAP))
-                // What it means is read before the list of its tools: it is
-                // what the switch is decided by.
-                .child(prose(level_meaning(level)))
-                .child(tools);
-            let level_block = bare_block()
-                .mt(m(SECTION_GAP))
-                .flex()
-                .flex_col()
-                .child(div().flex().child(switch))
-                .child(detail);
-            self.push(blocks, level_block);
-        }
-    }
-
-    /// Everything below the one switch: who gets in, what each level covers,
+    /// Everything below the one switch: who gets in, how the levels stand,
     /// rules, panes, sets, seals, the developer mode, how to connect, hooks
-    /// and the log. As it stood before there was a fold.
+    /// and the log.
     fn detail_blocks(
         &mut self,
         blocks: &mut Vec<AnyElement>,
@@ -2698,51 +2595,6 @@ impl AiPage {
             .children(actions);
         self.push(blocks, row);
         let help = prose(t!("ai.open_help").into_owned()).debug_selector(|| "ai-open-help".into());
-        self.push(blocks, block().mt(m(PAD_SMALL)).child(help));
-    }
-
-    /// The two actions for all levels at once (`docs/SPEC.md`, "Alle Stufen
-    /// mit einem Ja"). "On" only while a level is off; "off" always, for a no
-    /// can always be reached and another window may have on what is off here.
-    /// Neither while clients cannot connect in this run: there is no gate that
-    /// could switch anything.
-    fn all_levels_block(
-        &mut self,
-        blocks: &mut Vec<AnyElement>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.switchable() {
-            return;
-        }
-        let on = Button {
-            stop: Stop::AllLevelsOn,
-            act: Act::AllLevelsOn,
-            selector: "ai-levels-all-on",
-            label: t!("ai.levels_all_on").into_owned(),
-            tone: Tone::Framed,
-        };
-        let off = Button {
-            stop: Stop::AllLevelsOff,
-            act: Act::AllLevelsOff,
-            selector: "ai-levels-all-off",
-            label: t!("ai.levels_all_off").into_owned(),
-            tone: Tone::Framed,
-        };
-        let on = (!self.levels_off().is_empty()).then_some(on);
-        let mut actions = Vec::new();
-        for button in on.into_iter().chain([off]) {
-            actions.push(self.button(button, window, cx));
-        }
-        // Side by side where there is room, one under the other where not.
-        let row = block()
-            .mt(m(PARAGRAPH_GAP))
-            .flex()
-            .flex_wrap()
-            .gap(m(PAD))
-            .children(actions);
-        self.push(blocks, row);
-        let help = prose(t!("ai.levels_all_help").into_owned());
         self.push(blocks, block().mt(m(PAD_SMALL)).child(help));
     }
 
@@ -2871,16 +2723,17 @@ impl AiPage {
                 );
                 controls.push(pane_control(pane, "isolated").child(isolated));
             }
-            // Below level 4 no command runs there: the switch would do
-            // nothing.
-            if row.reach == PaneReach::Reached && row.highest == Level::Run {
-                let simple = self.switch(
-                    Switch {
+            // Only where it is still on, from before the one switch: what
+            // was given has to be taken away somewhere, and nothing gives it
+            // any more.
+            if row.simple {
+                let simple = self.button(
+                    Button {
                         stop: Stop::Pane(pane, PaneControl::Simple),
                         act: Act::Pane(pane, PaneControl::Simple),
                         selector: "ai-pane-simple",
-                        label: t!("ai.pane_simple_switch").into_owned(),
-                        on: row.simple,
+                        label: t!("ai.pane_simple_off").into_owned(),
+                        tone: Tone::Framed,
                     },
                     window,
                     cx,

@@ -92,6 +92,7 @@ mod host_hooks;
 mod hosts_without_pane;
 mod known_hosts;
 mod overview;
+mod pane_access;
 mod pane_rights;
 mod past_sessions;
 mod presets;
@@ -166,13 +167,10 @@ actions!(
         OpenSessions,
         /// Isolates the active pane from AI clients, or ends its isolation.
         ToggleIsolation,
-        /// Asks the core to let simple AI commands run unasked in the
-        /// active pane, or to have them asked again.
-        ToggleSimpleCommands,
-        /// Asks the core to put the active pane into auto mode (confirmed
-        /// in the bar that comes), or ends its auto mode at once.
+        /// Switches "AI may work" on (confirmed in the bar that comes) for
+        /// every pane that is not isolated, or off at once.
         ToggleAutoMode,
-        /// Ends auto mode of every pane at once.
+        /// Ends that and auto mode of every pane at once.
         EndAllAutoMode,
         /// Shows the page "Verlauf" with the record of what the agents of
         /// the active pane did.
@@ -302,13 +300,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-k", OpenVault, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-l", OpenAudit, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-g", OpenSessions, Some(KEY_CONTEXT)),
-        KeyBinding::new("ctrl-shift-i", ToggleIsolation, Some(KEY_CONTEXT)),
         // The pane menu shows these keys beside its entries.
-        KeyBinding::new(
-            terminal::SIMPLE_COMMANDS_KEYS,
-            ToggleSimpleCommands,
-            Some(KEY_CONTEXT),
-        ),
+        KeyBinding::new(terminal::ISOLATION_KEYS, ToggleIsolation, Some(KEY_CONTEXT)),
         KeyBinding::new(terminal::AUTO_MODE_KEYS, ToggleAutoMode, Some(KEY_CONTEXT)),
         KeyBinding::new(
             terminal::AUTO_ALL_OFF_KEYS,
@@ -6542,7 +6535,7 @@ impl Workspace {
         for pane in panes {
             self.tell_detachable(pane, cx);
         }
-        self.tell_simple_commands(cx);
+        self.tell_closed(cx);
         let mut index = 0;
         let now = cx.background_executor().now();
         let (in_folders, by_host) = self.panes_by_folder_and_host();
@@ -7308,7 +7301,7 @@ impl Workspace {
             TerminalViewEvent::WayAnswered { connect } => {
                 self.answer_way(pane, *connect, window, cx);
             }
-            TerminalViewEvent::SimpleCommandsRequested => self.toggle_simple_commands_of(pane, cx),
+            TerminalViewEvent::IsolationRequested => self.access_pressed(pane, cx),
             // The entry of the menu is the user's one switch now: there is no
             // auto mode of a single pane to choose any more.
             TerminalViewEvent::AutoModeRequested => self.toggle_open_mode(cx),
@@ -7870,7 +7863,8 @@ impl Workspace {
         let room = (rect.width - buttons) / scale
             - 2. * theme::PAD
             - heading.chars().count() as f32 * CELL
-            - self.steadfast_width(pane);
+            - self.steadfast_width(pane)
+            - self.quiet_word_width(pane);
         // The host where the header does not name it already: a pane on a
         // host that the user named. A pane of this machine names none, as
         // its heading does not.
@@ -8205,15 +8199,17 @@ impl Workspace {
             );
             shown.iter().map(|(_, place)| place.width).sum::<f32>()
         });
-        // The mark that the user lets simple AI commands run unasked here
-        // stands first and never gives way: the name is cut before it.
-        // Auto mode says more than the switch for simple commands: where
-        // both are on, its mark is the one that never gives way.
-        let unasked = self.unasked_tag(id);
+        // Whether AI reaches the pane stands first and never gives way: the
+        // name is cut before it. It is the control for that too
+        // (`pane_access`). Strong where commands run unasked: auto mode says
+        // more than the switch for simple commands, so where both are on
+        // its mark is the one.
+        let open = self.open_word(id);
+        let strong = self.unasked_tag(id).is_some();
         // The tags stand at the right end, before the buttons, and give way
         // first: whole or not at all, in the room the name leaves.
         let tags = self.header_tags(id);
-        let tag_row = ((!tags.is_empty() || unasked.is_some())
+        let tag_row = ((!tags.is_empty() || open.is_some())
             && self.naming.as_ref().is_none_or(|n| n.pane != id))
         .then(|| {
             div()
@@ -8223,13 +8219,17 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(theme::m(tags::TAG_GAP))
-                .children(
-                    unasked
-                        .as_ref()
-                        .map(|tag| tags::chip(tag, format!("pane-simple-{id}"))),
-                )
+                .children(open.as_ref().map(|tag| {
+                    let kind = if strong { "simple" } else { "open" };
+                    self.access_chip(id, tag, format!("pane-{kind}-{id}"))
+                }))
                 .children(tags.iter().enumerate().map(|(place, tag)| {
-                    tags::chip_with_hover(tag, format!("pane-tag-{id}-{place}"))
+                    let selector = format!("pane-tag-{id}-{place}");
+                    if tags::is_isolated(tag) {
+                        self.access_chip(id, tag, selector)
+                    } else {
+                        tags::chip_with_hover(tag, selector)
+                    }
                 }))
         });
         div()
@@ -8792,7 +8792,6 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::open_vault))
             .on_action(cx.listener(Self::open_sessions))
             .on_action(cx.listener(Self::toggle_isolation))
-            .on_action(cx.listener(Self::toggle_simple_commands))
             .on_action(cx.listener(Self::toggle_auto_mode))
             .on_action(cx.listener(Self::end_all_auto_mode))
             .on_action(cx.listener(Self::show_active_record))
@@ -8941,6 +8940,7 @@ impl Element for Arranger {
                             workspace.has_agent_action(pane),
                             workspace.pane_heading(pane).unwrap_or_default(),
                             workspace.steadfast_width(pane),
+                            workspace.quiet_word_width(pane),
                         )
                     })
                     .collect::<Vec<_>>(),
@@ -8953,7 +8953,7 @@ impl Element for Arranger {
         let mut grips = Vec::with_capacity(headers.len() + borders.len());
         let mut buttons = Vec::new();
         let mut spots = Vec::new();
-        for (pane, header, agent, heading, steadfast) in headers {
+        for (pane, header, agent, heading, steadfast, quiet) in headers {
             let shown = header_buttons(to_rect(header), scale, agent, steadfast);
             // The header in which a pane is being named is the field's:
             // a press there places the cursor and moves no pane.
@@ -8963,8 +8963,8 @@ impl Element for Arranger {
                 // The name: where its text stands, as far as the header
                 // leaves it room before the buttons and the tags that never
                 // give way.
-                let used: f32 =
-                    shown.iter().map(|(_, place)| place.width).sum::<f32>() + steadfast * scale;
+                let used: f32 = shown.iter().map(|(_, place)| place.width).sum::<f32>()
+                    + (steadfast + quiet) * scale;
                 if let Some(spot) = name_spot(header, &heading, used, scale, window) {
                     let hitbox = window.insert_hitbox(spot, HitboxBehavior::Normal);
                     grips.push((Grip::Name(pane), hitbox));

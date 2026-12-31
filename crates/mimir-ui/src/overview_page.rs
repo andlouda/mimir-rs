@@ -98,9 +98,6 @@ actions!(
         Choose,
         /// Shows the other view, while the views have the keyboard.
         SwitchView,
-        /// Asks to let simple AI commands run unasked in the pane of the
-        /// row with the cursor, or to have them asked again.
-        ToggleSimpleCommands,
     ]
 );
 
@@ -253,8 +250,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", Next, Some(KEY_CONTEXT)),
         KeyBinding::new("up", Previous, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", Choose, Some(KEY_CONTEXT)),
-        // The key the window has for the active pane, for the row here.
-        KeyBinding::new("ctrl-shift-x", ToggleSimpleCommands, Some(KEY_CONTEXT)),
         KeyBinding::new("left", SwitchView, Some(SWITCH_CONTEXT)),
         KeyBinding::new("right", SwitchView, Some(SWITCH_CONTEXT)),
         KeyBinding::new("enter", SwitchView, Some(SWITCH_CONTEXT)),
@@ -611,9 +606,6 @@ pub enum OverviewPageEvent {
     Chosen(PaneId),
     /// The user switched to this view.
     ViewChosen(OverviewView),
-    /// The user wants simple AI commands in this pane switched the other
-    /// way round (Ctrl+Shift+X on its row). The owner asks the core.
-    SimpleCommandsRequested(PaneId),
     /// The user wants the page with the earlier sessions of Claude Code
     /// ("Earlier sessions" in the band).
     SessionsRequested,
@@ -907,17 +899,6 @@ impl OverviewPage {
     fn choose(&mut self, _: &Choose, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.cursor.filter(|pane| self.panes().contains(pane)) {
             cx.emit(OverviewPageEvent::Chosen(pane));
-        }
-    }
-
-    fn toggle_simple_commands(
-        &mut self,
-        _: &ToggleSimpleCommands,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(pane) = self.cursor.filter(|pane| self.panes().contains(pane)) {
-            cx.emit(OverviewPageEvent::SimpleCommandsRequested(pane));
         }
     }
 
@@ -1442,7 +1423,6 @@ impl Render for OverviewPage {
             .on_action(cx.listener(Self::next))
             .on_action(cx.listener(Self::previous))
             .on_action(cx.listener(Self::choose))
-            .on_action(cx.listener(Self::toggle_simple_commands))
             .font_family(MONO_FONT)
             .text_size(m(TEXT_SIZE))
             .line_height(m(TEXT_LINE))

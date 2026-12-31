@@ -64,6 +64,7 @@ impl AiPage {
                     .children(all_off.map(|button| div().flex_none().child(button))),
             );
         self.push(blocks, line);
+        self.talked_to_blocks(blocks);
         // Before the user relies on it, whether a pane is in it now or not.
         if let Some(locks) = crate::workspace::vault_lock_words(self.vault_locks, self.state.seals)
         {

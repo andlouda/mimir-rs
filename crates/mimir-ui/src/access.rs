@@ -1041,6 +1041,8 @@ pub fn ai_state(
         // where it had to end: what is on can be switched off.
         auto_mode: access.gate.auto_switched().into_iter().collect(),
         open: access.gate.open_mode(),
+        levels_since: access.gate.levels_since(),
+        agents_talked_to: access.gate.agents_talked_to(),
         auto_rests: !access.gate.standing_counts(),
         auto_ended: access.gate.auto_ended(),
         auto_inherit: births.inherit,

@@ -502,14 +502,8 @@ const ALL: &[Trigger] = &[
         &["keys.close_pane"],
         tools(&["close_pane"]),
     ),
-    // The owner's switch for simple commands unasked: never a client's.
-    shown(
-        "workspace::ToggleSimpleCommands",
-        &["keys.toggle_simple_commands"],
-        RIGHTS,
-    ),
-    // Auto mode of a pane: the owner's switch, never a client's
-    // (docs/SPEC.md, "Automodus eines Panes").
+    // The one switch, "AI may work": the owner's, never a client's
+    // (docs/SPEC.md, "Zwei Arten von Panes: offen und geschlossen").
     shown(
         "workspace::ToggleAutoMode",
         &["keys.toggle_auto_mode"],
@@ -518,11 +512,6 @@ const ALL: &[Trigger] = &[
     shown(
         "workspace::EndAllAutoMode",
         &["keys.end_all_auto_mode"],
-        RIGHTS,
-    ),
-    shown(
-        "overview_page::ToggleSimpleCommands",
-        &["keys.toggle_simple_commands"],
         RIGHTS,
     ),
     shown(
@@ -700,9 +689,16 @@ const ALL: &[Trigger] = &[
     entry("event:SshPageEvent.MakeHardwareKeyRequested", SSH_KEYS),
     entry("event:SshPageEvent.DeleteKeyRequested", SSH_KEYS),
     entry("event:SshPageEvent.KeyIntoPaneRequested", SSH_KEYS),
-    // Simple commands unasked in a pane: the owner's switch, never a
-    // client's (docs/SPEC.md, "Einfache Befehle ohne Frage, je Pane").
-    entry("event:TerminalViewEvent.SimpleCommandsRequested", RIGHTS),
+    // Closed to AI or open, from the menu of a pane and by the word in its
+    // header: the owner's alone, as its key.
+    entry(
+        "event:TerminalViewEvent.IsolationRequested",
+        Parity::Exception(Reason::Isolation),
+    ),
+    entry(
+        "click:header.access",
+        Parity::Exception(Reason::Isolation),
+    ),
     entry("event:TerminalViewEvent.AutoModeRequested", RIGHTS),
     entry("event:TerminalViewEvent.AutoAllOffRequested", RIGHTS),
     entry(
@@ -903,7 +899,6 @@ const ALL: &[Trigger] = &[
     entry("overview_page::Choose", FOCUS),
     entry("overview_page::SwitchView", OVERVIEWS),
     entry("event:OverviewPageEvent.Closed", LEAVE_PAGE),
-    entry("event:OverviewPageEvent.SimpleCommandsRequested", RIGHTS),
     entry("event:OverviewPageEvent.Chosen", FOCUS),
     entry(
         "event:OverviewPageEvent.ViewChosen.Terminals",
@@ -1419,8 +1414,8 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         TerminalViewEvent::PublicKeyRequested => {
             on_list!("event:TerminalViewEvent.PublicKeyRequested")
         }
-        TerminalViewEvent::SimpleCommandsRequested => {
-            on_list!("event:TerminalViewEvent.SimpleCommandsRequested")
+        TerminalViewEvent::IsolationRequested => {
+            on_list!("event:TerminalViewEvent.IsolationRequested")
         }
         TerminalViewEvent::AutoModeRequested => {
             on_list!("event:TerminalViewEvent.AutoModeRequested")
@@ -1474,9 +1469,6 @@ pub fn inbox_event(event: &InboxEvent) -> &'static str {
 pub fn overview_page_event(event: &OverviewPageEvent) -> &'static str {
     match event {
         OverviewPageEvent::Closed => on_list!("event:OverviewPageEvent.Closed"),
-        OverviewPageEvent::SimpleCommandsRequested(_) => {
-            on_list!("event:OverviewPageEvent.SimpleCommandsRequested")
-        }
         OverviewPageEvent::Chosen(_) => on_list!("event:OverviewPageEvent.Chosen"),
         OverviewPageEvent::ViewChosen(OverviewView::Terminals) => {
             on_list!("event:OverviewPageEvent.ViewChosen.Terminals")

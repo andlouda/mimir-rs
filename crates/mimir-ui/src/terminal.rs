@@ -151,11 +151,11 @@ pub enum TerminalViewEvent {
     /// question from `ask_to_close` or from the context menu. Offered only
     /// where the owner said the pane can be detached.
     DetachRequested,
-    /// The user chose the entry about simple AI commands in the context
-    /// menu: the owner asks the core to switch them the other way round
-    /// from what it told the pane ([`TerminalView::set_simple_commands_unasked`]).
-    SimpleCommandsRequested,
-    /// The user asked in the menu to switch auto mode of this pane.
+    /// The user chose in the context menu to close this pane to AI, or to
+    /// open it: the owner does what its key for that does, the other way
+    /// round from what it told the pane ([`TerminalView::set_closed_to_ai`]).
+    IsolationRequested,
+    /// The user used the one switch, "AI may work", from the menu.
     AutoModeRequested,
     /// The user asked in the menu to end auto mode of every pane.
     AutoAllOffRequested,
@@ -268,10 +268,11 @@ const MENU_ENTRY_HEIGHT: f32 = theme::ROW_HEIGHT;
 pub const COPY_KEYS: &str = "ctrl-shift-c";
 pub const PASTE_KEYS: &str = "ctrl-shift-v";
 pub const RENAME_KEYS: &str = "ctrl-shift-r";
-pub const SIMPLE_COMMANDS_KEYS: &str = "ctrl-shift-x";
-/// The keys that switch auto mode of the active pane.
+/// The keys that close the active pane to AI, or ask to open it.
+pub const ISOLATION_KEYS: &str = "ctrl-shift-i";
+/// The keys of the one switch, "AI may work".
 pub const AUTO_MODE_KEYS: &str = "ctrl-shift-t";
-/// The keys that end auto mode of every pane.
+/// The keys that end it and auto mode of every pane.
 pub const AUTO_ALL_OFF_KEYS: &str = "ctrl-shift-alt-t";
 pub const RECORD_KEYS: &str = "ctrl-shift-h";
 const MENU_PADDING: f32 = theme::PAD_SMALL;
@@ -540,9 +541,9 @@ pub struct TerminalView {
     /// owner said: only then are "Detach" and the entry of the context
     /// menu offered.
     detachable: bool,
-    /// Whether simple AI commands run unasked in this pane, as its owner
-    /// said; only for the words of the context menu.
-    simple_commands_unasked: bool,
+    /// Whether the user closed this pane to AI, as its owner said; only for
+    /// the words of the context menu.
+    closed_to_ai: bool,
     /// Where the context menu was opened, in window coordinates.
     menu: Option<Point<Pixels>>,
     /// The entry the keyboard stands on, in a menu that was opened with a key:
@@ -615,7 +616,7 @@ impl TerminalView {
             keys_question: None,
             way_question: None,
             detachable: false,
-            simple_commands_unasked: false,
+            closed_to_ai: false,
             menu: None,
             menu_choice: None,
             menu_address: None,
@@ -956,28 +957,27 @@ impl TerminalView {
         self.detachable
     }
 
-    /// Says whether simple AI commands run unasked in this pane, as the
-    /// core said. The pane decides nothing by it: its context menu offers
-    /// the other way.
-    pub fn set_simple_commands_unasked(&mut self, unasked: bool, cx: &mut Context<Self>) {
-        if self.simple_commands_unasked != unasked {
-            self.simple_commands_unasked = unasked;
+    /// Says whether the user closed this pane to AI. The pane decides
+    /// nothing by it: its context menu offers the other way.
+    pub fn set_closed_to_ai(&mut self, closed: bool, cx: &mut Context<Self>) {
+        if self.closed_to_ai != closed {
+            self.closed_to_ai = closed;
             cx.notify();
         }
     }
 
-    /// Whether the pane was told that simple AI commands run unasked in it.
-    pub fn simple_commands_unasked(&self) -> bool {
-        self.simple_commands_unasked
+    /// Whether the pane was told that it is closed to AI.
+    pub fn closed_to_ai(&self) -> bool {
+        self.closed_to_ai
     }
 
-    /// The words of the entry of the context menu about simple AI
-    /// commands: the way it would switch them.
-    pub fn simple_commands_words(&self) -> String {
-        if self.simple_commands_unasked {
-            t!("menu.simple_commands_ask").into_owned()
+    /// The words of the entry of the context menu that closes the pane to
+    /// AI or asks to open it.
+    pub fn access_words(&self) -> String {
+        if self.closed_to_ai {
+            t!("menu.open_to_ai").into_owned()
         } else {
-            t!("menu.simple_commands_unasked").into_owned()
+            t!("menu.close_to_ai").into_owned()
         }
     }
 
@@ -2754,15 +2754,17 @@ impl TerminalView {
                 action: |_, cx| cx.emit(TerminalViewEvent::PublicKeyRequested),
             },
         ]);
-        // What an AI may run here unasked: switched by the user alone.
+        // Closed to AI at once, or open again after the bar that asks: what
+        // the word in the header does.
         entries.push(MenuEntry {
-            selector: "menu-simple-commands",
-            label: self.simple_commands_words(),
-            keys: Some(SIMPLE_COMMANDS_KEYS),
+            selector: "menu-isolation",
+            label: self.access_words(),
+            keys: Some(ISOLATION_KEYS),
             enabled: true,
-            action: |_, cx| cx.emit(TerminalViewEvent::SimpleCommandsRequested),
+            action: |_, cx| cx.emit(TerminalViewEvent::IsolationRequested),
         });
-        // Auto mode: on only after the bar that asks, off at once.
+        // The one switch for every open pane: on only after the bar that
+        // asks, off at once.
         entries.push(MenuEntry {
             selector: "menu-auto-mode",
             label: t!("menu.auto_mode").into_owned(),
