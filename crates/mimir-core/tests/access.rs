@@ -2858,7 +2858,8 @@ fn the_guide_says_what_an_agent_has_to_know() {
          `open_host_session`.",
         "`name_pane` and `rename_folder` ask the user every time.",
         // What asks in auto mode too, and what to do then.
-        "call the same line again after the user's yes. Enter always asks",
+        "call the same line again after the user's yes. Enter always asks at a shell",
+        "text to a coding agent there goes unasked, and so does one carriage return at its end",
         "your own shell tool still asks for rm and ssh",
         // Pane numbers outlive a restart of Mimir as numbers of no pane.
         "A number is never given twice: one from before Mimir restarted names no pane.",
@@ -4751,6 +4752,7 @@ async fn a_done_says_what_the_window_changed_where_it_belongs_to_the_call() {
             Change::TextWritten {
                 pane: 1,
                 bytes: typed,
+                enter: false,
             },
         ),
         (
@@ -4849,7 +4851,14 @@ async fn nothing_changed_is_said_and_a_change_of_another_call_is_not_passed_on()
         (Tool::FocusPane { pane: 2 }, Change::Focused { pane: 3 }),
         (Tool::FocusPane { pane: 2 }, Change::Closed { pane: 2 }),
         (write(1, TYPED), Change::Nothing {}),
-        (write(1, TYPED), Change::TextWritten { pane: 1, bytes: 1 }),
+        (
+            write(1, TYPED),
+            Change::TextWritten {
+                pane: 1,
+                bytes: 1,
+                enter: false,
+            },
+        ),
         (
             Tool::MoveToFolder {
                 pane: 1,

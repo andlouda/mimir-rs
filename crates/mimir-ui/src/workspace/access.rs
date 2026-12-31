@@ -2205,6 +2205,8 @@ impl Workspace {
                 let change = Change::TextWritten {
                     pane,
                     bytes: u64::try_from(text.len()).unwrap_or(u64::MAX),
+                    // As the keys it is, a line break is an Enter too.
+                    enter: text.contains(['\r', '\n']),
                 };
                 let pane = PaneId(pane);
                 let request = if has_keys(&text) {
@@ -2311,6 +2313,7 @@ impl Workspace {
         let change = Change::TextWritten {
             pane,
             bytes: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            enter: false,
         };
         self.send_for(
             Request::PasteAsText { pane: id, text },

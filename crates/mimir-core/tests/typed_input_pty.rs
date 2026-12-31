@@ -124,7 +124,11 @@ impl Executor for Window {
                 text,
             };
             match self.core.request(request).await {
-                Response::Done => Ok(Carried::Changed(Change::TextWritten { pane, bytes })),
+                Response::Done => Ok(Carried::Changed(Change::TextWritten {
+                    pane,
+                    bytes,
+                    enter: false,
+                })),
                 other => Err(Refusal {
                     code: RefusalCode::Busy,
                     message: format!("{other:?}"),

@@ -134,7 +134,13 @@ impl Executor for Window {
     fn write_as_paste(&self, pane: u64, text: String) -> Reply<'_, Result<Carried, Refusal>> {
         let bytes = text.len() as u64;
         self.pasted.lock().unwrap().push((pane, text));
-        Box::pin(async move { Ok(Carried::Changed(Change::TextWritten { pane, bytes })) })
+        Box::pin(async move {
+            Ok(Carried::Changed(Change::TextWritten {
+                pane,
+                bytes,
+                enter: false,
+            }))
+        })
     }
 }
 

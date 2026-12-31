@@ -237,6 +237,7 @@ impl Executor for WindowExecutor {
                 Some(text) => Change::TextWritten {
                     pane,
                     bytes: u64::try_from(text.len() + usize::from(enter)).unwrap_or(u64::MAX),
+                    enter,
                 },
                 None => Change::Entered { pane },
             };

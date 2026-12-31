@@ -1523,10 +1523,13 @@ pub enum Change {
         pane: u64,
         on: bool,
     },
-    /// So many bytes of text went into the input of the pane's program.
+    /// So many bytes of text went into the input of the pane's program, and
+    /// whether an Enter was among or behind them.
     TextWritten {
         pane: u64,
         bytes: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        enter: bool,
     },
     KeySent {
         pane: u64,
@@ -1656,8 +1659,10 @@ impl Change {
                 folded == asked
             }
             (Change::WidthSet { part, .. }, Tool::SetWidth { part: asked, .. }) => part == asked,
-            (Change::TextWritten { pane, bytes }, Tool::WriteText { pane: asked, text }) => {
-                pane == asked && usize::try_from(*bytes).is_ok_and(|bytes| bytes == text.len())
+            (Change::TextWritten { pane, bytes, enter }, Tool::WriteText { pane: asked, text }) => {
+                pane == asked
+                    && usize::try_from(*bytes).is_ok_and(|bytes| bytes == text.len())
+                    && (!enter || text.contains(['\r', '\n']))
             }
             (
                 Change::KeySent { pane, key },
@@ -1726,8 +1731,21 @@ impl Change {
             Change::Zoomed { pane, on: false } => {
                 format!("Pane {pane} is no longer shown across the whole window.")
             }
-            Change::TextWritten { pane, bytes } => {
+            Change::TextWritten {
+                pane,
+                bytes,
+                enter: false,
+            } => {
                 format!("{bytes} bytes of text went into pane {pane}, without Enter.")
+            }
+            Change::TextWritten {
+                pane,
+                bytes,
+                enter: true,
+            } => {
+                format!(
+                    "{bytes} bytes went into pane {pane}, Enter included: do not send it again."
+                )
             }
             Change::KeySent { pane, key } => {
                 format!("The key {} went to pane {pane}.", key.name())

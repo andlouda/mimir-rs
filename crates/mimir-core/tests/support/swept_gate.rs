@@ -170,6 +170,7 @@ impl Executor for YesWindow {
                 mimir_proto::control::Change::TextWritten {
                     pane,
                     bytes: u64::try_from(text.len() + usize::from(enter)).unwrap_or(u64::MAX),
+                    enter,
                 },
             ),
             None => (

@@ -4375,7 +4375,7 @@ fn a_call_cancelled_while_it_waits_for_the_user_ends_its_connection() {
 #[test]
 fn send_enter_and_write_text_point_to_run_command_for_running_a_command() {
     const POINTER: &str = "To run a command, use run_command: it is judged and can be \
-        allowed by a rule; send_enter always asks.";
+        allowed by a rule; send_enter always asks at a shell.";
     let tools = listed_tools();
     for name in ["send_enter", "write_text"] {
         let description = tools[name]["description"].as_str().unwrap();
@@ -4790,7 +4790,11 @@ fn a_done_says_what_changed_in_its_structure_and_in_its_text() {
         (
             "write_text",
             json!({"pane": 3, "text": "secret words"}),
-            Change::TextWritten { pane: 3, bytes: 12 },
+            Change::TextWritten {
+                pane: 3,
+                bytes: 12,
+                enter: false,
+            },
             "12 bytes of text went into pane 3",
         ),
         (
@@ -4845,7 +4849,11 @@ fn the_schema_of_a_change_holds_every_word_a_change_has() {
         Change::Minimized { pane: 1 },
         Change::Restored { pane: 1 },
         Change::Zoomed { pane: 1, on: true },
-        Change::TextWritten { pane: 1, bytes: 3 },
+        Change::TextWritten {
+            pane: 1,
+            bytes: 3,
+            enter: false,
+        },
         Change::KeySent {
             pane: 1,
             key: NamedKey::Tab,

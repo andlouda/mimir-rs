@@ -2261,8 +2261,20 @@ fn a_done_names_what_changed_in_fixed_words_and_an_old_done_still_reads() {
         r#"{"type":"done","id":8,"changed":{"what":"nothing"}}"#,
     );
     pinned(
-        &Change::TextWritten { pane: 1, bytes: 10 },
+        &Change::TextWritten {
+            pane: 1,
+            bytes: 10,
+            enter: false,
+        },
         r#"{"what":"text_written","pane":1,"bytes":10}"#,
+    );
+    pinned(
+        &Change::TextWritten {
+            pane: 1,
+            bytes: 10,
+            enter: true,
+        },
+        r#"{"what":"text_written","pane":1,"bytes":10,"enter":true}"#,
     );
     pinned(
         &Change::KeySent {
@@ -2308,9 +2320,31 @@ fn a_change_belongs_only_to_the_call_it_answers() {
     ] {
         assert!(!Change::Nothing {}.belongs_to(&tool), "{tool:?}");
     }
+    // An Enter is told only of a text that had one.
+    let with_enter = Change::TextWritten {
+        pane: 1,
+        bytes: 3,
+        enter: true,
+    };
+    assert!(with_enter.belongs_to(&write("ls\r")));
+    assert!(!with_enter.belongs_to(&write("lsa")));
+    assert_eq!(
+        with_enter.sentence(),
+        "3 bytes went into pane 1, Enter included: do not send it again."
+    );
     // The bytes are those of the text, the key the one sent.
-    assert!(Change::TextWritten { pane: 1, bytes: 2 }.belongs_to(&write("ls")));
-    assert!(!Change::TextWritten { pane: 1, bytes: 3 }.belongs_to(&write("ls")));
+    assert!(Change::TextWritten {
+        pane: 1,
+        bytes: 2,
+        enter: false
+    }
+    .belongs_to(&write("ls")));
+    assert!(!Change::TextWritten {
+        pane: 1,
+        bytes: 3,
+        enter: false
+    }
+    .belongs_to(&write("ls")));
     let key = Tool::SendKey {
         pane: 1,
         key: NamedKey::Up,
@@ -2362,7 +2396,12 @@ fn the_sentence_of_a_change_is_fixed_words_and_numbers() {
         "Nothing changed: it was so already."
     );
     assert_eq!(
-        Change::TextWritten { pane: 1, bytes: 10 }.sentence(),
+        Change::TextWritten {
+            pane: 1,
+            bytes: 10,
+            enter: false
+        }
+        .sentence(),
         "10 bytes of text went into pane 1, without Enter."
     );
     assert!(Change::Zoomed { pane: 2, on: false }

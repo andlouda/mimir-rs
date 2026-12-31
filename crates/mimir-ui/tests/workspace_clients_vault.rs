@@ -1406,7 +1406,11 @@ fn text_of_a_client_goes_in_without_enter_and_enter_is_its_own_step(cx: &mut Tes
     );
     assert_eq!(
         written,
-        Ok(Carried::Changed(Change::TextWritten { pane: 1, bytes: 10 }))
+        Ok(Carried::Changed(Change::TextWritten {
+            pane: 1,
+            bytes: 10,
+            enter: false
+        }))
     );
     assert_eq!(
         setup.core.take(),
@@ -1449,7 +1453,11 @@ fn text_of_a_client_goes_in_without_enter_and_enter_is_its_own_step(cx: &mut Tes
     );
     assert_eq!(
         keys,
-        Ok(Carried::Changed(Change::TextWritten { pane: 2, bytes: 2 }))
+        Ok(Carried::Changed(Change::TextWritten {
+            pane: 2,
+            bytes: 2,
+            enter: false
+        }))
     );
     assert_eq!(
         setup.core.take(),
@@ -1458,6 +1466,27 @@ fn text_of_a_client_goes_in_without_enter_and_enter_is_its_own_step(cx: &mut Tes
             bytes: b"q\x03".to_vec(),
         }]
     );
+
+    // An Enter in it is told: a client that hears "without Enter" sends one
+    // more, and that is an answer to whatever asks next.
+    for text in ["y\r", "ls\n"] {
+        let sent = carry(
+            &mut setup,
+            Tool::WriteText {
+                pane: 2,
+                text: text.into(),
+            },
+        );
+        let bytes = u64::try_from(text.len()).unwrap();
+        assert_eq!(
+            sent,
+            Ok(Carried::Changed(Change::TextWritten {
+                pane: 2,
+                bytes,
+                enter: true
+            }))
+        );
+    }
 }
 
 #[gpui::test]

@@ -252,6 +252,28 @@ async fn in_an_open_pane_text_and_enter_go_to_the_agent_unasked_and_apart() {
     }
 }
 
+/// The client hears whether its Enter went in. The production change this
+/// fails for: "without Enter" said of a text that was submitted, whereupon
+/// the client sends a second one into whatever the agent asks by then.
+#[tokio::test]
+async fn a_client_hears_whether_the_enter_behind_its_text_went_in() {
+    use mimir_proto::control::{Change, ServerMessage};
+    let swept = swept();
+    open(&swept);
+    for (said, enter) in [("and then commit", false), ("and then commit\r", true)] {
+        let answer = swept.call(text(PANE, said)).await;
+        let ServerMessage::Done { changed, .. } = &answer else {
+            panic!("{answer:?}");
+        };
+        let written = Change::TextWritten {
+            pane: PANE,
+            bytes: u64::try_from(said.len()).unwrap(),
+            enter,
+        };
+        assert_eq!(changed.as_ref(), Some(&written));
+    }
+}
+
 /// Finding M5 of the review of `w-open`: after a restart in tmux Mimir has
 /// not seen the agent ask for the paste marks, and text for it failed for
 /// good. The production change this fails for: one line asking there, or

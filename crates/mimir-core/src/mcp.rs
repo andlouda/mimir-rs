@@ -268,11 +268,11 @@ const AGENT_NOTE: &str = "kind is Mimir's own word. directory comes from the age
 /// Said by `send_enter` and `write_text`, and when the user did not
 /// confirm an Enter: the tool for running a command is another one.
 const RUN_POINTER: &str = "To run a command, use run_command: it is judged and can be allowed by \
-    a rule; send_enter always asks. Auto mode of a pane covers run_command, never Enter. To \
-    send a message to a program that is no shell and submit it, call write_text with a \
-    carriage return at its end: one question, not two. Where the user lets AI work, one line \
-    with a carriage return at the prompt of a shell is taken as run_command: what stood in the \
-    input line before is cleared.";
+    a rule; send_enter always asks at a shell. To send a message to a program that is no shell \
+    and submit it, call write_text with one carriage return at its end. Where the user lets AI \
+    work, a coding agent that is proven to read the terminal gets text and Enter without a \
+    question, and one line with a carriage return at the prompt of a shell is taken as \
+    run_command: what stood in the input line before is cleared.";
 
 const WAITED_NOTE: &str = "met is false if the time ran out first. Without agent no coding \
     agent was found in the pane. A state is unknown wherever the hooks of the agent on this machine \
@@ -2756,6 +2756,7 @@ fn change_schema() -> Value {
             "pane": pane_schema(),
             "on": {"type": "boolean"},
             "bytes": {"type": "integer", "minimum": 0},
+            "enter": {"type": "boolean"},
             "key": {"type": "string", "enum": NamedKey::NAMES},
             "size": {"type": "integer", "enum": TEXT_SIZES},
             "folder": folder_schema(),

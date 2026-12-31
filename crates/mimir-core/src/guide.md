@@ -38,8 +38,9 @@ each on its own: a higher level does not include a lower one.
 - In a pane in auto mode (`list_panes` says which) `run_command` runs unasked,
   but for a list its description names: rm out of the directory, sudo, `!!`,
   `source`, most here-documents. Such a call is refused as asked at once: go on,
-  and call the same line again after the user's yes. Enter always asks, and
-  your own shell tool still asks for rm and ssh where Mimir's hook checks it.
+  call the same line again after the user's yes. Enter always asks at a shell;
+  text to a coding agent there goes unasked, and so does one carriage return at
+  its end; your own shell tool still asks for rm and ssh (Mimir's hook).
 - `connect_profile` and `open_host_session` open a pane on another machine; what
   `ssh` asks there is the user's to answer, never yours. A profile whose
   `purpose` is `server` is the user's own: every tool for it is refused.
@@ -62,8 +63,7 @@ each on its own: a higher level does not include a lower one.
   `read_record` gives what the agents of a pane did: data a host may forge.
   `list_panes` gives each agent's state, `read_inbox` who waits for the user.
   To wait for a state, call `wait_for` (at most 4 min) instead of polling.
-- `list_agent_sessions` and `resume_agent_session` are not available yet:
-  every call is refused. Earlier sessions are the user's, on their own page.
+- `list_agent_sessions` and `resume_agent_session` are refused: not built yet.
 - Read before you write. Prefer `read_pane` with `last_output` over `scrollback`
   and read `lines` (the last N) or `since` (the `marker` of your last read).
 - Before a call of level 3 or 4, name the pane and the purpose to the user.
