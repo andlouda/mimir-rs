@@ -1570,12 +1570,15 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 workspace.set_link_opener(Rc::new(link_opener));
                 workspace.set_host(&host, cx);
                 // The strip of the agents at the top of the window, and
-                // who draws the bar of the window. The title the system's
-                // bar shows stands in the strip where that bar is gone and
-                // the title says more than the name of the program.
+                // who draws the bar of the window. What the title of the
+                // window says beyond the name of the program stands in the
+                // corner of the strip at all times: the system's bar may be
+                // gone, or hidden by the compositor.
                 let says_more = instance::current().name().is_some() || test_interface;
                 let framing = Framing {
                     title: says_more.then(|| window_title(test_interface)),
+                    instance: instance::current().name().map(str::to_owned),
+                    test_mode: test_interface,
                     choice: window_bar,
                     system: WindowSystem::named(cx.compositor_name()),
                     software,

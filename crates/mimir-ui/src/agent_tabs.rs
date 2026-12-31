@@ -24,6 +24,11 @@
 //! isolated pane, the mark of a pane in which an AI runs commands unasked,
 //! the mark of a minimised pane, and the host of a pane on an SSH host.
 //!
+//! While the sidebar is put away its lines stand nowhere else, so the owner
+//! hands every pane over then, with an agent or without (`crate::corner`).
+//! The tab of a pane without an agent is the same line laid on its side: a
+//! quiet name with no mark of a state, and the same marks of the pane.
+//!
 //! # A place is a promise
 //!
 //! - **The order is the sidebar's** ([`rows_in_order`]), and so are the
@@ -57,7 +62,7 @@ use rust_i18n::t;
 use crate::overview_page::agent_state_text;
 use crate::page_parts::Status;
 use crate::shortcuts;
-use crate::sidebar::{state_tile, AgentRow, Overview, Tally, MINIMIZED_MARK, NAME};
+use crate::sidebar::{state_tile, AgentRow, Overview, Tally, MINIMIZED_MARK};
 use crate::tags::{self, TagLook};
 use crate::theme::{
     m, AgentState, INDENT, ON_LAMP, PAD_SMALL, RADIUS, SURFACE_RAISED, TEXT, TEXT_FAINT,
@@ -364,6 +369,10 @@ pub fn hover_lines(tab: &AgentTab) -> Vec<String> {
     if let Some(host) = &tab.host {
         lines.push(t!("agent_tabs.hover_host", host = host).into_owned());
     }
+    // A pane of a server for maintenance says so: its tag has no sign in a
+    // tab and no words of its own on hover.
+    let server = tab.row.tags.iter().filter(|tag| tags::is_server(tag));
+    lines.extend(server.map(|tag| tag.text.clone()));
     // What "isolated" means, and until when a seal keeps a pane back: the
     // words the tags of the header say on hover.
     lines.extend(tab.row.tags.iter().filter_map(tags::hover_words));
@@ -521,19 +530,12 @@ pub fn more(hidden: Tally) -> Stateful<Div> {
         .tooltip(tags::hover(lines))
 }
 
-/// What the strip says while no agent runs, in one line: the name of the
-/// program (unless the title of the window stands before it already), that
-/// an agent has its tab here as soon as one runs in a pane, and the keys
-/// that open a pane. Where the line has no room it ends with the sign of a
+/// What the strip says while it has no tab, in one line: that an agent has
+/// its tab here as soon as one runs in a pane, and the keys that open a
+/// pane. The name of the program stands in the corner before it
+/// (`crate::corner`). Where the line has no room it ends with the sign of a
 /// cut.
-pub fn empty_line(named_already: bool) -> Div {
-    let name = (!named_already).then(|| {
-        div()
-            .debug_selector(|| "agent-tabs-name".into())
-            .flex_none()
-            .text_color(rgb(TEXT_MUTED))
-            .child(NAME)
-    });
+pub fn empty_line() -> Div {
     // The keys the list of the shortcuts has for a new pane.
     let keys = shortcuts::all()
         .iter()
@@ -549,8 +551,6 @@ pub fn empty_line(named_already: bool) -> Div {
         .min_w_0()
         .flex()
         .items_center()
-        .gap(m(2. * PAD_SMALL))
-        .children(name)
         .child(
             div()
                 .debug_selector(|| "agent-tabs-empty-words".into())

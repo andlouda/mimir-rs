@@ -99,9 +99,16 @@ pub struct Framing {
     /// The title of the window, where it says more than the name of the
     /// program: the name of an instance beside the user's own, the word
     /// for a run a test drives (`docs/SPEC.md`, "Instanzen", "Testmodus").
-    /// The system's bar shows it; where Mimir draws the bar, the strip
-    /// does, so that neither mark is lost with the bar.
+    /// The system's bar shows it, where there is one to be seen; the corner
+    /// of the strip says it on hover, whole (`crate::corner`).
     pub title: Option<String>,
+    /// The name of the instance, for another one than the user's own. The
+    /// corner of the strip shows it at all times, whoever draws the bar of
+    /// the window: a compositor can hide the system's bar without Mimir
+    /// hearing of it.
+    pub instance: Option<String>,
+    /// A test drives this run. The corner shows that at all times too.
+    pub test_mode: bool,
     /// Who draws the bar, as the setting says.
     pub choice: WindowBar,
     pub system: WindowSystem,
