@@ -479,8 +479,8 @@ impl Call {
                 all_flags & !libc::MSG_OOB
             };
             let address = instead.or(sent.address.as_deref());
-            let handed = sender.map_or(Handed::NotTaken, |(hand, sender)| {
-                hand.send(&Job {
+            let handed = match sender {
+                Some((hand, sender)) => hand.send(&Job {
                     socket: self.socket.as_fd(),
                     bytes: &bytes,
                     flags,
@@ -488,8 +488,9 @@ impl Call {
                     carried: &sent.carried,
                     sender,
                     still_asked: &|| sys::still_asked(listener, id),
-                })
-            });
+                }),
+                None => Handed::NotTaken,
+            };
             let went = match handed {
                 Handed::Went(went) => went.map_err(io::Error::from_raw_os_error),
                 Handed::NotTaken => {
