@@ -24,7 +24,7 @@ Mimir ist ein Linux-Terminal für Coding-Agenten auf SSH-Hosts. Es zeigt, was je
 
 ## Nicht bauen
 
-Befehlsvorlagen, Workflows, Playbooks, Befehlshistorie, .env-Betrachter, SFTP-Dateibrowser, Projekte und Tasks, Unterstützung für Codex/Gemini/Aider/Hermes, Windows, macOS, WSL. Aufnahme/GIF, Sync-Server, Sprachsteuerung, Helfer-Binary, DLP-Gateway und Container-Verwaltung (weitere Laufzeiten einer Pane wie podman oder Kata; Vorgabe des Eigentümers vom 30. Dezember 2026: "erstmal MVP dann container verwaltung") sind als "Später" markiert: nicht bauen, aber die Architektur nicht dagegen verbauen.
+Workflows, Playbooks, .env-Betrachter, SFTP-Dateibrowser, Projekte und Tasks, Unterstützung für Gemini/Aider/Hermes, Windows, macOS, WSL. Aufnahme/GIF, Sync-Server, Sprachsteuerung, Helfer-Binary, DLP-Gateway und Container-Verwaltung (weitere Laufzeiten einer Pane wie podman oder Kata; Vorgabe des Eigentümers vom 30. Dezember 2026: "erstmal MVP dann container verwaltung") sind als "Später" markiert: nicht bauen, aber die Architektur nicht dagegen verbauen. Ebenfalls "Später", nach dem MVP (Vorgaben des Eigentümers vom 31. Dezember 2026): die rechte Seitenleiste der Go-Version mit Snippets und Commands (Befehlsvorlagen und Befehlshistorie; Files bleibt ausgenommen) und Hooks für Codex über einen Adapter ("codex hooks dann bestenfalls noch zu haben die halt dan ndas schlimmste verhindern wie RM und so"); mehr von Codex (Sitzungsdateien, Wiederaufnehmen) nur auf sein Wort.
 
 Wenn eine Aufgabe etwas davon zu verlangen scheint: nachfragen, nicht einbauen.
 
