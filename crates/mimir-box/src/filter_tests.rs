@@ -368,6 +368,64 @@ fn there_is_no_way_past_the_calls_that_are_asked_about() {
     }
 }
 
+/// Fails if the hand of a box can make a call it is not made for: only its
+/// one channel is read from, and whatever opens, connects, starts, looks into
+/// another process or changes a mount ends it. To see it fail: let one more
+/// call through in [`of_the_hand`].
+#[test]
+fn the_hand_can_receive_send_close_and_end_and_nothing_else() {
+    let rules = of_the_hand(7).expect("a filter for this machine");
+    let machine = THIS_MACHINE.expect("known");
+    let got = |call, first: u64, second: u64| {
+        let arguments = [first, second, 0, 0, 0, 0];
+        given(&rules, &looked_at(call, machine, arguments))
+    };
+    assert_eq!(got(libc::SYS_recvmsg, 7, 0), LET);
+    assert_eq!(got(libc::SYS_recvmsg, 8, 0), END);
+    assert_eq!(got(libc::SYS_sendmsg, 8, 0), LET);
+    assert_eq!(got(libc::SYS_close, 8, 0), LET);
+    assert_eq!(got(libc::SYS_exit_group, 0, 0), LET);
+    // Whether a descriptor is open, and never another one of it.
+    assert_eq!(got(libc::SYS_fcntl, 8, libc::F_GETFD as u64), LET);
+    for other in [libc::F_DUPFD, libc::F_SETFD, libc::F_SETFL, libc::F_SETOWN] {
+        assert_eq!(got(libc::SYS_fcntl, 8, other as u64), END, "{other}");
+    }
+    for call in [
+        libc::SYS_openat,
+        libc::SYS_read,
+        libc::SYS_write,
+        libc::SYS_socket,
+        libc::SYS_connect,
+        libc::SYS_sendto,
+        libc::SYS_sendmmsg,
+        libc::SYS_dup,
+        libc::SYS_clone,
+        libc::SYS_execve,
+        libc::SYS_mount,
+        libc::SYS_umount2,
+        libc::SYS_unshare,
+        libc::SYS_setns,
+        libc::SYS_ptrace,
+        libc::SYS_process_vm_writev,
+        libc::SYS_pidfd_getfd,
+        libc::SYS_kill,
+        libc::SYS_mmap,
+        libc::SYS_mprotect,
+        libc::SYS_prctl,
+        libc::SYS_capset,
+        libc::SYS_io_uring_setup,
+    ] {
+        assert_eq!(got(call, 7, libc::F_GETFD as u64), END, "{call}");
+    }
+    // A call of another kind of machine has other numbers.
+    let another = looked_at(libc::SYS_sendmsg, 0x4000_0003, [7, 0, 0, 0, 0, 0]);
+    assert_eq!(given(&rules, &another), END);
+    if cfg!(target_arch = "x86_64") {
+        let second_way = libc::SYS_sendmsg + SECOND_WAY as libc::c_long;
+        assert_eq!(got(second_way, 7, 0), END);
+    }
+}
+
 /// Fails if the lines are put together with a mark that is missing or lies
 /// behind: such a filter would be none, and it has to be no filter at all.
 #[test]

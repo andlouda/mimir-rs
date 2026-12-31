@@ -53,6 +53,29 @@ fn what_goes_beside_a_message_is_read_by_its_own_lengths() {
     assert_eq!(carried(&[0; 12]).0, Ok(()));
 }
 
+/// Finding H1 of the review of `w-box8`. Fails if a message with a descriptor
+/// is not marked as one, or loses the mark once the descriptor has gone with
+/// the first piece of a stream: the hand of the box would be given a part of
+/// it. Take the line out of `Sent::carry` that sets it.
+#[test]
+fn a_message_that_carries_a_descriptor_stays_marked() {
+    let handle = sys::handle_of(std::process::id()).expect("a handle on this process");
+    let own = anything();
+    let number = own.as_raw_fd().to_ne_bytes();
+    let body = [&number[..], &[0; 4]].concat();
+    let mut sent = Sent {
+        beside: record(20, libc::SOL_SOCKET, libc::SCM_RIGHTS, &body),
+        ..Sent::default()
+    };
+    assert!(!sent.carries);
+    let how = sent.carry(handle.as_fd(), &|| Some(OWN));
+    assert_eq!((how, sent.carried.len()), (Ok(()), 1));
+    sent.carried.clear();
+    assert!(sent.carries);
+    let marks = record(20, libc::SOL_IP, 1, &[7, 0, 0, 0, 0, 0, 0, 0]);
+    assert!(!carried(&marks).1.carries);
+}
+
 /// Finding L2. Fails (by a panic, which was the end of the guard) if a length
 /// a program wrote is added to anything without a look: near the end of the
 /// numbers, in the first record or in one behind it, also with a cut one.
