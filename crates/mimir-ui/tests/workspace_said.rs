@@ -281,7 +281,12 @@ fn that_a_box_names_no_sender_is_said_for_each_pane_and_goes_with_it(cx: &mut Te
     assert_eq!(said(&mut setup), [(kind, words(2))]);
     setup.event(Event::PaneClosed { pane: PaneId(2) });
     setup.cx.run_until_parked();
-    assert!(said(&mut setup).iter().all(|(said, _)| *said != kind));
+    // That the pane with the keyboard has ended is said before it, and would
+    // cover it: closed, nothing is left.
+    let first: Vec<_> = said(&mut setup).into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(first, [MessageKind::Note]);
+    press(&mut setup, &MessageKind::Note.close_selector(0));
+    assert_eq!(said(&mut setup), []);
 }
 
 /// The line over a pane that takes no input: closed, and back with the next

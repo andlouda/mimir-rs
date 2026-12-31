@@ -330,6 +330,8 @@ for n in range(20):
     senders.add(struct.unpack("iII", beside[0][2][:12])[0])
     wrong += data != b"%d" % n
 print("after", sorted(senders), wrong, "in time" if time.monotonic() - began < 12 else "late")
+# Ended, and not only left alone: what was stopped still has what it was given.
+left = hand()
 if how == "stop":
     # What was stopped does not go on later.
     try:
@@ -338,7 +340,7 @@ if how == "stop":
         pass
 time.sleep(0.3)
 print("nothing more" if nothing_waits(b) == "nothing" else "a message twice")
-print("the hand is", "there" if hand() else "gone")
+print("the hand is", "there" if left or hand() else "gone")
 "#;
 
 /// Finding M2 of the review of `w-box8`. Fails if a program that ends the
