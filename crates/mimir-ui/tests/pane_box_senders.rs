@@ -115,6 +115,12 @@ s.sendto(b"x", r.getsockname())
 print("sendto a name", who(arrived(r)[0], me))
 s.sendmsg([b"x"], [], 0, r.getsockname())
 print("sendmsg to a name", who(arrived(r)[0], me))
+# As a program writes it, without the beginning the guard gives every name of
+# a box: only the address that was judged leads there.
+s.sendto(b"x", "\0mimir-senders-%d" % me)
+print("sendto the bare name", who(arrived(r)[0], me))
+s.sendmsg([b"x"], [], 0, "\0mimir-senders-%d" % me)
+print("sendmsg to the bare name", who(arrived(r)[0], me))
 
 c, d = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
 asks(d)
@@ -147,7 +153,9 @@ print("a child", who(heard, child), "another" if child != me else "the same")
 /// arrives, with the descriptor, and says 0: the outer process sends those
 /// itself, because closing one can hang (finding H1 of the review of
 /// `w-box8`). The last line is what Chromium does: a child says who it is to
-/// the process that made it.
+/// the process that made it. Ends at the bare name with "refused" (111) where
+/// the hand is given the address the program wrote in the place of the judged
+/// one (`sent.address` for `address` in `Call::send`).
 #[tokio::test(flavor = "multi_thread")]
 async fn whoever_receives_in_a_box_hears_who_sent() {
     let Some(place) = with_python() else { return };
@@ -162,6 +170,8 @@ async fn whoever_receives_in_a_box_hears_who_sent() {
             "sendmmsg went own",
             "sendto a name own",
             "sendmsg to a name own",
+            "sendto the bare name own",
+            "sendmsg to the bare name own",
             "sendmsg on a stream own",
             "with a descriptor 0 through",
             "a child own another",
@@ -245,6 +255,8 @@ for name, process in (("the first process", 1), ("the hand", hand())):
         lambda: attaches(process),
     ]
     print(name, "is looked into:", [n for n, look in enumerate(looks) if not refused(look)])
+    # What the system says of a process that is not dumpable is not its user's.
+    print(name, "is dumpable:", os.stat(at + "status").st_uid == os.getuid())
 
 for which in (signal.SIGKILL, signal.SIGSTOP):
     os.kill(1, which)
@@ -265,8 +277,10 @@ else:
 /// there are, whether a filter lies over the process (2), and that it gains
 /// no right (1). The first process has one thread and no right, as without a
 /// hand. Fails as well if a program can look into one of the two, by any of
-/// seven ways: take `set_dumpable_behavior` **and** `keep_one_right` out, or
-/// the program would still be refused by the other one. The last line: a
+/// seven ways. Two things keep it out, and each is seen by itself: the right
+/// it lacks in the line of rights, and the mark "not dumpable" by whose the
+/// files about the process are (take `set_dumpable_behavior` out of
+/// `stand_ready`, and only that line changes). The last line: a
 /// program still has no right to give itself other mounts (`EPERM`, 1).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_right_of_the_hand_is_nobody_elses_and_nobody_looks_into_it() {
@@ -280,7 +294,9 @@ async fn the_right_of_the_hand_is_nobody_elses_and_nobody_looks_into_it() {
             "the first process 0 0 0 0 1 2 1",
             "the hand 0 200000 200000 0 1 2 1",
             "the first process is looked into: []",
+            "the first process is dumpable: False",
             "the hand is looked into: []",
+            "the hand is dumpable: False",
             "after the signals own",
             "no namespace for mounts 1",
         ],
@@ -331,13 +347,48 @@ print("the hand is", "there" if hand() else "gone")
 #[tokio::test(flavor = "multi_thread")]
 async fn without_its_hand_a_box_sends_as_before_there_was_one() {
     let Some(place) = with_python() else { return };
-    for (how, is_there) in [("kill", "gone"), ("stop", "gone"), ("limit", "there")] {
+    for how in ["kill", "stop", "limit"] {
         let words = [how.to_owned()];
         let said = python_says(&place, &format!("{HEARS}{WITHOUT}"), &words).await;
-        let expected =
-            format!("before own\nafter [0] 0 in time\nnothing more\nthe hand is {is_there}\n");
+        // Gone each time: that is what the user is told by.
+        let expected = "before own\nafter [0] 0 in time\nnothing more\nthe hand is gone\n";
         assert_eq!(said, expected, "{how}");
     }
+}
+
+/// A child sends while the hand is stopped, and is killed while it waits.
+/// Then the hand goes on, or is killed as well.
+const LATE: &str = r#"
+a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+asks(b)
+for how in (signal.SIGCONT, signal.SIGKILL):
+    it = hand()
+    os.kill(it, signal.SIGSTOP)
+    child = os.fork()
+    if child == 0:
+        a.sendmsg([b"late"])
+        os._exit(0)
+    time.sleep(1)
+    os.kill(child, signal.SIGKILL)
+    ended = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    os.kill(it, how)
+    time.sleep(1)
+    print("it waited" if ended == -9 else "it was done", nothing_waits(b))
+a.sendmsg([b"x"])
+print("then", arrived(b)[0], nothing_waits(b))
+"#;
+
+/// Finding M1 of the review of `w-box9`. Fails if a message arrives from a
+/// process that was dead before it left: the outer process stood at a stopped
+/// hand with it, and sends it itself once the hand is gone. Without a hand
+/// it looks right before it sends whether the call still waits. Take the look
+/// at the end of `Hand::send` out, and the second line says "something".
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_arrives_from_a_process_that_was_dead_before() {
+    let Some(place) = with_python() else { return };
+    let said = python_says(&place, &format!("{HEARS}{LATE}"), &[]).await;
+    let expected = "it waited nothing\nit waited nothing\nthen 0 nothing\n";
+    assert_eq!(said, expected);
 }
 
 /// Sends for a second, as fast as it goes, and ends the hand meanwhile.
@@ -387,7 +438,7 @@ async fn a_hand_ended_amidst_its_work_costs_no_message_without_a_word() {
 
 /// Closes the pane of a box in which `sleep` runs for `word` seconds, and
 /// fails if any of it is left after a while: that process, or the outer one.
-async fn ends_with_its_pane(place: &Place, code: &str, word: &str, said: &str) -> bool {
+async fn ends_with_its_pane(place: &Place, code: &str, word: &str, said: &str) {
     let home = place.variable("HOME").expect("a home");
     std::fs::write(Path::new(&home).join("try.py"), code).expect("written");
     let script = format!("sleep {word} & python3 -I \"$HOME/try.py\"; wait");
@@ -403,12 +454,7 @@ async fn ends_with_its_pane(place: &Place, code: &str, word: &str, said: &str) -
         assert!(began.elapsed() < PATIENCE, "it runs on without a pane");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    if heard.contains("not here") {
-        skip(&heard);
-        return false;
-    }
     assert!(heard.contains(said), "{heard}");
-    true
 }
 
 /// Stops the hand, so that it does nothing by itself any more.
@@ -428,74 +474,54 @@ async fn a_hand_that_stands_still_keeps_no_box() {
     // `says` waits for the end of the box, and gives up after a while.
     assert_eq!(python_says(&place, &code, &[]).await, "stopped.\n");
     let word = format!("7{}", std::process::id());
-    assert!(ends_with_its_pane(&place, &code, &word, "stopped.").await);
+    ends_with_its_pane(&place, &code, &word, "stopped.").await;
 }
 
-/// Mounts a file system of its own in a sandbox inside the box, of one file,
-/// served by a process that never answers when somebody closes it (`FLUSH`),
-/// and sends that file over a socket. Says "hangs." once somebody else closes
-/// a copy of it: only the guard has one.
-const HANGS: &str = r#"
-def not_here(what, error):
-    print("not here: %s %s." % (what, error), flush=True)
-    os._exit(0)
+/// Looks for the device by which a program serves a file system of its own
+/// (`fuse`), at its name and by making it anew, in the box and in a sandbox
+/// inside it where the program has every right of its own.
+const SERVES_FILES: &str = r#"
+import stat
 
+def tries(where):
+    said = []
+    try:
+        os.open("/dev/fuse", os.O_RDWR)
+        said.append("there")
+    except OSError as error:
+        said.append(error.errno)
+    try:
+        at = "/tmp/fuse-%s" % where
+        os.mknod(at, stat.S_IFCHR | 0o600, os.makedev(10, 229))
+        os.open(at, os.O_RDWR)
+        said.append("made")
+    except OSError as error:
+        said.append("refused" if error.errno in (1, 13) else error.errno)
+    print(where, *said)
+
+tries("box")
 user, group = os.getuid(), os.getgid()
-held = "/tmp/held"
-open(held, "w").close()
 NEWUSER, NEWNS = 0x10000000, 0x00020000
 if libc.unshare(NEWUSER | NEWNS) != 0:
-    not_here("unshare", ctypes.get_errno())
-try:
+    print("no sandbox", ctypes.get_errno())
+else:
     for name, text in (("setgroups", "deny"), ("uid_map", "%d %d 1" % (user, user)),
                        ("gid_map", "%d %d 1" % (group, group))):
         with open("/proc/self/" + name, "w") as file:
             file.write(text)
-    device = os.open("/dev/fuse", os.O_RDWR)
-except OSError as error:
-    not_here("fuse", error.errno)
-how = b"fd=%d,rootmode=100644,user_id=%d,group_id=%d" % (device, user, group)
-if libc.mount(b"held", held.encode(), b"fuse", 6, how) != 0:
-    not_here("mount", ctypes.get_errno())
-
-if os.fork() == 0:
-    def answer(which, body=b"", error=0):
-        os.write(device, struct.pack("IiQ", 16 + len(body), error, which) + body)
-    while True:
-        asked = os.read(device, 1 << 20)
-        length, call, which = struct.unpack("IIQ", asked[:16])
-        if call == 26:    # INIT
-            answer(which, struct.pack("4I2H2I2H8I", 7, 31, 0, 0, 1, 1, 4096, 1, 1, 0, *[0] * 8))
-        elif call == 3:   # GETATTR
-            answer(which, struct.pack("Q2I6Q10I", 1, 0, 0, 1, 0, 0, 0, 0, 0,
-                                      0, 0, 0, 0o100644, 1, user, group, 0, 4096, 0))
-        elif call == 14:  # OPEN
-            answer(which, struct.pack("Q2I", 1, 0, 0))
-        elif call == 25:  # FLUSH: whoever closes waits for this one
-            print("hangs.", flush=True)
-        elif call == 18:  # RELEASE
-            answer(which)
-        elif call not in (2, 36, 42):  # those want no answer
-            answer(which, error=-38)
-
-os.close(device)
-file = os.open(held, os.O_RDONLY)
-a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-a.sendmsg([b"x"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack("i", file))])
-signal.pause()
+    tries("sandbox")
 "#;
 
-/// Finding H1 of the review of `w-box8`, as it was found. Fails if closing a
-/// descriptor that travels with a message can keep a box: no signal ends the
-/// wait for `FLUSH`, so whoever closes must not be one the box waits for. To
-/// see it fail: have the first process inside close it (the branch `w-box8`).
-/// Skipped where a sandbox in a box can mount no such file system.
+/// Finding H1 of the review of `w-box8` needs a file system the box serves
+/// itself and never answers for: closing a file of one waits, and no signal
+/// ends that. Fails if a program in a box could have one: let `fuse` into
+/// `OF_DEVICES` in `pane_box/plan.rs` (2: no such file). If it is ever let in,
+/// this needs a test that such a file, sent over a socket, keeps no box.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_descriptor_nobody_can_close_keeps_no_box() {
+async fn a_program_in_a_box_serves_no_file_system_of_its_own() {
     let Some(place) = with_python() else { return };
-    let word = format!("6{}", std::process::id());
-    let code = format!("{HEARS}{HANGS}");
-    ends_with_its_pane(&place, &code, &word, "hangs.").await;
+    let said = python_says(&place, &format!("{HEARS}{SERVES_FILES}"), &[]).await;
+    assert_eq!(said, "box 2 refused\nsandbox 2 refused\n");
 }
 
 /// Sends single messages to the name that is the first word, in each way.
@@ -521,8 +547,10 @@ fn outside(name: &str) -> UnixDatagram {
 
 /// Fails if the hand is a way out: a single message to a name that is no
 /// file and was bound outside the box is still refused (13), and nothing
-/// arrives. Let `Hand::send` take what `reach::judge` has not let through,
-/// or hand it the address the program wrote in the place of the judged one.
+/// arrives. It ends at the judgement and never comes to the hand: let
+/// `Call::attempt` go on where `reach::judge` says no. That the hand gets the
+/// judged address and not the written one is seen by the bare name in
+/// `whoever_receives_in_a_box_hears_who_sent`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_to_a_socket_outside_is_still_refused() {
     let Some(place) = with_python() else { return };

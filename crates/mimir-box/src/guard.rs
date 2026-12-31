@@ -61,11 +61,11 @@ pub(crate) const HANDED: &str = "MIMIR_BOX_GUARD";
 const HANDING_OVER: Duration = Duration::from_secs(10);
 
 /// The most threads that judge at once.
-const MOST_JUDGES: usize = 16;
+pub(crate) const MOST_JUDGES: usize = 16;
 /// How many of them open files at once: on a disk that does not answer all of
 /// them would hang, and a connection to the network waits for nobody's disk.
 /// One more waits for its turn.
-const MOST_AT_FILES: usize = 8;
+pub(crate) const MOST_AT_FILES: usize = 8;
 /// How long one of them has for a try at a call that opens a file, and for
 /// any other. Nothing in either waits for the other end. The second opens
 /// nothing that could hang; it takes long only on a machine that has come to a

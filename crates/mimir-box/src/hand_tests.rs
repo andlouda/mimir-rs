@@ -15,6 +15,7 @@ use rustix::net::sockopt::set_socket_passcred;
 use rustix::process::{kill_process, Signal};
 
 use super::*;
+use crate::hand_words::LONGEST_NAME;
 
 /// A hand that serves in a thread of this test, as it serves in its process.
 /// The thread ends when the hand is dropped.
@@ -284,9 +285,79 @@ fn nothing_is_sent_for_whoever_no_longer_waits() {
     // The hand is there for the next one.
     assert_eq!(hand.send(&job(&from, b"next", me())), Handed::Went(Ok(4)));
     assert_eq!(arrived(&to).0, b"next");
-    // Where there is no hand, nobody is asked: whoever sends then looks itself.
-    assert_eq!(Hand::nobody().send(&late), Handed::NotTaken);
-    assert_eq!(asked.get(), 1);
+    // Also where there is no hand (any more): the outer process sends then,
+    // and may have stood in line for one until now.
+    assert_eq!(Hand::nobody().send(&late), Handed::Gone);
+    assert_eq!(asked.get(), 2);
+}
+
+/// Finding M1 of the review of `w-box9`. Fails if a message goes back to be
+/// sent by the outer process although whoever asked was killed, or was told
+/// "timed out", while it stood at a hand that then ended: it would arrive
+/// from nobody, or twice. To see it fail: take the look at the end of
+/// `Hand::send` out. The hand ends at each of the points where it can, and
+/// the caller is there until then.
+#[test]
+fn nothing_goes_back_to_be_sent_for_whoever_is_gone_meanwhile() {
+    // Before a word, and after "ready", where the look before the word to go
+    // on still found the caller waiting.
+    for says_ready in [false, true] {
+        let (tell, told) = mpsc::channel::<()>();
+        let (hand, there) = instead_of_a_hand(move |theirs| {
+            receive(&theirs, &mut [0_u8; HEAD]).expect("shown");
+            if says_ready {
+                send_all(&theirs, &written(READY)).expect("said");
+            }
+            drop(theirs);
+            drop(tell);
+        });
+        let (from, to) = a_pair_that_asks();
+        let looks = std::cell::Cell::new(0);
+        let still_asked = || {
+            // The other end is closed for certain once this is over.
+            let _ = told.recv();
+            looks.set(looks.get() + 1);
+            says_ready && looks.get() == 1
+        };
+        let late = Job {
+            still_asked: &still_asked,
+            ..job(&from, b"late", me())
+        };
+        assert_eq!(hand.send(&late), Handed::Gone, "{says_ready}");
+        assert_eq!(looks.get(), 1 + i32::from(says_ready));
+        there.join().expect("no panic");
+        assert!(nothing_arrived(&to));
+    }
+}
+
+/// Finding L1 of the review of `w-box9`. Fails if a message leaves for an
+/// address that was judged long ago: whoever stood here for longer than a
+/// moment comes back to be judged anew, whether the hand is there or not.
+#[test]
+fn an_address_judged_long_ago_is_judged_anew() {
+    for goes_on in [true, false] {
+        let (hand, there) = instead_of_a_hand(move |theirs| {
+            receive(&theirs, &mut [0_u8; HEAD]).expect("shown");
+            std::thread::sleep(JUDGED_FOR);
+            if !goes_on {
+                return TAKEN_BACK;
+            }
+            send_all(&theirs, &written(READY)).expect("said");
+            let mut word = [GO];
+            receive(&theirs, &mut word).expect("a word");
+            send_all(&theirs, &written(READY)).expect("said");
+            word[0]
+        });
+        let (from, to) = a_pair_that_asks();
+        let address = address_of(b"a name nobody has");
+        let named = Job {
+            to: Some(&address),
+            ..job(&from, b"x", me())
+        };
+        assert_eq!(hand.send(&named), Handed::Busy, "{goes_on}");
+        assert_eq!(there.join().expect("no panic"), TAKEN_BACK);
+        assert!(nothing_arrived(&to));
+    }
 }
 
 /// Fails if a hand that is gone is waited for, or asked again and again: the
@@ -336,10 +407,10 @@ fn a_hand_that_ends_before_it_has_everything_has_sent_nothing() {
 
 /// Finding M2: a program can take the descriptors of the hand away
 /// (`prlimit`). Fails if a hand that did not get the socket is taken for one
-/// that sent, or is given up: it says so, whoever asked sends, and the next
-/// message is tried again.
+/// that sent, or if it stays: it is of no use any more, and only one that is
+/// gone is seen from outside, so that the user is told.
 #[test]
-fn a_hand_without_room_for_the_socket_says_so_and_stays() {
+fn a_hand_without_room_for_the_socket_says_so_and_is_given_up() {
     // As the hand sees it: a head arrives, and nothing beside it.
     let (ours, theirs) = pair().expect("a pair");
     let serves = std::thread::spawn(move || serves(&theirs));
@@ -352,17 +423,18 @@ fn a_hand_without_room_for_the_socket_says_so_and_stays() {
 
     // As the outer process sees it.
     let (hand, there) = instead_of_a_hand(|theirs| {
-        for _ in 0..2 {
-            receive(&theirs, &mut [0_u8; HEAD]).expect("shown");
-            send_all(&theirs, &written(None)).expect("said");
-        }
+        receive(&theirs, &mut [0_u8; HEAD]).expect("shown");
+        send_all(&theirs, &written(None)).expect("said");
+        // The end: nobody has the other side open any more.
+        receive(&theirs, &mut [0_u8; 1]).is_err()
     });
-    let (from, _to) = a_pair_that_asks();
+    let (from, to) = a_pair_that_asks();
     for _ in 0..2 {
         assert_eq!(hand.send(&job(&from, b"x", me())), Handed::NotTaken);
-        assert!(hand.number_of(me()).is_some(), "it was given up");
+        assert_eq!(hand.number_of(me()), None);
     }
-    there.join().expect("no panic");
+    assert!(there.join().expect("no panic"));
+    assert!(nothing_arrived(&to));
 }
 
 /// Fails if a message the hand had whole is sent a second time where its

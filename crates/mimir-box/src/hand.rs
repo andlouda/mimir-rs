@@ -52,8 +52,10 @@ use rustix::pipe::PipeFlags;
 use rustix::process::{DumpableBehavior, Gid, Pid, Uid};
 use rustix::thread::{CapabilitySet, CapabilitySets};
 
-use crate::guard::{timespec, Stem};
-use crate::members::said_in;
+use crate::guard::{timespec, Stem, MOST_AT_FILES, MOST_JUDGES};
+use crate::hand_words::{
+    level_in, name_in, number_in, read_word, written, Head, Word, HEAD, READY, WORD,
+};
 use crate::message::LONGEST_MESSAGE;
 use crate::{filter, sys, walls};
 
@@ -64,28 +66,26 @@ const HANDED: &str = "MIMIR_BOX_HAND";
 /// each of its words. Nothing the hand does waits for anybody else: it takes
 /// longer only where it was stopped, or on a machine at a standstill.
 const WITHIN: Duration = Duration::from_secs(5);
+/// How long it has to become one: as long as the first process inside has to
+/// hand the guard over. A box that begins without a hand has none for good.
+const STARTS_WITHIN: Duration = Duration::from_secs(10);
 /// How long is waited for the end of a hand that was ended.
 const ENDS_WITHIN: Duration = Duration::from_secs(2);
 /// How many calls may stand at the hand at once. The threads that judge are
-/// shared with every other call of the box: some are always left for those.
-const MOST_AT_THE_HAND: usize = 8;
-/// How long until a call comes back that found no place there.
-pub(crate) const A_TURN: Duration = Duration::from_millis(2);
-/// How long what stands before a message is, where the name begins in it, and
-/// how long a word of the hand is.
-const HEAD: usize = 128;
-const NAME_AT: usize = 20;
-const WORD: usize = 12;
-/// The longest name that is no file (`struct sockaddr_un`, without the byte 0
-/// it begins with).
-const LONGEST_NAME: usize = 107;
+/// shared with every other call of the box, and so many of them may hang at
+/// files at the same time: some are left all the same.
+const MOST_AT_THE_HAND: usize = 4;
+const _: () = assert!(MOST_AT_THE_HAND + MOST_AT_FILES < MOST_JUDGES);
+/// How long until a call comes back that found no place there. It is judged
+/// anew then, which is work.
+pub(crate) const A_TURN: Duration = Duration::from_millis(10);
+/// How old what was judged of an address may be when it is used. A call that
+/// stood here for longer comes back and is judged anew.
+const JUDGED_FOR: Duration = Duration::from_secs(1);
 /// What the outer process says once the hand has the socket: that the bytes
 /// follow, or that the message is taken back.
 const GO: u8 = 1;
 const TAKEN_BACK: u8 = 0;
-/// The line in which the system says which number a process has in each
-/// process namespace it is seen from (`proc_pid_status(5)`).
-const NUMBERS: &str = "NStgid:";
 
 /// One message for the hand: the copies the outer process judged.
 pub(crate) struct Job<'a> {
@@ -100,10 +100,10 @@ pub(crate) struct Job<'a> {
     pub(crate) to: Option<&'a [u8]>,
     /// Who sends, by the number it has in the box ([`Hand::number_of`]).
     pub(crate) sender: u32,
-    /// Whether whoever asked still waits for this call. Asked once more
-    /// right before the word to go on: a message may have waited for the one
-    /// before it, and the number of its sender names that process only for as
-    /// long as it waits.
+    /// Whether whoever asked still waits for this call. Asked once more right
+    /// before the word to go on, and before a message goes back that the hand
+    /// did not take: it may have waited here for long, and nothing is sent
+    /// for whoever is gone or was told that the call failed.
     pub(crate) still_asked: &'a dyn Fn() -> bool,
 }
 
@@ -118,127 +118,12 @@ pub(crate) enum Handed {
     /// gone, so it is not sent a second time.
     Unknown,
     /// The hand has not sent it and never will: there is none, it is gone, or
-    /// the message is not one for it. Whoever asked sends it.
+    /// the message is not one for it. The outer process sends it, at once:
+    /// that the call still waits was seen last of all.
     NotTaken,
-    /// Others stand before it: to be asked again in a moment.
+    /// Others stand before it, or it stood here for so long that its address
+    /// has to be judged anew: to be tried again in a moment.
     Busy,
-}
-
-/// What stands before a message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Head<'a> {
-    pub(crate) sender: u32,
-    pub(crate) flags: i32,
-    /// How many bytes follow.
-    pub(crate) length: usize,
-    /// The name it goes to, where the message has one.
-    pub(crate) name: Option<&'a [u8]>,
-}
-
-impl<'a> Head<'a> {
-    /// As it is written. `None` for one that is not within the bounds
-    /// [`Head::read`] holds.
-    pub(crate) fn bytes(&self) -> Option<[u8; HEAD]> {
-        let name = self.name.unwrap_or_default();
-        if self.sender == 0 || self.length > LONGEST_MESSAGE || name.len() > LONGEST_NAME {
-            return None;
-        }
-        let mut bytes = [0_u8; HEAD];
-        bytes[..4].copy_from_slice(&self.sender.to_ne_bytes());
-        bytes[4..8].copy_from_slice(&self.flags.to_ne_bytes());
-        bytes[8..12].copy_from_slice(&u32::try_from(self.length).ok()?.to_ne_bytes());
-        bytes[12] = u8::try_from(name.len()).ok()?;
-        bytes[13] = u8::from(self.name.is_some());
-        bytes[NAME_AT..NAME_AT + name.len()].copy_from_slice(name);
-        Some(bytes)
-    }
-
-    /// As it is read, with every bound held: nothing is read for a number
-    /// that is out of them.
-    pub(crate) fn read(bytes: &'a [u8; HEAD]) -> Option<Self> {
-        let number = |at: usize| {
-            let four = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
-            u32::from_ne_bytes(four)
-        };
-        let sender = number(0);
-        let flags = i32::from_ne_bytes(number(4).to_ne_bytes());
-        let length = usize::try_from(number(8)).ok()?;
-        let named = usize::from(bytes[12]);
-        if sender == 0 || length > LONGEST_MESSAGE || named > LONGEST_NAME {
-            return None;
-        }
-        let name = match bytes[13] {
-            0 if named == 0 => None,
-            1 => Some(&bytes[NAME_AT..NAME_AT + named]),
-            _ => return None,
-        };
-        let is_free = |part: &[u8]| part.iter().all(|byte| *byte == 0);
-        let is_whole = is_free(&bytes[14..NAME_AT]) && is_free(&bytes[NAME_AT + named..]);
-        is_whole.then_some(Self {
-            sender,
-            flags,
-            length,
-            name,
-        })
-    }
-}
-
-/// A word of the hand: how a call went, or that it has nothing to make one
-/// with (`None`).
-pub(crate) type Word = Option<Result<usize, i32>>;
-/// It is there, or has what it needs.
-const READY: Word = Some(Ok(0));
-
-/// A word as it is written: the error, 0 for none and -1 for "not taken",
-/// and how many bytes went.
-pub(crate) fn written(word: Word) -> [u8; WORD] {
-    let (error, went) = match word {
-        None => (-1, 0),
-        Some(Ok(went)) => (0, u64::try_from(went).unwrap_or(u64::MAX)),
-        // An error has a number above 0.
-        Some(Err(error)) => (if error > 0 { error } else { libc::EIO }, 0),
-    };
-    let mut bytes = [0_u8; WORD];
-    bytes[..4].copy_from_slice(&error.to_ne_bytes());
-    bytes[4..].copy_from_slice(&went.to_ne_bytes());
-    bytes
-}
-
-/// A word as it is read. An error for one the hand does not say.
-pub(crate) fn read_word(bytes: &[u8; WORD]) -> io::Result<Word> {
-    let error = i32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-    let mut went = [0_u8; 8];
-    went.copy_from_slice(&bytes[4..]);
-    let went = usize::try_from(u64::from_ne_bytes(went)).ok();
-    match (error, went) {
-        (0, Some(went)) if went <= LONGEST_MESSAGE => Ok(Some(Ok(went))),
-        (-1, Some(0)) => Ok(None),
-        (1.., Some(0)) => Ok(Some(Err(error))),
-        _ => Err(io::ErrorKind::InvalidData.into()),
-    }
-}
-
-/// The name that is no file which an address says; `None` for every other
-/// address.
-pub(crate) fn name_in(address: &[u8]) -> Option<&[u8]> {
-    let family = u16::from_ne_bytes([*address.first()?, *address.get(1)?]);
-    let is_no_file = i32::from(family) == libc::AF_UNIX && address.get(2) == Some(&0);
-    is_no_file.then(|| &address[3..])
-}
-
-/// At which place the line of numbers of a process says the number it has in
-/// the box, by the line of the first process inside: where that one says 1.
-pub(crate) fn level_in(status_of_first: &str) -> Option<usize> {
-    let numbers: Vec<&str> = said_in(status_of_first, NUMBERS)?
-        .split_whitespace()
-        .collect();
-    (numbers.last() == Some(&"1")).then(|| numbers.len() - 1)
-}
-
-/// The number a process has in the box, by its line of numbers.
-pub(crate) fn number_in(status: &str, level: usize) -> Option<u32> {
-    let number = said_in(status, NUMBERS)?.split_whitespace().nth(level)?;
-    number.parse().ok().filter(|number| *number != 0)
 }
 
 /// A pair of sockets for the outer process and the hand: the end the outer
@@ -387,7 +272,13 @@ impl Hand {
         // From here on a process is there: whatever goes wrong with keeping
         // hold of it ends the box before it begins.
         let process = Process::of(child, waits)?;
-        if matches!(hear(&ours), Ok(word) if word == READY) {
+        let is_there = || -> io::Result<bool> {
+            set_socket_timeout(&ours, Timeout::Recv, Some(STARTS_WITHIN))?;
+            let word = hear(&ours)?;
+            set_socket_timeout(&ours, Timeout::Recv, Some(WITHIN))?;
+            Ok(word == READY)
+        };
+        if is_there().unwrap_or(false) {
             return Ok(Self::at_level(ours, Some(process), level));
         }
         if process.end() {
@@ -457,10 +348,14 @@ impl Hand {
         if self.at_it.fetch_add(1, Ordering::SeqCst) >= MOST_AT_THE_HAND {
             return Handed::Busy;
         }
+        let began = Instant::now();
+        // Only an address was judged: without one there is nothing to look at
+        // again.
+        let is_old = || job.to.is_some() && began.elapsed() >= JUDGED_FOR;
         let mut held = self.held();
         let handed = match held.as_ref() {
             None => Ok(Handed::NotTaken),
-            Some(hand) => through(&hand.channel, &head, job),
+            Some(hand) => through(&hand.channel, &head, job, &is_old),
         };
         let handed = handed.unwrap_or_else(|handed| {
             self.give_up(&mut held);
@@ -468,7 +363,15 @@ impl Hand {
         });
         drop(held);
         drop(turn);
-        handed
+        // All of this may have taken long (finding M1 of the review of
+        // `w-box9`): whoever asked may be dead, or was told that the call has
+        // failed and sends again. The last look stands right before the send,
+        // as it does where there is no hand.
+        match handed {
+            Handed::NotTaken if !(job.still_asked)() => Handed::Gone,
+            Handed::NotTaken if is_old() => Handed::Busy,
+            handed => handed,
+        }
     }
 }
 
@@ -498,8 +401,13 @@ fn start(words: &[OsString], theirs: OwnedFd) -> io::Result<Child> {
 
 /// One message through the hand at the other end of this channel: what became
 /// of it, as an error where the two no longer understand each other and the
-/// hand has to go.
-fn through(channel: &OwnedFd, head: &[u8; HEAD], job: &Job<'_>) -> Result<Handed, Handed> {
+/// hand has to go. `is_old` says whether its address has to be judged anew.
+fn through(
+    channel: &OwnedFd,
+    head: &[u8; HEAD],
+    job: &Job<'_>,
+    is_old: &dyn Fn() -> bool,
+) -> Result<Handed, Handed> {
     match show(channel, head, job.socket) {
         Ok(()) => {}
         // Nothing was written: the hand knows nothing of this message, and
@@ -510,14 +418,20 @@ fn through(channel: &OwnedFd, head: &[u8; HEAD], job: &Job<'_>) -> Result<Handed
     }
     match hear(channel) {
         Ok(Some(Ok(_))) => {}
-        // It did not get the socket: somebody took its descriptors away.
-        Ok(None) => return Ok(Handed::NotTaken),
-        Ok(Some(Err(_))) | Err(_) => return Err(Handed::NotTaken),
+        // Or it did not get the socket: somebody took its descriptors away
+        // (`prlimit`, which a program cannot take back). It is of no use any
+        // more, and one that is gone is seen from outside and said.
+        Ok(None | Some(Err(_))) | Err(_) => return Err(Handed::NotTaken),
     }
-    if !(job.still_asked)() {
+    let back = if !(job.still_asked)() {
+        Some(Handed::Gone)
+    } else {
+        is_old().then_some(Handed::Busy)
+    };
+    if let Some(back) = back {
         // Its word is waited for: then it has closed its descriptor.
         let is_heard = send_all(channel, &[TAKEN_BACK]).and_then(|()| hear(channel));
-        return is_heard.map(|_| Handed::Gone).map_err(|_| Handed::Gone);
+        return is_heard.map(|_| back).map_err(|_| back);
     }
     // It sends nothing of which a byte is missing. Where there are none, the
     // word itself is the last byte.
@@ -712,7 +626,8 @@ fn serve_one(channel: &OwnedFd, who: Who, room: &mut [u8]) -> io::Result<()> {
     let head = Head::read(&head).ok_or_else(wrong)?;
     let bytes = room.get_mut(..head.length).ok_or_else(wrong)?;
     let Some(socket) = socket else {
-        // The kernel had no number for it left (`prlimit`).
+        // The kernel had no number for it left (`prlimit`). The outer process
+        // ends this one then.
         return send_all(channel, &written(None));
     };
     send_all(channel, &written(READY))?;

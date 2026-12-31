@@ -45,6 +45,7 @@ mod files;
 mod filter;
 mod guard;
 mod hand;
+mod hand_words;
 mod left_behind;
 mod members;
 mod message;
