@@ -2,8 +2,9 @@
 //! Panes"; findings M1, M2, M3 and L2 of the review of `cee393bc`): a command
 //! line handed to a program in an option, a setting or a variable; processes
 //! that are ended without their number; files written where they run later or
-//! give access, or deleted outside the directory. Each class with forms the review does not name, and with
-//! the everyday forms beside them that run unasked.
+//! give access, or deleted outside the directory. Each class with forms the
+//! review does not name, and with the everyday forms beside them that run
+//! unasked.
 
 use mimir_judge::command::{auto_limits, Danger, Ground, HardLimit, Place};
 
@@ -472,4 +473,15 @@ fn carried_lines_inside_each_other_end_and_ask() {
     assert!(limits(&nested).contains(&HardLimit::Unread));
     let many = format!("{}make", "CC=gcc ".repeat(100));
     assert!(limits(&many).contains(&HardLimit::Unread));
+}
+
+/// The first of what is found is the reason a client is told. The production
+/// change this fails for: "not all it runs stands on the line" being said of
+/// an `rm` that does stand there.
+#[test]
+fn the_reason_told_is_what_the_carried_line_does() {
+    for command in ["systemd-inhibit rm -rf ~", "hyperfine 'rm -rf x'"] {
+        let first = limits(command).into_iter().next();
+        assert_eq!(first, Some(HardLimit::RemoveInCompound), "{command}");
+    }
 }

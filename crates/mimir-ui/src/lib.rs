@@ -16,6 +16,7 @@ pub mod copied_profiles;
 pub mod data_notice;
 pub mod desktop_notice;
 pub mod distinct;
+pub mod early_events;
 pub mod ending;
 pub mod fonts;
 pub mod gate_changes;

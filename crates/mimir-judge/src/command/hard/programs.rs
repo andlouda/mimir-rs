@@ -159,9 +159,6 @@ impl<'a> Look<'a> {
     /// with the same judge as the line it stands on, and an `rm` in it is
     /// never a command of its own. `here` is where the command stands.
     fn carry(&mut self, carried: &Carried, here: Option<&str>, depth: usize) {
-        if carried.unread {
-            self.hard.push(HardLimit::Unread);
-        }
         for line in &carried.lines {
             self.carried += 1;
             if self.carried > MOST_CARRIED || depth >= MAX_DEPTH {
@@ -184,6 +181,11 @@ impl<'a> Look<'a> {
             }
             let floor = if line.stands_here { here } else { None };
             self.line(&line.text, floor, depth + 1);
+        }
+        // Behind what the lines say: the first of all is the reason told, and
+        // "an `rm`" says more than "not all of it could be read".
+        if carried.unread {
+            self.hard.push(HardLimit::Unread);
         }
     }
 

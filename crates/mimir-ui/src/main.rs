@@ -30,6 +30,7 @@ use mimir_ui::access::{ai_state, audit_state, key_directory, with_commands, Acce
 use mimir_ui::ai_page::{AiPageEvent, AiState};
 use mimir_ui::client::CoreClient;
 use mimir_ui::desktop_notice::SystemNotifier;
+use mimir_ui::early_events::EarlyEvents;
 use mimir_ui::ending::{self, EndSignal};
 use mimir_ui::gate_changes::{
     change_bars, change_sets, lift, log_what_is_owed, say_what_came_to_nothing,
@@ -1541,6 +1542,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
     // come back: the record of their agents is kept from clients from
     // then on, and everything before it ("Aufzeichnung der Agenten").
     let sealer = core.clone();
+    // The core may answer for the first panes before anybody listens to the
+    // workspace below: what it says until then is kept.
+    let early: Rc<RefCell<Option<EarlyEvents>>> = Rc::default();
+    let keeps_early = early.clone();
     let opened = cx
         .open_window(options, move |window, cx| {
             let client: Rc<dyn CoreClient> = Rc::new(core);
@@ -1554,6 +1559,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 }
                 workspace
             });
+            *keeps_early.borrow_mut() = Some(EarlyEvents::of(&workspace, cx));
             workspace.update(cx, |workspace, cx| {
                 // Notices on the desktop are for the user. A run that a
                 // test drives keeps the silent one: no test may put a
@@ -2455,6 +2461,11 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 let _ = refresh.try_send(());
             })
             .detach();
+            // What was said of the first panes meanwhile, before anybody
+            // else can say more.
+            if let Some(early) = early.take() {
+                early.tell_again(&workspace, cx);
+            }
         }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
