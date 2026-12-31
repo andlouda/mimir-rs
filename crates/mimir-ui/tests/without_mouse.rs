@@ -47,11 +47,22 @@ const ACTIONS: [(&str, Way); 2] = [
 ];
 
 /// The clicks and gestures.
-const CLICKS: [(&str, Way); 55] = [
+const CLICKS: [(&str, Way); 58] = [
     ("pointer:click-pane", Action("workspace::FocusLeft")),
     ("click:agent-tab", Action("agent_tabs::NextAgent")),
     ("click:agent-tabs.more-waiting", Action("sidebar::Activate")),
     ("click:agent-tabs.more", Action("agent_tabs::NextAgent")),
+    (
+        "click:corner.hide-sidebar",
+        Action("workspace::ToggleSidebar"),
+    ),
+    (
+        "click:corner.show-sidebar",
+        Action("workspace::ToggleSidebar"),
+    ),
+    // It stands there while the sidebar is away: the same lamp is a stop in
+    // the sidebar, once Ctrl+Shift+B brought that back.
+    ("click:corner.lamp", Action("sidebar::Activate")),
     ("click:window.minimise", Desktop),
     ("click:window.maximise", Desktop),
     ("click:window.restore", Desktop),
