@@ -1,0 +1,59 @@
+w-left, 31 Dec 2026, writer (Opus). Base 52146341 + b7999c59 (cherry-picked). NEVER COMPILED, NO TEST RUN: everything below is from reading.
+
+1. "TRESOR ZU" WITH AN OPEN VAULT
+ It was not the takeover. target/live/pics/v5.png (before the takeover, "Der Tresor ist offen") shows "geschlossen" and "Tresor zu" together already; v11.png after it, the same.
+ Cause: two states read by one tag.
+  - workspace.rs pane_tags / steadfast_tags (6425, 7935 on 52146341) drew the tag from AiState::withheld_panes alone.
+  - That is Gate::withheld_panes (mimir-core/src/access.rs:2831): every pane in State::held whose entry does not pass session_released (access.rs:6569). It passes only if the entry says
+    isolated=false AND carries its seal. State::held loses a pane only when it closes (forget_in, access.rs:2904).
+  - In the pictures Mimir had isolated the pane itself at the start (the notice "Sitzungen aus früheren Läufen beginnen isoliert" is on both). The window then writes isolated=true into the
+    entry. From there no reading of the seals releases it: the tag stood for the rest of the run. After a restart the entry is no "not isolated" one, so the pane is not held: gone.
+  How the entry came to say isolated=true in the lead's run is inferred from the code and the notice, not seen in the store.
+ Two more of the same kind, found on the way:
+  - vault open, entry without a seal, pane not isolated (so after the user lifts it there): the gate keeps it back rightly, the tag said "vault shut".
+  - the gate reads the entry, and the entry is written a while after the click (LAYOUT_QUIET); nothing asked the gate again after the write. A lifted pane kept the tag until any other event.
+ And the missing word the task asked about, a fault of its own: WorkspaceEvent::VaultChanged came only when the status changed (workspace.rs show_profiles, `was != Some(status)`) or for
+ "seals anew". Takeover, master password (typed or by key), way removed, keep only, key added, key of the record anew: open before and after, so nothing was read again.
+ Changed:
+  - Workspace::withheld_mark (workspace/pane_access.rs), the one place both tag lists ask: none where the pane is marked closed (here or elsewhere); "Tresor zu" for Locked, Gone and unknown;
+    else the new words "ungeprüft"/"unchecked" (tags::unchecked_tag, same dashed look), hover says where to confirm.
+  - set_ai_state redraws when `seals` changes, not only the list.
+  - VaultPageEvent::changes_vault (every event named, no `_`); handle_vault_event emits VaultChanged once for all of them after an answer that is no refusal.
+  - main.rs: after the list of sessions is written the state of the gate is asked for again.
+ docs/SPEC.md ("Tresor da, aber gesperrt") has the rule, docs/BLOCKED.md ("Drei Reste") cause, decisions, the question about the word "ungeprüft".
+
+2. WORDS
+ 14 texts in each of de.yml and en.yml. Log: "KI-Arbeit im Pane ..." / "AI work in the pane ..." (the one switch keeps "KI darf arbeiten"). Fixed list: "Das Pane ist offen, ...".
+ The hint in a question names the switch and no longer says the pane needs the keyboard (Ctrl+Shift+T is the one switch now).
+ Log marks (auto_mode_on, pane_auto, ...), keys of the texts and fields on the wire: untouched. What AI clients read (guide.md, mcp.rs, access.rs) still says "auto mode": the wire field is called so.
+
+3. BUTTONS OF THE VAULT PAGE
+ action_row (vault_page.rs) for rows in the page, page::beside for rows in forms; CONTROL_GAP and CONTROL_CLEAR, no number. The arithmetic of the two action columns follows
+ (actions_width_in, way_row_width). Computed: a row of the list in German is 781 of 797 px at 1000 with the sidebar.
+ NOT done: the filter on the page "Protokoll" (audit_page.rs:1698, still 4), in BLOCKED. "Import: replace or keep" is one choice per row, only its row was left as it was.
+
+TESTS (all to be run by the lead)
+ tests/workspace_vault_marks.rs (new)
+  a_closed_pane_does_not_say_that_the_vault_is_shut                  the bug itself; also that is_withheld stays true
+  the_mark_says_vault_shut_only_while_it_is                          words per SealState; that a change of `seals` alone reaches header and sidebar; never "open"
+  every_change_of_an_open_vault_has_the_seals_read_anew              eight requests, each with VaultChanged; a refused one without. SealsAnew passes on old code too, the other seven do not
+  the_program_asks_the_gate_again_once_the_sessions_are_written      reads the source of main.rs (nothing runs main.rs)
+ tests/vault_page_space.rs (new)   three tests at 1600-ish and 640 px: page, forms, takeover; every pair at least CONTROL_GAP apart. Red on old code: 4 px
+ tests/locales.rs no_text_names_the_auto_mode                        red on old code: 14 keys per language
+ Extended, not weakened: isolation_texts.rs (the mark is short and explained: now both), sidebar_width.rs (the new word fits the least width).
+
+GUARDS TOUCHED
+ - What is kept from clients: nothing. Gate, seals, hidden_panes, is_isolated, Workspace::is_withheld, kept_from_clients, is_open_pane, client_may_reach: not changed.
+ - The tag of a held pane: gone only beside "closed" / "closed elsewhere"; unknown state says "vault shut". A held pane never shows "open".
+ - VaultChanged: comes in every case as before, and in more. Its handler may end auto mode (rights_wait_for_vault): only while the seals wait, as before.
+
+TO LOOK AT IN THE BUILT PROGRAM (vault of format 2 with pipe-l11/fake)
+ 1. The lead's run again: open the vault, the pane says "geschlossen" alone, before and after the takeover.
+ 2. Lift that isolation with the vault open: "ungeprüft" or "offen", never "Tresor zu"; within about a second of the click, without touching anything else. Confirm on the page KI, Details: "offen".
+ 3. Lock the vault: a held, open pane says "Tresor zu".
+ 4. Page Tresor at 640 and 1280: Zugänge, Selbstsperre, Export, "Hardware-Schlüssel hinzufügen" (proof choice, the two buttons at the end), the question behind "Löschen".
+ 5. Protokoll in German: "KI-Arbeit im Pane übernommen (durch Pane 1, von dem es sie hat oder hatte)": how many lines at 900 px.
+
+DOUBTS
+ - VaultChanged now comes twice for opening and locking (answer, then status). The handler is safe to run twice as I read it (Event::VaultLocked already did so).
+ - vault_page_space.rs: whether both keys are offered in every form at 640 px is read from the code, not seen.
