@@ -645,6 +645,14 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(HostError::NotSupported("say which agent is in front")) })
     }
 
+    /// How many bytes wait unread in the input of the terminal of the pane
+    /// whose first process this is; `None` where nobody can say. Only this
+    /// machine can say it. Asked before an Enter follows a text
+    /// (`crate::core`, `talk_to`): none is sent while this is not zero.
+    fn terminal_unread(&self, _process: u32) -> Answer<'_, Result<Option<u64>, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("say what its terminal holds")) })
+    }
+
     /// How loaded the host is: the load average over one minute with the
     /// processors its system uses, and the share of its memory in use, as
     /// [`crate::host_load`] reads them. `None` if the host said nothing that
@@ -1527,6 +1535,19 @@ impl Host for LocalHost {
         })
     }
 
+    /// Asked of the terminal the proof above is about, and bounded as it is.
+    fn terminal_unread(&self, process: u32) -> Answer<'_, Result<Option<u64>, HostError>> {
+        Box::pin(async move {
+            let look = move || {
+                Ok(crate::lineage::bounded(move || {
+                    let pane = program_of_pane(process)?;
+                    crate::agent_front::unread(pane.program, &pane.terminals)
+                }))
+            };
+            on_disk(look).await
+        })
+    }
+
     /// Read from this machine's own files, the same files a host over SSH
     /// reads, and held to the same rules.
     fn load(&self) -> Answer<'_, Result<Option<mimir_proto::HostLoad>, HostError>> {
@@ -1973,6 +1994,30 @@ pub(crate) fn terminal_modes(terminals: &str, terminal: i64) -> Option<TerminalM
         echoes: modes.local_modes.contains(LocalModes::ECHO),
         signals: modes.local_modes.contains(LocalModes::ISIG),
     })
+}
+
+/// How many bytes wait in the input of the pseudo terminal with this number
+/// (field 7 of `stat`) for a program to read them (`FIONREAD`); `None` if it
+/// is no pseudo terminal or cannot be asked. Opened as [`terminal_modes`]
+/// opens it: only to be asked, never waiting, and the very device.
+pub(crate) fn terminal_unread(terminals: &str, terminal: i64) -> Option<u64> {
+    use rustix::fs::{FileType, Mode, OFlags};
+
+    let number = pts_number(terminal)?;
+    let opened = rustix::fs::open(
+        format!("{terminals}/{number}").as_str(),
+        OFlags::RDONLY | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let seen = rustix::fs::fstat(&opened).ok()?;
+    let same = FileType::from_raw_mode(seen.st_mode) == FileType::CharacterDevice
+        && rustix::fs::major(seen.st_rdev) == PTS_MAJOR
+        && rustix::fs::minor(seen.st_rdev) == number;
+    if !same {
+        return None;
+    }
+    rustix::io::ioctl_fionread(&opened).ok()
 }
 
 /// Whether the terminal of this process of this machine still reads lines

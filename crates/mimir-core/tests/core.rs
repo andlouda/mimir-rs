@@ -19,6 +19,8 @@ mod life_of_a_pane;
 mod reading;
 #[path = "core/shell_and_machine.rs"]
 mod shell_and_machine;
+#[path = "core/talk_to.rs"]
+mod talk_to;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 

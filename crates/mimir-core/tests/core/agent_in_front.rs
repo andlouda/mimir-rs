@@ -8,27 +8,42 @@ use mimir_proto::{AgentProgram, InFront};
 use super::*;
 
 /// The terminal as an agent leaves it while it reads keys.
-const KEYS: &str = "stty raw -echo";
+pub(super) const KEYS: &str = "stty raw -echo";
 
 /// A program under the name of an agent, in a directory of its own.
-struct Named {
+pub(super) struct Named {
     place: tempfile::TempDir,
 }
 
 impl Named {
-    fn codex(from: &str) -> Self {
-        let place = tempfile::tempdir().unwrap();
+    /// Below the build directory: a program in a place every program may
+    /// write to is never taken for an agent.
+    pub(super) fn codex(from: &str) -> Self {
+        Self::copied(from, tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap())
+    }
+
+    /// The same in the directory for temporary files of the system.
+    fn in_scratch(from: &str) -> Self {
+        Self::copied(from, tempfile::tempdir_in("/tmp").unwrap())
+    }
+
+    fn copied(from: &str, place: tempfile::TempDir) -> Self {
         // Copied with its rights: it can be executed.
         std::fs::copy(from, place.path().join("codex")).expect("a copy of the program");
         Self { place }
     }
 
-    fn path(&self) -> String {
+    pub(super) fn path(&self) -> String {
         self.place.path().join("codex").display().to_string()
+    }
+
+    /// A file beside the program, for what a test has it write down.
+    pub(super) fn beside(&self, name: &str) -> std::path::PathBuf {
+        self.place.path().join(name)
     }
 }
 
-async fn front(core: &Core, pane: PaneId) -> InFront {
+pub(super) async fn front(core: &Core, pane: PaneId) -> InFront {
     match core.request(Request::AgentInFront { pane }).await {
         Response::AgentInFront { front } => front,
         other => panic!("no answer about the agent: {other:?}"),
@@ -36,7 +51,7 @@ async fn front(core: &Core, pane: PaneId) -> InFront {
 }
 
 /// Asked until it is as `fits` says, or the time is up.
-async fn front_becomes(core: &Core, pane: PaneId, fits: impl Fn(InFront) -> bool) -> InFront {
+pub(super) async fn front_becomes(core: &Core, pane: PaneId, fits: impl Fn(InFront) -> bool) -> InFront {
     let mut last = InFront::Unknown;
     for _ in 0..100 {
         last = front(core, pane).await;
@@ -128,6 +143,45 @@ async fn a_second_program_with_the_terminal_ends_the_proof_and_one_without_does_
     front_becomes(&core, shared, |front| front == InFront::Unknown).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     never_an_agent(&core, shared, "a child with the terminal").await;
+    drop(events.try_recv());
+    core.stop().await;
+}
+
+/// Finding M3 of the review of `w-auto6`. The production change this fails
+/// for: taking a file for an agent by its name alone, wherever it lies.
+#[tokio::test]
+async fn a_program_named_like_an_agent_in_a_place_for_temporary_files_is_none() {
+    let (core, mut events) = start();
+    let copy = Named::in_scratch("/bin/sleep");
+    let pane = open(&core, &format!("{KEYS}; exec {} 30", copy.path())).await;
+    never_an_agent(&core, pane, "a copy below /tmp").await;
+    drop(events.try_recv());
+    core.stop().await;
+}
+
+/// Finding M1 of the same review: a leader that is stopped reads nothing.
+/// The production change this fails for: not looking at the state of the
+/// members of the group.
+#[tokio::test]
+async fn an_agent_that_is_stopped_is_not_proven() {
+    let (core, mut events) = start();
+    let agent = Named::codex("/bin/sleep");
+    // The agent is the first process, so nobody takes the terminal back.
+    let pane = open(&core, &format!("{KEYS}; exec {} 30", agent.path())).await;
+    let found = front_becomes(&core, pane, |front| matches!(front, InFront::Agent(_))).await;
+    let InFront::Agent(found) = found else {
+        unreachable!("it was just looked at");
+    };
+    let stop = std::process::Command::new("kill")
+        .args(["-STOP", &found.process.to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(stop.success());
+    front_becomes(&core, pane, |front| front == InFront::Unknown).await;
+    never_an_agent(&core, pane, "a stopped agent").await;
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &found.process.to_string()])
+        .status();
     drop(events.try_recv());
     core.stop().await;
 }

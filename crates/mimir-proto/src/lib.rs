@@ -35,7 +35,9 @@ pub use host_truth::{
     HostFileRead, HostInventory, HostStanding, HostThing, HostThingRow, KeptRules, KeptRulesWhy,
     PartStanding, StaysWhy,
 };
-pub use in_front::{AgentInFront, AgentProgram, InFront};
+pub use in_front::{
+    is_text_for_an_agent, AgentInFront, AgentProgram, InFront, MOST_TEXT_FOR_AN_AGENT,
+};
 pub use open_place::{OpenPart, OpenPlace, OpenWhy};
 pub use past::{
     is_agent_session_id, IsolatedBy, IsolatedPaneRecord, IsolationEnd, PastSession,
@@ -215,6 +217,7 @@ impl Request {
             | Request::RemoveHostKey { pane, .. }
             | Request::ShellWaits { pane }
             | Request::AgentInFront { pane }
+            | Request::TalkTo { pane, .. }
             | Request::ShellPlace { pane }
             | Request::TypeResume { pane, .. }
             | Request::TmuxOffer { pane }
@@ -2255,6 +2258,24 @@ pub enum Request {
     /// SSH host is never proven. No tool of the control interface leads
     /// here. Answer: `Response::AgentInFront`.
     AgentInFront { pane: PaneId },
+    /// Text and, with `enter`, an Enter for the agent program that is proven
+    /// to sit at the terminal of the pane (`docs/SPEC.md`, "Text und Enter an
+    /// einen Agenten"). The core proves it itself, right where it writes:
+    /// the text goes in as pasted text between the paste marks and never as
+    /// keys, and the Enter alone, on a proof of its own, once the terminal
+    /// has handed the text to the same agent. Where a proof fails or the
+    /// text was not read in time, what was not sent is not sent, and the
+    /// answer is an error with fixed words. Without text it is the Enter
+    /// alone. No tool of the control interface leads here but through the
+    /// gate, which sends it only while the user lets AI clients work.
+    TalkTo {
+        pane: PaneId,
+        /// Never with a carriage return in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default)]
+        enter: bool,
+    },
     /// Asks where the shell of the pane stands, and the home of its user:
     /// as the system of the pane's host says it of the first process of the
     /// pane, never as a program in the pane says it. For the judge of

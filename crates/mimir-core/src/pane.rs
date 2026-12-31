@@ -22,7 +22,7 @@ const NOT_BRACKETED: &str =
     "the program in the pane does not take pasted text now; nothing was sent";
 /// Why text that may only go in as pasted text was not sent to a program
 /// on the alternate screen.
-const ON_ALTERNATE_SCREEN: &str =
+pub(crate) const ON_ALTERNATE_SCREEN: &str =
     "the program in the pane is on the alternate screen now; nothing was sent";
 
 /// Commands waiting for a pane.

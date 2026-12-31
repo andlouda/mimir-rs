@@ -1170,6 +1170,7 @@ impl Core {
             ssh_directory: options.ssh_directory.clone(),
             go_profiles: options.go_profiles.clone(),
             typed_into: typed_into::TypedInto::default(),
+            talks: talk_to::Talks::default(),
             isolation: Arc::new(isolation),
             vault,
             lock_teller,
@@ -1829,6 +1830,9 @@ struct State {
     begins_unproven: bool,
     /// The panes that have taken text (`core/typed_into.rs`).
     typed_into: typed_into::TypedInto,
+    /// The panes a text for an agent is on its way into
+    /// (`core/talk_to.rs`).
+    talks: talk_to::Talks,
     /// The record of the isolated panes, read only (`isolation_read.rs`).
     isolation: Arc<dyn crate::isolation_read::IsolationRecords>,
     /// The pane that is opened right now enters a session a pane ran
@@ -4370,6 +4374,38 @@ impl State {
                         },
                     };
                     let _ = reply.send(response);
+                });
+                return;
+            }
+            Request::TalkTo { pane, text, enter } => {
+                if !self.panes.contains_key(&pane) {
+                    let _ = reply.send(unknown(pane));
+                    return;
+                }
+                // Nothing of a client goes into a pane the core was told is
+                // isolated, whoever let the call through.
+                if self.typed_into.is_isolated(pane) {
+                    let _ = reply.send(error(ErrorCode::Invalid, talk_to::NO_AGENT));
+                    return;
+                }
+                let Some((host, root)) = self.agent_root(pane) else {
+                    let _ = reply.send(error(ErrorCode::Unavailable, talk_to::NO_AGENT));
+                    return;
+                };
+                let Some(turn) = self.talks.begin(pane) else {
+                    let _ = reply.send(error(ErrorCode::Busy, talk_to::ONE_AT_A_TIME));
+                    return;
+                };
+                let asked = talk_to::Asked {
+                    pane,
+                    text,
+                    enter,
+                    host,
+                    root,
+                    back: self.back.clone(),
+                };
+                tokio::spawn(async move {
+                    let _ = reply.send(talk_to::carry_out(asked, turn).await);
                 });
                 return;
             }
@@ -9577,6 +9613,7 @@ mod peer_inside;
 mod runtimes;
 mod shell_place;
 mod start;
+mod talk_to;
 mod typed_into;
 
 #[cfg(test)]

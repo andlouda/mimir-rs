@@ -2158,6 +2158,53 @@ fn the_question_which_agent_sits_at_the_terminal_and_its_three_answers() {
     assert!(serde_json::from_value::<InFront>(half).is_err());
 }
 
+/// Text and Enter for an agent. The production change this fails for: the
+/// request not naming its pane (whoever lets requests in from outside
+/// refuses those for an isolated pane by it), or the rule for its text
+/// letting an Enter or a control character through.
+#[test]
+fn text_and_enter_for_an_agent_and_what_counts_as_its_text() {
+    use mimir_proto::{is_text_for_an_agent, MOST_TEXT_FOR_AN_AGENT};
+
+    let asked = Request::TalkTo {
+        pane: PaneId(3),
+        text: Some("hello".to_owned()),
+        enter: true,
+    };
+    assert_eq!(
+        as_json(&asked),
+        json!({"type": "talk_to", "pane": 3, "text": "hello", "enter": true})
+    );
+    assert_eq!(asked.pane(), Some(PaneId(3)));
+    let enter_alone = Request::TalkTo {
+        pane: PaneId(3),
+        text: None,
+        enter: true,
+    };
+    assert_eq!(
+        request(json!({"type": "talk_to", "pane": 3, "enter": true})),
+        enter_alone
+    );
+
+    for text in ["hello", "two\nlines", "ünïcödé", "a / in the middle"] {
+        assert!(is_text_for_an_agent(text), "{text:?}");
+    }
+    let long = "x".repeat(MOST_TEXT_FOR_AN_AGENT + 1);
+    for text in [
+        "",
+        "enter\r",
+        "exit\rsudo true",
+        "\u{1b}[201~",
+        "tab\there",
+        "line\u{2028}break",
+        "\u{feff}/exit",
+        long.as_str(),
+    ] {
+        assert!(!is_text_for_an_agent(text), "{text:?}");
+    }
+    assert!(is_text_for_an_agent(&"x".repeat(MOST_TEXT_FOR_AN_AGENT)));
+}
+
 /// What the gate asks for a pane in auto mode. The production change this
 /// fails for: the question about a process being let in from outside, where
 /// it would tell an isolated pane.

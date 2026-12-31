@@ -93,6 +93,12 @@ pub(crate) fn who(seen: &Seen) -> InFront {
     let Some(program) = leader.agent() else {
         return InFront::Other;
     };
+    // A file of that name in a place every program may write to is not taken
+    // for the agent (finding M3 of the review of `w-auto6`): asked instead.
+    let in_scratch = |member: &Member| member.executable.as_deref().is_some_and(is_scratch);
+    if seen.members.iter().any(in_scratch) {
+        return InFront::Unknown;
+    }
     let alone = seen.members.iter().all(|member| match member.holds {
         Holds::No => true,
         // A start script and the program it runs are one agent.
@@ -110,6 +116,32 @@ pub(crate) fn who(seen: &Seen) -> InFront {
         process: leader.number,
         started: leader.started,
     })
+}
+
+/// The places every program of the machine may write to. A program that
+/// runs from one of them is no agent anybody installed.
+const SCRATCH: [&str; 3] = ["/tmp/", "/var/tmp/", "/dev/shm/"];
+
+fn is_scratch(executable: &str) -> bool {
+    SCRATCH.iter().any(|place| executable.starts_with(place))
+}
+
+/// Whether a `stat` line says that its process is stopped (`T`) or held by
+/// a tracer (`t`): it reads nothing then, and the shell behind it takes the
+/// terminal back a moment later (finding M1 of the review of `w-auto6`).
+fn is_stopped(stat: &[u8]) -> bool {
+    let Some(close) = stat.iter().rposition(|byte| *byte == b')') else {
+        return false;
+    };
+    let state = stat[close + 1..].iter().find(|byte| **byte != b' ');
+    matches!(state, Some(b'T' | b't'))
+}
+
+/// How many bytes wait unread in the input of the terminal of this process,
+/// which is the first one of a pane; `None` if that cannot be asked.
+pub(crate) fn unread(process: u32, terminals: &str) -> Option<u64> {
+    let fields = fields_of(process)?;
+    crate::host::terminal_unread(terminals, fields.terminal)
 }
 
 /// Looks at the terminal of this process, which is the first one of a pane.
@@ -180,11 +212,18 @@ fn member(number: u32, group: i64, terminal: u32) -> Looked {
             Looked::Unclear
         }
     };
-    let Some(fields) = fields_of(number) else {
+    let Ok(stat) = std::fs::read(format!("/proc/{number}/stat")) else {
+        return unless_gone();
+    };
+    let Some(fields) = stat_fields(&stat) else {
         return unless_gone();
     };
     if fields.group != group || fields.ended {
         return Looked::NotInFront;
+    }
+    // One of the group that is stopped does not read: nothing is proven.
+    if is_stopped(&stat) {
+        return Looked::Unclear;
     }
     let Some(seen) = seen_in_proc(number) else {
         return unless_gone();
@@ -243,6 +282,17 @@ fn holds(number: u32, terminal: u32) -> Holds {
         let Ok(entry) = entry else {
             return Holds::Unreadable;
         };
+        // Only what is named as a device is asked about: a file of a file
+        // system that never answers would hold this look up, and with it
+        // every other one (finding M4 of the review of `w-auto6`). A
+        // terminal is named below `/dev` in the view of its process.
+        match std::fs::read_link(entry.path()) {
+            Ok(named) if named.starts_with("/dev") => {}
+            Ok(_) => continue,
+            // Closed since it was listed.
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Holds::Unreadable,
+        }
         // What the descriptor leads to, not the link itself.
         let about = match std::fs::metadata(entry.path()) {
             Ok(about) => about,
