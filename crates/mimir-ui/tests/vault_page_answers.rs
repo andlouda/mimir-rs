@@ -481,87 +481,30 @@ fn keeping_only_some_ways_offers_the_keys_that_are_here(cx: &mut TestAppContext)
 
 // Every form, in every state these tests can build.
 
-/// How a form is opened.
-#[derive(Debug, Clone, Copy)]
-enum Opener {
-    /// With this action of the page.
-    Click(&'static str),
-    /// The second step of adding a key, after another one proved itself.
-    Swap,
-    /// From the page "AI".
-    SealsAnew,
-}
+/// Opened by no action of its own: the second step of adding a key, after
+/// another one proved itself.
+const SECOND_STEP: &str = "(second step)";
+/// Opened from the page "AI".
+const FROM_AI: &str = "(page AI)";
 
-/// The name of each form in the code of the page, what it is found by, and
-/// what opens it.
-const FORMS: [(&str, &str, Opener); 15] = [
-    (
-        "KeyUnlock",
-        "vault-form-key-unlock",
-        Opener::Click("vault-way-open-1"),
-    ),
-    (
-        "AddKey",
-        "vault-form-add-key",
-        Opener::Click("vault-add-key"),
-    ),
-    ("SwapKey", "vault-form-swap-key", Opener::Swap),
-    (
-        "RemoveWay",
-        "vault-form-remove",
-        Opener::Click("vault-way-remove-0"),
-    ),
-    (
-        "RemoveWay",
-        "vault-form-remove",
-        Opener::Click("vault-way-remove-1"),
-    ),
-    (
-        "KeepOnly",
-        "vault-form-keep-only",
-        Opener::Click("vault-keep-only"),
-    ),
-    (
-        "ChangePassword",
-        "vault-form-change",
-        Opener::Click("vault-change-password"),
-    ),
-    (
-        "ChangePassword",
-        "vault-form-change",
-        Opener::Click("vault-set-master"),
-    ),
-    (
-        "DeleteVault",
-        "vault-form-delete",
-        Opener::Click("vault-delete-vault"),
-    ),
-    (
-        "Export",
-        "vault-form-export",
-        Opener::Click("vault-export"),
-    ),
-    (
-        "Import",
-        "vault-form-import",
-        Opener::Click("vault-import"),
-    ),
-    (
-        "NewKeyAnswer",
-        "vault-form-new-key-answer",
-        Opener::Click("vault-new-key-ask-0"),
-    ),
-    (
-        "TakeOver",
-        "vault-form-take-over",
-        Opener::Click("vault-take-over"),
-    ),
-    ("SealsAnew", "vault-form-seals-anew", Opener::SealsAnew),
-    (
-        "RecordKeyAnew",
-        "vault-form-record-key-anew",
-        Opener::Click("vault-record-key-anew"),
-    ),
+/// The name of each form in the code of the page, what it is found by after
+/// "vault-form-", and the action that opens it after "vault-".
+const FORMS: [(&str, &str, &str); 15] = [
+    ("KeyUnlock", "key-unlock", "way-open-1"),
+    ("AddKey", "add-key", "add-key"),
+    ("SwapKey", "swap-key", SECOND_STEP),
+    ("RemoveWay", "remove", "way-remove-0"),
+    ("RemoveWay", "remove", "way-remove-1"),
+    ("KeepOnly", "keep-only", "keep-only"),
+    ("ChangePassword", "change", "change-password"),
+    ("ChangePassword", "change", "set-master"),
+    ("DeleteVault", "delete", "delete-vault"),
+    ("Export", "export", "export"),
+    ("Import", "import", "import"),
+    ("NewKeyAnswer", "new-key-answer", "new-key-ask-0"),
+    ("TakeOver", "take-over", "take-over"),
+    ("SealsAnew", "seals-anew", FROM_AI),
+    ("RecordKeyAnew", "record-key-anew", "record-key-anew"),
 ];
 
 /// The actions that send a form.
@@ -636,16 +579,10 @@ fn opens(
     cx: &mut VisualTestContext,
     view: &VaultView,
     form: &str,
-    opener: Opener,
+    opener: &str,
 ) -> bool {
     match opener {
-        Opener::Click(action) => {
-            if !shown(cx, action) {
-                return false;
-            }
-            click(cx, action);
-        }
-        Opener::Swap => {
+        SECOND_STEP => {
             if !shown(cx, "vault-add-key") || !view.ways.contains(&desk_key()) {
                 return false;
             }
@@ -653,15 +590,22 @@ fn opens(
             page.update(cx, |page, cx| page.proof_kept(cx));
             cx.run_until_parked();
         }
-        Opener::SealsAnew => {
+        FROM_AI => {
             if view.status != Some(VaultStatus::Unlocked) {
                 return false;
             }
             page.update(cx, |page, cx| page.open_seals_anew(cx));
             cx.run_until_parked();
         }
+        action => {
+            let action = format!("vault-{action}");
+            if !shown(cx, &action) {
+                return false;
+            }
+            click(cx, &action);
+        }
     }
-    assert!(shown(cx, form), "{opener:?} opens {form}");
+    assert!(shown(cx, form), "{opener} opens {form}");
     true
 }
 
@@ -702,8 +646,8 @@ fn no_form_that_cannot_be_sent_leaves_the_user_without_a_word(cx: &mut TestAppCo
         ready(3, KeySends::NotReserve),
         ready(6, KeySends::NotThisRun),
         ready(4, KeySends::AfterYes),
-        // The last but one: the choice of the proof is there with it.
         Some(KeyStatus::Unavailable),
+        // Last, so that the choice of the proof is there afterwards.
         Some(READY),
     ];
     let all = [DESK, SPARE, THIRD];
@@ -738,8 +682,9 @@ fn no_form_that_cannot_be_sent_leaves_the_user_without_a_word(cx: &mut TestAppCo
             };
             let view = vault(status, ways.clone());
             for (name, form, opener) in FORMS {
+                let form = format!("vault-form-{form}");
                 start(&page, cx, &view, &stands);
-                if !opens(&page, cx, &view, form, opener) {
+                if !opens(&page, cx, &view, &form, opener) {
                     continue;
                 }
                 opened.insert(name.to_owned());
@@ -753,7 +698,7 @@ fn no_form_that_cannot_be_sent_leaves_the_user_without_a_word(cx: &mut TestAppCo
                 assert_no_dead_end(cx, &format!("{at}, as it opens"));
                 for key in keys {
                     key_says(&page, cx, key);
-                    assert!(shown(cx, form), "{at}, {key:?}: the form is there");
+                    assert!(shown(cx, &form), "{at}, {key:?}: the form is there");
                     assert_no_dead_end(cx, &format!("{at}, {key:?}"));
                 }
                 // The same with a key as the proof, where that is a choice.
