@@ -451,7 +451,9 @@ pub use auto_mode::{
     AUTO_ENDS, AUTO_INHERITED, AUTO_NEEDS_BOX, AUTO_OFF, AUTO_ON, FROM_PANE, MOST_ASKED,
     MOST_ASKED_OF_A_CLIENT, PANE_AUTO, QUESTION_ALLOWED, QUESTION_REFUSED,
 };
-pub use auto_mode::{is_talk, BY_OPEN, OPEN_OFF, OPEN_ON, PANE_TALKING};
+pub use auto_mode::{
+    is_talk, read_talk_mark, TalkMark, BY_OPEN, OPEN_OFF, OPEN_ON, PANE_TALKING,
+};
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use clients::{
     usable_client_name, ClientNotMade, Knock, ListedClient, MadeClient, Peer, CLIENT_HELLOS,
@@ -1682,8 +1684,8 @@ pub trait Executor: Send + Sync + 'static {
         Box::pin(async { None })
     }
 
-    /// Which agent sits at the terminal of the pane alone and reads keys, as
-    /// the system of this machine proves it
+    /// Which agent sits at the terminal of the pane, as the system of this
+    /// machine proves it or an SSH host says it now
     /// (`mimir_proto::Request::AgentInFront`). Only `InFront::Agent` may let
     /// something through. The default cannot tell.
     fn agent_in_front(&self, _pane: u64) -> Reply<'_, InFront> {
@@ -4467,6 +4469,19 @@ impl Gate {
             }
         }
 
+        // Where the user lets AI clients work, one line with its Enter at the
+        // prompt of a shell is a command from here on (`auto_mode::shell_line`).
+        // The log keeps the name the client called it by.
+        let command = self.as_a_command(&tool).await;
+        let tool = match command {
+            Ok(command) => command.unwrap_or(tool),
+            Err(refusal) => {
+                self.note(&record, AuditOutcome::Refused(refusal.code))
+                    .await;
+                return Err(refusal);
+            }
+        };
+
         // Step 4c: a command, a text or the line before Enter is judged
         // before anything is recorded as allowed or asked.
         let judged = match self.judge(&tool).await {
@@ -4520,7 +4535,13 @@ impl Gate {
         record.allowed_by = permission
             .clone()
             .or_else(|| answered.then(|| ANSWERED_BEFORE.to_owned()))
-            .or_else(|| unasked.map(|unasked| unasked.word().to_owned()))
+            .or_else(|| {
+                unasked.map(|way| match way {
+                    // With what named the agent there.
+                    Unasked::Talking => self.talk_word(&tool),
+                    way => way.word().to_owned(),
+                })
+            })
             .or_else(|| {
                 opening
                     .as_ref()

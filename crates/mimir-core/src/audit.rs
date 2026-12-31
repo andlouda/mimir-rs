@@ -2285,14 +2285,14 @@ pub const YES_WAYS: [&str; 3] = ["yes_key", "yes_click", "yes_hardware_key"];
 /// that for a yes to this very call from before it was made
 /// (`crate::access::ANSWERED_BEFORE`), the pane that was taken over from (`from_pane:<n>`) and why it ended
 /// (`crate::access::AUTO_ENDS`), the word for text or Enter that went to an
-/// agent (`crate::access::PANE_TALKING`), that for a pane that is open by
+/// agent with what named that agent (`crate::access::TalkMark`), that for a pane that is open by
 /// the user's one switch (`crate::access::BY_OPEN`), or the id of a rule.
 fn is_allowed_by(by: &str) -> bool {
     matches!(
         by,
         "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
     ) || by == crate::access::PANE_AUTO
-        || by == crate::access::PANE_TALKING
+        || crate::access::read_talk_mark(by).is_some()
         || by == crate::access::BY_OPEN
         || by == crate::access::ANSWERED_BEFORE
         || crate::access::AUTO_ENDS.contains(&by)

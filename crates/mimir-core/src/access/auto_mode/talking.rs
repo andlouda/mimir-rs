@@ -6,17 +6,19 @@
 //! It has no switch of its own (the owner's word of 31 December 2026: two
 //! kinds of panes and one switch). It holds where all of this does:
 //!
-//! - The user's one switch is on, the pane runs on this machine and is in
-//!   auto mode because of it, the standing approvals count, and nobody
-//!   doubts whether another window has isolated the pane.
+//! - The user's one switch is on, the pane is in auto mode, on this machine
+//!   or on an SSH host, the standing approvals count, and nobody doubts
+//!   whether another window has isolated the pane.
 //! - The call is one of a list of what may ([`is_talk`]): Enter, a key that
 //!   only chooses, and a text that is text ([`mimir_proto::is_text_for_an_agent`])
 //!   with at most one carriage return, at its end. A text with an Enter in
 //!   the middle asks: one proof must not cover what follows an Enter
 //!   (finding H1 of the review of `w-auto6`).
-//! - The host of the pane **proves** that a known agent program sits at the
-//!   terminal alone and reads keys ([`InFront::Agent`]). That the shell does
-//!   not wait at its prompt is no proof: everything but the proof asks.
+//! - A known agent program is in front there ([`InFront::Agent`]): proven by
+//!   the system of this machine, or, weaker and by the owner's choice, by
+//!   the word of the SSH host, asked at every call. That the shell does not
+//!   wait at its prompt says nothing. The log names which of the two it was
+//!   ([`TalkMark`]).
 //! - The core proves it once more where it writes, sends the text as pasted
 //!   text and the Enter alone, behind a look that the text was read
 //!   (`crate::core`, `talk_to`; finding M1).
@@ -25,21 +27,18 @@
 //! is the answer to a question of the agent's own. The hard list of auto
 //! mode does not hold there; the hooks of the agent do, where it has them.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use mimir_proto::control::{NamedKey, Tool};
 use mimir_proto::hidden::is_hidden;
-use mimir_proto::{is_text_for_an_agent, AgentState, InFront};
+use mimir_proto::{is_text_for_an_agent, AgentState, InFront, WaitsFor};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::{sleep, sleep_until, timeout, Instant};
 
 use super::super::{Gate, State};
-
-/// What the audit entry says of text, a key or Enter that went into a pane
-/// without a question because the user lets AI clients work and an agent
-/// was proven to read the terminal.
-pub const PANE_TALKING: &str = "pane_talking";
+use super::talk_mark::{TalkMark, PANE_TALKING};
 
 /// How long nothing goes in unasked after anything a client typed there. A
 /// text can end the agent (`exit`), and the next one would reach the shell
@@ -68,6 +67,8 @@ pub(super) struct Typing {
     /// That was, or may have begun, a control sequence: what comes next
     /// would be read together with it.
     steered: bool,
+    /// What named the agent there last, for the log and the page "AI".
+    agent: Option<TalkMark>,
     /// Whose turn it is to type there.
     turn: Arc<Mutex<()>>,
 }
@@ -188,7 +189,7 @@ impl Gate {
     /// Whether this call goes into its pane without a question because the
     /// user lets AI clients work and an agent reads the terminal there:
     /// everything the gate knows itself holds ([`Gate::may_talk`]), and the
-    /// host proves the agent in time.
+    /// host names the agent in time.
     pub(in crate::access) async fn talking_lets(&self, tool: &Tool) -> bool {
         let Some(pane) = tool.pane().filter(|_| self.may_talk(tool)) else {
             return false;
@@ -199,8 +200,11 @@ impl Gate {
             (state.remotes_patience, step)
         };
         let mut front = InFront::Unknown;
+        // One patience for all tries: a host that hangs costs it once.
+        let until = Instant::now() + patience;
         for attempt in 0..PROOF_TRIES {
-            front = timeout(patience, self.executor.agent_in_front(pane))
+            let left = until.saturating_duration_since(Instant::now());
+            front = timeout(left, self.executor.agent_in_front(pane))
                 .await
                 .unwrap_or(InFront::Unknown);
             if front != InFront::Unknown || attempt + 1 == PROOF_TRIES {
@@ -208,15 +212,42 @@ impl Gate {
             }
             sleep(step).await;
         }
+        let InFront::Agent(agent) = front else {
+            return false;
+        };
         // Looked at once more behind the host: the user may have said no
         // while it was asked.
-        matches!(front, InFront::Agent(_)) && self.may_talk(tool)
+        if !self.may_talk(tool) {
+            return false;
+        }
+        let mut state = self.state();
+        state.auto.typing.entry(pane).or_default().agent = Some(TalkMark::of(&agent));
+        true
+    }
+
+    /// What the entry of a call says that goes to the agent of this pane.
+    pub(in crate::access) fn talk_word(&self, tool: &Tool) -> String {
+        let state = self.state();
+        let typing = tool.pane().and_then(|pane| state.auto.typing.get(&pane));
+        typing
+            .and_then(|typing| typing.agent.as_ref())
+            .map_or_else(|| PANE_TALKING.to_owned(), TalkMark::word)
+    }
+
+    /// The panes in which an agent was named since the user's switch went
+    /// on, and what named it last: for the page "AI".
+    pub fn agents_talked_to(&self) -> BTreeMap<u64, TalkMark> {
+        let state = self.state();
+        let typing = state.auto.typing.iter();
+        typing
+            .filter_map(|(pane, typing)| Some((*pane, typing.agent.clone()?)))
+            .collect()
     }
 
     /// Whether this call may go to an agent as far as the gate can say
     /// itself, with nothing waited for: the call is talk ([`is_talk`]) and no
-    /// rest of a control sequence, the user's switch is on and the pane, on
-    /// this machine, is in auto mode by it, the standing approvals count,
+    /// rest of a control sequence, the user's switch is on and the pane is in
+    /// auto mode, the standing approvals count,
     /// nobody doubts whether another window has isolated the pane, and the
     /// agent is not known to wait for an answer of the user's.
     pub(in crate::access) fn may_talk(&self, tool: &Tool) -> bool {
@@ -236,20 +267,20 @@ impl Gate {
             .typing
             .get(&pane)
             .is_some_and(|typing| typing.steered);
-        state.auto.open && state.has_auto_here(pane) && !steered && !state.is_in_doubt(pane)
+        state.auto.open && state.has_auto(pane) && !steered && !state.is_in_doubt(pane)
     }
 
     /// Whether the agent of a pane is known to wait for the user: a
-    /// permission or a question. Known from what the window told last, which
-    /// has it from the hooks of the agent or its session file: of an agent
-    /// without hooks next to nothing is, and what is known is some seconds
-    /// old (finding M2 of the review of `w-auto6`, open).
+    /// permission or a question, not its own subagents. Known from what the
+    /// window told last, which is some seconds old: it only saves asking
+    /// the host. The core looks at what the hooks say now, and names no
+    /// agent that waits so (finding M2 of the review of `w-auto6`).
     fn agent_asks_the_user(&self, pane: u64) -> bool {
-        self.agents
-            .borrow()
-            .agents
-            .iter()
-            .any(|agent| agent.pane.0 == pane && agent.state == AgentState::Waiting)
+        self.agents.borrow().agents.iter().any(|agent| {
+            agent.pane.0 == pane
+                && agent.state == AgentState::Waiting
+                && agent.waits_for != Some(WaitsFor::Subagents)
+        })
     }
 
     /// Waits for the turn of a call that types into a pane while the user's

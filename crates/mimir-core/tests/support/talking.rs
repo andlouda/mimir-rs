@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 
 use mimir_core::access::PaneSite;
 use mimir_proto::control::{NamedKey, Tool};
-use mimir_proto::{AgentInFront, AgentProgram, InFront};
+use mimir_proto::{AgentEvidence, AgentInFront, AgentProgram, InFront};
 
 use super::swept_gate::Swept;
 
@@ -16,11 +16,22 @@ pub const PANE: u64 = 1;
 pub const OTHER: u64 = 2;
 pub const PROJECT: &str = "/home/dev/project";
 
-/// An agent at the terminal.
+/// An agent at the terminal, proven on this machine.
 pub const CODEX: AgentInFront = AgentInFront {
     program: AgentProgram::Codex,
     process: 41,
     started: 9,
+    evidence: AgentEvidence::Proof,
+    path: None,
+};
+
+/// One an SSH host names.
+pub const ON_A_HOST: AgentInFront = AgentInFront {
+    program: AgentProgram::ClaudeCode,
+    process: 50,
+    started: 7,
+    evidence: AgentEvidence::HostSays,
+    path: None,
 };
 
 pub fn questions(swept: &Swept) -> usize {

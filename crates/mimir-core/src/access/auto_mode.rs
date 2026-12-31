@@ -12,9 +12,10 @@
 //! - It covers `run_command` and nothing else. Enter, a key and a text with
 //!   keys in it ask as in every pane: what they set off is known to the
 //!   shell, and the row on the screen is not that (finding H2 of the second
-//!   review). The one exception: while the user's one switch is on
-//!   ([`open`]), text and Enter go to an agent that is proven to read the
-//!   terminal of the pane ([`talking`]).
+//!   review). Two exceptions while the user's one switch is on ([`open`]):
+//!   text and Enter go to an agent that is in front in the pane
+//!   ([`talking`]), and one line with its Enter at the prompt of a shell is
+//!   a `run_command` with that line ([`shell_line`]).
 //! - It lives in memory, for this run: no entry, no seal, nothing a restart
 //!   or another window finds.
 //! - It ends where the state is changed, before anything is written
@@ -51,6 +52,8 @@ mod asked;
 mod births;
 mod ground;
 mod open;
+mod shell_line;
+mod talk_mark;
 mod talking;
 
 pub(super) use asked::Answered;
@@ -66,7 +69,8 @@ pub use ground::use_gate_for_hooks;
 use ground::Start;
 pub use open::{BY_OPEN, OPEN_OFF, OPEN_ON};
 use talking::Typing;
-pub use talking::{is_talk, PANE_TALKING};
+pub use talk_mark::{read_talk_mark, TalkMark, PANE_TALKING};
+pub use talking::is_talk;
 pub(super) use talking::{text_and_enter, Turn, TALKING_GONE};
 
 /// What the audit entry says of a command that ran without a question

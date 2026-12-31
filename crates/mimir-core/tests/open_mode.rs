@@ -8,8 +8,8 @@
 use std::sync::atomic::Ordering;
 
 use mimir_core::access::{
-    is_talk, PaneSite, UserChange, Widening, AUTO_OFF, AUTO_ON, BY_OPEN, OPEN_OFF, OPEN_ON,
-    PANE_TALKING,
+    is_talk, read_talk_mark, PaneSite, TalkMark, UserChange, Widening, AUTO_OFF, AUTO_ON, BY_OPEN,
+    OPEN_OFF, OPEN_ON,
 };
 use mimir_proto::control::{NamedKey, Tool};
 use mimir_proto::{InFront, MOST_TEXT_FOR_AN_AGENT};
@@ -83,17 +83,53 @@ fn it_opens_the_panes_the_window_names_and_no_isolated_one() {
 }
 
 /// The production change this fails for: a pane on an SSH host hanging on
-/// the developer mode while the switch is on, or text going to it unasked.
+/// the developer mode while the switch is on; text for an agent asking there
+/// although the host names one (the owner's word of 31 December 2026: "auf
+/// jeden fall"), or going in where it names none; or the log calling that a
+/// proof.
 #[tokio::test]
-async fn a_pane_on_a_host_is_open_without_the_developer_mode_and_nobody_talks_there() {
+async fn a_pane_on_a_host_is_open_and_an_agent_the_host_names_is_talked_to() {
     let swept = swept();
     assert!(swept.gate.set_open_unticketed(true));
     assert!(swept.gate.open_takes(OTHER, PaneSite::Ssh));
     assert!(swept.gate.auto_mode(OTHER));
-    in_front(&swept, InFront::Agent(CODEX));
-    // Nothing proves who reads on another machine.
-    asks(&swept, enter(OTHER), "a pane on a host").await;
-    asks(&swept, text(OTHER, "hello\r"), "a pane on a host").await;
+    in_front(&swept, InFront::Agent(ON_A_HOST));
+    goes_unasked(&swept, enter(OTHER)).await;
+    goes_unasked(&swept, text(OTHER, "hello\r")).await;
+    assert_eq!(
+        *swept.window.talked.lock().unwrap(),
+        [
+            (OTHER, None, true),
+            (OTHER, Some("hello".to_owned()), true)
+        ],
+        "the text and its Enter apart, as on this machine"
+    );
+    {
+        let log = swept.log.0.lock().unwrap();
+        let sent = log
+            .iter()
+            .filter(|entry| matches!(entry.tool, "write_text" | "send_enter"));
+        for entry in sent {
+            let by = entry.allowed_by.as_deref().unwrap_or_default();
+            assert_eq!(read_talk_mark(by), Some(TalkMark::HostSays), "{entry:?}");
+        }
+    }
+    assert_eq!(
+        swept.gate.agents_talked_to().get(&OTHER),
+        Some(&TalkMark::HostSays)
+    );
+    // Nothing is made up where the host names nobody.
+    in_front(&swept, InFront::Unknown);
+    asks(&swept, enter(OTHER), "no agent on the host").await;
+    asks(&swept, text(OTHER, "hello\r"), "no agent on the host").await;
+
+    // A closed pane on a host stays closed, whoever runs in it.
+    in_front(&swept, InFront::Agent(ON_A_HOST));
+    swept.gate.set_isolated(OTHER, true);
+    let (before, asked) = (carried(&swept), questions(&swept));
+    swept.call(text(OTHER, "hello\r")).await;
+    swept.call(enter(OTHER)).await;
+    assert_eq!((carried(&swept), questions(&swept)), (before, asked));
 }
 
 /// The production change this fails for: the switch outliving "off", "all
@@ -209,7 +245,8 @@ async fn in_an_open_pane_text_and_enter_go_to_the_agent_unasked_and_apart() {
         .collect();
     assert_eq!(sent.len(), 2 * all_talk().len(), "allowed and done, each");
     for entry in sent {
-        assert_eq!(entry.allowed_by.as_deref(), Some(PANE_TALKING), "{entry:?}");
+        let by = entry.allowed_by.as_deref().unwrap_or_default();
+        assert_eq!(read_talk_mark(by), Some(TalkMark::Proof(None)), "{entry:?}");
         assert_eq!(entry.pane, Some(PANE));
     }
 }

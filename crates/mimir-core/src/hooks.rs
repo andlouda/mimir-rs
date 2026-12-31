@@ -182,9 +182,10 @@ fn parent_in_proc(process: u32) -> Option<u32> {
 
 impl HookState {
     /// Whether the agent waits for the user: a permission or a question.
-    /// Sitting idle at its own prompt is no such wait.
+    /// Sitting idle at its own prompt is no such wait, nor is one for its
+    /// own subagents.
     pub(crate) fn asks_the_user(&self) -> bool {
-        self.state == Some(AgentState::Waiting)
+        self.state == Some(AgentState::Waiting) && self.waits_for != Some(WaitsFor::Subagents)
     }
 }
 

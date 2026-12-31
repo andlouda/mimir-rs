@@ -259,7 +259,7 @@ impl Executor for YesWindow {
 
     fn agent_in_front(&self, _pane: u64) -> Reply<'_, InFront> {
         // What is seen is from before what happens meanwhile.
-        let front = *self.in_front.lock().unwrap();
+        let front = self.in_front.lock().unwrap().clone();
         one_more(&self.while_asked_who);
         Box::pin(async move { front })
     }
