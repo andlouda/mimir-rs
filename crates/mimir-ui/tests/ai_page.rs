@@ -2594,6 +2594,7 @@ fn pane_row(pane: u64, reach: PaneReach) -> PaneRow {
         host: "build-box".to_owned(),
         reach,
         simple: false,
+        unasked: false,
         approvals_rest: false,
         permissions: Vec::new(),
         highest: Level::Run,

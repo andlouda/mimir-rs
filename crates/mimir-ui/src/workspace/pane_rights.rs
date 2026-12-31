@@ -55,6 +55,7 @@ impl Workspace {
                     PaneReach::Reached
                 },
                 simple: state.simple_commands_unasked.contains(&pane.0),
+                unasked: state.auto_mode.contains(&pane.0) && !state.auto_rests,
                 approvals_rest,
                 permissions: state
                     .pane_permissions

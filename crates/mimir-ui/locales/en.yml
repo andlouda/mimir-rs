@@ -1096,6 +1096,7 @@ ai.pane_isolated: "Isolated. Mimir gives this pane to no AI client. A command in
 ai.pane_withheld: "No AI client reaches this pane until you have confirmed what is listed below. If there is a vault, it has to be open for that."
 ai.pane_server: "On a server. No AI client reaches this pane through Mimir."
 ai.pane_simple: "Simple commands run unasked. Dangerous and chained commands still ask. Mimir judges “simple” by the form of the command, not by what the program does: python3 file, make or ./x count as simple. So a client can start any program in this pane."
+ai.pane_unasked: "Commands of AI clients run here unasked, all but the fixed list, while “AI may work” is on."
 ai.pane_asks: "Commands ask you unless a permission or the developer mode covers them."
 ai.pane_permissions: "For this pane alone you allowed %{given}."
 ai.pane_permission_command: "commands beginning %{words}"

@@ -276,12 +276,12 @@ async fn at_a_shell_on_a_host_it_is_the_same() {
     }
 }
 
-/// Finding L1 of the review of `d5067bfd..52146341`: the level was checked
-/// for the text (3), and the command it became (4) went on. In a pane held to
-/// level 3 a line of the hard list was put to the user, whose yes led to a
-/// refusal, and the log said "allowed" before it said "refused". The
-/// production change this fails for: the line going on as a command without
-/// the level of one being asked of the pane and of the client.
+/// Finding L1 of the review of `d5067bfd..52146341` feared that the line is
+/// held to the level of text. It never was: a text with an Enter needs the
+/// level of a command. The production change this fails for: the line going
+/// on as a command in a pane held to level 3, because such a text is classed
+/// as plain and the look at the command behind it is gone too (each alone
+/// holds it).
 #[tokio::test]
 async fn the_line_needs_the_level_of_a_command() {
     for line in ["sudo true\r", "ls -la\r"] {
@@ -307,9 +307,8 @@ async fn the_line_needs_the_level_of_a_command() {
     }
 }
 
-/// The same finding, in the log: a line that ran was written down with the
-/// level of text. The production change this fails for: the entries of a
-/// line that ran as a command naming another level than `run_command` has.
+/// The same in the log. The production change this fails for: the entries of
+/// a line that ran as a command naming another level than `run_command` has.
 #[tokio::test]
 async fn the_log_names_the_level_of_what_ran() {
     let levels_of = async |sent: &str| -> Vec<Option<u8>> {

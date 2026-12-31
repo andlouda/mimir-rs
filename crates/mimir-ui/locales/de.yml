@@ -1096,6 +1096,7 @@ ai.pane_isolated: "Isoliert. Mimir gibt dieses Pane keinem KI-Client. Ein Befehl
 ai.pane_withheld: "Kein KI-Client erreicht dieses Pane, bis du bestätigt hast, was unten steht. Gibt es einen Tresor, muss er dafür offen sein."
 ai.pane_server: "Auf einem Server. Kein KI-Client erreicht dieses Pane über Mimir."
 ai.pane_simple: "Einfache Befehle laufen ohne Frage. Gefährliche und verkettete Befehle fragen weiter. „Einfach“ beurteilt Mimir nach der Form des Befehls, nicht nach dem, was das Programm tut: python3 datei, make oder ./x gelten als einfach. Ein Client kann in diesem Pane also jedes Programm starten."
+ai.pane_unasked: "Befehle von KI-Clients laufen hier ohne Frage, bis auf die feste Liste, solange „KI darf arbeiten“ an ist."
 ai.pane_asks: "Befehle fragen dich, wenn weder eine Erlaubnis noch der Entwicklermodus sie deckt."
 ai.pane_permissions: "Nur für dieses Pane erlaubt hast du %{given}."
 ai.pane_permission_command: "Befehle, die mit %{words} anfangen"

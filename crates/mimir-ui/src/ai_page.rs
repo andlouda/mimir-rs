@@ -418,6 +418,9 @@ pub struct PaneRow {
     pub reach: PaneReach,
     /// Simple commands run unasked there, as far as the switch goes.
     pub simple: bool,
+    /// Commands run unasked there because the user lets AI clients work, all
+    /// but the fixed list, and nothing rests.
+    pub unasked: bool,
     /// What the user allowed does not count right now ([`held_back`]): then
     /// every command asks, whatever the switch says.
     pub approvals_rest: bool,
@@ -456,6 +459,7 @@ impl PaneRow {
                 Level::Read => t!("ai.pane_level_read"),
                 Level::Navigate => t!("ai.pane_level_navigate"),
                 Level::Write => t!("ai.pane_level_write"),
+                Level::Run if self.unasked => t!("ai.pane_unasked"),
                 Level::Run if self.simple && !self.approvals_rest => t!("ai.pane_simple"),
                 Level::Run => t!("ai.pane_asks"),
             },

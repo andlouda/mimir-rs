@@ -5,6 +5,7 @@
 //! pane, with its question.
 
 use gpui::{div, prelude::*, rgb, AnyElement, Context, Window};
+use mimir_proto::control::Level;
 use rust_i18n::t;
 
 use super::{block, prose, Act, AiPage, Button, Stop, Tone};
@@ -28,7 +29,15 @@ impl AiPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let panes: Vec<String> = self.state.auto_mode.iter().map(u64::to_string).collect();
+        // Not those the user holds to a lower level: no command runs there.
+        let levels = &self.state.pane_levels;
+        let runs = |pane: &&u64| {
+            levels
+                .get(pane)
+                .is_none_or(|highest| *highest == Level::Run)
+        };
+        let auto_mode = self.state.auto_mode.iter();
+        let panes: Vec<String> = auto_mode.filter(runs).map(u64::to_string).collect();
         let said = if panes.is_empty() {
             t!("ai.auto_none").into_owned()
         } else if self.state.auto_rests {
@@ -37,7 +46,7 @@ impl AiPage {
             t!("ai.auto_panes", panes = panes.join(", ")).into_owned()
         };
         // Only where there is something to end.
-        let all_off = (!panes.is_empty()).then(|| {
+        let all_off = (!self.state.auto_mode.is_empty()).then(|| {
             self.button(
                 Button {
                     stop: Stop::AutoAllOff,

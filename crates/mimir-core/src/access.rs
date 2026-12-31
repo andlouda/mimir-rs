@@ -4515,11 +4515,12 @@ impl Gate {
                 return Err(refusal);
             }
         };
-        // It was checked as text, of level 3. As the command it is from here
-        // on it needs the level of one, from the client and from the pane,
-        // before anything is put to the user or written as allowed; and the
-        // log names the level of what runs (finding L1 of the review of
-        // `d5067bfd..52146341`).
+        // A text with an Enter had to have the level of a command already
+        // (`acts_as_keys`). Looked at once more as the command it is from
+        // here on, so that this does not hang on how the text was classed: a
+        // second net, before anything is put to the user or written as
+        // allowed (finding L1 of the review of `d5067bfd..52146341`, which
+        // took the level of the text for 3).
         if is_a_command_now {
             record.level = tool.level().number();
             if let Err(refusal) = self.check_call(connection, &tool).await {

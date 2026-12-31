@@ -105,6 +105,37 @@ fn the_yes_is_a_click_after_the_rest_and_never_a_key(cx: &mut TestAppContext) {
     assert_eq!(dropped, Vec::<u64>::new());
 }
 
+/// The page "AI" said "Commands ask you" of every pane while the user let AI
+/// clients work and commands ran there unasked (seen on 1 January 2027).
+///
+/// Fails if `pane_rows` does not hand on which panes are in auto mode, or
+/// says so while the approvals rest or of a pane held to a lower level.
+#[gpui::test]
+fn a_pane_says_that_commands_run_unasked_while_ai_may_work(cx: &mut TestAppContext) {
+    use mimir_proto::control::Level;
+    let mut setup = open(cx);
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    let mut said = |auto_rests: bool, highest: Option<Level>| {
+        let state = mimir_ui::ai_page::AiState {
+            auto_mode: [1].into(),
+            auto_rests,
+            pane_levels: highest.map(|highest| (1, highest)).into_iter().collect(),
+            ..access_on()
+        };
+        setup.workspace.update(setup.cx, |workspace, cx| {
+            workspace.set_ai_state(state, 1_766_160_000_000, cx)
+        });
+        setup.cx.run_until_parked();
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            workspace.ai_page().expect("the page AI").read(cx).panes()[0].words()
+        })
+    };
+    let text = |key: &str| mimir_ui::text(key, "en");
+    assert_eq!(said(false, None), text("ai.pane_unasked"));
+    assert_eq!(said(true, None), text("ai.pane_asks"));
+    assert_eq!(said(false, Some(Level::Write)), text("ai.pane_level_write"));
+}
+
 /// The page "AI" said "Simple commands run unasked" from the switch of the
 /// pane alone, while under "Production" every command asks.
 ///
