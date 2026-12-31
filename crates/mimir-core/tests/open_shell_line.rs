@@ -298,6 +298,12 @@ async fn the_line_needs_the_level_of_a_command() {
             entry.tool == "write_text" && matches!(entry.outcome, AuditOutcome::Allowed)
         });
         assert!(!let_through, "{line:?}");
+        // The refusal names the level the line needed.
+        let refused = log.iter().filter(|entry| {
+            entry.tool == "write_text" && matches!(entry.outcome, AuditOutcome::Refused(_))
+        });
+        let levels: Vec<Option<u8>> = refused.map(|entry| entry.level).collect();
+        assert_eq!(levels, vec![Some(Level::Run.number())], "{line:?}");
     }
 }
 

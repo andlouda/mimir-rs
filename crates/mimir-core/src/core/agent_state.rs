@@ -47,6 +47,9 @@ pub(super) struct AgentMore {
     /// The panes in which a question may stand that the core heard nothing
     /// of ([`super::question_doubt`]).
     pub(super) doubt: std::collections::HashMap<PaneId, super::question_doubt::Doubt>,
+    /// When a call of a checked tool began last in a pane on a host
+    /// ([`super::question_doubt`]).
+    pub(super) begun: std::collections::HashMap<PaneId, std::time::Instant>,
 }
 
 /// The rule of a question the core heard of from nobody: a dialog about a
@@ -161,6 +164,7 @@ impl State {
         // was started again in the pane is another one for minutes (finding
         // M1 of the review of `w-sec2`). This look only makes it stricter.
         self.dialog_unheard_of(pane, event);
+        self.call_on_a_host_heard(pane, event);
         let is_of_another = self
             .hook_states
             .get(&pane)
@@ -267,10 +271,7 @@ impl State {
                 self.agent_more.dialogs_told.insert(pane);
                 // Used up, whichever call the dialog is about.
                 let let_be = self.agent_more.let_be.remove(&pane).unwrap_or(0);
-                let is_checked_tool = event
-                    .tool
-                    .as_deref()
-                    .is_none_or(|tool| crate::guard::TOOLS.contains(&tool));
+                let is_checked_tool = is_checked_tool(event);
                 let was_checked = self.agent_more.checked.contains(&pane);
                 let may_be_mimirs = match self.pane_hosts.get(&pane) {
                     Some(host) => was_checked || host.may_check(),
@@ -390,6 +391,7 @@ impl State {
         self.agent_more.let_be.remove(&pane);
         self.agent_more.dialogs_told.remove(&pane);
         self.agent_more.doubt.remove(&pane);
+        self.agent_more.begun.remove(&pane);
     }
 
     /// Input is on its way to a pane. If it holds what answers a question
@@ -490,6 +492,13 @@ impl State {
             }
         }
     }
+}
+
+/// Whether the checking hook is asked about the tool an event names, or it
+/// names none.
+pub(super) fn is_checked_tool(event: &AgentEvent) -> bool {
+    let tool = event.tool.as_deref();
+    tool.is_none_or(|tool| crate::guard::TOOLS.contains(&tool))
 }
 
 /// The counts of a pane for which nothing was decided or lost yet.

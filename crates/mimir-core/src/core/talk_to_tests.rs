@@ -337,11 +337,17 @@ async fn a_permit_that_ended_stops_the_enter_and_lets_nothing_begin() {
 
 /// The last look, right where the core writes: whatever came in between the
 /// proof and this write is found there. The production change this fails for:
-/// one of its three looks taken out, which the proof before it would cover
+/// one of its looks taken out, which the proof before it would cover
 /// in every other test.
 #[tokio::test]
 async fn the_last_look_holds_a_write_back_by_itself() {
-    for what in ["nothing", "the permit", "isolated", "the hook asks"] {
+    for what in [
+        "nothing",
+        "the permit",
+        "isolated",
+        "the hook asks",
+        "lines were lost",
+    ] {
         let setup = Setup::new().await;
         setup.works().await;
         let permit = TalkPermit::new();
@@ -355,6 +361,7 @@ async fn the_last_look_holds_a_write_back_by_itself() {
                 assert_eq!(setup.core.request(isolated).await, Response::Done);
             }
             "the hook asks" => setup.verdict(Verdict::ask("rm")).await,
+            "lines were lost" => setup.link().lost_local().await,
             _ => {}
         }
         let write = super::Write {
@@ -710,7 +717,16 @@ impl Setup {
         assert!(self.core.envelopes.send(told).await.is_ok());
     }
 
+    /// Whether the core has a question of the hook in its books.
+    async fn asking(&self) -> bool {
+        self.whose().await.1
+    }
+
     async fn is_the_users(&self) -> bool {
+        self.whose().await.0
+    }
+
+    async fn whose(&self) -> (bool, bool) {
         let (reply, answer) = oneshot::channel();
         let asked = Envelope::IsTheUsers(self.pane, reply);
         assert!(self.core.envelopes.send(asked).await.is_ok());
@@ -752,8 +768,11 @@ async fn on_a_host_every_dialog_about_a_checked_tool_is_the_users_without_a_chec
         setup.on_host(host(check, seen)).await;
         setup.remote(E::UserPromptSubmit, None).await;
         assert!(!setup.is_the_users().await, "{check} {seen:?}: no dialog");
+        // A verdict "none" of the core says nothing of what the script does.
+        setup.verdict(Verdict::NONE).await;
         setup.remote(E::PreToolUse, Some("Bash")).await;
         setup.remote(E::PermissionRequest, Some("Bash")).await;
+        assert!(setup.asking().await, "{check} {seen:?}: the dialog");
         assert!(setup.is_the_users().await, "{check} {seen:?}: the dialog");
         setup.remote(E::UserPromptSubmit, None).await;
         assert!(!setup.is_the_users().await, "{check} {seen:?}: it is over");
@@ -769,6 +788,31 @@ async fn on_a_host_every_dialog_about_a_checked_tool_is_the_users_without_a_chec
     setup.on_host(host(false, Some(false))).await;
     setup.remote(E::PreToolUse, Some("Bash")).await;
     setup.remote(E::PermissionRequest, Some("Bash")).await;
+    assert!(!setup.is_the_users().await, "no hook of Mimir's checks");
+}
+
+/// Claude Code shows its dialog while the hook that tells of it still runs,
+/// and a script on a host does not say that it asked. The production change
+/// this fails for: a call that began there leaving the Enter to a client
+/// before its dialog can have been told; or doing so where no hook of Mimir's
+/// checks, for a tool it is not asked about, or after the call is over.
+#[tokio::test]
+async fn a_call_that_began_on_a_host_holds_the_enter_until_its_dialog_can_be_known() {
+    let setup = Setup::new().await;
+    setup.on_host(host(true, None)).await;
+    setup.remote(E::UserPromptSubmit, None).await;
+    setup.remote(E::PreToolUse, Some("WebFetch")).await;
+    assert!(!setup.is_the_users().await, "not checked");
+    setup.remote(E::PostToolUse, Some("WebFetch")).await;
+    setup.remote(E::PreToolUse, Some("Bash")).await;
+    assert!(setup.is_the_users().await, "its dialog may stand");
+    assert!(!setup.asking().await, "and nobody told of one");
+    setup.remote(E::PostToolUse, Some("Bash")).await;
+    assert!(!setup.is_the_users().await, "it is over");
+
+    let setup = Setup::new().await;
+    setup.on_host(host(false, Some(false))).await;
+    setup.remote(E::PreToolUse, Some("Bash")).await;
     assert!(!setup.is_the_users().await, "no hook of Mimir's checks");
 }
 

@@ -642,10 +642,11 @@ enum Envelope {
     /// test.
     #[cfg(test)]
     CameBack(PaneId),
-    /// Whether an Enter in this pane is the user's alone, for a test: who is
-    /// in front of a pane on a host nobody can make up.
+    /// Whether an Enter in this pane is the user's alone, and whether a
+    /// question of the hook is in the books, for a test: who is in front of a
+    /// pane on a host nobody can make up.
     #[cfg(test)]
-    IsTheUsers(PaneId, oneshot::Sender<bool>),
+    IsTheUsers(PaneId, oneshot::Sender<(bool, bool)>),
     /// A line of the record of the agents was proven for this pane and is
     /// in the log of hooks: the core keeps what its level lets it keep.
     Record {
@@ -2460,7 +2461,8 @@ async fn serve(
             }
             #[cfg(test)]
             Some(Envelope::IsTheUsers(pane, reply)) => {
-                let _ = reply.send(state.enter_is_the_users(pane));
+                let known = state.own_question_stands(pane);
+                let _ = reply.send((state.enter_is_the_users(pane), known));
             }
             #[cfg(test)]
             Some(Envelope::CameBack(pane)) => state.came_back(pane, true),

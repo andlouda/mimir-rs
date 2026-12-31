@@ -19,6 +19,15 @@
 //! the Enter the pane took ([`State::doubt_is_answered`]): while the doubt
 //! holds that Enter has the user's yes or is the user's own.
 //!
+//! And on a host there is a third moment. Claude Code shows its dialog while
+//! the hook that tells of it still runs (seen with 2.1.358 on 1 January
+//! 2027), and the scripts there do not say their last word: between the
+//! dialog and the line about it the core knows of nothing. What it does know
+//! by then is that the call began, for Claude Code waits for every hook of
+//! that event before it asks. So for as long as the hooks may take
+//! ([`HOOKS_TAKE`]) a call of a checked tool that began leaves the pane in
+//! doubt ([`State::call_on_a_host_heard`]).
+//!
 //! It only ever has Mimir ask once more, and says nothing about who is in
 //! front: a shell at its prompt has no dialog.
 
@@ -26,12 +35,18 @@ use std::time::{Duration, Instant};
 
 use mimir_proto::{AgentEvent, AgentEventKind, PaneId};
 
+use super::agent_state::is_checked_tool;
 use super::State;
 
 /// The core hears of lost lines at most once a second
 /// (`hook_server::Losses`, `remote_hooks::limits`): after a loss it was told
 /// of, more may be lost for so long without a word.
 pub(crate) const UNTOLD: Duration = Duration::from_secs(1);
+
+/// How long after the beginning of a call the line about its dialog may come:
+/// the checking hook has five seconds and two to end (`guard::CHECK_SHELL`),
+/// and the line has to come over the connection.
+const HOOKS_TAKE: Duration = Duration::from_secs(10);
 
 /// Why a pane is in doubt.
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +67,10 @@ impl State {
     /// Whether a question of Mimir's hook may stand in this pane that the
     /// core heard nothing of.
     pub(super) fn question_in_doubt(&self, pane: PaneId) -> bool {
+        let begun = self.agent_more.begun.get(&pane);
+        if begun.is_some_and(|begun| begun.elapsed() <= HOOKS_TAKE) {
+            return true;
+        }
         match self.agent_more.doubt.get(&pane) {
             None => false,
             Some(Doubt::Lost(_)) => true,
@@ -61,6 +80,31 @@ impl State {
                 .pane_hosts
                 .get(&pane)
                 .is_some_and(|host| host.hooks_wanted() && host.may_check()),
+        }
+    }
+
+    /// An event of an agent in a pane, for the dialog that may stand before
+    /// the core hears of it: a call of a checked tool began on a host where a
+    /// hook of Mimir's may check, or no call is open any more.
+    pub(super) fn call_on_a_host_heard(&mut self, pane: PaneId, event: &AgentEvent) {
+        let may_check = |state: &Self| {
+            let host = state.pane_hosts.get(&pane);
+            host.is_some_and(|host| host.may_check())
+        };
+        match event.kind {
+            AgentEventKind::CallBegan if is_checked_tool(event) && may_check(self) => {
+                self.agent_more.begun.insert(pane, Instant::now());
+            }
+            AgentEventKind::CallEnded | AgentEventKind::CallFailed => {
+                let kept = self.hook_states.get(&pane);
+                if kept.is_none_or(|kept| kept.calls_that_may_ask() == 0) {
+                    self.agent_more.begun.remove(&pane);
+                }
+            }
+            AgentEventKind::Prompt | AgentEventKind::TurnEnded | AgentEventKind::Idle => {
+                self.agent_more.begun.remove(&pane);
+            }
+            _ => {}
         }
     }
 
