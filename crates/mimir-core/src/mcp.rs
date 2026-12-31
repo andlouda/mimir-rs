@@ -99,7 +99,10 @@ use serde_json::{json, Map, Value};
 
 use crate::client_keys::KeyProblem;
 mod asking;
+mod own_group;
 mod past_sessions;
+
+pub use own_group::leave_the_group_of_the_agent;
 
 // ---------------------------------------------------------------------------
 // What this adapter takes from the Model Context Protocol. Revision
@@ -266,9 +269,7 @@ const AGENT_NOTE: &str = "kind is Mimir's own word. directory comes from the age
 const RUN_POINTER: &str = "To run a command, use run_command: it is judged and can be allowed by \
     a rule; send_enter always asks. Auto mode of a pane covers run_command, never Enter. To \
     send a message to a program that is no shell and submit it, call write_text with a \
-    carriage return at its end: one question, not two. Where the user lets clients talk to \
-    the program of a pane (a second switch only the user has), text, keys and Enter go to that \
-    program without a question while it stands in the foreground.";
+    carriage return at its end: one question, not two.";
 
 const WAITED_NOTE: &str = "met is false if the time ran out first. Without agent no coding \
     agent was found in the pane. A state is unknown wherever the hooks of the agent on this machine \

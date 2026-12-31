@@ -617,6 +617,7 @@ impl Workspace {
     }
 
     fn agents_answered(&mut self, response: Response, window: &Window, cx: &mut Context<Self>) {
+        self.look_at_talking(cx);
         // With the agents, while there are panes on SSH hosts: whether the
         // hooks of those hosts reach Mimir can change with a connection
         // (the core asks no host for it).

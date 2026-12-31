@@ -2284,13 +2284,16 @@ pub const YES_WAYS: [&str; 3] = ["yes_key", "yes_click", "yes_hardware_key"];
 /// (`client:<id>`, `crate::client_keys`), the word for a pane in auto mode,
 /// that for a yes to this very call from before it was made
 /// (`crate::access::ANSWERED_BEFORE`), the pane that was taken over from (`from_pane:<n>`) and why it ended
-/// (`crate::access::AUTO_ENDS`), or the id of a rule.
+/// (`crate::access::AUTO_ENDS`), the words for talking to an agent and for
+/// its end with that agent (`crate::access::PANE_TALKING`,
+/// `crate::access::AGENT_LEFT`), or the id of a rule.
 fn is_allowed_by(by: &str) -> bool {
     matches!(
         by,
         "pane" | "developer_ssh" | "pane_simple" | "shell_prompt" | "bracketed_paste"
     ) || by == crate::access::PANE_AUTO
         || by == crate::access::PANE_TALKING
+        || by == crate::access::AGENT_LEFT
         || by == crate::access::ANSWERED_BEFORE
         || crate::access::AUTO_ENDS.contains(&by)
         || YES_WAYS.contains(&by)

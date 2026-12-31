@@ -378,7 +378,10 @@ use mimir_proto::control::{
     MAX_WAIT_MS, PROTOCOL, TEXT_SIZES, THIS_MACHINE,
 };
 use mimir_proto::hidden::is_hidden;
-use mimir_proto::{forward_problem, AgentState, PaneAgent, PortForward, FORWARD_DEFAULT_HOST};
+use mimir_proto::{
+    forward_problem, AgentInFront, AgentState, InFront, PaneAgent, PortForward,
+    FORWARD_DEFAULT_HOST,
+};
 use mimir_term::links::is_web_link;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -449,7 +452,7 @@ pub use auto_mode::{
     AUTO_ENDS, AUTO_INHERITED, AUTO_NEEDS_BOX, AUTO_OFF, AUTO_ON, FROM_PANE, MOST_ASKED,
     MOST_ASKED_OF_A_CLIENT, PANE_AUTO, QUESTION_ALLOWED, QUESTION_REFUSED,
 };
-pub use auto_mode::{is_talk, PANE_TALKING, TALKING_OFF, TALKING_ON};
+pub use auto_mode::{is_talk, AGENT_LEFT, PANE_TALKING, TALKING_OFF, TALKING_ON};
 pub use bars::{BarStanding, ListedBar, BAR_REMOVED, BAR_SAVED};
 pub use clients::{
     usable_client_name, ClientNotMade, Knock, ListedClient, MadeClient, Peer, CLIENT_HELLOS,
@@ -1671,8 +1674,19 @@ pub trait Executor: Send + Sync + 'static {
     /// Whether the shell of the pane waits at its prompt, as its host says
     /// (`mimir_proto::Request::ShellWaits`). `None` if nobody can tell;
     /// the gate then refuses `Tool::RunCommand`. The default cannot tell.
+    ///
+    /// `Some(false)` is no proof of anything: a host that cannot tell says
+    /// it as well. Only `Some(true)` may let something through.
     fn shell_waits(&self, _pane: u64) -> Reply<'_, Option<bool>> {
         Box::pin(async { None })
+    }
+
+    /// Which agent sits at the terminal of the pane alone and reads keys, as
+    /// the system of this machine proves it
+    /// (`mimir_proto::Request::AgentInFront`). Only `InFront::Agent` may let
+    /// something through. The default cannot tell.
+    fn agent_in_front(&self, _pane: u64) -> Reply<'_, InFront> {
+        Box::pin(async { InFront::Unknown })
     }
 
     /// The line at the cursor of the pane as its screen shows it, for the
@@ -1752,10 +1766,10 @@ enum Unasked {
     /// A key that only moves or edits there
     /// ([`NamedKey::is_inert_at_a_prompt`]).
     Prompt,
-    /// Text, a key or Enter for the program in a pane the user lets clients
-    /// talk to (`auto_mode::talking`): a program stands in the foreground
-    /// there, not the shell at its prompt. The one of the three that also
-    /// lets a call of level 4 through.
+    /// Text, a key or Enter for the agent the user lets clients talk to in
+    /// this pane (`auto_mode::talking`), which is proven to read its
+    /// terminal. The one of the three that also lets a call of level 4
+    /// through.
     Talking,
 }
 
@@ -1992,9 +2006,12 @@ pub enum UserChange {
     /// where none has it yet and a yes still waits for its turn (finding M4
     /// of the review of `cee393bc`).
     AutoModeAllOff,
-    /// [`Gate::set_talking`]: clients may talk to the program of a pane in
-    /// auto mode, or may no longer.
-    Talking { pane: u64, on: bool },
+    /// [`Gate::set_talking`]: clients may talk to this agent in a pane in
+    /// auto mode, or to no one any longer.
+    Talking {
+        pane: u64,
+        with: Option<AgentInFront>,
+    },
     /// [`Gate::set_developer`]
     Developer(DeveloperMode),
     /// One switch of the developer mode, as the page "AI" has it pressed.
@@ -2049,8 +2066,8 @@ impl UserChange {
             UserChange::Isolated { isolated, .. } => *isolated,
             UserChange::SimpleCommands { on, .. }
             | UserChange::AutoMode { on, .. }
-            | UserChange::Talking { on, .. }
             | UserChange::PaneSet { on, .. } => !on,
+            UserChange::Talking { with, .. } => with.is_none(),
             UserChange::Developer(mode) => !mode.on || !mode.ssh || mode.off_at_start,
             // What `begin` makes of it is asked, never this.
             UserChange::DeveloperSwitch(switch, on) => {
@@ -2475,8 +2492,8 @@ impl Gate {
             }
             // In memory alone as well: off is whole here, and auto mode of
             // the pane stays.
-            UserChange::Talking { pane, on } => {
-                if !on {
+            UserChange::Talking { pane, with } => {
+                if with.is_none() {
                     state.end_talking(*pane);
                 }
                 None
@@ -2625,7 +2642,9 @@ impl Gate {
             }
             UserChange::AutoModeAllOff => true,
             // Off is whole since the click; the log hears of it below.
-            UserChange::Talking { pane, on } => *on && self.switch_talking_on(*pane, begun.seen),
+            UserChange::Talking { pane, with } => {
+                with.is_some_and(|with| self.switch_talking_on(*pane, with, begun.seen))
+            }
             UserChange::SimpleCommands { pane, site, on } => {
                 if *on {
                     self.switch_simple_on(*pane, *site, begun.seen)
@@ -5017,6 +5036,11 @@ impl Gate {
             open.allowed_by_the_user(way);
             answered = Some((verdict, only_once, words, sets, isolations, clicked));
         }
+        // Where clients may talk to an agent one call types after the other,
+        // and everything below is looked at in its turn.
+        let turn = self
+            .turn_to_type(&tool, unasked == Some(Unasked::Talking))
+            .await;
         // Right before the call is carried out, on every path: access, the
         // level and the pane are looked at once more. The user may have
         // switched them off, isolated the pane or closed it while a
@@ -5148,6 +5172,18 @@ impl Gate {
             if self.unasked(&tool).await != Some(way) {
                 return Err(fixed(RefusalCode::Invalid, way.gone()));
             }
+            // The host was asked for that, which may take seconds: access,
+            // the level and the client are looked at behind it (finding M6
+            // of the review of `w-auto5`).
+            self.check_call(record.connection, &tool).await?;
+            // Last, with nothing waited for behind it.
+            let is_in_doubt = tool
+                .pane()
+                .is_some_and(|pane| self.state().is_in_doubt(pane));
+            let still = way != Unasked::Talking || self.may_talk(&tool).is_some();
+            if is_in_doubt || !still {
+                return Err(fixed(RefusalCode::Invalid, way.gone()));
+            }
         }
         // What the window says it changed is held against the call as the
         // window got it.
@@ -5159,7 +5195,9 @@ impl Gate {
             auto_mode::Born::default()
         };
         self.goes_into_a_pane(&tool);
-        let carried = self.carry(record, tool, unasked, born, open).await?;
+        let carried = self.carry(record, tool, unasked, born, open).await;
+        self.has_typed(turn);
+        let carried = carried?;
         // What was read of a pane is held back below if the pane is isolated
         // by now, also in another window.
         if !matches!(expected, Expected::Done | Expected::Opened) {
@@ -5801,11 +5839,10 @@ impl Gate {
     /// on. A shell without that mode is asked for, and so is a key that
     /// does more at a prompt than move or edit.
     async fn unasked(&self, tool: &Tool) -> Option<Unasked> {
-        // The user lets clients talk to the program of this pane, and a
-        // program stands in the foreground there: the one proof that also
-        // lets Enter and a text with line breaks through. It never holds
-        // together with the proof below, which needs the shell at its
-        // prompt.
+        // The user lets clients talk to one agent in this pane, and that
+        // agent is proven to read the terminal: the one proof that also lets
+        // Enter and a text with line breaks through. It never holds together
+        // with the proof below, which needs the shell at its prompt.
         if self.talking_lets(tool).await {
             return Some(Unasked::Talking);
         }

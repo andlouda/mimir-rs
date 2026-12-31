@@ -43,6 +43,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use mimir_proto::control::Level;
+use mimir_proto::AgentInFront;
 
 use super::at_click::Seen;
 use super::why_void::{Void, VoidReason};
@@ -72,9 +73,10 @@ pub enum Widening {
     /// The pane goes into auto mode: every command of AI clients runs
     /// there without a question, all but the judge's hard list.
     AutoMode { pane: u64 },
-    /// AI clients talk to the program of the pane: text, keys and Enter go
-    /// to it without a question (`auto_mode::talking`).
-    Talking { pane: u64 },
+    /// AI clients talk to this agent in the pane: text and Enter go to it
+    /// without a question (`auto_mode::talking`). To this process and no
+    /// other: it is what the user is shown and says yes to.
+    Talking { pane: u64, with: AgentInFront },
     /// Access for AI clients is switched on.
     AccessOn,
     /// A level is switched on.
@@ -111,7 +113,7 @@ impl Widening {
             Widening::IsolationLifted { pane }
             | Widening::SimpleCommandsUnasked { pane }
             | Widening::AutoMode { pane }
-            | Widening::Talking { pane }
+            | Widening::Talking { pane, .. }
             | Widening::PaneLevelRaised { pane, .. }
             | Widening::PaneSetOn { pane, .. } => Some(*pane),
             Widening::AccessOn
@@ -567,10 +569,15 @@ impl Gate {
             UserChange::AutoMode { pane, on: true, .. } => {
                 (!self.state().has_auto(*pane)).then_some(Widening::AutoMode { pane: *pane })
             }
-            // The same: by the switch, whatever counts at the moment.
-            UserChange::Talking { pane, on: true } => {
-                (!self.state().has_talking(*pane)).then_some(Widening::Talking { pane: *pane })
-            }
+            // The same: by the switch, whatever counts at the moment. A yes
+            // to one agent is none to another.
+            UserChange::Talking {
+                pane,
+                with: Some(with),
+            } => (self.state().talks_with(*pane) != Some(*with)).then_some(Widening::Talking {
+                pane: *pane,
+                with: *with,
+            }),
             UserChange::PaneLevel { pane, highest } => {
                 let now = self.pane_levels().get(pane).copied().unwrap_or(Level::Run);
                 (*highest > now).then_some(Widening::PaneLevelRaised {

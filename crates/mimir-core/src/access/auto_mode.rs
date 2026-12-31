@@ -12,8 +12,8 @@
 //! - It covers `run_command` and nothing else. Enter, a key and a text with
 //!   keys in it ask as in every pane: what they set off is known to the
 //!   shell, and the row on the screen is not that (finding H2 of the second
-//!   review). The one exception is a second switch of the user's own, for a
-//!   program in the pane that is no shell ([`talking`]).
+//!   review). The one exception is a second switch of the user's own, for one
+//!   agent that is proven to read the terminal of the pane ([`talking`]).
 //! - It lives in memory, for this run: no entry, no seal, nothing a restart
 //!   or another window finds.
 //! - It ends where the state is changed, before anything is written
@@ -62,8 +62,9 @@ pub(super) use births::Born;
 pub(crate) use ground::hooks_may_leave_out;
 pub use ground::use_gate_for_hooks;
 use ground::Start;
-pub(super) use talking::TALKING_GONE;
-pub use talking::{is_talk, PANE_TALKING, TALKING_OFF, TALKING_ON};
+use talking::{Talking, TalkingEnd};
+pub use talking::{is_talk, AGENT_LEFT, PANE_TALKING, TALKING_OFF, TALKING_ON};
+pub(super) use talking::{Turn, TALKING_GONE};
 
 /// What the audit entry says of a command that ran without a question
 /// because its pane is in auto mode.
@@ -149,9 +150,9 @@ pub(super) struct Auto {
     /// this very pane.
     from: Option<u64>,
     start: Start,
-    /// The user lets clients talk to the program of this pane
-    /// ([`talking`]). Never set where auto mode is taken over.
-    talking: bool,
+    /// The user lets clients talk to an agent in this pane ([`talking`]).
+    /// Never set where auto mode is taken over.
+    talking: Option<Talking>,
 }
 
 /// What the gate keeps of auto mode.
@@ -167,9 +168,11 @@ pub(super) struct AutoPanes {
     last_asked: u64,
     /// Ends the log has not been told of yet ([`Gate::log_auto_ends`]).
     unlogged: Vec<(u64, AutoEnd)>,
-    /// The panes talking was switched off in while auto mode stayed, which
-    /// the log has not been told of yet ([`Gate::log_talking_ends`]).
-    talking_unlogged: Vec<u64>,
+    /// Talking that ended while auto mode stayed, which the log has not been
+    /// told of yet.
+    talking_unlogged: Vec<TalkingEnd>,
+    /// The pause of [`talking`], where a test set it.
+    talk_pause: Option<std::time::Duration>,
     /// How it ended last in a pane, for the window to say.
     ended: std::collections::BTreeMap<u64, AutoEnd>,
 }
@@ -278,7 +281,7 @@ impl Gate {
             site,
             from: None,
             start: Start::NotLooked,
-            talking: false,
+            talking: None,
         };
         let set = self.gives(seen, |_| self.may_have_auto(pane, site, Some(auto)));
         if set != Some(true) {
@@ -329,7 +332,9 @@ impl Gate {
         for (pane, why) in ends {
             self.audit.record_or_count(&self.end_entry_of(pane, why));
         }
-        self.log_talking_ends();
+        for entry in self.talking_ends() {
+            self.audit.record_or_count(&entry);
+        }
     }
 
     /// The same away from the threads of the core, for a call of a client.
@@ -338,9 +343,8 @@ impl Gate {
         for (pane, why) in ends {
             open_call::note(Arc::clone(&self.audit), self.end_entry_of(pane, why)).await;
         }
-        let talks = std::mem::take(&mut self.state().auto.talking_unlogged);
-        for pane in talks {
-            open_call::note(Arc::clone(&self.audit), self.pane_entry(pane, TALKING_OFF)).await;
+        for entry in self.talking_ends() {
+            open_call::note(Arc::clone(&self.audit), entry).await;
         }
     }
 

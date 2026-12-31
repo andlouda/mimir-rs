@@ -9,6 +9,7 @@
 //! keeps these names out of the rest of the program.
 
 use mimir_proto::control::Level;
+use mimir_proto::AgentInFront;
 
 use super::{
     usable_client_name, AccessSettings, Begun, Clicked, DeveloperMode, Gate, MadeClient, PaneSite,
@@ -53,8 +54,8 @@ impl Gate {
     }
 
     /// [`Gate::set_talking`], also for switching it on.
-    pub fn set_talking_unticketed(&self, pane: u64, on: bool) -> bool {
-        self.finish(self.begin_unticketed(UserChange::Talking { pane, on }))
+    pub fn set_talking_unticketed(&self, pane: u64, with: Option<AgentInFront>) -> bool {
+        self.finish(self.begin_unticketed(UserChange::Talking { pane, with }))
     }
 
     /// [`Gate::set_pane_level`], also for raising it.

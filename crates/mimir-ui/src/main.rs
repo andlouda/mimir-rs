@@ -1244,6 +1244,7 @@ fn seen_now(window: &Window, places: bool) -> Seen {
 /// environment (`mimir_core::client_keys::KEY_VARIABLE`), and is read anew
 /// for every connection.
 fn serve_agent(named: Option<Instance>, key_file: Option<PathBuf>) -> ExitCode {
+    mimir_core::mcp::leave_the_group_of_the_agent();
     // Without a name on the command line it is the Mimir whose pane this
     // runs in. A name in the environment that is none is an error, never
     // the user's own Mimir.
@@ -2001,14 +2002,23 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             gate_work.change(&access.gate, change, shows_it());
                         }
                     }
-                    // And for talking to the program of a pane in auto mode.
-                    WorkspaceEvent::Talking { pane, on } => {
+                    // And for talking to an agent in a pane in auto mode.
+                    WorkspaceEvent::Talking { pane, with } => {
                         if let Some(access) = &access {
                             let change = UserChange::Talking {
                                 pane: pane.0,
-                                on: *on,
+                                with: *with,
                             };
                             gate_work.change(&access.gate, change, shows_it());
+                        }
+                    }
+                    // That agent is not in front any more: it ends now, and
+                    // the log hears of it away from the window.
+                    WorkspaceEvent::TalkingLooked { pane, with, front } => {
+                        if let Some(access) = &access {
+                            access.gate.saw_in_front(pane.0, *with, *front);
+                            let gate = Arc::clone(&access.gate);
+                            gate_work.push(move || gate.log_auto_ends());
                         }
                     }
                     // A pane an AI client opened beside one in auto mode:

@@ -25,7 +25,7 @@ use mimir_core::between_programs::BetweenPrograms;
 use mimir_core::limits::MachineItem;
 use mimir_core::security_log::SecurityLogState;
 use mimir_proto::control::{Level, Levels, PaneInfo, RefusalCode, Tool};
-use mimir_proto::{PaneId, PaneRuntime, Request, Response};
+use mimir_proto::{InFront, PaneId, PaneRuntime, Request, Response};
 use rust_i18n::t;
 use tokio::sync::{mpsc, oneshot};
 
@@ -192,6 +192,19 @@ impl Executor for WindowExecutor {
             .await
             .ok()
             .flatten()
+        })
+    }
+
+    fn agent_in_front(&self, pane: u64) -> Reply<'_, InFront> {
+        Box::pin(async move {
+            let Some(core) = self.core.as_ref() else {
+                return InFront::Unknown;
+            };
+            let asked = Request::AgentInFront { pane: PaneId(pane) };
+            match core.request(asked).await {
+                Response::AgentInFront { front } => front,
+                _ => InFront::Unknown,
+            }
         })
     }
 
@@ -976,7 +989,7 @@ pub fn ai_state(
         // Every pane it is switched on in, after the look above ended it
         // where it had to end: what is on can be switched off.
         auto_mode: access.gate.auto_switched().into_iter().collect(),
-        auto_talking: access.gate.talking_switched().into_iter().collect(),
+        auto_talking: access.gate.talking_switched(),
         auto_rests: !access.gate.standing_counts(),
         auto_ended: access.gate.auto_ended(),
         auto_inherit: births.inherit,

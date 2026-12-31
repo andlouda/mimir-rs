@@ -804,6 +804,8 @@ pub fn auto_end_words(by: &str) -> Option<String> {
         "vault_locked" => t!("audit.auto_end_vault_locked"),
         "run_ended" => t!("audit.auto_end_run_ended"),
         "by_client" => t!("audit.auto_end_by_client"),
+        // Of talking and not of auto mode (`mimir_core::access::AGENT_LEFT`).
+        "agent_left" => t!("audit.auto_end_agent_left"),
         _ => return None,
     };
     Some(said.into_owned())

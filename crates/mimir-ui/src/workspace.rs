@@ -75,7 +75,6 @@ mod agent;
 mod arrange;
 mod asking_bar;
 mod auto_mode;
-mod talking;
 mod bars;
 mod branch;
 pub mod button_hint;
@@ -109,6 +108,7 @@ mod shown;
 mod simple_commands;
 mod ssh_keys;
 mod standing;
+mod talking;
 mod titlebar;
 mod tmux_offer;
 mod unreached;
@@ -514,10 +514,20 @@ pub enum WorkspaceEvent {
         on: bool,
         site: mimir_core::access::PaneSite,
     },
-    /// The user wants AI clients to talk to the program of a pane in auto
-    /// mode (`on`, after the bar that asks), or no longer. Only the gate
+    /// The user wants AI clients to talk to this agent in a pane in auto
+    /// mode (after the bar that asks), or to none any longer. Only the gate
     /// decides, and says so in the next state of AI access.
-    Talking { pane: PaneId, on: bool },
+    Talking {
+        pane: PaneId,
+        with: Option<mimir_proto::AgentInFront>,
+    },
+    /// Somebody else sits at the terminal of a pane than the agent clients
+    /// may talk to there: the gate ends it.
+    TalkingLooked {
+        pane: PaneId,
+        with: mimir_proto::AgentInFront,
+        front: mimir_proto::InFront,
+    },
     /// The gate said that this pane, which an AI client opened, takes auto
     /// mode over from the pane it was opened beside: now is the moment. The
     /// gate decides again and logs it.
