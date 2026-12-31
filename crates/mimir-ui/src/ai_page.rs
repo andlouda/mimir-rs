@@ -329,6 +329,10 @@ pub struct AiState {
     /// The panes in auto mode, as the gate says (`Gate::auto_switched`).
     /// The window marks them; it does not decide it.
     pub auto_mode: std::collections::BTreeSet<u64>,
+    /// Those of them in which the user lets clients talk to the program of
+    /// the pane, as the gate says (`Gate::talking_switched`). Marked, never
+    /// decided here.
+    pub auto_talking: std::collections::BTreeSet<u64>,
     /// The standing approvals rest, and auto mode with them: commands ask.
     pub auto_rests: bool,
     /// How auto mode ended last in a pane (`Gate::auto_ended`).

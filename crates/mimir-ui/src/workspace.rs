@@ -75,6 +75,7 @@ mod agent;
 mod arrange;
 mod asking_bar;
 mod auto_mode;
+mod talking;
 mod bars;
 mod branch;
 pub mod button_hint;
@@ -173,6 +174,10 @@ actions!(
         ToggleAutoMode,
         /// Ends auto mode of every pane at once.
         EndAllAutoMode,
+        /// Asks the core to let AI clients talk to the program of the
+        /// active pane, which has to be in auto mode (confirmed in the bar
+        /// that comes), or ends that at once.
+        ToggleTalking,
         /// Shows the page "Verlauf" with the record of what the agents of
         /// the active pane did.
         ShowRecord,
@@ -314,6 +319,7 @@ pub fn init(cx: &mut App) {
             EndAllAutoMode,
             Some(KEY_CONTEXT),
         ),
+        KeyBinding::new(terminal::TALKING_KEYS, ToggleTalking, Some(KEY_CONTEXT)),
         KeyBinding::new(terminal::RECORD_KEYS, ShowRecord, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-y", AllowAi, Some(KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-n", RefuseAi, Some(KEY_CONTEXT)),
@@ -508,6 +514,10 @@ pub enum WorkspaceEvent {
         on: bool,
         site: mimir_core::access::PaneSite,
     },
+    /// The user wants AI clients to talk to the program of a pane in auto
+    /// mode (`on`, after the bar that asks), or no longer. Only the gate
+    /// decides, and says so in the next state of AI access.
+    Talking { pane: PaneId, on: bool },
     /// The gate said that this pane, which an AI client opened, takes auto
     /// mode over from the pane it was opened beside: now is the moment. The
     /// gate decides again and logs it.
@@ -1913,6 +1923,10 @@ impl Workspace {
             cx.notify();
         }
         if self.auto_mode_changed(&before, &state, cx) {
+            self.update_sidebar(cx);
+            cx.notify();
+        }
+        if self.talking_changed(&before, &state, cx) {
             self.update_sidebar(cx);
             cx.notify();
         }
@@ -7291,6 +7305,7 @@ impl Workspace {
             TerminalViewEvent::SimpleCommandsRequested => self.toggle_simple_commands_of(pane, cx),
             TerminalViewEvent::AutoModeRequested => self.toggle_auto_mode_of(pane, cx),
             TerminalViewEvent::AutoAllOffRequested => self.auto_mode_all_off(cx),
+            TerminalViewEvent::TalkingRequested => self.toggle_talking_of(pane, cx),
             TerminalViewEvent::PublicKeyRequested => self.open_key_picker(pane, cx),
             // The record of the pane whose menu it was, as the action in
             // the agent panel shows it for the active pane.
@@ -8773,6 +8788,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_simple_commands))
             .on_action(cx.listener(Self::toggle_auto_mode))
             .on_action(cx.listener(Self::end_all_auto_mode))
+            .on_action(cx.listener(Self::toggle_talking))
             .on_action(cx.listener(Self::show_active_record))
             .on_action(cx.listener(Self::allow_ai))
             .on_action(cx.listener(Self::refuse_ai))

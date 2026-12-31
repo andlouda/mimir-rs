@@ -976,6 +976,7 @@ pub fn ai_state(
         // Every pane it is switched on in, after the look above ended it
         // where it had to end: what is on can be switched off.
         auto_mode: access.gate.auto_switched().into_iter().collect(),
+        auto_talking: access.gate.talking_switched().into_iter().collect(),
         auto_rests: !access.gate.standing_counts(),
         auto_ended: access.gate.auto_ended(),
         auto_inherit: births.inherit,

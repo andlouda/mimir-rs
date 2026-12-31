@@ -520,6 +520,9 @@ const ALL: &[Trigger] = &[
         &["keys.end_all_auto_mode"],
         RIGHTS,
     ),
+    // Talking to the program of a pane in auto mode: the owner's switch,
+    // never a client's.
+    shown("workspace::ToggleTalking", &["keys.toggle_talking"], RIGHTS),
     shown(
         "overview_page::ToggleSimpleCommands",
         &["keys.toggle_simple_commands"],
@@ -705,6 +708,9 @@ const ALL: &[Trigger] = &[
     entry("event:TerminalViewEvent.SimpleCommandsRequested", RIGHTS),
     entry("event:TerminalViewEvent.AutoModeRequested", RIGHTS),
     entry("event:TerminalViewEvent.AutoAllOffRequested", RIGHTS),
+    // Talking to the program of a pane in auto mode: the owner's switch,
+    // never a client's (docs/SPEC.md, "Mit dem Programm im Pane sprechen").
+    entry("event:TerminalViewEvent.TalkingRequested", RIGHTS),
     entry(
         "event:TerminalViewEvent.RenameRequested",
         tools(&["name_pane"]),
@@ -1424,6 +1430,9 @@ pub fn terminal_event(event: &TerminalViewEvent) -> &'static str {
         }
         TerminalViewEvent::AutoAllOffRequested => {
             on_list!("event:TerminalViewEvent.AutoAllOffRequested")
+        }
+        TerminalViewEvent::TalkingRequested => {
+            on_list!("event:TerminalViewEvent.TalkingRequested")
         }
         TerminalViewEvent::CloseConfirmed => on_list!("event:TerminalViewEvent.CloseConfirmed"),
         TerminalViewEvent::DetachRequested => on_list!("event:TerminalViewEvent.DetachRequested"),

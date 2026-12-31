@@ -606,6 +606,9 @@ pub fn tool_text(entry: &LogRow) -> String {
         "auto_mode_off" => "audit.tool_auto_mode_off",
         "auto_mode_inherited" => "audit.tool_auto_mode_inherited",
         "auto_mode_confirmed" => "audit.tool_auto_mode_confirmed",
+        "auto_talking_on" => "audit.tool_auto_talking_on",
+        "auto_talking_off" => "audit.tool_auto_talking_off",
+        "auto_talking_confirmed" => "audit.tool_auto_talking_confirmed",
         "auto_question_allowed" => "audit.tool_auto_question_allowed",
         "auto_question_refused" => "audit.tool_auto_question_refused",
         "developer_mode_on" => "audit.tool_developer_mode_on",
@@ -919,6 +922,11 @@ fn line(entry: &LogRow, now: Option<u64>) -> LogLine {
                 "{} {}",
                 outcome_text(&entry.outcome),
                 t!("audit.allowed_by_pane_auto")
+            ),
+            Some("pane_talking") => format!(
+                "{} {}",
+                outcome_text(&entry.outcome),
+                t!("audit.allowed_by_pane_talking")
             ),
             Some("answered_before") => format!(
                 "{} {}",

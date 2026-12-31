@@ -2001,6 +2001,16 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             gate_work.change(&access.gate, change, shows_it());
                         }
                     }
+                    // And for talking to the program of a pane in auto mode.
+                    WorkspaceEvent::Talking { pane, on } => {
+                        if let Some(access) = &access {
+                            let change = UserChange::Talking {
+                                pane: pane.0,
+                                on: *on,
+                            };
+                            gate_work.change(&access.gate, change, shows_it());
+                        }
+                    }
                     // A pane an AI client opened beside one in auto mode:
                     // the gate looks up itself whether it takes it over.
                     WorkspaceEvent::AutoInherit { pane } => {

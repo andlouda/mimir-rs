@@ -76,6 +76,7 @@ const ALL: &[Shortcut] = &[
     shortcut("ctrl-shift-x", "keys.toggle_simple_commands", Scope::Window),
     shortcut("ctrl-shift-t", "keys.toggle_auto_mode", Scope::Window),
     shortcut("ctrl-shift-alt-t", "keys.end_all_auto_mode", Scope::Window),
+    shortcut("ctrl-shift-alt-y", "keys.toggle_talking", Scope::Window),
     shortcut("ctrl-shift-h", "keys.show_record", Scope::Window),
     shortcut("ctrl-shift-y", "keys.ai_allow", Scope::Window),
     shortcut("ctrl-shift-n", "keys.ai_refuse", Scope::Window),

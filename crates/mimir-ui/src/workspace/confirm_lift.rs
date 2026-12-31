@@ -394,6 +394,7 @@ impl Workspace {
                 }
             }
             (Widening::AutoMode { pane }, None) => self.auto_mode_confirmed(PaneId(*pane), cx),
+            (Widening::Talking { pane }, None) => self.talking_confirmed(PaneId(*pane), cx),
             // Only the page asks for the others.
             (_, None) => {}
         }
@@ -473,6 +474,12 @@ impl Workspace {
             Widening::AutoMode { pane } => (
                 self.auto_lift_words(PaneId(*pane)),
                 t!("lift.auto_yes").into_owned(),
+            ),
+            // Fixed words again: what goes through, and what Mimir cannot
+            // know there.
+            Widening::Talking { pane } => (
+                self.talking_lift_words(PaneId(*pane)),
+                t!("lift.talking_yes").into_owned(),
             ),
             // Without a client nobody can connect: said here, where the user
             // switches it on.

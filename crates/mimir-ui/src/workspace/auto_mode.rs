@@ -77,7 +77,10 @@ impl Workspace {
     /// The one mark of what AI commands may do in a pane without a question:
     /// auto mode says more than the switch for simple commands.
     pub(super) fn unasked_tag(&self, pane: PaneId) -> Option<Tag> {
-        self.auto_mode_tag(pane)
+        // Talking says more than auto mode, which says more than the
+        // switch for simple commands.
+        self.talking_tag(pane)
+            .or_else(|| self.auto_mode_tag(pane))
             .or_else(|| self.simple_commands_tag(pane))
     }
 

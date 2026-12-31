@@ -589,6 +589,8 @@ async fn the_page_about_ai_is_told_what_is_true_of_gate_and_server_and_nothing_o
         // The panes in auto mode, why it ended last in each, and those a
         // client opened: pane numbers and fixed words, no entry of the log.
         auto_mode: _,
+        // Those of them whose program clients may talk to: pane numbers.
+        auto_talking: _,
         auto_rests: _,
         auto_ended: _,
         auto_inherit: _,
