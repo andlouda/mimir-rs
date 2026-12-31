@@ -185,6 +185,10 @@
 //!   master password if the vault has one, else a hardware key that is a
 //!   way in, with its PIN. One sentence says why. Changing the master
 //!   password asks for the old one, which is that proof.
+//! - **Hardware keys answer first**, where a form makes a new key of the
+//!   vault: until each has, the form shows the action for each key and no
+//!   field, and every answer leads back to it (the module `answers`). A form
+//!   that cannot be sent always says why, and what comes next.
 //! - **Removing asks whether this way is meant**, and names it. Enter in
 //!   the field of the proof removes nothing: it goes to the answer that
 //!   keeps. A way whose removal would leave too few (a vault keeps a
@@ -318,6 +322,7 @@ use crate::theme::{
 use crate::vault_content::HoldsVaultContent;
 
 mod advice;
+mod answers;
 mod by_key;
 mod keep_only;
 mod noticed;
@@ -1304,6 +1309,9 @@ enum Form {
 struct Opened {
     form: Form,
     from: Stop,
+    /// The form a question to a key was asked from, and leads back to. It
+    /// goes with the question, so it never outlives it.
+    back: Option<Form>,
 }
 
 /// By which way a way in is given once more.
@@ -1333,6 +1341,8 @@ enum Act {
     },
     /// Opens this form in the slot.
     Open(Form),
+    /// Asks the key with this id for its answer, from within the open form.
+    AnswerHere(String),
     /// Sends the open form.
     Submit,
     /// Leaves the open form.
@@ -1883,8 +1893,10 @@ impl VaultPage {
             self.scroll.set_offset(point(px(0.), px(0.)));
         } else if answered {
             // The request was not refused: it is done, and its form with
-            // it.
-            if let Some(opened) = self.form.take() {
+            // it. A form that asked for the answer of a key is there again.
+            if self.back_to_the_form(cx) {
+                self.done = None;
+            } else if let Some(opened) = self.form.take() {
                 self.clear_typed(cx);
                 self.yes = false;
                 self.done = match opened.form {
@@ -2364,43 +2376,14 @@ impl VaultPage {
         };
         self.health = Some(health);
         if let (Some(done), true) = (done, self.sent) {
-            self.finish_form(cx);
+            // The answer of a key leads back to the form that asked for it.
+            if !self.back_to_the_form(cx) {
+                self.finish_form(cx);
+            }
             self.done = Some(done);
         }
         self.forget_what_is_gone(cx);
         cx.notify();
-    }
-
-    /// The hardware keys that still have to answer before the request of
-    /// this form can make a new key of the vault, in the order of the list.
-    /// None where the form makes no new key, where the vault has said that
-    /// it needs none (an older format changes in place), and while the
-    /// owner has not said how the vault stands: the core then says so if
-    /// one is missing.
-    fn keys_to_answer(&self, form: &Form) -> Vec<VaultWay> {
-        let Some(health) = &self.health else {
-            return Vec::new();
-        };
-        let (needs, leaving) = match form {
-            // A vault that has no master password gets one as a way more:
-            // its key stays.
-            Form::ChangePassword => {
-                let new_key = health.layout == VaultLayout::Current && self.has_master();
-                (new_key, None)
-            }
-            Form::RemoveWay { way } => (health.layout == VaultLayout::Current, Some(way.as_str())),
-            Form::TakeOver => (true, None),
-            _ => (false, None),
-        };
-        if !needs {
-            return Vec::new();
-        }
-        health
-            .keys_to_ask
-            .iter()
-            .filter(|way| Some(way.id.as_str()) != leaving)
-            .cloned()
-            .collect()
     }
 
     /// The names of these keys as the page shows them, one after another.
@@ -2409,13 +2392,6 @@ impl VaultPage {
             .map(|way| as_data(&way.name))
             .collect::<Vec<_>>()
             .join(", ")
-    }
-
-    /// Whether a key of the vault has still to answer for a new key.
-    fn waits_for(&self, way: &str) -> bool {
-        self.health
-            .as_ref()
-            .is_some_and(|health| health.keys_to_ask.iter().any(|key| key.id == way))
     }
 
     /// The owner's answer to [`VaultPageEvent::ExportRequested`]: the
@@ -3541,6 +3517,13 @@ impl VaultPage {
             self.yes = false;
             self.said = None;
         }
+        // A form that shows no field any more keeps nothing typed in one.
+        let hidden = self
+            .shown_form()
+            .is_some_and(|form| self.fields_come_later(form));
+        if hidden {
+            self.clear_typed(cx);
+        }
     }
 
     /// The action that sets the vault up: sends the master password once
@@ -3687,9 +3670,16 @@ impl VaultPage {
         // What an earlier import read and chose is not this one's.
         self.forget_the_import();
         self.proof_choice = None;
-        let uses_key = self.uses_key(&form);
-        self.form = Some(Opened { form, from });
-        if uses_key {
+        // Keys that answer first are offered once it is known that this run
+        // can talk to them.
+        let unknown = self.view.key.is_none() && !self.awaiting_key;
+        let asks = self.uses_key(&form) || (unknown && !self.keys_to_answer(&form).is_empty());
+        self.form = Some(Opened {
+            form,
+            from,
+            back: None,
+        });
+        if asks {
             // Before there is a field for a PIN, the key says how it
             // stands.
             self.ask_the_key(cx);
@@ -3704,8 +3694,13 @@ impl VaultPage {
     }
 
     /// Leaves the open form and sends nothing. What was typed in it is
-    /// gone. The keyboard goes back to where the form was opened from.
+    /// gone. The keyboard goes back to where the form was opened from; the
+    /// question to a key leads back to the form it was asked from.
     fn cancel_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.back_to_the_form(cx) {
+            self.focus_handle.focus(window, cx);
+            return;
+        }
         let Some(opened) = self.form.take() else {
             return;
         };
@@ -4211,6 +4206,7 @@ impl VaultPage {
             }
             Act::Answer { question, yes } => self.answer(question, yes, window, cx),
             Act::Open(form) => self.open_form(form, stop, window, cx),
+            Act::AnswerHere(way) => self.answer_here(way, window, cx),
             Act::Submit => self.submit(window, cx),
             Act::Cancel => self.cancel_form(window, cx),
             Act::Look => self.ask_the_key(cx),
@@ -4872,6 +4868,11 @@ impl VaultPage {
         let Some(form) = self.shown_form().cloned() else {
             return;
         };
+        // Where hardware keys have to answer first, that comes before every
+        // field of the form.
+        if self.keys_first_blocks(blocks, &form, problem, window, cx) {
+            return;
+        }
         match &form {
             Form::KeyUnlock { way } => self.key_unlock_blocks(blocks, way, problem, window, cx),
             Form::AddKey | Form::SwapKey => self.add_key_blocks(blocks, problem, window, cx),
@@ -5012,6 +5013,9 @@ impl VaultPage {
             };
             let row = form_row(None, value_column().child(line), false);
             self.push(blocks, row.mt(m(gap)));
+        }
+        if status == Some(KeyStatus::Unavailable) {
+            self.not_here_block(blocks);
         }
 
         // Looking again helps where a key can be plugged in or its count
@@ -5298,25 +5302,26 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.form_head(
-            blocks,
-            "vault-form-remove",
-            t!("vault.form_remove").into_owned(),
-        );
-        self.way_block(blocks, way);
-        let master = self
-            .way(way)
-            .is_some_and(|way| way.kind == VaultWayKind::MasterPassword);
-        // What it means is read before anything is typed for it, and so is
-        // that it cannot go yet.
-        let mut apart = true;
-        if master {
-            self.key_lost_block(blocks);
-            apart = self.not_apart_block(blocks);
+        self.remove_head(blocks, way);
+        let form = Form::RemoveWay {
+            way: way.to_owned(),
+        };
+        // It cannot go yet: that, and nothing that is typed in vain.
+        if self.master_has_to_stay(&form) {
+            self.not_apart_block(blocks);
+            let ends = Ends {
+                send: None,
+                going_on: going_on("vault-working", t!("vault.removing").into_owned()),
+                leave: Self::leave_button(&form, Tone::Primary),
+                above: None,
+                marked: false,
+            };
+            self.form_ends(blocks, ends, window, cx);
+            return;
         }
         self.proof_blocks(blocks, true, problem, window, cx);
 
-        let question = if master {
+        let question = if self.is_master(way) {
             t!("vault.remove_question_master").into_owned()
         } else {
             t!("vault.remove_question_key").into_owned()
@@ -5330,13 +5335,8 @@ impl VaultPage {
         self.push(blocks, row.mt(m(PAD)));
         self.old_copies_block(blocks);
 
-        let form = Form::RemoveWay {
-            way: way.to_owned(),
-        };
-        // Nobody asks the keys for their answers in vain, either.
-        let answered = apart && self.waiting_block(blocks, &form);
         let by_key = self.proof_by() == Some(ProofBy::Key);
-        let send = (answered && (!by_key || self.key_takes_pin())).then(|| Button {
+        let send = (!by_key || self.key_takes_pin()).then(|| Button {
             stop: Stop::Submit,
             act: Act::Submit,
             selector: "vault-remove-yes".into(),
@@ -5353,13 +5353,7 @@ impl VaultPage {
         let ends = Ends {
             send,
             going_on,
-            leave: Button {
-                stop: Stop::Cancel,
-                act: Act::Cancel,
-                selector: "vault-remove-no".into(),
-                label: t!("vault.keep").into_owned(),
-                tone: Tone::Primary,
-            },
+            leave: Self::leave_button(&form, Tone::Primary),
             above,
             marked,
         };
@@ -5383,7 +5377,7 @@ impl VaultPage {
         } else {
             t!("vault.form_change").into_owned()
         };
-        self.form_head(blocks, "vault-form-change", title.clone());
+        self.change_head(blocks, title.clone());
         self.proof_choice_row(blocks, window, cx);
         if by_key {
             self.proof_by_key_rows(blocks, true, problem, window, cx);
@@ -5423,12 +5417,9 @@ impl VaultPage {
         } else {
             self.old_copies_block(blocks);
         }
-        // A new key of the vault needs every hardware key once more: until
-        // each has answered there is no action that would be refused.
-        let answered = self.waiting_block(blocks, &Form::ChangePassword);
         let above = self.said_at(Place::Answers, problem);
         let marked = above.is_some();
-        let sends = answered && (!by_key || self.key_takes_pin());
+        let sends = !by_key || self.key_takes_pin();
         let ends = Ends {
             send: sends.then(|| Button {
                 stop: Stop::Submit,
@@ -5500,31 +5491,6 @@ impl VaultPage {
         Some(t!("vault.new_key_ssh_keys", names = names).into_owned())
     }
 
-    /// Where the request of a form makes a new key of the vault and some
-    /// hardware keys have not answered for it yet: what that means, and
-    /// which keys still have to, with the action for each in the section
-    /// "A new key for the vault" once the form is left. `true` if none
-    /// has to any more.
-    fn waiting_block(&mut self, blocks: &mut Vec<AnyElement>, form: &Form) -> bool {
-        let waiting = self.keys_to_answer(form);
-        if waiting.is_empty() {
-            return true;
-        }
-        let names = Self::key_names(&waiting);
-        let words = div()
-            .debug_selector(|| "vault-keys-waiting".into())
-            .flex()
-            .flex_col()
-            .gap(m(PAD_SMALL))
-            .child(said(self.new_key_says()))
-            .child(
-                said(t!("vault.new_key_waiting", names = names).into_owned()).text_color(rgb(TEXT)),
-            );
-        let row = form_row(None, value_column().child(words), true);
-        self.push(blocks, row.mt(m(PAD)));
-        false
-    }
-
     /// Asking a hardware key for its answer for a new key of the vault:
     /// which key, what it says, its PIN.
     fn new_key_answer_blocks(
@@ -5577,9 +5543,9 @@ impl VaultPage {
         self.form_ends(blocks, ends, window, cx);
     }
 
-    /// The takeover, in the slot: what it does, the way in once more, the
-    /// keys that still have to answer, and the action that does it. The
-    /// answer that keeps is the one that stands out.
+    /// The takeover, in the slot, once every key has answered (module
+    /// `answers`): what it does, the way in once more, and the action that
+    /// does it. The answer that keeps is the one that stands out.
     fn take_over_form_blocks(
         &mut self,
         blocks: &mut Vec<AnyElement>,
@@ -5587,20 +5553,10 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.form_head(
-            blocks,
-            "vault-form-take-over",
-            t!("vault.takeover_title").into_owned(),
-        );
-        let does = form_sentence(
-            "vault-takeover-does",
-            t!("vault.takeover_does").into_owned(),
-        );
-        self.push(blocks, does.mt(m(PAD)));
+        self.take_over_head(blocks);
         self.proof_blocks(blocks, true, problem, window, cx);
-        let answered = self.waiting_block(blocks, &Form::TakeOver);
         let by_key = self.proof_by() == Some(ProofBy::Key);
-        let send = (answered && (!by_key || self.key_takes_pin())).then(|| Button {
+        let send = (!by_key || self.key_takes_pin()).then(|| Button {
             stop: Stop::Submit,
             act: Act::Submit,
             selector: "vault-take-over-yes".into(),
@@ -5617,13 +5573,7 @@ impl VaultPage {
         let ends = Ends {
             send,
             going_on,
-            leave: Button {
-                stop: Stop::Cancel,
-                act: Act::Cancel,
-                selector: "vault-take-over-no".into(),
-                label: t!("vault.takeover_no").into_owned(),
-                tone: Tone::Primary,
-            },
+            leave: Self::leave_button(&Form::TakeOver, Tone::Primary),
             above,
             marked,
         };
@@ -6050,18 +6000,8 @@ impl VaultPage {
                 way: way.id.clone(),
             };
             if self.can_open(&form) {
-                let index = waiting;
-                let ask = self.button(
-                    Button {
-                        stop: Stop::KeyAnswer(index),
-                        act: Act::Open(form),
-                        selector: format!("vault-new-key-ask-{index}"),
-                        label: t!("vault.new_key_ask", name = name).into_owned(),
-                        tone: Tone::Plain,
-                    },
-                    window,
-                    cx,
-                );
+                let act = Act::Open(form);
+                let ask = self.answer_button(waiting, &way, act, Tone::Plain, window, cx);
                 self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(ask));
             }
             waiting += 1;

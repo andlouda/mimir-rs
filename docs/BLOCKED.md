@@ -5892,3 +5892,13 @@ Gilt für den Stand vor der Hand in der Box genauso. Nachgestellt ohne `sudo` mi
 - **Kein Loch:** Nichts von der Box läuft weiter, und nichts wird erreichbar. Ohne Box bleibt ein solches Programm ebenso hängen.
 - **Vorschlag, eigene Änderung:** in `relay.rs` nach dem Beenden höchstens zwei Sekunden warten und dann mit einem eigenen Grund gehen ("ein Laufwerk antwortet nicht"), ihr `/tmp` dabei dem späteren Aufräumen überlassen; in `pty.rs` auch das Warten nach dem `SIGKILL` begrenzen.
 - **Frage an den Eigentümer:** Vor dem MVP oder danach? **Entscheidung bis dahin:** danach. Es trifft nur, wer ein hängendes Netzlaufwerk im Heimatverzeichnis hat.
+
+## Die Schlüssel antworten im Formular (Zweig `w-vault-answer`, 31. Dezember 2026; ohne Compiler geschrieben)
+
+Regel in `docs/SPEC.md`, "Die Schlüssel antworten im Formular".
+
+- **Frage:** Bleibt ein getipptes Master-Passwort stehen, während ein Schlüssel antwortet? **Entscheidung:** nein. Das Formular fragt erst die Schlüssel und zeigt die Felder danach; es gibt nichts zu behalten.
+- **Frage:** Wohin führt "Abbrechen" in der Frage an den Schlüssel, wenn sie aus einem Formular kam? **Entscheidung:** zurück in dieses Formular. Ein zweites Abbrechen verlässt es.
+- **Frage:** Wo landet die Tastatur, solange Schlüssel fehlen? **Entscheidung:** wie in jedem Formular ohne Feld auf der Schaltfläche zum Verlassen; ein versehentliches Enter löst nichts aus.
+- **Frage:** Auch in "Nur behalten, was da ist"? **Entscheidung:** ja, dieselben Schaltflächen, aber die Felder bleiben, weil dort kein Schlüssel antworten muss.
+- **Geändert:** Die Schaltfläche heißt "Den Schlüssel … antworten lassen" statt "Den Schlüssel … für den neuen Schlüssel berühren" (zwei Bedeutungen von "Schlüssel" in einem Satz).

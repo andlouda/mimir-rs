@@ -209,7 +209,7 @@ Einen Schlüssel mit einem anderen hinzufügen:
 1. Wähle **Hardware-Schlüssel hinzufügen** und den Schlüssel, der schon ein Zugang ist. Gib seine PIN ein, wähle **Mit diesem Schlüssel beweisen** und berühre ihn.
 2. Ziehe ihn ab und stecke den neuen an. Es darf nur ein Schlüssel angesteckt sein. Du hast etwa zwei Minuten und drei Versuche. Gib Name und PIN ein und wähle **Diesen Schlüssel hinzufügen**.
 
-Ein Master-Passwort mit einem Schlüssel setzen: **Master-Passwort setzen** (wenn der Tresor keines hat) oder **Ändern** in seiner Zeile, dann der Schlüssel als Beweis. Hat der Tresor schon eines, muss vorher jeder Hardware-Schlüssel einmal antworten.
+Ein Master-Passwort mit einem Schlüssel setzen: **Master-Passwort setzen** (wenn der Tresor keines hat) oder **Ändern** in seiner Zeile, dann der Schlüssel als Beweis. Hat der Tresor schon eines, muss vorher jeder Hardware-Schlüssel einmal antworten. Das Formular bietet das für jeden Schlüssel an und fragt erst danach nach dem Passwort; ebenso beim Entfernen eines Zugangs und bei der Übernahme ins neue Format.
 
 **Sind zwei Hardware-Schlüssel als verschiedene Geräte bekannt, empfiehlt Mimir, das Master-Passwort zu entfernen.** Von selbst entfernt Mimir nichts; du tust es in der Zeile des Master-Passworts. Vorher:
 

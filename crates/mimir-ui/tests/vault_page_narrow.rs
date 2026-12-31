@@ -470,6 +470,46 @@ fn every_form_of_the_vault_fits_a_narrow_window_at_every_text_size_in_both_langu
                 assert!(said.contains("lost on the way home"), "{locale}: {said}");
             }
 
+            // The takeover while keys still have to answer: the sentence and
+            // the action of each key, also of one with a long name.
+            {
+                let mut view = vault(VaultStatus::Unlocked);
+                let keys = ["Desk key", "The spare key in the safe"].map(|name| VaultWay {
+                    id: format!("w-{name}"),
+                    kind: VaultWayKind::HardwareKey,
+                    name: name.to_owned(),
+                });
+                view.ways.extend(keys.clone());
+                let stands = VaultHealth {
+                    layout: VaultLayout::Old,
+                    keys_to_ask: keys.to_vec(),
+                    ..health(Vec::new())
+                };
+                let (page, cx) = open_narrow(cx, view, text_size);
+                page.update(cx, |page, cx| page.set_health(stands, cx));
+                cx.run_until_parked();
+                click(cx, "vault-take-over");
+                assert_fits(
+                    cx,
+                    &at("take over, keys first"),
+                    locale,
+                    &[],
+                    &[("vault-take-over-no", "vault.takeover_no")],
+                );
+                for part in [
+                    "vault-keys-waiting",
+                    "vault-new-key-ask-0",
+                    "vault-new-key-ask-1",
+                ] {
+                    let painted = bounds(cx, part);
+                    assert!(
+                        painted.left() >= px(0.) && painted.right() <= px(ROOM) + px(0.5),
+                        "{}: {part}: {painted:?}",
+                        at("take over, keys first")
+                    );
+                }
+            }
+
             // Deleting the vault, with what arms it typed.
             {
                 let (_page, cx) = open_narrow(cx, vault(VaultStatus::Unlocked), text_size);
