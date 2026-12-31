@@ -4430,7 +4430,11 @@ impl Render for Sidebar {
             .text_size(m(TEXT_SIZE))
             .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT))
-            .child(brand_row(scale, self.new_folder_button(cx), self.brand_above))
+            .child(brand_row(
+                scale,
+                self.new_folder_button(cx),
+                self.brand_above,
+            ))
             .child(lamp)
             .child(div().h(px(GAP)).flex_none().bg(rgb(LINE)))
             .child(

@@ -111,7 +111,10 @@ fn the_corner_is_as_wide_as_the_sidebar_and_follows_its_dragged_edge(cx: &mut Te
     assert!(narrower.size.width < corner.size.width, "{narrower:?}");
     assert!(near(narrower.right(), sidebar_width(&mut setup)));
     let toggle = part(&mut setup, "corner-toggle");
-    assert!(toggle.right() <= narrower.right(), "the control stays in it");
+    assert!(
+        toggle.right() <= narrower.right(),
+        "the control stays in it"
+    );
 }
 
 /// Fails if the corner without the sidebar is anything but a square of the
@@ -208,7 +211,9 @@ fn the_sidebar_goes_and_comes_back_by_key_by_click_and_by_tool(cx: &mut TestAppC
         setup
             .cx
             .simulate_mouse_down(toggle, button, Modifiers::none());
-        setup.cx.simulate_mouse_up(toggle, button, Modifiers::none());
+        setup
+            .cx
+            .simulate_mouse_up(toggle, button, Modifiers::none());
         setup.cx.run_until_parked();
     }
     assert!(sidebar_shown_now(&mut setup));
@@ -258,7 +263,10 @@ fn which_mimir_this_is_stands_in_the_corner_with_the_sidebar_and_without_it(
     let toggle = part(&mut setup, "corner-toggle");
     let test = part(&mut setup, "corner-test");
     assert!(near(test.size.width, whole), "{test:?}");
-    assert!(test.right() <= toggle.left() + px(0.5), "{test:?} {toggle:?}");
+    assert!(
+        test.right() <= toggle.left() + px(0.5),
+        "{test:?} {toggle:?}"
+    );
     let name = part(&mut setup, "corner-instance");
     assert!(name.right() <= test.left(), "{name:?} {test:?}");
 
@@ -453,7 +461,10 @@ fn the_first_row_of_the_sidebar_leaves_the_mark_and_the_name_to_the_corner(
 
     framed(&mut setup);
 
-    assert!(painted_at(&mut setup, "sidebar-logo").is_none(), "not twice");
+    assert!(
+        painted_at(&mut setup, "sidebar-logo").is_none(),
+        "not twice"
+    );
     let strip = strip(&mut setup);
     let corner = corner_of(&mut setup);
     let logo = part(&mut setup, "corner-logo");
