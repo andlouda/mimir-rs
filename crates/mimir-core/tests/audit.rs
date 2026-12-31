@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fs::Permissions;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use mimir_core::audit::change::{Intent, UsersChange};
 use mimir_core::audit::{
@@ -1066,6 +1067,21 @@ fn a_log_that_was_moved_or_removed_by_hand_starts_anew_under_its_name() {
     assert_eq!(text(&current), done_lines([3]));
 }
 
+/// Records an entry; one that is refused because its turn did not come in
+/// time is given again. Each entry goes to the disk while the lock is held,
+/// and the lock is not handed out in order: with several writers on a disk
+/// that is busy with something else, one of them can wait longer than
+/// `RECORD_PATIENCE`. That is said to whoever records, so it is no loss, and
+/// a refused entry that was written all the same shows as one too many.
+fn record_in_turn(log: &AuditLog, entry: &AuditEntry) {
+    let until = Instant::now() + Duration::from_secs(120);
+    while let Err(error) = log.record(entry) {
+        let late = (error.trouble.as_ref())
+            .is_some_and(|trouble| trouble.kind == std::io::ErrorKind::TimedOut);
+        assert!(late && Instant::now() < until, "not written: {error:?}");
+    }
+}
+
 #[test]
 fn two_logs_on_one_directory_and_several_threads_lose_nothing() {
     const WRITERS: u64 = 4;
@@ -1084,8 +1100,7 @@ fn two_logs_on_one_directory_and_several_threads_lose_nothing() {
             let log = if writer % 2 == 0 { &setup.log } else { &other };
             scope.spawn(move || {
                 for round in 0..ROUNDS {
-                    log.record(&done(START + writer * 1000 + round))
-                        .expect("the entry is written");
+                    record_in_turn(log, &done(START + writer * 1000 + round));
                 }
             });
         }

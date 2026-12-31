@@ -41,6 +41,24 @@ pub fn tempdir_in(base: &Path) -> tempfile::TempDir {
     made.expect("a temporary directory")
 }
 
+/// The same in memory (`/dev/shm`) where the machine has that, else below
+/// `base`. For a test that walks through very many states and is about what
+/// is decided, not about the disk: Mimir brings every file it writes to the
+/// disk, and a table of such a test waited twenty minutes for that on a
+/// machine with a slow one. A test about files, locks or a log stays on a
+/// disk ([`tempdir_in`]).
+///
+/// # Panics
+///
+/// If it cannot be made in either place.
+#[must_use]
+pub fn tempdir_in_memory(base: &Path) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in("/dev/shm")
+        .unwrap_or_else(|_| tempdir_in(base))
+}
+
 /// `path` and what is missing above it, each new directory with the mode
 /// 0700. One that is there keeps its mode.
 ///
@@ -66,6 +84,7 @@ mod tests {
         let outer = tempdir();
         assert_eq!(mode(outer.path()), 0o700);
         assert_eq!(mode(tempdir_in(outer.path()).path()), 0o700);
+        assert_eq!(mode(tempdir_in_memory(outer.path()).path()), 0o700);
         let deep = outer.path().join("one/two");
         create_dir_all(&deep);
         assert_eq!(mode(&deep), 0o700);

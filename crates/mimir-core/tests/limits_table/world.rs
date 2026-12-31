@@ -225,7 +225,7 @@ fn window(place: Arc<MemorySeals>, directory: &Path, marker: bool, ended: bool) 
 
 impl World {
     pub fn new(vault: bool) -> Self {
-        let directory = tempfile::tempdir_in(base()).unwrap();
+        let directory = mimir_testkit::private::tempdir_in_memory(base());
         let place = if vault {
             MemorySeals::open()
         } else {
