@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use mimir_proto::{
-    pane_session_number, ErrorCode, Event, Exit, HostCapabilities, PaneAgent, PaneId, PaneRuntime,
-    Request, Response,
+    pane_session_number, ErrorCode, Event, Exit, HostCapabilities, InFront, PaneAgent, PaneId,
+    PaneRuntime, Request, Response,
 };
 use mimir_proto::{AgentEvent, AgentEventKind};
 
@@ -16,6 +16,7 @@ use mimir_term::{Terminal, TerminalOptions, MAX_COLUMNS, MAX_SCREEN_LINES};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::agent;
+use crate::agent_front;
 use crate::askpass::{AskpassListener, AskpassServer, Ticket};
 use crate::audit::change::{BegunAside, Intent, UsersChange};
 use crate::audit::{AuditLog, AuditSink};
@@ -4350,6 +4351,23 @@ impl State {
                     let response = match asked {
                         Some((host, root)) => agent::shell_waits(host.as_ref(), root).await,
                         None => Response::ShellWaits { waits: None },
+                    };
+                    let _ = reply.send(response);
+                });
+                return;
+            }
+            Request::AgentInFront { pane } => {
+                if !self.panes.contains_key(&pane) {
+                    let _ = reply.send(unknown(pane));
+                    return;
+                }
+                let asked = self.agent_root(pane);
+                tokio::spawn(async move {
+                    let response = match asked {
+                        Some((host, root)) => agent_front::answer(host.as_ref(), root).await,
+                        None => Response::AgentInFront {
+                            front: InFront::Unknown,
+                        },
                     };
                     let _ = reply.send(response);
                 });

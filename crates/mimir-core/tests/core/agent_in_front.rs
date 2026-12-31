@@ -1,0 +1,150 @@
+//! Which agent program sits at the terminal of a pane, asked of the core
+//! over real processes (`docs/SPEC.md`, "Mit dem Programm im Pane
+//! sprechen"). The agents here are other programs under the name of one:
+//! what is tested is what is seen, not the agent.
+
+use mimir_proto::{AgentProgram, InFront};
+
+use super::*;
+
+/// The terminal as an agent leaves it while it reads keys.
+const KEYS: &str = "stty raw -echo";
+
+/// A program under the name of an agent, in a directory of its own.
+struct Named {
+    place: tempfile::TempDir,
+}
+
+impl Named {
+    fn codex(from: &str) -> Self {
+        let place = tempfile::tempdir().unwrap();
+        // Copied with its rights: it can be executed.
+        std::fs::copy(from, place.path().join("codex")).expect("a copy of the program");
+        Self { place }
+    }
+
+    fn path(&self) -> String {
+        self.place.path().join("codex").display().to_string()
+    }
+}
+
+async fn front(core: &Core, pane: PaneId) -> InFront {
+    match core.request(Request::AgentInFront { pane }).await {
+        Response::AgentInFront { front } => front,
+        other => panic!("no answer about the agent: {other:?}"),
+    }
+}
+
+/// Asked until it is as `fits` says, or the time is up.
+async fn front_becomes(core: &Core, pane: PaneId, fits: impl Fn(InFront) -> bool) -> InFront {
+    let mut last = InFront::Unknown;
+    for _ in 0..100 {
+        last = front(core, pane).await;
+        if fits(last) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the answer stayed {last:?}");
+}
+
+/// Never an agent, now and for a while.
+async fn never_an_agent(core: &Core, pane: PaneId, what: &str) {
+    for _ in 0..10 {
+        let front = front(core, pane).await;
+        assert!(!matches!(front, InFront::Agent(_)), "{what}: {front:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_agent_that_reads_keys_is_named_with_its_process_and_gone_with_it() {
+    let (core, mut events) = start();
+    let agent = Named::codex("/bin/sleep");
+    let pane = open(&core, &format!("{KEYS}; exec {} 30", agent.path())).await;
+    let found = front_becomes(&core, pane, |front| matches!(front, InFront::Agent(_))).await;
+    let InFront::Agent(found) = found else {
+        unreachable!("it was just looked at");
+    };
+    assert_eq!(found.program, AgentProgram::Codex);
+    assert!(found.started > 0);
+    // The same process says the same again.
+    assert_eq!(front(&core, pane).await, InFront::Agent(found));
+
+    // The same program without the keys: what is typed is a line, and
+    // whoever comes next reads it.
+    let lines = open(&core, &format!("exec {} 30", agent.path())).await;
+    never_an_agent(&core, lines, "a terminal that reads lines").await;
+
+    let unknown = core
+        .request(Request::AgentInFront { pane: PaneId(9999) })
+        .await;
+    assert!(is_error(&unknown, ErrorCode::UnknownPane), "{unknown:?}");
+    drop(events.try_recv());
+    core.stop().await;
+}
+
+/// Findings H1 to H3 of the review of `w-auto5`. In each of these panes the
+/// shell "does not wait at its prompt", and the first fix let text through.
+#[tokio::test]
+async fn what_is_no_agent_is_never_one_however_the_terminal_stands() {
+    let (core, mut events) = start();
+    for script in [
+        // A program that does not read: the shell behind it will.
+        "sleep 30; read line",
+        "stty raw -echo; exec sleep 30",
+        // A shell without a line editor, and one inside another.
+        "exec sh -i",
+        "sh -c 'sh -i; :'; :",
+        // A question for a password.
+        "stty -echo; read secret",
+        // A program that only calls itself an agent.
+        "stty raw -echo; exec bash -c 'exec -a codex sleep 30'",
+    ] {
+        let pane = open(&core, script).await;
+        never_an_agent(&core, pane, script).await;
+    }
+    drop(events.try_recv());
+    core.stop().await;
+}
+
+/// The production change this fails for: only the leader of the group being
+/// looked at. The agent here is a shell under its name, which starts a
+/// second program in its own group.
+#[tokio::test]
+async fn a_second_program_with_the_terminal_ends_the_proof_and_one_without_does_not() {
+    let (core, mut events) = start();
+    let agent = Named::codex("/bin/sh");
+    let with = |inner: &str| format!("{KEYS}; exec {} -c '{inner}'", agent.path());
+
+    let quiet = open(
+        &core,
+        &with("sleep 30 </dev/null >/dev/null 2>&1 & wait; :"),
+    )
+    .await;
+    front_becomes(&core, quiet, |front| matches!(front, InFront::Agent(_))).await;
+
+    let shared = open(&core, &with("sleep 30; :")).await;
+    front_becomes(&core, shared, |front| front == InFront::Unknown).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    never_an_agent(&core, shared, "a child with the terminal").await;
+    drop(events.try_recv());
+    core.stop().await;
+}
+
+/// The agent ends and its shell is in front again: that is seen as another
+/// program, not as "cannot tell", so that what was allowed for it ends.
+#[tokio::test]
+async fn the_shell_behind_an_agent_is_another_program() {
+    let (core, mut events) = start();
+    let agent = Named::codex("/bin/sleep");
+    let script = format!(
+        "{KEYS}; exec bash --norc --noprofile -c 'set -m; {} 2; read -r line'",
+        agent.path()
+    );
+    let pane = open(&core, &script).await;
+    front_becomes(&core, pane, |front| matches!(front, InFront::Agent(_))).await;
+    front_becomes(&core, pane, |front| front == InFront::Other).await;
+    drop(events.try_recv());
+    core.stop().await;
+}

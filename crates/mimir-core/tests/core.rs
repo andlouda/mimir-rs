@@ -9,6 +9,8 @@ use mimir_proto::{ErrorCode, Event, Exit, PaneId, ReadScope, Request, Response};
 use tokio::sync::mpsc::Receiver;
 use tokio::time::timeout;
 
+#[path = "core/agent_in_front.rs"]
+mod agent_in_front;
 #[path = "core/input.rs"]
 mod input;
 #[path = "core/life_of_a_pane.rs"]

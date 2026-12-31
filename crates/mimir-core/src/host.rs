@@ -30,7 +30,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use mimir_proto::{ForwardProblem, HostHooksForward, PaneRuntime, PortForward, WhyNoBox};
+use mimir_proto::{ForwardProblem, HostHooksForward, InFront, PaneRuntime, PortForward, WhyNoBox};
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -634,6 +634,15 @@ pub trait Host: Send + Sync + 'static {
     /// that cannot tell refuses, it never guesses yes.
     fn shell_waits(&self, _process: u32) -> Answer<'_, Result<Option<bool>, HostError>> {
         Box::pin(async { Err(HostError::NotSupported("say whether a shell waits")) })
+    }
+
+    /// Which agent program sits at the terminal of the process, alone and
+    /// reading keys ([`crate::agent_front`]). A proof and no guess:
+    /// whatever cannot be seen is `InFront::Unknown`. Only this machine
+    /// can say it; a host over SSH does not (`docs/SPEC.md`, "Mit dem
+    /// Programm im Pane sprechen").
+    fn agent_in_front(&self, _process: u32) -> Answer<'_, Result<InFront, HostError>> {
+        Box::pin(async { Err(HostError::NotSupported("say which agent is in front")) })
     }
 
     /// How loaded the host is: the load average over one minute with the
@@ -1503,6 +1512,21 @@ impl Host for LocalHost {
         })
     }
 
+    /// Read from `/proc` of this machine, of the program in the box of the
+    /// pane where it has one, and bounded for the same reason as
+    /// `shell_waits`.
+    fn agent_in_front(&self, process: u32) -> Answer<'_, Result<InFront, HostError>> {
+        Box::pin(async move {
+            let look = move || {
+                Ok(crate::lineage::bounded(move || {
+                    let pane = program_of_pane(process)?;
+                    crate::agent_front::look(pane.program, &pane.terminals)
+                }))
+            };
+            Ok(on_disk(look).await?.unwrap_or_default())
+        })
+    }
+
     /// Read from this machine's own files, the same files a host over SSH
     /// reads, and held to the same rules.
     fn load(&self) -> Answer<'_, Result<Option<mimir_proto::HostLoad>, HostError>> {
@@ -1878,11 +1902,10 @@ fn shell_listing(process: u32, terminals: &str) -> Vec<u8> {
         }
     }
     match terminal_modes(terminals, terminal) {
-        Some((canonical, echo)) => {
+        Some(modes) => {
             let sign = |on: bool| if on { "" } else { "-" };
-            told.extend_from_slice(
-                format!("termios {}icanon {}echo\n", sign(canonical), sign(echo)).as_bytes(),
-            );
+            let (lines, echo) = (sign(modes.reads_lines), sign(modes.echoes));
+            told.extend_from_slice(format!("termios {lines}icanon {echo}echo\n").as_bytes());
         }
         None => told.extend_from_slice(b"termios?\n"),
     }
@@ -1899,7 +1922,7 @@ fn end_line(told: &mut Vec<u8>) {
 /// The number `n` of the pseudo terminal `/dev/pts/<n>` that a `stat`
 /// line names by its device number (`tty_nr`); `None` for every other
 /// terminal and for none.
-fn pts_number(terminal: i64) -> Option<u32> {
+pub(crate) fn pts_number(terminal: i64) -> Option<u32> {
     let raw = u64::try_from(terminal).ok()?;
     let major = (raw >> 8) & 0xfff;
     let minor = (raw & 0xff) | ((raw >> 12) & 0xf_ff00);
@@ -1909,13 +1932,24 @@ fn pts_number(terminal: i64) -> Option<u32> {
     u32::try_from(minor).ok()
 }
 
-/// Whether the terminal of a `stat` line reads lines itself (`ICANON`)
-/// and shows what is typed (`ECHO`), as the system says it now. `None` if
+/// What a terminal does with what is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TerminalModes {
+    /// It reads lines itself (`ICANON`).
+    pub(crate) reads_lines: bool,
+    /// It shows what is typed (`ECHO`).
+    pub(crate) echoes: bool,
+    /// It makes signals of Ctrl+C, Ctrl+Z and Ctrl+\ (`ISIG`).
+    pub(crate) signals: bool,
+}
+
+/// The modes of the terminal of a `stat` line, as the system says them
+/// now. `None` if
 /// it is no pseudo terminal or cannot be read. The terminal is opened only
 /// to be asked: never as the controlling terminal of this process, never
 /// waiting, and it has to be the very device the number names. `terminals` is
 /// the directory of terminals the number counts in.
-fn terminal_modes(terminals: &str, terminal: i64) -> Option<(bool, bool)> {
+pub(crate) fn terminal_modes(terminals: &str, terminal: i64) -> Option<TerminalModes> {
     use rustix::fs::{FileType, Mode, OFlags};
     use rustix::termios::LocalModes;
 
@@ -1934,10 +1968,11 @@ fn terminal_modes(terminals: &str, terminal: i64) -> Option<(bool, bool)> {
         return None;
     }
     let modes = rustix::termios::tcgetattr(&opened).ok()?;
-    Some((
-        modes.local_modes.contains(LocalModes::ICANON),
-        modes.local_modes.contains(LocalModes::ECHO),
-    ))
+    Some(TerminalModes {
+        reads_lines: modes.local_modes.contains(LocalModes::ICANON),
+        echoes: modes.local_modes.contains(LocalModes::ECHO),
+        signals: modes.local_modes.contains(LocalModes::ISIG),
+    })
 }
 
 /// Whether the terminal of this process of this machine still reads lines
@@ -1953,20 +1988,22 @@ pub(crate) fn terminal_reads_lines(process: u32) -> bool {
         .ok()
         .and_then(|stat| stat_fields(&stat))
         .and_then(|fields| terminal_modes("/dev/pts", fields.terminal))
-        .is_some_and(|(lines, echo)| lines || echo)
+        .is_some_and(|modes| modes.reads_lines || modes.echoes)
 }
 
 /// The numbers of a `stat` line that do not depend on its name being
 /// text: the fields after the last closing bracket.
-struct StatFields {
-    group: i64,
-    terminal: i64,
-    terminal_group: i64,
+pub(crate) struct StatFields {
+    /// The process has ended and only waits to be reaped, or is about to go.
+    pub(crate) ended: bool,
+    pub(crate) group: i64,
+    pub(crate) terminal: i64,
+    pub(crate) terminal_group: i64,
 }
 
 /// Reads [`StatFields`] from the bytes of a `stat` line; `None` if they do
 /// not read so.
-fn stat_fields(stat: &[u8]) -> Option<StatFields> {
+pub(crate) fn stat_fields(stat: &[u8]) -> Option<StatFields> {
     let close = stat.iter().rposition(|byte| *byte == b')')?;
     let rest = std::str::from_utf8(&stat[close + 1..]).ok()?;
     // state, parent, group, session, terminal, foreground group.
@@ -1975,6 +2012,7 @@ fn stat_fields(stat: &[u8]) -> Option<StatFields> {
         return None;
     }
     Some(StatFields {
+        ended: has_ended(fields[0]),
         group: fields[2].parse().ok()?,
         terminal: fields[4].parse().ok()?,
         terminal_group: fields[5].parse().ok()?,
@@ -2059,6 +2097,12 @@ fn line_editor_waits(words: &str) -> bool {
     only_off("icanon", "-icanon") && only_off("echo", "-echo")
 }
 
+/// Whether the state letter of a process says that it has ended and only
+/// waits to be reaped (zombie) or is about to go (dead).
+fn has_ended(state: &str) -> bool {
+    matches!(state, "Z" | "X")
+}
+
 /// What one line of `/proc/<process>/stat` says that is needed here.
 struct ProcessStat<'a> {
     /// The number of the process.
@@ -2074,10 +2118,8 @@ struct ProcessStat<'a> {
 }
 
 impl<'a> ProcessStat<'a> {
-    /// Whether the process has ended and only waits to be reaped (zombie)
-    /// or is about to go (dead).
     fn ended(&self) -> bool {
-        matches!(self.state, "Z" | "X")
+        has_ended(self.state)
     }
 
     /// The name stands in brackets and may hold anything, brackets too:

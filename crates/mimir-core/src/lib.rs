@@ -3,6 +3,9 @@
 pub mod access;
 pub mod access_server;
 mod agent;
+mod agent_front;
+#[cfg(test)]
+mod agent_front_tests;
 mod arrived;
 pub mod askpass;
 pub mod audit;
