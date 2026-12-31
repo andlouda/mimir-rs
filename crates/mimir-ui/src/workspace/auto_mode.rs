@@ -40,8 +40,19 @@ use crate::tags::Tag;
 const SAID_EACH: usize = 2;
 
 /// When the vault locks by itself, and that auto mode ends with it; `None`
-/// where nobody said yet how it does, and without a vault.
-pub(crate) fn vault_lock_words(locks: Option<VaultAutoLock>) -> Option<String> {
+/// where nobody said yet how it does, and without a vault: the core tells its
+/// rule for one also where there is none.
+pub(crate) fn vault_lock_words(
+    locks: Option<VaultAutoLock>,
+    seals: Option<SealState>,
+) -> Option<String> {
+    let has_none = matches!(
+        seals,
+        None | Some(SealState::NoVault | SealState::AfterVault | SealState::Gone)
+    );
+    if has_none {
+        return None;
+    }
     let said = match locks?.minutes() {
         Some(minutes) => t!("lift.auto_vault_minutes", minutes = minutes),
         None => t!("lift.auto_vault_screen"),
@@ -88,7 +99,7 @@ impl Workspace {
         let said = [
             by_a_client,
             Some(what.into_owned()),
-            vault_lock_words(self.vault_auto_lock),
+            vault_lock_words(self.vault_auto_lock, self.ai_state.seals),
         ];
         said.into_iter().flatten().collect::<Vec<_>>().join(" ")
     }

@@ -78,10 +78,10 @@ pub const FIRST_SECTION_GAP: f32 = 2. * PAD;
 /// How wide the cell of a mark is: two characters of the terminal's type,
 /// one step of indentation.
 pub const MARK_WIDTH: f32 = INDENT;
-/// How wide the column of the labels is on a page of text and switches: 24
+/// How wide the column of the labels is on a page of text and switches: 26
 /// cells. It holds the longest label of the settings in both languages and
 /// the widest shortcut in its caps.
-pub const LABEL_COLUMN: f32 = INDENT * 12.;
+pub const LABEL_COLUMN: f32 = INDENT * 13.;
 /// Between the column of the labels and the values: two cells, so that the
 /// values start on the terminal's grid.
 pub const COLUMN_GAP: f32 = INDENT;

@@ -537,7 +537,7 @@ fn every_key_of_a_shortcut_stands_in_its_own_cap(cx: &mut TestAppContext) {
     let (_page, cx, _events) = open(cx, SettingsInfo::default());
     // High enough for the whole list: a cap that is out of view is not
     // painted.
-    cx.simulate_resize(size(px(WIDE_FROM + 300.), px(2000.)));
+    cx.simulate_resize(size(px(WIDE_FROM + 300.), px(2200.)));
     let main = main_part(cx);
 
     for (index, shortcut) in shortcuts::all().iter().enumerate() {

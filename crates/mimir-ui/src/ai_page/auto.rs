@@ -65,7 +65,8 @@ impl AiPage {
             );
         self.push(blocks, line);
         // Before the user relies on it, whether a pane is in it now or not.
-        if let Some(locks) = crate::workspace::vault_lock_words(self.vault_locks) {
+        if let Some(locks) = crate::workspace::vault_lock_words(self.vault_locks, self.state.seals)
+        {
             let locks = prose(locks).debug_selector(|| "ai-auto-vault".into());
             self.push(blocks, block().mt(m(PARAGRAPH_GAP)).child(locks));
         }

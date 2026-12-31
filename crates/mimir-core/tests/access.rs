@@ -465,11 +465,22 @@ fn client() -> ClientInfo {
 
 /// The question the window is to ask about a tool of the test's client.
 fn question(tool: Tool) -> Confirmation {
+    use mimir_core::access::{offer_for, Offer, OnceWhy, OnlyOnce};
+    // A question that offers once alone says that this asks every time.
+    let once = (offer_for(&tool) == Offer::Once).then_some(OnlyOnce {
+        why: match tool {
+            // The command of these tests is a chain: no simple one, and nothing
+            // in it is on the list that asks in auto mode too.
+            Tool::RunCommand { .. } => OnceWhy::NotSimple,
+            _ => OnceWhy::EveryTime,
+        },
+        auto_mode_would: matches!(tool, Tool::RunCommand { .. }),
+    });
     Confirmation {
         client: client(),
         tool,
         check: None,
-        once: None,
+        once,
     }
 }
 
@@ -1906,9 +1917,14 @@ async fn the_user_is_asked_for_every_call_of_level_four_for_an_address_and_for_n
         // until then neither of these two asked).
         match &tool {
             Tool::OpenLink { .. } => expected.push(question(tool.clone())),
-            Tool::OpenReference { .. } => expected.push(question(Tool::OpenLink {
-                url: "https://gitlab.example.org/group/project/-/merge_requests/1".to_owned(),
-            })),
+            // Its host came from the remote of the pane: once alone, and the
+            // question says so.
+            Tool::OpenReference { .. } => expected.push(Confirmation {
+                once: question(Tool::SendEnter { pane: 2 }).once,
+                ..question(Tool::OpenLink {
+                    url: "https://gitlab.example.org/group/project/-/merge_requests/1".to_owned(),
+                })
+            }),
             // Ending a forward this client did not open over its own
             // connection (finding L3; `tests/own_forwards.rs`).
             Tool::RemoveForward { .. } => expected.push(question(tool.clone())),
