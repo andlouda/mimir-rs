@@ -45,6 +45,10 @@ pub(super) struct Debt {
     /// Levels that were taken again and stand in this run alone: neither the
     /// vault nor the disk took them.
     unkept: Vec<Level>,
+    /// Levels that are being taken on the machine right now: owed until they
+    /// stand there, also for a look from beside (finding L3 of the review of
+    /// `w-sec2`).
+    being_taken: Vec<Level>,
 }
 
 /// These levels, each once, in the order of [`Level::ALL`].
@@ -113,7 +117,16 @@ impl State {
             held.contains(&level)
                 || self.auto.owed_levels.contains(&level)
                 || self.auto.debt.unkept.contains(&level)
+                || self.auto.debt.being_taken.contains(&level)
         })
+    }
+
+    /// What is owed, to be taken now. It stays written down until
+    /// [`Gate::debt_was_taken`].
+    pub(super) fn debt_begins_to_be_paid(&mut self) -> Vec<Level> {
+        let owed = std::mem::take(&mut self.auto.owed_levels);
+        self.auto.debt.being_taken.extend(&owed);
+        owed
     }
 
     /// The user switched a level on again: what was taken for this run alone
@@ -181,10 +194,15 @@ impl Gate {
     /// taking stands: one that neither the vault nor the disk took stays
     /// written down, for the next run to take.
     pub(super) fn debt_was_taken(&self, levels: &[Level], kept: HowKept) {
+        let mut state = self.state();
+        state
+            .auto
+            .debt
+            .being_taken
+            .retain(|level| !levels.contains(level));
         if kept != HowKept::ThisRunOnly {
             return;
         }
-        let mut state = self.state();
         for level in levels {
             if !state.auto.debt.unkept.contains(level) {
                 state.auto.debt.unkept.push(*level);

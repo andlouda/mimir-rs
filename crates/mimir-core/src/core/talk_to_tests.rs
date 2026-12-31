@@ -5,20 +5,30 @@
 //! is made up, as an SSH host says it: then a fixed time passes between the
 //! text and its Enter.
 
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use mimir_agents::claude::{HookEvent, HookEventName as E};
+use mimir_proto::ssh::{HostAgents, SshProfile};
 use mimir_proto::{
-    AgentEvidence, AgentInFront, AgentProgram, ErrorCode, Event, InFront, PaneId, Request, Response,
+    AgentEvidence, AgentInFront, AgentProgram, ErrorCode, Event, HookSenderKind, HostHooksChange,
+    InFront, PaneId, Request, Response,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
-use crate::core::{Core, CoreOptions, Envelope, TmuxServer, TmuxSocket};
-use crate::guard::Verdict;
+use crate::audit::AuditLog;
+use crate::core::{Core, CoreLink, CoreOptions, Envelope, TmuxServer, TmuxSocket};
+use crate::data_place::DataPlace;
+use crate::guard::{self, Verdict};
+use crate::hook_server::{self, Checker, HookListener};
 use crate::host::{Answer, Capabilities, Host, HostError, LocalHost, Session, SessionSpec};
 use crate::pane_mark::PaneMark;
 use crate::record::RecordSite;
+use crate::remote_hooks::{plan_checked, Checking, HookSender, HostFile, HostSettings};
+use crate::ssh::{SshClient, SshHost};
 use crate::talk_permit::TalkPermit;
 
 const PASTE_ENDS: &str = "\u{1b}[201~";
@@ -91,6 +101,11 @@ async fn read_until(at: &Path, is_enough: impl Fn(&str) -> bool) {
 
 impl Setup {
     async fn new() -> Self {
+        Self::with(false).await
+    }
+
+    /// `hooks`: with the socket of the hooks ([`Setup::socket`]).
+    async fn with(hooks: bool) -> Self {
         let place = tempfile::tempdir().expect("a place");
         let machine = LocalHost::new(
             "/bin/sh".into(),
@@ -100,7 +115,15 @@ impl Setup {
             },
             Vec::new(),
         );
+        let bound = hooks.then(|| {
+            let private = place.path().join("private");
+            std::fs::create_dir(&private).expect("a directory");
+            std::fs::set_permissions(&private, Permissions::from_mode(0o700)).expect("closed");
+            let audit = place.path().join("audit");
+            HookListener::bind(&private.join("hook.sock"), &audit).expect("a socket")
+        });
         let options = CoreOptions {
+            hooks: bound,
             shell: "/bin/sh".into(),
             ..CoreOptions::default()
         };
@@ -170,11 +193,11 @@ impl Setup {
 
     /// The checking hook says that its last word on a call is a question.
     async fn hook_asked(&self, rule: &'static str) {
-        let told = Envelope::HookAsked {
-            pane: self.pane,
-            rule,
-        };
-        assert!(self.core.envelopes.send(told).await.is_ok());
+        self.link().hook_asked(self.pane, rule).await;
+    }
+
+    fn link(&self) -> CoreLink {
+        CoreLink(self.core.envelopes.downgrade())
     }
 
     /// An event of a hook of the agent, about this call if one is named.
@@ -593,4 +616,276 @@ async fn a_dialog_mimirs_hook_cannot_have_caused_stays_the_agents_own() {
         claude(),
         "the notice of the same dialog"
     );
+}
+
+/// Finding M1 of the review of `w-sec2`: an agent that was started again in
+/// its pane is of another session than the one the pane is known for, for
+/// minutes. The production change this fails for: the look at a dialog nobody
+/// told of coming after the events of another session were sorted out.
+#[tokio::test]
+async fn a_dialog_of_another_session_in_the_pane_is_looked_at_too() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    setup.verdict(Verdict::NONE).await;
+    setup.hook(E::PreToolUse, Some("t1")).await;
+    setup.hook(E::PostToolUse, Some("t1")).await;
+    assert_eq!(setup.front().await, claude());
+    let other = "9c1d7e2f-5a43-4f0e-9d2a-6c1e8f3b2a11";
+    setup.hook_of(other, E::PreToolUse, Some("t2")).await;
+    setup.hook_of(other, E::PermissionRequest, Some("t2")).await;
+    setup.enter_is_the_users("another session").await;
+}
+
+/// Finding L6 of the review of `w-sec2`. The production change this fails
+/// for: a notice being passed over where the line of its dialog was lost.
+#[tokio::test]
+async fn a_notice_that_is_the_first_word_of_a_dialog_counts_like_it() {
+    let setup = Setup::new().await;
+    setup.works().await;
+    setup.verdict(Verdict::NONE).await;
+    setup.hook(E::PreToolUse, Some("t1")).await;
+    setup.hook(E::PostToolUse, Some("t1")).await;
+    setup.hook(E::PreToolUse, Some("t2")).await;
+    let notice = HookEvent {
+        session_id: Some(SESSION.to_owned()),
+        notification_type: Some("permission_prompt".to_owned()),
+        ..HookEvent::named(E::Notification)
+    };
+    let told = Envelope::HookEvent {
+        pane: setup.pane,
+        mark: mark(),
+        event: notice.neutral(),
+        at_ms: 1,
+        sender: None,
+    };
+    assert!(setup.core.envelopes.send(told).await.is_ok());
+    setup.enter_is_the_users("the notice alone").await;
+}
+
+const HOST: &str = "0123456789abcdef0123456789abcdef";
+
+fn mark() -> PaneMark {
+    PaneMark::parse("0123456789abcdef0123456789abcdef").expect("a mark")
+}
+
+/// A host whose profile has the hooks report, and `check` too. What stands
+/// in its settings was read (`Some`: whether a checking hook does) or not.
+fn host(check: bool, seen: Option<bool>) -> Arc<SshHost> {
+    let profile = SshProfile {
+        id: HOST.to_owned(),
+        host: "runner.invalid".to_owned(),
+        user: "agent".to_owned(),
+        hooks: true,
+        hooks_check: check,
+        ..SshProfile::default()
+    };
+    let client = SshClient::for_user("/nonexistent/control".into());
+    let host = SshHost::new(profile, client).expect("a host");
+    let mut settings = HostSettings {
+        home: "/home/agent".to_owned(),
+        claude_found: true,
+        file: HostFile::Missing,
+        backup: HostFile::Missing,
+    };
+    if let Some(stands) = seen {
+        if stands {
+            let sender = HookSender {
+                kind: HookSenderKind::Perl,
+                path: "/usr/bin/perl".to_owned(),
+            };
+            let checking = Checking::With(&sender, HostAgents::Personal);
+            let change = HostHooksChange::SetUp;
+            let planned = plan_checked("p", "t", change, &settings, Some(&sender), checking);
+            let written = planned.expect("a plan").after.expect("a file");
+            settings.file = HostFile::Regular(written);
+        }
+        host.note_checks(&settings);
+    }
+    Arc::new(host)
+}
+
+impl Setup {
+    async fn on_host(&self, host: Arc<SshHost>) {
+        let told = Envelope::OnHost(self.pane, host, mark());
+        assert!(self.core.envelopes.send(told).await.is_ok());
+    }
+
+    async fn is_the_users(&self) -> bool {
+        let (reply, answer) = oneshot::channel();
+        let asked = Envelope::IsTheUsers(self.pane, reply);
+        assert!(self.core.envelopes.send(asked).await.is_ok());
+        answer.await.expect("an answer")
+    }
+
+    /// What the reporting hook on the host says of the agent.
+    async fn remote(&self, name: E, tool: Option<&str>) {
+        let event = HookEvent {
+            tool_name: tool.map(str::to_owned),
+            ..HookEvent::named(name)
+        };
+        let told = Envelope::RemoteHookEvent {
+            profile: HOST.to_owned(),
+            pane: self.pane,
+            mark: mark(),
+            event: event.neutral(),
+            at_ms: hook_server::now_ms(),
+        };
+        assert!(self.core.envelopes.send(told).await.is_ok());
+    }
+}
+
+/// Finding M1 of the review of `w-sec2`: the scripts on a host ask before
+/// they connect where the working directory is no plain path, so the core
+/// never hears of a check. The production change this fails for: the rule for
+/// hosts wanting a verdict for the pane first, or asking the profile alone
+/// while a checking hook stands in the settings of the host or nobody read
+/// them.
+#[tokio::test]
+async fn on_a_host_every_dialog_about_a_checked_tool_is_the_users_without_a_check_before() {
+    for (check, seen) in [
+        (true, None),
+        (true, Some(false)),
+        (false, None),
+        (false, Some(true)),
+    ] {
+        let setup = Setup::new().await;
+        setup.on_host(host(check, seen)).await;
+        setup.remote(E::UserPromptSubmit, None).await;
+        assert!(!setup.is_the_users().await, "{check} {seen:?}: no dialog");
+        setup.remote(E::PreToolUse, Some("Bash")).await;
+        setup.remote(E::PermissionRequest, Some("Bash")).await;
+        assert!(setup.is_the_users().await, "{check} {seen:?}: the dialog");
+        setup.remote(E::UserPromptSubmit, None).await;
+        assert!(!setup.is_the_users().await, "{check} {seen:?}: it is over");
+    }
+    // What Mimir's hook cannot have asked: a tool it is not asked about, and
+    // a host on which no hook of Mimir's checks.
+    let setup = Setup::new().await;
+    setup.on_host(host(true, None)).await;
+    setup.remote(E::PreToolUse, Some("WebFetch")).await;
+    setup.remote(E::PermissionRequest, Some("WebFetch")).await;
+    assert!(!setup.is_the_users().await, "not checked");
+    let setup = Setup::new().await;
+    setup.on_host(host(false, Some(false))).await;
+    setup.remote(E::PreToolUse, Some("Bash")).await;
+    setup.remote(E::PermissionRequest, Some("Bash")).await;
+    assert!(!setup.is_the_users().await, "no hook of Mimir's checks");
+}
+
+/// The same finding, after a start of Mimir: the pane came back to a session
+/// of tmux, and what stood there is known to nobody. The production change
+/// this fails for: nothing being in doubt then, or the doubt holding on after
+/// the next prompt.
+#[tokio::test]
+async fn a_pane_that_came_back_on_a_host_is_in_doubt_until_its_agent_is_heard() {
+    let setup = Setup::new().await;
+    setup.on_host(host(true, None)).await;
+    let back = Envelope::CameBack(setup.pane);
+    assert!(setup.core.envelopes.send(back).await.is_ok());
+    assert!(setup.is_the_users().await);
+    setup.remote(E::PreToolUse, Some("Bash")).await;
+    assert!(setup.is_the_users().await, "a call says nothing of it");
+    setup.remote(E::UserPromptSubmit, None).await;
+    assert!(!setup.is_the_users().await);
+
+    // Where no hook of Mimir's checks there is nothing to doubt.
+    let setup = Setup::new().await;
+    setup.on_host(host(false, Some(false))).await;
+    let back = Envelope::CameBack(setup.pane);
+    assert!(setup.core.envelopes.send(back).await.is_ok());
+    assert!(!setup.is_the_users().await);
+}
+
+/// Finding M2 of the review of `w-sec2`, on a host: the core hears that lines
+/// were lost. The production change this fails for: a lost line leaving the
+/// Enter to a client; the doubt ending right after the loss, while more may
+/// be lost untold; or never ending.
+#[tokio::test]
+async fn lost_lines_of_a_host_put_its_panes_in_doubt() {
+    for of_a_pane in [true, false] {
+        let setup = Setup::new().await;
+        setup.on_host(host(false, Some(false))).await;
+        setup.remote(E::UserPromptSubmit, None).await;
+        assert!(!setup.is_the_users().await);
+        let pane = of_a_pane.then_some(setup.pane);
+        setup.link().lost_remote("another", pane, 1).await;
+        assert!(!setup.is_the_users().await, "of another host");
+        setup.link().lost_remote(HOST, pane, 1).await;
+        assert!(setup.is_the_users().await);
+        setup.remote(E::UserPromptSubmit, None).await;
+        assert!(setup.is_the_users().await, "right after the loss");
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        assert!(setup.is_the_users().await, "time alone ends nothing");
+        setup.remote(E::Stop, None).await;
+        assert!(!setup.is_the_users().await, "the turn is over");
+    }
+}
+
+/// Finding M2 on this machine, over the real socket: a program holds every
+/// place, and all three ways by which the core hears of a question are shut.
+/// The production change this fails for: a connection that is turned away
+/// without a word to the core.
+#[tokio::test]
+async fn a_full_hook_socket_here_leaves_no_enter_to_a_client() {
+    let setup = Setup::with(true).await;
+    assert_eq!(setup.front().await, claude());
+    let socket = setup._place.path().join("private/hook.sock");
+    let mut held = Vec::new();
+    for _ in 0..=hook_server::MAX_CONNECTIONS {
+        held.push(std::os::unix::net::UnixStream::connect(&socket).expect("a connection"));
+    }
+    for _ in 0..500 {
+        if setup.front().await != claude() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    setup.enter_is_the_users("the socket is full").await;
+    drop(held);
+
+    // This agent reports nothing, so no event ends it: the Enter that the
+    // pane took, which had the user's yes, does.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    setup.enter_is_the_users("time alone ends nothing").await;
+    let enter = Request::Input {
+        pane: setup.pane,
+        bytes: b"\r".to_vec(),
+    };
+    assert_eq!(setup.core.request(enter).await, Response::Done);
+    for _ in 0..500 {
+        if setup.front().await == claude() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the doubt never ended");
+}
+
+/// The way from the line of the hook to the mark, and the log: one entry for
+/// a question that is news to the core, none beside the entry of the check
+/// (finding L8 of the review of `w-sec2`). The production change this fails
+/// for: the line reaching no pane, or two entries for one question.
+#[tokio::test]
+async fn the_line_of_the_hook_sets_the_mark_and_is_logged_once() {
+    let setup = Setup::new().await;
+    let place = setup._place.path().join("audit");
+    let log = Arc::new(AuditLog::open(&place).expect("a log"));
+    let checker = Checker::of(&DataPlace::of_embedded(None));
+    let entries = || {
+        let text = std::fs::read_to_string(place.join("audit.log")).unwrap_or_default();
+        text.lines()
+            .filter(|line| line.contains("too_long"))
+            .count()
+    };
+    let line = guard::asked_line("0123456789abcdef0123456789abcdef", "too_long");
+    let line = line.strip_suffix(b"\n").expect("a line");
+    for round in 0..2 {
+        let pane = setup.pane;
+        let found = |_| async move { Some(pane) };
+        let answer =
+            hook_server::answer_check(line, found, &checker, None, &log, &setup.link()).await;
+        assert_eq!(answer, Some(Verdict::ask("too_long")));
+        setup.enter_is_the_users("the line came").await;
+        assert_eq!(entries(), 1, "round {round}");
+    }
 }

@@ -568,6 +568,35 @@ fn whichever_way_the_hook_comes_to_ask_the_mimir_of_the_pane_is_told() {
     }
 }
 
+/// Finding L4 of the review of `w-sec2`: the wait for the word that the line
+/// was taken had no end of its own, only one for each byte that came. The
+/// production change this fails for: `tell` waiting on the main thread for
+/// whoever answers byte by byte.
+#[test]
+fn a_listener_that_answers_byte_by_byte_does_not_hold_the_question() {
+    let (_place, socket) = private_place();
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            while stream.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    });
+    let input = serde_json::to_vec(&json!({
+        "session_id": "0b7d1c9e-5a43-4f0e-9d2a-6c1e8f3b2a10",
+        "cwd": "/home/dev/pro\nject",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "ls"},
+    }))
+    .unwrap();
+    let (output, took) = check(Some(&socket), &input);
+    assert_eq!(told(&output).expect("a decision").0, "ask");
+    assert!(took < Duration::from_millis(2_000), "{took:?}");
+}
+
 /// What a listener was sent, once it has so many lines; what it has after
 /// five seconds otherwise.
 fn kept_when(lines: &std::sync::Mutex<Vec<Value>>, count: usize) -> Vec<Value> {

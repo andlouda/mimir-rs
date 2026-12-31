@@ -30,9 +30,10 @@ use std::time::{Duration, Instant};
 
 use mimir_judge::call::{self, Decision, Verdict};
 
-/// How long the Mimir of the pane may take to take the line. The run is
-/// over when this is: the shell around the hook ends it two seconds after
-/// its own three at the latest.
+/// How long the Mimir of the pane may take to take the line, connecting
+/// included. The run is over when this is, whatever comes back and however
+/// slowly: the shell around the hook ends it two seconds after its own three
+/// at the latest.
 const PATIENCE: Duration = Duration::from_millis(300);
 
 /// Tells the Mimir of the pane that Claude Code is about to ask its user
@@ -50,9 +51,17 @@ pub(super) fn tell(verdict: &Verdict) {
     let Some(named) = std::env::var_os(super::SOCKET_VARIABLE).map(PathBuf::from) else {
         return;
     };
-    let Some(stream) = super::check::reach_at_once(&named) else {
-        return;
-    };
     let line = call::asked_line(&mark, verdict.rule);
-    let _ = super::check::verdict_from(stream, &line, Instant::now() + PATIENCE);
+    // On a thread of its own: whoever answers byte by byte holds that thread
+    // and not the word for Claude Code. It goes with the program.
+    let (done, over) = std::sync::mpsc::channel();
+    let telling = std::thread::Builder::new().spawn(move || {
+        if let Some(stream) = super::check::reach_at_once(&named) {
+            let _ = super::check::verdict_from(stream, &line, Instant::now() + PATIENCE);
+        }
+        let _ = done.send(());
+    });
+    if telling.is_ok() {
+        let _ = over.recv_timeout(PATIENCE);
+    }
 }

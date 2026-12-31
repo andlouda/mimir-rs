@@ -36,11 +36,17 @@ pub(super) struct AgentMore {
     own_seen: std::collections::HashSet<PaneId>,
     /// The panes whose agent the checking hook has judged a call of, or
     /// said that it asked about one: Mimir's hook checks there.
-    checked: std::collections::HashSet<PaneId>,
+    pub(super) checked: std::collections::HashSet<PaneId>,
     /// For how many calls of a pane that may still be open the core counted
     /// "no decision": a dialog about one of those is the agent's own
     /// ([`State::dialog_unheard_of`]).
     let_be: std::collections::HashMap<PaneId, u32>,
+    /// The panes whose agent has told of a dialog itself in this turn: the
+    /// notice of one that comes after it is no second dialog.
+    dialogs_told: std::collections::HashSet<PaneId>,
+    /// The panes in which a question may stand that the core heard nothing
+    /// of ([`super::question_doubt`]).
+    pub(super) doubt: std::collections::HashMap<PaneId, super::question_doubt::Doubt>,
 }
 
 /// The rule of a question the core heard of from nobody: a dialog about a
@@ -149,6 +155,12 @@ impl State {
     /// if the question was seen and no other call is open that may still ask
     /// it. A verdict on another call never ends it.
     pub(super) fn own_question_heard(&mut self, pane: PaneId, event: &AgentEvent) {
+        // First whether this very event is a question the core was told of
+        // by nobody: it stands from here on. Also where the event is of
+        // another session than the one the pane is known for: an agent that
+        // was started again in the pane is another one for minutes (finding
+        // M1 of the review of `w-sec2`). This look only makes it stricter.
+        self.dialog_unheard_of(pane, event);
         let is_of_another = self
             .hook_states
             .get(&pane)
@@ -156,9 +168,7 @@ impl State {
         if is_of_another {
             return;
         }
-        // First whether this very event is a question the core was told of
-        // by nobody: it stands from here on.
-        self.dialog_unheard_of(pane, event);
+        self.doubt_heard(pane, event);
         if !self.own_question_stands(pane) {
             return;
         }
@@ -210,21 +220,23 @@ impl State {
     /// by whichever way it came to it: the question is Mimir's own from here
     /// on, as if the core had judged so itself (finding M1 of the review of
     /// `d5067bfd..52146341`). The rule of a question that stands already
-    /// stays.
-    pub(super) fn hook_asked(&mut self, pane: PaneId, rule: &str) {
+    /// stays. Whether the question is news to the core.
+    pub(super) fn hook_asked(&mut self, pane: PaneId, rule: &str) -> bool {
         if !self.panes.contains_key(&pane) {
-            return;
+            return true;
         }
         self.agent_more.checked.insert(pane);
         let counts = self
             .check_counts
             .entry(pane)
             .or_insert_with(|| no_checks(pane));
-        if counts.asking.is_none() {
+        let is_news = counts.asking.is_none();
+        if is_news {
             counts.asked = counts.asked.saturating_add(1);
             counts.asking = Some(rule.to_owned());
         }
         self.own_question_comes(pane);
+        is_news
     }
 
     /// An event of the agent of a pane, for the question nobody told the
@@ -237,25 +249,35 @@ impl State {
     /// may still be open. Otherwise the hook asked and the core did not hear
     /// of it (it died, was ended, or never reached the core), and only the
     /// user answers. On an SSH host the scripts of the hook do not say their
-    /// last word, and their own rules may ask where the core said nothing:
-    /// there every such dialog is Mimir's.
+    /// last word, and their own rules may ask where the core said nothing,
+    /// also before they ask the core for the first time: there every such
+    /// dialog is Mimir's, whether or not a check was heard of, unless the
+    /// core knows that no hook of Mimir's checks there
+    /// ([`crate::ssh::SshHost::may_check`]; finding M1 of the review of
+    /// `w-sec2`).
     ///
-    /// A notice of the same dialog is no second one. A dialog about a tool
-    /// the hook is not asked about is the agent's own.
+    /// A notice of a dialog the agent told of itself is no second one; a
+    /// notice that is the first word of a dialog counts like it. A dialog
+    /// about a tool the hook is not asked about is the agent's own.
     fn dialog_unheard_of(&mut self, pane: PaneId, event: &AgentEvent) {
         match event.kind {
-            AgentEventKind::AsksPermission if !event.by_notice => {
+            AgentEventKind::AsksPermission
+                if !event.by_notice || !self.agent_more.dialogs_told.contains(&pane) =>
+            {
+                self.agent_more.dialogs_told.insert(pane);
                 // Used up, whichever call the dialog is about.
                 let let_be = self.agent_more.let_be.remove(&pane).unwrap_or(0);
                 let is_checked_tool = event
                     .tool
                     .as_deref()
                     .is_none_or(|tool| crate::guard::TOOLS.contains(&tool));
-                let on_a_host = self.pane_hosts.contains_key(&pane);
-                let is_unheard = is_checked_tool
-                    && self.agent_more.checked.contains(&pane)
-                    && (let_be == 0 || on_a_host)
-                    && !self.own_question_stands(pane);
+                let was_checked = self.agent_more.checked.contains(&pane);
+                let may_be_mimirs = match self.pane_hosts.get(&pane) {
+                    Some(host) => was_checked || host.may_check(),
+                    None => was_checked && let_be == 0,
+                };
+                let is_unheard =
+                    is_checked_tool && may_be_mimirs && !self.own_question_stands(pane);
                 if is_unheard {
                     let counts = self
                         .check_counts
@@ -279,6 +301,7 @@ impl State {
             | AgentEventKind::Idle
             | AgentEventKind::TurnEnded => {
                 self.agent_more.let_be.remove(&pane);
+                self.agent_more.dialogs_told.remove(&pane);
             }
             AgentEventKind::AsksPermission
             | AgentEventKind::CallBegan
@@ -365,6 +388,8 @@ impl State {
         self.agent_more.own_seen.remove(&pane);
         self.agent_more.checked.remove(&pane);
         self.agent_more.let_be.remove(&pane);
+        self.agent_more.dialogs_told.remove(&pane);
+        self.agent_more.doubt.remove(&pane);
     }
 
     /// Input is on its way to a pane. If it holds what answers a question
@@ -385,7 +410,8 @@ impl State {
             .filter(|kept| kept.calls.asking().is_some())
             .map(|kept| kept.keys_of(bytes))
             .unwrap_or_default();
-        if !keys.any() {
+        let ends_doubt = self.enter_ends_doubt(pane, bytes);
+        if !keys.any() && !ends_doubt {
             return reply;
         }
         let (taken, answer) = oneshot::channel();
@@ -402,7 +428,12 @@ impl State {
             let _ = reply.send(response);
             if taken {
                 if let Some(back) = back.upgrade() {
-                    let _ = back.send(Envelope::AnswerDelivered { pane, keys }).await;
+                    let told = Envelope::AnswerDelivered {
+                        pane,
+                        keys,
+                        ends_doubt,
+                    };
+                    let _ = back.send(told).await;
                 }
             }
         });
@@ -445,6 +476,8 @@ impl State {
             if !on_host(self, one) {
                 continue;
             }
+            // Nor does anybody know what the hook asked by them.
+            self.lines_put_in_doubt([one]);
             if let Some(kept) = self.hook_states.get_mut(&one) {
                 hooks::reconcile::line_lost(kept);
             }

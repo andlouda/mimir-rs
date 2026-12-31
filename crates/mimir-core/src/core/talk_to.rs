@@ -152,7 +152,8 @@ struct Asked {
 impl State {
     /// Answers [`Request::AgentInFront`]. Never an agent in a pane the core
     /// was told is isolated, nor while a question of Mimir's own hook stands
-    /// there: only the user answers that one.
+    /// there or may stand there ([`super::question_doubt`]): only the user
+    /// answers that one.
     pub(super) fn agent_in_front(&self, pane: PaneId, reply: oneshot::Sender<Response>) {
         if !self.panes.contains_key(&pane) {
             let _ = reply.send(unknown(pane));
@@ -161,6 +162,7 @@ impl State {
         let is_kept = self.typed_into.is_isolated(pane) || self.own_question_stands(pane);
         let asked = self.agent_root(pane).filter(|_| !is_kept);
         let is_on_a_host = self.pane_hosts.contains_key(&pane);
+        let in_doubt = self.question_in_doubt(pane);
         tokio::spawn(async move {
             let response = match asked {
                 Some((host, root)) if is_on_a_host => {
@@ -170,6 +172,16 @@ impl State {
                 None => Response::AgentInFront {
                     front: InFront::Unknown,
                 },
+            };
+            let response = match response {
+                // Of an agent alone: no other program has a dialog of the
+                // hook.
+                Response::AgentInFront {
+                    front: InFront::Agent(_),
+                } if in_doubt => Response::AgentInFront {
+                    front: InFront::Unknown,
+                },
+                other => other,
             };
             let _ = reply.send(response);
         });
@@ -219,7 +231,7 @@ impl State {
             permit,
         } = write;
         let may =
-            permit.holds() && !self.typed_into.is_isolated(pane) && !self.own_question_stands(pane);
+            permit.holds() && !self.typed_into.is_isolated(pane) && !self.enter_is_the_users(pane);
         if !may {
             let _ = reply.send(error(ErrorCode::Unavailable, HELD_BACK));
             return;

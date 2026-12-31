@@ -526,10 +526,14 @@ where
             Some(mark) => find_pane(mark).await,
             None => None,
         };
-        if let Some(pane) = pane {
-            link.hook_asked(pane, verdict.rule).await;
+        let is_news = match pane {
+            Some(pane) => link.hook_asked(pane, verdict.rule).await,
+            None => true,
+        };
+        // A question the core knew of has its entry: that of the check.
+        if is_news {
+            record_check(log, "", &verdict, pane, profile).await;
         }
-        record_check(log, "", &verdict, pane, profile).await;
         return Some(verdict);
     }
     match guard::read_check_line(line) {
@@ -567,6 +571,7 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, checker: Chec
     });
     let free = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut connections = JoinSet::new();
+    let mut losses = Losses::default();
     loop {
         tokio::select! {
             Some(_) = connections.join_next() => {}
@@ -590,16 +595,42 @@ pub(crate) async fn serve(mut hooks: HookListener, link: CoreLink, checker: Chec
                 // already proves nothing.
                 let Some(sender) = Arrived::of(&stream, &peer) else {
                     turn_away(&stream);
+                    losses.tell(&shared.link);
                     continue;
                 };
                 match Arc::clone(&free).try_acquire_owned() {
                     Ok(slot) => {
                         connections.spawn(connection(stream, sender, Arc::clone(&shared), slot));
                     }
-                    Err(_) => turn_away(&stream),
+                    Err(_) => {
+                        turn_away(&stream);
+                        losses.tell(&shared.link);
+                    }
                 }
             }
         }
+    }
+}
+
+/// Tells the core of connections that were turned away: at once for the
+/// first, then at most once a second
+/// (`crate::core::question_doubt::UNTOLD`), so that a flood of them is none
+/// for the core.
+#[derive(Debug, Default)]
+struct Losses {
+    told: Option<std::time::Instant>,
+}
+
+impl Losses {
+    fn tell(&mut self, link: &CoreLink) {
+        let now = std::time::Instant::now();
+        let is_told = |told: std::time::Instant| now.duration_since(told) < Duration::from_secs(1);
+        if self.told.is_some_and(is_told) {
+            return;
+        }
+        self.told = Some(now);
+        let link = link.clone();
+        tokio::spawn(async move { link.lost_local().await });
     }
 }
 

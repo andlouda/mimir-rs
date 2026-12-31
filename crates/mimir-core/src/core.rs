@@ -593,6 +593,9 @@ enum Envelope {
     AnswerDelivered {
         pane: PaneId,
         keys: mimir_agents::AnswerKeys,
+        /// It ends the doubt about a question nobody told of
+        /// ([`question_doubt`]).
+        ends_doubt: bool,
     },
     /// Lines of hooks on the host of this profile were lost to a limit:
     /// one of this pane, or lines nobody read (`None`).
@@ -625,7 +628,24 @@ enum Envelope {
     HookAsked {
         pane: PaneId,
         rule: &'static str,
+        /// Whether the core did not know of the question yet.
+        reply: oneshot::Sender<bool>,
     },
+    /// Connections of hooks of this machine were turned away unread a moment
+    /// ago: any pane here may miss a line.
+    LocalHooksLost,
+    /// Has the core take a pane for one on this host that has this mark, for
+    /// a test.
+    #[cfg(test)]
+    OnHost(PaneId, Arc<SshHost>, PaneMark),
+    /// Has the core take a pane for one that came back to its session, for a
+    /// test.
+    #[cfg(test)]
+    CameBack(PaneId),
+    /// Whether an Enter in this pane is the user's alone, for a test: who is
+    /// in front of a pane on a host nobody can make up.
+    #[cfg(test)]
+    IsTheUsers(PaneId, oneshot::Sender<bool>),
     /// A line of the record of the agents was proven for this pane and is
     /// in the log of hooks: the core keeps what its level lets it keep.
     Record {
@@ -764,10 +784,28 @@ impl CoreLink {
     }
 
     /// Tells the core that the checking hook of the agent of a pane has
-    /// Claude Code ask its user, and by which rule.
-    pub(crate) async fn hook_asked(&self, pane: PaneId, rule: &'static str) {
+    /// Claude Code ask its user, and by which rule. Back once the core has
+    /// taken it in: whether it was news to it (`true` as well if the core has
+    /// stopped).
+    pub(crate) async fn hook_asked(&self, pane: PaneId, rule: &'static str) -> bool {
+        let (reply, answer) = oneshot::channel();
+        {
+            let Some(core) = self.0.upgrade() else {
+                return true;
+            };
+            let told = Envelope::HookAsked { pane, rule, reply };
+            if core.send(told).await.is_err() {
+                return true;
+            }
+        }
+        answer.await.unwrap_or(true)
+    }
+
+    /// Tells the core that connections of hooks of this machine were turned
+    /// away unread.
+    pub(crate) async fn lost_local(&self) {
         if let Some(core) = self.0.upgrade() {
-            let _ = core.send(Envelope::HookAsked { pane, rule }).await;
+            let _ = core.send(Envelope::LocalHooksLost).await;
         }
     }
 
@@ -2363,7 +2401,16 @@ async fn serve(
                 at_ms,
                 sender,
             }) => state.hook_event(pane, mark, &event, at_ms, sender),
-            Some(Envelope::AnswerDelivered { pane, keys }) => state.answer_seen(pane, keys),
+            Some(Envelope::AnswerDelivered {
+                pane,
+                keys,
+                ends_doubt,
+            }) => {
+                if ends_doubt {
+                    state.doubt_is_answered(pane);
+                }
+                state.answer_seen(pane, keys);
+            }
             Some(Envelope::RemoteHookLost {
                 profile,
                 pane,
@@ -2402,7 +2449,21 @@ async fn serve(
                     }
                 }
             }
-            Some(Envelope::HookAsked { pane, rule }) => state.hook_asked(pane, rule),
+            Some(Envelope::HookAsked { pane, rule, reply }) => {
+                let _ = reply.send(state.hook_asked(pane, rule));
+            }
+            Some(Envelope::LocalHooksLost) => state.local_lines_lost(),
+            #[cfg(test)]
+            Some(Envelope::OnHost(pane, host, mark)) => {
+                state.pane_hosts.insert(pane, host);
+                state.pane_marks.insert(pane, mark);
+            }
+            #[cfg(test)]
+            Some(Envelope::IsTheUsers(pane, reply)) => {
+                let _ = reply.send(state.enter_is_the_users(pane));
+            }
+            #[cfg(test)]
+            Some(Envelope::CameBack(pane)) => state.came_back(pane, true),
             Some(Envelope::Record {
                 site,
                 pane,
@@ -6909,6 +6970,7 @@ impl State {
             self.say_unproven();
             let pane = self.adopt(opened, size.columns, size.rows, clipboard_write);
             self.typed_into.existed_before(pane, taken);
+            self.came_back(pane, taken);
             self.pane_hosts.insert(pane, Arc::clone(&host));
             self.note_runtime(pane);
             self.remote_sessions.insert(pane, session.clone());
@@ -9628,6 +9690,7 @@ mod hands;
 mod pane_root;
 mod past_sessions;
 mod peer_inside;
+mod question_doubt;
 mod runtimes;
 mod shell_place;
 mod start;

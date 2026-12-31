@@ -132,7 +132,7 @@ impl Gate {
     pub(in crate::access) fn take_owed_levels(&self) {
         // What a run before this one left owed is owed by this one.
         self.debt_from_before();
-        let owed = std::mem::take(&mut self.state().auto.owed_levels);
+        let owed = self.state().debt_begins_to_be_paid();
         if !owed.is_empty() {
             let items: Vec<MachineItem> = owed.iter().copied().map(MachineItem::Level).collect();
             // Like every taking of the machine: kept at least for this run,

@@ -991,8 +991,12 @@ fn the_vault_is_deleted_only_with_a_proof_and_its_name(cx: &mut TestAppContext) 
         name: VAULT.to_owned(),
     };
 
+    // The button is at the end of the page: a window that shows all of it.
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(4000.)));
+    setup.cx.run_until_parked();
     press(&mut setup, "vault-delete-vault");
     assert_eq!(setup.core.take(), [], "the first click only asks");
+    assert!(painted(&mut setup, "vault-form-delete"));
     // Without the name there is no action that deletes.
     type_into_vault_field(&mut setup, "vault-proof-master", "not-the-master-password");
     assert!(!painted(&mut setup, "vault-delete-vault-yes"));

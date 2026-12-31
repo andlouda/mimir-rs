@@ -159,8 +159,13 @@ fn a_core_of_before_is_asked_once_more_in_the_form_it_reads() {
     let reason = asked(&check(&socket, &event("ls"))).expect("a question");
     assert!(reason.contains("(rule unreadable)"), "{reason}");
     for _ in 0..3 {
-        assert!(seen.recv_timeout(BOUND).is_ok());
+        let line = seen.recv_timeout(BOUND).expect("the call once more");
+        assert!(line.get("check").is_some(), "{line}");
     }
+    // The one line after them is no call: it says that the user is asked
+    // (docs/SPEC.md, "Woher der Kern von der Frage weiß").
+    let last = seen.recv_timeout(BOUND).expect("the last word");
+    assert_eq!(last, json!({"v": 1, "asked": "unreadable", "mark": MARK}));
     assert!(seen.recv_timeout(Duration::from_millis(300)).is_err());
 }
 

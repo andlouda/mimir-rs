@@ -62,6 +62,17 @@ impl SshHost {
         }
     }
 
+    /// Whether a hook of Mimir's may check on this host: the profile asks for
+    /// it, a checking entry stood in the settings of the host when they were
+    /// last read, or nobody can say what stands there.
+    pub(crate) fn may_check(&self) -> bool {
+        let seen = self
+            .seen_checks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.check_wanted() || seen.as_ref().is_none_or(SeenChecks::any)
+    }
+
     /// How the checking entry last read on the host stands against what a
     /// setup would write now, by the profile as it is at this moment: the
     /// switches, the kind of agents, and the bar list under the seal of the

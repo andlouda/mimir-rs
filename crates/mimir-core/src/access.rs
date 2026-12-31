@@ -4521,12 +4521,12 @@ impl Gate {
         // log names the level of what runs (finding L1 of the review of
         // `d5067bfd..52146341`).
         if is_a_command_now {
+            record.level = tool.level().number();
             if let Err(refusal) = self.check_call(connection, &tool).await {
                 self.note(&record, AuditOutcome::Refused(refusal.code))
                     .await;
                 return Err(refusal);
             }
-            record.level = tool.level().number();
         }
 
         // Step 4c: a command, a text or the line before Enter is judged
