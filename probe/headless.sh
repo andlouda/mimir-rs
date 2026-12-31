@@ -9,7 +9,12 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HELPER="$REPO/probe/clipboard-helper.py"
 PY=/usr/bin/python3
 # Software rendering where the Mesa CPU driver is installed (needed on the Pi).
-ICD="$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json 2>/dev/null | head -n 1)"
+# The file is called after the processor on Debian 12 and `lvp_icd.json` on
+# Debian 13; never the one of another processor.
+ICD=""
+for icd in "/usr/share/vulkan/icd.d/lvp_icd.$(uname -m).json" /usr/share/vulkan/icd.d/lvp_icd.json; do
+  if [ -f "$icd" ]; then ICD="$icd"; break; fi
+done
 TEXT_TYPE='text/plain;charset=utf-8'
 
 PIDS=()
