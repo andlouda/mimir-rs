@@ -14,6 +14,9 @@
 #               ("mimir", "system" or "auto": the setting of that name; none:
 #               as it comes), TITLE_HEIGHT (0; under labwc: it draws the bar of
 #               the window, this many pixels high above what Mimir draws),
+#               BAR_HIDDEN (none; "1": under labwc its bar is hidden by a window
+#               rule, `SetDecorations border`: the window is still decorated by
+#               the system, and Mimir does not hear that no bar is seen),
 #               FILLS (none; "1920x1080": under labwc a screen of this size,
 #               which the window fills: painting costs by the area)
 set -u
@@ -29,6 +32,12 @@ WINDOW_Y=0
 TITLE_HEIGHT="${TITLE_HEIGHT:-0}"
 DECORATION=no
 [ "$TITLE_HEIGHT" = 0 ] || DECORATION=yes
+HIDE=""
+if [ -n "${BAR_HIDDEN:-}" ]; then
+  [ "$TITLE_HEIGHT" = 0 ] || { echo "a hidden bar has no height: BAR_HIDDEN or TITLE_HEIGHT, not both" >&2; exit 2; }
+  DECORATION=yes
+  HIDE='<action name="SetDecorations" decorations="border" />'
+fi
 FILL=""
 [ -z "${FILLS:-}" ] || FILL='<action name="Maximize" />'
 FAILS=0
@@ -50,6 +59,7 @@ if [ "$SERVER" = wayland ]; then
     <windowRule identifier="*" serverDecoration="$DECORATION">
       <action name="MoveTo" x="$WINDOW_X" y="$WINDOW_Y" />
       $FILL
+      $HIDE
     </windowRule>
   </windowRules>
 </labwc_config>
@@ -90,7 +100,7 @@ measure() { # <none|tmux> <busy loops>
   [ -n "${LIMIT_MS:-}" ] && limit=(--limit-ms "$LIMIT_MS")
   run timeout 600 "$PY" -I "$REPO/e2e/latency.py" --socket "$socket" \
     "${WHERE[@]}" --window-x "$WINDOW_X" --window-y "$((WINDOW_Y + TITLE_HEIGHT))" \
-    --samples "$SAMPLES" --label "$SERVER, $mode, $load busy loops${WINDOW_BAR:+, bar: $WINDOW_BAR}${FILLS:+, fills $FILLS}" --pid "$APP" "${limit[@]}" |
+    --samples "$SAMPLES" --label "$SERVER, $mode, $load busy loops${WINDOW_BAR:+, bar: $WINDOW_BAR}${BAR_HIDDEN:+ (hidden by a rule)}${FILLS:+, fills $FILLS}" --pid "$APP" "${limit[@]}" |
     tee -a "$W/results.txt"
   [ "${PIPESTATUS[0]}" = 0 ] || FAILS=$((FAILS + 1))
   for pid in "${burners[@]}"; do kill "$pid" 2>/dev/null; done

@@ -1044,3 +1044,28 @@ Ein Blick auf die Pixel dauert rund 16 ms; feiner ist die Messung nicht. Ohne tm
 | eine Box öffnen und beenden | 27 ms | 30 ms |
 
 **Entscheidung:** Die Hand bleibt; die Box bleibt ab Werk aus. Eine Nachricht, mit der Deskriptoren reisen, sagt weiter 0; Chromium braucht es nicht.
+
+## Probe 8, dritter Nachtrag: Tippen mit der Ecke, die Leiste des Systems vom Compositor verborgen
+
+**Datum:** 31. Dezember 2026
+
+**Frage:** Der Eigentümer verbirgt die Leiste des Systems mit einer Fensterregel von labwc (`SetDecorations border`). Hält die Eingabe dort ihr Ziel, und kostet die Ecke der Leiste (Logo, Name, Knopf, eine Haarlinie) etwas?
+
+**Befehl:** `MIMIR=<Release-Build mit Testmodus> DISPLAY_SERVER=wayland WINDOW_BAR=system BAR_HIDDEN=1 FILLS=1920x1080 MODES=tmux LOADS="0 4" SAMPLES=60 e2e/latency.sh` (`BAR_HIDDEN` ist neu: dieselbe Regel im eigenen labwc); zum Vergleich `TITLE_HEIGHT=27` und `WINDOW_BAR=mimir`. Dann dreimal abwechselnd mit einem Build ohne Ecke (vom 31. Dezember, 01:47) und einem mit ihr, je 100 Tasten unter Last. Auf dem Rechner liefen dabei das Mimir des Eigentümers und seine Agenten (Last 2 bis 3,5).
+
+**Beobachtung** (90 % der Tasten unter; Rechenzeit je Taste in Ruhe), 1920 x 1080:
+
+| Leiste | in Ruhe | vier Schleifen daneben | Rechenzeit |
+| --- | --- | --- | --- |
+| des Systems, von der Regel verborgen (zwei Läufe) | 18 und 21 ms | 51 und 51 ms | 20 bis 22 ms |
+| des Systems, zu sehen | 36 ms | 52 ms | 21 ms |
+| Mimirs | 42 ms | 81 ms | 67 ms |
+
+| Unter Last, verborgen, abwechselnd | 1 | 2 | 3 |
+| --- | --- | --- | --- |
+| ohne Ecke | 50 ms | 37 ms | 41 ms |
+| mit Ecke | 45 ms | 50 ms | 43 ms |
+
+Die mittlere Taste liegt unter Last mit und ohne Ecke bei 31 bis 34 ms, die Rechenzeit bei 15 bis 16 ms. Die Werte vom Vormittag (38 ms mit der Leiste des Systems, 73 ms mit Mimirs) sind heute Nachmittag bei beiden Leisten höher; der Build ohne Ecke streut ebenso, es liegt also am Rechner und nicht an der Ecke.
+
+**Entscheidung:** Die Ecke bleibt, sie kostet nichts Messbares. Die Leiste des Systems durch eine Regel zu verbergen ist auf dem Pi der schnelle Weg zu einem Fenster ohne sie: in Ruhe im Ziel (33 ms), unter voller Last an dessen Rand (50 ms). Mimirs eigene Leiste verfehlt es bei Full HD weiter; die Vorgabe bleibt `auto`.
