@@ -2528,6 +2528,7 @@ async fn run(cx: &mut AsyncApp, start: Start) {
         // The first look does not wait for a change: a window that is never
         // touched has a size to remember too.
         let _ = changed.try_send(());
+        let sessions_written = refresh.clone();
         cx.spawn(async move |cx: &mut AsyncApp| {
             while changes.recv().await.is_some() {
                 // Dragging an edge of a pane or of the window changes things
@@ -2553,6 +2554,10 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                 match saved {
                     Ok(()) => {
                         keeping.borrow_mut().written = Some(now);
+                        // The gate holds a pane brought back to the entry
+                        // of its session, and that was written just now:
+                        // what it says of the pane is asked for again.
+                        let _ = sessions_written.try_send(());
                     }
                     Err(error) => eprintln!(
                         "mimir: {}",

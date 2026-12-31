@@ -13,6 +13,7 @@
 //! there is nothing to switch in this window.
 
 use gpui::{prelude::*, AnyElement, App, Context, MouseButton, MouseDownEvent, Window};
+use mimir_core::seal::SealState;
 use mimir_proto::PaneId;
 
 use super::Workspace;
@@ -28,6 +29,31 @@ impl Workspace {
             && self.isolated_elsewhere_tag(pane).is_none()
             && !self.is_withheld(pane)
             && !self.is_server_pane(pane)
+    }
+
+    /// The tag that says a seal keeps this pane from AI clients, for its
+    /// header and its row in the sidebar. It only says why, and decides
+    /// nothing: whoever asks whether the pane is kept back asks
+    /// [`Workspace::is_withheld`].
+    ///
+    /// None where the pane is marked as closed already, here or in another
+    /// window: the entry of its session then says "isolated", which no open
+    /// vault releases, so "vault shut" would stand on for the whole run.
+    /// "Vault shut" only while it is, or while the window does not know.
+    pub(super) fn withheld_mark(&self, pane: PaneId) -> Option<Tag> {
+        let closed = self.isolated.contains(&pane) || self.isolated_elsewhere_tag(pane).is_some();
+        if closed || !self.is_withheld(pane) {
+            return None;
+        }
+        Some(match self.ai_state.seals {
+            None | Some(SealState::Locked | SealState::Gone) => tags::withheld_tag(),
+            Some(
+                SealState::Open { .. }
+                | SealState::Unreadable
+                | SealState::NoVault
+                | SealState::AfterVault,
+            ) => tags::unchecked_tag(),
+        })
     }
 
     /// The word of an open pane: strong while commands run there unasked,

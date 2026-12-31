@@ -121,11 +121,16 @@ fn the_places_that_explain_isolation_say_what_it_does_not_hold() {
 /// hover what it means.
 #[test]
 fn the_mark_of_a_withheld_pane_is_short_and_explained_on_hover() {
-    let tag = mimir_ui::tags::withheld_tag();
-    let about = mimir_ui::tags::hover_words(&tag).expect("said on hover");
-    assert!(about.to_lowercase().starts_with(&tag.text.to_lowercase()));
-    for locale in ["de", "en"] {
-        let words = mimir_ui::text("tag.withheld", locale);
-        assert!(words.chars().count() <= 11, "{locale}: {words}");
+    use mimir_ui::tags;
+    for (key, tag) in [
+        ("tag.withheld", tags::withheld_tag()),
+        ("tag.unchecked", tags::unchecked_tag()),
+    ] {
+        let about = tags::hover_words(&tag).expect("said on hover");
+        assert!(about.to_lowercase().starts_with(&tag.text.to_lowercase()));
+        for locale in ["de", "en"] {
+            let words = mimir_ui::text(key, locale);
+            assert!(words.chars().count() <= 11, "{locale}: {words}");
+        }
     }
 }

@@ -316,8 +316,9 @@ use crate::page::{self, Tone};
 use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::text_field::{self, TextField, TextFieldEvent};
 use crate::theme::{
-    self, m, AgentState, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, PROSE_LINE, RADIUS, ROW_HEIGHT,
-    SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE, WAITING,
+    self, m, AgentState, CONTROL_CLEAR, CONTROL_GAP, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL,
+    PROSE_LINE, RADIUS, ROW_HEIGHT, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED,
+    TEXT_SIZE, WAITING,
 };
 use crate::vault_content::HoldsVaultContent;
 
@@ -923,6 +924,46 @@ impl Refusals {
 }
 
 impl VaultPageEvent {
+    /// Whether the request for this event, once it is done, can change what
+    /// the seals in the vault let through: the owner then has it read anew,
+    /// also where the vault is open before and after. Every event is named,
+    /// so that a new one is decided on here.
+    pub fn changes_vault(&self) -> bool {
+        match self {
+            Self::SetUpRequested(_)
+            | Self::UnlockRequested(_)
+            | Self::UnlockWithKeyRequested { .. }
+            | Self::LockRequested
+            | Self::GoneConfirmed
+            | Self::DeleteVaultRequested { .. }
+            // A new key of the vault, or another format.
+            | Self::ChangePasswordRequested { .. }
+            | Self::SetMasterByKeyRequested { .. }
+            | Self::RemoveWayRequested { .. }
+            | Self::KeepOnlyRequested { .. }
+            | Self::TakeOverRequested { .. }
+            // The list of the ways, which the vault vouches for.
+            | Self::AddKeyRequested { .. }
+            // What Mimir keeps of its own in the vault.
+            | Self::SealsAnewRequested { .. }
+            | Self::RecordKeyAnewRequested { .. } => true,
+            // Nothing of the vault changes, or a secret of a profile, which
+            // no seal stands on.
+            Self::Closed
+            | Self::RightsRequested
+            | Self::ForgetRequested { .. }
+            | Self::KeyStatusRequested
+            | Self::ProveForNewKeyRequested { .. }
+            | Self::ProofForgotten
+            | Self::ExportRequested { .. }
+            | Self::ImportReadRequested { .. }
+            | Self::ImportRequested { .. }
+            | Self::NewKeyAnswerRequested { .. }
+            | Self::AutoLockChosen(_)
+            | Self::OpenUnprotectedRequested => false,
+        }
+    }
+
     /// What a refusal of the request for this event means.
     pub fn refusals(&self) -> Refusals {
         use VaultRefusal::{
@@ -4841,19 +4882,13 @@ impl VaultPage {
                 cx,
             ));
         }
-        let row = block()
-            .debug_selector(|| "vault-auto-lock-choices".into())
-            .mt(m(PAD_SMALL))
-            .flex()
-            .flex_wrap()
-            .gap(m(PAD_SMALL))
-            .children(choices);
+        let row = action_row(choices).debug_selector(|| "vault-auto-lock-choices".into());
         self.push(blocks, row);
 
         // What is noticed in this run, plainly.
         if let Some(noticed) = self.noticed_says() {
             let line = said(noticed).debug_selector(|| "vault-auto-lock-noticed".into());
-            self.push(blocks, block().mt(m(PAD_SMALL)).child(line));
+            self.push(blocks, block().mt(m(CONTROL_CLEAR)).child(line));
         }
     }
 
@@ -5044,7 +5079,7 @@ impl VaultPage {
                 cx,
             );
             let row = form_row(None, value_column().child(div().flex().child(look)), false);
-            self.push(blocks, row.mt(m(PAD_SMALL)));
+            self.push(blocks, row.mt(m(CONTROL_CLEAR)));
         }
 
         if let Some(wrong) = self.said_at(Place::Key, problem) {
@@ -5085,7 +5120,7 @@ impl VaultPage {
         let value = value_column()
             .child(div().flex().child(yes))
             .children(wrong);
-        self.push(blocks, form_row(None, value, marked).mt(m(PAD_SMALL)));
+        self.push(blocks, form_row(None, value, marked).mt(m(CONTROL_CLEAR)));
     }
 
     /// The way in that is asked for once more, with the sentence that says
@@ -5138,7 +5173,7 @@ impl VaultPage {
             above,
             marked,
         } = ends;
-        let mut row = div().flex().flex_wrap().items_center().gap(m(PAD_SMALL));
+        let mut row = page::beside();
         if self.sent {
             row = row.child(going_on);
         } else if let Some(send) = send {
@@ -5757,7 +5792,7 @@ impl VaultPage {
                 window,
                 cx,
             );
-            self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(open));
+            self.push(blocks, action_row([open]));
         }
     }
 
@@ -5835,7 +5870,7 @@ impl VaultPage {
             window,
             cx,
         );
-        self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(anew));
+        self.push(blocks, action_row([anew]));
     }
 
     /// The swap of this machine, where the key of an open vault can reach a
@@ -5886,7 +5921,7 @@ impl VaultPage {
             window,
             cx,
         );
-        self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(way));
+        self.push(blocks, action_row([way]));
     }
 
     /// What the index of the vault found, each secret named by its name in
@@ -6002,7 +6037,7 @@ impl VaultPage {
             if self.can_open(&form) {
                 let act = Act::Open(form);
                 let ask = self.answer_button(waiting, &way, act, Tone::Plain, window, cx);
-                self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(ask));
+                self.push(blocks, action_row([ask]));
             }
             waiting += 1;
         }
@@ -6058,7 +6093,7 @@ impl VaultPage {
                 window,
                 cx,
             );
-            self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(open));
+            self.push(blocks, action_row([open]));
         }
     }
 
@@ -6525,13 +6560,7 @@ impl VaultPage {
             ));
         }
         if !actions.is_empty() {
-            let row = block()
-                .mt(m(PAD_SMALL))
-                .flex()
-                .flex_wrap()
-                .gap(m(PAD_SMALL))
-                .children(actions);
-            self.push(blocks, row);
+            self.push(blocks, action_row(actions));
         }
     }
 
@@ -6592,7 +6621,7 @@ impl VaultPage {
                 window,
                 cx,
             );
-            self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(add));
+            self.push(blocks, action_row([add]));
         }
         // Why there is no action for a hardware key, in one line.
         if self.view.key == Some(KeyStatus::Unavailable) {
@@ -6639,7 +6668,7 @@ impl VaultPage {
             format!("vault-way-remove-{index}"),
             t!("vault.way_remove").into_owned(),
         );
-        let mut actions = div().flex().flex_wrap().items_center().gap(m(PAD_SMALL));
+        let mut actions = page::beside();
         for (form, stop, selector, label) in [own, remove] {
             if self.can_open(&form) {
                 let action = self.button(
@@ -6814,12 +6843,7 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let actions = div()
-            .min_w(m(room))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(m(PAD_SMALL));
+        let actions = div().min_w(m(room)).flex_none().flex().items_center();
         let actions = if line.asks_delete {
             actions.child(self.question(index, question, window, cx))
         } else {
@@ -6914,7 +6938,7 @@ impl VaultPage {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(m(PAD_SMALL))
+            .gap(m(CONTROL_GAP))
             .child(
                 // Where a row is too narrow for all of it, the words give
                 // way and the answers stay.
@@ -6967,7 +6991,7 @@ impl VaultPage {
                 window,
                 cx,
             );
-            self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(open));
+            self.push(blocks, action_row([open]));
         }
 
         let by_hand = self.by_hand().max_w(m(PROSE_WIDTH));
@@ -7010,7 +7034,7 @@ impl VaultPage {
             window,
             cx,
         );
-        self.push(blocks, block().mt(m(PAD)).flex().child(gone));
+        self.push(blocks, action_row([gone]));
     }
 
     /// Why there is no vault in this run. There is nothing to type and no
@@ -7171,7 +7195,8 @@ fn actions_width_in(locale: &str) -> f32 {
     let question = cells(&crate::text("vault.delete_question", locale)) as f32 * CELL
         + action_width(&crate::text("vault.delete", locale))
         + action_width(&crate::text("vault.keep", locale))
-        + 3. * PAD_SMALL;
+        + PAD_SMALL
+        + 2. * CONTROL_GAP;
     INDENT * (question / INDENT).ceil()
 }
 
@@ -7190,7 +7215,7 @@ pub fn way_row_width(locale: &str) -> f32 {
     // A key that opens the vault, or the master password that can be
     // changed and removed.
     let open = width("vault.way_open");
-    let change = width("vault.way_change") + PAD_SMALL + width("vault.way_remove");
+    let change = width("vault.way_change") + CONTROL_GAP + width("vault.way_remove");
     WAY_COLUMN + WAY_NAME_COLUMN + open.max(change) + 2. * PAD
 }
 
@@ -7201,6 +7226,17 @@ pub fn way_row_width(locale: &str) -> f32 {
 fn block() -> Div {
     // Two paddings from the edge, as the text of every other page stands.
     div().flex_none().w_full().px(m(2. * PAD))
+}
+
+/// The actions or choices of one question in such a part, clear of the text
+/// above them. Two of them stand as far apart as controls do on every page
+/// ([`page::beside`]), and so do those of two rows that follow each other.
+/// The rows of buttons of this page are made here or, in a form, by
+/// [`page::beside`]: none sets a gap of its own.
+fn action_row<E: IntoElement>(actions: impl IntoIterator<Item = E>) -> Div {
+    block()
+        .mt(m(CONTROL_CLEAR))
+        .child(page::beside().children(actions))
 }
 
 /// Why this run cannot talk to hardware keys, in a sentence: this build is

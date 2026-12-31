@@ -20,7 +20,7 @@ use super::{
 };
 use crate::ai_page::as_data;
 use crate::page;
-use crate::theme::{m, PAD, PAD_SMALL, SURFACE_RAISED, TEXT};
+use crate::theme::{m, CONTROL_CLEAR, PAD, PAD_SMALL, SURFACE_RAISED, TEXT};
 
 impl VaultPage {
     /// The hardware keys that still have to answer before the request of
@@ -166,7 +166,7 @@ impl VaultPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let mut row = div().flex().flex_wrap().gap(m(PAD_SMALL));
+        let mut row = page::beside();
         let mut offered = 0;
         for way in keys {
             let question = Form::NewKeyAnswer {
@@ -186,7 +186,7 @@ impl VaultPage {
         }
         if offered > 0 {
             let row = form_row(None, value_column().child(row), false);
-            self.push(blocks, row.mt(m(PAD_SMALL)));
+            self.push(blocks, row.mt(m(CONTROL_CLEAR)));
         }
     }
 

@@ -8,16 +8,17 @@
 //! time: the first proves the key that is there ([`Form::AddKey`] with a key
 //! as the proof), the second is for the new one ([`Form::SwapKey`]).
 
-use gpui::{div, prelude::*, AnyElement, Context, Window};
+use gpui::{prelude::*, AnyElement, Context, Window};
 use mimir_proto::{KeyStatus, VaultStatus, VaultWay};
 use rust_i18n::t;
 
 use super::{
-    block, form_row, form_sentence, value_column, Act, Button, Choice, Ends, Form, Problem,
+    action_row, form_row, form_sentence, value_column, Act, Button, Choice, Ends, Form, Problem,
     ProofBy, Said, Stop, Tone, VaultPage, VaultPageEvent, VaultRefusal,
 };
 use crate::ai_page::as_data;
-use crate::theme::{m, PAD, PAD_SMALL};
+use crate::page;
+use crate::theme::{m, CONTROL_CLEAR, PAD, PAD_SMALL};
 
 impl VaultPage {
     /// By which way a way in is given for this form: the one the user chose
@@ -70,12 +71,7 @@ impl VaultPage {
             window,
             cx,
         );
-        let mut options = div()
-            .flex()
-            .flex_wrap()
-            .items_start()
-            .gap(m(PAD_SMALL))
-            .child(master);
+        let mut options = page::beside().items_start().child(master);
         for option in self.key_options(by_key, window, cx) {
             options = options.child(option);
         }
@@ -84,7 +80,7 @@ impl VaultPage {
             value_column().child(options),
             false,
         );
-        self.push(blocks, row.mt(m(PAD_SMALL)));
+        self.push(blocks, row.mt(m(CONTROL_CLEAR)));
     }
 
     /// The keys to prove with, one beside the other. `chosen`: whether a key
@@ -130,7 +126,7 @@ impl VaultPage {
             .shown_form()
             .is_some_and(|form| self.has_a_choice(form))
         {
-            let mut options = div().flex().flex_wrap().items_start().gap(m(PAD_SMALL));
+            let mut options = page::beside().items_start();
             for option in self.key_options(true, window, cx) {
                 options = options.child(option);
             }
@@ -139,7 +135,7 @@ impl VaultPage {
                 value_column().child(options),
                 false,
             );
-            self.push(blocks, row.mt(m(PAD_SMALL)));
+            self.push(blocks, row.mt(m(CONTROL_CLEAR)));
         }
         if at_the_key {
             self.key_blocks(blocks, problem, window, cx);
@@ -303,6 +299,6 @@ impl VaultPage {
             window,
             cx,
         );
-        self.push(blocks, block().mt(m(PAD_SMALL)).flex().child(set));
+        self.push(blocks, action_row([set]));
     }
 }

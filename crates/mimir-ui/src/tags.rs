@@ -51,8 +51,9 @@ pub enum TagLook {
     /// loaded above its threshold ([`load_tag`]).
     Strained,
     /// Muted words in a dashed hairline: a seal keeps the pane from AI
-    /// clients until the vault is open ([`withheld_tag`]). Dashed, so that
-    /// it is never taken for the user's own isolation.
+    /// clients until the vault is open ([`withheld_tag`]) or the user has
+    /// confirmed its entry ([`unchecked_tag`]). Dashed, so that it is never
+    /// taken for the user's own isolation.
     Withheld,
 }
 
@@ -169,6 +170,9 @@ pub fn hover_words(tag: &Tag) -> Option<String> {
     if *tag == box_tag() {
         return Some(t!("tag.box_about").into_owned());
     }
+    if *tag == unchecked_tag() {
+        return Some(t!("tag.unchecked_about").into_owned());
+    }
     is_withheld(tag).then(|| t!("tag.withheld_about").into_owned())
 }
 
@@ -184,7 +188,17 @@ pub fn withheld_tag() -> Tag {
     steadfast("tag.withheld", TagLook::Withheld)
 }
 
-/// Whether a tag is the one of a pane a seal keeps back ([`withheld_tag`]).
+/// The tag of such a pane where opening the vault would not let it through:
+/// the vault is open, or there is none, and the entry of its session or its
+/// profile carries no seal that holds. The same dashed hairline, and as
+/// short; what lets it through (the user's yes on the page "AI") is said on
+/// hover.
+pub fn unchecked_tag() -> Tag {
+    steadfast("tag.unchecked", TagLook::Withheld)
+}
+
+/// Whether a tag is the one of a pane a seal keeps back ([`withheld_tag`],
+/// [`unchecked_tag`]).
 pub fn is_withheld(tag: &Tag) -> bool {
     tag.look == TagLook::Withheld
 }
@@ -229,13 +243,14 @@ pub fn never_gives_way(tag: &Tag) -> bool {
 
 /// The words of every tag that never gives way ([`never_gives_way`]), by
 /// their keys.
-const NEVER_GIVE_WAY: [&str; 9] = [
+const NEVER_GIVE_WAY: [&str; 10] = [
     "tag.server",
     "tag.open",
     "tag.isolated",
     "tag.isolated_sign",
     "tag.isolated_elsewhere",
     "tag.withheld",
+    "tag.unchecked",
     "tag.simple_unasked",
     "tag.auto_mode",
     "tag.auto_mode_rests",
