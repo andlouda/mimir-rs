@@ -25,6 +25,8 @@ use talk::*;
 const OPENED: u64 = 9;
 /// The connection of the client that opens panes.
 const CLIENT: u64 = 7;
+/// The id of a client on the page "AI"; none is made under it.
+const A_CLIENT: &str = "0123456789abcdef0123456789abcdef";
 
 fn all_levels() -> Levels {
     Levels {
@@ -226,7 +228,21 @@ type NoOf = fn(&Gate);
 /// `src/core/talk_to_tests.rs`.
 #[tokio::test]
 async fn a_no_ends_what_lets_a_text_go_in_that_is_on_its_way() {
-    let nos: [(&str, NoOf); 7] = [
+    let nos: [(&str, NoOf); 10] = [
+        // Finding M2 of the review of `d5067bfd..52146341`: these three
+        // were no "no" for a text on its way.
+        ("the level of the pane", |gate| {
+            gate.set_pane_level(PANE, Level::Write);
+        }),
+        ("the level of a client", |gate| {
+            gate.finish(gate.begin(UserChange::ClientLevel {
+                client: A_CLIENT.to_owned(),
+                highest: Level::Read,
+            }));
+        }),
+        ("a client removed", |gate| {
+            gate.remove_client(A_CLIENT);
+        }),
         ("closed", |gate| gate.set_isolated(PANE, true)),
         ("off", |gate| {
             gate.set_open(false);
@@ -265,6 +281,42 @@ async fn a_no_ends_what_lets_a_text_go_in_that_is_on_its_way() {
     let other = Box::new(move || gate.set_isolated(OTHER, true));
     *swept.window.while_talking.lock().unwrap() = Some((0, other));
     swept.call(text(PANE, "hello\r")).await;
+    let permit = swept.window.permit.lock().unwrap().clone();
+    assert!(permit.expect("the text was handed over").holds());
+    // Nor is a lower level for another pane.
+    let swept = swept_gate::swept();
+    open(&swept);
+    let gate = Arc::clone(&swept.gate);
+    let other = Box::new(move || {
+        gate.set_pane_level(OTHER, Level::Read);
+    });
+    *swept.window.while_talking.lock().unwrap() = Some((0, other));
+    swept.call(text(PANE, "hello\r")).await;
+    let permit = swept.window.permit.lock().unwrap().clone();
+    assert!(permit.expect("the text was handed over").holds());
+}
+
+/// Finding M2, the fourth way: the user presses "Disconnect", or the client
+/// goes, while its text waits for the Enter. The production change this fails
+/// for: what is left of the call going on with a permit that holds, so that
+/// the Enter goes in seconds after the client is gone from the page.
+#[tokio::test]
+async fn a_client_that_goes_takes_its_enter_with_it() {
+    let swept = swept();
+    open(&swept);
+    swept.window.talk_stays.store(true, Ordering::SeqCst);
+    // The connection ends while the core has the text: the call is dropped.
+    let call = swept.call_on(CLIENT, text(PANE, "hello\r"));
+    let gone = tokio::time::timeout(std::time::Duration::from_secs(2), call).await;
+    assert!(gone.is_err(), "the call was answered: {gone:?}");
+    let permit = swept.window.permit.lock().unwrap().clone();
+    let permit = permit.expect("the text was handed over");
+    assert!(!permit.holds());
+
+    // One that stays has its permit to the end.
+    let swept = swept_gate::swept();
+    open(&swept);
+    swept.call_on(CLIENT, text(PANE, "hello\r")).await;
     let permit = swept.window.permit.lock().unwrap().clone();
     assert!(permit.expect("the text was handed over").holds());
 }
