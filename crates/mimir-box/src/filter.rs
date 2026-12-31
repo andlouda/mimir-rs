@@ -19,6 +19,7 @@ const GIVE: u16 = 0x06;
 const LET: u32 = 0x7fff_0000;
 const ASK: u32 = 0x7fc0_0000;
 const FAIL_WITH: u32 = 0x0005_0000;
+const END: u32 = 0x8000_0000;
 // Where the kernel puts what a filter looks at (`struct seccomp_data`).
 const CALL_AT: u32 = 0;
 const MACHINE_AT: u32 = 4;
@@ -211,6 +212,46 @@ pub(crate) fn filter() -> Option<Vec<Rule>> {
         fail(libc::EPROTONOSUPPORT),
         Mark("ask"),
         Give(ASK),
+        Mark("let"),
+        Give(LET),
+    ]);
+    put_together(&lines)
+}
+
+/// The filter the hand of a box closes itself off with (`crate::hand`), once
+/// it has everything it needs. `None` as in [`filter`].
+///
+/// By a list of what is let through, and every other call ends it: it reads
+/// from its one `channel` and from nothing else, sends, closes, and ends.
+/// There is no way to a file, a new socket, a connection, memory that runs,
+/// another process or a mount, whatever became of the bytes in it.
+///
+/// `fcntl` only to ask whether a descriptor is open: the standard library
+/// does before it closes one, where a program is built with its checks.
+pub(crate) fn of_the_hand(channel: u32) -> Option<Vec<Rule>> {
+    use Line::{Give, IfAtLeast, IfEqual, Load, Mark};
+    use To::Next;
+    let machine = THIS_MACHINE?;
+    let pass = To::Mark("let");
+    let end = To::Mark("end");
+    let mut lines = vec![Load(MACHINE_AT), IfEqual(machine, Next, end), Load(CALL_AT)];
+    if cfg!(target_arch = "x86_64") {
+        lines.push(IfAtLeast(SECOND_WAY, end, Next));
+    }
+    lines.extend([
+        IfEqual(call(libc::SYS_sendmsg), pass, Next),
+        IfEqual(call(libc::SYS_close), pass, Next),
+        IfEqual(call(libc::SYS_exit_group), pass, Next),
+        IfEqual(call(libc::SYS_recvmsg), To::Mark("hears"), Next),
+        IfEqual(call(libc::SYS_fcntl), To::Mark("is it open"), end),
+        Mark("hears"),
+        Load(argument_at(0)),
+        IfEqual(channel, pass, end),
+        Mark("is it open"),
+        Load(argument_at(1)),
+        IfEqual(libc::F_GETFD.unsigned_abs(), pass, end),
+        Mark("end"),
+        Give(END),
         Mark("let"),
         Give(LET),
     ]);

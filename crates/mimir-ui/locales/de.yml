@@ -3254,3 +3254,4 @@ keys.pane_menu: "Menü des Panes: Pfeiltasten wählen, Enter führt aus, Esc sch
 question.once_auto_list: "Das Pane ist im Automodus, und dieser Befehl steht auf der festen Liste, nach der Mimir auch dort fragt. Dein Ja gilt für einen Lauf genau dieser Zeile, zehn Minuten lang."
 ai.pane_isolated_elsewhere: "In einem anderen Fenster von Mimir isoliert: Auch hier erreicht kein KI-Client dieses Pane über Mimir. Hebe die Isolation dort auf, oder isoliere das Pane hier und hebe es dann hier auf."
 overview.state_isolated_elsewhere: "anderswo isoliert"
+notice.box_senders_unnamed: "Pane %{pane}: In dieser Box steht als Absender von Nachrichten zwischen Programmen wieder 0. Das kleine Hilfsprogramm, das dort die richtige Prozessnummer nennt, läuft nicht mehr. Was die Box verdeckt und zulässt, ist wie vorher. Manche Programme, zum Beispiel Chromium, starten so nicht. In einem neuen Pane stimmt die Nummer wieder."

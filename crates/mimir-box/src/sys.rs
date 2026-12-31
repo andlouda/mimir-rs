@@ -113,11 +113,15 @@ fn start_with(
 /// `kept` stay open in it under their numbers: the two ends through which it
 /// hands the guard over (`crate::guard`). Everything else this process has
 /// open is closed there.
-pub(crate) fn start_first(
+///
+/// The hand of the box is started in the same way after it (`crate::hand`):
+/// its `enter` leaves it one right, and the one end it hears this process
+/// through stays open.
+pub(crate) fn start_first<const N: usize>(
     command: &mut Command,
     enter: fn() -> Result<(), (u8, Errno)>,
     told: OwnedFd,
-    kept: [OwnedFd; 2],
+    kept: [OwnedFd; N],
 ) -> io::Result<Child> {
     start_with(command, move || {
         for one in &kept {
@@ -331,9 +335,24 @@ fn owned(number: libc::c_long) -> io::Result<OwnedFd> {
 /// [`crate::walls::enter`] has done. A kernel before 5.19 refuses: it could
 /// not keep a call from being asked about twice (`WAIT_KILLABLE_RECV`).
 pub(crate) fn put_filter(rules: &[Rule]) -> io::Result<OwnedFd> {
-    const SET_FILTER: libc::c_uint = 1;
     const NEW_LISTENER: libc::c_ulong = 1 << 3;
     const WAIT_KILLABLE_RECV: libc::c_ulong = 1 << 5;
+    owned(set_filter(rules, NEW_LISTENER | WAIT_KILLABLE_RECV)?)
+}
+
+/// Puts this filter over the thread that calls, for good, with nobody to
+/// ask: what it does not let through it ends by itself. The hand of a box
+/// closes itself off with one (`crate::hand`). The same bound as above holds
+/// for the thread.
+pub(crate) fn close_off(rules: &[Rule]) -> io::Result<()> {
+    set_filter(rules, 0)?;
+    Ok(())
+}
+
+/// Hands a filter to the kernel. What comes back is a new descriptor where
+/// the flags ask for one, and 0 otherwise.
+fn set_filter(rules: &[Rule], flags: libc::c_ulong) -> io::Result<libc::c_long> {
+    const SET_FILTER: libc::c_uint = 1;
     let count = libc::c_ushort::try_from(rules.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
     let program = Rules {
         count,
@@ -342,15 +361,14 @@ pub(crate) fn put_filter(rules: &[Rule]) -> io::Result<OwnedFd> {
     // SAFETY: `program` and the rules it points to live through the call, and
     // the kernel copies them. `Rule` has the layout of `struct sock_filter`
     // and `Rules` that of `struct sock_fprog` (`repr(C)`).
-    let listener = unsafe {
+    checked(unsafe {
         libc::syscall(
             libc::SYS_seccomp,
             SET_FILTER,
-            NEW_LISTENER | WAIT_KILLABLE_RECV,
+            flags,
             std::ptr::addr_of!(program),
         )
-    };
-    owned(checked(listener)?)
+    })
 }
 
 /// The descriptor this process was started with under this number. Asked

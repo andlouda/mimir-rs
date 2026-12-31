@@ -35,6 +35,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::files::Files;
+use crate::hand::Hand;
 use crate::members::{number_of_socket, Members};
 use crate::plan::{Laid, Named};
 use crate::ports::{self, AtPort};
@@ -69,6 +70,9 @@ pub(crate) struct Around {
     names: Names,
     /// The network of the machine, in which the outer process stands.
     network: Option<u64>,
+    /// Who sends for the box what has to say who sent it; nobody until the
+    /// box has one (`crate::hand`).
+    pub(crate) hand: Hand,
 }
 
 impl Around {
@@ -81,6 +85,7 @@ impl Around {
             files: Files::of(first, laid, by_name)?,
             names: Names::new()?,
             network: sys::network_of(own.as_fd()).ok(),
+            hand: Hand::nobody(),
         })
     }
 }

@@ -34,7 +34,7 @@ use mimir_proto::PaneId;
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, Instant};
 
-use super::{on_host, InPane, OnHost, Round};
+use super::{on_host, InPane, OnHost, Round, ToldByHost};
 use crate::host::{Host, HostError};
 
 /// How long the question to one host may run beside the rounds before it
@@ -49,7 +49,7 @@ pub(crate) const QUESTIONS_PER_HOST: usize = 2;
 
 /// What the question to a host came to; `None` if it ran into
 /// [`HOST_DEADLINE`].
-type Answered = Option<Result<Vec<InPane>, HostError>>;
+type Answered = Option<Result<ToldByHost, HostError>>;
 
 /// A question to a host that is under way.
 struct Asking {
@@ -178,6 +178,7 @@ pub(crate) async fn asked(hosts: Vec<OnHost>, patience: Duration, turns: &Turns)
 
     let asked_panes: HashSet<PaneId> = unanswered.iter().copied().collect();
     let mut found = Vec::new();
+    let mut without_hand = Vec::new();
     let mut answered_for: HashSet<PaneId> = HashSet::new();
     let mut answered: Vec<(PaneId, u64)> = Vec::new();
     for (key, under_way) in &mut turns.asking {
@@ -197,13 +198,14 @@ pub(crate) async fn asked(hosts: Vec<OnHost>, patience: Duration, turns: &Turns)
         let in_time = newest.began.elapsed() <= patience;
         match newest.come.flatten() {
             // Without a failure.
-            Some(Ok(agents)) => {
+            Some(Ok(told)) => {
+                without_hand.extend(told.without_hand);
                 if in_time && under_way.is_empty() {
                     turns.slow.remove(key);
                 }
                 let asked_ms = newest.asked_ms;
                 found.extend(
-                    agents
+                    told.found
                         .into_iter()
                         .map(|mut one| {
                             one.asked_ms = asked_ms;
@@ -236,6 +238,7 @@ pub(crate) async fn asked(hosts: Vec<OnHost>, patience: Duration, turns: &Turns)
         found,
         unanswered,
         answered,
+        without_hand,
     }
 }
 

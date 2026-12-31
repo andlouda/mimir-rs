@@ -3254,3 +3254,4 @@ keys.pane_menu: "Menu of the pane: arrow keys choose, Enter does it, Esc closes 
 question.once_auto_list: "The pane is in auto mode, and this command is on the fixed list Mimir asks about there as well. Your yes is for one run of exactly this line, for ten minutes."
 ai.pane_isolated_elsewhere: "Isolated in another window of Mimir: no AI client reaches this pane through Mimir here either. Lift the isolation there, or isolate the pane here and then lift it here."
 overview.state_isolated_elsewhere: "isolated elsewhere"
+notice.box_senders_unnamed: "Pane %{pane}: in this box the sender of messages between programs is shown as 0 again. The small helper that names the right process number there no longer runs. What the box hides and allows is as before. Some programs, Chromium for example, do not start like this. In a new pane the number is right again."

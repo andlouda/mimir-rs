@@ -538,6 +538,16 @@ pub(crate) struct Round {
     /// question, also not that no agent runs there (review finding
     /// AS2-3).
     pub(crate) answered: Vec<(PaneId, u64)>,
+    /// The panes in a box that names no sender any more
+    /// ([`Host::boxes_without_hand`]).
+    pub(crate) without_hand: Vec<PaneId>,
+}
+
+/// What one host says in a round.
+#[derive(Default)]
+pub(crate) struct ToldByHost {
+    pub(crate) found: Vec<InPane>,
+    pub(crate) without_hand: Vec<PaneId>,
 }
 
 /// Finds what [`mimir_proto::Request::Agents`] asks for: every host is
@@ -570,7 +580,7 @@ pub(crate) async fn round(hosts: Vec<OnHost>, patience: Duration) -> Vec<InPane>
 /// The part of one host in a round: the first process of each pane, one
 /// listing of the processes for all of them, and for each agent in it
 /// where it works and what its session says.
-async fn on_host(host: &dyn Host, panes: Vec<Asked>) -> Result<Vec<InPane>, HostError> {
+async fn on_host(host: &dyn Host, panes: Vec<Asked>) -> Result<ToldByHost, HostError> {
     let mut firsts = Vec::with_capacity(panes.len());
     for Asked {
         pane,
@@ -585,8 +595,15 @@ async fn on_host(host: &dyn Host, panes: Vec<Asked>) -> Result<Vec<InPane>, Host
     }
     // No pane has a process to look below: there is nothing to list for.
     if firsts.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ToldByHost::default());
     }
+    let without = firsts.iter().map(|(_, first, ..)| *first).collect();
+    let without = host.boxes_without_hand(without).await;
+    let without_hand = firsts
+        .iter()
+        .filter(|(_, first, ..)| without.contains(first))
+        .map(|(pane, ..)| *pane)
+        .collect();
     let processes = parse_ps(&host.processes().await?);
     let mut found = Vec::new();
     for (pane, first, known, hooked) in firsts {
@@ -598,7 +615,10 @@ async fn on_host(host: &dyn Host, panes: Vec<Asked>) -> Result<Vec<InPane>, Host
             found.push(in_pane(host, pane, agent, known, hooked, seen).await);
         }
     }
-    Ok(found)
+    Ok(ToldByHost {
+        found,
+        without_hand,
+    })
 }
 
 /// What a round says of the agent of a pane. The agent runs, so the pane

@@ -32,6 +32,7 @@ use rustix::mount::{
 };
 use rustix::pty::OpenptFlags;
 use rustix::rand::GetRandomFlags;
+use rustix::thread::CapabilitySet;
 
 use crate::other_ways::Mounts;
 use crate::plan::{Hide, Laid, Laying, LetIn, Own, Plan};
@@ -748,4 +749,26 @@ pub(crate) fn enter() -> Result<(), (u8, Errno)> {
     // Away from the terminal of the pane.
     rustix::process::setsid().map_err(at(Step::Start))?;
     rustix::thread::set_no_new_privs(true).map_err(at(Step::Start))
+}
+
+/// What the hand of the box does before it becomes one (`crate::hand`): it
+/// comes to stand where the first process inside stands, and keeps one right
+/// over the `exec` that follows. Every other one ends there.
+///
+/// As [`enter`]: system calls only.
+pub(crate) fn enter_as_hand() -> Result<(), (u8, Errno)> {
+    enter()?;
+    keep_one_right().map_err(|error| (Step::Guard.number(), error))
+}
+
+/// Keeps the right to name who sent a message (`CAP_SYS_ADMIN` over the
+/// namespaces of the box, `unix(7)`) over an `exec`: only what a process
+/// hands on by itself outlasts one (`capabilities(7)`, the ambient set).
+///
+/// System calls only.
+fn keep_one_right() -> Result<(), Errno> {
+    let mut sets = rustix::thread::capabilities(None)?;
+    sets.inheritable |= CapabilitySet::SYS_ADMIN;
+    rustix::thread::set_capabilities(None, sets)?;
+    rustix::thread::configure_capability_in_ambient_set(CapabilitySet::SYS_ADMIN, true)
 }

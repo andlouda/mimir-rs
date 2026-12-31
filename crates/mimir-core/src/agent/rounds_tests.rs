@@ -74,6 +74,29 @@ impl Host for Slow {
     fn working_directory(&self, _process: u32) -> Answer<'_, Result<Option<String>, HostError>> {
         Box::pin(async { Ok(None) })
     }
+
+    fn boxes_without_hand(&self, first: Vec<u32>) -> Answer<'_, Vec<u32>> {
+        // The process 50 is the outer one of such a box.
+        Box::pin(async move { first.into_iter().filter(|one| *one == 50).collect() })
+    }
+}
+
+/// Fails if a round does not hand on which panes have a box that names no
+/// sender, or names another pane; whether an agent runs in it says nothing.
+#[tokio::test(start_paused = true)]
+async fn a_round_says_which_boxes_name_no_sender() {
+    let host = Slow::taking(Duration::ZERO);
+    let mut asks = on(&host, 1);
+    let first = Root::Process(50);
+    asks.panes.push(Asked {
+        pane: PaneId(2),
+        root: first,
+        known: None,
+        hooked: None,
+    });
+    let round = asked(vec![asks], PATIENCE, &Turns::default()).await;
+    assert_eq!(panes(&round.found), [1]);
+    assert_eq!(round.without_hand, [PaneId(2)]);
 }
 
 fn on(host: &Arc<Slow>, pane: u64) -> OnHost {

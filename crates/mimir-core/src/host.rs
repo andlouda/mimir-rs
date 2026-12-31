@@ -37,7 +37,7 @@ use tokio::time::timeout;
 
 use crate::core::{TmuxServer, TmuxSocket};
 use crate::pane::{Backend, Closing};
-use crate::pane_box::inside::program_of_pane;
+use crate::pane_box::inside::{boxes_without_hand, program_of_pane};
 use crate::pane_box::{all_in_boxes, boxed_among, Boxes, ASKED_OF_TMUX};
 use crate::pane_mark::PaneMark;
 use crate::pty::{ProcessNumber, Pty, PtyCommand, PtyError, PtyEvent, PtySize};
@@ -428,6 +428,13 @@ pub trait Host: Send + Sync + 'static {
     /// sessions an earlier run made. None where nothing is kept in boxes.
     fn boxed_processes(&self) -> Answer<'_, Result<Vec<u32>, HostError>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Which of these first processes of panes are boxes that name no sender
+    /// of a message any more (`docs/SPEC.md`, "Die Hand in der Box"). None
+    /// where there are no boxes, or where it cannot be told.
+    fn boxes_without_hand(&self, _first: Vec<u32>) -> Answer<'_, Vec<u32>> {
+        Box::pin(async { Vec::new() })
     }
 
     /// The names of the sessions on the host, sorted; none where sessions
@@ -1233,6 +1240,13 @@ impl Host for LocalHost {
                 Ok(_) => Ok(Vec::new()),
                 Err(_) => Err(HostError::Spawn("tmux did not answer in time".to_owned())),
             }
+        })
+    }
+
+    fn boxes_without_hand(&self, first: Vec<u32>) -> Answer<'_, Vec<u32>> {
+        Box::pin(async move {
+            let without = on_disk(move || Ok(boxes_without_hand(&first))).await;
+            without.unwrap_or_default()
         })
     }
 

@@ -61,11 +61,11 @@ pub(crate) const HANDED: &str = "MIMIR_BOX_GUARD";
 const HANDING_OVER: Duration = Duration::from_secs(10);
 
 /// The most threads that judge at once.
-const MOST_JUDGES: usize = 16;
+pub(crate) const MOST_JUDGES: usize = 16;
 /// How many of them open files at once: on a disk that does not answer all of
 /// them would hang, and a connection to the network waits for nobody's disk.
 /// One more waits for its turn.
-const MOST_AT_FILES: usize = 8;
+pub(crate) const MOST_AT_FILES: usize = 8;
 /// How long one of them has for a try at a call that opens a file, and for
 /// any other. Nothing in either waits for the other end. The second opens
 /// nothing that could hang; it takes long only on a machine that has come to a
@@ -200,6 +200,14 @@ impl Stem {
             })?;
         Ok(Self(give))
     }
+
+    /// Has the thread do this. Gives it back where the thread is gone.
+    pub(crate) fn give(
+        self,
+        work: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), Box<dyn FnOnce() + Send>> {
+        self.0.send(work).map_err(|back| back.0)
+    }
 }
 
 /// The guard while its box runs.
@@ -259,7 +267,7 @@ impl Taken {
             sys::reach(first.as_fd(), libc::SIGKILL);
         });
         let gone = || io::Error::other("the thread of the guard is gone");
-        stem.0.send(work).map_err(|_| gone())?;
+        stem.give(work).map_err(|_| gone())?;
         told.recv().map_err(|_| gone())??;
         std::fs::File::from(self.go).write_all(&[1])?;
         Ok(watch)
@@ -745,7 +753,7 @@ impl Guard {
     }
 }
 
-fn timespec(time: Duration) -> Timespec {
+pub(crate) fn timespec(time: Duration) -> Timespec {
     Timespec {
         tv_sec: i64::try_from(time.as_secs()).unwrap_or(i64::MAX),
         tv_nsec: i64::from(time.subsec_nanos()),

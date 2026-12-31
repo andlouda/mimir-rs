@@ -70,6 +70,33 @@ fn program_below(
     })
 }
 
+/// Whether the box `outer` is the outer process of has no hand: nobody who
+/// names the sender of a message between its programs (`docs/SPEC.md`, "Die
+/// Hand in der Box"). The outer process has two children, the first process
+/// inside and the hand. The hand is there before any program of the box is, so
+/// it is missing only where a program runs already.
+fn has_no_hand(
+    outer: u32,
+    processes: &[One],
+    is_first_inside: impl Fn(u32) -> bool + Copy,
+) -> bool {
+    let mut below = processes.iter().filter(|one| one.parent == outer);
+    program_below(outer, processes, is_first_inside).is_some()
+        && below.all(|one| is_first_inside(one.number))
+}
+
+/// Which of these first processes of panes are boxes without a hand
+/// ([`has_no_hand`]).
+pub(crate) fn boxes_without_hand(first: &[u32]) -> Vec<u32> {
+    let outer: Vec<u32> = first.iter().copied().filter(|one| is_outer(*one)).collect();
+    if outer.is_empty() {
+        return Vec::new();
+    }
+    let processes = every_process();
+    let without = |one: &u32| has_no_hand(*one, &processes, is_first_inside);
+    outer.into_iter().filter(without).collect()
+}
+
 /// Whether a process is the outer one of a box: this program, started as
 /// one. Asked of the first process of a pane only.
 fn is_outer(process: u32) -> bool {
@@ -143,8 +170,14 @@ pub(crate) fn program_of_pane(process: u32) -> Option<InPane> {
             terminals: "/dev/pts".to_owned(),
         });
     }
-    let processes: Vec<One> = std::fs::read_dir("/proc")
-        .ok()?
+    program_below(process, &every_process(), is_first_inside)
+}
+
+/// Every process of this machine; none where the system does not say.
+fn every_process() -> Vec<One> {
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
         .flatten()
         .filter(|entry| {
             let name = entry.file_name();
@@ -152,13 +185,15 @@ pub(crate) fn program_of_pane(process: u32) -> Option<InPane> {
         })
         .filter_map(|entry| std::fs::read(entry.path().join("stat")).ok())
         .filter_map(|stat| One::read(&String::from_utf8_lossy(&stat)))
-        .collect();
-    program_below(process, &processes, |number| {
-        std::fs::read_to_string(format!("/proc/{number}/status"))
-            .ok()
-            .and_then(|status| takes_in_orphans(&status))
-            == Some(true)
-    })
+        .collect()
+}
+
+/// Whether a process is the first one of a box.
+fn is_first_inside(number: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{number}/status"))
+        .ok()
+        .and_then(|status| takes_in_orphans(&status))
+        == Some(true)
 }
 
 #[cfg(test)]
@@ -203,6 +238,29 @@ mod tests {
         assert_eq!(program_below(10, &processes[..2], inside), None);
         processes.push(stat(16, "x", 11, 16, first));
         assert_eq!(program_below(10, &processes, inside), None);
+    }
+
+    /// Fails if a box whose hand has ended is not told from one that has it,
+    /// if one that is only just being built counts as one without (its program
+    /// is not there yet), or if the hand is taken for the program.
+    #[test]
+    fn a_box_has_no_hand_where_only_its_first_process_is_left_beside_the_program() {
+        let mut processes = vec![
+            stat(10, "mimir", 1, 10, FIRST_TERMINAL + 4),
+            stat(11, "mimir", 10, 11, 0),
+        ];
+        let inside = |number| number == 11;
+        assert!(!has_no_hand(10, &processes, inside), "nothing runs yet");
+        processes.push(stat(12, "mimir", 10, 12, 0));
+        processes.push(stat(13, "bash", 11, 13, FIRST_TERMINAL));
+        assert!(!has_no_hand(10, &processes, inside), "its hand is there");
+        let program = program_below(10, &processes, inside).map(|pane| pane.program);
+        assert_eq!(program, Some(13));
+        processes.remove(2);
+        assert!(has_no_hand(10, &processes, inside), "it is gone");
+        // No box, and one that is gone.
+        assert!(!has_no_hand(13, &processes, inside));
+        assert!(boxes_without_hand(&[std::process::id(), u32::MAX]).is_empty());
     }
 
     /// Finding B1, in the whole core. Fails if a path leads through the root of
