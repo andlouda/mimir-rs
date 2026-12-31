@@ -78,6 +78,11 @@ pub struct YesWindow {
     pub standing: Arc<AtomicUsize>,
     /// Where the last pane was opened in, where the gate said it.
     pub opened_in: Mutex<Option<String>>,
+    /// A program stands in the foreground of every pane: no shell waits at
+    /// its prompt.
+    pub program_in_front: AtomicBool,
+    /// Nobody can say whether the shell of a pane waits.
+    pub shell_unknown: AtomicBool,
 }
 
 /// A question that stands: gone from the window when it is dropped.
@@ -212,7 +217,12 @@ impl Executor for YesWindow {
     }
 
     fn shell_waits(&self, _pane: u64) -> Reply<'_, Option<bool>> {
-        Box::pin(async { Some(true) })
+        let waits = if self.shell_unknown.load(Ordering::SeqCst) {
+            None
+        } else {
+            Some(!self.program_in_front.load(Ordering::SeqCst))
+        };
+        Box::pin(async move { waits })
     }
 
     fn shell_place(&self, _pane: u64) -> Reply<'_, Option<(String, Vec<String>)>> {
