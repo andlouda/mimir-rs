@@ -26,8 +26,27 @@ Alle Maße gelten bei Schriftgröße 14 und wachsen mit der Schrift.
 | `READING_WIDTH` | 544 | längste Zeile Fließtext, etwa 75 Zeichen |
 | `CONTENT_WIDTH` | 680 | Inhalt einer Seite aus Text und Schaltern, 80 Zellen |
 | `MAIN_MAX_WIDTH` | 1122 | Inhalt einer Seite, die eine Tabelle ist, 132 Zellen |
-| `SECTIONS_WIDTH` | 221 | Liste der Abschnitte |
-| `RAIL_WIDTH` | 357 | Randspalte mit den Erklärungen |
+| `SECTIONS_WIDTH` | 221 | Liste der Abschnitte, mindestens (26 Zellen) |
+| `SECTIONS_MAX_WIDTH` | 340 | Liste der Abschnitte, höchstens (40 Zellen) |
+| `RAIL_WIDTH` | 357 | Randspalte mit den Erklärungen (42 Zellen, fest) |
+| `MAIN_LEAST` | 680 | so breit ist der Inhalt neben einer Spalte mindestens |
+
+Das eine Maß der Abstände steht mit Namen im Thema (`crates/mimir-ui/src/theme/space.rs`); die vier Abstände oben sind Stufen davon.
+
+| Stufe | Pixel | Trennt |
+| --- | --- | --- |
+| `SPACE_TIGHT` | 4 | was zusammengehört: die Zeilen eines Eintrags, ein Zeichen und sein Wort |
+| `SPACE_NEAR` | 8 | zwei Absätze; zwei Bedienungen; eine Bedienung und ihren Text |
+| `SPACE_ROOMY` | 12 | den Rahmen eines Knopfes und seine Worte |
+| `SPACE_APART` | 16 | zwei Einträge einer Liste; den Inhalt und den Rand der Seite |
+| `SPACE_WIDE` | 32 | zwei Abschnitte |
+
+| Bedienung | Pixel | Bedeutung |
+| --- | --- | --- |
+| `HIT_MIN` | 24 | so hoch ist alles, was man anklickt, mindestens (eine Zeile) |
+| `BUTTON_PAD` | 12 | links und rechts zwischen Rahmen und Worten eines Knopfes |
+| `CONTROL_GAP` | 8 | zwischen zwei Bedienungen, nebeneinander oder untereinander |
+| `CONTROL_CLEAR` | 8 | zwischen einer Reihe von Bedienungen und Text oder Linie darüber und darunter |
 
 | Stufe | ab Breite der Seite | Was nebeneinander steht |
 | --- | --- | --- |
@@ -55,6 +74,7 @@ Unter der Kopfzeile baut jede Seite aus denselben Teilen (`crates/mimir-ui/src/p
 | Hilfe | `help(Text)` | ein erklärender Satz in Lesebreite |
 | Tag | `day(Name)` | Tag über den Einträgen eines Protokolls, auf feiner Linie |
 | Legende | `legend(Zeichen)` | was die gezeigten Zeichen bedeuten, unter der Liste der Abschnitte |
+| Bedienungen | `controls()` | Knöpfe einer Wahl nebeneinander: 8 Pixel zwischen ihnen, 8 darüber und darunter |
 
 Drei Linien, drei Bedeutungen:
 
@@ -141,27 +161,47 @@ Breit (ab 940):
   Inhalt, höchstens 712                            Abschnitte
 ```
 
-Sehr breit (ab 1314); was das Fenster darüber hinaus hat, bleibt rechts leer:
+Sehr breit (ab 1314). Die Spalten stehen am rechten Rand; was das Fenster über Inhalt und Spalten hinaus hat, bleibt als Raum dazwischen:
 
 ```text
 +------------------------------------------------------------------------------+
 | Einstellungen           Schriftgröße [12] [14] [16] [18] [20]  [Zurück …]     |
-+----------------------------------+--------------+-------------------+--------+
-| Diese Installation ------------- |   Kürzel     | Schriftgröße      |        |
-| Fenster gezeichnet  in Software  | | Diese      | Eine Größe für …  |        |
-| Einstellungsdatei   /home/…      | | Installat. |                   |        |
-|                                  |   Was Mimir  | Was Mimir nicht   |        |
-| Was Mimir ablegt --------------- |   ablegt     | tut               |        |
-+----------------------------------+--------------+-------------------+--------+
-  Inhalt                             Abschnitte     Randspalte
++----------------------------------+--------+--------------+-------------------+
+| Diese Installation ------------- |        |   Kürzel     | Schriftgröße      |
+| Fenster gezeichnet  in Software  |        | | Diese      | Eine Größe für …  |
+| Einstellungsdatei   /home/…      |        | | Installat. |                   |
+|                                  |        |   Was Mimir  | Was Mimir nicht   |
+| Was Mimir ablegt --------------- |        |   ablegt     | tut               |
++----------------------------------+--------+--------------+-------------------+
+  Inhalt, höchstens sein Maß         Raum     Abschnitte     Randspalte
 ```
+
+## Die Spalten einer Seite
+
+Eine Regel für jede Seite, an einer Stelle (`crates/mimir-ui/src/page_layout/columns.rs`):
+
+1. **Die Spalten rechts stehen am rechten Rand der Seite.** Die letzte endet dort, wie das Agent-Panel am Rand des Fensters endet. Bis zum 31. Dezember 2026 folgten sie dem Inhalt unmittelbar; in einem breiten Fenster standen sie damit mitten auf der Seite, und rechts von ihnen blieb der Rest leer (Wort des Eigentümers zur Seite "KI": "die sidebar rechts faengt fast in der mitte an und endet ziemlich gleich danach").
+2. **Der Inhalt beginnt am linken Rand** und nimmt, was die Spalten ihm lassen, bis zu seinem Maß (712 Pixel bei Text und Schaltern, 1122 bei Tabellen).
+3. **Eine Spalte hat eine kleinste und eine größte Breite.** Die Liste der Abschnitte: 221 bis 340. Die Randspalte: 357, fest. Eine Spalte wächst erst, wenn der Inhalt sein Maß hat.
+4. **Was dann noch übrig ist, bleibt Raum zwischen Inhalt und Spalten.** Dort wird nichts gemalt.
+5. **Neben einer Spalte ist der Inhalt nie schmaler als 680 Pixel** (`MAIN_LEAST`). Darunter gibt es die Spalte nicht: Die Notizen folgen dem Inhalt, der Abschnitt steht in der Leiste darüber. Die Breiten der Stufen sind so gewählt und beim Bauen geprüft (`const`-Prüfungen in `columns.rs`).
+
+| Breite der Seite | KI (Liste) | Einstellungen (Liste, Randspalte) | Tabellenseite (Randspalte) |
+| --- | --- | --- | --- |
+| 900 | Inhalt 712; Leiste | Inhalt 712; Leiste; Notizen unten | Inhalt 900; Notizen unten |
+| 1094 (Fenster 1280 mit Sidebar) | 712, Raum 42, Liste 340 | 712, Raum 42, Liste 340; Notizen unten | Inhalt 1094; Notizen unten |
+| 1414 (Fenster 1600) | 712, Raum 362, Liste 340 | 712, Raum 5, Liste 340, Randspalte 357 | 1057, Randspalte 357 |
+| 1734 (Fenster 1920) | 712, Raum 682, Liste 340 | 712, Raum 325, Liste 340, Randspalte 357 | 1122, Raum 255, Randspalte 357 |
+| 2374 (Fenster 2560) | 712, Raum 1322, Liste 340 | 712, Raum 965, Liste 340, Randspalte 357 | 1122, Raum 895, Randspalte 357 |
+
+Geprüft für jede Seite mit einer Spalte in `crates/mimir-ui/tests/page_columns.rs`, aus der Lage der gemalten Teile: die Spalte beginnt rechts vom Inhalt, endet am rechten Rand, hält ihre Breite, nichts liegt übereinander, und der Inhalt ist nie schmaler als sein Mindestmaß.
 
 ## Wie eine Seite ihre Abschnitte nennt
 
 1. Die Seite hält ein `PageLayout` (mit dem `ScrollHandle` ihres Hauptteils) und implementiert `LaidOut`.
 2. Beim Zeichnen: `layout.step(window)` gibt die Stufe, `layout.begin()` vergisst die Abschnitte des letzten Bildes.
 3. Vor dem ersten Block eines Abschnitts: `layout.section(Name, Nummer des Blocks)`. Die Blöcke sind die einzigen Kinder von `main_part`, weil der `ScrollHandle` sie zählt.
-4. `body` stellt den Hauptteil und das, was die Stufe daneben erlaubt, nebeneinander: `section_list`, dann die Randspalte. Wo die Liste fehlt, steht `section_bar` unter der Kopfzeile.
+4. `body` stellt den Hauptteil an den linken und das, was die Stufe daneben erlaubt, an den rechten Rand: `section_list`, dann die Randspalte ("Die Spalten einer Seite"). Wo die Liste fehlt, steht `section_bar` unter der Kopfzeile.
 5. `with_keys` und `keys(Kontext)` geben der Seite Strg+Bild ab, Strg+Bild auf und F1.
 6. `layout.measure(step, cx)` ist das letzte Kind der Seite. Es malt nichts und misst die Breite der Seite. Gemerkt wird, was *neben* der Seite steht; das bleibt gleich, wenn das Fenster seine Größe ändert, und die Stufe stimmt dann schon im ersten Bild. Nur wenn Sidebar oder Panel auf- oder zugehen und die Stufe wechselt, wird einmal nachgezeichnet.
 
