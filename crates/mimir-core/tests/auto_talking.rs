@@ -1,107 +1,55 @@
-//! Talking to the program of a pane in auto mode (`docs/SPEC.md`, "Mit dem
+//! Talking to the agent in a pane in auto mode (`docs/SPEC.md`, "Mit dem
 //! Programm im Pane sprechen"): what the second switch of the user lets
-//! through unasked, what it never does, who can switch it on and what ends
-//! it.
+//! through unasked, who can switch it on and what ends it. What it must
+//! never let through, and the attacks on its proof:
+//! `tests/auto_talking_proof.rs`.
 
 use std::sync::atomic::Ordering;
 
 use mimir_core::access::{
-    is_talk, PaneSite, UserChange, Widening, AUTO_OFF, PANE_TALKING, TALKING_OFF, TALKING_ON,
+    is_talk, DeveloperMode, PaneSite, UserChange, Widening, AUTO_OFF, PANE_TALKING, TALKING_OFF,
+    TALKING_ON,
 };
 use mimir_proto::control::{NamedKey, RefusalCode, ServerMessage, Tool};
+use mimir_proto::InFront;
 
 #[path = "support/swept_gate.rs"]
 mod swept_gate;
+#[path = "support/talking.rs"]
+mod talk;
 #[path = "support/tool_sweep.rs"]
 mod tool_sweep;
 
-use swept_gate::{swept, Swept};
+use swept_gate::swept;
+use talk::*;
 
-const PANE: u64 = 1;
-const OTHER: u64 = 2;
-const PROJECT: &str = "/home/dev/project";
-
-fn questions(swept: &Swept) -> usize {
-    swept.window.asked.lock().unwrap().len()
-}
-
-fn carried(swept: &Swept) -> usize {
-    swept.window.carried.lock().unwrap().len()
-}
-
-fn text(pane: u64, text: &str) -> Tool {
-    Tool::WriteText {
-        pane,
-        text: text.to_owned(),
-    }
-}
-
-fn enter(pane: u64) -> Tool {
-    Tool::SendEnter { pane }
-}
-
-fn key(pane: u64, key: NamedKey) -> Tool {
-    Tool::SendKey { pane, key }
-}
-
-/// A program stands in the foreground of every pane, or the shell waits.
-fn program(swept: &Swept, in_front: bool) {
-    swept
-        .window
-        .program_in_front
-        .store(in_front, Ordering::SeqCst);
-}
-
-/// The pane of the tests in auto mode, a program in its foreground.
-fn auto(swept: &Swept) {
-    *swept.window.stands.lock().unwrap() = Some(PROJECT.to_owned());
-    assert!(swept
-        .gate
-        .set_auto_mode_unticketed(PANE, PaneSite::Local, true));
-    program(swept, true);
-}
-
-/// The same, and the user lets clients talk to the program there.
-fn talking(swept: &Swept) {
-    auto(swept);
-    assert!(swept.gate.set_talking_unticketed(PANE, true));
-    assert!(swept.gate.talking(PANE));
-}
-
-/// The calls a client talks to a program with.
-fn talk() -> Vec<Tool> {
+/// The calls a client talks to an agent with.
+fn all_talk() -> Vec<Tool> {
     vec![
         text(PANE, "please run the tests and fix what fails"),
         enter(PANE),
         text(PANE, "and then commit\r"),
         text(PANE, "line one\nline two\r"),
-        key(PANE, NamedKey::Escape),
         key(PANE, NamedKey::Down),
-        key(PANE, NamedKey::CtrlC),
+        key(PANE, NamedKey::End),
     ]
 }
 
 /// The production change this fails for: talking asking about what it is
 /// for, or an entry of what went through not naming it.
 #[tokio::test]
-async fn with_talking_text_keys_and_enter_go_to_a_program_unasked() {
+async fn with_talking_text_and_enter_go_to_the_agent_unasked() {
     let swept = swept();
     talking(&swept);
-    for tool in talk() {
-        let answer = swept.call(tool.clone()).await;
-        assert!(
-            matches!(answer, ServerMessage::Done { .. }),
-            "{tool:?}: {answer:?}"
-        );
-        assert_eq!(questions(&swept), 0, "{tool:?}");
+    for tool in all_talk() {
+        goes_unasked(&swept, tool).await;
     }
-    assert_eq!(carried(&swept), talk().len());
     let log = swept.log.0.lock().unwrap();
     let sent: Vec<_> = log
         .iter()
         .filter(|entry| matches!(entry.tool, "write_text" | "send_enter" | "send_key"))
         .collect();
-    assert_eq!(sent.len(), 2 * talk().len(), "allowed and done, each");
+    assert_eq!(sent.len(), 2 * all_talk().len(), "allowed and done, each");
     for entry in sent {
         assert_eq!(entry.allowed_by.as_deref(), Some(PANE_TALKING), "{entry:?}");
         assert_eq!(entry.pane, Some(PANE));
@@ -110,7 +58,7 @@ async fn with_talking_text_keys_and_enter_go_to_a_program_unasked() {
 
 /// The owner's ruling that no text of a command is in the log holds here
 /// too. The production change this fails for: any entry carrying what a
-/// client wrote to the program.
+/// client wrote to the agent.
 #[tokio::test]
 async fn what_was_said_is_in_no_entry() {
     let swept = swept();
@@ -130,79 +78,16 @@ async fn what_was_said_is_in_no_entry() {
 async fn auto_mode_alone_lets_nobody_talk() {
     let swept = swept();
     auto(&swept);
-    assert!(!swept.gate.talking(PANE));
+    assert_eq!(swept.gate.talking(PANE), None);
     for tool in [
         enter(PANE),
         text(PANE, "do it\r"),
         key(PANE, NamedKey::Escape),
+        key(PANE, NamedKey::Down),
         // Plain text for a program that is no shell at its prompt.
         text(PANE, "do it"),
     ] {
-        let before = questions(&swept);
-        swept.call(tool.clone()).await;
-        assert_eq!(questions(&swept), before + 1, "{tool:?}");
-    }
-}
-
-/// Finding H2 of the second review of auto mode stays closed. The
-/// production change this fails for: Enter, a text with keys or a key of
-/// level 4 reaching a shell at its prompt unasked because of talking, or
-/// reaching a pane of which nobody can say whether its shell waits.
-#[tokio::test]
-async fn at_a_prompt_and_where_nobody_can_tell_talking_lets_nothing_through() {
-    let swept = swept();
-    talking(&swept);
-    for unknown in [false, true] {
-        program(&swept, false);
-        swept.window.shell_unknown.store(unknown, Ordering::SeqCst);
-        for line in ["$ rm -rf ~", "$ ls", ""] {
-            *swept.window.line.lock().unwrap() = Some(line.to_owned());
-            for tool in [
-                enter(PANE),
-                text(PANE, "ls\r"),
-                text(PANE, "ls\n"),
-                key(PANE, NamedKey::Escape),
-                key(PANE, NamedKey::CtrlC),
-            ] {
-                let before = questions(&swept);
-                swept.call(tool.clone()).await;
-                assert_eq!(
-                    questions(&swept),
-                    before + 1,
-                    "{tool:?} at {line:?}, unknown: {unknown}"
-                );
-            }
-        }
-    }
-    // The switch is still on: it only did not count there.
-    assert!(swept.gate.talking(PANE));
-}
-
-/// The production change this fails for: a control sequence, the marks of
-/// a paste or a tab going in unasked as "text".
-#[tokio::test]
-async fn text_that_steers_asks_with_talking_too() {
-    let swept = swept();
-    talking(&swept);
-    for smuggled in [
-        "\u{1b}[201~rm -rf ~\r",
-        "\u{1b}]52;c;AAAA\u{7}",
-        "a\tb",
-        "a\u{8}b",
-        "a\u{7f}b",
-        "a\u{9b}31mb",
-        "a\u{2028}b",
-        "a\u{2029}b",
-        "a\u{0}b",
-    ] {
-        let tool = text(PANE, smuggled);
-        assert!(!is_talk(&tool), "{smuggled:?}");
-        let before = questions(&swept);
-        swept.call(tool).await;
-        assert_eq!(questions(&swept), before + 1, "{smuggled:?}");
-    }
-    for plain in ["hello", "two\nlines", "send\r", "ümläut and 日本語"] {
-        assert!(is_talk(&text(PANE, plain)), "{plain:?}");
+        asks(&swept, tool, "auto mode alone").await;
     }
 }
 
@@ -215,11 +100,9 @@ async fn talking_holds_for_its_pane_alone() {
     for tool in [
         enter(OTHER),
         text(OTHER, "hello\r"),
-        key(OTHER, NamedKey::Escape),
+        key(OTHER, NamedKey::Down),
     ] {
-        let before = questions(&swept);
-        swept.call(tool.clone()).await;
-        assert_eq!(questions(&swept), before + 1, "{tool:?}");
+        asks(&swept, tool, "another pane").await;
     }
     // Nor does it cover anything but talk in its own pane.
     assert!(!is_talk(&Tool::RunCommand {
@@ -230,7 +113,7 @@ async fn talking_holds_for_its_pane_alone() {
 }
 
 /// The production change this fails for: SSH files named in a text going to
-/// a program unasked instead of being refused, as in every mode.
+/// an agent unasked instead of being refused, as in every mode.
 #[tokio::test]
 async fn ssh_files_are_refused_with_talking_too() {
     let swept = swept();
@@ -251,37 +134,59 @@ async fn ssh_files_are_refused_with_talking_too() {
 }
 
 /// The production change this fails for: the plain way in, or a change
-/// nobody confirmed, switching talking on; or talking going on in a pane
-/// that is not in auto mode.
+/// nobody confirmed, switching talking on; talking going on in a pane that
+/// is not in auto mode; or a yes to one agent counting for another.
 #[test]
 fn only_a_confirmed_ticket_switches_talking_on_and_only_in_auto_mode() {
     let swept = swept();
     auto(&swept);
-    assert!(!swept.gate.set_talking(PANE, true));
-    let begun = swept.gate.begin(UserChange::Talking {
-        pane: PANE,
-        on: true,
-    });
+    let wanted = |with| UserChange::Talking { pane: PANE, with };
+    assert!(!swept.gate.set_talking(PANE, Some(CODEX)));
+    let begun = swept.gate.begin(wanted(Some(CODEX)));
     assert!(!swept.gate.finish(begun));
-    assert!(!swept.gate.talking(PANE));
+    assert_eq!(swept.gate.talking(PANE), None);
     assert!(swept.gate.talking_switched().is_empty());
+    let ticket = |with| Some(Widening::Talking { pane: PANE, with });
     assert_eq!(
-        swept.gate.widening_of(&UserChange::Talking {
-            pane: PANE,
-            on: true
-        }),
-        Some(Widening::Talking { pane: PANE })
+        swept.gate.widening_of(&wanted(Some(CODEX))),
+        ticket(CODEX)
     );
-    assert_eq!(
-        swept.gate.widening_of(&UserChange::Talking {
-            pane: PANE,
-            on: false
-        }),
-        None
-    );
+    assert_eq!(swept.gate.widening_of(&wanted(None)), None);
     // Not without auto mode, also for a caller with every ticket.
-    assert!(!swept.gate.set_talking_unticketed(OTHER, true));
-    assert!(!swept.gate.talking(OTHER));
+    assert!(!swept.gate.set_talking_unticketed(OTHER, Some(CODEX)));
+    assert_eq!(swept.gate.talking(OTHER), None);
+    assert!(swept
+        .log
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|entry| entry.tool != TALKING_ON));
+
+    assert!(swept.gate.set_talking_unticketed(PANE, Some(CODEX)));
+    assert_eq!(swept.gate.widening_of(&wanted(Some(CODEX))), None);
+    assert_eq!(
+        swept.gate.widening_of(&wanted(Some(LATER))),
+        ticket(LATER)
+    );
+}
+
+/// The production change this fails for: talking in a pane on an SSH host,
+/// where nothing proves who reads.
+#[test]
+fn in_a_pane_on_a_host_talking_cannot_be_switched_on() {
+    let swept = swept();
+    assert!(swept.gate.set_developer_unticketed(DeveloperMode {
+        on: true,
+        ssh: true,
+        off_at_start: false,
+    }));
+    assert!(swept
+        .gate
+        .set_auto_mode_unticketed(PANE, PaneSite::Ssh, true));
+    in_front(&swept, InFront::Agent(CODEX));
+    assert!(!swept.gate.set_talking_unticketed(PANE, Some(CODEX)));
+    assert_eq!(swept.gate.talking(PANE), None);
     let log = swept.log.0.lock().unwrap();
     assert!(log.iter().all(|entry| entry.tool != TALKING_ON));
 }
@@ -310,10 +215,10 @@ async fn no_tool_switches_talking_on() {
         assert!(swept
             .gate
             .set_auto_mode_unticketed(names.pane, PaneSite::Local, true));
-        program(&swept, true);
+        in_front(&swept, InFront::Agent(CODEX));
         swept.call_on(1, tool.clone()).await;
         assert!(swept.gate.talking_switched().is_empty(), "{tool:?}");
-        assert!(!swept.gate.talking(names.pane), "{tool:?}");
+        assert_eq!(swept.gate.talking(names.pane), None, "{tool:?}");
     }
 }
 
@@ -327,7 +232,7 @@ async fn talking_ends_with_its_switch_and_with_auto_mode() {
         talking(&swept);
         match how {
             "switch" => {
-                assert!(!swept.gate.set_talking(PANE, false));
+                assert!(!swept.gate.set_talking(PANE, None));
             }
             "auto" => {
                 swept.gate.set_auto_mode(PANE, PaneSite::Local, false);
@@ -347,7 +252,7 @@ async fn talking_ends_with_its_switch_and_with_auto_mode() {
                 swept.call(Tool::EndAutoMode { pane: PANE }).await;
             }
         }
-        assert!(!swept.gate.talking(PANE), "{how}");
+        assert_eq!(swept.gate.talking(PANE), None, "{how}");
         assert!(swept.gate.talking_switched().is_empty(), "{how}");
         if how == "isolated" {
             swept.gate.set_isolated_unticketed(PANE, false);
@@ -381,42 +286,28 @@ async fn auto_mode_switched_on_again_does_not_bring_talking_back() {
         .gate
         .set_auto_mode_unticketed(PANE, PaneSite::Local, true));
     assert!(swept.gate.auto_mode(PANE));
-    assert!(!swept.gate.talking(PANE));
-    let before = questions(&swept);
-    swept.call(enter(PANE)).await;
-    assert_eq!(questions(&swept), before + 1);
+    assert_eq!(swept.gate.talking(PANE), None);
+    asks(&swept, enter(PANE), "after auto mode began anew").await;
 }
 
-/// The production change this fails for: what talking let through being
-/// carried out although the user said no, or the program left the
-/// foreground, between the decision and the bytes.
+/// The production change this fails for: a pane a client opens beside this
+/// one taking talking over with its auto mode.
 #[tokio::test]
-async fn a_no_between_the_decision_and_the_bytes_stops_it() {
-    for how in ["switch", "prompt"] {
-        let swept = swept();
-        talking(&swept);
-        let gate = swept.gate.clone();
-        let window = swept.window.clone();
-        // The gate asks for the panes at the beginning of a call and once
-        // more right before it is carried out: in between, the no.
-        *swept.window.meanwhile.lock().unwrap() = Some((
-            1,
-            Box::new(move || {
-                if how == "switch" {
-                    gate.set_talking(PANE, false);
-                } else {
-                    window.program_in_front.store(false, Ordering::SeqCst);
-                }
-            }),
-        ));
-        let answer = swept.call(enter(PANE)).await;
-        assert!(
-            matches!(answer, ServerMessage::Refused { .. }),
-            "{how}: {answer:?}"
-        );
-        assert_eq!(carried(&swept), 0, "{how}");
-        assert_eq!(questions(&swept), 0, "{how}");
-    }
+async fn a_pane_opened_from_here_takes_auto_mode_over_and_not_talking() {
+    /// The pane the window of the tests opens.
+    const OPENED: u64 = 9;
+    let swept = swept();
+    talking(&swept);
+    let beside = Tool::OpenPane {
+        beside: Some(PANE),
+        side: None,
+        name: None,
+    };
+    swept.call_on(7, beside).await;
+    assert!(swept.gate.inherit_auto_mode(OPENED));
+    assert!(swept.gate.auto_switched().contains(&OPENED));
+    let talks: Vec<u64> = swept.gate.talking_switched().into_keys().collect();
+    assert_eq!(talks, [PANE]);
 }
 
 /// The production change this fails for: talking counting while the
@@ -428,7 +319,5 @@ async fn while_the_approvals_rest_talking_asks() {
     swept
         .gate
         .take_on_machine(&[mimir_core::limits::MachineItem::Standing]);
-    let before = questions(&swept);
-    swept.call(enter(PANE)).await;
-    assert_eq!(questions(&swept), before + 1);
+    asks(&swept, enter(PANE), "the approvals rest").await;
 }

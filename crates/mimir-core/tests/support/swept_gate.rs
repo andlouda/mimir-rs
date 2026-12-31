@@ -28,6 +28,7 @@ use mimir_core::audit::{AuditEntry, AuditError, AuditSink};
 use mimir_core::seal::{MemorySeals, Seals, INDEX_NAME, KEY_NAME};
 use mimir_core::store::Store;
 use mimir_proto::control::{Levels, PaneInfo, RefusalCode, ServerMessage, Tool};
+use mimir_proto::InFront;
 
 /// The panes the window has.
 pub const PANES: [u64; 3] = [1, 2, 3];
@@ -78,11 +79,15 @@ pub struct YesWindow {
     pub standing: Arc<AtomicUsize>,
     /// Where the last pane was opened in, where the gate said it.
     pub opened_in: Mutex<Option<String>>,
-    /// A program stands in the foreground of every pane: no shell waits at
-    /// its prompt.
-    pub program_in_front: AtomicBool,
-    /// Nobody can say whether the shell of a pane waits.
-    pub shell_unknown: AtomicBool,
+    /// The shell of every pane does not wait at its prompt, or the host
+    /// cannot tell: the core says `Some(false)` to both
+    /// (`mimir_core`, `agent::shell_waits`).
+    pub shell_is_busy: AtomicBool,
+    /// Who sits at the terminal of every pane, as the core proves it.
+    pub in_front: Mutex<InFront>,
+    /// What happens while the core is asked who sits there: called once,
+    /// when it has been asked so many times more.
+    pub while_asked_who: Mutex<Option<(usize, Happens)>>,
 }
 
 /// A question that stands: gone from the window when it is dropped.
@@ -96,25 +101,24 @@ impl Drop for StandsThere {
 
 type Happens = Box<dyn FnOnce() + Send>;
 
-impl YesWindow {
-    fn panes_are_asked_for(&self) {
-        let mut meanwhile = self.meanwhile.lock().unwrap();
-        let happens = match meanwhile.take() {
-            Some((0, happens)) => happens,
-            Some((more, happens)) => {
-                *meanwhile = Some((more - 1, happens));
-                return;
-            }
-            None => return,
-        };
-        drop(meanwhile);
-        happens();
-    }
+/// Counts one down, and lets it happen when nothing is left.
+fn one_more(waiting: &Mutex<Option<(usize, Happens)>>) {
+    let mut waits = waiting.lock().unwrap();
+    let happens = match waits.take() {
+        Some((0, happens)) => happens,
+        Some((more, happens)) => {
+            *waits = Some((more - 1, happens));
+            return;
+        }
+        None => return,
+    };
+    drop(waits);
+    happens();
 }
 
 impl Executor for YesWindow {
     fn panes(&self) -> Reply<'_, Result<Vec<PaneInfo>, Refusal>> {
-        self.panes_are_asked_for();
+        one_more(&self.meanwhile);
         let panes: Vec<PaneInfo> = PANES
             .iter()
             .map(|pane| PaneInfo {
@@ -217,12 +221,15 @@ impl Executor for YesWindow {
     }
 
     fn shell_waits(&self, _pane: u64) -> Reply<'_, Option<bool>> {
-        let waits = if self.shell_unknown.load(Ordering::SeqCst) {
-            None
-        } else {
-            Some(!self.program_in_front.load(Ordering::SeqCst))
-        };
-        Box::pin(async move { waits })
+        let waits = !self.shell_is_busy.load(Ordering::SeqCst);
+        Box::pin(async move { Some(waits) })
+    }
+
+    fn agent_in_front(&self, _pane: u64) -> Reply<'_, InFront> {
+        // What is seen is from before what happens meanwhile.
+        let front = *self.in_front.lock().unwrap();
+        one_more(&self.while_asked_who);
+        Box::pin(async move { front })
     }
 
     fn shell_place(&self, _pane: u64) -> Reply<'_, Option<(String, Vec<String>)>> {
@@ -303,6 +310,8 @@ pub fn swept() -> Swept {
     });
     gate.use_seals(seals.clone());
     gate.use_store(store.clone(), directory.path().to_owned());
+    // Nothing has to settle in a window that does nothing.
+    gate.set_talk_pause(std::time::Duration::ZERO);
     let gate = Arc::new(gate);
     gate.answers_at_once();
     Swept {
