@@ -171,17 +171,38 @@ pub(super) fn option_values<'a>(
 
 /// Programs whose words are text and never run.
 const WORDS_ARE_TEXT: [&str; 29] = [
-    "echo", "printf", "grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "man", "which",
-    "type", "whereis", "whatis", "apropos", "command", "builtin", "test", "[", "[[", "for",
-    "case", "select", "export", "declare", "typeset", "local", "alias", "read",
+    "echo", "printf", "grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack", "man", "which", "type",
+    "whereis", "whatis", "apropos", "command", "builtin", "test", "[", "[[", "for", "case",
+    "select", "export", "declare", "typeset", "local", "alias", "read",
 ];
 
 /// Programs with a subcommand called like a program (`docker rm -f x`), or
 /// whose words are a message: an `rm` among their words is their own.
 const OWN_VERBS: [&str; 24] = [
-    "git", "docker", "podman", "nerdctl", "docker-compose", "kubectl", "npm", "pnpm", "yarn",
-    "apt", "apt-get", "pip", "pip3", "brew", "gh", "glab", "hg", "jj", "svn", "aws", "gcloud",
-    "helm", "find", "eval",
+    "git",
+    "docker",
+    "podman",
+    "nerdctl",
+    "docker-compose",
+    "kubectl",
+    "npm",
+    "pnpm",
+    "yarn",
+    "apt",
+    "apt-get",
+    "pip",
+    "pip3",
+    "brew",
+    "gh",
+    "glab",
+    "hg",
+    "jj",
+    "svn",
+    "aws",
+    "gcloud",
+    "helm",
+    "find",
+    "eval",
 ];
 
 /// Programs whose first word that is no option is the program they run.
@@ -281,13 +302,26 @@ const OPTIONS: [Taking; 9] = [
 const FILES_OF_OPTIONS: [Taking; 4] = [
     (&["curl"], "K", "AbcCdDeEFhHKmoPQrtTuUwxXyYz", &["--config"]),
     (&["wget"], "", "aAeiBDIlOoPQRtTUwX", &["--config"]),
-    (&["nc", "ncat", "netcat"], "ec", "cegimpqswx", &["--exec", "--sh-exec"]),
-    (&["cc", "gcc", "g++", "c++", "clang", "clang++"], "B", "BoILDUxlWfm", &[]),
+    (
+        &["nc", "ncat", "netcat"],
+        "ec",
+        "cegimpqswx",
+        &["--exec", "--sh-exec"],
+    ),
+    (
+        &["cc", "gcc", "g++", "c++", "clang", "clang++"],
+        "B",
+        "BoILDUxlWfm",
+        &[],
+    ),
 ];
 
 /// Programs with a language of their own in which this runs a command.
 const MARKS: [(&[&str], &[&str]); 6] = [
-    (&["vim", "vi", "nvim", "view", "ex", "gvim"], &["+!", "+:!", "!"]),
+    (
+        &["vim", "vi", "nvim", "view", "ex", "gvim"],
+        &["+!", "+:!", "!"],
+    ),
     (&["less", "more"], &["+!"]),
     (&["sqlite3"], &[".shell", ".system"]),
     (&["psql", "mysql", "mariadb"], &["\\!"]),
@@ -298,7 +332,11 @@ const MARKS: [(&[&str], &[&str]); 6] = [
 /// Whether the name of a long option says that it takes a command. (`--no-…`
 /// takes none.)
 fn sounds_like_a_command(option: &str) -> bool {
-    let name = option.split('=').next().unwrap_or(option).to_ascii_lowercase();
+    let name = option
+        .split('=')
+        .next()
+        .unwrap_or(option)
+        .to_ascii_lowercase();
     if name.starts_with("--no-") {
         return false;
     }
@@ -423,7 +461,14 @@ fn of_cargo(words: Words<'_>, found: &mut Carried) {
     for (_, value) in option_values(words.texts, "", "FjpZ", &["--config"]) {
         let value = value.to_ascii_lowercase();
         let runs = [
-            "runner", "linker", "wrapper", "rustc", "rustdoc", "alias", "credential", "include",
+            "runner",
+            "linker",
+            "wrapper",
+            "rustc",
+            "rustdoc",
+            "alias",
+            "credential",
+            "include",
         ];
         // Without a `=` it is a file.
         found.unread |= !value.contains('=') || runs.iter().any(|part| value.contains(part));
@@ -478,8 +523,7 @@ fn by_its_own_form(program: &str, words: Words<'_>, found: &mut Carried) {
             }
         }
         "gcc" | "g++" | "cc" | "c++" | "clang" | "clang++" => {
-            found.unread |=
-                has(&|word| word.starts_with("-fplugin") || word.starts_with("-specs"));
+            found.unread |= has(&|word| word.starts_with("-fplugin") || word.starts_with("-specs"));
         }
         "run-parts" => found.unread = true,
         _ => {}

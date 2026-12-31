@@ -56,8 +56,20 @@ const NO_OUTPUT: [&str; 25] = [
 /// Programs that put another file in the place of the one they are given,
 /// and the options with which they leave it.
 const COMPRESSORS: [&str; 14] = [
-    "gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "lzma", "unlzma", "compress",
-    "uncompress", "lzip", "lz4", "zstd", "unzstd",
+    "gzip",
+    "gunzip",
+    "bzip2",
+    "bunzip2",
+    "xz",
+    "unxz",
+    "lzma",
+    "unlzma",
+    "compress",
+    "uncompress",
+    "lzip",
+    "lz4",
+    "zstd",
+    "unzstd",
 ];
 
 /// Whether a word names a place on another machine: `host:path`, an address.
@@ -71,7 +83,11 @@ pub(super) fn is_remote(word: &str) -> bool {
 /// front and a version behind (`aarch64-linux-gnu-gcc-12`).
 fn compiles(program: &str) -> bool {
     let name = match program.rsplit_once('-') {
-        Some((name, version)) if version.chars().all(|one| one.is_ascii_digit() || one == '.') => {
+        Some((name, version))
+            if version
+                .chars()
+                .all(|one| one.is_ascii_digit() || one == '.') =>
+        {
             name
         }
         _ => program,
@@ -79,8 +95,23 @@ fn compiles(program: &str) -> bool {
     let last = name.rsplit('-').next().unwrap_or(name);
     matches!(
         last,
-        "cc" | "gcc" | "g++" | "c++" | "clang" | "clang++" | "gfortran" | "ld" | "lld" | "mold"
-            | "as" | "rustc" | "go" | "tcc" | "nasm" | "yasm" | "zig" | "ghc"
+        "cc" | "gcc"
+            | "g++"
+            | "c++"
+            | "clang"
+            | "clang++"
+            | "gfortran"
+            | "ld"
+            | "lld"
+            | "mold"
+            | "as"
+            | "rustc"
+            | "go"
+            | "tcc"
+            | "nasm"
+            | "yasm"
+            | "zig"
+            | "ghc"
     )
 }
 
@@ -222,7 +253,11 @@ impl Look<'_> {
                 _ => None,
             }
         } else {
-            sorted.plain.last().copied().filter(|_| sorted.plain.len() > 1)
+            sorted
+                .plain
+                .last()
+                .copied()
+                .filter(|_| sorted.plain.len() > 1)
         };
         if let Some(target) = target.filter(|target| !is_remote(target)) {
             self.found(writing_into(target, here, self.homes));
@@ -353,7 +388,9 @@ impl Look<'_> {
         let sorted = tar_words(arguments);
         let directories = sorted.values_of(&["C", "--directory"]);
         // The archive, where one is made or changed.
-        if sorted.has(&["c", "r", "u", "A", "--create", "--append", "--update", "--delete"]) {
+        if sorted.has(&[
+            "c", "r", "u", "A", "--create", "--append", "--update", "--delete",
+        ]) {
             let mut archives = sorted.values_of(&["f", "--file"]);
             archives.retain(|archive| !is_remote(archive));
             self.writes(&archives, outer);
@@ -428,7 +465,15 @@ impl Look<'_> {
         let sorted = Sorted::of(arguments, "", &[]);
         if COMPRESSORS.contains(&program) {
             let keeps = [
-                "c", "k", "t", "l", "--stdout", "--keep", "--test", "--list", "--to-stdout",
+                "c",
+                "k",
+                "t",
+                "l",
+                "--stdout",
+                "--keep",
+                "--test",
+                "--list",
+                "--to-stdout",
             ];
             // These two keep it unless they are told.
             let removes = !matches!(program, "zstd" | "unzstd" | "lz4") || sorted.has(&["--rm"]);

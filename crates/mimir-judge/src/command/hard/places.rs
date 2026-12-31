@@ -160,7 +160,9 @@ const FILES: [&str; 3] = [".mcp.json", "opencode.json", "opencode.jsonc"];
 /// The path below the home of some user: `~/x`, `~name/x`, `/home/name/x`.
 /// `Some("")` for the home itself.
 fn below_a_home(path: &str) -> Option<&str> {
-    let named = path.strip_prefix('~').or_else(|| path.strip_prefix("/home/"))?;
+    let named = path
+        .strip_prefix('~')
+        .or_else(|| path.strip_prefix("/home/"))?;
     Some(named.split_once('/').map_or("", |(_, below)| below))
 }
 
@@ -205,6 +207,8 @@ pub(super) fn holds_one(path: &str) -> bool {
     let last = path.rsplit('/').next().unwrap_or(path);
     path == "/home"
         || below_a_home(path).is_some_and(|below| below.is_empty() || is_above(below))
-        || IN_A_DIRECTORY.iter().any(|(directory, _)| last == *directory)
+        || IN_A_DIRECTORY
+            .iter()
+            .any(|(directory, _)| last == *directory)
         || runs_later(path)
 }

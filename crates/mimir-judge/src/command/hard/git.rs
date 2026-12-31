@@ -216,10 +216,16 @@ pub(super) fn carried(words: Words<'_>, found: &mut Carried) {
                 setting(value, behind.raws[at], found);
             }
             // The hooks of the new repository come from there.
-            found.unread |= behind.texts.iter().any(|word| is_option(word, "--template"));
+            found.unread |= behind
+                .texts
+                .iter()
+                .any(|word| is_option(word, "--template"));
         }
         "init" => {
-            found.unread |= behind.texts.iter().any(|word| is_option(word, "--template"));
+            found.unread |= behind
+                .texts
+                .iter()
+                .any(|word| is_option(word, "--template"));
         }
         "fetch" | "pull" | "ls-remote" | "fetch-pack" => {
             lines("", "", &["--upload-pack", "--exec"]);
@@ -229,14 +235,22 @@ pub(super) fn carried(words: Words<'_>, found: &mut Carried) {
         "difftool" => lines("x", "tx", &["--extcmd"]),
         "grep" => lines("O", "ABCefmO", &["--open-files-in-pager"]),
         "filter-branch" => lines("", "", &FILTERS),
-        "send-email" => lines("", "", &["--smtp-server", "--sendmail-cmd", "--to-cmd", "--cc-cmd"]),
+        "send-email" => lines(
+            "",
+            "",
+            &["--smtp-server", "--sendmail-cmd", "--to-cmd", "--cc-cmd"],
+        ),
         "bisect" if behind.texts.first() == Some(&"run") => found.rest(behind.from(1)),
         "submodule" => {
             let Some(each) = behind.texts.iter().position(|word| *word == "foreach") else {
                 return;
             };
             let mut command = behind.from(each + 1);
-            while command.texts.first().is_some_and(|word| word.starts_with("--")) {
+            while command
+                .texts
+                .first()
+                .is_some_and(|word| word.starts_with("--"))
+            {
                 command = command.from(1);
             }
             found.words_as_a_line(command);
@@ -266,7 +280,9 @@ pub(super) fn writes<'a>(arguments: &[&'a str]) -> Vec<&'a str> {
     }
     if let Some(at) = after("bundle") {
         if arguments.get(at + 1) == Some(&"create") {
-            let named = arguments[at + 2..].iter().find(|word| !word.starts_with('-'));
+            let named = arguments[at + 2..]
+                .iter()
+                .find(|word| !word.starts_with('-'));
             files.extend(named.copied());
         }
     }
@@ -280,5 +296,8 @@ pub(super) fn removes<'a>(arguments: &[&'a str]) -> Option<&'a str> {
     if behind.first() != Some(&"remove") {
         return None;
     }
-    behind[1..].iter().copied().find(|word| !word.starts_with('-'))
+    behind[1..]
+        .iter()
+        .copied()
+        .find(|word| !word.starts_with('-'))
 }

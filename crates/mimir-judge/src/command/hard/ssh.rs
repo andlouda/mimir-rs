@@ -97,8 +97,7 @@ fn own_words(arguments: &[&str]) -> usize {
     let arguments: Vec<String> = arguments.iter().map(|word| (*word).to_owned()).collect();
     // What the options name was judged already; here they are only skipped.
     let mut skipped = Found::default();
-    let Some((_, after)) =
-        ssh_options(&arguments, SSH_VALUE_OPTIONS, &mut skipped).split_first()
+    let Some((_, after)) = ssh_options(&arguments, SSH_VALUE_OPTIONS, &mut skipped).split_first()
     else {
         return arguments.len();
     };

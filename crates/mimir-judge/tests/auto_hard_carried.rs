@@ -264,7 +264,10 @@ fn processes_are_ended_unasked_only_by_their_number() {
         "git submodule foreach 'pkill node'",
     ] {
         let found = limits(command);
-        assert!(found.contains(&HardLimit::Processes), "{command}: {found:?}");
+        assert!(
+            found.contains(&HardLimit::Processes),
+            "{command}: {found:?}"
+        );
     }
     none_asks(&[
         "kill 1234",

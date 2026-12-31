@@ -53,8 +53,10 @@ pub(super) fn writing(word: &str, floor: Option<&str>, homes: &[&str]) -> Option
             Target::Floor => floor
                 .is_some_and(can_run_later)
                 .then_some(HardLimit::StartupFile),
-            Target::Below(below) => can_run_later(&format!("{}/{below}", floor.unwrap_or_default()))
-                .then_some(HardLimit::StartupFile),
+            Target::Below(below) => {
+                can_run_later(&format!("{}/{below}", floor.unwrap_or_default()))
+                    .then_some(HardLimit::StartupFile)
+            }
             Target::Loose | Target::Unwritten => Some(HardLimit::Overwrites),
             Target::Elsewhere(path) => {
                 if OWN_DEVICES.contains(&path.as_str()) || path.starts_with("/dev/fd/") {
