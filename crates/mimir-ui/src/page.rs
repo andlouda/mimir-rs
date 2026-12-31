@@ -57,9 +57,11 @@
 
 use gpui::{div, prelude::*, px, rgb, transparent_black, Div, FontWeight, Hsla, Stateful, Styled};
 
+use crate::page_layout::columns;
 use crate::theme::{
-    m, GAP, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT, PROSE_LINE, PROSE_SIZE, RADIUS, ROW_HEIGHT,
-    SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SMALL,
+    m, BUTTON_PAD, CONTROL_GAP, GAP, HIT_MIN, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT,
+    PROSE_LINE, PROSE_SIZE, RADIUS, ROW_HEIGHT, SURFACE, SURFACE_RAISED, TEXT, TEXT_FAINT,
+    TEXT_LINE, TEXT_MUTED, TEXT_SMALL,
 };
 
 /// How high the band at the top of a page is: as high as the header of a
@@ -171,13 +173,22 @@ pub fn outline(focused: bool) -> Hsla {
     }
 }
 
+/// How much wider than its words a button is: the room at both sides of
+/// them ([`BUTTON_PAD`]) and the two lines of its frame. A page that keeps
+/// a column for its actions counts with this and with no number of its own.
+pub const BUTTON_FRAME: f32 = 2. * (BUTTON_PAD + 1.);
+
 /// Gives an element the look of an action. The element keeps what it had:
 /// its handlers, its name for tests, its child.
+///
+/// A button is a row high ([`HIT_MIN`]) and its words have room at both
+/// sides ([`BUTTON_PAD`]): the measures every control gets, from the scale
+/// of the theme (`crate::theme::space`).
 pub fn button_look<E: Styled>(element: E, tone: Tone, focused: bool) -> E {
     let element = element
-        .h(m(ROW_HEIGHT))
+        .h(m(HIT_MIN))
         .flex_none()
-        .px(m(PAD))
+        .px(m(BUTTON_PAD))
         .flex()
         .items_center()
         .border_1()
@@ -203,7 +214,7 @@ pub fn long_button_look<E: Styled>(element: E, tone: Tone, focused: bool) -> E {
 pub fn may_wrap<E: Styled>(element: E) -> E {
     element
         .h(gpui::Length::Auto)
-        .min_h(m(ROW_HEIGHT))
+        .min_h(m(HIT_MIN))
         .max_w_full()
         .whitespace_normal()
 }
@@ -322,19 +333,23 @@ pub fn form_row(name: Div, value: Div) -> Div {
 
 /// Things side by side in a form, such as a field and its button: in a row
 /// too narrow for all of them the ones that do not fit go to the next line,
-/// each whole.
+/// each whole. Two of them stand [`CONTROL_GAP`] apart, side by side and
+/// one above the other.
 pub fn beside() -> Div {
-    div().flex().flex_wrap().items_center().gap(m(PAD_SMALL))
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(m(CONTROL_GAP))
 }
 
-/// The rail: the notes of a page, behind a hairline at its left. In a
-/// window too low for all of them it scrolls on its own: no page can have a
-/// rail that cuts a note off.
+/// The rail: the notes of a page, behind a hairline at its left. It is a
+/// side column of the page ([`columns::RAIL`]): it ends at the right edge
+/// and is as wide at every width of the page. In a window too low for all
+/// of them it scrolls on its own: no page can have a rail that cuts a note
+/// off.
 pub fn rail(name: &'static str) -> Stateful<Div> {
-    div()
-        .id(name)
-        .w(m(RAIL_WIDTH))
-        .flex_none()
+    columns::side_column(div().id(name), columns::RAIL)
         .h_full()
         .px(m(2. * PAD))
         .py(m(PAD))

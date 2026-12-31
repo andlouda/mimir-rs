@@ -2593,14 +2593,16 @@ fn the_notes_stand_in_the_rail_beside_the_content_in_a_wide_window(cx: &mut Test
     let main = bounds(cx, "vault-main");
 
     // The main part has the width it has beside the rail, and the rail
-    // stands right at its side, from the band down to the end of the page.
+    // stands at the right edge of the page (since 31 December 2026; before,
+    // it followed the main part at once), from the band down to the end of
+    // the page.
     let rail = bounds(cx, "vault-rail");
     assert_eq!(main.size.width, main_width_in(WIDE));
     assert_eq!(rail.top(), band.bottom());
     assert_eq!(rail.bottom(), room.bottom());
-    assert_eq!(rail.left(), main.right());
+    assert!(rail.left() >= main.right(), "{rail:?} beside {main:?}");
     assert_eq!(rail.size.width, px(RAIL_WIDTH));
-    assert!(rail.right() <= room.right(), "{rail:?} in {room:?}");
+    assert_eq!(rail.right(), room.right(), "{rail:?} in {room:?}");
 
     // The notes stand in it, in the order they are read.
     let painted: Vec<Bounds<Pixels>> = NOTES.iter().map(|part| bounds(cx, part)).collect();
@@ -2648,7 +2650,9 @@ fn the_notes_stand_in_the_rail_beside_the_content_in_a_wide_window(cx: &mut Test
         let main = bounds(cx, "vault-main");
         let rail = bounds(cx, "vault-rail");
         assert_eq!(main.size.width, main_width_in(width), "{width}");
-        assert_eq!(rail.left(), main.right(), "{width}");
+        // The rail ends where the page ends, however wide the window is.
+        assert!(rail.left() >= main.right(), "{width}: {rail:?}");
+        assert_eq!(rail.right(), px(width), "{width}: {rail:?}");
         assert_eq!(bounds(cx, "vault-band").size.width, px(width), "{width}");
     }
     cx.simulate_resize(size(px(WIDE_FROM - 1.), px(TALL)));

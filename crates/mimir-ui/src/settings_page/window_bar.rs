@@ -102,12 +102,7 @@ impl SettingsPage {
                     .child(label.into_owned())
             })
             .collect();
-        let buttons = div()
-            .flex()
-            .flex_wrap()
-            .gap(m(PAD_SMALL))
-            .py(m(PAD_SMALL))
-            .children(buttons);
+        let buttons = page_parts::controls().children(buttons);
         let mut rows = vec![holds, buttons];
         // What the choices mean, each in a sentence; and what Mimir's own
         // bar costs in this window, where it costs something.

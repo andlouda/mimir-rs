@@ -970,14 +970,16 @@ fn the_notes_stand_in_the_rail_beside_the_log_in_a_wide_window(cx: &mut TestAppC
     let main = bounds(cx, "audit-main");
 
     // The main part has the width it has beside the rail, and the rail
-    // stands right at its side, from the band down to the end of the page.
+    // stands at the right edge of the page (since 31 December 2026; before,
+    // it followed the main part at once), from the band down to the end of
+    // the page.
     let rail = bounds(cx, "audit-rail");
     assert_eq!(main.size.width, main_width_in(WIDE));
     assert_eq!(rail.top(), band.bottom());
     assert_eq!(rail.bottom(), room.bottom());
-    assert_eq!(rail.left(), main.right());
+    assert!(rail.left() >= main.right(), "{rail:?} beside {main:?}");
     assert_eq!(rail.size.width, px(RAIL_WIDTH));
-    assert!(rail.right() <= room.right(), "{rail:?} in {room:?}");
+    assert_eq!(rail.right(), room.right(), "{rail:?} in {room:?}");
 
     // The notes stand in it, in the order they are read.
     let painted: Vec<Bounds<Pixels>> = NOTES.iter().map(|part| bounds(cx, part)).collect();
@@ -1061,20 +1063,25 @@ fn the_notes_follow_the_log_in_a_narrow_window(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_main_part_keeps_to_a_measure_and_the_rail_stands_right_beside_it(cx: &mut TestAppContext) {
+fn the_main_part_keeps_to_a_measure_and_the_rail_stands_at_the_right_edge(
+    cx: &mut TestAppContext,
+) {
     let (_page, cx, _events) = open(cx, with(mixed()));
 
     // Beside the rail the main part takes what the rail leaves, and no more
     // than its measure of 120 cells: wider than that, the eye loses the row
-    // on its way across the table. The rail follows at once, and the room
-    // at its right stays empty.
+    // on its way across the table. The rail ends at the right edge of the
+    // page, and what a wide window has beyond the two is room between them
+    // (since 31 December 2026; before, the rail followed at once and the
+    // room at its right stayed empty).
     for width in [WIDE_FROM, WIDE, 2. * WIDE] {
         cx.simulate_resize(size(px(width), px(TALL)));
         let main = bounds(cx, "audit-main");
         let rail = bounds(cx, "audit-rail");
         assert_eq!(main.size.width, main_width_in(width), "{width}");
         assert!(main.size.width <= px(MAIN_MAX_WIDTH), "{width}");
-        assert_eq!(rail.left(), main.right(), "{width}");
+        assert!(rail.left() >= main.right(), "{width}: {rail:?}");
+        assert_eq!(rail.right(), px(width), "{width}: {rail:?}");
         assert_eq!(rail.size.width, px(RAIL_WIDTH), "{width}");
         for part in [
             "audit-controls",

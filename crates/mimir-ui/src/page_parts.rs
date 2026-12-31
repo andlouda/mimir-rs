@@ -65,8 +65,8 @@ use rust_i18n::t;
 use crate::page;
 use crate::page_layout::{self, ENTRY_GAP, LINE_GAP, PARAGRAPH_GAP, READING_WIDTH, SECTION_GAP};
 use crate::theme::{
-    m, FAILED, GAP, HEAD_RULE, INDENT, LINE, PAD, PAD_SMALL, PROSE_FONT, PROSE_HEADING, ROW_HEIGHT,
-    TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SMALL,
+    m, CONTROL_CLEAR, CONTROL_GAP, FAILED, GAP, HEAD_RULE, INDENT, LINE, PAD, PAD_SMALL,
+    PROSE_FONT, PROSE_HEADING, ROW_HEIGHT, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SMALL,
 };
 
 /// How far above the head of a section its rule is painted: in the room
@@ -396,6 +396,25 @@ pub fn bare_row(label: impl IntoElement, value: Div) -> Div {
         .gap_x(m(COLUMN_GAP))
         .min_h(m(ROW_HEIGHT))
         .py(m(ROW_INSET + LINE_GAP / 2.))
+}
+
+/// Controls of one choice or one question side by side: the presets to
+/// compare, the answers "yes" and "no", a button with what stands beside
+/// it. Two of them stand [`CONTROL_GAP`] apart, also where the row is too
+/// narrow and one goes under the other, and the row keeps [`CONTROL_CLEAR`]
+/// of room above and below, so that no button stands right under a line or
+/// right on a sentence. A page takes its rows of buttons from here and sets
+/// no gap of its own. It paints nothing: room is all that sets them apart.
+///
+/// The buttons of one line are as high as the highest of them: where the
+/// words of one take another line ([`page::long_button_look`]), its
+/// neighbours get the same frame.
+pub fn controls() -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(m(CONTROL_GAP))
+        .py(m(CONTROL_CLEAR))
 }
 
 /// The name of a day in the table of a log, with a faint rule from there to

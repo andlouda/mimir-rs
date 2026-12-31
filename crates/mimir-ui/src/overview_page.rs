@@ -77,8 +77,8 @@ use crate::page::{self, Tone};
 use crate::page_layout::{self, LaidOut, PageLayout};
 use crate::sidebar::{format_duration, Manager, ToolCall, FOLDER_MARK};
 use crate::theme::{
-    m, AgentKind, AgentState, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT, SURFACE_RAISED,
-    TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
+    m, AgentKind, AgentState, CONTROL_GAP, INDENT, LINE, MONO_FONT, PAD, PAD_SMALL, ROW_HEIGHT,
+    SURFACE_RAISED, TEXT, TEXT_FAINT, TEXT_LINE, TEXT_MUTED, TEXT_SIZE,
 };
 
 actions!(
@@ -955,7 +955,8 @@ impl OverviewPage {
             .flex_none()
             .flex()
             .items_center()
-            .gap(m(PAD_SMALL));
+            // The two views are neighbours like any two controls.
+            .gap(m(CONTROL_GAP));
         for view in OverviewView::ALL {
             let tag = view.tag();
             let chosen = view == self.view;
