@@ -345,20 +345,32 @@ fn on_x11_a_window_with_its_own_bar_paints_no_ground(cx: &mut TestAppContext) {
 }
 
 /// Fails if the name of an instance or the word for a run a test drives is
-/// lost with the system's bar: where Mimir draws the bar the title stands
-/// in the strip, and it never gives way to tabs.
+/// lost with the system's bar: what the title says beyond the name of the
+/// program stands in the corner of the strip, and it never gives way to
+/// tabs.
+///
+/// Until 31 December 2026 the whole title stood at the beginning of the
+/// strip, and only where Mimir draws the bar of the window ("the system's
+/// bar shows it: not twice"). A compositor can hide the system's bar
+/// without Mimir hearing of it, so the plates stand in the corner under
+/// either bar now; the rest of the rule is in `workspace_corner.rs`.
 #[gpui::test]
-fn the_title_of_the_window_stands_in_the_strip_where_mimir_draws_the_bar(cx: &mut TestAppContext) {
+fn the_title_of_the_window_stands_in_the_strip_whoever_draws_the_bar(cx: &mut TestAppContext) {
     let mut setup = open_thirty(cx);
     framed_as(
         &mut setup,
         Framing {
             title: Some("[dev] Mimir (test mode)".to_owned()),
+            instance: Some("dev".to_owned()),
+            test_mode: true,
             ..Framing::default()
         },
     );
-    // The system's bar shows it: not twice.
-    assert!(painted_at(&mut setup, "window-title").is_none());
+    let both = ["corner-instance", "corner-test"];
+    // Under the system's bar too: Mimir cannot know whether it is seen.
+    for plate in both {
+        assert!(painted_at(&mut setup, plate).is_some(), "{plate}");
+    }
 
     own_bar(&mut setup);
     setup.cx.simulate_resize(size(px(640.), px(480.)));
@@ -368,10 +380,8 @@ fn the_title_of_the_window_stands_in_the_strip_where_mimir_draws_the_bar(cx: &mu
         .collect();
     agents(&mut setup, said);
 
-    let title = painted_at(&mut setup, "window-title").expect("the title");
     let strip = strip(&mut setup);
-    assert!(title.left() >= strip.left() && title.right() < strip.right());
-    // Whole, before the first tab, with thirty agents in a narrow window.
+    // Before the first tab, with thirty agents in a narrow window.
     let first = setup
         .workspace
         .read_with(setup.cx, |workspace, _| workspace.agent_tabs_shown())
@@ -379,10 +389,28 @@ fn the_title_of_the_window_stands_in_the_strip_where_mimir_draws_the_bar(cx: &mu
         .copied()
         .expect("a tab has a slot");
     let first = slot_of(&mut setup, first.0).expect("a slot");
-    assert!(title.right() <= first.left());
-    assert!(title.size.width > px(100.), "{title:?}");
-    // Filled, as the name of an instance is in the sidebar.
-    assert!(fills_in(&mut setup, title).contains(&colour(theme::TEXT)));
+    for plate in both {
+        let at = painted_at(&mut setup, plate).expect("a plate");
+        assert!(at.left() >= strip.left() && at.right() <= first.left());
+        assert!(at.size.width > px(0.), "{plate}: {at:?}");
+        // Filled, as the name of an instance was in the sidebar.
+        assert!(
+            fills_in(&mut setup, at).contains(&colour(theme::TEXT)),
+            "{plate} is filled"
+        );
+    }
+    // A title of which nobody named the parts is not lost either: all of it
+    // stands on the plate.
+    framed_as(
+        &mut setup,
+        Framing {
+            title: Some("[dev] Mimir".to_owned()),
+            ..Framing::default()
+        },
+    );
+    let whole = painted_at(&mut setup, "corner-instance").expect("the title");
+    assert!(fills_in(&mut setup, whole).contains(&colour(theme::TEXT)));
+    assert!(painted_at(&mut setup, "corner-test").is_none());
 }
 
 /// Fails if the page Settings does not say who draws the bar and why, if a

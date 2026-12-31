@@ -84,6 +84,7 @@ mod closed;
 mod confirm_lift;
 mod connection_test;
 mod copy_notice;
+mod corner;
 mod forwards;
 mod held_input;
 mod host_clipboard;
@@ -6160,6 +6161,9 @@ impl Workspace {
     /// has its pane.
     pub fn restore_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
         self.sidebar_shown = layout.sidebar_shown;
+        // The tabs of the strip follow: every pane has one while the
+        // sidebar is away.
+        self.tabs_follow_the_sidebar(cx);
         // Until the core says where the shells work, they work where they
         // did.
         self.directories = layout.directories.clone();
@@ -7204,10 +7208,13 @@ impl Workspace {
         self.set_sidebar_shown(!self.sidebar_shown, window, cx);
     }
 
-    /// Shows or hides the sidebar: the one way for the key and for a client
+    /// Shows or hides the sidebar: the one way for the key, for the control
+    /// and the mark in the corner of the strip (`corner`), and for a client
     /// (`show_sidebar`, `hide_sidebar`).
     fn set_sidebar_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_shown = shown;
+        // While the sidebar is away every pane has a tab in the strip.
+        self.tabs_follow_the_sidebar(cx);
         // A sidebar that is put away cannot keep the keyboard.
         if !self.sidebar_shown && self.sidebar.focus_handle(cx).contains_focused(window, cx) {
             match self.active {

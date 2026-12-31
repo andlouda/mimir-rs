@@ -44,9 +44,11 @@ fn a_tab_appears_when_an_agent_starts_and_goes_when_it_ends(cx: &mut TestAppCont
     let mut setup = open_two(cx);
     framed(&mut setup);
     assert_eq!(tabs(&mut setup), Vec::<u64>::new());
-    // The empty strip says so, and names the program.
+    // The empty strip says so. The program is named by the corner before
+    // it, and not a second time by the line (`workspace_corner.rs`).
     assert!(painted_at(&mut setup, "agent-tabs-empty").is_some());
-    assert!(painted_at(&mut setup, "agent-tabs-name").is_some());
+    assert!(painted_at(&mut setup, "agent-tabs-name").is_none());
+    assert!(painted_at(&mut setup, "corner-word").is_some());
 
     agents(&mut setup, vec![hooked_in(2, AgentState::Working)]);
 

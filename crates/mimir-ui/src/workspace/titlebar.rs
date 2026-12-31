@@ -3,16 +3,19 @@
 //! Tabs der Agenten").
 //!
 //! ```text
-//! | [dev] Mimir | 1 ○ name  2 [● name]  3 ✓ name  +4 |  room  | ▁ □ × |
-//!   the title of   the tabs (`crate::agent_tabs`)     to take   the
-//!   the window,                                       hold of   window
-//!   where it says more than the name of the program
+//! | (m) Mimir       ◧ | 1 ○ name  2 [● name]  3 ✓ name  +4 | room | ▁ □ × |
+//!   the corner, as      the tabs (`crate::agent_tabs`),      to take  the
+//!   wide as the         over the panes alone                 hold of  window
+//!   sidebar under it
 //! ```
 //!
 //! The strip is there once the program said how its window is framed
 //! ([`Workspace::frame_window`]); a workspace nobody told has none, so that
 //! what was measured in a window before the strip is measured as before.
 //!
+//! - **The corner** stands first, over the sidebar: the mark and the name
+//!   of Mimir, which Mimir this is, and the control that puts the sidebar
+//!   away (`corner`, [`Workspace::corner`]). The tabs have what it leaves.
 //! - **The tabs** are built from what the sidebar is told, row for row
 //!   ([`Workspace::tell_tabs`]), and laid out for the width the window has
 //!   ([`agent_tabs::plan`]). A click gives the pane the keyboard the way a
@@ -52,7 +55,8 @@ use crate::window_bar::{
     WindowSystem, GRIP,
 };
 
-/// Between the left edge of the window and the first thing in the strip.
+/// Between the corner and the first tab, and between the last thing in the
+/// strip and the right edge of a window whose bar the system draws.
 const STRIP_PAD: f32 = theme::PAD;
 /// The room before the controls that always takes hold of the window,
 /// however many tabs there are.
@@ -60,9 +64,6 @@ const DRAG_ROOM: f32 = 48.;
 /// How wide a control of the window is: as wide as a row is high, like a
 /// button in the header of a pane.
 const CONTROL: f32 = theme::ROW_HEIGHT;
-/// One cell of the terminal's type at the default text size, as the chrome
-/// counts it.
-const CELL: f32 = theme::INDENT / 2.;
 
 /// What the workspace keeps for the strip.
 pub(super) struct Strip {
@@ -139,6 +140,10 @@ impl Workspace {
             .detach();
         }
         self.strip.framing = Some(framing);
+        // The corner of the strip shows the mark and the name of Mimir
+        // from now on: the first row of the sidebar leaves them to it.
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_brand_above(true, cx));
         self.tell_window_bar(window, cx);
         cx.notify();
     }
@@ -173,11 +178,17 @@ impl Workspace {
     }
 
     /// Builds the tabs from what the sidebar is told: a tab for every row
-    /// with an agent, in the order of the rows.
+    /// with an agent, in the order of the rows. While the sidebar is put
+    /// away, a tab for every row: a pane without an agent would stand
+    /// nowhere then once it is minimised or lies behind a zoomed one, and
+    /// with it the marks that say what an AI may do in it (`docs/SPEC.md`,
+    /// "Die Ecke"). Every pane and not only those out of sight, so that no
+    /// tab comes or goes with what the user does to another pane.
     pub(super) fn tell_tabs(&mut self, overview: &Overview, cx: &mut Context<Self>) {
+        let every_pane = !self.sidebar_shown;
         let tabs: Vec<AgentTab> = agent_tabs::rows_in_order(overview)
             .into_iter()
-            .filter(|row| row.agent.is_some())
+            .filter(|row| every_pane || row.agent.is_some())
             .map(|row| {
                 let host = self.pane_hosts.get(&row.pane).cloned();
                 // No hook told the state: it was read from the session file.
@@ -355,22 +366,19 @@ impl Workspace {
         let frame = Frame::of(window);
         let scale = theme::scale(window);
         let controls = frame.controls();
-        // The system's bar shows the title of the window; without it the
-        // strip does, where the title says more than the name of the
-        // program. It never gives way.
-        let title = framing.title.filter(|_| frame.is_own());
-        let title_width = title.as_ref().map_or(0., |title| {
-            title.chars().count() as f32 * CELL + 2. * theme::PAD_SMALL + theme::PAD
-        });
         let at_the_end = if frame.is_own() {
             DRAG_ROOM + controls.len() as f32 * CONTROL
         } else {
             STRIP_PAD
         };
+        // The corner stands first, over the sidebar. It says which Mimir
+        // this is, whoever draws the bar of the window, and it never gives
+        // way to a tab.
+        let corner = self.corner(&framing, STRIP_PAD + at_the_end, window, cx);
         // What the tabs have of the width of the window, in measures of
         // the default text size.
-        let room =
-            f32::from(window.viewport_size().width) / scale - STRIP_PAD - title_width - at_the_end;
+        let across = f32::from(window.viewport_size().width) / scale;
+        let room = across - corner.taken - STRIP_PAD - at_the_end;
         let plan = agent_tabs::plan(&self.strip.tabs, room);
         let shown: Vec<AgentTab> = plan
             .shown
@@ -386,15 +394,17 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .h_full()
+                .ml(theme::m(STRIP_PAD))
                 .flex()
                 .items_center()
-                .child(agent_tabs::empty_line(title.is_some()))
+                .child(agent_tabs::empty_line())
         } else {
             let mut row = div()
                 .debug_selector(|| "agent-tabs".into())
                 .flex_1()
                 .min_w_0()
                 .h_full()
+                .ml(theme::m(STRIP_PAD))
                 .overflow_hidden()
                 .flex()
                 .items_center()
@@ -440,20 +450,6 @@ impl Workspace {
             row
         };
 
-        let title = title.map(|title| {
-            // The look of the name of an instance in the sidebar: filled,
-            // so that another Mimir than the user's own is never taken for
-            // it.
-            div()
-                .debug_selector(|| "window-title".into())
-                .flex_none()
-                .mr(theme::m(theme::PAD))
-                .px(theme::m(theme::PAD_SMALL))
-                .whitespace_nowrap()
-                .bg(rgb(theme::TEXT))
-                .text_color(rgb(theme::SURFACE))
-                .child(title)
-        });
         let drag_room = frame.is_own().then(|| {
             div()
                 .debug_selector(|| "window-drag-room".into())
@@ -479,7 +475,6 @@ impl Workspace {
             .flex_none()
             .flex()
             .items_center()
-            .pl(theme::m(STRIP_PAD))
             .when(!frame.is_own(), |strip| strip.pr(theme::m(STRIP_PAD)))
             .border_b_1()
             .border_color(rgb(theme::LINE))
@@ -537,7 +532,7 @@ impl Workspace {
                         }),
                     )
             })
-            .children(title)
+            .children(corner.parts)
             .child(tabs)
             .children(drag_room)
             .children(controls);

@@ -13,6 +13,7 @@ pub mod client;
 pub mod closing;
 pub mod connect_failure;
 pub mod copied_profiles;
+pub mod corner;
 pub mod data_notice;
 pub mod desktop_notice;
 pub mod distinct;

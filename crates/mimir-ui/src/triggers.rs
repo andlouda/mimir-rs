@@ -653,6 +653,13 @@ const ALL: &[Trigger] = &[
     // waits, as the lamp of the sidebar; the overview otherwise.
     entry("click:agent-tabs.more-waiting", tools(&["show_inbox"])),
     entry("click:agent-tabs.more", OVERVIEWS),
+    // The corner of that strip (`workspace/corner.rs`): its control puts
+    // the sidebar away and its mark brings it back, as the key does. The
+    // lamp that stands there while the sidebar is away leads to the inbox,
+    // as the lamp of the sidebar.
+    entry("click:corner.hide-sidebar", SIDEBAR),
+    entry("click:corner.show-sidebar", SIDEBAR),
+    entry("click:corner.lamp", tools(&["show_inbox"])),
     // The window itself, where Mimir draws its bar: what the operating
     // system's bar did.
     entry("click:window.minimise", WINDOW),
@@ -1535,6 +1542,23 @@ pub fn agent_tabs_more(waits: bool) -> &'static str {
     } else {
         on_list!("click:agent-tabs.more")
     }
+}
+
+/// The entry of a click on the control in the corner of that strip, or on
+/// the mark there while the sidebar is put away. `shows`: the click brings
+/// the sidebar back.
+pub fn corner_sidebar(shows: bool) -> &'static str {
+    if shows {
+        on_list!("click:corner.show-sidebar")
+    } else {
+        on_list!("click:corner.hide-sidebar")
+    }
+}
+
+/// The entry of a click on the lamp that stands in that corner while the
+/// sidebar is put away and somebody waits.
+pub fn corner_lamp() -> &'static str {
+    on_list!("click:corner.lamp")
 }
 
 /// The entry of a control of the window at the end of that strip.

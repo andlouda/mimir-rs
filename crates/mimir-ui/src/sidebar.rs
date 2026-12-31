@@ -1579,8 +1579,9 @@ const LOGO_SIZE: f32 = 16.;
 const MARK_STEP: f32 = INDENT / 2. + PAD_SMALL;
 
 /// The mark of Mimir, as it is built into the program: the rune with the
-/// cursor stroke, taken over from the Go version.
-fn logo() -> Arc<Image> {
+/// cursor stroke, taken over from the Go version. The corner of the strip
+/// at the top of the window draws the same picture (`crate::corner`).
+pub(crate) fn logo() -> Arc<Image> {
     static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
     LOGO.get_or_init(|| {
         let bytes = include_bytes!("../assets/logo-64.png").to_vec();
@@ -1592,35 +1593,42 @@ fn logo() -> Arc<Image> {
 /// The first row of the sidebar: the mark and the name. It is as high as
 /// the header of the pane beside it, in whole pixels as that one is, at a
 /// text size of this scale.
-fn brand_row(scale: f32, new_folder: Stateful<Div>) -> Div {
-    div()
+///
+/// `brand_above`: the corner of the strip over the sidebar shows the mark,
+/// the name and the instance (`crate::corner`). The row then keeps its
+/// place and the way to a new folder, and says neither a second time.
+fn brand_row(scale: f32, new_folder: Stateful<Div>, brand_above: bool) -> Div {
+    let row = div()
         .debug_selector(|| "sidebar-brand".into())
         .h(raster(ROW_HEIGHT, scale))
         .flex_none()
         .px(m(PAD))
         .flex()
         .items_center()
-        .gap(m(PAD))
-        .child(
-            img(logo())
-                .debug_selector(|| "sidebar-logo".into())
-                .size(m(LOGO_SIZE))
-                .flex_none(),
-        )
-        // Another instance than the user's own Mimir is marked where the
-        // program is named: its name stands there, filled, and the logo
-        // says of what it is one. Both do not fit beside the button.
-        .child(match mimir_core::instance::current().name() {
-            None => div().min_w_0().truncate().child(NAME),
-            Some(name) => div()
-                .debug_selector(|| "sidebar-instance".into())
-                .min_w_0()
-                .truncate()
-                .px(m(PAD_SMALL))
-                .bg(rgb(TEXT))
-                .text_color(rgb(SURFACE))
-                .child(name),
-        })
+        .gap(m(PAD));
+    if brand_above {
+        return row.child(div().flex_1()).child(new_folder);
+    }
+    let mark = img(logo())
+        .debug_selector(|| "sidebar-logo".into())
+        .size(m(LOGO_SIZE))
+        .flex_none();
+    // Another instance than the user's own Mimir is marked where the
+    // program is named: its name stands there, filled, and the logo
+    // says of what it is one. Both do not fit beside the button.
+    let name = match mimir_core::instance::current().name() {
+        None => div().min_w_0().truncate().child(NAME),
+        Some(name) => div()
+            .debug_selector(|| "sidebar-instance".into())
+            .min_w_0()
+            .truncate()
+            .px(m(PAD_SMALL))
+            .bg(rgb(TEXT))
+            .text_color(rgb(SURFACE))
+            .child(name),
+    };
+    row.child(mark)
+        .child(name)
         .child(div().flex_1())
         .child(new_folder)
 }
@@ -1665,6 +1673,9 @@ pub struct Sidebar {
     /// The text size as a factor of the default: what the width at first
     /// and the least width follow.
     scale: f32,
+    /// The corner of the strip over the sidebar shows the mark and the
+    /// name of Mimir: the first row does not show them again.
+    brand_above: bool,
     /// How the hooks of an SSH host stand, by the name the host has in
     /// the list, as the core said last. A host that is not in it says
     /// nothing about its hooks.
@@ -1707,6 +1718,7 @@ impl Sidebar {
             naming: None,
             dragged: None,
             scale: 1.,
+            brand_above: false,
             host_hooks: BTreeMap::new(),
             session_about: Vec::new(),
             painted: Vec::new(),
@@ -1834,6 +1846,23 @@ impl Sidebar {
             self.scale = scale;
             cx.notify();
         }
+    }
+
+    /// Says whether the mark and the name of Mimir stand over the sidebar,
+    /// in the corner of the strip at the top of the window: the first row
+    /// then shows neither a second time (`docs/SPEC.md`, "Fensterleiste und
+    /// Tabs der Agenten", "Die Ecke").
+    pub fn set_brand_above(&mut self, above: bool, cx: &mut Context<Self>) {
+        if self.brand_above != above {
+            self.brand_above = above;
+            cx.notify();
+        }
+    }
+
+    /// Whether the first row leaves the mark and the name to the corner
+    /// over it.
+    pub fn brand_above(&self) -> bool {
+        self.brand_above
     }
 
     /// Tells the sidebar how many AI clients are connected right now. Its
@@ -4401,7 +4430,7 @@ impl Render for Sidebar {
             .text_size(m(TEXT_SIZE))
             .line_height(m(TEXT_LINE))
             .text_color(rgb(TEXT))
-            .child(brand_row(scale, self.new_folder_button(cx)))
+            .child(brand_row(scale, self.new_folder_button(cx), self.brand_above))
             .child(lamp)
             .child(div().h(px(GAP)).flex_none().bg(rgb(LINE)))
             .child(
