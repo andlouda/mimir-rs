@@ -286,6 +286,7 @@ fn the_requests_that_put_text_into_a_pane_are_these_four() {
     // text when it comes as its own input, not when it is asked for.
     let none = [
         Request::ShellWaits { pane },
+        Request::AgentInFront { pane },
         Request::ClosePane { pane },
         Request::InstallTmux { pane },
         Request::TypeResume {

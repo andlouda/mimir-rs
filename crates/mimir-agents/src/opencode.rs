@@ -4,13 +4,27 @@
 //! Adapter"). Until then every ability is "no", so that an agent that runs
 //! unchecked never looks checked.
 
-use mimir_proto::{AgentEvent, AgentKind};
+use mimir_proto::{AgentEvent, AgentKind, AgentProgram};
 use serde_json::{Map, Value};
 
-use crate::adapter::{Abilities, Adapter, AnswerKeys};
+use crate::adapter::{Abilities, Adapter, AnswerKeys, Recognised};
 
 #[derive(Debug)]
 pub struct OpenCode;
+
+impl Recognised for OpenCode {
+    fn program(&self) -> AgentProgram {
+        AgentProgram::OpenCode
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        &["opencode"]
+    }
+
+    fn packages(&self) -> &'static [&'static str] {
+        &["opencode", "opencode-ai"]
+    }
+}
 
 impl Adapter for OpenCode {
     fn kind(&self) -> AgentKind {
@@ -19,10 +33,6 @@ impl Adapter for OpenCode {
 
     fn abilities(&self) -> Abilities {
         Abilities::default()
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        &["opencode"]
     }
 
     fn event(&self, _: Map<String, Value>) -> Option<AgentEvent> {

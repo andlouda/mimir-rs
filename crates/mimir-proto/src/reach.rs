@@ -49,6 +49,7 @@ impl Request {
             | Request::ChangedHostKey { pane }
             | Request::RemoveHostKey { pane, .. }
             | Request::ShellWaits { pane }
+            | Request::AgentInFront { pane }
             | Request::ShellPlace { pane }
             | Request::TmuxOffer { pane }
             | Request::InstallTmux { pane }

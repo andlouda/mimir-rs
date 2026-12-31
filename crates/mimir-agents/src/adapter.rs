@@ -9,7 +9,7 @@
 //! The interface grows with what is moved behind it; the specification
 //! names the questions that are still answered elsewhere.
 
-use mimir_proto::{AgentEvent, AgentKind, WaitsFor};
+use mimir_proto::{AgentEvent, AgentKind, AgentProgram, WaitsFor};
 use serde_json::{Map, Value};
 
 /// What Mimir can do with an agent. Asked, never assumed: what is `false`
@@ -54,14 +54,31 @@ impl AnswerKeys {
     }
 }
 
-/// One agent.
-pub trait Adapter: Sync {
-    fn kind(&self) -> AgentKind;
-
-    fn abilities(&self) -> Abilities;
+/// How the program of an agent is recognised. Apart from [`Adapter`]
+/// because one agent is recognised and nothing more ([`crate::codex`]).
+pub trait Recognised: Sync {
+    fn program(&self) -> AgentProgram;
 
     /// The names of the programs that are this agent, in small letters.
     fn programs(&self) -> &'static [&'static str];
+
+    /// The directories of its packages, for a script whose own name says
+    /// nothing (`cli.js`).
+    fn packages(&self) -> &'static [&'static str];
+
+    /// The directories its own installer keeps its programs in, where the
+    /// file is named by its version and not by the agent. Each is the end
+    /// of a path, name by name.
+    fn directories_of_versions(&self) -> &'static [&'static [&'static str]] {
+        &[]
+    }
+}
+
+/// One agent.
+pub trait Adapter: Recognised {
+    fn kind(&self) -> AgentKind;
+
+    fn abilities(&self) -> Abilities;
 
     /// The event in the object a hook of this agent sent, held strictly to
     /// its form. `None` for everything else: a field too many, one of
@@ -92,6 +109,17 @@ pub fn adapter(kind: AgentKind) -> &'static dyn Adapter {
         AgentKind::ClaudeCode => &crate::claude::ClaudeCode,
         AgentKind::OpenCode => &crate::opencode::OpenCode,
     }
+}
+
+/// Everything that is recognised as an agent program.
+pub fn recognised() -> [&'static dyn Recognised; AgentProgram::ALL.len()] {
+    AgentProgram::ALL.map(|program| -> &'static dyn Recognised {
+        match program {
+            AgentProgram::ClaudeCode => &crate::claude::ClaudeCode,
+            AgentProgram::OpenCode => &crate::opencode::OpenCode,
+            AgentProgram::Codex => &crate::codex::Codex,
+        }
+    })
 }
 
 /// Whose event a line of a hook is that does not say it: the hooks that are

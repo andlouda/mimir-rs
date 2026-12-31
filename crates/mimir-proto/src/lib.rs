@@ -18,6 +18,7 @@ pub mod host_check;
 pub mod host_lines;
 mod host_sessions;
 pub mod host_truth;
+mod in_front;
 pub mod open_place;
 mod past;
 pub mod permission_mode;
@@ -34,6 +35,7 @@ pub use host_truth::{
     HostFileRead, HostInventory, HostStanding, HostThing, HostThingRow, KeptRules, KeptRulesWhy,
     PartStanding, StaysWhy,
 };
+pub use in_front::{AgentInFront, AgentProgram, InFront};
 pub use open_place::{OpenPart, OpenPlace, OpenWhy};
 pub use past::{
     is_agent_session_id, IsolatedBy, IsolatedPaneRecord, IsolationEnd, PastSession,
@@ -212,6 +214,7 @@ impl Request {
             | Request::ChangedHostKey { pane }
             | Request::RemoveHostKey { pane, .. }
             | Request::ShellWaits { pane }
+            | Request::AgentInFront { pane }
             | Request::ShellPlace { pane }
             | Request::TypeResume { pane, .. }
             | Request::TmuxOffer { pane }
@@ -2247,6 +2250,11 @@ pub enum Request {
     /// process of the pane is a shell and nothing it started holds the
     /// terminal. Asked of the pane's host; a host that cannot tell says no.
     ShellWaits { pane: PaneId },
+    /// Asks which agent program sits at the terminal of the pane, alone and
+    /// reading keys, as the system of this machine proves it. A pane on an
+    /// SSH host is never proven. No tool of the control interface leads
+    /// here. Answer: `Response::AgentInFront`.
+    AgentInFront { pane: PaneId },
     /// Asks where the shell of the pane stands, and the home of its user:
     /// as the system of the pane's host says it of the first process of the
     /// pane, never as a program in the pane says it. For the judge of
@@ -3056,6 +3064,11 @@ pub enum Response {
     /// first process Mimir knows.
     ShellWaits {
         waits: Option<bool>,
+    },
+    /// The answer to `Request::AgentInFront`. Everything that could not be
+    /// seen is `InFront::Unknown`.
+    AgentInFront {
+        front: InFront,
     },
     /// The answer to `Request::ShellPlace`: the directory the shell stands
     /// in, and the home of its user, a second time where it leads to another

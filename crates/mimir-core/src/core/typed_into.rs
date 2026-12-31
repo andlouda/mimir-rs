@@ -94,6 +94,7 @@ fn kind_of(request: &Request) -> Kind {
         | Request::PaneLoads { .. }
         | Request::PaneRemote { .. }
         | Request::ShellWaits { .. }
+        | Request::AgentInFront { .. }
         | Request::ShellPlace { .. }
         | Request::PaneOfProcess { .. }
         | Request::ListSessions { .. }

@@ -1007,6 +1007,8 @@ fn a_request_says_which_pane_it_touches() {
         // Whether the shell waits says what runs in the pane: refused for
         // an isolated pane like everything else about it.
         Request::ShellWaits { pane },
+        // Which agent sits there says it too.
+        Request::AgentInFront { pane },
         // And so does where it stands.
         Request::ShellPlace { pane },
     ];
@@ -2120,6 +2122,40 @@ fn the_question_whether_the_shell_of_a_pane_waits_and_its_answer() {
             json!({"type": "shell_waits", "waits": written})
         );
     }
+}
+
+/// The production change this fails for: "cannot tell" and "another program"
+/// becoming one word, or an agent being named without the start of its
+/// process.
+#[test]
+fn the_question_which_agent_sits_at_the_terminal_and_its_three_answers() {
+    use mimir_proto::{AgentInFront, AgentProgram, InFront};
+
+    let asked = Request::AgentInFront { pane: PaneId(3) };
+    assert_eq!(as_json(&asked), json!({"type": "agent_in_front", "pane": 3}));
+    assert_eq!(request(json!({"type": "agent_in_front", "pane": 3})), asked);
+
+    let agent = InFront::Agent(AgentInFront {
+        program: AgentProgram::Codex,
+        process: 41,
+        started: 9,
+    });
+    for (front, written) in [
+        (
+            agent,
+            json!({"agent": {"program": "codex", "process": 41, "started": 9}}),
+        ),
+        (InFront::Other, json!("other")),
+        (InFront::Unknown, json!("unknown")),
+    ] {
+        assert_eq!(
+            as_json(&Response::AgentInFront { front }),
+            json!({"type": "agent_in_front", "front": written})
+        );
+    }
+    assert_eq!(InFront::default(), InFront::Unknown);
+    let half = json!({"agent": {"program": "codex", "process": 41}});
+    assert!(serde_json::from_value::<InFront>(half).is_err());
 }
 
 /// What the gate asks for a pane in auto mode. The production change this
