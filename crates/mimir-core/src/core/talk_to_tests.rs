@@ -298,6 +298,51 @@ async fn a_permit_that_ended_stops_the_enter_and_lets_nothing_begin() {
     assert_eq!(read(&setup.read), before);
 }
 
+/// The last look, right where the core writes: whatever came in between the
+/// proof and this write is found there. The production change this fails for:
+/// one of its three looks taken out, which the proof before it would cover
+/// in every other test.
+#[tokio::test]
+async fn the_last_look_holds_a_write_back_by_itself() {
+    for what in ["nothing", "the permit", "isolated", "the hook asks"] {
+        let setup = Setup::new().await;
+        setup.works().await;
+        let permit = TalkPermit::new();
+        match what {
+            "the permit" => permit.end(),
+            "isolated" => {
+                let isolated = Request::KeepIsolation {
+                    pane: setup.pane,
+                    isolated: true,
+                };
+                assert_eq!(setup.core.request(isolated).await, Response::Done);
+            }
+            "the hook asks" => setup.verdict(Verdict::ask("rm")).await,
+            _ => {}
+        }
+        let write = super::Write {
+            pane: setup.pane,
+            request: Request::Input {
+                pane: setup.pane,
+                bytes: b"\r".to_vec(),
+            },
+            stamp: super::Stamp::now(super::InputSource::Client),
+            permit,
+        };
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let told = Envelope::TalkWrite(write, reply);
+        assert!(setup.core.envelopes.send(told).await.is_ok());
+        let answer = answer.await.expect("an answer");
+        if what == "nothing" {
+            assert_eq!(answer, Response::Done);
+            read_until(&setup.read, |read| read.ends_with('\r')).await;
+        } else {
+            assert!(super::says(&answer, super::HELD_BACK), "{what}: {answer:?}");
+            assert!(!read(&setup.read).contains('\r'), "{what}");
+        }
+    }
+}
+
 /// The agent asks because of Mimir's hook while the text is on its way. The
 /// production change this fails for: the Enter being the yes to `rm`.
 #[tokio::test]

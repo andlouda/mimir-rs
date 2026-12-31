@@ -79,6 +79,19 @@ async fn a_line_with_enter_is_judged_as_the_command_it_is() {
     assert_eq!(asked, 1);
 }
 
+/// What is refused as text does not become a command by its Enter: the rest
+/// of a line that would read a key, behind the beginning that stands there.
+/// The production change this fails for: the text no longer judged as text
+/// before it is taken for a command.
+#[tokio::test]
+async fn what_is_refused_as_text_is_no_command_either() {
+    let swept = at_a_shell();
+    *swept.window.line.lock().unwrap() = Some("$ cat ~/.ssh/id_".to_owned());
+    let (asked, carried, code) = outcome(&swept, text(PANE, "ed25519\r")).await;
+    assert_eq!((asked, carried.len()), (0, 0));
+    assert_eq!(code, Some(RefusalCode::Barred));
+}
+
 /// The production change this fails for: the log saying that the client ran
 /// a command it never called, or not saying what let the line through.
 #[tokio::test]
