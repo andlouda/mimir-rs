@@ -2957,6 +2957,8 @@ Dafür gibt es **einen Schalter im Code**, `HOOKS_FOLLOW_AUTO_MODE` (`crates/mim
 
 ### Mit dem Programm im Pane sprechen
 
+**Überholt am 31. Dezember 2026 durch "Zwei Arten von Panes: offen und geschlossen" (Zweig `w-open`).** Den eigenen Schalter "Sprechen", seinen Schein, seine Leiste, seine Taste und seine Wörter im Protokoll (`auto_talking_on`, `auto_talking_off`, `auto_talking_confirmed`, `agent_left`) gibt es nicht mehr; das Ja zu einem bestimmten Prozess auch nicht. Was unten über den **Beweis** steht (wer am Terminal sitzt, welche Tasten und Texte fragen, Passwörter, der Adapter) gilt weiter und ist dort übernommen. Der Abschnitt bleibt als Herleitung stehen.
+
 (Vorgabe des Eigentümers vom 31. Dezember 2026: "grad hab ich ein problem ,dass der claude code der den codex steuert jedesmal 2 eingaben braucht ,einmal fuer den text und dann nochmal fuer enter. ic hdachte wir hatten das irgendwie automode gemacht", und auf die Frage, wie es laufen soll: "aalso ich muss die moeglichkeit haben auf automode zu schalten und halt codex hooks dann bestenfalls noch zu haben die halt dan ndas schlimmste verhindern wie RM und so". Geschrieben am 31. Dezember 2026 auf dem Zweig `w-auto5`, nach der Prüfung (`target/m2/review-w-auto5.md`) neu gefasst auf `w-auto6`, beides ohne Compiler. Entscheidungen beim Bau: `docs/BLOCKED.md`, "Sprechen im Automodus".)
 
 Ein KI-Client soll einem Programm in einem Pane schreiben können, das selbst eine KI ist (Codex, ein zweites Claude Code), ohne dass der Nutzer jede Nachricht und jedes Enter bestätigt. Dafür gibt es in einem Pane im Automodus einen zweiten Schalter, **Sprechen**.
@@ -2990,6 +2992,63 @@ Ein KI-Client soll einem Programm in einem Pane schreiben können, das selbst ei
 - **Die Grenze, ehrlich gesagt.** In einem Pane mit Sprechen entscheidet das Programm dort, was läuft. Sagt ein Client Codex "lösche alles", hält Mimir das nicht auf: Es sieht nur Text. Und fragt der Agent darauf nach, kann derselbe Client mit Enter Ja sagen; `rm` ist dort also nur aufgehalten, wo ein Hook es **verbietet**, nicht wo er fragt. Ob das so bleiben soll, ist eine offene Frage an den Eigentümer (`docs/BLOCKED.md`). Was sonst schützt, sind die eigene Sandbox des Programms und die Box des Panes.
 
 **Eine Frage statt zwei, auch ohne den Schalter.** `write_text` mit einem Wagenrücklauf (`\r`) am Ende ist ein Aufruf der Stufe 4 und wird einmal gefragt; die Frage zeigt den ganzen Text. Ein Client, der einem Programm eine Nachricht schicken und abschicken will, braucht also einen Aufruf und der Nutzer eine Antwort, nicht zwei. Die Beschreibung von `write_text` und der Hinweis nach einer Ablehnung sagen das. Zwei getrennte Aufrufe (`write_text`, dann `send_enter`) zu einer Frage zusammenzulegen ist nicht gebaut: Der erste Aufruf müsste warten, ob ein zweiter kommt, und die Frage zeigte dann Text, der schon im Pane steht.
+
+## Zwei Arten von Panes: offen und geschlossen
+
+(Vorgabe des Eigentümers vom 31. Dezember 2026: "die App soll nicht verkompliziert werden. Es soll einen sehr isolierten / geschlossenen Modus / panes geben und der  REst sollte recht offen sein". Auf Nachfrage: In einem offenen Pane fragt nur die feste Liste; es gibt einen Schalter für alles; und: "oberflaecher vereinfachen, eher mit aufklappen arbeiten und alle buttons in der UI eigentlioch in den Settings und so sollten bisschen space habnen in alle richtungen, das sieht immer so zammgepackt aus". Geschrieben am selben Tag auf dem Zweig `w-open`, ohne Compiler. Entscheidungen beim Bau: `docs/BLOCKED.md`, "Ein Schalter, zwei Arten von Panes".)
+
+Ein Pane ist **geschlossen** oder **offen**.
+
+- **Geschlossen** heißt isoliert, genau wie bisher ("Isolation: was über ein Terminal hinaus gilt"): Kein KI-Client liest es, schreibt hinein oder erfährt seinen Titel. Isolieren geht sofort (Strg+Umschalt+I, Menü des Panes, Seite "KI"), das Aufheben braucht die Leiste. Daran ändert dieser Abschnitt nichts.
+- **Offen** ist jedes andere Pane, sobald der eine Schalter an ist.
+
+### Der eine Schalter: "KI darf arbeiten"
+
+- **Wo:** im Kopf der Seite "KI", mit Strg+Umschalt+T, und im Menü jedes Panes (der Eintrag, der vorher den Automodus eines Panes schaltete). Es gibt in der Oberfläche keinen Automodus eines einzelnen Panes mehr zu wählen und keinen Schalter "Sprechen".
+- **Ein Ja für alles.** Einschalten geschieht nie mit einem Tastendruck oder Klick. Die Leiste, die vor jedem Aufheben fragt, nennt in einer Liste, was das eine Ja einschaltet: den Zugang für KI-Clients, wenn er aus ist; jede Stufe, die aus ist; und den Schalter selbst. Ein Schein für die ganze Liste (`Gate::ask_to_widen_all`), ein Eintrag im Protokoll für jede Zeile (`access_confirmed`, `level_confirmed`, `open_mode_confirmed`), alles oder nichts. Darunter steht, was weiter fragt und wie es endet.
+- **Was er darunter ist.** Kein neuer Modus: der Automodus ("Automodus eines Panes") in jedem Pane, das nicht isoliert ist, in denen, die da sind, und in denen, die kommen. Das Fenster sagt dem Tor jedes solche Pane einmal (`Gate::open_takes`); das Tor entscheidet, ob es darf (nicht isoliert, nicht zurückgehalten, nicht geschlossen, Tresor offen), und schreibt zuerst `auto_mode_on` mit dem Vermerk `open_mode`. Die Stufen bleiben, was sie sind, und werden im Kern geprüft wie bisher; nur ihre Schalter stehen nicht mehr vorn.
+- **Panes auf SSH-Hosts gehören dazu,** ohne den Entwicklermodus: Die Leiste nennt sie, und das Ja gilt ihnen. Ein Pane, das **ein KI-Client** auf einem SSH-Host öffnet, wird wie bisher einmal eigens gefragt (Vorgabe vom 30. Dezember 2026); sein Ja hängt, solange der Schalter an ist, nicht am Entwicklermodus. Ein Pane, das ein Client auf diesem Rechner öffnet, ist offen wie jedes andere.
+- **Die höchste Stufe eines Clients bleibt seine Grenze** ("Schlüssel je KI-Client"). Der Schalter hebt sie nicht an.
+- **Mit gesperrtem Tresor geht er nicht an.** Wie bei den Stufen: Solange ein Tresor da und nicht offen ist, lässt sich nichts geben, das ein Siegel bräuchte. Das Fenster fragt dann gar nicht, sondern sagt, warum, und dass der Tresor zu öffnen ist; die Seite "KI" sagt dasselbe über dem Schalter.
+- **Wo er lebt und wie er endet.** Nur im Gedächtnis des Tors, für diesen Lauf: Nach jedem Start ist er aus. Er endet durch den Schalter selbst, durch "Alle aus" (Strg+Umschalt+Alt+T, Menü, Seite "KI"), wenn der Tresor gesperrt wird oder gesperrt gefunden wird, und mit dem Lauf. Jedes Pane, das durch ihn offen war, verlässt den Automodus mit ihm, jedes mit seinem Eintrag. Im Protokoll: `open_mode_on`, `open_mode_off` mit dem Grund.
+- **Ein Nein für ein Pane bleibt eines.** Beendet ein Client den Automodus eines Panes (`end_auto_mode`), nimmt der Schalter dieses Pane nicht wieder, bis er neu eingeschaltet wird. Wer ein Pane heraushalten will, isoliert es.
+- **Es gibt kein Werkzeug dafür** und es darf nie eines geben.
+- **Die Hooks folgen ihm nicht.** Der prüfende Hook eines Agenten fragt weiter, wie er eingestellt ist (Antwort des Eigentümers vom 30. Dezember 2026, bis die Box ab Werk an ist). Die Leiste sagt es.
+
+### Was in einem offenen Pane ohne Frage geht
+
+- **`run_command`:** wie im Automodus. Gefragt wird nur bei der festen Liste des Richters (Löschen außerhalb des Verzeichnisses, `sudo`, Schreiben an Orte, die später von selbst laufen, und die übrigen Punkte unter "Was er aufhebt und was nicht"). SSH-Dateien und Mimirs Verzeichnisse bleiben abgelehnt, der Tresor bleibt für jede KI gesperrt.
+- **Text und Enter an einen Agenten:** siehe unten.
+- **Alles andere wie bisher:** Enter, Tasten und Text an eine Shell fragen (ein Befehl für eine Shell gehört in `run_command`, dort urteilt der eine Richter).
+
+### Text und Enter an einen Agenten
+
+Ein KI-Client soll einem Programm in einem Pane schreiben können, das selbst eine KI ist, ohne dass der Nutzer jede Nachricht und jedes Enter bestätigt. Solange der eine Schalter an ist, geht das in einem offenen Pane **auf diesem Rechner** ohne Frage, und nur mit einem Beweis.
+
+- **Der Beweis** ist der aus "Mit dem Programm im Pane sprechen": Die Vordergrundgruppe am Terminal wird von einem bekannten Agenten angeführt (Claude Code, OpenCode, Codex; erkannt an der Datei, die der Prozess ausführt), kein anderes Programm der Gruppe hat das Terminal offen, und das Terminal liest Tasten (`-icanon -echo -isig`). Alles andere heißt "unbekannt" oder "ein anderes Programm", und dann wird gefragt. Neu (Prüfung von `w-auto6`): Ein angehaltener Prozess der Gruppe beweist nichts (M1); eine Datei mit dem Namen eines Agenten unter `/tmp`, `/var/tmp` oder `/dev/shm` ist keiner (M3, siehe Grenze); nur was unter `/dev` benannt ist, wird als Gerät angesehen (M4).
+- **Kein Ja zu einem bestimmten Prozess mehr.** Unter dem einen Schalter gilt jeder bekannte Agent, der bewiesen ist. Dafür bindet der Kern Text und Enter eines Aufrufs an denselben Prozess (Nummer und Startzeit).
+- **Text und Enter gehen nie zusammen** (Befunde H1 und M1 der Prüfung von `w-auto6`; `Request::TalkTo`, `crates/mimir-core/src/core/talk_to.rs`). Der Kern führt den Beweis selbst, dort, wo er schreibt, ohne Fenster und Warteschlangen dazwischen:
+  1. Beweis: welcher Agent sitzt da.
+  2. Der Text geht als eingefügter Text zwischen den Einfügemarken hinein, nie als Tasten, und nur, wenn das Programm die Marken verlangt. Er enthält kein Enter und kein Steuerzeichen außer Zeilenvorschüben und ist höchstens 4096 Bytes lang (was ein Terminal auf einmal hält).
+  3. Das Enter geht allein, und erst, wenn der Text **gelesen** ist: Die Eingabe des Terminals ist leer (`FIONREAD`), zweimal hintereinander, binnen anderthalb Sekunden. Dann wird der Beweis neu geführt und muss denselben Prozess nennen. Erst dann geht ein Wagenrücklauf.
+  4. Ist der Text nicht gelesen oder sitzt ein anderes Programm da, geht kein Enter; der Client hört in festen Worten, was nicht geschickt wurde.
+  - Ein Aufruf zur Zeit je Pane: Ein zweiter, der kommt, während der erste auf das Lesen wartet, wird abgelehnt (M5).
+- **Was das Tor durchlässt** (`auto_mode::talking`): `send_enter`; `write_text` mit Text nach der Regel oben und höchstens **einem** Wagenrücklauf, und nur an seinem Ende; die Tasten, die in einem Dialog nur wählen (Runter, Links, Rechts, Pos1, Ende, Bild auf, Bild ab).
+- **Was auch dann fragt:** ein Text mit einem Enter in der Mitte; ein Text über 4096 Bytes; Steuerzeichen, auch über Aufrufe hinweg; ein Text, der mit `/` beginnt, oder eine Zeile, die mit `!` beginnt, auch hinter Zeichen, die nichts zeigen (L4); `escape`, `ctrl_c`, `ctrl_d`, Hoch, Tab, Umschalt+Tab, Rücktaste, Entf; alles, solange Mimir weiß, dass der Agent auf den Nutzer wartet; alles in einem Pane auf einem SSH-Host; alles, wo die dauerhaften Freigaben ruhen oder niemand sagen kann, ob ein anderes Fenster das Pane isoliert hat.
+- **Protokoll:** Jeder solche Aufruf hat seine zwei Einträge mit Werkzeug, Pane, Client und dem Vermerk `pane_talking`. Der Text steht nie darin.
+- **Die Grenzen, ehrlich gesagt.**
+  - In einem offenen Pane entscheidet der Agent dort, was läuft. Mimir sieht nur Text. Fragt der Agent nach, kann derselbe Client mit Enter Ja sagen; `rm` hält dort nur auf, was ein Hook des Agenten verbietet. Das ist die Wahl des Eigentümers ("Nur die harte Liste" und "Manche sachen muessen autonom gehen"); Codex bekommt dafür nach dem MVP Hooks.
+  - "Der Agent wartet" weiß Mimir nur aus dem, was das Fenster zuletzt sagte, also einige Sekunden alt, und sicher nur für Claude Code mit Hooks (M2 der Prüfung, offen).
+  - Endet der Agent im Augenblick zwischen dem letzten Blick und dem Wagenrücklauf, bekommt die Shell dahinter eine **leere Zeile**; den Text hatte der Agent schon gelesen.
+  - Ob Mimirs eigene Warteschlange den Text schon ans Terminal gegeben hat, sieht der Kern nicht direkt; er wartet 120 ms, bevor er das erste Mal nachsieht. Bei einem Rechner unter schwerer Last kann "leer" also zu früh gesehen werden; dann stünde das Enter vor dem Text, beides beim Agenten.
+  - Eine Datei mit dem Namen eines Agenten außerhalb der Wegwerf-Orte gilt weiter als der Agent (M3). Das gibt einem Client nicht mehr, als ein Skript ihm gibt, das der Automodus ohnehin laufen lässt.
+
+### Oberfläche
+
+- **Seite "KI":** Oben steht, ob der Schalter an ist, in einem Satz; darunter, warum er sich gerade nicht einschalten lässt (gesperrter Tresor); dann der Schalter und "Details zeigen", mit Abstand nach allen Seiten; dann, was die zwei Arten von Panes sind. **Alles andere ist eingeklappt** und kommt mit "Details zeigen": Zugang, Clients und ihre Schlüssel, die Stufen mit ihren Schaltern, Regeln, Panes, Sets, Siegel, Entwicklermodus, Verbinden, Hooks, Protokoll, so wie es vorher stand. Nichts davon ist entfernt.
+- **Kennzeichen eines Panes:** "offen für KI" (vorher "Automodus") an denselben Stellen und ebenso unverdrängbar; "isoliert" wie bisher.
+- **Tasten:** Strg+Umschalt+T schaltet den einen Schalter (vorher den Automodus des aktiven Panes), Strg+Umschalt+Alt+T ist "Alle aus". Strg+Umschalt+Alt+Y (Sprechen) gibt es nicht mehr.
+- **Meldezeile:** sagt, wenn der Schalter an- oder ausgeht, und warum er nicht angeht.
 
 ## Laufzeit eines Panes
 
