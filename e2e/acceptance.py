@@ -300,6 +300,23 @@ class Run:
         if own is None or own.encode() != expected:
             raise Failure("the program itself reports another clipboard content")
 
+    def interrupt(self):
+        """Ctrl+C, and the fresh prompt after it.
+
+        The prompt is waited for: bash 5.2 takes what arrives in the first
+        half millisecond after a Ctrl+C into the line it is just giving up,
+        and then stands at `> `. Shown with a bare PTY, without Mimir: 60 of
+        60 times with nothing between the two, never after 2 ms.
+        """
+        before = self.mimir.screen(self.pane)
+        self.mimir.type(self.pane, "\x03")
+
+        def fresh():
+            now = self.mimir.screen(self.pane)
+            return now != before and now.endswith("\n$")
+
+        self.mimir.wait_for("a fresh prompt after Ctrl+C", fresh)
+
     # The steps.
 
     def prepare(self):
@@ -343,7 +360,7 @@ class Run:
         )
         self.expect_clipboard(command.encode(), "test-1")
         # Leave a fresh prompt.
-        self.mimir.type(self.pane, "\x03")
+        self.interrupt()
         return "300 bytes on one line in clipboard and primary"
 
     def test_2_drag(self):
@@ -418,7 +435,7 @@ class Run:
             with open(dump, "wb") as file:
                 file.write(got)
             raise Failure(f"expected {len(expected)} bytes, got {len(got)} (kept in {dump})")
-        self.mimir.type(self.pane, "\x03")
+        self.interrupt()
         return f"{len(expected)} bytes identical"
 
     def test_5(self):
@@ -574,7 +591,7 @@ class Run:
             got = file.read()
         if got != picture:
             raise Failure(f"expected {len(picture)} bytes on the host, got {len(got)}")
-        self.mimir.type(self.pane, "\x03")
+        self.interrupt()
         return f"{len(picture)} bytes identical on the host, path in the prompt, not run"
 
     def leave_a_mark(self):
