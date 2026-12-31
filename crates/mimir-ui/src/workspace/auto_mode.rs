@@ -228,6 +228,11 @@ impl Workspace {
             self.note = Some(t!("notice.auto_none").into_owned());
             cx.notify();
         }
+        // A bar that asks to switch it on goes with it.
+        let asks_for_it = matches!(self.lift_asked(), Some(Widening::AutoMode { .. }));
+        if asks_for_it {
+            self.drop_lift(cx);
+        }
         cx.emit(WorkspaceEvent::AutoModeAllOff);
     }
 

@@ -480,3 +480,34 @@ fn at_rest_the_strip_fills_nothing_but_the_tab_of_the_pane_with_the_keyboard(
             .map(colour)
             .contains(fill)));
 }
+
+/// Finding M5 of the review of `cee393bc`. Fails if the tab of a pane whose
+/// session is isolated in another window carries no sign of it, or does not
+/// say on hover where it was isolated.
+#[gpui::test]
+fn the_tab_of_a_pane_isolated_elsewhere_carries_the_sign_too(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    framed(&mut setup);
+    agents(
+        &mut setup,
+        vec![
+            hooked_in(1, AgentState::Working),
+            hooked_in(2, AgentState::Working),
+        ],
+    );
+    let state = mimir_ui::ai_page::AiState {
+        isolated_elsewhere: [1].into(),
+        ..access_on()
+    };
+    setup.workspace.update_in(setup.cx, |workspace, _, cx| {
+        workspace.set_ai_state(state, 1_766_160_000_000, cx)
+    });
+    setup.cx.run_until_parked();
+    let tab = tab_of(&mut setup, 1);
+    assert!(tab.isolated);
+    assert!(painted_at(&mut setup, "agent-tab-isolated-1").is_some());
+    let says = mimir_ui::text("tag.isolated_elsewhere_about", "en");
+    assert!(mimir_ui::agent_tabs::hover_lines(&tab).contains(&says));
+    assert!(!tab_of(&mut setup, 2).isolated);
+    assert!(painted_at(&mut setup, "agent-tab-isolated-2").is_none());
+}

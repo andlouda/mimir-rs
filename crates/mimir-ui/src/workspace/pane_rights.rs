@@ -47,6 +47,8 @@ impl Workspace {
                     PaneReach::Server
                 } else if self.isolated.contains(&pane) {
                     PaneReach::Isolated
+                } else if state.isolated_elsewhere.contains(&pane.0) {
+                    PaneReach::IsolatedElsewhere
                 } else if self.is_withheld(pane) {
                     PaneReach::Withheld
                 } else {

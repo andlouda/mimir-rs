@@ -16,7 +16,13 @@
 //!   the question was put and the judge finds the same in the line;
 //! - void with every no: of the user to another question in this pane, with
 //!   the end of auto mode there for whatever reason, with an isolation, with
-//!   anything the user takes away in any window, and when the client goes.
+//!   anything the user takes away in any window, and when the client goes;
+//! - void once anything else of a client goes into the pane: a line can do
+//!   something else after it ([`Gate::goes_into_a_pane`]; finding L1 of the
+//!   review of `cee393bc`).
+//!
+//! Where nobody can say in which directory the shell stands no yes is kept,
+//! and the call waits as in any other pane.
 //!
 //! A question that still stands goes from the window with the same ends.
 //! Both the answer and the run are in the log ([`QUESTION_ALLOWED`],
@@ -210,10 +216,24 @@ impl Gate {
         }
     }
 
+    /// Something of a client is about to go into a pane: no yes to another
+    /// line waits in it any more. The yes this call itself came with is used
+    /// up already.
+    pub(in crate::access) fn goes_into_a_pane(&self, tool: &Tool) {
+        if let Tool::RunCommand { pane, .. }
+        | Tool::WriteText { pane, .. }
+        | Tool::SendEnter { pane, .. }
+        | Tool::SendKey { pane, .. } = tool
+        {
+            self.state().void_answers_in(*pane);
+        }
+    }
+
     /// Puts a call to the user without having it wait: what the client is
     /// told at once. `None` for every call that waits as before: any but a
-    /// command in a pane in auto mode, and one that came over no connection,
-    /// for whom a yes could not be kept.
+    /// command in a pane in auto mode, one that came over no connection, for
+    /// whom a yes could not be kept, and one of which nobody can say where it
+    /// would run.
     pub(in crate::access) fn ask_aside(
         &self,
         record: &Record,
@@ -225,7 +245,8 @@ impl Gate {
             return None;
         };
         let gate = self.itself.get().and_then(Weak::upgrade)?;
-        if record.connection == 0 || !self.auto_for_clients().contains(pane) {
+        let keeps_a_yes = record.connection != 0 && judged.directory.is_some();
+        if !keeps_a_yes || !self.auto_for_clients().contains(pane) {
             return None;
         }
         let asked = Refusal {
@@ -346,8 +367,10 @@ impl Gate {
 
 impl Answered {
     /// Whether a call is judged now as the one was that the user saw: from
-    /// the same directory, with the same found in it.
+    /// the same directory, one that is known, with the same found in it.
     fn is_to(&self, judged: &Judged) -> bool {
-        self.directory == judged.directory && self.dangers == judged.check.dangers
+        self.directory.is_some()
+            && self.directory == judged.directory
+            && self.dangers == judged.check.dangers
     }
 }

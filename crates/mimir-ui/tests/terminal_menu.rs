@@ -647,3 +647,30 @@ fn the_menu_is_opened_walked_and_used_with_keys(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("x");
     assert_eq!(*events.borrow(), [TerminalViewEvent::Input(b"x".to_vec())]);
 }
+
+/// Finding L3 of the review of `cee393bc`: the menu kept the place of the
+/// chosen entry, and an entry in front of it that went had Enter run its
+/// neighbour. Fails if Enter does anything but what the marked entry says: the
+/// paste stood where "Copy as one line" had been.
+#[gpui::test]
+fn an_entry_that_goes_does_not_move_the_choice_to_its_neighbour(cx: &mut TestAppContext) {
+    let (view, cx, events, geometry) = open(cx);
+    // Text nobody sees: a copy leaves it out, and the menu offers it raw.
+    view.update(cx, |view, cx| view.feed(b"\x1b[H\x1b[8mno\x1b[0m", cx));
+    select_first_word(cx, geometry);
+    cx.simulate_keystrokes("ctrl-shift-f10");
+    assert!(cx.debug_bounds("menu-copy-raw").is_some());
+    cx.simulate_keystrokes("down down");
+    let chosen = cx.debug_bounds("menu-chosen").expect("chosen");
+    let one_line = cx.debug_bounds("menu-copy-one-line").expect("an entry");
+    assert!(one_line.contains(&chosen.center()));
+
+    // The program clears the screen, and the selection goes with it.
+    view.update(cx, |view, cx| view.feed(b"\x1b[2J\x1b[Hnew", cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menu-copy-raw").is_none());
+    events.borrow_mut().clear();
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("context-menu").is_none());
+    assert_eq!(*events.borrow(), [], "nothing is pasted");
+}

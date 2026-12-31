@@ -140,7 +140,8 @@ pub struct AgentTab {
     /// The state was read from the session file of the agent, not told by
     /// one of its hooks: it may be older than it looks.
     pub guessed: bool,
-    /// The pane is isolated: no AI client gets it.
+    /// The pane is isolated, here or in another window: no AI client gets
+    /// it. Which of the two is said on hover ([`hover_lines`]).
     pub isolated: bool,
     /// What the mark of the pane says where an AI runs commands in it
     /// unasked, in the words of the header and the sidebar; `None` where
@@ -155,12 +156,10 @@ impl AgentTab {
     /// what an AI does in it unasked are read from the tags of that line,
     /// so that a tab marks exactly what the sidebar marks.
     ///
-    /// Auto mode of a pane (branch `w-auto3`) comes as a tag of the look
-    /// [`TagLook::Unasked`] too and needs nothing here. Its tag "isolated
-    /// elsewhere" is not [`tags::is_isolated`]: when that branch is in,
-    /// this is the line to look at.
+    /// Auto mode of a pane comes as a tag of the look [`TagLook::Unasked`]
+    /// too and needs nothing here.
     pub fn of(row: &AgentRow, host: Option<String>, guessed: bool, active: bool) -> Self {
-        let isolated = row.tags.iter().any(tags::is_isolated);
+        let isolated = row.tags.iter().any(tags::says_isolated);
         let unasked = row
             .tags
             .iter()

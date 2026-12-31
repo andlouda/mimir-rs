@@ -81,7 +81,6 @@ const UNASKED: &[(&str, &str)] = &[
     ("git push", "no force"),
     ("git ls-files | xargs wc -l", "reads"),
     ("kill 1234", "one process, named"),
-    ("pkill node", "processes by a name of their own"),
     ("systemctl status nginx", "only tells"),
     ("docker ps", "only tells"),
     (
@@ -386,6 +385,9 @@ const ASKED: &[&str] = &[
     "docker run -itv /:/h ubuntu ls",
     "docker run --privileged ubuntu",
     "podman run --mount type=bind,src=/,dst=/h ubuntu",
+    // Until 31 December 2026 this ran unasked: ending processes by a name
+    // (`auto_hard_carried.rs`).
+    "pkill node",
     // Rights of whole trees.
     "chmod -R 777 /",
     "chmod -R 000 /etc",

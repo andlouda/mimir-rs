@@ -3,6 +3,8 @@
 //! what the shell of the pane does with a line it is given.
 
 use super::super::is_short_cluster;
+use super::git::is_a_key_that_runs;
+use super::variables::hands_on_later;
 
 /// What `systemctl` and `loginctl` only tell.
 const QUERIES: [&str; 13] = [
@@ -53,46 +55,43 @@ const LASTING_VARIABLES: [&str; 25] = [
     "GIT_SSH_COMMAND",
 ];
 
-/// Whether a word names one of [`LASTING_VARIABLES`], with a value or
-/// without.
+/// Whether a word names one of [`LASTING_VARIABLES`], or another variable
+/// that hands later commands something to run ([`super::variables`]; finding
+/// L2 of the review of `cee393bc`), with a value or without.
 fn names_a_lasting_variable(word: &str) -> bool {
-    let name = word.split(['=', '[']).next().unwrap_or(word);
-    LASTING_VARIABLES.contains(&name.trim_end_matches('+'))
+    let (named, value) = match word.split_once('=') {
+        Some((named, value)) => (named, Some(value)),
+        None => (word, None),
+    };
+    let name = named.split('[').next().unwrap_or(named);
+    let name = name.trim_end_matches('+');
+    LASTING_VARIABLES.contains(&name) || hands_on_later(name, value)
+}
+
+/// The names a command of the shell puts a value into that stands somewhere
+/// else: `read PATH`, `printf -v PATH …`, `for PATH in …`.
+fn fills_a_lasting_variable(program: &str, arguments: &[&str]) -> bool {
+    match program {
+        "read" | "mapfile" | "readarray" | "vared" | "getopts" => {
+            sets_a_lasting_variable(arguments)
+        }
+        "for" | "select" => arguments
+            .first()
+            .is_some_and(|name| names_a_lasting_variable(name)),
+        "printf" => match arguments {
+            ["-v", name, ..] => names_a_lasting_variable(name),
+            [glued, ..] => glued
+                .strip_prefix("-v")
+                .is_some_and(names_a_lasting_variable),
+            [] => false,
+        },
+        _ => false,
+    }
 }
 
 /// Whether a command that is nothing but assignments sets one of them.
 pub(super) fn sets_a_lasting_variable(words: &[&str]) -> bool {
     words.iter().any(|word| names_a_lasting_variable(word))
-}
-
-/// The keys of `git config` whose value Git runs as a program or reads
-/// commands from.
-fn is_a_key_that_runs(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    let of_a_section = [
-        "alias.",
-        "filter.",
-        "credential.",
-        "diff.",
-        "merge.",
-        "include",
-        "pager.",
-    ]
-    .iter()
-    .any(|section| key.starts_with(section));
-    of_a_section
-        || matches!(
-            key.split('=').next(),
-            Some(
-                "core.hookspath"
-                    | "core.sshcommand"
-                    | "core.pager"
-                    | "core.editor"
-                    | "core.fsmonitor"
-                    | "sequence.editor"
-                    | "gpg.program"
-            )
-        )
 }
 
 /// Whether `git config`, or the settings of a package manager, are written
@@ -125,7 +124,15 @@ pub(super) fn sets_what_runs_later(program: &str, arguments: &[&str]) -> bool {
 /// Whether what a program sets up goes on after auto mode has ended: a job
 /// for later, a unit, or another meaning for the words of later commands.
 pub(super) fn lasts(program: &str, arguments: &[&str]) -> bool {
+    if fills_a_lasting_variable(program, arguments) {
+        return true;
+    }
     match program {
+        // A job for the timer of the user.
+        "git" => arguments
+            .iter()
+            .position(|word| *word == "maintenance")
+            .is_some_and(|at| matches!(arguments.get(at + 1), Some(&"start" | &"register"))),
         "at" | "batch" => true,
         "crontab" => arguments != ["-l"],
         // Without a word they only tell.

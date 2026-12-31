@@ -1972,6 +1972,10 @@ pub enum UserChange {
     SimpleCommands { pane: u64, site: PaneSite, on: bool },
     /// [`Gate::set_auto_mode`]
     AutoMode { pane: u64, site: PaneSite, on: bool },
+    /// Auto mode off in every pane, whichever has it: always a no, also
+    /// where none has it yet and a yes still waits for its turn (finding M4
+    /// of the review of `cee393bc`).
+    AutoModeAllOff,
     /// [`Gate::set_developer`]
     Developer(DeveloperMode),
     /// One switch of the developer mode, as the page "AI" has it pressed.
@@ -2040,6 +2044,7 @@ impl UserChange {
             | UserChange::SetRemoved(_)
             | UserChange::SetRuleRemoved { .. }
             | UserChange::BarRuleAdded { .. }
+            | UserChange::AutoModeAllOff
             | UserChange::LocalHookAsks => true,
             UserChange::PanePlace { .. }
             | UserChange::PaneForgotten(_)
@@ -2443,6 +2448,11 @@ impl Gate {
                 }
                 None
             }
+            // In one look, with what was to take it over.
+            UserChange::AutoModeAllOff => {
+                state.end_all_auto();
+                None
+            }
             UserChange::Developer(mode) => (!mode.on || !mode.ssh).then(|| {
                 state.end_ssh_auto();
                 Taken::Developer {
@@ -2585,6 +2595,7 @@ impl Gate {
             UserChange::AutoMode { pane, site, on } => {
                 *on && self.switch_auto_on(*pane, *site, begun.seen)
             }
+            UserChange::AutoModeAllOff => true,
             UserChange::SimpleCommands { pane, site, on } => {
                 if *on {
                     self.switch_simple_on(*pane, *site, begun.seen)
@@ -5113,6 +5124,7 @@ impl Gate {
         } else {
             auto_mode::Born::default()
         };
+        self.goes_into_a_pane(&tool);
         let carried = self.carry(record, tool, unasked, born, open).await?;
         // What was read of a pane is held back below if the pane is isolated
         // by now, also in another window.

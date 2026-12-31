@@ -326,3 +326,43 @@ async fn everywhere_else_a_call_waits_for_its_answer() {
     assert!(is_done(&run(&swept, HARD).await), "asked, and yes");
     assert_eq!(questions(&swept), 2);
 }
+
+/// Finding L1 of the review of `cee393bc`. The production change this fails
+/// for: a yes outliving another command in its pane, after which the same line
+/// can do something else.
+#[tokio::test]
+async fn a_yes_is_void_once_something_else_ran_in_the_pane() {
+    for other in ["ls", "cargo build"] {
+        let swept = allowed().await;
+        assert!(is_done(&run(&swept, other).await), "{other}");
+        swept.window.says_nothing.store(true, Ordering::SeqCst);
+        let answer = run(&swept, HARD).await;
+        assert_eq!(code(&answer), Some(RefusalCode::Asked), "{answer:?}");
+        assert_eq!(carried(&swept), 1, "only {other} ran");
+    }
+    // In another pane it changes nothing for this one.
+    let swept = allowed().await;
+    auto(&swept, OTHER);
+    assert!(is_done(&run_as(&swept, CLIENT, OTHER, "ls").await));
+    assert!(is_done(&run(&swept, HARD).await));
+}
+
+/// The production change this fails for: a yes being kept where nobody can
+/// say in which directory the line would run: two unknown ones counted as the
+/// same. The call waits for its answer there instead.
+#[tokio::test]
+async fn without_a_known_directory_no_yes_is_kept() {
+    let swept = swept();
+    auto(&swept, PANE);
+    *swept.window.stands.lock().unwrap() = None;
+    assert!(is_done(&run(&swept, HARD).await), "asked, and yes");
+    assert!(is_done(&run(&swept, HARD).await), "asked anew, and yes");
+    assert_eq!(questions(&swept), 2);
+
+    // Known at the question and unknown at the call: void.
+    let swept = allowed().await;
+    *swept.window.stands.lock().unwrap() = None;
+    swept.window.says_no.store(true, Ordering::SeqCst);
+    assert!(!is_done(&run(&swept, HARD).await));
+    assert_eq!(carried(&swept), 0);
+}

@@ -1885,7 +1885,9 @@ impl Workspace {
         }
         // The marks of the panes a seal keeps back follow at once: opening
         // the vault takes them away without a restart.
-        let withheld_changed = self.ai_state.withheld_panes != state.withheld_panes;
+        // So do those of the panes isolated in another window.
+        let withheld_changed = self.ai_state.withheld_panes != state.withheld_panes
+            || self.ai_state.isolated_elsewhere != state.isolated_elsewhere;
         let before = std::mem::replace(&mut self.ai_state, state.clone());
         if before.levels_wait.is_some() && state.levels_wait.is_none() {
             self.take_back_void();

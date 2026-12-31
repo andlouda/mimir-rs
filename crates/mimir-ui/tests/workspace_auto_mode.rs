@@ -419,3 +419,65 @@ fn the_bar_says_what_it_allows_what_it_keeps_and_how_it_ends() {
         }
     }
 }
+
+/// Finding M4 of the review of `cee393bc`. The production change this fails
+/// for: a bar that asks to switch auto mode on staying after "all off".
+#[gpui::test]
+fn all_off_takes_the_bar_that_asks_for_it_along(cx: &mut TestAppContext) {
+    let mut setup = open_two(cx);
+    says(&mut setup, access_on());
+    let events = told(&mut setup);
+    setup.cx.dispatch_action(ToggleAutoMode);
+    assert_eq!(asked(&mut setup), Some(Widening::AutoMode { pane: 2 }));
+    setup.cx.dispatch_action(EndAllAutoMode);
+    assert_eq!(asked(&mut setup), None);
+    assert_eq!(
+        events.borrow().last(),
+        Some(&WorkspaceEvent::AutoModeAllOff),
+        "the gate is told all the same"
+    );
+}
+
+/// Finding M5 of the review of `cee393bc`. The production change this fails
+/// for: a pane whose session is isolated in another window without its mark on
+/// the overview, or listed on the page "AI" as one a client reaches; or either
+/// staying as it was when the gate says so later.
+#[gpui::test]
+fn a_pane_isolated_elsewhere_is_marked_on_the_overview_and_the_page_about_ai(
+    cx: &mut TestAppContext,
+) {
+    use mimir_ui::ai_page::PaneReach;
+    let mut setup = open_two(cx);
+    let elsewhere = AiState {
+        isolated_elsewhere: [1].into(),
+        ..access_on()
+    };
+    says(&mut setup, access_on());
+    choose_in_sidebar(&mut setup, SidebarEvent::OverviewRequested);
+    says(&mut setup, elsewhere);
+    let page = overview_page(&mut setup).expect("shown");
+    let marks: Vec<Vec<PaneMark>> = page.read_with(setup.cx, |page, _| {
+        page.rows()
+            .terminals
+            .iter()
+            .map(|row| row.marks.clone())
+            .collect()
+    });
+    assert_eq!(marks, [vec![PaneMark::IsolatedElsewhere], vec![]]);
+
+    choose_in_sidebar(&mut setup, SidebarEvent::AiRequested);
+    let reach = |setup: &mut Setup| -> Vec<PaneReach> {
+        setup.workspace.read_with(setup.cx, |workspace, cx| {
+            let page = workspace.ai_page().expect("shown").read(cx);
+            page.panes().iter().map(|row| row.reach).collect()
+        })
+    };
+    assert_eq!(
+        reach(&mut setup),
+        [PaneReach::IsolatedElsewhere, PaneReach::Reached]
+    );
+    // What the user isolates here is said as that.
+    setup.cx.simulate_resize(gpui::size(px(1200.), px(14000.)));
+    press(&mut setup, "ai-pane-1-isolated");
+    assert_eq!(reach(&mut setup)[0], PaneReach::Isolated);
+}

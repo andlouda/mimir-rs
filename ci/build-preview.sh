@@ -93,6 +93,13 @@ if [ "$PROFILE" = release ]; then
   esac
   mkdir -p -- "$symbols"
   cp -- "$built/mimir" "$symbols/mimir-$number"
+  # The newest five are kept, this one among them (it was written just now):
+  # each is some 80 MB, and nothing else tidies this directory.
+  find "$symbols" -maxdepth 1 -type f -name 'mimir-*' -printf '%T@ %f\n' |
+    sort -rn | tail -n +6 | cut -d ' ' -f 2- |
+    while IFS= read -r old; do
+      [ "$old" = "mimir-$number" ] || rm -f -- "$symbols/$old"
+    done
   # Beside what cargo made, never over it: a second run without a change would
   # find a program without names there and keep that.
   staged="$built/without-names"

@@ -304,6 +304,11 @@ fn a_tab_marks_what_the_tags_of_its_line_mark() {
     sign.tags = vec![tags::isolated_sign_tag()];
     assert!(AgentTab::of(&sign, None, false, false).isolated);
 
+    // And so does an isolation in another window.
+    let mut elsewhere = row(3, "three", None);
+    elsewhere.tags = vec![tags::isolated_elsewhere_tag()];
+    assert!(AgentTab::of(&elsewhere, None, false, false).isolated);
+
     let mut unasked = row(4, "four", None);
     unasked.tags = vec![Tag {
         text: "AI unasked".to_owned(),

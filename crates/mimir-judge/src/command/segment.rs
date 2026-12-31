@@ -88,7 +88,7 @@ pub(super) const KEY_PROGRAMS: [&str; 5] = [
 /// The options of `ssh` that take a value.
 pub(super) const SSH_VALUE_OPTIONS: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 /// The options of `scp` and `sftp` that take a value.
-const SCP_VALUE_OPTIONS: &str = "BbcDFiJloPRSsX";
+pub(super) const SCP_VALUE_OPTIONS: &str = "BbcDFiJloPRSsX";
 
 /// Looks at one simple command: its program, through wrappers and nested
 /// commands, and every word for SSH files.

@@ -2012,18 +2012,13 @@ async fn run(cx: &mut AsyncApp, start: Start) {
                             access.gate.auto_offer_settled(pane.0);
                         }
                     }
-                    // Off in each pane it is on in, at once: the gate says
-                    // which those are, whatever the window last heard.
+                    // Off in each pane it is on in, at once, and a yes that
+                    // still waits is void: one change, whatever the window
+                    // last heard.
                     WorkspaceEvent::AutoModeAllOff => {
                         if let Some(access) = &access {
-                            for pane in access.gate.auto_switched() {
-                                let change = UserChange::AutoMode {
-                                    pane,
-                                    site: mimir_core::access::PaneSite::Local,
-                                    on: false,
-                                };
-                                gate_work.change(&access.gate, change, shows_it());
-                            }
+                            let change = UserChange::AutoModeAllOff;
+                            gate_work.change(&access.gate, change, shows_it());
                         }
                     }
                     // The bar lists of the checking hook. A rule that is
